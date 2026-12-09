@@ -20,11 +20,12 @@ use super::ExecGraph;
 /// constant and in ADR-0395/ADR-0669/ADR-0670.
 pub use crate::memory::NESTED_EVAL_BUDGET;
 
-/// The per-top-level-statement nested-evaluation counter (ADR-0395): one
-/// shared cell per statement, owned by the execution view beside
+/// The nested-evaluation counter (ADR-0395): one shared cell per budget
+/// window — a top-level statement, or one `IN TRANSACTIONS` batch
+/// (ADR-0845) — owned by the execution view beside
 /// `cancel_ticks` — the one per-statement state container both the
-/// statement engine and the expression layer reach — so nesting never
-/// resets it: every nested entry ticks [`ExecGraph::nested_evals`], never
+/// statement engine and the expression layer reach — so no nested
+/// context resets it: every nested entry ticks [`ExecGraph::nested_evals`], never
 /// a context-local cell. A `Cell` suffices for the same reason the
 /// cancellation window's does: a statement's executor access is
 /// single-threaded.
@@ -53,16 +54,15 @@ impl NestedEvalCounter {
         }
     }
 
-    /// Zero the counter: the per-statement reset a reused view runs at
-    /// statement entry (freshly constructed views start at zero
-    /// already).
-    pub(crate) fn reset(&self) {
-        self.passes.set(0);
+    /// Restart the counter at `floor` passes: zero at statement entry
+    /// (freshly constructed views start there already), or the enclosing
+    /// count a batch window opens on (ADR-0845).
+    pub(crate) fn restart_at(&self, floor: u64) {
+        self.passes.set(floor);
     }
 
-    /// The passes counted so far — the test-side read of the budget's
-    /// counter, for asserting the counting rule's exact tick counts.
-    #[cfg(test)]
+    /// The passes counted so far — a batch window's floor, and the
+    /// test-side read for asserting the counting rule's tick counts.
     pub(crate) fn count(&self) -> u64 {
         self.passes.get()
     }

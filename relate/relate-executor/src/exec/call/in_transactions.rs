@@ -80,6 +80,7 @@ pub(crate) fn exec_call_in_transactions<'a>(
             input: rows,
             batch_size: None,
             batch_index: 0,
+            budget_floor: None,
             status_name,
             profile,
             pending: None,
@@ -116,6 +117,9 @@ struct InTransactionsRows<'a> {
     batch_size: Option<usize>,
     /// 0-based batch number, for the transaction id.
     batch_index: usize,
+    /// The nested-evaluation count this call started with (ADR-0845), read
+    /// at its first batch: every batch's budget window opens on it.
+    budget_floor: Option<u64>,
     /// The `REPORT STATUS AS <name>` column.
     status_name: Option<String>,
     /// The arm's PROFILE batch facts (REL8-2047), `Some` exactly when a
@@ -227,6 +231,14 @@ impl InTransactionsRows<'_> {
     /// arms `self.breaking`, so the remaining input rows report as never
     /// started.
     fn run_batch(&mut self, batch: ChargedRows) -> Result<ChargedRows> {
+        // Each batch is its own nested-evaluation budget window
+        // (ADR-0845), opened on the count this call started with: the
+        // counter is the batch's, never the earlier batches', and never
+        // below an enclosing body's count.
+        let floor = *self
+            .budget_floor
+            .get_or_insert_with(|| self.graph.nested_evals().count());
+        self.graph.open_budget_window(floor);
         let snapshot = self.graph.scratch_snapshot();
         let tx_id = format!("relate-inner-{}", self.batch_index + 1);
         self.batch_index += 1;
@@ -341,10 +353,10 @@ impl InTransactionsRows<'_> {
         // absorbed by `ON ERROR CONTINUE`/`BREAK`: a cancellation — the
         // caller's stop or the statement deadline (ADR-0692) — would run
         // on past the deadline, and the nested-evaluation budget
-        // (ADR-0395, per statement, never reset between batches) would
-        // meet every later batch and end the statement as if it had
-        // succeeded (REL8-2692). The failed batch is already rolled
-        // back; earlier batches stay committed.
+        // (ADR-0395; one window per batch, ADR-0845) would be reported as
+        // a row error and the statement would end as if it had succeeded.
+        // The failed batch is already rolled back; earlier batches stay
+        // committed.
         if is_statement_fatal(&error) {
             return Err(error);
         }

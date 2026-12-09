@@ -63,11 +63,12 @@ pub struct ExecGraph<'a> {
     /// executor access is single-threaded (the query worker thread), and the
     /// `&RefCell<WriteScratch>` overlay already makes this view `!Sync`.
     cancel_ticks: Cell<usize>,
-    /// The per-statement nested-evaluation counter (ADR-0395): one shared
-    /// cell per top-level statement. The view owns it beside
-    /// `cancel_ticks` — every nested entry ticks [`Self::nested_evals`],
-    /// so nesting compounds on one counter and no nested context can
-    /// reset it.
+    /// The nested-evaluation counter (ADR-0395): one shared cell per
+    /// budget window — a top-level statement, or one `IN TRANSACTIONS`
+    /// batch (ADR-0845). The view owns it beside `cancel_ticks` — every
+    /// nested entry ticks [`Self::nested_evals`], so nesting compounds on
+    /// one counter and no nested context can reset it; only
+    /// [`Self::open_budget_window`] does.
     nested_evals: NestedEvalCounter,
     /// The per-statement expression allocation meter (ADR-0463): one
     /// shared counter per top-level statement, reset at statement entry
@@ -539,6 +540,17 @@ impl<'a> ExecGraph<'a> {
         }
     }
 
+    /// Open a nested-evaluation budget window on `floor` passes (ADR-0395,
+    /// ADR-0845): the one place the counter restarts. Statement entry
+    /// ([`Self::begin_statement`]) opens it on zero; every
+    /// `CALL … IN TRANSACTIONS` batch opens it on the count its call
+    /// started with, so a loop of batches does not spend one shared
+    /// allowance while a batched call inside an enclosing body (a
+    /// `WHEN`/`ELSE` arm) never erases the enclosing count.
+    pub(crate) fn open_budget_window(&self, floor: u64) {
+        self.nested_evals.restart_at(floor);
+    }
+
     /// One statement's entry: the CSV memo, the statement-spanning scratch
     /// state (the ADR-0309 counters and the ADR-0402 applied count in one
     /// scratch reset), the ADR-0395 nested-evaluation budget, the
@@ -566,7 +578,7 @@ impl<'a> ExecGraph<'a> {
         );
         self.csv.begin_statement();
         self.reset_statement();
-        self.nested_evals().reset();
+        self.open_budget_window(0);
         self.expression_budget.reset();
         self.spelled.reset();
         crate::exec::declare_plan_names(self, plan);

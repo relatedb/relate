@@ -32,8 +32,8 @@ use relate_test_support::nested_eval::assert_nested_eval_budget_error;
 use super::frontier::with_frontier_disabled;
 use super::kernels::{take_kernel_engagements, with_kernels_disabled};
 use super::test_support::{
-    cycle_chords_31, error_of, exec_write_unvalidated, reset_frontier_facts, try_exec_cypher,
-    try_exec_cypher_on, write_scratch,
+    cycle_chords_31, error_of, exec_write, exec_write_unvalidated, reset_frontier_facts,
+    try_exec_cypher, try_exec_cypher_on, write_scratch,
 };
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
@@ -304,7 +304,9 @@ fn the_counting_rule_ticks_each_event_once() {
          IN TRANSACTIONS OF 3 ROWS",
     )
     .unwrap();
-    assert_eq!(wview.nested_evals().count(), 4);
+    // The counter is the last batch's window (ADR-0845): each batch
+    // restarts it, so the read is that final batch's passes.
+    assert_eq!(wview.nested_evals().count(), 1);
     try_exec_cypher_on(
         &wview,
         "UNWIND range(1, 10) AS id \
@@ -312,7 +314,7 @@ fn the_counting_rule_ticks_each_event_once() {
          IN TRANSACTIONS OF 3 ROWS",
     )
     .unwrap();
-    assert_eq!(wview.nested_evals().count(), 10);
+    assert_eq!(wview.nested_evals().count(), 1);
     try_exec_cypher_on(
         &wview,
         "UNWIND range(1, 10) AS id \
@@ -320,7 +322,7 @@ fn the_counting_rule_ticks_each_event_once() {
          IN TRANSACTIONS OF 3 ROWS",
     )
     .unwrap();
-    assert_eq!(wview.nested_evals().count(), 10);
+    assert_eq!(wview.nested_evals().count(), 1);
 }
 
 /// A chain corridor for the kernel arm's EXISTS shape: two
@@ -454,31 +456,80 @@ fn local_callable_bomb_exceeds_the_budget() {
     );
 }
 
-/// REL8-2692: the budget is per statement and never resets between
-/// batches, so no `ON ERROR` policy of a `CALL … IN TRANSACTIONS` may
-/// absorb its refusal — it fails the statement under `FAIL`, `BREAK` and
-/// `CONTINUE` alike, instead of ending the statement normally with only
-/// `REPORT STATUS` showing it.
+/// ADR-0845: each `IN TRANSACTIONS` batch is its own budget window. A
+/// one-row-batch loop whose total passes exceed the budget but whose
+/// per-batch passes do not runs to the end — the statement-wide counter
+/// that refused mid-loop is gone.
+#[test]
+fn each_in_transactions_batch_restarts_the_budget() {
+    let mut g = Graph::default();
+    g.set_nested_eval_budget(BOMB_BUDGET);
+    let scratch = write_scratch(&g);
+    let rounds = rows_past_the_budget(1) + 500;
+    let result = exec_write(
+        &g,
+        &scratch,
+        &format!(
+            "UNWIND range(1, {rounds}) AS i CALL (i) {{ CREATE (:P {{i: i}}) }} \
+             IN TRANSACTIONS OF 1 ROW ON ERROR BREAK REPORT STATUS AS s \
+             RETURN count(*) AS c, sum(CASE WHEN s.committed THEN 1 ELSE 0 END) AS ok"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        result.rows,
+        vec![vec![Value::Int(rounds as i64), Value::Int(rounds as i64)]]
+    );
+}
+
+/// A budget refusal inside one batch is the statement's error under every
+/// `ON ERROR` policy — never a reported row error that `BREAK`/`CONTINUE`
+/// run past. The mixed read/write body runs per row (ADR-0748), so one
+/// batch of more rows than the budget crosses it inside a single window
+/// (ADR-0845).
 #[test]
 fn on_error_policies_never_absorb_the_budget_refusal() {
-    for policy in ["FAIL", "BREAK", "CONTINUE"] {
+    for policy in ["BREAK", "CONTINUE", "FAIL"] {
         let mut g = Graph::default();
         g.set_nested_eval_budget(BOMB_BUDGET);
         let scratch = write_scratch(&g);
+        let rows = rows_past_the_budget(1);
         assert_nested_eval_budget_error(
-            &error_of(exec_write_unvalidated(
+            &error_of(exec_write(
                 &g,
                 &scratch,
                 &format!(
-                    "UNWIND range(1, {}) AS i \
-                     CALL (i) {{ CREATE (:T {{i: i}}) WITH i \
-                                 CALL (i) {{ RETURN i AS x }} RETURN x }} \
-                     IN TRANSACTIONS OF 1 ROW ON ERROR {policy} \
-                     RETURN count(*) AS c",
-                    rows_past_the_budget(1)
+                    "UNWIND range(1, {rows}) AS id \
+                     CALL (id) {{ CREATE (:Q {{i: id}}) MATCH (x:Q) DELETE x }} \
+                     IN TRANSACTIONS OF {rows} ROWS ON ERROR {policy} \
+                     RETURN count(*) AS c"
                 ),
             )),
             BOMB_BUDGET,
         );
     }
+}
+
+/// ADR-0845: a batched call inside an enclosing body (a `WHEN` arm of a
+/// per-row `CALL`) opens its window on the enclosing count, so its
+/// batches never erase the passes the outer loop already spent: the
+/// outer rows' own ticks plus one batch's stay bounded together.
+#[test]
+fn a_batch_window_never_erases_an_enclosing_count() {
+    let mut g = Graph::default();
+    g.set_nested_eval_budget(BOMB_BUDGET);
+    let scratch = write_scratch(&g);
+    let outer = rows_past_the_budget(1);
+    assert_nested_eval_budget_error(
+        &error_of(exec_write_unvalidated(
+            &g,
+            &scratch,
+            &format!(
+                "UNWIND range(1, {outer}) AS i CALL (i) {{ WHEN true THEN {{ \
+                 UNWIND [1] AS j CALL (j) {{ CREATE (:Z {{j: j}}) }} \
+                 IN TRANSACTIONS OF 1 ROW }} }} RETURN count(*) AS c"
+            ),
+        )),
+        BOMB_BUDGET,
+    );
 }

@@ -231,3 +231,7 @@ million-row bulk loads spend a million legitimate linear passes, and the
 no-knob remedy this ADR recorded is the ADR that raised it. The
 compile-side twin (`MAX_CLONED_NODES`, ADR-0382) keeps its 100 000 — the
 two axes carry different cost models and no longer share a number.
+
+[ADR-0845](./0845-nested-eval-budget-per-transaction-batch.md) makes each
+`CALL … IN TRANSACTIONS` batch its own budget window and keeps a budget
+refusal out of the `ON ERROR` row-error path (2026-12-09).
