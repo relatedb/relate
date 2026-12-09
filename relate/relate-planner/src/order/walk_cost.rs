@@ -132,9 +132,9 @@ fn scale_degree(rows: u128, hop: Hop<'_>, stats: &dyn PatternStats, hop_rows: Ho
 /// across a chain's hops) so the upper bound never under-approximates via
 /// per-type mean sums. A hop leaving the walk's seed on the rel's start side
 /// only: in-degree and undirected shapes have no histogram to ride and keep
-/// the input row count, as does a stats source with no histogram. `pub` for
-/// the executor kernels' gate, the one consumer — the planner's own
-/// orientation costs keep [`apply_degree`].
+/// the input row count, as does a stats source with no histogram. Used by
+/// `relate-executor`'s kernel cost gate and the planner's
+/// `per_row_expand_cost` cross-clause cost.
 pub fn apply_hop_bound(
     rows: u128,
     start: &NodePattern,
