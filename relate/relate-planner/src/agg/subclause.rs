@@ -12,10 +12,11 @@ use relate_core::{Error, Result};
 use relate_ir::{is_agg_call, is_agg_expr, Expr, OrderItem, Projection};
 
 use super::{
-    collect_non_agg_leaves, collect_row_scope_leaves, grouping_keys, leaf_allowed_as_group,
-    leaf_root_name, projection_aggregates, Imports,
+    collect_non_agg_leaves, collect_row_scope_leaves, contains_subquery_expression, grouping_keys,
+    leaf_allowed_as_group, leaf_root_name, projection_aggregates, Imports,
 };
 use crate::binding::Env;
+use crate::expr_check::ExprCtx;
 
 /// One clause's aggregating-projection facts, built once at the clause
 /// boundary and threaded through the subclause checks: the projection's
@@ -37,6 +38,9 @@ pub(crate) struct SubclauseScope<'a> {
     group_keys: Vec<&'a Expr>,
     /// The projection's output names, derived once.
     names: Vec<String>,
+    /// Whether the projection drops incoming names from its row: it
+    /// aggregates and has no `*` item, decided once.
+    drops_row: bool,
 }
 
 impl<'a> SubclauseScope<'a> {
@@ -47,14 +51,16 @@ impl<'a> SubclauseScope<'a> {
         imports: &'a Imports,
         outer_names: &'a Env,
     ) -> Self {
+        let aggregating = projection_aggregates(items, group_by, distinct);
         Self {
             items,
             group_by,
             imports,
             outer_names,
-            aggregating: projection_aggregates(items, group_by, distinct),
+            aggregating,
             group_keys: grouping_keys(items, group_by),
             names: output_names(items),
+            drops_row: aggregating && !items.iter().any(|i| matches!(i.expr, Expr::Star)),
         }
     }
 
@@ -109,6 +115,79 @@ impl<'a> SubclauseScope<'a> {
         }
         self.check_subclause_expr(expr, "ORDER BY")?;
         check_projected()
+    }
+
+    /// The incoming names an aggregating projection drops from its row:
+    /// neither a projected output name, a bare-variable grouping key, nor
+    /// a per-row constant (an import or a VALUE constant — the clause's
+    /// own `imports`). Empty for a non-aggregating or a `*` projection,
+    /// whose subclauses read the full incoming scope. A subquery-expression
+    /// body in this clause's ORDER BY / WHERE re-evaluates over the
+    /// projected row, so these names are free for its own pattern to
+    /// declare.
+    ///
+    /// Under grouping (an aggregate item or a `GROUP BY`), a bare-variable
+    /// grouping key stays bound whatever its alias (`a AS x`, or `GROUP BY
+    /// a`): the same rule [`leaf_allowed_in_subclause`] applies to the
+    /// subclause's own leaves (`WHERE a.p > 0`), and the grouped row still
+    /// carries the key, so a body's `(a)` correlates on it and a group
+    /// variable `a` there is refused. A plain `DISTINCT a AS x` row carries
+    /// only `x`, so `a` is dropped.
+    fn row_dropped(&self) -> Vec<String> {
+        if !self.drops_row {
+            return Vec::new();
+        }
+        self.outer_names
+            .keys()
+            // an import stays in the order env as a per-row constant, so it
+            // is never dropped
+            .filter(|name| {
+                !self.names.contains(name)
+                    && !self.imports.contains(*name)
+                    && !self.is_bare_variable_key(name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn is_bare_variable_key(&self, name: &str) -> bool {
+        let groups =
+            self.group_by.is_some() || self.items.iter().any(|item| is_agg_expr(&item.expr));
+        groups
+            && self
+                .group_keys
+                .iter()
+                .any(|key| matches!(key, Expr::Variable(v) if *v == *name))
+    }
+
+    /// [`Self::row_dropped`] for one subclause expression `expr`. Under
+    /// implicit grouping, `expr` containing a grouping key that holds a
+    /// subquery expression reads that key's value, evaluated over the
+    /// incoming row (`WITH COUNT { RETURN a } > 0 AS b, sum(a.p) AS s
+    /// WHERE COUNT { RETURN a } > 0`), so such an `expr` drops nothing.
+    fn row_dropped_for(&self, expr: &Expr) -> Vec<String> {
+        if self.group_by.is_none()
+            && self
+                .group_keys
+                .iter()
+                .any(|key| contains_subquery_expression(key) && subexpr_contains(expr, key))
+        {
+            return Vec::new();
+        }
+        self.row_dropped()
+    }
+
+    /// Run `f` over `ctx` narrowed for the subclause expression `expr`
+    /// (an ORDER BY key, SKIP, LIMIT or WHERE): its subquery bodies import
+    /// no name [`Self::row_dropped_for`] drops.
+    pub(crate) fn with_subclause_ctx<R>(
+        &self,
+        ctx: ExprCtx<'_>,
+        expr: &Expr,
+        f: impl FnOnce(ExprCtx<'_>) -> R,
+    ) -> R {
+        let row_dropped = self.row_dropped_for(expr);
+        f(ctx.with_row_dropped(&row_dropped))
     }
 }
 

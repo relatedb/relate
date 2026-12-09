@@ -83,23 +83,89 @@ impl ExprPos {
 pub(crate) struct ExprCtx<'a> {
     pub(crate) env: &'a Env,
     pub(crate) value: &'a crate::validate::ValueFacts,
+    /// The names of `env` a subquery-expression body does not import:
+    /// empty except under an aggregating projection's ORDER BY / WHERE.
+    /// `env` there still carries the names the projection dropped (a
+    /// restated grouping key reads them), but a body re-evaluates over
+    /// the projected row, so its own pattern declares them afresh
+    /// ([`crate::agg::SubclauseScope::row_dropped`]).
+    row_dropped: &'a [String],
 }
 
 impl<'a> ExprCtx<'a> {
+    pub(crate) fn new(env: &'a Env, value: &'a crate::validate::ValueFacts) -> Self {
+        Self {
+            env,
+            value,
+            row_dropped: &[],
+        }
+    }
+
     pub(crate) fn with_env<'b>(&self, env: &'b Env) -> ExprCtx<'b>
     where
         'a: 'b,
     {
+        ExprCtx { env, ..*self }
+    }
+
+    /// This context with `row_dropped` as its [`Self::row_dropped`] names.
+    pub(crate) fn with_row_dropped<'b>(&self, row_dropped: &'b [String]) -> ExprCtx<'b>
+    where
+        'a: 'b,
+    {
         ExprCtx {
-            env,
-            value: self.value,
+            row_dropped,
+            ..*self
         }
+    }
+
+    /// Run `f` over this context extended with `locals` — a comprehension's,
+    /// quantifier's or reduce's variables, or a quantified pattern's
+    /// per-element names. The one local-scope extension: each local is
+    /// bound in the env, and shadows every outer fact about its name — it
+    /// is no VALUE constant, not star-excluded, and not dropped from the
+    /// row.
+    pub(crate) fn with_locals<R>(
+        &self,
+        locals: &[(&SmallName, Binding)],
+        f: impl FnOnce(ExprCtx<'_>) -> R,
+    ) -> R {
+        let mut env = self.env.clone();
+        let mut value = self.value.clone();
+        for (name, binding) in locals {
+            env.insert_name((*name).clone(), *binding);
+            name.with_str(|text| {
+                value.consts.remove(text);
+                value.star_excluded.remove(text);
+            });
+        }
+        let row_dropped: Vec<String> = self
+            .row_dropped
+            .iter()
+            .filter(|dropped| !locals.iter().any(|(name, _)| **name == *dropped.as_str()))
+            .cloned()
+            .collect();
+        f(ExprCtx {
+            env: &env,
+            value: &value,
+            row_dropped: &row_dropped,
+        })
     }
 
     /// The VALUE facts this context views, as the one owned value the
     /// subquery-expression body scopes are built from.
     pub(crate) fn value_facts(&self) -> crate::validate::ValueFacts {
         self.value.clone()
+    }
+
+    /// The env a subquery-expression body scope is built from: `env` less
+    /// [`Self::row_dropped`].
+    fn subquery_body_env(&self) -> Env {
+        let mut env = self.env.clone();
+        for name in self.row_dropped {
+            env.remove(name);
+        }
+        env
     }
 }
 
@@ -257,26 +323,6 @@ fn is_known_function(name: &str) -> bool {
     relate_front::is_known_function(name)
 }
 
-fn with_shadowed_locals<R>(
-    ctx: ExprCtx<'_>,
-    names: &[&SmallName],
-    f: impl FnOnce(ExprCtx<'_>) -> R,
-) -> R {
-    let mut inner_env = ctx.env.clone();
-    let mut inner_value = ctx.value.clone();
-    for name in names {
-        inner_env.insert_name((*name).clone(), Binding::Value);
-        name.with_str(|text| {
-            inner_value.consts.remove(text);
-            inner_value.star_excluded.remove(text);
-        });
-    }
-    f(ExprCtx {
-        env: &inner_env,
-        value: &inner_value,
-    })
-}
-
 /// The policy every subquery-expression body (`EXISTS { … }`, `COUNT { … }`,
 /// `COLLECT { … }`) must satisfy: resolve the enclosing scope as its imports,
 /// reject a NEXT-stage projection that shadows one, forbid `FINISH` and
@@ -376,7 +422,7 @@ fn check_expr_ctx(
             projection,
         } => {
             check_expr(ctx, is_write_procedure, list)?;
-            with_shadowed_locals(ctx, &[ident], |inner| {
+            ctx.with_locals(&[(ident, Binding::Value)], |inner| {
                 if let Some(p) = predicate {
                     check_pred(inner, is_write_procedure, p)?;
                 }
@@ -394,10 +440,10 @@ fn check_expr_ctx(
             check_expr(ctx, is_write_procedure, source)?;
             let mut locals = Vec::with_capacity(2);
             if let Some(k) = key_ident {
-                locals.push(k);
+                locals.push((k, Binding::Value));
             }
-            locals.push(value_ident);
-            with_shadowed_locals(ctx, &locals, |inner| {
+            locals.push((value_ident, Binding::Value));
+            ctx.with_locals(&locals, |inner| {
                 if let Some(p) = predicate {
                     check_pred(inner, is_write_procedure, p)?;
                 }
@@ -412,7 +458,7 @@ fn check_expr_ctx(
             ..
         } => {
             check_expr(ctx, is_write_procedure, list)?;
-            with_shadowed_locals(ctx, &[ident], |inner| {
+            ctx.with_locals(&[(ident, Binding::Value)], |inner| {
                 check_pred(inner, is_write_procedure, predicate)
             })?;
         }
@@ -425,9 +471,10 @@ fn check_expr_ctx(
         } => {
             check_expr(ctx, is_write_procedure, initial)?;
             check_expr(ctx, is_write_procedure, list)?;
-            with_shadowed_locals(ctx, &[accumulator, ident], |inner| {
-                check_expr(inner, is_write_procedure, expression)
-            })?;
+            ctx.with_locals(
+                &[(accumulator, Binding::Value), (ident, Binding::Value)],
+                |inner| check_expr(inner, is_write_procedure, expression),
+            )?;
         }
         Expr::AllReduce {
             accumulator,
@@ -439,10 +486,13 @@ fn check_expr_ctx(
         } => {
             check_expr(ctx, is_write_procedure, initial)?;
             check_expr(ctx, is_write_procedure, list)?;
-            with_shadowed_locals(ctx, &[accumulator, ident], |inner| {
-                check_expr(inner, is_write_procedure, expression)?;
-                check_pred(inner, is_write_procedure, predicate)
-            })?;
+            ctx.with_locals(
+                &[(accumulator, Binding::Value), (ident, Binding::Value)],
+                |inner| {
+                    check_expr(inner, is_write_procedure, expression)?;
+                    check_pred(inner, is_write_procedure, predicate)
+                },
+            )?;
         }
         Expr::PatternPred { path } => {
             if !pos.allows_pattern_pred() {
@@ -482,7 +532,7 @@ fn check_expr_ctx(
         }
         Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
             check_subquery_expression(
-                crate::validate::Scope::expression_body(ctx.env.clone(), ctx.value_facts()),
+                crate::validate::Scope::expression_body(ctx.subquery_body_env(), ctx.value_facts()),
                 is_write_procedure,
                 query,
             )?;
@@ -490,7 +540,7 @@ fn check_expr_ctx(
         Expr::CollectSubquery { query, path_shadow } => {
             let names = check_subquery_expression(
                 crate::validate::Scope::comprehension_body(
-                    ctx.env.clone(),
+                    ctx.subquery_body_env(),
                     ctx.value_facts(),
                     path_shadow.as_ref(),
                 ),
@@ -549,11 +599,18 @@ fn check_call(
             "NonConstantExpression: aggregations cannot contain rand()",
         ));
     }
+    // An aggregate's arguments read the incoming row, before the
+    // projection drops any name from it.
+    let arg_ctx = if is_agg_fn(&n) {
+        ctx.with_row_dropped(&[])
+    } else {
+        ctx
+    };
     for (index, a) in args.iter().enumerate() {
         if n == "property_exists" && index == 1 {
             continue;
         }
-        check_expr_ctx(ctx, is_write_procedure, a, arg_pos)?;
+        check_expr_ctx(arg_ctx, is_write_procedure, a, arg_pos)?;
     }
     Ok(())
 }
@@ -626,10 +683,10 @@ mod tests {
     fn ctx(env: &Env) -> ExprCtx<'_> {
         static EMPTY_VALUE: std::sync::OnceLock<crate::validate::ValueFacts> =
             std::sync::OnceLock::new();
-        ExprCtx {
+        ExprCtx::new(
             env,
-            value: EMPTY_VALUE.get_or_init(crate::validate::ValueFacts::default),
-        }
+            EMPTY_VALUE.get_or_init(crate::validate::ValueFacts::default),
+        )
     }
 
     #[test]

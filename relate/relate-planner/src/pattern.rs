@@ -108,11 +108,14 @@ fn check_rel_payload(
     }
     if let Some(predicate) = &rel.where_clause {
         if rel.quantified {
-            let mut local = ctx.env.clone();
-            if let Some(name) = &rel.variable {
-                local.insert_name(name.clone(), Binding::Rel);
-            }
-            check_pred(ctx.with_env(&local), is_write_procedure, predicate)?;
+            let local: Vec<(&SmallName, Binding)> = rel
+                .variable
+                .iter()
+                .map(|name| (name, Binding::Rel))
+                .collect();
+            ctx.with_locals(&local, |inner| {
+                check_pred(inner, is_write_procedure, predicate)
+            })?;
         } else {
             check_pred(ctx, is_write_procedure, predicate)?;
         }
@@ -132,15 +135,16 @@ fn check_quantified_group(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     qpp: &relate_ir::QuantifiedPathPattern,
 ) -> Result<()> {
-    let mut local_names: HashSet<SmallName> = HashSet::new();
+    // The group's element bindings, plus its subpath names (which bind no
+    // element): together the group-local names.
+    let mut local: Vec<(&SmallName, Binding)> = Vec::new();
+    let mut subpath_names: Vec<&SmallName> = Vec::new();
     let mut predicate_var_names: HashSet<String> = HashSet::new();
-    let mut local = ctx.env.clone();
     for inner in &qpp.elements {
         match inner {
             PatternElement::Node(node) => {
                 if let Some(name) = &node.variable {
-                    local_names.insert(name.clone());
-                    local.insert_name(name.clone(), Binding::Node);
+                    local.push((name, Binding::Node));
                 }
                 if let Some(predicate) = &node.where_clause {
                     expr_vars(predicate, &mut predicate_var_names);
@@ -148,8 +152,7 @@ fn check_quantified_group(
             }
             PatternElement::Relationship(rel) => {
                 if let Some(name) = &rel.variable {
-                    local_names.insert(name.clone());
-                    local.insert_name(name.clone(), Binding::Rel);
+                    local.push((name, Binding::Rel));
                 }
                 if let Some(predicate) = &rel.where_clause {
                     expr_vars(predicate, &mut predicate_var_names);
@@ -157,13 +160,13 @@ fn check_quantified_group(
             }
             PatternElement::Quantified(nested) => {
                 if let Some(name) = &nested.subpath_variable {
-                    local_names.insert(name.clone());
+                    subpath_names.push(name);
                 }
             }
         }
     }
     if let Some(name) = &qpp.subpath_variable {
-        local_names.insert(name.clone());
+        subpath_names.push(name);
     }
     if let Some(predicate) = &qpp.where_clause {
         expr_vars(predicate, &mut predicate_var_names);
@@ -176,20 +179,22 @@ fn check_quantified_group(
         .iter()
         .map(|name| SmallName::from_name(name.as_str()))
         .collect();
-    if predicate_vars
-        .iter()
-        .any(|name| !local_names.contains(name) && ctx.env.get_name(name) == Some(&Binding::Group))
-    {
+    if predicate_vars.iter().any(|name| {
+        let is_local =
+            local.iter().any(|(bound, _)| *bound == name) || subpath_names.contains(&name);
+        !is_local && ctx.env.get_name(name) == Some(&Binding::Group)
+    }) {
         return Err(Error::syntax(
             "NonLocalGroupVariableReference: quantified predicates cannot reference another group variable",
         ));
     }
-    let local_ctx = ctx.with_env(&local);
-    check_gpm_element_exprs(local_ctx, is_write_procedure, &qpp.elements)?;
-    if let Some(predicate) = &qpp.where_clause {
-        check_pred(local_ctx, is_write_procedure, predicate)?;
-    }
-    Ok(())
+    ctx.with_locals(&local, |local_ctx| {
+        check_gpm_element_exprs(local_ctx, is_write_procedure, &qpp.elements)?;
+        if let Some(predicate) = &qpp.where_clause {
+            check_pred(local_ctx, is_write_procedure, predicate)?;
+        }
+        Ok(())
+    })
 }
 
 /// The per-group env recursion — one element list's payloads through

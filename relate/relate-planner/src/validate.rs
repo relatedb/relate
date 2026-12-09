@@ -250,10 +250,7 @@ impl Scope {
     }
 
     pub(crate) fn expr_ctx(&self) -> ExprCtx<'_> {
-        ExprCtx {
-            env: &self.env,
-            value: &self.value,
-        }
+        ExprCtx::new(&self.env, &self.value)
     }
 }
 

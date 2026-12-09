@@ -367,16 +367,72 @@ fn check_order_skip_limit(
 ) -> Result<()> {
     for o in order {
         subclauses.check_order_key(&o.expr, || {
-            check_expr(order_ctx, is_write_procedure, &o.expr)
+            subclauses.with_subclause_ctx(order_ctx, &o.expr, |ctx| {
+                check_expr(ctx, is_write_procedure, &o.expr)
+            })
         })?;
     }
-    if let Some(s) = skip {
-        check_expr(order_ctx, is_write_procedure, s)?;
-        check_nonneg_int_arg(s)?;
+    for bound in [skip, limit].into_iter().flatten() {
+        subclauses.with_subclause_ctx(order_ctx, bound, |ctx| {
+            check_expr(ctx, is_write_procedure, bound)
+        })?;
+        check_nonneg_int_arg(bound)?;
     }
-    if let Some(l) = limit {
-        check_expr(order_ctx, is_write_procedure, l)?;
-        check_nonneg_int_arg(l)?;
+    Ok(())
+}
+
+/// The subclauses a `WITH` or `RETURN` projection carries after its items,
+/// plus the two facts the clause derived for them: its `projected` names
+/// and the per-row-constant set its aggregating `keys` read (a `WITH`'s
+/// demoted set — a declared import the projection drops loses its
+/// standing; a `RETURN`'s own undemoted set).
+struct ProjectionTail<'a> {
+    order: &'a [OrderItem],
+    skip: Option<&'a Expr>,
+    limit: Option<&'a Expr>,
+    where_clause: Option<&'a Expr>,
+    projected: &'a Env,
+    keys: &'a crate::agg::Imports,
+}
+
+/// A projection's ORDER BY / SKIP / LIMIT and (for `WITH`) WHERE, checked
+/// once for both clauses against the clause's `subclauses` facts. The
+/// subclauses read the incoming scope extended with the projected names;
+/// a subquery-expression body inside sees no name the projection dropped
+/// from its row ([`SubclauseScope::with_subclause_ctx`]).
+fn check_projection_tail(
+    scope: &Scope,
+    subclauses: &SubclauseScope<'_>,
+    tail: ProjectionTail<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+) -> Result<()> {
+    reject_order_by_agg(subclauses, tail.order, tail.keys)?;
+    if tail.order.is_empty()
+        && tail.skip.is_none()
+        && tail.limit.is_none()
+        && tail.where_clause.is_none()
+    {
+        return Ok(());
+    }
+    let mut order_env = scope.env.clone();
+    order_env.extend(
+        tail.projected
+            .iter()
+            .map(|(name, kind)| (name.clone(), *kind)),
+    );
+    let order_ctx = scope.expr_ctx().with_env(&order_env);
+    check_order_skip_limit(
+        tail.order,
+        tail.skip,
+        tail.limit,
+        order_ctx,
+        subclauses,
+        is_write_procedure,
+    )?;
+    if let Some(w) = tail.where_clause {
+        check_where_subclause(subclauses, tail.keys, w)?;
+        subclauses
+            .with_subclause_ctx(order_ctx, w, |ctx| check_pred(ctx, is_write_procedure, w))?;
     }
     Ok(())
 }
@@ -447,32 +503,29 @@ pub(super) fn check_with_clause(
         &scope.env,
         &scope.value,
     )?;
-    let mut order_env = scope.env.clone();
-    order_env.extend(projected.clone());
+    // The aggregating keys read the demoted set: a declared import this
+    // projection drops loses its per-row-constant standing, a VALUE
+    // constant never does.
+    let demoted = relaxed_imports(&effective, &scope.value.consts);
     // The non-aggregating subclauses read the clause's own per-row-constant
     // set: the whole declared import set plus the VALUE constants — the
     // projection's carrying decisions do not demote a constant.
     let carried = relaxed_imports(&scope.imports, &scope.value.consts);
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
-    // The aggregating keys read the demoted set: a declared import this
-    // projection drops loses its per-row-constant standing, a VALUE
-    // constant never does.
-    let demoted = relaxed_imports(&effective, &scope.value.consts);
-    reject_order_by_agg(&subclauses, order, &demoted)?;
-    let order_ctx = scope.expr_ctx().with_env(&order_env);
-    check_order_skip_limit(
-        order,
-        skip.as_ref(),
-        limit.as_ref(),
-        order_ctx,
+    check_projection_tail(
+        scope,
         &subclauses,
+        ProjectionTail {
+            order,
+            skip: skip.as_ref(),
+            limit: limit.as_ref(),
+            where_clause: where_clause.as_ref(),
+            projected: &projected,
+            keys: &demoted,
+        },
         is_write_procedure,
     )?;
-    if let Some(w) = where_clause {
-        check_where_subclause(&subclauses, &demoted, w)?;
-        check_pred(order_ctx, is_write_procedure, w)?;
-    }
     scope.advance_with_projection(projected, has_star);
 
     Ok(())
@@ -524,24 +577,31 @@ pub(super) fn check_return_clause(
         &scope.env,
         &scope.value,
     )?;
-    // A `RETURN`'s subclauses read the clause's own per-row-constant set,
-    // undemoted: the declared imports plus the VALUE constants.
+    // A `RETURN`'s subclauses and aggregating keys both read the clause's
+    // own per-row-constant set, undemoted: the declared imports plus the
+    // VALUE constants.
     let carried = relaxed_imports(&scope.imports, &scope.value.consts);
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
-    reject_order_by_agg(&subclauses, order, &carried)?;
-    if !order.is_empty() || skip.is_some() || limit.is_some() {
-        let mut order_env = scope.env.clone();
-        order_env.extend(projected_bindings(&scope.env, items));
-        check_order_skip_limit(
+    // Only an ORDER BY / SKIP / LIMIT reads the projected names.
+    let projected = if order.is_empty() && skip.is_none() && limit.is_none() {
+        Env::new()
+    } else {
+        projected_bindings(&scope.env, items)
+    };
+    check_projection_tail(
+        scope,
+        &subclauses,
+        ProjectionTail {
             order,
-            skip.as_ref(),
-            limit.as_ref(),
-            scope.expr_ctx().with_env(&order_env),
-            &subclauses,
-            is_write_procedure,
-        )?;
-    }
+            skip: skip.as_ref(),
+            limit: limit.as_ref(),
+            where_clause: None,
+            projected: &projected,
+            keys: &carried,
+        },
+        is_write_procedure,
+    )?;
 
     Ok(())
 }
