@@ -1,13 +1,13 @@
-//! A once-built lookup for `x IN <the same list>` over a long list (LABS-1478).
+//! A statement-scoped lookup for `x IN <the same list>` over a long list.
 //!
-//! `x IN $ids` used to scan the list with `cypher_eq` on every row. The list
-//! is the one value a statement binds, so the bound `Arc` is the same
-//! allocation on every row: this module remembers the last long list it saw
-//! (holding a `Weak`, so the address cannot be reused while the entry lives
-//! yet the client's list is freed with the statement) and, from the second
-//! sighting on, answers an exact `Int`-in-all-`Int` or `String`-in-all-`String`
-//! probe by binary search. A list past the caps below is never indexed, so
-//! the copy a thread keeps after the statement stays small.
+//! `x IN $ids` binds one `Arc<Vec<Value>>` per statement, so the bound `Arc`
+//! is the same allocation on every row. While a [`MembershipIndexGuard`] is
+//! active on this thread, this module remembers the last long list it saw
+//! (holding a `Weak`) and, from the second sighting on, answers an exact
+//! `Int`-in-all-`Int` or `String`-in-all-`String` probe by binary search,
+//! charging the table allocation speculatively through `WorkspaceCharge`.
+//! Dropping the guard clears the slot so nothing stays retained after the
+//! statement or worker finishes.
 //!
 //! Three-valued logic decides what is left to the scan. The index is built
 //! only for a list whose every member is an `Int` (or every member a
@@ -19,44 +19,88 @@
 //! construction.
 
 use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::mem::size_of;
 use std::sync::{Arc, Weak};
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::Value;
 
 use super::fold::membership;
 
-/// Lists shorter than this are scanned: the scan beats the bookkeeping.
 const MIN_INDEXED_LEN: usize = 9;
-/// Lists longer than this are scanned: the index copy a thread keeps after
-/// the statement is bounded by this and the string cap below.
-const MAX_INDEXED_LEN: usize = 65_536;
-/// Total string bytes past which a list is scanned, not indexed.
-const MAX_INDEXED_STRING_BYTES: usize = 1 << 20;
+/// Per-thread table byte ceiling when workspace token accounting is disabled
+/// (no active admission pool); accounted runs bound the table via
+/// [`WorkspaceCharge::try_retain_with`] instead.
+const MAX_UNACCOUNTED_INDEX_BYTES: u64 = 16 << 20;
 
 enum Index {
-    Ints(Vec<i64>),
-    /// The list's own string bytes, shared: each entry is a clone of the
-    /// `Arc<str>` the statement's list already holds, so the table pins
-    /// no new bytes.
-    Strings(Vec<Arc<str>>),
-    /// A list the index cannot answer exactly (null, float, mixed, other).
+    Ints {
+        table: Vec<i64>,
+        _charge: WorkspaceCharge,
+    },
+    /// Sorted clones of the list's own `Arc<str>` entries: each slot holds a
+    /// fat pointer (`size_of::<Arc<str>>()`) without duplicating string bytes.
+    Strings {
+        table: Vec<Arc<str>>,
+        _charge: WorkspaceCharge,
+    },
     Unindexable,
 }
 
 struct Slot {
     list: Weak<Vec<Value>>,
-    /// Built on the second sighting of the same allocation, so a fresh
-    /// literal list per row never pays for the build.
     index: Option<Index>,
 }
 
-thread_local! {
-    static LAST: RefCell<Option<Slot>> = const { RefCell::new(None) };
+struct Scope {
+    active: bool,
+    last: Option<Slot>,
 }
 
-/// The one collect-and-reject, sort, dedup pipeline both index arms share:
-/// the ordered, deduped table, or `None` when any member breaks the arm's
-/// type — so the two arms cannot drift apart in what a "table" is.
+thread_local! {
+    static SCOPE: RefCell<Scope> = const {
+        RefCell::new(Scope {
+            active: false,
+            last: None,
+        })
+    };
+}
+
+/// Statement/worker scope guard for the thread-local membership index.
+/// `!Send`: `Drop` restores and clears this thread's `SCOPE`, so the guard
+/// must drop on the thread that entered it.
+#[must_use = "bind the guard for the statement/worker scope; dropping it immediately clears and disables the membership index"]
+pub(crate) struct MembershipIndexGuard {
+    prev_active: bool,
+    _thread_affine: PhantomData<*const ()>,
+}
+
+impl MembershipIndexGuard {
+    pub(crate) fn enter() -> Self {
+        let prev_active = SCOPE.with(|cell| {
+            let mut scope = cell.borrow_mut();
+            let prev = scope.active;
+            scope.active = true;
+            prev
+        });
+        Self {
+            prev_active,
+            _thread_affine: PhantomData,
+        }
+    }
+}
+
+impl Drop for MembershipIndexGuard {
+    fn drop(&mut self) {
+        SCOPE.with(|cell| {
+            let mut scope = cell.borrow_mut();
+            scope.active = self.prev_active;
+            scope.last = None;
+        });
+    }
+}
+
 fn table<T: Ord>(items: impl Iterator<Item = Option<T>>) -> Option<Vec<T>> {
     let mut table: Vec<T> = items.collect::<Option<_>>()?;
     table.sort_unstable();
@@ -64,66 +108,79 @@ fn table<T: Ord>(items: impl Iterator<Item = Option<T>>) -> Option<Vec<T>> {
     Some(table)
 }
 
-fn build(list: &[Value]) -> Index {
-    // The constant-time length gate first: a list past it never pays the
-    // classification pass.
-    if list.len() > MAX_INDEXED_LEN {
-        return Index::Unindexable;
+fn admit_table_bytes(bytes: u64) -> Option<WorkspaceCharge> {
+    if !relate_core::tokens::workspace_accounting() && bytes > MAX_UNACCOUNTED_INDEX_BYTES {
+        return None;
     }
-    // The kind is classified once, from the first member; the single typed
-    // collect in each arm rejects a list whose later members disagree.
+    WorkspaceCharge::try_retain_with(|| bytes)
+}
+
+fn build_typed<T: Ord>(
+    list: &[Value],
+    extract: impl Fn(&Value) -> Option<T>,
+    wrap: impl FnOnce(Vec<T>, WorkspaceCharge) -> Index,
+) -> Index {
+    let Some(bytes) = u64::try_from(list.len())
+        .ok()
+        .and_then(|n| n.checked_mul(size_of::<T>() as u64))
+    else {
+        return Index::Unindexable;
+    };
+    let Some(charge) = admit_table_bytes(bytes) else {
+        return Index::Unindexable;
+    };
+    let Some(table) = table(list.iter().map(extract)) else {
+        return Index::Unindexable;
+    };
+    wrap(table, charge)
+}
+
+fn build(list: &[Value]) -> Index {
     match list.first() {
-        Some(Value::Int(_)) => table(list.iter().map(|v| match v {
-            Value::Int(i) => Some(*i),
-            _ => None,
-        }))
-        .map(Index::Ints)
-        .unwrap_or(Index::Unindexable),
-        Some(Value::String(_)) => {
-            // One typed pass owns both the table and its byte budget: the
-            // budget sums the strings the pass proved are there, never a
-            // fabricated zero for a member it would reject.
-            let Some(strings) = table(list.iter().map(|v| match v {
+        Some(Value::Int(_)) => build_typed(
+            list,
+            |v| match v {
+                Value::Int(i) => Some(*i),
+                _ => None,
+            },
+            |table, _charge| Index::Ints { table, _charge },
+        ),
+        Some(Value::String(_)) => build_typed(
+            list,
+            |v| match v {
                 Value::String(s) => Some(Arc::clone(s)),
                 _ => None,
-            })) else {
-                return Index::Unindexable;
-            };
-            let string_bytes: usize = strings.iter().map(|s| s.len()).sum();
-            if string_bytes > MAX_INDEXED_STRING_BYTES {
-                return Index::Unindexable;
-            }
-            Index::Strings(strings)
-        }
-        // An empty list, or a first member that is neither an `Int` nor a
-        // `String`: there is no one-typed table to binary-search.
+            },
+            |table, _charge| Index::Strings { table, _charge },
+        ),
         _ => Index::Unindexable,
     }
 }
 
-/// The one production membership entry over a list's shared allocation,
-/// published at the `eval` tier (the bare [`membership`] reference scan
-/// stays private to this module pair — production never calls it
-/// directly): the index's
-/// exact answer when it has one, the linear scan otherwise. `IN`
-/// (`expr::in_op`) and the `coll.has*Of` family (`collection.rs`) both route
-/// through here, so the index-or-scan decision lives beside the index it
-/// decides on — never re-spelled at an operator site.
+/// Sole production entry for `x IN list`: uses the statement-scoped binary
+/// search index when built, otherwise falls back to [`membership`]. Callers
+/// outside this module must not invoke [`membership`] directly.
 pub(crate) fn member_of(x: &Value, list: &Arc<Vec<Value>>) -> Value {
     indexed_membership(x, list).map_or_else(|| membership(x, list), Value::Bool)
 }
 
-/// The exact answer for a same-typed probe, or `None` when the scan decides.
 fn indexed_membership(x: &Value, list: &Arc<Vec<Value>>) -> Option<bool> {
     if list.len() < MIN_INDEXED_LEN || !matches!(x, Value::Int(_) | Value::String(_)) {
         return None;
     }
-    LAST.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let seen = match slot.as_mut() {
-            Some(s) if s.list.as_ptr() == Arc::as_ptr(list) => s,
+    SCOPE.with(|cell| {
+        let mut scope = cell.borrow_mut();
+        if !scope.active {
+            return None;
+        }
+        let seen = match scope.last.as_mut() {
+            // `slot.list` (`Weak`) keeps the `ArcInner` allocation address
+            // pinned until the slot is replaced, so pointer equality against
+            // a live `&Arc` proves the same allocation without atomic refcount
+            // traffic on the hot per-row probe path.
+            Some(slot) if std::ptr::eq(slot.list.as_ptr(), Arc::as_ptr(list)) => slot,
             _ => {
-                *slot = Some(Slot {
+                scope.last = Some(Slot {
                     list: Arc::downgrade(list),
                     index: None,
                 });
@@ -131,9 +188,9 @@ fn indexed_membership(x: &Value, list: &Arc<Vec<Value>>) -> Option<bool> {
             }
         };
         match (x, seen.index.get_or_insert_with(|| build(list))) {
-            (Value::Int(i), Index::Ints(ints)) => Some(ints.binary_search(i).is_ok()),
-            (Value::String(s), Index::Strings(strings)) => {
-                Some(strings.binary_search_by(|m| (**m).cmp(&**s)).is_ok())
+            (Value::Int(i), Index::Ints { table, .. }) => Some(table.binary_search(i).is_ok()),
+            (Value::String(s), Index::Strings { table, .. }) => {
+                Some(table.binary_search_by(|m| (**m).cmp(&**s)).is_ok())
             }
             _ => None,
         }
@@ -183,6 +240,7 @@ mod tests {
 
     #[test]
     fn matches_the_scan_over_adversarial_lists() {
+        let _guard = MembershipIndexGuard::enter();
         let strings = |xs: &[&str]| {
             Arc::new(
                 xs.iter()
@@ -196,7 +254,6 @@ mod tests {
             ints(&[9, 5, 5, 1, 0, -3, 7, 7, 2, 4, 6, i64::MAX]),
             strings(&["a", "b", "a", "c", "d", "e", "f", "g", "h", "i", ""]),
         ];
-        // null, float, NaN and mixed members force the scan.
         let mut with_null = (0..12).map(Value::Int).collect::<Vec<_>>();
         with_null.push(Value::Null);
         lists.push(Arc::new(with_null));
@@ -218,17 +275,13 @@ mod tests {
 
     #[test]
     fn builds_only_on_the_second_sighting_of_one_allocation() {
+        let _guard = MembershipIndexGuard::enter();
         let list = ints(&(0..20).collect::<Vec<_>>());
         assert_eq!(indexed_membership(&Value::Int(3), &list), None);
         assert_eq!(indexed_membership(&Value::Int(3), &list), Some(true));
         assert_eq!(indexed_membership(&Value::Int(99), &list), Some(false));
-        // An equal-content list in a fresh allocation is a new sighting.
         let other = ints(&(0..20).collect::<Vec<_>>());
         assert_eq!(indexed_membership(&Value::Int(3), &other), None);
-        // Two sightings index `other`; a null probe still never touches
-        // the slot (the probe-type gate returns before the sighting is
-        // recorded, so the scan decides it), while a same-typed probe
-        // answers from the index.
         assert_eq!(indexed_membership(&Value::Int(3), &other), Some(true));
         assert_eq!(indexed_membership(&Value::Null, &other), None);
         assert_eq!(indexed_membership(&Value::Int(99), &other), Some(false));
@@ -236,6 +289,7 @@ mod tests {
 
     #[test]
     fn short_lists_are_never_indexed() {
+        let _guard = MembershipIndexGuard::enter();
         let list = ints(&[1, 2, 3]);
         for _ in 0..3 {
             assert_eq!(indexed_membership(&Value::Int(1), &list), None);
@@ -243,32 +297,110 @@ mod tests {
     }
 
     #[test]
-    fn a_list_past_the_length_cap_is_never_indexed() {
-        // Both ceilings bound retention, not the answer, so the
-        // differential stays green whichever way they are set — pin each
-        // directly: one element past the cap never builds.
-        let list = ints(&(0..=(MAX_INDEXED_LEN as i64)).collect::<Vec<_>>());
-        for _ in 0..3 {
-            assert_eq!(indexed_membership(&Value::Int(1), &list), None);
-        }
-        agrees(&Value::Int(1), &list);
+    fn indexes_lists_past_former_length_and_string_byte_ceilings() {
+        let _guard = MembershipIndexGuard::enter();
+        let large_ints = ints(&(0..70_000_i64).collect::<Vec<_>>());
+        assert_eq!(indexed_membership(&Value::Int(65_536), &large_ints), None);
+        assert_eq!(
+            indexed_membership(&Value::Int(65_536), &large_ints),
+            Some(true)
+        );
+        assert_eq!(
+            indexed_membership(&Value::Int(70_000), &large_ints),
+            Some(false)
+        );
+
+        let large_strings: Arc<Vec<Value>> = Arc::new(
+            (0..53_000)
+                .map(|i| Value::String(format!("Item:{i:015}").into()))
+                .collect(),
+        );
+        let hit = Value::String("Item:000000000052999".into());
+        let miss = Value::String("Item:000000000099999".into());
+        assert_eq!(indexed_membership(&hit, &large_strings), None);
+        assert_eq!(indexed_membership(&hit, &large_strings), Some(true));
+        assert_eq!(indexed_membership(&miss, &large_strings), Some(false));
     }
 
     #[test]
-    fn a_string_table_past_the_byte_cap_is_never_indexed() {
-        // 16 distinct members, each a little past a sixteenth of the byte
-        // budget: the deduped table passes the cap while the list stays
-        // under the length cap.
-        let member = "x".repeat(MAX_INDEXED_STRING_BYTES / 8 + 1);
+    fn guard_drop_clears_slot_and_releases_pinned_strings() {
+        let first: Arc<str> = Arc::from("Item:0000000");
         let list: Arc<Vec<Value>> = Arc::new(
-            (0..16)
-                .map(|i| Value::String(format!("{i}{member}").into()))
+            std::iter::once(Value::String(Arc::clone(&first)))
+                .chain((1..20).map(|i| Value::String(format!("Item:{i:07}").into())))
                 .collect(),
         );
-        let probe = Value::String(format!("0{member}").into());
-        for _ in 0..3 {
+        let probe = Value::String(Arc::from("Item:0000000"));
+        assert_eq!(Arc::strong_count(&first), 2);
+        {
+            let _guard = MembershipIndexGuard::enter();
             assert_eq!(indexed_membership(&probe, &list), None);
+            assert_eq!(indexed_membership(&probe, &list), Some(true));
+            assert_eq!(Arc::strong_count(&first), 3);
         }
-        agrees(&probe, &list);
+        assert_eq!(Arc::strong_count(&first), 2);
+        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+    }
+
+    #[test]
+    fn unaccounted_path_caps_table_bytes() {
+        assert!(admit_table_bytes(MAX_UNACCOUNTED_INDEX_BYTES).is_some());
+        assert!(admit_table_bytes(MAX_UNACCOUNTED_INDEX_BYTES + 1).is_none());
+    }
+
+    #[test]
+    fn tight_workspace_pool_declines_without_sticky_error() {
+        let mut ledger = crate::test_support::capped_ledger(8192);
+        let _ledger = relate_core::tokens::LedgerGuard::install(&mut ledger);
+        let _guard = MembershipIndexGuard::enter();
+        let list = ints(&(0..10_000_i64).collect::<Vec<_>>());
+        for _ in 0..3 {
+            assert_eq!(indexed_membership(&Value::Int(42), &list), None);
+        }
+        assert_eq!(member_of(&Value::Int(42), &list), Value::Bool(true));
+        assert!(relate_core::tokens::poll().is_ok());
+    }
+
+    #[test]
+    fn outside_guard_never_retains_index() {
+        let list = ints(&(0..20).collect::<Vec<_>>());
+        for _ in 0..3 {
+            assert_eq!(indexed_membership(&Value::Int(3), &list), None);
+        }
+        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+        assert_eq!(member_of(&Value::Int(3), &list), Value::Bool(true));
+    }
+
+    #[test]
+    fn nested_guards_clear_on_inner_drop_and_keep_indexing_outer() {
+        let outer = ints(&(0..20).collect::<Vec<_>>());
+        let inner = ints(&(100..120).collect::<Vec<_>>());
+        {
+            let _outer_guard = MembershipIndexGuard::enter();
+            assert_eq!(indexed_membership(&Value::Int(1), &outer), None);
+            assert_eq!(indexed_membership(&Value::Int(1), &outer), Some(true));
+            {
+                let _inner_guard = MembershipIndexGuard::enter();
+                assert_eq!(indexed_membership(&Value::Int(101), &inner), None);
+                assert_eq!(indexed_membership(&Value::Int(101), &inner), Some(true));
+            }
+            assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+            assert_eq!(indexed_membership(&Value::Int(2), &outer), None);
+            assert_eq!(indexed_membership(&Value::Int(2), &outer), Some(true));
+        }
+        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+    }
+
+    #[test]
+    fn dead_weak_entry_misses_and_rebuilds_for_fresh_list() {
+        let _guard = MembershipIndexGuard::enter();
+        {
+            let first = ints(&(0..20).collect::<Vec<_>>());
+            assert_eq!(indexed_membership(&Value::Int(1), &first), None);
+            assert_eq!(indexed_membership(&Value::Int(1), &first), Some(true));
+        }
+        let fresh = ints(&(100..120).collect::<Vec<_>>());
+        assert_eq!(indexed_membership(&Value::Int(101), &fresh), None);
+        assert_eq!(indexed_membership(&Value::Int(101), &fresh), Some(true));
     }
 }

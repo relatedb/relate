@@ -324,6 +324,7 @@ impl BulkWrite {
         budget: u64,
         params: &BTreeMap<String, Value>,
     ) -> Result<bool> {
+        let _membership_index = crate::eval::MembershipIndexGuard::enter();
         let done = match &targets.0 {
             TargetsInner::Delete { detach, entities } => {
                 let detach = *detach;

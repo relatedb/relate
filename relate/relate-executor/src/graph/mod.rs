@@ -94,9 +94,11 @@ use pin::PIN_CLAIMING;
 use pin::{PIN_FREE, PIN_SLOTS};
 #[cfg(feature = "vortex-store")]
 pub use vortex_store::{attach_vortex_store, VortexStore};
+mod range_seek;
 mod rebuild;
 mod redo_preflight;
 mod rel_postings;
+pub(crate) use range_seek::{range_holds, EqualityValues, RangeSeek};
 mod restore;
 mod schema_api;
 mod services;
@@ -124,7 +126,7 @@ mod vector_dirty;
 use contains_memo::ContainsMemo;
 #[cfg(test)]
 pub(crate) use contains_memo::CONTAINS_SAMPLE_BOUND;
-pub(crate) use declared::{spatial_holds, trigram_count, Extremum, RangeSeek, SpatialSeek};
+pub(crate) use declared::{spatial_holds, trigram_count, Extremum, SpatialSeek};
 use declared::{GramIndex, PointIndex, RangeIndex};
 use fulltext_corpus_cache::FulltextWriteScope;
 use index::Indexes;

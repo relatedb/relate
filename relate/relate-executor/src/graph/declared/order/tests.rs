@@ -85,9 +85,10 @@ fn strict_temporal_seek_includes_the_key_tie_group() {
         scanned.contains(&11),
         "the bound's own key group is scanned too"
     );
+    let gt = crate::eval::ordering_operator(BinaryOp::Gt).unwrap();
     let kept: HashSet<NodeId> = [(10, plus_one.clone()), (11, zulu.clone())]
         .into_iter()
-        .filter(|(_, v)| cmp_holds(v, BinaryOp::Gt, &zulu))
+        .filter(|(_, v)| crate::graph::range_seek::cmp_holds(v, gt, &zulu))
         .map(|(id, _)| id)
         .collect();
     assert_eq!(kept, HashSet::from([10]));

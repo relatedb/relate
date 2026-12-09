@@ -419,16 +419,10 @@ impl Graph {
         &self,
         labels: &[String],
         key: &str,
-        values: &[Value],
+        values: &super::EqualityValues,
         ts: u64,
     ) -> Vec<NodeId> {
-        // A NaN has no property-index key and equals nothing, so it
-        // contributes no bucket (the doc's contract). Nothing addressable
-        // answers empty before the pair is built.
-        let keys: Vec<GroupKey> = values
-            .iter()
-            .filter_map(GroupKey::for_property_index)
-            .collect();
+        let keys: Vec<GroupKey> = values.posted_keys().collect();
         if keys.is_empty() {
             return Vec::new();
         }
@@ -441,9 +435,7 @@ impl Graph {
                 acc.extend(st.postings.ids(gk));
             }
         });
-        self.finish_ids(acc, labels, key, ts, |v| {
-            values.iter().any(|b| v.eq_non_null(b))
-        })
+        self.finish_ids(acc, labels, key, ts, |v| values.matches(v))
     }
 
     /// Candidate ids of a `(label, key)` pair: the label index (the

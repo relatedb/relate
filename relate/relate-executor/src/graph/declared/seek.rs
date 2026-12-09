@@ -1,18 +1,19 @@
 //! The declared indexes' seek family: the shared drain-scan-intersect-recheck
 //! driver ([`Graph::lookup_indexed`]), the text, range and spatial seeks over
-//! it, and the posting-length cardinalities the planner prices them with.
-//! The pair wiring (build, drain, drop) these read stays in the parent.
+//! it, the posting-length cardinalities the planner prices them with, and the
+//! streaming range-arm count. The pair wiring (build, drain, drop) these read
+//! stays in the parent.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::BinaryOp;
 
 use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
-use super::order::{self, RangeSeek, SpatialSeek};
+use super::order::{self, SpatialSeek};
 use super::{intersect_acc, point, text, DrainState};
+use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
 use crate::tiered_set::{id_word, TieredWordSet, WordHash};
 
@@ -86,27 +87,16 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         match seek {
-            // The two equality shapes differ only in their values
-            // slice; the one route decision ([`Self::eq_serve`]) holds
-            // the declared-then-postings precedence.
-            RangeSeek::Eq(v) => self.eq_serve(labels, key, std::slice::from_ref(v), ts),
-            RangeSeek::In(vs) => self.eq_serve(labels, key, vs, ts),
+            RangeSeek::Equals(values) => self.lookup_equality_seek(labels, key, values, ts),
             RangeSeek::Cmp { op, bound } => {
-                order::order_key(bound)?;
-                let op = *op;
+                let cmp = ComparisonSeek::new(*op, bound)?;
                 self.lookup_indexed(
                     &self.indexes.range_pairs,
                     labels,
                     key,
                     ts,
-                    // A stored temporal outside the order-key window is not
-                    // posted; the index cannot answer a comparison then.
-                    |st| {
-                        st.unbounded
-                            .is_empty()
-                            .then(|| order::range_ids(&st.order, op, bound))
-                    },
-                    |v| order::cmp_holds(v, op, bound),
+                    |st| cmp.ids(st),
+                    |v| cmp.holds(v),
                 )
             }
         }
@@ -123,25 +113,34 @@ impl Graph {
     /// build is paid at first serve) while a warm pair keeps the
     /// engine arm — its probe beats the side-file seek. A decline falls
     /// through to the arm.
-    fn eq_serve(
+    pub(crate) fn lookup_equality_seek(
         &self,
         labels: &[String],
         key: &str,
-        values: &[Value],
+        values: &EqualityValues,
         ts: u64,
     ) -> Option<Vec<NodeId>> {
-        match self.values_equality_route(labels, key, values) {
+        let slice = values.as_slice();
+        match self.values_equality_route(labels, key, slice) {
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
-            EqualityRoute::Postings => {
-                if !self.postings_pair_ready(labels, key) {
-                    if let Some(ids) = self.prop_store_equality(labels, key, values, ts, None) {
-                        return Some(ids);
-                    }
-                }
-                Some(self.equality_postings_values(labels, key, values, ts))
-            }
-            EqualityRoute::Scan => self.prop_store_equality(labels, key, values, ts, None),
+            EqualityRoute::Postings => Some(self.postings_equality_serve(labels, key, values, ts)),
+            EqualityRoute::Scan => self.prop_store_equality(labels, key, slice, ts, None),
         }
+    }
+
+    fn postings_equality_serve(
+        &self,
+        labels: &[String],
+        key: &str,
+        values: &EqualityValues,
+        ts: u64,
+    ) -> Vec<NodeId> {
+        if !self.postings_pair_ready(labels, key) {
+            if let Some(ids) = self.prop_store_equality(labels, key, values.as_slice(), ts, None) {
+                return ids;
+            }
+        }
+        self.equality_postings_values(labels, key, values, ts)
     }
 
     /// Upper bound on the ids [`Self::lookup_range_seek`] would collect from
@@ -155,19 +154,10 @@ impl Graph {
         seek: &RangeSeek,
     ) -> Option<usize> {
         match seek {
-            // The two equality shapes differ only in their values
-            // slice; the one route decision
-            // ([`Self::eq_cardinality`]) holds the declared-only rule.
-            RangeSeek::Eq(v) => self.eq_cardinality(labels, key, std::slice::from_ref(v)),
-            RangeSeek::In(vs) => self.eq_cardinality(labels, key, vs),
+            RangeSeek::Equals(values) => self.eq_cardinality(labels, key, values),
             RangeSeek::Cmp { op, bound } => {
-                order::order_key(bound)?;
-                let op = *op;
-                self.range_pair_cost(labels, key, |st| {
-                    st.unbounded
-                        .is_empty()
-                        .then(|| order::range_count(&st.order, op, bound))
-                })
+                let cmp = ComparisonSeek::new(*op, bound)?;
+                self.range_pair_cost(labels, key, |st| cmp.count(st))
             }
         }
     }
@@ -198,8 +188,13 @@ impl Graph {
     /// postings route has no count-without-build (ADR-0614 §6), so it
     /// answers `None` exactly as the scan route does and the caller
     /// keeps the eager probe.
-    fn eq_cardinality(&self, labels: &[String], key: &str, values: &[Value]) -> Option<usize> {
-        match self.values_equality_route(labels, key, values) {
+    fn eq_cardinality(
+        &self,
+        labels: &[String],
+        key: &str,
+        values: &EqualityValues,
+    ) -> Option<usize> {
+        match self.values_equality_route(labels, key, values.as_slice()) {
             EqualityRoute::Declared => self.range_values_cardinality(labels, key, values),
             EqualityRoute::Postings | EqualityRoute::Scan => None,
         }
@@ -217,14 +212,11 @@ impl Graph {
         &self,
         labels: &[String],
         key: &str,
-        values: &[Value],
+        values: &EqualityValues,
     ) -> Option<usize> {
         let mut total = 0usize;
         let mut served = false;
-        for value in values {
-            if GroupKey::for_property_index(value).is_none() {
-                continue;
-            }
+        for value in values.indexable_values() {
             let n =
                 self.range_pair_cost(labels, key, |st| Some(order::equality_count(st, value)))?;
             served = true;
@@ -237,15 +229,12 @@ impl Graph {
         &self,
         labels: &[String],
         key: &str,
-        values: &[Value],
+        values: &EqualityValues,
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         let (kid, lids) = self.indexed_labels(labels, key, &self.indexes.range_pairs)?;
         let mut matched = HashSet::new();
-        for v in values {
-            if GroupKey::for_property_index(v).is_none() {
-                continue;
-            }
+        for v in values.indexable_values() {
             let mut acc: Option<HashSet<NodeId>> = None;
             for lid in &lids {
                 let ids = self.range_equality_ids(*lid, kid, v)?;
@@ -255,9 +244,7 @@ impl Graph {
                 matched.extend(ids);
             }
         }
-        Some(self.finish_ids(matched, labels, key, ts, |v| {
-            values.iter().any(|b| v.eq_non_null(b))
-        }))
+        Some(self.finish_ids(matched, labels, key, ts, |v| values.matches(v)))
     }
 
     /// The capped form of the declared equality seek: the matches of
@@ -395,86 +382,165 @@ impl Graph {
         })
     }
 
-    /// Count distinct live nodes at `ts` matching at least one label conjunction
-    /// arm in `arms` whose `key` property satisfies `op bound`, streaming
-    /// directly over declared range index postings without materializing
-    /// candidate vectors or rows. Returns `Ok(None)` if any arm cannot be served
-    /// by a declared range index.
-    pub(crate) fn count_range_seek_arms(
+    /// Resolve the tightest comparison-serving indexed label per arm for
+    /// `key`'s comparison; arms carrying an uninterned label match no nodes and
+    /// are omitted, and `None` is returned if any remaining arm cannot be
+    /// served by a declared range index.
+    fn resolve_range_seek_arms(
         &self,
         arms: &[Vec<String>],
         key: &str,
-        op: BinaryOp,
-        bound: &Value,
-        ts: u64,
-        mut on_tick: impl FnMut() -> Result<()>,
-    ) -> Result<Option<usize>> {
-        if arms.is_empty() || order::order_key(bound).is_none() {
-            return Ok(None);
+        cmp: &ComparisonSeek<'_>,
+    ) -> Option<RangeArms> {
+        if arms.is_empty() {
+            return None;
         }
-        // Validate and choose the tightest indexed label per arm before reading
-        // any postings so an unindexed later arm declines cheaply.
+        let kid = self.interner.get_id(key)?;
         let mut resolved = Vec::with_capacity(arms.len());
         for labels in arms {
-            let Some((kid, lids)) = self.indexed_labels(labels, key, &self.indexes.range_pairs)
-            else {
-                return Ok(None);
-            };
             let Some(all_lids) = self.intern_labels(labels) else {
                 continue;
             };
             let mut best: Option<(usize, u32)> = None;
-            for lid in lids {
-                self.drain_pair(&self.indexes.range_pairs, lid, kid);
-                let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
-                    return Ok(None);
-                };
-                if !st.unbounded.is_empty() {
+            for &lid in &all_lids {
+                if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
                     continue;
                 }
-                let est = order::range_count(&st.order, op, bound);
+                self.drain_pair(&self.indexes.range_pairs, lid, kid);
+                let st = self.indexes.range_pairs.get(&(lid, kid))?;
+                let Some(est) = cmp.count(&st) else {
+                    continue;
+                };
                 if best.is_none_or(|(least, _)| est < least) {
                     best = Some((est, lid));
                 }
             }
-            let Some((_, best_lid)) = best else {
-                return Ok(None);
-            };
-            resolved.push((kid, best_lid, all_lids));
+            let (_, best_lid) = best?;
+            resolved.push(RangeArm {
+                best_lid,
+                labels: all_lids,
+            });
         }
+        Some(RangeArms {
+            kid,
+            arms: resolved,
+        })
+    }
 
+    /// Count distinct live nodes at `ts` matching at least one label conjunction
+    /// arm in `arms` whose `key` property satisfies a comparison `seek`,
+    /// streaming directly over declared range index postings without
+    /// materializing candidate vectors or rows. Returns `Ok(None)` if `seek` is
+    /// not a comparison or any arm cannot be served by a declared range index.
+    pub(crate) fn count_range_seek_arms(
+        &self,
+        arms: &[Vec<String>],
+        key: &str,
+        seek: &RangeSeek,
+        ts: u64,
+        on_tick: impl FnMut() -> Result<()>,
+    ) -> Result<Option<usize>> {
+        let Some(cmp) = ComparisonSeek::from_seek(seek) else {
+            return Ok(None);
+        };
+        let Some(resolved) = self.resolve_range_seek_arms(arms, key, &cmp) else {
+            return Ok(None);
+        };
         let mut examined = 0u64;
-        let result: Result<Option<usize>> = (|| {
-            let mut seen = TieredWordSet::new(WordHash::Id);
-            let mut matched = 0usize;
-            let pred = |v: &Value| order::cmp_holds(v, op, bound);
-            for (kid, best_lid, all_lids) in resolved {
-                let Some(st) = self.indexes.range_pairs.get(&(best_lid, kid)) else {
-                    return Ok(None);
-                };
-                if let ControlFlow::Break(e) = order::each_range_id(&st.order, op, bound, |id| {
-                    examined += 1;
-                    if let Err(e) = on_tick() {
-                        return ControlFlow::Break(e);
-                    }
-                    // Check label conjunction, snapshot visibility, and predicate before
-                    // recording `id` in `seen` so a multi-labeled node rejected by an
-                    // earlier arm is still counted if a later arm admits it.
-                    if self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
-                        match seen.insert(id_word(id), "count") {
-                            Ok(true) => matched += 1,
-                            Ok(false) => {}
-                            Err(e) => return ControlFlow::Break(e),
-                        }
-                    }
-                    ControlFlow::Continue(())
-                }) {
-                    return Err(e);
-                }
-            }
-            Ok(Some(matched))
-        })();
+        let result = self.stream_range_arms(resolved, &cmp, ts, &mut examined, on_tick);
         crate::ctx::count_node_reads(examined);
         result
     }
+
+    fn stream_range_arms(
+        &self,
+        RangeArms { kid, arms }: RangeArms,
+        cmp: &ComparisonSeek<'_>,
+        ts: u64,
+        examined: &mut u64,
+        mut on_tick: impl FnMut() -> Result<()>,
+    ) -> Result<Option<usize>> {
+        let mut seen = TieredWordSet::new(WordHash::Id);
+        let pred = |v: &Value| cmp.holds(v);
+        for arm in arms {
+            let Some(st) = self.indexes.range_pairs.get(&(arm.best_lid, kid)) else {
+                return Ok(None);
+            };
+            let Some(step) = cmp.each(&st, |id| {
+                *examined += 1;
+                on_tick()?;
+                if self.raw_node_matches(id, &arm.labels, kid, ts, &pred) {
+                    seen.insert(id_word(id), "count")?;
+                }
+                Ok(())
+            }) else {
+                return Ok(None);
+            };
+            step?;
+        }
+        Ok(Some(seen.len()))
+    }
+}
+
+/// Validated range-comparison seek view.
+///
+/// Constructed only via [`Self::new`] / [`Self::from_seek`], which guarantee
+/// `order::order_key(bound).is_some()`. Every per-pair read (`ids`, `count`,
+/// `each`) gates on `RangeIndex::serves_comparison()`, returning `None` when a
+/// pair carries unbounded temporal postings.
+struct ComparisonSeek<'a> {
+    op: crate::eval::OrderingOperator,
+    bin: BinaryOp,
+    bound: &'a Value,
+}
+
+impl<'a> ComparisonSeek<'a> {
+    fn new(op: crate::eval::OrderingOperator, bound: &'a Value) -> Option<Self> {
+        order::order_key(bound)?;
+        Some(Self {
+            op,
+            bin: op.binary_op(),
+            bound,
+        })
+    }
+
+    fn from_seek(seek: &'a RangeSeek) -> Option<Self> {
+        let RangeSeek::Cmp { op, bound } = seek else {
+            return None;
+        };
+        Self::new(*op, bound)
+    }
+
+    fn ids(&self, st: &order::RangeIndex) -> Option<HashSet<NodeId>> {
+        st.serves_comparison()
+            .then(|| order::range_ids(&st.order, self.bin, self.bound))
+    }
+
+    fn count(&self, st: &order::RangeIndex) -> Option<usize> {
+        st.serves_comparison()
+            .then(|| order::range_count(&st.order, self.bin, self.bound))
+    }
+
+    fn each(
+        &self,
+        st: &order::RangeIndex,
+        visit: impl FnMut(NodeId) -> Result<()>,
+    ) -> Option<Result<()>> {
+        st.serves_comparison()
+            .then(|| order::try_each_range_id(&st.order, self.bin, self.bound, visit))
+    }
+
+    fn holds(&self, v: &Value) -> bool {
+        cmp_holds(v, self.op, self.bound)
+    }
+}
+
+struct RangeArms {
+    kid: u32,
+    arms: Vec<RangeArm>,
+}
+
+struct RangeArm {
+    best_lid: u32,
+    labels: Vec<u32>,
 }

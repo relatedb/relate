@@ -22,10 +22,7 @@ fn range_index_orders_numbers() {
     let high = node(5);
     g.commit_write();
     let labels = vec!["N".into()];
-    let seek = RangeSeek::Cmp {
-        op: relate_ir::BinaryOp::Gt,
-        bound: Value::Int(1),
-    };
+    let seek = RangeSeek::cmp(relate_ir::BinaryOp::Gt, Value::Int(1)).unwrap();
     let seek_ids = || g.lookup_range_seek(&labels, "x", &seek, g.commit_ts());
     assert!(seek_ids().is_none());
     g.materialize_range_index("N", "x");
@@ -86,10 +83,7 @@ fn range_seek_scans_when_a_datetime_does_not_fit_the_order_key() {
         .lookup_range_seek(
             &["N".into()],
             "t",
-            &RangeSeek::Cmp {
-                op: relate_ir::BinaryOp::Gt,
-                bound: Value::Int(0),
-            },
+            &RangeSeek::cmp(relate_ir::BinaryOp::Gt, Value::Int(0)).unwrap(),
             g.commit_ts(),
         )
         .is_none());

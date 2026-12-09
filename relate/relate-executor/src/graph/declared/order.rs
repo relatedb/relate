@@ -9,7 +9,6 @@ use relate_core::{NodeId, Temporal, Value};
 use relate_ir::BinaryOp;
 use relate_model::canonical_key::f64_exact_i64;
 
-use crate::eval;
 use crate::group_key::GroupKey;
 
 use super::DrainState;
@@ -192,7 +191,14 @@ impl RangeIndex {
     /// order key is its own `=` identity and a walk of the map sees every
     /// node holding a value.
     pub(super) fn order_is_complete(&self) -> bool {
-        self.eq_only.is_empty() && self.unbounded.is_empty() && self.unposted.is_empty()
+        self.serves_comparison() && self.eq_only.is_empty() && self.unposted.is_empty()
+    }
+
+    /// Whether a comparison seek (`<`, `<=`, `>`, `>=`) can be served from the
+    /// order map: requires no unbounded temporal postings that sit outside the
+    /// order-key window.
+    pub(super) fn serves_comparison(&self) -> bool {
+        self.unbounded.is_empty()
     }
 
     /// Whether the first and last keys can answer a min/max read: every
@@ -289,14 +295,6 @@ impl RevKeys<OrderKey> {
             RevKeys::Many(keys) => keys.first(),
         }
     }
-}
-
-/// Ordered comparison, equality, or `IN` against one property.
-#[derive(Clone, Debug)]
-pub(crate) enum RangeSeek {
-    Cmp { op: BinaryOp, bound: Value },
-    Eq(Value),
-    In(Arc<Vec<Value>>),
 }
 
 /// Distance or bbox probe against one point property.
@@ -683,14 +681,26 @@ pub(super) fn range_ids(
 }
 
 /// Visit candidate ids in the range superset without allocating an intermediate
-/// collection; stops early when `visit` returns [`ControlFlow::Break`].
-pub(super) fn each_range_id<B>(
+/// collection; stops on the first `Err` from `visit`.
+///
+/// Precondition: the caller has already verified `order_key(bound).is_some()`
+/// (via `ComparisonSeek`), so `seek_ranges` never declines silently.
+pub(super) fn try_each_range_id(
     order: &BTreeMap<OrderKey, Postings>,
     op: BinaryOp,
     bound: &Value,
-    mut visit: impl FnMut(NodeId) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    scan::try_visit_range_postings(order, op, bound, |ids| ids.each(&mut visit))
+    mut visit: impl FnMut(NodeId) -> relate_core::Result<()>,
+) -> relate_core::Result<()> {
+    debug_assert!(order_key(bound).is_some());
+    match scan::try_visit_range_postings(order, op, bound, |ids| {
+        ids.each(|id| match visit(id) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(e) => ControlFlow::Break(e),
+        })
+    }) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(e) => Err(e),
+    }
 }
 
 /// Upper bound on [`range_ids`], summed from posting lengths. A node posted
@@ -717,20 +727,6 @@ pub(super) fn prefix_ids(order: &BTreeMap<OrderKey, Postings>, prefix: &str) -> 
     };
     collect_range(order, Bound::Included(start), end, &mut out);
     out
-}
-
-pub(super) fn cmp_holds(v: &Value, op: BinaryOp, bound: &Value) -> bool {
-    // The predicate side comes from the ordering-operator table the expression
-    // evaluator uses, and the value side from its `cmp_bool`, so an indexed
-    // range predicate can never answer differently from a residual one
-    // (`duration(...) <= duration(...)` holds without being orderable).
-    let Some(ordering) = eval::ordering_operator(op) else {
-        return false;
-    };
-    matches!(
-        eval::cmp_bool(v, bound, ordering.equality_allowed, ordering.pred),
-        Value::Bool(true)
-    )
 }
 
 #[cfg(test)]

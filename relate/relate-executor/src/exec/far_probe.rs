@@ -213,7 +213,7 @@ impl FarProbe {
                 Seek::Range(_, crate::graph::RangeSeek::Cmp { .. }) => {
                     FAR_RANGE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
                 }
-                Seek::Range(_, crate::graph::RangeSeek::Eq(_) | crate::graph::RangeSeek::In(_)) => {
+                Seek::Range(_, crate::graph::RangeSeek::Equals(_)) => {
                     FAR_EQUALITY_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
                 }
                 _ => {}
@@ -274,13 +274,7 @@ fn initial_probe(
 /// unlabelled node, or a count of zero — the count is a plan-time estimate
 /// (ADR-0218), never proof of emptiness, so it only ever prices the probe.
 fn equality_upper_bound(graph: &ExecGraph<'_>, labels: &[String], seek: &Seek) -> Option<usize> {
-    if !matches!(
-        seek,
-        Seek::Range(
-            _,
-            crate::graph::RangeSeek::Eq(_) | crate::graph::RangeSeek::In(_)
-        )
-    ) {
+    if !seek.is_range_equality() {
         return None;
     }
     labels
@@ -320,7 +314,7 @@ fn far_node_seeks(
             params,
         ) {
             for (key, value) in properties {
-                seeks.push(Seek::Range(key, crate::graph::RangeSeek::Eq(value)));
+                seeks.push(Seek::Range(key, crate::graph::RangeSeek::eq(value)));
             }
         }
     }

@@ -637,10 +637,7 @@ impl Graph {
         if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
             return None;
         }
-        let seek = RangeSeek::Cmp {
-            op,
-            bound: bound.clone(),
-        };
+        let seek = RangeSeek::cmp(op, bound.clone())?;
         self.range_seek_cardinality(&[label.to_string()], property, &seek)
             .map(|count| count as u64)
     }

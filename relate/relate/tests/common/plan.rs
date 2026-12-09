@@ -237,6 +237,20 @@ pub fn assert_one_operator(first: &mut Option<String>, node: &relate::PlanNode) 
     }
 }
 
+/// Collect every operator name in `root` in pre-order across its full depth.
+pub fn operators(root: &relate::PlanNode) -> Vec<&str> {
+    find_nodes_where(root, |_| true)
+        .into_iter()
+        .map(|node| node.operator.as_str())
+        .collect()
+}
+
+/// Assert two plan trees have identical operator sequences in pre-order across
+/// their full depth.
+pub fn assert_same_shape(a: &relate::PlanNode, b: &relate::PlanNode) {
+    assert_eq!(operators(a), operators(b));
+}
+
 /// The `vector_scan` group the `relate.plan/v1` document carries under a
 /// served operator's `actual`, at any depth.
 pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value {

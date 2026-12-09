@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Node, NodeId, Value};
 
-use crate::graph::{spatial_holds, Graph, RangeSeek, SpatialSeek};
+use crate::graph::{range_holds, spatial_holds, EqualityValues, Graph, RangeSeek, SpatialSeek};
 
 use super::{union_ids, ExecGraph, WriteScratch};
 
@@ -168,7 +168,7 @@ impl<'a> ExecGraph<'a> {
         self.merge_scratch_lookup(
             labels,
             key,
-            |v| Self::range_overlay_pred(v, seek),
+            |v| range_holds(v, seek),
             self.base
                 .lookup_range_seek(labels, key, seek, self.snapshot_ts()),
         )
@@ -179,26 +179,26 @@ impl<'a> ExecGraph<'a> {
     /// ([`Graph::lookup_equality_upto`] carries the contract). A view
     /// with write scratch answers in full: a truncated base subset could
     /// lose members to the scratch's deletions and read as complete
-    /// ([`Self::lookup_nodes_upto`]'s rule). `None`: the seek is not an
-    /// equality, or the equality route is the scan.
+    /// ([`Self::lookup_nodes_upto`]'s rule). `None`: the equality route
+    /// declined to scan, or a declared pair vanished mid-serve.
     pub(crate) fn lookup_point_upto(
         &self,
         labels: &[String],
         key: &str,
-        seek: &RangeSeek,
+        values: &EqualityValues,
         cap: usize,
     ) -> Option<Vec<NodeId>> {
         if self.scratch.is_some() {
-            return self.lookup_range(labels, key, seek);
+            return self.merge_scratch_lookup(
+                labels,
+                key,
+                |v| values.matches(v),
+                self.base
+                    .lookup_equality_seek(labels, key, values, self.snapshot_ts()),
+            );
         }
-        // A comparison window is no point seek: declined, as documented.
-        let values = match seek {
-            RangeSeek::Eq(v) => std::slice::from_ref(v),
-            RangeSeek::In(vs) => vs.as_slice(),
-            RangeSeek::Cmp { .. } => return None,
-        };
         self.base
-            .lookup_equality_upto(labels, key, values, self.snapshot_ts(), cap)
+            .lookup_equality_upto(labels, key, values.as_slice(), self.snapshot_ts(), cap)
     }
 
     /// Upper bound on [`Self::lookup_range`], counted from posting lengths.
@@ -218,22 +218,20 @@ impl<'a> ExecGraph<'a> {
         self.base.range_seek_cardinality(labels, key, seek)
     }
 
-    /// Count distinct visible nodes across `arms` whose `key` satisfies `op bound`,
-    /// declining (`Ok(None)`) whenever a write scratch overlay is active.
+    /// Count distinct visible nodes across `arms` whose `key` satisfies a
+    /// comparison `seek`, declining (`Ok(None)`) whenever the write overlay
+    /// changed node membership or `seek` is not a comparison.
     pub(crate) fn count_range_arms(
         &self,
         arms: &[Vec<String>],
         key: &str,
-        op: relate_ir::BinaryOp,
-        bound: &Value,
+        seek: &RangeSeek,
     ) -> relate_core::Result<Option<usize>> {
-        if self.has_write_overlay() {
+        if self.overlay_changes_node_membership() {
             return Ok(None);
         }
         self.base
-            .count_range_seek_arms(arms, key, op, bound, self.snapshot_ts(), || {
-                self.cancel_tick()
-            })
+            .count_range_seek_arms(arms, key, seek, self.snapshot_ts(), || self.cancel_tick())
     }
 
     pub(crate) fn lookup_spatial(
@@ -249,28 +247,6 @@ impl<'a> ExecGraph<'a> {
             self.base
                 .lookup_spatial_seek(labels, key, seek, self.snapshot_ts()),
         )
-    }
-
-    fn range_overlay_pred(v: &Value, seek: &RangeSeek) -> bool {
-        match seek {
-            RangeSeek::Eq(b) => v.eq_non_null(b),
-            RangeSeek::In(xs) => xs.iter().any(|b| v.eq_non_null(b)),
-            RangeSeek::Cmp { op, bound } => {
-                // Superset of the committed comparison. An incomparable value
-                // or an unexpected operator stays in the candidate set; the
-                // residual predicate in expand rechecks it.
-                let Some(ord) = v.compare(bound) else {
-                    return true;
-                };
-                match op {
-                    relate_ir::BinaryOp::Lt => ord.is_lt(),
-                    relate_ir::BinaryOp::Gt => ord.is_gt(),
-                    relate_ir::BinaryOp::Lte => ord.is_le(),
-                    relate_ir::BinaryOp::Gte => ord.is_ge(),
-                    _ => true,
-                }
-            }
-        }
     }
 
     fn merge_scratch_lookup(

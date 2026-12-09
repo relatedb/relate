@@ -66,7 +66,7 @@ pub(crate) use labels::{
     dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_label_list,
     resolve_write_labels, WriteLabelForm,
 };
-pub(crate) use membership_index::member_of;
+pub(crate) use membership_index::{member_of, MembershipIndexGuard};
 // The expression walkers live in `relate-ir` next to `Expr::children`
 // so planner and executor share one traversal.
 pub(crate) use relate_ir::{
@@ -76,7 +76,7 @@ pub(crate) use relate_ir::{
 
 pub(crate) use expr::{
     binary, binary_pure, cmp_bool, eval_case_with, in_op, in_rhs, is_membership_scalar,
-    ordering_operator, unary, OrderingSide,
+    ordering_operator, unary, OrderingOperator, OrderingSide,
 };
 use expr::{case_operand_value, eval_binary, eval_case, prop, slice, subscript};
 /// Whether every variable `expr` reads is in `allowed`.

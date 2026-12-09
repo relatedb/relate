@@ -519,27 +519,27 @@ fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(Qu
 
 /// The statement-entry prelude's one product: the statement's single root
 /// seed row, its write-attempt fact ([`plan_mutates_store`], walked before
-/// any rows flow), the [`QueryCtx`] its clauses run under, and the clock
-/// guard that pins the statement's clock. The guard's contract — it must
-/// outlive the run — is a field of this value, so an entry that keeps the
-/// entry alive for the run keeps the clock pinned; no caller has to remember
-/// a tuple slot.
+/// any rows flow), the [`QueryCtx`] its clauses run under, and the statement
+/// scope guards (clock and membership-index scope) that must outlive the run.
 struct StatementEntry<'q> {
     root: Row,
     attempted: bool,
     ctx: QueryCtx<'q>,
     /// Pins the statement's clock; never read, dropped with the entry.
     _clock: QueryClockGuard,
+    /// Scopes the thread-local membership index; cleared when the entry drops.
+    _membership_index: crate::eval::MembershipIndexGuard,
 }
 
 /// The prelude every statement entry runs, in one place: the one
 /// statement-entry operation ([`ExecGraph::begin_statement`]) with the single
-/// root row it mints, the cancellation check, the statement clock, and the
-/// entry facts. Both entries pass the same [`ExecRequest`] bundle, so the
-/// request's own fields are the one source of the plan, the query text, the
-/// principal and the batch-commit sink — and the clock is the graph's own
-/// ([`ExecGraph::transaction_clock`], `None` on a read view, its transaction
-/// clock on a write view), never a parameter beside the same fact.
+/// root row it mints, the cancellation check, the statement clock, the
+/// membership-index scope, and the entry facts. Both entries pass the same
+/// [`ExecRequest`] bundle, so the request's own fields are the one source of
+/// the plan, the query text, the principal and the batch-commit sink — and
+/// the clock is the graph's own ([`ExecGraph::transaction_clock`], `None` on
+/// a read view, its transaction clock on a write view), never a parameter
+/// beside the same fact.
 fn begin_statement_entry<'q>(
     graph: &ExecGraph<'_>,
     request: &'q ExecRequest<'q>,
@@ -547,6 +547,7 @@ fn begin_statement_entry<'q>(
     let root = graph.begin_statement(request.plan);
     graph.check_cancelled()?;
     let clock = QueryClockGuard::within(graph.transaction_clock());
+    let membership_index = crate::eval::MembershipIndexGuard::enter();
     let attempted = plan_mutates_store(request.plan);
     let ctx = QueryCtx::new(request.query_text)
         .with_principal(request.principal)
@@ -556,6 +557,7 @@ fn begin_statement_entry<'q>(
         attempted,
         ctx,
         _clock: clock,
+        _membership_index: membership_index,
     })
 }
 

@@ -66,16 +66,18 @@ impl Seek {
         (!self.indexed() || label_seekable) && !self.crossover_declines(graph, labels)
     }
 
+    /// Whether this seek is a property equality or membership lookup (`=` / `IN`).
+    pub(crate) fn is_range_equality(&self) -> bool {
+        matches!(self, Seek::Range(_, RangeSeek::Equals(_)))
+    }
+
     /// Whether this seek is a point lookup — `id(n) = …`, `n IN [nodes…]`,
     /// or a property `=` / `IN` — as opposed to a comparison window, a text
     /// scan or a spatial region. A point lookup's answer is bounded by the
     /// matches it names, so a caller that sizes a candidate list from it
     /// (the shortest route's endpoint seek) never materializes a window.
     pub(crate) fn is_point(&self) -> bool {
-        matches!(
-            self,
-            Seek::Ids(_) | Seek::Range(_, RangeSeek::Eq(_) | RangeSeek::In(_))
-        )
+        matches!(self, Seek::Ids(_)) || self.is_range_equality()
     }
 
     /// Served by a declared index over the pattern labels. `Ids` is
@@ -113,8 +115,10 @@ impl Seek {
                 graph.lookup_string_contains(labels, key, n)?
             }
             Seek::Text(key, StringSeek::Prefix(n)) => graph.lookup_string_prefix(labels, key, n)?,
-            Seek::Range(key, seek) => match cap {
-                Some(cap) if self.is_point() => graph.lookup_point_upto(labels, key, seek, cap)?,
+            Seek::Range(key, seek) => match (seek, cap) {
+                (RangeSeek::Equals(values), Some(cap)) => {
+                    graph.lookup_point_upto(labels, key, values, cap)?
+                }
                 _ => graph.lookup_range(labels, key, seek)?,
             },
             Seek::Spatial(key, seek) => graph.lookup_spatial(labels, key, seek)?,
@@ -146,13 +150,13 @@ impl Seek {
         graph: &ExecGraph<'_>,
         arms: &[Vec<String>],
     ) -> relate_core::Result<Option<usize>> {
-        let Seek::Range(key, RangeSeek::Cmp { op, bound }) = self else {
+        let Seek::Range(key, seek @ RangeSeek::Cmp { .. }) = self else {
             return Ok(None);
         };
-        if !arms.iter().any(|arm| self.servable(graph, arm, true)) {
+        if !arms.iter().any(|arm| !self.crossover_declines(graph, arm)) {
             return Ok(None);
         }
-        graph.count_range_arms(arms, key, *op, bound)
+        graph.count_range_arms(arms, key, seek)
     }
 
     /// Returns the arm's scan population (`Some(scan_rows)`) when ADR-0493's
@@ -351,12 +355,16 @@ fn range_seek_expr(
         return None;
     };
     let (key, bound_expr, op) = orient(|e| prop_key(e, var), left, right, *op)?;
-    if !matches!(
-        op,
-        BinaryOp::Eq | BinaryOp::In | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Lte | BinaryOp::Gte
-    ) {
-        return None;
+    enum RangeOp {
+        Eq,
+        In,
+        Cmp(crate::eval::OrderingOperator),
     }
+    let range_op = match op {
+        BinaryOp::Eq => RangeOp::Eq,
+        BinaryOp::In => RangeOp::In,
+        other => RangeOp::Cmp(crate::eval::ordering_operator(other)?),
+    };
     // The bound side is served only through the readiness proof
     // (`crate::eval::bound_ready`). Null never satisfies an equality, `IN`,
     // or comparison predicate, so a null bound answers an exact empty id
@@ -366,18 +374,15 @@ fn range_seek_expr(
     if bound.is_null() {
         return Some(Seek::Ids(Vec::new()));
     }
-    match op {
-        BinaryOp::Eq => Some(Seek::Range(key, RangeSeek::Eq(bound))),
-        BinaryOp::In => {
+    match range_op {
+        RangeOp::Eq => Some(Seek::Range(key, RangeSeek::eq(bound))),
+        RangeOp::In => {
             let Value::List(xs) = bound else {
                 return None;
             };
-            Some(Seek::Range(key, RangeSeek::In(xs)))
+            Some(Seek::Range(key, RangeSeek::in_list(xs)))
         }
-        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Lte | BinaryOp::Gte => {
-            Some(Seek::Range(key, RangeSeek::Cmp { op, bound }))
-        }
-        _ => None,
+        RangeOp::Cmp(ordering) => Some(Seek::Range(key, RangeSeek::from_ordering(ordering, bound))),
     }
 }
 

@@ -564,6 +564,7 @@ where
                         relate_core::tokens::with_worker_ledger(ledger_ref, || {
                             let mut abort_guard = AbortOnDrop::new(abort);
                             let _nest = native::WorkerNestGuard::enter();
+                            let _membership_index = crate::eval::MembershipIndexGuard::enter();
                             let profile = native::WorkerProfileGuard::enter(flags);
                             let worker_graph = shared.materialize();
                             let worker_ctx = carried.over_graph(&worker_graph);

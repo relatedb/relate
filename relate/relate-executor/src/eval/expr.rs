@@ -257,7 +257,7 @@ fn binary_inner(
 
 /// The side a comparison operator orders its operands on — the direction
 /// the expression evaluator and the index range seek both read.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrderingSide {
     Greater,
     Less,
@@ -273,6 +273,7 @@ impl OrderingSide {
 /// One ordering operator: the direction it orders on, whether an
 /// incomparable-but-equal pair satisfies it (the `<=`/`>=` disjunct
 /// `a = b`), and the predicate over `Value::compare` that pair determines.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct OrderingOperator {
     pub(crate) side: OrderingSide,
     pub(crate) equality_allowed: bool,
@@ -294,6 +295,15 @@ impl OrderingOperator {
             side,
             equality_allowed,
             pred,
+        }
+    }
+
+    pub(crate) const fn binary_op(self) -> BinaryOp {
+        match (self.side, self.equality_allowed) {
+            (OrderingSide::Less, false) => BinaryOp::Lt,
+            (OrderingSide::Less, true) => BinaryOp::Lte,
+            (OrderingSide::Greater, false) => BinaryOp::Gt,
+            (OrderingSide::Greater, true) => BinaryOp::Gte,
         }
     }
 }

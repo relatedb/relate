@@ -147,6 +147,7 @@ mod markdown_vault_unbootstrapped_readonly;
 mod match_mode_bindings;
 mod match_shape_validation;
 mod match_strategy_explain;
+mod membership_index_large_list;
 mod merge_on_action_clauses;
 mod misc_tail_forms;
 mod namespace;

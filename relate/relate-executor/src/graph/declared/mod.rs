@@ -21,7 +21,7 @@ mod text;
 
 pub(super) use order::RangeIndex;
 pub(in crate::graph) use order::{order_key, OrderKey};
-pub(crate) use order::{Extremum, RangeSeek, SpatialSeek};
+pub(crate) use order::{Extremum, SpatialSeek};
 pub(crate) use point::spatial_holds;
 pub(super) use point::PointIndex;
 /// Profile-only: the bench harness drives the point backend directly
@@ -482,22 +482,19 @@ mod tests {
         g.commit_write();
         let after = g.commit_ts();
 
-        let op = relate_ir::BinaryOp::Gt;
+        let op = crate::eval::ordering_operator(relate_ir::BinaryOp::Gt).unwrap();
         let bound = Value::Int(1);
-        let seek = RangeSeek::Cmp {
-            op,
-            bound: bound.clone(),
-        };
+        let seek = RangeSeek::from_ordering(op, bound.clone());
         let labels = vec!["N".to_string(), "M".to_string()];
         let eager = |ts: u64| {
             let mut ids: Vec<_> = [kept, dead, unlabeled, failing]
                 .into_iter()
                 .filter(|id| {
                     g.node_at(*id, ts).is_some_and(|n| {
-                        Graph::node_matches(&n, &labels, &BTreeMap::new())
+                        Graph::node_carries_labels(&n, &labels)
                             && n.properties
                                 .get("x")
-                                .is_some_and(|v| order::cmp_holds(v, op, &bound))
+                                .is_some_and(|v| super::range_seek::cmp_holds(v, op, &bound))
                     })
                 })
                 .collect();
