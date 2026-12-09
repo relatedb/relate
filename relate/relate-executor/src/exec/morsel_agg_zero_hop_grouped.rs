@@ -18,9 +18,7 @@ use indexmap::IndexMap;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{
-    classify_aggregate, var_prop_named, AggregateKind, Expr, NodePattern, PathPattern,
-};
+use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, PathPattern};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
@@ -35,9 +33,8 @@ use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, Folded
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::AggAccum;
 use super::morsel_agg_zero_hop::{
-    optional_pattern_binding, select_surviving_nodes, try_compile_zero_hop_target,
+    optional_pattern_binding, try_compile_zero_hop_target, ZeroHopFilter,
 };
-use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
 
@@ -332,26 +329,14 @@ fn slot_for_row<'t>(
 fn eval_grouped_batch(
     ctx: ExecCtx<'_>,
     batch: &[NodeId],
-    np: &NodePattern,
     var_name: Option<&str>,
-    entering: &Row,
-    conjuncts: &[Expr],
-    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
+    filter: &mut ZeroHopFilter<'_>,
     keys: &[ZeroHopOperand<'_>],
     aggs: &[ZeroHopAgg<'_>],
     scratch: &mut WorkerScratch,
     table: &mut PartialTable,
 ) -> Result<ControlFlow<()>> {
-    let n = select_surviving_nodes(
-        ctx,
-        batch,
-        np,
-        var_name,
-        entering,
-        conjuncts,
-        compiled_filter,
-        &mut scratch.surviving,
-    )?;
+    let n = filter.select_into(ctx, batch, &mut scratch.surviving)?;
     if n == 0 {
         return Ok(ControlFlow::Continue(()));
     }
@@ -520,15 +505,19 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         |worker_ctx, source| {
             let mut local = PartialTable::new(worker_ctx.graph, has_keys, &aggs)?;
             let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-            let mut filter = PreparedNodeFilter::optional(worker_ctx, compiled_target.as_ref())?;
+            let mut filter = ZeroHopFilter::prepare(
+                worker_ctx,
+                compiled_target.as_ref(),
+                np,
+                var_name.as_deref(),
+                entering,
+                conjuncts,
+            )?;
             source.for_each_batch(worker_ctx.graph, |batch| {
                 eval_grouped_batch(
                     worker_ctx,
                     batch,
-                    np,
                     var_name.as_deref(),
-                    entering,
-                    conjuncts,
                     &mut filter,
                     &keys,
                     &aggs,
@@ -544,15 +533,19 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     } else {
         let mut serial = PartialTable::new(graph, has_keys, &aggs)?;
         let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-        let mut filter = PreparedNodeFilter::optional(exec_ctx, compiled_target.as_ref())?;
+        let mut filter = ZeroHopFilter::prepare(
+            exec_ctx,
+            compiled_target.as_ref(),
+            np,
+            var_name.as_deref(),
+            entering,
+            conjuncts,
+        )?;
         stream.for_each_batch(graph, BATCH_ROWS, |batch| {
             eval_grouped_batch(
                 exec_ctx,
                 batch,
-                np,
                 var_name.as_deref(),
-                entering,
-                conjuncts,
                 &mut filter,
                 &keys,
                 &aggs,

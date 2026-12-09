@@ -36,10 +36,8 @@ use crate::row::Row;
 use super::agg_fold::{FoldOutput, FoldedReturn};
 use super::count_stats::{exact_stats_count, population_count_probe};
 use super::morsel_agg_zero_hop::{
-    finish_zero_hop_count, optional_pattern_binding, select_surviving_nodes,
-    try_compile_zero_hop_target,
+    finish_zero_hop_count, optional_pattern_binding, try_compile_zero_hop_target, ZeroHopFilter,
 };
-use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel_budget;
 use super::shortcut_common::{is_node_count, node_population, Pop};
 
@@ -292,20 +290,18 @@ fn for_each_side_batch(
         return Ok(());
     }
     let compiled_target = try_compile_zero_hop_target(side.np, &side.conjs, side.var, entering);
-    let mut compiled_filter = PreparedNodeFilter::optional(ctx, compiled_target.as_ref())?;
     let var_name = side.var.map(|v| v.to_string());
+    let mut filter = ZeroHopFilter::prepare(
+        ctx,
+        compiled_target.as_ref(),
+        side.np,
+        var_name.as_deref(),
+        entering,
+        &side.conjs,
+    )?;
     let mut surviving = Vec::with_capacity(BATCH_ROWS);
     stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
-        let count = select_surviving_nodes(
-            ctx,
-            batch,
-            side.np,
-            var_name.as_deref(),
-            entering,
-            &side.conjs,
-            &mut compiled_filter,
-            &mut surviving,
-        )?;
+        let count = filter.select_into(ctx, batch, &mut surviving)?;
         if count > 0 {
             on_batch(&surviving)?;
         }

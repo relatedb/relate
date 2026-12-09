@@ -34,7 +34,6 @@ use relate_ir::{Clause, Direction, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::SelectionMask;
 use crate::exec::agg_fold::{finish_folded_rows, fold_return, FoldOutput, FoldedReturn};
 use crate::exec::kernels::program::{compile_node_in_scope, labels_servable};
 use crate::exec::match_folds::FoldCtx;
@@ -215,12 +214,7 @@ fn admits_single(
     filter: &mut PreparedNodeFilter<'_>,
     node: NodeId,
 ) -> Result<bool> {
-    if filter.bytecode.is_none() {
-        return Ok(filter.labels.admits(ctx.graph, node));
-    }
-    let mut mask = SelectionMask::all_set(1);
-    filter.filter_batch(ctx, &[node], &mut mask)?;
-    Ok(mask.is_set(0))
+    filter.admits(ctx, node)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -336,7 +330,7 @@ fn count_seed_directed_trails(
         return Ok(Some(counts));
     }
 
-    let unfiltered_target = end_filter.labels.is_empty() && end_filter.bytecode.is_none();
+    let unfiltered_target = end_filter.is_unfiltered();
     let mut raw_hop3: u128 = 0;
     for (&v2, &c2) in w2.iter() {
         graph.cancel_tick()?;

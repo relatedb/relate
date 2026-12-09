@@ -513,7 +513,7 @@ fn eval_hop_exists(
     mask: &mut SelectionMask,
 ) -> Result<()> {
     let graph = ctx.graph;
-    let unfiltered_target = target_filter.labels.is_empty() && target_filter.bytecode.is_none();
+    let unfiltered_target = target_filter.is_unfiltered();
     for (i, &a) in col_a.iter().enumerate() {
         if !mask.is_set(i) {
             continue;
