@@ -363,6 +363,58 @@ fn an_empty_unquoted_field_is_null_and_a_quoted_one_is_empty() {
     );
 }
 
+/// A record ends at `\r\n`, `\n` or a lone `\r` outside quotes — one break
+/// each — so a classic-Mac file loads one row per record, `WITH HEADERS`
+/// and `linenumber()` agree, and a `\r` inside quotes stays field data.
+#[test]
+fn a_lone_cr_ends_a_record_and_crlf_is_one_break() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("cr_only.csv"), "id,name\r1,a\r2,b").unwrap();
+    fs::write(dir.path().join("mixed.csv"), "id,name\r\n1,a\n2,b\r3,c\r\n").unwrap();
+    fs::write(dir.path().join("quoted.csv"), "id,name\r1,\"x\ry\"\r2,b").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+
+    assert_eq!(
+        csv(&db, "cr_only.csv").unwrap(),
+        vec![
+            vec![strings(&["id", "name"])],
+            vec![strings(&["1", "a"])],
+            vec![strings(&["2", "b"])]
+        ]
+    );
+    assert_eq!(
+        csv(&db, "mixed.csv").unwrap(),
+        vec![
+            vec![strings(&["id", "name"])],
+            vec![strings(&["1", "a"])],
+            vec![strings(&["2", "b"])],
+            vec![strings(&["3", "c"])],
+        ]
+    );
+    assert_eq!(
+        csv(&db, "quoted.csv").unwrap(),
+        vec![
+            vec![strings(&["id", "name"])],
+            vec![strings(&["1", "x\ry"])],
+            vec![strings(&["2", "b"])]
+        ]
+    );
+
+    let mut conn = db.connect().unwrap();
+    let rows = common::rows::rows(
+        &mut conn,
+        "LOAD CSV WITH HEADERS FROM 'cr_only.csv' AS r \
+         RETURN r.id, r.name, linenumber() ORDER BY linenumber()",
+    );
+    assert_eq!(
+        rows,
+        vec![
+            vec![string("1"), string("a"), Value::Int(2)],
+            vec![string("2"), string("b"), Value::Int(3)],
+        ]
+    );
+}
+
 /// A quoted field that is still open when the source ends fails the
 /// statement with Neo4j's wording and the opening quote's position — for a
 /// read and, atomically, for a write — instead of folding the rest of the

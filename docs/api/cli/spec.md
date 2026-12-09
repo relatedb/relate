@@ -3016,6 +3016,12 @@ dropped before the first record is read, so a header or first field never
 carries `\u{FEFF}`; only that one leading mark goes — a second one, or one
 anywhere else, is data.
 
+A record ends at a `\r\n`, a `\n` or a lone `\r` outside quotes — each one
+break, so a CRLF pair never yields an empty record and a CR-only file (`id,name\r1,a`)
+loads one row per record; the final record needs no break. A `\r` inside a
+quoted field is field data. With `FIELDTERMINATOR '\r'` a lone `\r` ends a
+field and only `\n` or `\r\n` ends a record.
+
 Fields follow RFC 4180 double-quoting: a field wrapped in `"` may contain the
 delimiter and newlines (a quoted record can span physical lines, and `""`
 inside a quoted field is one `"`), for the header row and data rows alike,

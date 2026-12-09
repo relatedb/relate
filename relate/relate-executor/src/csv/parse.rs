@@ -82,19 +82,6 @@ pub(crate) struct RecordCursor<S> {
     pos: usize,
 }
 
-/// The end of the record that breaks at `break_at`, with a `\r`
-/// immediately before the break stripped — `str::lines` parity, the one
-/// spelling of the record-break rule's `\r` handling. `floor` is the
-/// record's start: a break at the very start has no preceding byte to
-/// strip.
-fn cr_stripped_end(text: &str, break_at: usize, floor: usize) -> usize {
-    if break_at > floor && text.as_bytes()[break_at - 1] == b'\r' {
-        break_at - 1
-    } else {
-        break_at
-    }
-}
-
 impl<S: AsRef<str>> RecordCursor<S> {
     pub(crate) fn new(text: S) -> Self {
         Self { text, pos: 0 }
@@ -141,62 +128,37 @@ impl<S: AsRef<str>> RecordCursor<S> {
 
     /// The next record's `(start, end, next_pos)` byte range from `pos` —
     /// the one scan [`Self::next_record`] and [`Self::remaining_records`]
-    /// both drive, so the record-breaking policy lives once.
+    /// both drive, so the record-breaking policy lives once. A record ends
+    /// at a `\r\n`, a `\n` or a lone `\r` outside quotes, each one break.
+    /// A `\n` field terminator would make every line break a field end,
+    /// collapsing the whole text into one record, so the terminator never
+    /// doubles as the record break: [`scan_record`] still ends a record at
+    /// the line's end and each record's cells then split on the terminator
+    /// (the one-row-per-line, single-cell behavior). A `\r` terminator is
+    /// a field end, never a break.
     fn next_range(text: &str, pos: usize, delim: char) -> Result<Option<(usize, usize, usize)>> {
         if pos >= text.len() {
             return Ok(None);
         }
-        // A `\n` field terminator would make every line break a field end,
-        // collapsing the whole text into one record — the terminator must
-        // not double as the record break. Split records on `\n`
-        // unconditionally; each record's cells then split on the terminator
-        // (a `\n` terminator yields the pre-quote one-row-per-line,
-        // single-cell behavior). `str::lines` semantics exactly: a `\r` is
-        // stripped only when it precedes the `\n` — a lone trailing `\r` is
-        // data, unlike the general path's final-record strip below. A line is
-        // its own record here, so a quote cannot carry past it; a line whose
-        // quoted field never closes is refused like the general path's.
-        if delim == '\n' {
-            let (end, next) = match text[pos..].find('\n') {
-                Some(i) => {
-                    let break_at = pos + i;
-                    (cr_stripped_end(text, break_at, pos), break_at + 1)
-                }
-                None => (text.len(), text.len()),
-            };
-            if let RecordScan::Open(offset) = scan_record(&text[pos..end], delim) {
-                return Err(missing_end_quote(text, pos + offset));
-            }
-            return Ok(Some((pos, end, next)));
-        }
         match scan_record(&text[pos..], delim) {
             // A record break outside quotes ends the record.
-            RecordScan::Break(offset) => {
-                let i = pos + offset;
-                return Ok(Some((pos, cr_stripped_end(text, i, pos), i + 1)));
-            }
-            // A quoted field still open at the end of the text is malformed
-            // input, not a final record: reading on to the end would have
-            // folded every following line into one field.
-            RecordScan::Open(offset) => return Err(missing_end_quote(text, pos + offset)),
-            RecordScan::Closed => {}
+            RecordScan::Break { end, next } => Ok(Some((pos, pos + end, pos + next))),
+            // A quoted field still open at the end of the text (or of the
+            // line, with a `\n` terminator) is malformed input, not a final
+            // record: reading on would have folded every following line
+            // into one field.
+            RecordScan::Open(offset) => Err(missing_end_quote(text, pos + offset)),
+            // The final record without a line ending still counts.
+            RecordScan::Closed => Ok(Some((pos, text.len(), text.len()))),
         }
-        // The final record without a line ending still counts, and its
-        // trailing `\r` is stripped exactly like a broken record's —
-        // `str::lines` parity (a CRLF file missing its final `\n` must
-        // not load a `\r`-suffixed last cell).
-        Ok(Some((
-            pos,
-            cr_stripped_end(text, text.len(), pos),
-            text.len(),
-        )))
     }
 }
 
 /// What one scan of `text` under the [`QuoteScan`] rule found.
 enum RecordScan {
-    /// A record break outside quotes, at this byte offset.
-    Break(usize),
+    /// A record break outside quotes: the record ends at byte offset `end`
+    /// and the next one starts at `next` (a `\r\n` pair is one break).
+    Break { end: usize, next: usize },
     /// The text ended with a quoted field still open; it opened at this
     /// byte offset.
     Open(usize),
@@ -204,22 +166,48 @@ enum RecordScan {
     Closed,
 }
 
+/// The width of the record break `c` starts, or `None` when `c` is not one:
+/// `\n` and a lone `\r` are one byte, a `\r\n` pair is one break of two. A
+/// lone `\r` field terminator is a field end, never a break, but a `\r\n`
+/// pair still is.
+fn break_width(c: char, next: Option<char>, delim: char) -> Option<usize> {
+    match (c, next) {
+        ('\n', _) => Some(1),
+        ('\r', Some('\n')) => Some(2),
+        ('\r', _) if delim != '\r' => Some(1),
+        _ => None,
+    }
+}
+
 /// The one record scan: walk `text` under the [`QuoteScan`] rule to the
-/// first record break outside quotes, or to its end, remembering where the
-/// quoted field now open began. Both record-break paths of
-/// [`RecordCursor::next_range`] — the general one over the rest of the
-/// source and the `'\n'` terminator's one line — read it, so the quote
-/// rule and the open-field fact live once.
+/// first record break outside quotes ([`break_width`]), or to its end,
+/// remembering where the quoted field now open began. With a `'\n'`
+/// terminator a line is its own record, so a `\n` also ends the scan inside
+/// an open quote, which cannot carry past the line.
+/// [`RecordCursor::next_range`] reads it, so the quote rule and the
+/// open-field fact live once.
 fn scan_record(text: &str, delim: char) -> RecordScan {
     let mut scan = QuoteScan::default();
     let mut quote_open: Option<usize> = None;
     let mut iter = text.char_indices().peekable();
     while let Some((i, c)) = iter.next() {
-        match scan.advance(c, iter.peek().is_some_and(|&(_, next)| next == '"'), delim) {
+        let next = iter.peek().map(|&(_, next)| next);
+        if let Some(width) = break_width(c, next, delim) {
+            match quote_open {
+                None => {
+                    return RecordScan::Break {
+                        end: i,
+                        next: i + width,
+                    }
+                }
+                Some(open) if c == '\n' && delim == '\n' => return RecordScan::Open(open),
+                Some(_) => {}
+            }
+        }
+        match scan.advance(c, next == Some('"'), delim) {
             QuoteEvent::EscapedQuote => {
                 iter.next();
             }
-            QuoteEvent::Data('\n') if quote_open.is_none() => return RecordScan::Break(i),
             QuoteEvent::EnterQuotes => quote_open = Some(i),
             QuoteEvent::ExitQuotes => quote_open = None,
             QuoteEvent::Data(_) | QuoteEvent::FieldEnd => {}
@@ -371,6 +359,36 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_cr_ends_a_record_and_crlf_is_one_break() {
+        assert_eq!(split("id,name\r1,a\r2,b", ','), ["id,name", "1,a", "2,b"]);
+        assert_eq!(split("a\r\nb\nc\rd\r\n", ','), ["a", "b", "c", "d"]);
+        assert_eq!(split("a\r\rb", ','), ["a", "", "b"]);
+        assert_eq!(split("a\r\n\r\nb", ','), ["a", "", "b"]);
+        assert_eq!(split("a,b\r", ','), ["a,b"]);
+    }
+
+    #[test]
+    fn a_cr_inside_quotes_is_field_data() {
+        let records = split("a,\"x\ry\"\rb,\"p\r\nq\"", ',');
+        assert_eq!(records, ["a,\"x\ry\"", "b,\"p\r\nq\""]);
+    }
+
+    #[test]
+    fn a_cr_terminator_splits_fields_never_records() {
+        assert_eq!(split("a\rb\nc\rd", '\r'), ["a\rb", "c\rd"]);
+        assert_eq!(split("a\rb\r\nc\r", '\r'), ["a\rb", "c\r"]);
+        assert_eq!(
+            split_csv_line("a\rb", '\r'),
+            [Some("a".into()), Some("b".into())]
+        );
+    }
+
+    #[test]
+    fn a_newline_terminator_still_breaks_on_a_lone_cr() {
+        assert_eq!(split("1\r2\r\n3\n4", '\n'), ["1", "2", "3", "4"]);
+    }
+
+    #[test]
     fn newline_field_terminator_keeps_one_row_per_line() {
         let rs = split("1\n2\n3", '\n');
         assert_eq!(rs, ["1", "2", "3"]);
@@ -469,10 +487,7 @@ mod tests {
 
     /// The cursor's counted remainder always equals what walking it yields
     /// — the charge fact the streaming feed reads must not drift from the
-    /// records the feed generates. The `\r` asymmetry is pinned here too:
-    /// a lone trailing `\r` is stripped by the general path's final record
-    /// and kept as data by the `\n`-terminator path's `str::lines`
-    /// semantics.
+    /// records the feed generates.
     #[test]
     fn the_cursor_counts_what_it_yields() {
         let cases: &[(&str, char)] = &[
@@ -483,6 +498,10 @@ mod tests {
             ("say \"hi\",1\nnext,2\n", ','),
             ("a\r", ','),
             ("a\r", '\n'),
+            ("id,name\r1,a\r2,b", ','),
+            ("a\r\rb\r\n", ','),
+            ("1\r2\r\n3", '\n'),
+            ("a\rb\nc", '\r'),
             ("\r", ','),
             ("\n", '\n'),
             ("", ','),
