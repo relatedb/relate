@@ -23,7 +23,8 @@ use crate::store::RelTypes;
 use super::kernels::matcher::{self, Chain, Hop};
 use super::kernels::program::{labels_servable, NodeTarget, Prog};
 use super::kernels::scan_segment;
-use super::morsel_pipeline::{MorselChunk, MorselSink, PreparedNodeFilter};
+use super::morsel_node_filter::PreparedNodeFilter;
+use super::morsel_pipeline::{MorselChunk, MorselSink};
 use super::pushdown::Residual;
 use super::WalkTallies;
 

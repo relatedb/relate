@@ -37,7 +37,7 @@ use super::morsel_agg_types::AggAccum;
 use super::morsel_agg_zero_hop::{
     optional_pattern_binding, select_surviving_nodes, try_compile_zero_hop_target,
 };
-use super::morsel_pipeline::PreparedNodeFilter;
+use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
 

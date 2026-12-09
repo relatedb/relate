@@ -117,6 +117,7 @@ mod morsel_agg_zero_hop;
 mod morsel_agg_zero_hop_cartesian;
 mod morsel_agg_zero_hop_grouped;
 pub(crate) mod morsel_cross_filter;
+pub(crate) mod morsel_node_filter;
 pub(crate) mod morsel_pipeline;
 mod morsel_pipeline_count;
 mod morsel_two_hop_intersect;

@@ -14,9 +14,8 @@ use crate::exec::kernels::count_entry::CountEntry;
 use crate::exec::kernels::count_fold_tail;
 use crate::exec::kernels::matcher::{Chain, Hop};
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::morsel_pipeline::{
-    MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter, SinkMode,
-};
+use crate::exec::morsel_node_filter::PreparedNodeFilter;
+use crate::exec::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, SinkMode};
 use crate::exec::parallel;
 use crate::exec::parallel_budget::{self, PipelineEnds};
 use crate::exec::WalkTallies;

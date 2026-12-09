@@ -23,7 +23,7 @@ use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
 };
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::morsel_pipeline::PreparedNodeFilter;
+use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::shortcut_common::Count;
 use crate::exec::{parallel, parallel_budget};

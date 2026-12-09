@@ -29,7 +29,7 @@ use crate::row::Row;
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use super::candidates::node_ok;
 use super::kernels::program::{compile_node_in_scope, NodeTarget};
-use super::morsel_pipeline::PreparedNodeFilter;
+use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
 use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
@@ -73,55 +73,61 @@ pub(super) fn try_compile_zero_hop_target<'a>(
     compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
 }
 
-/// Filter a batch of candidate `NodeId`s for a 0-hop node pattern, invoking
-/// `on_survive` for each surviving node. Uses `NodeBytecode` when compiled and
-/// falls back to per-node `node_ok` + `predicate_holds` otherwise.
+/// Filter a candidate batch through a compiled `NodeBytecode` filter, invoking
+/// `on_survive` for each surviving node.
+fn for_each_batch_with_filter(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    filter: &mut PreparedNodeFilter<'_>,
+    mut on_survive: impl FnMut(NodeId),
+) -> Result<()> {
+    ctx.graph.cancel_tick()?;
+    let mut mask = SelectionMask::all_set(batch.len());
+    filter.filter_batch(ctx, batch, &mut mask)?;
+    for idx in mask.iter_set(batch.len()) {
+        on_survive(batch[idx]);
+    }
+    Ok(())
+}
+
+/// Filter a candidate batch via per-node `node_ok` + `predicate_holds` when
+/// no `NodeBytecode` target could be compiled, invoking `on_survive` for each
+/// surviving node.
 #[allow(clippy::too_many_arguments)]
-fn for_each_surviving_node(
+fn for_each_predicate_survivor(
     ctx: ExecCtx<'_>,
     batch: &[NodeId],
     np: &NodePattern,
     var_name: Option<&str>,
     entering: &Row,
     conjuncts: &[Expr],
-    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
     mut on_survive: impl FnMut(NodeId),
 ) -> Result<()> {
     let graph = ctx.graph;
     let params = ctx.params;
-
-    if let Some(filter) = compiled_filter.as_mut() {
+    let mut local_row = entering.clone();
+    for &id in batch {
         graph.cancel_tick()?;
-        let mut mask = SelectionMask::all_set(batch.len());
-        filter.filter_batch(ctx, batch, &mut mask)?;
-        for idx in mask.iter_set(batch.len()) {
-            on_survive(batch[idx]);
+        if !node_ok(graph, id, np, entering, params)? {
+            continue;
         }
-    } else {
-        let mut local_row = entering.clone();
-        for &id in batch {
-            graph.cancel_tick()?;
-            if !node_ok(graph, id, np, entering, params)? {
+        if let Some(name) = var_name {
+            local_row.insert(name.to_owned(), bind_node_stub(graph, id));
+        }
+        if let Some(inline_where) = &np.where_clause {
+            if !predicate_holds(graph, &local_row, inline_where, params)? {
                 continue;
             }
-            if let Some(name) = var_name {
-                local_row.insert(name.to_owned(), bind_node_stub(graph, id));
+        }
+        let mut holds = true;
+        for conj in conjuncts {
+            if !predicate_holds(graph, &local_row, conj, params)? {
+                holds = false;
+                break;
             }
-            if let Some(inline_where) = &np.where_clause {
-                if !predicate_holds(graph, &local_row, inline_where, params)? {
-                    continue;
-                }
-            }
-            let mut holds = true;
-            for conj in conjuncts {
-                if !predicate_holds(graph, &local_row, conj, params)? {
-                    holds = false;
-                    break;
-                }
-            }
-            if holds {
-                on_survive(id);
-            }
+        }
+        if holds {
+            on_survive(id);
         }
     }
     Ok(())
@@ -140,16 +146,12 @@ pub(super) fn select_surviving_nodes(
     surviving: &mut Vec<NodeId>,
 ) -> Result<usize> {
     surviving.clear();
-    for_each_surviving_node(
-        ctx,
-        batch,
-        np,
-        var_name,
-        entering,
-        conjuncts,
-        compiled_filter,
-        |id| surviving.push(id),
-    )?;
+    match compiled_filter.as_mut() {
+        Some(filter) => for_each_batch_with_filter(ctx, batch, filter, |id| surviving.push(id))?,
+        None => for_each_predicate_survivor(ctx, batch, np, var_name, entering, conjuncts, |id| {
+            surviving.push(id)
+        })?,
+    }
     Ok(surviving.len())
 }
 
@@ -264,7 +266,8 @@ fn try_fold_zero_hop_range_count(
 }
 
 /// Prepare any compiled filter once and fold every batch delivered by `drive`
-/// into a surviving-node tally.
+/// into a surviving-node tally. `drive` exhausts its stream (no early-break
+/// channel), so `tally` is provably total.
 #[allow(clippy::too_many_arguments)]
 fn fold_batches_count(
     ctx: ExecCtx<'_>,
@@ -273,26 +276,24 @@ fn fold_batches_count(
     entering: &Row,
     conjuncts: &[Expr],
     compiled_target: Option<&NodeTarget<'_>>,
-    drive: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<ControlFlow<()>>) -> Result<()>,
+    drive: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
 ) -> Result<u64> {
     let mut compiled_filter = PreparedNodeFilter::optional(ctx, compiled_target)?;
     let mut tally = 0u64;
-    let mut on_batch = |batch: &[NodeId]| {
+    let mut on_batch = |batch: &[NodeId]| -> Result<()> {
         let mut count = 0u64;
-        for_each_surviving_node(
-            ctx,
-            batch,
-            np,
-            var_name,
-            entering,
-            conjuncts,
-            &mut compiled_filter,
-            |_| count += 1,
-        )?;
+        match compiled_filter.as_mut() {
+            Some(filter) => for_each_batch_with_filter(ctx, batch, filter, |_| count += 1)?,
+            None => {
+                for_each_predicate_survivor(ctx, batch, np, var_name, entering, conjuncts, |_| {
+                    count += 1
+                })?
+            }
+        }
         tally = tally
             .checked_add(count)
             .ok_or_else(|| Error::execution("count overflow"))?;
-        Ok(ControlFlow::Continue(()))
+        Ok(())
     };
     drive(&mut on_batch)?;
     Ok(tally)
@@ -395,7 +396,12 @@ fn try_fold_zero_hop_parallel_count(
                 entering,
                 conjuncts,
                 compiled_target.as_ref(),
-                |on_batch| source.for_each_batch(worker_ctx.graph, on_batch),
+                |on_batch| {
+                    source.for_each_batch(worker_ctx.graph, |b| {
+                        on_batch(b)?;
+                        Ok(ControlFlow::Continue(()))
+                    })
+                },
             )
         },
         |acc, part| {
@@ -414,7 +420,12 @@ fn try_fold_zero_hop_parallel_count(
             entering,
             conjuncts,
             compiled_target.as_ref(),
-            |on_batch| stream.for_each_batch(graph, BATCH_ROWS, on_batch),
+            |on_batch| {
+                stream.for_each_batch(graph, BATCH_ROWS, |b| {
+                    on_batch(b)?;
+                    Ok(ControlFlow::Continue(()))
+                })
+            },
         )?
     };
 

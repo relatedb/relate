@@ -38,7 +38,7 @@ use crate::eval::bytecode::SelectionMask;
 use crate::exec::agg_fold::{finish_folded_rows, fold_return, FoldOutput, FoldedReturn};
 use crate::exec::kernels::program::{compile_node_in_scope, labels_servable};
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::morsel_pipeline::PreparedNodeFilter;
+use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::exec::pushdown::flatten_and_owned;
 use crate::exec::scope::seed_is_scope_only;
 use crate::hash_seed::IdMap;

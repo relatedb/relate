@@ -23,9 +23,8 @@ use crate::eval::bytecode::SelectionMask;
 use crate::eval::eval;
 use crate::exec::join::csr_intersect::{intersect_k_slices, CsrCache};
 use crate::exec::morsel_cross_filter::StageCrossFilters;
-use crate::exec::morsel_pipeline::{
-    MorselChunk, MorselSink, PipelineRunner, PreparedHop, PreparedNodeFilter,
-};
+use crate::exec::morsel_node_filter::PreparedNodeFilter;
+use crate::exec::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, PreparedHop};
 use crate::exec::rider::BindingSink;
 use crate::pattern_walk::{bind_node_stub, binding, pattern_node_ok, Binding, RelFilter, UsedRels};
 use crate::row::Row;

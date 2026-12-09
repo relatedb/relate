@@ -39,7 +39,7 @@ use super::morsel_agg_zero_hop::{
     finish_zero_hop_count, optional_pattern_binding, select_surviving_nodes,
     try_compile_zero_hop_target,
 };
-use super::morsel_pipeline::PreparedNodeFilter;
+use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel_budget;
 use super::shortcut_common::{is_node_count, node_population, Pop};
 

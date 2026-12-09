@@ -44,7 +44,7 @@ use crate::exec::degree_count::ProvenHop;
 use crate::exec::kernels::count_entry::CountEntry;
 use crate::exec::kernels::matcher::{Chain, Hop};
 use crate::exec::kernels::program::NodeTarget;
-use crate::exec::morsel_pipeline::PreparedNodeFilter;
+use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::exec::parallel;
 use crate::exec::parallel_budget::{self, ParallelBudget};
 use crate::exec::WalkTallies;
