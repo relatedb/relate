@@ -2,6 +2,8 @@
 //! trail-free multiplicity counting (`count_ways`), and lazy O(depth) trail
 //! streaming (`for_each_trail_ordered`).
 
+use std::collections::hash_map::Entry;
+
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
 
@@ -41,13 +43,13 @@ pub(crate) enum TrailOrder {
 /// A layered search's result: the shortest-path predecessors of every node
 /// it reached.
 pub(crate) struct Dag {
-    pub(super) origin: NodeId,
+    origin: NodeId,
     /// Depth and first predecessor of each reached node other than the
     /// origin. The origin is never a member: a hop back to it is ignored
     /// at admission, so every entry carries a real first predecessor.
-    pub(super) first: IdMap<NodeId, (u32, (NodeId, RelId))>,
+    first: IdMap<NodeId, (u32, (NodeId, RelId))>,
     /// Later same-depth predecessors; all-path searches only.
-    pub(super) more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
+    more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
 }
 
 /// One completed layer of a layered search, handed to the `on_layer`
@@ -57,8 +59,8 @@ pub(crate) struct Dag {
 /// predecessors are final once its layer completes, so a caller can read
 /// and emit the layer's trails at once, before the deeper layers expand.
 pub(crate) struct Layer<'a> {
-    pub(super) dag: &'a Dag,
-    pub(super) nodes: &'a [NodeId],
+    dag: &'a Dag,
+    nodes: &'a [NodeId],
 }
 
 impl Layer<'_> {
@@ -128,6 +130,49 @@ impl Dag {
         }
     }
 
+    /// The root node this predecessor DAG was grown from.
+    pub(super) fn origin(&self) -> NodeId {
+        self.origin
+    }
+
+    /// Borrow a completed-layer view over `nodes` settled in this DAG.
+    pub(super) fn layer<'a>(&'a self, nodes: &'a [NodeId]) -> Layer<'a> {
+        Layer { dag: self, nodes }
+    }
+
+    /// Record an arrival at `to` via `(from, rid)` at `depth`. Ignores
+    /// arrivals back at `self.origin`; on a first visit invokes `admit_new`
+    /// before inserting and returns `Ok(true)` when newly discovered; on a
+    /// same-depth revisit with `all` set records an extra predecessor and
+    /// returns `Ok(false)`.
+    pub(super) fn record_arrival(
+        &mut self,
+        from: NodeId,
+        to: NodeId,
+        rid: RelId,
+        depth: u32,
+        all: bool,
+        admit_new: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if to == self.origin {
+            return Ok(false);
+        }
+        match self.first.entry(to) {
+            Entry::Vacant(v) => {
+                if !admit_new()? {
+                    return Ok(false);
+                }
+                v.insert((depth, (from, rid)));
+                Ok(true)
+            }
+            Entry::Occupied(o) if all && o.get().0 == depth => {
+                self.more.entry(to).or_default().push((from, rid));
+                Ok(false)
+            }
+            Entry::Occupied(_) => Ok(false),
+        }
+    }
+
     /// Whether the search reached `node`: its origin or a node it keeps
     /// predecessors for.
     pub(super) fn holds(&self, node: NodeId) -> bool {
@@ -175,9 +220,10 @@ impl Dag {
             if node == self.origin || memo.contains_key(&node) {
                 continue;
             }
-            let Some(&(_, (first_pred, _))) = self.first.get(&node) else {
-                continue;
-            };
+            let &(_, (first_pred, _)) = self
+                .first
+                .get(&node)
+                .expect("non-origin node pushed to stack is present in Dag::first");
             if !ready {
                 stack.push((node, true));
                 if first_pred != self.origin && !memo.contains_key(&first_pred) {

@@ -35,7 +35,7 @@ use crate::exec::pushdown::{conjuncts_hold, residual_ok, Residual};
 use crate::hash_seed::IdMap;
 use crate::row::Row;
 use crate::shortest::class_walk::ClassWalk;
-use crate::shortest::layered::{CountOutcome, Layer, ShortestCount};
+use crate::shortest::dag::{CountOutcome, Layer, ShortestCount};
 use crate::shortest::Search;
 use crate::UsedSet;
 

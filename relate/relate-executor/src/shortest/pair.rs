@@ -9,7 +9,7 @@ use relate_ir::Direction;
 use crate::graph::HopBuf;
 use crate::hash_seed::IdMap;
 
-use super::layered::{CountOutcome, ShortestCount};
+use super::dag::{CountOutcome, ShortestCount};
 use super::scratch::{BfsScratch, BidirBorrow, TreeView};
 use super::{unique_rels, FrontierEdges, Search};
 

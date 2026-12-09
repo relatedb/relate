@@ -20,12 +20,11 @@ use crate::pattern_walk::{
     bind_node_stub, bind_path_names, bind_rel_stub, bind_rel_stub_list, memoized_path_rung,
 };
 use crate::row::{Row, RowRung};
-use crate::shortest::layered::TrailOrder;
 use crate::shortest::{path_from_trail, EdgeAdmission, Search};
 use crate::ExecGraph;
 
 use super::super::sink::MatchedSink;
-use super::anchor::{Anchor, Way};
+use super::anchor::Anchor;
 use super::fan_drivers::FanSource;
 use super::filters::{PathFilter, RouteFilters};
 use super::guard::{InnerNode, InnerPlan, Keep, QppInner, Shape};
@@ -388,18 +387,15 @@ impl<'a> Route<'a> {
             return Ok(());
         };
         if s == e {
-            return self.dispatch_partition(s, s, &srow, out, |route, out| {
-                route.plain_self_partition(s, &srow, out)
-            });
+            return self.self_partition(s, &srow, out);
         }
         // A reachable end still takes the search below.
         if self.caches.reach.unreachable(&self.search, s, e)? {
             return Ok(());
         }
-        self.dispatch_partition(s, e, &srow, out, |route, out| {
-            route.plain_distinct_partition(s, e, &srow, out, |offer| {
-                route.search.for_each_pair_trail(s, e, offer)
-            })
+        self.distinct_partition(s, e, &srow, out, |offer| {
+            self.search.for_each_pair_trail(s, e, offer)?;
+            Ok(())
         })
     }
 
@@ -413,30 +409,44 @@ impl<'a> Route<'a> {
         source: FanSource<'_>,
     ) -> Result<()> {
         match source {
-            FanSource::SelfPair => self.dispatch_partition(s, s, srow, out, |route, out| {
-                route.plain_self_partition(s, srow, out)
-            }),
+            FanSource::SelfPair => self.self_partition(s, srow, out),
             FanSource::Layered { layer, far, way } => {
-                let order = match way {
-                    Way::Forward => TrailOrder::OriginFirst,
-                    Way::Backward => TrailOrder::TargetFirst,
-                };
-                self.dispatch_partition(s, e, srow, out, |route, out| {
-                    route.plain_distinct_partition(s, e, srow, out, |offer| {
-                        layer.for_each_trail(route.ctx.graph, far, order, offer)
-                    })
+                self.distinct_partition(s, e, srow, out, |offer| {
+                    layer.for_each_trail(self.ctx.graph, far, way.trail_order(), offer)?;
+                    Ok(())
                 })
             }
-            FanSource::Swept { depth } => self.dispatch_partition(s, e, srow, out, |route, out| {
-                route.plain_distinct_partition(s, e, srow, out, |offer| {
-                    let bounded = Search {
-                        max: depth,
-                        ..route.search.clone()
-                    };
-                    bounded.for_each_pair_trail(s, e, offer)
-                })
+            FanSource::Swept { depth } => self.distinct_partition(s, e, srow, out, |offer| {
+                let bounded = Search {
+                    max: depth,
+                    ..self.search.clone()
+                };
+                bounded.for_each_pair_trail(s, e, offer)?;
+                Ok(())
             }),
         }
+    }
+
+    /// Emit one self-pair (`s == e`) partition through the route's arm.
+    fn self_partition(&self, s: NodeId, srow: &Row, out: &mut MatchedSink<'_, '_>) -> Result<()> {
+        self.dispatch_partition(s, s, srow, out, |out| {
+            self.plain_self_partition(s, srow, out)
+        })
+    }
+
+    /// Emit one distinct-pair (`s != e`) partition through the route's arm,
+    /// streaming `Plain` trails from `stream_trails`.
+    fn distinct_partition(
+        &self,
+        s: NodeId,
+        e: NodeId,
+        srow: &Row,
+        out: &mut MatchedSink<'_, '_>,
+        stream_trails: impl FnOnce(&mut dyn FnMut(&[RelId]) -> Result<bool>) -> Result<()>,
+    ) -> Result<()> {
+        self.dispatch_partition(s, e, srow, out, |out| {
+            self.plain_distinct_partition(s, e, srow, out, stream_trails)
+        })
     }
 
     /// Admit `(s, e)` against the end pattern and 51N23, then dispatch to
@@ -447,7 +457,7 @@ impl<'a> Route<'a> {
         e: NodeId,
         srow: &Row,
         out: &mut MatchedSink<'_, '_>,
-        emit_plain: impl FnOnce(&Self, &mut MatchedSink<'_, '_>) -> Result<()>,
+        emit_plain: impl FnOnce(&mut MatchedSink<'_, '_>) -> Result<()>,
     ) -> Result<()> {
         if !self.node_ok(e, self.shape.end, srow)? {
             return Ok(());
@@ -458,7 +468,7 @@ impl<'a> Route<'a> {
         match self.arm {
             PartitionArm::Filtered => self.feasible_partition(s, e, srow, out),
             PartitionArm::Counted(keep) => k_select::select_k(self, (s, e), srow, keep, out),
-            PartitionArm::Plain => emit_plain(self, out),
+            PartitionArm::Plain => emit_plain(out),
         }
     }
 
@@ -506,7 +516,7 @@ impl<'a> Route<'a> {
         e: NodeId,
         srow: &Row,
         out: &mut MatchedSink<'_, '_>,
-        stream_trails: impl FnOnce(&mut dyn FnMut(&[RelId]) -> Result<bool>) -> Result<bool>,
+        stream_trails: impl FnOnce(&mut dyn FnMut(&[RelId]) -> Result<bool>) -> Result<()>,
     ) -> Result<()> {
         if !self.qpp_endpoints_admitted(s, e)? {
             return Ok(());
@@ -518,8 +528,7 @@ impl<'a> Route<'a> {
             self.offer_trail(s, e, trail, srow, out)?;
             Ok(self.halted())
         };
-        stream_trails(&mut offer)?;
-        Ok(())
+        stream_trails(&mut offer)
     }
 
     /// 51N23 for the (s, e) partition: the spelling's runtime policy (a

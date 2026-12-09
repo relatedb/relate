@@ -8,7 +8,7 @@ use relate_core::Value;
 use crate::exec::test_support::{build, exec_autocommit, Built};
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
-use crate::shortest::layered::{CountOutcome, ShortestCount};
+use crate::shortest::dag::{CountOutcome, ShortestCount};
 use crate::shortest::Search;
 use crate::store::RelTypes;
 

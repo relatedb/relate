@@ -14,7 +14,7 @@ use std::cell::Cell;
 use relate_core::{NodeId, Result};
 
 use crate::row::Row;
-use crate::shortest::layered::Layer;
+use crate::shortest::dag::Layer;
 use crate::shortest::multi_source::LANES;
 
 use super::anchor::{Side, Way};

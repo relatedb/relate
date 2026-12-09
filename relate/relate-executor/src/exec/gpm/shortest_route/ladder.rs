@@ -3,7 +3,7 @@
 
 use relate_core::{Error, NodeId, Result};
 
-use crate::shortest::layered::CountOutcome;
+use crate::shortest::dag::CountOutcome;
 use crate::shortest::Search;
 
 use super::route::Route;

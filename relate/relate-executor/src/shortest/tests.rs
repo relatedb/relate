@@ -9,7 +9,7 @@ use crate::exec::test_support::{build, Built};
 use crate::overlay::ExecGraph;
 
 use super::class_walk::ClassWalk;
-use super::layered::{CountOutcome, Dag, ShortestCount};
+use super::dag::{CountOutcome, Dag, ShortestCount};
 use super::pair::pair;
 use super::test_support::{counting_expands, keeping, search, sorted};
 use super::{followable, path_from_trail, Search};

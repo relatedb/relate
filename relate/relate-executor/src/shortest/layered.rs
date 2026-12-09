@@ -3,14 +3,12 @@
 //! all-shortest pair search (ADR-0601) that grows two DAGs with the same
 //! layer step and streams their join lazily where they meet.
 
-use std::collections::hash_map::Entry;
-
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
 
 use crate::hash_seed::IdMap;
 
-pub(crate) use super::dag::{CountOutcome, Dag, Layer, ShortestCount, TrailOrder};
+use super::dag::{CountOutcome, Dag, Layer, ShortestCount, TrailOrder};
 use super::{FrontierEdges, Search};
 
 #[cfg(test)]
@@ -109,10 +107,7 @@ impl Search<'_, '_> {
     ) -> Result<Dag> {
         let mut grown = Grown::new(origin);
         let mut stopped = stop(origin, 0)?;
-        let mut halted = on_layer(Layer {
-            dag: &grown.dag,
-            nodes: &[origin],
-        })?;
+        let mut halted = on_layer(grown.dag.layer(&[origin]))?;
         while !stopped && !halted && grown.depth < self.max {
             stopped = self.grow(&mut grown, target, &mut stop)?;
             // The layer is complete (or, for a first-predecessor search
@@ -121,10 +116,7 @@ impl Search<'_, '_> {
             if grown.frontier.is_empty() {
                 break;
             }
-            halted = on_layer(Layer {
-                dag: &grown.dag,
-                nodes: &grown.frontier,
-            })?;
+            halted = on_layer(grown.dag.layer(&grown.frontier))?;
         }
         Ok(grown.dag)
     }
@@ -134,14 +126,13 @@ impl Search<'_, '_> {
     /// `stop` fired on a node of the new layer; a first-predecessor search
     /// (`all` unset) ends the layer at that node. The one layer step,
     /// shared by [`Self::walk`] and the bidirectional
-    /// [`Self::all_shortest_trails`].
+    /// [`Self::for_each_all_shortest_trail`].
     fn grow(
         &self,
         grown: &mut Grown,
         target: Option<NodeId>,
         stop: &mut impl FnMut(NodeId, u32) -> Result<bool>,
     ) -> Result<bool> {
-        let origin = grown.dag.origin;
         let next_depth = grown.depth + 1;
         let mut next = Vec::new();
         let mut stopped = false;
@@ -154,22 +145,18 @@ impl Search<'_, '_> {
                 continue;
             }
             self.each_hop(cur, |n, rid| {
-                if Some(rid) == self.skip || n == origin {
+                if Some(rid) == self.skip {
                     return Ok(());
                 }
-                match grown.dag.first.entry(n) {
-                    Entry::Vacant(v) => {
-                        if target.is_some_and(|t| n != t) && !self.admits_interior(n)? {
-                            return Ok(());
-                        }
-                        v.insert((next_depth, (cur, rid)));
-                        next.push(n);
-                        stopped |= stop(n, next_depth)?;
-                    }
-                    Entry::Occupied(o) if self.all && o.get().0 == next_depth => {
-                        grown.dag.more.entry(n).or_default().push((cur, rid));
-                    }
-                    Entry::Occupied(_) => {}
+                let discovered =
+                    grown
+                        .dag
+                        .record_arrival(cur, n, rid, next_depth, self.all, || {
+                            Ok(target.is_none_or(|t| n == t) || self.admits_interior(n)?)
+                        })?;
+                if discovered {
+                    next.push(n);
+                    stopped |= stop(n, next_depth)?;
                 }
                 Ok(())
             })?;
@@ -324,7 +311,7 @@ impl Search<'_, '_> {
     /// Grow `side` one all-path layer and return the new layer's nodes the
     /// `other` side already holds.
     fn grow_to_meets(&self, side: &mut Grown, other: &Grown) -> Result<Vec<NodeId>> {
-        self.grow(side, Some(other.dag.origin), &mut |_, _| Ok(false))?;
+        self.grow(side, Some(other.dag.origin()), &mut |_, _| Ok(false))?;
         Ok(side
             .frontier
             .iter()

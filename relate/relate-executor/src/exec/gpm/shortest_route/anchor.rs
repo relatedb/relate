@@ -16,6 +16,7 @@ use crate::pattern_walk::{
     admitted, binding, bound_node, node_candidates, node_candidates_capped,
     point_candidates_capped, Admitted, Capped, NodeBinding,
 };
+use crate::shortest::dag::TrailOrder;
 use crate::shortest::Search;
 
 use super::end_filter::SideCell;
@@ -283,6 +284,14 @@ impl Way {
         match self {
             Way::Forward => (origin, far),
             Way::Backward => (far, origin),
+        }
+    }
+
+    /// Predecessor-DAG trail emission order for a fan rooted on this side.
+    pub(super) fn trail_order(self) -> TrailOrder {
+        match self {
+            Way::Forward => TrailOrder::OriginFirst,
+            Way::Backward => TrailOrder::TargetFirst,
         }
     }
 }
