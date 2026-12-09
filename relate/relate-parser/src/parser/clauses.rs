@@ -602,12 +602,12 @@ impl<'a> Parser<'a> {
         self.next_token();
         // BY is a keyword token (ORDER BY), not an identifier.
         self.expect(TokenType::BY)?;
-        // `()` is the empty grouping set only when it stands alone as the
-        // clause tail -- `GROUP BY (expr)` is a parenthesized key, so require
-        // the `()` pair *and* a clause/end token right after it.
+        // An empty `()` pair is the empty grouping set unless it opens a
+        // pattern expression key (`()-[:R]->()`); `GROUP BY (expr)` is a
+        // parenthesized key and never has `)` right after the `(`.
         if self.peek_type() == TokenType::LeftParen
             && self.peek_at(1).ty == TokenType::RightParen
-            && self.group_by_ends_clause(2)
+            && !self.node_pattern_precedes_relationship()
         {
             self.next_token();
             self.next_token();
@@ -630,9 +630,8 @@ impl<'a> Parser<'a> {
     }
 
     /// True when the token `offset` ahead ends a `WITH`/`RETURN` clause (or
-    /// the statement): nothing that could continue a grouping-key expression
-    /// list follows. Disambiguates `GROUP BY ()` (the empty grouping set)
-    /// from a parenthesized key expression.
+    /// the statement): nothing that could continue a return item follows.
+    /// Disambiguates `RETURN ALL` as the modifier from `ALL` as a variable.
     ///
     /// The clause half of the vocabulary is the one derived boundary
     /// predicate [`is_clause_boundary`] (token.rs; consulted here instead of

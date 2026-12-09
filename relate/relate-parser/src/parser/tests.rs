@@ -12,6 +12,7 @@ mod expressions;
 mod gql_for;
 mod gql_value;
 mod graph_types;
+mod group_by;
 mod hybrid_search;
 mod insert;
 mod keyword_aliases;
