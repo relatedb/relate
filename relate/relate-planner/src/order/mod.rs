@@ -46,7 +46,7 @@ pub use strategy::{
     HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
-use walk_cost::{scale_rate, score_compact_path, score_hops, RelTypes, WalkMode};
+use walk_cost::{scale_rate, score_compact_hops, score_element_hops, RelTypes, WalkPrice};
 pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
@@ -326,15 +326,8 @@ fn direction_cost(
         let seed = if reversed { last } else { first };
         let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
         let hops = element_hops(path, reversed);
-        let (work, walked, uncertainty) =
-            score_hops(estimate, || hops.into_iter(), WalkMode::Output, stats);
-        return DirectionCost {
-            work,
-            walked,
-            seed: seed_rows(estimate),
-            basis: estimate.basis(),
-            uncertainty,
-        };
+        let price = score_element_hops(estimate, || hops.into_iter(), stats);
+        return direction_cost_from_price(estimate, price);
     }
     let (seed, dest) = if reversed {
         (
@@ -349,15 +342,38 @@ fn direction_cost(
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
     let end_bound = endpoint_bound(dest, bound);
-    let (work, walked, uncertainty) =
-        score_compact_path(estimate, path, reversed, end_bound, stats);
+    let price = score_compact_hops(
+        estimate,
+        || compact_hops(path, reversed),
+        path.rels.len(),
+        end_bound,
+        stats,
+    );
+    direction_cost_from_price(estimate, price)
+}
+
+fn direction_cost_from_price(estimate: Estimate, price: WalkPrice) -> DirectionCost {
     DirectionCost {
-        work,
-        walked,
+        work: price.work,
+        walked: price.walked,
         seed: seed_rows(estimate),
         basis: estimate.basis(),
-        uncertainty,
+        uncertainty: price.uncertainty,
     }
+}
+
+/// Oriented hop iterator for a compact `PathPattern` (written or reversed).
+fn compact_hops(path: &PathPattern, reversed: bool) -> impl Iterator<Item = Hop<'_>> {
+    let mut nodes = path.nodes.iter();
+    let mut rels = path.rels.iter();
+    std::iter::from_fn(move || {
+        let (node, rel) = if reversed {
+            (nodes.next_back()?, rels.next_back()?)
+        } else {
+            (nodes.next()?, rels.next()?)
+        };
+        Some(Hop::new(node, rel, seed_on_rel_start(rel, reversed)))
+    })
 }
 
 /// Which side of `rel` a walk's seed node rides (LABS-426): the typed

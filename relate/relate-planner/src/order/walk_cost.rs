@@ -6,10 +6,7 @@ use relate_names::NamedToken;
 use crate::stats::{NoPatternStats, PatternStats};
 
 use super::estimate::{label_hits, Estimate};
-use super::{
-    conditional_two_hop_fanout, directional_stats_for_labels, seed_on_rel_start, OrderedF64,
-    TraversalDir,
-};
+use super::{conditional_two_hop_fanout, directional_stats_for_labels, OrderedF64, TraversalDir};
 
 /// What one hop's input rows are — the fact that decides whether the
 /// degree-sum clamp holds ([`apply_degree`] vs [`apply_path_degree`]).
@@ -270,29 +267,37 @@ pub fn seed_rows(estimate: Estimate) -> u128 {
 /// truncating every low-density hop to `1`.
 const WORK_SCALE: u128 = 1_000;
 
-/// Default hop depth assumed when pricing an unbounded variable-length
-/// relationship (`*0..` → 1 hop plus 0-hop pass-through; `*1..` → 2 hops)
-/// in [`walk_hops`].
+/// Default hop depth assumed when pricing an unbounded `*0..` relationship
+/// (1 hop plus 0-hop pass-through).
+const UNBOUNDED_VARLEN_MIN0_HOPS: u32 = 1;
+
+/// Default hop depth assumed when pricing an unbounded `*1..` (or higher)
+/// relationship.
 const UNBOUNDED_VARLEN_MIN1_HOPS: u32 = 2;
 
 /// Upper cap on compounded hops in [`walk_hops`] so wide bounded ranges
 /// (`*1..100`) stay informative without saturating to `u128::MAX`.
 const MAX_VARLEN_COST_HOPS: u32 = 4;
 
+/// Assumed depth for an unbounded variable-length relationship (`*0..` → 1 hop
+/// plus 0-hop pass-through; `*1..` → at least 2 hops).
+fn default_unbounded_hops(min_hops: u32) -> u32 {
+    if min_hops == 0 {
+        UNBOUNDED_VARLEN_MIN0_HOPS
+    } else {
+        min_hops.max(UNBOUNDED_VARLEN_MIN1_HOPS)
+    }
+}
+
 /// Multi-hop fan-out estimate for a variable-length relationship (`*min..max`
 /// or unbounded `*0..` / `*1..`), compounding [`HopRows::Seeds`] on the first
 /// hop and unclamped [`HopRows::Paths`] on subsequent hops so filtered vs
 /// unfiltered seed ratios are preserved across multi-hop walks.
 fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128 {
-    let default_max = if hop.rel.min_hops == 0 {
-        1
-    } else {
-        hop.rel.min_hops.max(UNBOUNDED_VARLEN_MIN1_HOPS)
-    };
     let max_h = hop
         .rel
         .max_hops
-        .unwrap_or(default_max)
+        .unwrap_or_else(|| default_unbounded_hops(hop.rel.min_hops))
         .min(MAX_VARLEN_COST_HOPS);
     let min_h = hop.rel.min_hops.min(max_h);
     if max_h == 0 {
@@ -316,7 +321,7 @@ fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum WalkMode {
+enum WalkMode {
     Output,
     Work { hop_count: usize, end_bound: bool },
 }
@@ -433,7 +438,28 @@ pub(super) fn walk_work<'a>(
 /// seed from undercutting Person's 1,528-row scan whose degree-scaled
 /// walk lands on the same 13,750 rels). A rank sentinel carries no
 /// measured label to scale — its rows travel unscaled.
-pub(super) fn walk_uncertainty<'a>(
+pub fn walk_cost<'a>(
+    estimate: Estimate,
+    hops: impl Iterator<Item = Hop<'a>>,
+    stats: &dyn PatternStats,
+) -> u128 {
+    match decompose_estimate(estimate) {
+        EstimateWalk::Rank(rows) => rows,
+        EstimateWalk::Scaled { rows, floor } => {
+            walk_hops(rows, hops, WalkMode::Output, stats).0.max(floor)
+        }
+    }
+}
+
+/// Named pricing summary returned by the walk-scoring facades.
+pub(super) struct WalkPrice {
+    pub(super) work: u128,
+    pub(super) walked: u128,
+    pub(super) uncertainty: OrderedF64,
+}
+
+/// Peak hop-degree uncertainty across the walk's chain.
+fn walk_uncertainty<'a>(
     hops: impl Iterator<Item = Hop<'a>>,
     stats: &dyn PatternStats,
 ) -> OrderedF64 {
@@ -451,13 +477,13 @@ pub(super) fn walk_uncertainty<'a>(
     OrderedF64(peak)
 }
 
-/// Price one walk's `(work, walked, uncertainty)` triple under `mode`.
-pub(super) fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
+/// Price one walk's work, walked output, and peak uncertainty under `mode`.
+fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     estimate: Estimate,
     hops: impl Fn() -> I,
     mode: WalkMode,
     stats: &dyn PatternStats,
-) -> (u128, u128, OrderedF64) {
+) -> WalkPrice {
     let walked = walk_cost(estimate, hops(), stats);
     let work = match mode {
         WalkMode::Output => walked,
@@ -466,62 +492,38 @@ pub(super) fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
             end_bound,
         } => walk_work(estimate, hops(), hop_count, end_bound, stats),
     };
-    (work, walked, walk_uncertainty(hops(), stats))
+    WalkPrice {
+        work,
+        walked,
+        uncertainty: walk_uncertainty(hops(), stats),
+    }
 }
 
-/// Price a compact `PathPattern` in either written or reversed orientation.
-pub(super) fn score_compact_path(
+/// Price an element-pattern hop chain under output cardinality mode.
+pub(super) fn score_element_hops<'a, I: Iterator<Item = Hop<'a>>>(
     estimate: Estimate,
-    path: &relate_ir::PathPattern,
-    reversed: bool,
+    hops: impl Fn() -> I,
+    stats: &dyn PatternStats,
+) -> WalkPrice {
+    score_hops(estimate, hops, WalkMode::Output, stats)
+}
+
+/// Price a compact hop chain, selecting cumulative work mode for multi-hop
+/// chains and output cardinality mode for 0/1-hop chains.
+pub(super) fn score_compact_hops<'a, I: Iterator<Item = Hop<'a>>>(
+    estimate: Estimate,
+    hops: impl Fn() -> I,
+    hop_count: usize,
     end_bound: bool,
     stats: &dyn PatternStats,
-) -> (u128, u128, OrderedF64) {
-    let mode = if path.rels.len() >= 2 {
+) -> WalkPrice {
+    let mode = if hop_count >= 2 {
         WalkMode::Work {
-            hop_count: path.rels.len(),
+            hop_count,
             end_bound,
         }
     } else {
         WalkMode::Output
     };
-    if reversed {
-        score_hops(
-            estimate,
-            || {
-                path.nodes
-                    .iter()
-                    .rev()
-                    .zip(path.rels.iter().rev())
-                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, true)))
-            },
-            mode,
-            stats,
-        )
-    } else {
-        score_hops(
-            estimate,
-            || {
-                path.nodes
-                    .iter()
-                    .zip(path.rels.iter())
-                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, false)))
-            },
-            mode,
-            stats,
-        )
-    }
-}
-
-pub fn walk_cost<'a>(
-    estimate: Estimate,
-    hops: impl Iterator<Item = Hop<'a>>,
-    stats: &dyn PatternStats,
-) -> u128 {
-    match decompose_estimate(estimate) {
-        EstimateWalk::Rank(rows) => rows,
-        EstimateWalk::Scaled { rows, floor } => {
-            walk_hops(rows, hops, WalkMode::Output, stats).0.max(floor)
-        }
-    }
+    score_hops(estimate, hops, mode, stats)
 }
