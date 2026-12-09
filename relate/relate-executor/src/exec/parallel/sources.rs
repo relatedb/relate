@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use relate_core::{NodeId, Result};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::overlay::ExecGraph;
 
