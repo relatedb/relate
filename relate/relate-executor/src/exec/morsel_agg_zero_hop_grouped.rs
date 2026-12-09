@@ -491,6 +491,25 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
     let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
 
+    let fold_lane = |lane_ctx: ExecCtx<'_>, source: BatchSource<'_>| -> Result<PartialTable> {
+        let mut table = PartialTable::new(lane_ctx.graph, has_keys, &aggs)?;
+        let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
+        let mut filter = scan.prepare(lane_ctx)?;
+        source.for_each_batch(lane_ctx.graph, |batch| {
+            eval_grouped_batch(
+                lane_ctx,
+                batch,
+                scan.var_name(),
+                &mut filter,
+                &keys,
+                &aggs,
+                &mut scratch,
+                &mut table,
+            )
+        })?;
+        Ok(table)
+    };
+
     let coordinator = PartialTable::new(graph, has_keys, &aggs)?;
     let final_table = if let Some(merged) = parallel::run_stream_parallel(
         exec_ctx,
@@ -498,44 +517,12 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         budget,
         per_worker,
         coordinator,
-        |worker_ctx, source| {
-            let mut local = PartialTable::new(worker_ctx.graph, has_keys, &aggs)?;
-            let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-            let mut filter = scan.prepare(worker_ctx)?;
-            BatchSource::Parallel(source).for_each_batch(worker_ctx.graph, |batch| {
-                eval_grouped_batch(
-                    worker_ctx,
-                    batch,
-                    scan.var_name(),
-                    &mut filter,
-                    &keys,
-                    &aggs,
-                    &mut scratch,
-                    &mut local,
-                )
-            })?;
-            Ok(local)
-        },
+        |worker_ctx, source| fold_lane(worker_ctx, BatchSource::Parallel(source)),
         |acc, part| acc.merge_from(graph, aggs.len(), part),
     )? {
         merged
     } else {
-        let mut serial = PartialTable::new(graph, has_keys, &aggs)?;
-        let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-        let mut filter = scan.prepare(exec_ctx)?;
-        BatchSource::Serial(&stream).for_each_batch(graph, |batch| {
-            eval_grouped_batch(
-                exec_ctx,
-                batch,
-                scan.var_name(),
-                &mut filter,
-                &keys,
-                &aggs,
-                &mut scratch,
-                &mut serial,
-            )
-        })?;
-        serial
+        fold_lane(exec_ctx, BatchSource::Serial(&stream))?
     };
 
     let out: Vec<Row> = match final_table.storage {

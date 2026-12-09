@@ -25,7 +25,6 @@ use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{expr_vars, predicate_holds};
 use crate::hash_seed::IdSet;
 use crate::overlay::ExecGraph;
@@ -293,22 +292,14 @@ fn for_each_side_batch(
     ctx: ExecCtx<'_>,
     side: &Side<'_>,
     entering: &Row,
-    mut on_batch: impl FnMut(&[NodeId]) -> Result<()>,
+    on_batch: impl FnMut(&[NodeId]) -> Result<()>,
 ) -> Result<()> {
     let stream = node_candidate_stream(ctx.graph, side.np, entering, ctx.params, &side.conjs)?;
     if stream.is_empty() {
         return Ok(());
     }
     let scan = ZeroHopScan::compile(side.np, side.var, entering, &side.conjs);
-    let mut filter = scan.prepare(ctx)?;
-    let mut surviving = Vec::with_capacity(BATCH_ROWS);
-    BatchSource::Serial(&stream).for_each_batch(ctx.graph, |batch| {
-        let count = filter.select_into(ctx, batch, &mut surviving)?;
-        if count > 0 {
-            on_batch(&surviving)?;
-        }
-        Ok(())
-    })
+    scan.for_each_surviving_batch(ctx, BatchSource::Serial(&stream), on_batch)
 }
 
 fn count_side(ctx: ExecCtx<'_>, side: &Side<'_>, entering: &Row) -> Result<u64> {

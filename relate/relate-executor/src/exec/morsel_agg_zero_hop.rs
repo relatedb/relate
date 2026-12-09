@@ -23,7 +23,7 @@ use crate::pattern_walk::{binding, leaf_seek, node_candidate_stream, Binding};
 use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
-use super::morsel_zero_hop_kit::{finish_zero_hop_count, ZeroHopScan};
+use super::morsel_zero_hop_kit::{finish_zero_hop_count, optional_pattern_binding, ZeroHopScan};
 use super::parallel::{self, BatchSource};
 use super::parallel_budget;
 use super::shortcut_common::{is_node_count, node_has_no_inline_predicates};
@@ -169,29 +169,16 @@ fn try_fold_zero_hop_parallel_count(
     let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
         return Ok(None);
     };
-    let var_opt = match binding(np, entering) {
-        Binding::Unbound(var) => {
-            if !output
-                .items
-                .iter()
-                .all(|item| is_node_count(&item.expr, var))
-            {
-                return Ok(None);
-            }
-            Some(var)
-        }
-        Binding::Anonymous => {
-            if !output
-                .items
-                .iter()
-                .all(|item| matches!(item.expr, Expr::CountStar))
-            {
-                return Ok(None);
-            }
-            None
-        }
-        Binding::Bound(_) | Binding::Mismatch => return Ok(None),
+    let Some(var_opt) = optional_pattern_binding(np, entering) else {
+        return Ok(None);
     };
+    let all_pure_count = output.items.iter().all(|item| match var_opt {
+        Some(var) => is_node_count(&item.expr, var),
+        None => matches!(item.expr, Expr::CountStar),
+    });
+    if !all_pure_count {
+        return Ok(None);
+    }
 
     let exec_ctx = ExecCtx::new(graph, params);
     // Defer var-length correlated `[NOT] EXISTS { (s)-[:R*]->(:T) }` to 64-lane

@@ -9,6 +9,7 @@ use relate_ir::{Expr, NodePattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{expr_vars, where_clause_holds};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, binding, Binding};
@@ -18,6 +19,7 @@ use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use super::candidates::node_ok;
 use super::kernels::program::{compile_node_in_scope, NodeTarget};
 use super::morsel_node_filter::PreparedNodeFilter;
+use super::parallel::BatchSource;
 use super::pushdown::conjuncts_hold;
 use super::shortcut_common::count_value;
 
@@ -93,13 +95,27 @@ impl<'a> ZeroHopScan<'a> {
             Some(target) => Ok(ZeroHopFilter::Compiled(PreparedNodeFilter::prepare(
                 ctx, target,
             )?)),
-            None => Ok(ZeroHopFilter::Predicates {
-                np: self.np,
-                var_name: self.var_name.as_deref(),
-                entering: self.entering,
-                conjuncts: self.conjuncts,
-            }),
+            None => Ok(ZeroHopFilter::Predicates(self)),
         }
+    }
+
+    /// Stream every non-empty surviving batch from `source` through this scan's
+    /// prepared filter into `on_batch`.
+    pub(super) fn for_each_surviving_batch(
+        &self,
+        ctx: ExecCtx<'_>,
+        source: BatchSource<'_>,
+        mut on_batch: impl FnMut(&[NodeId]) -> Result<()>,
+    ) -> Result<()> {
+        let mut filter = self.prepare(ctx)?;
+        let mut surviving = Vec::with_capacity(BATCH_ROWS);
+        source.for_each_batch(ctx.graph, |batch| {
+            let count = filter.select_into(ctx, batch, &mut surviving)?;
+            if count > 0 {
+                on_batch(&surviving)?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -107,12 +123,7 @@ impl<'a> ZeroHopScan<'a> {
 /// filter or the general per-node `node_ok` + canonical `WHERE` fallback.
 pub(super) enum ZeroHopFilter<'a> {
     Compiled(PreparedNodeFilter<'a>),
-    Predicates {
-        np: &'a NodePattern,
-        var_name: Option<&'a str>,
-        entering: &'a Row,
-        conjuncts: &'a [Expr],
-    },
+    Predicates(&'a ZeroHopScan<'a>),
 }
 
 impl ZeroHopFilter<'_> {
@@ -125,26 +136,24 @@ impl ZeroHopFilter<'_> {
     ) -> Result<()> {
         match self {
             Self::Compiled(filter) => filter.for_each_survivor(ctx, batch, on_survive),
-            Self::Predicates {
-                np,
-                var_name,
-                entering,
-                conjuncts,
-            } => {
+            Self::Predicates(scan) => {
                 let graph = ctx.graph;
                 let params = ctx.params;
-                let mut local_row = (*entering).clone();
+                let mut local_row = scan.entering.clone();
                 for &id in batch {
                     graph.cancel_tick()?;
-                    if !node_ok(graph, id, np, entering, params)? {
+                    if !node_ok(graph, id, scan.np, scan.entering, params)? {
                         continue;
                     }
-                    if let Some(name) = *var_name {
+                    if let Some(name) = scan.var_name.as_deref() {
                         local_row.insert(name.to_owned(), bind_node_stub(graph, id));
                     }
-                    let ok =
-                        where_clause_holds(graph, &local_row, np.where_clause.as_ref(), params)?
-                            && conjuncts_hold(graph, &local_row, conjuncts, params)?;
+                    let ok = where_clause_holds(
+                        graph,
+                        &local_row,
+                        scan.np.where_clause.as_ref(),
+                        params,
+                    )? && conjuncts_hold(graph, &local_row, scan.conjuncts, params)?;
                     if ok {
                         on_survive(id);
                     }

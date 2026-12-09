@@ -73,12 +73,7 @@ impl<'a> PreparedNodeFilter<'a> {
                 memo.answer(ctx.graph, node, || Ok(self.labels.admits(ctx.graph, node)))
             }
             NodeCheck::Bytecode(bc) => {
-                if !self.labels.admits(ctx.graph, node) {
-                    return Ok(false);
-                }
-                let mut mask = SelectionMask::all_set(1);
-                bc.eval_batch(ctx, &[node], &mut mask)?;
-                Ok(mask.is_set(0))
+                Ok(self.labels.admits(ctx.graph, node) && bc.admits(ctx, node)?)
             }
         }
     }
