@@ -57,12 +57,18 @@ pub(super) fn finish_zero_hop_count(
     finish_folded_rows(graph, output, vec![row])
 }
 
+/// Admitted single-node 0-hop pattern shape (no selector, no path `WHERE`,
+/// relationship-free, unbound or anonymous node).
+pub(super) struct ZeroHopShape<'a> {
+    pub(super) np: &'a NodePattern,
+    pub(super) var_opt: Option<&'a SmallName>,
+}
+
 /// Admitted 0-hop parallel `MATCH` shape shared by `try_fold_zero_hop_parallel_count`
 /// and `try_fold_zero_hop_parallel_grouped`.
 pub(super) struct ZeroHopMatch<'a> {
     pub(super) entering: &'a Row,
-    pub(super) np: &'a NodePattern,
-    pub(super) var_opt: Option<&'a SmallName>,
+    pub(super) shape: ZeroHopShape<'a>,
 }
 
 /// Prepared parallel 0-hop stream, compiled scan, and thread budget.
@@ -75,7 +81,7 @@ pub(super) struct ParallelZeroHop<'a> {
 impl<'a> ZeroHopMatch<'a> {
     /// Admit a single relationship-free 0-hop `PathPattern` shape against
     /// `entering` (no selector, no path `WHERE`, unbound or anonymous node).
-    pub(super) fn admit_path(entering: &'a Row, path: &'a PathPattern) -> Option<Self> {
+    pub(super) fn admit_path(entering: &Row, path: &'a PathPattern) -> Option<ZeroHopShape<'a>> {
         if path.selector.is_some() || path.where_clause.is_some() {
             return None;
         }
@@ -83,11 +89,7 @@ impl<'a> ZeroHopMatch<'a> {
             return None;
         };
         let var_opt = optional_pattern_binding(np, entering)?;
-        Some(Self {
-            entering,
-            np,
-            var_opt,
-        })
+        Some(ZeroHopShape { np, var_opt })
     }
 
     /// Admit a single-row 0-hop `MATCH` shape for the parallel folds.
@@ -95,7 +97,8 @@ impl<'a> ZeroHopMatch<'a> {
         let [entering] = rows else {
             return None;
         };
-        Self::admit_path(entering, path)
+        let shape = Self::admit_path(entering, path)?;
+        Some(Self { entering, shape })
     }
 
     /// Check stand-down, parallel snapshot eligibility, MS-BFS deferral, and
@@ -113,11 +116,12 @@ impl<'a> ZeroHopMatch<'a> {
         {
             return Ok(None);
         }
-        if super::frontier::ms_bfs::has_batch_exists_conjunct(ctx, conjuncts, self.var_opt) {
+        if super::frontier::ms_bfs::has_batch_exists_conjunct(ctx, conjuncts, self.shape.var_opt) {
             return Ok(None);
         }
         let has_subquery = conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
             || self
+                .shape
                 .np
                 .where_clause
                 .as_ref()
@@ -127,20 +131,28 @@ impl<'a> ZeroHopMatch<'a> {
                 .iter()
                 .any(|item| item.expr.any(&mut Expr::reads_graph));
         let configured = relate_core::resolve_query_threads();
-        let est_nodes =
-            usize::try_from(parallel_budget::seed_node_count(ctx.graph.base(), self.np))
-                .unwrap_or(usize::MAX);
+        let est_nodes = usize::try_from(parallel_budget::seed_node_count(
+            ctx.graph.base(),
+            self.shape.np,
+        ))
+        .unwrap_or(usize::MAX);
         if parallel_budget::zero_hop_filter_budget(est_nodes, has_subquery)
             .decide(est_nodes, configured)
             .is_none()
         {
             return Ok(None);
         }
-        let stream =
-            node_candidate_stream(ctx.graph, self.np, self.entering, ctx.params, conjuncts)?;
+        let stream = node_candidate_stream(
+            ctx.graph,
+            self.shape.np,
+            self.entering,
+            ctx.params,
+            conjuncts,
+        )?;
         let n_starts = parallel_budget::stream_estimated_len(&stream, ctx.graph);
         let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
-        let scan = ZeroHopScan::compile(self.np, self.var_opt, self.entering, conjuncts);
+        let scan =
+            ZeroHopScan::compile(self.shape.np, self.shape.var_opt, self.entering, conjuncts);
         Ok(Some(ParallelZeroHop {
             stream,
             scan,

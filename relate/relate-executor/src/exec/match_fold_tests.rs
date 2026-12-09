@@ -117,7 +117,7 @@ fn profile_counts_the_rows_the_stream_took() {
     let folded = profiled(&built.graph, &format!("{matched} RETURN count(*) AS c"));
     let staged = profiled(
         &built.graph,
-        &format!("{matched} WITH * RETURN count(*) AS c"),
+        &format!("{matched} WITH *, 1 AS tag RETURN count(*) AS c"),
     );
     let held = profiled(
         &built.graph,

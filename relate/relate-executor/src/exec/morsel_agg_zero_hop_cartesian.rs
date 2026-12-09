@@ -102,7 +102,7 @@ fn parse_cartesian_plan<'a>(
     patterns: (&'a PathPattern, &'a PathPattern),
     conjuncts: &'a [Expr],
     output: &FoldOutput<'_>,
-    entering: &'a Row,
+    entering: &Row,
 ) -> Option<CartesianPlan<'a>> {
     let (p0, p1) = patterns;
     let m0 = ZeroHopMatch::admit_path(entering, p0)?;

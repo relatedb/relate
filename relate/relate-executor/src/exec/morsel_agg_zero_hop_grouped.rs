@@ -397,23 +397,23 @@ fn eval_grouped_batch(
     Ok(())
 }
 
-/// Parallelize 0-hop grouped (and non-count ungrouped) `MorselAgg` over a
-/// read-only MVCC snapshot via [`parallel::run_stream_parallel`].
-/// Finalize a [`PartialTable`] into projected output rows.
+/// Finalize a [`PartialTable`] into a [`FoldedReturn`] and record kernel
+/// engagement in test builds.
 fn finish_grouped_table(
-    table: PartialTable,
+    graph: &ExecGraph<'_>,
     output: &FoldOutput<'_>,
+    table: PartialTable,
     ranks: &[Rank],
-) -> Result<Vec<Row>> {
-    match table.storage {
+) -> Result<FoldedReturn> {
+    let out = match table.storage {
         TableStorage::Ungrouped(accs) => {
             let vals: Vec<Value> = accs
                 .into_iter()
                 .map(AggAccum::finish)
                 .collect::<Result<_>>()?;
-            Ok(vec![project_ranked_row(output.items, ranks, &[], |a| {
+            vec![project_ranked_row(output.items, ranks, &[], |a| {
                 vals[a].clone()
-            })])
+            })]
         }
         TableStorage::Grouped(groups) => {
             let mut out_rows = Vec::with_capacity(groups.len());
@@ -426,11 +426,42 @@ fn finish_grouped_table(
                     vals[a].clone()
                 }));
             }
-            Ok(out_rows)
+            out_rows
         }
-    }
+    };
+    #[cfg(test)]
+    super::kernels::kernel_engaged();
+    finish_folded_rows(graph, output, out)
 }
 
+/// Classify `output.items` into grouping keys, aggregate accumulators, and
+/// their output positions. Returns `None` when any aggregate is unsupported or
+/// the projection contains no aggregates.
+fn classify_grouped_output<'a>(
+    output: &'a FoldOutput<'a>,
+    var_opt: Option<&SmallName>,
+) -> Option<(Vec<ZeroHopOperand<'a>>, Vec<ZeroHopAgg<'a>>, Vec<Rank>)> {
+    let mut keys = Vec::new();
+    let mut aggs = Vec::new();
+    let mut ranks = Vec::with_capacity(output.items.len());
+    for item in output.items {
+        if is_agg_expr(&item.expr) {
+            let agg = classify_zero_hop_agg(&item.expr, var_opt)?;
+            ranks.push(Rank::Agg(aggs.len()));
+            aggs.push(agg);
+        } else {
+            ranks.push(Rank::Key(keys.len()));
+            keys.push(classify_operand(&item.expr, var_opt));
+        }
+    }
+    if aggs.is_empty() {
+        return None;
+    }
+    Some((keys, aggs, ranks))
+}
+
+/// Parallelize 0-hop grouped (and non-count ungrouped) `MorselAgg` over a
+/// read-only MVCC snapshot via [`parallel::run_stream_parallel`].
 pub(super) fn try_fold_zero_hop_parallel_grouped(
     graph: &ExecGraph<'_>,
     rows: &[Row],
@@ -443,25 +474,9 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         return Ok(None);
     };
     let entering = matched.entering;
-
-    let mut keys = Vec::new();
-    let mut aggs = Vec::new();
-    let mut ranks = Vec::with_capacity(output.items.len());
-    for item in output.items {
-        if is_agg_expr(&item.expr) {
-            let Some(agg) = classify_zero_hop_agg(&item.expr, matched.var_opt) else {
-                return Ok(None);
-            };
-            ranks.push(Rank::Agg(aggs.len()));
-            aggs.push(agg);
-        } else {
-            ranks.push(Rank::Key(keys.len()));
-            keys.push(classify_operand(&item.expr, matched.var_opt));
-        }
-    }
-    if aggs.is_empty() {
+    let Some((keys, aggs, ranks)) = classify_grouped_output(output, matched.shape.var_opt) else {
         return Ok(None);
-    }
+    };
 
     let exec_ctx = ExecCtx::new(graph, params);
     let Some(ParallelZeroHop {
@@ -512,8 +527,10 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         }
     };
 
-    let out = finish_grouped_table(final_table, output, &ranks)?;
-    #[cfg(test)]
-    super::kernels::kernel_engaged();
-    Ok(Some(finish_folded_rows(graph, output, out)?))
+    Ok(Some(finish_grouped_table(
+        graph,
+        output,
+        final_table,
+        &ranks,
+    )?))
 }

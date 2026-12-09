@@ -164,7 +164,7 @@ fn try_fold_zero_hop_parallel_count(
     if !output
         .items
         .iter()
-        .all(|item| is_pattern_count(&item.expr, matched.var_opt))
+        .all(|item| is_pattern_count(&item.expr, matched.shape.var_opt))
     {
         return Ok(None);
     }
