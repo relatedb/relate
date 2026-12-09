@@ -39,6 +39,7 @@ use relate_parser::{
 };
 
 use crate::agg::contains_aggregation_anywhere;
+use crate::ast::collect::lexical_identity_excluded;
 use crate::ast::naming::effective_expr;
 use crate::ast::tree::{
     contains_call_matching, unparen, walk_expr_with, walk_statement_tree, SubqueryDescent,
@@ -321,7 +322,9 @@ fn collect_non_agg_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
     // Deltas over [`agg_enter_child`] (the fn doc above gives the
     // semantics of each).
     let enter_child = |parent: &Expr, child: &Expr| match &parent.kind {
-        ExprKind::FunctionCall(fc) => !fc.name.with_str(is_aggregation_fn),
+        ExprKind::FunctionCall(fc) => {
+            !fc.name.with_str(is_aggregation_fn) && !lexical_identity_excluded(parent, child)
+        }
         ExprKind::Subscript(s) => {
             std::ptr::eq(child, &s.expr) || s.index.as_ref().is_some_and(|i| std::ptr::eq(child, i))
         }

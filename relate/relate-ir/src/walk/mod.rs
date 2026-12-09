@@ -554,6 +554,12 @@ impl Expr {
         )
     }
 
+    /// Whether this expression is syntax a form row reads in place (a typed
+    /// distance-metric keyword), never a value to bind or evaluate alone.
+    pub fn is_syntax_argument(&self) -> bool {
+        matches!(self, Expr::DistanceMetric(_))
+    }
+
     /// Pre-order traversal: `f` sees `self`, then every descendant.
     pub fn visit(&self, f: &mut impl FnMut(&Expr)) {
         f(self);

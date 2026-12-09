@@ -176,7 +176,13 @@ fn fresh_prefix(graph: &ExecGraph<'_>, seed: Option<&Row>, expr: &Expr) -> Strin
 /// that reads it back — one pass over both sides, so the name stream the
 /// combinator inserts and the names its rebuilt expression references
 /// cannot drift apart.
+///
+/// A syntax argument ([`Expr::is_syntax_argument`]) is read in place by its
+/// form row, never bound or evaluated alone.
 fn bind_child<'e>(children: &mut Vec<(String, &'e Expr)>, name: String, child: &'e Expr) -> Expr {
+    if child.is_syntax_argument() {
+        return child.clone();
+    }
     children.push((name.clone(), child));
     // The synthetic combinator name enters the IR's name domain here,
     // classified once at construction.

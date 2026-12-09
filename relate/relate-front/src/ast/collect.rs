@@ -156,13 +156,14 @@ pub(crate) fn distance_metric_arg_index(name: &str) -> Option<usize> {
 /// [`distance_metric_arg_index`]) both parse as variable references
 /// without *being* reads — every reach (the scope reach and the
 /// whole-tree mention reach) excludes them.
-fn lexical_identity_excluded(parent: &Expr, child: &Expr) -> bool {
+pub(crate) fn lexical_identity_excluded(parent: &Expr, child: &Expr) -> bool {
     match &parent.kind {
         ExprKind::Property(p) => !std::ptr::eq(child, &p.expr),
-        ExprKind::FunctionCall(fc) => match fc.name.with_str(distance_metric_arg_index) {
-            Some(metric) => fc.args.get(metric).is_some_and(|a| std::ptr::eq(child, a)),
-            None => false,
-        },
+        ExprKind::FunctionCall(fc) => fc
+            .name
+            .with_str(distance_metric_arg_index)
+            .and_then(|metric| fc.args.get(metric))
+            .is_some_and(|a| std::ptr::eq(child, a)),
         _ => false,
     }
 }
