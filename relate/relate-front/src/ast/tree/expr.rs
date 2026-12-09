@@ -114,6 +114,18 @@ pub(crate) fn var_property(e: &Expr) -> Option<(&SmallName, &SmallName)> {
     None
 }
 
+/// Arguments of `e` when it is a function call whose name matches one of
+/// `names` ASCII case-insensitively.
+pub(crate) fn call_named<'a>(e: &'a Expr, names: &[&str]) -> Option<&'a [Expr]> {
+    match &e.kind {
+        ExprKind::FunctionCall(fc) => fc
+            .name
+            .with_str(|name| names.iter().any(|&n| name.eq_ignore_ascii_case(n)))
+            .then_some(fc.args.as_slice()),
+        _ => None,
+    }
+}
+
 /// The one expression-walker core: a pre-order walk where `walk.expr` runs
 /// on every node before its children and an `Err` stops the walk.
 /// `walk.descend` selects between the two historical walkers that each

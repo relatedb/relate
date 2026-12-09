@@ -13,9 +13,9 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UsingHintKind {
     /// The index-hint family: which [`IndexHintKind`] the introducer
-    /// word names — the plain `INDEX`, `RANGE INDEX` and `TEXT INDEX`
-    /// spellings are rows of this one variant, parsed by one dispatch
-    /// arm.
+    /// word names — the plain `INDEX`, `RANGE INDEX`, `TEXT INDEX`, and
+    /// `POINT INDEX` spellings are rows of this one variant, parsed by
+    /// one dispatch arm.
     IndexOf(IndexHintKind),
     Join,
     Scan,
@@ -24,10 +24,11 @@ enum UsingHintKind {
 impl UsingHintKind {
     /// (kind, introducer word) — the one table; the rendered spelling is
     /// derived ([`Self::as_written`]), never stored beside it.
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::IndexOf(IndexHintKind::Index), "index"),
         (Self::IndexOf(IndexHintKind::RangeIndex), "range"),
         (Self::IndexOf(IndexHintKind::TextIndex), "text"),
+        (Self::IndexOf(IndexHintKind::PointIndex), "point"),
         (Self::Join, "join"),
         (Self::Scan, "scan"),
     ];
@@ -58,8 +59,8 @@ impl UsingHintKind {
     }
 
     /// The kinds as the fallthrough error lists them —
-    /// `INDEX, RANGE INDEX, TEXT INDEX, JOIN, or SCAN` — rendered from
-    /// [`Self::ALL`] through [`Self::as_written`].
+    /// `INDEX, RANGE INDEX, TEXT INDEX, POINT INDEX, JOIN, or SCAN` —
+    /// rendered from [`Self::ALL`] through [`Self::as_written`].
     fn rendered_list() -> String {
         let rendered: Vec<&str> = Self::ALL
             .iter()
@@ -135,9 +136,10 @@ impl<'a> Parser<'a> {
 
     /// CIP-79: zero or more USING planner hints directly after a MATCH
     /// clause's pattern — `USING INDEX [SEEK] <var>:<Label>(<prop>[,
-    /// <prop>...])`, `USING RANGE INDEX <var>:<Label>(<prop>[, ...])`
-    /// and `USING TEXT INDEX <var>:<Label>(<prop>[, ...])` (neither
-    /// typed spelling takes a SEEK modifier), `USING SCAN <var>:<Label>`
+    /// <prop>...])`, `USING RANGE INDEX <var>:<Label>(<prop>[, ...])`,
+    /// `USING TEXT INDEX <var>:<Label>(<prop>[, ...])`, and
+    /// `USING POINT INDEX <var>:<Label>(<prop>[, ...])` (none of the
+    /// typed spellings take a SEEK modifier), `USING SCAN <var>:<Label>`
     /// and `USING JOIN ON <var>[, <var>...]`. `USING` is a non-reserved
     /// word (never added to `token.rs`'s keyword table), recognized by
     /// spelling like `SEARCH`/`FILTER` above. The SCAN variable is
@@ -156,10 +158,11 @@ impl<'a> Parser<'a> {
                 Some(UsingHintKind::IndexOf(ast_kind)) => {
                     // The index family, one arm; the spellings differ
                     // only in what follows the kind word. A typed
-                    // spelling (`RANGE INDEX`, `TEXT INDEX`): the INDEX
-                    // word is part of the spelling, gated exactly like
-                    // the join arm's `ON` (a bare `USING RANGE` or
-                    // `USING TEXT` names no hint). The plain spelling:
+                    // spelling (`RANGE INDEX`, `TEXT INDEX`,
+                    // `POINT INDEX`): the INDEX word is part of the
+                    // spelling, gated exactly like the join arm's `ON`
+                    // (a bare `USING RANGE`, `USING TEXT`, or
+                    // `USING POINT` names no hint). The plain spelling:
                     // the kind word *was* the INDEX token, and the
                     // optional `SEEK` modifier may follow --
                     // `USING INDEX [SEEK] n:Label(prop)` -- same hint,
@@ -202,8 +205,8 @@ impl<'a> Parser<'a> {
 
     /// The index-hint tail after the kind words —
     /// `<variable>:<Label>(<property>[, …])` — shared by the plain,
-    /// RANGE and TEXT spellings: the one parse of the variable, label
-    /// and property list.
+    /// RANGE, TEXT, and POINT spellings: the one parse of the variable,
+    /// label and property list.
     fn parse_index_hint_tail(&mut self, kind: IndexHintKind) -> ParseResult<crate::ast::IndexHint> {
         let variable = self.parse_bare_name("identifier")?; // variable
         self.expect(TokenType::Colon)?;

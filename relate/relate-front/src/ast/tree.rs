@@ -19,8 +19,8 @@ mod expr;
 
 use clause::walk_clause_exprs_tree;
 pub(crate) use expr::{
-    contains_call_matching, expr_contains, try_expr_contains, unparen, var_property, walk_expr,
-    walk_expr_with, walk_projection_expr_positions, walk_value_def_exprs,
+    call_named, contains_call_matching, expr_contains, try_expr_contains, unparen, var_property,
+    walk_expr, walk_expr_with, walk_projection_expr_positions, walk_value_def_exprs,
 };
 use expr::{for_each_projection_slot, walk_expr_at, walk_value_def_exprs_at, ProjectionSlot};
 

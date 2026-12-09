@@ -11,9 +11,11 @@
 //! and the WHERE clause
 //! contains a compatible predicate on `<var>.<prop>` — an
 //! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
-//! (served from a RANGE index, so not under a `TEXT INDEX` hint), or a
-//! `point.withinBBox(<var>.<prop>, …)` bounding box (the point seek, a
-//! plain `USING INDEX` hint only). The predicate must sit in the WHERE
+//! (served from a RANGE index, so not under a `TEXT INDEX` or `POINT INDEX`
+//! hint), a `point.withinBBox(<var>.<prop>, …)` bounding box, or a bounded
+//! `point.distance(<var>.<prop>, …) < d` / `<= d` radius check (the point
+//! seeks, plain `USING INDEX` and `USING POINT INDEX` hints only). The
+//! predicate must sit in the WHERE
 //! clause's top-level boolean structure — reachable through `AND`, `OR`,
 //! `NOT` and parentheses only; under `XOR` or any other expression it does
 //! not count (live Neo4j 2026.11). `id(v)`/`elementId(v)` as the
@@ -24,17 +26,18 @@
 //! hint steers nothing — only the compile-time rejection is reproduced.
 //!
 //! The typed spellings — `USING RANGE INDEX <var>:<Label>(<prop>)`
-//! (`relate_parser::IndexHintKind::RangeIndex`) and `USING TEXT INDEX
-//! <var>:<Label>(<prop>)` (`relate_parser::IndexHintKind::TextIndex`) —
+//! (`relate_parser::IndexHintKind::RangeIndex`), `USING TEXT INDEX
+//! <var>:<Label>(<prop>)` (`relate_parser::IndexHintKind::TextIndex`), and
+//! `USING POINT INDEX <var>:<Label>(<prop>)`
+//! (`relate_parser::IndexHintKind::PointIndex`) —
 //! pass through this same battery: RANGE was verified against Neo4j
 //! 2026.10.1 accepted-with-an-equality-predicate and TEXT with a CONTAINS
-//! predicate. The kind-specific rules are `IS NOT NULL`
-//! (`IndexHintKind::serves_is_not_null`: plain and RANGE hints are served
-//! by it, a TEXT hint is not) and the point bounding box
-//! (`IndexHintKind::serves_point_seek`: the plain hint only), and the
-//! compared value (`IndexHintKind::serves_only_strings`: a TEXT hint is not
-//! served by a comparison or `IN` whose value is known not to be a string,
-//! such as `n.age = 30` or `n.name IN ['a', null]` — live Neo4j 2026.11).
+//! predicate. The kind-specific rules sit in `capabilities`: `IS NOT NULL`
+//! (plain and RANGE hints are served by it, TEXT and POINT hints are not),
+//! spatial seeks (plain and POINT hints only), and the compared value (a
+//! TEXT hint is not served by a comparison or `IN` whose value is known not
+//! to be a string, such as `n.age = 30` or `n.name IN ['a', null]` — live
+//! Neo4j 2026.11).
 //! Otherwise the kinds differ only in the spelling the 42N76 text renders.
 //!
 //! Label and property identity is exact (labels are case-sensitive
@@ -42,6 +45,7 @@
 //! case-insensitively).
 
 use crate::ast::boolean_slot::is_boolean_operator;
+use crate::ast::tree::{call_named, expr_contains, var_property, SubqueryDescent};
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_model::identifier::quote_identifier_shaped;
 use relate_model::EntityKind;
@@ -50,7 +54,8 @@ use relate_names::SmallName;
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    Clause, Expr, ExprKind, IndexHint, LabelExpr, MatchClause, PatternElement, PatternPath,
+    Clause, ComparisonExpr, Expr, ExprKind, IndexHint, IndexHintKind, LabelExpr, MatchClause,
+    PatternElement, PatternPath,
 };
 
 use super::static_literal::{outside, static_list_element_kinds, static_type_outside};
@@ -70,23 +75,16 @@ fn reject_unfulfillable_index_hints(mc: &MatchClause) -> Result<(), EngineError>
         return Ok(());
     }
     let pattern = PatternBindings::of(&mc.pattern);
+    let clause_where = mc.where_expr.as_ref();
     for hint in &mc.using_index {
         let Some(var) = pattern.vars.get(&hint.variable) else {
             return Err(hint.variable.with_str(EngineError::undefined_variable));
         };
         // A node hint needs its label servable from the pattern (asserted,
-        // or an arm of a label disjunction) or asserted by a WHERE label
-        // predicate; a relationship hint (`USING INDEX r:REL(p)`) needs
+        // or an arm of a label disjunction) or asserted by an in-scope WHERE
+        // label predicate; a relationship hint (`USING INDEX r:REL(p)`) needs
         // the type in the relationship pattern's type expression.
-        let labelled = var.asserts_label(hint)
-            || (var.kind == EntityKind::Node
-                && where_has_label(mc.where_expr.as_ref(), &hint.variable, &hint.label));
-        let predicated = mc
-            .where_expr
-            .as_ref()
-            .is_some_and(|expr| where_has_index_predicate(expr, hint))
-            || var.asserts_index_predicate(hint);
-        if !(labelled && predicated) {
+        if !(var.serves_label(hint, clause_where) && var.serves_predicate(hint, clause_where)) {
             return Err(unfulfillable_hint(hint));
         }
     }
@@ -123,7 +121,7 @@ struct VarBinding<'a> {
     element_where: Vec<&'a Expr>,
 }
 
-impl VarBinding<'_> {
+impl<'a> VarBinding<'a> {
     fn new(kind: EntityKind) -> Self {
         Self {
             kind,
@@ -133,31 +131,34 @@ impl VarBinding<'_> {
         }
     }
 
-    /// Whether the pattern itself asserts the hint's label (node) or type
-    /// (relationship): in its label expression or, for a node, an
-    /// element-pattern `WHERE` label predicate. The clause `WHERE` is the
-    /// caller's half.
-    fn asserts_label(&self, hint: &IndexHint) -> bool {
+    /// Every `WHERE` expression in scope for this variable: its element-pattern
+    /// `WHERE`s followed by the clause's `WHERE`, if any.
+    fn where_exprs<'b>(
+        &'b self,
+        clause_where: Option<&'a Expr>,
+    ) -> impl Iterator<Item = &'a Expr> + 'b {
+        self.element_where.iter().copied().chain(clause_where)
+    }
+
+    /// Whether the pattern itself or an in-scope `WHERE` serves the hint's
+    /// label (node) or type (relationship).
+    fn serves_label(&self, hint: &IndexHint, clause_where: Option<&'a Expr>) -> bool {
         self.asserted.contains(&hint.label)
             || (self.kind == EntityKind::Node
                 && self
-                    .element_where
-                    .iter()
-                    .any(|expr| where_has_label(Some(expr), &hint.variable, &hint.label)))
+                    .where_exprs(clause_where)
+                    .any(|expr| where_has_label(expr, &hint.variable, &hint.label)))
     }
 
-    /// Whether the pattern itself asserts an index-servable predicate on
-    /// the hint's property: an inline property map entry (an equality, so
-    /// any usable value) or an element-pattern `WHERE` holding one -- the
-    /// same predicates a clause `WHERE` would carry.
-    fn asserts_index_predicate(&self, hint: &IndexHint) -> bool {
-        self.inline
-            .iter()
-            .any(|(key, value)| hint.properties.contains(key) && usable_value(value, hint))
-            || self
-                .element_where
-                .iter()
-                .any(|expr| where_has_index_predicate(expr, hint))
+    /// Whether the pattern's inline property map or an in-scope `WHERE` carries
+    /// an index-servable predicate on the hint's property.
+    fn serves_predicate(&self, hint: &IndexHint, clause_where: Option<&'a Expr>) -> bool {
+        let caps = capabilities(hint.kind);
+        self.inline.iter().any(|(key, value)| {
+            hint.properties.contains(key) && admissible(Operand::Scalar(value), caps)
+        }) || self
+            .where_exprs(clause_where)
+            .any(|expr| where_has_index_predicate(expr, hint))
     }
 }
 
@@ -302,13 +303,14 @@ fn collect_servable_labels(expr: &LabelExpr, out: &mut IdentHashSet<SmallName>) 
     collect_labels(expr, out, LabelMode::Servable);
 }
 
-/// Whether the WHERE clause asserts `<var>:<label>` (Neo4j accepts a hint
-/// whose label is supplied by a label predicate rather than the pattern).
-fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName) -> bool {
-    let Some(expr) = expr else { return false };
-    crate::ast::tree::expr_contains(
+/// Whether the WHERE expression asserts `<var>:<label>` (Neo4j accepts a hint
+/// whose label is supplied by a label predicate rather than the pattern),
+/// descending only through conjunctions and parentheses so a mention under
+/// `OR`, `NOT`, or `XOR` does not count as asserting the label.
+fn where_has_label(expr: &Expr, variable: &SmallName, label: &SmallName) -> bool {
+    expr_contains(
         expr,
-        |_, _| true,
+        |parent, _| descends_in_where(parent, WhereDescent::Asserted),
         |node| match &node.kind {
             ExprKind::HasLabel(has_label) => {
                 if has_label.negated
@@ -322,90 +324,164 @@ fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName)
             }
             _ => false,
         },
-        crate::ast::tree::SubqueryDescent::Opaque,
+        SubqueryDescent::Opaque,
     )
 }
 
 /// Whether a call is `id()` / `elementId()`, which cannot feed an index seek.
 fn is_id_call(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::FunctionCall(fc) => {
-            let name = fc.name.with_str(str::to_ascii_lowercase);
-            name == "id" || name == "elementid"
-        }
-        _ => false,
+    call_named(e, &["id", "elementid"]).is_some()
+}
+
+/// What an index of one [`IndexHintKind`] can serve: the single capability
+/// table governing `IS NOT NULL`, spatial seeks (`point.withinBBox` and
+/// bounded `point.distance`), and string-only restriction.
+#[derive(Clone, Copy)]
+struct HintCapabilities {
+    is_not_null: bool,
+    point_seek: bool,
+    only_strings: bool,
+}
+
+fn capabilities(kind: IndexHintKind) -> HintCapabilities {
+    match kind {
+        IndexHintKind::Index => HintCapabilities {
+            is_not_null: true,
+            point_seek: true,
+            only_strings: false,
+        },
+        IndexHintKind::RangeIndex => HintCapabilities {
+            is_not_null: true,
+            point_seek: false,
+            only_strings: false,
+        },
+        IndexHintKind::TextIndex => HintCapabilities {
+            is_not_null: false,
+            point_seek: false,
+            only_strings: true,
+        },
+        IndexHintKind::PointIndex => HintCapabilities {
+            is_not_null: false,
+            point_seek: true,
+            only_strings: false,
+        },
     }
 }
 
-/// Whether a predicate's value side can feed the hinted index's seek: not an
-/// `id()` / `elementId()` call, and for a string-only (TEXT) hint not a
-/// known non-string.
-fn usable_value(e: &Expr, hint: &IndexHint) -> bool {
-    !(hint.kind.serves_only_strings() && is_known_non_string(e)) && !is_id_call(e)
+/// The operand role an index-predicate value occupies: a single value
+/// (comparison RHS, inline map value, distance bound) or an `IN` list.
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Scalar(&'a Expr),
+    List(&'a Expr),
+}
+
+/// Whether an operand can feed the hinted index's seek: never an `id()` /
+/// `elementId()` call, and for a string-only (`TEXT`) hint never a value (or
+/// `IN` list holding an element) statically known not to be a `STRING`.
+fn admissible(operand: Operand<'_>, caps: HintCapabilities) -> bool {
+    let (expr, known_non_string) = match operand {
+        Operand::Scalar(e) => (e, is_known_non_string(e)),
+        Operand::List(e) => (e, list_holds_known_non_string(e)),
+    };
+    !is_id_call(expr) && (!caps.only_strings || !known_non_string)
 }
 
 /// Whether the WHERE clause contains a compatible index predicate on the
 /// hint's `<variable>.<property>`.
 fn where_has_index_predicate(expr: &Expr, hint: &IndexHint) -> bool {
+    let caps = capabilities(hint.kind);
     let target = |e: &Expr| {
-        crate::ast::tree::var_property(e)
+        var_property(e)
             .is_some_and(|(var, prop)| var == &hint.variable && hint.properties.contains(prop))
     };
     // Only the top-level boolean structure is searched (see
-    // `descends_to_servable_operand`); subquery bodies stay opaque: an
+    // `descends_in_where`); subquery bodies stay opaque: an
     // index predicate lives in this clause's own WHERE.
-    crate::ast::tree::expr_contains(
+    expr_contains(
         expr,
-        |parent, _| descends_to_servable_operand(parent),
+        |parent, _| descends_in_where(parent, WhereDescent::Servable),
         |node| match &node.kind {
-            ExprKind::Comparison(cmp) => {
-                let op = cmp.op;
-                matches!(op, "=" | "<" | ">" | "<=" | ">=")
-                    && ((target(&cmp.left) && usable_value(&cmp.right, hint))
-                        || (target(&cmp.right) && usable_value(&cmp.left, hint)))
-            }
+            ExprKind::Comparison(cmp) => comparison_serves_index(cmp, caps, &target),
             ExprKind::In(in_expr) => {
-                target(&in_expr.expr)
-                    && !is_id_call(&in_expr.list)
-                    && !(hint.kind.serves_only_strings()
-                        && list_holds_known_non_string(&in_expr.list))
+                target(&in_expr.expr) && admissible(Operand::List(&in_expr.list), caps)
             }
             ExprKind::StringMatch(m) => target(&m.left),
             // A RANGE index serves `IS NOT NULL` (live 2026.10.1); a TEXT
-            // index hint does not, and `IS NULL` / `NOT x IS NULL` stay
-            // unfulfillable under every kind.
-            ExprKind::IsNull(n) => n.negated && hint.kind.serves_is_not_null() && target(&n.expr),
-            // A bounding-box predicate over the hinted property is the
-            // point index's seek; its corners may be any expression.
-            ExprKind::FunctionCall(fc) => {
-                hint.kind.serves_point_seek()
-                    && fc.name.with_str(str::to_ascii_lowercase) == "point.withinbbox"
-                    && fc.args.first().is_some_and(target)
+            // or POINT index hint does not, and `IS NULL` / `NOT x IS NULL`
+            // stay unfulfillable under every kind.
+            ExprKind::IsNull(n) => n.negated && caps.is_not_null && target(&n.expr),
+            // A bounding-box predicate over the hinted property is a
+            // point index seek; its corners may be any expression, and its
+            // arity (3) matches the executor's spatial seek recognizer.
+            ExprKind::FunctionCall(_) => {
+                caps.point_seek
+                    && matches!(
+                        call_named(node, &["point.withinbbox"]),
+                        Some([prop, _, _]) if target(prop)
+                    )
             }
             _ => false,
         },
-        crate::ast::tree::SubqueryDescent::Opaque,
+        SubqueryDescent::Opaque,
     )
 }
 
-/// Whether the hint search descends from `parent` into its operands: the
-/// WHERE clause's boolean structure — `AND`, `OR`, `NOT` and parentheses —
-/// carries a servable predicate in its operands, while every other
-/// expression is a leaf. An exclusive `XOR` hides its operands (Neo4j
-/// rejects a hint whose property occurs only under `XOR`), and so does any
-/// non-boolean wrapper (a `CASE`, a comprehension, a comparison of a
-/// predicate).
-fn descends_to_servable_operand(parent: &Expr) -> bool {
+/// Whether a comparison serves an index hint: `=`/`<`/`<=`/`>`/`>=` over the
+/// hinted property and an admissible value (in either operand order), or —
+/// when the hint supports spatial seeks — a bounded `point.distance` radius
+/// check (`point.distance(n.p, origin) < d` / `<= d`, or mirrored `d > …` /
+/// `d >= …`).
+fn comparison_serves_index(
+    cmp: &ComparisonExpr,
+    caps: HintCapabilities,
+    target: &impl Fn(&Expr) -> bool,
+) -> bool {
+    let distance_sides = match cmp.op {
+        "=" => None,
+        "<" | "<=" => Some((&cmp.left, &cmp.right)),
+        ">" | ">=" => Some((&cmp.right, &cmp.left)),
+        _ => return false,
+    };
+    let direct_seek = (target(&cmp.left) && admissible(Operand::Scalar(&cmp.right), caps))
+        || (target(&cmp.right) && admissible(Operand::Scalar(&cmp.left), caps));
+    direct_seek
+        || (caps.point_seek
+            && distance_sides.is_some_and(|(call_side, bound_side)| {
+                admissible(Operand::Scalar(bound_side), caps)
+                    && matches!(
+                        call_named(call_side, &["point.distance"]),
+                        Some([a, b]) if target(a) || target(b)
+                    )
+            }))
+}
+
+/// How far a `WHERE` search descends through the top-level boolean spine:
+/// `Asserted` follows only `AND` and parentheses — a label mention under
+/// `OR`, `NOT`, or `XOR` asserts nothing (the boolean-expression twin of
+/// [`LabelMode::Asserted`]). `Servable` follows `AND`, `OR`, `NOT`, and
+/// parentheses, stopping only at `XOR` and non-boolean wrappers (an index
+/// predicate inside `OR` or `NOT` still serves a hint, live Neo4j 2026.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhereDescent {
+    Asserted,
+    Servable,
+}
+
+fn descends_in_where(parent: &Expr, mode: WhereDescent) -> bool {
     let op = match &parent.kind {
         ExprKind::Paren(_) => return true,
         ExprKind::Binary(binary) => binary.op,
         ExprKind::Unary(unary) => unary.op,
         _ => return false,
     };
-    // The XOR carve-out is this rule's own, not the AST vocabulary's:
-    // an exclusive-or's operand is never asserted on its own, so a hint
-    // under it is unfulfillable however the operands read.
-    is_boolean_operator(op) && op != "XOR"
+    match mode {
+        WhereDescent::Asserted => op == "AND",
+        // The XOR carve-out is this rule's own, not the AST vocabulary's:
+        // an exclusive-or's operand is never asserted on its own, so a hint
+        // under it is unfulfillable however the operands read.
+        WhereDescent::Servable => is_boolean_operator(op) && op != "XOR",
+    }
 }
 
 /// Whether `value` is statically known not to be a STRING: its static type
@@ -464,12 +540,24 @@ mod tests {
             // `id()`/`elementId()` is not an index-usable value.
             "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id = id(n) RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id = elementId(n) RETURN n",
-            // A RANGE or TEXT hint is not a point seek: a bounding box does
-            // not fulfil it (one row per kind).
+            // A RANGE or TEXT hint is not a point seek: a bounding box or
+            // distance radius does not fulfil it (one row per kind).
             "MATCH (p:Label) USING RANGE INDEX p:Label(prop) \
              WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
             "MATCH (p:Label) USING TEXT INDEX p:Label(prop) \
              WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
+            "MATCH (p:Label) USING RANGE INDEX p:Label(prop) \
+             WHERE point.distance(p.prop, point({x:1, y:1})) < 5.0 RETURN p",
+            "MATCH (p:Label) USING TEXT INDEX p:Label(prop) \
+             WHERE point.distance(p.prop, point({x:1, y:1})) < 5.0 RETURN p",
+            // Unbounded `point.distance` (`>` / `=`) is not a point seek.
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE point.distance(p.prop, point({x:1, y:1})) > 5.0 RETURN p",
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE point.distance(p.prop, point({x:1, y:1})) = 5.0 RETURN p",
+            // Malformed `point.withinBBox` arity is not a point seek.
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE point.withinBBox(p.prop) RETURN p",
             // A relationship hint whose pattern carries another type.
             "MATCH ()-[r:OTHER]->() USING INDEX r:REL(age) WHERE r.age > 1 RETURN r",
             // An inline map on another property, or an id() value, does not
@@ -488,12 +576,18 @@ mod tests {
             // spelling too (the same meaning as `IS NOT NULL`, still 42N76).
             "MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NULL RETURN n",
             "MATCH (n:User) USING INDEX n:User(email) WHERE NOT n.email IS NULL RETURN n",
-            // A TEXT index hint is not served by `IS NOT NULL` (live).
+            // A TEXT or POINT index hint is not served by `IS NOT NULL`.
             "MATCH (n:User) USING TEXT INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
+            "MATCH (n:User) USING POINT INDEX n:User(loc) WHERE n.loc IS NOT NULL RETURN n",
             // A disjunctive label *predicate* asserts no single label (the
             // pattern's own disjunction is the accepted arm form, in the
             // accepted table below).
             "MATCH (n) USING INDEX n:A(p) WHERE n:A|B AND n.p = 1 RETURN n",
+            // A label predicate under `OR` or `NOT` asserts nothing either.
+            "MATCH (n) USING INDEX n:A(p) WHERE n:A OR n.p = 1 RETURN n",
+            "MATCH (n) USING INDEX n:A(p) WHERE (n:A OR n:B) AND n.p = 1 RETURN n",
+            "MATCH (n) USING INDEX n:A(p) WHERE NOT n:A AND n.p = 1 RETURN n",
+            "MATCH (n) USING INDEX n:A(p) WHERE NOT (n:A) AND n.p = 1 RETURN n",
             // A pattern label disjunction serves only its arms' labels: the
             // hinted label is not an arm, or is only case-insensitively
             // equal to one, or sits under a negation or a wildcard.
@@ -533,16 +627,17 @@ mod tests {
 
     /// The fulfillable shapes stay accepted: label on the pattern or
     /// asserted by a conjunction in WHERE, and an equality/range/IN/string
-    /// predicate on the hinted property. The RANGE INDEX and TEXT INDEX
-    /// hints pass through the same battery; `IS NOT NULL` (plain and RANGE
-    /// serve it, TEXT does not) and the point bounding box (the plain hint
-    /// only) are the predicates the kinds disagree on — the refusals are
-    /// pinned in the rejected table.
+    /// predicate on the hinted property. The RANGE INDEX, TEXT INDEX, and
+    /// POINT INDEX hints pass through the same battery; `IS NOT NULL` (plain
+    /// and RANGE serve it, TEXT and POINT do not) and spatial seeks (plain
+    /// and POINT hints only) are the predicates the kinds disagree on — the
+    /// refusals are pinned in the rejected table.
     #[test]
     fn fulfillable_index_hints_are_accepted() {
         for query in [
             "MATCH (n:Person) USING INDEX n:Person(age) WHERE n.age = 30 RETURN n",
             "MATCH (n) USING INDEX n:Person(name) WHERE n:Person AND n.name = 'Johan' RETURN n",
+            "MATCH (n) USING INDEX n:Person(name) WHERE (n:Person) AND n.name = 'Johan' RETURN n",
             // The label supplied by an element-pattern `WHERE`.
             "MATCH (n WHERE n:Person) USING INDEX n:Person(name) WHERE n.name = 'J' RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(name) WHERE n.name STARTS WITH 'J' RETURN n",
@@ -593,6 +688,19 @@ mod tests {
             "MATCH (n:Person) USING TEXT INDEX n:Person(name) \
              WHERE n.name IN ['Alice', 'Bob'] RETURN n",
             "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN $names RETURN n",
+            // The point-typed spelling: equality, bounding box, bounded
+            // distance (both directions), inline map, and label disjunction.
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE n.v = point({x: 1.0, y: 2.0}) RETURN n",
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE point.distance(p.prop, point({x:1, y:1})) < 5.0 RETURN p",
+            "MATCH (p:Label) USING POINT INDEX p:Label(prop) \
+             WHERE 5.0 >= point.distance(point({x:1, y:1}), p.prop) RETURN p",
+            "MATCH (n:PtC {v: point({x: 1.0, y: 2.0})}) USING POINT INDEX n:PtC(v) RETURN n",
+            "MATCH (n:PtC|Other) USING POINT INDEX n:PtC(v) \
+             WHERE n.v = point({x: 1.0, y: 2.0}) RETURN n",
             // The predicate reached through `AND`, `OR`, `NOT` and
             // parentheses is top-level (live 2026.11).
             "MATCH (n:Movie) USING INDEX n:Movie(title) \
@@ -606,12 +714,12 @@ mod tests {
     }
 
     /// 42N76 renders the hint as written: a typed hint (`RANGE INDEX`,
-    /// `TEXT INDEX`) that cannot be served names its own spelling, not
-    /// the plain one — one row per spelling, so a new kind is a row
-    /// here, not a copy of the test.
+    /// `TEXT INDEX`, `POINT INDEX`) that cannot be served names its own
+    /// spelling, not the plain one — one row per spelling, so a new kind is
+    /// a row here, not a copy of the test.
     #[test]
     fn an_unfulfillable_typed_hint_names_its_spelling() {
-        for spelling in ["RANGE INDEX", "TEXT INDEX"] {
+        for spelling in ["RANGE INDEX", "TEXT INDEX", "POINT INDEX"] {
             let err = validate(&format!(
                 "MATCH (n:Person) USING {spelling} n:Person(name) \
                  WHERE n.lastname = 'Teleman' RETURN n"

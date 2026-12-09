@@ -18,7 +18,7 @@ use crate::ast::boolean_slot::is_boolean_operator;
 use crate::ast::collect::{
     check_name_defined, check_pattern_vars_allowed, has_relationship, NameSet,
 };
-use crate::ast::tree::{unparen, walk_expr, walk_expr_with};
+use crate::ast::tree::{call_named, unparen, walk_expr, walk_expr_with};
 
 /// Check that an expression used in WHERE doesn't violate pattern
 /// predicate rules: `size(<pattern>)` is illegal anywhere in it, and the
@@ -89,11 +89,8 @@ pub(super) fn validate_expr_in_where(expr: &Expr, scope: &ExprScope) -> Result<(
 /// here as it always has.
 fn check_size_over_pattern(expr: &Expr) -> Result<(), EngineError> {
     walk_expr(expr, &mut |e| {
-        if let ExprKind::FunctionCall(fc) = &e.kind {
-            if fc.name.with_str(str::to_lowercase) == "size"
-                && fc.args.len() == 1
-                && matches!(&fc.args[0].kind, ExprKind::PatternPredicate(_))
-            {
+        if let Some([arg]) = call_named(e, &["size"]) {
+            if matches!(&arg.kind, ExprKind::PatternPredicate(_)) {
                 return Err(EngineError::semantic(
                     ErrorKind::UnexpectedSyntax,
                     "size() cannot be applied to a pattern predicate".to_string(),
@@ -197,15 +194,12 @@ fn pattern_home(parent: &Expr, child: &Expr) -> bool {
 /// descended into — a pattern buried below it (`exists(1 + (n)--())`)
 /// is not the legacy form and stays rejected by the walks above.
 fn is_exists_pattern_arg(parent: &Expr, child: &Expr) -> bool {
-    match &parent.kind {
-        ExprKind::FunctionCall(fc)
-            if fc.name.with_str(|n| n.eq_ignore_ascii_case("exists")) && fc.args.len() == 1 =>
-        {
-            std::ptr::eq(&fc.args[0], child)
+    matches!(
+        call_named(parent, &["exists"]),
+        Some([arg])
+            if std::ptr::eq(arg, child)
                 && matches!(&unparen(child).kind, ExprKind::PatternPredicate(_))
-        }
-        _ => false,
-    }
+    )
 }
 
 /// Whether `child` is the scope-introducing predicate slot of `parent` —

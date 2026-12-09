@@ -257,7 +257,7 @@ fn test_using_index_hint_is_parsed_and_ignored() {
 /// every test picks it up. The plain `INDEX` spelling has no row — its
 /// bare introducer word already is the hint — and is pinned in
 /// `test_using_index_hint_is_parsed_and_ignored` above.
-const TYPED_INDEX_HINTS: [(&str, &str, IndexHintKind, &str); 2] = [
+const TYPED_INDEX_HINTS: [(&str, &str, IndexHintKind, &str); 3] = [
     (
         "RANGE",
         "MATCH (n:Person) USING RANGE INDEX n:Person(age) WHERE n.age = 30 RETURN n",
@@ -271,13 +271,21 @@ const TYPED_INDEX_HINTS: [(&str, &str, IndexHintKind, &str); 2] = [
         IndexHintKind::TextIndex,
         "TEXT INDEX",
     ),
+    // The REL8-3187 repro's shape (a point equality predicate).
+    (
+        "POINT",
+        "MATCH (n:PtC) USING POINT INDEX n:PtC(v) WHERE n.v = point({x: 1.0, y: 2.0}) RETURN n",
+        IndexHintKind::PointIndex,
+        "POINT INDEX",
+    ),
 ];
 
-/// The typed index hints — `USING RANGE INDEX` and `USING TEXT INDEX` —
-/// parse into the same index-hint list with their kind recorded.
+/// The typed index hints — `USING RANGE INDEX`, `USING TEXT INDEX`, and
+/// `USING POINT INDEX` — parse into the same index-hint list with their
+/// kind recorded.
 #[test]
 fn test_typed_index_hints_are_parsed_with_their_kind() {
-    for (_, query, kind, as_written) in TYPED_INDEX_HINTS {
+    let assert_kind = |query: &str, kind: IndexHintKind, as_written: &str| {
         let stmt = parse(query).unwrap();
         match &stmt.clauses[0] {
             Clause::Match(m) => {
@@ -287,7 +295,16 @@ fn test_typed_index_hints_are_parsed_with_their_kind() {
             }
             other => panic!("{query}: expected Match clause, got {other:?}"),
         }
+    };
+    for (_, query, kind, as_written) in TYPED_INDEX_HINTS {
+        assert_kind(query, kind, as_written);
     }
+    // Lowercase typed hint spelling parses identically.
+    assert_kind(
+        "MATCH (n:PtC) using point index n:PtC(v) WHERE n.v = point({x: 1, y: 2}) RETURN n",
+        IndexHintKind::PointIndex,
+        "POINT INDEX",
+    );
 }
 
 /// A typed spelling without its INDEX word names no hint — the parser's
@@ -309,14 +326,14 @@ fn test_typed_index_hint_without_the_index_word_is_rejected() {
 }
 
 /// An unknown introducer word after USING is refused naming every kind,
-/// TEXT INDEX included — the fallthrough's expected-list rendering.
+/// POINT INDEX included — the fallthrough's expected-list rendering.
 #[test]
 fn test_unknown_using_introducer_lists_every_kind() {
     let error = parse("MATCH (n:Person) USING bogus n:Person(age) RETURN n").unwrap_err();
     assert!(
         error
             .message
-            .contains("INDEX, RANGE INDEX, TEXT INDEX, JOIN, or SCAN after USING"),
+            .contains("INDEX, RANGE INDEX, TEXT INDEX, POINT INDEX, JOIN, or SCAN after USING"),
         "the rendered list names every kind: {}",
         error.message
     );

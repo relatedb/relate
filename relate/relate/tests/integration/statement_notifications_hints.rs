@@ -26,9 +26,8 @@ use relate_model::wire::NotificationKind;
 fn index_hint_notification_fires_and_suppresses() {
     let mut conn = connection();
     // Fire: no index serves the hint — one row per hint spelling, the
-    // 01N31 text naming the hint as written (the range- and text-typed
-    // kinds ride the same rule and the same serving logic; the TEXT row
-    // is the LABS-1608 repro's own shape, CONTAINS predicate included).
+    // 01N31 text naming the hint as written (the range-, text-, and
+    // point-typed kinds ride the same rule and the same serving logic).
     for (query, named_index) in [
         (
             "EXPLAIN MATCH (n:Person) USING INDEX n:Person(name) \
@@ -44,6 +43,11 @@ fn index_hint_notification_fires_and_suppresses() {
             "EXPLAIN MATCH (n:L1) USING TEXT INDEX n:L1(p1) \
              WHERE n.p1 CONTAINS 'a' RETURN n",
             "TEXT INDEX :L1(p1)",
+        ),
+        (
+            "EXPLAIN MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE n.v = point({x: 1.0, y: 2.0}) RETURN n",
+            "POINT INDEX :PtC(v)",
         ),
     ] {
         let explained = conn.query(query).unwrap();
@@ -311,6 +315,40 @@ fn a_text_index_hint_query_returns_its_rows() {
             "MATCH (n:L1) USING TEXT INDEX n:L1(p1) WHERE n.p1 CONTAINS 'a' RETURN n.p1 AS p1"
         ),
         string("alpha")
+    );
+}
+
+/// REL8-3187: `USING POINT INDEX` parses, validates, suppresses `01N31` when
+/// a covering point index exists, and returns matching rows end to end
+/// across equality, bounding-box, and bounded-distance predicates.
+#[test]
+fn a_point_index_hint_query_returns_its_rows_and_suppresses_01n31() {
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "CREATE (:PtC {id: 1, v: point({x: 1.0, y: 2.0})}), \
+                (:PtC {id: 2, v: point({x: 9.0, y: 9.0})}), \
+                (:PtC {id: 4, v: point({x: 1.0, y: 2.0})})",
+    );
+    run(&mut conn, "CREATE POINT INDEX p_PtC FOR (n:PtC) ON (n.v)");
+    let eq_query = "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+                    WHERE n.v = point({x: 1.0, y: 2.0}) \
+                    RETURN n.id AS id ORDER BY id";
+    let bbox_query = "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+                      WHERE point.withinBBox(n.v, point({x: 0.0, y: 0.0}), point({x: 2.0, y: 3.0})) \
+                      RETURN n.id AS id ORDER BY id";
+    let distance_query = "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+                          WHERE point.distance(n.v, point({x: 1.0, y: 2.0})) < 1.0 \
+                          RETURN n.id AS id ORDER BY id";
+    let expected = vec![vec![int(1)], vec![int(4)]];
+    for query in [eq_query, bbox_query, distance_query] {
+        assert_eq!(run(&mut conn, query).rows, expected, "{query}");
+    }
+    let explained = run(&mut conn, &format!("EXPLAIN {eq_query}"));
+    assert!(
+        !has_notification(&explained, NotificationKind::HintedIndexNotFound),
+        "a covering point index suppresses 01N31: {:?}",
+        kinds(&explained)
     );
 }
 

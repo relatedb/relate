@@ -178,96 +178,39 @@ pub struct ScanHint {
 
 /// The index kind a `USING INDEX`-family hint names: the plain
 /// `USING INDEX [SEEK]` form, the range-typed `USING RANGE INDEX` form,
-/// or the text-typed `USING TEXT INDEX` form. The kinds share one
-/// fulfillability policy — the front end validates the variable, label
-/// and WHERE predicate for every kind, exactly as it does for the plain
-/// hint — and differ in the spelling rendered back to the user and in three
-/// capabilities, [`IndexHintKind::serves_is_not_null`],
-/// [`IndexHintKind::serves_point_seek`] and
-/// [`IndexHintKind::serves_only_strings`].
+/// the text-typed `USING TEXT INDEX` form, or the point-typed
+/// `USING POINT INDEX` form. The kinds differ in the spelling rendered
+/// back to the user via [`IndexHintKind::as_written`] and in the
+/// predicate-serving rules enforced by the front end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexHintKind {
     Index,
     RangeIndex,
     TextIndex,
+    PointIndex,
 }
 
 impl IndexHintKind {
     /// The kind as written between `USING` and the variable — `INDEX`,
-    /// `RANGE INDEX`, or `TEXT INDEX` — the one spelling the front
-    /// end's unfulfillable-hint error (42N76), the plan-time `01N31`
-    /// description and the parser's after-USING expected-list render;
-    /// every consumer reads it here, none re-stores it.
+    /// `RANGE INDEX`, `TEXT INDEX`, or `POINT INDEX` — the one spelling
+    /// the front end's unfulfillable-hint error (42N76), the plan-time
+    /// `01N31` description and the parser's after-USING expected-list
+    /// render; every consumer reads it here, none re-stores it.
     pub fn as_written(&self) -> &'static str {
         match self {
             IndexHintKind::Index => "INDEX",
             IndexHintKind::RangeIndex => "RANGE INDEX",
             IndexHintKind::TextIndex => "TEXT INDEX",
+            IndexHintKind::PointIndex => "POINT INDEX",
         }
-    }
-
-    /// The kind's capability record — the one table deciding, per kind,
-    /// which predicate shapes an index of that kind can serve; the three
-    /// capability predicates below each read one field.
-    fn capabilities(&self) -> HintCapabilities {
-        match self {
-            IndexHintKind::Index => HintCapabilities {
-                is_not_null: true,
-                point_seek: true,
-                only_strings: false,
-            },
-            IndexHintKind::RangeIndex => HintCapabilities {
-                is_not_null: true,
-                point_seek: false,
-                only_strings: false,
-            },
-            IndexHintKind::TextIndex => HintCapabilities {
-                is_not_null: false,
-                point_seek: false,
-                only_strings: true,
-            },
-        }
-    }
-
-    /// Whether an index of this kind serves an `IS NOT NULL` predicate on
-    /// the hinted property: a plain or RANGE index does, a TEXT index does
-    /// not (live Neo4j 2026.10.1: a `TEXT INDEX` hint with only `IS NOT
-    /// NULL` is 42N77/42N76). The front end's hint fulfillability rule
-    /// reads it here.
-    pub fn serves_is_not_null(&self) -> bool {
-        self.capabilities().is_not_null
-    }
-
-    /// Whether an index of this kind serves a `point.withinBBox` seek on
-    /// the hinted property: only the plain hint can name a point index; a
-    /// RANGE or TEXT hint names an index kind that holds no spatial
-    /// ordering.
-    pub fn serves_point_seek(&self) -> bool {
-        self.capabilities().point_seek
-    }
-
-    /// Whether an index of this kind serves only a predicate comparing the
-    /// hinted property against a STRING: a TEXT index holds string values
-    /// only, so a comparison or `IN` whose value is known not to be a
-    /// string (`n.age = 30`, `n.name IN ['a', null]`) cannot be served,
-    /// while a plain or RANGE index serves every value type.
-    pub fn serves_only_strings(&self) -> bool {
-        self.capabilities().only_strings
     }
 }
 
-/// What an index of one [`IndexHintKind`] can serve — the fields of
-/// [`IndexHintKind::capabilities`], one record per kind.
-struct HintCapabilities {
-    is_not_null: bool,
-    point_seek: bool,
-    only_strings: bool,
-}
-
-/// One index hint — `USING INDEX`, `USING RANGE INDEX`, or `USING TEXT
-/// INDEX` — naming `<variable>:<Label>(<property>[, …])`; the `[SEEK]`
-/// modifier belongs to the plain spelling only (`USING INDEX SEEK`; the
-/// RANGE and TEXT spellings take no modifier).
+/// One index hint — `USING INDEX`, `USING RANGE INDEX`, `USING TEXT
+/// INDEX`, or `USING POINT INDEX` — naming
+/// `<variable>:<Label>(<property>[, …])`; the `[SEEK]` modifier belongs to
+/// the plain spelling only (`USING INDEX SEEK`; the RANGE, TEXT, and POINT
+/// spellings take no modifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexHint {
     pub kind: IndexHintKind,

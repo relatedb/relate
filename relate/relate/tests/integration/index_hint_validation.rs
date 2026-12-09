@@ -17,11 +17,13 @@ fn hinted_store() -> relate::Connection {
     let mut conn = connection();
     for statement in [
         "CREATE (:Person {name: 'Alice', age: 30}), (:Person {name: 'Bob', age: 40}), \
-         (:Movie {title: 'Heat'}), (:Movie {title: 'Alien'}), (:Genre {title: 'Heat'})",
+         (:Movie {title: 'Heat'}), (:Movie {title: 'Alien'}), (:Genre {title: 'Heat'}), \
+         (:PtC {id: 1, v: point({x: 1.0, y: 2.0})}), (:PtC {id: 4, v: point({x: 1.0, y: 2.0})})",
         "CREATE RANGE INDEX FOR (n:Person) ON (n.age)",
         "CREATE TEXT INDEX FOR (n:Person) ON (n.name)",
         "CREATE TEXT INDEX FOR (n:Movie) ON (n.title)",
         "CREATE RANGE INDEX FOR (n:Movie) ON (n.title)",
+        "CREATE POINT INDEX p_PtC FOR (n:PtC) ON (n.v)",
     ] {
         run(&mut conn, statement);
     }
@@ -73,6 +75,17 @@ fn unservable_hints_are_refused() {
             "MATCH (n:!Movie|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
              RETURN count(*) AS c",
             "USING INDEX n:Movie(title)",
+        ),
+        (
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) WHERE n.v IS NOT NULL \
+             RETURN count(*) AS c",
+            "USING POINT INDEX n:PtC(v)",
+        ),
+        (
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE point.distance(n.v, point({x: 1.0, y: 2.0})) > 1.0 \
+             RETURN count(*) AS c",
+            "USING POINT INDEX n:PtC(v)",
         ),
     ] {
         for _ in 0..2 {
@@ -144,6 +157,23 @@ fn servable_hints_keep_their_answers() {
             "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) WHERE n.title IS NOT NULL \
              RETURN count(*) AS c",
             3,
+        ),
+        (
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) WHERE n.v = point({x: 1.0, y: 2.0}) \
+             RETURN count(*) AS c",
+            2,
+        ),
+        (
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE point.withinBBox(n.v, point({x: 0.0, y: 0.0}), point({x: 2.0, y: 3.0})) \
+             RETURN count(*) AS c",
+            2,
+        ),
+        (
+            "MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE point.distance(n.v, point({x: 1.0, y: 2.0})) <= 1.0 \
+             RETURN count(*) AS c",
+            2,
         ),
     ] {
         assert_eq!(
@@ -243,6 +273,27 @@ fn a_servable_hint_keeps_the_unhinted_plan() {
             disjunction_seek,
             "PROFILE MATCH (n:Movie|Genre) USING RANGE INDEX n:Movie(title) \
              WHERE n.title = 'Heat' RETURN count(*) AS c",
+        ),
+        (
+            "PROFILE MATCH (n:PtC) WHERE n.v = point({x: 1.0, y: 2.0}) RETURN count(*) AS c",
+            "PROFILE MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE n.v = point({x: 1.0, y: 2.0}) RETURN count(*) AS c",
+        ),
+        (
+            "PROFILE MATCH (n:PtC) \
+             WHERE point.withinBBox(n.v, point({x: 0.0, y: 0.0}), point({x: 2.0, y: 3.0})) \
+             RETURN count(*) AS c",
+            "PROFILE MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE point.withinBBox(n.v, point({x: 0.0, y: 0.0}), point({x: 2.0, y: 3.0})) \
+             RETURN count(*) AS c",
+        ),
+        (
+            "PROFILE MATCH (n:PtC) \
+             WHERE point.distance(n.v, point({x: 1.0, y: 2.0})) < 1.0 \
+             RETURN count(*) AS c",
+            "PROFILE MATCH (n:PtC) USING POINT INDEX n:PtC(v) \
+             WHERE point.distance(n.v, point({x: 1.0, y: 2.0})) < 1.0 \
+             RETURN count(*) AS c",
         ),
     ] {
         assert_eq!(
