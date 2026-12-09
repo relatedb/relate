@@ -79,7 +79,7 @@
 
 use relate_core::PreviewFeatures;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, ExprKind, SearchSpec, Statement};
+use relate_parser::{Clause, Expr, ExprKind, Statement};
 
 mod aggregation;
 mod boolean_position;
@@ -95,6 +95,7 @@ mod index_hint;
 mod match_shape;
 mod page_bounds;
 mod pattern;
+mod preview_detectors;
 mod safe_mode;
 mod scope;
 mod search;
@@ -206,6 +207,11 @@ pub(crate) use float16_gate::statement_uses_float16_coordinate_types;
 /// element type already implies) fails closed in the executor's
 /// graph-type layer with the same authored error.
 pub(crate) use graph_type_gate::statement_graph_type_gates;
+pub(crate) use preview_detectors::{
+    statement_uses_chronological_comparisons, statement_uses_gql_value,
+    statement_uses_hybrid_search, statement_uses_path_construction,
+    statement_uses_simple_path_mode,
+};
 
 /// Whether any clause of `stmt` — at any nesting depth, FOREACH bodies
 /// included — satisfies `pred`. The one statement-wide existence walk the
@@ -268,61 +274,6 @@ fn statement_any_hit(
         },
     )?;
     Ok(found.get())
-}
-
-/// Whether the statement's AST names a CIP-278 `COMBINE` source anywhere
-/// (a MATCH search clause, at any subquery depth) -- the predicate the
-/// ADR-0371 `hybrid-search` preview gate checks before lowering. A walk
-/// error propagates: the gate never answers "no" over a tree it could not
-/// walk.
-pub(crate) fn statement_uses_hybrid_search(stmt: &Statement) -> Result<bool, EngineError> {
-    statement_any_clause(stmt, |clause| {
-        matches!(
-            clause,
-            Clause::Match(match_clause)
-                if match_clause
-                    .search
-                    .as_ref()
-                    .is_some_and(|search| matches!(search.spec, SearchSpec::Combine(_)))
-        )
-    })
-}
-
-/// Whether the statement's AST uses one of the four Cypher 25 chronological
-/// comparison operators anywhere (at any subquery depth) -- the predicate
-/// the ADR-0371 `chronological-comparisons` preview gate checks before
-/// anything of the statement validates or lowers. The operators always
-/// parse into the `ExprKind::ChronologicalCompare` node (the parser recognizes
-/// them contextually after `IS`, so no wider grammar changes), and the
-/// gate decides only whether a statement carrying one may run. A walk error
-/// propagates: the gate never answers "no" over a tree it could not walk.
-pub(crate) fn statement_uses_chronological_comparisons(
-    stmt: &Statement,
-) -> Result<bool, EngineError> {
-    statement_any_expr(stmt, |expr| {
-        matches!(&expr.kind, ExprKind::ChronologicalCompare(_))
-    })
-}
-
-/// Whether the statement's AST uses the `PATH [ ... ]` constructor anywhere --
-/// the predicate the ADR-0371 `path-construction` preview gate checks. A walk
-/// error propagates, as for the other detectors.
-pub(crate) fn statement_uses_path_construction(stmt: &Statement) -> Result<bool, EngineError> {
-    statement_any_expr(stmt, |expr| {
-        matches!(&expr.kind, ExprKind::PathConstruct(_))
-    })
-}
-
-/// Whether the statement's AST carries a GQL `VALUE` definition anywhere —
-/// a `VALUE` clause at any statement-block head, brace-isolated arm or
-/// nested body, at any subquery depth. The one predicate the ADR-0371
-/// `gql-value` preview gate checks AND the local-callable resolver reads
-/// (its rewrites take the VALUE-isolating wrapper for a body that carries
-/// one), derived from the one accessor — [`StmtRef::all_value_defs`],
-/// the same list every VALUE pass walks — so the gate cannot drift from
-/// the lists the passes themselves read.
-pub(crate) fn statement_uses_gql_value(stmt: &Statement) -> Result<bool, EngineError> {
-    statement_any_hit(stmt, |node| node.has_value_defs(), |_| false)
 }
 
 // ---- ADR-0257 nesting-depth guard and whole-tree validation ----

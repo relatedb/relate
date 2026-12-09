@@ -1124,6 +1124,10 @@ MATCH p = ANY SHORTEST (a)-[:R]->+(b) RETURN p;   -- selector: ANY / ALL / SHORT
 MATCH p = SHORTEST 3 (a)-[:R]->+(b) RETURN p;
 ```
 
+The `SIMPLE` path mode (only a path's first and last node may repeat) is
+behind the `RELATE_PREVIEW=simple-path-mode` preview gate (ADR-0857);
+without it a statement writing `SIMPLE` fails with the preview error.
+
 Where a `WHERE` that reads the path applies depends on the spelling, as in
 Neo4j. For a keyword selector (`SHORTEST k`, `ANY SHORTEST`, `ALL SHORTEST`,
 `SHORTEST k GROUPS`) a `MATCH`-clause `WHERE` over the path filters the

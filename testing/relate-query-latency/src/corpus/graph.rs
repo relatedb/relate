@@ -4,7 +4,10 @@
 //! each entry to, and the lane interface itself ([`CorpusLane`]) every
 //! workload's lane module implements — lane-neutral state and vocabulary
 //! only (a lane's check-specific data, like the fraud lane's
-//! planted-cycle ids, lives beside the handle, in the lane). Every lane
+//! planted-cycle ids, lives beside the handle, in the lane). Every store
+//! constructor here names the workload it opens for and resolves that
+//! workload's preview features ([`super::Workload::preview`]) itself, so
+//! no lane re-spells the opt-in. Every lane
 //! and the runner import from here; no lane imports another.
 
 use std::collections::BTreeMap;
@@ -50,8 +53,20 @@ impl GraphHandle {
     }
 
     /// A graph opened in `:memory:`.
+    #[cfg(test)]
     pub(super) fn memory(step: &str) -> Result<Self> {
         Self::open_memory(step, OpenOptions::default())
+    }
+
+    /// A graph opened in `:memory:` for `workload`.
+    pub(super) fn memory_for(step: &str, workload: super::Workload) -> Result<Self> {
+        Self::open_memory(
+            step,
+            OpenOptions {
+                preview: workload.preview(),
+                ..OpenOptions::default()
+            },
+        )
     }
 
     /// A graph opened in `:memory:` with local LOAD CSV enabled and
@@ -72,9 +87,17 @@ impl GraphHandle {
     /// (pathdb, snb-bi, agg-stress, equi-join), the connect step owned by the
     /// suite layer's [`connect`]. The store origin rides along for the
     /// lane's provenance line
-    /// ([`super::report::graph_benchmark_ldbc_store_line`]).
-    pub(super) fn open_graph_benchmark_ldbc(opts: &GraphOptions) -> Result<(Self, StoreOrigin)> {
-        let (db, origin) = open_graph(opts)?;
+    /// ([`super::report::graph_benchmark_ldbc_store_line`]). The
+    /// workload's preview features are added to the caller's.
+    pub(super) fn open_graph_benchmark_ldbc(
+        opts: &GraphOptions,
+        workload: super::Workload,
+    ) -> Result<(Self, StoreOrigin)> {
+        let opts = GraphOptions {
+            preview: opts.preview.union(workload.preview()),
+            ..opts.clone()
+        };
+        let (db, origin) = open_graph(&opts)?;
         Ok((Self::from_db("the graph-benchmark-ldbc store", db)?, origin))
     }
 }

@@ -245,6 +245,7 @@ mod shortest_rel_predicates;
 mod show_catalog_shape;
 mod show_commands;
 mod show_indexes_create_statement;
+mod simple_path_mode_gate;
 mod slice_bound_saturation;
 mod source_unicode_escapes;
 mod spaced_arrowhead;

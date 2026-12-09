@@ -36,6 +36,7 @@ pub(crate) fn detector_uses(
         DetectorKind::PathConstruction => validate::statement_uses_path_construction(stmt),
         DetectorKind::Chronological => validate::statement_uses_chronological_comparisons(stmt),
         DetectorKind::GqlValue => validate::statement_uses_gql_value(stmt),
+        DetectorKind::SimplePathMode => validate::statement_uses_simple_path_mode(stmt),
     }
 }
 

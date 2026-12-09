@@ -322,7 +322,8 @@ impl CorpusLane for FraudGraphs {
 /// it (the planted-ring oracle).
 fn generated_graph(config: &FraudConfig) -> Result<FraudGraph> {
     let graph = generate(config);
-    let mut handle = GraphHandle::memory("the generated fraud graph's store")?;
+    let mut handle =
+        GraphHandle::memory_for("the generated fraud graph's store", Workload::FraudQpp)?;
     load_fraud(&mut handle.conn, &graph)
         .map_err(|e| format!("loading the generated fraud graph: {e}"))?;
     Ok(FraudGraph {
@@ -335,7 +336,7 @@ fn generated_graph(config: &FraudConfig) -> Result<FraudGraph> {
 /// `fixture-f06.cypher` loaded into an in-memory store (nothing
 /// planted).
 fn fixture_graph() -> Result<FraudGraph> {
-    let mut handle = GraphHandle::memory("the f06 fixture's store")?;
+    let mut handle = GraphHandle::memory_for("the f06 fixture's store", Workload::FraudQpp)?;
     let fixture = read_fixture()?;
     handle
         .conn
@@ -507,10 +508,8 @@ mod tests {
     fn the_fraud_fixture_loads_and_f06_answers_its_oracle() {
         // The normal-lane answer check (fast, no generator, no data set):
         // the fixture plus the f06 statement against oracle.json.
-        let db = relate::Database::open(":memory:").unwrap();
-        let mut conn = db.connect().unwrap();
-        let fixture = read_fixture().unwrap();
-        conn.execute(&fixture).unwrap();
+        let FraudGraph { handle, .. } = fixture_graph().unwrap();
+        let GraphHandle { _db, mut conn } = handle;
         let oracle = fraud_oracle().unwrap();
         let q = workload_queries(Workload::FraudQpp)
             .unwrap()

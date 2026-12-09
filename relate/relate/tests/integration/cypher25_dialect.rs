@@ -21,7 +21,7 @@
 
 use crate::common;
 
-use common::fixtures::connection;
+use common::fixtures::{connection, gated_connection};
 use common::rows::{err_text, row, rows, scalar_one};
 use relate::Value;
 
@@ -31,7 +31,7 @@ use relate::Value;
 /// cluster's far node that the equijoin never crosses. The node `i`
 /// values are the oracles below.
 fn background_graph() -> relate::Connection {
-    let mut c = connection();
+    let mut c = gated_connection(&[relate::PreviewFeature::SimplePathMode]);
     common::rows::run(
         &mut c,
         "CREATE (h1:A:B {i: 21, p: 6})-[:E1 {i: 31}]->(h2:A {i: 22, p: 6})-[:E2 {i: 32}]->(h1), \

@@ -48,7 +48,9 @@ transaction. `--read-only` is the fence for that.
   `coll-zip` (the `coll.zip` function, ADR-0497's name gate — while
   off the name is the ordinary unknown-function rejection with no
   `SHOW FUNCTIONS` row), `gql-value` (`VALUE x = 1, y = 2` constant
-  bindings at the head of a statement block, ADR-0811), and
+  bindings at the head of a statement block, ADR-0811), `simple-path-mode`
+  (the GQL `SIMPLE` path mode; `WALK`/`TRAIL`/`ACYCLIC` stay ungated,
+  ADR-0857), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits

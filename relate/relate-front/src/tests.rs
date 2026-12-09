@@ -27,6 +27,7 @@ fn declared_gate_sites_behave_as_named() {
             DetectorKind::PathConstruction => PATH_CONSTRUCT_QUERY,
             DetectorKind::Chronological => "RETURN date() IS BEFORE date()",
             DetectorKind::GqlValue => GQL_VALUE_QUERY,
+            DetectorKind::SimplePathMode => SIMPLE_PATH_MODE_QUERY,
         }
     }
     fn graph_type_probe(feature: PreviewFeature) -> &'static str {
@@ -374,6 +375,49 @@ fn complex_search_patterns_lower_under_the_default_dialect() {
 }
 
 const GQL_VALUE_QUERY: &str = "VALUE x = 1 RETURN x";
+
+const SIMPLE_PATH_MODE_QUERY: &str = "MATCH SIMPLE (a)-[:R]-{1,3}(b) RETURN count(*) AS c";
+
+#[test]
+fn simple_path_mode_gate_fails_closed_in_every_pattern_position() {
+    for query in [
+        SIMPLE_PATH_MODE_QUERY,
+        "MATCH p = SIMPLE (a)-->(b) RETURN p",
+        "MATCH SIMPLE PATHS (a)-->(b) RETURN a",
+        "MATCH p = ANY SHORTEST SIMPLE (a)-[*]->(b) RETURN p",
+        "MATCH (a) WHERE EXISTS { MATCH SIMPLE (a)-->+(b) } RETURN a",
+        "MATCH (a) CALL (a) { MATCH SIMPLE (a)-->(b) RETURN b } RETURN b",
+        "MATCH (a) RETURN COUNT { MATCH p = SIMPLE (a)-->{2}(a) RETURN p } AS c",
+    ] {
+        assert_preview_gate_closed(query, relate_core::PreviewFeature::SimplePathMode);
+    }
+}
+
+#[test]
+fn simple_path_mode_gate_admits_the_opt_in_and_spares_the_other_modes() {
+    let enabled = relate_core::PreviewFeatures::none()
+        .with_feature(relate_core::PreviewFeature::SimplePathMode);
+    parse_and_lower_statement_with_preview(SIMPLE_PATH_MODE_QUERY, enabled)
+        .expect("SIMPLE lowers under the opt-in");
+    for mode in
+        relate_parser::PathMode::modes().filter(|mode| *mode != relate_parser::PathMode::Simple)
+    {
+        let query = format!(
+            "MATCH {} (a)-[:R]-{{1,3}}(b) RETURN count(*) AS c",
+            mode.keyword()
+        );
+        assert!(
+            parse_and_lower_statement_with_preview(&query, relate_core::PreviewFeatures::none())
+                .is_ok(),
+            "{mode:?} stays ungated"
+        );
+    }
+    assert!(parse_and_lower_statement_with_preview(
+        "MATCH (simple)-->(b) RETURN simple",
+        relate_core::PreviewFeatures::none()
+    )
+    .is_ok());
+}
 
 #[test]
 fn gql_value_gate_fails_closed_without_the_opt_in() {

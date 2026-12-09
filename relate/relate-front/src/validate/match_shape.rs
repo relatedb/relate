@@ -196,7 +196,7 @@ fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<()
                 ErrorKind::InvalidPatternCharacter,
                 format!(
                     "invalid expression: '{}' cannot be used in a {clause} clause",
-                    path_mode_name(mode)
+                    mode.keyword()
                 ),
             ));
         }
@@ -213,17 +213,6 @@ fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<()
         }
     }
     Ok(())
-}
-
-/// The path-mode keyword as written, for the 42I04 description text.
-fn path_mode_name(mode: &relate_parser::PathMode) -> &'static str {
-    use relate_parser::PathMode;
-    match mode {
-        PathMode::Walk => "WALK",
-        PathMode::Trail => "TRAIL",
-        PathMode::Acyclic => "ACYCLIC",
-        PathMode::Simple => "SIMPLE",
-    }
 }
 
 /// A legacy bracket-syntax variable-length relationship (`[r*1..5]`,

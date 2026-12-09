@@ -58,14 +58,7 @@ impl RowsOracleStoreLane {
         queries: &[CorpusQuery],
     ) -> Result<Self> {
         let oracle = OracleFile::load(workload, opts.sf, queries)?;
-        // The store opens with the preview features the workload's own
-        // statements need (none for every workload but nested-bodies),
-        // added to whatever the caller opted into.
-        let opts = GraphOptions {
-            preview: opts.preview.union(workload.preview()),
-            ..opts.clone()
-        };
-        let (graph, origin) = GraphHandle::open_graph_benchmark_ldbc(&opts)?;
+        let (graph, origin) = GraphHandle::open_graph_benchmark_ldbc(opts, workload)?;
         Ok(Self {
             graph: Box::new(graph),
             oracle,

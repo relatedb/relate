@@ -99,6 +99,7 @@ closed_vocabulary!(
         PathConstruction,
         Chronological,
         GqlValue,
+        SimplePathMode,
     ]
 );
 
@@ -541,6 +542,14 @@ preview_feature_registry! {
          Detected on the parsed AST.",
         "gql-value",
         [GateSite::AstDetector(DetectorKind::GqlValue)]
+    ),
+    (
+        SimplePathMode,
+        "The GQL `SIMPLE` path mode (`MATCH SIMPLE (a)-->+(b)`): only a \
+         path's first and last node may repeat. Detected on the parsed AST; \
+         `WALK`, `TRAIL` and `ACYCLIC` stay ungated (ADR-0857).",
+        "simple-path-mode",
+        [GateSite::AstDetector(DetectorKind::SimplePathMode)]
     ),
 }
 

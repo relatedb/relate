@@ -215,10 +215,17 @@ pub fn reopened_with(
 /// leg's value, and the open (through [`super::env_seam::open`], nested under
 /// the pin) never reads a sibling's half-set pin.
 pub fn open_with_engine(engine: &str) -> relate::Connection {
+    open_with_engine_gated(engine, &[])
+}
+
+/// [`open_with_engine`] with the typed preview opt-in for `features`
+/// ([`preview_options`]).
+pub fn open_with_engine_gated(
+    engine: &str,
+    features: &[relate::PreviewFeature],
+) -> relate::Connection {
     let _env = env_seam::EnvSeamWindow::pin(&[("RELATE_PATTERN_ENGINE", engine)]);
-    env_seam::open(":memory:", relate::OpenOptions::default())
-        .connect()
-        .unwrap()
+    gated_connection(features)
 }
 
 /// Runs `body` once per forced pattern engine (the walker and the frontier

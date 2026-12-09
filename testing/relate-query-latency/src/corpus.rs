@@ -283,18 +283,19 @@ impl Workload {
     /// The preview features this workload's statements need: the typed
     /// opt-in the lane opens its store with, empty for every workload
     /// whose syntax is not gated. The nested-bodies queries define local
-    /// callables, a preview syntax (ADR-0382).
+    /// callables, a preview syntax (ADR-0382); the pathdb restrictors and
+    /// the fraud rings write the `SIMPLE` path mode (ADR-0857).
     pub fn preview(self) -> relate::PreviewFeatures {
         match self {
             Self::NestedBodies => {
                 relate::PreviewFeatures::none().with_feature(relate::PreviewFeature::LocalCallables)
             }
-            Self::Pathdb
-            | Self::FraudQpp
-            | Self::SnbBi
-            | Self::Ukrailway
-            | Self::AggStress
-            | Self::EquiJoin => relate::PreviewFeatures::none(),
+            Self::Pathdb | Self::FraudQpp => {
+                relate::PreviewFeatures::none().with_feature(relate::PreviewFeature::SimplePathMode)
+            }
+            Self::SnbBi | Self::Ukrailway | Self::AggStress | Self::EquiJoin => {
+                relate::PreviewFeatures::none()
+            }
         }
     }
 

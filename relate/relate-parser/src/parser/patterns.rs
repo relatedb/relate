@@ -414,17 +414,7 @@ impl<'a> Parser<'a> {
     /// Parses an optional CIP-51 path mode keyword (`WALK`/`TRAIL`/
     /// `ACYCLIC`/`SIMPLE`).
     pub(super) fn parse_path_mode_keyword(&mut self) -> Option<PathMode> {
-        if self.consume_ident("walk") {
-            Some(PathMode::Walk)
-        } else if self.consume_ident("trail") {
-            Some(PathMode::Trail)
-        } else if self.consume_ident("acyclic") {
-            Some(PathMode::Acyclic)
-        } else if self.consume_ident("simple") {
-            Some(PathMode::Simple)
-        } else {
-            None
-        }
+        PathMode::modes().find(|mode| self.consume_ident(mode.keyword()))
     }
 
     /// Consumes an optional CIP-51/CIP-73 `PATH`/`PATHS` noise keyword

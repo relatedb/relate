@@ -280,6 +280,32 @@ pub enum PathMode {
     Simple,
 }
 
+impl PathMode {
+    /// The one path-mode table: every mode, declaration order, beside its
+    /// keyword as written. Iteration ([`Self::modes`]) and the spelling
+    /// ([`Self::keyword`]) both read it.
+    const TABLE: &'static [(PathMode, &'static str)] = &[
+        (PathMode::Walk, "WALK"),
+        (PathMode::Trail, "TRAIL"),
+        (PathMode::Acyclic, "ACYCLIC"),
+        (PathMode::Simple, "SIMPLE"),
+    ];
+
+    /// Every path mode, declaration order.
+    pub fn modes() -> impl Iterator<Item = PathMode> {
+        Self::TABLE.iter().map(|(mode, _)| *mode)
+    }
+
+    /// The mode's keyword as written (`WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`).
+    pub fn keyword(self) -> &'static str {
+        Self::TABLE
+            .iter()
+            .find(|(mode, _)| *mode == self)
+            .map(|(_, keyword)| *keyword)
+            .expect("every PathMode variant has a TABLE row")
+    }
+}
+
 /// The `<number of paths>`/`<number of groups>` non-terminal (extended
 /// by CIP-191 to accept a `$parameter`). A literal is validated
 /// (`> 0`) at parse time; a parameter is validated at runtime once its value
