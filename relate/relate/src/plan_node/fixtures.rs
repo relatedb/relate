@@ -104,6 +104,9 @@ pub(super) struct Seeking {
     equalities: Vec<(&'static str, &'static str, u64)>,
     ranges: Vec<(&'static str, &'static str, u64)>,
     indexed: Vec<(&'static str, &'static str)>,
+    /// The POINT-indexed `(label, property, window rows)` the spatial
+    /// stub answers for any function-call conjunct (ADR-0838).
+    spatial: Vec<(&'static str, &'static str, u64)>,
     property_indexed: bool,
     params: BTreeMap<String, crate::Value>,
 }
@@ -120,6 +123,7 @@ pub(super) fn seeking(
         equalities: equalities.to_vec(),
         ranges: ranges.to_vec(),
         indexed: Vec::new(),
+        spatial: Vec::new(),
         property_indexed: false,
         params,
     }
@@ -130,6 +134,12 @@ impl Seeking {
     /// narration reads (LABS-1083) — the store's typed index facts.
     pub(super) fn indexed(mut self, pairs: &[(&'static str, &'static str)]) -> Self {
         self.indexed = pairs.to_vec();
+        self
+    }
+
+    /// The POINT-indexed windows the spatial stub prices (ADR-0838).
+    pub(super) fn with_spatial(mut self, windows: &[(&'static str, &'static str, u64)]) -> Self {
+        self.spatial = windows.to_vec();
         self
     }
 
@@ -144,6 +154,32 @@ impl Seeking {
 impl PlanStats for Seeking {
     fn has_property_index(&self) -> bool {
         self.property_indexed
+    }
+    fn spatial_rows(
+        &self,
+        label: &str,
+        _: &SmallName,
+        conjunct: &Expr,
+    ) -> Option<relate_executor::SpatialRows> {
+        // The live recognizer's shapes only: a two-argument distance or
+        // a three-argument bounding box.
+        let Expr::Function { name, args, .. } = conjunct else {
+            return None;
+        };
+        let window = name.with_str(|n| {
+            (n.eq_ignore_ascii_case("point.distance") && args.len() == 2)
+                || (n.eq_ignore_ascii_case("point.withinbbox") && args.len() == 3)
+        });
+        if !window {
+            return None;
+        }
+        self.spatial
+            .iter()
+            .find(|(l, _, _)| *l == label)
+            .map(|(_, property, rows)| relate_executor::SpatialRows {
+                property: (*property).to_string(),
+                rows: *rows,
+            })
     }
     fn range_indexed_properties(&self) -> Vec<crate::stats::RangeIndexedProperty> {
         self.indexed

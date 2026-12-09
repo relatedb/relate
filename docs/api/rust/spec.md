@@ -1586,7 +1586,9 @@ The plan representation is the `PlanNode` tree:
   `NodeByLabelScan` naming its labels (`AllNodesScan` when it has none),
   an index-backed start narrates the seek instead (ADR-0486) —
   `NodeIndexSeek` for an anchored-equality point read on a range-indexed
-  pair, `NodeIndexSeekByRange` for a comparison window, the details
+  pair, `NodeIndexSeekByRange` for a comparison window (and for a
+  POINT-indexed `point.distance`/`point.withinBBox` window, the details
+  reading `POINT INDEX <var>:<Label>(<prop>) WHERE <predicate>`, ADR-0838), the details
   reading `RANGE INDEX <var>:<Label>(<prop>) WHERE <prop> <op> <bound>`
   with a multi-element pattern's text after the line and the estimate
   the seek's own count, and `NodeByLabelSeek` for a per-row keyed lookup

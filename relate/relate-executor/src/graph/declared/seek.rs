@@ -357,6 +357,27 @@ impl Graph {
         )
     }
 
+    /// Candidate count of one spatial window on the POINT index over
+    /// `(label, property)` (ADR-0838): the R-tree's own envelope hit set
+    /// the funnel's [`Graph::lookup_spatial_seek`] starts from, before the
+    /// snapshot and residual re-check — a statistics-grade upper bound,
+    /// the way [`Graph::pattern_range_rows`] is. `None` when the pair has
+    /// no POINT index.
+    pub(crate) fn pattern_spatial_rows(
+        &self,
+        label: &str,
+        property: &str,
+        seek: &SpatialSeek,
+    ) -> Option<u64> {
+        let lid = self.interner.get_id(label)?;
+        let kid = self.interner.get_id(property)?;
+        if !self.drain_pair(&self.indexes.point_pairs, lid, kid) {
+            return None;
+        }
+        let st = self.indexes.point_pairs.get(&(lid, kid))?;
+        Some(point::spatial_count(&st, seek) as u64)
+    }
+
     /// True when every property has a range index on at least one pattern label.
     pub(in crate::graph) fn range_serves_equality(
         &self,

@@ -95,6 +95,7 @@ pub(super) fn index_seek(
     // keyed path's bound filter below, the one enumeration helper.
     let pattern_vars = super::subject::clause_node_variables(patterns);
     counted_seek(node, where_clause, stats)
+        .or_else(|| spatial_seek(node, where_clause, stats))
         .or_else(|| keyed_label_seek(node, &pattern_vars, where_clause, stats))
 }
 
@@ -115,6 +116,40 @@ fn counted_seek(
         node.variable.as_ref().map(|v| v.to_string()).as_deref(),
         pick,
     )
+}
+
+/// The POINT-index start (ADR-0838): a single static label and named
+/// start variable whose `WHERE` conjunct is a `point.distance` /
+/// `point.withinBBox` window the funnel serves from the label's POINT
+/// index. The conjunct recognition and the count are the executor's, read
+/// through [`PlanStats::spatial_rows`]; the tightest window across
+/// conjuncts names the seek (the range pick's min policy). It follows the
+/// RANGE pick: when both apply, the funnel starts at the RANGE seek.
+fn spatial_seek(
+    node: &NodePattern,
+    where_clause: Option<&Expr>,
+    stats: &dyn PlanStats,
+) -> Option<IndexSeek> {
+    let label = single_static_label(node)?;
+    let var = node.variable.as_ref()?;
+    let var_text = var.to_string();
+    let label_text = label.to_string();
+    where_conjuncts_of(where_clause)
+        .into_iter()
+        .filter_map(|conjunct| {
+            let hit = stats.spatial_rows(&label_text, var, conjunct)?;
+            Some((conjunct, hit))
+        })
+        .min_by_key(|(_, hit)| hit.rows)
+        .map(|(conjunct, hit)| IndexSeek {
+            operator: NODE_INDEX_SEEK_BY_RANGE,
+            line: format!(
+                "POINT INDEX {var_text}:{label_text}({}) WHERE {}",
+                hit.property,
+                relate_planner::expr_text(conjunct)
+            ),
+            rows: Some(hit.rows),
+        })
 }
 
 /// The per-row keyed lookup's narration (LABS-1083): the start element's
@@ -381,6 +416,48 @@ mod tests {
             index_seek(&patterns, Some(&where_score), &stats).expect("both predicates are indexed");
         assert_eq!(seek.operator, "NodeIndexSeek");
         assert_eq!(seek.line, "RANGE INDEX n:User(age) WHERE age = 5");
+    }
+
+    /// ADR-0838: a POINT-indexed spatial window narrates the RANGE seek's
+    /// operator with a `POINT INDEX …` line and its own count; a RANGE
+    /// pick wins when both apply; no POINT index, or a non-window
+    /// conjunct, declines.
+    #[test]
+    fn a_point_window_narrates_a_point_index_seek() {
+        let patterns = [compact(vec![node(Some("c"), &["City"])], Vec::new())];
+        let near = Expr::Function {
+            name: SmallName::from_name("point.distance"),
+            distinct: false,
+            args: vec![
+                Expr::Variable(SmallName::from_name("c")),
+                Expr::Variable(SmallName::from_name("origin")),
+            ],
+        };
+        let stats = seeking(&[("City", 100)], &[], &[], BTreeMap::new())
+            .with_spatial(&[("City", "location", 4)]);
+        let seek = index_seek(&patterns, Some(&near), &stats).expect("the POINT window seeks");
+        assert_eq!(seek.operator, "NodeIndexSeekByRange");
+        assert_eq!(
+            seek.line,
+            "POINT INDEX c:City(location) WHERE point.distance(c, origin)"
+        );
+        assert_eq!(seek.rows, Some(4));
+        // A RANGE pick on the same start outranks the window.
+        let ranged = seeking(&[("City", 100)], &[], &[("City", "id", 9)], BTreeMap::new())
+            .with_spatial(&[("City", "location", 4)]);
+        let both = Expr::Binary {
+            op: BinaryOp::And,
+            left: Box::new(comparison("c", "id", BinaryOp::Lt, Expr::Int(5))),
+            right: Box::new(near.clone()),
+        };
+        let seek = index_seek(&patterns, Some(&both), &ranged).expect("both serve");
+        assert!(
+            seek.line.starts_with("RANGE INDEX c:City(id)"),
+            "a RANGE pick outranks the POINT window"
+        );
+        // No POINT index: today's fused narration.
+        let bare = seeking(&[("City", 100)], &[], &[], BTreeMap::new());
+        assert!(index_seek(&patterns, Some(&near), &bare).is_none());
     }
 
     /// ADR-0486's fallbacks: every unseekable shape answers `None` and

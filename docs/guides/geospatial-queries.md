@@ -123,7 +123,11 @@ RETURN c.name;
 
 The `500000` bound is meters (500 km in this example). Keep the distance call
 on the left of the comparison: `point.distance(prop, center) < bound` is the
-shape the point-index seek recognizes.
+shape the point-index seek recognizes. `EXPLAIN` confirms the index drives the
+query: the start is a `NodeIndexSeekByRange` whose details read
+`POINT INDEX c:City(location) WHERE point.distance(...) < 500000` and whose
+estimate is the window's candidate count; without a POINT index the start is a
+`NodeByLabelScan` priced at the whole label.
 
 ## Geometry work in the host language
 

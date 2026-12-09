@@ -50,6 +50,20 @@ pub(crate) trait PlanStats: PatternStats {
             .any(|pair| pair.label == label && pair.property == property)
     }
 
+    /// The POINT-index seek one `WHERE` conjunct on `var` expresses over
+    /// `label` (ADR-0838), with the indexed property and the R-tree's
+    /// candidate count — the live graph answers through the executor
+    /// funnel's own recognizer; test fakes decline (`None`) unless they
+    /// carry a spatial table.
+    fn spatial_rows(
+        &self,
+        _label: &str,
+        _var: &SmallName,
+        _conjunct: &Expr,
+    ) -> Option<relate_executor::SpatialRows> {
+        None
+    }
+
     /// The store's active pattern-engine rung (LABS-1117), stamped on
     /// every `MATCH` plan node so EXPLAIN carries the one static fact
     /// about which rung governs the clause's gates. The live graph
@@ -137,6 +151,17 @@ impl PlanStats for GraphPatternStats<'_> {
             .into_iter()
             .map(|(label, property)| RangeIndexedProperty { label, property })
             .collect()
+    }
+
+    /// The POINT-index window rides the executor's one recognizer and
+    /// count (ADR-0838).
+    fn spatial_rows(
+        &self,
+        label: &str,
+        var: &SmallName,
+        conjunct: &Expr,
+    ) -> Option<relate_executor::SpatialRows> {
+        relate_executor::GraphStats::new(self.graph, self.params).spatial_rows(label, var, conjunct)
     }
 
     /// The store's static pattern-engine rung (LABS-1117): the

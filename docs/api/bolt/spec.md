@@ -202,7 +202,11 @@ is a row expression, or a label disjunction's per-arm union — the
 `Details` string reading `RANGE INDEX <var>:<Label>(<prop>)`, one target
 per arm, with no count of its own), the `Details` string of the counted
 seeks reading `RANGE INDEX <var>:<Label>(<prop>) WHERE <prop> <op> <bound>` and
-`EstimatedRows` carrying the seek's own count. A plain run (no
+`EstimatedRows` carrying the seek's own count. A POINT-indexed `point.distance`
+(`<`/`<=`/`>`/`>=`) or `point.withinBBox` window narrates the same
+`NodeIndexSeekByRange` with the details reading `POINT INDEX
+<var>:<Label>(<prop>) WHERE <predicate>` and the window's candidate count as
+`EstimatedRows` (ADR-0838). A plain run (no
 `EXPLAIN`/`PROFILE` preamble) carries neither key. A statement whose plan
 tree nests past
 packstream's container depth limit (128) cannot pack: the summary then

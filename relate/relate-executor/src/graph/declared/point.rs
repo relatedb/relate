@@ -172,6 +172,19 @@ pub(crate) fn spatial_ids(st: &PointIndex, seek: &SpatialSeek) -> HashSet<NodeId
     out
 }
 
+/// The candidate count of [`spatial_ids`] without materializing the id
+/// set when one envelope answers it (ADR-0838's plan-time price): the
+/// single-envelope tree walk counts leaves in place, the empty-envelope
+/// fallback is the posting count, and only the wrapped two-envelope box
+/// (whose halves may share leaves) pays the dedup set.
+pub(crate) fn spatial_count(st: &PointIndex, seek: &SpatialSeek) -> usize {
+    match seek_envelopes(st, seek).as_slice() {
+        [] => st.pts.len(),
+        [one] => st.tree.locate_in_envelope_intersecting(*one).count(),
+        _ => spatial_ids(st, seek).len(),
+    }
+}
+
 pub(crate) fn spatial_holds(v: &Value, seek: &SpatialSeek) -> bool {
     match seek {
         SpatialSeek::BBox { lo, hi } => {

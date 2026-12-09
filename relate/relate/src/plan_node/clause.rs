@@ -145,7 +145,12 @@ pub(super) fn clause_node(
             }
             ClauseNode {
                 fused,
-                estimate: super::estimate::match_estimate(patterns, where_clause.as_ref(), stats),
+                estimate: super::estimate::clause_estimate(
+                    patterns,
+                    where_clause.as_ref(),
+                    seek.as_ref(),
+                    stats,
+                ),
                 warnings: super::warning::match_warnings(
                     patterns,
                     where_clause.as_ref(),

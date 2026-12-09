@@ -97,6 +97,21 @@ pub(super) fn match_estimate(
     start_estimate(single, where_clause, stats)
 }
 
+/// A MATCH clause's estimate with the narrated seek in view (ADR-0838):
+/// the seek's own count prices the clause — the ladder prices a spatial
+/// window at the label's rows, and a RANGE seek's count is the ladder's
+/// own pick — else the ladder's [`match_estimate`].
+pub(super) fn clause_estimate(
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+    seek: Option<&super::seek::IndexSeek>,
+    stats: &dyn PlanStats,
+) -> Option<PlanEstimate> {
+    seek.and_then(|seek| seek.rows)
+        .map(PlanEstimate::measured)
+        .or_else(|| match_estimate(patterns, where_clause, stats))
+}
+
 impl super::PlanNode {
     /// Stamp an optional ladder estimate: rows and provenance together,
     /// or neither.

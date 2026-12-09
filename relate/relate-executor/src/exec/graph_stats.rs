@@ -16,6 +16,7 @@ use relate_planner::{
 
 use crate::graph::{key_heavy_count, key_value_admitted, Graph};
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::{leaf_seek, Seek};
 use crate::row::Row;
 
 /// A start's walked row estimate with the trust of the figure it was
@@ -45,6 +46,16 @@ impl StartEstimate {
             self
         }
     }
+}
+
+/// One priced POINT-index window (ADR-0838): the indexed property and the
+/// R-tree's candidate count for the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpatialRows {
+    /// The POINT-indexed property the window seeks.
+    pub property: String,
+    /// The window's candidate count.
+    pub rows: u64,
 }
 
 /// Construction goes through [`GraphStats::new`] (the ADR-0218 one-
@@ -93,6 +104,30 @@ impl<'a> GraphStats<'a> {
             crate::eval::eval_bound(expr, exec_graph, row, self.params)
         })?;
         (!value.is_null()).then_some(value)
+    }
+
+    /// The POINT-index seek one `WHERE` conjunct on `var` expresses over
+    /// `label` (ADR-0838): the executor funnel's own spatial recognizer
+    /// (`leaf_seek`, so the plan never names a seek the funnel would not
+    /// run) over the statement's literals and parameters — a row-bound
+    /// origin has no plan-time value and declines — and the indexed
+    /// property with the R-tree's candidate count for the window. `None`
+    /// when the conjunct is no spatial window, its operands do not
+    /// resolve, or the pair has no POINT index.
+    pub fn spatial_rows(
+        &self,
+        label: &str,
+        var: &SmallName,
+        conjunct: &Expr,
+    ) -> Option<SpatialRows> {
+        let exec = ExecGraph::read(self.graph);
+        let Some(Seek::Spatial(property, seek)) =
+            leaf_seek(var, conjunct, &exec, &Row::new(), self.params)
+        else {
+            return None;
+        };
+        let rows = self.graph.pattern_spatial_rows(label, &property, &seek)?;
+        Some(SpatialRows { property, rows })
     }
 
     /// One element's compound start estimate (LABS-351): the planner's

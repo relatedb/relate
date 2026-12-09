@@ -117,7 +117,7 @@ pub use exec::bulk::{
 pub use exec::ddl_options::{
     committed_catalog_ops, resolve_committed_index_options, CommittedIndexFact,
 };
-pub use exec::graph_stats::GraphStats;
+pub use exec::graph_stats::{GraphStats, SpatialRows};
 pub use exec::implicit_keys::implicit_key_constraint_ops;
 pub use exec::procedures::{check_explicit_arity, check_implicit_passing_mode};
 pub use exec::{
