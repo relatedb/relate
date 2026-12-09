@@ -159,7 +159,7 @@ ontology-graph-spec = { version = "1.0.0", features = ["schema-validation"] }
 
 # REPL
 rustyline = "19"
-crossterm = "0.28"
+crossterm = "0.29"
 
 # Python bindings
 pyo3 = { version = "0.30", features = ["extension-module"] }
