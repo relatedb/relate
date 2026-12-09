@@ -219,97 +219,6 @@ pub enum VectorCoordKind {
 }
 
 impl VectorCoordKind {
-    /// CIP-100 "Default type names" table, vector coordinate half: the
-    /// canonical coordinate name rendered inside `VECTOR<...>` and by
-    /// `toString`/Display. `Int64`/`Float64` render as the plain
-    /// `INTEGER`/`FLOAT` names (CIP-216 S-6: they double as ordinary
-    /// property type aliases), not `INTEGER64`/`FLOAT64`.
-    pub fn canonical_name(&self) -> &'static str {
-        match self {
-            VectorCoordKind::Int8 => "INTEGER8",
-            VectorCoordKind::Int16 => "INTEGER16",
-            VectorCoordKind::Int32 => "INTEGER32",
-            VectorCoordKind::Int64 => "INTEGER",
-            VectorCoordKind::Float16 => "FLOAT16",
-            VectorCoordKind::BFloat16 => "BFLOAT16",
-            VectorCoordKind::Float32 => "FLOAT32",
-            VectorCoordKind::Float64 => "FLOAT",
-        }
-    }
-
-    /// Reverse of `canonical_name`, understanding only the canonical
-    /// (non-aliased) spelling -- used to round-trip a rendered type string.
-    pub fn from_canonical_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "INTEGER8" => VectorCoordKind::Int8,
-            "INTEGER16" => VectorCoordKind::Int16,
-            "INTEGER32" => VectorCoordKind::Int32,
-            "INTEGER" => VectorCoordKind::Int64,
-            "FLOAT16" => VectorCoordKind::Float16,
-            "BFLOAT16" => VectorCoordKind::BFloat16,
-            "FLOAT32" => VectorCoordKind::Float32,
-            "FLOAT" => VectorCoordKind::Float64,
-            _ => return None,
-        })
-    }
-
-    /// The Query API's `coordinatesType` spelling (ADR-0181 item 6): the
-    /// six names the typed wire carries -- `INT8`, `INT16`, `INT32`,
-    /// `INT64`, `FLOAT32`, `FLOAT64`. Distinct from
-    /// [`VectorCoordKind::canonical_name`], which spells the engine's
-    /// type names (`INTEGER8`, `INTEGER`, `FLOAT`, ...): only `FLOAT32`
-    /// agrees in both vocabularies, and a canonical spelling on the wire
-    /// answers HTTP 400 (verified against 2026.10). `None` for the kinds
-    /// with no wire name (`FLOAT16`, `BFLOAT16`). The one home of the
-    /// forward mapping: every surface that writes the wire (push's
-    /// parameter envelopes, serve's typed responses) consults this, and
-    /// the decode side resolves the same names through
-    /// [`VectorCoordKind::from_query_api_name`].
-    pub fn query_api_name(&self) -> Option<&'static str> {
-        match self {
-            VectorCoordKind::Int8 => Some("INT8"),
-            VectorCoordKind::Int16 => Some("INT16"),
-            VectorCoordKind::Int32 => Some("INT32"),
-            VectorCoordKind::Int64 => Some("INT64"),
-            VectorCoordKind::Float32 => Some("FLOAT32"),
-            VectorCoordKind::Float64 => Some("FLOAT64"),
-            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 => None,
-        }
-    }
-
-    /// The inverse of [`VectorCoordKind::query_api_name`]: the kind a
-    /// wire `coordinatesType` name spells, `None` for anything else.
-    /// Derived, not copied — the wide [`VectorCoordKind::from_alias`]
-    /// table resolves the name to a kind and the forward mapping
-    /// confirms the name is exactly that kind's wire spelling — so the
-    /// six-name vocabulary lives only in `query_api_name` and the two
-    /// directions cannot drift. The decode side of the one wire-name
-    /// mapping: a wider alias such as `INTEGER8` answers HTTP 400 on a
-    /// real server, and `FLOAT16`/`BFLOAT16` have no wire name to
-    /// arrive under.
-    pub fn from_query_api_name(name: &str) -> Option<Self> {
-        let kind = Self::from_alias(name)?;
-        (kind.query_api_name() == Some(name)).then_some(kind)
-    }
-
-    /// Resolves the full CIP-200 alias vocabulary accepted by the `vector()`
-    /// constructor's `coordinateType` keyword argument (case-sensitive,
-    /// already-uppercased input expected): every alias in the "Type Name
-    /// Normalization" table, not just the canonical spelling.
-    pub fn from_alias(name: &str) -> Option<Self> {
-        Some(match name {
-            "INT8" | "INTEGER8" => VectorCoordKind::Int8,
-            "INT16" | "INTEGER16" => VectorCoordKind::Int16,
-            "INT32" | "INTEGER32" => VectorCoordKind::Int32,
-            "INT" | "INTEGER" | "INT64" | "INTEGER64" | "SIGNED INTEGER" => VectorCoordKind::Int64,
-            "FLOAT16" => VectorCoordKind::Float16,
-            "BFLOAT16" => VectorCoordKind::BFloat16,
-            "FLOAT32" => VectorCoordKind::Float32,
-            "FLOAT" | "FLOAT64" => VectorCoordKind::Float64,
-            _ => return None,
-        })
-    }
-
     /// Whether this coordinate kind stores its elements as `CypherValue::Int`
     /// (the four integer-family kinds) vs `CypherValue::Float` (the two
     /// floating-point kinds).
@@ -982,21 +891,7 @@ impl fmt::Display for CypherValue {
             CypherValue::Duration(d) => write!(f, "{d}"),
             CypherValue::Point(p) => write!(f, "{p}"),
             CypherValue::Geometry(g) => write!(f, "{g}"),
-            CypherValue::Vector { coord, coords } => {
-                write!(f, "vector([")?;
-                for (i, c) in coords.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{c}")?;
-                }
-                write!(
-                    f,
-                    "], {}, {} NOT NULL)",
-                    coords.len(),
-                    coord.canonical_name()
-                )
-            }
+            CypherValue::Vector { coord, coords } => coords.fmt_display(f, *coord),
         }
     }
 }
@@ -1416,7 +1311,7 @@ mod tests {
             VectorCoordKind::Int64,
             VectorCoords::from_int(vec![1i64, 2, 3]),
         );
-        assert_eq!(format!("{v}"), "vector([1, 2, 3], 3, INTEGER NOT NULL)");
+        assert_eq!(format!("{v}"), "vector([1, 2, 3], 3, INTEGER64 NOT NULL)");
 
         let float_v = CypherValue::vector(
             VectorCoordKind::Float32,
@@ -1425,6 +1320,15 @@ mod tests {
         assert_eq!(
             format!("{float_v}"),
             "vector([1.0, 2.5], 2, FLOAT32 NOT NULL)"
+        );
+
+        let f64_v = CypherValue::vector(
+            VectorCoordKind::Float64,
+            VectorCoords::from_f64(vec![1.0, 2.0]),
+        );
+        assert_eq!(
+            format!("{f64_v}"),
+            "vector([1.0, 2.0], 2, FLOAT64 NOT NULL)"
         );
     }
 
@@ -1468,49 +1372,9 @@ mod tests {
     }
 
     #[test]
-    fn test_vector_coord_kind_aliases_and_canonical_names() {
-        assert_eq!(
-            VectorCoordKind::from_alias("INT8"),
-            Some(VectorCoordKind::Int8)
-        );
-        assert_eq!(
-            VectorCoordKind::from_alias("INTEGER8"),
-            Some(VectorCoordKind::Int8)
-        );
-        assert_eq!(
-            VectorCoordKind::from_alias("SIGNED INTEGER"),
-            Some(VectorCoordKind::Int64)
-        );
-        assert_eq!(
-            VectorCoordKind::from_alias("FLOAT64"),
-            Some(VectorCoordKind::Float64)
-        );
-        assert_eq!(VectorCoordKind::from_alias("STRING"), None);
-
-        assert_eq!(VectorCoordKind::Int64.canonical_name(), "INTEGER");
-        assert_eq!(VectorCoordKind::Float64.canonical_name(), "FLOAT");
-        assert_eq!(VectorCoordKind::Float32.canonical_name(), "FLOAT32");
-
-        // The wire mapping is the exact inverse of from_alias over its six
-        // names, and the nameless kinds answer None (a push of one fails
-        // loudly; a serve response falls back to the canonical name).
-        for (kind, name) in [
-            (VectorCoordKind::Int8, "INT8"),
-            (VectorCoordKind::Int16, "INT16"),
-            (VectorCoordKind::Int32, "INT32"),
-            (VectorCoordKind::Int64, "INT64"),
-            (VectorCoordKind::Float32, "FLOAT32"),
-            (VectorCoordKind::Float64, "FLOAT64"),
-        ] {
-            assert_eq!(kind.query_api_name(), Some(name));
-            assert_eq!(VectorCoordKind::from_alias(name), Some(kind));
-        }
-        assert_eq!(VectorCoordKind::Float16.query_api_name(), None);
-        assert_eq!(VectorCoordKind::BFloat16.query_api_name(), None);
-
-        // Coordinate-type ordering rank (CIP-200 "Ordering of the Vector
-        // Type"): INTEGER8 < INTEGER16 < INTEGER32 < INTEGER64 < BFLOAT16
-        // < FLOAT16 < FLOAT32 < FLOAT64.
+    fn test_vector_coord_kind_order_rank() {
+        // Coordinate-type ordering rank: INTEGER8 < INTEGER16 < INTEGER32 <
+        // INTEGER64 < BFLOAT16 < FLOAT16 < FLOAT32 < FLOAT64.
         assert!(VectorCoordKind::Int8.order_rank() < VectorCoordKind::Int16.order_rank());
         assert!(VectorCoordKind::Int16.order_rank() < VectorCoordKind::Int32.order_rank());
         assert!(VectorCoordKind::Int32.order_rank() < VectorCoordKind::Int64.order_rank());

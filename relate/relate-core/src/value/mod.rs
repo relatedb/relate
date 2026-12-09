@@ -494,7 +494,7 @@ impl Value {
                 // Packed coordinates render through the one vector
                 // rendering (ADR-0706) — identical output, no child walk,
                 // so no depth guard to thread.
-                vector_text(coords, *coord)
+                coords.value_text(*coord)
             }
         }
     }
@@ -557,34 +557,10 @@ impl Value {
             Value::Vector { coord, coords } => {
                 // No depth: like the Path arm above, a packed vector has
                 // no child Values to render — nothing recurses.
-                vector_text(coords, *coord)
+                coords.value_text(*coord)
             }
         }
     }
-}
-
-/// The `vector([…], N, COORD)` text shape shared by the literal and
-/// display renderers; `joined` is the already-rendered, `, `-joined
-/// coordinate list ([`guarded_container`] made the join — this wrap keeps
-/// the whole value-constructor form, CIP-271: a vector VALUE renders as
-/// `vector([1, 2], 2, INTEGER8)` — the coordinate type is the third
-/// argument, not a `NOT NULL`-suffixed type expression (that is the
-/// TYPE rendering's own path, e.g. `valueType()`).
-/// The one vector rendering (ADR-0706): a packed vector's coordinates in
-/// their scalar text, the family's canonical name, and the derived
-/// dimension — the literal and display walks both call this, so the two
-/// cannot drift.
-fn vector_text(coords: &VectorCoords, coord: VectorCoordKind) -> String {
-    let joined = coords
-        .iter()
-        .map(|c| c.text())
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "vector([{joined}], {}, {})",
-        coords.len(),
-        coord.canonical_name()
-    )
 }
 
 impl Node {

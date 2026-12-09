@@ -397,3 +397,66 @@ fn to_string_of_a_float_is_the_java_double_text() {
         );
     }
 }
+
+#[test]
+fn to_string_of_a_vector_spells_64_bit_widths_explicitly() {
+    use relate_core::VectorCoordKind;
+    use relate_model::VectorCoords;
+
+    let g = Graph::default();
+    let graph = ExecGraph::read(&g);
+    let text = |s: &str| Value::String(s.into());
+    for (vector, expected) in [
+        (
+            Value::vector(
+                VectorCoordKind::Int64,
+                VectorCoords::from_int(vec![1, 2, 3]),
+            ),
+            "vector([1, 2, 3], 3, INTEGER64)",
+        ),
+        (
+            Value::vector(
+                VectorCoordKind::Float64,
+                VectorCoords::from_f64(vec![1.0, 2.0]),
+            ),
+            "vector([1.0, 2.0], 2, FLOAT64)",
+        ),
+        (
+            Value::vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER8)",
+        ),
+        (
+            Value::vector(VectorCoordKind::Int16, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER16)",
+        ),
+        (
+            Value::vector(VectorCoordKind::Int32, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER32)",
+        ),
+        (
+            Value::vector(
+                VectorCoordKind::Float32,
+                VectorCoords::from_f32(vec![1.0, 2.0]),
+            ),
+            "vector([1.0, 2.0], 2, FLOAT32)",
+        ),
+    ] {
+        assert_eq!(
+            bi_tostring(&graph, "toString", vec![vector.clone()]).unwrap(),
+            text(expected)
+        );
+        assert_eq!(
+            bi_tostringornull(&graph, "toStringOrNull", vec![vector.clone()]).unwrap(),
+            text(expected)
+        );
+        assert_eq!(
+            bi_tostringlist(
+                &graph,
+                "toStringList",
+                vec![Value::List(vec![vector].into())]
+            )
+            .unwrap(),
+            Value::List(vec![text(expected)].into())
+        );
+    }
+}

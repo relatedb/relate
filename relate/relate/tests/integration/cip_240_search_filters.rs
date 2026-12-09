@@ -245,6 +245,60 @@ fn vector_to_string_uses_the_value_constructor() {
     );
 }
 
+#[test]
+fn vector_to_string_spells_64_bit_coordinate_widths_explicitly() {
+    let mut c = common::fixtures::connection();
+    let r = c
+        .query(
+            "RETURN toString(vector([1, 2, 3], 3, INTEGER)) AS ints, \
+             toString(vector([1.0, 2.0], 2, FLOAT)) AS floats, \
+             toString(vector([1, 2, 3], 3, INT)) AS int_alias, \
+             toString(vector([1, 2, 3], 3, INTEGER64)) AS int64, \
+             toString(vector([1.0, 2.0], 2, FLOAT64)) AS float64, \
+             toString(vector([1, 2, 3], 3, INTEGER8)) AS int8, \
+             toString(vector([1, 2, 3], 3, INTEGER16)) AS int16, \
+             toString(vector([1, 2, 3], 3, INTEGER32)) AS int32, \
+             toString(vector([1.0, 2.0], 2, FLOAT32)) AS float32",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::String("vector([1, 2, 3], 3, INTEGER64)".into()),
+            Value::String("vector([1.0, 2.0], 2, FLOAT64)".into()),
+            Value::String("vector([1, 2, 3], 3, INTEGER64)".into()),
+            Value::String("vector([1, 2, 3], 3, INTEGER64)".into()),
+            Value::String("vector([1.0, 2.0], 2, FLOAT64)".into()),
+            Value::String("vector([1, 2, 3], 3, INTEGER8)".into()),
+            Value::String("vector([1, 2, 3], 3, INTEGER16)".into()),
+            Value::String("vector([1, 2, 3], 3, INTEGER32)".into()),
+            Value::String("vector([1.0, 2.0], 2, FLOAT32)".into()),
+        ]]
+    );
+
+    // String interpolation, toStringOrNull, and container nesting share the
+    // same vector value rendering, while valueType() keeps canonical type names.
+    let r = c
+        .query(
+            "RETURN toStringOrNull(vector([1, 2], 2, INTEGER)) AS or_null, \
+             s\"{vector([1, 2], 2, INTEGER)}|{vector([1.0, 2.0], 2, FLOAT)}\" AS interp, \
+             toString([vector([1, 2], 2, INTEGER), vector([1.0, 2.0], 2, FLOAT)]) AS nested, \
+             valueType(vector([1, 2, 3], 3, INTEGER)) AS int_type, \
+             valueType(vector([1.0, 2.0], 2, FLOAT)) AS float_type",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::String("vector([1, 2], 2, INTEGER64)".into()),
+            Value::String("vector([1, 2], 2, INTEGER64)|vector([1.0, 2.0], 2, FLOAT64)".into()),
+            Value::String("[vector([1, 2], 2, INTEGER64), vector([1.0, 2.0], 2, FLOAT64)]".into()),
+            Value::String("VECTOR<INTEGER NOT NULL>(3) NOT NULL".into()),
+            Value::String("VECTOR<FLOAT NOT NULL>(2) NOT NULL".into()),
+        ]]
+    );
+}
+
 /// The unified window rule (ADR-0678): a SEARCH's SKIP and LIMIT page
 /// over the entities the whole MATCH statement keeps — the pattern's
 /// labels and predicates, the outer `WHERE` before or after the SEARCH,

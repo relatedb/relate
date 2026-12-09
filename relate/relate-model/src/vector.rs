@@ -8,3 +8,4 @@ pub(crate) mod coords;
 pub(crate) mod durable;
 pub(crate) mod family;
 pub(crate) mod float16;
+pub(crate) mod names;

@@ -88,30 +88,62 @@ fn to_display_string_matches_neo4j_2026_09() {
 #[test]
 fn vector_literal_is_a_value_constructor() {
     let vector = |coord, values: VectorCoords| Value::vector(coord, values);
-    assert_eq!(
-        vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![1, 2])).to_cypher_literal(),
-        "vector([1, 2], 2, INTEGER8)"
-    );
-    assert_eq!(
-        vector(
-            VectorCoordKind::Float32,
-            VectorCoords::from_f32(vec![1.0, 2.5])
-        )
-        .to_cypher_literal(),
-        "vector([1.0, 2.5], 2, FLOAT32)"
-    );
-    // 256.0 is BFLOAT16-exact; the hand-built 257.0 this case used before
-    // ADR-0706 was a shape no engine path could produce (the `vector()`
-    // coercion narrows to the kind), and the checked constructor now
-    // refuses it.
-    assert_eq!(
-        vector(
-            VectorCoordKind::BFloat16,
-            VectorCoords::from_bf16_bits(vec![0x4380u16])
-        )
-        .to_cypher_literal(),
-        "vector([256.0], 1, BFLOAT16)"
-    );
+    for (v, expected) in [
+        (
+            vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER8)",
+        ),
+        (
+            vector(VectorCoordKind::Int16, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER16)",
+        ),
+        (
+            vector(VectorCoordKind::Int32, VectorCoords::from_int(vec![1, 2])),
+            "vector([1, 2], 2, INTEGER32)",
+        ),
+        (
+            vector(
+                VectorCoordKind::Int64,
+                VectorCoords::from_int(vec![1, 2, 3]),
+            ),
+            "vector([1, 2, 3], 3, INTEGER64)",
+        ),
+        (
+            vector(
+                VectorCoordKind::Float16,
+                VectorCoords::from_f16_bits(vec![0x3c00u16]),
+            ),
+            "vector([1.0], 1, FLOAT16)",
+        ),
+        // 256.0 is BFLOAT16-exact; the hand-built 257.0 this case used before
+        // ADR-0706 was a shape no engine path could produce (the `vector()`
+        // coercion narrows to the kind), and the checked constructor now
+        // refuses it.
+        (
+            vector(
+                VectorCoordKind::BFloat16,
+                VectorCoords::from_bf16_bits(vec![0x4380u16]),
+            ),
+            "vector([256.0], 1, BFLOAT16)",
+        ),
+        (
+            vector(
+                VectorCoordKind::Float32,
+                VectorCoords::from_f32(vec![1.0, 2.5]),
+            ),
+            "vector([1.0, 2.5], 2, FLOAT32)",
+        ),
+        (
+            vector(
+                VectorCoordKind::Float64,
+                VectorCoords::from_f64(vec![1.0, 2.0]),
+            ),
+            "vector([1.0, 2.0], 2, FLOAT64)",
+        ),
+    ] {
+        assert_eq!(v.to_cypher_literal(), expected);
+        assert_eq!(v.to_display_string(), expected);
+    }
 }
 
 /// The one float policy at the old vector-only `1e16` boundary: pinned
@@ -153,7 +185,7 @@ fn float_literal_policy_is_shared_by_scalars_and_vector_coordinates() {
     // pins above.
     assert_eq!(
         vector.to_cypher_literal(),
-        "vector([10000000000000000.0], 1, FLOAT)"
+        "vector([10000000000000000.0], 1, FLOAT64)"
     );
     assert_eq!(vector.to_display_string(), vector.to_cypher_literal());
 }
