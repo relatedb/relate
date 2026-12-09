@@ -101,18 +101,37 @@ impl ColumnBuilder {
 /// (ADR-0534). `None` when nothing is left, which is the common case: no
 /// per-row map, no per-row serialization.
 fn residual_json(props: &PropertyMap, placed: &[&str]) -> Result<Option<String>> {
-    let mut rest = PropertyMap::new();
-    for (key, value) in props.iter() {
-        if !placed.contains(&key.as_str()) {
-            rest.insert(key.clone(), value.clone());
-        }
-    }
-    if rest.is_empty() {
+    // Serialized straight from the row through a borrowed view: no per-row
+    // map. `None` when nothing is left.
+    if !props.keys().any(|key| !placed.contains(&key.as_str())) {
         return Ok(None);
     }
-    serde_json::to_string(&rest)
+    serde_json::to_string(&Residual { props, placed })
         .map(Some)
         .map_err(|e| Error::storage(e.to_string()))
+}
+
+/// A row's properties minus the keys its columns took, serialized as the
+/// map the legacy column holds: the same entries in the same (key) order.
+struct Residual<'a> {
+    props: &'a PropertyMap,
+    placed: &'a [&'a str],
+}
+
+impl serde::Serialize for Residual<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in self.props.iter() {
+            if !self.placed.contains(&key.as_str()) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// The label-list builder both kinds share: one row per node, its labels

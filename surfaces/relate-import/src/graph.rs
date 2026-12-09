@@ -191,8 +191,10 @@ impl GraphBuilder {
         for def in indexes {
             catalog.install_named_index(def)?;
         }
+        let key_rank = key_ranks(&self.keys.names);
         Ok(ImportGraph {
             keys: self.keys.names,
+            key_rank,
             label_list: self.label_list,
             types: self.types.names,
             node_idx: self.node_idx.finish().map_err(io)?,
@@ -211,6 +213,8 @@ impl GraphBuilder {
 
 pub struct ImportGraph {
     keys: Vec<String>,
+    /// Each interned key's position among all keys by name.
+    key_rank: Vec<u32>,
     label_list: Vec<Arc<Vec<String>>>,
     types: Vec<String>,
     node_idx: SpillReader,
@@ -226,6 +230,17 @@ pub struct ImportGraph {
     /// `Option`, so a failure is latched here and the publish step fails the
     /// run on it instead of the checkpoint silently skipping the record.
     fault: Mutex<Option<String>>,
+}
+
+/// Each name's position in the sorted order of `names`.
+fn key_ranks(names: &[String]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by(|a, b| names[*a].cmp(&names[*b]));
+    let mut rank = vec![0; names.len()];
+    for (position, key) in order.into_iter().enumerate() {
+        rank[key] = to_u32(position);
+    }
+    rank
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -261,7 +276,11 @@ impl ImportGraph {
     }
 
     fn decode_props(&self, reader: &SpillReader, off: u64) -> Option<Arc<PropertyMap>> {
-        let mut entries = Vec::new();
+        // (key rank, name, value): the rank is the key's position among all
+        // keys by name, so the record sorts by an integer compare, not a
+        // string one; a repeated key stays adjacent in its original order
+        // (the sort is stable), which `from_entries` resolves last-wins.
+        let mut ranked: Vec<(u32, String, Value)> = Vec::new();
         if off != NO_PROPS {
             let mut len = [0u8; 4];
             self.read(reader, off, &mut len, "property record length")?;
@@ -272,15 +291,29 @@ impl ImportGraph {
                 return self.fail("a truncated property record".into());
             };
             for _ in 0..n {
-                let Some(key) = cur.u32().and_then(|k| self.keys.get(k as usize)).cloned() else {
+                let Some(id) = cur.u32() else {
+                    return self.fail("a truncated property record".into());
+                };
+                let Some(key) = self.keys.get(id as usize).cloned() else {
                     return self.fail("a property record names an unknown key".into());
                 };
                 let Some(value) = decode(&mut cur) else {
                     return self.fail(format!("a truncated or unknown value for '{key}'"));
                 };
-                entries.push((key, value));
+                ranked.push((self.key_rank[id as usize], key, value));
             }
         }
+        ranked.sort_by_key(|(rank, _, _)| *rank);
+        // Sized to the slot count the map fits to, so building it from the
+        // vector does not reallocate (ADR-0534's fitted capacity).
+        // A property-less row reserves nothing (`next_power_of_two(0)` is 1).
+        let slots = if ranked.is_empty() {
+            0
+        } else {
+            ranked.len().next_power_of_two()
+        };
+        let mut entries = Vec::with_capacity(slots);
+        entries.extend(ranked.into_iter().map(|(_, key, value)| (key, value)));
         Some(Arc::new(PropertyMap::from_entries(entries)))
     }
 }

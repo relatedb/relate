@@ -198,6 +198,11 @@ pub fn reserved_slot_count(len: usize) -> usize {
 /// `BTreeMap` collection does). The one normalization behind
 /// [`PropertyMap::from_entries`] and `ValueMap`'s `FromIterator`.
 pub(super) fn sort_dedup_last(mut entries: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    // Already strictly ascending (the common case for a producer that
+    // orders its keys): neither a sort nor a second buffer is needed.
+    if entries.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return entries;
+    }
     // Stable sort keeps duplicate order, so the last occurrence wins below.
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut deduped: Vec<(String, Value)> = Vec::with_capacity(entries.len());
