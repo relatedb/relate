@@ -374,18 +374,6 @@ fn case_return(cypher: &str) -> crate::ast::CaseExpr {
     }
 }
 
-/// The `i`th WHEN's condition as the comparison predicate the
-/// simple-CASE tests assert through.
-fn when_condition(c: &crate::ast::CaseExpr, i: usize) -> &crate::ast::ComparisonExpr {
-    let ExprKind::Comparison(cmp) = &c.whens[i].condition.kind else {
-        panic!(
-            "expected comparison predicate, got {:?}",
-            c.whens[i].condition
-        );
-    };
-    cmp
-}
-
 /// Generalized simple-CASE `WHEN <comparison operator> <expr>`
 /// (CIP-143/CIP-190): the CASE operand is the implicit left-hand side.
 #[test]

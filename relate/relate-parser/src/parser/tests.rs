@@ -3,6 +3,7 @@ use super::*;
 mod admin;
 mod annotations;
 mod braces;
+mod case_keyword_operand;
 mod case_operand;
 mod comprehension_where;
 mod conditionals;
@@ -249,6 +250,18 @@ fn return_expr(s: &Statement) -> &Expr {
         Some(Clause::Return(rc)) => &rc.items[0].expr,
         other => panic!("expected RETURN, got {other:?}"),
     }
+}
+
+/// The `i`th WHEN's condition as the comparison predicate the
+/// simple-CASE tests assert through.
+fn when_condition(c: &crate::ast::CaseExpr, i: usize) -> &crate::ast::ComparisonExpr {
+    let ExprKind::Comparison(cmp) = &c.whens[i].condition.kind else {
+        panic!(
+            "expected comparison predicate, got {:?}",
+            c.whens[i].condition
+        );
+    };
+    cmp
 }
 
 /// Whether a comprehension WHERE is a plain `HasLabel` on a single label —

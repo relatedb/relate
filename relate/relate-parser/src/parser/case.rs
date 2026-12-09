@@ -53,9 +53,23 @@ impl<'a> Parser<'a> {
     /// a valid simple-CASE test. This is what lets both
     /// `CASE [1,2] WHEN …`/`CASE -1 WHEN …` (simple-form tests) and
     /// `case[0]`/`case - 1`/`case {name: …}` (variable uses) parse.
+    ///
+    /// A keyword-spelled variable can open the test operand
+    /// (`CASE limit WHEN …`, `CASE skip WHEN …`, `CASE order WHEN …`,
+    /// ADR-0191): its token is a clause boundary, which would end the scan
+    /// before the `WHEN` is seen. The operand's first token is therefore
+    /// read as a variable, and the scan starts at the token after it, when
+    /// that token can only continue an operand: a `WHEN`, a member access
+    /// `.`, or an infix-only operator (ADR-0792's rule for keyword-spelled
+    /// names). `case LIMIT 1` keeps the clause reading.
     pub(super) fn case_grammar_entered(&self) -> bool {
+        let first = self.peek_at(1);
+        let next = self.peek_at(2).ty;
+        let skip_first_name = first.ty.is_schema_name()
+            && (next == TokenType::WHEN || next == TokenType::Dot || next.is_infix_only_operator());
+        let scan_from = self.pos + if skip_first_name { 2 } else { 1 };
         let mut depth = 0usize;
-        for tok in &self.tokens[self.pos + 1..] {
+        for tok in &self.tokens[scan_from..] {
             if BracketSet::AllBrackets.opens(tok.ty) {
                 depth += 1;
             } else if BracketSet::AllBrackets.closes(tok.ty) {
