@@ -162,6 +162,22 @@ assert.strictEqual(
   metaConn.query("RETURN $v AS v", { v: 9223372036854775807n }).single().v,
   9223372036854775807n
 );
+// The int64 minimum round-trips as a literal and as a bound BigInt, and a
+// BigInt just past either end is refused rather than wrapped or rounded.
+assert.strictEqual(
+  metaConn.query("RETURN -9223372036854775808 AS v").single().v,
+  -9223372036854775808n
+);
+assert.strictEqual(
+  metaConn.query("RETURN $v AS v", { v: -9223372036854775808n }).single().v,
+  -9223372036854775808n
+);
+for (const outOfRange of [9223372036854775808n, -9223372036854775809n]) {
+  assert.throws(
+    () => metaConn.query("RETURN $v AS v", { v: outOfRange }),
+    /integer outside the int64 range/
+  );
+}
 // The full-range bound value still compares equal in Cypher.
 assert.strictEqual(
   metaConn.query("RETURN $v = 9223372036854775807 AS ok", { v: 9223372036854775807n }).single().ok,

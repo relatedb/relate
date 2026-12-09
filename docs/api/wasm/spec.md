@@ -20,6 +20,8 @@ await init();
 
 const db = new RelateDb();
 const result = JSON.parse(db.execute("RETURN 1 AS n", null));
+// JSON.parse rounds integers past 2^53 - 1: use parseEnvelope (below) when a
+// result can hold ids, counters or other large INTEGERs.
 // result.columns: ["n"]
 // result.columnTypes: ["INTEGER"]
 // result.rows: [{ n: 1 }]

@@ -16,7 +16,7 @@ await init();
 
 const db = new RelateDb(); // in-memory database
 const wireJson = db.execute("RETURN 1 AS n", null);
-const result = JSON.parse(wireJson);
+const result = JSON.parse(wireJson); // use parseEnvelope (see below) for INTEGERs past 2^53 - 1
 // result.columns: string[]                  // ["n"]
 // result.rows: Array<Record<string, unknown>> // [{ n: 1 }]
 // result.stats: { nodes_created, ... }
