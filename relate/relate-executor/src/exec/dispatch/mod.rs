@@ -20,7 +20,7 @@ mod zero_row;
 
 use handoff::{
     call_product_parks, defer_produced, drain_across_boundary, park_and_defer, projection_follows,
-    write_and_defer,
+    write_and_defer, ClauseFootprint,
 };
 use pre_loop::run_generator_batches;
 use zero_row::ZeroRowSkipPlan;
@@ -335,8 +335,13 @@ pub(super) fn run_clause_loop(
             stream = state.skip_to_barrier(stream, &mut frame, target_i)?;
         } else {
             let clause = &clauses[clause_i];
-            stream = drain_across_boundary(stream, clause)?;
+            let footprint = ClauseFootprint::of(clause);
+            stream = drain_across_boundary(stream, &footprint)?;
             stream = state.dispatch_clause(clause, stream, &mut frame)?;
+            // The next clause's conflict test — and the drain that hands the
+            // part's rows back, which settles them — read what pulling the
+            // stream still runs.
+            stream.note_pending(|| footprint.get(), ctx.graph);
         }
         clause_i = frame.finish(ctx.graph, clauses, &mut state.working, &stream);
     }

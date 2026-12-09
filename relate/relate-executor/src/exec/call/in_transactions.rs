@@ -67,6 +67,10 @@ pub(crate) fn exec_call_in_transactions<'a>(
         }
         None => (None, None),
     };
+    // The batch loop pulls its input as its consumer pulls it, so the
+    // input's pending work stays pending through the arm (ADR-0859).
+    let mut rows = rows;
+    let inherited = rows.take_pending();
     Ok(RowStream::emitting_to_completion(
         InTransactionsRows {
             graph,
@@ -93,7 +97,8 @@ pub(crate) fn exec_call_in_transactions<'a>(
             done: false,
         },
         record,
-    ))
+    )
+    .inheriting(inherited))
 }
 
 /// The arm's emitted rows (ADR-0660): each pull runs the next

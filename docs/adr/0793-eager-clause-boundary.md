@@ -94,3 +94,13 @@ clause boundary materializes the write's output before the reader runs.
   the hold.
 - ADR-0660's `pass` disposition gains a boundary condition, recorded in
   its Later references.
+
+## Later references
+
+- **ADR-0859** widens the boundary from read-after-write to every ordering
+  conflict, named by label and property key: a clause that writes what a
+  pending read still has to see (a `MERGE`-then-`SET` of its key), that
+  writes a name a pending write also writes, or that reads a bound
+  entity's state a pending write changes now drains the stream first. A
+  stream carries the footprint of all its pending work, reads included,
+  and readers or writers of disjoint names keep streaming.

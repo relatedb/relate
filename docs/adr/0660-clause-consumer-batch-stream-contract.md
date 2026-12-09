@@ -220,3 +220,7 @@ plus the `pokec_profile` lane (`docs/datasets.md`).
   writes — the dispatcher drains the stream first, so the reader sees the
   fully-written graph of all preceding clauses. The write arms keep their
   barrier between themselves; only a reading boundary pays the hold.
+- **ADR-0859** widens that condition to every read-or-write ordering
+  conflict, named by label and property key: write arms keep their
+  barrier between themselves only while they touch disjoint names, and a
+  stream carries the footprint of all its pending work, reads included.

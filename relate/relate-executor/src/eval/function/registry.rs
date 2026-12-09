@@ -76,6 +76,11 @@ pub(super) struct BuiltinRow {
     pub(super) implementation: BuiltinImplementation,
     pub(super) nondeterministic: bool,
     pub(super) arity: Arity,
+    /// Whether the call reads a bound entity's live state — its
+    /// properties, labels or endpoints — rather than only its arguments'
+    /// values: the eager clause boundary's entity-read fact (ADR-0859,
+    /// [`reads_entity_state`]).
+    pub(super) reads_entity: bool,
 }
 
 /// A builtin's argument contract (LABS-667) as data — the least and
@@ -373,6 +378,7 @@ const fn row(
         implementation: BuiltinImplementation::Applied(Applied::Plain(implementation)),
         nondeterministic,
         arity,
+        reads_entity: false,
     }
 }
 
@@ -384,6 +390,7 @@ const fn case_fold_row(name: &'static str, fold: CaseFold) -> BuiltinRow {
         implementation: BuiltinImplementation::Applied(Applied::CaseFold(fold)),
         nondeterministic: false,
         arity: ARITY_AT_LEAST_ONE,
+        reads_entity: false,
     }
 }
 
@@ -395,6 +402,7 @@ pub(super) const fn between_row(name: &'static str, unit: BetweenUnit) -> Builti
         implementation: BuiltinImplementation::Applied(Applied::Between(unit)),
         nondeterministic: false,
         arity: ARITY_EXACTLY_TWO,
+        reads_entity: false,
     }
 }
 
@@ -408,6 +416,7 @@ pub(super) const fn form_row(name: &'static str, form: Form, arity: Arity) -> Bu
         implementation: BuiltinImplementation::Form(form),
         nondeterministic: false,
         arity,
+        reads_entity: false,
     }
 }
 
@@ -422,7 +431,38 @@ pub(super) const fn row_state_form_row(name: &'static str, form: Form, arity: Ar
         implementation: BuiltinImplementation::Form(form),
         nondeterministic: true,
         arity,
+        reads_entity: false,
     }
+}
+
+/// Row constructor for a builtin that reads a bound entity's live state
+/// (`properties()`, `keys()`, `labels()`, `point()` over an entity,
+/// `startNode()`/`endNode()`): the eager clause boundary orders it after
+/// every pending write to that state (ADR-0859).
+pub(super) const fn entity_row(
+    name: &'static str,
+    implementation: Builtin,
+    arity: Arity,
+) -> BuiltinRow {
+    BuiltinRow {
+        reads_entity: true,
+        ..row(name, implementation, false, arity)
+    }
+}
+
+/// [`entity_row`]'s form twin (`property_exists`).
+pub(super) const fn entity_form_row(name: &'static str, form: Form, arity: Arity) -> BuiltinRow {
+    BuiltinRow {
+        reads_entity: true,
+        ..form_row(name, form, arity)
+    }
+}
+
+/// Whether a call to `name` reads a bound entity's live state — the one
+/// classification site the eager clause boundary's footprint reads
+/// (ADR-0859), case-insensitive like [`is_nondeterministic`].
+pub(crate) fn reads_entity_state(name: &str) -> bool {
+    lookup_builtin(&name.to_ascii_lowercase()).is_some_and(|row| row.reads_entity)
 }
 
 /// Row constructor for a `<kind>.truncate` spelling: the row carries the
@@ -433,6 +473,7 @@ pub(super) const fn truncate_row(name: &'static str, kind: ClockKind) -> Builtin
         implementation: BuiltinImplementation::Applied(Applied::Truncate(kind)),
         nondeterministic: false,
         arity: ARITY_ONE_TO_THREE,
+        reads_entity: false,
     }
 }
 
@@ -472,6 +513,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         implementation: BuiltinImplementation::FirstNonNull,
         nondeterministic: false,
         arity: ARITY_AT_LEAST_ONE,
+        reads_entity: false,
     },
     row(
         "coll.distinct",
@@ -564,7 +606,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     between_row("duration.inseconds", BetweenUnit::Seconds),
     row("e", math::bi_e, false, ARITY_EXACT_ZERO),
     row("elementid", entity::bi_elementid, false, ARITY_EXACTLY_ONE),
-    row("endnode", entity::bi_endnode, false, ARITY_AT_LEAST_ONE),
+    entity_row("endnode", entity::bi_endnode, ARITY_AT_LEAST_ONE),
     row("exists", scalar::bi_exists, false, ARITY_AT_LEAST_ONE),
     row("exp", math::bi_exp, false, ARITY_AT_LEAST_ONE),
     row_state_form_row("file", load_csv::file_form, ARITY_EXACT_ZERO_LOAD_CSV),
@@ -575,8 +617,8 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     row("id", entity::bi_id, false, ARITY_AT_LEAST_ONE),
     row("isempty", list::bi_isempty, false, ARITY_AT_LEAST_ONE),
     row("isnan", math::bi_isnan, false, ARITY_EXACTLY_ONE),
-    row("keys", entity::bi_keys, false, ARITY_KEYS),
-    row("labels", entity::bi_labels, false, ARITY_AT_LEAST_ONE),
+    entity_row("keys", entity::bi_keys, ARITY_KEYS),
+    entity_row("labels", entity::bi_labels, ARITY_AT_LEAST_ONE),
     row("last", list::bi_last, false, ARITY_AT_LEAST_ONE),
     row("left", string::bi_left, false, ARITY_AT_LEAST_ONE),
     form_row("length", list::length_form, ARITY_AT_LEAST_ONE),
@@ -632,7 +674,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         ARITY_AT_LEAST_ONE,
     ),
     row("pi", math::bi_pi, false, ARITY_EXACT_ZERO),
-    row("point", spatial::bi_point, false, ARITY_AT_LEAST_ONE),
+    entity_row("point", spatial::bi_point, ARITY_AT_LEAST_ONE),
     row(
         "point.distance",
         spatial::bi_distance,
@@ -645,13 +687,8 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         false,
         ARITY_AT_LEAST_ONE,
     ),
-    row(
-        "properties",
-        entity::bi_properties,
-        false,
-        ARITY_AT_LEAST_ONE,
-    ),
-    form_row(
+    entity_row("properties", entity::bi_properties, ARITY_AT_LEAST_ONE),
+    entity_form_row(
         "property_exists",
         property::property_exists,
         ARITY_EXACTLY_TWO_FORMS,
@@ -680,7 +717,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     row("size", list::bi_size, false, ARITY_AT_LEAST_ONE),
     row("split", string::bi_split, false, ARITY_EXACTLY_TWO_STRINGS),
     row("sqrt", math::bi_sqrt, false, ARITY_AT_LEAST_ONE),
-    row("startnode", entity::bi_startnode, false, ARITY_AT_LEAST_ONE),
+    entity_row("startnode", entity::bi_startnode, ARITY_AT_LEAST_ONE),
     row(
         "string.indexof",
         string::bi_string_indexof,
@@ -860,6 +897,7 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
             // ([`is_nondeterministic`]), like the truncate rows.
             nondeterministic: false,
             arity: ARITY_AT_MOST_ONE,
+            reads_entity: false,
         }));
         rows.sort_by(|a, b| {
             relate_names::FunctionName::folded_bytes(a.name)

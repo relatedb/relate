@@ -172,6 +172,7 @@ pub(crate) use function::check_call_arity;
 pub(crate) use function::eval_function_with;
 use function::function;
 pub(crate) use function::is_row_unstable_node;
+pub(crate) use function::reads_entity_state;
 pub(crate) use predicates::plain_where_holds;
 #[cfg(test)]
 pub(crate) use predicates::take_candidate_passes;

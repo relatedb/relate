@@ -78,6 +78,7 @@ pub(crate) mod implicit_keys;
 
 pub(crate) mod far_probe;
 pub(crate) mod feed;
+mod footprint;
 pub(crate) mod fulltext;
 pub(crate) mod gpm;
 pub(crate) mod graph_type_schema;

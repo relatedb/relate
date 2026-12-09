@@ -1,8 +1,10 @@
 //! The inter-clause handoff vocabulary: the guards that decide how one
 //! clause's output reaches the next — a projection follower parks the
 //! generator, a write crosses the barrier, the eager clause boundary
-//! (ADR-0793) drains pending writes first — and the epilogues that hand
-//! a produced stream's PROFILE facts to its consumer.
+//! (ADR-0793, ADR-0859) drains conflicting pending work first — and the
+//! epilogues that hand a produced stream's PROFILE facts to its consumer.
+
+use std::cell::OnceCell;
 
 use relate_core::Result;
 use relate_ir::Clause;
@@ -13,6 +15,7 @@ use crate::row::Row;
 use super::super::classification::ProjectionFields;
 use super::super::evidence::clause_evidence;
 use super::super::feed::{RowStream, StreamedFeed};
+use super::super::footprint::Footprint;
 use super::super::profile_tick::ProfileTick;
 
 /// Whether the clause after a generator is the `WITH`/`RETURN` that consumes
@@ -25,41 +28,61 @@ pub(super) fn projection_follows(next: Option<&Clause>) -> bool {
     next.and_then(ProjectionFields::from_clause).is_some()
 }
 
-/// The eager clause boundary's reader predicate (ADR-0793): whether
-/// dispatching `clause` reads graph state its predecessor clauses wrote —
-/// any of the three read facts the shared evidence walk
-/// ([`clause_evidence`]) folds: the clause's own verdict in the
-/// canonical planner table (a `MATCH`, a `MERGE`'s pattern, and the
-/// procedure `Opaque` whose reads are not knowable from the IR), a
-/// nested body's verdict (`CALL { … }` bodies, `WHEN`/`ELSE` branches,
-/// `FOREACH` bodies and expression subqueries — the walk descends them
-/// all), or any graph-reading expression (a pattern predicate, a
-/// `shortestPath`, an `EXISTS`/`COUNT`/`COLLECT` subquery). The write
-/// fact the walk also folds is not this predicate's question.
-fn is_graph_reader(clause: &Clause) -> bool {
-    clause_evidence(clause).reads_graph()
+/// One clause's [`Footprint`], folded at most once per dispatch and only
+/// when a boundary question asks for it: the clause loop asks before the
+/// dispatch (does the clause conflict with its input's pending work?) and
+/// after it (what does the stream the arm produced still run?), and a
+/// settled stream asks neither — the common held handoff walks nothing.
+pub(super) struct ClauseFootprint<'c> {
+    clause: &'c Clause,
+    folded: OnceCell<Footprint>,
 }
 
-/// The eager clause boundary (ADR-0793): a clause that reads the graph never
-/// runs while its input stream still carries pending writes. The write
-/// barrier emits each batch lazily, so a reader dispatched over it observes
-/// only the batches pulled so far and diverges from the statement's serial
-/// semantics — a `CREATE`-then-`MERGE` creates a second node for a key whose
-/// batch has not landed. Draining the stream first lands every remaining
-/// write batch (the drained rows one retained container charged per
-/// ADR-0463), so every clause sees the fully-written graph of all preceding
-/// clauses. A reader over a stream with no pending writes keeps streaming:
-/// the hold is paid only when writes actually pend, so the ADR-0555/0660
-/// streaming shapes (an `UNWIND` feed into `MERGE`) are unchanged.
+impl<'c> ClauseFootprint<'c> {
+    pub(super) fn of(clause: &'c Clause) -> Self {
+        Self {
+            clause,
+            folded: OnceCell::new(),
+        }
+    }
+
+    /// The clause's footprint ([`Footprint::of`]), folded on first ask.
+    pub(super) fn get(&self) -> &Footprint {
+        self.folded.get_or_init(|| Footprint::of(self.clause))
+    }
+}
+
+/// The eager clause boundary (ADR-0793, ADR-0859): a clause never runs
+/// over a stream whose pending work it conflicts with. The write barrier
+/// emits each batch lazily, and a mapping `WITH`, an expanding `UNWIND`
+/// or a parked generator evaluates its reads as its consumer pulls, so a
+/// clause dispatched straight over such a stream interleaves with it
+/// batch by batch: a reader observes only the writes pulled so far (a
+/// `CREATE`-then-`MERGE` creates a second node for a key whose batch has
+/// not landed), a writer changes what a pending read still has to see (a
+/// `MERGE`-then-`SET` of its key re-creates the node in every later
+/// batch), and two writers of one name land in the wrong order. Which
+/// pairs conflict is [`Footprint::conflicts_with`]'s answer, named down
+/// to the keys and labels each side touches. Draining the stream first
+/// runs every remaining batch (the drained rows one retained container
+/// charged per ADR-0463), and the drain re-reads the rows' bound entities
+/// when that work wrote entity state ([`RowStream::drain`]) — a row pulled
+/// in an early batch would carry the snapshot its own batch refreshed, not
+/// the one every later batch left. A stream whose pending work does not
+/// conflict keeps streaming: the hold is paid only when serial clause
+/// order demands it, so the ADR-0555/0660 streaming shapes (an `UNWIND`
+/// feed into `MERGE`, a `CREATE` into a `SET`) are unchanged.
 pub(super) fn drain_across_boundary<'a>(
     mut stream: RowStream<'a>,
-    clause: &Clause,
+    clause: &ClauseFootprint<'_>,
 ) -> Result<RowStream<'a>> {
-    if stream.has_pending_writes() && is_graph_reader(clause) {
-        Ok(RowStream::held(stream.drain()?))
-    } else {
-        Ok(stream)
+    let Some(pending) = stream.pending() else {
+        return Ok(stream);
+    };
+    if !pending.conflicts_with(clause.get()) {
+        return Ok(stream);
     }
+    Ok(RowStream::held(stream.drain()?))
 }
 
 /// The `CALL { … }` product's park admission — [`projection_follows`],

@@ -1,26 +1,24 @@
-//! One clause's read-and-write evidence (ADR-0793, ADR-0748): the
+//! One clause's read-and-write evidence (ADR-0748): the
 //! [`ClauseEvidence`] facts and the one [`clause_evidence`] walk that
-//! folds them, shared by the eager clause boundary's reader predicate
-//! and the `IN TRANSACTIONS` parity admission.
+//! folds them, read by the `IN TRANSACTIONS` parity admission and the
+//! `CALL { … }` product's park admission. The eager clause boundary's
+//! named reads and writes are the footprint's own walk
+//! (`exec/footprint.rs`, ADR-0859).
 
 use relate_ir::{walk_clauses, Clause};
 use relate_planner::{clause_reads_graph, ClauseReadsGraph};
 
 use super::mutates_store;
 
-/// One clause's read-and-write evidence — the facts both the eager
-/// clause boundary's reader predicate (ADR-0793) and the `IN
-/// TRANSACTIONS` parity admission (ADR-0748) ask about a clause:
+/// One clause's read-and-write evidence — the facts the `IN
+/// TRANSACTIONS` parity admission (ADR-0748) asks about a clause:
 /// whether the clause itself reads the graph (the planner's per-clause
 /// verdict, a `MATCH` or a `MERGE`'s pattern), whether a procedure call
 /// inside it leaves its reads — and, unregistered, its writes —
 /// unknown, whether a graph-reading *expression* inside it reads, and
-/// whether it writes the store. The two read facts are kept apart
-/// because they are not one fact: their consumers ask different
-/// questions (the eager boundary asks whether any read happens; the
-/// parity admission asks which kind, a clause-verdict read being
-/// coincident with a same-slot write where a graph-reading expression
-/// never is).
+/// whether it writes the store. The read facts are kept apart because
+/// the admission asks which kind: a clause-verdict read is coincident
+/// with a same-slot write where a graph-reading expression never is.
 #[derive(Default)]
 pub(crate) struct ClauseEvidence {
     /// A clause-verdict read (the planner's `Reads` arm).
@@ -33,14 +31,6 @@ pub(crate) struct ClauseEvidence {
     pub(crate) expr_reads: bool,
     /// A store write ([`mutates_store`], `LOAD CSV` excluded).
     pub(crate) writes: bool,
-}
-
-impl ClauseEvidence {
-    /// Whether any graph read happens — the eager clause boundary's
-    /// question (ADR-0793), all three read facts at once.
-    pub(crate) fn reads_graph(&self) -> bool {
-        self.reads || self.opaque || self.expr_reads
-    }
 }
 
 /// One clause's [`ClauseEvidence`], folded in a single

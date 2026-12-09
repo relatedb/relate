@@ -233,3 +233,248 @@ fn a_reader_over_pending_writes_refuses_past_the_pool() {
     drop(guard);
     assert_pool_refusal(error);
 }
+
+/// One `:T {v: 0}` node — the single entity the conflict pins below drive
+/// `N` rows over, so every batch writes and reads the same state.
+fn one_t() -> Graph {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE (:T {v: 0})").unwrap();
+    g
+}
+
+/// The `count(*)` of `cypher` over `g`.
+fn count(g: &Graph, cypher: &str) -> i64 {
+    count_of(&exec_autocommit(g, cypher).unwrap())
+}
+
+/// The reported repro (ADR-0859): a `MERGE` whose key a following `SET`
+/// rewrites re-created the node in every later batch — five nodes for
+/// 5,000 rows. The `SET` conflicts with the `MERGE`'s pending pattern
+/// read, so every `MERGE` batch lands before the first `SET` batch: one
+/// node, matched by every row.
+#[test]
+fn a_merge_then_a_set_of_its_key_creates_one_node() {
+    let g = Graph::default();
+    assert_eq!(
+        count(
+            &g,
+            &format!(
+                "UNWIND range(1, {N}) AS x MERGE (m:Zed {{name: 'Heat'}}) \
+                 SET m.name = 'a' RETURN count(DISTINCT m) AS d"
+            ),
+        ),
+        1
+    );
+    assert_eq!(count(&g, "MATCH (z:Zed) RETURN count(*) AS c"), 1);
+}
+
+/// The same hazard through a `REMOVE` of the key, of the label, and
+/// through a mapping `WITH` between the `MERGE` and the write.
+#[test]
+fn a_merge_then_a_remove_or_a_mapped_set_creates_one_node() {
+    for (statement, check) in [
+        (
+            "MERGE (m:Y {name: 'h'}) REMOVE m.name",
+            "MATCH (n:Y) RETURN count(*) AS c",
+        ),
+        (
+            "MERGE (m:Q {k: 1}) REMOVE m:Q",
+            "MATCH (n {k: 1}) RETURN count(*) AS c",
+        ),
+        (
+            "MERGE (m:W {k: 1}) WITH m SET m.k = 2",
+            "MATCH (n:W) RETURN count(*) AS c",
+        ),
+    ] {
+        let g = Graph::default();
+        exec_autocommit(&g, &format!("UNWIND range(1, {N}) AS x {statement}")).unwrap();
+        assert_eq!(count(&g, check), 1, "{statement}");
+    }
+}
+
+/// Write after write: a second write of the same key — here only for the
+/// first row — runs after every batch of the first, so its value is the
+/// last one.
+#[test]
+fn a_second_set_of_one_key_lands_after_the_first() {
+    let g = one_t();
+    exec_autocommit(
+        &g,
+        &format!(
+            "MATCH (t:T) UNWIND range(1, {N}) AS i SET t.v = i \
+             FOREACH (_ IN CASE WHEN i = 1 THEN [1] ELSE [] END | SET t.v = -1)"
+        ),
+    )
+    .unwrap();
+    assert_eq!(count(&g, "MATCH (t:T) RETURN t.v AS v"), -1);
+}
+
+/// Read after write: a `RETURN` reading the written key reads it after
+/// every batch, so even the first row sees the last write.
+#[test]
+fn a_read_of_a_written_key_sees_every_batch() {
+    let g = one_t();
+    assert_eq!(
+        count(
+            &g,
+            &format!("MATCH (t:T) UNWIND range(1, {N}) AS i SET t.v = i RETURN t.v AS v LIMIT 1"),
+        ),
+        N as i64
+    );
+}
+
+/// A returned entity (no property read, so no drain) is refreshed once
+/// the feed is spent: the page streams, and the first row's node carries
+/// the last batch's write.
+#[test]
+fn a_returned_entity_carries_every_batchs_writes() {
+    let g = one_t();
+    let result = exec_autocommit(
+        &g,
+        &format!("MATCH (t:T) UNWIND range(1, {N}) AS i SET t.v = i RETURN t LIMIT 1"),
+    )
+    .unwrap();
+    let [row] = result.rows.as_slice() else {
+        panic!("one row, got {:?}", result.rows);
+    };
+    let relate_core::Value::Node(node) = &row[0] else {
+        panic!("a node, got {row:?}");
+    };
+    assert_eq!(
+        node.properties.get("v"),
+        Some(&relate_core::Value::Int(N as i64))
+    );
+}
+
+/// A label read after a label write: a drained row's bound node is
+/// re-read, so a row pulled in batch 1 sees the label batch 2 set.
+#[test]
+fn a_label_read_sees_a_label_a_later_batch_set() {
+    let g = one_t();
+    assert_eq!(
+        count(
+            &g,
+            &format!(
+                "MATCH (t:T) UNWIND range(1, {N}) AS i \
+                 FOREACH (_ IN CASE WHEN i = {N} THEN [1] ELSE [] END | SET t:Last) \
+                 RETURN count(CASE WHEN t:Last THEN 1 END) AS c"
+            ),
+        ),
+        N as i64
+    );
+}
+
+/// Write after read: a pending read of the key — a `CREATE`'s property
+/// value, an expanding `UNWIND`'s list — evaluates before any batch of
+/// the `SET` that rewrites it.
+#[test]
+fn a_pending_read_of_a_key_runs_before_its_write() {
+    let g = one_t();
+    exec_autocommit(
+        &g,
+        &format!("MATCH (m:T) UNWIND range(1, {N}) AS i CREATE (:Log {{val: m.v}}) SET m.v = i"),
+    )
+    .unwrap();
+    assert_eq!(
+        count(&g, "MATCH (l:Log) WHERE l.val <> 0 RETURN count(*) AS c"),
+        0
+    );
+    let g = one_t();
+    assert_eq!(
+        count(
+            &g,
+            &format!(
+                "MATCH (m:T) UNWIND range(1, {N}) AS i UNWIND [m.v] AS old \
+                 SET m.v = i RETURN max(old) AS o"
+            ),
+        ),
+        0
+    );
+}
+
+/// The streaming non-regression for writes that do not conflict: a
+/// `MERGE` into a `SET` of a key it never matches on, and two `SET`s of
+/// different keys, keep streaming — sixteen batches answer under a
+/// ten-batch pool (two stacked barriers hold a few batches each) that a
+/// drain overruns ([`a_conflicting_write_refuses_past_the_pool`]). Each
+/// `SET` removes an absent key, so the writes themselves cost nothing and
+/// the pool reads the stream alone.
+#[test]
+fn writes_of_disjoint_names_keep_streaming() {
+    for statement in [
+        format!(
+            "UNWIND range(1, {STREAMED_ROWS}) AS i MERGE (n:P {{id: 0}}) \
+             SET n.absent = null RETURN count(*) AS c"
+        ),
+        format!(
+            "MATCH (t:T) UNWIND range(1, {STREAMED_ROWS}) AS i SET t.a = null \
+             SET t.b = null RETURN count(*) AS c"
+        ),
+    ] {
+        let g = one_t();
+        let mut ledger = batches_ledger(10, 1);
+        let guard = relate_core::tokens::LedgerGuard::install(&mut ledger);
+        let result = exec_autocommit(&g, &statement);
+        drop(guard);
+        let result = result.unwrap_or_else(|error| panic!("{statement}: {error}"));
+        assert_eq!(count_of(&result), STREAMED_ROWS as i64, "{statement}");
+    }
+}
+
+/// The conflicting counterpart refuses under the same pool: the drain
+/// is the declared, charged breaker, never a silent hold.
+#[test]
+fn a_conflicting_write_refuses_past_the_pool() {
+    let g = Graph::default();
+    let mut ledger = batches_ledger(10, 1);
+    let guard = relate_core::tokens::LedgerGuard::install(&mut ledger);
+    let error = exec_autocommit(
+        &g,
+        &format!(
+            "UNWIND range(1, {STREAMED_ROWS}) AS i MERGE (n:P {{id: 0}}) \
+             SET n.id = null RETURN count(*) AS c"
+        ),
+    )
+    .err()
+    .expect("the eager drain must refuse past the pool");
+    drop(guard);
+    assert_pool_refusal(error);
+}
+
+/// A clause that reads nothing the writes touch takes the rows without a
+/// boundary drain — a paging or grouping `WITH` lands them, an `UNWIND`
+/// drains them in its own arm — and still settles the carried node once
+/// the writes are spent: the label a later batch set is on the row.
+#[test]
+fn a_consumer_without_a_conflict_carries_the_state_every_batch_left() {
+    for tail in [
+        "WITH t LIMIT 1",
+        "WITH t, count(*) AS c",
+        "WITH *, count(*) AS c",
+        "UNWIND [1] AS k",
+    ] {
+        let g = one_t();
+        let result = exec_autocommit(
+            &g,
+            &format!(
+                "MATCH (t:T) UNWIND range(1, {N}) AS i \
+                 FOREACH (_ IN CASE WHEN i = {N} THEN [1] ELSE [] END | SET t:Last) \
+                 {tail} RETURN t:Last AS l"
+            ),
+        )
+        .unwrap();
+        assert!(!result.rows.is_empty(), "{tail}");
+        assert!(
+            result
+                .rows
+                .iter()
+                .all(|row| row == &[relate_core::Value::Bool(true)]),
+            "{tail}: {:?}",
+            result
+                .rows
+                .iter()
+                .filter(|row| row[0] != relate_core::Value::Bool(true))
+                .count()
+        );
+    }
+}

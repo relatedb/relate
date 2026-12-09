@@ -32,7 +32,7 @@ mod vector;
 
 use implementation::{BuiltinImplementation, Form};
 use registry::{arity_rejection, lookup_builtin, BuiltinRow};
-pub(crate) use registry::{is_row_unstable_node, unwrap_case_fold_expr};
+pub(crate) use registry::{is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr};
 
 /// The one resolution of a call against the builtin table, shared by both
 /// call spellings — the scalar [`function`] dispatcher and the UNWIND

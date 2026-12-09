@@ -15,7 +15,7 @@ use crate::row::Row;
 
 use super::aggregate::{aggregate_ex, Aggregation};
 use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
-use super::feed::RowStream;
+use super::feed::{RowStream, Settle};
 use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
 use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
@@ -338,37 +338,76 @@ pub(crate) fn open_match_fold<'a>(
         .map(|aggregation| Some(MatchFold::new(aggregation)))
 }
 
-/// The projection's payload-inflation policy: identity, or a materializing
-/// refresh through the projection's one cache. One value carries both the
-/// per-value policy and whether the post-projection row sweep runs, so the
-/// two cannot disagree.
+/// The projection's payload-inflation policy: identity, a materializing
+/// refresh through the projection's one cache, or — over a feed that still
+/// writes entity state (ADR-0859) — the deferral of either until the feed
+/// is spent. One value carries both the per-value policy and what the
+/// post-projection row sweep does, so the two cannot disagree.
 enum Refresh<'a> {
     Identity,
     Materialize(&'a mut MaterializeCache),
+    /// Values land as they are; the sweep settles the rows once every
+    /// pending write has run, then inflates them when the deferred policy
+    /// materializes.
+    Deferred {
+        settle: Settle<'a>,
+        cache: Option<&'a mut MaterializeCache>,
+    },
 }
 
-impl Refresh<'_> {
+impl<'a> Refresh<'a> {
+    /// Defer the policy when the feed owes its rows a settle
+    /// ([`RowStream::settle_due`]): the values a pending write still
+    /// changes are refreshed once, after the feed is spent.
+    fn defer_for(&mut self, settle: Settle<'a>) {
+        if !settle.is_due() {
+            return;
+        }
+        let cache = match std::mem::replace(self, Refresh::Identity) {
+            Refresh::Identity => None,
+            Refresh::Materialize(cache) => Some(cache),
+            Refresh::Deferred { cache, .. } => cache,
+        };
+        *self = Refresh::Deferred { settle, cache };
+    }
+
     /// The policy applied to one value.
     fn apply(&mut self, graph: &ExecGraph<'_>, value: Value) -> Value {
         match self {
-            Refresh::Identity => value,
+            Refresh::Identity | Refresh::Deferred { .. } => value,
             Refresh::Materialize(cache) => graph.materialize_cached(value, cache),
+        }
+    }
+
+    /// What a landing still owes its rows once the feed is spent: the
+    /// deferred sweep, nothing for a policy applied per value.
+    fn after_landing(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) {
+        if matches!(self, Refresh::Deferred { .. }) {
+            self.rows(graph, rows);
         }
     }
 
     /// The post-projection sweep: refresh every visible column of every row.
     /// The parked `__ord*` sort keys keep the values the group or sink
     /// produced — they are compared, not returned, so they are not inflation
-    /// surface.
+    /// surface. A deferred policy first re-reads the rows' bound entities.
     fn rows(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) {
-        if matches!(self, Refresh::Identity) {
-            return;
-        }
+        let cache = match self {
+            Refresh::Identity => return,
+            Refresh::Materialize(cache) => cache,
+            Refresh::Deferred { settle, cache } => {
+                settle.rows(rows);
+                match cache {
+                    Some(cache) => cache,
+                    None => return,
+                }
+            }
+        };
         for row in rows {
             for (key, value) in row.iter_mut() {
                 if !graph.is_internal_key(key) {
                     let taken = std::mem::replace(value, Value::Null);
-                    *value = self.apply(graph, taken);
+                    *value = graph.materialize_cached(taken, cache);
                 }
             }
         }
@@ -544,7 +583,10 @@ pub(super) fn project_classed(
 /// kind and the clause's shape — so a pre-projected input has to say what
 /// it means for every shape, and a shape added later cannot inherit the
 /// pass-through by accident.
-fn merge_rows(run: &mut ProjectionRun<'_>, input: ProjectionInput<'_>) -> Result<Landed> {
+fn merge_rows<'r, 'f: 'r>(
+    run: &mut ProjectionRun<'r>,
+    input: ProjectionInput<'f>,
+) -> Result<Landed> {
     match (input, run.class.shape) {
         (ProjectionInput::SinkProjected(mut rows), ProjectionShape::Plain) => {
             run.refresh.rows(run.graph, &mut rows);
@@ -684,7 +726,7 @@ pub(super) fn project_scoped_batch(
 /// empty, which [`star_keeps_binding`]'s first disjunct already answers
 /// (an unexcluded binding survives `*` unconditionally), the one home
 /// of that fact.
-fn star_rows(run: &mut ProjectionRun<'_>, stream: RowStream<'_>) -> Result<Landed> {
+fn star_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, stream: RowStream<'f>) -> Result<Landed> {
     land_projected(
         run,
         stream,
@@ -726,18 +768,23 @@ fn star_output_row(
 /// emission loop. The clause's items, grouping keys, parked-key plan and
 /// HAVING predicate are the classification's own — read from it, never
 /// handed back as loose parameters.
-fn aggregate_rows(run: &mut ProjectionRun<'_>, feed: RowFeed<'_>) -> Result<Vec<Row>> {
+fn aggregate_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, feed: RowFeed<'f>) -> Result<Vec<Row>> {
     let mut agg = match feed {
         RowFeed::Folded(aggregation) => aggregation.finish(run.graph)?,
-        RowFeed::Held(stream) => aggregate_ex(
-            run.graph,
-            stream,
-            run.class.fields.items,
-            run.class.fields.group_by,
-            run.params,
-            run.class
-                .group_subclauses(run.scope.map(std::borrow::Cow::Borrowed)),
-        )?,
+        RowFeed::Held(stream) => {
+            // The fold drains the feed, so every pending write has landed
+            // by the time the sweep below runs.
+            run.refresh.defer_for(stream.settle_due());
+            aggregate_ex(
+                run.graph,
+                stream,
+                run.class.fields.items,
+                run.class.fields.group_by,
+                run.params,
+                run.class
+                    .group_subclauses(run.scope.map(std::borrow::Cow::Borrowed)),
+            )?
+        }
     };
     run.refresh.rows(run.graph, &mut agg);
     Ok(agg)
@@ -762,9 +809,17 @@ type RowBuilder = fn(
 /// ([`star_output_row`], [`plain_output_row`]) with the kept-binding
 /// set it reads. The two shapes differ only in that assembly and their
 /// keep derivation, never in how the landing runs.
-fn land_projected(
-    run: &mut ProjectionRun<'_>,
-    stream: RowStream<'_>,
+///
+/// A feed whose pulls still write entity state (ADR-0859: a `SET`'s
+/// barrier the projection streams over) lands its rows under the deferred
+/// policy ([`Refresh::Deferred`]) and, once the feed is spent or stopped —
+/// every remaining write batch has run by then — re-reads their bound
+/// entities and only then inflates them, so a returned or carried entity
+/// is the state serial clause order leaves, not the one its own batch
+/// left, while the feed keeps streaming into the page.
+fn land_projected<'r, 'f: 'r>(
+    run: &mut ProjectionRun<'r>,
+    stream: RowStream<'f>,
     keep: HashSet<String>,
     build: RowBuilder,
 ) -> Result<Landed> {
@@ -772,9 +827,14 @@ fn land_projected(
     let params = run.params;
     let class = run.class;
     let bounds = run.bounds;
+    // A feed that owes a settle defers the refresh past its last write
+    // batch ([`Refresh::defer_for`]).
+    run.refresh.defer_for(stream.settle_due());
     let refresh = &mut run.refresh;
     let built = move |row| build(graph, params, class, &keep, refresh, row);
-    land_feed(graph, params, class, bounds, stream, built)
+    let mut landed = land_feed(graph, params, class, bounds, stream, built)?;
+    run.refresh.after_landing(graph, &mut landed.rows);
+    Ok(landed)
 }
 
 /// The plain projection mode: each item over the incoming row, the kept
@@ -782,7 +842,7 @@ fn land_projected(
 /// landing policy per output row. The items, the parked-key plan and the
 /// plain WHERE are the classification's own — read from it, never handed
 /// back as loose parameters.
-fn plain_rows(run: &mut ProjectionRun<'_>, stream: RowStream<'_>) -> Result<Landed> {
+fn plain_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, stream: RowStream<'f>) -> Result<Landed> {
     land_projected(
         run,
         stream,
@@ -869,74 +929,9 @@ fn plain_output_row(
 }
 
 #[cfg(test)]
-mod refresh_tests {
-    use super::*;
-    use crate::graph::Graph;
-    use crate::row::{interned_schema_calls, RowNames};
-
-    /// The inflate sweep updates each visible column in place: the row keeps
-    /// its schema, so a sweep over wide rows interns no schema (a
-    /// remove-and-reinsert rebuilt and re-interned one per column per row —
-    /// quadratic in the column count), and the column order and the parked
-    /// `__ord*` key survive untouched.
-    #[test]
-    fn the_inflate_sweep_keeps_each_rows_schema() {
-        let names: Vec<String> = ["a", "b", "c", "d", "e", "f", "g", "h", "__ord0"]
-            .map(String::from)
-            .to_vec();
-        let schema = RowNames::new(&names);
-        let mut rows: Vec<Row> = (0..1000)
-            .map(|i| Row::from_names(&schema, (0..9).map(|c| Value::Int(i + c)).collect()))
-            .collect();
-        let graph = Graph::default();
-        let view = ExecGraph::read(&graph);
-        let mut cache = MaterializeCache::default();
-        let before = interned_schema_calls();
-        let snapshot = rows.clone();
-        let ptrs: Vec<_> = rows.iter().map(Row::schema_ptr).collect();
-        Refresh::Materialize(&mut cache).rows(&view, &mut rows);
-        assert_eq!(interned_schema_calls() - before, 0);
-        // `Row` equality compares schema names by value; the pointers pin
-        // that no row swapped its shared schema for an equal copy.
-        assert_eq!(
-            rows.iter().map(Row::schema_ptr).collect::<Vec<_>>(),
-            ptrs,
-            "the sweep replaced a row's shared schema"
-        );
-        assert_eq!(rows, snapshot);
-    }
-}
+#[path = "project_refresh_tests.rs"]
+mod refresh_tests;
 
 #[cfg(test)]
-mod maps_each_row_tests {
-    use super::*;
-    use crate::exec::test_support::clauses_of;
-
-    /// Whether the first projection (`WITH`/`RETURN`) of `cypher` only maps rows.
-    fn maps(cypher: &str) -> bool {
-        let clauses = clauses_of(cypher);
-        let fields = clauses
-            .iter()
-            .find_map(ProjectionFields::from_clause)
-            .expect("a projection");
-        maps_each_row(&fields)
-    }
-
-    /// The predicate pins each breaker: every one keeps the held path, and
-    /// the plain map (with a per-row `WHERE`) streams.
-    #[test]
-    fn only_a_pure_map_streams() {
-        assert!(maps("MATCH (n) WITH n.x AS x WHERE x > 1 RETURN x"));
-        assert!(maps("MATCH (n) RETURN n.x AS x"));
-        for breaker in [
-            "MATCH (n) RETURN DISTINCT n.x AS x",
-            "MATCH (n) RETURN count(n) AS c",
-            "MATCH (n) RETURN n.x AS x ORDER BY x",
-            "MATCH (n) RETURN n.x AS x SKIP 1",
-            "MATCH (n) RETURN n.x AS x LIMIT 1",
-            "MATCH (n) WITH n.x AS x WHERE count(x) > 1 RETURN x",
-        ] {
-            assert!(!maps(breaker), "{breaker}");
-        }
-    }
-}
+#[path = "project_maps_each_row_tests.rs"]
+mod maps_each_row_tests;
