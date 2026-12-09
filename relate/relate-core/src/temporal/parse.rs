@@ -14,7 +14,6 @@ use super::rejection::{checked_clock, unparseable_temporal_text};
 use super::split::{split_bracket, split_date_time, split_offset, split_time_offset};
 use super::wall::{parse_wall, CivilWall, Wall};
 use super::zone::{is_zone_name_text, parse_offset};
-use super::zoned::ZoneTailRule;
 use super::{decimal_comma_as_dot, Temporal, TemporalKind};
 
 pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
@@ -27,7 +26,7 @@ pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     let Some(known) = constructor_kind(kind) else {
         return Err(Error::ty(format!("unknown temporal kind {kind}")));
     };
-    parse_iso_typed(known, s, ZoneTailRule::Reject, YearRule::Strict)
+    parse_iso_typed(known, s, Seam::Literal)
 }
 
 /// The value-decode entry (the WAL's tagged-JSON value form, the Query
@@ -40,15 +39,11 @@ pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
 /// and WAL-persisted years the cap now declines, so the decode seam
 /// reads them back under [`YearRule::Replay`]).
 pub fn parse_stored_iso(kind: TemporalKind, s: &str) -> Result<Temporal> {
-    parse_iso_typed(kind, s, ZoneTailRule::Admit, YearRule::Replay)
+    parse_iso_typed(kind, s, Seam::Stored)
 }
 
-fn parse_iso_typed(
-    kind: TemporalKind,
-    s: &str,
-    zone_tail: ZoneTailRule,
-    year_rule: YearRule,
-) -> Result<Temporal> {
+fn parse_iso_typed(kind: TemporalKind, s: &str, seam: Seam) -> Result<Temporal> {
+    let year_rule = seam.year_rule();
     // The one whitespace rule, in the classified kind's own spelling,
     // read by both seams this funnel serves: the ISO temporal grammar
     // admits no whitespace — surrounding (`date(' 2024-02-29')`), against
@@ -71,7 +66,7 @@ fn parse_iso_typed(
         TemporalKind::LocalTime => parse_local_time(s),
         TemporalKind::Time => parse_zoned_time(s),
         TemporalKind::LocalDateTime => parse_localdatetime_str(s, year_rule),
-        TemporalKind::DateTime => super::zoned::parse_zoned_dt(s, zone_tail, year_rule),
+        TemporalKind::DateTime => super::zoned::parse_zoned_dt(s, seam),
         TemporalKind::Duration => parse_duration_iso(s),
     }
 }
@@ -172,9 +167,34 @@ pub(super) fn chrono_year_max() -> i32 {
     NaiveDate::MAX.year()
 }
 
+/// The entry a temporal text is decoded for — the one fact the two
+/// entry points ([`parse_iso`], [`parse_stored_iso`]) thread through the
+/// funnel, from which every per-seam policy derives: the zoned
+/// literal's bracket zone-tail rule (the Cypher string constructor
+/// rejects a bracketed `GMT`/`UTC` prefix carrying an offset tail, the
+/// reference engine's region-id grammar for the bracket position; the
+/// stored-value decode admits it — a value the engine has stored must
+/// always read back) and the year admission ([`YearRule`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seam {
+    /// The Cypher literal: the reference engine's widths and region ids.
+    Literal,
+    /// The stored-value decode: replays what a write seam accepted.
+    Stored,
+}
+
+impl Seam {
+    /// The year admission this entry applies.
+    pub(super) fn year_rule(self) -> YearRule {
+        match self {
+            Seam::Literal => YearRule::Strict,
+            Seam::Stored => YearRule::Replay,
+        }
+    }
+}
+
 /// The seam a year field is admitted for — the one policy dimension
-/// the year admission carries, threaded from the entry the way the
-/// zoned literal's [`ZoneTailRule`] is. The literal seam applies the
+/// the year admission carries, derived from the entry's [`Seam`]. The literal seam applies the
 /// reference engine's widths ([`YearRule::Strict`]); the stored-decode
 /// seam replays any year a write seam or a peer engine already
 /// accepted ([`YearRule::Replay`]) — the widths are the literal's gate,

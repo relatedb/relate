@@ -18,15 +18,6 @@ fn parse_iso_year_month_and_compact_time_offset() {
         parse_iso("time", "2140-00:00").unwrap().iso_string(),
         "21:40Z"
     );
-    // A year outside 0000..=9999 needs its sign, and a zoned datetime must
-    // keep it through the local-part parse (a five-digit year is still
-    // inside chrono's range).
-    assert_eq!(
-        parse_iso("datetime", "+10000-01-01T00:00Z")
-            .unwrap()
-            .iso_string(),
-        "+10000-01-01T00:00Z"
-    );
     // The year-month slot's year reads through the one admission —
     // ISO 8601's expanded year, the sign plus one to nine digits at any
     // width (live-verified 2026.10.2 against a local reference
@@ -476,6 +467,15 @@ fn a_signed_month_or_day_field_is_unparseable() {
             "{kind}('{text}')"
         );
     }
+}
+
+/// The acceptance half of [`a_signed_month_or_day_field_is_unparseable`]:
+/// the unsigned month and day fields of one, two and three digits, and
+/// the signed year — the one field a sign belongs to — keep their
+/// readings, so a failure here reports under its own name rather than
+/// under the rejection test's.
+#[test]
+fn unsigned_month_and_day_fields_and_a_signed_year_keep_their_readings() {
     for (text, expected) in [
         ("2024-1-01", "2024-01-01"),
         ("2024-01-1", "2024-01-01"),

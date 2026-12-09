@@ -27,6 +27,10 @@ pub(super) type Fields = crate::value::ValueMap;
 pub(super) const DAY_OF_WEEK_KEYS: &[&str] = &["dayOfWeek", "dayofweek"];
 pub(super) const ORDINAL_DAY_KEYS: &[&str] = &["ordinalDay", "ordinalday"];
 pub(super) const DAY_OF_QUARTER_KEYS: &[&str] = &["dayOfQuarter", "dayofquarter"];
+/// The subsecond digit-group keys, coarsest first — the one ordered
+/// family the presence rule ([`check_time_fields`]), the truncation
+/// merge's consumed keys and the unit→group split all derive from.
+pub(super) const SUBSECOND_KEYS: [&str; 3] = ["millisecond", "microsecond", "nanosecond"];
 /// The epoch field spellings, shared by the form classifier, the exclusion
 /// policy and the reader so the three cannot disagree about what names an
 /// epoch.
@@ -83,10 +87,7 @@ fn is_date_field(key: &str) -> bool {
 
 /// The time-component spellings, shared by every kind that carries a time.
 fn is_time_field(key: &str) -> bool {
-    matches!(
-        key,
-        "hour" | "minute" | "second" | "millisecond" | "microsecond" | "nanosecond"
-    )
+    matches!(key, "hour" | "minute" | "second") || SUBSECOND_KEYS.contains(&key)
 }
 
 /// The epoch-component spellings, derived from the shared families. Only
@@ -432,8 +433,7 @@ fn check_time_fields(m: &Fields, sources: &Sources<'_>) -> Result<()> {
     if !is_time_field_present(m) || sources.has_time() {
         return Ok(());
     }
-    let subsecond =
-        present(m, "millisecond") || present(m, "microsecond") || present(m, "nanosecond");
+    let subsecond = SUBSECOND_KEYS.iter().any(|key| present(m, key));
     if !present(m, "hour") {
         return Err(required("hour"));
     }

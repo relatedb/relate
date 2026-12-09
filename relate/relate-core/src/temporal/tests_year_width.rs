@@ -392,3 +392,16 @@ fn the_stored_decode_replays_years_the_literal_declines() {
         );
     }
 }
+
+/// A year outside 0000..=9999 needs its sign, and a zoned datetime must
+/// keep it through the local-part parse (a five-digit year is still
+/// inside chrono's range).
+#[test]
+fn a_zoned_datetime_keeps_its_signed_expanded_year() {
+    assert_eq!(
+        parse_iso("datetime", "+10000-01-01T00:00Z")
+            .unwrap()
+            .iso_string(),
+        "+10000-01-01T00:00Z"
+    );
+}

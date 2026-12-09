@@ -77,7 +77,15 @@ pub(super) fn parse_wall(
         // ladder's dashed row reads the lenient grammar, the fallback
         // the strict one ([`decode_strict_date`]'s).
         None => Wall::Civil(
-            civil_wall(date_s, time, year_rule).ok_or_else(|| unparseable_temporal_text(kind))?,
+            civil_wall(date_s, time, year_rule)
+                // The seam's one stated parity choice: a strict-decode
+                // rejection here (an impossible calendar the lenient
+                // row already declined) is the body's unparseable
+                // text, not the decoder's `invalid date` — the wall
+                // seam has always worded it so, and it is mapped at
+                // this one site, never discarded inside the half.
+                .map_err(|_| unparseable_temporal_text(kind))?
+                .ok_or_else(|| unparseable_temporal_text(kind))?,
         ),
     };
     // The check only — the clock it returns is the one decoded above,
@@ -131,17 +139,16 @@ pub(super) fn names_time_part(time: &str) -> bool {
 /// arrives already decoded, and the rejection classification is not
 /// this half's: it happens once at the wall seam's one classify→error
 /// step ([`checked_clock`]), where both halves meet.
-fn civil_wall(date_s: &str, time: NaiveTime, year_rule: YearRule) -> Option<CivilWall> {
-    // The date part is claimed only through the decoder's civil arm.
-    let Some(DecodedDate::Civil { year, month, day }) =
-        decode_strict_date(date_s, year_rule).ok().flatten()
-    else {
-        return None;
-    };
-    Some(CivilWall {
-        year,
-        month,
-        day,
-        time,
+fn civil_wall(date_s: &str, time: NaiveTime, year_rule: YearRule) -> Result<Option<CivilWall>> {
+    // The date part is claimed only through the decoder's civil arm;
+    // the decoder's typed rejection rides out to the seam.
+    Ok(match decode_strict_date(date_s, year_rule)? {
+        Some(DecodedDate::Civil { year, month, day }) => Some(CivilWall {
+            year,
+            month,
+            day,
+            time,
+        }),
+        Some(DecodedDate::Chrono(_)) | None => None,
     })
 }

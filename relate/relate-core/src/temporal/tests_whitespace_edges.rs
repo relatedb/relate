@@ -11,6 +11,22 @@ use relate_test_support::temporal::{
     week_form_rejection_text, DESIGNATOR_EDGE_REJECTIONS, FIELD_INTERIOR_REJECTIONS,
 };
 
+/// One shared table loop of the parse-level layer: every `(kind, text)`
+/// row is the kind's own cannot-parse rejection
+/// ([`week_form_rejection_text`]) — the shape both whitespace tables
+/// ([`FIELD_INTERIOR_REJECTIONS`], [`DESIGNATOR_EDGE_REJECTIONS`]) are
+/// read through, the way the end-to-end layer reads them through its
+/// own `assert_rows_rejected`.
+fn assert_rows_rejected(rows: &[(&str, &str)]) {
+    for (kind, text) in rows {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            format!("type error: {}", week_form_rejection_text(kind)),
+            "{kind}('{text}')"
+        );
+    }
+}
+
 /// REL8-772: only `T` separates date from time. A space-separated text
 /// is rejected for both datetime kinds with the kind's own rejection
 /// text (Neo4j rejects it); the `T` spelling keeps parsing, its value
@@ -102,13 +118,7 @@ fn surrounding_whitespace_is_rejected_for_every_temporal_kind() {
 /// parsing.
 #[test]
 fn whitespace_between_fields_is_unparseable() {
-    for (kind, text) in FIELD_INTERIOR_REJECTIONS {
-        assert_eq!(
-            parse_iso(kind, text).unwrap_err().to_string(),
-            format!("type error: {}", week_form_rejection_text(kind)),
-            "{kind}('{text}')"
-        );
-    }
+    assert_rows_rejected(FIELD_INTERIOR_REJECTIONS);
     assert_eq!(
         parse_iso("duration", "P 1D").unwrap_err().to_string(),
         "semantic error: Text cannot be parsed to a Duration"
@@ -158,13 +168,7 @@ fn whitespace_inside_a_zone_bracket_is_the_zone_lookups_rejection() {
 /// controls stay layer-local.
 #[test]
 fn whitespace_at_the_designator_and_zone_cut_edges_is_unparseable() {
-    for (kind, text) in DESIGNATOR_EDGE_REJECTIONS {
-        assert_eq!(
-            parse_iso(kind, text).unwrap_err().to_string(),
-            format!("type error: {}", week_form_rejection_text(kind)),
-            "{kind}('{text}')"
-        );
-    }
+    assert_rows_rejected(DESIGNATOR_EDGE_REJECTIONS);
     // The controls: the time-bearing shapes without the whitespace keep
     // parsing. (The date-only body's zone spellings — `2024-02-29Z` and
     // siblings — are the date-only guard's own rejection on main, not

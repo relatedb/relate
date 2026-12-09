@@ -542,6 +542,30 @@ pub(super) fn iana_offset_at(zone: &str, at: IanaAt) -> Result<i32> {
     })
 }
 
+/// The zone a pair with a `datetime` side is read in — the zoned
+/// operand's own zone-ness, the start's when both are zoned: the
+/// tz-database `calendar` its zone spelling resolves through (the
+/// resolution set: an IANA region or one of the database's single-word
+/// names), or — `None`, an offset-completable spelling — its own fixed
+/// `offset`.
+#[derive(Clone, Copy)]
+pub(super) struct Frame<'a> {
+    pub(super) calendar: Option<&'a str>,
+    pub(super) offset: i32,
+}
+
+impl Frame<'_> {
+    /// The wall clock the UTC instant `utc` reads at this frame. The
+    /// offset is the one [`frame_offset_at_utc`] policy the additive
+    /// family's sub-day tail shares — an instant names exactly one offset
+    /// in a calendar zone, so no gap or overlap policy applies — and the
+    /// end operand's instant reaches the calendar pair through here.
+    pub(super) fn wall_at(self, utc: NaiveDateTime) -> Option<NaiveDateTime> {
+        let offset = frame_offset_at_utc(self.calendar, self.offset, utc).ok()?;
+        add_offset(utc, offset).ok()
+    }
+}
+
 /// The offset a datetime pair's frame names at the UTC instant `utc`:
 /// the tz-database `calendar`'s own reading — an instant names exactly
 /// one offset in a calendar zone, never a gap or overlap — or, for an

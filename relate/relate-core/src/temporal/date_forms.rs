@@ -21,7 +21,7 @@ use chrono::NaiveDate;
 
 use crate::Result;
 
-use super::arith::{civil_epoch_days, civil_from_days, days_in_month};
+use super::arith::{civil_epoch_days, civil_from_days, days_in_month, Ymd};
 use super::construct::date_from_week;
 use super::field::first_month_of_quarter;
 use super::field_rules::check_day_of_week_value;
@@ -114,7 +114,7 @@ fn dashed_calendar_date(t: &str) -> Option<NaiveDate> {
     // stored decode never reaches the flexible ladder (a stored value
     // spells the canonical dashed form the civil walk reads).
     let (year, month, day) = parse_dashed_calendar(t, FieldGrammar::Lenient, YearRule::Strict)?;
-    NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day)
+    Ymd { year, month, day }.to_chrono()
 }
 
 /// The compact ISO calendar row of [`DATE_FORMS`]: chrono's `%Y%m%d`.
@@ -279,6 +279,15 @@ fn decoded_calendar(year: i64, month: u32, day: u32) -> Option<DecodedDate> {
     )
 }
 
+/// The strict-seam year field as chrono's `i32`: [`admissible_year`]
+/// under [`YearRule::Strict`] bounds the year to nine digits (or four
+/// unsigned), so the narrowing is an invariant of the admission, not a
+/// second decline.
+fn strict_year_i32(field: &str) -> Option<i32> {
+    admissible_year(field, YearRule::Strict)
+        .map(|year| i32::try_from(year).expect("the strict admission bounds a year to nine digits"))
+}
+
 /// The week spellings' shared field read — the tail the week rows of
 /// [`DATE_FORMS`] hand here beyond their `W`, under the reference
 /// engine's own tail grammar (live-verified 2026.10.1): a week of one
@@ -303,9 +312,10 @@ fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Result<
             _ => return Ok(None),
         },
     };
-    let Some(week) = week_part.parse().ok() else {
-        return Ok(None);
-    };
+    // The gate above proves a one- or two-digit run, so the read is total.
+    let week = week_part
+        .parse()
+        .expect("a one- or two-digit ASCII run parses as a week");
     // The constructor is total over the weekday (`weekday_from_i`
     // wraps), so it declines exactly on an invalid week — before the
     // day's range is read.
@@ -333,11 +343,7 @@ fn dashed_week_date(s: &str) -> Result<Option<NaiveDate>> {
     let Some((year_segment, tail)) = s.split_once('W') else {
         return Ok(None);
     };
-    let Some(year) = year_segment
-        .strip_suffix('-')
-        .and_then(|year_part| admissible_year(year_part, YearRule::Strict))
-        .and_then(|year| i32::try_from(year).ok())
-    else {
+    let Some(year) = year_segment.strip_suffix('-').and_then(strict_year_i32) else {
         return Ok(None);
     };
     // The dashed tail carries its own `-` separator between the
@@ -360,9 +366,7 @@ fn compact_week_alone_date(t: &str) -> Result<Option<NaiveDate>> {
     let Some((year_part, tail)) = t.split_once('W') else {
         return Ok(None);
     };
-    let Some(year) =
-        admissible_year(year_part, YearRule::Strict).and_then(|year| i32::try_from(year).ok())
-    else {
+    let Some(year) = strict_year_i32(year_part) else {
         return Ok(None);
     };
     week_date_from(year, tail, None)
@@ -387,9 +391,10 @@ fn compact_week_date(t: &str) -> Result<Option<NaiveDate>> {
     if tail.len() != 3 || year_part.len() != 4 || !year_part.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(None);
     }
-    let Some(year) = year_part.parse().ok() else {
-        return Ok(None);
-    };
+    // The guard above proves four ASCII digits.
+    let year = year_part
+        .parse()
+        .expect("four ASCII digits parse as a year");
     let (Some(week_part), Some(day_part)) = (tail.get(..2), tail.get(2..)) else {
         return Ok(None);
     };

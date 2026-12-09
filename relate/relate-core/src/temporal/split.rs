@@ -97,15 +97,20 @@ pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
             return (&s[..i], Some(&s[i..]));
         }
     }
-    if let Some(i) = s.rfind('-') {
-        if i > 0
-            && s.as_bytes()[i - 1].is_ascii_digit()
-            && (s[..i].contains(DATE_TIME_SEPARATORS) || s[..i].contains(':'))
-        {
-            return (&s[..i], Some(&s[i..]));
-        }
-    }
-    (s, None)
+    split_dash_offset(s, |body, _| {
+        body.contains(DATE_TIME_SEPARATORS) || body.contains(':')
+    })
+    .unwrap_or((s, None))
+}
+
+/// The one trailing-`-` offset arm both splits state: the last `-`
+/// splits the text when a digit precedes it (a leading or
+/// non-digit-flanked dash is never an offset) and the caller's shape
+/// test admits the `(body, tail-after-dash)` pair.
+fn split_dash_offset(s: &str, admits: impl Fn(&str, &str) -> bool) -> Option<(&str, Option<&str>)> {
+    let i = s.rfind('-')?;
+    (i > 0 && s.as_bytes()[i - 1].is_ascii_digit() && admits(&s[..i], &s[i + 1..]))
+        .then(|| (&s[..i], Some(&s[i..])))
 }
 
 /// A `time` literal's offset split: [`split_offset`]'s grammar plus the
@@ -116,13 +121,5 @@ pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
 /// spelling of it — its digit-and-dot body test is itself the
 /// no-separator/no-`:` test, so the rule is stated once there).
 pub(super) fn split_time_offset(s: &str) -> (&str, Option<&str>) {
-    if let Some(i) = s.rfind('-') {
-        if i > 0
-            && s.as_bytes()[i - 1].is_ascii_digit()
-            && compact_time_offset(&s[..i], &s[i + 1..])
-        {
-            return (&s[..i], Some(&s[i..]));
-        }
-    }
-    split_offset(s)
+    split_dash_offset(s, compact_time_offset).unwrap_or_else(|| split_offset(s))
 }

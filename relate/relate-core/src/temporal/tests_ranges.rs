@@ -1,7 +1,16 @@
-use std::collections::BTreeMap;
-
-use super::test_support::{assert_each_errs_without_unwinding, naive_utc};
+use super::test_support::{assert_each_errs_without_unwinding, component_map, naive_utc};
 use super::*;
+
+/// A raw `Temporal::Duration` triple — the one local builder of the
+/// sweeps below, deliberately bypassing the duration parser: these cases
+/// probe arithmetic on stored lane values the parser would refuse.
+fn dur(months: i64, days: i64, nanos: i128) -> Temporal {
+    Temporal::Duration {
+        months,
+        days,
+        nanos,
+    }
+}
 
 /// One out-of-range case: a label plus the thunk exercising an arithmetic
 /// path that must return `Err`, never unwind. The alias keeps the `Vec`
@@ -27,56 +36,20 @@ fn temporal_arith_out_of_range_errors_not_panics() {
         // date + duration({months: 1e12}): add_months out-of-range year, both signs.
         (
             "add_months huge positive",
-            Box::new(|| {
-                add_duration(
-                    &date,
-                    &Temporal::Duration {
-                        months: 1_000_000_000_000,
-                        days: 0,
-                        nanos: 0,
-                    },
-                )
-            }),
+            Box::new(|| add_duration(&date, &dur(1_000_000_000_000, 0, 0))),
         ),
         (
             "add_months huge negative",
-            Box::new(|| {
-                add_duration(
-                    &date,
-                    &Temporal::Duration {
-                        months: -1_000_000_000_000,
-                        days: 0,
-                        nanos: 0,
-                    },
-                )
-            }),
+            Box::new(|| add_duration(&date, &dur(-1_000_000_000_000, 0, 0))),
         ),
         (
             "sub_duration negation overflow",
-            Box::new(|| {
-                sub_duration(
-                    &date,
-                    &Temporal::Duration {
-                        months: i64::MIN,
-                        days: 0,
-                        nanos: 0,
-                    },
-                )
-            }),
+            Box::new(|| sub_duration(&date, &dur(i64::MIN, 0, 0))),
         ),
         // datetime + duration({days: 1e18}): TimeDelta::days out of bounds.
         (
             "add_duration huge days on date",
-            Box::new(|| {
-                add_duration(
-                    &date,
-                    &Temporal::Duration {
-                        months: 0,
-                        days: i64::MAX / 10,
-                        nanos: 0,
-                    },
-                )
-            }),
+            Box::new(|| add_duration(&date, &dur(0, i64::MAX / 10, 0))),
         ),
         (
             "add_duration huge days on localdatetime",
@@ -87,11 +60,7 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                             .unwrap()
                             .and_time(NaiveTime::MIN),
                     ),
-                    &Temporal::Duration {
-                        months: 0,
-                        days: i64::MAX / 10,
-                        nanos: 0,
-                    },
+                    &dur(0, i64::MAX / 10, 0),
                 )
             }),
         ),
@@ -106,47 +75,17 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                         offset: 0,
                         zone: Some("Z".into()),
                     },
-                    &Temporal::Duration {
-                        months: 0,
-                        days: i64::MAX / 10,
-                        nanos: 0,
-                    },
+                    &dur(0, i64::MAX / 10, 0),
                 )
             }),
         ),
         (
             "duration + duration months overflow",
-            Box::new(|| {
-                add_duration(
-                    &Temporal::Duration {
-                        months: i64::MAX,
-                        days: 0,
-                        nanos: 0,
-                    },
-                    &Temporal::Duration {
-                        months: 1,
-                        days: 0,
-                        nanos: 0,
-                    },
-                )
-            }),
+            Box::new(|| add_duration(&dur(i64::MAX, 0, 0), &dur(1, 0, 0))),
         ),
         (
             "duration + duration nanos overflow",
-            Box::new(|| {
-                add_duration(
-                    &Temporal::Duration {
-                        months: 0,
-                        days: 0,
-                        nanos: i128::MAX,
-                    },
-                    &Temporal::Duration {
-                        months: 0,
-                        days: 0,
-                        nanos: 1,
-                    },
-                )
-            }),
+            Box::new(|| add_duration(&dur(0, 0, i128::MAX), &dur(0, 0, 1))),
         ),
         // Repair round 2: the Date arm of add_duration truncated the i128
         // day-equivalent of nanos through `as i64`; beyond-i64 day counts
@@ -156,11 +95,7 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             Box::new(|| {
                 add_duration(
                     &date,
-                    &Temporal::Duration {
-                        months: 0,
-                        days: 0,
-                        nanos: i128::from(i64::MAX) * 86_400_000_000_000 * 2,
-                    },
+                    &dur(0, 0, i128::from(i64::MAX) * 86_400_000_000_000 * 2),
                 )
             }),
         ),
@@ -168,11 +103,7 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             "scale duration huge factor",
             Box::new(|| {
                 scale_duration(
-                    &Temporal::Duration {
-                        months: 5,
-                        days: 0,
-                        nanos: 0,
-                    },
+                    &dur(5, 0, 0),
                     DurationScaling::Multiply,
                     DurationFactor::Float(1e300),
                 )
@@ -261,11 +192,10 @@ fn truncate_out_of_range_errors_not_panics() {
                     ClockKind::Date,
                     "week",
                     &date,
-                    Some(&Value::map(
-                        [("dayOfWeek".into(), Value::Int(9_000_000_000_000_000_000))]
-                            .into_iter()
-                            .collect::<BTreeMap<_, _>>(),
-                    )),
+                    Some(&component_map(&[(
+                        "dayOfWeek",
+                        Value::Int(9_000_000_000_000_000_000),
+                    )])),
                 )
             }),
         ),
@@ -378,11 +308,7 @@ fn truncate_out_of_range_errors_not_panics() {
                     ClockKind::Date,
                     "day",
                     &date,
-                    Some(&Value::map(
-                        [("day".into(), Value::Int(4_294_967_297))]
-                            .into_iter()
-                            .collect::<BTreeMap<_, _>>(),
-                    )),
+                    Some(&component_map(&[("day", Value::Int(4_294_967_297))])),
                 )
             }),
         ),
@@ -431,37 +357,25 @@ fn construct_and_parse_out_of_range_errors_not_panics() {
         (
             "duration map huge years",
             Box::new(|| {
-                construct_duration(Some(&Value::map(
-                    [("years".into(), Value::Float(1e300))]
-                        .into_iter()
-                        .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_duration(Some(&component_map(&[("years", Value::Float(1e300))])))
             }),
         ),
         (
             "time map millisecond u32 overflow",
             Box::new(|| {
-                construct_time(Some(&Value::map(
-                    [
-                        ("hour".into(), Value::Int(1)),
-                        ("millisecond".into(), Value::Int(5_000_000_000)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_time(Some(&component_map(&[
+                    ("hour", Value::Int(1)),
+                    ("millisecond", Value::Int(5_000_000_000)),
+                ])))
             }),
         ),
         (
             "date map quarter u32 overflow",
             Box::new(|| {
-                construct_date(Some(&Value::map(
-                    [
-                        ("year".into(), Value::Int(2024)),
-                        ("quarter".into(), Value::Int(2_000_000_000)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_date(Some(&component_map(&[
+                    ("year", Value::Int(2024)),
+                    ("quarter", Value::Int(2_000_000_000)),
+                ])))
             }),
         ),
         // Repair round 2 sweep find: chrono's from_isoywd_opt computes
@@ -471,28 +385,20 @@ fn construct_and_parse_out_of_range_errors_not_panics() {
         (
             "week date map i32-min year",
             Box::new(|| {
-                construct_date(Some(&Value::map(
-                    [
-                        ("year".into(), Value::Int(2_147_483_648)),
-                        ("week".into(), Value::Int(1)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_date(Some(&component_map(&[
+                    ("year", Value::Int(2_147_483_648)),
+                    ("week", Value::Int(1)),
+                ])))
             }),
         ),
         (
             "week date map i32-max year",
             Box::new(|| {
-                construct_date(Some(&Value::map(
-                    [
-                        ("year".into(), Value::Int(2_147_483_647)),
-                        ("week".into(), Value::Int(52)),
-                        ("dayOfWeek".into(), Value::Int(6)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_date(Some(&component_map(&[
+                    ("year", Value::Int(2_147_483_647)),
+                    ("week", Value::Int(52)),
+                    ("dayOfWeek", Value::Int(6)),
+                ])))
             }),
         ),
         (
@@ -511,49 +417,33 @@ fn construct_and_parse_out_of_range_errors_not_panics() {
         (
             "date map year wraps into range",
             Box::new(|| {
-                construct_date(Some(&Value::map(
-                    [("year".into(), Value::Int(4_294_967_297))]
-                        .into_iter()
-                        .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_date(Some(&component_map(&[("year", Value::Int(4_294_967_297))])))
             }),
         ),
         (
             "date map month wraps into range",
             Box::new(|| {
-                construct_date(Some(&Value::map(
-                    [
-                        ("year".into(), Value::Int(2024)),
-                        ("month".into(), Value::Int(4_294_967_297)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_date(Some(&component_map(&[
+                    ("year", Value::Int(2024)),
+                    ("month", Value::Int(4_294_967_297)),
+                ])))
             }),
         ),
         (
             "time map hour wraps into range",
             Box::new(|| {
-                construct_time(Some(&Value::map(
-                    [("hour".into(), Value::Int(4_294_967_297))]
-                        .into_iter()
-                        .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_time(Some(&component_map(&[("hour", Value::Int(4_294_967_297))])))
             }),
         ),
         (
             "datetime map offset underflow at chrono min",
             Box::new(|| {
-                construct_datetime(Some(&Value::map(
-                    [
-                        ("year".into(), Value::Int(-262143)),
-                        ("month".into(), Value::Int(1)),
-                        ("day".into(), Value::Int(1)),
-                        ("timezone".into(), Value::String("+99:99".into())),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>(),
-                )))
+                construct_datetime(Some(&component_map(&[
+                    ("year", Value::Int(-262143)),
+                    ("month", Value::Int(1)),
+                    ("day", Value::Int(1)),
+                    ("timezone", Value::String("+99:99".into())),
+                ])))
             }),
         ),
         (
@@ -606,16 +496,12 @@ fn duration_tail_past_the_datetime_range_errors_not_panics() {
 #[test]
 fn duration_component_out_of_range_errors_not_garbage() {
     // nanos = 1e37 (duration({seconds: 1e28})): totals exceed i64.
-    let huge = Temporal::Duration {
-        months: 0,
-        days: 0,
-        nanos: 10_000_000_000_000_000_000_000_000_000_000_000_000i128,
-    };
-    let huge_neg = Temporal::Duration {
-        months: 0,
-        days: 0,
-        nanos: -10_000_000_000_000_000_000_000_000_000_000_000_000i128,
-    };
+    let huge = dur(0, 0, 10_000_000_000_000_000_000_000_000_000_000_000_000i128);
+    let huge_neg = dur(
+        0,
+        0,
+        -10_000_000_000_000_000_000_000_000_000_000_000_000i128,
+    );
     assert_each_errs_without_unwinding(
         [
             "hours",
@@ -706,14 +592,7 @@ fn duration_in_seconds_spans_the_full_chrono_range() {
     .unwrap();
     let days = (NaiveDate::MAX - NaiveDate::MIN).num_days();
     let expected = i128::from(days) * 86_400_000_000_000 + 86_399_999_999_999;
-    assert_eq!(
-        span,
-        Temporal::Duration {
-            months: 0,
-            days: 0,
-            nanos: expected,
-        }
-    );
+    assert_eq!(span, dur(0, 0, expected));
     assert_eq!(span.iso_string(), "PT4595796695H59M59.999999999S");
 }
 
@@ -723,15 +602,11 @@ fn duration_in_seconds_spans_the_full_chrono_range() {
 #[test]
 fn day_of_week_outside_one_to_seven_is_a_typed_rejection() {
     let week_map = |dow: i64| {
-        construct_date(Some(&Value::map(
-            [
-                ("year".into(), Value::Int(2024)),
-                ("week".into(), Value::Int(1)),
-                ("dayOfWeek".into(), Value::Int(dow)),
-            ]
-            .into_iter()
-            .collect::<BTreeMap<_, _>>(),
-        )))
+        construct_date(Some(&component_map(&[
+            ("year", Value::Int(2024)),
+            ("week", Value::Int(1)),
+            ("dayOfWeek", Value::Int(dow)),
+        ])))
     };
     for rejected in [i64::MAX, i64::MIN, 0, -1, 8] {
         assert!(week_map(rejected).is_err(), "dayOfWeek {rejected}");
@@ -745,15 +620,7 @@ fn day_of_week_outside_one_to_seven_is_a_typed_rejection() {
 #[test]
 fn temporal_arith_in_range_still_works() {
     let date = Temporal::Date(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
-    let plus_one_month = add_duration(
-        &date,
-        &Temporal::Duration {
-            months: 1,
-            days: 0,
-            nanos: 0,
-        },
-    )
-    .unwrap();
+    let plus_one_month = add_duration(&date, &dur(1, 0, 0)).unwrap();
     assert_eq!(plus_one_month.iso_string(), "2024-02-01");
     // TCK-range civil dates (±999999999) still produce exact durations.
     let near = Temporal::CivilDate {
@@ -767,12 +634,5 @@ fn temporal_arith_in_range_still_works() {
         day: 1,
     };
     let d = duration_between(&far, &near).unwrap();
-    assert_eq!(
-        d,
-        Temporal::Duration {
-            months: -23_999_999_976,
-            days: 0,
-            nanos: 0,
-        }
-    );
+    assert_eq!(d, dur(-23_999_999_976, 0, 0));
 }

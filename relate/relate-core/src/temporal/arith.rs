@@ -127,6 +127,15 @@ impl From<NaiveDate> for Ymd {
 }
 
 impl Ymd {
+    /// The chrono date these civil fields name — `None` when the year
+    /// is outside `i32` (chrono's own year type) or the calendar is
+    /// impossible: the one narrowing-then-`from_ymd_opt` step every
+    /// civil-to-chrono boundary reads, so no site spells the two-step
+    /// itself.
+    pub(super) fn to_chrono(self) -> Option<NaiveDate> {
+        NaiveDate::from_ymd_opt(i32::try_from(self.year).ok()?, self.month, self.day)
+    }
+
     /// The proleptic epoch day count — the one derivation every day
     /// arithmetic here reads.
     pub(super) fn epoch_days(self) -> i128 {
@@ -160,11 +169,9 @@ pub(super) fn civil_add_months(date: Ymd, months: i64) -> Result<Ymd> {
 
 pub(super) fn add_months(dt: NaiveDateTime, months: i64) -> Result<NaiveDateTime> {
     // The one month-step rule is the civil one ([`civil_add_months`]);
-    // the chrono-range check stays at this boundary, the year narrowed
-    // into chrono's i32 before `NaiveDate` takes it.
+    // the chrono-range check stays at this boundary ([`Ymd::to_chrono`]).
     let stepped = civil_add_months(Ymd::from(dt.date()), months)?;
-    let year = i32::try_from(stepped.year).map_err(|_| range_err())?;
-    let date = NaiveDate::from_ymd_opt(year, stepped.month, stepped.day).ok_or_else(range_err)?;
+    let date = stepped.to_chrono().ok_or_else(range_err)?;
     Ok(date.and_time(dt.time()))
 }
 

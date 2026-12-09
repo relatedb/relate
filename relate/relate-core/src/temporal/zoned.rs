@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 
 use crate::{Error, Result};
 
-use super::parse::{chrono_year_max, chrono_year_min, ensure_zone_name_text, YearRule};
+use super::parse::{chrono_year_max, chrono_year_min, ensure_zone_name_text, Seam};
 use super::rejection::{invalid_timezone_value, unparseable_temporal_text};
 use super::split::{split_bracket, split_date_time, split_offset};
 use super::wall::{names_time_part, parse_wall, CivilWall, Wall};
@@ -19,18 +19,6 @@ use super::zone::{
     zone_offset_mismatch, OverlapPolicy, WrittenZone,
 };
 use super::{CivilZonedFields, Temporal, TemporalKind};
-
-/// Whether a bracketed `GMT`/`UTC` prefix carrying an offset tail is
-/// rejected at this entry: the Cypher string constructor rejects it (the
-/// reference engine's region-id grammar for the bracket position); the
-/// stored-value decode admits it — a value the engine has stored (the
-/// map constructor, the wire, or an earlier version's literal wrote it)
-/// must always read back.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ZoneTailRule {
-    Reject,
-    Admit,
-}
 
 /// The one spelling of a named zone contradicted by a supplied offset.
 /// A supplied offset must name the zone's own offset at that wall clock; a
@@ -61,11 +49,8 @@ struct LiteralZoneSpec<'a> {
     want: Option<i32>,
 }
 
-pub(super) fn parse_zoned_dt(
-    s: &str,
-    zone_tail: ZoneTailRule,
-    year_rule: YearRule,
-) -> Result<Temporal> {
+pub(super) fn parse_zoned_dt(s: &str, seam: Seam) -> Result<Temporal> {
+    let year_rule = seam.year_rule();
     // The bracket, when present, ends the body: the core is split once,
     // and the bracket decides what the offset that split finds is —
     // beside a bracket it disambiguates the wall clock inside a DST
@@ -100,9 +85,9 @@ pub(super) fn parse_zoned_dt(
     // a body the wall decode would decline answers this same
     // unparseable text, and a tail or bracket error behind a date-only
     // body is the reference engine's whole-text rejection too. Only the
-    // literal seam answers it: the stored decode ([`ZoneTailRule::Admit`])
+    // literal seam answers it: the stored decode ([`Seam::Stored`])
     // replays a text a write seam or an older engine already accepted.
-    if matches!(zone_tail, ZoneTailRule::Reject) && named.is_some() && !names_time_part(time_s) {
+    if seam == Seam::Literal && named.is_some() && !names_time_part(time_s) {
         return Err(unparseable_temporal_text(TemporalKind::DateTime));
     }
     // The wall-clock ladder the localdatetime path shares (ADR-0683):
@@ -119,7 +104,7 @@ pub(super) fn parse_zoned_dt(
     // a write seam accepted. Both answer after the wall decode and the
     // supplied offset's own parse, so neither masks their rejections.
     let (written, want) = written_zone(zone, supplied_offset)?;
-    if let (ZoneTailRule::Reject, Some(bracket)) = (zone_tail, bracket) {
+    if let (Seam::Literal, Some(bracket)) = (seam, bracket) {
         reject_non_region_bracket(bracket)?;
     }
     let spec = LiteralZoneSpec {

@@ -9,6 +9,7 @@ use chrono::{
 
 use crate::{bare_type_name, Error, Result, Value};
 
+use super::arith::Ymd;
 use super::clock::now_value;
 use super::clock::{self, ClockKind};
 use super::constructor_name::base_spelling;
@@ -424,12 +425,16 @@ pub(super) fn date_of(t: &Temporal) -> Result<NaiveDate> {
     match t {
         Temporal::Date(d) => Ok(*d),
         Temporal::CivilDate { year, month, day } => {
-            // `as i32` would wrap extreme civil years into chrono range;
-            // convert honestly so only representable years can succeed.
-            let year =
-                i32::try_from(*year).map_err(|_| Error::ty("civil date out of chrono range"))?;
-            NaiveDate::from_ymd_opt(year, *month, *day)
-                .ok_or_else(|| Error::ty("civil date out of chrono range"))
+            // `Ymd::to_chrono` narrows honestly (never `as i32`, which
+            // would wrap extreme civil years into chrono range), so only
+            // representable years can succeed.
+            Ymd {
+                year: *year,
+                month: *month,
+                day: *day,
+            }
+            .to_chrono()
+            .ok_or_else(|| Error::ty("civil date out of chrono range"))
         }
         Temporal::LocalDateTime(dt) => Ok(dt.date()),
         Temporal::CivilDateTime { .. } | Temporal::CivilZoned(_) => {
@@ -557,21 +562,6 @@ pub(super) fn time_from_map_with_base(base: NaiveTime, m: &Fields) -> Result<Nai
         .ok_or_else(|| Error::argument_error("invalid time"))
 }
 
-/// The upper bound (exclusive) each sub-second field accepts in the map
-/// constructors. The finer fields' bounds narrow when a coarser sibling is
-/// present: `millisecond` always stops at 1000, `microsecond` at 1000 when
-/// milliseconds are supplied (else 1_000_000), and `nanosecond` at 1000 when
-/// microseconds are supplied, else 1_000_000 when milliseconds are, else
-/// 1_000_000_000. That is Neo4j's `validNano` rule, and the one place it is
-/// stated.
-fn subsecond_bound(coarser_present: bool, when_coarser: i64, otherwise: i64) -> i64 {
-    if coarser_present {
-        when_coarser
-    } else {
-        otherwise
-    }
-}
-
 /// The subsecond digit groups a temporal map names — the concept behind
 /// the reference engine's `validNano`: a group that is `None` reads as
 /// zero, and the finer groups' bounds narrow when a coarser one is
@@ -605,32 +595,36 @@ impl SubsecondGroups {
     }
 
     /// Sum the groups into a nanosecond count, each validated against its
-    /// narrowing bound ([`subsecond_bound`]). The bounded groups sum
-    /// below a second, so the narrowing to `u32` is exact.
+    /// narrowing bound. The upper bound (exclusive) of a group is the
+    /// span of the nearest present coarser group in this group's own
+    /// units — a second's worth when none is present: `millisecond`
+    /// always stops at 1000, `microsecond` at 1000 when milliseconds are
+    /// supplied (else 1_000_000), and `nanosecond` at 1000 when
+    /// microseconds are supplied, else 1_000_000 when milliseconds are,
+    /// else 1_000_000_000 — Neo4j's `validNano` rule, derived once from
+    /// the ordered unit table instead of stated per group. The bounded
+    /// groups sum below a second, so the narrowing to `u32` is exact.
     pub(super) fn sum_nanos(self) -> Result<u32> {
-        let check = |field: &str, value: i64, bound: i64| -> Result<i64> {
-            if (0..bound).contains(&value) {
-                Ok(value)
-            } else {
-                Err(Error::argument_error(format!(
+        // Coarsest first, each with the nanoseconds one of its units spans.
+        let table = [
+            ("millisecond", self.millisecond, NANOS_PER_MILLI),
+            ("microsecond", self.microsecond, NANOS_PER_MICRO),
+            ("nanosecond", self.nanosecond, 1),
+        ];
+        let mut coarser_span = NANOS_PER_SECOND;
+        let mut total: i128 = 0;
+        for (field, value, unit_nanos) in table {
+            let Some(value) = value else { continue };
+            let bound = i64::try_from(coarser_span / unit_nanos)
+                .expect("a subsecond group bound is at most 10^9");
+            if !(0..bound).contains(&value) {
+                return Err(Error::argument_error(format!(
                     "specified numeric value out of range: expected {field} in the range 0 to {} but found {value}",
                     bound - 1
-                )))
+                )));
             }
-        };
-        let mut total: i128 = 0;
-        if let Some(ms) = self.millisecond {
-            total += i128::from(check("millisecond", ms, 1_000)?) * NANOS_PER_MILLI;
-        }
-        if let Some(us) = self.microsecond {
-            let bound = subsecond_bound(self.millisecond.is_some(), 1_000, 1_000_000);
-            total += i128::from(check("microsecond", us, bound)?) * NANOS_PER_MICRO;
-        }
-        if let Some(ns) = self.nanosecond {
-            let millis_bound =
-                subsecond_bound(self.millisecond.is_some(), 1_000_000, 1_000_000_000);
-            let bound = subsecond_bound(self.microsecond.is_some(), 1_000, millis_bound);
-            total += i128::from(check("nanosecond", ns, bound)?);
+            total += i128::from(value) * unit_nanos;
+            coarser_span = unit_nanos;
         }
         Ok(u32::try_from(total).expect("the bounded subsecond groups sum below a second"))
     }

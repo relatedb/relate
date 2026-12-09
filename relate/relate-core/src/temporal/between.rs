@@ -18,8 +18,8 @@ use super::arith::{
     civil_add_months, month_index, ymd_from_days, zoned_civil_step, CivilUnit, Ymd,
 };
 use super::zone::{
-    add_offset, calendar_zone, frame_offset_at_utc, resolve_frame, sub_offset, zone_offset_at,
-    zone_region, OverlapPolicy,
+    add_offset, calendar_zone, resolve_frame, sub_offset, zone_offset_at, zone_region, Frame,
+    OverlapPolicy,
 };
 use super::{range_err, time_to_nanos, utc_epoch_nanos, utc_time_nanos, Temporal, NANOS_PER_DAY};
 
@@ -91,30 +91,6 @@ fn wall_dt(t: &Temporal) -> Option<NaiveDateTime> {
         | Temporal::CivilDateTime { .. }
         | Temporal::CivilZoned(_)
         | Temporal::Duration { .. } => None,
-    }
-}
-
-/// The zone a pair with a `datetime` side is read in — the zoned
-/// operand's own zone-ness, the start's when both are zoned: the
-/// tz-database `calendar` its zone spelling resolves through (the
-/// resolution set: an IANA region or one of the database's single-word
-/// names), or — `None`, an offset-completable spelling — its own fixed
-/// `offset`.
-#[derive(Clone, Copy)]
-struct Frame<'a> {
-    calendar: Option<&'a str>,
-    offset: i32,
-}
-
-impl Frame<'_> {
-    /// The wall clock the UTC instant `utc` reads at this frame. The
-    /// offset is the one [`frame_offset_at_utc`] policy the additive
-    /// family's sub-day tail shares — an instant names exactly one offset
-    /// in a calendar zone, so no gap or overlap policy applies — and the
-    /// end operand's instant reaches the calendar pair through here.
-    fn wall_at(self, utc: NaiveDateTime) -> Option<NaiveDateTime> {
-        let offset = frame_offset_at_utc(self.calendar, self.offset, utc).ok()?;
-        add_offset(utc, offset).ok()
     }
 }
 
@@ -301,13 +277,14 @@ fn datetime_parts(dt: NaiveDateTime) -> CivilParts {
 }
 
 fn civil_parts(t: &Temporal) -> Option<CivilParts> {
+    let ymd = |year: &i64, month: &u32, day: &u32| Ymd {
+        year: *year,
+        month: *month,
+        day: *day,
+    };
     match t {
         Temporal::CivilDate { year, month, day } => Some(CivilParts {
-            date: Ymd {
-                year: *year,
-                month: *month,
-                day: *day,
-            },
+            date: ymd(year, month, day),
             nanos: 0,
         }),
         Temporal::CivilDateTime {
@@ -316,11 +293,7 @@ fn civil_parts(t: &Temporal) -> Option<CivilParts> {
             day,
             time,
         } => Some(CivilParts {
-            date: Ymd {
-                year: *year,
-                month: *month,
-                day: *day,
-            },
+            date: ymd(year, month, day),
             nanos: time_to_nanos(*time),
         }),
         Temporal::Date(d) => Some(datetime_parts(d.and_time(NaiveTime::MIN))),
@@ -384,6 +357,8 @@ fn crossed_day_parts(a: CivilParts, b: CivilParts) -> CivilParts {
         (Ordering::Less, Ordering::Greater) => 1,
         _ => 0,
     };
+    // No crossing returns `b` itself: `ymd_from_days` normalizes, so it
+    // is not the identity on a date the calendar does not carry.
     if shift == 0 {
         return b;
     }

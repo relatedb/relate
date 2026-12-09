@@ -12,7 +12,7 @@ use super::construct::{
     date_from_parts, date_from_week, date_of, local_dt_of, map_int, map_int_alias,
     time_from_map_with_base, time_of, SubsecondGroups,
 };
-use super::field_rules::DAY_OF_WEEK_KEYS;
+use super::field_rules::{DAY_OF_WEEK_KEYS, SUBSECOND_KEYS};
 use super::zone::{
     calendar_zone, offset_from_map, resolve_frame, sub_offset, IanaAt, OverlapPolicy, ResolvedZone,
 };
@@ -230,7 +230,7 @@ impl TruncUnit {
                         microsecond: extras.microsecond,
                         nanosecond: extras.nanosecond,
                     },
-                    &["microsecond", "nanosecond"],
+                    &SUBSECOND_KEYS[1..],
                 ))
             }
             Self::Microsecond if extras.nanosecond.is_some() => Some((
@@ -242,7 +242,7 @@ impl TruncUnit {
                     microsecond: Some(base_group()),
                     nanosecond: extras.nanosecond,
                 },
-                &["nanosecond"],
+                &SUBSECOND_KEYS[2..],
             )),
             _ => None,
         }
