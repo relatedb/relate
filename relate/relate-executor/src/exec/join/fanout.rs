@@ -8,6 +8,7 @@ use relate_ir::PathPattern;
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
+use crate::exec::order_basis::OrderBasis;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{RelFilter, UsedRels, WalkLadder};
 use crate::row::{Row, RowRung};
@@ -332,7 +333,7 @@ impl BindingSink for HashProbeSink<'_, '_, '_> {
         false
     }
 
-    fn id_order_saturated(&self, _var: &relate_names::SmallName) -> bool {
+    fn order_saturated(&self, _basis: &OrderBasis) -> bool {
         false
     }
 }

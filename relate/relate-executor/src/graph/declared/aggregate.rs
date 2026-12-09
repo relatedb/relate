@@ -21,7 +21,7 @@ impl Graph {
     /// `lid` and `still_keyed` holds for it (the value still hashes to the
     /// key it is posted under — postings are a superset of the truth): the
     /// one liveness check both aggregate reads make per posted id.
-    fn labeled_prop_at(
+    pub(super) fn labeled_prop_at(
         &self,
         id: NodeId,
         (lid, kid): (u32, u32),
@@ -38,7 +38,7 @@ impl Graph {
     /// dirty postings are drained, so the caller reads current postings.
     /// The answer is [`Graph::drain_pair`]'s own presence check — no
     /// second `contains_key` beside it.
-    fn drain_range_pair(&self, lid: u32, kid: u32) -> bool {
+    pub(super) fn drain_range_pair(&self, lid: u32, kid: u32) -> bool {
         self.drain_pair(&self.indexes.range_pairs, lid, kid)
     }
 

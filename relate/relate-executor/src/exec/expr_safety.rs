@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::Value;
-use relate_ir::{BinaryOp, Expr, PathPattern};
+use relate_ir::{is_pred_op, BinaryOp, Expr, PathPattern, UnaryOp};
 use relate_names::SmallName;
 
 use crate::overlay::ExecGraph;
@@ -117,26 +117,32 @@ pub(crate) fn cannot_fail_over_bound_names(
 }
 
 /// Whether a `MATCH … WHERE` predicate cannot raise on any node `var` scans:
-/// a conjunction of comparisons between literals and properties of `var` (a
-/// comparison of incomparable values is null, never an error).
+/// a boolean combination (`AND`, `OR`, `NOT`) of null tests and comparisons
+/// (`=`, `<>`, `<`, `>`, `<=`, `>=`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`)
+/// between literals and properties of `var` (a comparison of incomparable
+/// values is null, never an error).
 pub(crate) fn where_cannot_fail(predicate: &Expr, var: &SmallName) -> bool {
     match predicate {
         Expr::Binary {
-            op: BinaryOp::And,
+            op: BinaryOp::And | BinaryOp::Or,
             left,
             right,
         } => where_cannot_fail(left, var) && where_cannot_fail(right, var),
-        Expr::Binary {
-            op:
-                BinaryOp::Eq
-                | BinaryOp::Neq
-                | BinaryOp::Lt
-                | BinaryOp::Gt
-                | BinaryOp::Lte
-                | BinaryOp::Gte,
-            left,
-            right,
-        } => literal_or_property_of(left, var) && literal_or_property_of(right, var),
+        // The comparison vocabulary, less `IN` and `=~`: a list test over a
+        // non-list and a bad pattern both raise.
+        Expr::Binary { op, left, right }
+            if is_pred_op(*op) && !matches!(op, BinaryOp::In | BinaryOp::Regex) =>
+        {
+            literal_or_property_of(left, var) && literal_or_property_of(right, var)
+        }
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => where_cannot_fail(expr, var),
+        Expr::Unary {
+            op: UnaryOp::IsNull | UnaryOp::IsNotNull,
+            expr,
+        } => literal_or_property_of(expr, var),
         _ => false,
     }
 }

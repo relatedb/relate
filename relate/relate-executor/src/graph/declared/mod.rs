@@ -15,6 +15,7 @@ use super::*;
 
 mod aggregate;
 mod order;
+mod ordered_walk;
 mod point;
 mod seek;
 mod text;
@@ -22,6 +23,7 @@ mod text;
 pub(super) use order::RangeIndex;
 pub(in crate::graph) use order::{order_key, OrderKey};
 pub(crate) use order::{Extremum, SpatialSeek};
+pub(crate) use ordered_walk::{OrderedPostedWalk, WalkStep};
 pub(crate) use point::spatial_holds;
 pub(super) use point::PointIndex;
 /// Profile-only: the bench harness drives the point backend directly

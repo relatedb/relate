@@ -13,6 +13,7 @@ use std::cell::{Cell, OnceCell};
 
 use relate_core::Result;
 
+use crate::exec::order_basis::OrderBasis;
 use crate::metrics::{BatchFacts, ClauseMetricsRecord, InTxBatches, PlanMetricsSite, WalkStart};
 use crate::overlay::ExecGraph;
 
@@ -203,11 +204,11 @@ impl RowFold for CountingFold<'_> {
         self.inner.offer_container(graph, rows)
     }
 
-    fn is_id_ordered_window(&self, var: &relate_names::SmallName) -> bool {
-        self.inner.is_id_ordered_window(var)
+    fn window_basis(&self) -> Option<OrderBasis> {
+        self.inner.window_basis()
     }
 
-    fn id_order_saturated(&self, var: &relate_names::SmallName) -> bool {
-        self.inner.id_order_saturated(var)
+    fn order_saturated(&self, basis: &OrderBasis) -> bool {
+        self.inner.order_saturated(basis)
     }
 }

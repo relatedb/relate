@@ -25,6 +25,9 @@ use relate_core::{
 use relate_ir::{Direction, NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
+use crate::exec::order_basis::OrderBasis;
+use crate::exec::ordered_source::ordered_arm;
+use crate::graph::WalkStep;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     bind_path_length, bind_pattern_node, node_candidates_for_want, rel_list_binding, Binding,
@@ -344,7 +347,17 @@ pub(crate) fn match_node(
     } = *pm;
     let np = &path.nodes[idx];
     let start_scan = idx == 0 && path.rels.is_empty();
+    // The ordered index arm (ADR-0853): a property-ordered window over this
+    // clause's one start-node scan reads the range index in key order and
+    // stops at a bucket boundary once full.
+    let ordered = (start_scan && forced.is_none())
+        .then(|| sink.window_basis())
+        .flatten()
+        .and_then(|basis| {
+            ordered_arm(graph, np, &row, residual.conjuncts, &basis).map(|walk| (walk, basis))
+        });
     let candidates = match forced {
+        _ if ordered.is_some() => Vec::new(),
         Some(id) => match forced_candidate(np, probe, id) {
             Some(ids) => ids,
             None => return Ok(()),
@@ -374,35 +387,28 @@ pub(crate) fn match_node(
     // path-name bind.
     let node_rung = &pm.ladder.node[idx];
     let complete_rung = &pm.ladder.complete;
-    // An id-ordered window stops a whole-clause node scan once it is full:
-    // the candidates ascend strictly (checked, never assumed — an index seek
-    // or a bound start need not), so no later id enters the window.
-    let id_ordered_var = np.variable.as_ref().filter(|_| {
-        start_scan && forced.is_none() && candidates.windows(2).all(|pair| pair[0] < pair[1])
-    });
-    for id in candidates {
+    // One candidate through the clause's checks and onward: `true` once the
+    // sink is satisfied and the loop is over.
+    let visit = |id: NodeId, sink: &mut dyn BindingSink| -> Result<bool> {
         graph.cancel_tick()?;
         if sink.halted() {
-            break;
-        }
-        if id_ordered_var.is_some_and(|var| sink.id_order_saturated(var)) {
-            break;
+            return Ok(true);
         }
         if np
             .variable
             .as_ref()
             .is_some_and(|var| var.with_str(|text| probe.rejects(text, id)))
         {
-            continue;
+            return Ok(false);
         }
         if !predicate_spec::candidate_ok(graph, gate, id)? {
-            continue;
+            return Ok(false);
         }
         // The admission's second half (predicate_spec.rs): a gated
         // candidate's one store read already covered `node_ok`'s
         // checks, so the pattern's own check runs only ungated.
         if !predicate_spec::admit(graph, gate, id, np, &row, params)? {
-            continue;
+            return Ok(false);
         }
         let mut row2 = row.clone();
         if !bind_pattern_node(
@@ -414,10 +420,10 @@ pub(crate) fn match_node(
             path.binds_path_value(),
             node_rung,
         ) {
-            continue;
+            return Ok(false);
         }
         if !super::pushdown::conjuncts_hold(graph, &row2, &ready, params)? {
-            continue;
+            return Ok(false);
         }
         if idx >= path.rels.len() {
             if path.binds_path_value() {
@@ -426,14 +432,56 @@ pub(crate) fn match_node(
                 bind_path_length(&mut row2, path, complete_rung, path_len);
             }
             sink.offer(graph, row2, &used)?;
-            if sink.halted() {
-                return Ok(());
-            }
         } else {
             crate::ctx::phase_walk(|| expand_rel(pm, idx, id, row2, used.clone(), path_len, sink))?;
-            if sink.halted() {
-                return Ok(());
+        }
+        Ok(sink.halted())
+    };
+    if let Some((mut walk, basis)) = ordered {
+        // Bucket by bucket, each copied out under the index's guard and
+        // released before any node read; a full window ends the walk at the
+        // bucket boundary, where every later key is strictly worse.
+        loop {
+            let bucket = match graph.base().next_ordered_bucket_at(&mut walk) {
+                WalkStep::Bucket(bucket) => bucket,
+                WalkStep::Exhausted => break,
+                WalkStep::Gone => {
+                    return Err(relate_core::Error::internal(
+                        "the range index an ordered walk was reading no longer exists",
+                    ))
+                }
+            };
+            crate::ctx::count_node_reads(bucket.len() as u64);
+            for id in bucket {
+                if visit(id, sink)? {
+                    return Ok(());
+                }
             }
+            if sink.order_saturated(&basis) {
+                break;
+            }
+        }
+        return Ok(());
+    }
+    // An id-ordered window stops a whole-clause node scan once it is full:
+    // the candidates ascend strictly (checked, never assumed — an index seek
+    // or a bound start need not), so no later id enters the window.
+    let id_basis = np
+        .variable
+        .as_ref()
+        .filter(|_| {
+            start_scan && forced.is_none() && candidates.windows(2).all(|pair| pair[0] < pair[1])
+        })
+        .map(|var| OrderBasis::Id(var.clone()));
+    for id in candidates {
+        if id_basis
+            .as_ref()
+            .is_some_and(|basis| sink.order_saturated(basis))
+        {
+            break;
+        }
+        if visit(id, sink)? {
+            return Ok(());
         }
     }
     Ok(())

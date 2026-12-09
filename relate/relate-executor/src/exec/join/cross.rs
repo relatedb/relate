@@ -15,6 +15,7 @@ use relate_planner::{evaluate_cross_clause_cost, MatchStrategy};
 
 use crate::ctx::ExecCtx;
 use crate::exec::match_clause::MatchClauseInputs;
+use crate::exec::order_basis::OrderBasis;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;
@@ -212,7 +213,7 @@ impl BindingSink for CrossBuildSink<'_> {
         false
     }
 
-    fn id_order_saturated(&self, _var: &SmallName) -> bool {
+    fn order_saturated(&self, _basis: &OrderBasis) -> bool {
         false
     }
 }

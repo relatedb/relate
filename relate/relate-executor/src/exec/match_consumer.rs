@@ -19,10 +19,10 @@ use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::Clause;
-use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bound_is_row_invariant;
+use crate::exec::order_basis::OrderBasis;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -97,12 +97,19 @@ impl RowFold for BoundedSink<'_> {
         charge_and_fold(self, graph, rows)
     }
 
-    fn is_id_ordered_window(&self, var: &SmallName) -> bool {
-        self.projection.orders_ascending_by_id_of(var) && self.container.borrow().is_window()
+    fn window_basis(&self) -> Option<OrderBasis> {
+        if self.container.borrow().is_window() {
+            self.projection.basis().cloned()
+        } else {
+            None
+        }
     }
 
-    fn id_order_saturated(&self, var: &SmallName) -> bool {
-        self.is_id_ordered_window(var) && self.container.borrow().window_is_full()
+    fn order_saturated(&self, basis: &OrderBasis) -> bool {
+        self.projection.basis() == Some(basis) && {
+            let container = self.container.borrow();
+            container.is_window() && container.window_is_full()
+        }
     }
 
     fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {

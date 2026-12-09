@@ -13,6 +13,7 @@
 //! vocabularies, threaded as two arguments (`match_one_path`,
 //! `match_gpm_path`).
 
+use crate::exec::order_basis::OrderBasis;
 use crate::UsedSet;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -39,12 +40,21 @@ pub(crate) trait BindingSink {
     fn offer(&mut self, graph: &ExecGraph<'_>, row: Row, used: &UsedRels) -> Result<()>;
     fn halted(&self) -> bool;
 
-    /// Whether the clause's fold is a full window ordered ascending by
-    /// `id(var)`: a start-node loop over an id-ascending candidate list can
-    /// stop, since no later candidate enters the window. The default, a sink
-    /// with no such fold, never stops the loop.
-    fn id_order_saturated(&self, _var: &relate_names::SmallName) -> bool {
+    /// Whether the clause's fold is a full window whose first key is the
+    /// `basis` the candidate stream arrives in: a start-node loop over that
+    /// stream can stop, since no later candidate enters the window (an id
+    /// basis at once, a property basis at a bucket boundary — the caller
+    /// asks only there). The default, a sink with no such fold, never stops
+    /// the loop.
+    fn order_saturated(&self, _basis: &OrderBasis) -> bool {
         false
+    }
+
+    /// The order of the clause's top-k window when a candidate stream of that
+    /// order can stop it (see [`Self::order_saturated`]); `None` for a sink
+    /// with no such window.
+    fn window_basis(&self) -> Option<OrderBasis> {
+        None
     }
 
     /// Plain `SKIP+LIMIT` row bound (no `ORDER BY`, no `DISTINCT`), or `None`
@@ -108,8 +118,12 @@ impl BindingSink for CollectSink<'_, '_, '_, '_> {
         self.cap.as_ref().is_some_and(|cap| cap.full())
     }
 
-    fn id_order_saturated(&self, var: &relate_names::SmallName) -> bool {
-        self.tail.id_order_saturated(var)
+    fn order_saturated(&self, basis: &OrderBasis) -> bool {
+        self.tail.order_saturated(basis)
+    }
+
+    fn window_basis(&self) -> Option<OrderBasis> {
+        self.tail.window_basis()
     }
 
     fn plain_want(&self) -> Option<usize> {
@@ -318,10 +332,17 @@ impl BindingSink for PathSink<'_, '_, '_, '_> {
         }
     }
 
-    fn id_order_saturated(&self, var: &relate_names::SmallName) -> bool {
+    fn order_saturated(&self, basis: &OrderBasis) -> bool {
         match self {
             PathSink::Probe(_) | PathSink::Stream { .. } => false,
-            PathSink::Collect(sink) => sink.id_order_saturated(var),
+            PathSink::Collect(sink) => sink.order_saturated(basis),
+        }
+    }
+
+    fn window_basis(&self) -> Option<OrderBasis> {
+        match self {
+            PathSink::Probe(_) | PathSink::Stream { .. } => None,
+            PathSink::Collect(sink) => sink.window_basis(),
         }
     }
 

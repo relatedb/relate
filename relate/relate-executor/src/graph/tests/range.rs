@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::graph::test_support::out_of_window_local_datetime;
+use crate::graph::WalkStep;
 
 #[test]
 fn range_index_orders_numbers() {
@@ -86,5 +87,96 @@ fn range_seek_scans_when_a_datetime_does_not_fit_the_order_key() {
             &RangeSeek::cmp(relate_ir::BinaryOp::Gt, Value::Int(0)).unwrap(),
             g.commit_ts(),
         )
+        .is_none());
+}
+
+/// Every bucket the walk hands out, in order.
+fn walked(g: &Graph, descending: bool) -> Option<Vec<Vec<NodeId>>> {
+    let mut walk = g.ordered_posted_walk_at(
+        "N",
+        "x",
+        if descending {
+            Extremum::Max
+        } else {
+            Extremum::Min
+        },
+        g.commit_ts(),
+    )?;
+    let mut out = Vec::new();
+    loop {
+        match g.next_ordered_bucket_at(&mut walk) {
+            WalkStep::Bucket(bucket) => out.push(bucket),
+            WalkStep::Exhausted => break,
+            WalkStep::Gone => panic!("the pair vanished"),
+        }
+    }
+    Some(out)
+}
+
+fn graph_of(values: &[Value]) -> (Graph, Vec<NodeId>) {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let ids = values
+        .iter()
+        .map(|v| {
+            g.create_node(vec!["N".into()], BTreeMap::from([("x".into(), v.clone())]))
+                .unwrap()
+        })
+        .collect();
+    g.commit_write();
+    g.materialize_range_index("N", "x");
+    (g, ids)
+}
+
+#[test]
+fn the_ordered_walk_hands_out_buckets_in_key_order_ties_by_id() {
+    let (g, ids) = graph_of(&[Value::Int(5), Value::Int(1), Value::Int(5), Value::Int(3)]);
+    assert_eq!(
+        walked(&g, false).unwrap(),
+        vec![vec![ids[1]], vec![ids[3]], vec![ids[0], ids[2]]]
+    );
+    assert_eq!(
+        walked(&g, true).unwrap(),
+        vec![vec![ids[0], ids[2]], vec![ids[3]], vec![ids[1]]]
+    );
+}
+
+#[test]
+fn the_ordered_walk_orders_strings_bytewise() {
+    let (g, ids) = graph_of(&[
+        Value::String("b".into()),
+        Value::String("a".into()),
+        Value::String("c".into()),
+    ]);
+    assert_eq!(
+        walked(&g, false).unwrap(),
+        vec![vec![ids[1]], vec![ids[0]], vec![ids[2]]]
+    );
+}
+
+#[test]
+fn the_ordered_walk_skips_a_superseded_posting_and_a_dead_node() {
+    let (g, ids) = graph_of(&[Value::Int(1), Value::Int(2), Value::Int(3)]);
+    g.begin_write().unwrap();
+    g.set_property_node(ids[0], "x", Value::Int(9));
+    g.delete_node(ids[1], false).unwrap();
+    g.commit_write();
+    // The key-1 posting is stale (the node now holds 9), the key-2 node is
+    // gone: neither bucket is offered, and the moved node appears once.
+    assert_eq!(walked(&g, false).unwrap(), vec![vec![ids[2]], vec![ids[0]]]);
+}
+
+#[test]
+fn the_ordered_walk_declines_what_the_key_order_cannot_serve() {
+    // Int and non-integral Float keys are separate variants: the walk of the
+    // map is not numeric order, so there is no ordered walk.
+    let (mixed, _) = graph_of(&[Value::Int(5), Value::Float(2.5)]);
+    assert!(walked(&mixed, false).is_none());
+    let (nan, _) = graph_of(&[Value::Int(5), Value::Float(f64::NAN)]);
+    assert!(walked(&nan, false).is_none());
+    // No declared index: no walk, and none is built.
+    let g = Graph::default();
+    assert!(g
+        .ordered_posted_walk_at("N", "x", Extremum::Min, 0)
         .is_none());
 }

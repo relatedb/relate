@@ -124,6 +124,8 @@ mod morsel_pipeline_count;
 mod morsel_two_hop_intersect;
 mod morsel_zero_hop_kit;
 pub(crate) mod named_path;
+pub(crate) mod order_basis;
+pub(crate) mod ordered_source;
 pub(crate) mod parallel;
 mod parallel_budget;
 // The one engine fork (`match_one_path`) every per-path consumer routes

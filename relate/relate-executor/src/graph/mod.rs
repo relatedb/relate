@@ -127,7 +127,9 @@ mod vector_dirty;
 use contains_memo::ContainsMemo;
 #[cfg(test)]
 pub(crate) use contains_memo::CONTAINS_SAMPLE_BOUND;
-pub(crate) use declared::{spatial_holds, trigram_count, Extremum, SpatialSeek};
+pub(crate) use declared::{
+    spatial_holds, trigram_count, Extremum, OrderedPostedWalk, SpatialSeek, WalkStep,
+};
 use declared::{GramIndex, PointIndex, RangeIndex};
 use fulltext_corpus_cache::FulltextWriteScope;
 use index::Indexes;

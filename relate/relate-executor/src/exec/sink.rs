@@ -9,15 +9,16 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
-use relate_ir::Clause;
+use relate_ir::{Clause, Expr};
 
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::ExecGraph;
 use crate::row::{Row, RowNames};
 
 use super::classification::{pages_eagerly, ProjectionFields};
-use super::expr_safety::{cannot_fail_on, cannot_fail_over_node, id_call_variable};
+use super::expr_safety::cannot_fail_on;
 use super::order::{parked_values, OrderKeys};
+use super::order_basis::{order_basis_of, OrderBasis};
 use super::scope::{
     is_star_item, projection_collides_with_internal_names, projection_names,
     projection_repeats_output_name,
@@ -48,10 +49,11 @@ pub(crate) struct SinkProjection<'a> {
     /// true, [`finish_match_row`] evaluates order keys directly against the
     /// small projected row without cloning the incoming row.
     keys_read_projected_only: bool,
-    /// The variable the clause orders by, ascending, as its one key
-    /// `id(var)` — the order an id-ascending scan of `var` already
-    /// delivers, so a full window can stop it.
-    ascending_id_of: Option<relate_names::SmallName>,
+    /// The order the clause's first key names, when a candidate stream of
+    /// that order exists — `id(var)` ascending (an id-ordered scan), or
+    /// `var.key` either way (a range index walk) — so a full window can stop
+    /// the stream.
+    basis: Option<OrderBasis>,
     /// One run-owned slot per projected item, in item order, each holding
     /// its item's expression: a closed item evaluates once and every row
     /// clones the answer (ADR-0768).
@@ -79,25 +81,29 @@ impl<'a> SinkProjection<'a> {
         let item_name_set: HashSet<String> = item_names.iter().cloned().collect();
         let keys_read_projected_only = order.all_keys_within(&item_name_set);
         let item_row_names = RowNames::new(&item_names);
+        // A name an item rebinds to something else shadows the incoming row's
+        // binding; an item that passes the variable through under its own
+        // name (`RETURN n`) rebinds it to the same value, so a key reading
+        // it reads what the incoming row holds.
+        let shadowed: HashSet<String> = items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| {
+                !matches!(&item.expr, Expr::Variable(var)
+                    if var.with_str(|name| name == item.output_name(*index)))
+            })
+            .map(|(index, item)| item.output_name(index))
+            .collect();
         let keys_read_incoming = !order.is_empty()
             && order.exprs().all(|expr| {
                 let mut vars = HashSet::new();
                 relate_ir::expr_vars(expr, &mut vars);
-                vars.iter().all(|var| !item_name_set.contains(var))
+                vars.iter().all(|var| !shadowed.contains(var))
             });
         // Only when every item and the key read nothing but that node (or a
         // literal): the scan stops reading rows past the page, so an
         // expression that could raise on one of them must keep the full scan.
-        let ascending_id_of = match order_items {
-            [key] if key.ascending && keys_read_incoming => id_call_variable(&key.expr)
-                .filter(|var| {
-                    items
-                        .iter()
-                        .all(|item| cannot_fail_over_node(&item.expr, var))
-                })
-                .cloned(),
-            _ => None,
-        };
+        let basis = order_basis_of(order_items, items, keys_read_incoming);
         Self {
             fields,
             order,
@@ -105,7 +111,7 @@ impl<'a> SinkProjection<'a> {
             item_row_names,
             keys_read_incoming,
             keys_read_projected_only,
-            ascending_id_of,
+            basis,
             slots: items
                 .iter()
                 .map(|item| ClosedSlot::new(&item.expr))
@@ -113,9 +119,10 @@ impl<'a> SinkProjection<'a> {
         }
     }
 
-    /// Whether the clause's whole order is `id(var)` ascending.
-    pub(crate) fn orders_ascending_by_id_of(&self, var: &relate_names::SmallName) -> bool {
-        self.ascending_id_of.as_ref() == Some(var)
+    /// The order the clause's first key names, when a candidate stream of
+    /// that order can stop a full window.
+    pub(crate) fn basis(&self) -> Option<&OrderBasis> {
+        self.basis.as_ref()
     }
 
     /// Whether a window may key `row` before projecting it: the keys read
