@@ -65,7 +65,7 @@ fn validate_value_defs<'a>(
     for vc in value_defs {
         let mut clause_bindings = Vec::with_capacity(vc.bindings.len());
         for binding in &vc.bindings {
-            let mut visitor = SubqueryExprVisitor::new(scope.subquery_item_seed());
+            let mut visitor = SubqueryExprVisitor::new(scope.subquery_input_seed());
             walk_expr_scoped(&binding.expr, &mut visitor)?;
             check_value_position_rules(&binding.expr, "VALUE definition", scope)?;
             clause_bindings.push((binding.name.clone(), scope.classify_expr(&binding.expr)));
@@ -227,55 +227,79 @@ fn validate_match_clause(
             }
         }
     }
-    // Validate element-pattern WHERE clauses, e.g. `(n WHERE
-    // n.age > 30)` / `[r WHERE r.p > 0]` (CIP-17/CIP-18). Scope
-    // was fully populated above from every path in this MATCH
-    // clause before this check runs, so peer element variables
-    // are visible -- including forward references to a variable
-    // declared later in the same path (per CIP-17/18 5.2.1) --
-    // as well as variables from prior clauses.
-    for path in &mc.pattern {
+    check_pattern_wheres(&mc.pattern, scope)?;
+    // Validate WHERE expression. The carrier arrives with this clause's
+    // own pattern entities already classified (the dispatch's pre-arm
+    // bind step), so the gate and the kind rules read the full
+    // classification.
+    if let Some(where_expr) = &mc.where_expr {
+        check_clause_where(where_expr, scope, WhereScopeCheck::AllVarsDefined)?;
+    }
+    Ok(())
+}
+
+/// The gate pair every pattern-side `WHERE` owes (an element-pattern `WHERE`
+/// or a parenthesized path pattern's own `WHERE`).
+fn check_pattern_where(where_expr: &Expr, scope: &ExprScope) -> Result<(), EngineError> {
+    check_expr_vars_defined(where_expr, scope)?;
+    check_static_kind_rules(where_expr, scope)
+}
+
+/// Validate every element-pattern `WHERE` (CIP-17/18) and parenthesized path
+/// `WHERE` across a `MATCH` clause's pattern list. A `Quantified` element's
+/// own per-iteration `WHERE` (and any element `WHERE` inside its operand) is
+/// deliberately skipped here because local group variables are validated on
+/// the lowered IR in `relate-planner`.
+fn check_pattern_wheres(
+    pattern: &[relate_parser::PatternPath],
+    scope: &ExprScope,
+) -> Result<(), EngineError> {
+    for path in pattern {
         for elem in &path.elements {
-            // A `Quantified` element's own per-iteration WHERE
-            // (and any element-pattern WHERE inside its operand)
-            // is deliberately not scope-checked here: the
-            // operand's local group variables are visible only
-            // inside it. The planner's quantified-predicate
-            // binding (`NonLocalGroupVariableReference`/
-            // `UndefinedVariable` in `relate-planner`)
-            // checks those on the lowered IR.
             let where_expr = match elem {
                 PatternElement::Node(np) => np.where_expr.as_ref(),
                 PatternElement::Relationship(rp) => rp.where_expr.as_ref(),
                 PatternElement::Quantified(_) => None,
             };
             if let Some(where_expr) = where_expr {
-                check_expr_vars_defined(where_expr, scope)?;
-                check_static_kind_rules(where_expr, scope)?;
+                check_pattern_where(where_expr, scope)?;
             }
         }
-        // Validate the parenthesized path pattern's own WHERE,
-        // e.g. `((n)-[r]->(m) WHERE n.p > m.q)`.
-        // It may reference element variables local to the same
-        // path, variables from a prior clause, or unconditional
-        // singleton variables of the same MATCH -- all already
-        // present in `scope` -- but not an undeclared variable.
         if let Some(where_expr) = &path.where_expr {
-            check_expr_vars_defined(where_expr, scope)?;
-            check_static_kind_rules(where_expr, scope)?;
+            check_pattern_where(where_expr, scope)?;
         }
     }
-    // Validate WHERE expression. The carrier arrives with this clause's
-    // own pattern entities already classified (the dispatch's pre-arm
-    // bind step), so the gate and the kind rules read the full
-    // classification.
-    if let Some(where_expr) = &mc.where_expr {
-        super::pattern::validate_expr_in_where(where_expr, scope)?;
-        // Check for undefined variables in WHERE
-        check_expr_vars_defined(where_expr, scope)?;
-        check_static_kind_rules(where_expr, scope)?;
-    }
     Ok(())
+}
+
+/// Which variable-scope gate runs between the pattern-predicate check and
+/// the static-kind rules on a clause's trailing `WHERE`.
+enum WhereScopeCheck {
+    /// Every referenced variable must be bound in `scope` (`MATCH WHERE`).
+    AllVarsDefined,
+    /// Reject unimported outer references across a naked `CALL { … }`
+    /// boundary (`CALL … YIELD … WHERE`).
+    OuterBoundaryOnly,
+    /// Variable definedness is owned by the projection/call-scope pass
+    /// (`WITH … WHERE`).
+    None,
+}
+
+/// The one trailing-`WHERE` validation gate shared by `MATCH`, `WITH`, and
+/// `CALL … YIELD`: pattern predicates in `WHERE`, the clause's variable-scope
+/// check, and the static-kind rule family.
+fn check_clause_where(
+    where_expr: &Expr,
+    scope: &ExprScope,
+    scope_check: WhereScopeCheck,
+) -> Result<(), EngineError> {
+    super::pattern::validate_expr_in_where(where_expr, scope)?;
+    match scope_check {
+        WhereScopeCheck::AllVarsDefined => check_expr_vars_defined(where_expr, scope)?,
+        WhereScopeCheck::OuterBoundaryOnly => scope.reject_unimported_outer_refs(where_expr)?,
+        WhereScopeCheck::None => {}
+    }
+    check_static_kind_rules(where_expr, scope)
 }
 
 /// The one per-expression value-position trio every value position
@@ -335,8 +359,7 @@ fn validate_with_clause(
     // ([`ExprScope::expression_view`], the same policy).
     if let Some(where_expr) = &wc.where_expr {
         let where_scope = scope.with_projection(&projected);
-        super::pattern::validate_expr_in_where(where_expr, &where_scope)?;
-        check_static_kind_rules(where_expr, &where_scope)?;
+        check_clause_where(where_expr, &where_scope, WhereScopeCheck::None)?;
     }
     // Commit the projection: the scope the following clauses see, names
     // and kinds together.
@@ -440,12 +463,21 @@ fn validate_callprocedure_clause(
     scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     reject_aggregate_call_args(&cp.args)?;
-    // Add yielded variables to scope (the effective post-alias
-    // name comes from the one YieldList model)
-    for name in cp.yields.effective_names() {
-        scope.bind_name(name);
-    }
-    Ok(())
+    crate::ast::tree::walk_call_procedure_scoped(
+        cp,
+        scope,
+        |scope, arg| check_value_position_rules(arg, "procedure arguments", scope),
+        |scope, yields| {
+            // Add yielded variables to scope (the effective post-alias
+            // name comes from the one YieldList model), clearing any stale kind
+            // when shadowing an enclosing variable in a subquery.
+            scope.bind_procedure_yields(yields);
+            Ok(())
+        },
+        |scope, where_expr| {
+            check_clause_where(where_expr, scope, WhereScopeCheck::OuterBoundaryOnly)
+        },
+    )
 }
 
 /// The CallSubquery clause's expression constraints: the body of the clause

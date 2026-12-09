@@ -143,8 +143,7 @@ pub(crate) fn validate_call_sites(clauses: &[Clause], site: CallSite) -> Result<
         if filtered && site.is_standalone() {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidClauseComposition,
-                "InvalidClauseComposition: a standalone call cannot carry a WHERE clause"
-                    .to_string(),
+                "a standalone call cannot carry a WHERE clause".to_string(),
             ));
         }
         if cp.yields.mode() == YieldMode::Star && !site.is_standalone() {
@@ -188,6 +187,17 @@ pub(crate) fn validate_statement_call_sites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_call_with_where_renders_single_kind_prefix() {
+        let stmt = relate_parser::parse("CALL db.labels() YIELD label WHERE label = 'A'").unwrap();
+        let err = validate_call_sites(&stmt.clauses, CallSite::Standalone).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidClauseComposition);
+        assert_eq!(
+            err.to_string(),
+            "InvalidClauseComposition: a standalone call cannot carry a WHERE clause"
+        );
+    }
 
     #[test]
     fn the_concluding_call_rejection_names_the_clause() {

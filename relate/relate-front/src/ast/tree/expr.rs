@@ -13,8 +13,8 @@ use relate_names::SmallName;
 use relate_parser::{Clause, Expr, ExprEdge, ExprKind};
 
 use super::{
-    enter_substatement, nesting_depth_error, walk_label_expr_tree, walk_path_exprs_tree, Depths,
-    ExprChildFilter, ExprVisit, LabelSite, SubqueryDescent, TreeWalk,
+    enter_substatement, nesting_depth_error, walk_label_expr_tree, walk_path_exprs_tree,
+    ClauseExprPosition, Depths, ExprChildFilter, ExprVisit, LabelSite, SubqueryDescent, TreeWalk,
 };
 use crate::ast::{stmt_ref::StmtRef, MAX_NESTING_DEPTH};
 
@@ -59,31 +59,6 @@ pub(super) fn for_each_projection_slot<'a>(
     Ok(())
 }
 
-/// Visit a `WITH` clause's expression roots by evaluation position: the
-/// projection items evaluate against the clause's input, every later slot
-/// (`WHERE`, `ORDER BY`, `SKIP`, `LIMIT`) against the projection view. The
-/// positional enumeration itself is [`walk_projection_expr_positions`]
-/// over the WITH's own fields; the `WHERE` is the one WITH-only tail slot.
-pub(crate) fn walk_with_expr_positions(
-    wc: &relate_parser::WithClause,
-    on_item: &mut ExprVisit<'_>,
-    on_tail: &mut ExprVisit<'_>,
-) -> Result<(), EngineError> {
-    walk_projection_expr_positions(
-        &wc.items,
-        wc.group_by.as_ref(),
-        &wc.order_by,
-        wc.skip.as_ref(),
-        wc.limit.as_ref(),
-        on_item,
-        on_tail,
-    )?;
-    if let Some(where_expr) = &wc.where_expr {
-        on_tail(where_expr)?;
-    }
-    Ok(())
-}
-
 /// [`for_each_projection_slot`]'s positional form over a projection's own
 /// fields — the one enumeration of a projection's expression slots
 /// (star-filtered items, `GROUP BY` keys, `ORDER BY`, `SKIP`, `LIMIT`)
@@ -98,8 +73,7 @@ pub(crate) fn walk_projection_expr_positions(
     order_by: &[relate_parser::OrderByItem],
     skip: Option<&Expr>,
     limit: Option<&Expr>,
-    on_item: &mut ExprVisit<'_>,
-    on_tail: &mut ExprVisit<'_>,
+    visit: &mut impl FnMut(&Expr, ClauseExprPosition) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     for_each_projection_slot(
         items,
@@ -108,8 +82,8 @@ pub(crate) fn walk_projection_expr_positions(
         skip,
         limit,
         &mut |slot| match slot {
-            ProjectionSlot::Item(expr) => on_item(expr),
-            ProjectionSlot::Tail(expr) => on_tail(expr),
+            ProjectionSlot::Item(expr) => visit(expr, ClauseExprPosition::Input),
+            ProjectionSlot::Tail(expr) => visit(expr, ClauseExprPosition::View),
         },
     )
 }

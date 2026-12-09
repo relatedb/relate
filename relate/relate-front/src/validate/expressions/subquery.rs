@@ -18,7 +18,9 @@ use crate::ast::collect::{
     BinderStack, NameBinding, ScopedExprVisitor, StagePos,
 };
 use crate::ast::stmt_ref::StmtRef;
-use crate::ast::tree::{walk_clause_expr_roots, walk_with_expr_positions};
+use crate::ast::tree::{
+    walk_call_procedure_scoped, walk_clause_expr_positions, ClauseExprPosition,
+};
 use crate::call_scope::{
     advance_scope, bind_value_clauses, check_return_references, check_with_references,
     conditional_bodies, readd_carried, seeded_with_value_defs,
@@ -109,92 +111,118 @@ fn validate_subquery_body_items(
             let mut stage_arm_consts = IdentHashSet::default();
             bind_value_clauses(&stage.arm_value_defs, &mut scope, &mut stage_arm_consts)?;
             for clause in &stage.clauses {
-                match clause {
-                    Clause::Return(rc) => {
-                        check_return_references(rc, &scope)?;
-                        scope = projected_names(&rc.items, &scope);
-                    }
-                    Clause::With(wc) => {
-                        check_with_references(wc, &scope, &projected_names(&wc.items, &scope))?;
-                    }
-                    Clause::Unwind(uw) => check_expr_vars_defined(&uw.expr, &scope)?,
-                    Clause::LoadCSV(lc) => check_expr_vars_defined(&lc.source, &scope)?,
-                    Clause::CallSubquery(csq) => {
-                        validate_subquery_body_items(&csq.statement, &scope)?;
-                    }
-                    Clause::Conditional(cc) => {
-                        for body in conditional_bodies(cc) {
-                            validate_subquery_body_items(body, &scope)?;
-                            // The arm's exported columns, derived through
-                            // the seeded entry the enclosing scope is in
-                            // hand for (the same names the arm's own walk
-                            // just resolved against), so a projection
-                            // inside the arm sees them; an arm with no
-                            // terminating projection exports nothing —
-                            // stated, not defaulted to it.
-                            if let Some(exports) = compute_subquery_output_vars_seeded(body, &scope)
-                            {
-                                scope.extend(exports);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                advance_scope(&mut scope, clause);
+                check_clause_reads(clause, &mut scope)?;
                 readd_carried(&mut scope, &arm_enclosing);
                 readd_carried(&mut scope, &stage_arm_consts);
             }
-            // The stage-local constants' NEXT-boundary retention — the
-            // one fold, retained set and enclosing exception inside it.
-            let surviving = crate::validate::scope::stage_consts_past_next(
-                stage,
-                &stage_arm_consts,
-                &arm_enclosing,
-            );
-            for name in &stage_arm_consts {
-                if !surviving.contains(name) {
-                    scope.remove(name);
-                }
-            }
+            retire_stage_consts(stage, &stage_arm_consts, &arm_enclosing, &mut scope);
         }
     }
     Ok(())
 }
 
+/// Check one clause's read positions inside an expression-subquery body and
+/// transition `scope` past the clause's own bindings/projection in one flat
+/// match.
+fn check_clause_reads(
+    clause: &Clause,
+    scope: &mut IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    match clause {
+        Clause::Return(rc) => {
+            check_return_references(rc, scope)?;
+            *scope = projected_names(&rc.items, scope);
+        }
+        Clause::With(wc) => {
+            let projected = projected_names(&wc.items, scope);
+            check_with_references(wc, scope, &projected)?;
+            *scope = projected;
+        }
+        Clause::CallProcedure(cp) => {
+            walk_call_procedure_scoped(
+                cp,
+                scope,
+                |scope, arg| check_expr_vars_defined(arg, scope),
+                |scope, yields| {
+                    scope.extend(yields.effective_names());
+                    Ok(())
+                },
+                |scope, expr| check_expr_vars_defined(expr, scope),
+            )?;
+        }
+        Clause::Unwind(uw) => {
+            check_expr_vars_defined(&uw.expr, scope)?;
+            advance_scope(scope, clause);
+        }
+        Clause::LoadCSV(lc) => {
+            check_expr_vars_defined(&lc.source, scope)?;
+            advance_scope(scope, clause);
+        }
+        Clause::CallSubquery(csq) => {
+            validate_subquery_body_items(&csq.statement, scope)?;
+            advance_scope(scope, clause);
+        }
+        Clause::Conditional(cc) => {
+            for body in conditional_bodies(cc) {
+                validate_subquery_body_items(body, scope)?;
+                // The arm's exported columns, derived through the seeded entry
+                // the enclosing scope is in hand for (the same names the arm's
+                // own walk just resolved against), so a projection inside the
+                // arm sees them; an arm with no terminating projection exports
+                // nothing — stated, not defaulted to it.
+                if let Some(exports) = compute_subquery_output_vars_seeded(body, scope) {
+                    scope.extend(exports);
+                }
+            }
+        }
+        other => advance_scope(scope, other),
+    }
+    Ok(())
+}
+
+/// The stage-local constants' NEXT-boundary retention — the one fold,
+/// retained set and enclosing exception inside it: any stage-local constant
+/// not retained past `stage` is dropped from `scope`.
+fn retire_stage_consts(
+    stage: &Statement,
+    stage_arm_consts: &IdentHashSet<SmallName>,
+    arm_enclosing: &IdentHashSet<SmallName>,
+    scope: &mut IdentHashSet<SmallName>,
+) {
+    let surviving =
+        crate::validate::scope::stage_consts_past_next(stage, stage_arm_consts, arm_enclosing);
+    for name in stage_arm_consts {
+        if !surviving.contains(name) {
+            scope.remove(name);
+        }
+    }
+}
+
 /// Walk one clause's expression roots with the scope-aware visitor, which
 /// validates every subquery body it meets from the scope that expression
-/// position actually sees: the clause's expression view (the input plus the
-/// clause's own bindings, plus a WITH's projection for its WHERE and ORDER
-/// BY) — except the one input-sensitive position, a WITH's projection items,
-/// whose bodies seed from the clause's input (the items evaluate against it,
-/// never against the projection their sibling items define). The CALL
-/// boundary is cleared either way: an expression subquery sees the enclosing
-/// row, no boundary to enforce.
+/// position actually sees: [`ClauseExprPosition::Input`] positions (a
+/// `WITH`/`RETURN`'s projection items, a `CALL procedure`'s arguments, etc.)
+/// seed from the clause's input, while [`ClauseExprPosition::View`]
+/// positions (including `WITH`/`RETURN`'s `GROUP BY`/`ORDER BY`/`SKIP`/
+/// `LIMIT`, `WITH`'s `WHERE`, and `CALL procedure`'s `WHERE`) seed from the
+/// clause's post-bind / post-projection expression view. Both visitors
+/// initialize lazily so clauses with no input-position (or no view-position)
+/// roots never construct an unused seed. Both seeds inherit `scope.enclosing`,
+/// so an enclosing naked `CALL { … }` import boundary stays armed inside any
+/// nested expression subquery.
 pub(super) fn validate_subquery_expressions(
     clause: &Clause,
     scope: &ExprScope,
 ) -> Result<(), EngineError> {
-    match clause {
-        // The position-sensitive clause: the projection items under the
-        // input, the WHERE/ORDER BY/SKIP/LIMIT expressions under the
-        // projection view.
-        Clause::With(wc) => {
-            let mut items = SubqueryExprVisitor::new(scope.subquery_item_seed());
-            let mut rest = SubqueryExprVisitor::new(scope.subquery_body_seed(clause));
-            walk_with_expr_positions(
-                wc,
-                &mut |expr| walk_expr_scoped(expr, &mut items),
-                &mut |expr| walk_expr_scoped(expr, &mut rest),
-            )?;
-        }
-        // Every other clause's expressions all read one scope: the
-        // post-bind carrier (its expression view).
-        _ => {
-            let mut visitor = SubqueryExprVisitor::new(scope.subquery_body_seed(clause));
-            let mut roots =
-                |expr: &Expr| -> Result<(), EngineError> { walk_expr_scoped(expr, &mut visitor) };
-            walk_clause_expr_roots(clause, &mut roots)?;
-        }
-    }
-    Ok(())
+    let mut input_visitor: Option<SubqueryExprVisitor> = None;
+    let mut view_visitor: Option<SubqueryExprVisitor> = None;
+    walk_clause_expr_positions(clause, &mut |expr, pos| {
+        let visitor = match pos {
+            ClauseExprPosition::Input => input_visitor
+                .get_or_insert_with(|| SubqueryExprVisitor::new(scope.subquery_input_seed())),
+            ClauseExprPosition::View => view_visitor
+                .get_or_insert_with(|| SubqueryExprVisitor::new(scope.subquery_body_seed(clause))),
+        };
+        walk_expr_scoped(expr, visitor)
+    })
 }

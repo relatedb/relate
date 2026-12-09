@@ -150,6 +150,15 @@ impl NameInfo {
             self.kind = Some(kind);
         }
     }
+
+    /// Clear any stale kind classification when a clause rebinds the name
+    /// to an unconstrained value (such as a procedure `YIELD` output),
+    /// while keeping any enclosing [`Carry`] survival intact so a shadowed
+    /// outer variable inside a subquery does not retain an outdated entity
+    /// or scalar classification nor drop its enclosing visibility carry.
+    pub(super) fn clear_kind(&mut self) {
+        self.kind = None;
+    }
 }
 
 impl VarType {

@@ -123,3 +123,42 @@ fn a_call_body_return_of_a_property_access_still_requires_an_alias() {
         );
     }
 }
+
+/// Procedure `CALL` arguments evaluate against the pre-yield scope and
+/// `YIELD ... WHERE` evaluates against the post-yield scope in both
+/// scoped `CALL (...)` bodies and top-level queries.
+#[test]
+fn call_procedure_args_and_where_respect_yield_scope() {
+    accepts("CALL () { CALL db.labels() YIELD label AS lbl WHERE lbl = 'A' RETURN lbl }");
+    accepts(
+        "WITH 'idx' AS i CALL (i) { CALL db.index.fulltext.queryNodes(i, 'q') \
+         YIELD node AS m WHERE m.p = 1 RETURN m } RETURN m",
+    );
+
+    for (query, missing) in [
+        (
+            "CALL () { CALL db.labels() YIELD label AS lbl WHERE nosuch = lbl RETURN lbl }",
+            "nosuch",
+        ),
+        (
+            "CALL () { CALL db.index.fulltext.queryNodes('idx', nosuch) YIELD node RETURN node }",
+            "nosuch",
+        ),
+        (
+            "CALL db.index.fulltext.queryNodes('idx', nosuch) YIELD node RETURN node",
+            "nosuch",
+        ),
+        (
+            "CALL db.index.fulltext.queryNodes('idx', m) YIELD node AS m RETURN m",
+            "m",
+        ),
+    ] {
+        let error = validate_call_scope_clauses(&relate_parser::parse(query).unwrap()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("variable '{missing}' not defined")),
+            "{query}: {error}"
+        );
+    }
+}

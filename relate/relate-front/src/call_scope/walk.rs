@@ -357,30 +357,31 @@ fn walk_clauses_dispatch(
                     }
                 }
             },
-            Clause::CallProcedure(cp) => match &mode {
-                WalkMode::Scoped { .. } => {
-                    // The yields bind through the shadow-checked insert
-                    // (the one accumulation policy every other binding
-                    // kind rides below).
-                    for name in cp.yields.effective_names() {
-                        check_and_insert(&name, &walk.imported, &mut walk.bound)?;
-                    }
-                }
-                WalkMode::TopLevel => {
-                    if let Some(w) = &cp.where_expr {
-                        let mut view = walk.bound.clone();
-                        view.extend(cp.yields.effective_names());
-                        check_expr_vars_defined(w, &view)?;
-                    }
-                    advance_scope(&mut walk.bound, clause);
-                }
-            },
+            Clause::CallProcedure(cp) => {
+                // Arguments evaluate against the clause's input, yields bind
+                // through the shadow-checked insert (`walk.imported` is empty
+                // at top level, so the shadow gate stays inert there by
+                // construction — the same invariant `Clause::With` relies on),
+                // and the trailing `WHERE` reads the post-yield scope.
+                crate::ast::tree::walk_call_procedure_scoped(
+                    cp,
+                    &mut walk.bound,
+                    |bound, arg| check_expr_vars_defined(arg, bound),
+                    |bound, yields| {
+                        for name in yields.effective_names() {
+                            check_and_insert(&name, &walk.imported, bound)?;
+                        }
+                        Ok(())
+                    },
+                    |bound, expr| check_expr_vars_defined(expr, bound),
+                )?;
+            }
             // Every other clause kind's introduced names ride the one
             // accumulation policy (`clause_introduced_names`) through
-            // the shadow-checked insert — a procedure call's yields,
-            // and every future binding kind — so this dispatch never
-            // re-splits the canonical introduction fold (a row source
-            // with an expression to check gets its own arm above).
+            // the shadow-checked insert — every future binding kind —
+            // so this dispatch never re-splits the canonical
+            // introduction fold (a row source with an expression to
+            // check gets its own arm above).
             other => match &mode {
                 WalkMode::Scoped { .. } => {
                     for name in clause_introduced_names(other) {

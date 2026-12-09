@@ -17,7 +17,7 @@ use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_names::SmallName;
 
 use relate_error::EngineError;
-use relate_parser::{Clause, Expr, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, ReturnItem, Statement, YieldList};
 
 use super::pattern_usage::bind_clause_var_infos;
 use super::{expr_var_type, Carry, NameInfo, VarType};
@@ -82,6 +82,25 @@ impl ExprScope {
 
     pub(crate) fn bind_value_const(&mut self, name: SmallName, kind: Option<VarType>) {
         self.entries.entry(name).or_default().mark_value_const(kind);
+    }
+
+    /// Bind an unconstrained name (such as a procedure `YIELD` output),
+    /// clearing any stale kind classification via [`NameInfo::clear_kind`]
+    /// if the name was already present (e.g. an outer variable shadowed
+    /// inside an expression subquery) while keeping any enclosing
+    /// visibility carry.
+    pub(crate) fn rebind_untyped(&mut self, name: SmallName) {
+        self.entries.entry(name).or_default().clear_kind();
+    }
+
+    /// Bind a procedure call's effective `YIELD` names into scope as
+    /// unconstrained names (clearing any stale kind when shadowing an
+    /// enclosing variable). Shared by [`Self::expression_view`] and the
+    /// procedure-clause constraints validator so the two cannot drift.
+    pub(crate) fn bind_procedure_yields(&mut self, yields: &YieldList) {
+        for name in yields.effective_names() {
+            self.rebind_untyped(name);
+        }
     }
 
     /// The NEXT-boundary retention fold for a stage's local VALUE
@@ -149,16 +168,26 @@ impl ExprScope {
         Ok(())
     }
 
-    /// What a clause's own expressions — its WHEREs, and the subquery
-    /// bodies inside them — see: the input scope, the clause's own
-    /// bindings ([`Self::bind_clause`]'s names, already bound by the
-    /// dispatch), plus, for a WITH, this projection's own output. One
-    /// view: the clause's expression gates and the nested-body seed
-    /// derive through the same [`Self::with_projection_items`] policy, so
-    /// the two cannot disagree on what the clause's expressions see.
+    /// What a clause's own expressions — its `WHERE`/`GROUP BY`/`ORDER BY`/
+    /// `SKIP`/`LIMIT`, and the subquery bodies inside them — see: the input
+    /// scope, the clause's own bindings ([`Self::bind_clause`]'s names,
+    /// already bound by the dispatch), plus, for a `WITH` or `RETURN`, this
+    /// projection's own output. One view: the clause's expression gates and
+    /// the nested-body seed derive through the same [`Self::with_projection`]
+    /// policy, so the two cannot disagree on what the clause's expressions see.
     pub(crate) fn expression_view(&self, clause: &Clause) -> ExprScope {
         match clause {
             Clause::With(wc) => self.with_projection(&self.projected(&wc.items)),
+            Clause::Return(rc) => self.with_projection(&self.projected(&rc.items)),
+            // A procedure call's trailing `WHERE` — and any subquery body
+            // nested inside it — reads the clause's input plus its
+            // effective `YIELD` names (clearing any stale outer kind on a
+            // shadowed name).
+            Clause::CallProcedure(cp) => {
+                let mut view = self.clone();
+                view.bind_procedure_yields(&cp.yields);
+                view
+            }
             // A catalog clause's expressions — its `WHERE`, and the
             // subquery bodies inside it — read the yield scope (source
             // and output names alike), the same
@@ -166,38 +195,38 @@ impl ExprScope {
             // the clause's own row expressions read, so a body nested in
             // a SHOW `WHERE` sees the clause's columns exactly as the
             // `WHERE` itself does.
-            c if crate::show_columns::is_catalog_clause(c) => {
+            other => {
                 let mut view = self.clone();
-                if let Some(info) = crate::show_columns::catalog_info(c) {
+                if let Some(info) = crate::show_columns::catalog_info(other) {
                     view.bind_names(crate::validate::show::show_where_scope(&info));
                 }
                 view
             }
-            _ => self.clone(),
         }
     }
 
     /// The scope a subquery body nested inside a clause's expressions
-    /// starts from: the clause's expression view, with the CALL import
-    /// boundary cleared — an expression subquery (EXISTS/COUNT/COLLECT)
-    /// sees the enclosing row, no boundary to enforce. The CALL-arm
-    /// seeds ([`Self::seeded`]) carry the boundary instead.
+    /// starts from: the clause's expression view, with every visible name
+    /// marked [`Carry::Visible`] so a body `WITH` does not narrow the
+    /// enclosing row. Any enclosing naked-`CALL` import boundary on
+    /// `self.enclosing` stays armed so an unimported outer variable still
+    /// cannot leak through a nested expression subquery.
     pub(crate) fn subquery_body_seed(&self, clause: &Clause) -> ExprScope {
         let mut view = self.expression_view(clause);
         // An expression subquery sees the enclosing row for its whole
-        // length: a body `WITH` does not narrow it, and there is no leak
-        // boundary to enforce (REL8-2023 issue 51).
+        // length: a body `WITH` does not narrow it (REL8-2023 issue 51).
         view.keep_visible();
         view
     }
 
-    /// The scope a subquery body nested inside a WITH's projection
-    /// *items* starts from: the clause's input, with the CALL boundary
-    /// cleared — the items evaluate against the input, never against
-    /// the projection their sibling items define (an item cannot
-    /// reference a same-clause alias; that report is the position's
-    /// own).
-    pub(crate) fn subquery_item_seed(&self) -> ExprScope {
+    /// The scope a subquery body nested inside a clause's input-position
+    /// expressions starts from — a `WITH`/`RETURN`'s projection items, a
+    /// `CALL` procedure's arguments, a `VALUE` definition's expression, or
+    /// any other pre-bind clause input: the clause's input scope, with every
+    /// visible name marked [`Carry::Visible`] and any enclosing naked-`CALL`
+    /// import boundary preserved — these expressions evaluate against the
+    /// input, never against bindings or projections the same clause introduces.
+    pub(crate) fn subquery_input_seed(&self) -> ExprScope {
         let mut input = self.clone();
         input.keep_visible();
         input
@@ -304,9 +333,10 @@ impl ExprScope {
     /// silent read of the enclosing row (live 2026.10: a naked
     /// `CALL { … }` body sees only what its leading importing WITH
     /// names). A name bound *nowhere* is left to the planner's binder,
-    /// which owns its own diagnostic. Inside an expression subquery
-    /// there is no boundary ([`Self::subquery_body_seed`] clears it) —
-    /// the body sees the enclosing row.
+    /// which owns its own diagnostic. Top-level and scope-clause
+    /// expression subqueries carry `Enclosing::None`; an expression
+    /// subquery nested inside a naked `CALL` inherits its enclosing
+    /// boundary so unimported outer names still cannot leak.
     pub(crate) fn reject_unimported_outer_refs(&self, expr: &Expr) -> Result<(), EngineError> {
         let Enclosing::Boundary(outer) = &self.enclosing else {
             return Ok(());
@@ -331,6 +361,10 @@ impl NameSet for ExprScope {
 }
 
 impl NameBinding for ExprScope {
+    /// Fresh-declaration insert: ensures `name` is present without
+    /// discarding an existing kind classification (clauses that rebind a
+    /// potentially shadowed name to an unconstrained value call
+    /// [`Self::rebind_untyped`] instead).
     fn bind_name(&mut self, name: SmallName) {
         self.entries.entry(name).or_default();
     }

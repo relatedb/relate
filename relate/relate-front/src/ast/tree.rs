@@ -20,7 +20,7 @@ mod expr;
 use clause::walk_clause_exprs_tree;
 pub(crate) use expr::{
     contains_call_matching, expr_contains, try_expr_contains, unparen, var_property, walk_expr,
-    walk_expr_with, walk_projection_expr_positions, walk_value_def_exprs, walk_with_expr_positions,
+    walk_expr_with, walk_projection_expr_positions, walk_value_def_exprs,
 };
 use expr::{for_each_projection_slot, walk_expr_at, walk_value_def_exprs_at, ProjectionSlot};
 
@@ -258,6 +258,111 @@ pub(crate) fn walk_clause_expr_roots(
     walk_clause_exprs_tree(clause, Depths::ZERO, &mut walk)
 }
 
+/// Which scope view one root expression of a [`Clause`] evaluates against:
+/// - [`Self::Input`]: the scope entering the clause, before the clause's own
+///   projection or binding commits (a `WITH`/`RETURN`'s projection items, a
+///   `CALL procedure`'s arguments, an `UNWIND`/`LOAD CSV`/`FOREACH` source,
+///   a `USE` graph expression, a `WHEN` predicate, or a catalog command's
+///   arguments).
+/// - [`Self::View`]: the clause's post-bind / post-projection expression
+///   view (a `MATCH`/`CREATE`/`MERGE`'s pattern and `WHERE`, a
+///   `WITH`/`RETURN`'s `GROUP BY`/`ORDER BY`/`SKIP`/`LIMIT`, a `WITH` or
+///   `CALL procedure`'s trailing `WHERE`, a catalog command's `WHERE` and
+///   paging stages, and every other expression-bearing clause whose roots
+///   read the current view).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClauseExprPosition {
+    Input,
+    View,
+}
+
+/// Walk a `CALL procedure` clause in its evaluation order: arguments against
+/// the input scope, then the clause's `YIELD` bindings, then the trailing
+/// `WHERE` predicate against the post-yield scope. Shared by every scope-aware
+/// validator so the args → yields → `WHERE` split has one home.
+pub(crate) fn walk_call_procedure_scoped<S>(
+    cp: &relate_parser::CallProcedureClause,
+    state: &mut S,
+    mut on_arg: impl FnMut(&mut S, &Expr) -> Result<(), EngineError>,
+    on_yields: impl FnOnce(&mut S, &relate_parser::YieldList) -> Result<(), EngineError>,
+    on_where: impl FnOnce(&mut S, &Expr) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    for arg in &cp.args {
+        on_arg(state, arg)?;
+    }
+    on_yields(state, &cp.yields)?;
+    if let Some(where_expr) = cp.where_expr.as_ref() {
+        on_where(state, where_expr)?;
+    }
+    Ok(())
+}
+
+/// Visit a clause's expression roots tagged with their evaluation position
+/// ([`ClauseExprPosition`]). Clauses that split input vs view roots (`WITH`,
+/// `RETURN`, `CALL procedure`, and catalog commands via
+/// [`crate::show_columns::catalog_info`]) and pure-input clauses (`UNWIND`,
+/// `LOAD CSV`, `FOREACH`, `USE`, `WHEN`) are classified explicitly; every
+/// remaining clause's roots evaluate against [`ClauseExprPosition::View`] via
+/// [`walk_clause_expr_roots`].
+pub(crate) fn walk_clause_expr_positions(
+    clause: &Clause,
+    visit: &mut impl FnMut(&Expr, ClauseExprPosition) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    match clause {
+        Clause::With(wc) => {
+            walk_projection_expr_positions(
+                &wc.items,
+                wc.group_by.as_ref(),
+                &wc.order_by,
+                wc.skip.as_ref(),
+                wc.limit.as_ref(),
+                visit,
+            )?;
+            if let Some(where_expr) = clause.predicate_where() {
+                visit(where_expr, ClauseExprPosition::View)?;
+            }
+            Ok(())
+        }
+        Clause::Return(rc) => walk_projection_expr_positions(
+            &rc.items,
+            rc.group_by.as_ref(),
+            &rc.order_by,
+            rc.skip.as_ref(),
+            rc.limit.as_ref(),
+            visit,
+        ),
+        Clause::CallProcedure(cp) => walk_call_procedure_scoped(
+            cp,
+            visit,
+            |visit, arg| visit(arg, ClauseExprPosition::Input),
+            |_, _| Ok(()),
+            |visit, where_expr| visit(where_expr, ClauseExprPosition::View),
+        ),
+        Clause::Unwind(_)
+        | Clause::LoadCSV(_)
+        | Clause::Foreach(_)
+        | Clause::Use(_)
+        | Clause::Conditional(_) => {
+            walk_clause_expr_roots(clause, &mut |expr| visit(expr, ClauseExprPosition::Input))
+        }
+        other => {
+            if let Some(info) = crate::show_columns::catalog_info(other) {
+                for argument in &info.arguments {
+                    visit(argument, ClauseExprPosition::Input)?;
+                }
+                if let Some(where_expr) = info.where_expr {
+                    visit(where_expr, ClauseExprPosition::View)?;
+                }
+                for_each_page_stage_expr(info.stages, &mut |expr| {
+                    visit(expr, ClauseExprPosition::View)
+                })
+            } else {
+                walk_clause_expr_roots(other, &mut |expr| visit(expr, ClauseExprPosition::View))
+            }
+        }
+    }
+}
+
 /// [`walk_statement_tree`] with the dynamic name-operand visit. The visit
 /// fires at every dynamic label/type atom's inner expression in a pattern or
 /// write site (`walk_label_expr_tree`) and at each write site's dynamic
@@ -416,24 +521,31 @@ fn walk_projection_exprs_tree(
     })
 }
 
-fn walk_page_stages_tree(
-    stages: &[relate_parser::PageStage],
-    depths: Depths,
-    walk: &mut TreeWalk<'_, '_>,
+fn for_each_page_stage_expr<'a>(
+    stages: &'a [relate_parser::PageStage],
+    on_expr: &mut impl FnMut(&'a Expr) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     for stage in stages {
         match stage {
             relate_parser::PageStage::OrderBy(items) => {
                 for ob in items {
-                    walk_expr_at(&ob.expr, depths, walk)?;
+                    on_expr(&ob.expr)?;
                 }
             }
             relate_parser::PageStage::Skip(e) | relate_parser::PageStage::Limit(e) => {
-                walk_expr_at(e, depths, walk)?;
+                on_expr(e)?;
             }
         }
     }
     Ok(())
+}
+
+fn walk_page_stages_tree(
+    stages: &[relate_parser::PageStage],
+    depths: Depths,
+    walk: &mut TreeWalk<'_, '_>,
+) -> Result<(), EngineError> {
+    for_each_page_stage_expr(stages, &mut |expr| walk_expr_at(expr, depths, walk))
 }
 
 /// The one write-site property-access descent: walk the owned value, fire

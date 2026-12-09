@@ -362,10 +362,13 @@ impl NameSet for IdentHashSet<SmallName> {
     }
 }
 
-/// The mutable half of [`NameSet`]: a name-binding surface. A plain set
-/// inserts; a carrier inserts the entry (presence plus whatever
-/// classification the name already carries, undecided for a fresh one)
-/// — so the shared binding-shape helpers walk either shape.
+/// The mutable half of [`NameSet`]: a fresh-declaration binding surface.
+/// A plain set inserts; a carrier inserts the entry while preserving any
+/// classification the name already carries (undecided for a fresh one),
+/// so the shared binding-shape helpers walk either shape. A clause that
+/// *rebinds* a potentially shadowed name to an unconstrained value (such
+/// as procedure `YIELD` outputs) uses the carrier's explicit rebind method
+/// (e.g. `ExprScope::rebind_untyped`) instead of `bind_name`.
 pub(crate) trait NameBinding: NameSet {
     fn bind_name(&mut self, name: SmallName);
 

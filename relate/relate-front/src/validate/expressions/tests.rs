@@ -228,3 +228,96 @@ fn a_quantified_subpath_variable_binds_its_name() {
     )
     .expect("the subpath variable is a value: its parens are grouping");
 }
+
+/// Subquery expressions nested inside a procedure call's `YIELD ... WHERE`
+/// read the post-yield expression view (both aliased and unaliased yields,
+/// including `OPTIONAL CALL`), while procedure arguments read only the
+/// pre-yield input scope.
+#[test]
+fn subquery_expressions_in_call_yield_where_see_yielded_names() {
+    for query in [
+        "CALL db.index.fulltext.queryNodes($i, $q) YIELD node AS m \
+         WHERE NOT EXISTS { MATCH (mm:L2) WHERE mm.p1 = m.p1 } RETURN m",
+        "CALL db.index.fulltext.queryNodes($i, $q) YIELD node \
+         WHERE EXISTS { MATCH (mm:L2) WHERE mm.p1 = node.p1 } RETURN node",
+        "CALL db.labels() YIELD label AS lbl \
+         WHERE COUNT { MATCH (n) WHERE lbl IN labels(n) } > 0 RETURN lbl",
+        "CALL db.labels() YIELD label AS lbl \
+         WHERE size(COLLECT { MATCH (n) WHERE lbl IN labels(n) RETURN n }) > 0 RETURN lbl",
+        "OPTIONAL CALL db.labels() YIELD label AS lbl \
+         WHERE EXISTS { MATCH (n) WHERE lbl IN labels(n) } RETURN lbl",
+        "CALL db.labels() YIELD label AS lbl \
+         WHERE EXISTS { MATCH (n) WHERE EXISTS { MATCH (k) WHERE lbl IN labels(k) } } RETURN lbl",
+    ] {
+        parse_and_validate_expression_constraints(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+    }
+
+    // A genuinely undefined variable inside `YIELD ... WHERE EXISTS { ... }` still fails.
+    let error = parse_and_validate_expression_constraints(
+        "CALL db.labels() YIELD label AS lbl WHERE EXISTS { MATCH (n) WHERE ghost = lbl } RETURN lbl",
+    )
+    .expect_err("undefined variable inside YIELD WHERE EXISTS must fail");
+    assert_eq!(error.kind(), ErrorKind::UndefinedVariable);
+    assert!(
+        error.to_string().contains("variable 'ghost' not defined"),
+        "{error}"
+    );
+
+    // Procedure arguments do NOT see same-clause YIELD aliases.
+    let error = parse_and_validate_expression_constraints(
+        "CALL db.index.fulltext.queryNodes('idx', COLLECT { RETURN m }[0]) YIELD node AS m RETURN m",
+    )
+    .expect_err("procedure argument subquery must not see same-clause YIELD alias");
+    assert_eq!(error.kind(), ErrorKind::UndefinedVariable);
+    assert!(
+        error.to_string().contains("variable 'm' not defined"),
+        "{error}"
+    );
+}
+
+/// Procedure `YIELD ... WHERE` and `args` enforce the same expression
+/// constraints as other clauses: static-kind rules, pattern-position
+/// checks, shadowed-yield kind clearing inside subqueries, and
+/// undefined-variable checks on procedure calls nested inside expression
+/// subqueries.
+#[test]
+fn call_procedure_args_and_yield_where_enforce_expression_constraints() {
+    // Shadowing an outer node variable via procedure YIELD inside EXISTS
+    // clears the stale outer node kind before evaluating YIELD WHERE.
+    parse_and_validate_expression_constraints(
+        "MATCH (m) WHERE EXISTS { CALL db.labels() YIELD label AS m WHERE (m) RETURN m } RETURN m",
+    )
+    .expect("yield shadowing an outer node clears the stale node kind");
+
+    // Static-kind and pattern checks run on YIELD WHERE and args.
+    let error = parse_and_validate_expression_constraints(
+        "MATCH (n) CALL db.labels() YIELD label WHERE (n) RETURN label",
+    )
+    .expect_err("single-node pattern predicate in YIELD WHERE must be rejected");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgumentType);
+
+    let error = parse_and_validate_expression_constraints(
+        "MATCH (n) CALL db.index.fulltext.queryNodes('idx', (n)--()) YIELD node RETURN node",
+    )
+    .expect_err("pattern predicate in procedure argument must be rejected");
+    assert_eq!(error.kind(), ErrorKind::UnexpectedSyntax);
+
+    // Procedure calls inside an expression subquery body validate both
+    // args (pre-yield) and WHERE (post-yield) for undefined variables.
+    for query in [
+        "RETURN EXISTS { CALL db.labels() YIELD label WHERE true OR ghost = 1 RETURN label }",
+        "RETURN EXISTS { CALL db.index.fulltext.queryNodes('idx', true OR ghost) YIELD node RETURN node }",
+    ] {
+        let error = parse_and_validate_expression_constraints(query)
+            .expect_err(&format!("{query}: undefined variable must fail"));
+        assert_eq!(error.kind(), ErrorKind::UndefinedVariable);
+        assert!(error.to_string().contains("variable 'ghost' not defined"), "{query}: {error}");
+    }
+
+    // RETURN's ORDER BY evaluates in `ClauseExprPosition::View`, so a nested
+    // EXISTS subquery there sees newly introduced RETURN aliases.
+    parse_and_validate_expression_constraints(
+        "MATCH (n) RETURN n.id AS alias ORDER BY EXISTS { MATCH (m) WHERE m.id = alias }",
+    )
+    .expect("RETURN ORDER BY EXISTS must see RETURN alias");
+}
