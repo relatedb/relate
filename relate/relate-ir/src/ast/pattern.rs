@@ -133,8 +133,9 @@ impl PathPattern {
     /// predicates — allowing `WHERE` folding and orientation reversal while
     /// keeping `nodes`/`rels` and `elements` in sync.
     pub fn has_compact_alternating_elements(&self) -> bool {
-        let f = self.classify_features();
-        !f.path_level_gpm && f.compact_alternating
+        !self.nodes.is_empty()
+            && !self.has_path_level_gpm()
+            && self.classify_features().compact_alternating
     }
 
     /// Rebuild `self.elements` from `self.nodes` and `self.rels` when the
@@ -160,8 +161,11 @@ impl PathPattern {
     /// element sequence), or GPM-only features are present (path mode, path
     /// selector, path-level or element-level predicates).
     pub fn needs_gpm(&self) -> bool {
+        if self.nodes.is_empty() || self.has_path_level_gpm() {
+            return true;
+        }
         let f = self.classify_features();
-        f.path_level_gpm || !f.compact_alternating || f.inline_where
+        !f.compact_alternating || f.inline_where
     }
 
     /// Whether this path carries path-level GPM features (a path mode, a
@@ -171,7 +175,6 @@ impl PathPattern {
     }
 
     fn classify_features(&self) -> PatternFeatures {
-        let path_level_gpm = self.nodes.is_empty() || self.has_path_level_gpm();
         let compact_alternating = self.elements.is_empty()
             || (self.elements.len() == self.nodes.len() + self.rels.len()
                 && self
@@ -190,7 +193,6 @@ impl PathPattern {
         }) || self.nodes.iter().any(|n| n.where_clause.is_some())
             || self.rels.iter().any(|r| r.where_clause.is_some());
         PatternFeatures {
-            path_level_gpm,
             compact_alternating,
             inline_where,
         }
@@ -266,7 +268,6 @@ impl Clause {
 
 #[derive(Clone, Copy)]
 struct PatternFeatures {
-    path_level_gpm: bool,
     compact_alternating: bool,
     inline_where: bool,
 }
