@@ -23,7 +23,7 @@ use crate::ast::collect::{
     stage_chain, union_chain, walk_expr_scoped, NameBinding, NameSet, StagePos,
 };
 use crate::ast::stmt_ref::{extend_value_def_names, StmtRef};
-use crate::ast::tree::{contains_call_matching, walk_expr};
+use crate::ast::tree::{contains_call_matching, walk_expr, SubqueryDescent};
 use crate::call_scope::{arm_seed, ArmBoundary};
 
 mod kind_rules;
@@ -509,12 +509,16 @@ fn validate_callsubquery_clause(
         .and_then(|cit| cit.disjoint.as_ref())
     {
         // The rule's own policy, stated here: the key is read whole —
-        // every child edge, wherever the call hides — and the names are
+        // every child edge outside nested subquery bodies — and the names are
         // the per-call entropy pair (the two samplers whose value
         // differs between two calls in one statement — `randomUUID()`
         // puts every row in its own partition).
         if keys.iter().any(|key| {
-            contains_call_matching(key, |_, _| true, relate_core::is_aggregate_nondeterministic)
+            contains_call_matching(
+                key,
+                relate_core::is_aggregate_nondeterministic,
+                SubqueryDescent::Opaque,
+            )
         }) {
             return Err(EngineError::semantic(
                 ErrorKind::NonDeterministicDisjointBy,

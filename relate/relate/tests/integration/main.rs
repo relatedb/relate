@@ -13,6 +13,7 @@
 mod common;
 
 mod access_mode;
+mod agg_nondeterministic;
 mod aggregate_constant_property;
 mod aggregate_grouping_key_through_scalar_call;
 mod aggregate_in_pattern_comprehension;

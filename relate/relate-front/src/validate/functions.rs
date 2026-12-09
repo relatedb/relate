@@ -18,7 +18,7 @@ use relate_core::{PreviewFeature, PreviewFeatures};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, ExprKind, Statement};
 
-use crate::ast::tree::{contains_call_matching, walk_statement_tree};
+use crate::ast::tree::{contains_call_matching, walk_statement_tree, SubqueryDescent};
 
 /// The preview gate's rejection, byte-identical to
 /// [`relate_core::Error::unknown_function`]'s pinned 42N48 text: the
@@ -360,8 +360,8 @@ pub fn function_passes_name_gate(name: &str, preview: PreviewFeatures) -> bool {
 pub(crate) fn contains_closed_gated_call(expr: &Expr, preview: PreviewFeatures) -> bool {
     contains_call_matching(
         expr,
-        |_, _| true,
         |name| !function_passes_name_gate(name, preview),
+        SubqueryDescent::Opaque,
     )
 }
 

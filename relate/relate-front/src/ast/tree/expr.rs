@@ -317,23 +317,23 @@ pub(crate) fn expr_contains(
 }
 
 /// [`expr_contains`]'s call-shaped specialization: whether `expr`
-/// contains a function call whose name satisfies `name`, through
-/// `enter_child`'s child reach. The two policies are the caller's
-/// parameters — the reach its context admits and the names its rule
-/// rejects — so a consumer states its own policy instead of inheriting
-/// another module's (the aggregation argument rule and the CALL
-/// subquery's `DISJOINT BY` rule are the two riders, each spelling its
-/// reach and names at its site).
+/// contains a function call whose name satisfies `name`, through every
+/// child edge. The two policies are the caller's parameters — whether
+/// nested subquery bodies are entered and the names its rule rejects — so
+/// a consumer states its own policy instead of inheriting another
+/// module's (the aggregation argument rule, the CALL subquery's
+/// `DISJOINT BY` rule and the preview-gate deferral each spell theirs at
+/// their site).
 pub(crate) fn contains_call_matching(
     expr: &Expr,
-    enter_child: impl Fn(&Expr, &Expr) -> bool,
     name: impl Fn(&str) -> bool,
+    descend: SubqueryDescent,
 ) -> bool {
     expr_contains(
         expr,
-        enter_child,
+        |_, _| true,
         |node| matches!(&node.kind, ExprKind::FunctionCall(fc) if fc.name.with_str(&name)),
-        SubqueryDescent::Opaque,
+        descend,
     )
 }
 

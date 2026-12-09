@@ -159,26 +159,17 @@ fn check_agg_args_with(
     )
 }
 
-/// [`check_agg_args_with`] over the module's shared child-descent
-/// vocabulary ([`agg_enter_child`]) — the reach the non-constant-argument
-/// check keeps.
-fn check_agg_args(
-    expr: &Expr,
-    pred: impl Fn(&Expr) -> bool,
-    kind: ErrorKind,
-    msg: &str,
-) -> Result<(), EngineError> {
-    check_agg_args_with(expr, pred, kind, msg, agg_enter_child)
-}
-
 /// Check for non-constant expressions inside aggregation function args.
-/// e.g., count(rand()) should raise NonConstantExpression.
+/// e.g., count(rand()) should raise NonConstantExpression. Walks the full
+/// reach so an aggregate a scalar wrapper hides (`coalesce(count(rand()), 0)`)
+/// is judged too.
 fn check_non_constant_in_aggregation(expr: &Expr) -> Result<(), EngineError> {
-    check_agg_args(
+    check_agg_args_with(
         expr,
         contains_aggregate_nondeterministic_call,
         ErrorKind::NonConstantExpression,
         "non-constant expression used inside aggregation",
+        |_, _| true,
     )
 }
 
@@ -295,11 +286,11 @@ fn check_clause_aggregate_arity(
 }
 
 /// The aggregate-argument nondeterminism probe — this module's
-/// specialization of the shared call-find walk
-/// ([`crate::ast::tree::contains_call_matching`]): the module's child
-/// vocabulary ([`agg_enter_child`]) plus every function call's arguments
-/// (a nondeterministic call hidden in an argument is as rejected as a
-/// bare one — the historical delta), over core's aggregate-argument pair
+/// specialization of the shared find-walk
+/// ([`crate::ast::tree::contains_call_matching`]): the walker's full reach, nested
+/// subquery bodies included (a nondeterministic call hidden under `CASE`, a
+/// list or map literal, a comprehension, a subscript, a map projection or an
+/// `EXISTS { }` body is as rejected as a bare one), over core's aggregate-argument pair
 /// ([`is_aggregate_nondeterministic`](relate_core::is_aggregate_nondeterministic)
 /// — the reference engine's `rand`/`randomUUID` pair, probed live
 /// 2026-12-03: its `count(timestamp())` and `count(uuid())` answer 1, so
@@ -309,10 +300,8 @@ fn check_clause_aggregate_arity(
 fn contains_aggregate_nondeterministic_call(expr: &Expr) -> bool {
     contains_call_matching(
         expr,
-        |parent, child| {
-            matches!(&parent.kind, ExprKind::FunctionCall(_)) || agg_enter_child(parent, child)
-        },
         relate_core::is_aggregate_nondeterministic,
+        SubqueryDescent::Enter,
     )
 }
 
