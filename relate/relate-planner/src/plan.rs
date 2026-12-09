@@ -388,9 +388,11 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
 /// part's stage receives no rows, the first stage's parts; a `NEXT`
 /// stage's part receives the previous stage's rows, and the elision's
 /// and the path rewrite's equivalence arguments are proven for row-free
-/// parts (their modules' docs) — while the MATCH rewrites run on every
-/// part. `facts.has_value_consts` is the VALUE-constant fact the
-/// const-`WITH` elision reads.
+/// parts (their modules' docs) — while the MATCH rewrites and
+/// `elide_passthrough_with_before_return` (ADR-0847: an identity
+/// pass-through `WITH` before a non-`*` `RETURN` is a no-op regardless of
+/// entering rows) run on every part. `facts.has_value_consts` is the
+/// VALUE-constant fact the const-`WITH` elision reads.
 fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dyn PatternStats) {
     // The OPTIONAL MATCH anti-join fusion (REL8-317) runs on the raw part
     // shape, unconditionally — rows entering the part or not — and ahead

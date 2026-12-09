@@ -154,18 +154,6 @@ fn recognize_count_shape(clauses: &[Clause]) -> Option<(CountProbe, &Projection)
     Some((probe, item))
 }
 
-/// LABS-370 (v1): recognize the count-only shape and answer it from the
-/// statistics. The answer lives here; the exactness and seed gate is
-/// [`stats_view_serves`](super::stats_short_circuit::stats_view_serves),
-/// checked once by the short-circuit's owner; the shape decline-ladder
-/// lives in [`recognize_count_shape`] (LABS-425, the round-6 decomposition
-/// of the round-1 F-1-4 finding). The contract is two states plus the
-/// result boundary's error: `Ok(Some)` = answered, `Ok(None)` = decline to
-/// the clause loop's scan, `Err` = the shared result boundary failed. The
-/// seed rows must be exactly one row with no bindings (round 3, F-1-3:
-/// `run_clauses_mode` runs per part with the previous stage's rows — a
-/// NEXT/WHEN/ELSE body seeded with N rows must answer N × population, 0
-/// when N = 0, which the single-population read cannot express).
 /// The canonical `NodePattern -> CountProbe` mapping for a single unfiltered
 /// node (either a single plain label or all live nodes).
 pub(super) fn single_node_count_probe(node: &relate_ir::NodePattern) -> Option<CountProbe> {
@@ -184,6 +172,18 @@ pub(super) fn exact_stats_count(graph: &ExecGraph<'_>, probe: CountProbe) -> Opt
         .windowed_stats_count(|| graph.sees_exact_base_stats(), probe)
 }
 
+/// LABS-370 (v1): recognize the count-only shape and answer it from the
+/// statistics. The answer lives here; the exactness and seed gate is
+/// [`stats_view_serves`](super::stats_short_circuit::stats_view_serves),
+/// checked once by the short-circuit's owner; the shape decline-ladder
+/// lives in [`recognize_count_shape`] (LABS-425, the round-6 decomposition
+/// of the round-1 F-1-4 finding). The contract is two states plus the
+/// result boundary's error: `Ok(Some)` = answered, `Ok(None)` = decline to
+/// the clause loop's scan, `Err` = the shared result boundary failed. The
+/// seed rows must be exactly one row with no bindings (round 3, F-1-3:
+/// `run_clauses_mode` runs per part with the previous stage's rows — a
+/// NEXT/WHEN/ELSE body seeded with N rows must answer N × population, 0
+/// when N = 0, which the single-population read cannot express).
 pub(super) fn count_only_stats_result(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],

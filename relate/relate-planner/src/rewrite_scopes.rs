@@ -87,12 +87,18 @@ pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
     }
 }
 
-fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
-    let (has_where, has_wildcard, names) = passthrough_with_projection(clause)?;
-    has_where.then_some((has_wildcard, names))
+struct PassthroughWith {
+    has_where: bool,
+    has_wildcard: bool,
+    names: HashSet<String>,
 }
 
-fn passthrough_with_projection(clause: &Clause) -> Option<(bool, bool, HashSet<String>)> {
+fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
+    let p = passthrough_with_projection(clause)?;
+    p.has_where.then_some((p.has_wildcard, p.names))
+}
+
+fn passthrough_with_projection(clause: &Clause) -> Option<PassthroughWith> {
     let Clause::With {
         distinct: false,
         group_by: None,
@@ -127,7 +133,11 @@ fn passthrough_with_projection(clause: &Clause) -> Option<(bool, bool, HashSet<S
             _ => return None,
         }
     }
-    Some((where_clause.is_some(), has_wildcard, names))
+    Some(PassthroughWith {
+        has_where: where_clause.is_some(),
+        has_wildcard,
+        names,
+    })
 }
 
 /// Elide a pure identity pass-through `WITH` clause (`WITH a, b` / `WITH *`
@@ -135,9 +145,9 @@ fn passthrough_with_projection(clause: &Clause) -> Option<(bool, bool, HashSet<S
 /// aggregation) sitting directly between a `MATCH` and a non-`*` `RETURN`.
 ///
 /// Removing such a `WITH` preserves row count, row order, and every variable
-/// binding read by `RETURN`, while letting downstream `MATCH` + `RETURN`
-/// aggregate folds see the `MATCH` directly instead of streaming through an
-/// intermediate projection stage.
+/// binding read by `RETURN` regardless of entering rows, while letting
+/// downstream `MATCH` + `RETURN` aggregate folds see the `MATCH` directly
+/// instead of streaming through an intermediate projection stage (ADR-0847).
 pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
     let len = clauses.len();
     if len < 3 {
@@ -154,7 +164,7 @@ pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
     }
     if !matches!(
         passthrough_with_projection(&clauses[len - 2]),
-        Some((false, _, _))
+        Some(p) if !p.has_where
     ) {
         return;
     }

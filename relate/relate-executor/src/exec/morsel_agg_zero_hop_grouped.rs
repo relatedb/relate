@@ -277,29 +277,6 @@ impl WorkerScratch {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn select_surviving(
-    ctx: ExecCtx<'_>,
-    batch: &[NodeId],
-    np: &NodePattern,
-    var_name: Option<&str>,
-    entering: &Row,
-    conjuncts: &[Expr],
-    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
-    scratch: &mut WorkerScratch,
-) -> Result<usize> {
-    select_surviving_nodes(
-        ctx,
-        batch,
-        np,
-        var_name,
-        entering,
-        conjuncts,
-        compiled_filter,
-        &mut scratch.surviving,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 fn slot_for_row<'t>(
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
@@ -365,7 +342,7 @@ fn eval_grouped_batch(
     scratch: &mut WorkerScratch,
     table: &mut PartialTable,
 ) -> Result<ControlFlow<()>> {
-    let n = select_surviving(
+    let n = select_surviving_nodes(
         ctx,
         batch,
         np,
@@ -373,7 +350,7 @@ fn eval_grouped_batch(
         entering,
         conjuncts,
         compiled_filter,
-        scratch,
+        &mut scratch.surviving,
     )?;
     if n == 0 {
         return Ok(ControlFlow::Continue(()));

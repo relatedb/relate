@@ -1,10 +1,9 @@
-//! 0-hop 2-node Cartesian pure-count extension of the composable `morsel_agg`
-//! operator (ADR-0730).
+//! 0-hop 2-node Cartesian pure-count fold (ADR-0847).
 //!
-//! This is not a separate executor rung in `match_folds.rs`: it extends
-//! `morsel_agg`'s existing 0-hop aggregate path using the same `NodeBytecode`
-//! (`PreparedNodeFilter`, ADR-0720) batch filter and MVCC-exact `CountProbe`
-//! (`count_stats.rs`) primitives.
+//! Lives inside `morsel_agg`'s 0-hop aggregate path rather than adding a new
+//! `match_folds.rs` rung, and composes the existing `NodeBytecode`
+//! (`PreparedNodeFilter`, ADR-0720) batch filter, MVCC-exact `CountProbe`
+//! (`count_stats.rs`), and ADR-0463 workspace memory charging primitives.
 //!
 //! Answers `MATCH (a ...), (b ...) [WHERE <pred_a> AND <pred_b> [AND a <> b | a = b]] RETURN count(*)`
 //! (and `count(a)` / `count(b)`) in `O(|A| + |B|)` — or `O(1)` when both sides
