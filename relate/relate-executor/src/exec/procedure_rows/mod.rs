@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::{Error, Result, Value};
 
+use crate::exec::default_lookup::is_default_lookup_index;
 use crate::graph::Procedure;
 use crate::overlay::ExecGraph;
 use crate::procedure_registry::ProcSignature;
@@ -105,8 +106,9 @@ pub(crate) fn builtin_procedure_rows(
     }
     // A void procedure — the signature declares no return columns
     // (`tx.setMetaData`, `db.createLabel`, `db.awaitIndexes`) — is a unit
-    // operation with no rows.
-    if signature.is_void() {
+    // operation with no rows, unless its row declares a producer for the
+    // call's own contract errors (`db.awaitIndex`).
+    if signature.is_void() && signature.rows.is_none() {
         return Ok(Vec::new());
     }
     // The registry row owns which producer answers it, so a row-declaring
@@ -130,9 +132,9 @@ impl crate::procedure_registry::RowProducer {
         principal: Option<&str>,
         args: &BTreeMap<String, Value>,
     ) -> Result<Vec<BTreeMap<String, Value>>> {
-        // Every producer but `db.stats.retrieve` and `apoc.meta.schema` is
-        // infallible; those arms end in `?` (the section contract, the
-        // catalog read), so the match yields the rows and the single
+        // Every producer but `db.stats.retrieve`, `db.awaitIndex` and
+        // `apoc.meta.schema` is infallible; those arms end in `?` (the
+        // section contract, the index-name check, the catalog read), so the match yields the rows and the single
         // trailing `Ok` wraps them. A per-arm `Ok` would hide which arms
         // are the fallible ones.
         let rows = match self {
@@ -141,6 +143,7 @@ impl crate::procedure_registry::RowProducer {
             Self::DbmsComponents => dbms::dbms_components_rows(),
             Self::DbPing => ping_rows(),
             Self::DbCheckpoint => checkpoint_rows(),
+            Self::DbAwaitIndex => await_index_rows(graph, args)?,
             Self::DbLabels => label_rows(graph),
             Self::DbRelationshipTypes => relationship_type_rows(graph),
             Self::DbPropertyKeys => property_key_rows(graph),
@@ -163,6 +166,30 @@ impl crate::procedure_registry::RowProducer {
             Self::ApocMetaSchema => apoc_meta_schema_rows(graph)?,
         };
         Ok(rows)
+    }
+}
+
+/// `db.awaitIndex(indexName, timeOutSeconds)`: indexes build synchronously
+/// with the statement that creates them, so every index that exists is
+/// already online and the wait returns at once with no rows. A name no index
+/// carries (the stored catalog rows and the synthesized default lookup
+/// indexes `SHOW INDEXES` lists) is refused with the same `NoSuchIndex`
+/// class `DROP INDEX` raises, never answered as a silent success.
+fn await_index_rows(
+    graph: &ExecGraph<'_>,
+    args: &BTreeMap<String, Value>,
+) -> Result<Vec<BTreeMap<String, Value>>> {
+    let name = args
+        .get("indexName")
+        .expect("db.awaitIndex binds its required indexName before its rows")
+        .as_string()
+        .ok_or_else(|| Error::ty("db.awaitIndex requires a STRING indexName"))?;
+    // A by-name catalog probe plus the default-name check: no schema capture
+    // per driving row.
+    if graph.named_index(name).is_some() || is_default_lookup_index(name) {
+        Ok(Vec::new())
+    } else {
+        Err(Error::semantic(crate::exec::ddl::no_such_index_text(name)))
     }
 }
 

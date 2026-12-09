@@ -119,8 +119,13 @@ pub(crate) enum CallResolution<'a> {
     /// [`CallResolution::Compose`] like every row-producing call.
     Ontology { write: OntologyWrite },
     /// A void call: its per-row binding — the arguments are still bound and
-    /// type-checked, no rows are produced.
-    Void { binding: resolve::CallBinding<'a> },
+    /// type-checked, no rows are produced. `check` is the built-in's
+    /// producer row when it declares one (`db.awaitIndex`): run per row for
+    /// its contract errors.
+    Void {
+        binding: resolve::CallBinding<'a>,
+        check: Option<&'static ProcSignature>,
+    },
     /// A row-producing call's composition source — streamed into a folding
     /// consumer (ADR-0555) or materialized with the ADR-0463 charge.
     Compose(ComposeSource<'a>),
@@ -259,13 +264,11 @@ pub(crate) fn exec_call_clause<'a>(
             exec_ontology_write_call(ctx, rows, call, write)?,
             Vec::new(),
         ),
-        CallResolution::Void { binding } => {
+        CallResolution::Void { binding, check } => {
             // The void-procedure policy's one spelling: an OPTIONAL call
             // with no return columns over no input rows pads one unit row
             // — its own row, carried as data.
-            let pad = pad_or_each(&rows, call.optional, |row| {
-                binding.bind_row(row).map(|_| ())
-            })?;
+            let pad = pad_or_each(&rows, call.optional, |row| binding.run_void_row(row, check))?;
             ((rows, pad), Vec::new())
         }
         CallResolution::Compose(source) => {

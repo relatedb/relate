@@ -38,6 +38,7 @@ pub(crate) enum RowProducer {
     DbmsComponents,
     DbPing,
     DbCheckpoint,
+    DbAwaitIndex,
     DbLabels,
     DbRelationshipTypes,
     DbPropertyKeys,
@@ -90,6 +91,9 @@ pub struct ProcSignature {
     /// row-declaring signature answers through exactly one of the three —
     /// a producer arm here, a diverted call path, or the front-end
     /// rewrite that lowers it away before the executor ever sees it.
+    /// A void signature carries a producer only for the call's own contract
+    /// errors (`db.awaitIndex` refuses an unknown index name); its rows are
+    /// empty by construction.
     pub(crate) rows: Option<RowProducer>,
     /// True when a `CALL` mutates the graph or catalog (ADR-0116 §4) — the
     /// write classification `relate`'s namespace rules read, so there is

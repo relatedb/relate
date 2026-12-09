@@ -437,7 +437,7 @@ pub(crate) fn exec_drop_index(
         } else {
             // The error text is built only on this miss path.
             Err(Error::semantic(match target {
-                DropIndexTarget::Name(name) => format!("NoSuchIndex: `{name}`"),
+                DropIndexTarget::Name(name) => no_such_index_text(name),
                 DropIndexTarget::Schema { label, property } => {
                     format!("NoSuchIndex: (:{label} {{{property}}})")
                 }
@@ -485,6 +485,12 @@ pub(crate) fn create_constraint_core(
         }
     }
     Ok(())
+}
+
+/// The `NoSuchIndex` class text for an index named `name` — the one
+/// spelling `DROP INDEX` and `db.awaitIndex` share.
+pub(crate) fn no_such_index_text(name: &str) -> String {
+    format!("NoSuchIndex: `{name}`")
 }
 
 pub(crate) fn exec_drop_constraint(

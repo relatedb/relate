@@ -165,8 +165,8 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // `db.awaitIndex` alongside the current plural
     // `db.awaitIndexes` (see the worked "Combining all
     // commands" example table, which lists both as distinct real
-    // procedures) -- kept here purely as a catalog entry, like every other
-    // `SHOW PROCEDURES`-only name in this list.
+    // procedures). Indexes build synchronously, so the wait is already
+    // satisfied; the producer only refuses a name no index carries.
     ProcSignature::read("db.awaitIndex")
         .works_on_system()
         .described("Wait for an index to come online (for example: CALL db.awaitIndex(\"MyIndex\", 300)).")
@@ -174,7 +174,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             ProcArgMeta::described("indexName", "The name of the index to await.", "STRING"),
             AWAIT_INDEX_TIMEOUT,
         ])
-        .executable(false),
+        .rows(RowProducer::DbAwaitIndex),
     ProcSignature::read("db.awaitIndexes")
         .works_on_system()
         .described("Wait for all indexes to come online (for example: CALL db.awaitIndexes(300)).")

@@ -459,6 +459,19 @@ AccessMode refusal). A read-only or follower handle refuses it with
 without checkpointing. The statement is exercised by
 `relate/relate/tests/integration/db_checkpoint_procedure.rs`.
 
+### `db.awaitIndex` procedure (ADR-0497, ADR-0557)
+
+`CALL db.awaitIndex(indexName :: STRING, timeOutSeconds = 300 :: INTEGER)` is
+the Neo4j-compatible wait for an index to come online. Indexes build
+synchronously with the statement that creates them, so every index
+`SHOW INDEXES` lists (a stored index, or one of the two synthesized default
+lookup indexes) is already online and the call returns at once with no
+columns. A name no index carries fails with `NoSuchIndex: \`<name>\``, the
+class `DROP INDEX` raises. `timeOutSeconds` is accepted and has no effect.
+`db.awaitIndexes([timeOutSeconds])` is the same wait over every index and
+never fails. The call is exercised by
+`relate/relate/tests/integration/db_await_index_procedure.rs`.
+
 ### Ontology procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0364, ADR-0378, ADR-0667, ADR-0744)
 
 `db.ontology.set`, `db.ontology.get`, `db.ontology.drop` and

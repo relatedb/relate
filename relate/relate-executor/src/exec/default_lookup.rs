@@ -87,6 +87,14 @@ pub(crate) fn effective_index_rules(captured: &CapturedSchema) -> Vec<EffectiveI
     defaults.chain(stored).collect()
 }
 
+/// Whether `name` is one of the two synthesized default lookup indexes —
+/// the by-name probe that needs no schema capture.
+pub(crate) fn is_default_lookup_index(name: &str) -> bool {
+    DEFAULT_LOOKUP_INDEXES
+        .iter()
+        .any(|(default, _)| *default == name)
+}
+
 /// Find an effective index rule by name (stored catalog row or synthesized
 /// default lookup index) within an already-derived [`effective_index_rules`]
 /// slice.

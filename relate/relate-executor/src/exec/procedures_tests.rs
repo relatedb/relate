@@ -181,7 +181,7 @@ mod producer_table_pin {
 /// rows-present spelling (`visible_keys`) is unchanged historical
 /// behavior, pinned beside it.
 mod concluding_procedure_columns {
-    use crate::exec::test_support::{exec_autocommit, exec_cypher_on};
+    use crate::exec::test_support::{exec_autocommit, exec_cypher_on, try_exec_cypher_on};
     use crate::graph::{Graph, Procedure};
     use crate::ExecGraph;
     use relate_core::Value;
@@ -348,5 +348,58 @@ mod concluding_procedure_columns {
                 vec![Value::String("B".into())]
             ]
         );
+    }
+
+    /// `db.awaitIndex` is listed by `SHOW PROCEDURES`, so it is callable:
+    /// an index that exists is already online (indexes build with the
+    /// statement that creates them), so the wait returns at once with no
+    /// columns — for a stored index and for a synthesized default lookup
+    /// index alike, with the timeout argument bound or defaulted.
+    #[test]
+    fn await_index_returns_at_once_for_every_index_show_indexes_lists() {
+        let graph = Graph::default();
+        exec_autocommit(
+            &graph,
+            "CREATE INDEX person_name FOR (n:Person) ON (n.name)",
+        )
+        .expect("the fixture's index is created");
+        let view = ExecGraph::read(&graph);
+        for call in [
+            "CALL db.awaitIndex('person_name')",
+            "CALL db.awaitIndex('person_name', 5)",
+            "CALL db.awaitIndex('index_460996c0')",
+        ] {
+            let result = try_exec_cypher_on(&view, call)
+                .unwrap_or_else(|error| panic!("{call} must run: {error}"));
+            assert!(result.columns.is_empty(), "{call}");
+            assert!(result.rows.is_empty(), "{call}");
+        }
+    }
+
+    /// A name no index carries is the `NoSuchIndex` class `DROP INDEX`
+    /// raises — not `ProcedureNotFound` (the procedure exists) and not a
+    /// silent success.
+    #[test]
+    fn await_index_refuses_a_name_no_index_carries() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let Err(error) = try_exec_cypher_on(&view, "CALL db.awaitIndex('no_such_index')") else {
+            panic!("an unknown index name is refused");
+        };
+        let text = error.to_string();
+        assert!(text.contains("NoSuchIndex"), "{text}");
+        assert!(!text.contains("ProcedureNotFound"), "{text}");
+    }
+
+    /// The listing and the dispatch agree: both `await` procedures the
+    /// catalogue lists resolve to an executable row.
+    #[test]
+    fn every_listed_await_procedure_is_executable() {
+        for name in ["db.awaitIndex", "db.awaitIndexes"] {
+            let signature = crate::procedure_registry::builtin_procedure_signature(name)
+                .unwrap_or_else(|| panic!("{name} is a catalogue row"));
+            assert!(signature.is_void(), "{name}");
+            assert!(signature.executable, "{name} is listed but not callable");
+        }
     }
 }

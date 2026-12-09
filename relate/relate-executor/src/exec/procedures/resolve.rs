@@ -127,6 +127,21 @@ impl<'a> CallBinding<'a> {
         }
         Ok(call_args)
     }
+
+    /// A void call's per-row work: [`Self::bind_row`], then the producer a
+    /// void built-in row declares (`db.awaitIndex`), run for its contract
+    /// errors only — its rows are empty by construction.
+    pub(crate) fn run_void_row(
+        &self,
+        row: &Row,
+        check: Option<&'static ProcSignature>,
+    ) -> Result<()> {
+        let args = self.bind_row(row)?;
+        if let Some(signature) = check {
+            builtin_procedure_rows(self.ctx.graph, signature, self.ctx.principal, &args)?;
+        }
+        Ok(())
+    }
 }
 
 /// The registry path's one resolution: the contract-checked shape a
@@ -208,7 +223,10 @@ pub(crate) fn resolve_registry<'a>(
         }
     }
     if void {
-        return Ok(super::CallResolution::Void { binding });
+        return Ok(super::CallResolution::Void {
+            binding,
+            check: builtin.filter(|signature| signature.rows.is_some()),
+        });
     }
     // The row source, on the live path alone: a registered procedure's
     // stored rows (moved out of the binding's metadata — the registry's
