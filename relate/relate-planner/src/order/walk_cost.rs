@@ -329,35 +329,29 @@ struct WorkHops {
     end_bound: bool,
 }
 
-#[derive(Clone, Copy)]
-enum WalkMode {
-    Output,
-    Work(WorkHops),
-}
-
-/// Single hop-scaling core shared by [`walk_cost`] (final output cardinality)
-/// and [`walk_work`] (cumulative intermediate work for orientation choice).
+/// Single hop-scaling core shared by [`walk_cost`] (final output cardinality,
+/// `work == None`) and [`walk_work`] (cumulative intermediate work for
+/// orientation choice, `work == Some(_)`).
 fn walk_hops<'a>(
     rows: u128,
     hops: impl Iterator<Item = Hop<'a>>,
-    mode: WalkMode,
+    work: Option<WorkHops>,
     stats: &dyn PatternStats,
 ) -> (u128, u128) {
     let mut output = rows;
-    let mut work = rows;
+    let mut total_work = rows;
     let mut prev: Option<(&RelPattern, TraversalDir)> = None;
     for (idx, hop) in hops.enumerate() {
         // When the final endpoint of a multi-hop walk is already bound, the
         // closing hop is an `ExpandInto` probe against that bound node, not an
         // unconstrained fanout: charge the rows entering the probe and stop.
-        if matches!(mode, WalkMode::Work(WorkHops { hop_count, end_bound: true }) if idx + 1 == hop_count)
-        {
-            work = work.saturating_add(output);
+        if matches!(work, Some(WorkHops { hop_count, end_bound: true }) if idx + 1 == hop_count) {
+            total_work = total_work.saturating_add(output);
             break;
         }
         if hop.rel.var_length {
             output = step_var_length(output, hop, stats);
-            work = work.saturating_add(output);
+            total_work = total_work.saturating_add(output);
             prev = None;
             continue;
         }
@@ -380,17 +374,14 @@ fn walk_hops<'a>(
                 scale_degree(output, hop, stats, HopRows::Paths)
             } else {
                 priced_degree(output, hop, stats, HopRows::Seeds)
-                    .or_else(|| match mode {
-                        WalkMode::Work { .. } => unlabeled_seed_rel_span(output, hop, stats),
-                        WalkMode::Output => None,
-                    })
+                    .or_else(|| work.and_then(|_| unlabeled_seed_rel_span(output, hop, stats)))
                     .unwrap_or(output)
             }
         });
-        work = work.saturating_add(output);
+        total_work = total_work.saturating_add(output);
         prev = Some((hop.rel, cur_dir));
     }
-    (output, work)
+    (output, total_work)
 }
 
 enum EstimateWalk {
@@ -418,7 +409,7 @@ fn walk_work<'a>(
         EstimateWalk::Rank(rows) => rows,
         EstimateWalk::Scaled { rows, floor } => {
             let scaled = rows.saturating_mul(WORK_SCALE);
-            walk_hops(scaled, hops, WalkMode::Work(work), stats)
+            walk_hops(scaled, hops, Some(work), stats)
                 .1
                 .max(floor.saturating_mul(WORK_SCALE))
         }
@@ -446,9 +437,7 @@ pub fn walk_cost<'a>(
 ) -> u128 {
     match decompose_estimate(estimate) {
         EstimateWalk::Rank(rows) => rows,
-        EstimateWalk::Scaled { rows, floor } => {
-            walk_hops(rows, hops, WalkMode::Output, stats).0.max(floor)
-        }
+        EstimateWalk::Scaled { rows, floor } => walk_hops(rows, hops, None, stats).0.max(floor),
     }
 }
 
@@ -478,17 +467,17 @@ fn walk_uncertainty<'a>(
     OrderedF64(peak)
 }
 
-/// Price one walk's work, walked output, and peak uncertainty under `mode`.
+/// Price one walk's work, walked output, and peak uncertainty.
 fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     estimate: Estimate,
     hops: impl Fn() -> I,
-    mode: WalkMode,
+    work_spec: Option<WorkHops>,
     stats: &dyn PatternStats,
 ) -> WalkCost {
     let walked = walk_cost(estimate, hops(), stats);
-    let work = match mode {
-        WalkMode::Output => walked,
-        WalkMode::Work(work) => walk_work(estimate, hops(), work, stats),
+    let work = match work_spec {
+        None => walked,
+        Some(spec) => walk_work(estimate, hops(), spec, stats),
     };
     WalkCost {
         work,
@@ -504,7 +493,7 @@ pub(super) fn score_output_walk<'a, I: Iterator<Item = Hop<'a>>>(
     hops: impl Fn() -> I,
     stats: &dyn PatternStats,
 ) -> WalkCost {
-    score_hops(estimate, hops, WalkMode::Output, stats)
+    score_hops(estimate, hops, None, stats)
 }
 
 /// Price a multi-hop compact chain (`hops.len() >= 2`) under cumulative work
@@ -519,7 +508,7 @@ pub(super) fn score_multi_hop_work<'a, I: ExactSizeIterator<Item = Hop<'a>>>(
     score_hops(
         estimate,
         hops,
-        WalkMode::Work(WorkHops {
+        Some(WorkHops {
             hop_count,
             end_bound,
         }),
