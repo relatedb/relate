@@ -142,13 +142,12 @@ fn passthrough_with_projection(clause: &Clause) -> Option<PassthroughWith> {
 
 /// Elide a pure identity pass-through `WITH` clause (`WITH a, b` / `WITH *`
 /// with no `WHERE`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, renaming, or
-/// aggregation) sitting directly between a `MATCH` and an aggregating non-`*`
-/// `RETURN`.
+/// aggregation) sitting directly between a `MATCH` and a non-`*` `RETURN`.
 ///
 /// Removing such a `WITH` preserves row count, row order, and every variable
 /// binding read by `RETURN` regardless of entering rows, while letting
-/// downstream `MATCH` + `RETURN` aggregate folds see the `MATCH` directly
-/// instead of streaming through an intermediate projection stage (ADR-0847).
+/// downstream `MATCH` + `RETURN` folds see the `MATCH` directly instead of
+/// streaming through an intermediate projection stage (ADR-0847).
 pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
     let len = clauses.len();
     if len < 3 {
@@ -160,11 +159,7 @@ pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
     else {
         return;
     };
-    if ret_items.iter().any(|item| matches!(item.expr, Expr::Star))
-        || !ret_items
-            .iter()
-            .any(|item| relate_ir::is_agg_expr(&item.expr))
-    {
+    if ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
         return;
     }
     if !matches!(
@@ -497,10 +492,10 @@ mod tests {
             "expected b.name = 'Alice' pushed across WITH and folded into node b"
         );
         assert!(match_where.is_none());
-        let Clause::With { where_clause, .. } = &clauses[1] else {
-            panic!("expected WITH");
-        };
-        assert!(where_clause.is_none());
+        // After pushing `WHERE` into `MATCH`, the now-empty passthrough `WITH`
+        // directly before `RETURN a` is elided (ADR-0847).
+        assert_eq!(clauses.len(), 2);
+        assert!(matches!(clauses[1], Clause::Return { .. }));
     }
 
     #[test]
@@ -508,17 +503,17 @@ mod tests {
         let clauses = plan_clauses(
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WITH * WHERE b.name = 'Alice' RETURN a",
         );
-        let Clause::With { where_clause, .. } = &clauses[1] else {
-            panic!("expected WITH");
-        };
-        assert!(where_clause.is_none());
+        assert_eq!(clauses.len(), 2);
+        assert!(matches!(clauses[0], Clause::Match { .. }));
+        assert!(matches!(clauses[1], Clause::Return { .. }));
     }
 
     #[test]
-    fn elides_passthrough_with_before_aggregating_return() {
+    fn elides_passthrough_with_before_return() {
         for cypher in [
             "MATCH (a:Person), (b:Person) WHERE a <> b WITH a, b RETURN count(*) AS pairs",
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WITH * WHERE b.name = 'Alice' RETURN count(*)",
+            "MATCH (a:Person), (b:Person) WITH a RETURN a",
         ] {
             let clauses = plan_clauses(cypher);
             assert_eq!(clauses.len(), 2, "WITH must be elided in: {cypher}");
@@ -530,7 +525,6 @@ mod tests {
     #[test]
     fn does_not_elide_with_before_return_star_or_renaming() {
         for cypher in [
-            "MATCH (a:Person), (b:Person) WITH a RETURN a",
             "MATCH (a:Person), (b:Person) WITH a RETURN *",
             "MATCH (a:Person), (b:Person) WITH a AS x RETURN count(x)",
             "MATCH (a:Person), (b:Person) WITH DISTINCT a, b RETURN count(*)",

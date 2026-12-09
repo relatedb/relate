@@ -363,12 +363,17 @@ pub(crate) fn written(matched: &str, rest: &str) -> String {
 }
 
 /// The statement differential's pair: the statement as written (matched
-/// plus what follows it) and its held twin — a `WITH *` barrier between
-/// the match and the aggregation defeating the fold, so the general path
-/// answers. Derived from [`written`]; a barrier elsewhere (between two
-/// `MATCH` clauses) is a different shape and stays with its suite.
+/// plus what follows it) and its held twin — a non-passthrough `WITH`
+/// barrier (`WITH *, 1 AS __held_barrier`) between the match and the
+/// aggregation defeating both pass-through `WITH` elision (ADR-0847) and
+/// the fold, so the general path answers. Derived from [`written`]; a
+/// barrier elsewhere (between two `MATCH` clauses) is a different shape
+/// and stays with its suite.
 pub(crate) fn written_and_held(matched: &str, rest: &str) -> (String, String) {
-    (written(matched, rest), format!("{matched} WITH * {rest}"))
+    (
+        written(matched, rest),
+        format!("{matched} WITH *, 1 AS __held_barrier {rest}"),
+    )
 }
 
 /// A graph with the pattern engine forced to the per-row walker

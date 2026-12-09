@@ -25,7 +25,9 @@ const STATEMENT: &str = "MATCH (p:P) WITH p MATCH (p)-[:R]->(q:Q) RETURN p, q";
 
 /// The driving clause alone: its own per-row interning (the projection
 /// of each `:P` row), the baseline the second `MATCH` is measured against.
-const DRIVER_ONLY: &str = "MATCH (p:P) WITH p RETURN p";
+/// The alias keeps the `WITH` projection stage from being elided as a pure
+/// identity passthrough before `RETURN` (ADR-0847).
+const DRIVER_ONLY: &str = "MATCH (p:P) WITH p AS p2 RETURN p2";
 
 /// Schemas interned while answering `cypher` over `people` driving rows,
 /// and the number of answer rows.

@@ -3,13 +3,15 @@
 use std::collections::HashSet;
 
 use relate_core::{NodeId, RelId, Result, Value};
-use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr};
+use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, Projection};
 use relate_names::{NamedToken, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
 use crate::overlay::{ExecGraph, RetainedTotal};
+use crate::row::Row;
 
+use super::agg_fold::{project_ranked_row, Rank};
 use super::kernels::matcher::Chain;
 
 #[derive(Clone, Copy, Debug)]
@@ -624,6 +626,38 @@ fn offer_extreme(
         if let Some(v) = best.as_ref() {
             retained.add_owned(graph, v)?;
         }
+    }
+    Ok(())
+}
+
+/// Finish one group's accumulators and project them beside `key_vals` into a
+/// single output [`Row`].
+pub(super) fn finish_accum_row(
+    items: &[Projection],
+    ranks: &[Rank],
+    key_vals: &[Value],
+    accs: Vec<AggAccum>,
+) -> Result<Row> {
+    let vals: Vec<Value> = accs
+        .into_iter()
+        .map(AggAccum::finish)
+        .collect::<Result<_>>()?;
+    Ok(project_ranked_row(items, ranks, key_vals, |a| {
+        vals[a].clone()
+    }))
+}
+
+/// Finish each `(key_vals, accs)` group into `out` via [`finish_accum_row`].
+pub(super) fn push_finished_group_rows(
+    items: &[Projection],
+    ranks: &[Rank],
+    groups: impl IntoIterator<Item = (Vec<Value>, Vec<AggAccum>)>,
+    out: &mut Vec<Row>,
+) -> Result<()> {
+    let iter = groups.into_iter();
+    out.reserve(iter.size_hint().0);
+    for (key_vals, accs) in iter {
+        out.push(finish_accum_row(items, ranks, &key_vals, accs)?);
     }
     Ok(())
 }

@@ -17,9 +17,11 @@ use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 
-use super::agg_fold::{project_ranked_row, Rank};
+use super::agg_fold::Rank;
 use super::morsel_agg::sync_group_charge;
-use super::morsel_agg_types::{AggAccum, AggSpec, KeySpec};
+use super::morsel_agg_types::{
+    finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
+};
 
 /// Total boxed `DistinctAcc` heap bytes allocated per new group across all
 /// aggregate specs.
@@ -115,11 +117,7 @@ pub(super) fn finish_single_node(
     if !needs_post_merge {
         rows.reserve(node_order.len());
         for_each_single_node_group(graph, key_specs, &node_order, groups, |key_vals, accs| {
-            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-            let vals = finished?;
-            rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
-                vals[a].clone()
-            }));
+            rows.push(finish_accum_row(output_items, ranks, &key_vals, accs)?);
             Ok(())
         })?;
     } else {
@@ -151,14 +149,7 @@ pub(super) fn finish_single_node(
             sync_group_charge(retained, group_charge)?;
             Ok(())
         })?;
-        rows.reserve(merged.len());
-        for (key_vals, accs) in merged.into_values() {
-            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-            let vals = finished?;
-            rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
-                vals[a].clone()
-            }));
-        }
+        push_finished_group_rows(output_items, ranks, merged.into_values(), rows)?;
     }
     Ok(())
 }

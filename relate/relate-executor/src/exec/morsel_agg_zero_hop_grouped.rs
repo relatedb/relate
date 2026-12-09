@@ -28,9 +28,9 @@ use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 
-use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
+use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
-use super::morsel_agg_types::AggAccum;
+use super::morsel_agg_types::{push_finished_group_rows, AggAccum};
 use super::morsel_zero_hop_kit::{ParallelZeroHop, ZeroHopFilter, ZeroHopMatch};
 use super::parallel::{self, BatchSource};
 
@@ -148,6 +148,38 @@ fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<
 enum TableStorage {
     Ungrouped(Vec<AggAccum>),
     Grouped(IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
+}
+
+enum TableGroups {
+    Ungrouped(std::option::IntoIter<(Vec<Value>, Vec<AggAccum>)>),
+    Grouped(indexmap::map::IntoValues<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
+}
+
+impl Iterator for TableGroups {
+    type Item = (Vec<Value>, Vec<AggAccum>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Ungrouped(it) => it.next(),
+            Self::Grouped(it) => it.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Ungrouped(it) => it.size_hint(),
+            Self::Grouped(it) => it.size_hint(),
+        }
+    }
+}
+
+impl TableStorage {
+    fn into_group_rows(self) -> TableGroups {
+        match self {
+            Self::Ungrouped(accs) => TableGroups::Ungrouped(Some((Vec::new(), accs)).into_iter()),
+            Self::Grouped(groups) => TableGroups::Grouped(groups.into_values()),
+        }
+    }
 }
 
 struct PartialTable {
@@ -405,20 +437,13 @@ fn finish_grouped_table(
     table: PartialTable,
     ranks: &[Rank],
 ) -> Result<FoldedReturn> {
-    let groups: Vec<(Vec<Value>, Vec<AggAccum>)> = match table.storage {
-        TableStorage::Ungrouped(accs) => vec![(Vec::new(), accs)],
-        TableStorage::Grouped(groups) => groups.into_values().collect(),
-    };
-    let mut out = Vec::with_capacity(groups.len());
-    for (key_vals, accs) in groups {
-        let vals: Vec<Value> = accs
-            .into_iter()
-            .map(AggAccum::finish)
-            .collect::<Result<_>>()?;
-        out.push(project_ranked_row(output.items, ranks, &key_vals, |a| {
-            vals[a].clone()
-        }));
-    }
+    let mut out = Vec::new();
+    push_finished_group_rows(
+        output.items,
+        ranks,
+        table.storage.into_group_rows(),
+        &mut out,
+    )?;
     #[cfg(test)]
     super::kernels::kernel_engaged();
     finish_folded_rows(graph, output, out)

@@ -33,7 +33,9 @@ use super::match_folds::FoldCtx;
 use super::morsel_agg_single_node::{
     boxed_distinct_seat_bytes, finish_single_node, land_single_node,
 };
-use super::morsel_agg_types::{classify_agg, classify_key, AggAccum, AggSpec, KeySpec};
+use super::morsel_agg_types::{
+    classify_agg, classify_key, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
+};
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
@@ -857,14 +859,8 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             rows
         }
         SinkStorage::General { groups } => {
-            let mut rows = Vec::with_capacity(groups.len());
-            for (key_vals, accs) in groups.into_values() {
-                let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-                let vals = finished?;
-                rows.push(project_ranked_row(output.items, &ranks, &key_vals, |a| {
-                    vals[a].clone()
-                }));
-            }
+            let mut rows = Vec::new();
+            push_finished_group_rows(output.items, &ranks, groups.into_values(), &mut rows)?;
             rows
         }
     };

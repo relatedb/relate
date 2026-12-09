@@ -114,13 +114,9 @@ fn an_empty_match_still_yields_the_keyless_group() {
 fn profile_counts_the_rows_the_stream_took() {
     let built = hub(6);
     let matched = "MATCH (h:N {id: 0})-[:E*1..2]->(e)";
-    let folded = profiled(&built.graph, &format!("{matched} RETURN count(*) AS c"));
-    // The extra `1 AS tag` column keeps the `WITH` stage from being elided as a
-    // pure passthrough before `RETURN count(*)`.
-    let staged = profiled(
-        &built.graph,
-        &format!("{matched} WITH *, 1 AS tag RETURN count(*) AS c"),
-    );
+    let (folded_stmt, staged_stmt) = written_and_held(matched, "RETURN count(*) AS c");
+    let folded = profiled(&built.graph, &folded_stmt);
+    let staged = profiled(&built.graph, &staged_stmt);
     let held = profiled(
         &built.graph,
         &format!("{matched} WITH h, e LIMIT 999999 RETURN count(*) AS c"),
