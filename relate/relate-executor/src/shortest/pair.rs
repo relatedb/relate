@@ -257,7 +257,7 @@ impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
     }
 
     /// Expand the front layer of `self.q`, invalidating `frontier_edges` and
-    /// returning the best meet strictly shorter than `best`, recorded
+    /// returning the best meet strictly shorter than `gate`, recorded
     /// un-oriented.
     fn expand_layer(
         &mut self,
@@ -338,14 +338,13 @@ fn parent_rel(tree: &TreeView<'_>, at: NodeId) -> Option<RelId> {
 }
 
 /// Shared bidirectional BFS driver (ADR-0034): borrows or allocates
-/// [`BfsScratch`], expands whichever side has the cheaper frontier, and calls
-/// `on_meet` whenever a strictly shorter meet is found (already oriented
-/// front-to-back).
+/// [`BfsScratch`], expands whichever side [`super::cheaper_frontier`] selects,
+/// and invokes `on_meet` once with the winning front-to-back [`Meet`].
 fn bidir_drive<T>(
     s: &Search<'_, '_>,
     start: NodeId,
     end: NodeId,
-    mut on_meet: impl FnMut(&Meet, &TreeView<'_>, &TreeView<'_>) -> T,
+    on_meet: impl FnOnce(&Meet, &TreeView<'_>, &TreeView<'_>) -> T,
 ) -> Result<Option<T>> {
     let mut borrowed = s.bfs.and_then(|c| c.try_borrow_mut().ok());
     let mut local = BfsScratch::default();
@@ -365,7 +364,7 @@ fn bidir_drive<T>(
         } = scratch.prepare_bidir(span, allow_dense);
         let mut front = Side::new(s.clone(), start, front_q, front_tree);
         let mut back = Side::new(s.reversed(), end, back_q, back_tree);
-        let mut best: Option<(u32, T)> = None;
+        let mut best: Option<Meet> = None;
         // Every layer below both heads is finished, so some split of every
         // trail of length ≤ df + db was already checked as a meet. With start
         // ≠ end and min_hops ≤ 1 the split of a shortest path is always
@@ -375,35 +374,32 @@ fn bidir_drive<T>(
             // The next joining relationship makes a trail of df + db + 1. Past
             // max_hops it cannot be legal; do not walk the other max-hop ball.
             let next = u64::from(df) + u64::from(db) + 1;
-            if next > u64::from(s.max) || best.as_ref().is_some_and(|(b, _)| next >= u64::from(*b))
-            {
+            if next > u64::from(s.max) || best.as_ref().is_some_and(|m| next >= u64::from(m.len)) {
                 break;
             }
-            let best_len = best.as_ref().map(|(b, _)| *b);
+            let gate = best.as_ref().map(|m| m.len);
             let front_first = super::cheaper_frontier(
                 (front.layer_edges(), front.q.len(), df),
                 (back.layer_edges(), back.q.len(), db),
             );
             let found = if front_first {
-                front.expand_layer(&back, hop_buf, best_len)?
+                front.expand_layer(&back, hop_buf, gate)?
             } else {
-                back.expand_layer(&front, hop_buf, best_len)?
-                    .map(Meet::flip)
+                back.expand_layer(&front, hop_buf, gate)?.map(Meet::flip)
             };
             if let Some(m) = found {
-                let value = on_meet(&m, &front.tree, &back.tree);
-                best = Some((m.len, value));
+                best = Some(m);
             }
         }
+        let answer = best.map(|m| on_meet(&m, &front.tree, &back.tree));
         let visited = front.tree.sparse_len() + back.tree.sparse_len();
-        (best.map(|(_, v)| v), visited)
+        (answer, visited)
     };
     scratch.finish_bidir(visited);
     Ok(answer)
 }
 
-/// ADR-0034: BFS from both ends, always expanding the side with the
-/// smaller frontier layer.
+/// ADR-0034: bidirectional BFS trail search via [`bidir_drive`].
 fn bidir(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<RelId>>> {
     bidir_drive(s, start, end, |m, front_tree, back_tree| {
         meet_trail(front_tree, m.front_at, m.rid, back_tree, m.back_at)

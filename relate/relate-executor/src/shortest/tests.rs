@@ -327,46 +327,48 @@ fn lazy_frontier_edges_match_degrees_and_steer_asymmetric_bidir() {
             .sum();
         assert_eq!(s.frontier_edges(subset), expected);
 
-        if dir != Direction::Incoming {
-            let (count_ans, count_work) = counting_expands(|| s.pair_count(n[0], n[4]).unwrap());
-            assert!(matches!(
-                count_ans,
-                CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
-            ));
-            assert!(
-                count_work < 20,
-                "pair_count expanded hub ({count_work} rels) for {dir:?}"
-            );
+        let (from, to) = if dir == Direction::Incoming {
+            (n[4], n[0])
+        } else {
+            (n[0], n[4])
+        };
+        let (count_ans, count_work) = counting_expands(|| s.pair_count(from, to).unwrap());
+        assert!(matches!(
+            count_ans,
+            CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
+        ));
+        assert!(
+            count_work < 20,
+            "pair_count expanded hub ({count_work} rels) for {dir:?}"
+        );
 
-            let (single, single_work) = counting_expands(|| s.pair_trails(n[0], n[4]).unwrap());
-            assert_eq!(single.len(), 1);
-            assert_eq!(single[0].len(), 4);
-            assert!(
-                single_work < 20,
-                "pair_trails expanded hub ({single_work} rels) for {dir:?}"
-            );
+        let (single, single_work) = counting_expands(|| s.pair_trails(from, to).unwrap());
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].len(), 4);
+        assert!(
+            single_work < 20,
+            "pair_trails expanded hub ({single_work} rels) for {dir:?}"
+        );
 
-            let mut s_all = search(&view, dir, 8);
-            s_all.all = true;
-            let (all_count, all_count_work) =
-                counting_expands(|| s_all.all_shortest_count(n[0], n[4]).unwrap());
-            assert!(matches!(
-                all_count,
-                CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
-            ));
-            assert!(
-                all_count_work < 20,
-                "all_shortest_count expanded hub ({all_count_work} rels) for {dir:?}"
-            );
+        let mut s_all = search(&view, dir, 8);
+        s_all.all = true;
+        let (all_count, all_count_work) =
+            counting_expands(|| s_all.all_shortest_count(from, to).unwrap());
+        assert!(matches!(
+            all_count,
+            CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
+        ));
+        assert!(
+            all_count_work < 20,
+            "all_shortest_count expanded hub ({all_count_work} rels) for {dir:?}"
+        );
 
-            let (all, all_work) =
-                counting_expands(|| s_all.all_shortest_trails(n[0], n[4]).unwrap());
-            assert_eq!(all.len(), 1);
-            assert_eq!(all[0].len(), 4);
-            assert!(
-                all_work < 20,
-                "all_shortest_trails expanded hub ({all_work} rels) for {dir:?}"
-            );
-        }
+        let (all, all_work) = counting_expands(|| s_all.all_shortest_trails(from, to).unwrap());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].len(), 4);
+        assert!(
+            all_work < 20,
+            "all_shortest_trails expanded hub ({all_work} rels) for {dir:?}"
+        );
     }
 }

@@ -340,7 +340,7 @@ impl Search<'_, '_> {
     /// acquisition, avoiding per-node `RwLock` churn during bidirectional BFS
     /// frontier selection.
     #[inline]
-    pub(crate) fn frontier_edges(&self, nodes: impl IntoIterator<Item = NodeId>) -> usize {
+    pub(super) fn frontier_edges(&self, nodes: impl IntoIterator<Item = NodeId>) -> usize {
         let guards = self.graph.base().adj_read_guards();
         let mut total = 0usize;
         for node in nodes {
@@ -485,7 +485,7 @@ impl FrontierEdges {
 /// Bidirectional frontier-steering tie-break: cheaper edge-degree sum first,
 /// then smaller node count, then shallower depth.
 #[inline]
-pub(crate) fn cheaper_frontier(lhs: (usize, usize, u32), rhs: (usize, usize, u32)) -> bool {
+pub(super) fn cheaper_frontier(lhs: (usize, usize, u32), rhs: (usize, usize, u32)) -> bool {
     lhs <= rhs
 }
 
