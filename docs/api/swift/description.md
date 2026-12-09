@@ -68,6 +68,17 @@ runs again after a commit, as an asynchronous sequence, and `@LiveQuery` is
 that sequence as a SwiftUI property: a view declares the statement it shows
 and is redrawn when a write changes the answer.
 
+A store also opens from the bytes of a `.rl` bundle — a downloaded
+artifact, an attachment, a buffer another library hands over — with no
+host file on the source side. `Database(bundleBytes:)` is a read-only
+view whose reads answer and whose writes refuse, and
+`Database.clone(bundleBytes:to:)` publishes those same bytes as a new
+writable store at a path of the app's choosing. A fetched bundle becomes
+a local store without a temp-file lifecycle: the bytes are read-only
+input the store never mutates, a malformed bundle is a typed error
+rather than an empty database, and a refused clone never leaves a
+destination behind.
+
 For iOS apps, `Database.defaultStoreURL(named:)` is the store's place in
 Application Support (not Documents), and `Database.provision(at:from:)`
 copies a store shipped in the app bundle there on first launch — atomically,

@@ -127,6 +127,61 @@ func withUTF8<R>(
     }
 }
 
+/// A byte buffer that hands its storage to the C boundary under its own
+/// scope — the one input-kind abstraction behind ``withBytes(_:_:)``
+/// (the bundle-bytes grammars' trusted-length crossing, ADR-0835). `Data`
+/// and `[UInt8]` conform; each conformance is its storage's own scope
+/// function, so the crossing never copies. Internal: the public
+/// grammars spell their input kinds as concrete overloads.
+protocol ByteBuffer {
+    /// The buffer's base pointer and count — `nil` and zero for an empty
+    /// buffer, the canonical empty spelling — valid for `body`'s duration
+    /// only.
+    func withStorage<R>(_ body: (UnsafePointer<UInt8>?, Int) throws -> R) rethrows -> R
+}
+
+extension Data: ByteBuffer {
+    func withStorage<R>(_ body: (UnsafePointer<UInt8>?, Int) throws -> R) rethrows -> R {
+        try withUnsafeBytes { raw in
+            try body(raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count)
+        }
+    }
+}
+
+extension Array: ByteBuffer where Element == UInt8 {
+    func withStorage<R>(_ body: (UnsafePointer<UInt8>?, Int) throws -> R) rethrows -> R {
+        try withUnsafeBufferPointer { buffer in
+            try body(buffer.baseAddress, buffer.count)
+        }
+    }
+}
+
+/// Crosses a byte buffer to the C boundary under its own storage — the
+/// one crossing for caller-supplied bytes (the bundle-bytes grammars'
+/// trusted-length contract, ADR-0835): the body runs inside the buffer's
+/// scope, so the pointer it receives is call-stable, and an empty buffer
+/// crosses as the canonical NULL pointer with length zero — no copy,
+/// whatever the input kind. The body crosses typed: the scope functions
+/// rethrow untyped, so the body rides `typedResult` and the caller
+/// rethrows it typed.
+func withBytes<R>(
+    _ bytes: some ByteBuffer,
+    _ body: (UnsafePointer<UInt8>?, Int) throws(RelateError) -> R
+) throws(RelateError) -> R {
+    try bytes.withStorage { base, count in
+        typedResult { () throws(RelateError) in
+            try body(base, count)
+        }
+    }.get()
+}
+
+/// The signature of the C ABI call every database open makes: the shared
+/// out-handle and error out-param the call fills. Spelled once — the
+/// designated open takes it, every public spelling builds it.
+typealias OpenCrossing = (
+    UnsafeMutablePointer<OpaquePointer?>, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) throws(RelateError) -> relate_status
+
 /// Runs `body` with an optional string as the C boundary's optional
 /// pointer — `nil` stays `nil`, a value crosses through `withCString`'s
 /// refusal. The params builder uses it for a child's name and a datetime's

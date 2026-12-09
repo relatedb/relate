@@ -21,6 +21,8 @@ building from a checkout, run `scripts/build-xcframework.sh` and set
 import Relate
 
 let db = try Database(url: storeURL)             // or Database.inMemory(); readOnly: true for an existing store
+let view = try Database(bundleBytes: data)       // a .rl bundle's bytes, read-only (ADR-0835): no host file, writes refuse; path is the label Database.bundleBytesPath ("<bundle-bytes>")
+try Database.clone(bundleBytes: data, to: path)  // the same bytes as a NEW writable store (path must not exist; .rl/.cl suffix = bundle, else a directory); open it with Database(path: path)
 let conn = try db.connect()                      // connect(namespace: .system)
 let r = try conn.query("MATCH (n:Person {name: $name}) RETURN n", ["name": name])  // Swift values bind as they are
 for record in r { let n: CypherValue.Node = try record.get("n") }  // typed, strict; Optional accepts null
@@ -145,6 +147,14 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
 - **Metadata type names** — `QueryNotification`, `NotificationSeverity`,
   `NotificationCategory`, `DatabaseNamespace` (not `Notification` /
   `Namespace`, which collide with Foundation and SwiftUI).
+- **Bundle bytes are read-only input** (ADR-0835) — `Database(bundleBytes:)`
+  (`Data` or `[UInt8]`, no copy) opens the store a `.rl` bundle's bytes
+  carry as a read-only view: no host file, no lock, no filesystem touch;
+  the in-bundle WAL replays, writes and checkpoints refuse, and an empty
+  buffer or non-bundle bytes is a typed engine error — never an empty
+  database. The writable story is `Database.clone(bundleBytes:to:)`:
+  the destination must not exist, a refused source never creates one,
+  and the result opens writable through `Database(path:)`.
 - **One writer per store** — a second writable `Database` on the same
   store throws; use `Database(url:readOnly: true)` for extra readers.
 - **iOS storage** — `Database.defaultStoreURL(named:)` (Application

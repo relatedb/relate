@@ -16,6 +16,10 @@ public final class Database: Sendable {
     /// The open store. Connections hold it too, so the store outlives the
     /// `Database` object for as long as any connection does.
     let core: DatabaseCore
+    /// The path the store was opened from: `":memory:"` for
+    /// ``inMemory()``, a real path for every path and URL open, and
+    /// ``bundleBytesPath`` for ``init(bundleBytes:options:)`` — a label,
+    /// not a path: bundle bytes never receive a host file (ADR-0835).
     public let path: String
     public let isReadOnly: Bool
     /// The connections behind the managed asynchronous entry points. This
@@ -90,7 +94,44 @@ public final class Database: Sendable {
         try Database(path: ":memory:", options: options)
     }
 
-    private init(path: String, readOnly: Bool, options: Options) throws(RelateError) {
+    private convenience init(path: String, readOnly: Bool, options: Options) throws(RelateError) {
+        // The one decision produces every fact of the target: the entry,
+        // the symbol that names it, and the read-only-ness it installs.
+        let (symbol, entry) = readOnly
+            ? ("relate_database_open_read_only", relate_database_open_read_only)
+            : ("relate_database_open", relate_database_open)
+        try self.init(
+            path: path, options: options, what: "opening the database at '\(path)'",
+            target: OpenTarget(symbol: symbol, isReadOnly: readOnly, open: { (out: UnsafeMutablePointer<OpaquePointer?>, err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>)
+                throws(RelateError) -> relate_status in
+                try withCString(path, what: "path") { uri in entry(uri, out, err) }
+            }))
+    }
+
+    /// One C ABI entry an open can run, with everything the same decision
+    /// picks: the call, the symbol that names it in a contract-violation
+    /// report, and the read-only-ness the entry's grammar installs — one
+    /// value, so the mode, the label and the entry cannot drift apart.
+    struct OpenTarget {
+        let symbol: String
+        let isReadOnly: Bool
+        let open: OpenCrossing
+    }
+
+    /// The one designated open every public spelling delegates to (a
+    /// path, a URL, `:memory:`, or a `.rl` bundle's bytes —
+    /// `Database+BundleBytes.swift`): `target` is the one value of the
+    /// entry being opened — the call it runs through the shared
+    /// out-handle and error out-param, the symbol that names it, and the
+    /// read-only-ness it installs — while this init owns what every open
+    /// shares: the checks that precede any engine call, and the state a
+    /// successful call installs. `open` is a closure, not a source
+    /// value, so the bytes stay inside their buffer's scope for the
+    /// call's duration. Internal, not private: the bundle-bytes
+    /// extension's shared half delegates here.
+    init(
+        path: String, options: Options, what: String, target: OpenTarget
+    ) throws(RelateError) {
         guard options.maxReaders >= 1 else {
             throw RelateError.invalidParameter(
                 "a database needs at least one reader, got maxReaders \(options.maxReaders)")
@@ -104,16 +145,10 @@ public final class Database: Sendable {
         }
         var out: OpaquePointer?
         var err: UnsafeMutablePointer<CChar>? = nil
-        let status = try withCString(path, what: "path") { uri in
-            readOnly
-                ? relate_database_open_read_only(uri, &out, &err)
-                : relate_database_open(uri, &out, &err)
-        }
-        try check(status, err, "opening the database at '\(path)'")
-        let core = DatabaseCore(handle: try requireHandle(out, "relate_database_open"))
-        self.core = core
+        try check(try target.open(&out, &err), err, what)
+        self.core = DatabaseCore(handle: try requireHandle(out, target.symbol))
         self.path = path
-        self.isReadOnly = readOnly
+        self.isReadOnly = target.isReadOnly
         self.pool = ConnectionPool(maxReaders: options.maxReaders)
     }
 

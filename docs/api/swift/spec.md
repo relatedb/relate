@@ -24,9 +24,14 @@ public final class Database: Sendable {
     public init(path: String, options: Options = Options()) throws(RelateError)            // ":memory:", a single-file `.rl` store, or a store directory (created if missing)
     public init(readOnlyPath path: String, options: Options = Options()) throws(RelateError) // existing store, loaded once; writes/checkpoint refused (ADR-0136)
     public init(url: URL, readOnly: Bool = false, options: Options = Options()) throws(RelateError) // a local file URL; another scheme, or a host other than localhost, is .invalidParameter
+    public init(bundleBytes: Data, options: Options = Options()) throws(RelateError)   // a `.rl` bundle's exact bytes as a read-only view (ADR-0835); no host file, no lock, no filesystem touch on the source side
+    public init(bundleBytes: [UInt8], options: Options = Options()) throws(RelateError) // the same ephemeral open over an array's storage
+    public static func clone(bundleBytes: Data, to path: String) throws(RelateError)    // the durable-target grammar (ADR-0835): publish the bytes' store at path; open the result with init(path:)/init(url:)
+    public static func clone(bundleBytes: [UInt8], to path: String) throws(RelateError) // the same clone over an array's storage
+    public static let bundleBytesPath: String                                           // "<bundle-bytes>", the path of a bytes-opened store — a label, not a path
     public static func inMemory(options: Options = Options()) throws(RelateError) -> Database
     public struct Options: Sendable, Hashable { public var maxReaders: Int /* = 2; below 1 is .invalidParameter at open */ }
-    public let path: String
+    public let path: String                                                               // ":memory:" for inMemory(); Database.bundleBytesPath for init(bundleBytes:)
     public let isReadOnly: Bool
     public func connect() throws(RelateError) -> Connection                              // namespace "neo4j"
     public func connect(namespace: DatabaseNamespace) throws(RelateError) -> Connection  // .neo4j | .system (ADR-0117)
@@ -490,6 +495,47 @@ public struct Migrator: Sendable {
   `migrate(_ database:)`). `versionLabel` changes the label, for an app
   whose own labels would collide. Several version nodes, or one without an
   integer version, are `.unexpectedResult`, never read as version zero.
+
+## Bundle bytes
+
+A `.rl` bundle is the portable form of a store, and the form that moves
+over the wire — a downloaded artifact, a mail or AirDrop attachment, a
+buffer another library hands over. Both grammars of ADR-0835 wrap the C
+ABI's `relate_database_open_bytes` / `relate_database_clone_from_bytes`:
+
+```swift
+let bytes = try Data(contentsOf: downloadedURL)          // the exact contents of a .rl bundle
+let view = try Database(bundleBytes: bytes)              // read-only: reads answer, writes refuse
+try Database.clone(bundleBytes: bytes, to: storeURL.path) // a new writable store from the same bytes
+let store = try Database(url: storeURL)                  // open what the clone published
+```
+
+- **The ephemeral open** (`init(bundleBytes:)`) loads the bundle's
+  snapshot and replays any in-bundle WAL past the checkpoint, with no
+  host file, no lock and no filesystem touch on the source side. It is
+  read-only by construction: `isReadOnly` is `true`, writes and
+  checkpoints refuse exactly like `init(readOnlyPath:)`, and there is no
+  writable form of it — the clone grammar is the writable story. `path`
+  is `Database.bundleBytesPath` (`"<bundle-bytes>"`): a label, not a
+  path, because the bytes never receive a host file. The bytes are
+  read-only input, released once the
+  load completes — the `Database` holds nothing of the caller's buffer,
+  which it never copies or mutates.
+- **Both input kinds** cross under their own storage — `Data` and
+  `[UInt8]`, no copy — with the C ABI's trusted-length contract: what
+  the engine reads is exactly the buffer's contents and length. An empty
+  buffer and bytes that are not a bundle are refused as typed engine
+  errors — never an empty database.
+- **The durable-target clone** (`clone(bundleBytes:to:)`) publishes the
+  same bytes through the engine's clone machinery. `path` follows the
+  suffix rule of every store destination: `.rl` (or the legacy `.cl`) is
+  a single-file bundle, anything else a Native directory. The
+  destination must not already exist — an existing one is refused, not
+  adopted — and the source bytes validate before it is created, so a
+  refused source never leaves a destination behind; a failure after it
+  is created removes it. The clone is a writable store whose next commit
+  is the loaded sequence plus one; open it with `init(path:)` /
+  `init(url:)`. `:memory:` is refused as a destination.
 
 ## Records
 
