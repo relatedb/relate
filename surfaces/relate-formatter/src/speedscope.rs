@@ -80,18 +80,53 @@ fn no_profile_times(why: &str) -> io::Error {
     )
 }
 
+/// One validated, timed operator of the speedscope export: its frame name,
+/// its effective nanosecond span (own `time_ns`, or the sum of its executed
+/// children's effective spans when own `time_ns` is zero — e.g. an operator
+/// folded into its child so the flame graph wraps the child's work instead
+/// of collapsing it to zero width), and its executed children. Built in one
+/// bottom-up pass so every executed operator is validated for PROFILE
+/// metrics once and the wire map is parsed once per operator.
+struct TimedNode {
+    frame_name: String,
+    time_ns: i64,
+    children: Vec<TimedNode>,
+}
+
+fn collect_timed(node: &PlanNodeWire<'_>) -> io::Result<TimedNode> {
+    let own_time = node
+        .metrics
+        .ok_or_else(|| no_profile_times("an operator carries no PROFILE metrics"))?
+        .time_ns;
+    // A fused virtual child is a display-only breakdown step: its measured
+    // pair is a phase of this parent's clause totals, so `executed_children`
+    // skips it rather than laying it out a second time.
+    let children = node
+        .executed_children()
+        .map(|child| collect_timed(&child))
+        .collect::<io::Result<Vec<_>>>()?;
+    let time_ns = if own_time > 0 {
+        own_time
+    } else {
+        children
+            .iter()
+            .fold(0i64, |acc, child| acc.saturating_add(child.time_ns))
+    };
+    Ok(TimedNode {
+        frame_name: format!("{} {}", node.operator_type, node.id),
+        time_ns,
+        children,
+    })
+}
+
 /// Build the full speedscope file-format document from a PROFILE plan
 /// tree: `shared.frames` (one per operator, DFS order) and one `evented`
 /// profile whose `events` open and close every frame.
 fn speedscope_document(plan: &CypherValue) -> io::Result<Value> {
-    let root = plan_node_wire(plan);
-    let root_time = root
-        .metrics
-        .ok_or_else(|| no_profile_times("the plan tree carries no PROFILE metrics"))?
-        .time_ns;
+    let root = collect_timed(&plan_node_wire(plan))?;
     let mut frames: Vec<String> = Vec::new();
     let mut events: Vec<Value> = Vec::new();
-    walk_events(&root, 0, root_time, &mut frames, &mut events)?;
+    walk_events(&root, 0, root.time_ns, &mut frames, &mut events);
     Ok(json!({
         "$schema": SCHEMA_URL,
         "shared": { "frames": frames.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() },
@@ -100,7 +135,7 @@ fn speedscope_document(plan: &CypherValue) -> io::Result<Value> {
             "name": PROFILE_NAME,
             "unit": "nanoseconds",
             "startValue": 0,
-            "endValue": root_time,
+            "endValue": root.time_ns,
             "events": events,
         }],
         "exporter": EXPORTER,
@@ -112,44 +147,25 @@ fn speedscope_document(plan: &CypherValue) -> io::Result<Value> {
 /// The operator's interval is `[start, start + duration]`; children are
 /// laid out sequentially inside it (scaled down to fit when their
 /// inclusive times sum past it — see [`Formatter::format_speedscope`]).
-/// The node arrives already parsed, so one `plan_node_wire` call per
-/// operator feeds the fused skip, the time read and the recursion.
 fn walk_events(
-    node: &PlanNodeWire<'_>,
+    node: &TimedNode,
     start: i64,
     duration: i64,
     frames: &mut Vec<String>,
     events: &mut Vec<Value>,
-) -> io::Result<()> {
+) {
     let frame = frames.len();
-    frames.push(format!("{} {}", node.operator_type, node.id));
+    frames.push(node.frame_name.clone());
     events.push(json!({ "type": "O", "frame": frame, "at": start }));
-    // The executed children with their own inclusive times — each must
-    // carry PROFILE metrics too; a half-metriced tree is a wire-contract
-    // break, kept loud. A fused virtual child is a display-only breakdown
-    // step: its measured pair is a phase of this parent's clause totals,
-    // so it is skipped rather than laid out a second time. The times are
-    // projected once, in child order, and the layout is zipped back onto
-    // the same children.
-    let executed: Vec<PlanNodeWire<'_>> = node.executed_children().collect();
-    let child_times = executed
-        .iter()
-        .map(|child| {
-            child
-                .metrics
-                .map(|metrics| metrics.time_ns)
-                .ok_or_else(|| no_profile_times("an operator carries no PROFILE metrics"))
-        })
-        .collect::<io::Result<Vec<i64>>>()?;
+    let child_times: Vec<i64> = node.children.iter().map(|child| child.time_ns).collect();
     for (child, (child_start, child_span)) in
-        executed
+        node.children
             .iter()
             .zip(laid_out_children(&child_times, start, duration))
     {
-        walk_events(child, child_start, child_span, frames, events)?;
+        walk_events(child, child_start, child_span, frames, events);
     }
     events.push(json!({ "type": "C", "frame": frame, "at": start + duration }));
-    Ok(())
 }
 
 /// The children's `(start, duration)` intervals inside a parent's

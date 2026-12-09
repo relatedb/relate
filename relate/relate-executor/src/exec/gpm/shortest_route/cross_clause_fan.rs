@@ -459,13 +459,25 @@ mod tests {
             let oracle = without_shortest_count(|| exec_cypher(&g, q));
             assert_eq!(fused.rows, oracle.rows, "parity mismatch for: {q}");
 
-            // PROFILE confirms the two MATCH clauses + RETURN folded into one record.
+            // PROFILE confirms both MATCH clauses + RETURN carry metrics and
+            // clauses 1..=2 folded into clause 0 (zero own time and db_hits).
             let records = profiled(&g, q);
             assert_eq!(
                 records.len(),
-                1,
-                "expected fused cross-clause fold to consume both MATCHes and RETURN for: {q}"
+                3,
+                "expected PROFILE metrics on every clause of the fused cross-clause fold for: {q}"
             );
+            for folded_clause in [1, 2] {
+                let rec = records
+                    .iter()
+                    .find(|r| r.clause == folded_clause)
+                    .unwrap_or_else(|| panic!("missing record for clause {folded_clause}: {q}"));
+                assert_eq!(
+                    (rec.time_ns, rec.reads.total()),
+                    (0, 0),
+                    "expected clause {folded_clause} to be folded into clause 0 for: {q}"
+                );
+            }
         }
     }
 

@@ -11,6 +11,7 @@ use relate_ir::Clause;
 use relate_planner::{collect_fused_wcoj_run, MatchStrategy};
 
 use crate::ctx::ExecCtx;
+use crate::eval::rows_logical_bytes;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -24,14 +25,14 @@ use super::match_clause::{
 };
 use super::match_folds::try_match_folds;
 use super::pattern_policies::{MatchReduce, ReduceSink};
-use super::profile_tick::StreamedClause;
+use super::profile_tick::{record_fused_clauses, StreamedClause};
 use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
 use super::scope::carry_scope_bindings;
 use super::scope::ExecScope;
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
-use super::QueryResult;
+use super::{QueryResult, StageDelta};
 
 /// What one `MATCH` clause leaves the dispatch loop: its output rows and the
 /// loop-carried facts the clause decided.
@@ -217,6 +218,24 @@ pub(super) fn exec_match_arm<'a>(
                         operator: super::match_clause::MatchOperator::Rung(rung),
                         frontier_decline: None,
                     });
+                }
+                if folded.consumed_after > 0 {
+                    let row_count = rows.len() as u64;
+                    // The fold never materialized intermediate MATCH rows:
+                    // only the terminal folded clause retains the output rows.
+                    out.streamed = Some(StreamedClause {
+                        rows: row_count,
+                        downstream: StageDelta::default(),
+                    });
+                    if let Some(site) = profile {
+                        record_fused_clauses(
+                            site,
+                            i + 1,
+                            i + folded.consumed_after,
+                            row_count,
+                            rows_logical_bytes(&rows),
+                        );
+                    }
                 }
             }
             None => {
@@ -523,6 +542,28 @@ fn try_fused_wcoj_arm<'a>(
         tail_clauses,
         k - 1,
     )?;
+    // Clauses `i + 1 ..= last_idx` ran fused inside the head clause's WCOJ
+    // traversal: record their PROFILE metrics beside any downstream chain
+    // stages that `finish_match_landing` already reported.
+    let (fused_rows, fused_memory_bytes) = match out.streamed {
+        Some(StreamedClause { rows, .. }) => (rows, 0),
+        None => {
+            let row_count = out_rows.len() as u64;
+            out.streamed = Some(StreamedClause {
+                rows: row_count,
+                downstream: StageDelta::default(),
+            });
+            let mem = if profile.is_some() {
+                rows_logical_bytes(&out_rows)
+            } else {
+                0
+            };
+            (row_count, mem)
+        }
+    };
+    if let Some(site) = profile {
+        record_fused_clauses(site, i + 1, last_idx, fused_rows, fused_memory_bytes);
+    }
     out.rows = out_rows;
     Ok(Some(out))
 }

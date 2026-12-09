@@ -501,8 +501,8 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
         let records = profiled(&g, &written);
         assert_eq!(
             records.len(),
-            1,
-            "path fold must consume the aggregating RETURN into clause 0 for {written}"
+            2,
+            "path fold reports PROFILE metrics for both MATCH and folded RETURN for {written}"
         );
         let head = record_for(&records, 0);
         assert_eq!(
@@ -510,8 +510,18 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
             "path fold emits the single aggregated group row directly for {written}"
         );
         assert_eq!(
+            head.memory_bytes, 0,
+            "path fold holds no intermediate MATCH rows for {written}"
+        );
+        assert_eq!(
             head.kernel, None,
             "path fold runs try_match_folds, not the walker"
+        );
+        let ret = record_for(&records, 1);
+        assert_eq!(
+            (ret.rows, ret.time_ns, ret.reads.total()),
+            (1, 0, 0),
+            "folded RETURN reports its row count with zero double-counted time/db_hits for {written}"
         );
         let got = exec_cypher(&g, &written);
         assert_eq!(

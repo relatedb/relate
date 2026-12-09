@@ -764,14 +764,18 @@ mod tests {
                 walk.rows
             );
             let prof = profiled(&g, q);
+            let head = prof.iter().find(|r| r.clause == 0);
+            let ret = prof.iter().find(|r| r.clause == 1);
             assert!(
-                prof.len() == 1
+                prof.len() == 2
+                    && matches!(head, Some(h) if h.rows == 1 && h.memory_bytes == 0)
+                    && matches!(ret, Some(r) if r.time_ns == 0 && r.reads.total() == 0)
                     && !prof
                         .iter()
                         .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
-                "expected folded morsel_agg (1 clause, off-walker) for `{q}`, got {:?}",
+                "expected folded morsel_agg (off-walker, clause 1 folded into clause 0) for `{q}`, got {:?}",
                 prof.iter()
-                    .map(|r| (&r.clause, r.kernel))
+                    .map(|r| (r.clause, r.rows, r.time_ns, r.reads.total(), r.kernel))
                     .collect::<Vec<_>>()
             );
         }

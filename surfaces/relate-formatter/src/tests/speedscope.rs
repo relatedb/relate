@@ -277,3 +277,59 @@ fn speedscope_mode_without_profile_metrics_is_an_error() {
     );
     assert!(msg.contains("no PROFILE metrics"), "{msg}");
 }
+
+#[test]
+fn speedscope_mode_rejects_missing_metrics_on_child_operator() {
+    let child = relate::PlanNode::new("Expand", "(a)->(b)".to_string(), Vec::new(), Vec::new());
+    let mut root = profiled("ProduceResults", "a", Vec::new(), 1, 0, 5, vec![child]);
+    root.assign_ids();
+    let plan = PlanFixture::of(&root);
+    let msg = speedscope_error(Some(&plan));
+    assert!(
+        msg.contains("an operator carries no PROFILE metrics"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn speedscope_mode_wraps_child_span_for_zero_time_folded_operators() {
+    // Folded root (`EagerAggregation` with 0 own time wrapping `Expand` with
+    // 5 us): the exported profile spans the child's 5_000 ns instead of
+    // collapsing to a zero-width [0, 0] timeline.
+    let expand = profiled("Expand", "(a)->(b)", Vec::new(), 1, 2, 5, Vec::new());
+    let mut root = profiled(
+        "EagerAggregation",
+        "count(b)",
+        Vec::new(),
+        1,
+        0,
+        0,
+        vec![expand],
+    );
+    root.assign_ids();
+    let header = vec!["Query: RETURN 1".to_string(), "Plan:".to_string()];
+    let s = render_plan(Mode::Speedscope, &[], &[], &PlanFixture::of(&root), &header);
+    let doc = parse_speedscope(&s);
+    assert_eq!(doc["profiles"][0]["endValue"], 5_000);
+    assert_eq!(event_ats(&doc, &s), vec![0, 0, 5_000, 5_000]);
+
+    // Folded interior operator (`ProduceResults` 10 us -> `EagerAggregation`
+    // 0 us -> `Expand` 6 us): `EagerAggregation` inherits its child's 6_000 ns
+    // span so `Expand` is not squashed to [0, 0].
+    let expand = profiled("Expand", "(a)->(b)", Vec::new(), 1, 2, 6, Vec::new());
+    let agg = profiled(
+        "EagerAggregation",
+        "count(b)",
+        Vec::new(),
+        1,
+        0,
+        0,
+        vec![expand],
+    );
+    let mut root = profiled("ProduceResults", "a", Vec::new(), 1, 0, 10, vec![agg]);
+    root.assign_ids();
+    let s = render_plan(Mode::Speedscope, &[], &[], &PlanFixture::of(&root), &header);
+    let doc = parse_speedscope(&s);
+    assert_eq!(doc["profiles"][0]["endValue"], 10_000);
+    assert_eq!(event_ats(&doc, &s), vec![0, 0, 0, 6_000, 6_000, 10_000]);
+}

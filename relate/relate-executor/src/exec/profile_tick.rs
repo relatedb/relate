@@ -163,6 +163,38 @@ impl ProfileTick<'_> {
     }
 }
 
+/// Record zero-work PROFILE entries for clauses `first..=last` that were
+/// folded or fused into the head clause's execution (the head clause itself
+/// carries the elapsed time, store reads, phase times, and ladder facts via
+/// its `ProfileTick`). Each swallowed clause reports `rows`, and only the
+/// terminal clause `last` carries `terminal_memory_bytes` so retained output
+/// memory is attributed once to the operator whose output enters the rest of
+/// the pipeline.
+pub(super) fn record_fused_clauses(
+    site: PlanMetricsSite<'_>,
+    first: usize,
+    last: usize,
+    rows: u64,
+    terminal_memory_bytes: u64,
+) {
+    for clause in first..=last {
+        let memory_bytes = if clause == last {
+            terminal_memory_bytes
+        } else {
+            0
+        };
+        site.sink.record_clause(clause_record(
+            &site,
+            clause,
+            StageDelta::default(),
+            rows,
+            memory_bytes,
+            None,
+            None,
+        ));
+    }
+}
+
 /// What a streamed generator clause (`UNWIND`, `LOAD CSV`) reports to
 /// PROFILE once its consumer drained it. The feed yields one row at a
 /// time, so the memory it holds is one row: the row's size is recorded
