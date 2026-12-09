@@ -15,7 +15,7 @@ use relate_ir::{Clause, Query};
 use super::super::seeded_body::execute_query_seeded;
 use super::{row_product, scope_seed, BodySeed, SubquerySpec};
 use crate::ctx::QueryCtx;
-use crate::exec::call::in_transactions::ChargedRows;
+use crate::exec::call::in_tx_batch::ChargedRows;
 use crate::exec::evidence::clause_evidence;
 use crate::exec::row_production::body_projects_rows;
 use crate::overlay::ExecGraph;

@@ -17,6 +17,8 @@ mod body_entry;
 mod conditional;
 mod feed;
 pub(crate) mod in_transactions;
+mod in_tx_batch;
+mod in_tx_drain;
 mod in_tx_profile;
 pub(crate) mod in_tx_strategy;
 mod shared;
@@ -331,10 +333,18 @@ fn null_pad_call_row(
     query: &Query,
     scope: &relate_ir::CallScope,
 ) -> Result<Row> {
-    for column in call_export_columns(graph, query, scope, Some(&row))? {
-        row.insert(column, Value::Null);
-    }
+    let columns = call_export_columns(graph, query, scope, Some(&row))?;
+    pad_null_columns(&mut row, &columns);
     Ok(row)
+}
+
+/// The one null-padding policy: each of the body's export columns reads
+/// null. Both pad sites route here — the OPTIONAL/BREAK pads that derive
+/// the columns per row, and the drain, which caches them (REL8-2706).
+pub(super) fn pad_null_columns(row: &mut Row, columns: &[String]) {
+    for column in columns {
+        row.insert(column.clone(), Value::Null);
+    }
 }
 
 /// Result columns for a part that concludes with a CALL instead of a
