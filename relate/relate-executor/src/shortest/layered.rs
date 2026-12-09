@@ -483,8 +483,8 @@ impl Search<'_, '_> {
         let back = self.reversed();
         let mut from_start = Grown::new(start);
         let mut from_end = Grown::new(end);
-        let mut start_edges = self.node_degree(start);
-        let mut end_edges = back.node_degree(end);
+        let mut start_edges: Option<usize> = None;
+        let mut end_edges: Option<usize> = None;
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(None);
@@ -494,21 +494,19 @@ impl Search<'_, '_> {
             if next > u64::from(self.max) {
                 return Ok(None);
             }
+            let s_edges = *start_edges
+                .get_or_insert_with(|| self.frontier_edges(from_start.frontier.iter().copied()));
+            let e_edges = *end_edges
+                .get_or_insert_with(|| back.frontier_edges(from_end.frontier.iter().copied()));
             // Cheaper frontier edge-degree sum first, then node count, then depth.
-            let start_first = (start_edges, from_start.frontier.len(), from_start.depth)
-                <= (end_edges, from_end.frontier.len(), from_end.depth);
+            let start_first = (s_edges, from_start.frontier.len(), from_start.depth)
+                <= (e_edges, from_end.frontier.len(), from_end.depth);
             let meets = if start_first {
-                let m = self.grow_to_meets(&mut from_start, &from_end)?;
-                start_edges = from_start
-                    .frontier
-                    .iter()
-                    .map(|&n| self.node_degree(n))
-                    .sum();
-                m
+                start_edges = None;
+                self.grow_to_meets(&mut from_start, &from_end)?
             } else {
-                let m = back.grow_to_meets(&mut from_end, &from_start)?;
-                end_edges = from_end.frontier.iter().map(|&n| back.node_degree(n)).sum();
-                m
+                end_edges = None;
+                back.grow_to_meets(&mut from_end, &from_start)?
             };
             if !meets.is_empty() {
                 return Ok(Some((from_start, from_end, meets)));

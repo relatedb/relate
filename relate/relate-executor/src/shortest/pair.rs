@@ -135,7 +135,7 @@ fn bidir_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Opti
                 break;
             }
             let found =
-                if (front.frontier_edges, front.q.len()) <= (back.frontier_edges, back.q.len()) {
+                if (front.layer_edges(), front.q.len()) <= (back.layer_edges(), back.q.len()) {
                     expand_layer(&mut front, &back, hop_buf, best)?
                 } else {
                     expand_layer(&mut back, &front, hop_buf, best)?
@@ -252,7 +252,10 @@ struct Side<'s, 'a, 'g> {
     search: Search<'a, 'g>,
     q: &'s mut VecDeque<(NodeId, u32)>,
     tree: TreeView<'s>,
-    frontier_edges: usize,
+    /// Lazily computed edge-degree sum of the current frontier layer,
+    /// invalidated when the layer is expanded so unexpanded terminal layers
+    /// never pay adjacency lookups.
+    frontier_edges: Option<usize>,
 }
 
 impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
@@ -262,20 +265,38 @@ impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
         q: &'s mut VecDeque<(NodeId, u32)>,
         mut tree: TreeView<'s>,
     ) -> Self {
-        let frontier_edges = search.node_degree(origin);
         q.push_back((origin, 0));
         tree.insert_root(origin);
         Self {
             search,
             q,
             tree,
-            frontier_edges,
+            frontier_edges: None,
         }
     }
 
     /// Depth of the layer to expand next.
     fn depth(&self) -> Option<u32> {
         self.q.front().map(|&(_, d)| d)
+    }
+
+    /// Total edge degree of the next layer to expand, computed once per
+    /// actually compared layer under a single held `AdjReadGuards`.
+    fn layer_edges(&mut self) -> usize {
+        if let Some(edges) = self.frontier_edges {
+            return edges;
+        }
+        let Some(layer) = self.depth() else {
+            return 0;
+        };
+        let edges = self.search.frontier_edges(
+            self.q
+                .iter()
+                .take_while(|&&(_, d)| d == layer)
+                .map(|&(node, _)| node),
+        );
+        self.frontier_edges = Some(edges);
+        edges
     }
 }
 
@@ -335,7 +356,7 @@ fn bidir(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<Re
                 break;
             }
             let best = meet.as_ref().map(Vec::len);
-            if (front.frontier_edges, front.q.len()) <= (back.frontier_edges, back.q.len()) {
+            if (front.layer_edges(), front.q.len()) <= (back.layer_edges(), back.q.len()) {
                 // Front expanded: its tree holds the start half of the trail.
                 if let Some(m) = expand_layer(&mut front, &back, hop_buf, best)? {
                     meet = Some(meet_trail(
@@ -408,13 +429,13 @@ fn expand_layer(
         return Ok(None);
     };
     let max = side.search.max;
-    let mut next_edges: usize = 0;
     let Side {
         search,
         q,
         tree,
         frontier_edges,
     } = side;
+    *frontier_edges = None;
     let mut meet = None;
     while let Some(&(cur, d)) = q.front() {
         if d != layer {
@@ -451,11 +472,9 @@ fn expand_layer(
                 search.admits_interior(next)
             })? {
                 q.push_back((next, layer + 1));
-                next_edges = next_edges.saturating_add(search.node_degree(next));
             }
             Ok(())
         })?;
     }
-    *frontier_edges = next_edges;
     Ok(meet)
 }

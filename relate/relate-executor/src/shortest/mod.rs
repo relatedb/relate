@@ -337,11 +337,17 @@ impl Search<'_, '_> {
     }
 
     /// Degree of `node` along this search's direction and types — the
-    /// O(1) edge-count heuristic used by bidirectional searches to expand
-    /// the cheaper frontier side first.
+    /// Sum the edge degrees of `nodes` under a single held `AdjReadGuards`
+    /// acquisition, avoiding per-node `RwLock` churn during bidirectional BFS
+    /// frontier selection.
     #[inline]
-    pub(crate) fn node_degree(&self, node: NodeId) -> usize {
-        self.graph.base().typed_adj_len(node, self.dir, &self.types)
+    pub(crate) fn frontier_edges(&self, nodes: impl IntoIterator<Item = NodeId>) -> usize {
+        let guards = self.graph.base().adj_read_guards();
+        let mut total = 0usize;
+        for node in nodes {
+            total = total.saturating_add(guards.typed_adj_len(node, self.dir, &self.types));
+        }
+        total
     }
     /// The same search along the reversed direction.
     pub(crate) fn reversed(&self) -> Self {
