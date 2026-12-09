@@ -38,6 +38,7 @@ use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 
 pub(crate) mod class_walk;
+mod dag;
 pub(crate) mod layered;
 pub(crate) mod multi_source;
 mod pair;

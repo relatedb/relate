@@ -1,8 +1,7 @@
-//! The layered predecessor-DAG search: a single-source BFS that keeps
-//! shortest-path predecessors, trail enumeration over them, the shortest
-//! closed trails through one node (ADR-0186, ADR-0189), and the
-//! bidirectional all-shortest pair search (ADR-0601), which grows two such
-//! DAGs with the same one layer step and joins them where they meet.
+//! Layered predecessor-DAG BFS: single-source layered walk, shortest closed
+//! trails through one node (ADR-0186, ADR-0189), and bidirectional
+//! all-shortest pair search (ADR-0601) that grows two DAGs with the same
+//! layer step and streams their join lazily where they meet.
 
 use std::collections::hash_map::Entry;
 
@@ -10,51 +9,9 @@ use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
 
 use crate::hash_seed::IdMap;
-use crate::overlay::ExecGraph;
-use crate::workspace::map_entries_bytes;
 
+pub(crate) use super::dag::{CountOutcome, Dag, Layer, ShortestCount, TrailOrder};
 use super::{FrontierEdges, Search};
-
-/// Summary of the shortest trails between two nodes without constructing any
-/// trail: their common length (in relationships) and exact multiplicity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShortestCount {
-    pub(crate) depth: u32,
-    pub(crate) count: u128,
-}
-
-/// Outcome of a trail-free shortest-path count query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CountOutcome {
-    /// No shortest path exists within the hop bounds.
-    None,
-    /// Shortest path(s) exist at `depth` with exact multiplicity `count`.
-    Some(ShortestCount),
-    /// The exact multiplicity exceeded `u128::MAX` (caller declines).
-    Overflow,
-}
-
-/// A layered search's result: the shortest-path predecessors of every node
-/// it reached.
-pub(crate) struct Dag {
-    origin: NodeId,
-    /// Depth and first predecessor of each reached node other than the
-    /// origin. The origin is never a member: a hop back to it is ignored
-    /// at admission, so every entry carries a real first predecessor.
-    first: IdMap<NodeId, (u32, (NodeId, RelId))>,
-    /// Later same-depth predecessors; all-path searches only.
-    more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
-}
-
-/// Orientation in which a predecessor DAG streams its trails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrailOrder {
-    /// Emit edges from the search origin to the target (`origin -> target`).
-    OriginFirst,
-    /// Emit edges directly in predecessor-walk order (`target -> origin`)
-    /// without reversing.
-    TargetFirst,
-}
 
 #[cfg(test)]
 std::thread_local! {
@@ -74,72 +31,6 @@ fn note_streamed_trail() {
 #[cfg(not(test))]
 fn note_streamed_trail() {}
 
-/// One completed layer of a layered search, handed to the `on_layer`
-/// consumer of [`Search::dag_layers`]: the nodes just reached, in discovery
-/// order, over the search's settled predecessors. Its [`Layer::for_each_trail`]
-/// reads only the reported nodes — a node's predecessors are final once its
-/// layer completes, so a caller can read and emit the layer's trails at
-/// once, before the deeper layers expand.
-pub(crate) struct Layer<'a> {
-    dag: &'a Dag,
-    nodes: &'a [NodeId],
-}
-
-impl Layer<'_> {
-    /// This layer's nodes, in discovery order.
-    pub(crate) fn nodes(&self) -> &[NodeId] {
-        self.nodes
-    }
-
-    /// Stream every trail the search holds from its origin to `target`,
-    /// stopping immediately when `on_trail` returns `Ok(true)`. `target`
-    /// must be one of this layer's nodes, whose predecessors are settled.
-    pub(crate) fn for_each_trail(
-        &self,
-        graph: &ExecGraph<'_>,
-        target: NodeId,
-        order: TrailOrder,
-        on_trail: impl FnMut(&[RelId]) -> Result<bool>,
-    ) -> Result<bool> {
-        debug_assert!(
-            self.nodes.contains(&target),
-            "Layer::for_each_trail: {target} is not a node of this layer"
-        );
-        self.dag
-            .for_each_trail_ordered(graph, target, order, on_trail)
-    }
-
-    /// Shortest depth and multiplicity from the search's origin to `target`
-    /// without constructing any trail. For a single-path search (`!all`),
-    /// returns `count = 1` in O(1); for an all-path search (`all`), counts
-    /// over the predecessor DAG using `memo` (amortized O(|V_dag| + |E_dag|)
-    /// across the fan).
-    pub(crate) fn count_and_depth(
-        &self,
-        graph: &ExecGraph<'_>,
-        target: NodeId,
-        all: bool,
-        memo: &mut IdMap<NodeId, u128>,
-        charge: &mut WorkspaceCharge,
-    ) -> Result<CountOutcome> {
-        debug_assert!(
-            self.nodes.contains(&target),
-            "Layer::count_and_depth: {target} is not a node of this layer"
-        );
-        let Some(depth) = self.dag.depth(target) else {
-            return Ok(CountOutcome::None);
-        };
-        if !all {
-            return Ok(CountOutcome::Some(ShortestCount { depth, count: 1 }));
-        }
-        match self.dag.count_ways(graph, target, memo, charge)? {
-            Some(0) => Ok(CountOutcome::None),
-            Some(count) => Ok(CountOutcome::Some(ShortestCount { depth, count })),
-            None => Ok(CountOutcome::Overflow),
-        }
-    }
-}
-
 /// A layered search in progress: its DAG so far, the last layer it
 /// completed (the next to expand) and that layer's depth.
 struct Grown {
@@ -152,13 +43,7 @@ struct Grown {
 impl Grown {
     fn new(origin: NodeId) -> Self {
         Self {
-            // Dense engine-id keys: the dense-id hasher rule (ADR-0355,
-            // LABS-337), `hash_seed::IdMap`.
-            dag: Dag {
-                origin,
-                first: IdMap::default(),
-                more: IdMap::default(),
-            },
+            dag: Dag::new(origin),
             frontier: vec![origin],
             depth: 0,
             frontier_edges: FrontierEdges::default(),
@@ -170,198 +55,6 @@ impl Grown {
     fn layer_edges(&mut self, search: &Search<'_, '_>) -> usize {
         self.frontier_edges
             .get(|| search.frontier_edges(self.frontier.iter().copied()))
-    }
-}
-
-impl Dag {
-    /// Whether the search reached `node`: its origin or a node it keeps
-    /// predecessors for.
-    fn holds(&self, node: NodeId) -> bool {
-        node == self.origin || self.first.contains_key(&node)
-    }
-
-    /// Shortest depth from `self.origin` to `node`, or `None` if unreached.
-    pub(crate) fn depth(&self, node: NodeId) -> Option<u32> {
-        if node == self.origin {
-            Some(0)
-        } else {
-            self.first.get(&node).map(|&(d, _)| d)
-        }
-    }
-
-    /// Count shortest trails from `self.origin` to `target` over the
-    /// predecessor DAG without reconstructing any trail:
-    /// `ways[origin] = 1`, `ways[v] = sum_{(u, _rid) in preds(v)} ways[u]`.
-    ///
-    /// Uses an explicit post-order stack (flat native stack) and memoizes
-    /// per-node counts in `memo` (charged to `charge`), running in
-    /// `O(|V_dag| + |E_dag|)` amortized across targets in the same DAG.
-    /// Parallel edges between the same `(u, v)` pair occupy separate entries
-    /// in `first`/`more` and each contributes `ways[u]`. Returns `Ok(None)`
-    /// on `u128` overflow.
-    pub(crate) fn count_ways(
-        &self,
-        graph: &ExecGraph<'_>,
-        target: NodeId,
-        memo: &mut IdMap<NodeId, u128>,
-        charge: &mut WorkspaceCharge,
-    ) -> Result<Option<u128>> {
-        if target == self.origin {
-            return Ok(Some(1));
-        }
-        if !self.first.contains_key(&target) {
-            return Ok(Some(0));
-        }
-        if let Some(&ways) = memo.get(&target) {
-            return Ok(Some(ways));
-        }
-        let mut stack: Vec<(NodeId, bool)> = vec![(target, false)];
-        while let Some((node, ready)) = stack.pop() {
-            graph.cancel_tick()?;
-            if node == self.origin || memo.contains_key(&node) {
-                continue;
-            }
-            let Some(&(_, (first_pred, _))) = self.first.get(&node) else {
-                continue;
-            };
-            if !ready {
-                stack.push((node, true));
-                if first_pred != self.origin && !memo.contains_key(&first_pred) {
-                    stack.push((first_pred, false));
-                }
-                if let Some(extras) = self.more.get(&node) {
-                    for &(pred, _) in extras {
-                        if pred != self.origin && !memo.contains_key(&pred) {
-                            stack.push((pred, false));
-                        }
-                    }
-                }
-            } else {
-                let mut sum: u128 = if first_pred == self.origin {
-                    1
-                } else {
-                    *memo
-                        .get(&first_pred)
-                        .expect("post-order DFS computed predecessor before node")
-                };
-                if let Some(extras) = self.more.get(&node) {
-                    for &(pred, _) in extras {
-                        let w = if pred == self.origin {
-                            1
-                        } else {
-                            *memo
-                                .get(&pred)
-                                .expect("post-order DFS computed predecessor before node")
-                        };
-                        match sum.checked_add(w) {
-                            Some(next) => sum = next,
-                            None => return Ok(None),
-                        }
-                    }
-                }
-                memo.insert(node, sum);
-                if memo.len().is_power_of_two() {
-                    charge.resize_with(|| map_entries_bytes(memo.len()))?;
-                }
-            }
-        }
-        charge.resize_with(|| map_entries_bytes(memo.len()))?;
-        Ok(Some(
-            *memo
-                .get(&target)
-                .expect("target was reached and computed above"),
-        ))
-    }
-
-    /// Stream every trail the search holds from its origin to `target`,
-    /// calling `on_trail` with a reusable slice in `order` and halting
-    /// immediately when `on_trail` returns `Ok(true)`.
-    ///
-    /// Uses O(depth) scratch memory (an explicit DFS cursor stack plus one
-    /// reusable trail buffer) and never materializes all trails at once
-    /// (ADR-0555).
-    pub(crate) fn for_each_trail_ordered(
-        &self,
-        graph: &ExecGraph<'_>,
-        target: NodeId,
-        order: TrailOrder,
-        mut on_trail: impl FnMut(&[RelId]) -> Result<bool>,
-    ) -> Result<bool> {
-        if !self.holds(target) {
-            return Ok(false);
-        }
-        let Some(&(_, first_edge)) = self.first.get(&target) else {
-            return on_trail(&[]);
-        };
-        enum FrameCursor<'a> {
-            First((NodeId, RelId), &'a [(NodeId, RelId)]),
-            More(&'a [(NodeId, RelId)]),
-        }
-        impl FrameCursor<'_> {
-            fn next(&mut self) -> Option<(NodeId, RelId)> {
-                match self {
-                    Self::First(edge, rest) => {
-                        let out = *edge;
-                        *self = Self::More(rest);
-                        Some(out)
-                    }
-                    Self::More([head, tail @ ..]) => {
-                        let out = *head;
-                        *self = Self::More(tail);
-                        Some(out)
-                    }
-                    Self::More([]) => None,
-                }
-            }
-        }
-        let frame_for = |node: NodeId, first: (NodeId, RelId)| {
-            FrameCursor::First(
-                first,
-                self.more.get(&node).map(Vec::as_slice).unwrap_or(&[]),
-            )
-        };
-        let mut stack = vec![frame_for(target, first_edge)];
-        let mut rev_buf: Vec<RelId> = Vec::new();
-        let mut fwd_buf: Vec<RelId> = Vec::new();
-
-        while let Some(frame) = stack.last_mut() {
-            let Some((prev, rid)) = frame.next() else {
-                stack.pop();
-                rev_buf.pop();
-                continue;
-            };
-            graph.cancel_tick()?;
-            rev_buf.push(rid);
-            if let Some(&(_, prev_first)) = self.first.get(&prev) {
-                stack.push(frame_for(prev, prev_first));
-            } else {
-                let halted = match order {
-                    TrailOrder::OriginFirst => {
-                        fwd_buf.clear();
-                        fwd_buf.extend(rev_buf.iter().rev().copied());
-                        on_trail(&fwd_buf)?
-                    }
-                    TrailOrder::TargetFirst => on_trail(&rev_buf)?,
-                };
-                rev_buf.pop();
-                if halted {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// Every trail the search holds from its origin to `target`, origin
-    /// first: all predecessor chains of an all-path search, the first chain
-    /// otherwise. Empty when `target` was not reached.
-    pub(crate) fn trails(&self, graph: &ExecGraph<'_>, target: NodeId) -> Result<Vec<Vec<RelId>>> {
-        let mut out = Vec::new();
-        self.for_each_trail_ordered(graph, target, TrailOrder::OriginFirst, |trail| {
-            out.push(trail.to_vec());
-            Ok(false)
-        })?;
-        Ok(out)
     }
 }
 
