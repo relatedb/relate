@@ -15,9 +15,7 @@ use std::sync::Arc;
 use relate_core::file_identity::{self, FileIdentity};
 use relate_core::{parse_positive_memory_limit, Error, Result};
 
-use super::errors::{
-    byte_limit_exceeded, credentials_refused, malformed_url, not_enabled, not_utf8,
-};
+use super::errors::{byte_limit_exceeded, credentials_refused, malformed_url, not_enabled};
 use super::remote::{CsvRemote, RemoteUrl};
 use super::LOAD_CSV_MAX_BYTES_CEILING;
 
@@ -302,15 +300,15 @@ impl CsvPolicy {
     }
 
     /// The body of a validated http(s) source through the host's fetcher. The
-    /// engine re-checks the length and the encoding itself: the host's answer
-    /// is not trusted to honour the cap.
+    /// engine re-checks the length itself: the host's answer is not trusted to
+    /// honour the cap.
     pub(super) fn read_remote(&self, target: &RemoteTarget<'_>) -> Result<String> {
         let bytes = target
             .remote
             .fetch(target.url, self.max_bytes)
             .map_err(|failure| failure.into_error(self.max_bytes))?;
         self.within_limit(bytes.len())?;
-        String::from_utf8(bytes).map_err(|_| not_utf8())
+        Ok(decode_lossy(bytes))
     }
 
     pub(super) fn read(&self, target: &VerifiedTarget) -> Result<String> {
@@ -331,8 +329,15 @@ impl CsvPolicy {
             .read_to_end(&mut bytes)
             .map_err(|_| unavailable())?;
         self.within_limit(bytes.len())?;
-        String::from_utf8(bytes).map_err(|_| unavailable())
+        Ok(decode_lossy(bytes))
     }
+}
+
+/// Source bytes as text: valid UTF-8 is taken over without a copy, and each
+/// malformed sequence becomes U+FFFD, as Neo4j reads it.
+fn decode_lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 #[cfg(test)]

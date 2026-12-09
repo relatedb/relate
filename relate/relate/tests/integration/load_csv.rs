@@ -5,7 +5,10 @@ use relate::{Database, Error, OpenOptions, Value};
 
 use crate::common;
 use common::fixtures::local_file_url;
-use common::load_csv::{assert_remote_not_enabled, assert_unavailable, csv, options};
+use common::load_csv::{
+    assert_denied, assert_remote_not_enabled, assert_unavailable, csv, options,
+};
+use common::values::{string, strings};
 
 #[test]
 fn default_denies_existing_local_files_and_fixture_is_canned() {
@@ -107,11 +110,15 @@ fn opt_in_is_independent_of_database_uri_and_scopes_regular_files() {
 }
 
 #[test]
-fn rejects_bad_config_and_bounds_actual_bytes() {
+fn rejects_bad_config() {
     let dir = tempfile::tempdir().unwrap();
     // An out-of-range typed cap fails the open naming the field — the one
     // enforcer's authored line, the sibling knobs' shape at this seam.
-    for limit in [Some(0), Some(67_108_865), Some(u64::MAX)] {
+    for limit in [
+        Some(0),
+        Some(relate::LOAD_CSV_MAX_BYTES_CEILING + 1),
+        Some(u64::MAX),
+    ] {
         let error = Database::open_with(":memory:", options(dir.path(), limit))
             .err()
             .unwrap();
@@ -139,27 +146,28 @@ fn rejects_bad_config_and_bounds_actual_bytes() {
             .unwrap(),
         Error::semantic("LOAD CSV invalid configuration")
     );
+}
+
+#[test]
+fn bounds_actual_bytes() {
+    let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with(":memory:", options(dir.path(), Some(5))).unwrap();
     fs::write(dir.path().join("exact.csv"), b"a,b\nc").unwrap();
     fs::write(dir.path().join("large.csv"), b"a,b\nc\n").unwrap();
     assert_eq!(csv(&db, "exact.csv").unwrap().len(), 2);
-    assert_eq!(
-        csv(&db, "large.csv").unwrap_err(),
-        Error::execution(
-            "LOAD CSV file exceeds byte limit: the per-file cap is 5 bytes; split the \
-             file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
-             (up to 64 MiB), or build a new store with relate import"
-        )
+    assert_denied(
+        &db,
+        "large.csv",
+        "LOAD CSV file exceeds byte limit: the per-file cap is 5 bytes; split the \
+         file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
+         (up to 64 MiB), or build a new store with relate import",
     );
-    fs::write(dir.path().join("invalid.csv"), [0xff]).unwrap();
-    assert_unavailable(&db, "invalid.csv");
     // A limit without a root does not grant access.
     let no_root = Database::open_with(
         ":memory:",
         OpenOptions {
-            load_csv_max_bytes: Some(5),
-            mode: relate::OpenMode::Writable,
-            ..OpenOptions::default()
+            load_csv_dir: None,
+            ..options(dir.path(), Some(5))
         },
     )
     .unwrap();
@@ -167,17 +175,16 @@ fn rejects_bad_config_and_bounds_actual_bytes() {
 
     fs::write(
         dir.path().join("default-too-large.csv"),
-        vec![b'x'; 8_388_609],
+        vec![b'x'; relate::DEFAULT_LOAD_CSV_MAX_BYTES as usize + 1],
     )
     .unwrap();
     let default_cap = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
-    assert_eq!(
-        csv(&default_cap, "default-too-large.csv").unwrap_err(),
-        Error::execution(
-            "LOAD CSV file exceeds byte limit: the per-file cap is 8 MiB (8388608 bytes); \
-             split the file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
-             (up to 64 MiB), or build a new store with relate import"
-        )
+    assert_denied(
+        &default_cap,
+        "default-too-large.csv",
+        "LOAD CSV file exceeds byte limit: the per-file cap is 8 MiB (8388608 bytes); \
+         split the file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
+         (up to 64 MiB), or build a new store with relate import",
     );
 }
 
@@ -655,4 +662,46 @@ fn arithmetic_over_a_load_csv_field_is_a_compile_time_type_mismatch() {
             .rows;
         assert_eq!(rows, vec![vec![expected]], "{query}");
     }
+}
+
+#[test]
+fn malformed_utf8_bytes_read_as_replacement_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    fs::write(
+        dir.path().join("invalid_utf8.csv"),
+        b"id,name\n1,\xff\xfe\n2,ok\n",
+    )
+    .unwrap();
+    let replacement = "\u{FFFD}\u{FFFD}";
+    assert_eq!(
+        csv(&db, "invalid_utf8.csv").unwrap(),
+        vec![
+            vec![strings(&["id", "name"])],
+            vec![strings(&["1", replacement])],
+            vec![strings(&["2", "ok"])],
+        ]
+    );
+
+    let mut conn = db.connect().unwrap();
+    let rows = conn
+        .query(
+            "LOAD CSV WITH HEADERS FROM 'invalid_utf8.csv' AS r \
+             RETURN r.id AS id, r.name AS name ORDER BY id",
+        )
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![string("1"), string(replacement)],
+            vec![string("2"), string("ok")],
+        ]
+    );
+
+    fs::write(dir.path().join("truncated.csv"), b"a\nb\xe2\x82\n").unwrap();
+    assert_eq!(
+        csv(&db, "truncated.csv").unwrap(),
+        vec![vec![strings(&["a"])], vec![strings(&["b\u{FFFD}"])],]
+    );
 }

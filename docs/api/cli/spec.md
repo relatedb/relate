@@ -3007,6 +3007,10 @@ second tool) must run beside a long-lived writer; pick a `.rl` bundle for a
 single-owner, copy-and-ship artifact. The same rule holds on every client
 surface (Rust `Error::Locked`, Python, JavaScript, C).
 
+A file (local or remote) is read as UTF-8 text, and each malformed byte
+sequence is replaced with U+FFFD (the same way Neo4j reads it) instead of
+failing the statement; valid UTF-8 is unchanged.
+
 A UTF-8 byte-order mark at the very start of a file (local or remote) is
 dropped before the first record is read, so a header or first field never
 carries `\u{FEFF}`; only that one leading mark goes — a second one, or one
@@ -3062,7 +3066,7 @@ ADR-0723).** Without the flag, an `http://` or `https://` source fails with
 `LOAD CSV file unavailable`). With it, the CLI fetches the URL once per
 statement and reads the body like a local file: the same per-file cap
 (`--load-csv-max-bytes`, default 8 MiB) and the same extended
-`LOAD CSV file exceeds byte limit: …` refusal, UTF-8 text required. A
+`LOAD CSV file exceeds byte limit: …` refusal, and the same lossy UTF-8 decoding. A
 fragment (`#…`) is dropped, the scheme and host are case-insensitive (spellings
 of one URL are one source), and a query string is kept, so presigned links
 work. Failures are generic and never name the URL or host: `LOAD CSV remote
@@ -3070,7 +3074,7 @@ source returned HTTP <status>`, `… timed out`, `LOAD CSV remote redirect
 refused` (too many hops, or a hop that would downgrade an `https` URL to
 plaintext), `… unreachable`, `LOAD CSV remote URL must not carry credentials`
 and `LOAD CSV remote URL is not valid` (a space or control character; both
-refused before any request) and `… is not valid UTF-8 text`. No credentials
+refused before any request). No credentials
 or cookies are sent, and the fetch honours the process's proxy environment.
 The statement text is trusted like any typed path — there is no host
 allowlist and no per-statement request budget, so do not enable the flag for

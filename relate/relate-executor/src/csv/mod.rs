@@ -200,9 +200,7 @@ pub(crate) fn local_file_url(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::errors::{
-        byte_limit_exceeded, credentials_refused, malformed_url, not_enabled, not_utf8,
-    };
+    use super::errors::{byte_limit_exceeded, credentials_refused, malformed_url, not_enabled};
     use super::policy::unavailable;
     use super::*;
     use std::fs;
@@ -393,12 +391,22 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_body_that_is_not_utf8_is_refused() {
-        let policy = CsvPolicy::default().with_remote(StubRemote::serving(&[0xff, 0xfe, b'\n']));
-        let error = CsvReader::new(&policy)
+    fn a_remote_body_that_is_not_utf8_is_decoded_lossily() {
+        let policy = CsvPolicy::default().with_remote(StubRemote::serving(b"a\xff\xfeb,\xc3\n"));
+        let text = CsvReader::new(&policy)
             .load("https://example.org/binary.csv")
-            .unwrap_err();
-        assert_eq!(error, not_utf8());
+            .unwrap();
+        assert_eq!(text.as_ref(), "a\u{FFFD}\u{FFFD}b,\u{FFFD}\n");
+    }
+
+    #[test]
+    fn a_local_file_that_is_not_utf8_is_decoded_lossily() {
+        let dir = test_root();
+        let root = dir.path();
+        fs::write(root.join("bad.csv"), b"id,name\n1,\xff\xfe\n2,ok\n").unwrap();
+        let policy = CsvPolicy::new(Some(root.to_path_buf()), None).unwrap();
+        let text = CsvReader::new(&policy).load("bad.csv").unwrap();
+        assert_eq!(text.as_ref(), "id,name\n1,\u{FFFD}\u{FFFD}\n2,ok\n");
     }
 
     #[test]

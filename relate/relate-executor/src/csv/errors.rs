@@ -52,10 +52,6 @@ pub(super) fn credentials_refused() -> Error {
     Error::execution("LOAD CSV remote URL must not carry credentials")
 }
 
-pub(super) fn not_utf8() -> Error {
-    Error::execution("LOAD CSV remote source is not valid UTF-8 text")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -99,6 +99,27 @@ fn a_leading_utf8_bom_in_a_remote_body_is_not_part_of_the_first_header() {
 }
 
 #[test]
+fn a_remote_body_with_malformed_utf8_reads_as_replacement_characters() {
+    let remote = CannedRemote::new(Ok(b"id,name\n1,\xff\xfe\n2,ok\n".to_vec()));
+    let db = Database::open_with(":memory:", remote_options(&remote)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let rows = conn
+        .query(
+            "LOAD CSV WITH HEADERS FROM 'https://example.org/bad.csv' AS r \
+             RETURN r.id AS id, r.name AS name ORDER BY id",
+        )
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![string("1"), string("\u{FFFD}\u{FFFD}")],
+            vec![string("2"), string("ok")],
+        ]
+    );
+}
+
+#[test]
 fn host_failures_surface_as_generic_typed_errors() {
     for (failure, message) in [
         (
