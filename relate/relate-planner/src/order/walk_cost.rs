@@ -123,16 +123,18 @@ fn scale_degree(rows: u128, hop: Hop<'_>, stats: &dyn PatternStats, hop_rows: Ho
     priced_degree(rows, hop, stats, hop_rows).unwrap_or(rows)
 }
 
-/// One hop's fanout for a kernel's cost gate (LABS-991): [`apply_degree`]'s
-/// price where the statistics can name one, and — where they cannot (an
-/// untyped rel, or a hop leaving an unlabeled node, which the walk model
-/// leaves at the input row count) — the out-degree tail over every
-/// labeled node ([`PatternStats::any_degree_tail`]), unclamped so the
-/// bound compounds across a chain's hops. A hop leaving the walk's seed on
-/// the rel's start side only: the in-degree and undirected shapes have no
-/// histogram to ride and keep the unpriced row count, as does a stats
-/// source with no histogram. `pub` for the executor kernels' gate, the one
-/// consumer — the planner's own orientation costs keep [`apply_degree`].
+/// One hop's fanout bound for a kernel's cost gate (LABS-991).
+///
+/// Exactly-one-type rels ride their per-type priced degree when statistics can
+/// name one; untyped and alternated (`[:A|B]`) rels — and single-type hops
+/// leaving an unlabeled node — ride the out-degree tail over every labeled
+/// node ([`PatternStats::any_degree_tail`], unclamped so the bound compounds
+/// across a chain's hops) so the upper bound never under-approximates via
+/// per-type mean sums. A hop leaving the walk's seed on the rel's start side
+/// only: in-degree and undirected shapes have no histogram to ride and keep
+/// the input row count, as does a stats source with no histogram. `pub` for
+/// the executor kernels' gate, the one consumer — the planner's own
+/// orientation costs keep [`apply_degree`].
 pub fn apply_hop_bound(
     rows: u128,
     start: &NodePattern,
@@ -140,28 +142,23 @@ pub fn apply_hop_bound(
     seed_is_start: bool,
     stats: &dyn PatternStats,
 ) -> u128 {
-    // Single-type rels ride their per-type priced degree; untyped and
-    // alternated (`[:A|B]`) rels fall through to the any-type tail below so
-    // the upper bound never under-approximates via per-type mean sums.
-    if let Some(rel_type) = RelTypes::of(rel).single() {
-        if let Some(priced) = priced_degree_for_type(
+    let single = RelTypes::of(rel).single();
+    if let Some(priced) = single.and_then(|rel_type| {
+        priced_degree_for_type(
             rows,
             Hop::new(start, rel, seed_is_start),
             rel_type,
             stats,
             HopRows::Seeds,
-        ) {
-            return priced;
-        }
+        )
+    }) {
+        return priced;
     }
     if !seed_is_start {
         return rows;
     }
-    // One named type rides that type's tail; untyped and alternated
-    // (`[:A|B]`) rels ride the any-type tail, which bounds every type.
-    let rel_type = RelTypes::of(rel).single().map(|(name, _)| name);
     stats
-        .any_degree_tail(rel_type)
+        .any_degree_tail(single.map(|(name, _)| name))
         .map_or(rows, |tail| rows.saturating_mul(u128::from(tail)))
 }
 
