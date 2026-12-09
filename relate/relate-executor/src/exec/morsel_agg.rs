@@ -23,8 +23,8 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound}
 use crate::row::Row;
 
 use super::agg_fold::{
-    finish_folded_rows, fold_agg_projection, note_path_binding, note_path_bindings,
-    project_ranked_row, FoldedReturn, Rank,
+    finish_folded_rows, fold_agg_projection, note_path_binding, note_path_bindings, FoldedReturn,
+    Rank,
 };
 use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
@@ -34,7 +34,8 @@ use super::morsel_agg_single_node::{
     boxed_distinct_seat_bytes, finish_single_node, land_single_node,
 };
 use super::morsel_agg_types::{
-    classify_agg, classify_key, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
+    classify_agg, classify_key, finish_accum_row, push_finished_group_rows, AggAccum, AggSpec,
+    KeySpec,
 };
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
@@ -725,11 +726,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     if rows.is_empty() {
         let out = match sink.storage {
             SinkStorage::Ungrouped { accs, .. } => {
-                let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-                let vals = finished?;
-                vec![project_ranked_row(output.items, &ranks, &[], |a| {
-                    vals[a].clone()
-                })]
+                vec![finish_accum_row(output.items, &ranks, &[], accs)?]
             }
             SinkStorage::SingleNode { .. } | SinkStorage::General { .. } => Vec::new(),
         };
@@ -830,11 +827,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 
     let out: Vec<Row> = match storage {
         SinkStorage::Ungrouped { accs } => {
-            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-            let vals = finished?;
-            vec![project_ranked_row(output.items, &ranks, &[], |a| {
-                vals[a].clone()
-            })]
+            vec![finish_accum_row(output.items, &ranks, &[], accs)?]
         }
         SinkStorage::SingleNode {
             needs_post_merge,
