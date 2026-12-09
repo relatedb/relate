@@ -74,11 +74,10 @@ pub(super) fn try_compile_zero_hop_target<'a>(
 }
 
 /// Filter a batch of candidate `NodeId`s for a 0-hop node pattern, invoking
-/// `on_survive` for each surviving node and returning the survivor count.
-/// Uses `NodeBytecode` when compiled and falls back to per-node `node_ok` +
-/// `predicate_holds` otherwise. Leaves caller state identical across both arms.
+/// `on_survive` for each surviving node. Uses `NodeBytecode` when compiled and
+/// falls back to per-node `node_ok` + `predicate_holds` otherwise.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn for_each_surviving_node(
+fn for_each_surviving_node(
     ctx: ExecCtx<'_>,
     batch: &[NodeId],
     np: &NodePattern,
@@ -87,10 +86,9 @@ pub(super) fn for_each_surviving_node(
     conjuncts: &[Expr],
     compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
     mut on_survive: impl FnMut(NodeId),
-) -> Result<usize> {
+) -> Result<()> {
     let graph = ctx.graph;
     let params = ctx.params;
-    let mut count = 0usize;
 
     if let Some(filter) = compiled_filter.as_mut() {
         graph.cancel_tick()?;
@@ -98,7 +96,6 @@ pub(super) fn for_each_surviving_node(
         filter.filter_batch(ctx, batch, &mut mask)?;
         for idx in mask.iter_set(batch.len()) {
             on_survive(batch[idx]);
-            count += 1;
         }
     } else {
         let mut local_row = entering.clone();
@@ -124,11 +121,10 @@ pub(super) fn for_each_surviving_node(
             }
             if holds {
                 on_survive(id);
-                count += 1;
             }
         }
     }
-    Ok(count)
+    Ok(())
 }
 
 /// Collect surviving `NodeId`s for a 0-hop node batch into `surviving`.
@@ -153,7 +149,8 @@ pub(super) fn select_surviving_nodes(
         conjuncts,
         compiled_filter,
         |id| surviving.push(id),
-    )
+    )?;
+    Ok(surviving.len())
 }
 
 /// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
@@ -186,6 +183,8 @@ pub(super) fn finish_zero_hop_count(
     output: &FoldOutput<'_>,
     count: u64,
 ) -> Result<FoldedReturn> {
+    #[cfg(test)]
+    super::kernels::kernel_engaged();
     let val = count_value(count);
     let mut row = Row::new();
     for (idx, item) in output.items.iter().enumerate() {
@@ -261,38 +260,42 @@ fn try_fold_zero_hop_range_count(
     let Some(matched) = seek.count_range_arms(graph, &arms)? else {
         return Ok(None);
     };
-    #[cfg(test)]
-    super::kernels::kernel_engaged();
     Ok(Some(finish_zero_hop_count(graph, output, matched as u64)?))
 }
 
-/// Evaluate one bounded candidate morsel for a 0-hop filtered node scan,
-/// incrementing `tally` for every surviving node.
+/// Prepare any compiled filter once and fold every batch delivered by `drive`
+/// into a surviving-node tally.
 #[allow(clippy::too_many_arguments)]
-fn eval_zero_hop_batch(
+fn fold_batches_count(
     ctx: ExecCtx<'_>,
-    batch: &[NodeId],
     np: &NodePattern,
     var_name: Option<&str>,
     entering: &Row,
     conjuncts: &[Expr],
-    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
-    tally: &mut u64,
-) -> Result<ControlFlow<()>> {
-    let count = for_each_surviving_node(
-        ctx,
-        batch,
-        np,
-        var_name,
-        entering,
-        conjuncts,
-        compiled_filter,
-        |_| {},
-    )?;
-    *tally = tally
-        .checked_add(count as u64)
-        .ok_or_else(|| Error::execution("count overflow"))?;
-    Ok(ControlFlow::Continue(()))
+    compiled_target: Option<&NodeTarget<'_>>,
+    drive: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<ControlFlow<()>>) -> Result<()>,
+) -> Result<u64> {
+    let mut compiled_filter = PreparedNodeFilter::optional(ctx, compiled_target)?;
+    let mut tally = 0u64;
+    let mut on_batch = |batch: &[NodeId]| {
+        let mut count = 0u64;
+        for_each_surviving_node(
+            ctx,
+            batch,
+            np,
+            var_name,
+            entering,
+            conjuncts,
+            &mut compiled_filter,
+            |_| count += 1,
+        )?;
+        tally = tally
+            .checked_add(count)
+            .ok_or_else(|| Error::execution("count overflow"))?;
+        Ok(ControlFlow::Continue(()))
+    };
+    drive(&mut on_batch)?;
+    Ok(tally)
 }
 
 /// Parallelize 0-hop filtered node-scan `count(*)` / `count(var)` over a
@@ -385,24 +388,15 @@ fn try_fold_zero_hop_parallel_count(
         CHARGE_QUANTUM_BYTES,
         0u64,
         |worker_ctx, source| {
-            let mut compiled_filter = match compiled_target.as_ref() {
-                Some(target) => Some(PreparedNodeFilter::prepare(worker_ctx, target)?),
-                None => None,
-            };
-            let mut local_tally = 0u64;
-            source.for_each_batch(worker_ctx.graph, |batch| {
-                eval_zero_hop_batch(
-                    worker_ctx,
-                    batch,
-                    np,
-                    var_name.as_deref(),
-                    entering,
-                    conjuncts,
-                    &mut compiled_filter,
-                    &mut local_tally,
-                )
-            })?;
-            Ok(local_tally)
+            fold_batches_count(
+                worker_ctx,
+                np,
+                var_name.as_deref(),
+                entering,
+                conjuncts,
+                compiled_target.as_ref(),
+                |on_batch| source.for_each_batch(worker_ctx.graph, on_batch),
+            )
         },
         |acc, part| {
             *acc = acc
@@ -413,24 +407,15 @@ fn try_fold_zero_hop_parallel_count(
     )? {
         parallel_total
     } else {
-        let mut compiled_filter = match compiled_target.as_ref() {
-            Some(target) => Some(PreparedNodeFilter::prepare(exec_ctx, target)?),
-            None => None,
-        };
-        let mut serial_tally = 0u64;
-        stream.for_each_batch(graph, BATCH_ROWS, |batch| {
-            eval_zero_hop_batch(
-                exec_ctx,
-                batch,
-                np,
-                var_name.as_deref(),
-                entering,
-                conjuncts,
-                &mut compiled_filter,
-                &mut serial_tally,
-            )
-        })?;
-        serial_tally
+        fold_batches_count(
+            exec_ctx,
+            np,
+            var_name.as_deref(),
+            entering,
+            conjuncts,
+            compiled_target.as_ref(),
+            |on_batch| stream.for_each_batch(graph, BATCH_ROWS, on_batch),
+        )?
     };
 
     Ok(Some(finish_zero_hop_count(graph, output, total)?))

@@ -100,8 +100,6 @@ pub(super) fn try_fold_zero_hop_cartesian_count(
     };
     let ctx = ExecCtx::new(graph, params);
     let total = eval_cartesian_count(ctx, &plan, entering)?;
-    #[cfg(test)]
-    super::kernels::kernel_engaged();
     Ok(Some(finish_zero_hop_count(graph, output, total)?))
 }
 
@@ -294,10 +292,7 @@ fn for_each_side_batch(
         return Ok(());
     }
     let compiled_target = try_compile_zero_hop_target(side.np, &side.conjs, side.var, entering);
-    let mut compiled_filter = match compiled_target.as_ref() {
-        Some(target) => Some(PreparedNodeFilter::prepare(ctx, target)?),
-        None => None,
-    };
+    let mut compiled_filter = PreparedNodeFilter::optional(ctx, compiled_target.as_ref())?;
     let var_name = side.var.map(|v| v.to_string());
     let mut surviving = Vec::with_capacity(BATCH_ROWS);
     stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {

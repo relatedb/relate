@@ -187,6 +187,14 @@ impl<'a> PreparedNodeFilter<'a> {
         Self::prepare_inner(ctx, target, false)
     }
 
+    /// Prepare a filter when a compiled [`NodeTarget`] is present.
+    pub(crate) fn optional(
+        ctx: ExecCtx<'_>,
+        target: Option<&'a NodeTarget<'a>>,
+    ) -> Result<Option<Self>> {
+        target.map(|t| Self::prepare(ctx, t)).transpose()
+    }
+
     /// Prepare a filter for converging hop targets, enabling `NodeMemo` when
     /// `target` has no compiled bytecode so repeated arrivals hit the local
     /// memo and report PROFILE memo counters.

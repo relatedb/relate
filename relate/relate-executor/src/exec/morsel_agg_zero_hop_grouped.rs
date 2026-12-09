@@ -520,10 +520,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         |worker_ctx, source| {
             let mut local = PartialTable::new(worker_ctx.graph, has_keys, &aggs)?;
             let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-            let mut filter = match &compiled_target {
-                Some(target) => Some(PreparedNodeFilter::prepare(worker_ctx, target)?),
-                None => None,
-            };
+            let mut filter = PreparedNodeFilter::optional(worker_ctx, compiled_target.as_ref())?;
             source.for_each_batch(worker_ctx.graph, |batch| {
                 eval_grouped_batch(
                     worker_ctx,
@@ -547,10 +544,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     } else {
         let mut serial = PartialTable::new(graph, has_keys, &aggs)?;
         let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-        let mut filter = match &compiled_target {
-            Some(target) => Some(PreparedNodeFilter::prepare(exec_ctx, target)?),
-            None => None,
-        };
+        let mut filter = PreparedNodeFilter::optional(exec_ctx, compiled_target.as_ref())?;
         stream.for_each_batch(graph, BATCH_ROWS, |batch| {
             eval_grouped_batch(
                 exec_ctx,
