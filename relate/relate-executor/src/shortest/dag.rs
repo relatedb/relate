@@ -40,15 +40,34 @@ pub(crate) enum TrailOrder {
     TargetFirst,
 }
 
+/// Whether a predecessor DAG retains only the first shortest predecessor per
+/// node or every same-depth shortest predecessor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PathMode {
+    First,
+    All,
+}
+
+impl PathMode {
+    pub(super) fn from_all(all: bool) -> Self {
+        if all {
+            Self::All
+        } else {
+            Self::First
+        }
+    }
+}
+
 /// A layered search's result: the shortest-path predecessors of every node
 /// it reached.
 pub(crate) struct Dag {
     origin: NodeId,
+    mode: PathMode,
     /// Depth and first predecessor of each reached node other than the
     /// origin. The origin is never a member: a hop back to it is ignored
     /// at admission, so every entry carries a real first predecessor.
     first: IdMap<NodeId, (u32, (NodeId, RelId))>,
-    /// Later same-depth predecessors; all-path searches only.
+    /// Later same-depth predecessors; populated only when `mode == PathMode::All`.
     more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
 }
 
@@ -88,15 +107,14 @@ impl Layer<'_> {
     }
 
     /// Shortest depth and multiplicity from the search's origin to `target`
-    /// without constructing any trail. For a single-path search (`!all`),
-    /// returns `count = 1` in O(1); for an all-path search (`all`), counts
-    /// over the predecessor DAG using `memo` (amortized O(|V_dag| + |E_dag|)
-    /// across the fan).
+    /// without constructing any trail. For a [`PathMode::First`] DAG, returns
+    /// `count = 1` in O(1); for a [`PathMode::All`] DAG, counts over the
+    /// predecessor DAG using `memo` (amortized O(|V_dag| + |E_dag|) across
+    /// the fan).
     pub(crate) fn count_and_depth(
         &self,
         graph: &ExecGraph<'_>,
         target: NodeId,
-        all: bool,
         memo: &mut IdMap<NodeId, u128>,
         charge: &mut WorkspaceCharge,
     ) -> Result<CountOutcome> {
@@ -107,7 +125,7 @@ impl Layer<'_> {
         let Some(depth) = self.dag.depth(target) else {
             return Ok(CountOutcome::None);
         };
-        if !all {
+        if self.dag.mode == PathMode::First {
             return Ok(CountOutcome::Some(ShortestCount { depth, count: 1 }));
         }
         match self.dag.count_ways(graph, target, memo, charge)? {
@@ -119,12 +137,13 @@ impl Layer<'_> {
 }
 
 impl Dag {
-    /// Empty predecessor DAG rooted at `origin`.
-    pub(super) fn new(origin: NodeId) -> Self {
+    /// Empty predecessor DAG rooted at `origin` under `mode`.
+    pub(super) fn new(origin: NodeId, mode: PathMode) -> Self {
         // Dense engine-id keys: the dense-id hasher rule (ADR-0355,
         // LABS-337), `hash_seed::IdMap`.
         Self {
             origin,
+            mode,
             first: IdMap::default(),
             more: IdMap::default(),
         }
@@ -143,15 +162,14 @@ impl Dag {
     /// Record an arrival at `to` via `(from, rid)` at `depth`. Ignores
     /// arrivals back at `self.origin`; on a first visit invokes `admit_new`
     /// before inserting and returns `Ok(true)` when newly discovered; on a
-    /// same-depth revisit with `all` set records an extra predecessor and
-    /// returns `Ok(false)`.
+    /// same-depth revisit under [`PathMode::All`] records an extra predecessor
+    /// and returns `Ok(false)`.
     pub(super) fn record_arrival(
         &mut self,
         from: NodeId,
         to: NodeId,
         rid: RelId,
         depth: u32,
-        all: bool,
         admit_new: impl FnOnce() -> Result<bool>,
     ) -> Result<bool> {
         if to == self.origin {
@@ -165,7 +183,7 @@ impl Dag {
                 v.insert((depth, (from, rid)));
                 Ok(true)
             }
-            Entry::Occupied(o) if all && o.get().0 == depth => {
+            Entry::Occupied(o) if self.mode == PathMode::All && o.get().0 == depth => {
                 self.more.entry(to).or_default().push((from, rid));
                 Ok(false)
             }

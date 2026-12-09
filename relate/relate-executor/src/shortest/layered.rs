@@ -8,7 +8,7 @@ use relate_core::{NodeId, RelId, Result};
 
 use crate::hash_seed::IdMap;
 
-use super::dag::{CountOutcome, Dag, Layer, ShortestCount, TrailOrder};
+use super::dag::{CountOutcome, Dag, Layer, PathMode, ShortestCount, TrailOrder};
 use super::{FrontierEdges, Search};
 
 #[cfg(test)]
@@ -39,9 +39,9 @@ struct Grown {
 }
 
 impl Grown {
-    fn new(origin: NodeId) -> Self {
+    fn new(origin: NodeId, mode: PathMode) -> Self {
         Self {
-            dag: Dag::new(origin),
+            dag: Dag::new(origin, mode),
             frontier: vec![origin],
             depth: 0,
             frontier_edges: FrontierEdges::default(),
@@ -105,7 +105,7 @@ impl Search<'_, '_> {
         mut stop: impl FnMut(NodeId, u32) -> Result<bool>,
         mut on_layer: impl FnMut(Layer<'_>) -> Result<bool>,
     ) -> Result<Dag> {
-        let mut grown = Grown::new(origin);
+        let mut grown = Grown::new(origin, PathMode::from_all(self.all));
         let mut stopped = stop(origin, 0)?;
         let mut halted = on_layer(grown.dag.layer(&[origin]))?;
         while !stopped && !halted && grown.depth < self.max {
@@ -148,12 +148,9 @@ impl Search<'_, '_> {
                 if Some(rid) == self.skip {
                     return Ok(());
                 }
-                let discovered =
-                    grown
-                        .dag
-                        .record_arrival(cur, n, rid, next_depth, self.all, || {
-                            Ok(target.is_none_or(|t| n == t) || self.admits_interior(n)?)
-                        })?;
+                let discovered = grown.dag.record_arrival(cur, n, rid, next_depth, || {
+                    Ok(target.is_none_or(|t| n == t) || self.admits_interior(n)?)
+                })?;
                 if discovered {
                     next.push(n);
                     stopped |= stop(n, next_depth)?;
@@ -274,8 +271,8 @@ impl Search<'_, '_> {
             ));
         }
         let back = self.reversed();
-        let mut from_start = Grown::new(start);
-        let mut from_end = Grown::new(end);
+        let mut from_start = Grown::new(start, PathMode::All);
+        let mut from_end = Grown::new(end, PathMode::All);
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(None);

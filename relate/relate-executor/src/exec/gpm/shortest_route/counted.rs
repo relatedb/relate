@@ -513,7 +513,7 @@ impl Route<'_> {
                     far,
                     memo,
                     charge,
-                } => layer.count_and_depth(self.ctx.graph, far, self.search.all, memo, charge)?,
+                } => layer.count_and_depth(self.ctx.graph, far, memo, charge)?,
                 CountSource::Swept { depth } => {
                     if !self.search.all {
                         CountOutcome::Some(ShortestCount { depth, count: 1 })
