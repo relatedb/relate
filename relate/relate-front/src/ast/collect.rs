@@ -201,12 +201,9 @@ pub(crate) fn expr_child_reaches_scope(parent: &Expr, child: &Expr) -> bool {
         ExprKind::StringInterp(parts) => parts
             .iter()
             .any(|part| matches!(part, InterpPart::Interp(e) if std::ptr::eq(child, e.as_ref()))),
-        // CIP-272: a map comprehension's source, key, and value expressions.
-        ExprKind::MapComprehension(mc) => {
-            std::ptr::eq(child, &mc.source_expr)
-                || std::ptr::eq(child, &mc.key_expr)
-                || std::ptr::eq(child, &mc.value_expr)
-        }
+        // CIP-272: only a map comprehension's source is in the enclosing
+        // scope; its key, value and WHERE sit under its own binders.
+        ExprKind::MapComprehension(mc) => std::ptr::eq(child, &mc.source_expr),
         _ => false,
     }
 }

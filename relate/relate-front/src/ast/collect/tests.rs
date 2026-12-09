@@ -55,6 +55,15 @@ fn collect_expr_variables_matches_historical_reach() {
 }
 
 #[test]
+fn a_map_comprehension_source_is_the_only_outer_read() {
+    let e = return_expr_of("RETURN { x IN src WHERE x = w | x: x + z }");
+    let mut vars = IdentHashSet::default();
+    collect_expr_variables(&e, &mut vars);
+    assert_eq!(vars.len(), 1, "map comprehension leaked: {vars:?}");
+    assert!(vars.contains(&SmallName::from("src")));
+}
+
+#[test]
 fn contains_aggregation_matches_historical_reach() {
     // The walker-based check must look through exactly the combinators
     // the hand-rolled recursion did: function args, binary/unary/
