@@ -226,7 +226,8 @@ fn a_wide_checkpoint_copies_clean_rows_and_keeps_every_property() {
 }
 
 /// ADR-0818: a v7 wide store holding packed base64 vectors in the residual
-/// JSON column opens cleanly, migrates to v9 on writable open, promotes the
+/// JSON column opens cleanly — a writable open with nothing to publish
+/// leaves it at v7 — migrates to v9 at its first checkpoint, promotes the
 /// uniform vector key to a `FixedSizeList` column, and preserves every bit.
 #[cfg(parquet_codec)]
 #[test]
@@ -257,28 +258,28 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
         write_legacy_node_shard_store(&uri, 7, nodes);
     }
 
-    // Writable open detects legacy v7, migrates in place to v9, and promotes
-    // `emb` to a FixedSizeList<Float32, 3> column.
+    // Writable open detects legacy v7 with no WAL tail: nothing to publish,
+    // so the store stays at v7. Its first checkpoint migrates it to v9 and
+    // promotes `emb` to a FixedSizeList<Float32, 3> column.
     {
         let target = parse_uri(uri.to_str().unwrap()).unwrap();
         let OpenedStore {
-            store: ReadonlyStore { graph: opened, .. },
+            store: ReadonlyStore {
+                graph: opened, wal, ..
+            },
             report,
         } = crate::open_store_with_report::<Graph>(
             &target,
             relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
         )
         .unwrap();
-        assert_eq!(
-            report.migrations.migration(),
-            Some((
-                crate::version::Subsystem::Manifest,
-                7,
-                u64::from(crate::version::manifest::WIDE_VERSION),
-            )),
-            "v7 migrates to v9: {:?}",
+        assert!(
+            report.migrations.migration().is_none(),
+            "v7 with nothing to publish is left as it is: {:?}",
             report.migrations
         );
+        assert_eq!(on_disk_manifest(&target).format_version, 7);
+        checkpoint_with_lsn(&target, &opened, wal.lsn, None).unwrap();
         let manifest = on_disk_manifest(&target);
         assert_eq!(
             manifest.format_version,

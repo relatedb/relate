@@ -216,32 +216,78 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
     assert_eq!(loaded.node(1).unwrap().properties["u"], Value::Uuid(UUID));
 }
 
-/// Content-mismatched markers (ADR-0120 §8) are readable; migrate-on-open
-/// on a durable store normalizes the marker to the content's version
-/// without losing the document. The crafted stores edit the durable form
-/// the way a writer that maintains the ADR-0481 mirror would — content
-/// and `.relate/schema/` mirror moving together — because the
-/// open-time drift guard (ADR-0481 §4) refuses a durable form whose
-/// schema content and mirror disagree, before any migration runs.
-#[test]
-fn content_mismatched_value_encoding_migrates_to_the_contents_version() {
-    let rewrite = |target: &StoreTarget, edit: &mut dyn FnMut(&mut serde_json::Value)| {
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&crate::snapshot::get_object(target, GRAPH_JSON).unwrap())
-                .unwrap();
-        edit(&mut value);
-        crate::snapshot::put_object(target, GRAPH_JSON, &serde_json::to_vec(&value).unwrap())
-            .unwrap();
-    };
-    let dir = tempfile::tempdir().unwrap();
+/// The durable form's `graph.json`, parsed.
+fn graph_json(target: &StoreTarget) -> serde_json::Value {
+    serde_json::from_slice(&crate::snapshot::get_object(target, GRAPH_JSON).unwrap()).unwrap()
+}
 
-    // Encoding 4 with an ontology document migrates to 5.
-    let uri = dir.path().join("two-with-ontology");
+/// Edit the durable `graph.json` in place.
+fn rewrite_graph_json(target: &StoreTarget, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut value = graph_json(target);
+    edit(&mut value);
+    crate::snapshot::put_object(target, GRAPH_JSON, &serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+/// A writable open over a content-mismatched store with nothing to
+/// publish migrates nothing and leaves `graph.json` at `encoding_before`;
+/// the first checkpoint then normalizes the marker. Returns the ontology
+/// document a reload sees after that checkpoint.
+fn open_untouched_then_publish(target: &StoreTarget, encoding_before: u64) -> Option<String> {
+    let crate::OpenedStore { store, report } = crate::open_store_with_report::<
+        relate_executor::Graph,
+    >(
+        target, relate_core::Error::WAL_PAYLOAD_CAP_BYTES
+    )
+    .unwrap();
+    assert!(
+        report.migrations.migration().is_none(),
+        "nothing to publish, nothing migrated: {}",
+        report.migrations
+    );
+    assert_eq!(
+        graph_json(target)["value_encoding"],
+        encoding_before,
+        "left as it is until a checkpoint"
+    );
+    crate::checkpoint_with_lsn(
+        target,
+        &store.graph,
+        store.wal.lsn,
+        store.ontology.as_deref(),
+    )
+    .unwrap();
+    drop(store);
+    load_with_checkpoint_lsn::<relate_executor::Graph>(target)
+        .unwrap()
+        .ontology
+}
+
+/// A fresh durable JSON store under `dir/name`, checkpointed empty with
+/// `ontology`.
+fn json_store(dir: &std::path::Path, name: &str, ontology: Option<&str>) -> StoreTarget {
+    let uri = dir.join(name);
     let target =
         crate::parse_uri_with_options(uri.to_str().unwrap(), None, Some(SnapshotCodecKind::Json))
             .unwrap();
-    crate::checkpoint(&target, &Graph::default(), None).unwrap();
-    rewrite(&target, &mut |v| {
+    crate::checkpoint(&target, &Graph::default(), ontology).unwrap();
+    target
+}
+
+/// Content-mismatched markers (ADR-0120 §8) are readable; a writable open
+/// with nothing to publish leaves them as they are, and the first
+/// checkpoint on a durable store normalizes the marker to the content's
+/// version without losing the document. The crafted stores edit the
+/// durable form the way a writer that maintains the ADR-0481 mirror would
+/// — content and `.relate/schema/` mirror moving together — because the
+/// open-time drift guard (ADR-0481 §4) refuses a durable form whose
+/// schema content and mirror disagree, before any migration runs.
+///
+/// Encoding 4 with an ontology document migrates to 5.
+#[test]
+fn encoding_four_with_an_ontology_normalizes_to_five_at_the_first_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = json_store(dir.path(), "two-with-ontology", None);
+    rewrite_graph_json(&target, |v| {
         v["ontology"] = serde_json::Value::from(ONTOLOGY_DOC);
     });
     // A durable-form edit without its mirror is drift the guard refuses
@@ -262,36 +308,20 @@ fn content_mismatched_value_encoding_migrates_to_the_contents_version() {
         ONTOLOGY_DOC.as_bytes(),
     )
     .unwrap();
-    let crate::OpenedStore { report, .. } =
-        crate::open_store_with_report::<relate_executor::Graph>(
-            &target,
-            relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
-        )
-        .unwrap();
-    assert_eq!(
-        report.migrations.migration(),
-        Some((
-            crate::version::Subsystem::ValueEncoding,
-            4,
-            crate::version::value_encoding::ONTOLOGY_VERSION
-        ))
-    );
-    let ontology = load_with_checkpoint_lsn::<relate_executor::Graph>(&target)
-        .unwrap()
-        .ontology;
+    let ontology = open_untouched_then_publish(&target, 4);
     assert_eq!(ontology.as_deref(), Some(ONTOLOGY_DOC));
-    let raw = crate::snapshot::get_object(&target, GRAPH_JSON).unwrap();
-    let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let data = graph_json(&target);
     assert_eq!(data["value_encoding"], 5);
     assert_eq!(data["ontology"], ONTOLOGY_DOC);
+}
 
-    // Encoding 5 without the document migrates to 4.
-    let uri = dir.path().join("three-without-ontology");
-    let target =
-        crate::parse_uri_with_options(uri.to_str().unwrap(), None, Some(SnapshotCodecKind::Json))
-            .unwrap();
-    crate::checkpoint(&target, &Graph::default(), Some(ONTOLOGY_DOC)).unwrap();
-    rewrite(&target, &mut |v| {
+/// Encoding 5 without the document normalizes to 4 at the first checkpoint
+/// (the converse of the test above).
+#[test]
+fn encoding_five_without_an_ontology_normalizes_to_four_at_the_first_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = json_store(dir.path(), "three-without-ontology", Some(ONTOLOGY_DOC));
+    rewrite_graph_json(&target, |v| {
         v.as_object_mut().unwrap().remove("ontology");
     });
     // The mirror moves with the content (ADR-0481 §4): the document's
@@ -300,26 +330,8 @@ fn content_mismatched_value_encoding_migrates_to_the_contents_version() {
         .vfs()
         .remove_file(crate::schema_files::ONTOLOGY_JSON_FILE)
         .unwrap();
-    let crate::OpenedStore { report, .. } =
-        crate::open_store_with_report::<relate_executor::Graph>(
-            &target,
-            relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
-        )
-        .unwrap();
-    assert_eq!(
-        report.migrations.migration(),
-        Some((
-            crate::version::Subsystem::ValueEncoding,
-            5,
-            crate::version::value_encoding::CURRENT_VERSION
-        ))
-    );
-    let ontology = load_with_checkpoint_lsn::<relate_executor::Graph>(&target)
-        .unwrap()
-        .ontology;
-    assert_eq!(ontology, None);
-    let raw = crate::snapshot::get_object(&target, GRAPH_JSON).unwrap();
-    let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(open_untouched_then_publish(&target, 5), None);
+    let data = graph_json(&target);
     assert_eq!(data["value_encoding"], 4);
     assert!(data.get("ontology").is_none());
 }

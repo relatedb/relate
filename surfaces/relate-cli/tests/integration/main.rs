@@ -53,6 +53,7 @@ mod e2e_output_safety;
 mod e2e_profile_memo;
 mod e2e_pull;
 mod e2e_push;
+mod e2e_read_only_legacy_store;
 mod e2e_repl;
 mod e2e_row_cap;
 mod e2e_run;

@@ -142,3 +142,23 @@ turns them into 51N27 errors), and `ALTER DATABASE neo4j SET DEFAULT
 LANGUAGE CYPHER 5` moves from `PRE_CHECKPOINT` into the tail, which keeps
 `PutDatabase` tail coverage. The checkpoint then lands at `checkpoint_lsn`
 8 and the restored graph, catalog and database rows match the v0.8.0 set.
+
+## v1.5.0-checkpoint-only/
+
+Written by Relate `v1.5.0`, one one-shot `CREATE
+(:Item {i: 1})-[:NEXT]->(:Item {i: 2})` per store, closed cleanly — the
+state a release leaves behind when a session ends: a checkpoint and a WAL
+segment with no commits. Not a golden set (the golden tests do not open
+it): it is the fixture for the legacy-store-untouched contract
+([ADR-0854](../../docs/adr/0854-legacy-store-migrates-at-first-publishing-checkpoint.md)),
+asserted by `relate/relate/tests/integration/legacy_store_untouched.rs`.
+
+- `directory/` — Native directory, Parquet snapshot codec.
+  Format markers: `manifest.json` `"format_version": 5`, one
+  `wal/*.log` segment starting with `MDBWAL01`, and the current-spelling
+  `.relate.lock` / `.relate.writer` markers.
+- `store.rl` — single-file bundle (ADR-0074), the same graph and markers
+  inside the bundle.
+
+Like every set, never regenerated in place.
+

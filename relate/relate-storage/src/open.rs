@@ -186,9 +186,10 @@ fn sweep_after_open(target: &StoreTarget) -> Result<()> {
 /// `format_version`, JSON `value_encoding`, or read-only marker) fails open
 /// with every WAL segment byte untouched (ADR-0114 Decision 2).
 ///
-/// A supported-older store is migrated to the current format before the
-/// first query is served (ADR-0127: migrate-on-open, hands-off,
-/// forward-only); see [`open_store_with_report`].
+/// A supported-older store is upgraded to the current format hands-off and
+/// forward-only (ADR-0127): at open when the open has a WAL tail to
+/// publish, otherwise at the first checkpoint that publishes, so an open
+/// that commits nothing leaves it untouched; see [`open_store_with_report`].
 pub fn open_store<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMarks>(
     target: &StoreTarget,
 ) -> Result<(G, Wal)> {
@@ -419,15 +420,20 @@ pub struct ReadonlyStore<G: SnapshotGraph> {
 ///
 /// ADR-0127 Decisions 2–4: one open flow. The codec loaders report the
 /// version marker they decoded, so detection costs no extra I/O; a legacy
-/// marker on a durable VFS is then migrated on the handles already open —
-/// checkpoint at the current format, rotate to a fresh segment with the
-/// current magic, recycle the covered segments. There is no second load,
-/// `Wal::open` or replay. Checkpoint publication follows the manifest-last
-/// tmp/rename rules (ADR-0089/ADR-0092), so a crash mid-migration leaves
-/// the old store intact and the next open re-migrates from scratch.
-/// `:memory:` never migrates (Decision 7). A store with an unreadable
-/// marker (newer binary, unknown magic) fails at the ADR-0114 gate inside
-/// the load, before any byte mutates.
+/// marker on a durable VFS whose WAL holds a tail to publish is then
+/// migrated on the handles already open — checkpoint at the current
+/// format, rotate to a fresh segment with the current magic, recycle the
+/// covered segments. There is no second load, `Wal::open` or replay.
+/// Checkpoint publication follows the manifest-last tmp/rename rules
+/// (ADR-0089/ADR-0092), so a crash mid-migration leaves the old store
+/// intact and the next open re-migrates from scratch. A legacy store with
+/// nothing to publish is left as it is: no byte changes unless the session
+/// commits, and the first checkpoint that publishes writes the current
+/// format (the WAL never appends under a magic the older binary reads,
+/// ADR-0854 §2). `:memory:` never migrates
+/// (Decision 7). A store with an unreadable marker (newer binary, unknown
+/// magic) fails at the ADR-0114 gate inside the load, before any byte
+/// mutates.
 #[doc(hidden)]
 pub fn open_store_with_report<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMarks>(
     target: &StoreTarget,
@@ -483,19 +489,15 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
         migrations: version::MigrationReport::default(),
         trimmed_tails,
     };
-    if let version::SnapshotMarker::Legacy(legacy) = marker {
-        if target.is_fully_durable() {
-            migrate_legacy_marker(
-                target,
-                &graph,
-                &mut wal,
-                legacy,
-                ontology.as_deref(),
-                &mut report,
-                &exclusions,
-            )?;
-        }
-    }
+    migrate_legacy_marker(
+        target,
+        &graph,
+        &mut wal,
+        marker,
+        ontology.as_deref(),
+        &mut report,
+        &exclusions,
+    )?;
     sweep_after_open(target)?;
     Ok(OpenedStore {
         store: ReadonlyStore {
@@ -509,7 +511,18 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
     })
 }
 
-/// Normalize a legacy marker on a fully-durable store (ADR-0127): the
+/// What a writable open does with a loaded marker (ADR-0854): a legacy one
+/// on a fully durable store whose WAL holds a tail to publish is
+/// normalized now; with nothing to publish the store is left as it is — a
+/// session that commits nothing leaves it byte-identical (ADR-0646), still
+/// readable by the binary that wrote it, and the first checkpoint that
+/// publishes writes the current format (every codec's writer stamps it, the
+/// Parquet writer re-encodes every part over a legacy manifest, ADR-0553).
+/// Until then the append handle itself keeps every new record out of
+/// segments the older binary reads. A current marker and a non-durable
+/// target (`:memory:`) are untouched.
+///
+/// Normalizing, on a fully-durable store (ADR-0127): the
 /// migration checkpoint carries the loaded ontology document so a
 /// content-mismatched marker (ADR-0120 §8) is normalized, never dropped;
 /// it publishes at the graph's own commit timestamp, like every
@@ -524,11 +537,17 @@ fn migrate_legacy_marker<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMa
     target: &StoreTarget,
     graph: &G,
     wal: &mut Wal,
-    legacy: version::LegacyMarker,
+    marker: version::SnapshotMarker,
     ontology: Option<&str>,
     report: &mut OpenReport,
     exclusions: &codec::markdown::VaultExclusions,
 ) -> Result<()> {
+    let version::SnapshotMarker::Legacy(legacy) = marker else {
+        return Ok(());
+    };
+    if !target.is_fully_durable() || !wal.has_uncheckpointed() {
+        return Ok(());
+    }
     // The loaded marker arrives as the one value it is — the named
     // legacy payload, its subsystem and `from` never independent scalars.
     let version::LegacyMarker { subsystem, from } = legacy;

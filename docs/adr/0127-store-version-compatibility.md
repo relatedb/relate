@@ -19,6 +19,7 @@ REFERENCES:
   - "[[adr/0114-wal-recovery-rejects-undecodable-records]]"
   - "[[adr/0120-ontology-document-persistence]]"
   - "[[adr/0136-read-only-open]]"
+  - "[[adr/0854-legacy-store-migrates-at-first-publishing-checkpoint]]"
 SUPERSEDES:
   - "[[adr/0059-wal-redo-typed-payloads]]"
 ---
@@ -283,3 +284,11 @@ path.
   `cypherlite-storage`, which is its own ADR under AGENTS.md rule R6.
 - [ADR-0059](./0059-wal-redo-typed-payloads.md) gains a Later references note naming this ADR as the post-1.0
   compatibility contract that supersedes its Decision 4 rationale.
+
+## Later references
+
+- [ADR-0854](./0854-legacy-store-migrates-at-first-publishing-checkpoint.md)
+  moves Decision 4's migration from every writable open to the first
+  checkpoint that publishes (at open only when the open has a WAL tail to
+  publish), fenced by a WAL rotation off the older magic; a session that
+  commits nothing leaves a legacy store byte-identical.

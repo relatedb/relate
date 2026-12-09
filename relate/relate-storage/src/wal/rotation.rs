@@ -56,8 +56,20 @@ impl Wal {
         self.close_active_segment(true)
     }
 
-    /// The rotation tail shared by [`Wal::rotate_inner`] and
-    /// [`Wal::rotate_for_ontology_op`]: barrier the old data segment once
+    /// Move appends off an active segment under an older binary's magic
+    /// (ADR-0854 §2): unconditionally, even when the segment holds no
+    /// commits (where
+    /// [`Wal::rotate`] would no-op), so the first new record lands under a
+    /// magic only this binary reads. The fresh segment takes `MDBWAL04`
+    /// while the ontology is held, `MDBWAL03` otherwise.
+    pub(super) fn rotate_off_legacy_magic(&mut self) -> Result<()> {
+        self.ensure_writable()?;
+        self.close_active_segment(true)
+    }
+
+    /// The rotation tail shared by [`Wal::rotate_inner`],
+    /// [`Wal::rotate_for_ontology_op`] and
+    /// [`Wal::rotate_off_legacy_magic`]: barrier the old data segment once
     /// (ADR-0077), close it out, and swap in the fresh segment.
     fn close_active_segment(&mut self, barrier: bool) -> Result<()> {
         // Barrier only if the open segment holds bytes appended since the last

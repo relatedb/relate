@@ -20,6 +20,7 @@ REFERENCES:
   - "[[adr/0553-wide-columns-are-the-parquet-checkpoint-format]]"
   - "[[adr/0735-vector-compact-durable-encoding]]"
   - "[[adr/0736-vector-stored-precision]]"
+  - "[[adr/0854-legacy-store-migrates-at-first-publishing-checkpoint]]"
 ---
 
 # ADR-0818: Promote vectors to typed FixedSizeList Parquet columns in wide checkpoints
@@ -109,3 +110,9 @@ string instead of a typed vector column.
   open; v9/v10 stores fail closed on older binaries before reading shards.
 - Row-envelope accounting ([ADR-0086](./0086-bounded-persistence-input.md))
   charges each decoded promoted vector its packed coordinate byte length.
+
+## Later references
+
+- [ADR-0854](./0854-legacy-store-migrates-at-first-publishing-checkpoint.md)
+  defers the v7/v8 to v9/v10 rewrite from open to the first publishing
+  checkpoint.

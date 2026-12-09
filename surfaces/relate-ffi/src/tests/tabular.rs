@@ -241,6 +241,44 @@ fn ffi_query_on_poisoned_conn_nulls_out_param() {
     }
 }
 
+/// A read-only open of a store written by an older release never rewrites
+/// it (ADR-0127 §7, ADR-0136): the committed golden bundles carry an older
+/// format marker plus a WAL tail, and the file is byte-identical after a
+/// read-only open, a query and a close.
+#[test]
+fn ffi_read_only_open_leaves_an_older_bundle_byte_identical() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/stores");
+    for set in relate_test_support::GOLDEN_STORE_SETS {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store.cl");
+        std::fs::copy(root.join(set).join("graph.cl"), &store).unwrap();
+        let before = std::fs::read(&store).unwrap();
+        let uri = CString::new(store.to_str().unwrap()).unwrap();
+        // SAFETY: test drives the FFI with handles, strings and out-params
+        // it owns.
+        unsafe {
+            let mut db: *mut relate_database = ptr::null_mut();
+            let mut conn: *mut relate_connection = ptr::null_mut();
+            assert!(matches!(
+                relate_database_open_read_only(uri.as_ptr(), &mut db, ptr::null_mut()),
+                relate_status::RELATE_OK
+            ));
+            assert!(matches!(
+                relate_connect_namespace(db, ptr::null(), &mut conn, ptr::null_mut()),
+                relate_status::RELATE_OK
+            ));
+            relate_destroy_result(run(conn, "MATCH (n) RETURN count(n) AS n"));
+            relate_disconnect(conn);
+            relate_database_close(db);
+        }
+        assert_eq!(
+            std::fs::read(&store).unwrap(),
+            before,
+            "{set}: a read-only open through the C ABI rewrote the store"
+        );
+    }
+}
+
 /// A read-only open rejects writes through the error channel: the failing
 /// statement rides the result (ADR-0502 §2) with the engine's
 /// read-only-write classification beside the engine message.

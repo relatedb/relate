@@ -152,6 +152,7 @@ mod labs646_corpus_engine_pins;
 mod labs680_safe_mode;
 mod labs801_reltype_ids;
 mod labs832_phase_envelope;
+mod legacy_store_untouched;
 mod load_csv;
 mod load_csv_bom;
 mod load_csv_remote;

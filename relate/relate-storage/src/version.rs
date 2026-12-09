@@ -424,6 +424,13 @@ pub(crate) mod wal {
         magic == ONTOLOGY_MAGIC || magic == PRE_PACKED_ONTOLOGY_MAGIC
     }
 
+    /// Whether a segment magic is one this binary writes (`MDBWAL03` or
+    /// `MDBWAL04`). Any other readable magic was written by an older build,
+    /// which also reads it: a record appended under it reaches that build.
+    pub(crate) fn is_write_magic(magic: &[u8; 8]) -> bool {
+        magic == CURRENT_MAGIC || magic == ONTOLOGY_MAGIC
+    }
+
     /// Whether a segment magic is readable. The single predicate behind
     /// both the WAL scanner and the native-ownership admission, so they
     /// cannot disagree about what a WAL segment is (ADR-0127 Decision 5).

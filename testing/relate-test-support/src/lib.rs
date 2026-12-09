@@ -207,6 +207,13 @@ pub fn virt_join(prefix: &str, name: &str) -> String {
     }
 }
 
+/// Every committed golden set under `testdata/stores/`, oldest first — one
+/// per generating release, never regenerated in place. The one spelling of
+/// the list: the engine, CLI and C ABI suites that open the sets consult it,
+/// so a release that adds a set (see `testdata/stores/README.md`) edits one
+/// place.
+pub const GOLDEN_STORE_SETS: &[&str] = &["v0.8.0", "v0.16.0"];
+
 /// Walk `root` recursively in sorted entry order, collecting `leaf(path,
 /// rel)` for every regular file or symlink: `rel` is the `/`-joined path
 /// relative to `root`. A missing `root` yields an empty vector, so a store
@@ -226,6 +233,23 @@ pub fn walk_tree<T>(
         });
     }
     out
+}
+
+/// Copy the directory tree at `from` to `to` (created, with its parents):
+/// every regular file byte for byte, subdirectories recursively. The one
+/// fixture copier for suites that open a committed store *copy* — a
+/// fixture is never opened in place. Panics on any I/O error.
+pub fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Remove `path` with `remove`, reporting a failure on stderr under `what`'s

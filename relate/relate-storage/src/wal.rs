@@ -10,7 +10,6 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{MemoryVfs, Vfs, VfsFile, VfsOpen};
 
-pub(crate) use crate::version::wal::is_ontology_magic;
 /// WAL segment identity header. Shared with native ownership admission so a
 /// segment is recognized by one byte string (ADR-0090). The marker lives in
 /// the store-version registry (ADR-0127); re-exported for existing sites.
@@ -21,6 +20,7 @@ pub use crate::version::wal::CURRENT_MAGIC as MAGIC;
 /// corruption check and tests.
 #[doc(hidden)]
 pub use crate::version::wal::ONTOLOGY_MAGIC;
+pub(crate) use crate::version::wal::{is_ontology_magic, is_write_magic};
 pub const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 pub const CHECKPOINT_COMMITS: u64 = 10_000;
 
@@ -349,7 +349,11 @@ impl Wal {
     ///
     /// ADR-0120 §4: a record carrying an ontology op never lands in an
     /// `MDBWAL03` segment — the WAL first rotates to a fresh `MDBWAL04`
-    /// segment.
+    /// segment. No record lands in a segment under a magic an older binary
+    /// also reads either (ADR-0854 §2): the first append on such a segment
+    /// first rotates to a fresh current-magic one, which the older binary
+    /// refuses before touching a byte. The rule belongs to the append
+    /// handle, so every writer — open, follower promotion — inherits it.
     pub fn append_preflighted(&mut self, proof: WalPreflight) -> Result<AppendCommitStats> {
         self.ensure_writable()?;
         let WalPreflight {
@@ -361,8 +365,12 @@ impl Wal {
         if !tip.admits_lsn(lsn) || !tip.admits_commit_ts(commit_ts) {
             return Err(Error::storage("stale WAL preflight proof"));
         }
+        // One rotation at most: an ontology op's rotation lands on a write
+        // magic, which is also what the older-magic rule requires.
         if encoded.ontology_op() && !is_ontology_magic(&self.active_magic) {
             self.rotate_for_ontology_op()?;
+        } else if !is_write_magic(&self.active_magic) {
+            self.rotate_off_legacy_magic()?;
         }
         let t0 = Instant::now();
         // The encoding time measured at admission folds into

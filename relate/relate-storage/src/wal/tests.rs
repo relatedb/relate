@@ -10,6 +10,8 @@ mod encoded;
 mod follow;
 #[path = "tests/lifecycle.rs"]
 mod lifecycle;
+#[path = "tests/older_magic.rs"]
+mod older_magic;
 #[path = "tests/ontology_magic.rs"]
 mod ontology_magic;
 #[path = "tests/open.rs"]
@@ -18,6 +20,13 @@ mod open;
 mod payload_cap;
 #[path = "tests/undecodable.rs"]
 mod undecodable;
+
+/// First eight bytes of a segment file: its identity magic.
+fn segment_magic(vfs: &dyn Vfs, path: &str) -> [u8; 8] {
+    crate::vfs::read_to_vec(vfs, path).unwrap()[..8]
+        .try_into()
+        .unwrap()
+}
 
 fn write_frame(vfs: &dyn Vfs, path: &str, payload: &[u8]) {
     let mut f = vfs.open(path, VfsOpen::append_create()).unwrap();
