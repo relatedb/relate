@@ -189,7 +189,7 @@ fn exact_score(
     value
         .as_ref()
         .and_then(value_coords)
-        .and_then(|coords| coords.score(metric, prepared))
+        .and_then(|coords| coords.score_exact(metric, prepared))
 }
 
 /// Stage 1's one fold: the best `width` rows by estimate into a

@@ -108,15 +108,44 @@ pub fn assert_paths_agree(
     k: i64,
 ) {
     let un = super::params(&[("q", q.clone()), ("k", Value::Int(k))]);
-    assert_eq!(
-        super::answer(c, unfiltered, &un),
-        super::declined_answer(c, unfiltered, &un),
-        "unfiltered step={step} k={k}"
+    let got = super::answer(c, unfiltered, &un);
+    let want = super::declined_answer(c, unfiltered, &un);
+    assert!(
+        answers_agree_within_bound(&got, &want),
+        "unfiltered step={step} k={k}: {got:?} vs {want:?}"
     );
     let fi = super::params(&[("q", q.clone()), ("k", Value::Int(k)), ("g", g.clone())]);
-    assert_eq!(
-        super::answer(c, filtered, &fi),
-        super::declined_answer(c, filtered, &fi),
-        "filtered step={step} k={k}"
+    let got = super::answer(c, filtered, &fi);
+    let want = super::declined_answer(c, filtered, &fi);
+    assert!(
+        answers_agree_within_bound(&got, &want),
+        "filtered step={step} k={k}: {got:?} vs {want:?}"
     );
+}
+
+/// ADR-0842: the largest difference between the companion's exact rerank
+/// score and the f32-accumulated bulk-scan score (the aarch64 f16-query
+/// bound; the f32 path is within 1e-5).
+pub const SCAN_SCORE_BOUND: f64 = 1e-4;
+
+/// One score pair agrees within [`SCAN_SCORE_BOUND`] — the score half of the
+/// ADR-0842 differential oracle.
+pub fn score_within_bound(a_bits: u64, b_bits: u64) -> bool {
+    (f64::from_bits(a_bits) - f64::from_bits(b_bits)).abs() <= SCAN_SCORE_BOUND
+}
+
+/// Two `(id, score bits)` answers agree when they cover the same id set and
+/// every id's score is within [`SCAN_SCORE_BOUND`]. The order is not compared:
+/// ADR-0842 permits reordering of candidates whose scores differ by less than
+/// the bound (the companion's exact score vs the sweep's bounded one).
+pub fn answers_agree_within_bound(a: &[(i64, u64)], b: &[(i64, u64)]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let left: std::collections::BTreeMap<i64, u64> = a.iter().copied().collect();
+    let right: std::collections::BTreeMap<i64, u64> = b.iter().copied().collect();
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(id, &sa)| right.get(id).is_some_and(|&sb| score_within_bound(sa, sb)))
 }

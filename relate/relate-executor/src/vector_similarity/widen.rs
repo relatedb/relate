@@ -76,6 +76,22 @@ pub(super) fn capability() -> Option<F16Widen> {
     *CAPABILITY.get_or_init(F16Widen::detect)
 }
 
+/// Eight patterns to eight `f32` through the resolved `widen` capability (or
+/// the exact scalar decode when absent). Safe; the bulk kernels resolve the
+/// capability once per row and thread it here, so no per-block probe.
+pub(super) fn block8_with(widen: Option<F16Widen>, raw: &[u16; 8]) -> [f32; 8] {
+    match widen {
+        Some(widen) => widen.block(raw),
+        None => {
+            let mut out = [0.0f32; 8];
+            for (slot, &pattern) in out.iter_mut().zip(raw) {
+                *slot = super::f16_bits_to_f32(pattern);
+            }
+            out
+        }
+    }
+}
+
 /// A FLOAT16 row scored through the hardware block widen `widen`.
 struct BlockRow<'a> {
     row: &'a [u16],
@@ -89,7 +105,7 @@ impl PackedLanes for BlockRow<'_> {
 
     fn cosine_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
         let (dot, norm_sq) = cosine_lanes_block(query.coords, self.row, self.widen);
-        (norm_sq != 0.0).then(|| cosine_from_parts(dot, norm_sq, query.norm))
+        cosine_from_parts(dot, norm_sq, query.norm)
     }
 
     fn euclidean_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
@@ -206,4 +222,146 @@ fn f16_block_neon(raw: &[u16; 8]) -> [f32; 8] {
         vst1q_f32(out.as_mut_ptr().add(4), vcvt_f32_f16(vget_high_f16(halves)));
     }
     out
+}
+
+/// The scan kernels' flush cadence, shared by the f32 accumulation and the
+/// FMLAL path so one edit moves both.
+pub(super) const FLUSH_COORDS: usize = 64;
+
+#[cfg(target_arch = "aarch64")]
+const FMLAL_BLOCKS: usize = FLUSH_COORDS / 8;
+
+/// The resolved aarch64 `FEAT_FHM` capability: present only on a host with
+/// the widening half-precision multiply-accumulate. `Copy`; its safe
+/// `cosine` method keeps the `unsafe` here, the [`F16Widen`] shape.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fhm(());
+
+#[cfg(target_arch = "aarch64")]
+impl Fhm {
+    fn detect() -> Option<Self> {
+        std::arch::is_aarch64_feature_detected!("fhm").then_some(Self(()))
+    }
+
+    /// The raw cosine of an f16 query against an f16 row: dot and candidate
+    /// norm accumulated with `FMLAL`/`FMLAL2`. Safe; the feature check is the
+    /// capability's own existence.
+    pub(super) fn cosine(self, query: &[u16], row: &[u16]) -> (f64, f64) {
+        // The width fact is enforced here, not trusted from the caller: the
+        // FMLAL loop reads `query` up to `row.len()`.
+        assert_eq!(query.len(), row.len(), "FMLAL needs equal dimensions");
+        // SAFETY: `Fhm` exists only when `detect` saw FEAT_FHM, and the
+        // lengths are equal.
+        unsafe { cosine_fmlal(query, row) }
+    }
+}
+
+/// The process's resolved FHM capability, probed once.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn fhm_capability() -> Option<Fhm> {
+    static CAPABILITY: OnceLock<Option<Fhm>> = OnceLock::new();
+    *CAPABILITY.get_or_init(Fhm::detect)
+}
+
+/// FEAT_FHM `fmlal`: `acc += a_low * b_low` (four f16 lanes widened to f32).
+///
+/// # Safety
+/// The CPU must support FEAT_FHM, and the vectors must be the same width.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fhm")]
+unsafe fn fmlal(
+    acc: std::arch::aarch64::uint64x2_t,
+    a: std::arch::aarch64::uint64x2_t,
+    b: std::arch::aarch64::uint64x2_t,
+) -> std::arch::aarch64::uint64x2_t {
+    use std::arch::asm;
+    let mut out = acc;
+    asm!(
+        "fmlal {out:v}.4s, {a:v}.4h, {b:v}.4h",
+        out = inout(vreg) out,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack),
+    );
+    out
+}
+
+/// FEAT_FHM `fmlal2`: `acc += a_high * b_high`.
+///
+/// # Safety
+/// The CPU must support FEAT_FHM, and the vectors must be the same width.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fhm")]
+unsafe fn fmlal2(
+    acc: std::arch::aarch64::uint64x2_t,
+    a: std::arch::aarch64::uint64x2_t,
+    b: std::arch::aarch64::uint64x2_t,
+) -> std::arch::aarch64::uint64x2_t {
+    use std::arch::asm;
+    let mut out = acc;
+    asm!(
+        "fmlal2 {out:v}.4s, {a:v}.4h, {b:v}.4h",
+        out = inout(vreg) out,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack),
+    );
+    out
+}
+
+/// The four f32 lanes of an accumulator, summed in f64.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn lanes(v: std::arch::aarch64::uint64x2_t) -> f64 {
+    use std::arch::aarch64::*;
+    let mut bits = [0u32; 4];
+    // SAFETY: NEON is baseline on aarch64 and the store writes four lanes into
+    // a four-element array.
+    unsafe { vst1q_u32(bits.as_mut_ptr(), vreinterpretq_u32_u64(v)) };
+    bits.iter().map(|&u| f64::from(f32::from_bits(u))).sum()
+}
+
+/// Cosine over u16 rows with an f16 query, dot and candidate norm in f32
+/// accumulators (FEAT_FHM). The tail decodes exactly.
+///
+/// # Safety
+/// FEAT_FHM must be enabled and `q.len() == row.len()`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fhm")]
+unsafe fn cosine_fmlal(q: &[u16], row: &[u16]) -> (f64, f64) {
+    use std::arch::aarch64::*;
+    let zero = vdupq_n_u64(0);
+    let (mut dl, mut dh, mut nl, mut nh) = (zero, zero, zero, zero);
+    let mut dot64 = 0.0f64;
+    let mut norm64 = 0.0f64;
+    let mut blocks = 0;
+    let n = row.len() / 8;
+    for i in 0..n {
+        let a = vld1q_u64(q.as_ptr().add(i * 8) as *const u64);
+        let b = vld1q_u64(row.as_ptr().add(i * 8) as *const u64);
+        dl = fmlal(dl, a, b);
+        dh = fmlal2(dh, a, b);
+        nl = fmlal(nl, b, b);
+        nh = fmlal2(nh, b, b);
+        blocks += 1;
+        if blocks == FMLAL_BLOCKS {
+            dot64 += lanes(dl) + lanes(dh);
+            norm64 += lanes(nl) + lanes(nh);
+            dl = zero;
+            dh = zero;
+            nl = zero;
+            nh = zero;
+            blocks = 0;
+        }
+    }
+    dot64 += lanes(dl) + lanes(dh);
+    norm64 += lanes(nl) + lanes(nh);
+    for i in (n * 8)..row.len() {
+        let c = f64::from(super::f16_bits_to_f32(row[i]));
+        let qv = f64::from(super::f16_bits_to_f32(q[i]));
+        dot64 += qv * c;
+        norm64 += c * c;
+    }
+    (dot64, norm64)
 }

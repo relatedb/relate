@@ -141,3 +141,10 @@ matrix per `(label, property)`, built lazily by the first search and refreshed
 incrementally by commit timestamp, serving a reader only when exact for its
 snapshot. The `Value` scan above stays the fallback — the decline paths, the
 filtered shape and the score contract are unchanged.
+
+## Later references
+
+- [ADR-0842](./0842-vector-scan-f32-accumulation.md): the bulk vector scan
+  now accumulates in `f32` within a stated error bound; this decision's
+  bit-identical `f64` scan-score clause continues to govern the exact
+  rerank and the `Value`-list reader path.

@@ -196,5 +196,17 @@ RETURN vector([0.1, 0.2, 0.3], 3, FLOAT32) AS v;
 ```
 
 :::tip
-A vector index is schema metadata, not an ANN structure: top-k search is an exact scan over the indexed vectors (bounded top-k heap), so results are exact with no recall trade-off, and cost grows linearly with the number of indexed vectors (ADR-0256). The Neo4j HNSW tuning keys are accepted for compatibility but do not change the scan. The index is configured via `OPTIONS` on `CREATE VECTOR INDEX` — set `` `vector.dimensions` `` and `` `vector.similarity_function` `` (`cosine` or `euclidean`) inside `indexConfig`.
+A vector index is schema metadata, not an ANN structure: top-k search is a
+full scan over the indexed vectors (bounded top-k heap), so there is no
+approximate-recall trade-off, and cost grows linearly with the number of
+indexed vectors (ADR-0256). The scan accumulates in 32-bit floats and
+rounds the score to `f32`, so a score is within a bounded error of the
+exactly computed one (ADR-0842); the default binary-companion search
+rescoring keeps the exact `f64` score, and a host with ARM FEAT_FHM may
+narrow a FLOAT16 cosine query to 16 bits, which can reorder candidates
+whose scores differ by less than the bound. The Neo4j HNSW tuning keys are
+accepted for compatibility but do not change the scan. The index is
+configured via `OPTIONS` on `CREATE VECTOR INDEX` — set
+`` `vector.dimensions` `` and `` `vector.similarity_function` ``
+(`cosine` or `euclidean`) inside `indexConfig`.
 :::

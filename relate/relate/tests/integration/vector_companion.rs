@@ -1,6 +1,6 @@
 //! The binary companion (ADR-0424, ADR-0801) prunes with estimated scores and
 //! reranks the overfetch window exactly: every score a companion SEARCH
-//! returns is the `Value` scan's score for that id, bit for bit, and with a
+//! returns is the `Value` scan's score for that id within ADR-0842's bound, and with a
 //! rerank width that covers the population the answer is the exact answer.
 //! The oracle is the `Value` scan itself — the same statement inside a
 //! transaction that holds an unrelated uncommitted write, which the companion
@@ -115,8 +115,9 @@ fn populate(c: &mut Connection, label: &str, rng: &mut Rng, n: i64) {
     }
 }
 
-/// With a rerank width far above the population the answer is the exact
-/// answer — same ids, same order, same score bits — through a seeded walk of
+/// With a rerank width far above the population the answer matches the sweep
+/// — same ids, each score within ADR-0842's bound; order is not compared
+/// because the bound permits reordering near ties — through a seeded walk of
 /// writes (creates, vector rewrites, unrelated property writes, label drops
 /// and re-adds, deletes), filtered and unfiltered, and the companion served.
 #[test]
@@ -197,7 +198,7 @@ fn a_wide_rerank_answers_exactly_through_a_write_walk() {
     );
 }
 
-/// The exact answer over `n` rows for `q`: its `id → score bits` map and the
+/// The sweep's answer over `n` rows for `q`: its `id → score bits` map and the
 /// exact top-10 id set — the one recall definition both runs share.
 fn exact_top10(
     c: &mut Connection,
@@ -213,7 +214,7 @@ fn exact_top10(
 }
 
 /// Measure the companion's recall@10 against the exact top ten and assert
-/// every returned id carries its exact score bits. The id set is approximate
+/// every returned id's score is within ADR-0842's bound of the sweep's. The id set is approximate
 /// by design (ADR-0801): the overfetch window sets recall, the exact rerank
 /// fixes the scores. Each caller asserts the recall bound it owns.
 fn assert_exact_scores_and_measure_recall(
@@ -227,10 +228,13 @@ fn assert_exact_scores_and_measure_recall(
     let got = common::answer(c, &unfiltered(label), &ten);
     let hits = got.iter().filter(|(id, _)| top.contains(id)).count();
     for (id, bits) in &got {
-        assert_eq!(
-            exact_by_id.get(id),
-            Some(bits),
-            "{label}: id {id} carries its exact score"
+        let want = exact_by_id
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| panic!("{label}: id {id} is missing from the sweep"));
+        assert!(
+            common::vector::score_within_bound(*bits, want),
+            "{label}: id {id} score {bits:#x} vs sweep {want:#x}"
         );
     }
     hits as f64 / top.len() as f64
@@ -238,7 +242,7 @@ fn assert_exact_scores_and_measure_recall(
 
 /// One recall run over 1500 random anisotropic vectors: for 25 queries,
 /// every id the companion returns carries the exact score the `Value` scan
-/// gives that id (bit for bit), a filtered search returns only rows that pass
+/// gives that id within ADR-0842's bound, a filtered search returns only rows that pass
 /// the filter, and the companion served. Returns the measured recall@10
 /// against the exact top 10; the caller decides whether to assert on it.
 fn recall_run(label: &str, expansion: f64) -> f64 {
@@ -350,7 +354,10 @@ fn an_uncommitted_write_declines_to_the_exact_scan() {
     let pending = common::declined_answer(&mut c, &unfiltered(PENDING), &p);
     assert_eq!(take_vector_companion_serves(PENDING), 0, "declined");
     let control = common::answer(&mut c, &unfiltered(PENDING), &p);
-    assert_eq!(pending, control, "the declined answer is the exact one");
+    assert!(
+        common::vector::answers_agree_within_bound(&pending, &control),
+        "the declined answer matches the companion within the ADR-0842 bound: {pending:?} vs {control:?}"
+    );
     assert_eq!(
         take_vector_companion_serves(PENDING),
         1,
@@ -435,10 +442,10 @@ fn a_recreated_index_of_another_dimension_is_served_by_the_companion() {
     );
     // The served answer is the exact one.
     let p = common::params(&[("q", q), ("k", Value::Int(5))]);
-    assert_eq!(
-        served,
-        common::declined_answer(&mut c, &unfiltered(REDIM), &p),
-        "the companion's answer is the exact answer"
+    let declined = common::declined_answer(&mut c, &unfiltered(REDIM), &p);
+    assert!(
+        common::vector::answers_agree_within_bound(&served, &declined),
+        "the companion's answer matches the sweep within the ADR-0842 bound: {served:?} vs {declined:?}"
     );
 }
 

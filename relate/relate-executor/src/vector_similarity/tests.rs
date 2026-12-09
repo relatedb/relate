@@ -6,6 +6,13 @@ use relate_model::{Coord, VectorCoordKind};
 
 use super::*;
 
+/// ADR-0842's score bound for the f32-accumulation path (f32 query + f32
+/// accumulation), measured at 5.96e-8.
+const F32_ACCUM_BOUND: f64 = 1e-5;
+/// ADR-0842's score bound for the aarch64 f16-query FMLAL cosine path,
+/// measured at 1.38e-5.
+const FMLAL_BOUND: f64 = 1e-4;
+
 /// Sequential single-accumulator reference, the pre-ADR-0256 kernel.
 fn cosine_raw_sequential(a: &[f64], b: &[f64]) -> f64 {
     let mut dot = 0.0;
@@ -108,12 +115,23 @@ fn packed_row_kernels_match_value_kernels_bit_for_bit() {
                     from_row.map(f64::to_bits),
                     "{metric:?} d={d} trial={trial}"
                 );
-                // The `f32`-family value read runs the same slice kernel.
+                // The exact packed entry (the rerank kernel) runs the same
+                // f64 slice kernel and stays bit-identical.
                 assert_eq!(
                     from_values.map(f64::to_bits),
-                    similarity_coords(metric, &prepared, &packed).map(f64::to_bits),
-                    "packed {metric:?} d={d} trial={trial}"
+                    similarity_coords_exact(metric, &prepared, &packed).map(f64::to_bits),
+                    "exact packed {metric:?} d={d} trial={trial}"
                 );
+                // The bulk scan (ADR-0842) uses f32 accumulation: within the
+                // stated bound, not bit-identical.
+                if let (Some(exact), Some(scan)) =
+                    (from_values, similarity_coords(metric, &prepared, &packed))
+                {
+                    assert!(
+                        (scan - exact).abs() <= F32_ACCUM_BOUND,
+                        "scan within bound {metric:?} d={d} trial={trial}: {scan} vs {exact}"
+                    );
+                }
             }
         }
     }
@@ -214,14 +232,13 @@ fn scores_agree(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
-/// The half-width kernel is **exactly** the previous `coord_f64` reader
-/// path — not within a ulp: it widens each pattern with the same model
-/// decode and keeps the reader's eight-lane accumulation order, so the
-/// operation sequence is identical and every finite score matches bit for
-/// bit. Covers both metrics, both two-byte families, aligned and
-/// tail-carrying (odd) dimensions, and subnormal patterns.
+/// The exact half-width kernel is the previous `coord_f64` reader path — not
+/// within a ulp: it widens each pattern with the same model decode and keeps
+/// the reader's eight-lane accumulation order, so every finite score matches
+/// bit for bit. This is the rerank entry (ADR-0842). The bulk scan of the
+/// same coordinates is only within the f32-accumulation bound.
 #[test]
-fn half_width_kernel_matches_the_reader_path_bit_for_bit() {
+fn packed_half_width_exact_path_matches_the_reader_path() {
     let dims = [
         1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 128, 384, 1024, 1025,
     ];
@@ -235,22 +252,35 @@ fn half_width_kernel_matches_the_reader_path_bit_for_bit() {
                     let prepared = PreparedQuery::prepare(&query);
                     let patterns = (0..d).map(|_| finite_pattern(kind, &mut state)).collect();
                     let coords = pack(kind, patterns);
+                    let exact = reader_path(metric, &prepared, &coords);
                     assert_eq!(
-                        reader_path(metric, &prepared, &coords).map(f64::to_bits),
-                        similarity_coords(metric, &prepared, &coords).map(f64::to_bits),
+                        exact.map(f64::to_bits),
+                        similarity_coords_exact(metric, &prepared, &coords).map(f64::to_bits),
                         "{kind:?} {metric:?} d={d} trial={trial}"
                     );
+                    // The bulk scan stays within ADR-0842's bound (F16 takes
+                    // the f32 path; BF16 keeps the exact kernel).
+                    if let (Some(exact), Some(scan)) =
+                        (exact, similarity_coords(metric, &prepared, &coords))
+                    {
+                        assert!(
+                            (scan - exact).abs() <= FMLAL_BOUND,
+                            "scan within bound {kind:?} {metric:?} d={d} trial={trial}: \
+                             {scan} vs {exact}"
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-/// The half-width kernel agrees with the reader path on the edge patterns
-/// the packed form can hold: zeros and `-0.0`, the smallest subnormal, the
-/// largest finite, both infinities, and NaN — plus an all-zero row (the
-/// cosine skip) at an odd length. Finite and special results are compared
-/// by [`scores_agree`] (NaN by NaN-ness).
+/// The exact half-width kernel agrees with the reader path on the edge
+/// patterns the packed form can hold: zeros and `-0.0`, the smallest
+/// subnormal, the largest finite, both infinities, and NaN — plus an
+/// all-zero row (the cosine skip) at an odd length. These are the exact
+/// kernel's patterns (the bulk scan's f32 lanes have their own bounded
+/// tests); finite and special results are compared by [`scores_agree`].
 #[test]
 fn half_width_kernel_matches_the_reader_path_on_edge_patterns() {
     let f16 = [
@@ -267,7 +297,7 @@ fn half_width_kernel_matches_the_reader_path_on_edge_patterns() {
             let prepared = PreparedQuery::prepare(&query);
             for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
                 let reader = reader_path(metric, &prepared, &coords);
-                let packed = similarity_coords(metric, &prepared, &coords);
+                let packed = similarity_coords_exact(metric, &prepared, &coords);
                 assert!(
                     scores_agree(reader, packed),
                     "{kind:?} {metric:?} len={len}: {reader:?} vs {packed:?}"
@@ -280,7 +310,7 @@ fn half_width_kernel_matches_the_reader_path_on_edge_patterns() {
         let prepared = PreparedQuery::prepare(&[1.0, 2.0, 3.0, 4.0, 5.0]);
         assert!(scores_agree(
             reader_path(StorableMetric::Cosine, &prepared, &zero),
-            similarity_coords(StorableMetric::Cosine, &prepared, &zero),
+            similarity_coords_exact(StorableMetric::Cosine, &prepared, &zero),
         ));
         assert_eq!(
             reader_path(StorableMetric::Cosine, &prepared, &zero),
@@ -454,15 +484,13 @@ fn exhaustive_widen_matches_the_scalar_decode() {
     }
 }
 
-/// The FLOAT16 score kernels agree on every host, for both metrics at aligned
+/// The exact FLOAT16 kernels agree on every host, for both metrics at aligned
 /// and tail-carrying lengths: the fused scalar kernel
 /// (`similarity_packed` with `f16_bits_to_f32`), the reader path (the same
-/// widen), the production dispatch, and — where the host has the conversion —
-/// the hardware block kernel. The hand-kept block kernel therefore never
-/// escapes comparison to the scalar one on any machine; a baseline host (the
-/// x86-64 CI ISA gate) runs the scalar path only.
+/// widen), and — where the host has the conversion — the hardware block
+/// kernel. The bulk scan of the same row is within the ADR-0842 bound.
 #[test]
-fn half_width_kernels_match_the_reader_path() {
+fn f16_hardware_block_kernel_matches_the_reader_path() {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let widen = widen::capability();
     let dims = [1, 7, 8, 9, 64, 65, 384, 1024, 1025];
@@ -484,9 +512,9 @@ fn half_width_kernels_match_the_reader_path() {
                     "scalar kernel {metric:?} d={d} trial={trial}"
                 );
                 assert_eq!(
-                    similarity_coords(metric, &prepared, &coords).map(f64::to_bits),
+                    similarity_coords_exact(metric, &prepared, &coords).map(f64::to_bits),
                     reader,
-                    "production {metric:?} d={d} trial={trial}"
+                    "exact {metric:?} d={d} trial={trial}"
                 );
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 if let Some(widen) = widen {
@@ -494,7 +522,222 @@ fn half_width_kernels_match_the_reader_path() {
                         .map(f64::to_bits);
                     assert_eq!(hardware, reader, "hardware {metric:?} d={d} trial={trial}");
                 }
+                // The bulk scan (f32 accumulation / FMLAL) is bounded.
+                if let (Some(exact), Some(scan)) = (
+                    reader_path(metric, &prepared, &coords),
+                    similarity_coords(metric, &prepared, &coords),
+                ) {
+                    assert!(
+                        (scan - exact).abs() <= FMLAL_BOUND,
+                        "bulk scan within bound {metric:?} d={d} trial={trial}: \
+                         {scan} vs {exact}"
+                    );
+                }
             }
         }
     }
+}
+
+/// ADR-0842: the bulk scan's f32 accumulation (and the aarch64 FMLAL cosine
+/// path) stays within the stated bound and preserves the top-k ranking, while
+/// the exact rerank entry keeps the bit-identical f64 score. A clustered
+/// corpus makes the ranking meaningful; near-duplicate queries exercise the
+/// euclidean difference (the FMLAL algebraic identity is not used there).
+#[test]
+fn scan_accumulation_is_within_bound_and_keeps_ranking() {
+    let dim = 256;
+    let clusters = 16;
+    let rows = 1500;
+    let mut state = 0x0842_f16b_0842_f16bu64;
+    let centers: Vec<Vec<f64>> = (0..clusters)
+        .map(|_| (0..dim).map(|_| lcg(&mut state) * 5.0).collect())
+        .collect();
+    let data: Vec<Vec<f64>> = (0..rows)
+        .map(|i| {
+            let c = &centers[i % clusters];
+            (0..dim).map(|j| c[j] + lcg(&mut state) * 0.2).collect()
+        })
+        .collect();
+    let f16rows: Vec<VectorCoords> = data
+        .iter()
+        .map(|r| {
+            let coords: Vec<Coord> = r
+                .iter()
+                .map(|&x| VectorCoordKind::Float16.coerce(x).expect("finite"))
+                .collect();
+            VectorCoords::from_coords(VectorCoordKind::Float16, coords.into_iter()).expect("packed")
+        })
+        .collect();
+    let mut total_overlap = 0usize;
+    let mut checked = 0usize;
+    for k in 0..16 {
+        let qi = (k * 97) % rows;
+        let query: Vec<f64> = data[qi]
+            .iter()
+            .enumerate()
+            .map(|(j, &x)| x + if j % 5 == 0 { 1e-3 } else { 0.0 })
+            .collect();
+        let prepared = PreparedQuery::prepare(&query);
+        for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+            let mut exact_ranked: Vec<(f64, usize)> = Vec::with_capacity(rows);
+            let mut scan_ranked: Vec<(f64, usize)> = Vec::with_capacity(rows);
+            for (i, coords) in f16rows.iter().enumerate() {
+                let exact =
+                    similarity_coords_exact(metric, &prepared, coords).expect("finite row scores");
+                let scan = similarity_coords(metric, &prepared, coords).expect("finite row scores");
+                assert!(
+                    (scan - exact).abs() <= FMLAL_BOUND,
+                    "{metric:?} row {i}: scan {scan} vs exact {exact}"
+                );
+                exact_ranked.push((exact, i));
+                scan_ranked.push((scan, i));
+            }
+            let top = |mut v: Vec<(f64, usize)>| {
+                v.sort_by(|a, b| b.0.total_cmp(&a.0));
+                v.into_iter().take(10).map(|x| x.1).collect::<Vec<_>>()
+            };
+            let exact_top = top(exact_ranked);
+            let scan_top = top(scan_ranked);
+            total_overlap += exact_top.iter().filter(|x| scan_top.contains(x)).count();
+            checked += 1;
+        }
+    }
+    // Measured 994/1000 for the f16-query cosine path; the bound here allows
+    // a tie to swap one position per query on average.
+    assert!(
+        total_overlap * 100 >= checked * 10 * 99,
+        "top-10 overlap {} of {}",
+        total_overlap,
+        checked * 10
+    );
+}
+
+/// ADR-0842: a query the canonical f32 narrowing cannot represent declines
+/// the bulk path and scores identically to the exact f64 kernel. An
+/// out-of-range coordinate (1e39, above `f32::MAX`) and a query that
+/// underflows to all-zero in f32 (1e-50) must both decline — never score
+/// `NaN` or a fabricated zero direction.
+#[test]
+fn unrepresentable_queries_decline_to_the_exact_kernel() {
+    let dim = 8;
+    let half = VectorCoords::from_f16_bits(vec![
+        0x3c00u16, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800,
+    ]);
+    let single = VectorCoords::from_f32(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    let queries: [(&str, Vec<f64>); 2] = [
+        ("out of f32 range", {
+            let mut q = vec![0.5; dim];
+            q[3] = 1e39;
+            q
+        }),
+        ("underflows to all-zero", vec![1e-50; dim]),
+    ];
+    for (label, q) in queries {
+        let prepared = PreparedQuery::prepare(&q);
+        for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+            for row in [&half, &single] {
+                let exact = similarity_coords_exact(metric, &prepared, row);
+                let scan = similarity_coords(metric, &prepared, row);
+                assert!(
+                    !scan.is_some_and(f64::is_nan),
+                    "{label} {metric:?}: bulk scan scored NaN"
+                );
+                assert_eq!(
+                    scan.map(f64::to_bits),
+                    exact.map(f64::to_bits),
+                    "{label} {metric:?} did not decline to the exact kernel"
+                );
+            }
+        }
+    }
+}
+
+/// ADR-0842: a FLOAT16 query whose coordinates all underflow to zero in f16
+/// (1e-8 is fine in f32 but flushes to binary16 zero) declines the FMLAL
+/// path — it must never produce a NaN cosine. The f32-query path answers,
+/// within the f32-accumulation bound.
+#[test]
+fn f16_query_underflow_does_not_score_nan() {
+    let dim = 8;
+    let half = VectorCoords::from_f16_bits(vec![
+        0x3c00u16, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800,
+    ]);
+    let query = vec![1e-8; dim];
+    let prepared = PreparedQuery::prepare(&query);
+    for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+        let exact = similarity_coords_exact(metric, &prepared, &half).expect("finite");
+        let scan = similarity_coords(metric, &prepared, &half).expect("finite");
+        assert!(
+            !scan.is_nan(),
+            "{metric:?}: NaN from an f16-underflow query"
+        );
+        assert!(
+            (scan - exact).abs() <= FMLAL_BOUND,
+            "{metric:?}: {scan} vs {exact}"
+        );
+    }
+}
+
+/// ADR-0842: a candidate whose f32 lanes overflow (a FLOAT32 coordinate of
+/// 1e20) or whose squared norm underflows (all coordinates 1e-30) falls back
+/// to the exact f64 computation for that row — it is neither corrupted nor
+/// dropped.
+#[test]
+fn extreme_magnitude_candidates_fall_back_to_exact() {
+    let dim = 8;
+    let query: Vec<f64> = (1..=8).map(|i| i as f64 / 8.0).collect();
+    let prepared = PreparedQuery::prepare(&query);
+    let overflow = VectorCoords::from_f32(vec![1e20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let underflow = VectorCoords::from_f32(vec![1e-30; dim]);
+    for row in [&overflow, &underflow] {
+        for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+            let exact = similarity_coords_exact(metric, &prepared, row);
+            let scan = similarity_coords(metric, &prepared, row);
+            assert_eq!(
+                scan.map(f64::to_bits),
+                exact.map(f64::to_bits),
+                "{metric:?} extreme candidate did not fall back to the exact kernel"
+            );
+        }
+    }
+}
+
+/// ADR-0842: the packed families' `norm_sq` skip is exact because their
+/// f32-exact coordinates cannot underflow when squared in f64. The `f64`
+/// reader path has no such guarantee: a candidate of 1e-170 coordinates
+/// squares to zero in f64 (below the smallest subnormal), yet it is a
+/// nonzero candidate and must still score exactly as the `Value` walk did —
+/// not be dropped. A genuinely all-zero candidate still skips cosine.
+#[test]
+fn f64_underflowing_norm_candidate_is_still_scored() {
+    let dim = 4;
+    let query: Vec<f64> = vec![1.0; dim];
+    let prepared = PreparedQuery::prepare(&query);
+    let tiny = Value::List(Arc::new(vec![Value::Float(1e-170); dim]));
+    let coords = value_coords(&tiny).expect("list coordinates");
+    for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+        let score = coords.score(metric, &prepared);
+        assert!(
+            score.is_some(),
+            "{metric:?}: a nonzero underflowing-norm candidate must not be dropped"
+        );
+        // The direct outcome of the reader path for this input: the
+        // candidate is parallel to the all-ones query, and every squared
+        // coordinate underflows the f64 norm to zero, so the cosine is the
+        // non-finite ratio the Value walk always produced while the
+        // euclidean distance is the plain squared difference (four units).
+        let want = match metric {
+            StorableMetric::Cosine => Some(f64::INFINITY),
+            StorableMetric::Euclidean => Some(round_f32(1.0 / (1.0 + 4.0))),
+        };
+        assert_eq!(score, want, "{metric:?}");
+    }
+    let zero = Value::List(Arc::new(vec![Value::Float(0.0); dim]));
+    assert!(
+        value_coords(&zero)
+            .expect("list coordinates")
+            .score(StorableMetric::Cosine, &prepared)
+            .is_none(),
+        "an all-zero candidate still skips cosine"
+    );
 }

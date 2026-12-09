@@ -169,3 +169,10 @@ same-VM measurement put its edge at 1.38x-1.45x while it cost +404 MiB at
 100,000 x 1024 and +3,968 MiB at 1,000,000 x 1024, and the default-on
 companion (ADR-0780) means a BINARY search never uses it; `NONE` and
 `SCALAR` indexes now take the exact `Value` scan with the slice kernels.
+
+## Later references
+
+- [ADR-0842](./0842-vector-scan-f32-accumulation.md): the bulk vector scan
+  now accumulates in `f32` within a stated error bound; this decision's
+  bit-identical `f64` scan-score clause continues to govern the exact
+  rerank and the `Value`-list reader path.

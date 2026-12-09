@@ -10,6 +10,8 @@ use relate_model::{bf16_bits_to_f32, f16_bits_to_f32, VectorCoords};
 use crate::vector_config::StorableMetric;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod scan;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod widen;
 
 fn round_f32(x: f64) -> f64 {
@@ -84,7 +86,7 @@ impl<T: Copy, W: Fn(T) -> f32> PackedLanes for FusedRow<'_, T, W> {
         // A squared `f32`-exact coordinate cannot underflow in `f64`, so
         // `norm_sq == 0.0` holds exactly when every coordinate is zero — the
         // all-zero cosine candidate's skip.
-        (norm_sq != 0.0).then(|| cosine_from_parts(dot, norm_sq, query.norm))
+        cosine_from_parts(dot, norm_sq, query.norm)
     }
 
     fn euclidean_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
@@ -167,16 +169,31 @@ pub(crate) fn similarity_row(
     similarity_packed(metric, query, row, |c: f32| c)
 }
 
-/// The scan score of a packed `VECTOR` value's own coordinates
-/// (ADR-0706): [`similarity_values`](self::similarity_values)' twin over the
-/// value's stored family. The family is matched once: an `f32` buffer and the
-/// bfloat16 family run the per-element packed kernel, a FLOAT16 buffer takes
-/// the hardware block kernel when the host has the conversion (the exact model
-/// decode otherwise); every widen is in place, without a per-row allocation.
-/// The `f64` and integer families widen each coordinate (an integer
-/// coordinate's was `as f64`), so every score is bit-identical to the `Value`
-/// walk's.
+/// The bulk scan score (ADR-0842): the packed FLOAT32 and FLOAT16 families
+/// accumulate in f32 (the aarch64+FHM FLOAT16 cosine path uses FMLAL with an
+/// f16 query); every other family, and a query or candidate the narrowed form
+/// cannot represent, falls through to [`similarity_coords_exact`].
 pub(crate) fn similarity_coords(
+    metric: StorableMetric,
+    query: &PreparedQuery<'_>,
+    coords: &VectorCoords,
+) -> Option<f64> {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if query.scan().is_some() {
+        if let Some(bulk) = scan::bulk(coords) {
+            return scan::score(metric, query, bulk);
+        }
+    }
+    similarity_coords_exact(metric, query, coords)
+}
+
+/// The exact f64 packed score (ADR-0706) — the companion's rerank entry
+/// (ADR-0801, ADR-0842), bit-identical to the `Value` walk: an `f32` buffer
+/// and the bfloat16 family run the per-element packed kernel, a FLOAT16
+/// buffer takes the hardware block kernel when the host has the conversion
+/// (the exact model decode otherwise), and the `f64`/integer families widen
+/// each coordinate.
+fn similarity_coords_exact(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
     coords: &VectorCoords,
@@ -260,17 +277,27 @@ fn cosine_lanes(
         any_nonzero |= c != 0.0;
         i += 1;
     }
+    // The reader path's coordinates are `f64` (a `Value` list or a wide
+    // family): a subnormal square can underflow to zero, so a zero norm is
+    // not the all-zero fact here — the explicit flag is. The finish keeps
+    // this path's exact arithmetic (a zero norm is the non-finite ratio the
+    // `Value` walk always produced). The packed families' f32-exact
+    // coordinates cannot underflow when squared, so their skip lives in
+    // `cosine_from_parts`.
     if !any_nonzero {
         return None;
     }
-    Some(cosine_from_parts(dot_sum, norm_sum, query_norm))
+    Some(dot_sum / (query_norm * norm_sum.sqrt()))
 }
 
 /// The raw cosine from a candidate's dot product and squared norm — the one
-/// finish the reader, fused-row, and block kernels share. Callers own the
-/// zero-candidate skip: a norm of zero has no direction.
-fn cosine_from_parts(dot: f64, norm_sq: f64, query_norm: f64) -> f64 {
-    dot / (query_norm * norm_sq.sqrt())
+/// finish the packed kernels share. Their coordinates are f32-exact, so the
+/// squared norm underflows to zero exactly when every coordinate is zero; a
+/// zero norm therefore is the all-zero candidate's skip (`None`). The f64
+/// reader path keeps its own explicit non-zero check (a subnormal `f64`
+/// square can underflow), so this skip is the packed families' alone.
+fn cosine_from_parts(dot: f64, norm_sq: f64, query_norm: f64) -> Option<f64> {
+    (norm_sq != 0.0).then(|| dot / (query_norm * norm_sq.sqrt()))
 }
 
 /// A packed row's dot and squared norm in one fused pass, in the reader
@@ -424,11 +451,23 @@ impl CandidateCoords<'_> {
         }
     }
 
-    /// The scan score over either source — the one dispatch, through the
-    /// per-source kernel twins.
+    /// The bulk scan score over either source (ADR-0842).
     pub(crate) fn score(&self, metric: StorableMetric, query: &PreparedQuery<'_>) -> Option<f64> {
         match self {
             CandidateCoords::Vector(coords) => similarity_coords(metric, query, coords),
+            CandidateCoords::List(values) => similarity_values(metric, query, values),
+        }
+    }
+
+    /// The exact rerank score over either source: the f64 packed kernel for a
+    /// packed vector, the reader path for a list (ADR-0801, ADR-0842).
+    pub(crate) fn score_exact(
+        &self,
+        metric: StorableMetric,
+        query: &PreparedQuery<'_>,
+    ) -> Option<f64> {
+        match self {
+            CandidateCoords::Vector(coords) => similarity_coords_exact(metric, query, coords),
             CandidateCoords::List(values) => similarity_values(metric, query, values),
         }
     }
@@ -446,19 +485,54 @@ fn query_norm(query: &[f64]) -> f64 {
 /// so no caller can pass a bool that contradicts the slice.
 /// (The zero guard is the exact `all(|v| *v == 0.0)` — denormal underflow can
 /// zero the norm of a nonzero query, so the norm must not derive the guard.)
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 pub(crate) struct PreparedQuery<'a> {
     coords: &'a [f64],
     norm: f64,
     zero: bool,
+    /// The bulk scan's narrowed query representations, built once per search
+    /// (ADR-0842). `None` when the query cannot narrow, which declines the
+    /// bulk path to the exact kernel.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    scan: Option<scan::ScanQuery>,
 }
 
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 impl PreparedQuery<'_> {
     pub(crate) fn prepare(query: &[f64]) -> PreparedQuery<'_> {
+        let zero = query.iter().all(|value| *value == 0.0);
         PreparedQuery {
             coords: query,
             norm: query_norm(query),
-            zero: query.iter().all(|value| *value == 0.0),
+            zero,
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            scan: scan::ScanQuery::new(&scan::QueryFacts {
+                coords: query,
+                zero,
+            }),
         }
+    }
+
+    /// The bulk scan's narrowed query (ADR-0842); private to the scan module.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn scan(&self) -> Option<&scan::ScanQuery> {
+        self.scan.as_ref()
+    }
+
+    /// The narrowed query, with the bulk gate's invariant in one place: only
+    /// a scan entered through `similarity_coords` (which checked `scan()`) can
+    /// read this.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn narrowed(&self) -> &scan::ScanQuery {
+        self.scan
+            .as_ref()
+            .expect("bulk gate holds a narrowed query")
     }
 
     /// The query's coordinates.
