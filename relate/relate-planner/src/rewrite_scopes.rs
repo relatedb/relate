@@ -89,13 +89,23 @@ pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
 
 fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
     let Clause::With {
+        where_clause: Some(_),
+        ..
+    } = clause
+    else {
+        return None;
+    };
+    passthrough_with_projection(clause)
+}
+
+fn passthrough_with_projection(clause: &Clause) -> Option<(bool, HashSet<String>)> {
+    let Clause::With {
         distinct: false,
         group_by: None,
         items,
         order,
         skip: None,
         limit: None,
-        where_clause: Some(_),
         ..
     } = clause
     else {
@@ -123,6 +133,46 @@ fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
         }
     }
     Some((has_wildcard, names))
+}
+
+/// Elide pure identity pass-through `WITH` clauses (`WITH a, b` with no
+/// `WHERE`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, renaming, or aggregation)
+/// sitting directly between a `MATCH` and a non-`*` `RETURN`.
+///
+/// Removing such a `WITH` preserves row count, row order, and every variable
+/// binding read by `RETURN`, while letting downstream `MATCH` + `RETURN`
+/// aggregate folds see the `MATCH` directly instead of streaming through an
+/// intermediate projection stage.
+pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
+    loop {
+        let len = clauses.len();
+        if len < 3 {
+            break;
+        }
+        let Clause::Return {
+            items: ret_items, ..
+        } = &clauses[len - 1]
+        else {
+            break;
+        };
+        if ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
+            break;
+        }
+        let is_plain_passthrough_with = matches!(
+            &clauses[len - 2],
+            Clause::With {
+                where_clause: None,
+                ..
+            }
+        ) && passthrough_with_projection(&clauses[len - 2])
+            .is_some();
+        let preceded_by_match = matches!(&clauses[len - 3], Clause::Match { .. });
+        if is_plain_passthrough_with && preceded_by_match {
+            clauses.remove(len - 2);
+        } else {
+            break;
+        }
+    }
 }
 
 /// Rewrite every `SingleQuery` part and `NEXT` stage of `query`, seeding each
@@ -444,10 +494,12 @@ mod tests {
             "expected b.name = 'Alice' pushed across WITH and folded into node b"
         );
         assert!(match_where.is_none());
-        let Clause::With { where_clause, .. } = &clauses[1] else {
-            panic!("expected WITH");
-        };
-        assert!(where_clause.is_none());
+        assert_eq!(
+            clauses.len(),
+            2,
+            "now-empty pass-through WITH before RETURN must be elided"
+        );
+        assert!(matches!(clauses[1], Clause::Return { .. }));
     }
 
     #[test]
@@ -455,10 +507,29 @@ mod tests {
         let clauses = plan_clauses(
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WITH * WHERE b.name = 'Alice' RETURN a",
         );
-        let Clause::With { where_clause, .. } = &clauses[1] else {
-            panic!("expected WITH");
-        };
-        assert!(where_clause.is_none());
+        assert_eq!(
+            clauses.len(),
+            2,
+            "WITH * before non-* RETURN must be elided"
+        );
+        assert!(matches!(clauses[0], Clause::Match { .. }));
+        assert!(matches!(clauses[1], Clause::Return { .. }));
+    }
+
+    #[test]
+    fn does_not_elide_with_before_return_star_or_renaming() {
+        for cypher in [
+            "MATCH (a:Person), (b:Person) WITH a RETURN *",
+            "MATCH (a:Person), (b:Person) WITH a AS x RETURN count(x)",
+            "MATCH (a:Person), (b:Person) WITH DISTINCT a, b RETURN count(*)",
+            "MATCH (a:Person), (b:Person) WITH a, b LIMIT 5 RETURN count(*)",
+        ] {
+            let clauses = plan_clauses(cypher);
+            assert!(
+                matches!(clauses.get(1), Some(Clause::With { .. })),
+                "WITH must NOT be elided in: {cypher}"
+            );
+        }
     }
 
     #[test]

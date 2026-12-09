@@ -275,7 +275,7 @@ impl WorkerScratch {
     }
 }
 
-fn try_compile_zero_hop_target<'a>(
+pub(super) fn try_compile_zero_hop_target<'a>(
     np: &'a NodePattern,
     conjuncts: &'a [Expr],
     var: Option<&SmallName>,
@@ -299,6 +299,58 @@ fn try_compile_zero_hop_target<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn select_surviving_nodes(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    np: &NodePattern,
+    var_name: Option<&str>,
+    entering: &Row,
+    conjuncts: &[Expr],
+    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
+    surviving: &mut Vec<NodeId>,
+    scratch_row: &mut Row,
+) -> Result<usize> {
+    let graph = ctx.graph;
+    let params = ctx.params;
+    surviving.clear();
+
+    if let Some(filter) = compiled_filter.as_mut() {
+        graph.cancel_tick()?;
+        let mut mask = SelectionMask::all_set(batch.len());
+        filter.filter_batch(ctx, batch, &mut mask)?;
+        for idx in mask.iter_set(batch.len()) {
+            surviving.push(batch[idx]);
+        }
+    } else {
+        for &id in batch {
+            graph.cancel_tick()?;
+            if !node_ok(graph, id, np, entering, params)? {
+                continue;
+            }
+            if let Some(name) = var_name {
+                scratch_row.insert(name.to_owned(), bind_node_stub(graph, id));
+            }
+            if let Some(inline_where) = &np.where_clause {
+                if !predicate_holds(graph, scratch_row, inline_where, params)? {
+                    continue;
+                }
+            }
+            let mut holds = true;
+            for conj in conjuncts {
+                if !predicate_holds(graph, scratch_row, conj, params)? {
+                    holds = false;
+                    break;
+                }
+            }
+            if holds {
+                surviving.push(id);
+            }
+        }
+    }
+    Ok(surviving.len())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn select_surviving(
     ctx: ExecCtx<'_>,
     batch: &[NodeId],
@@ -309,46 +361,17 @@ fn select_surviving(
     compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
     scratch: &mut WorkerScratch,
 ) -> Result<usize> {
-    let graph = ctx.graph;
-    let params = ctx.params;
-    scratch.surviving.clear();
-
-    if let Some(filter) = compiled_filter.as_mut() {
-        graph.cancel_tick()?;
-        let mut mask = SelectionMask::all_set(batch.len());
-        filter.filter_batch(ctx, batch, &mut mask)?;
-        for idx in mask.iter_set(batch.len()) {
-            scratch.surviving.push(batch[idx]);
-        }
-    } else {
-        for &id in batch {
-            graph.cancel_tick()?;
-            if !node_ok(graph, id, np, entering, params)? {
-                continue;
-            }
-            if let Some(name) = var_name {
-                scratch
-                    .row
-                    .insert(name.to_owned(), bind_node_stub(graph, id));
-            }
-            if let Some(inline_where) = &np.where_clause {
-                if !predicate_holds(graph, &scratch.row, inline_where, params)? {
-                    continue;
-                }
-            }
-            let mut holds = true;
-            for conj in conjuncts {
-                if !predicate_holds(graph, &scratch.row, conj, params)? {
-                    holds = false;
-                    break;
-                }
-            }
-            if holds {
-                scratch.surviving.push(id);
-            }
-        }
-    }
-    Ok(scratch.surviving.len())
+    select_surviving_nodes(
+        ctx,
+        batch,
+        np,
+        var_name,
+        entering,
+        conjuncts,
+        compiled_filter,
+        &mut scratch.surviving,
+        &mut scratch.row,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -402,6 +402,7 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
         crate::scan_order::drop_id_order_over_node_scan(clauses);
     }
     rewrite::rewrite_part(clauses, stats);
+    crate::rewrite_scopes::elide_passthrough_with_before_return(clauses);
 }
 
 #[cfg(test)]

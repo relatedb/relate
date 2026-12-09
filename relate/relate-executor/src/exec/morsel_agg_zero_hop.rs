@@ -56,7 +56,7 @@ pub(super) fn try_fold_zero_hop(
     )
 }
 
-fn finish_zero_hop_count(
+pub(super) fn finish_zero_hop_count(
     graph: &ExecGraph<'_>,
     output: &FoldOutput<'_>,
     count: u64,

@@ -616,6 +616,22 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         );
     }
 
+    if patterns.len() == 2
+        && patterns
+            .iter()
+            .all(|p| p.rels.is_empty() && p.nodes.len() == 1)
+    {
+        let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+        return super::morsel_agg_zero_hop_cartesian::try_fold_zero_hop_cartesian_count(
+            graph,
+            rows,
+            (&patterns[0], &patterns[1]),
+            &conjuncts,
+            &output,
+            params,
+        );
+    }
+
     let (hop_count, is_comma) = match patterns.len() {
         1 => (patterns[0].rels.len(), false),
         2 => (2, true),
