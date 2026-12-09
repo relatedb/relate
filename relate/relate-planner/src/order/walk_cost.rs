@@ -324,9 +324,15 @@ fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128
 }
 
 #[derive(Clone, Copy)]
+struct WorkHops {
+    hop_count: usize,
+    end_bound: bool,
+}
+
+#[derive(Clone, Copy)]
 enum WalkMode {
     Output,
-    Work { hop_count: usize, end_bound: bool },
+    Work(WorkHops),
 }
 
 /// Single hop-scaling core shared by [`walk_cost`] (final output cardinality)
@@ -344,7 +350,8 @@ fn walk_hops<'a>(
         // When the final endpoint of a multi-hop walk is already bound, the
         // closing hop is an `ExpandInto` probe against that bound node, not an
         // unconstrained fanout: charge the rows entering the probe and stop.
-        if matches!(mode, WalkMode::Work { hop_count, end_bound: true } if idx + 1 == hop_count) {
+        if matches!(mode, WalkMode::Work(WorkHops { hop_count, end_bound: true }) if idx + 1 == hop_count)
+        {
             work = work.saturating_add(output);
             break;
         }
@@ -404,14 +411,14 @@ fn decompose_estimate(estimate: Estimate) -> EstimateWalk {
 fn walk_work<'a>(
     estimate: Estimate,
     hops: impl Iterator<Item = Hop<'a>>,
-    mode: WalkMode,
+    work: WorkHops,
     stats: &dyn PatternStats,
 ) -> u128 {
     match decompose_estimate(estimate) {
         EstimateWalk::Rank(rows) => rows,
         EstimateWalk::Scaled { rows, floor } => {
             let scaled = rows.saturating_mul(WORK_SCALE);
-            walk_hops(scaled, hops, mode, stats)
+            walk_hops(scaled, hops, WalkMode::Work(work), stats)
                 .1
                 .max(floor.saturating_mul(WORK_SCALE))
         }
@@ -481,7 +488,7 @@ fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     let walked = walk_cost(estimate, hops(), stats);
     let work = match mode {
         WalkMode::Output => walked,
-        WalkMode::Work { .. } => walk_work(estimate, hops(), mode, stats),
+        WalkMode::Work(work) => walk_work(estimate, hops(), work, stats),
     };
     WalkCost {
         work,
@@ -512,10 +519,10 @@ pub(super) fn score_multi_hop_work<'a, I: ExactSizeIterator<Item = Hop<'a>>>(
     score_hops(
         estimate,
         hops,
-        WalkMode::Work {
+        WalkMode::Work(WorkHops {
             hop_count,
             end_bound,
-        },
+        }),
         stats,
     )
 }
