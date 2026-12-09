@@ -252,7 +252,7 @@ fn unlabeled_seed_rel_span(rows: u128, hop: Hop<'_>, stats: &dyn PatternStats) -
         return None;
     }
     let sum = rel_type_rows_sum(hop.rel, stats)?;
-    Some(rows.saturating_mul(sum.max(1)))
+    Some(rows.saturating_mul(sum))
 }
 
 pub fn seed_rows(estimate: Estimate) -> u128 {
@@ -314,7 +314,7 @@ enum WalkMode {
     Work { hop_count: usize, end_bound: bool },
 }
 
-/// Single hop-scaling core shared by [`degree_walk`] (final output cardinality)
+/// Single hop-scaling core shared by [`walk_cost`] (final output cardinality)
 /// and [`walk_work`] (cumulative intermediate work for orientation choice).
 fn walk_hops<'a>(
     rows: u128,
@@ -329,15 +329,9 @@ fn walk_hops<'a>(
         // When the final endpoint of a multi-hop walk is already bound, the
         // closing hop is an `ExpandInto` probe against that bound node, not an
         // unconstrained fanout: charge the rows entering the probe and stop.
-        if let WalkMode::Work {
-            hop_count,
-            end_bound: true,
-        } = mode
-        {
-            if idx + 1 == hop_count {
-                work = work.saturating_add(output);
-                break;
-            }
+        if matches!(mode, WalkMode::Work { hop_count, end_bound: true } if idx + 1 == hop_count) {
+            work = work.saturating_add(output);
+            break;
         }
         if hop.rel.var_length {
             output = step_var_length(output, hop, stats);
@@ -364,10 +358,9 @@ fn walk_hops<'a>(
                 scale_degree(output, hop, stats, HopRows::Paths)
             } else {
                 priced_degree(output, hop, stats, HopRows::Seeds)
-                    .or_else(|| {
-                        matches!(mode, WalkMode::Work { .. })
-                            .then(|| unlabeled_seed_rel_span(output, hop, stats))
-                            .flatten()
+                    .or_else(|| match mode {
+                        WalkMode::Work { .. } => unlabeled_seed_rel_span(output, hop, stats),
+                        WalkMode::Output => None,
                     })
                     .unwrap_or(output)
             }

@@ -314,6 +314,22 @@ fn walk_uncertainty<'a>(
     OrderedF64(peak)
 }
 
+fn score_walk<'a, I: Iterator<Item = Hop<'a>>>(
+    estimate: Estimate,
+    hops: impl Fn() -> I,
+    rel_len: usize,
+    end_bound: bool,
+    stats: &dyn PatternStats,
+) -> (u128, u128, OrderedF64) {
+    let walked = walk_cost(estimate, hops(), stats);
+    let work = if rel_len >= 2 {
+        walk_work(estimate, hops(), rel_len, end_bound, stats)
+    } else {
+        walked
+    };
+    (work, walked, walk_uncertainty(hops(), stats))
+}
+
 /// The price of walking `path` in one direction.
 fn direction_cost(
     path: &PathPattern,
@@ -374,34 +390,32 @@ fn direction_cost(
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
     let end_bound = endpoint_bound(dest, bound);
     let (work, walked, uncertainty) = if reversed {
-        let hops = || {
-            path.nodes
-                .iter()
-                .rev()
-                .zip(path.rels.iter().rev())
-                .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, true)))
-        };
-        let walked = walk_cost(estimate, hops(), stats);
-        let work = if path.rels.len() >= 2 {
-            walk_work(estimate, hops(), path.rels.len(), end_bound, stats)
-        } else {
-            walked
-        };
-        (work, walked, walk_uncertainty(hops(), stats))
+        score_walk(
+            estimate,
+            || {
+                path.nodes
+                    .iter()
+                    .rev()
+                    .zip(path.rels.iter().rev())
+                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, true)))
+            },
+            path.rels.len(),
+            end_bound,
+            stats,
+        )
     } else {
-        let hops = || {
-            path.nodes
-                .iter()
-                .zip(path.rels.iter())
-                .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, false)))
-        };
-        let walked = walk_cost(estimate, hops(), stats);
-        let work = if path.rels.len() >= 2 {
-            walk_work(estimate, hops(), path.rels.len(), end_bound, stats)
-        } else {
-            walked
-        };
-        (work, walked, walk_uncertainty(hops(), stats))
+        score_walk(
+            estimate,
+            || {
+                path.nodes
+                    .iter()
+                    .zip(path.rels.iter())
+                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, false)))
+            },
+            path.rels.len(),
+            end_bound,
+            stats,
+        )
     };
     DirectionCost {
         work,
