@@ -1,5 +1,5 @@
 //! The 2026.09/2026.10 Cypher additions in one suite: the value
-//! operators (map addition, map comprehension, string interpolation),
+//! operators (map addition, map comprehension),
 //! explicit GROUP BY keys, UUID values and their WAL roundtrips,
 //! dynamic property access, SET left-hand-side precedence, the
 //! toString() list-rendering pins and their retired-rejection regression
@@ -87,91 +87,6 @@ fn merged_map_key_order() {
     assert_eq!(
         r.rows[0][0],
         map(&[("b", Value::Int(1)), ("v", Value::Int(9))])
-    );
-}
-
-// Interpolated string literals.
-#[test]
-fn string_interpolation() {
-    let mut c = connection();
-
-    let r = c.query("RETURN s'x{2+3}y' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("x5y".into())]]);
-
-    let r = c.query("RETURN S'{7}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("7".into())]]);
-
-    let r = c.query("RETURN s' \\{w\\} {2}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String(" {w} 2".into())]]);
-
-    // Round-2 review: escapes inside `{...}` reach the embed's re-parse
-    // verbatim, so a quoted string with an escaped quote is not corrupted.
-    let r = c.query(r"RETURN s'{coalesce('p\'q','r')}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("p'q".into())]]);
-    // The direct call evaluates to the same value.
-    let direct = c.query(r"RETURN coalesce('p\'q','r') AS r").unwrap();
-    assert_eq!(direct.rows, r.rows);
-
-    // `\{` / `\}` inside an embed still parse (unknown escape stays literal).
-    let r = c.query(r"RETURN s'{coalesce('u\{v','w')}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String(r"u\{v".into())]]);
-
-    let r = c.query("WITH 6 AS n RETURN s'{n}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("6".into())]]);
-
-    let r = c.query("RETURN s'p{null}q' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::Null]]);
-
-    assert!(c.query("RETURN s'{[3, 4]}' AS r").is_err());
-    assert!(c.query("RETURN s'{ {k: 1} }' AS r").is_err());
-
-    // Round-3 review: an escaped backslash immediately before an embed is a
-    // backslash followed by the embed, not an escaped literal brace. `\{`
-    // is a literal brace; a doubled backslash decodes once.
-    let r = c.query(r"RETURN s'\\{3}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("\\3".into())]]);
-    let r = c.query(r"RETURN s'\{2\}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("{2}".into())]]);
-
-    // An unescaped `}` outside an embed is a syntax error; `\}` is literal.
-    for q in [r#"RETURN s"{1}}" AS r"#, "RETURN s'}' AS r"] {
-        let err = c.query(q).unwrap_err();
-        assert!(err.to_string().contains("unmatched }"), "{q}: {err}");
-    }
-    let r = c.query(r"RETURN s'{1}\}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("1}".into())]]);
-    let r = c.query(r"RETURN s'm\\n{4}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("m\\n4".into())]]);
-
-    // Round-3 review: a backtick-quoted identifier inside an embed is inert,
-    // so a `}` or `'` inside the name does not end the embed.
-    let r = c.query("WITH 5 AS `k}m` RETURN s'{`k}m`}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("5".into())]]);
-    let r = c.query("WITH 'z' AS `v'w` RETURN s'{`v'w`}' AS r").unwrap();
-    assert_eq!(r.rows, vec![vec![Value::String("z".into())]]);
-
-    // Walker regression guard: an embed is a full expression, so the
-    // compile-time aggregation passes must see inside it. Before
-    // interpolation walker support this escaped the NestedAggregation
-    // check and only failed at runtime with a coercion error. `n` is
-    // carried by the WITH so the undefined-variable check does not
-    // answer first.
-    let err = c
-        .query("CREATE (n) WITH collect(n.name) AS c, n RETURN count(s'{collect(n)}') AS r")
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("NestedAggregation"),
-        "expected a compile-time NestedAggregation, got: {err}"
-    );
-
-    // Same for the non-constant-argument check: rand() inside an embed of an
-    // aggregation argument is still a compile-time NonConstantExpression.
-    let err = c
-        .query("UNWIND [1] AS x RETURN count(s'{rand()}') AS r")
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("NonConstantExpression"),
-        "expected a compile-time NonConstantExpression, got: {err}"
     );
 }
 

@@ -219,6 +219,17 @@ pub(super) const ARITY_EXACTLY_FOUR_ENGINE_ONLY: Arity = Arity {
 
     verified: &[],
 };
+/// `string.interp`: the lowered interpolated string literal, whose parts
+/// may be empty (`s''` is the empty string). Engine-internal (users write the
+/// literal, never the call), so `verified` stays empty and the lockstep test
+/// pins the one registered name instead.
+pub(super) const ARITY_ANY_LOWERED_INTERP: Arity = Arity {
+    min: 0,
+    max: None,
+    requirement: "accepts any number of arguments",
+
+    verified: &[],
+};
 /// `property_exists` (CIP-247) and `vector_norm` (CIP-214): exactly two
 /// arguments, the second of which is the literal the form lowers itself
 /// (the property-name identifier, the distance metric).
@@ -650,7 +661,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         "string.interp",
         string::bi_string_interp,
         false,
-        ARITY_AT_LEAST_ONE,
+        ARITY_ANY_LOWERED_INTERP,
     ),
     row(
         "string.join",

@@ -252,6 +252,7 @@ mod statement_timeout;
 mod store_config;
 mod string_arg_checks;
 mod string_index_lazy;
+mod string_interpolation;
 mod subclause_aggregation;
 mod temporal_chronological_compare;
 mod temporal_constructor_arity;
