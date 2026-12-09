@@ -141,14 +141,12 @@ pub(crate) fn star_scope_names_seeded(
 pub(crate) fn scope_names_before_call(
     graph: &crate::overlay::ExecGraph<'_>,
     clauses: &[Clause],
-    part_scope: Option<&super::ExecScope>,
+    part_scope: super::Scope<'_>,
 ) -> Result<Vec<String>> {
-    let seed_columns = part_scope.map_or(&[][..], super::ExecScope::seed_columns);
-    let mut names = star_scope_names_seeded(clauses, seed_columns, super::empty_name_set())?;
-    if let Some(scope) = part_scope {
-        for key in super::visible_keys(graph, scope.bindings()) {
-            push_unique(&mut names, key);
-        }
+    let mut names =
+        star_scope_names_seeded(clauses, part_scope.seed_columns(), super::empty_name_set())?;
+    for key in super::visible_keys(graph, part_scope.bindings()) {
+        push_unique(&mut names, key);
     }
     Ok(names)
 }

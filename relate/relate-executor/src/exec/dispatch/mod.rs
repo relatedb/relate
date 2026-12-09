@@ -47,7 +47,7 @@ use super::project::{
     classed, project_rows, return_result, stream_terminal_return, stream_with,
     streams_mapping_with, ProjectionInput, RowSource, TerminalProjection,
 };
-use super::scope::{scope_names_before_call, ExecScope};
+use super::scope::{scope_names_before_call, ExecScope, Scope};
 use super::stats_short_circuit::stats_short_circuit;
 use super::unwind::unwind_feed;
 use super::{QueryResult, RowFeed};
@@ -79,7 +79,7 @@ pub(crate) fn run_clauses(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     run_clauses_mode(
@@ -113,7 +113,7 @@ pub(crate) fn run_nested_clauses(
     params: &BTreeMap<String, Value>,
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     graph.nested_evals().tick()?;
     run_clauses_mode(
@@ -151,16 +151,16 @@ fn run_clauses_mode(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     terminal: Terminal<'_, '_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    let scope = scope.filter(|scope| !scope.is_empty());
-    let value_consts = scope.map(ExecScope::value_consts_row);
+    let scope = if scope.is_empty() { Scope::None } else { scope };
+    let value_consts = scope.value_consts_row();
     let ctx = ExecCtx::new(graph, params)
         .with_principal(qctx.principal)
         .with_strategies(strategies)
-        .with_scope_consts(value_consts.as_ref().unwrap_or(crate::ctx::empty_row()));
+        .with_scope_consts(&value_consts);
     if profile.is_none() {
         if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
             return Ok((Vec::new(), Some(result)));
@@ -243,7 +243,11 @@ struct ClauseLoop<'a, 's, 't> {
     qctx: QueryCtx<'a>,
     profile: Option<PlanMetricsSite<'a>>,
     slots: &'a ClassSlots<'a>,
-    scope: Option<ExecScope>,
+    /// The owned working copy: present only while VALUE definitions are in
+    /// force (the WITH-boundary advance rewrites it); the other scope forms
+    /// borrow [`Self::base_scope`].
+    working: Option<ExecScope>,
+    base_scope: Scope<'a>,
     last_result: Option<QueryResult>,
     /// Set to `SinkProjected` when the clause just run left the next
     /// projection's columns already evaluated in its rows (the match sink,
@@ -279,12 +283,12 @@ pub(super) fn run_clause_loop(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     terminal: Terminal<'_, '_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    // `run_clauses_mode` already normalized empty scopes to `None`.
-    let scope = scope.cloned();
-    let _value_guard = scope.as_ref().map(|scope| scope.publish(ctx.graph));
+    // `run_clauses_mode` already normalized empty scopes to `Scope::None`.
+    let working = scope.values().cloned();
+    let _value_guard = scope.publish(ctx.graph);
     // `slots` outlives `state.folded`, which borrows the projection class
     // cached inside it.
     let slots = ClassSlots::for_part(clauses.len());
@@ -294,7 +298,8 @@ pub(super) fn run_clause_loop(
         qctx,
         profile,
         slots: &slots,
-        scope,
+        working,
+        base_scope: scope,
         last_result: None,
         rows_source: RowSource::Bindings,
         folded: None,
@@ -317,9 +322,20 @@ pub(super) fn run_clause_loop(
         }
         let mut frame = ClauseFrame::begin(ctx.graph, profile, clause_i, &mut state.rows_source);
         stream = state.dispatch_clause(clause, stream, &mut frame)?;
-        clause_i = frame.finish(ctx.graph, clauses, &mut state.scope, &stream);
+        clause_i = frame.finish(ctx.graph, clauses, &mut state.working, &stream);
     }
     Ok((stream.drain()?, state.last_result))
+}
+
+/// The scope the current clause runs under: the owned working copy when
+/// VALUE definitions are in force, else the entry's borrowed form. A free
+/// function over the two fields so the borrow stays disjoint from the
+/// loop's other mutable state.
+fn current_scope<'s>(working: &'s Option<ExecScope>, base: Scope<'s>) -> Scope<'s> {
+    match working {
+        Some(working) => Scope::Values(working),
+        None => base,
+    }
 }
 
 impl<'a> ClauseLoop<'a, '_, '_> {
@@ -474,7 +490,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     &ConditionalBranches::new(branches, else_query.as_deref()),
                     params,
                     qctx,
-                    self.scope.as_ref(),
+                    current_scope(&self.working, self.base_scope),
                 )?;
                 self.last_result = Some(result);
                 RowStream::held(new_rows)
@@ -484,7 +500,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 list,
                 clauses,
             } => {
-                let foreach_scope = self.scope.clone();
+                let foreach_scope = current_scope(&self.working, self.base_scope).to_owned_scope();
                 write_and_defer(
                     stream,
                     record,
@@ -496,7 +512,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                             list,
                             clauses,
                             qctx,
-                            foreach_scope.as_ref(),
+                            Scope::from(foreach_scope.as_ref()),
                         )?;
                         Ok(rows)
                     },
@@ -511,7 +527,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     clauses,
                     i,
                     self.slots,
-                    self.scope.as_ref(),
+                    current_scope(&self.working, self.base_scope),
                     self.profile,
                 )?;
                 self.last_result = arm.last_result.or(self.last_result.take());
@@ -617,7 +633,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 // by — keeps the call's generator instead of its rows: the
                 // composed input-rows × procedure-rows product is never
                 // held (ADR-0555).
-                let part_scope = self.scope.as_ref();
+                let part_scope = current_scope(&self.working, self.base_scope);
                 match exec_call_clause(
                     ctx,
                     stream.drain()?,
@@ -649,7 +665,13 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 let spec = ProjectionFields::of_projection(clause)?;
                 if streams_mapping_with(rows_from, self.folded.is_some(), &stream, &spec) {
                     defer_produced(
-                        stream_with(ctx, stream, &spec, self.scope.as_ref(), record)?,
+                        stream_with(
+                            ctx,
+                            stream,
+                            &spec,
+                            current_scope(&self.working, self.base_scope),
+                            record,
+                        )?,
                         metrics_tick,
                     )
                 } else {
@@ -660,12 +682,10 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         &spec,
                         false,
                         rows_from,
-                        self.scope.as_ref(),
+                        current_scope(&self.working, self.base_scope),
                         metrics_tick,
                     )?;
-                    if let Some(scope) = self.scope.as_ref() {
-                        scope.carry_into(&mut rows);
-                    }
+                    current_scope(&self.working, self.base_scope).carry_into(&mut rows);
                     RowStream::held(rows)
                 }
             }
@@ -686,8 +706,12 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         stream,
                         sink,
                         &TerminalProjection {
-                            class: classed(graph, &spec, self.scope.as_ref())?,
-                            scope: self.scope.as_ref(),
+                            class: classed(
+                                graph,
+                                &spec,
+                                current_scope(&self.working, self.base_scope),
+                            )?,
+                            scope: current_scope(&self.working, self.base_scope),
                             clauses,
                         },
                         rows_from,
@@ -701,7 +725,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         &spec,
                         true,
                         rows_from,
-                        self.scope.as_ref(),
+                        current_scope(&self.working, self.base_scope),
                         metrics_tick,
                     )?;
                     if let Some(tick) = metrics_tick.take() {
@@ -712,7 +736,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         items,
                         clauses,
                         &mut rows,
-                        self.scope.as_ref(),
+                        current_scope(&self.working, self.base_scope),
                     )?);
                     RowStream::held(rows)
                 }
@@ -734,7 +758,7 @@ fn project_clause<'a>(
     spec: &ProjectionFields<'a>,
     inflate: bool,
     rows_from: RowSource,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     tick: &mut Option<ProfileTick<'a>>,
 ) -> Result<Vec<Row>> {
     let facts = stream.facts();

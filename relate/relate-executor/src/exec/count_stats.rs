@@ -14,6 +14,7 @@ use crate::row::Row;
 
 use super::label_expr_ok;
 use super::project::return_result;
+use super::scope::Scope;
 use super::shortcut_common::{
     count_of, count_value, match_return_pattern, node_population, node_vars_unique, Count, Pop,
 };
@@ -205,6 +206,12 @@ pub(super) fn count_only_stats_result(
     // `return_result` moves each cell out of `rows`, leaving them drained,
     // so only the built `QueryResult` leaves this function.
     let mut rows = vec![Row::from([(item.output_name(0), value)])];
-    let result = return_result(graph, std::slice::from_ref(item), clauses, &mut rows, None)?;
+    let result = return_result(
+        graph,
+        std::slice::from_ref(item),
+        clauses,
+        &mut rows,
+        Scope::None,
+    )?;
     Ok(Some(result))
 }

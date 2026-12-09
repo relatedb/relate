@@ -8,7 +8,7 @@ use crate::row::Row;
 
 use super::super::batch_tail::{BatchTail, BATCH_ROWS};
 use super::super::load_csv::load_csv_feed;
-use super::super::scope::ExecScope;
+use super::super::scope::Scope;
 use super::super::QueryResult;
 use super::{run_clause_loop, ClauseMode, Terminal};
 
@@ -35,7 +35,7 @@ pub(super) fn run_generator_batches(
     head: BatchTail<'_>,
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     let mut feed = load_csv_feed(ctx, rows, head.generator, false)?;
     loop {

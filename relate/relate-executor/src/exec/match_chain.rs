@@ -80,7 +80,7 @@ use super::project::{
     maps_each_row, open_match_fold, project_scoped_batch, streams_into_projection, RowSource,
 };
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::ExecScope;
+use super::scope::{ExecScope, Scope};
 use super::sink::{sinkable_projection, SinkProjection};
 use super::StageDelta;
 
@@ -243,7 +243,7 @@ pub(crate) struct MatchChain<'a> {
 fn stage_transform<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<Option<Transform<'a>>> {
     let value_scope = ctx.value_scope();
     match &clauses[0] {
@@ -313,7 +313,7 @@ fn stage_transform<'a>(
             let class = super::project::classed(ctx.graph, &spec, scope)?;
             Ok(Some(Transform::With {
                 class,
-                scope: scope.cloned(),
+                scope: scope.to_owned_scope(),
             }))
         }
         _ => Ok(None),
@@ -327,7 +327,7 @@ fn stage_transform<'a>(
 fn stage_run<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<(Vec<Transform<'a>>, Option<ExecScope>)> {
     // The run's working scope: cloned from the entry scope once and its
     // star exclusion advanced after each accepted `WITH` stage through
@@ -339,14 +339,17 @@ fn stage_run<'a>(
     // the scope's are one fact — and the run's final scope is returned,
     // never dropped: the barrier after the chain consumes clauses whose
     // classification must see the advances the chain already made.
-    let mut cur_scope = scope.cloned();
+    let mut cur_scope = scope.to_owned_scope();
     let mut run = Vec::new();
     while run.len() < MAX_STAGES {
         let Some(rest) = clauses.get(run.len()..).filter(|rest| !rest.is_empty()) else {
             break;
         };
-        let Some(transform) =
-            stage_transform(ctx.at_clause_offset(run.len()), rest, cur_scope.as_ref())?
+        let Some(transform) = stage_transform(
+            ctx.at_clause_offset(run.len()),
+            rest,
+            Scope::from(cur_scope.as_ref()),
+        )?
         else {
             break;
         };
@@ -363,7 +366,7 @@ fn stage_run<'a>(
         popped = true;
     }
     if popped {
-        cur_scope = scope.cloned();
+        cur_scope = scope.to_owned_scope();
         if let Some(cur) = &mut cur_scope {
             for transform in &run {
                 if let Transform::With { class, .. } = transform {
@@ -416,7 +419,7 @@ pub(crate) fn open_match_chain<'a>(
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchChain<'a>>> {
     let (mut transforms, run_scope) = stage_run(ctx.at_clause_offset(1), &clauses[1..], scope)?;
@@ -438,7 +441,7 @@ pub(crate) fn open_match_chain<'a>(
                 Some(next),
                 slots.slot(after_idx),
                 params,
-                run_scope.as_ref(),
+                Scope::from(run_scope.as_ref()),
             )? {
                 Some(fold) => Next::Fold(Box::new(fold)),
                 None => {
@@ -600,7 +603,7 @@ impl<'a> Stage<'a> {
                 // classification-time snapshot of the same set: the one
                 // scoped-batch seam ([`super::project::project_scoped_batch`])
                 // states it.
-                project_scoped_batch(self.ctx, class, scope.as_ref(), batch)?
+                project_scoped_batch(self.ctx, class, Scope::from(scope.as_ref()), batch)?
             }
         };
         rows.into_iter()
@@ -791,7 +794,7 @@ pub(crate) fn open_match_consumer<'a>(
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;

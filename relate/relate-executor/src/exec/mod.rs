@@ -147,6 +147,7 @@ mod row_production;
 #[cfg(test)]
 mod row_production_tests;
 pub(crate) mod scope;
+mod scope_view;
 pub(crate) mod search;
 pub(crate) mod search_filters;
 mod seeded_count;
@@ -264,7 +265,7 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
 }
 
 use dispatch::run_clauses;
-use scope::{visible_keys, ExecScope};
+use scope::{visible_keys, ExecScope, Scope};
 pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
 use stage_walk::walk_statement;
 pub(crate) use subquery_eval::{eval_collect_query, eval_count_query, eval_exists_query};
@@ -494,7 +495,7 @@ fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(Qu
             part_seeds,
             entry.ctx,
             site,
-            part_scope,
+            Scope::from(part_scope),
             Some(strategies),
         )?;
         call::concluding_part_result(

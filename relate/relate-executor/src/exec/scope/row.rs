@@ -99,8 +99,17 @@ pub(crate) fn nested_seed_row(graph: &ExecGraph<'_>, row: &Row) -> Row {
 /// the scope side (`ExecScope::adopt_imports`, into the scope's own
 /// bindings) are the same policy, never twins re-stated per site.
 pub(super) fn carry_into_row(row: &mut Row, scope: &Row) {
+    // The empty target takes the scope row whole: one clone (the schema is
+    // shared), not a name-by-name rebuild.
+    if row.is_empty() {
+        row.clone_from(scope);
+        return;
+    }
     for (name, value) in scope {
-        row.entry(name.clone()).or_insert_with(|| value.clone());
+        // A present binding wins without cloning its name.
+        if !row.contains_key(name) {
+            row.insert(name.clone(), value.clone());
+        }
     }
 }
 

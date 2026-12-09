@@ -21,7 +21,7 @@ use crate::row::Row;
 
 use super::super::dispatch::run_nested_clauses;
 use super::super::row_production::stage_projects_rows;
-use super::super::scope::{carry_scope_bindings, ExecScope};
+use super::super::scope::{carry_scope_bindings, ExecScope, Scope};
 use super::super::seeded_count::resolve_seed_names;
 use super::super::stage_walk::next_seeds;
 use super::super::stats_short_circuit::SeedShape;
@@ -345,7 +345,7 @@ pub(super) fn execute_query_seeded_in_scope(
                     worker_ctx.params,
                     part_seeds,
                     worker_qctx,
-                    None,
+                    Scope::None,
                 )?;
                 Ok(match last {
                     Some(result) => result,
@@ -393,28 +393,44 @@ pub(super) fn execute_query_seeded_in_scope(
             let imports = naked_imports
                 .as_ref()
                 .unwrap_or_else(|| entry.scope.scope_row());
-            let part_exec_scope = ExecScope::under(
-                graph,
-                &stage_values,
-                imports,
-                &part.value_defs,
-                params,
-                &mut part_seeds,
-            )?;
+            // With no VALUE definitions, no stage bindings and no inherited
+            // stage columns in force the part needs no owned scope: there is
+            // nothing but the imports row to carry, so borrowing it is the
+            // whole scope — no clone, no drop. `ExecScope::under` would only
+            // clone the (empty) stage scope and adopt the imports into that
+            // clone, and its `enter_defs` is a no-op over empty defs, so the
+            // seeds are untouched either way. VALUE definitions (the
+            // stage's or the part's), stage bindings, or `NEXT` columns still
+            // build the owned scope they advance.
+            let owned_scope = if stage_values.value_names().is_empty()
+                && stage_values.bindings().is_empty()
+                && stage_values.seed_columns().is_empty()
+                && part.value_defs.is_empty()
+            {
+                None
+            } else {
+                Some(ExecScope::under(
+                    graph,
+                    &stage_values,
+                    imports,
+                    &part.value_defs,
+                    params,
+                    &mut part_seeds,
+                )?)
+            };
+            let part_scope = match &owned_scope {
+                Some(owned) => Scope::Values(owned),
+                None if imports.is_empty() => Scope::None,
+                None => Scope::Imports(imports),
+            };
             let clauses = match SeedShape::of(&part_seeds) {
                 SeedShape::Bound(seed) => {
                     resolve_seed_names(ExecCtx::new(graph, params), &part.clauses, seed)
                 }
                 SeedShape::Whole | SeedShape::Other => Cow::Borrowed(&part.clauses[..]),
             };
-            let (rows, last) = run_nested_clauses(
-                graph,
-                &clauses,
-                params,
-                part_seeds,
-                qctx,
-                Some(&part_exec_scope),
-            )?;
+            let (rows, last) =
+                run_nested_clauses(graph, &clauses, params, part_seeds, qctx, part_scope)?;
             let result = match last {
                 Some(result) => result,
                 None => rows_as_result(graph, &rows),

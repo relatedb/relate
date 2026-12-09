@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::scope::Scope;
 use super::seeded_count::resolve_seed_names;
 use super::stats_short_circuit::stats_short_circuit;
 use super::test_support::{clauses_of, exec_cypher};
@@ -47,7 +48,7 @@ fn served_on(view: &ExecGraph<'_>, cypher: &str, seed: Row) -> Option<Value> {
     let ctx = ExecCtx::new(view, &params);
     let clauses = clauses_of(cypher);
     let resolved = resolve_seed_names(ctx, &clauses, &seed);
-    stats_short_circuit(ctx, &resolved, &[seed], None)
+    stats_short_circuit(ctx, &resolved, &[seed], Scope::None)
         .unwrap()
         .map(|result| result.rows[0][0].clone())
 }
@@ -160,7 +161,7 @@ fn where_and_multi_label_spellings_resolve() {
         &params,
         vec![Row::new()],
         crate::ctx::QueryCtx::new(""),
-        None,
+        Scope::None,
     )
     .unwrap();
     assert_eq!(last.expect("result").rows[0][0], static_rows[0][0]);

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::index_aggregates::recognize;
+use super::scope::Scope;
 use super::stats_short_circuit::stats_short_circuit;
 use super::test_support::{
     clauses_of, commit_scratch, exec_autocommit, exec_cypher_on, exec_write, sort_rows,
@@ -20,7 +21,7 @@ use relate_core::Value;
 fn index_answer(view: &ExecGraph<'_>, cypher: &str) -> Option<Vec<Vec<Value>>> {
     let params = BTreeMap::new();
     let ctx = ExecCtx::new(view, &params);
-    stats_short_circuit(ctx, &clauses_of(cypher), &[Row::new()], None)
+    stats_short_circuit(ctx, &clauses_of(cypher), &[Row::new()], Scope::None)
         .unwrap()
         .map(|result| result.rows)
 }
@@ -261,9 +262,11 @@ fn views_that_are_not_the_latest_state_decline() {
     let params = BTreeMap::new();
     let ctx = ExecCtx::new(&view, &params);
     let two = [Row::new(), Row::new()];
-    assert!(stats_short_circuit(ctx, &clauses_of(FOLDS[0]), &two, None)
-        .unwrap()
-        .is_none());
+    assert!(
+        stats_short_circuit(ctx, &clauses_of(FOLDS[0]), &two, Scope::None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

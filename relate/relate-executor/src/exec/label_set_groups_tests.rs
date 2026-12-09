@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::label_set_groups::label_set_groups_result;
+use super::scope::Scope;
 use super::test_support::{
     clauses_of, commit_scratch, exec_autocommit, exec_cypher, exec_cypher_on, exec_write,
     sort_rows, try_exec_cypher_on, write_scratch,
@@ -23,7 +24,7 @@ use relate_core::Value;
 fn census_answer(view: &ExecGraph<'_>, cypher: &str) -> Option<Vec<Vec<Value>>> {
     let params = BTreeMap::new();
     let ctx = ExecCtx::new(view, &params);
-    label_set_groups_result(ctx, &clauses_of(cypher), None)
+    label_set_groups_result(ctx, &clauses_of(cypher), Scope::None)
         .unwrap()
         .map(|result| result.rows)
 }
@@ -320,7 +321,7 @@ fn a_paged_grouped_answer_over_many_label_sets_hits_the_expression_budget() {
     let view = ExecGraph::read(&g);
     let params = BTreeMap::new();
     let ctx = ExecCtx::new(&view, &params);
-    let error = match label_set_groups_result(ctx, &clauses_of(q), None) {
+    let error = match label_set_groups_result(ctx, &clauses_of(q), Scope::None) {
         Err(error) => error,
         Ok(answer) => panic!(
             "the label-set answer must refuse at the cap: answered={}",

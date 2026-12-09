@@ -13,7 +13,7 @@ use relate_names::SmallName;
 use super::call::execute_expression_body;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
-use super::scope::{nested_seed_row, ExecScope};
+use super::scope::{nested_seed_row, ExecScope, Scope};
 use crate::ctx::QueryCtx;
 use crate::overlay::ExecGraph;
 use crate::procedure_registry::call_is_write;
@@ -85,7 +85,7 @@ fn fold_nested_body(
             params,
             vec![part_seed],
             qctx,
-            Some(&part_scope),
+            Scope::from(Some(&part_scope)),
         )?;
         let count = if part_concluding_clause(&part.clauses).is_void_call() {
             rows.len()

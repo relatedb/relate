@@ -28,8 +28,7 @@ use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::{record_fused_clauses, StreamedClause};
 use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::carry_scope_bindings;
-use super::scope::ExecScope;
+use super::scope::Scope;
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
 use super::{QueryResult, StageDelta};
@@ -70,7 +69,7 @@ pub(super) fn exec_match_arm<'a>(
     clauses: &'a [Clause],
     i: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<MatchArm<'a>> {
     let value_scope = ctx.value_scope();
@@ -207,9 +206,7 @@ pub(super) fn exec_match_arm<'a>(
                         out.last_result = Some(result);
                     }
                     FoldedResult::IntermediateWith => {
-                        if let Some(scope) = scope {
-                            carry_scope_bindings(&mut rows, scope.bindings());
-                        }
+                        scope.carry_into(&mut rows);
                     }
                 }
                 out.skip = folded.consumed_after;
@@ -352,7 +349,7 @@ fn open_match_tail<'a>(
     where_clause: Option<&'a relate_ir::Expr>,
     entering_len: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<MatchTailPlan<'a>> {
     let ExecCtx { graph, params, .. } = ctx;
@@ -454,7 +451,7 @@ fn try_fused_wcoj_arm<'a>(
     clauses: &'a [Clause],
     i: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<Option<MatchArm<'a>>> {
     let [entering] = rows else {

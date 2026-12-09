@@ -15,7 +15,7 @@ use super::{execute_query_seeded_in_scope, project_row, ArmColumns, BodyEntry, B
 use crate::eval::{bool_or_null, eval};
 use crate::exec::conditional_branches::ConditionalBranches;
 use crate::exec::row_production::body_projects_rows;
-use crate::exec::scope::{refresh_rows, ExecScope};
+use crate::exec::scope::{refresh_rows, Scope};
 use crate::exec::{materialize_rows_strict, QueryResult};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -30,7 +30,7 @@ use crate::row::Row;
 /// the same one the conditional's validation uses, so the executor's
 /// materialization and the plan agree by construction. `outer_scope` — the
 /// enclosing VALUE scope whole — builds each taken branch's per-row scope
-/// through the one constructor ([`ExecScope::lifted_from`]), so the arm
+/// through the one constructor ([`crate::exec::scope::ExecScope::lifted_from`]), so the arm
 /// bodies see the VALUE bindings the enclosing statement defined.
 pub(in crate::exec) fn exec_conditional(
     graph: &ExecGraph<'_>,
@@ -38,7 +38,7 @@ pub(in crate::exec) fn exec_conditional(
     branches: &ConditionalBranches<'_>,
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
-    outer_scope: Option<&ExecScope>,
+    outer_scope: Scope<'_>,
 ) -> Result<(Vec<Row>, QueryResult)> {
     let mut buckets: Vec<Vec<Row>> = vec![Vec::new(); branches.bucket_count()];
     let mut retained = graph.retain_bytes(0)?;
@@ -47,7 +47,7 @@ pub(in crate::exec) fn exec_conditional(
         let Some((index, query)) = taken_branch(graph, &row, branches, params)? else {
             continue;
         };
-        let branch_values = outer_scope.map(|scope| scope.lifted_from(&row));
+        let branch_values = outer_scope.values().map(|scope| scope.lifted_from(&row));
         let result = execute_query_seeded_in_scope(
             graph,
             query,

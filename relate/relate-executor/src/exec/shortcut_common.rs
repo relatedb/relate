@@ -20,7 +20,7 @@ use super::classification::ProjectionFields;
 use super::order::park_order_keys;
 use super::pattern_policies::node_occurrence_counts;
 use super::project::{classed, project_classed, return_result, ProjectionInput};
-use super::scope::ExecScope;
+use super::scope::Scope;
 use super::QueryResult;
 
 /// The population a pattern node's own shape can answer a whole-count
@@ -206,7 +206,7 @@ pub(super) fn finish_grouped_rows(
     items: &[Projection],
     page: GroupedPage<'_>,
     mut grouped: Vec<Row>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<QueryResult> {
     // The identity projection is a column declaration only — one
     // `Variable` per output name, never evaluated — and the names come
@@ -247,7 +247,7 @@ pub(super) fn finish_grouped_rows(
         &class,
         ProjectionInput::SinkProjected(grouped),
         true,
-        scope.map(ExecScope::bindings),
+        scope.import_row(),
     )?;
     return_result(ctx.graph, items, clauses, &mut rows, scope)
 }

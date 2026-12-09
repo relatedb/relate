@@ -18,7 +18,7 @@ use crate::row::Row;
 use super::super::call::concluding_part_result;
 use super::super::classification::ProjectionFields;
 use super::super::project::maps_each_row;
-use super::super::scope::ExecScope;
+use super::super::scope::{ExecScope, Scope};
 use super::super::QueryResult;
 use super::{run_clauses_mode, ClauseMode, Terminal};
 
@@ -164,7 +164,7 @@ fn read_part(
         rows,
         qctx,
         profile,
-        scope,
+        Scope::from(scope),
         terminal,
         strategies,
     )?;

@@ -4,6 +4,7 @@
 //! ([`row`]) submodules.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use relate_core::{Result, Value};
 use relate_ir::{Projection, ValueClause};
@@ -45,11 +46,15 @@ use row::carry_into_row;
 /// precedence rules are enforced here, never restated at a call site.
 #[derive(Clone, Default)]
 pub(crate) struct ExecScope {
-    bindings: Row,
-    value_names: HashSet<String>,
-    star_excluded: HashSet<String>,
+    bindings: Arc<Row>,
+    value_names: Arc<HashSet<String>>,
+    star_excluded: Arc<HashSet<String>>,
     seed_columns: Vec<String>,
 }
+
+// The borrowed view ([`Scope`]) lives in [`super::scope_view`]; re-exported
+// here as the module its consumers already name.
+pub(crate) use super::scope_view::Scope;
 
 /// Where [`ExecScope::enter_defs_with`] draws the base row beneath this
 /// scope's bindings when evaluating VALUE definitions.
@@ -62,6 +67,16 @@ enum DefsBase<'a> {
 }
 
 impl ExecScope {
+    /// An owned scope carrying only `row`'s bindings — the owned twin of
+    /// [`Scope::Imports`], for a consumer that must hold the scope past
+    /// the borrow (a `FOREACH` body's or a streamed `WITH`'s inner scope).
+    pub(crate) fn from_imports(row: &Row) -> Self {
+        Self {
+            bindings: Arc::new(row.clone()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.bindings.is_empty()
             && self.value_names.is_empty()
@@ -105,7 +120,16 @@ impl ExecScope {
     /// VALUE bindings. The one home of that precedence, so no caller
     /// reaches through the bindings row to re-state it.
     pub(crate) fn adopt_imports(&mut self, imports: &Row) {
-        carry_into_row(&mut self.bindings, imports);
+        if imports.is_empty() {
+            return;
+        }
+        // An empty scope adopts the importing row as its own bindings: one
+        // clone, with no copy-on-write of the shared empty row first.
+        if self.bindings.is_empty() {
+            self.bindings = Arc::new(imports.clone());
+            return;
+        }
+        carry_into_row(Arc::make_mut(&mut self.bindings), imports);
     }
 
     /// The VALUE definitions' own bindings as the scope-constant row the
@@ -123,9 +147,9 @@ impl ExecScope {
     /// star expansion in the next stage.
     pub(crate) fn for_next_stage(&self, exported: &[String]) -> Self {
         Self {
-            bindings: self.bindings.clone(),
-            value_names: self.value_names.clone(),
-            star_excluded: star_excluded_beyond(&self.value_names, exported),
+            bindings: Arc::clone(&self.bindings),
+            value_names: Arc::clone(&self.value_names),
+            star_excluded: Arc::new(star_excluded_beyond(&self.value_names, exported)),
             seed_columns: exported.to_vec(),
         }
     }
@@ -136,9 +160,9 @@ impl ExecScope {
     pub(crate) fn without_shadowed(&self, shadowed: &SmallName) -> Self {
         let mut next = self.clone();
         shadowed.with_str(|name| {
-            next.bindings.shift_remove(name);
-            next.value_names.remove(name);
-            next.star_excluded.remove(name);
+            Arc::make_mut(&mut next.bindings).shift_remove(name);
+            Arc::make_mut(&mut next.value_names).remove(name);
+            Arc::make_mut(&mut next.star_excluded).remove(name);
         });
         next
     }
@@ -185,7 +209,7 @@ impl ExecScope {
                 // stay defined for empty-table projections.
                 DefsBase::FirstSeed => rows.first().unwrap_or(crate::ctx::empty_row()),
             };
-            let mut base = self.bindings.clone();
+            let mut base: Row = Row::clone(&self.bindings);
             carry_into_row(&mut base, imports);
             base
         };
@@ -270,7 +294,11 @@ impl ExecScope {
         if self.value_names.is_empty() {
             return;
         }
-        advance_star_excluded_for_with(&mut self.star_excluded, &self.value_names, items);
+        advance_star_excluded_for_with(
+            Arc::make_mut(&mut self.star_excluded),
+            &self.value_names,
+            items,
+        );
         graph.update_top_star_excluded(&self.star_excluded);
     }
 
@@ -280,7 +308,11 @@ impl ExecScope {
     /// before any of them runs, so it steps its working copy's exclusion
     /// here and leaves the re-publish to the runs.
     pub(crate) fn advance_exclusion_for_with(&mut self, items: &[Projection]) {
-        advance_star_excluded_for_with(&mut self.star_excluded, &self.value_names, items);
+        advance_star_excluded_for_with(
+            Arc::make_mut(&mut self.star_excluded),
+            &self.value_names,
+            items,
+        );
     }
 
     /// This scope as the typed active-frame value — the named pair
@@ -289,8 +321,8 @@ impl ExecScope {
     /// transpose.
     fn frame(&self) -> ActiveValueFrame {
         ActiveValueFrame {
-            value_names: self.value_names.clone(),
-            star_excluded: self.star_excluded.clone(),
+            value_names: HashSet::clone(&self.value_names),
+            star_excluded: HashSet::clone(&self.star_excluded),
         }
     }
 
@@ -313,9 +345,9 @@ impl ExecScope {
             return Self::default();
         }
         Self {
-            bindings: value_bindings(value_names, row),
-            value_names: value_names.clone(),
-            star_excluded: star_excluded.clone(),
+            bindings: Arc::new(value_bindings(value_names, row)),
+            value_names: Arc::new(value_names.clone()),
+            star_excluded: Arc::new(star_excluded.clone()),
             seed_columns: Vec::new(),
         }
     }
@@ -433,9 +465,9 @@ fn eval_value_defs(
             }
         }
         for (name, value) in evaluated {
-            scope.bindings.insert(name.clone(), value);
-            scope.value_names.insert(name.clone());
-            scope.star_excluded.insert(name);
+            Arc::make_mut(&mut scope.bindings).insert(name.clone(), value);
+            Arc::make_mut(&mut scope.value_names).insert(name.clone());
+            Arc::make_mut(&mut scope.star_excluded).insert(name);
         }
     }
     Ok(())

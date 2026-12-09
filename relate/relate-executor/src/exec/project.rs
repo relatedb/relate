@@ -20,8 +20,7 @@ use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
 use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{
-    carry_scope_bindings, empty_name_set, return_columns, star_keeps_binding,
-    star_scope_names_seeded, visible_keys_excluding, ExecScope,
+    return_columns, star_keeps_binding, star_scope_names_seeded, visible_keys_excluding, Scope,
 };
 use super::{materialize_rows_strict, QueryResult, RowFeed};
 use crate::consumer::{BatchFlow, StreamSink};
@@ -42,7 +41,7 @@ use crate::csv::carry_position_keys;
 pub(crate) fn classed<'a>(
     graph: &ExecGraph<'_>,
     fields: &ProjectionFields<'a>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<ProjectionClass<'a>> {
     Ok(classed_with_shape(
         graph,
@@ -60,14 +59,9 @@ pub(crate) fn classed_with_shape<'a>(
     graph: &ExecGraph<'_>,
     fields: &ProjectionFields<'a>,
     shape: ProjectionShape,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> ProjectionClass<'a> {
-    ProjectionClass::new(
-        graph,
-        fields,
-        shape,
-        scope.map_or(empty_name_set(), ExecScope::star_excluded),
-    )
+    ProjectionClass::new(graph, fields, shape, scope.star_excluded())
 }
 
 /// The statement's result columns for a `RETURN`/`WITH`: the shared
@@ -78,16 +72,16 @@ pub(crate) fn classed_with_shape<'a>(
 /// admission set for the following clause is a different question, asked by
 /// `clause_introduced_names` / `call_subquery_exports` in `relate-front`.
 /// Both the `NEXT` seed columns and the star exclusion are read from `scope`
-/// here so every caller passes `Option<&ExecScope>` once.
+/// here so every caller passes a [`Scope`] once.
 pub(crate) fn projection_result_columns(
     graph: &ExecGraph<'_>,
     items: &[Projection],
     rows: &[Row],
     clauses: &[Clause],
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<Vec<String>> {
-    let seed_columns = scope.map_or(&[][..], ExecScope::seed_columns);
-    let star_excluded = scope.map_or(empty_name_set(), ExecScope::star_excluded);
+    let seed_columns = scope.seed_columns();
+    let star_excluded = scope.star_excluded();
     return_columns(items, || match rows.first() {
         None => star_scope_names_seeded(clauses, seed_columns, star_excluded),
         Some(row) => {
@@ -107,7 +101,7 @@ pub(crate) fn return_result(
     items: &[Projection],
     clauses: &[Clause],
     rows: &mut [Row],
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<QueryResult> {
     let columns = projection_result_columns(graph, items, rows, clauses, scope)?;
     let data = materialize_rows_strict(rows, &columns)?;
@@ -139,7 +133,7 @@ pub(crate) fn streams_mapping_with(
 /// generator never lands its whole output in one container. Only the
 /// [`maps_each_row`] shapes reach here (the dispatcher's gate), so each
 /// batch projects independently of every other, exactly as the streaming
-/// terminal `RETURN` does. The whole [`ExecScope`] the clause runs under
+/// terminal `RETURN` does. The whole [`super::scope::ExecScope`] the clause runs under
 /// rides the stream instead of landing it: each batch re-pushes the VALUE
 /// scope guard for its own projection (the class carries the star
 /// exclusion) and re-attaches the scope's bindings afterwards
@@ -149,16 +143,16 @@ pub(crate) fn stream_with<'a>(
     ctx: ExecCtx<'a>,
     stream: RowStream<'a>,
     fields: &ProjectionFields<'a>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<RowStream<'a>> {
     let class = classed(ctx.graph, fields, scope)?;
     // The stream owns its scope: a mapped stream outlives the clause that
     // built it (its consumer may be clauses away), so a borrow would pin
     // the clause loop's working scope against the WITH-boundary advance.
-    let scope = scope.cloned();
+    let scope = scope.to_owned_scope();
     Ok(stream.map_batches(
-        move |batch| project_scoped_batch(ctx, &class, scope.as_ref(), batch),
+        move |batch| project_scoped_batch(ctx, &class, Scope::from(scope.as_ref()), batch),
         record,
     ))
 }
@@ -170,7 +164,7 @@ pub(crate) fn stream_with<'a>(
 /// names the facts instead of carrying eight positionals.
 pub(crate) struct TerminalProjection<'a> {
     pub(crate) class: ProjectionClass<'a>,
-    pub(crate) scope: Option<&'a ExecScope>,
+    pub(crate) scope: Scope<'a>,
     pub(crate) clauses: &'a [Clause],
 }
 
@@ -220,7 +214,7 @@ pub(crate) fn stream_terminal_return(
                 ))
             }
         };
-        let mut rows = project_classed(ctx, class, input, true, scope.map(ExecScope::bindings))?;
+        let mut rows = project_classed(ctx, class, input, true, scope.import_row())?;
         let announced = match columns.take() {
             Some(announced) => announced,
             None => announce(sink, &rows)?,
@@ -329,7 +323,7 @@ pub(crate) fn open_match_fold<'a>(
     next: Option<&'a Clause>,
     class_slot: &'a OnceCell<ProjectionClass<'a>>,
     params: &'a BTreeMap<String, Value>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<Option<MatchFold<'a>>> {
     let Some((fields, shape)) = folding_shape(next) else {
         return Ok(None);
@@ -337,7 +331,9 @@ pub(crate) fn open_match_fold<'a>(
     // The shape `folding_shape` decided rides the class construction —
     // the one decision, never re-decided (and never re-failed) inside.
     let class = class_slot.get_or_init(|| classed_with_shape(graph, &fields, shape, scope));
-    let import_scope = scope.map(|s| std::borrow::Cow::Owned(s.bindings().clone()));
+    let import_scope = scope
+        .import_row()
+        .map(|row| std::borrow::Cow::Owned(row.clone()));
     open_fold(graph, class, params, import_scope)
         .map(|aggregation| Some(MatchFold::new(aggregation)))
 }
@@ -483,11 +479,11 @@ pub(crate) fn project_rows(
     input: ProjectionInput<'_>,
     fields: &ProjectionFields<'_>,
     inflate: bool,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<Vec<Row>> {
     let ExecCtx { graph, .. } = ctx;
     let class = classed(graph, fields, scope)?;
-    project_classed(ctx, &class, input, inflate, scope.map(ExecScope::bindings))
+    project_classed(ctx, &class, input, inflate, scope.import_row())
 }
 
 /// One projection's borrowed runtime facts — the runtime twin of
@@ -661,26 +657,24 @@ fn held_input(rows: Vec<Row>) -> ProjectionInput<'static> {
 /// stage (`match_chain`) share: publish the scope's VALUE frame for the
 /// batch's projection, project the held batch under the scope's
 /// bindings row, then re-attach the scope's bindings
-/// ([`carry_scope_bindings`]). The class carries the star exclusion;
+/// ([`super::scope::carry_scope_bindings`]). The class carries the star exclusion;
 /// the frame publishes from the scope the caller hands — the one
 /// authority — never the class's classification-time snapshot of it.
 pub(super) fn project_scoped_batch(
     ctx: ExecCtx<'_>,
     class: &ProjectionClass<'_>,
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
     batch: Vec<Row>,
 ) -> Result<Vec<Row>> {
-    let _guard = scope.map(|scope| scope.publish(ctx.graph));
+    let _guard = scope.publish(ctx.graph);
     let mut rows = project_classed(
         ctx,
         class,
         ProjectionInput::Feed(RowFeed::Held(RowStream::held(batch))),
         false,
-        scope.map(ExecScope::bindings),
+        scope.import_row(),
     )?;
-    if let Some(scope) = scope {
-        carry_scope_bindings(&mut rows, scope.bindings());
-    }
+    scope.carry_into(&mut rows);
     Ok(rows)
 }
 

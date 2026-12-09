@@ -36,7 +36,7 @@ pub(crate) use in_transactions::transaction_error_message;
 use super::row_production::body_projects_rows;
 use super::scope::{
     has_star_item, nested_seed_row, push_unique, scope_names_before_call, terminal_return_items,
-    visible_keys, ExecScope,
+    visible_keys, ExecScope, Scope,
 };
 use super::{materialize_rows, QueryResult};
 
@@ -406,8 +406,11 @@ fn concluding_call_columns(
             // CALL runs, `rows` already carries the body's merged exports,
             // which for `CALL (*)` would falsely land in `excluded_imports`
             // and suppress the body's own output columns.
-            let pre_call =
-                scope_names_before_call(graph, &clauses[..clauses.len() - 1], part_scope)?;
+            let pre_call = scope_names_before_call(
+                graph,
+                &clauses[..clauses.len() - 1],
+                Scope::from(part_scope),
+            )?;
             // A unit/write-only body exports nothing (empty vec): pass-through
             // outer rows must not leak as column-less result rows.
             call_export_columns_from_pre_call(query, scope, pre_call)

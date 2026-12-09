@@ -24,7 +24,7 @@ use crate::row::Row;
 
 use super::order::order_on_columns;
 use super::project::return_result;
-use super::scope::{projection_names, ExecScope};
+use super::scope::{projection_names, Scope};
 use super::shortcut_common::{
     count_value, finish_grouped_rows, grouped_row, is_node_count, match_return_pattern,
     single_label_node, CountedGroups, GroupedPage,
@@ -202,7 +202,7 @@ pub(super) fn recognize(clauses: &[Clause]) -> Option<Recognized<'_>> {
 pub(super) fn index_aggregates_result(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
-    scope: Option<&ExecScope>,
+    scope: Scope<'_>,
 ) -> Result<Option<QueryResult>> {
     let graph = ctx.graph;
     let Some(Recognized {

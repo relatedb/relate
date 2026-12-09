@@ -7,7 +7,7 @@ use relate_ir::{Clause, Expr};
 use relate_names::SmallName;
 
 use super::dispatch::run_nested_clauses;
-use super::scope::ExecScope;
+use super::scope::Scope;
 use crate::ctx::{ExecCtx, QueryCtx};
 use crate::eval::{eval, iterated};
 use crate::row::Row;
@@ -39,9 +39,11 @@ pub(crate) fn exec_foreach(
     list: &Expr,
     clauses: &[Clause],
     qctx: QueryCtx<'_>,
-    outer_scope: Option<&ExecScope>,
+    outer_scope: Scope<'_>,
 ) -> Result<()> {
-    let inner_scope = outer_scope.map(|s| s.without_shadowed(variable));
+    let inner_scope = outer_scope
+        .to_owned_scope()
+        .map(|s| s.without_shadowed(variable));
     for row in rows {
         for value in iterated(eval(ctx.graph, row, list, ctx.params)?) {
             let mut inner = row.clone();
@@ -52,7 +54,7 @@ pub(crate) fn exec_foreach(
                 ctx.params,
                 vec![inner],
                 qctx,
-                inner_scope.as_ref(),
+                Scope::from(inner_scope.as_ref()),
             )?;
         }
     }

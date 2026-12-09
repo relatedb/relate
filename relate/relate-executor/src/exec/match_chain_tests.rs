@@ -21,6 +21,7 @@ use super::match_clause::{
     charge_finished_container, run_match_operator_ladder, MatchClauseInputs,
 };
 use super::pattern_policies::RowFold;
+use super::scope::Scope;
 use super::test_support::{
     assert_agrees_with_held, build, error_of, exec_cypher, profiled, record_for, run_metered,
     same_rows, try_exec_cypher, Built,
@@ -596,10 +597,16 @@ fn rung_container_refused(query: &str) -> bool {
     let view = ExecGraph::read(&built.graph);
     let params = BTreeMap::new();
     let slots = ClassSlots::for_part(clauses.len());
-    let consumer =
-        open_match_consumer(ExecCtx::new(&view, &params), clauses, &slots, 0, None, None)
-            .unwrap()
-            .expect("the follower opens a sink");
+    let consumer = open_match_consumer(
+        ExecCtx::new(&view, &params),
+        clauses,
+        &slots,
+        0,
+        Scope::None,
+        None,
+    )
+    .unwrap()
+    .expect("the follower opens a sink");
     let names = RowNames::new(&["n".to_string()]);
     let pad = "p".repeat(1024);
     let rows: Vec<Row> = (0..300)
@@ -654,9 +661,16 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     let view = ExecGraph::read(&built.graph).with_cancel(Some(&token));
     let params = BTreeMap::new();
     let slots = ClassSlots::for_part(clauses.len());
-    let chain = open_match_chain(ExecCtx::new(&view, &params), clauses, &slots, 0, None, None)
-        .unwrap()
-        .expect("the second MATCH streams");
+    let chain = open_match_chain(
+        ExecCtx::new(&view, &params),
+        clauses,
+        &slots,
+        0,
+        Scope::None,
+        None,
+    )
+    .unwrap()
+    .expect("the second MATCH streams");
     for _ in 0..CHAIN_BATCH - 1 {
         chain.offer(&view, Row::new()).unwrap();
     }
