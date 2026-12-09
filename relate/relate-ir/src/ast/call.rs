@@ -5,7 +5,7 @@
 //! concern per file; [`super`] re-exports every item, so the public path
 //! is unchanged.
 
-use super::Expr;
+use super::{Expr, SingleQuery};
 use relate_names::SmallName;
 
 /// Where a `CALL { … }` clause came from (lowered from the parser's
@@ -79,6 +79,23 @@ impl CallScope {
     /// the whole row without one. The one statement of that fact.
     pub fn has_scope_clause(&self) -> bool {
         !matches!(self, Self::None)
+    }
+
+    /// The incoming name list a `CALL { … }` body's own scope starts
+    /// from, given the enclosing scope's visible names: the arms'
+    /// leading importing `WITH` imports for a naked body (a bare body
+    /// with none of them starts with no outer variables in scope), the
+    /// whole visible list for `CALL (*)`, and nothing for
+    /// `CALL (a, b)` — its seed is the declared variables themselves.
+    /// The one home of the per-scope mapping, read by the planner's
+    /// export-fold checker and the executor's export-column derivation
+    /// alike.
+    pub fn body_incoming_names(&self, parts: &[SingleQuery], visible: &[String]) -> Vec<String> {
+        match self {
+            Self::None => super::naked_leading_import_names(parts, visible),
+            Self::Wildcard => visible.to_vec(),
+            Self::Vars(_) => Vec::new(),
+        }
     }
 }
 

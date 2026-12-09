@@ -143,6 +143,38 @@ impl SingleQuery {
     }
 }
 
+/// Append `name` to `dst` if it is not already present, preserving
+/// first-seen order — the one spelling of order-preserving name dedup,
+/// shared by the IR's naked-import collector, the executor's star-column
+/// and pre-call scope collectors, and the planner's name folds.
+pub fn push_unique(dst: &mut Vec<String>, name: String) {
+    if !dst.contains(&name) {
+        dst.push(name);
+    }
+}
+
+/// The ordered, deduplicated names that naked `CALL { … }` arms pull in
+/// from `visible` through their leading importing `WITH` clauses — the
+/// union-over-arms spelling over [`SingleQuery::leading_imports`], the
+/// one per-arm import policy. Read by both consumers of the fact: the
+/// executor's naked-body seed row and the planner's export fold
+/// ([`CallScope::body_incoming_names`]), so a naked body's derived scope
+/// is the same names at both layers by construction.
+pub fn naked_leading_import_names<'q>(
+    parts: impl IntoIterator<Item = &'q SingleQuery>,
+    visible: &[String],
+) -> Vec<String> {
+    let outer: std::collections::BTreeSet<String> = visible.iter().cloned().collect();
+    let mut imported = Vec::new();
+    for name in parts
+        .into_iter()
+        .flat_map(|part| part.leading_imports(&outer))
+    {
+        push_unique(&mut imported, name);
+    }
+    imported
+}
+
 impl LeadingWith<'_> {
     /// The names this importing `WITH` pulls in from `outer` — the one home
     /// for the import policy: a bare item imports its variable

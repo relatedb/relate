@@ -105,15 +105,6 @@ fn for_each_gpm_element_name(elements: &[PatternElement], sink: &mut impl FnMut(
     });
 }
 
-/// Append `name` to `dst` if it is not already present, preserving first-seen
-/// order. Shared by star-column, pre-call scope, and naked-import collectors so
-/// order-preserving name dedup has one spelling.
-pub(crate) fn push_unique(dst: &mut Vec<String>, name: String) {
-    if !dst.contains(&name) {
-        dst.push(name);
-    }
-}
-
 /// The names a `RETURN *`/`WITH *` expands when there is no row to read them
 /// off — delegated to [`relate_planner::scope_names_before_return`] so empty
 /// tables and void `OPTIONAL CALL` padding see the exact scope validation
@@ -146,7 +137,7 @@ pub(crate) fn scope_names_before_call(
     let mut names =
         star_scope_names_seeded(clauses, part_scope.seed_columns(), super::empty_name_set())?;
     for key in super::visible_keys(graph, part_scope.bindings()) {
-        push_unique(&mut names, key);
+        relate_ir::push_unique(&mut names, key);
     }
     Ok(names)
 }
@@ -225,7 +216,7 @@ pub(crate) fn return_columns(
         if is_star_item(item) {
             continue;
         }
-        push_unique(&mut columns, item.output_name(index));
+        relate_ir::push_unique(&mut columns, item.output_name(index));
     }
     Ok(columns)
 }

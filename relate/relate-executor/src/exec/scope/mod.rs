@@ -20,8 +20,8 @@ mod row;
 pub(crate) use names::{
     call_scope_reads, fill_columns, for_each_pattern_bound_name, has_star_item, is_star_item,
     projection_collides_with_internal_names, projection_names, projection_repeats_output_name,
-    projects_name, push_unique, result_column, return_columns, scope_names_before_call,
-    star_scope_names_seeded, terminal_return_items,
+    projects_name, result_column, return_columns, scope_names_before_call, star_scope_names_seeded,
+    terminal_return_items,
 };
 pub(crate) use row::{
     carry_scope_bindings, nested_seed_row, refresh_rows, star_distinct_columns, star_keeps_binding,

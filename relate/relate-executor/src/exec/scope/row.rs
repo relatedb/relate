@@ -69,7 +69,7 @@ pub(crate) fn star_distinct_columns(
     let kept: HashSet<String> = out_names.iter().cloned().collect();
     let mut columns = visible_keys_where(graph, row, |k| star_keeps_binding(k, excluded, &kept));
     for name in out_names {
-        super::push_unique(&mut columns, name.clone());
+        relate_ir::push_unique(&mut columns, name.clone());
     }
     columns
 }

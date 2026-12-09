@@ -123,24 +123,34 @@ fn body_exports(
     .expect("the body validates")
 }
 
-/// LABS-712: the two name lists a `CALL { … }` body validates with come
-/// from one derivation. A naked body's seed is the whole outer scope — so
-/// its `RETURN *` expands those names — while its star-exclusion set is
-/// empty.
+/// REL8-3139: a naked body starts with no outer variables in scope — only
+/// its arms' leading importing `WITH`s pull names in — so a bare body's
+/// `RETURN *` exports only what the body itself binds and the enclosing
+/// row's names never ride the fold.
 #[test]
-fn a_naked_call_body_star_exports_the_outer_scope() {
-    let outer = vec!["n".to_string()];
-    let (seed, imports) = crate::names::call_body_names(&CallScope::None, &outer);
-    assert_eq!(seed, outer);
-    assert!(
-        imports.is_empty(),
-        "a naked body has no import exclusion set"
-    );
-    assert_eq!(
-        body_exports("RETURN *", &CallScope::None, &outer, &seed, &imports),
-        outer,
-        "the naked body's star exports the outer scope"
-    );
+fn a_bare_naked_body_star_exports_only_its_own_names() {
+    plan("MATCH (n:N) OPTIONAL CALL { MATCH (m:M) RETURN * } RETURN n.id, m")
+        .expect("the bare body's star exports only its own `m`");
+    plan(
+        "MATCH (n:N) OPTIONAL CALL { WITH 10 AS k MATCH (m:M) RETURN * } \
+         RETURN n.id, k, m",
+    )
+    .expect("a leading non-importing WITH's projection is what the star expands");
+}
+
+/// A naked body's leading importing `WITH` pulls its names into the body's
+/// fold, so their pass-through still reaches the post-CALL collision check
+/// — the shape rejects as on Neo4j instead of silently exporting the
+/// enclosing row's names.
+#[test]
+fn a_naked_body_leading_import_pass_through_still_collides() {
+    for cypher in [
+        "MATCH (n:N) CALL { WITH * RETURN * } RETURN *",
+        "MATCH (n:N) CALL { WITH n MATCH (m:M) RETURN * } RETURN n, m",
+    ] {
+        let error = plan(cypher).expect_err("the import pass-through must collide");
+        assert!(error.contains("VariableAlreadyBound"), "{cypher}: {error}");
+    }
 }
 
 /// A scope-clause body's seed and its star-exclusion set are
@@ -149,13 +159,12 @@ fn a_naked_call_body_star_exports_the_outer_scope() {
 #[test]
 fn a_scope_clause_body_star_exports_only_its_own_names() {
     let scope = CallScope::Vars(vec![SmallName::from_name("a")]);
-    let (seed, imports) = crate::names::call_body_names(&scope, &["a".to_string()]);
-    assert_eq!(seed, vec!["a".to_string()]);
-    assert_eq!(
-        imports,
-        seed.iter().cloned().collect(),
-        "a scope clause's imports are its seed"
-    );
+    // The seed/exclusion derivation itself is pinned once, in
+    // `names_tests` (`call_body_names_seeds_the_star_fold_and_excludes_scope_clause_imports`);
+    // this validate-level half pins what the derived lists yield through
+    // the chain walk.
+    let seed = vec!["a".to_string()];
+    let imports = seed.iter().cloned().collect();
     assert_eq!(
         // The body binds its own `x`; the import `a` stays seed-side (the
         // front's item check resolves a standalone body against no outer

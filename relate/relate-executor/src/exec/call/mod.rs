@@ -35,8 +35,8 @@ pub(crate) use in_transactions::transaction_error_message;
 
 use super::row_production::body_projects_rows;
 use super::scope::{
-    has_star_item, nested_seed_row, push_unique, scope_names_before_call, terminal_return_items,
-    visible_keys, ExecScope, Scope,
+    has_star_item, nested_seed_row, scope_names_before_call, terminal_return_items, visible_keys,
+    ExecScope, Scope,
 };
 use super::{materialize_rows, QueryResult};
 
@@ -102,28 +102,6 @@ fn scope_seed(
     }
 }
 
-/// The ordered, deduplicated names that naked `CALL { … }` arms pull in from
-/// `visible` through their leading importing `WITH` clauses. Shared by
-/// [`naked_import_row`] (building a seed row) and [`naked_import_names`]
-/// (deriving export columns without a row).
-fn naked_import_names_for<'q>(
-    parts: impl IntoIterator<Item = &'q relate_ir::SingleQuery>,
-    visible: &std::collections::BTreeSet<String>,
-) -> Vec<String> {
-    let mut imported = Vec::new();
-    // The one classification of "this arm imports": the typed payload the
-    // names are then read off. An arm without one contributes nothing.
-    for with in parts
-        .into_iter()
-        .filter_map(|part| part.leading_importing_with())
-    {
-        for name in with.imports(visible) {
-            push_unique(&mut imported, name);
-        }
-    }
-    imported
-}
-
 /// The naked `CALL { … }` seed: exactly the names the given UNION arms'
 /// leading importing `WITH`s pull in from `source` (CIP-141's legacy
 /// import form — the front end's own rule,
@@ -145,9 +123,9 @@ fn naked_import_row<'q>(
     // seed's caller passes the stripped outer row, the per-arm restriction
     // passes the stage seed — i.e. exactly the names an import may name at
     // that site.
-    let visible: std::collections::BTreeSet<String> = source.keys().cloned().collect();
+    let visible: Vec<String> = source.keys().cloned().collect();
     let mut seed = Row::new();
-    for name in naked_import_names_for(parts, &visible) {
+    for name in relate_ir::naked_leading_import_names(parts, &visible) {
         let value = import_value(&name, "the naked CALL import", source.get(&name))?;
         seed.insert(name, value);
     }
@@ -318,27 +296,15 @@ pub(crate) fn call_export_columns(
 
 /// Shared `CallScope` → planner-incoming mapping for both
 /// [`call_export_columns`] (from an outer row) and
-/// [`concluding_call_columns`] (from the clauses preceding the CALL).
+/// [`concluding_call_columns`] (from the clauses preceding the CALL) —
+/// the one per-scope home, [`CallScope::body_incoming_names`].
 fn call_export_columns_from_pre_call(
     query: &Query,
     scope: &relate_ir::CallScope,
     pre_call: Vec<String>,
 ) -> Result<Vec<String>> {
-    let incoming = match scope {
-        relate_ir::CallScope::None => naked_import_names(query, &pre_call),
-        relate_ir::CallScope::Wildcard => pre_call,
-        relate_ir::CallScope::Vars(_) => Vec::new(),
-    };
+    let incoming = scope.body_incoming_names(&query.parts, &pre_call);
     relate_planner::call_subquery_export_columns(query, scope, &incoming)
-}
-
-/// The names a naked `CALL { … }` body's leading importing `WITH` clauses
-/// pull in from `pre_call` (the scope standing before the `CALL`) — the
-/// name-only counterpart of [`naked_import_row`] used when the outer row
-/// has already been merged with the body's exports or is empty.
-fn naked_import_names(query: &Query, pre_call: &[String]) -> Vec<String> {
-    let visible: std::collections::BTreeSet<String> = pre_call.iter().cloned().collect();
-    naked_import_names_for(&query.parts, &visible)
 }
 
 /// A body's final-stage terminal `RETURN` projection — read by the `IN

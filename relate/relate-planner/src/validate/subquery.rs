@@ -145,16 +145,22 @@ pub(super) fn check_call_subquery_clause(
             "WriteBeforeCallInTransactions: a write cannot precede CALL IN TRANSACTIONS",
         ));
     }
-    let closed_body = value_closed_body(outer, scope, query);
-    if closed_body {
+    // One dispatch off the VALUE boundary: a closed body both refuses an
+    // importing `WITH` and starts with neither outer bindings nor
+    // incoming names; any other body carries the demoted enclosing
+    // bindings and the per-scope incoming names
+    // ([`relate_ir::CallScope::body_incoming_names`], the same fact the
+    // executor's export-column derivation reads).
+    let (imported, incoming) = if value_closed_body(outer, scope, query) {
         refuse_value_importing_with(outer, query)?;
-    }
-    let imported = if closed_body {
-        Env::new()
+        (Env::new(), Vec::new())
     } else {
-        imported_scope(&outer.env, scope)?
+        let visible: Vec<String> = outer.env.keys().cloned().collect();
+        (
+            imported_scope(&outer.env, scope)?,
+            scope.body_incoming_names(&query.parts, &visible),
+        )
     };
-    let incoming: Vec<String> = imported.keys().cloned().collect();
     let (seed_names, import_names) = crate::names::call_body_names(scope, &incoming);
     let declared_imports: Vec<String> = import_names.iter().cloned().collect();
     crate::expr_check::shadowing::reject_shadowing_projections(query, &declared_imports)?;

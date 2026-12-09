@@ -242,6 +242,85 @@ fn naked_optional_call_return_star_preserves_unimported_outer_vars() {
     }
 }
 
+// REL8-3139: a naked `CALL { … }` body starts closed — no outer variables
+// in scope unless a leading importing `WITH` pulls them in — so a bare
+// body's `RETURN *` exports only the names the body itself binds. The
+// planner's export fold once seeded the whole outer row, which made this
+// bare shape reject as `VariableAlreadyBound` on the very outer variable
+// it preserves.
+#[test]
+fn bare_naked_optional_call_null_pads_body_exports_only() {
+    let mut c = connection();
+    c.query("CREATE (:L1 {id: 1})").unwrap();
+
+    // The bare shape over an empty body table, through `WITH DISTINCT *`
+    // and a direct `RETURN` alike: the unimported `n` rides the outer row,
+    // the body's own `m` null-pads.
+    for query in [
+        "MATCH (n:L1) OPTIONAL CALL { MATCH (m:L2) RETURN * } \
+         WITH DISTINCT * RETURN n.id AS id, m",
+        "MATCH (n:L1) OPTIONAL CALL { MATCH (m:L2) RETURN * } \
+         RETURN n.id AS id, m",
+    ] {
+        let r = c.query(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(r.header.columns, vec!["id", "m"], "{query}");
+        assert_eq!(r.rows, vec![vec![Value::Int(1), Value::Null]], "{query}");
+    }
+}
+
+// The plain-`CALL` twin over the same empty body table drops the outer
+// row — a projecting subquery's cardinality governs, and only the
+// OPTIONAL form null-pads.
+#[test]
+fn bare_naked_call_over_an_empty_body_drops_the_outer_row() {
+    let mut c = connection();
+    c.query("CREATE (:L1 {id: 1})").unwrap();
+    let r = c
+        .query("MATCH (n:L1) CALL { MATCH (m:L2) RETURN * } RETURN n.id AS id, m")
+        .unwrap();
+    assert_eq!(r.header.columns, vec!["id", "m"]);
+    assert!(r.rows.is_empty());
+}
+
+// A populated body table binds real rows onto the preserved outer
+// binding, OPTIONAL and plain alike.
+#[test]
+fn populated_naked_call_body_binds_body_exports() {
+    let mut c = connection();
+    c.query("CREATE (:L1 {id: 1}), (:L2 {v: 'm1'})").unwrap();
+    for query in [
+        "MATCH (n:L1) OPTIONAL CALL { MATCH (m:L2) RETURN * } \
+         WITH DISTINCT * RETURN n.id AS id, m.v AS v",
+        "MATCH (n:L1) CALL { MATCH (m:L2) RETURN * } \
+         WITH DISTINCT * RETURN n.id AS id, m.v AS v",
+    ] {
+        let r = c.query(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(r.header.columns, vec!["id", "v"], "{query}");
+        assert_eq!(
+            r.rows,
+            vec![vec![Value::Int(1), Value::String("m1".into())]],
+            "{query}"
+        );
+    }
+}
+
+// A leading importing `WITH` pulls its names into a naked body's fold, so
+// the pass-through still reaches the post-CALL collision check and the
+// shape rejects as before instead of silently exporting the enclosing
+// row's names.
+#[test]
+fn naked_call_leading_importing_with_pass_through_still_collides() {
+    let mut c = connection();
+    c.query("CREATE (:L1 {id: 1})").unwrap();
+    for query in [
+        "MATCH (n:L1) CALL { WITH * RETURN * } RETURN *",
+        "MATCH (n:L1) CALL { WITH n MATCH (m:L2) RETURN * } RETURN n.id, m",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(err.contains("VariableAlreadyBound"), "{query}: {err}");
+    }
+}
+
 // A concluding `CALL { ... RETURN * }` (`IN TRANSACTIONS` or nested inside an
 // outer `CALL` body) derives its pre-CALL incoming scope from the clauses
 // before the `CALL`, not from the post-CALL merged rows — so neither an

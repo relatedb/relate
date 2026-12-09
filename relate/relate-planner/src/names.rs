@@ -396,13 +396,18 @@ pub(crate) fn projected_scope(items: &[Projection], names: Vec<String>) -> Vec<S
 /// The two name lists a `CALL { … }` body carries, derived once from its
 /// scope clause: `(seed, imports)`.
 ///
-/// `seed` is what the body's own scope sees, so it is what a body-level
-/// `RETURN *` expands: the whole incoming scope for a naked `CALL { … }` and
-/// for `CALL (*) { … }`, the named variables for `CALL (a, b) { … }`.
-/// `imports` is the scope-clause import exclusion set — the same names for a
-/// scope clause, empty for a naked body, which imports the whole row without
-/// one. The two coincide for a scope clause and differ for a naked body, so
-/// callers pass them on as separate values.
+/// The seed/exclusion pair behind a `CALL { … }` body's name lists, and
+/// the one home of its invariant. The seed is what the body's own scope
+/// sees — the caller-derived incoming names
+/// ([`relate_ir::CallScope::body_incoming_names`]: a naked body's
+/// leading-import names, `CALL (*)`'s whole row) or the declared
+/// variables for `CALL (a, b)` — so it is what a body-level `RETURN *`
+/// expands. The exclusion set is the scope clause's import exclusion: the
+/// same names as the seed under a scope clause (its imports round-trip
+/// without re-exporting), empty for a naked body — its leading-import
+/// pass-through is exactly what the post-CALL collision check rejects.
+/// The seed crosses as a `Vec` because the name fold takes it by value
+/// in order; every exclusion consumer takes a set.
 pub(crate) fn call_body_names(
     scope: &relate_ir::CallScope,
     incoming: &[String],
@@ -419,7 +424,7 @@ pub(crate) fn call_body_names(
     let imports = if scope.has_scope_clause() {
         seed.iter().cloned().collect()
     } else {
-        HashSet::new()
+        no_excluded_imports()
     };
     (seed, imports)
 }
@@ -503,8 +508,10 @@ fn shallow_clause_bindings(clause: &Clause, push: &mut impl FnMut(String)) {
 /// order and a name may appear more than once (the pattern walk's
 /// path-names prefix and payload walk can both yield it) — dedup is the
 /// caller's own policy. `incoming` is the running scope as an ordered
-/// name list (the subquery seed consumes it in declaration order — a
-/// body-level `RETURN *` expands to exactly it), supplied lazily and
+/// name list (a `CALL (*)` body's seed consumes it in declaration order
+/// — its `RETURN *` expands to exactly it; a naked body's seed is
+/// whatever its arms' leading importing `WITH`s pull in, the caller's
+/// own derivation of that fact), supplied lazily and
 /// materialized inside the subquery arm alone — no other clause pays for
 /// a snapshot.
 pub(crate) fn clause_bindings(
@@ -575,9 +582,7 @@ pub(crate) fn explicit_return_names(query: &Query) -> Vec<String> {
 }
 
 fn push_name(names: &mut Vec<String>, name: String) {
-    if !names.iter().any(|existing| existing == &name) {
-        names.push(name);
-    }
+    relate_ir::push_unique(names, name);
 }
 
 /// Names a catalog (`SHOW …`/`TERMINATE …`) clause introduces into scope.

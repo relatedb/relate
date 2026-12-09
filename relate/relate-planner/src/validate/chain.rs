@@ -103,7 +103,9 @@ impl StageSeed {
     }
 
     /// A `CALL { … }` body's seed: the body's incoming scope (`env`), its
-    /// own `RETURN *` expansion order (`names`), and the scope clause's
+    /// own `RETURN *` expansion order (`names` — the caller-derived
+    /// incoming names, `CallScope::body_incoming_names`), and the scope
+    /// clause's
     /// import exclusion — with the scope-clause fact derived from the
     /// scope itself, the one statement of it. No write history behind: a
     /// body's chain starts fresh. `env`'s own keys are the body's
@@ -314,14 +316,12 @@ fn validate_stage_with_env(
 /// ([`ConcludingScope`]'s vocabulary). Returns the final stage's output
 /// columns — the query's export set.
 ///
-/// The seed's `names` and `excluded_imports` are different facts (the
-/// struct's doc): `names` is what the body's own scope sees, so it is what
-/// a body-level `RETURN *` expands (the whole outer scope for a naked
-/// `CALL { … }`); `excluded_imports` is the scope-clause import exclusion
-/// set (non-empty only for a scope clause, whose star must not re-expand
-/// the imports). They coincide for a scope clause and differ for a naked
-/// body. `call_body_names` derives both once; this walk threads them
-/// through the chain, whose later stages still see the same imports.
+/// The seed's `names` and `excluded_imports` are the pair
+/// [`crate::names::call_body_names`] derives — its doc owns the invariant
+/// (the seed is the caller-derived incoming names a body-level `RETURN *`
+/// expands; the exclusion set is the scope clause's imports, empty for a
+/// naked body) — and this walk threads them through the chain, whose
+/// later stages still see the same imports.
 pub(crate) fn validate_query_with_env(
     query: &Query,
     mut seed: StageSeed,
