@@ -741,3 +741,63 @@ fn f64_underflowing_norm_candidate_is_still_scored() {
         "an all-zero candidate still skips cosine"
     );
 }
+
+#[test]
+fn prepare_for_metric_enforces_cosine_norm_and_finiteness() {
+    use relate_core::Error;
+
+    // Cosine rejects zero, signed-zero, norm-underflow, norm-overflow, and
+    // non-finite query vectors with ArgumentValue (`ArgumentError`).
+    for bad in [
+        &[0.0, 0.0, 0.0][..],
+        &[-0.0, 0.0, -0.0][..],
+        &[1e-200, 0.0, 0.0][..],
+        &[1e200, 0.0, 0.0][..],
+        &[f64::NAN, 1.0, 0.0][..],
+        &[f64::INFINITY, 1.0, 0.0][..],
+        &[f64::NEG_INFINITY, 1.0, 0.0][..],
+    ] {
+        let err = match PreparedQuery::prepare_for_metric(StorableMetric::Cosine, bad) {
+            Ok(_) => panic!("cosine must reject {bad:?}"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, Error::ArgumentValue { .. }),
+            "cosine {bad:?} must raise ArgumentValue, got {err:?}"
+        );
+        assert!(
+            err.to_string()
+                .contains("vector must have a positive, finite L2 norm and finite coordinates"),
+            "unexpected cosine error message for {bad:?}: {err}"
+        );
+    }
+    assert!(PreparedQuery::prepare_for_metric(StorableMetric::Cosine, &[1.0, 0.0, 0.0]).is_ok());
+
+    // Euclidean accepts zero and subnormal query vectors, and rejects only
+    // non-finite coordinates with ArgumentValue (`ArgumentError`).
+    for ok in [
+        &[0.0, 0.0, 0.0][..],
+        &[-0.0, 0.0, 0.0][..],
+        &[1e-200, 0.0, 0.0][..],
+        &[1.0, 0.0, 0.0][..],
+    ] {
+        assert!(
+            PreparedQuery::prepare_for_metric(StorableMetric::Euclidean, ok).is_ok(),
+            "euclidean must accept {ok:?}"
+        );
+    }
+    for bad in [
+        &[f64::NAN, 1.0, 0.0][..],
+        &[f64::INFINITY, 1.0, 0.0][..],
+        &[f64::NEG_INFINITY, 1.0, 0.0][..],
+    ] {
+        let err = match PreparedQuery::prepare_for_metric(StorableMetric::Euclidean, bad) {
+            Ok(_) => panic!("euclidean must reject {bad:?}"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, Error::ArgumentValue { .. }),
+            "euclidean {bad:?} must raise ArgumentValue, got {err:?}"
+        );
+    }
+}

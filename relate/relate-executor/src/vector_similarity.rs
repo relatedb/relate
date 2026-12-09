@@ -4,7 +4,7 @@
 //! owns the scoring kernels and the one candidate-coordinate reader
 //! ([`CandidateCoords`], ADR-0706) every ranked scan scores through.
 
-use relate_core::Value;
+use relate_core::{Error, ErrorKind, Result, Value};
 use relate_model::{bf16_bits_to_f32, f16_bits_to_f32, VectorCoords};
 
 use crate::vector_config::StorableMetric;
@@ -393,9 +393,11 @@ fn euclidean_score(squared_distance: f64) -> f64 {
     round_f32(1.0 / (1.0 + squared_distance))
 }
 
-/// One `Value` list coordinate. `None` when the entry is not a finite
-/// number — the candidate-skip half of `vector_operand`'s contract
-/// (ADR-0256: scan candidates are never converted to a fresh `Vec<f64>`).
+/// One candidate `Value` list coordinate. `None` when the entry is not a
+/// finite number — the candidate-side skip contract (ADR-0256: scan
+/// candidates are never converted to a fresh `Vec<f64>`). Query operands
+/// convert via `Value::as_number` in `exec::vector::vector_operand` and
+/// classify non-finite coordinates in [`PreparedQuery::prepare_for_metric`].
 pub(crate) fn value_coord(value: &Value) -> Option<f64> {
     match value {
         Value::Int(x) => Some(*x as f64),
@@ -405,8 +407,8 @@ pub(crate) fn value_coord(value: &Value) -> Option<f64> {
 }
 
 /// A candidate property's coordinates: a packed `VECTOR` (ADR-0706) or a
-/// plain list. `None` skips the candidate, exactly as `vector_operand`
-/// does. The one reader both scan shapes score through.
+/// plain list. `None` skips a non-vector candidate property; the one reader
+/// both scan shapes score through.
 pub(crate) enum CandidateCoords<'a> {
     Vector(&'a VectorCoords),
     List(&'a [Value]),
@@ -425,16 +427,6 @@ impl CandidateCoords<'_> {
         match self {
             CandidateCoords::Vector(coords) => coords.len(),
             CandidateCoords::List(values) => values.len(),
-        }
-    }
-
-    /// The coordinates as one `f64` list — the packed family's own
-    /// widening, or the list's fallible `value_coord` walk (the same
-    /// skip contract the scan applies). The query side's one conversion.
-    pub(crate) fn to_f64_vec(&self) -> Option<Vec<f64>> {
-        match self {
-            CandidateCoords::Vector(coords) => Some(coords.to_f64_vec()),
-            CandidateCoords::List(values) => values.iter().map(value_coord).collect(),
         }
     }
 
@@ -504,12 +496,12 @@ pub(crate) struct PreparedQuery<'a> {
     not(any(target_arch = "x86_64", target_arch = "aarch64")),
     allow(dead_code)
 )]
-impl PreparedQuery<'_> {
-    pub(crate) fn prepare(query: &[f64]) -> PreparedQuery<'_> {
+impl<'a> PreparedQuery<'a> {
+    fn from_parts(query: &'a [f64], norm: f64) -> Self {
         let zero = query.iter().all(|value| *value == 0.0);
         PreparedQuery {
             coords: query,
-            norm: query_norm(query),
+            norm,
             zero,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             scan: scan::ScanQuery::new(&scan::QueryFacts {
@@ -517,6 +509,42 @@ impl PreparedQuery<'_> {
                 zero,
             }),
         }
+    }
+
+    #[cfg(test)]
+    fn prepare(query: &'a [f64]) -> Self {
+        Self::from_parts(query, query_norm(query))
+    }
+
+    /// Validate a search query vector for `metric` and hoist its per-search
+    /// facts once per search.
+    ///
+    /// Every coordinate must be finite. Cosine additionally requires a
+    /// positive, finite L2 norm (an all-zero vector, or one whose squared
+    /// coordinates underflow to zero or overflow to infinity, has no defined
+    /// direction); Euclidean accepts a zero query vector.
+    pub(crate) fn prepare_for_metric(metric: StorableMetric, query: &'a [f64]) -> Result<Self> {
+        let all_finite = query.iter().all(|c| c.is_finite());
+        let norm = query_norm(query);
+        match metric {
+            StorableMetric::Cosine => {
+                if !all_finite || !norm.is_finite() || norm <= 0.0 {
+                    return Err(Error::argument_value_kind(
+                        ErrorKind::InvalidArgumentValue,
+                        "vector must have a positive, finite L2 norm and finite coordinates",
+                    ));
+                }
+            }
+            StorableMetric::Euclidean => {
+                if !all_finite {
+                    return Err(Error::argument_value_kind(
+                        ErrorKind::InvalidArgumentValue,
+                        "vector coordinates must be finite numbers",
+                    ));
+                }
+            }
+        }
+        Ok(Self::from_parts(query, norm))
     }
 
     /// The bulk scan's narrowed query (ADR-0842); private to the scan module.
@@ -538,11 +566,6 @@ impl PreparedQuery<'_> {
     /// The query's coordinates.
     pub(crate) fn coords(&self) -> &[f64] {
         self.coords
-    }
-
-    /// Whether the query is all zeros (a zero query has no cosine).
-    pub(crate) fn is_zero(&self) -> bool {
-        self.zero
     }
 
     /// The query's dimension: the one spelling of the length every scan's
