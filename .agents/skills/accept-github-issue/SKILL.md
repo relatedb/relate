@@ -2,10 +2,10 @@
 name: accept-github-issue
 description: |
   WHEN: deliberately invoked to accept a public GitHub issue into the internal Linear tracker — one issue in, one card filed, one public acknowledgment
-  WHAT: read the gh issue → resolve the Linear team (from PR/issue cross-references, else ask the invoker) → file the Linear card with the issue contents copied + a source-of-truth note → reply on the gh issue, warm and specific, that we'll take it from there
+  WHAT: read the gh issue → resolve the Linear team (from PR/issue cross-references, else ask the invoker) → file the Linear card with the issue contents copied + a source-of-truth note → reply on the gh issue, terse and dry with any humor on us, that we'll take it from there
   WHEN NOT: a question that wants an answer, not work (answer it instead); an issue already tracked in Linear (say which card); an issue the invoker never asked to accept
 metadata:
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Accept GitHub Issue
@@ -84,25 +84,26 @@ Write the reply to a file and post it with `gh issue comment <n>
 reporter text, and untrusted content never rides inside a shell string
 (the PR-description template's body-file rule, for the same reason).
 
-The repo's older replies got the warmth right but drifted samey — one
-shape and one emoji recycled issue after issue — so they are reference,
-not template: take the warmth, not the wording. Each reply is written
-fresh for the issue in front of it, and all it has to land is the thanks
-and that we'll take it from here. No fixed opener, no fixed closer, no
-phrase that survives three replies in a row. Naming one concrete thing
-in the report that helped ("the clean repro", "the per-type error
-sweep") keeps it specific, and so does being plainly glad the bug
-exists. 1–3 sentences, two often enough. Cheeky and nerdy fits when the
-issue invites it — a playful report, a title that practically puns, a
-delightfully strange failure — aimed at the bug, never the reporter. A
-plain report gets a plain warm reply.
+Each reply is written fresh for the issue in front of it. All it has to
+land is the thanks and that we'll take it from here; one or two
+sentences. Specific means one concrete detail from the report ("the
+clean repro", "the per-type error sweep"), stated flatly. The register
+is dry, close to bitter, and any joke is on us, drawn from what this
+issue actually contains — a decision we made, code we shipped, a case
+we never tried, a feature nobody prioritized — said flat and unforced.
+The reporter is thanked by contrast, their work plain beside our part
+in it, never by praise stacked on their work, and never the butt of a
+joke. When nothing honest is funny, plain dry thanks and the handoff; a
+forced joke is worse than none. No fixed opener, no fixed closer, no
+phrase that survives three replies in a row; the repo's older replies
+recycled one warm shape and one emoji, and are history, not a template.
 
 Style and disclosure:
 
 - No em-dashes anywhere in the reply; commas, periods, and colons carry
   the same pauses without the stiffness.
 - No emoji anywhere in the reply, not even the 🙏 the older replies
-  carry; the warmth lives in the words.
+  carry.
 - The reply ends with the disclosure footer as its own last line,
   verbatim: `_(this message was automated)_` (italic, parenthesized). The
   comment is agent-written in the project's voice; CONTRIBUTING.md's
@@ -132,6 +133,7 @@ glance shows the acceptance is complete.
 3. The card carries the issue contents verbatim, attribution, and the
    source-of-truth note; from acceptance on, Linear is the truth and
    GitHub is the record of the acceptance.
-4. The public reply is warm, specific, and freshly worded every time:
-   no em-dashes, no emoji, no internal references, and it closes with
-   the disclosure footer _(this message was automated)_.
+4. The public reply is terse, dry, specific, freshly worded every time,
+   its only humor at the maintainers' expense: no em-dashes, no emoji,
+   no internal references, and it closes with the disclosure footer
+   _(this message was automated)_.
