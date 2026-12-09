@@ -405,30 +405,20 @@ fn finish_grouped_table(
     table: PartialTable,
     ranks: &[Rank],
 ) -> Result<FoldedReturn> {
-    let out = match table.storage {
-        TableStorage::Ungrouped(accs) => {
-            let vals: Vec<Value> = accs
-                .into_iter()
-                .map(AggAccum::finish)
-                .collect::<Result<_>>()?;
-            vec![project_ranked_row(output.items, ranks, &[], |a| {
-                vals[a].clone()
-            })]
-        }
-        TableStorage::Grouped(groups) => {
-            let mut out_rows = Vec::with_capacity(groups.len());
-            for (key_vals, accs) in groups.into_values() {
-                let vals: Vec<Value> = accs
-                    .into_iter()
-                    .map(AggAccum::finish)
-                    .collect::<Result<_>>()?;
-                out_rows.push(project_ranked_row(output.items, ranks, &key_vals, |a| {
-                    vals[a].clone()
-                }));
-            }
-            out_rows
-        }
+    let groups: Vec<(Vec<Value>, Vec<AggAccum>)> = match table.storage {
+        TableStorage::Ungrouped(accs) => vec![(Vec::new(), accs)],
+        TableStorage::Grouped(groups) => groups.into_values().collect(),
     };
+    let mut out = Vec::with_capacity(groups.len());
+    for (key_vals, accs) in groups {
+        let vals: Vec<Value> = accs
+            .into_iter()
+            .map(AggAccum::finish)
+            .collect::<Result<_>>()?;
+        out.push(project_ranked_row(output.items, ranks, &key_vals, |a| {
+            vals[a].clone()
+        }));
+    }
     #[cfg(test)]
     super::kernels::kernel_engaged();
     finish_folded_rows(graph, output, out)

@@ -64,8 +64,22 @@ pub(super) struct ZeroHopShape<'a> {
     pub(super) var_opt: Option<&'a SmallName>,
 }
 
-/// Admitted 0-hop parallel `MATCH` shape shared by `try_fold_zero_hop_parallel_count`
-/// and `try_fold_zero_hop_parallel_grouped`.
+impl<'a> ZeroHopShape<'a> {
+    /// Admit a single `PathPattern` as a [`ZeroHopShape`] against `entering`.
+    pub(super) fn admit(entering: &Row, path: &'a PathPattern) -> Option<Self> {
+        if path.selector.is_some() || path.where_clause.is_some() {
+            return None;
+        }
+        let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
+            return None;
+        };
+        let var_opt = optional_pattern_binding(np, entering)?;
+        Some(Self { np, var_opt })
+    }
+}
+
+/// An admitted [`ZeroHopShape`] paired with the single entering row threaded
+/// through the parallel 0-hop folds.
 pub(super) struct ZeroHopMatch<'a> {
     pub(super) entering: &'a Row,
     pub(super) shape: ZeroHopShape<'a>,
@@ -79,25 +93,12 @@ pub(super) struct ParallelZeroHop<'a> {
 }
 
 impl<'a> ZeroHopMatch<'a> {
-    /// Admit a single relationship-free 0-hop `PathPattern` shape against
-    /// `entering` (no selector, no path `WHERE`, unbound or anonymous node).
-    pub(super) fn admit_path(entering: &Row, path: &'a PathPattern) -> Option<ZeroHopShape<'a>> {
-        if path.selector.is_some() || path.where_clause.is_some() {
-            return None;
-        }
-        let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
-            return None;
-        };
-        let var_opt = optional_pattern_binding(np, entering)?;
-        Some(ZeroHopShape { np, var_opt })
-    }
-
-    /// Admit a single-row 0-hop `MATCH` shape for the parallel folds.
+    /// Admit a single-row 0-hop `MATCH` for the parallel folds.
     pub(super) fn admit(rows: &'a [Row], path: &'a PathPattern) -> Option<Self> {
         let [entering] = rows else {
             return None;
         };
-        let shape = Self::admit_path(entering, path)?;
+        let shape = ZeroHopShape::admit(entering, path)?;
         Some(Self { entering, shape })
     }
 

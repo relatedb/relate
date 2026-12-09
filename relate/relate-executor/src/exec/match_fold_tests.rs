@@ -115,6 +115,8 @@ fn profile_counts_the_rows_the_stream_took() {
     let built = hub(6);
     let matched = "MATCH (h:N {id: 0})-[:E*1..2]->(e)";
     let folded = profiled(&built.graph, &format!("{matched} RETURN count(*) AS c"));
+    // The extra `1 AS tag` column keeps the `WITH` stage from being elided as a
+    // pure passthrough before `RETURN count(*)`.
     let staged = profiled(
         &built.graph,
         &format!("{matched} WITH *, 1 AS tag RETURN count(*) AS c"),
@@ -146,7 +148,7 @@ fn profile_counts_the_rows_the_stream_took() {
     );
     assert_eq!(
         staged_with.rows, staged_head.rows,
-        "the `WITH *` stage passes every row through"
+        "the `WITH *, 1 AS tag` stage passes every row through"
     );
     assert_eq!(staged_with.memory_bytes, 0, "the stage holds no rows");
 }

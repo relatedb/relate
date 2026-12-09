@@ -33,7 +33,7 @@ use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
 use super::count_stats::{exact_stats_count, population_count_probe};
-use super::morsel_zero_hop_kit::{finish_zero_hop_count, ZeroHopMatch, ZeroHopScan};
+use super::morsel_zero_hop_kit::{finish_zero_hop_count, ZeroHopScan, ZeroHopShape};
 use super::parallel::BatchSource;
 use super::parallel_budget;
 use super::shortcut_common::{is_pattern_count, node_population, Pop};
@@ -105,8 +105,8 @@ fn parse_cartesian_plan<'a>(
     entering: &Row,
 ) -> Option<CartesianPlan<'a>> {
     let (p0, p1) = patterns;
-    let m0 = ZeroHopMatch::admit_path(entering, p0)?;
-    let m1 = ZeroHopMatch::admit_path(entering, p1)?;
+    let m0 = ZeroHopShape::admit(entering, p0)?;
+    let m1 = ZeroHopShape::admit(entering, p1)?;
     let (np0, var0) = (m0.np, m0.var_opt);
     let (np1, var1) = (m1.np, m1.var_opt);
     if let (Some(v0), Some(v1)) = (var0, var1) {
