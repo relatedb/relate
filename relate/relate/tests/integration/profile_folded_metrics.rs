@@ -462,3 +462,70 @@ fn profile_relationship_folds_record_the_matched_bindings() {
         assert_folded_rows(&profiled, matched, aggregated, &format!("{label}: {query}"));
     }
 }
+
+/// The variable-length, quantified and shortest-path folds report the rows the
+/// head `MATCH` matched too — the walk count, the trail-depth count and the
+/// shortest-path aggregates — not the folded row or the group count that made
+/// a right estimate read as an `EstimationMiss`. A 200-node path graph
+/// (`(i)-[:F]->(i+1)`) puts every count far from 1: 199 + 198 two-hop
+/// walks, and 199 + 198 + 197 trails over three depths.
+#[test]
+fn profile_variable_length_and_shortest_folds_record_the_matched_rows() {
+    let mut conn = connection();
+    conn.query("UNWIND range(1, 200) AS i CREATE (:P {id: i})")
+        .unwrap();
+    conn.query("MATCH (a:P), (b:P) WHERE b.id = a.id + 1 CREATE (a)-[:F]->(b)")
+        .unwrap();
+    // (query, label, matched rows, aggregated rows)
+    let cases: [(&str, &str, u64, u64); 7] = [
+        (
+            "MATCH (a:P)-[:F*1..2]->(b:P) RETURN count(*) AS n",
+            "variable-length count",
+            397,
+            1,
+        ),
+        (
+            "MATCH (a:P)((x)-[:F]->(y)){1,2}(b:P) RETURN count(*) AS n",
+            "quantified count",
+            397,
+            1,
+        ),
+        (
+            "MATCH (a:P {id: 1})-[:F*1..2]->(b:P) RETURN count(*) AS n",
+            "bound variable-length count",
+            2,
+            1,
+        ),
+        (
+            "MATCH p = (a:P)-[:F*1..3]->(b:P) RETURN length(p) AS d, count(*) AS n ORDER BY d",
+            "trail-depth count",
+            594,
+            3,
+        ),
+        (
+            "MATCH p = (a:P)-[:F*1..3]->(b:P) WHERE a.id > 1000 RETURN length(p) AS d, count(*) AS n",
+            "trail-depth count, no trail",
+            0,
+            0,
+        ),
+        (
+            "MATCH p = allShortestPaths((a:P {id: 1})-[:F*..3]->(b:P)) WHERE b.id <> 1 \
+             RETURN count(*) AS n",
+            "shortest-path count",
+            3,
+            1,
+        ),
+        (
+            "MATCH p = allShortestPaths((a:P)-[:F*..3]->(b:P)) \
+             WHERE a.id <= 10 AND a.id <> b.id RETURN count(*) AS n",
+            "shortest-path count from ten starts",
+            30,
+            1,
+        ),
+    ];
+    for (query, label, matched, aggregated) in cases {
+        let profiled =
+            profiled_matches_plain(&mut conn, query, &BTreeMap::new(), aggregated as usize);
+        assert_folded_rows(&profiled, matched, aggregated, &format!("{label}: {query}"));
+    }
+}

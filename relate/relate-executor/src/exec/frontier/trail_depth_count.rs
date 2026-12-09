@@ -123,7 +123,7 @@ pub(crate) fn try_fold_directed_trail_depth_count(
     // Only handle empty input rows or a single scope-only entering row.
     let entering = match rows {
         [] => {
-            return finish_empty(graph, &plan).map(Some);
+            return finish_counts(graph, &plan, 0, 0, [0; 4]).map(Some);
         }
         [row] => {
             if !seed_is_scope_only(row, ctx.value_scope) {
@@ -437,21 +437,6 @@ fn is_length_of_path(expr: &Expr, path: &PathPattern, path_names: &HashSet<Strin
     false
 }
 
-fn finish_empty(
-    graph: &crate::overlay::ExecGraph<'_>,
-    plan: &DepthCountPlan<'_>,
-) -> Result<FoldedReturn> {
-    if plan.grouped {
-        finish_folded_rows(graph, &plan.output, Vec::new())
-    } else {
-        let mut row = Row::new();
-        for (idx, item) in plan.output.items.iter().enumerate() {
-            row.insert(item.output_name(idx), Value::Int(0));
-        }
-        finish_folded_rows(graph, &plan.output, vec![row])
-    }
-}
-
 fn finish_counts(
     graph: &crate::overlay::ExecGraph<'_>,
     plan: &DepthCountPlan<'_>,
@@ -459,6 +444,15 @@ fn finish_counts(
     max: usize,
     totals: [u128; 4],
 ) -> Result<FoldedReturn> {
+    // The trails of every counted depth are the rows the head `MATCH`
+    // matched, which PROFILE reports (#1580), not the folded rows.
+    let mut trails: u128 = 0;
+    for &cnt in totals.iter().take(max + 1).skip(min) {
+        trails = trails
+            .checked_add(cnt)
+            .ok_or_else(|| Error::semantic("count overflow"))?;
+    }
+    let matched = u64::try_from(trails).map_err(|_| Error::semantic("count overflow"))?;
     if plan.grouped {
         let mut rows = Vec::new();
         for (h, &cnt) in totals.iter().enumerate().take(max + 1).skip(min) {
@@ -476,20 +470,14 @@ fn finish_counts(
             }
             rows.push(row);
         }
-        finish_folded_rows(graph, &plan.output, rows)
+        Ok(finish_folded_rows(graph, &plan.output, rows)?.matched(matched))
     } else {
-        let mut sum: u128 = 0;
-        for &cnt in totals.iter().take(max + 1).skip(min) {
-            sum = sum
-                .checked_add(cnt)
-                .ok_or_else(|| Error::semantic("count overflow"))?;
-        }
-        let sum_i64 = i64::try_from(sum).map_err(|_| Error::semantic("count overflow"))?;
+        let sum_i64 = i64::try_from(trails).map_err(|_| Error::semantic("count overflow"))?;
         let mut row = Row::new();
         for (idx, item) in plan.output.items.iter().enumerate() {
             row.insert(item.output_name(idx), Value::Int(sum_i64));
         }
-        finish_folded_rows(graph, &plan.output, vec![row])
+        Ok(finish_folded_rows(graph, &plan.output, vec![row])?.matched(matched))
     }
 }
 

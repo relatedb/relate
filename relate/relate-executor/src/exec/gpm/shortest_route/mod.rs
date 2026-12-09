@@ -33,6 +33,7 @@ mod fan_drivers;
 mod far_set;
 mod filters;
 mod fold;
+mod fold_acc;
 mod guard;
 mod k_select;
 mod ladder;

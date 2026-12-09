@@ -62,7 +62,8 @@ fn finish_gpm_count(
     for (idx, item) in output.items.iter().enumerate() {
         row.insert(item.output_name(idx), val.clone());
     }
-    finish_folded_rows(graph, output, vec![row])
+    // The counted walks are the rows the head `MATCH` matched (#1580).
+    Ok(finish_folded_rows(graph, output, vec![row])?.matched(total_u64))
 }
 
 /// Evaluate chunks of start [`GpmState`]s using a single worker-local
@@ -228,4 +229,39 @@ pub(crate) fn try_fold_gpm_parallel_count(
     };
 
     Ok(Some(finish_gpm_count(graph, output, total)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::exec::parallel_budget::with_min_parallel_work_units;
+    use crate::exec::test_support::{exec_autocommit, profiled, record_for};
+    use crate::graph::Graph;
+
+    /// The parallel GPM count reports the walks it counted as the head
+    /// `MATCH`'s rows, not the one folded count row (#1580): a path graph of
+    /// 300 nodes has 299 + 298 walks of one or two hops.
+    #[test]
+    fn the_parallel_walk_count_reports_the_matched_rows() {
+        let g = Graph::default();
+        exec_autocommit(&g, "UNWIND range(1, 300) AS i CREATE (:P {id: i})").unwrap();
+        exec_autocommit(
+            &g,
+            "MATCH (a:P), (b:P) WHERE b.id = a.id + 1 CREATE (a)-[:F]->(b)",
+        )
+        .unwrap();
+        for query in [
+            "MATCH (a:P)-[:F*1..2]->(b:P) RETURN count(*) AS n",
+            "MATCH (a:P)((x)-[:F]->(y)){1,2}(b:P) RETURN count(*) AS n",
+        ] {
+            let records = with_min_parallel_work_units(1, || {
+                relate_core::with_query_threads(4, || profiled(&g, query))
+            });
+            assert_eq!(
+                record_for(&records, 0).rows,
+                597,
+                "the MATCH reports the walks it counted: {query}"
+            );
+            assert_eq!(record_for(&records, 1).rows, 1, "{query}");
+        }
+    }
 }

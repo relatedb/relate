@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use relate_core::tokens::WorkspaceCharge;
-use relate_core::{Result, Value};
+use relate_core::{Error, Result, Value};
 use relate_ir::{
     classify_aggregate, AggregateKind, BinaryOp, Clause, Expr, MatchMode, PathPattern,
     PatternElement, Projection,
@@ -20,8 +20,7 @@ use relate_ir::{
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::distinct_set::DistinctSet;
-use crate::eval::{eval, expr_vars, extreme_offer, is_agg_expr, Extreme};
+use crate::eval::{eval, expr_vars, is_agg_expr, Extreme};
 use crate::exec::agg_fold::{
     finish_already_paged, finish_folded_rows, fold_plain_return, fold_return, project_ranked_row,
     FoldOutput, FoldedReturn, Rank,
@@ -38,6 +37,7 @@ use crate::workspace::map_entries_bytes;
 use crate::UsedSet;
 
 use super::counted::counted_enabled;
+use super::fold_acc::{offer_accs, ShortAcc};
 use super::guard::{route_shape, Spelling};
 use super::route::Route;
 use super::RouteCaches;
@@ -226,7 +226,7 @@ enum PlanKind {
     },
 }
 
-enum ShortAggSpec {
+pub(super) enum ShortAggSpec {
     CountAlways,
     CountNonNull(Expr),
     CountDistinct(Expr),
@@ -318,11 +318,13 @@ impl<'a> ReturnPlan<'a> {
                 if keys.is_empty() {
                     FoldState::Ungrouped {
                         accs: aggs.iter().map(ShortAcc::new).collect(),
+                        matched: 0,
                     }
                 } else {
                     FoldState::Grouped {
                         groups: HashMap::new(),
                         charge: WorkspaceCharge::empty(),
+                        matched: 0,
                     }
                 }
             }
@@ -363,7 +365,11 @@ impl<'a> ReturnPlan<'a> {
             }
             _ => Vec::new(),
         };
-        finish_folded_rows(graph, &self.output, rows)
+        let folded = finish_folded_rows(graph, &self.output, rows)?;
+        Ok(match &self.kind {
+            PlanKind::Aggregate { .. } => folded.matched(0),
+            PlanKind::Plain { .. } => folded,
+        })
     }
 }
 
@@ -585,12 +591,13 @@ pub(super) enum OfferOutcome {
 }
 
 pub(super) enum FoldState {
-    Ungrouped {
-        accs: Vec<ShortAcc>,
-    },
+    /// `matched` is the shortest paths the accumulators took: the rows the
+    /// head `MATCH` matched, which PROFILE reports (#1580).
+    Ungrouped { accs: Vec<ShortAcc>, matched: u128 },
     Grouped {
         groups: HashMap<Vec<GroupKey>, (Vec<Value>, Vec<ShortAcc>)>,
         charge: WorkspaceCharge,
+        matched: u128,
     },
     Plain {
         rows: Vec<Row>,
@@ -599,6 +606,20 @@ pub(super) enum FoldState {
         take_remaining: Option<u128>,
         already_paged: bool,
     },
+}
+
+/// The outcome of one offer to an aggregate state: an accepted offer's
+/// `count` shortest paths join the `matched` tally PROFILE reports as the head
+/// `MATCH`'s rows (#1580). A refused offer, or a tally that would overflow
+/// (as an accumulator's own overflow does), declines the fold.
+fn accepted(ok: bool, matched: &mut u128, count: u128) -> OfferOutcome {
+    match matched.checked_add(count) {
+        Some(total) if ok => {
+            *matched = total;
+            OfferOutcome::Continue
+        }
+        _ => OfferOutcome::Decline,
+    }
 }
 
 impl FoldState {
@@ -623,14 +644,18 @@ impl FoldState {
         let mut eval_row = erow.clone();
         eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
         match (self, &plan.kind) {
-            (FoldState::Ungrouped { accs }, PlanKind::Aggregate { aggs, .. }) => {
-                if offer_accs(ctx, &eval_row, aggs, accs, count)? {
-                    Ok(OfferOutcome::Continue)
-                } else {
-                    Ok(OfferOutcome::Decline)
-                }
+            (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { aggs, .. }) => {
+                let ok = offer_accs(ctx, &eval_row, aggs, accs, count)?;
+                Ok(accepted(ok, matched, count))
             }
-            (FoldState::Grouped { groups, charge }, PlanKind::Aggregate { keys, aggs, .. }) => {
+            (
+                FoldState::Grouped {
+                    groups,
+                    charge,
+                    matched,
+                },
+                PlanKind::Aggregate { keys, aggs, .. },
+            ) => {
                 let mut key_vals = Vec::with_capacity(keys.len());
                 let mut group_key = Vec::with_capacity(keys.len());
                 for kexpr in keys {
@@ -645,11 +670,7 @@ impl FoldState {
                 if ok && groups.len().is_power_of_two() {
                     charge.resize_with(|| map_entries_bytes(groups.len()))?;
                 }
-                if ok {
-                    Ok(OfferOutcome::Continue)
-                } else {
-                    Ok(OfferOutcome::Decline)
-                }
+                Ok(accepted(ok, matched, count))
             }
             (
                 FoldState::Plain {
@@ -714,8 +735,10 @@ impl FoldState {
         {
             return Ok(Some(finish_already_paged(graph, &plan.output, rows)));
         }
-        let rows = match (self, &plan.kind) {
-            (FoldState::Ungrouped { accs }, PlanKind::Aggregate { ranks, .. }) => {
+        // An aggregate's rows are not the matched rows, so it carries the
+        // tally of the paths it took; a plain return's rows are (or page) them.
+        let (rows, matched) = match (self, &plan.kind) {
+            (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { ranks, .. }) => {
                 let mut vals = Vec::with_capacity(accs.len());
                 for acc in accs {
                     let Some(v) = acc.finish() else {
@@ -723,11 +746,15 @@ impl FoldState {
                     };
                     vals.push(v);
                 }
-                vec![project_ranked_row(plan.output.items, ranks, &[], |i| {
-                    vals[i].clone()
-                })]
+                let row = project_ranked_row(plan.output.items, ranks, &[], |i| vals[i].clone());
+                (vec![row], Some(matched))
             }
-            (FoldState::Grouped { groups, .. }, PlanKind::Aggregate { ranks, .. }) => {
+            (
+                FoldState::Grouped {
+                    groups, matched, ..
+                },
+                PlanKind::Aggregate { ranks, .. },
+            ) => {
                 let mut out = Vec::with_capacity(groups.len());
                 for (_, (key_vals, accs)) in groups {
                     let mut vals = Vec::with_capacity(accs.len());
@@ -744,12 +771,18 @@ impl FoldState {
                         |i| vals[i].clone(),
                     ));
                 }
-                out
+                (out, Some(matched))
             }
-            (FoldState::Plain { rows, .. }, PlanKind::Plain { .. }) => rows,
+            (FoldState::Plain { rows, .. }, PlanKind::Plain { .. }) => (rows, None),
             _ => unreachable!("FoldState variant matches PlanKind"),
         };
-        Ok(Some(finish_folded_rows(graph, &plan.output, rows)?))
+        let folded = finish_folded_rows(graph, &plan.output, rows)?;
+        Ok(Some(match matched {
+            Some(paths) => {
+                folded.matched(u64::try_from(paths).map_err(|_| Error::semantic("count overflow"))?)
+            }
+            None => folded,
+        }))
     }
 }
 
@@ -765,208 +798,4 @@ fn project_plain_row(
         row.insert(item.output_name(i), val);
     }
     Ok(row)
-}
-
-fn offer_accs(
-    ctx: ExecCtx<'_>,
-    eval_row: &Row,
-    specs: &[ShortAggSpec],
-    accs: &mut [ShortAcc],
-    count: u128,
-) -> Result<bool> {
-    for (spec, acc) in specs.iter().zip(accs.iter_mut()) {
-        let ok = match spec {
-            ShortAggSpec::CountAlways => acc.offer_count(count),
-            ShortAggSpec::CountNonNull(expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_non_null(&val, count)
-            }
-            ShortAggSpec::CountDistinct(expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_distinct(&val)?
-            }
-            ShortAggSpec::Extreme(_, expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_extreme(val);
-                true
-            }
-            ShortAggSpec::Sum(expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_sum(&val, count)
-            }
-            ShortAggSpec::Avg(expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_avg(&val, count)
-            }
-        };
-        if !ok {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-pub(super) enum ShortAcc {
-    Count(u128),
-    CountDistinct(DistinctSet),
-    Extreme(Extreme, Option<Value>),
-    Sum {
-        int_sum: i128,
-        float_sum: f64,
-        is_float: bool,
-    },
-    Avg {
-        sum: f64,
-        count: u128,
-    },
-}
-
-impl ShortAcc {
-    fn new(spec: &ShortAggSpec) -> Self {
-        match spec {
-            ShortAggSpec::CountAlways | ShortAggSpec::CountNonNull(_) => Self::Count(0),
-            ShortAggSpec::CountDistinct(_) => Self::CountDistinct(DistinctSet::default()),
-            ShortAggSpec::Extreme(kind, _) => Self::Extreme(*kind, None),
-            ShortAggSpec::Sum(_) => Self::Sum {
-                int_sum: 0,
-                float_sum: 0.0,
-                is_float: false,
-            },
-            ShortAggSpec::Avg(_) => Self::Avg { sum: 0.0, count: 0 },
-        }
-    }
-
-    fn offer_count(&mut self, count: u128) -> bool {
-        let Self::Count(total) = self else {
-            unreachable!();
-        };
-        match total.checked_add(count) {
-            Some(next) => {
-                *total = next;
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn offer_non_null(&mut self, val: &Value, count: u128) -> bool {
-        if val.is_null() {
-            return true;
-        }
-        self.offer_count(count)
-    }
-
-    fn offer_distinct(&mut self, val: &Value) -> Result<bool> {
-        let Self::CountDistinct(set) = self else {
-            unreachable!();
-        };
-        if !val.is_null() {
-            set.insert_value(val)?;
-        }
-        Ok(true)
-    }
-
-    fn offer_extreme(&mut self, val: Value) {
-        let Self::Extreme(kind, best) = self else {
-            unreachable!();
-        };
-        extreme_offer(best, *kind, val, Value::order_by_cmp);
-    }
-
-    fn offer_sum(&mut self, val: &Value, count: u128) -> bool {
-        let Self::Sum {
-            int_sum,
-            float_sum,
-            is_float,
-        } = self
-        else {
-            unreachable!();
-        };
-        match val {
-            Value::Null => true,
-            Value::Int(n) => {
-                if *is_float {
-                    *float_sum += (*n as f64) * (count as f64);
-                    true
-                } else {
-                    let Ok(c) = i128::try_from(count) else {
-                        return false;
-                    };
-                    let Some(prod) = i128::from(*n).checked_mul(c) else {
-                        return false;
-                    };
-                    let Some(next) = int_sum.checked_add(prod) else {
-                        return false;
-                    };
-                    *int_sum = next;
-                    true
-                }
-            }
-            Value::Float(f) => {
-                if !*is_float {
-                    *float_sum = *int_sum as f64;
-                    *is_float = true;
-                }
-                *float_sum += f * (count as f64);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn offer_avg(&mut self, val: &Value, count: u128) -> bool {
-        let Self::Avg { sum, count: n } = self else {
-            unreachable!();
-        };
-        match val {
-            Value::Null => true,
-            Value::Int(v) => {
-                *sum += (*v as f64) * (count as f64);
-                match n.checked_add(count) {
-                    Some(next) => {
-                        *n = next;
-                        true
-                    }
-                    None => false,
-                }
-            }
-            Value::Float(f) => {
-                *sum += f * (count as f64);
-                match n.checked_add(count) {
-                    Some(next) => {
-                        *n = next;
-                        true
-                    }
-                    None => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn finish(self) -> Option<Value> {
-        match self {
-            Self::Count(total) => i64::try_from(total).ok().map(Value::Int),
-            Self::CountDistinct(set) => i64::try_from(set.len()).ok().map(Value::Int),
-            Self::Extreme(_, best) => Some(best.unwrap_or(Value::Null)),
-            Self::Sum {
-                int_sum,
-                float_sum,
-                is_float,
-            } => {
-                if is_float {
-                    Some(Value::Float(float_sum))
-                } else {
-                    i64::try_from(int_sum).ok().map(Value::Int)
-                }
-            }
-            Self::Avg { sum, count } => {
-                if count == 0 {
-                    Some(Value::Null)
-                } else {
-                    Some(Value::Float(sum / (count as f64)))
-                }
-            }
-        }
-    }
 }
