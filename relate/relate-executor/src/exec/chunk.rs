@@ -49,9 +49,10 @@ pub(crate) struct NullBitmap {
 }
 
 impl NullBitmap {
-    /// The empty bitmap over `len` slots — `pub(super)` for the type
-    /// layer's sibling test module, which builds operator-shaped columns.
-    pub(super) fn new(len: usize) -> Self {
+    /// The empty bitmap over `len` slots — `pub(crate)` for the type
+    /// layer's sibling test module and the column source's group decoder,
+    /// which build operator-shaped columns.
+    pub(crate) fn new(len: usize) -> Self {
         Self {
             words: vec![0; len.div_ceil(u64::BITS as usize)],
             len,
@@ -70,9 +71,9 @@ impl NullBitmap {
         self.words[row / u64::BITS as usize] & (1 << (row % u64::BITS as usize)) != 0
     }
 
-    /// Mark `row`'s slot null — `pub(super)` for the sibling test module,
-    /// see [`NullBitmap::new`].
-    pub(super) fn set(&mut self, row: usize) {
+    /// Mark `row`'s slot null — `pub(crate)` for the sibling test module
+    /// and the column source's group decoder, see [`NullBitmap::new`].
+    pub(crate) fn set(&mut self, row: usize) {
         assert!(
             row < self.len,
             "null bit set for row {row} of {len}",
@@ -110,6 +111,11 @@ pub(crate) struct ColumnZone {
     /// never a second ordering. `None` for the fallback, a NaN-bearing
     /// Float buffer, or a typed column with no non-null value.
     min_max: Option<(Value, Value)>,
+    /// Whether `min_max` are the column's values themselves (a fold over
+    /// the decoded buffer) or the writer's stored statistics, where a
+    /// string bound is truncated at 64 bytes — a bound on the values, not
+    /// a value. Equal inexact bounds are therefore not a point.
+    bounds_exact: bool,
 }
 
 impl ColumnZone {
@@ -122,6 +128,50 @@ impl ColumnZone {
     /// ordered them — `None` is the no-facts zone, never an estimate.
     pub(crate) fn min_max(&self) -> Option<(&Value, &Value)> {
         self.min_max.as_ref().map(|(min, max)| (min, max))
+    }
+
+    /// Whether [`Self::min_max`] are the column's values themselves. A
+    /// folded zone says `true`; a statistics-seeded zone says `false`,
+    /// because its string bounds are the writer's truncation at 64 bytes.
+    pub(crate) fn bounds_exact(&self) -> bool {
+        self.bounds_exact
+    }
+
+    /// A zone seeded from the file's own stored statistics (ADR-0734): the
+    /// group's null count and the min/max the writer recorded, instead of a
+    /// fold over the decoded buffer. The null count is a fact; the bounds
+    /// are not the values — a string bound is truncated at 64 bytes — so the
+    /// zone is marked inexact. The NaN rule still holds: a Float bound that
+    /// does not order against itself voids the bounds. Ahead of its consumer
+    /// outside the `vortex-store` build ([`Column::from_parts_with_zone`] is
+    /// the always-built half).
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn from_stats(
+        null_count: u64,
+        min: Option<Value>,
+        max: Option<Value>,
+    ) -> ColumnZone {
+        let min_max = match (min, max) {
+            (Some(min), Some(max)) if orders_with_self(&min) && orders_with_self(&max) => {
+                Some((min, max))
+            }
+            _ => None,
+        };
+        ColumnZone {
+            null_present: null_count > 0,
+            min_max,
+            bounds_exact: false,
+        }
+    }
+}
+
+/// Whether `value` orders against itself under the engine's comparison
+/// tables: only a NaN Float does not (the zone's stated rule).
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+fn orders_with_self(value: &Value) -> bool {
+    match value {
+        Value::Float(float) => !float.is_nan(),
+        _ => true,
     }
 }
 
@@ -179,12 +229,25 @@ impl Column {
     /// column's contract, not something a caller may fabricate around.
     /// `pub(super)` for the sibling test module's operator-shaped columns.
     pub(super) fn from_parts(nulls: NullBitmap, data: ColumnData) -> Column {
+        let zone = zone_of(&nulls, &data);
+        Column::from_parts_with_zone(nulls, data, zone)
+    }
+
+    /// [`Self::from_parts`] with the zone supplied instead of folded — the
+    /// column source seeds a decoded group's zone from the file's own
+    /// statistics (ADR-0734), which the scan's chunk constructor then reads
+    /// instead of folding the buffer it just decoded. Panics on the same
+    /// length disagreement: the buffer-length invariant still holds.
+    pub(crate) fn from_parts_with_zone(
+        nulls: NullBitmap,
+        data: ColumnData,
+        zone: ColumnZone,
+    ) -> Column {
         assert_eq!(
             nulls.len(),
             data.len(),
             "a column's bitmap and buffer agree in length"
         );
-        let zone = zone_of(&nulls, &data);
         Column { nulls, data, zone }
     }
 
@@ -238,6 +301,17 @@ impl Column {
         encode_column(&refs)
     }
 
+    /// [`Self::from_values`] with the zone supplied instead of folded — the
+    /// zone tests' statistics-seeded columns (ADR-0734), encoded without the
+    /// per-column min/max fold. The buffer-length invariant holds as in
+    /// [`Self::from_parts_with_zone`].
+    #[cfg(test)]
+    pub(crate) fn from_values_with_zone(values: &[Value], zone: ColumnZone) -> Column {
+        let refs: Vec<&Value> = values.iter().collect();
+        let (nulls, data) = encode_parts(&refs);
+        Column::from_parts_with_zone(nulls, data, zone)
+    }
+
     /// The column restricted to the kept rows (the filter operator's
     /// compaction half): each buffer keeps `keep`'s entries in its order,
     /// and the null bitmap moves with them. The zone is re-derived over
@@ -266,7 +340,104 @@ impl Column {
         }
         Column::from_parts(nulls, data)
     }
+
+    /// One column gathered from decoded source columns (ADR-0734's batch
+    /// read): `parts` pairs each source column with the `(out_row, src_row)`
+    /// positions to place from it. The typed buffers are read directly —
+    /// never a typed -> `Value` -> typed round trip — and sources of
+    /// different kinds degrade to the fallback buffer, the encoder's rule,
+    /// never a coercion. The zone is supplied (the columnar scan's file
+    /// statistics), never folded.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn gather_parts(
+        len: usize,
+        parts: &[(&Column, &[(usize, usize)])],
+        zone: ColumnZone,
+    ) -> Column {
+        debug_assert_eq!(
+            parts
+                .iter()
+                .map(|(_, positions)| positions.len())
+                .sum::<usize>(),
+            len,
+            "a gather's positions cover every output row"
+        );
+        let (nulls, data) = gather_typed(len, parts).unwrap_or_else(|| gather_values(len, parts));
+        Column::from_parts_with_zone(nulls, data, zone)
+    }
 }
+
+/// The typed gather: `None` when the sources disagree in kind, so the caller
+/// builds the fallback buffer.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+fn gather_typed(
+    len: usize,
+    parts: &[(&Column, &[(usize, usize)])],
+) -> Option<(NullBitmap, ColumnData)> {
+    let mut nulls = NullBitmap::new(len);
+    let data = match &parts.first()?.0.data {
+        ColumnData::Int(_) => gather_int(len, parts, &mut nulls)?,
+        ColumnData::Float(_) => gather_float(len, parts, &mut nulls)?,
+        ColumnData::Utf8(_) => gather_utf8(len, parts, &mut nulls)?,
+        ColumnData::Bool(_) => gather_bool(len, parts, &mut nulls)?,
+        ColumnData::Value(_) => return None,
+    };
+    Some((nulls, data))
+}
+
+/// The fallback gather: one `Value` per output row, for sources of two kinds.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+fn gather_values(len: usize, parts: &[(&Column, &[(usize, usize)])]) -> (NullBitmap, ColumnData) {
+    let mut nulls = NullBitmap::new(len);
+    let mut out = vec![Value::Null; len];
+    for (column, positions) in parts {
+        for &(row, src) in *positions {
+            if column.nulls.get(src) {
+                nulls.set(row);
+            } else {
+                out[row] = column.value_at(src);
+            }
+        }
+    }
+    (nulls, ColumnData::Value(out))
+}
+
+/// One typed arm of the gather: every source must hold this arm's buffer,
+/// else `None` (the fallback). The buffer is the output's length, its
+/// placeholder under every null bit, exactly the encoder's shape; each
+/// source's cell lands at its output position.
+macro_rules! gather_arm {
+    ($gather:ident, $variant:ident, $placeholder:expr, $cell:expr) => {
+        #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+        fn $gather(
+            len: usize,
+            parts: &[(&Column, &[(usize, usize)])],
+            nulls: &mut NullBitmap,
+        ) -> Option<ColumnData> {
+            let mut out = vec![$placeholder; len];
+            for (column, positions) in parts {
+                let ColumnData::$variant(cells) = &column.data else {
+                    return None;
+                };
+                for &(row, src) in *positions {
+                    if column.nulls.get(src) {
+                        nulls.set(row);
+                    } else {
+                        out[row] = $cell(&cells[src]);
+                    }
+                }
+            }
+            Some(ColumnData::$variant(out))
+        }
+    };
+}
+
+gather_arm!(gather_int, Int, 0, |cell: &i64| *cell);
+gather_arm!(gather_float, Float, 0.0, |cell: &f64| *cell);
+gather_arm!(gather_utf8, Utf8, Arc::from(""), |cell: &Arc<str>| {
+    Arc::clone(cell)
+});
+gather_arm!(gather_bool, Bool, false, |cell: &bool| *cell);
 
 /// Which typed buffer a non-null `Value` encodes into, payload included:
 /// the encoder's half of the Value-variant → buffer mapping. The
@@ -491,6 +662,7 @@ fn zone_of(nulls: &NullBitmap, data: &ColumnData) -> ColumnZone {
     ColumnZone {
         null_present,
         min_max,
+        bounds_exact: true,
     }
 }
 
@@ -500,6 +672,15 @@ fn zone_of(nulls: &NullBitmap, data: &ColumnData) -> ColumnZone {
 /// The one encoder every column construction reads: [`Chunk::from_rows`]
 /// and the scan operator's [`Column::from_values`] alike.
 pub(crate) fn encode_column(values: &[&Value]) -> Column {
+    let (nulls, data) = encode_parts(values);
+    Column::from_parts(nulls, data)
+}
+
+/// The encoder's parts before a zone is supplied: the typed buffer (or the
+/// fallback) and the null bitmap. Shared by [`encode_column`] and the zone
+/// tests' supplied-zone column, so the value→buffer mapping is spelled once
+/// whichever zone wins.
+fn encode_parts(values: &[&Value]) -> (NullBitmap, ColumnData) {
     let mut nulls = NullBitmap::new(values.len());
     let data = match classify(values) {
         Some(kind) => {
@@ -534,7 +715,7 @@ pub(crate) fn encode_column(values: &[&Value]) -> Column {
                 .collect(),
         ),
     };
-    Column::from_parts(nulls, data)
+    (nulls, data)
 }
 
 /// A column-major batch of rows (ADR-0468): one [`Column`] per name, all

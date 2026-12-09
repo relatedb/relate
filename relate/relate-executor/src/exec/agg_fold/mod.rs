@@ -201,7 +201,7 @@ pub(crate) fn finish_already_paged(
     graph: &ExecGraph<'_>,
     output: &FoldOutput<'_>,
     out: Vec<Row>,
-) -> FoldedReturn {
+) -> Result<FoldedReturn> {
     debug_assert!(output.order.is_empty());
     folded_return(graph, out, output.items)
 }
@@ -250,7 +250,7 @@ pub(crate) fn finish_folded_rows(
         page(out, bounds)
     };
     match output.kind {
-        FoldKind::Return => Ok(folded_return(graph, paged, output.items)),
+        FoldKind::Return => Ok(folded_return(graph, paged, output.items)?),
         FoldKind::With { where_clause } => {
             let rows = filter_rows_where_clause(graph, output.params, where_clause, paged)?;
             Ok(FoldedReturn {
@@ -322,19 +322,23 @@ pub(crate) struct FoldedReturn {
     pub consumed_after: usize,
 }
 
-fn folded_return(graph: &ExecGraph<'_>, rows: Vec<Row>, items: &[Projection]) -> FoldedReturn {
-    FoldedReturn {
-        result: FoldedResult::Returned(result_from_projected(graph, rows.clone(), items)),
+fn folded_return(
+    graph: &ExecGraph<'_>,
+    rows: Vec<Row>,
+    items: &[Projection],
+) -> Result<FoldedReturn> {
+    Ok(FoldedReturn {
+        result: FoldedResult::Returned(result_from_projected(graph, rows.clone(), items)?),
         rows,
         consumed_after: 1,
-    }
+    })
 }
 
 pub(crate) fn result_from_projected(
     graph: &ExecGraph<'_>,
     rows: Vec<Row>,
     items: &[Projection],
-) -> QueryResult {
+) -> Result<QueryResult> {
     let columns: Vec<String> = items
         .iter()
         .enumerate()
@@ -347,8 +351,8 @@ pub(crate) fn result_from_projected(
             columns
                 .iter()
                 .map(|c| graph.materialize_cached(result_column(r, c).clone(), &mut cache))
-                .collect()
+                .collect::<Result<Vec<_>>>()
         })
-        .collect();
-    QueryResult::intermediate(columns, data, graph.stats())
+        .collect::<Result<Vec<_>>>()?;
+    Ok(QueryResult::intermediate(columns, data, graph.stats()))
 }

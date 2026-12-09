@@ -102,15 +102,14 @@ pub struct ExecGraph<'a> {
     /// that spells the same prefix (REL8-1732).
     spelled: SpelledNames,
     active_values: ActiveValueStack,
-    /// The attached property store resolved for this statement (ADR-0665
-    /// A/B, the per-read chain's one resolution): filled by the first
-    /// property read and reused for the statement's lifetime — the
-    /// statement's read guard pins the publication epoch, so the store's
-    /// answers cannot move while the statement runs (ADR-0508's placement
-    /// argument). `None` inside the cell = no store serves this snapshot,
-    /// and the compact records answer as before. A cell like its
-    /// neighbours: single-threaded executor access.
-    serving_store: std::cell::OnceCell<Option<std::sync::Arc<dyn crate::graph::PropStore>>>,
+    /// The statement's promoted point-read memo (ADR-0734 point 3): the
+    /// column tier's `Option<Value>` per (id, key), bounded, charged to the
+    /// graph's ADR-0042 counter and drained when this view drops. A cell like
+    /// its neighbours: single-threaded executor access.
+    promoted_memo: std::rc::Rc<RefCell<crate::graph::PointMemo>>,
+    /// Releases the memo's charge when the view drops — a field guard, so
+    /// the view needs no `Drop` impl of its own.
+    _memo_charge: crate::graph::MemoCharge<'a>,
 }
 
 /// Sampling mask for cooperative cancellation checks on hot per-row loops
@@ -313,6 +312,7 @@ impl<'a> ExecGraph<'a> {
         scratch: Option<&'a RefCell<WriteScratch>>,
     ) -> Self {
         let memo_live = MemoLive::new(base.memo_budget_bytes());
+        let promoted_memo = std::rc::Rc::new(RefCell::new(crate::graph::PointMemo::default()));
         Self {
             base,
             schema: None,
@@ -330,7 +330,8 @@ impl<'a> ExecGraph<'a> {
             csv: CsvReader::new(base.csv_policy()),
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
-            serving_store: std::cell::OnceCell::new(),
+            promoted_memo: std::rc::Rc::clone(&promoted_memo),
+            _memo_charge: crate::graph::MemoCharge::new(base, promoted_memo),
         }
     }
 
@@ -484,16 +485,10 @@ impl<'a> ExecGraph<'a> {
             .unwrap_or(self.pinned_ts)
     }
 
-    /// The attached property store serving this statement's snapshot,
-    /// resolved once per statement (ADR-0665 A/B): every property read
-    /// below the overlay dispatches through this handle instead of
-    /// re-resolving per read. `None` when no store is attached or the
-    /// attached one serves a different snapshot — the compact records
-    /// answer, exactly the per-read gate's own decline.
-    pub(crate) fn resolved_store(&self) -> Option<&std::sync::Arc<dyn crate::graph::PropStore>> {
-        self.serving_store
-            .get_or_init(|| self.base.serving_store_handle(self.snapshot_ts()))
-            .as_ref()
+    /// The statement memo's retained bytes — the memo tests' seam.
+    #[cfg(test)]
+    pub(crate) fn promoted_memo_bytes(&self) -> u64 {
+        self.promoted_memo.borrow().bytes()
     }
 
     fn scratch_mut(&self) -> std::cell::RefMut<'_, WriteScratch> {
@@ -674,14 +669,14 @@ impl<'a> ExecGraph<'a> {
     /// virtual ids (CIP-257 "Write behavior on virtual entities"), this
     /// read-path materialization is the only place the fallback is
     /// consulted.
-    pub fn node_value(&self, id: NodeId) -> Value {
-        if let Some(node) = self.node(id) {
-            return Value::from_node(node);
+    pub fn node_value(&self, id: NodeId) -> Result<Value> {
+        if let Some(node) = self.node(id)? {
+            return Ok(Value::from_node(node));
         }
         if let Some(value @ relate_model::CypherValue::Node { .. }) = lookup_virtual_node(id) {
-            return relate_core::cypher_to_value(&value);
+            return Ok(relate_core::cypher_to_value(&value));
         }
-        Value::Null
+        Ok(Value::Null)
     }
 
     pub fn rel_value(&self, id: RelId) -> Value {
@@ -920,6 +915,10 @@ mod worker_view;
 mod writes;
 
 pub(crate) use materialize::MaterializeCache;
+// The tally's only reader is the column-source fold test, which lives
+// behind the gate; without the feature the seam has no consumer.
+#[cfg(test)]
+pub(crate) use reads::take_prop_reads;
 pub(crate) use reads::ScanNode;
 pub(crate) use redo_log::ValidatedCatalog;
 pub(crate) use unique::{tuples_equal, UniqueKey};

@@ -268,7 +268,7 @@ mod tests {
         let mut rows: Vec<Row> = (0..5)
             .map(|i| {
                 let mut r = Row::new();
-                let node = view.node(questions[i % 2]).unwrap();
+                let node = view.node(questions[i % 2]).unwrap().unwrap();
                 r.insert("q".to_string(), Value::from_node(node));
                 r
             })
@@ -401,7 +401,10 @@ mod tests {
         );
 
         let mut row_node = Row::new();
-        row_node.insert("q".to_string(), Value::from_node(view.node(q0).unwrap()));
+        row_node.insert(
+            "q".to_string(),
+            Value::from_node(view.node(q0).unwrap().unwrap()),
+        );
         let mut row_null = Row::new();
         row_null.insert("q".to_string(), Value::Null);
         let mut rows = vec![row_node, row_null];

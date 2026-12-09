@@ -84,7 +84,8 @@ mod tests {
 
     fn bar(args: Vec<Value>) -> Result<Value> {
         let g = Graph::default();
-        bi_bar(&ExecGraph::read(&g), "bar", args)
+        let view = ExecGraph::read(&g);
+        bi_bar(&view, "bar", args)
     }
 
     fn call(v: Value, min: Value, max: Value, width: i64) -> Result<Value> {

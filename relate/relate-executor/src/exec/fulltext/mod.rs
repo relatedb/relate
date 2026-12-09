@@ -137,7 +137,7 @@ pub(crate) fn index_candidates(
         graph,
         kind,
         search(corpora, graph, &scan, query, 0, window, &prepared)?,
-    );
+    )?;
     Ok((kind, candidates))
 }
 

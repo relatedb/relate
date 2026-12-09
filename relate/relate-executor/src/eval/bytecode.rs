@@ -360,7 +360,7 @@ impl PreparedBytecode<'_> {
         consts: &mut [Option<Value>],
         stack: &mut Vec<Value>,
         cancel: Option<&CancelToken>,
-        mut load_prop: impl FnMut(u16) -> Value,
+        mut load_prop: impl FnMut(u16) -> Result<Value>,
     ) -> Result<bool> {
         stack.clear();
         let mut pc = 0;
@@ -368,7 +368,7 @@ impl PreparedBytecode<'_> {
             pc += 1;
             match op {
                 Op::LoadProp(idx) => {
-                    stack.push(load_prop(idx));
+                    stack.push(load_prop(idx)?);
                 }
                 Op::LoadConst(idx) => {
                     stack.push(load_const(ctx, &code.consts, consts, idx)?.clone());
@@ -412,7 +412,7 @@ impl PreparedBytecode<'_> {
                 let key = &keys[idx as usize];
                 ctx.graph
                     .node_prop_resolved(node, key)
-                    .unwrap_or(Value::Null)
+                    .map(|value| value.unwrap_or(Value::Null))
             },
         )
     }
@@ -423,10 +423,12 @@ impl PreparedBytecode<'_> {
     /// Any row that does not satisfy the predicate (or evaluates to null/false under Cypher 3VL)
     /// has its bit cleared in `mask`.
     ///
-    /// If eligible, simple single-property comparisons are fast-pathed via
-    /// `ctx.graph.node_filter_range` (`PropStore::filter_range`). Otherwise, referenced properties
-    /// are fetched in batch via `ctx.graph.node_prop_batch` into reusable scratch buffers, and the
-    /// bytecode is evaluated over surviving candidates.
+    /// With a column source attached, the batch's row groups whose file
+    /// statistics prove no row can match are cleared first, without decoding
+    /// them (`prune_row_groups`, ADR-0734 point 4). Otherwise, the
+    /// surviving rows' referenced properties are fetched in batch via
+    /// `ctx.graph.node_prop_batch` into reusable scratch buffers, and the
+    /// bytecode is evaluated over the survivors.
     pub(crate) fn eval_batch(
         &mut self,
         ctx: ExecCtx<'_>,
@@ -438,32 +440,31 @@ impl PreparedBytecode<'_> {
             return Ok(());
         }
 
-        // Fast path: single-property comparison via filter_range
-        if let [Op::LoadProp(k), Op::LoadConst(c), Op::Binary(bin_op)] = self.code.ops.as_slice() {
-            if is_pred_op(*bin_op) {
-                let key = &self.code.keys[*k as usize];
-                let lit = load_const(ctx, &self.code.consts, &mut self.consts, *c)?;
-                if ctx
-                    .graph
-                    .node_filter_range(ids, key, *bin_op, lit, mask.as_mut_slice())
-                    .is_some()
-                {
-                    return Ok(());
-                }
-            }
+        // Row-group zone pruning (ADR-0734): a group proven empty from its
+        // zones is cleared before any cell is decoded. The single-property
+        // comparison fast path main carried lived on the retired PropStore
+        // seam; the batch pipeline's `BatchPred::Cmp` column scan (with its
+        // own zone skip) owns that shape now.
+        self.prune_row_groups(ctx, ids, mask)?;
+
+        let survivors: Vec<usize> = mask.iter_set(ids.len()).collect();
+        if survivors.is_empty() {
+            return Ok(());
         }
 
-        // Batch load referenced properties
+        // Batch load referenced properties — only the surviving positions, so
+        // a pruned group's cells are never read.
+        let live: Vec<NodeId> = survivors.iter().map(|&index| ids[index]).collect();
         for (k_idx, key) in self.code.keys.iter().enumerate() {
             let buf = &mut self.prop_buffers[k_idx];
-            buf.resize(ids.len(), None);
-            ctx.graph.node_prop_batch(ids, key, buf);
+            buf.clear();
+            buf.resize(live.len(), None);
+            ctx.graph.node_prop_batch(&live, key, buf)?;
         }
 
-        // Evaluate bytecode program per candidate row
+        // Evaluate the bytecode program per surviving candidate row.
         let cancel = ctx.graph.cancel_token();
-        let snapshot = *mask;
-        for idx in snapshot.iter_set(ids.len()) {
+        for (position, &index) in survivors.iter().enumerate() {
             let passed = Self::eval_program(
                 ctx,
                 &self.code,
@@ -471,13 +472,69 @@ impl PreparedBytecode<'_> {
                 &mut self.stack,
                 cancel,
                 |k_idx| {
-                    self.prop_buffers[k_idx as usize][idx]
+                    Ok(self.prop_buffers[k_idx as usize][position]
                         .clone()
-                        .unwrap_or(Value::Null)
+                        .unwrap_or(Value::Null))
                 },
             )?;
             if !passed {
-                mask.clear(idx);
+                mask.clear(index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve the row-invariant bounds the zone pass reads, so
+    /// [`zone::proves_no_match`] can reason about them. A bound that fails to
+    /// evaluate is left unresolved and its error is dropped: the zone pass
+    /// carries no fact for it and skips nothing, while the per-row program
+    /// still raises at its `LoadConst` when a row reaches it — the
+    /// lazy-bound contract (REL8-2756) is unchanged, and this pre-pass adds
+    /// no failure of its own. Bounds are row-stable (no nondeterministic
+    /// call), so resolving one early is observationally the same value.
+    fn resolve_zone_consts(&mut self, ctx: ExecCtx<'_>) {
+        let indices: Vec<u16> = self
+            .code
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::LoadConst(index) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        for index in indices {
+            let _ = load_const(ctx, &self.code.consts, &mut self.consts, index);
+        }
+    }
+
+    /// Clear the batch's row groups whose zones prove no row can match, and
+    /// count each skipped group — the zone skip PROFILE'd as `zone_skips`.
+    /// The source answers per group; a key with no zone (or no source, or a
+    /// live write overlay that shadows the base tier) carries no fact and
+    /// skips nothing. No column data is decoded on this path.
+    fn prune_row_groups(
+        &mut self,
+        ctx: ExecCtx<'_>,
+        ids: &[NodeId],
+        mask: &mut SelectionMask,
+    ) -> Result<()> {
+        let Some(groups) = ctx.graph.node_zone_groups(ids, &self.code.keys)? else {
+            return Ok(());
+        };
+        self.resolve_zone_consts(ctx);
+        for group in groups {
+            if !zone::proves_no_match(&self.code, &self.consts, &group.zones) {
+                continue;
+            }
+            let mut cleared = false;
+            for index in group.indices {
+                if mask.is_set(index) {
+                    mask.clear(index);
+                    cleared = true;
+                }
+            }
+            if cleared {
+                crate::exec::count_zone_skip();
             }
         }
         Ok(())
@@ -555,12 +612,6 @@ impl SelectionMask {
         self.words[i / 64] &= !(1u64 << (i % 64));
     }
 
-    /// As mutable slice of words for passing to store primitives.
-    #[inline]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u64] {
-        &mut self.words
-    }
-
     /// As slice of words.
     #[allow(dead_code)]
     #[inline]
@@ -626,6 +677,8 @@ impl Iterator for SelectionMaskIter {
         Some(idx)
     }
 }
+
+pub(crate) mod zone;
 
 #[cfg(test)]
 mod tests;

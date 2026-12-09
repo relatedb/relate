@@ -114,7 +114,7 @@ fn a_legacy_store_upgrades_wide_at_its_next_checkpoint_and_sticks() {
         let keys: Vec<&str> = columns.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, ["age", "name"], "the promoted keys in key order");
         assert_eq!(
-            opened.node(0).unwrap().properties.get("rare"),
+            opened.node(0).unwrap().unwrap().properties.get("rare"),
             Some(&relate_core::Value::Bool(true)),
             "the unpromoted key survives through the residual column"
         );
@@ -159,6 +159,7 @@ fn node_properties(opened: &Graph, i: i64) -> Vec<(String, relate_core::Value)> 
     opened
         .node(i)
         .unwrap()
+        .unwrap()
         .properties
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -199,11 +200,15 @@ fn a_wide_checkpoint_copies_clean_rows_and_keeps_every_property() {
         // column reroutes it to the residual per row), node 2 gains a
         // key.
         opened.begin_write().unwrap();
-        opened.set_property_node(1, "age", relate_core::Value::String("old".into()));
-        opened.set_property_node(2, "joined", relate_core::Value::Int(2026));
+        opened
+            .set_property_node(1, "age", relate_core::Value::String("old".into()))
+            .unwrap();
+        opened
+            .set_property_node(2, "joined", relate_core::Value::Int(2026))
+            .unwrap();
         let ops = opened.take_redo();
         let ts = opened.pending_commit_ts();
-        opened.abort_write();
+        opened.abort_write().unwrap();
         wal.append_commit(ts, &ops).unwrap();
         opened.apply_redo(ops, ts).unwrap();
         // The live state every row must still carry after the next
@@ -320,7 +325,103 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
         .unwrap();
     assert!(report.migrations.migration().is_none());
     for i in 0..6i64 {
-        let got = reopened.node(i).unwrap().properties.get("emb").cloned();
+        let got = reopened
+            .node(i)
+            .unwrap()
+            .and_then(|node| node.properties.get("emb").cloned());
         assert_eq!(got, expected(i), "row {i}");
+    }
+}
+
+/// ADR-0734 point 8 with ADR-0818 vector columns: the Vortex store has no
+/// promoted kind for a `FixedSizeList` vector, so the store-on loader keeps a
+/// promoted vector key in the compact records instead of projecting it into
+/// the store batch. The store answers the scalar keys as columns, the vector
+/// reads back exactly as the store-off load, and the vector key is never one
+/// of the store's carried keys.
+#[cfg(feature = "vortex-store")]
+#[test]
+fn a_promoted_vector_key_stays_in_the_compact_records_on_a_store_on_load() {
+    use crate::codec::parquet::{
+        encode_wide_rows, file_ceiling, load_node_part, load_nodes, with_wide_shard_writer,
+        ColumnType, Origin, VectorColumn,
+    };
+    use crate::snapshot::Kind;
+    use relate_core::{Value, VectorCoordKind};
+    use relate_model::{VectorCoords, VectorFamily};
+
+    let vec_val = |i: i64| {
+        Value::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![i as f32 * 0.5, -1.25, 3.0]),
+        )
+    };
+    let graph = Graph::default();
+    graph.begin_write().unwrap();
+    let mut ids = Vec::new();
+    for i in 0..4i64 {
+        let props = std::collections::BTreeMap::from([
+            ("age".to_owned(), Value::Int(20 + i)),
+            ("emb".to_owned(), vec_val(i)),
+        ]);
+        ids.push(graph.create_node(vec!["Doc".into()], props).unwrap());
+    }
+    graph.commit_write();
+    let ts = graph.commit_ts();
+    // Both keys are on every row, so the part promotes the scalar and the
+    // vector as columns — the layout a store-on restore meets.
+    let columns = vec![
+        ("age".to_string(), ColumnType::Int),
+        (
+            "emb".to_string(),
+            ColumnType::Vector(
+                VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, 3).unwrap(),
+            ),
+        ),
+    ];
+    let (bytes, rows) = with_wide_shard_writer(Kind::Node, &columns, file_ceiling(), |writer| {
+        encode_wide_rows(writer, &graph, ts, Kind::Node, &ids, &columns)
+    })
+    .unwrap();
+    assert_eq!(rows, ids.len(), "every row encoded");
+    let bytes = bytes.to_vec();
+
+    let off = Graph::default();
+    load_nodes(&off, bytes.clone(), Origin::Part(0..i64::MAX)).unwrap();
+    let on = Graph::default();
+    load_node_part(&on, bytes, Origin::Part(0..i64::MAX)).unwrap();
+    on.finish_restore();
+    assert_eq!(on.column_source_parts(), 1, "the part was staged");
+
+    // The store carries the scalar key as a column and leaves the vector key
+    // in the compact records.
+    assert_eq!(
+        on.column_source_group_values(0, "age", 0).unwrap().unwrap(),
+        vec![
+            Value::Int(20),
+            Value::Int(21),
+            Value::Int(22),
+            Value::Int(23)
+        ]
+    );
+    assert!(
+        on.column_source_group_values(0, "emb", 0)
+            .unwrap()
+            .is_none(),
+        "a vector key is not a store column"
+    );
+
+    // Every row answers exactly as the store-off load, vector bit-exact.
+    for &id in &ids {
+        assert_eq!(
+            on.node_at(id, 1).unwrap().unwrap().properties,
+            off.node_at(id, 1).unwrap().unwrap().properties,
+            "node {id}"
+        );
+        assert_eq!(
+            on.node_at(id, 1).unwrap().unwrap().properties.get("emb"),
+            Some(&vec_val(id)),
+            "node {id} vector"
+        );
     }
 }

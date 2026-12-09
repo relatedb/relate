@@ -104,7 +104,7 @@ fn resolve_indexed_endpoints(
         map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let Some(ids) =
         ctx.graph
-            .lookup_nodes_upto(&labels, &map_btree, Some(MAX_INTERSECT_ENDPOINTS + 1))
+            .lookup_nodes_upto(&labels, &map_btree, Some(MAX_INTERSECT_ENDPOINTS + 1))?
     else {
         return Ok(None);
     };

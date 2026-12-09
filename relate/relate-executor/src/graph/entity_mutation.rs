@@ -67,7 +67,7 @@ impl Graph {
         let edit = self.tracked_node_edit(id, |scope| {
             scope.touches_node(&live.labels, live.props.iter().map(|(kid, _)| kid))
         });
-        self.finish_node_edit(edit, id, Some(&live));
+        self.finish_node_edit(edit, id, Some(&live))?;
         let before_shape = self.node_chain_shape(id);
         // The id already owns a version slot only on a replayed re-create
         // (hops retained from its earlier incarnation can exist only then):
@@ -226,8 +226,28 @@ impl Graph {
         Ok(())
     }
 
-    pub(in crate::graph) fn cow_node(&self, id: NodeId) -> Option<LiveNode> {
-        cow(&self.write_ts, &self.nodes, id)
+    pub(in crate::graph) fn cow_node(&self, id: NodeId) -> Result<Option<LiveNode>> {
+        // ADR-0734 point 8: a write copies the node's full row into the live
+        // tier. A restored row's compact record no longer holds the promoted
+        // keys, so the copy takes them from the column source before the
+        // edit — the written record then shadows the base row for every key,
+        // and a `SET n.key = null` removes a value that is really there
+        // rather than leaving an absence the source would fill again. A
+        // decode failure is a typed storage error: the write must not
+        // tombstone a promoted key it could not read.
+        let restored = self
+            .nodes
+            .get(&id)
+            .and_then(|vers| live_version(&vers).map(|ver| ver.xmin))
+            .is_some_and(|xmin| xmin == super::restore::RESTORED_XMIN);
+        let Some(live) = cow(&self.write_ts, &self.nodes, id) else {
+            return Ok(None);
+        };
+        if restored {
+            self.merge_promoted_live(id, live).map(Some)
+        } else {
+            Ok(Some(live))
+        }
     }
 
     pub(in crate::graph) fn put_node(&self, id: NodeId, live: LiveNode) {
@@ -256,11 +276,11 @@ impl Graph {
             .tail_live_mut() = live;
     }
 
-    pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) {
-        let before = self.node(id);
+    pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) -> Result<()> {
+        let before = self.node(id)?;
         if before.is_none() {
             // No live entity: there is nothing to edit or to hand off.
-            return;
+            return Ok(());
         }
         let before_shape = self.node_chain_shape(id);
         // ADR-0439: capture the before-image only when a uniqueness
@@ -269,7 +289,7 @@ impl Graph {
         // scope is the only source of that answer.
         let keys = self.tracked_node_key_edit(id, key);
         let mut n = self
-            .cow_node(id)
+            .cow_node(id)?
             .expect("a live node has a copy-on-write version");
         // ADR-0687's property-edit rule: report the key the edit touched
         // beside the node's labels — the (label, key) equality and range
@@ -297,7 +317,7 @@ impl Graph {
         };
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain, never re-read it from the map.
-        self.finish_node_edit(keys, id, Some(&n));
+        self.finish_node_edit(keys, id, Some(&n))?;
         self.put_node(id, n);
         self.bump_stats(|s| s.properties_set += props_set);
         self.push_redo(op);
@@ -313,7 +333,8 @@ impl Graph {
         if key_id.is_some() {
             self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
         }
-        self.charge_node_after_edit(id, before.as_ref(), before_shape);
+        self.charge_node_after_edit(id, before.as_ref(), before_shape)?;
+        Ok(())
     }
 
     pub fn set_property_rel(&self, id: RelId, key: &str, value: Value) {
@@ -498,7 +519,7 @@ impl Graph {
         }
         // ADR-0439: free the node's constrained tuple(s) from the live
         // version before the tombstone (entity guard first, map lock last).
-        self.constraint_keys_delete_node(id);
+        self.constraint_keys_delete_node(id)?;
         let ts = self.tombstone_ts();
         // The tombstone's dying labels, carried out of the `nodes` guard
         // so the reclamation candidates (ADR-0595) are appended after it
@@ -510,9 +531,10 @@ impl Graph {
         // ids and its property-key ids, both collected under the guard the
         // dying version is borrowed in. A missing entry is a missing node,
         // and every later step runs in one block off it.
-        let mut dying: Option<(Vec<u32>, Vec<u32>)> = None;
+        let mut dying: Option<(Vec<u32>, Vec<u32>, u64)> = None;
         let before_shape = self.node_chain_shape(id);
         if let Some(mut vers) = self.nodes.get_mut(&id) {
+            let xmin = live_version(&vers).map(|ver| ver.xmin);
             if let Some(live) = vers.tombstone(ts) {
                 // LABS-370 (v1 follow-up) / LABS-851: the exact label
                 // counts and the total node count follow every delete —
@@ -520,12 +542,22 @@ impl Graph {
                 // one call.
                 self.bump_node_population_stats(&live.labels, CountDelta::Remove);
                 let keys = live.props.iter().map(|(kid, _)| kid).collect();
-                dying = Some((live.labels.clone(), keys));
+                let xmin = xmin.expect("a tombstoned version has a live xmin");
+                dying = Some((live.labels.clone(), keys, xmin));
             }
         }
-        let Some((dying_labels, dying_keys)) = dying else {
+        let Some((dying_labels, mut dying_keys, xmin)) = dying else {
             return Ok(());
         };
+        // ADR-0734 point 8: a restored row's promoted keys live only in the
+        // column source, so the tombstone — the last place the keys exist —
+        // reads them through the store; the compact record alone would leave
+        // the plan cache blind to a promoted key's removal (ADR-0687).
+        for name in self.push_promoted_keys(id, xmin, Vec::new())? {
+            if let Some(kid) = self.interner.get_id(&name) {
+                dying_keys.push(kid);
+            }
+        }
         // ADR-0687's delete rule: the dying version's label ids AND its
         // property-key ids — the tombstone is the last place the keys
         // exist, so no later walk could report them (`token_changes`'

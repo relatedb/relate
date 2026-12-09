@@ -102,7 +102,7 @@ fn rkyv_uuid_checkpoint_stamps_the_payload_marker_4() {
         crate::version::PublishedMarker::ManifestVersion(crate::version::manifest::CURRENT_VERSION)
     );
     let reloaded: Graph = load(&store).unwrap();
-    let node = reloaded.node(1).unwrap();
+    let node = reloaded.node(1).unwrap().unwrap();
     assert_eq!(
         node.properties.get("uid"),
         Some(&Value::Uuid(0x550e_8400_e29b_41d4_a716_4466_5544_0000))

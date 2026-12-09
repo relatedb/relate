@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::mem::size_of;
 
-use relate_core::Value;
+use relate_core::{Result, Value};
 
 use crate::memory::{self, hashset_i64_bytes, ChainCensus, OVERHEAD_MAP_ENTRY};
 
@@ -161,9 +161,10 @@ impl HeapCensus {
 impl Graph {
     /// Walk every retained structure once and return its size. Scratch
     /// measurement API for the heap-census harness — no engine code path
-    /// calls it.
+    /// calls it. A tier decode failure is the typed storage error it is
+    /// (ADR-0734 point 8), never a silently under-counted census.
     #[doc(hidden)]
-    pub fn heap_census(&self) -> HeapCensus {
+    pub fn heap_census(&self) -> Result<HeapCensus> {
         let mut c = HeapCensus::default();
         let charge = self.index_charge();
 
@@ -188,6 +189,42 @@ impl Graph {
                 }
             }
         });
+        // The column source's promoted cells a restored record no longer
+        // holds (ADR-0734 point 8), streamed row group by row group: each
+        // group's values are counted once for the restored version that still
+        // carries the row, and a key the compact record kept is not counted
+        // twice. No group is retained beyond its visit.
+        let mut source_props = 0u64;
+        let mut source_strings = 0u64;
+        let keys = self.promoted_key_ids();
+        self.stream_source_rows(self.commit_ts(), &keys, &mut |group| {
+            for (row, &id) in group.ids().iter().enumerate() {
+                let Some(vers) = self.nodes.get(&id) else {
+                    continue;
+                };
+                let Some(ver) = vers
+                    .iter()
+                    .find(|v| v.xmin == super::restore::RESTORED_XMIN)
+                else {
+                    continue;
+                };
+                group.for_each(row, |key, value| {
+                    let Some(kid) = self.interner.get_id(key) else {
+                        return;
+                    };
+                    if ver.live.props.get(kid).is_some() {
+                        return;
+                    }
+                    source_props += 1;
+                    if let Value::String(s) = value {
+                        source_strings += s.len() as u64;
+                    }
+                });
+            }
+            Ok(())
+        })?;
+        c.node_props += source_props;
+        c.node_string_bytes += source_strings;
 
         // Relationships.
         let ids = self.rels.slot_counts();
@@ -257,7 +294,7 @@ impl Graph {
         c.structure_bytes = self.structure_bytes();
         c.used_bytes = self.used_bytes();
         c.accounted_bytes = self.accounted_bytes();
-        c
+        Ok(c)
     }
 }
 
@@ -277,7 +314,7 @@ mod tests {
         let g = Graph::default();
         crate::graph::test_support::folded_floor_chunk(&g);
 
-        let c = g.heap_census();
+        let c = g.heap_census().unwrap();
         let floor = crate::adjacency::COMPACTION_DELTA_FLOOR as u64;
         assert_eq!(c.out.hops, floor, "sealed hops still count");
         assert_eq!(c.out.sealed_hops, floor, "the whole side is sealed");
@@ -309,7 +346,7 @@ mod tests {
         .unwrap();
         g.commit_write();
 
-        let c = g.heap_census();
+        let c = g.heap_census().unwrap();
         let floor = crate::adjacency::COMPACTION_DELTA_FLOOR as u64;
         for side in [&c.out, &c.r#in] {
             assert!(side.chunks > 0, "a delta chunk exists");

@@ -54,17 +54,26 @@ impl PairVersion {
 
 /// Feed `ids` to the pair ascending, so each bucket's sorted id vector
 /// grows by append — the one owner of that ordering for a build and a drain.
-fn feed_sorted(mut ids: Vec<i64>, st: &mut PropPairIndex, feed: &impl Fn(i64, &mut PropPairIndex)) {
+fn feed_sorted(
+    mut ids: Vec<i64>,
+    st: &mut PropPairIndex,
+    feed: &impl Fn(i64, &mut PropPairIndex) -> Result<()>,
+) -> Result<()> {
     ids.sort_unstable();
-    feed_ascending(&ids, st, feed);
+    feed_ascending(&ids, st, feed)
 }
 
 /// Feed already-ascending `ids` in order: the one feed loop under
 /// [`feed_sorted`] and [`feed_build`].
-fn feed_ascending(ids: &[i64], st: &mut PropPairIndex, feed: &impl Fn(i64, &mut PropPairIndex)) {
+fn feed_ascending(
+    ids: &[i64],
+    st: &mut PropPairIndex,
+    feed: &impl Fn(i64, &mut PropPairIndex) -> Result<()>,
+) -> Result<()> {
     for &id in ids {
-        feed(id, st);
+        feed(id, st)?;
     }
+    Ok(())
 }
 
 /// [`feed_sorted`] for the pair's first build: after the first
@@ -76,15 +85,15 @@ fn feed_ascending(ids: &[i64], st: &mut PropPairIndex, feed: &impl Fn(i64, &mut 
 fn feed_build(
     mut ids: Vec<i64>,
     st: &mut PropPairIndex,
-    feed: &impl Fn(i64, &mut PropPairIndex),
+    feed: &impl Fn(i64, &mut PropPairIndex) -> Result<()>,
     distinct: Option<u64>,
-) {
+) -> Result<()> {
     ids.sort_unstable();
     let total = ids.len();
     let (head, tail) = ids.split_at(PRESIZE_PREFIX.min(total));
-    feed_ascending(head, st, feed);
+    feed_ascending(head, st, feed)?;
     st.postings.presize(head.len(), total, distinct);
-    feed_ascending(tail, st, feed);
+    feed_ascending(tail, st, feed)
 }
 
 impl Graph {
@@ -126,6 +135,9 @@ impl Graph {
     /// guard while it holds its shard. The `relate` tests
     /// `uniqueness_probes_in_a_transaction_complete_beside_concurrent_commits`
     /// and its relationship twin drive both sides at once.
+    // The four closures are the pair engine's contract (candidates, feed,
+    // distinct, streamed build), each optional by pair kind.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn with_pair<R>(
         &self,
         pairs: &CoreMap<(u32, u32), PropPairIndex>,
@@ -135,16 +147,24 @@ impl Graph {
         // and — where the pair keeps a trust mark — reconcile it from the
         // live version. The node pairs do; the relationship pairs post
         // alone.
-        feed: impl Fn(i64, &mut PropPairIndex),
+        feed: impl Fn(i64, &mut PropPairIndex) -> Result<()>,
         // The key's published distinct count, asked only when the pair is
         // built: the node pairs answer from the key statistics, the
         // relationship pairs have none.
         distinct: impl FnOnce() -> Option<u64>,
+        // The column source's streamed build (ADR-0734 point 8): `Some`
+        // when the source carries the key uniformly, so the build posts its
+        // row-group values instead of walking the compact records. The
+        // relationship pairs have no source and answer `None`.
+        streamed: impl FnOnce() -> Result<Option<PropPairIndex>>,
         read: impl FnOnce(&PropPairIndex) -> R,
-    ) -> R {
+    ) -> Result<R> {
         let mut st = pairs.entry(pair).or_default();
         if !st.built {
-            feed_build(candidates(), &mut st, &feed, distinct());
+            match streamed()? {
+                Some(built) => *st = built,
+                None => feed_build(candidates(), &mut st, &feed, distinct())?,
+            }
             st.built = true;
             st.postings.shrink_to_fit();
         }
@@ -154,9 +174,9 @@ impl Graph {
             // `post_pair_node`'s): a live version that carries no value for
             // the pair leaves whatever a stale version marked cleared, not
             // trusted.
-            feed_sorted(ids, &mut st, &feed);
+            feed_sorted(ids, &mut st, &feed)?;
         }
-        read(&st)
+        Ok(read(&st))
     }
 
     /// Prune `id` from the built pairs of `pairs` (ADR-0063, ADR-0185): for
@@ -216,7 +236,7 @@ impl Graph {
         lid: u32,
         kid: u32,
         read: impl FnOnce(&PropPairIndex) -> R,
-    ) -> R {
+    ) -> Result<R> {
         self.with_pair(
             &self.indexes.prop_pairs,
             (lid, kid),
@@ -229,8 +249,60 @@ impl Graph {
             // marked.
             |id, st| self.post_pair_node(st, id, lid, kid),
             || self.published_distinct(lid, kid),
+            || self.build_pair_streamed(lid, kid),
             read,
         )
+    }
+
+    /// Build `(label, key)`'s postings from the column source's streamed
+    /// column when the source carries `key` uniformly across its parts
+    /// (ADR-0734 point 8): each row group's ids and decoded values post for
+    /// the restored version that carries the label, so a promoted key's
+    /// build never touches the compact record's copy, and the decoded group
+    /// is dropped before the next one. The candidates the source no longer
+    /// covers — an id a commit wrote since attach, or a row it does not
+    /// hold — take the compact walk, which posts every version. `None` when
+    /// no source carries the key, so the caller builds from the compact
+    /// records alone.
+    pub(super) fn build_pair_streamed<St: DrainState>(
+        &self,
+        lid: u32,
+        kid: u32,
+    ) -> Result<Option<St>> {
+        let key = self.interner.get(kid);
+        if !self.promotes_property(&key) {
+            return Ok(None);
+        }
+        let candidates: HashSet<NodeId> = self.pair_candidate_ids(lid).into_iter().collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let label = (lid != self.indexes.star_label_id).then_some(lid);
+        let mut st = St::default();
+        let Some(covered) =
+            self.stream_covered_rows(Some(&candidates), label, &[kid], |group, row, id| {
+                // A part that leaves the key residual answers it from the compact
+                // record; its rows stay on the compact walk below.
+                if !group.carries(key.as_ref()) {
+                    return false;
+                }
+                let value = group.value(row, key.as_ref());
+                match value.as_ref() {
+                    Some(value) => st.insert(id, value),
+                    None => st.remove_node(id),
+                }
+                st.reconcile_live(id, value.as_ref());
+                true
+            })?
+        else {
+            return Ok(None);
+        };
+        let mut rest: Vec<NodeId> = candidates.difference(&covered).copied().collect();
+        rest.sort_unstable();
+        for id in rest {
+            self.post_pair_node(&mut st, id, lid, kid)?;
+        }
+        Ok(Some(st))
     }
 
     /// The guard preamble `equality_postings` and `equality_postings_len`
@@ -257,9 +329,14 @@ impl Graph {
     /// is the one probe both entity kinds share. Empty when the label or key
     /// was never interned or `value` contains a NaN. Callers re-verify every
     /// id.
-    pub(crate) fn equality_postings(&self, label: &str, key: &str, value: &Value) -> Vec<NodeId> {
+    pub(crate) fn equality_postings(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+    ) -> Result<Vec<NodeId>> {
         let Some((lid, kid, gk)) = self.equality_pair_key(label, key, value) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         self.with_prop_pair(lid, kid, |st| st.postings.ids(&gk).to_vec())
     }
@@ -268,9 +345,14 @@ impl Graph {
     /// lazily built pair `equality_postings` reads, counted in place
     /// (ADR-0184). Empty when the label or key was never interned or
     /// `value` contains a NaN.
-    pub(crate) fn equality_postings_len(&self, label: &str, key: &str, value: &Value) -> usize {
+    pub(crate) fn equality_postings_len(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+    ) -> Result<usize> {
         let Some((lid, kid, gk)) = self.equality_pair_key(label, key, value) else {
-            return 0;
+            return Ok(0);
         };
         self.with_prop_pair(lid, kid, |st| st.postings.ids(&gk).len())
     }
@@ -335,18 +417,6 @@ impl Graph {
         }
     }
 
-    /// Whether the lazy pair a Postings-route serve of `(labels, key)`
-    /// would stream is already built — the warm/cold fact ADR-0665's
-    /// store ordering reads: the pre-built store side-file preempts a
-    /// COLD pair (the one-time O(label) build is the cost the store
-    /// avoids), but a WARM pair's probe is cheaper than the side-file
-    /// seek, so the engine arm keeps it. An uninterned pair is cold by
-    /// definition (nothing answers either way).
-    pub(in crate::graph) fn postings_pair_ready(&self, labels: &[String], key: &str) -> bool {
-        self.smallest_serve_pair(labels, key)
-            .is_some_and(|pair| self.prop_pair_built(pair))
-    }
-
     /// The interned `(label, key)` pair a postings serve streams: the
     /// first property (a `BTreeMap`, so the choice is deterministic),
     /// on the pattern label with the smallest label-index bucket — the
@@ -378,17 +448,17 @@ impl Graph {
         props: &BTreeMap<String, Value>,
         ts: u64,
         cap: Option<usize>,
-    ) -> Vec<NodeId> {
+    ) -> Result<Vec<NodeId>> {
         // The map form's own invariant: a keyed lookup carries a first
         // entry to seek (the route never sends an empty map here).
         let Some((key, value)) = props.first_key_value() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(gk) = GroupKey::for_property_index(value) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let spec = RecheckSpec {
             labels,
@@ -397,14 +467,15 @@ impl Graph {
             cap,
         };
         let mut walk = self.recheck_walk(&spec);
-        self.with_prop_pair(lid, kid, |st| {
+        self.with_prop_pair(lid, kid, |st| -> Result<()> {
             for id in st.postings.ids(&gk) {
-                if walk.visit(*id).is_break() {
+                if walk.visit(*id)?.is_break() {
                     break;
                 }
             }
-        });
-        walk.finish()
+            Ok(())
+        })??;
+        Ok(walk.finish())
     }
 
     /// The single-key `=`/`IN` serve from the lazy equality postings
@@ -421,7 +492,7 @@ impl Graph {
         key: &str,
         values: &[Value],
         ts: u64,
-    ) -> Vec<NodeId> {
+    ) -> Result<Vec<NodeId>> {
         // A NaN has no property-index key and equals nothing, so it
         // contributes no bucket (the doc's contract). Nothing addressable
         // answers empty before the pair is built.
@@ -430,17 +501,17 @@ impl Graph {
             .filter_map(GroupKey::for_property_index)
             .collect();
         if keys.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut acc: HashSet<NodeId> = HashSet::new();
         self.with_prop_pair(lid, kid, |st| {
             for gk in &keys {
                 acc.extend(st.postings.ids(gk));
             }
-        });
+        })?;
         self.finish_ids(acc, labels, key, ts, |v| {
             values.iter().any(|b| v.eq_non_null(b))
         })
@@ -472,9 +543,9 @@ impl Graph {
         lid: u32,
         kid: u32,
         mut f: impl FnMut(&Value, PairVersion),
-    ) {
+    ) -> Result<()> {
         let Some(vers) = self.nodes.get(&id) else {
-            return;
+            return Ok(());
         };
         let star = lid == self.indexes.star_label_id;
         // THE live version is the newest open-ended one —
@@ -490,8 +561,16 @@ impl Graph {
             }
             if let Some(val) = v.live.props.get(kid) {
                 f(val, PairVersion::at(idx, live_at));
+            } else {
+                // ADR-0734 point 8: a restored version's promoted key is the
+                // column source's, so the (label, key) build posts it. A
+                // version any write created carries its own full row.
+                if let Some(val) = self.promoted_restored_value(id, kid, v.xmin)? {
+                    f(&val, PairVersion::at(idx, live_at));
+                }
             }
         }
+        Ok(())
     }
 }
 

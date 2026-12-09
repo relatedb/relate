@@ -74,7 +74,7 @@ fn sealed_corpus(fresh: usize) -> Corpus {
     g.commit_write();
     // The checkpoint fold: every chunk sat at the floor, so every hop
     // lands in the sealed arena.
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     // Fresh rels over the corpus's first edges — self-loop, parallel
     // same-type and cross-type, reciprocal — landing in sealed chunks'

@@ -3444,6 +3444,7 @@ dependencies = [
 name = "relate-engine-api"
 version = "1.6.1"
 dependencies = [
+ "arrow",
  "relate-catalog",
  "relate-core",
  "relate-error",
@@ -3467,6 +3468,7 @@ dependencies = [
 name = "relate-executor"
 version = "1.6.1"
 dependencies = [
+ "arrow",
  "chrono",
  "dashmap",
  "fancy-regex 0.20.2",
@@ -3830,7 +3832,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "vortex",
  "web-time",
 ]
 

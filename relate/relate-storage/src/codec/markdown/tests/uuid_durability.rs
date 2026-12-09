@@ -31,6 +31,6 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
 
     // The property reloads as the UUID kind, not a string.
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
-    let node = loaded.node(90).unwrap();
+    let node = loaded.node(90).unwrap().unwrap();
     assert_eq!(node.properties.get("id"), Some(&Value::Uuid(BITS)));
 }

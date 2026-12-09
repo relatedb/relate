@@ -387,7 +387,7 @@ impl Graph {
     /// `Graph::finish_restore` builds it after a checkpoint load. The open
     /// flow's single post-replay site owns this rebuild — exactly once per
     /// open, after the graph is final (snapshot plus replayed tail).
-    pub fn rebuild_indexes(&self) {
+    pub fn rebuild_indexes(&self) -> Result<()> {
         #[cfg(feature = "test-hooks")]
         INDEX_REBUILDS.with(BuildCounter::bump);
         // Equality and string postings are both lazy (ADR-0063), and
@@ -396,9 +396,11 @@ impl Graph {
         self.indexes.clear();
         let ts = self.commit_ts();
         for id in self.all_node_ids_at(ts) {
-            if let Some(n) = self.node_at(id, ts) {
-                let label_ids: Vec<u32> =
-                    n.labels.iter().map(|l| self.interner.intern(l)).collect();
+            // Labels only: the label postings need no property map, so the
+            // rebuild never materializes a row (ADR-0033) — and with a
+            // column source attached it never reads a promoted column.
+            if let Some(labels) = self.node_labels_at(id, ts) {
+                let label_ids: Vec<u32> = labels.iter().map(|l| self.interner.intern(l)).collect();
                 self.label_index_insert(id, &label_ids);
             }
         }
@@ -406,58 +408,68 @@ impl Graph {
         // the live graph on open, checkpoint restore, and abort — like
         // `label_counts`, and with replay-installed duplicates carried
         // forward. Its charge is re-tallied by `recompute_used` below.
-        self.rebuild_constraint_keys();
+        self.rebuild_constraint_keys()?;
         // Equality, prefix, trigram, and point postings follow catalog
         // indexes. `rebuild_declared_indexes` refills the pairs named by
         // TEXT / RANGE / POINT; anything else stays a scan.
-        self.rebuild_declared_indexes();
+        self.rebuild_declared_indexes()?;
         // Checkpoint restore installs `index_details` without going through
         // `apply_redo`, so the charge cache is still empty until here.
         self.refresh_index_charge();
         self.recompute_used();
+        Ok(())
     }
 
-    pub fn gc_versions(&self) {
+    pub fn gc_versions(&self) -> Result<()> {
         let horizon = self.gc_horizon();
         // ADR-0551: the checkpoint's GC pass is the one moment the store may
         // pay the O(chunk) re-encode; a chunk below the watermark stays delta.
         self.compact_adjacency_at_watermark(horizon);
         let nids: Vec<NodeId> = self.nodes.keys();
         for id in nids {
-            self.gc_node_chain(id, horizon);
+            self.gc_node_chain(id, horizon)?;
         }
         let rids: Vec<RelId> = self.rels.keys();
         for id in rids {
             self.gc_rel_chain(id, horizon);
         }
         self.recompute_used();
+        Ok(())
     }
 
-    pub(super) fn gc_node_chain(&self, id: NodeId, horizon: u64) {
+    pub(super) fn gc_node_chain(&self, id: NodeId, horizon: u64) -> Result<()> {
         let Some(mut vers) = self.nodes.get_mut(&id) else {
-            return;
+            return Ok(());
         };
         if !vers.any_dead(horizon) {
-            return;
+            return Ok(());
         }
-        let dead: Vec<Node> = vers
+        // Materialize each version's compact row, carrying its xmin so the
+        // merge below knows whether the promoted keys live in the source.
+        let dead: Vec<(u64, Node)> = vers
             .iter()
             .filter(|v| v.dead_at(horizon))
-            .map(|v| v.live.to_node(id, &self.interner))
+            .map(|v| (v.xmin, v.live.to_node(id, &self.interner)))
             .collect();
         let empty = !vers.collect(horizon);
-        let remaining: Vec<Node> = if empty {
+        let remaining: Vec<(u64, Node)> = if empty {
             Vec::new()
         } else {
             vers.iter()
-                .map(|v| v.live.to_node(id, &self.interner))
+                .map(|v| (v.xmin, v.live.to_node(id, &self.interner)))
                 .collect()
         };
         drop(vers);
         if empty {
             self.nodes.remove(&id);
         }
+        // ADR-0734 point 8: a restored version's promoted values live only in
+        // the column source, so the index keys it carried are read through the
+        // store — the compact row alone would leave its postings unpruned.
+        let dead = self.merge_promoted_rows(id, dead)?;
+        let remaining = self.merge_promoted_rows(id, remaining)?;
         self.index_drop_unused(id, &dead, &remaining);
+        Ok(())
     }
 
     pub(super) fn gc_rel_chain(&self, id: RelId, horizon: u64) {

@@ -59,8 +59,8 @@ fn a_duplicate_is_kept_whatever_a_later_write_does() {
     let dup = view
         .create_node(vec!["City".into()], props(&[("name", text("Paris"))]))
         .unwrap();
-    view.set_property_node(dup, "name", Value::Null);
-    view.delete_node(dup, true);
+    view.set_property_node(dup, "name", Value::Null).unwrap();
+    view.delete_node(dup, true).unwrap();
     assert_eq!(violation(&view).as_deref(), Some("c_name"));
     assert_eq!(violation(&view).as_deref(), Some("c_name"));
 }
@@ -77,13 +77,14 @@ fn writes_without_a_live_duplicate_pass() {
     let paris = view
         .create_node(vec!["City".into()], props(&[("name", text("Paris"))]))
         .unwrap();
-    view.set_property_node(paris, "name", text("Paris"));
+    view.set_property_node(paris, "name", text("Paris"))
+        .unwrap();
     view.create_node(vec!["Town".into()], props(&[("name", text("Paris"))]))
         .unwrap();
-    view.set_property_node(paris, "name", text("Lyon"));
+    view.set_property_node(paris, "name", text("Lyon")).unwrap();
     view.create_node(vec!["City".into()], props(&[("name", text("Paris"))]))
         .unwrap();
-    view.delete_node(paris, true);
+    view.delete_node(paris, true).unwrap();
     view.create_node(vec!["City".into()], props(&[("name", text("Lyon"))]))
         .unwrap();
     // Composite: only a complete equal tuple conflicts.
@@ -117,7 +118,7 @@ fn label_adds_property_sets_and_relationships_are_checked() {
     let town = view
         .create_node(vec!["Town".into()], props(&[("name", text("Paris"))]))
         .unwrap();
-    view.add_labels(town, &["City".into()]);
+    view.add_labels(town, &["City".into()]).unwrap();
     assert_eq!(violation(&view).as_deref(), Some("c_name"));
 
     let g = Graph::default();
@@ -129,8 +130,8 @@ fn label_adds_property_sets_and_relationships_are_checked() {
     let rome = view
         .create_node(vec!["City".into()], props(&[("name", text("Rome"))]))
         .unwrap();
-    view.set_property_node(rome, "name", text("Paris"));
-    view.set_property_node(rome, "name", text("Rome"));
+    view.set_property_node(rome, "name", text("Paris")).unwrap();
+    view.set_property_node(rome, "name", text("Rome")).unwrap();
     assert_eq!(violation(&view).as_deref(), Some("c_name"));
 
     let g = Graph::default();
@@ -270,18 +271,22 @@ fn a_grouped_change_is_judged_after_its_last_write() {
     view.create_node(vec!["L".into()], tuple("v3", "v2"))
         .unwrap();
     view.with_grouped_writes(EntityId::Node(node), || {
-        view.set_property_node(node, "k1", text("v3"));
-        view.set_property_node(node, "k2", text("v4"));
-    });
+        view.set_property_node(node, "k1", text("v3"))?;
+        view.set_property_node(node, "k2", text("v4"))?;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         violation(&view),
         None,
         "the intermediate (v3, v2) is not judged"
     );
     view.with_grouped_writes(EntityId::Node(node), || {
-        view.set_property_node(node, "k2", text("v2"));
-        view.set_property_node(node, "k2", text("v2"));
-    });
+        view.set_property_node(node, "k2", text("v2"))?;
+        view.set_property_node(node, "k2", text("v2"))?;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         violation(&view).as_deref(),
         Some("l_k"),
@@ -297,8 +302,8 @@ fn a_grouped_change_is_judged_after_its_last_write() {
         .unwrap();
     view.create_node(vec!["L".into()], tuple("v3", "v2"))
         .unwrap();
-    view.set_property_node(node, "k1", text("v3"));
-    view.set_property_node(node, "k2", text("v4"));
+    view.set_property_node(node, "k1", text("v3")).unwrap();
+    view.set_property_node(node, "k2", text("v4")).unwrap();
     assert_eq!(
         violation(&view).as_deref(),
         Some("l_k"),

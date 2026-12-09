@@ -33,8 +33,11 @@ pub(crate) enum Classification<T> {
 
 /// Snapshot manifest `format_version` facts — codec-neutral (every codec
 /// that writes a `manifest.json` gates on them). Compiled unconditionally:
-/// the Vortex codec's storage half always writes and reads a manifest
-/// (ADR-0665), with or without the Parquet codec (ADR-0105).
+/// the JSON codec always writes and reads a manifest, with or without the
+/// Parquet codec (ADR-0105). The registry's readers are the Parquet loader
+/// and the rkyv codec's experimental machinery, so a build with neither
+/// (the JSON/markdown-only codec set) carries it without a caller.
+#[cfg_attr(not(any(parquet_codec, rkyv_codec)), allow(dead_code))]
 pub(crate) mod manifest {
     use super::Classification;
 

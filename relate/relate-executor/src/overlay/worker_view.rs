@@ -7,14 +7,13 @@
 //! thread-safe fields into [`SharedReadView`], which workers materialize into
 //! independent stack-local [`ExecGraph`] views.
 
-use std::cell::{Cell, OnceCell};
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
 
 use relate_core::{CancelToken, TransactionClock};
 
 use crate::csv::CsvReader;
 use crate::exec::kernels::construct_memo::ConstructMemos;
-use crate::graph::{Graph, PropStore, SchemaSnapshot};
+use crate::graph::{Graph, SchemaSnapshot};
 
 use super::budget::{ExpressionBudgetCounter, MemoLive, NestedEvalCounter};
 use super::spelled::SpelledNames;
@@ -33,7 +32,6 @@ pub(crate) struct SharedReadView<'a> {
     memo_live: MemoLive,
     ontology_document: Option<&'a str>,
     transaction_clock: Option<TransactionClock>,
-    serving_store: Option<Arc<dyn PropStore>>,
 }
 
 const _: () = {
@@ -48,8 +46,7 @@ impl<'a> SharedReadView<'a> {
     /// Materialize a stack-local [`ExecGraph`] for one worker thread with
     /// fresh `!Sync` per-worker counters and the pre-resolved property store.
     pub(crate) fn materialize(&self) -> ExecGraph<'a> {
-        let serving_store = OnceCell::new();
-        let _ = serving_store.set(self.serving_store.clone());
+        let promoted_memo = std::rc::Rc::new(RefCell::new(crate::graph::PointMemo::default()));
         ExecGraph {
             base: self.base,
             schema: self.schema,
@@ -67,7 +64,8 @@ impl<'a> SharedReadView<'a> {
             csv: CsvReader::new(self.base.csv_policy()),
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
-            serving_store,
+            promoted_memo: std::rc::Rc::clone(&promoted_memo),
+            _memo_charge: crate::graph::MemoCharge::new(self.base, promoted_memo),
         }
     }
 }
@@ -83,7 +81,6 @@ impl<'a> ExecGraph<'a> {
         if !self.has_no_pending_writes() {
             return None;
         }
-        let serving_store = self.resolved_store().cloned();
         Some(SharedReadView {
             base: self.base,
             schema: self.schema,
@@ -93,7 +90,6 @@ impl<'a> ExecGraph<'a> {
             memo_live: self.memo_live.clone(),
             ontology_document: self.ontology_document,
             transaction_clock: self.transaction_clock,
-            serving_store,
         })
     }
 

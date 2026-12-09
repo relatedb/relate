@@ -1,9 +1,9 @@
 //! One label's build: a chunked scan of its live nodes into per-key
 //! accumulators, then a publish under the budget.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use relate_core::Value;
+use relate_core::{NodeId, Result, Value};
 use relate_planner::KeyStats;
 
 use super::accum::Accum;
@@ -88,15 +88,46 @@ impl Graph {
     /// abandons the scan and returns the label to the pump's queue. The
     /// star bucket is never scanned: writes do not count against it, so it
     /// could never turn stale (a consult for it answers `None`). Whether the
-    /// scan ran to its publication.
+    /// scan ran to its publication; a tier decode failure is the typed
+    /// storage error it is (ADR-0734 point 8) — after the drop the compact
+    /// copy no longer holds the promoted keys, so a swallowed failure would
+    /// publish under-counted statistics.
     pub(super) fn build_key_stats_for(
         &self,
         label: u32,
         mut keep_going: impl FnMut() -> bool,
-    ) -> bool {
+    ) -> Result<bool> {
         debug_assert_ne!(label, self.indexes.star_label_id, "the star is unsupported");
         let ids = self.pair_candidate_ids(label);
         let mut scan = LabelScan::new();
+        // The tier's promoted columns are the values a store-on restore keeps
+        // out of the compact records (ADR-0734 point 8): they are read row
+        // group by row group here, and the compact walk below skips a
+        // promoted key for a row the tier answered, so no value is observed
+        // twice. Each part's carried keys are remembered from the first group
+        // that visits it.
+        let mut part_keys: HashMap<usize, HashSet<u32>> = HashMap::new();
+        let mut covered_parts: HashMap<NodeId, usize> = HashMap::new();
+        let candidates: HashSet<NodeId> = ids.iter().copied().collect();
+        if self.has_column_source() {
+            let keys = self.promoted_key_ids();
+            self.stream_covered_rows(Some(&candidates), Some(label), &keys, |group, row, id| {
+                group.for_each(row, |key, value| {
+                    if let Some(kid) = self.interner.get_id(key) {
+                        scan.observe(kid, value);
+                    }
+                });
+                let part = group.part();
+                part_keys.entry(part).or_insert_with(|| {
+                    group
+                        .keys()
+                        .filter_map(|key| self.interner.get_id(key))
+                        .collect()
+                });
+                covered_parts.insert(id, part);
+                true
+            })?;
+        }
         for chunk in ids.chunks(CHUNK_NODES) {
             for &id in chunk {
                 let Some(chain) = self.nodes.get(&id) else {
@@ -110,17 +141,24 @@ impl Graph {
                     continue;
                 }
                 scan.rows += 1;
+                // Skip a promoted key only for a row the stream answered: an
+                // unanswered row leaves the compact copies to the walk rather
+                // than dropping them.
+                let streamed = covered_parts.get(&id).and_then(|part| part_keys.get(part));
                 for (key, value) in live.props.iter() {
+                    if streamed.is_some_and(|kids| kids.contains(&key)) {
+                        continue;
+                    }
                     scan.observe(key, value);
                 }
             }
             if !keep_going() {
                 self.indexes.key_stats.unclaim(label);
-                return false;
+                return Ok(false);
             }
         }
         self.publish_key_stats(label, scan);
-        true
+        Ok(true)
     }
 
     /// Finish the accumulators and publish them under the budget. A label

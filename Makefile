@@ -758,6 +758,13 @@ test-build-xcframework:
 test-load-perf-scripts:
 	sh $(CURDIR)/scripts/tests/test_load_perf.sh
 
+## test-vortex-ab-scripts: The vortex-ab A/B harness's parse suite — GNU
+##   and BSD time(1) shapes and both load sources behind stubs, the point
+##   probe p50 pickup and the band verdicts, plus the failure rules; a real
+##   2M-node A/B is the dispatch lane's job, not a test's
+test-vortex-ab-scripts:
+	sh $(CURDIR)/scripts/tests/test_vortex_ab.sh
+
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-sign-repo-metadata \
@@ -768,7 +775,8 @@ test-scripts: test-compare-loadtest test-install-sh test-sign-repo-metadata \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
-	test-load-perf-scripts test-pr-classify test-pr-review-map
+	test-load-perf-scripts test-vortex-ab-scripts test-pr-classify \
+	test-pr-review-map
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 

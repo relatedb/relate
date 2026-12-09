@@ -29,7 +29,7 @@ fn collect_overlay(
         // `view.is_deleted_node` must never panic with BorrowMutError/BorrowError.
         for &id in chunk {
             assert!(!view.is_deleted_node(id));
-            assert!(view.node(id).is_some());
+            assert!(view.node(id).unwrap().is_some());
         }
         out.extend_from_slice(chunk);
         Ok(ControlFlow::Continue(()))
@@ -93,19 +93,19 @@ fn overlay_uncommitted_mutations_match_all_node_ids_and_nodes_with_label() {
     let created_and_deleted = view
         .create_node(vec!["Keep".into()], BTreeMap::new())
         .unwrap();
-    view.delete_node(created_and_deleted, false);
+    view.delete_node(created_and_deleted, false).unwrap();
     // Uncommitted DELETE of committed node 1
-    view.delete_node(1, false);
+    view.delete_node(1, false).unwrap();
     // Uncommitted REMOVE label :Keep from committed node 2
-    view.remove_labels(2, &["Keep".into()]);
+    view.remove_labels(2, &["Keep".into()]).unwrap();
     // Uncommitted SET label :Keep on committed node 3
-    view.add_labels(3, &["Keep".into()]);
+    view.add_labels(3, &["Keep".into()]).unwrap();
 
     // Unfiltered full-store chunk scan matches all_node_ids().
     let mut streamed_all = Vec::new();
     view.for_each_node_chunk(2, |chunk| {
         for &id in chunk {
-            assert!(view.node(id).is_some());
+            assert!(view.node(id).unwrap().is_some());
         }
         streamed_all.extend_from_slice(chunk);
         Ok(ControlFlow::Continue(()))

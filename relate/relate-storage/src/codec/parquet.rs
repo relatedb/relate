@@ -15,6 +15,8 @@ fn invalid(what: &str) -> Error {
     Error::storage(format!("invalid or out-of-bounds {what}"))
 }
 pub(crate) use envelope::{preflight, VfsChunkReader};
+#[cfg(feature = "vortex-store")]
+pub(crate) use load::column_import::load_node_part;
 pub(crate) use load::{load_nodes, load_rels, Loader, Origin};
 use load::{Decoded, RowLoader};
 use rules::{IdWindow, ShardRules};
@@ -293,20 +295,23 @@ pub(crate) fn part_columns(
     ids: &[i64],
     carried: &[(String, ColumnType)],
     hint: Option<Range<i64>>,
-) -> Vec<(String, ColumnType)> {
+) -> Result<Vec<(String, ColumnType)>> {
     // ADR-0802: a graph that already holds the statistics of the file's id
     // range answers them, and the rows are not decoded for the schema. The
     // caller passes a range only when `ids` is every row of it.
     let stats = hint.and_then(|range| graph.promoted_column_stats(kind.entity(), range));
-    let derived = stats
-        .map(wide::columns_from_graph_stats)
-        .unwrap_or_else(|| {
-            wide::derive_columns(ids, |id| match kind {
-                Kind::Node => graph.node_at(id, ts).map(|n| n.properties),
-                Kind::Rel => graph.rel_at(id, ts).map(|r| r.properties),
-            })
-        });
-    wide::merge_columns(carried, derived)
+    let derived = match stats {
+        Some(stats) => wide::columns_from_graph_stats(stats),
+        None => match kind {
+            Kind::Node => {
+                wide::derive_columns(ids, |id| Ok(graph.node_at(id, ts)?.map(|n| n.properties)))?
+            }
+            Kind::Rel => {
+                wide::derive_columns(ids, |id| Ok(graph.rel_at(id, ts).map(|r| r.properties)))?
+            }
+        },
+    };
+    Ok(wide::merge_columns(carried, derived))
 }
 
 #[cfg(test)]

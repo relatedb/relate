@@ -291,6 +291,217 @@ fn row_labels(
     Ok(row_labels)
 }
 
+/// The store-on node load (ADR-0734 points 2 and 8): decode one
+/// parquet-wide node part, fill the compact records with its residual keys,
+/// and hand the part's promoted columns — the `id` column plus one column
+/// per promoted key — to the engine's column-batch hook as Arrow batches. A
+/// store without a parquet-wide checkpoint never reaches here: only
+/// `Origin::Part` comes here, and the loader only on the column-import
+/// opt-in.
+///
+/// The part decodes on the load pool: its parquet row groups are cut one
+/// span each and `workers` consecutive spans decode concurrently per wave
+/// ([`NodePartBatches`]), the same [`current_load_threads`] parallelism the
+/// ordinary node load runs. A wave's batches reach the hook in file order,
+/// so the engine seals the same row-group table at every worker count, and
+/// the loader retains one wave — never the part. Every rule the concurrent
+/// path keeps still holds: the shard schema, the ids ascending across
+/// batches and spans and inside the part range, and the ADR-0086 row and
+/// decoded envelopes, charged by one [`Decoded`].
+///
+/// [`current_load_threads`]: relate_core::current_load_threads
+#[cfg(feature = "vortex-store")]
+pub(crate) mod column_import {
+    use super::*;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReader;
+    use std::collections::VecDeque;
+
+    use super::super::rules::ascending;
+
+    pub(crate) fn load_node_part(
+        graph: &dyn relate_engine_api::GraphImport,
+        bytes: Vec<u8>,
+        origin: Origin,
+    ) -> Result<()> {
+        let file = Bytes::from(bytes);
+        let builder = preflight(file.clone())?;
+        let admission = LoadAdmission::open(&origin, &builder, Kind::Node)?;
+        // Only a parquet-wide part carries promoted columns to import; a
+        // pre-shard monolith keeps the graph-built store (ADR-0734 point 2),
+        // and the caller never routes one here.
+        if matches!(admission, LoadAdmission::Monolith { .. }) {
+            return Err(Error::storage(
+                "column import takes parquet-wide parts, not a monolith",
+            ));
+        }
+        let decoded = Decoded::new();
+        // One span per parquet row group: a wave of `workers` consecutive groups
+        // decodes on the pool, so the retained batches stay bounded by the wave
+        // whatever the part's size.
+        let spans = SpanReaders::open(
+            file,
+            builder.metadata(),
+            admission.span_plan(builder.metadata().num_row_groups()),
+        )?;
+        let mut batches = NodePartBatches {
+            spans,
+            workers: relate_core::current_load_threads().get(),
+            next_span: 0,
+            last_id: None,
+            ready: VecDeque::new(),
+            in_flight: None,
+            admission: &admission,
+            graph,
+            decoded: &decoded,
+        }
+        .peekable();
+        // A part with no rows hands the hook nothing; one with rows streams its
+        // batches in file order as the pool decodes them.
+        if batches.peek().is_none() {
+            return Ok(());
+        }
+        graph.import_node_part(&mut batches)
+    }
+
+    /// One parquet-wide node part's promoted-column batches, pulled by the
+    /// engine's hook: every pull that finds the buffer empty decodes the next
+    /// wave — up to `workers` consecutive parquet row groups on the load pool —
+    /// installing each decoded batch's rows in the compact records (the double
+    /// write) and buffering its projection to the hook's shape. The wave's
+    /// results come back in span order, so the hook always receives the part's
+    /// batches in file order. A batch's transient lease is held until the next
+    /// pull, so the bytes the hook retains are charged and the loader itself
+    /// holds one wave, never the part.
+    struct NodePartBatches<'a> {
+        spans: SpanReaders,
+        workers: usize,
+        next_span: usize,
+        /// The last id of the spans decoded so far, checked across the wave
+        /// boundary as [`span::load`] checks across its spans.
+        last_id: Option<i64>,
+        ready: VecDeque<(RecordBatch, relate_core::TransientLease)>,
+        in_flight: Option<relate_core::TransientLease>,
+        admission: &'a LoadAdmission,
+        graph: &'a dyn relate_engine_api::GraphImport,
+        decoded: &'a Decoded,
+    }
+
+    impl Iterator for NodePartBatches<'_> {
+        type Item = Result<RecordBatch>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            // The hook has converted and dropped the previous batch by the time
+            // it pulls the next one, so that batch's lease ends here.
+            self.in_flight = None;
+            while self.ready.is_empty() {
+                if self.next_span >= self.spans.span_count() {
+                    return None;
+                }
+                if let Err(error) = self.fill_wave() {
+                    return Some(Err(error));
+                }
+            }
+            let (batch, lease) = self.ready.pop_front().expect("ready is non-empty");
+            self.in_flight = Some(lease);
+            Some(Ok(batch))
+        }
+    }
+
+    impl NodePartBatches<'_> {
+        /// Decode the next wave of `workers` consecutive spans on the load pool
+        /// and buffer their batches in span order, folding each span's id bounds
+        /// into the part's ascending check.
+        fn fill_wave(&mut self) -> Result<()> {
+            let end = (self.next_span + self.workers).min(self.spans.span_count());
+            let mut tasks = Vec::with_capacity(end - self.next_span);
+            for span in self.next_span..end {
+                let reader = self.spans.reader(span)?;
+                let (admission, decoded, graph) = (self.admission, self.decoded, self.graph);
+                tasks.push(move || node_part_span(reader, admission, decoded, graph));
+            }
+            self.next_span = end;
+            for result in relate_core::run_load_tasks(tasks) {
+                let (bounds, batches) = result?;
+                if let Some((first, last)) = bounds {
+                    ascending(self.last_id, first)?;
+                    self.last_id = Some(last);
+                }
+                self.ready.extend(batches);
+            }
+            Ok(())
+        }
+    }
+
+    /// One span's decoded promoted batches, each with the transient lease that
+    /// keeps its bytes charged until the hook consumes it.
+    type SpanBatches = Vec<(RecordBatch, relate_core::TransientLease)>;
+
+    /// The first and last id one span decoded, in file order.
+    type SpanIdBounds = Option<(i64, i64)>;
+
+    /// Decode one span of a parquet-wide node part: install each batch's residual
+    /// rows in the compact records, hand the promoted columns back as the hook's
+    /// projection, and return the span's first and last id for the part's
+    /// cross-span order check.
+    fn node_part_span(
+        reader: ParquetRecordBatchReader,
+        admission: &LoadAdmission,
+        decoded: &Decoded,
+        graph: &dyn relate_engine_api::GraphImport,
+    ) -> Result<(SpanIdBounds, SpanBatches)> {
+        let mut ids_source = admission.id_source();
+        let mut bounds: Option<(i64, i64)> = None;
+        let mut batches = Vec::new();
+        for batch in reader {
+            let batch = batch.map_err(|e| Error::storage(e.to_string()))?;
+            let lease = relate_core::record_transient_lease(batch.get_array_memory_size() as u64);
+            decoded.batch(batch.num_rows())?;
+            let ids = ids_source.ids(&batch)?;
+            if let (Some(first), Some(last)) = (ids.values().first(), ids.values().last()) {
+                bounds = Some(match bounds {
+                    Some((first_seen, _)) => (first_seen, *last),
+                    None => (*first, *last),
+                });
+            }
+            // ADR-0734 point 8: a part's promoted columns belong to the column
+            // source alone; the compact records receive the residual keys.
+            wide_node_rows_impl(graph, admission, &batch, &ids, decoded, true)?;
+            batches.push((promoted_batch(&batch, admission.columns())?, lease));
+        }
+        Ok((bounds, batches))
+    }
+
+    /// Project one decoded node batch to the store's column-batch shape (ADR-0734
+    /// point 2): the `id` column first, then one nullable column per promoted key,
+    /// renamed from its `p_<key>` shard column to the bare key the store answers
+    /// by. Labels and the residual text stay out — they live in the compact
+    /// records (ADR-0734 point 7). A promoted key named `id` cannot become a
+    /// store column (the store's own id column owns that name), so it stays in the
+    /// compact records alone.
+    fn promoted_batch(
+        batch: &RecordBatch,
+        columns: &[(String, ColumnType)],
+    ) -> Result<RecordBatch> {
+        use arrow::datatypes::{Field, Schema};
+        use std::sync::Arc;
+        let head = wide::reserved_width(Kind::Node);
+        let mut fields = vec![batch.schema().field(0).clone()];
+        let mut arrays = vec![batch.column(0).clone()];
+        for (j, (key, ty)) in columns.iter().enumerate() {
+            // A vector column has no store-side promoted kind: it stays in the
+            // compact records, so the store batch leaves it out exactly where
+            // `wide_node_rows_impl` keeps it.
+            if key == "id" || !ty.store_promotable() {
+                continue;
+            }
+            let field = batch.schema().field(head + j).clone();
+            fields.push(Field::new(key, field.data_type().clone(), true));
+            arrays.push(batch.column(head + j).clone());
+        }
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
+            .map_err(|e| Error::storage(e.to_string()))
+    }
+}
 /// One node batch (ADR-0534): the reserved head, one typed column per
 /// promoted key, and the residual tagged-JSON tail — a monolith the same
 /// walk with no columns. The kind's labels feed the shared row tail;
@@ -303,8 +514,37 @@ pub(super) fn wide_node_rows(
     ids: &Int64Array,
     decoded: &Decoded,
 ) -> Result<()> {
+    wide_node_rows_impl(graph, admission, batch, ids, decoded, false)
+}
+
+/// [`wide_node_rows`] with ADR-0734 point 8's promotion policy: `drop_promoted`
+/// leaves every promoted key to the column source (the store-on loader), so
+/// the compact record keeps only the residual keys; a monolith keeps the
+/// double write. A promoted key named `id` never becomes a store column (the
+/// store's own id column owns that name), so the compact record keeps it.
+fn wide_node_rows_impl(
+    graph: &dyn relate_engine_api::GraphImport,
+    admission: &LoadAdmission,
+    batch: &RecordBatch,
+    ids: &Int64Array,
+    decoded: &Decoded,
+    drop_promoted: bool,
+) -> Result<()> {
     let columns = admission.columns();
     let head = wide::reserved_width(Kind::Node);
+    // ADR-0734 point 8: a part's promoted keys are the column source's, not
+    // the compact record's — the row map is built without them, so no
+    // dropped cell is ever inserted. The set is the projection's: every
+    // promoted key but `id`, whose name the store's own id column owns.
+    let dropped: Vec<&str> = if drop_promoted {
+        columns
+            .iter()
+            .filter(|(key, ty)| *key != "id" && ty.store_promotable())
+            .map(|(key, _)| key.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
     if batch.num_columns() != head + columns.len() + 1 {
         return Err(Error::storage("node shard: wide column layout"));
     }
@@ -331,7 +571,7 @@ pub(super) fn wide_node_rows(
             values: &values,
             props: &props,
         };
-        let (properties, row_bytes) = row.properties(Kind::Node, decoded, row_bytes)?;
+        let (properties, row_bytes) = row.properties(Kind::Node, decoded, row_bytes, &dropped)?;
         let node = Node {
             id: ids.value(i),
             labels: std::sync::Arc::new(row_labels),
@@ -409,7 +649,7 @@ fn wide_rel_rows(
         };
         // The bulk installer checks the id and both endpoints, so the
         // decode does not re-validate them.
-        let (properties, row_bytes) = row.properties(Kind::Rel, decoded, row_bytes)?;
+        let (properties, row_bytes) = row.properties(Kind::Rel, decoded, row_bytes, &[])?;
         let rel = Relationship {
             id: ids.value(i),
             start: starts.value(i),
@@ -439,12 +679,15 @@ impl RowColumns<'_> {
     /// bytes the legacy column counted inside its text — and the residual
     /// text, the decoded-row check, and the residual decode with the
     /// column overlay, returning the row's properties and its decoded
-    /// bytes. The row id is checked by the bulk installer, not here.
+    /// bytes. `dropped` names the promoted keys whose cells the column
+    /// source answers, so the overlay never inserts them (ADR-0734 point
+    /// 8). The row id is checked by the bulk installer, not here.
     fn properties(
         &self,
         kind: Kind,
         decoded: &Decoded,
         mut row_bytes: u64,
+        dropped: &[&str],
     ) -> Result<(BTreeMap<String, Value>, u64)> {
         let phrases = kind.phrases();
         for ((key, _), value) in self.columns.iter().zip(self.values) {
@@ -460,7 +703,7 @@ impl RowColumns<'_> {
         }
         decoded.row(row_bytes)?;
         let mut properties = self.props.decode(self.i)?;
-        wide::overlay_values(self.values, &mut properties, self.columns, self.i)?;
+        wide::overlay_values(self.values, &mut properties, self.columns, self.i, dropped)?;
         Ok((properties, row_bytes))
     }
 }

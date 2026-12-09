@@ -201,13 +201,13 @@ fn map_candidate<T>(
     id: i64,
     node: impl FnOnce(Node) -> T,
     rel: impl FnOnce(Relationship) -> T,
-) -> T {
+) -> Result<T> {
     let candidate = if kind.is_relationship() {
         graph.rel(id).map(rel)
     } else {
-        graph.node(id).map(node)
+        graph.node(id)?.map(node)
     };
-    expect_enumerated_candidate(candidate, id)
+    Ok(expect_enumerated_candidate(candidate, id))
 }
 
 /// Materialize one scored survivor (stellar round 2, std-6): the id was
@@ -216,7 +216,11 @@ fn map_candidate<T>(
 /// shared scan contract's kind-dispatching composite (stellar round 3,
 /// std-6): both SEARCH paths (vector, fulltext) read it from here, not
 /// from the vector feature module.
-pub(crate) fn materialize_candidate(graph: &ExecGraph<'_>, kind: EntityKind, id: i64) -> Value {
+pub(crate) fn materialize_candidate(
+    graph: &ExecGraph<'_>,
+    kind: EntityKind,
+    id: i64,
+) -> Result<Value> {
     map_candidate(graph, kind, id, Value::from_node, Value::from_relationship)
 }
 
@@ -228,7 +232,7 @@ pub(crate) fn candidate_properties(
     graph: &ExecGraph<'_>,
     kind: EntityKind,
     id: i64,
-) -> Arc<PropertyMap> {
+) -> Result<Arc<PropertyMap>> {
     map_candidate(
         graph,
         kind,
@@ -248,10 +252,10 @@ pub(crate) fn ranked_candidates(
     graph: &ExecGraph<'_>,
     kind: EntityKind,
     ranked: impl IntoIterator<Item = (i64, f64)>,
-) -> Vec<(Value, f64)> {
+) -> Result<Vec<(Value, f64)>> {
     ranked
         .into_iter()
-        .map(|(id, score)| (materialize_candidate(graph, kind, id), score))
+        .map(|(id, score)| Ok((materialize_candidate(graph, kind, id)?, score)))
         .collect()
 }
 
@@ -268,12 +272,16 @@ pub(crate) fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
 /// for a genuinely absent key: a node the enumeration named that has
 /// vanished from the read snapshot is an invariant violation, as
 /// [`index_population`]'s record read treats it.
-pub(crate) fn enumerated_node_prop(graph: &ExecGraph<'_>, id: NodeId, key: &str) -> Option<Value> {
-    let value = graph.node_prop(id, key);
+pub(crate) fn enumerated_node_prop(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    key: &str,
+) -> Result<Option<Value>> {
+    let value = graph.node_prop(id, key)?;
     if value.is_none() {
         expect_enumerated_node(graph, id);
     }
-    value
+    Ok(value)
 }
 
 /// The node arm's enumeration alone — the exact per-label ids, sorted and
@@ -313,9 +321,9 @@ pub(crate) fn node_population_ids(graph: &ExecGraph<'_>, detail: &IndexDetailSpe
 pub(crate) fn index_population(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
-) -> Vec<(i64, Arc<PropertyMap>)> {
+) -> Result<Vec<(i64, Arc<PropertyMap>)>> {
     if detail.relationship {
-        graph
+        Ok(graph
             .all_rel_ids()
             .into_iter()
             .filter_map(|id| {
@@ -326,13 +334,13 @@ pub(crate) fn index_population(
                 let rel = expect_enumerated_candidate(graph.rel(id), id);
                 Some((id, Arc::clone(&rel.properties)))
             })
-            .collect()
+            .collect())
     } else {
         node_population_ids(graph, detail)
             .into_iter()
-            .map(|id| {
-                let node = expect_enumerated_candidate(graph.node(id), id);
-                (id, Arc::clone(&node.properties))
+            .map(|id| -> Result<_> {
+                let node = expect_enumerated_candidate(graph.node(id)?, id);
+                Ok((id, Arc::clone(&node.properties)))
             })
             .collect()
     }
@@ -561,7 +569,7 @@ pub(crate) fn node_ok(
         }
     }
     let want = pattern_match_props(graph, row, np.properties.as_ref(), &np.prop_keys, params)?;
-    Ok(props_all_match(&want, |key| view.prop(graph, id, key)))
+    props_all_match(&want, |key| view.prop(graph, id, key))
 }
 
 /// The part of [`node_ok`] that is decidable before a stop's own bindings
@@ -662,9 +670,9 @@ impl<'a> ReadView<'a> {
 
     /// One property read: the tombstone's own map, or the store's
     /// plan-resolved read.
-    fn prop(&self, graph: &ExecGraph<'_>, id: NodeId, key: &NamedToken) -> Option<Value> {
+    fn prop(&self, graph: &ExecGraph<'_>, id: NodeId, key: &NamedToken) -> Result<Option<Value>> {
         match self {
-            Self::Tombstone(node) => key.0.with_str(|text| node.properties.get(text).cloned()),
+            Self::Tombstone(node) => Ok(key.0.with_str(|text| node.properties.get(text).cloned())),
             Self::Store => graph.node_prop_resolved(id, key),
         }
     }

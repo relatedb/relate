@@ -43,7 +43,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use relate_core::Value;
+use relate_core::{Result, Value};
 
 use super::{CoreMap, Graph};
 
@@ -393,17 +393,17 @@ impl Graph {
         &self,
         max_labels: usize,
         keep_going: impl Fn() -> bool,
-    ) -> usize {
+    ) -> Result<usize> {
         let mut built = 0;
         while built < max_labels && keep_going() {
             let Some(label) = self.indexes.key_stats.claim_requested() else {
                 break;
             };
-            if self.build_key_stats_for(label, &keep_going) {
+            if self.build_key_stats_for(label, &keep_going)? {
                 built += 1;
             }
         }
-        built
+        Ok(built)
     }
 
     /// One node write against each of `labels`: the staleness count.

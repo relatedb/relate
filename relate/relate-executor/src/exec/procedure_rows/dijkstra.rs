@@ -210,7 +210,7 @@ pub(super) fn dijkstra_rows(
     let default_weight = parse_optional_default_weight(args.get("defaultWeight"))?;
 
     if start_id == end_id {
-        let Some(node) = graph.node(start_id) else {
+        let Some(node) = graph.node(start_id)? else {
             return Ok(Vec::new());
         };
         let path = Value::from_path(Path {
@@ -319,7 +319,7 @@ pub(super) fn dijkstra_rows(
 
     let mut nodes = Vec::with_capacity(node_ids.len());
     for nid in node_ids {
-        let Some(node) = graph.node(nid) else {
+        let Some(node) = graph.node(nid)? else {
             return Err(Error::internal(
                 "apoc.algo.dijkstra: reached node missing from graph snapshot",
             ));

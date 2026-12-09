@@ -107,6 +107,9 @@ pub(crate) mod match_clause;
 pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
 mod match_stage_cache;
+// ADR-0734 point 3 ("Aggregate"): the columnar fold over a column source's
+// decoded row groups, for the scan-shaped single node.
+pub(crate) mod columnar_agg;
 pub(crate) mod morsel_agg;
 mod morsel_agg_parallel;
 #[cfg(test)]
@@ -536,8 +539,8 @@ struct StatementEntry<'q> {
 /// principal and the batch-commit sink — and the clock is the graph's own
 /// ([`ExecGraph::transaction_clock`], `None` on a read view, its transaction
 /// clock on a write view), never a parameter beside the same fact.
-fn begin_statement_entry<'q>(
-    graph: &ExecGraph<'_>,
+fn begin_statement_entry<'q, 'g>(
+    graph: &ExecGraph<'g>,
     request: &'q ExecRequest<'q>,
 ) -> Result<StatementEntry<'q>> {
     let root = graph.begin_statement(request.plan);

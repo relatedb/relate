@@ -893,7 +893,7 @@ fn or_union_with_row_bound_variables_uses_index_seek() {
     // 3. Property accesses on an outer-bound node: `n.id = a.ref1 OR n.id = a.ref2`.
     let anchor_ids = candidates(&g, &pattern("a", &["Anchor"], None));
     assert_eq!(anchor_ids.len(), 1);
-    let anchor_node = eg.node_value(anchor_ids[0]);
+    let anchor_node = eg.node_value(anchor_ids[0]).unwrap();
     let mut prop_row = Row::new();
     prop_row.insert("a".into(), anchor_node);
     let or_props = Expr::Binary {

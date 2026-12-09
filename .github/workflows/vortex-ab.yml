@@ -1,0 +1,128 @@
+name: Vortex A/B
+
+# ADR-0734 point 8's store-on versus store-off parity A/B as a dispatch-only
+# lane: `scripts/vortex-ab.sh` builds the release CLI with the vortex-store
+# and parquet features, opens one parquet-wide checkpoint three times per arm,
+# and reports peak RSS, open time and the whole-node and point-read p50 of
+# each arm — the measurements ADR-0734 point 9's preview gate is read from.
+#
+# Reporting only, the sqlite-gate rule: an ADR-0245 band breach is a table
+# row, never a red job; only a run the script cannot read back fails it. Not
+# on the PR path — the numbers are host-class properties, so a dispatch on a
+# quiet runner is the measurement, and the JSON lands as an artifact + a job
+# summary beside it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# CI is not a user session: the CLI's anonymous usage metrics (ADR-0079) are
+# opted out on every relate spawn the lane can reach. Workflow-level — the
+# ADR-0255 single-source placement.
+env:
+  DO_NOT_TRACK: "1"
+
+concurrency:
+  group: vortex-ab
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Vortex store A/B (ADR-0734 point 8)
+    # The 4-core runner class (the loadtest lanes' label): a timing
+    # measurement wants the quieter host, and the A/B's 2M-node generation
+    # and release build are compile-bound.
+    runs-on: linux-4-core-x86
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The canonical Rust preamble (sccache, pinned toolchain, mold,
+      # rust-cache) — setup-rust-ci, not a hand-copied block.
+      - uses: ./.github/actions/setup-rust-ci
+
+      - name: Build the release CLI (vortex-store, parquet)
+        run: cargo build --release -p relate-cli --features vortex-store,parquet
+
+      - name: Run the A/B (3 runs per arm)
+        # pipefail: the script's exit status is the lane's — tee must not
+        # mask a run the script could not read back.
+        run: |
+          set -o pipefail
+          mkdir -p target
+          scripts/vortex-ab.sh | tee target/vortex-ab.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vortex-ab-report
+          path: target/vortex-ab.json
+          if-no-files-found: warn
+
+      - name: Job summary — the numbers
+        if: always()
+        run: |
+          python3 - target/vortex-ab.json <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import sys
+
+          try:
+              with open(sys.argv[1]) as handle:
+                  ab = json.load(handle)
+          except (OSError, ValueError):
+              print("## Vortex A/B")
+              print()
+              print("_No report — see the job log._")
+              raise SystemExit(0)
+
+          # The report's shape is fixed by scripts/vortex-ab.sh; a missing key
+          # is a drifted shape, never a silent blank row.
+          try:
+              rows = [
+                  ("peak RSS", "MB", ab["rss_off_mb"], ab["rss_on_mb"],
+                   ab["rss_band_mb"], ab["rss_verdict"]),
+                  ("whole-node p50", "ms", ab["whole_node_p50_off_ms"],
+                   ab["whole_node_p50_on_ms"], ab["whole_node_band_ms"],
+                   ab["whole_node_verdict"]),
+                  ("point-read p50", "ms", ab["point_read_p50_off_ms"],
+                   ab["point_read_p50_on_ms"], ab["point_read_band_ms"],
+                   ab["point_read_verdict"]),
+              ]
+              open_times = (ab["open_off_s"], ab["open_on_s"], ab["open_delta_pct"])
+              loads = ab["loads"]
+          except KeyError as missing:
+              raise SystemExit(f"vortex-ab summary: report missing {missing}")
+
+          print("## Vortex A/B — ADR-0734 point 8")
+          print()
+          print("One parquet-wide checkpoint, 3 opens per arm, release CLI from this ref.")
+          print()
+          print("| measurement | store off | store on | ADR-0245 band | verdict |")
+          print("| --- | --- | --- | --- | --- |")
+          for name, unit, off, on, band, verdict in rows:
+              print(f"| {name} | {off} {unit} | {on} {unit} | {band} {unit} "
+                    f"| {verdict} |")
+          print()
+          print(f"Open time: {open_times[0]} s off, {open_times[1]} s on "
+                f"({open_times[2]}%).")
+          print()
+          print("| run | arm | load average (1/5/15 min) before the run |")
+          print("| --- | --- | --- |")
+          for load in loads:
+              print(f"| {load['run']} | {load['mode']} | {' / '.join(map(str, load['loadavg']))} |")
+          print()
+          print("- **Reporting only.** No band breach fails this job; only a run "
+                "the script cannot read back does.")
+          print("- **Band = ADR-0245's**, the store-off arm as the reference: "
+                "latency within max(1.5x off, off + 0.5 ms), memory within 1.15x off.")
+          print("- **Both arms, one host, one invocation.** Compare rows within a "
+                "dispatch; absolute numbers are host-class properties.")
+          PY
+
+      - name: Disk headroom (telemetry)
+        if: always() && runner.os == 'Linux'
+        run: scripts/report-disk.sh

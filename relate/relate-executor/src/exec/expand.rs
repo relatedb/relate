@@ -421,7 +421,7 @@ pub(crate) fn match_node(
         }
         if idx >= path.rels.len() {
             if path.binds_path_value() {
-                bind_named_path(graph, path, &mut row2, complete_rung);
+                bind_named_path(graph, path, &mut row2, complete_rung)?;
             } else if path.length_variable.is_some() {
                 bind_path_length(&mut row2, path, complete_rung, path_len);
             }

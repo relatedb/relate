@@ -415,5 +415,5 @@ fn label_or_sees_uncommitted_write_overlay_mutations_with_walker_parity() {
         let baseline = crate::exec::kernels::with_kernels_disabled(|| exec_cypher(&g, q).rows);
         assert_eq!(fast, baseline, "uncommitted overlay parity failed for: {q}");
     }
-    g.abort_write();
+    g.abort_write().unwrap();
 }

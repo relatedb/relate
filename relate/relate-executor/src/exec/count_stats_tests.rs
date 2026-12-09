@@ -225,6 +225,7 @@ fn count_only_declines_inside_a_transaction_and_reads_its_own_writes() {
     let r = exec_cypher_on(&view, "MATCH (a:A) RETURN count(*) AS n");
     assert_eq!(r.rows[0][0], Value::Int(2));
     // Commit: the stats pick the write up and answer again.
+    drop(view);
     commit_scratch(&g, scratch);
     let r = exec_cypher(&g, "MATCH (a:A)-[:R]->(b:B) RETURN count(*) AS n");
     assert_eq!(r.rows[0][0], Value::Int(2));

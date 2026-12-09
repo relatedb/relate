@@ -795,7 +795,10 @@ fn multi_batch_match_chain_reuses_stage_cache_and_matches_held() {
         .iter()
         .map(|&id| {
             let mut r = Row::new();
-            r.insert("a".to_string(), Value::from_node(view.node(id).unwrap()));
+            r.insert(
+                "a".to_string(),
+                Value::from_node(view.node(id).unwrap().unwrap()),
+            );
             r
         })
         .collect();

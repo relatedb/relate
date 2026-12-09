@@ -223,7 +223,7 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
         // ADR-0802: a file that encodes every row of its range may take
         // the graph's own statistics for the range.
         let hint = (encoded.len() == ids.len()).then(|| file.clone());
-        let columns = part_columns(kind, graph, ts, &encoded, carried, hint);
+        let columns = part_columns(kind, graph, ts, &encoded, carried, hint)?;
         let vfs = Arc::clone(&self.ctx.target.vfs);
         let (inputs, open) = (&self.inputs, &mut self.open);
         publish_candidate(self.ctx, kind, file, &columns, cap, |writer| {

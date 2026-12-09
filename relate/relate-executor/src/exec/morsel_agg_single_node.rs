@@ -72,7 +72,7 @@ fn for_each_single_node_group(
         let chunk_len = chunk_ids.len();
         for (k_idx, key) in key_specs.iter().enumerate() {
             if let KeySpec::NodeProp(_, prop) = key {
-                graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len]);
+                graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len])?;
             }
         }
         for (i, node_id) in chunk_ids.iter().enumerate() {

@@ -521,16 +521,16 @@ preview_feature_registry! {
     ),
     (
         VortexStore,
-        "The Vortex columnar property store (ADR-0665), experimental: an \
-         alternative storage representation behind the executor's PropStore \
-         seam. The registry's first storage-representation row (ADR-0703): \
-         the gate is at `Database::open`, not at a parse or dispatch site — \
-         the row attaches the store for every open in the process (the typed \
-         `OpenOptions::vortex_store` field opts in one open), and a build \
-         without the `vortex-store` cargo feature fails the open closed \
-         naming the feature. While disabled nothing changes: the default \
-         compact records answer, and no statement can ask for the store, so \
-         there is no authored disabled-error.",
+        "The Vortex row-group property store (ADR-0665, ADR-0734), \
+         experimental: the base tier for a parquet-wide restore's promoted \
+         node-property columns. The registry's first storage-representation \
+         row (ADR-0703): the gate is at `Database::open`, not at a parse or \
+         dispatch site — the row attaches the store for every open in the \
+         process (the typed `OpenOptions::vortex_store` field opts in one \
+         open), and a build without the `vortex-store` cargo feature fails \
+         the open closed naming the feature. While disabled nothing changes: \
+         every property stays in the compact records, and no statement can \
+         ask for the store, so there is no authored disabled-error.",
         "vortex-store",
         [GateSite::GatedElsewhere]
     ),

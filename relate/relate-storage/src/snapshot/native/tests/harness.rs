@@ -248,7 +248,7 @@ pub(super) fn checkpoint_at(
 pub(super) fn finish_write(graph: &Graph) -> (Vec<RedoOp>, u64) {
     let ops = graph.take_redo();
     let ts = graph.pending_commit_ts();
-    graph.abort_write();
+    graph.abort_write().unwrap();
     (ops, ts)
 }
 
@@ -277,8 +277,12 @@ pub(super) use crate::tests::commit_two_nodes;
 
 pub(super) fn modify_two_nodes(graph: &Graph, wal: &mut Wal) {
     graph.begin_write().unwrap();
-    graph.set_property_node(0, "x", relate_core::Value::Int(7));
-    graph.set_property_node(300_000, "x", relate_core::Value::Int(8));
+    graph
+        .set_property_node(0, "x", relate_core::Value::Int(7))
+        .unwrap();
+    graph
+        .set_property_node(300_000, "x", relate_core::Value::Int(8))
+        .unwrap();
     commit_open_write(graph, wal);
 }
 
@@ -323,7 +327,9 @@ pub(super) fn stage_dirty(graph: &Graph, round: i64, pick: impl Fn(i64) -> bool)
     let ids = graph.all_node_ids();
     graph.begin_write().unwrap();
     for id in ids.into_iter().filter(|id| pick(*id)) {
-        graph.set_property_node(id, "round", Value::Int(round));
+        graph
+            .set_property_node(id, "round", Value::Int(round))
+            .unwrap();
     }
 }
 
@@ -527,7 +533,7 @@ pub(super) fn graph_state(graph: &Graph) -> GraphState {
     let mut nodes: Vec<_> = graph
         .all_node_ids()
         .into_iter()
-        .map(|id| graph.node(id).unwrap())
+        .map(|id| graph.node(id).unwrap().unwrap())
         .collect();
     nodes.sort_by_key(|n| n.id);
     let mut rels: Vec<_> = graph

@@ -121,7 +121,7 @@ fn resolved_hop_walk_covers_read_only_and_scratch_arms() {
     // self-loop; the deleted rel hides, the scratch peers answer.
     let scratch = write_scratch(&g);
     let view = ExecGraph::write(&g, &scratch);
-    view.delete_rel(committed);
+    view.delete_rel(committed).unwrap();
     let scratch_r = view.create_rel(a, b, "R".into(), BTreeMap::new()).unwrap();
     let scratch_loop = view
         .create_rel(a, a, "LOOP".into(), BTreeMap::new())

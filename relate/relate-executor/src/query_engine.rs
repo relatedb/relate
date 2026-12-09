@@ -97,8 +97,8 @@ impl QueryEngine for InMemoryQueryEngine {
 impl WritableQueryEngine for InMemoryQueryEngine {
     type Scratch = RefCell<WriteScratch>;
 
-    fn gc_versions(&self) {
-        self.graph.gc_versions();
+    fn gc_versions(&self) -> Result<()> {
+        self.graph.gc_versions()
     }
 
     fn snapshot_pinned(&self) -> bool {
@@ -149,7 +149,11 @@ impl GraphExport for InMemoryQueryEngine {
     fn all_rel_ids_at(&self, ts: u64) -> Vec<relate_core::RelId> {
         Graph::all_rel_ids_at(&self.graph, ts)
     }
-    fn node_at(&self, id: relate_core::NodeId, ts: u64) -> Option<relate_core::Node> {
+    fn node_at(
+        &self,
+        id: relate_core::NodeId,
+        ts: u64,
+    ) -> relate_core::Result<Option<relate_core::Node>> {
         Graph::node_at(&self.graph, id, ts)
     }
     fn rel_at(&self, id: relate_core::RelId, ts: u64) -> Option<relate_core::Relationship> {
@@ -218,13 +222,20 @@ impl GraphImport for InMemoryQueryEngine {
     fn load_checkpoint_nodes(&self, nodes: &[relate_core::Node]) -> Result<()> {
         Graph::load_checkpoint_nodes(&self.graph, nodes)
     }
+    #[cfg(feature = "vortex-store")]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()> {
+        Graph::stage_node_part(&self.graph, batches)
+    }
     fn load_checkpoint_rels(&self, rels: &[relate_core::Relationship]) -> Result<()> {
         Graph::load_checkpoint_rels(&self.graph, rels)
     }
     fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
         Graph::apply_replayed_redo(&self.graph, ops, commit_ts)
     }
-    fn rebuild_indexes(&self) {
+    fn rebuild_indexes(&self) -> Result<()> {
         Graph::rebuild_indexes(&self.graph)
     }
     fn restore_graph_type_spec(&self, spec: Option<&str>) -> Result<()> {

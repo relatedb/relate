@@ -27,10 +27,30 @@ impl Rng {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    /// One uniformly drawn element of `items` (an empty slice draws the
-    /// zero policy's word and panics — the differential fixtures this
-    /// serves pick from non-empty vocabularies).
-    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        &items[self.below(items.len() as u64) as usize]
+    /// A draw from `items`, advancing the stream by one word.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `items` is empty — there is no choice to draw from.
+    pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        assert!(!items.is_empty(), "Rng::pick from an empty slice");
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_stays_in_range_and_refuses_an_empty_slice() {
+        let mut rng = Rng(0x5eed);
+        let items = ["alpha", "beta", "gamma"];
+        let draws: Vec<&str> = (0..200).map(|_| rng.pick(&items)).collect();
+        assert!(draws.iter().all(|draw| items.contains(draw)));
+        assert!(draws.iter().any(|&draw| draw != draws[0]));
+        let empty =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rng.pick::<&str>(&[])));
+        assert!(empty.is_err(), "a pick from no choice must panic");
     }
 }

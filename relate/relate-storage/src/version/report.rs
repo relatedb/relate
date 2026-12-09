@@ -11,10 +11,11 @@ use super::SnapshotMarker;
 /// container never appear here today: `MDBWAL01` is both minimum and
 /// current (ADR-0127 Decision 5) and the container format is frozen
 /// (Decision 6), so only the snapshot markers migrate. `Manifest` exists
-/// only with the Parquet codec (ADR-0105): its loader is the variant's
-/// sole constructor.
+/// only with the Parquet codec or the rkyv codec (ADR-0105, ADR-0537): their
+/// loaders are the variant's only constructors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Subsystem {
+    #[cfg_attr(not(any(parquet_codec, rkyv_codec)), allow(dead_code))]
     Manifest,
     ValueEncoding,
 }

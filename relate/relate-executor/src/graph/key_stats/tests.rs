@@ -34,7 +34,7 @@ fn graph(n: i64, make: impl Fn(i64) -> BTreeMap<String, Value>) -> Graph {
 /// Serve every requested label, the way the maintenance entry does with no
 /// bound and no cancellation.
 fn pump(g: &Graph) -> usize {
-    g.build_pending_key_stats(usize::MAX, || true)
+    g.build_pending_key_stats(usize::MAX, || true).unwrap()
 }
 
 fn consult_and_build(g: &Graph, label: &str, key: &str) -> Option<Arc<KeyStats>> {
@@ -49,10 +49,12 @@ fn an_abandoned_scan_is_not_counted_as_built_and_stays_requested() {
     assert!(g.key_stats_named("P", "k").is_none());
     // The pump's own check passes, the chunk boundary's does not.
     let asked = std::cell::Cell::new(0);
-    let built = g.build_pending_key_stats(1, || {
-        asked.set(asked.get() + 1);
-        asked.get() == 1
-    });
+    let built = g
+        .build_pending_key_stats(1, || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        })
+        .unwrap();
     assert_eq!(built, 0, "claimed and returned to the queue, not built");
     assert!(g.has_pending_key_stats(), "still requested");
     assert!(g.key_stats_named("P", "k").is_none());
@@ -510,7 +512,8 @@ fn a_consult_during_a_build_returns_none() {
         assert!(g.key_stats_named("P", "k").is_none());
         consulted += 1;
         true
-    });
+    })
+    .unwrap();
     assert!(consulted >= 2, "the build ran in chunks");
     assert!(g.key_stats_named("P", "k").is_some());
 }
@@ -556,7 +559,7 @@ fn a_delete_counts_against_the_label() {
 fn an_index_rebuild_forgets_the_statistics() {
     let g = graph(10, |i| props(&[("k", Value::Int(i))]));
     assert!(consult_and_build(&g, "P", "k").is_some());
-    g.rebuild_indexes();
+    g.rebuild_indexes().unwrap();
     assert!(g.key_stats_named("P", "k").is_none());
 }
 
@@ -572,7 +575,7 @@ fn the_build_holds_no_store_lock_between_chunks() {
         std::thread::scope(|s| {
             s.spawn(|| {
                 g.begin_write().unwrap();
-                g.set_property_node(first, "k", Value::Int(-1));
+                g.set_property_node(first, "k", Value::Int(-1)).unwrap();
                 g.commit_write();
                 done.send(()).unwrap();
             });
@@ -580,7 +583,8 @@ fn the_build_holds_no_store_lock_between_chunks() {
                 .expect("a writer completes while the build is between chunks");
         });
         true
-    });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -605,7 +609,8 @@ fn a_build_written_past_its_threshold_still_publishes_and_waits_a_full_threshold
             add(200);
         }
         true
-    });
+    })
+    .unwrap();
     assert!(g.key_stats_named("P", "k").is_some(), "published anyway");
     assert_eq!(pump(&g), 0, "and not requested again by the consult");
     // Fewer than a full threshold behind the publication keeps it...
@@ -622,7 +627,7 @@ fn an_abandoned_build_returns_its_label_to_the_queue() {
     let g = graph(9_000, |i| props(&[("k", Value::Int(i))]));
     assert!(g.key_stats_named("P", "k").is_none());
     assert_eq!(
-        g.build_pending_key_stats(usize::MAX, || false),
+        g.build_pending_key_stats(usize::MAX, || false).unwrap(),
         0,
         "none claimed"
     );
@@ -632,7 +637,8 @@ fn an_abandoned_build_returns_its_label_to_the_queue() {
     g.build_key_stats_for(label, || {
         chunks += 1;
         false
-    });
+    })
+    .unwrap();
     assert_eq!(chunks, 1, "stopped at the first chunk boundary");
     assert!(g.key_stats_named("P", "k").is_none(), "nothing published");
     assert!(g.indexes.key_stats.counters_agree());
@@ -649,10 +655,14 @@ fn the_pump_serves_at_most_the_bound_and_the_rest_wait() {
     g.commit_write();
     assert!(g.key_stats_named("P", "k").is_none());
     assert!(g.key_stats_named("Q", "k").is_none());
-    assert_eq!(g.build_pending_key_stats(1, || true), 1);
+    assert_eq!(g.build_pending_key_stats(1, || true).unwrap(), 1);
     let built = [g.key_stats_named("P", "k"), g.key_stats_named("Q", "k")];
     assert_eq!(built.iter().filter(|s| s.is_some()).count(), 1, "one label");
-    assert_eq!(g.build_pending_key_stats(1, || true), 1, "the other waits");
+    assert_eq!(
+        g.build_pending_key_stats(1, || true).unwrap(),
+        1,
+        "the other waits"
+    );
     assert!(g.key_stats_named("P", "k").is_some() && g.key_stats_named("Q", "k").is_some());
 }
 
@@ -802,7 +812,7 @@ fn a_clear_leaves_the_counters_agreeing_with_the_labels() {
     let g = graph(10, |i| props(&[("k", Value::Int(i))]));
     assert!(g.key_stats_named("P", "k").is_none());
     assert!(g.indexes.key_stats.counters_agree());
-    g.rebuild_indexes();
+    g.rebuild_indexes().unwrap();
     assert!(g.indexes.key_stats.counters_agree());
     assert_eq!(pump(&g), 0, "the request was forgotten");
     assert!(g.key_stats_named("P", "k").is_none(), "asks again");

@@ -9,7 +9,7 @@
 //! first, the map lock last. The scope probes here take only an interner
 //! shard read and the map lock, never the reverse.
 
-use relate_core::{NodeId, RelId};
+use relate_core::{NodeId, RelId, Result};
 
 use super::super::{live_version, Graph};
 use super::{ConstraintKeyIndex, ConstraintKeyScope};
@@ -28,11 +28,12 @@ pub(in crate::graph) enum TrackedNodeEdit {
     /// The edit cannot change any constrained tuple.
     Untracked,
     /// The edit can change a constrained tuple; `before` is the committed
-    /// view captured before the edit landed (`None` = the entity did not
-    /// exist then).
+    /// view captured before the edit landed, with the version's birth
+    /// timestamp so a restored row's promoted keys can be read from the column
+    /// source (`None` = the entity did not exist then).
     Tracked {
         id: NodeId,
-        before: Option<LiveNode>,
+        before: Option<(u64, LiveNode)>,
     },
 }
 
@@ -110,11 +111,13 @@ impl Graph {
         edit: TrackedNodeEdit,
         id: NodeId,
         after: Option<&LiveNode>,
-    ) {
+    ) -> Result<()> {
         if let TrackedNodeEdit::Tracked { id: opened, before } = edit {
             assert_eq!(opened, id, "node edit token completed for another node");
-            self.constraint_keys_node(id, before.as_ref(), after);
+            let before = before.as_ref().map(|(xmin, live)| (*xmin, live));
+            self.constraint_keys_node(id, before, after)?;
         }
+        Ok(())
     }
 
     /// The relationship twin of [`Graph::finish_node_edit`].
@@ -185,14 +188,14 @@ impl Graph {
     /// live version in place, then the transition seam frees it with a `None`
     /// after-image (one free path; ADR-0439 lock order: guard first, map lock
     /// last, no `LiveNode` clone). The transition owns the `is_empty` guard.
-    pub(in crate::graph) fn constraint_keys_delete_node(&self, id: NodeId) {
+    pub(in crate::graph) fn constraint_keys_delete_node(&self, id: NodeId) -> Result<()> {
         let Some(vers) = self.nodes.get(&id) else {
-            return;
+            return Ok(());
         };
         let Some(live) = live_version(&vers) else {
-            return;
+            return Ok(());
         };
-        self.constraint_keys_node(id, Some(live.live), None);
+        self.constraint_keys_node(id, Some((live.xmin, live.live)), None)
     }
 
     /// The relationship twin of [`Graph::constraint_keys_delete_node`].
@@ -206,10 +209,10 @@ impl Graph {
         self.constraint_keys_rel(id, Some(live.live), None);
     }
 
-    fn live_node_snapshot(&self, id: NodeId) -> Option<LiveNode> {
+    fn live_node_snapshot(&self, id: NodeId) -> Option<(u64, LiveNode)> {
         self.nodes
             .get(&id)
-            .and_then(|vers| live_version(&vers).map(|v| v.live.clone()))
+            .and_then(|vers| live_version(&vers).map(|v| (v.xmin, v.live.clone())))
     }
 
     fn live_rel_snapshot(&self, id: RelId) -> Option<LiveRel> {
@@ -225,23 +228,34 @@ impl Graph {
     fn constraint_keys_node(
         &self,
         id: NodeId,
-        before: Option<&LiveNode>,
+        before: Option<(u64, &LiveNode)>,
         after: Option<&LiveNode>,
-    ) {
-        let delta = self.with_constraint_keys(|index| {
+    ) -> Result<()> {
+        let delta = self.with_constraint_keys(|index| -> Result<i64> {
             if index.is_empty() {
-                return 0;
+                return Ok(0);
             }
             let entity = EntityId::Node(id);
             let mut delta = 0i64;
             for kc in index.constraints.values_mut() {
-                let from = before.and_then(|node| kc.spec.live_node_tuple(node));
-                let to = after.and_then(|node| kc.spec.live_node_tuple(node));
+                // A write's after-image carries its full row, so it has no
+                // restored base to read back; the before-image may be a
+                // restored row whose promoted keys are the column source's
+                // (ADR-0734 point 8).
+                let from = match before {
+                    Some((xmin, node)) => kc.spec.live_node_tuple(self, id, Some(xmin), node)?,
+                    None => None,
+                };
+                let to = match after {
+                    Some(node) => kc.spec.live_node_tuple(self, id, None, node)?,
+                    None => None,
+                };
                 delta += ConstraintKeyIndex::transition(kc, entity, from, to);
             }
-            delta
-        });
+            Ok(delta)
+        })?;
         self.charge(delta);
+        Ok(())
     }
 
     /// The relationship twin of [`Graph::constraint_keys_node`].

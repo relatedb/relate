@@ -563,7 +563,7 @@ pub(crate) enum AggGroupMode {
 pub(crate) trait DegreeAggTarget {
     fn group_mode(&self) -> AggGroupMode;
     fn key_uses_slot(&self, node_slot: usize, rel_slot: usize) -> bool;
-    fn fetch_key_batches(&mut self, chunk: &MorselChunk);
+    fn fetch_key_batches(&mut self, chunk: &MorselChunk) -> Result<()>;
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()>;
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()>;
 }
@@ -711,7 +711,7 @@ impl<T: DegreeAggTarget> MorselSink for TerminalAggSink<'_, T> {
         if chunk_len == 0 {
             return Ok(());
         }
-        self.target.fetch_key_batches(chunk);
+        self.target.fetch_key_batches(chunk)?;
         debug_assert!(chunk_len <= BATCH_ROWS);
         let mut completions_buf = [0u64; BATCH_ROWS];
         {

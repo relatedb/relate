@@ -316,6 +316,31 @@ impl ImportGraph {
         entries.extend(ranked.into_iter().map(|(_, key, value)| (key, value)));
         Some(Arc::new(PropertyMap::from_entries(entries)))
     }
+
+    /// The node record for `id`, read from the spill file (the trait's
+    /// `node_at` wraps it).
+    fn node_row(&self, id: NodeId) -> Option<Node> {
+        if !(0..self.nodes).contains(&id) {
+            return None;
+        }
+        let mut rec = [0u8; NODE_REC];
+        self.read(
+            &self.node_idx,
+            id as u64 * NODE_REC as u64,
+            &mut rec,
+            "node record",
+        )?;
+        let Some(labels) = self.label_list.get(u32_at(&rec, 0) as usize) else {
+            return self.fail(format!("node {id} names an unknown label set"));
+        };
+        let labels = Arc::clone(labels);
+        let properties = self.decode_props(&self.node_props, u64_at(&rec, 8))?;
+        Some(Node {
+            id,
+            labels,
+            properties,
+        })
+    }
 }
 
 impl GraphExport for ImportGraph {
@@ -340,27 +365,8 @@ impl GraphExport for ImportGraph {
     fn all_rel_ids_at(&self, _ts: u64) -> Vec<RelId> {
         (0..self.rels).collect()
     }
-    fn node_at(&self, id: NodeId, _ts: u64) -> Option<Node> {
-        if !(0..self.nodes).contains(&id) {
-            return None;
-        }
-        let mut rec = [0u8; NODE_REC];
-        self.read(
-            &self.node_idx,
-            id as u64 * NODE_REC as u64,
-            &mut rec,
-            "node record",
-        )?;
-        let Some(labels) = self.label_list.get(u32_at(&rec, 0) as usize) else {
-            return self.fail(format!("node {id} names an unknown label set"));
-        };
-        let labels = Arc::clone(labels);
-        let properties = self.decode_props(&self.node_props, u64_at(&rec, 8))?;
-        Some(Node {
-            id,
-            labels,
-            properties,
-        })
+    fn node_at(&self, id: NodeId, _ts: u64) -> Result<Option<Node>> {
+        Ok(self.node_row(id))
     }
     fn rel_at(&self, id: RelId, _ts: u64) -> Option<Relationship> {
         if !(0..self.rels).contains(&id) {
@@ -431,7 +437,7 @@ mod tests {
         b.add_node(&["P".to_string()], &[("n", Value::Int(1))])
             .unwrap();
         let g = b.finish(Vec::new(), None).unwrap();
-        assert!(g.node_at(0, 0).is_some() && g.fault().is_none());
+        assert!(g.node_at(0, 0).unwrap().is_some() && g.fault().is_none());
         // a property offset past the end of the spill: unreadable
         assert!(g.decode_props(&g.node_props, 1 << 40).is_none());
         assert!(g.fault().is_some_and(|f| f.contains("property record")));
@@ -443,7 +449,7 @@ mod tests {
         let mut out = PromotedStats::default();
         for id in ids {
             let props = match kind {
-                EntityKind::Node => g.node_at(id, 0).map(|n| n.properties),
+                EntityKind::Node => g.node_at(id, 0).unwrap().map(|n| n.properties),
                 EntityKind::Relationship => g.rel_at(id, 0).map(|r| r.properties),
             };
             if let Some(props) = props {

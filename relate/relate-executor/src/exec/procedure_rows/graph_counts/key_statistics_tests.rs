@@ -96,7 +96,7 @@ fn reading_the_counts_never_requests_or_builds() {
 fn built_labels_list_their_keys_in_label_property_order_with_every_figure() {
     let g = graph();
     assert!(g.key_stats_named("City", "pop").is_none());
-    assert_eq!(g.build_pending_key_stats(1, || true), 1);
+    assert_eq!(g.build_pending_key_stats(1, || true).unwrap(), 1);
     let epoch = g.key_stats_epoch();
 
     let listed = entries(&g);
@@ -175,7 +175,7 @@ fn built_labels_list_their_keys_in_label_property_order_with_every_figure() {
 fn a_stale_label_is_no_longer_listed() {
     let g = graph();
     assert!(g.key_stats_named("City", "pop").is_none());
-    assert_eq!(g.build_pending_key_stats(1, || true), 1);
+    assert_eq!(g.build_pending_key_stats(1, || true).unwrap(), 1);
     assert_eq!(entries(&g).len(), 2);
 
     g.begin_write().unwrap();

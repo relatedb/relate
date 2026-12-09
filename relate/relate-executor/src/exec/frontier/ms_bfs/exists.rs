@@ -371,7 +371,7 @@ pub(crate) fn try_match_exists_batch(
                 if !node_ok(ctx.graph, id, outer_node, &Row::new(), ctx.params)? {
                     continue;
                 }
-                let Some(node) = ctx.graph.node(id) else {
+                let Some(node) = ctx.graph.node(id)? else {
                     continue;
                 };
                 let mut row = Row::new();

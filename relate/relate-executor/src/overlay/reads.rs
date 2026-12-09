@@ -10,6 +10,27 @@ use relate_names::Token;
 
 use super::ExecGraph;
 
+// The test-side property-read tally: how many property slots the statement
+// read through the point and batch accessors. The columnar aggregate's
+// late-materialization differential compares it store-on against store-off
+// (ADR-0734 point 3).
+#[cfg(test)]
+thread_local! {
+    static PROP_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Take (and clear) the property-read tally — read only by the
+/// `vortex-store`-gated fold test.
+#[cfg(test)]
+pub(crate) fn take_prop_reads() -> u64 {
+    PROP_READS.with(|reads| reads.replace(0))
+}
+
+#[cfg(test)]
+fn note_prop_reads(count: usize) {
+    PROP_READS.with(|reads| reads.set(reads.get() + count as u64));
+}
+
 /// One candidate node as the scan-predicate check reads it: the write
 /// scratch's materialized copy (string-keyed), or the snapshot's live
 /// record (interned ids). The two arms carry the same facts — labels and
@@ -82,6 +103,18 @@ impl<T> ScratchAnswer<T> {
             Self::Snapshot => snapshot(),
         }
     }
+
+    /// [`Self::resolve`] for a snapshot arm that can fail — a promoted
+    /// property read that decodes the column source (ADR-0734 point 8). The
+    /// scratch's answers are infallible; only the snapshot read carries the
+    /// typed storage error.
+    fn resolve_result(self, deleted: T, snapshot: impl FnOnce() -> Result<T>) -> Result<T> {
+        match self {
+            Self::Deleted => Ok(deleted),
+            Self::Answered(answer) => Ok(answer),
+            Self::Snapshot => snapshot(),
+        }
+    }
 }
 
 impl ExecGraph<'_> {
@@ -119,9 +152,9 @@ impl ExecGraph<'_> {
         ScratchAnswer::Snapshot
     }
 
-    pub fn node(&self, id: NodeId) -> Option<Node> {
+    pub fn node(&self, id: NodeId) -> Result<Option<Node>> {
         self.node_prologue(id, |n| Some(n.clone()))
-            .resolve(None, || self.base.node_at(id, self.snapshot_ts()))
+            .resolve_result(None, || self.base.node_at(id, self.snapshot_ts()))
     }
 
     /// Existence check without materializing the node. The profiled hot path
@@ -159,6 +192,13 @@ impl ExecGraph<'_> {
     /// exec layer's pattern-start estimates (ADR-0351).
     pub fn label_count(&self, label: &str) -> u64 {
         self.base.label_count(label)
+    }
+
+    /// Whether the attached column source carries `key` (ADR-0734 point 8):
+    /// a store-on restore leaves promoted keys out of the compact records, so
+    /// a read of the raw live record cannot answer them.
+    pub(crate) fn promotes_property(&self, key: &str) -> bool {
+        self.base.promotes_property(key)
     }
 
     /// Existence check without materializing the relationship.
@@ -212,9 +252,14 @@ impl ExecGraph<'_> {
         .resolve(None, || self.base.rel_stub_at(id, self.snapshot_ts()))
     }
 
-    pub fn node_prop(&self, id: NodeId, key: &str) -> Option<Value> {
+    pub fn node_prop(&self, id: NodeId, key: &str) -> Result<Option<Value>> {
+        #[cfg(test)]
+        note_prop_reads(1);
         self.node_prologue(id, |n| n.properties.get(key).cloned())
-            .resolve(None, || self.base.node_prop_at(id, self.snapshot_ts(), key))
+            .resolve_result(None, || match self.base.prop_key_id(key) {
+                Some(kid) => self.node_prop_snapshot(id, kid),
+                None => Ok(None),
+            })
     }
 
     /// The plan token as this view must read it — the one rebase policy
@@ -257,145 +302,119 @@ impl ExecGraph<'_> {
         &self,
         id: NodeId,
         (name, token): &relate_names::NamedToken,
-    ) -> Option<Value> {
+    ) -> Result<Option<Value>> {
         name.with_str(|text| {
+            #[cfg(test)]
+            note_prop_reads(1);
             self.node_prologue(id, |n| n.properties.get(text).cloned())
-                .resolve(None, || {
-                    self.prop_key_id_resolved(text, *token)
-                        .and_then(|kid| self.node_prop_snapshot(id, kid))
+                .resolve_result(None, || match self.prop_key_id_resolved(text, *token) {
+                    Some(kid) => self.node_prop_snapshot(id, kid),
+                    None => Ok(None),
                 })
         })
     }
 
-    /// One snapshot property read through the statement-resolved store
-    /// (ADR-0665 A/B): the store handle resolves once per statement, so a
-    /// read pays one `carries` check and one `point` dispatch — the
-    /// per-read gate's resolution is not paid here. The seam's one
-    /// resolution (`point_through`) answers: a declined key and a store
-    /// miss both fall to the compact records.
-    fn node_prop_snapshot(&self, id: NodeId, kid: u32) -> Option<Value> {
-        self.base.point_through(
-            self.resolved_store().map(|store| store.as_ref()),
-            self.snapshot_ts(),
-            id,
-            kid,
-        )
+    /// One snapshot property read (ADR-0734 point 3): the statement's
+    /// promoted point-read memo answers a repeat, else the base's one point
+    /// read answers and the memo records it, charged to the graph's counter.
+    fn node_prop_snapshot(&self, id: NodeId, kid: u32) -> Result<Option<Value>> {
+        if let Some(hit) = self.promoted_memo.borrow().get(id, kid) {
+            return Ok(hit);
+        }
+        let value = self.base.node_prop_id_at(id, self.snapshot_ts(), kid)?;
+        let bytes = self
+            .promoted_memo
+            .borrow_mut()
+            .insert(id, kid, value.clone());
+        self.base.charge(bytes as i64);
+        Ok(value)
     }
 
     /// Batched property read for candidate nodes `ids` and plan-resolved `(name, token)`.
     ///
     /// If an uncommitted write overlay exists, reads fall back directly through
     /// scratch and MVCC row records to ensure uncommitted updates are never bypassed.
-    /// Otherwise dispatches to the resolved attached store when available and carried.
+    /// Otherwise dispatches to the attached property-column tier when one
+    /// serves (ADR-0734 point 3: the ids grouped by row group, each touched
+    /// group decoded once, values scattered back to their positions).
     pub(crate) fn node_prop_batch(
         &self,
         ids: &[NodeId],
         (name, token): &relate_names::NamedToken,
         out: &mut [Option<Value>],
-    ) {
+    ) -> Result<()> {
         assert_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for node_prop_batch"
         );
+        #[cfg(test)]
+        note_prop_reads(ids.len());
         name.with_str(|text| {
             if self.has_write_overlay() {
                 for (i, &id) in ids.iter().enumerate() {
-                    out[i] = self.node_prop(id, text);
+                    out[i] = self.node_prop(id, text)?;
                 }
-                return;
+                return Ok(());
             }
-            if let Some(kid) = self.prop_key_id_resolved(text, *token) {
-                self.base.point_batch_through(
-                    self.resolved_store().map(|store| store.as_ref()),
-                    self.snapshot_ts(),
-                    ids,
-                    kid,
-                    out,
-                );
-            } else {
-                out.fill(None);
+            let kid = self.prop_key_id_resolved(text, *token);
+            if self
+                .base
+                .columnar_point_batch(ids, kid, out, self.snapshot_ts())?
+            {
+                return Ok(());
             }
-        });
-    }
-
-    /// Vectorized range/comparison filter over `ids` and active bits in `mask`.
-    ///
-    /// When an uncommitted write overlay is present or the store declines, returns `None`
-    /// so callers fall back cleanly to `node_prop_batch` and exact Cypher 3VL evaluation.
-    pub(crate) fn node_filter_range(
-        &self,
-        ids: &[NodeId],
-        (name, token): &relate_names::NamedToken,
-        op: relate_ir::BinaryOp,
-        lit: &Value,
-        mask: &mut [u64],
-    ) -> Option<()> {
-        if self.has_write_overlay() {
-            return None;
-        }
-        name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.filter_range_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                kid,
-                op,
-                lit,
-                mask,
-            )
+            match kid {
+                Some(kid) => {
+                    for (i, &id) in ids.iter().enumerate() {
+                        out[i] = self.base.node_prop_row(id, self.snapshot_ts(), kid)?;
+                    }
+                }
+                None => out.fill(None),
+            }
+            Ok(())
         })
     }
 
-    /// Folds (min/max/count) over `ids` matching active bits in `mask`.
-    /// Declines (`None`) when an uncommitted write overlay is present or the store declines.
-    #[allow(dead_code)]
-    pub(crate) fn node_folds_masked(
+    /// The scan's chunk column for a batch (ADR-0734 point 3): built from the
+    /// attached tier's decoded group columns when it serves the whole batch,
+    /// else from the compact records. `None` from the tier leaves the caller
+    /// its own build. A write overlay always shadows the base tier.
+    pub(crate) fn node_scan_column(
         &self,
-        ids: &[NodeId],
-        mask: &[u64],
         (name, token): &relate_names::NamedToken,
-        wants: &[crate::graph::PropFold],
-    ) -> Option<Vec<Value>> {
+        batch: &[NodeId],
+    ) -> Result<Option<crate::exec::chunk::Column>> {
         if self.has_write_overlay() {
-            return None;
+            return Ok(None);
         }
         name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.folds_masked_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                mask,
-                kid,
-                wants,
-            )
+            let Some(kid) = self.prop_key_id_resolved(text, *token) else {
+                return Ok(None);
+            };
+            self.base
+                .columnar_scan_column(kid, batch, self.snapshot_ts())
         })
     }
 
-    /// Grouped frequency counts over `ids` matching active bits in `mask`.
-    /// Declines (`None`) when an uncommitted write overlay is present or the store declines.
-    #[allow(dead_code)]
-    pub(crate) fn node_grouped_counts_masked(
+    /// The row groups `ids` touch with the zones of the predicate `keys`
+    /// (ADR-0734 point 4) — the zone counterpart of [`Self::node_prop_batch`].
+    /// `None` when no tier is attached or a write overlay exists (the scratch
+    /// shadows the base tier, so the file's statistics speak for nothing);
+    /// else each touched group's positions in `ids` and one zone per key, read
+    /// from the file's statistics — no column data is decoded.
+    pub(crate) fn node_zone_groups(
         &self,
         ids: &[NodeId],
-        mask: &[u64],
-        (name, token): &relate_names::NamedToken,
-    ) -> Option<Vec<(Value, u64)>> {
+        keys: &[relate_names::NamedToken],
+    ) -> Result<Option<Vec<crate::graph::ZoneGroup>>> {
         if self.has_write_overlay() {
-            return None;
+            return Ok(None);
         }
-        name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.grouped_counts_masked_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                mask,
-                kid,
-            )
-        })
+        let names: Vec<String> = keys.iter().map(|(name, _)| name.to_string()).collect();
+        let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.base
+            .columnar_zone_groups(ids, &keys, self.snapshot_ts())
     }
 
     /// [`Self::node_prop_resolved`] for a relationship.
@@ -448,9 +467,9 @@ impl ExecGraph<'_> {
             .resolve(None, || self.base.rel_prop_at(id, self.snapshot_ts(), key))
     }
 
-    pub fn node_prop_keys(&self, id: NodeId) -> Vec<String> {
+    pub fn node_prop_keys(&self, id: NodeId) -> Result<Vec<String>> {
         self.node_prologue(id, |n| n.properties.keys().cloned().collect())
-            .resolve(Vec::new(), || {
+            .resolve_result(Vec::new(), || {
                 self.base.node_prop_keys_at(id, self.snapshot_ts())
             })
     }

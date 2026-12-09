@@ -20,7 +20,7 @@ pub trait WritableQueryEngine: QueryEngine + GraphExport + GraphImport {
     /// Private transaction scratch. Not shared across engines.
     type Scratch;
 
-    fn gc_versions(&self);
+    fn gc_versions(&self) -> Result<()>;
     fn snapshot_pinned(&self) -> bool;
     fn apply_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()>;
     fn validate_redo_group(&self, records: &[(&[RedoOp], u64)]) -> Result<()>;

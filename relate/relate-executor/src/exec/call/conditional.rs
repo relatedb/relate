@@ -43,7 +43,10 @@ pub(in crate::exec) fn exec_conditional(
     let mut buckets: Vec<Vec<Row>> = vec![Vec::new(); branches.bucket_count()];
     let mut retained = graph.retain_bytes(0)?;
     for mut row in rows {
-        refresh_rows(graph, std::slice::from_mut(&mut row));
+        // The row's element bindings were captured by the previous stage;
+        // a predecessor's branch may have relabelled or changed them since,
+        // so the predicate and the body read them again from the graph.
+        refresh_rows(graph, std::slice::from_mut(&mut row))?;
         let Some((index, query)) = taken_branch(graph, &row, branches, params)? else {
             continue;
         };

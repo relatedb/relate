@@ -456,7 +456,7 @@ pub(super) fn qpp_descend(
                     graph,
                     &iteration.nodes,
                     &iteration.rels,
-                )));
+                )?));
             } else {
                 list.push(
                     iteration

@@ -58,8 +58,8 @@ fn visible_ids<Live>(map: &IdVec<Chain<Live>>, ts: u64) -> Vec<i64> {
 }
 
 impl Graph {
-    pub fn node_value(&self, id: NodeId) -> Value {
-        self.node(id).map(Value::from_node).unwrap_or(Value::Null)
+    pub fn node_value(&self, id: NodeId) -> relate_core::Result<Value> {
+        Ok(self.node(id)?.map(Value::from_node).unwrap_or(Value::Null))
     }
 
     pub fn rel_value(&self, id: RelId) -> Value {
@@ -195,7 +195,7 @@ mod tests {
             chunks += 1;
             // Re-entrancy check: reading `g.node` inside the callback must not deadlock.
             for &id in chunk {
-                assert!(g.node_at(id, ts).is_some());
+                assert!(g.node_at(id, ts).unwrap().is_some());
             }
             out.extend_from_slice(chunk);
             ControlFlow::Continue(())
