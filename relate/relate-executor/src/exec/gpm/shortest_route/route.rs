@@ -20,6 +20,7 @@ use crate::pattern_walk::{
     bind_node_stub, bind_path_names, bind_rel_stub, bind_rel_stub_list, memoized_path_rung,
 };
 use crate::row::{Row, RowRung};
+use crate::shortest::layered::Layer;
 use crate::shortest::{path_from_trail, EdgeAdmission, Search};
 use crate::ExecGraph;
 
@@ -36,10 +37,21 @@ use super::rel_admission;
 use super::trail_walk;
 use super::RouteCaches;
 
-/// The (s, e) pair trail reader a partition's source holds — the fn
-/// pointer spelling names it for the one sourceless call site
-/// ([`Route::no_pair_source`]); every real source is a closure.
-type PairSource = fn(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>;
+/// How a plain `(s, e)` partition streams its trails into [`Route::offer_trail`].
+pub(super) enum TrailSource<'a> {
+    /// Statically-known `(s, s)` self-pair (answered by closed trails).
+    SelfPair,
+    /// Distinct pair `(s, e)` with reachability-cache pre-check.
+    Pair,
+    /// Reached via a layered fan search from either endpoint.
+    Layered {
+        layer: &'a Layer<'a>,
+        far: NodeId,
+        origin_first: bool,
+    },
+    /// Reached via a batched sweep (distinct pair without reachability cache).
+    Swept,
+}
 
 /// How a (start, end) partition selects its trails, decided once per route
 /// in [`Route::try_new`].
@@ -390,19 +402,7 @@ impl<'a> Route<'a> {
         let Some(srow) = self.bind_start(s)? else {
             return Ok(());
         };
-        self.partition(
-            s,
-            e,
-            &srow,
-            out,
-            Some(|s, e| {
-                // A reachable end still takes the search below.
-                if self.caches.reach.unreachable(&self.search, s, e)? {
-                    return Ok(Vec::new());
-                }
-                self.search.pair_trails(s, e)
-            }),
-        )
+        self.partition(s, e, &srow, out, TrailSource::Pair)
     }
 
     /// The loop anchor's (s, s) partition: the start row, then the
@@ -412,19 +412,11 @@ impl<'a> Route<'a> {
         let Some(srow) = self.bind_start(s)? else {
             return Ok(());
         };
-        self.partition(s, s, &srow, out, Self::no_pair_source())
-    }
-
-    /// The sourceless pair (the statically-known self-pair) — `None` for
-    /// the pair source, typed once here: the fn pointer is never
-    /// constructed or called, it only names the source type the self-pair
-    /// carries none of.
-    fn no_pair_source() -> Option<PairSource> {
-        None
+        self.partition(s, s, &srow, out, TrailSource::SelfPair)
     }
 
     /// Emit the (s, e) partition of a row with the start bound: nothing
-    /// when `e` fails the end pattern, else every trail `trails` holds for
+    /// when `e` fails the end pattern, else every trail `source` streams for
     /// the pair — the s = e partition is [`Self::plain_partition`]'s.
     pub(super) fn partition(
         &self,
@@ -432,7 +424,7 @@ impl<'a> Route<'a> {
         e: NodeId,
         srow: &Row,
         out: &mut MatchedSink<'_, '_>,
-        trails: Option<impl FnOnce(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>>,
+        source: TrailSource<'_>,
     ) -> Result<()> {
         if !self.node_ok(e, self.shape.end, srow)? {
             return Ok(());
@@ -443,7 +435,7 @@ impl<'a> Route<'a> {
         match self.arm {
             PartitionArm::Filtered => self.feasible_partition(s, e, srow, out),
             PartitionArm::Counted(keep) => k_select::select_k(self, (s, e), srow, keep, out),
-            PartitionArm::Plain => self.plain_partition(s, e, srow, out, trails),
+            PartitionArm::Plain => self.plain_partition(s, e, srow, out, source),
         }
     }
 
@@ -466,7 +458,7 @@ impl<'a> Route<'a> {
         e: NodeId,
         srow: &Row,
         out: &mut MatchedSink<'_, '_>,
-        trails: Option<impl FnOnce(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>>,
+        source: TrailSource<'_>,
     ) -> Result<()> {
         if s == e && self.search.min == 0 {
             self.offer_trail(s, e, &[], srow, out)?;
@@ -475,19 +467,41 @@ impl<'a> Route<'a> {
         if !self.qpp_endpoints_admitted(s, e)? {
             return Ok(());
         }
-        let trails = if s == e {
-            self.search.closed(s)?
-        } else {
-            match trails {
-                Some(trails) => trails(s, e)?,
-                None => return Err(Error::internal("a non-self partition has no trail source")),
-            }
-        };
-        for trail in &trails {
+        let mut offer = |trail: &[RelId]| -> Result<bool> {
             if self.halted() {
-                break;
+                return Ok(true);
             }
             self.offer_trail(s, e, trail, srow, out)?;
+            Ok(self.halted())
+        };
+        if s == e {
+            for trail in self.search.closed(s)? {
+                if offer(&trail)? {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        match source {
+            TrailSource::SelfPair => {
+                return Err(Error::internal("a non-self partition has no trail source"));
+            }
+            TrailSource::Pair => {
+                // A reachable end still takes the search below.
+                if !self.caches.reach.unreachable(&self.search, s, e)? {
+                    self.search.for_each_pair_trail(s, e, offer)?;
+                }
+            }
+            TrailSource::Layered {
+                layer,
+                far,
+                origin_first,
+            } => {
+                layer.for_each_trail(self.ctx.graph, far, origin_first, offer)?;
+            }
+            TrailSource::Swept => {
+                self.search.for_each_pair_trail(s, e, offer)?;
+            }
         }
         Ok(())
     }

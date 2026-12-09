@@ -63,16 +63,25 @@ impl Layer<'_> {
         self.nodes
     }
 
-    /// Every trail the search holds from its origin to `target`, origin
-    /// first: all predecessor chains of an all-path search, the first chain
-    /// otherwise. Empty when `target` was not reached. `target` must be one
-    /// of this layer's nodes, whose predecessors are settled.
-    pub(crate) fn trails(&self, graph: &ExecGraph<'_>, target: NodeId) -> Result<Vec<Vec<RelId>>> {
+    /// Stream every trail the search holds from its origin to `target`,
+    /// stopping immediately when `on_trail` returns `Ok(true)`. When
+    /// `origin_first` is `true`, trails run `origin -> target`; when `false`,
+    /// they run `target -> origin` directly from the predecessor walk without
+    /// reversing. `target` must be one of this layer's nodes, whose
+    /// predecessors are settled.
+    pub(crate) fn for_each_trail(
+        &self,
+        graph: &ExecGraph<'_>,
+        target: NodeId,
+        origin_first: bool,
+        on_trail: impl FnMut(&[RelId]) -> Result<bool>,
+    ) -> Result<bool> {
         debug_assert!(
             self.nodes.contains(&target),
-            "Layer::trails: {target} is not a node of this layer"
+            "Layer::for_each_trail: {target} is not a node of this layer"
         );
-        self.dag.trails(graph, target)
+        self.dag
+            .for_each_trail_ordered(graph, target, origin_first, on_trail)
     }
 
     /// Shortest depth and multiplicity from the search's origin to `target`
@@ -239,30 +248,92 @@ impl Dag {
         ))
     }
 
+    /// Stream every trail the search holds from its origin to `target`,
+    /// calling `on_trail` with a reusable slice in `origin -> target` order
+    /// when `origin_first` is `true` or `target -> origin` order when `false`,
+    /// and halting immediately when `on_trail` returns `Ok(true)`.
+    ///
+    /// Uses O(depth) scratch memory (an explicit DFS cursor stack plus one
+    /// reusable trail buffer) and never materializes all trails at once
+    /// (ADR-0555).
+    pub(crate) fn for_each_trail_ordered(
+        &self,
+        graph: &ExecGraph<'_>,
+        target: NodeId,
+        origin_first: bool,
+        mut on_trail: impl FnMut(&[RelId]) -> Result<bool>,
+    ) -> Result<bool> {
+        if !self.holds(target) {
+            return Ok(false);
+        }
+        let Some(&(_, first_edge)) = self.first.get(&target) else {
+            return on_trail(&[]);
+        };
+        struct Frame<'a> {
+            first: (NodeId, RelId),
+            more: &'a [(NodeId, RelId)],
+            next_idx: usize,
+        }
+        let mut stack = vec![Frame {
+            first: first_edge,
+            more: self.more.get(&target).map(Vec::as_slice).unwrap_or(&[]),
+            next_idx: 0,
+        }];
+        let mut rev_buf: Vec<RelId> = Vec::new();
+        let mut fwd_buf: Vec<RelId> = Vec::new();
+
+        while let Some(frame) = stack.last_mut() {
+            let edge = if frame.next_idx == 0 {
+                frame.next_idx = 1;
+                Some(frame.first)
+            } else {
+                let more_idx = frame.next_idx - 1;
+                if more_idx < frame.more.len() {
+                    frame.next_idx += 1;
+                    Some(frame.more[more_idx])
+                } else {
+                    None
+                }
+            };
+            let Some((prev, rid)) = edge else {
+                stack.pop();
+                rev_buf.pop();
+                continue;
+            };
+            graph.cancel_tick()?;
+            rev_buf.push(rid);
+            if let Some(&(_, prev_first)) = self.first.get(&prev) {
+                stack.push(Frame {
+                    first: prev_first,
+                    more: self.more.get(&prev).map(Vec::as_slice).unwrap_or(&[]),
+                    next_idx: 0,
+                });
+            } else {
+                let halted = if origin_first {
+                    fwd_buf.clear();
+                    fwd_buf.extend(rev_buf.iter().rev().copied());
+                    on_trail(&fwd_buf)?
+                } else {
+                    on_trail(&rev_buf)?
+                };
+                rev_buf.pop();
+                if halted {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Every trail the search holds from its origin to `target`, origin
     /// first: all predecessor chains of an all-path search, the first chain
     /// otherwise. Empty when `target` was not reached.
     pub(crate) fn trails(&self, graph: &ExecGraph<'_>, target: NodeId) -> Result<Vec<Vec<RelId>>> {
         let mut out = Vec::new();
-        if !self.holds(target) {
-            return Ok(out);
-        }
-        let mut stack = vec![(target, Vec::new())];
-        while let Some((at, mut rev)) = stack.pop() {
-            graph.cancel_tick()?;
-            let Some(&(_, (prev, rid))) = self.first.get(&at) else {
-                rev.reverse();
-                out.push(rev);
-                continue;
-            };
-            for &(p, r) in self.more.get(&at).into_iter().flatten() {
-                let mut longer = rev.clone();
-                longer.push(r);
-                stack.push((p, longer));
-            }
-            rev.push(rid);
-            stack.push((prev, rev));
-        }
+        self.for_each_trail_ordered(graph, target, true, |trail| {
+            out.push(trail.to_vec());
+            Ok(false)
+        })?;
         Ok(out)
     }
 }
@@ -412,15 +483,37 @@ impl Search<'_, '_> {
     ///
     /// Precondition: `start` ≠ `end`, `min` ≤ 1, `all` set, no `skip`; a
     /// violating caller gets an internal error.
+    /// Stream every shortest trail from `start` to `end` (distinct nodes)
+    /// lazily from the bidirectional layered DAGs without materializing
+    /// `heads`, `tails`, or their product `Vec<Vec<RelId>>` (ADR-0555).
+    /// Stops immediately when `on_trail` returns `Ok(true)`.
+    ///
+    /// Precondition: `start` ≠ `end`, `min` ≤ 1, `all` set, no `skip`; a
+    /// violating caller gets an internal error.
+    pub(crate) fn for_each_all_shortest_trail(
+        &self,
+        start: NodeId,
+        end: NodeId,
+        on_trail: impl FnMut(&[RelId]) -> Result<bool>,
+    ) -> Result<bool> {
+        let Some((from_start, from_end, meets)) = self.all_shortest_meet(start, end)? else {
+            return Ok(false);
+        };
+        self.stream_join_at(&from_start, &from_end, &meets, on_trail)
+    }
+
+    #[cfg(test)]
     pub(crate) fn all_shortest_trails(
         &self,
         start: NodeId,
         end: NodeId,
     ) -> Result<Vec<Vec<RelId>>> {
-        let Some((from_start, from_end, meets)) = self.all_shortest_meet(start, end)? else {
-            return Ok(Vec::new());
-        };
-        self.join_at(&from_start, &from_end, &meets)
+        let mut out = Vec::new();
+        self.for_each_all_shortest_trail(start, end, |trail| {
+            out.push(trail.to_vec());
+            Ok(false)
+        })?;
+        Ok(out)
     }
 
     /// Count every shortest trail from `start` to `end` (distinct nodes) of at
@@ -537,29 +630,38 @@ impl Search<'_, '_> {
             .collect())
     }
 
-    /// The start-to-end trails through `meets`: per node, every start-side
-    /// chain followed by every end-side chain read backwards. The result
-    /// holds one entry per shortest trail — the same retention as the
-    /// one-sided [`Dag::trails`] it replaces (ADR-0601 defers streaming).
-    fn join_at(
+    /// Stream the start-to-end trails through `meets` lazily: per node,
+    /// every start-side chain (`start -> at`) joined with every end-side
+    /// chain (`at -> end`) in one reusable `Vec<RelId>` buffer, stopping
+    /// immediately when `on_trail` returns `Ok(true)` (ADR-0555).
+    fn stream_join_at(
         &self,
         from_start: &Grown,
         from_end: &Grown,
         meets: &[NodeId],
-    ) -> Result<Vec<Vec<RelId>>> {
-        let mut out = Vec::new();
+        mut on_trail: impl FnMut(&[RelId]) -> Result<bool>,
+    ) -> Result<bool> {
+        let mut trail = Vec::with_capacity((from_start.depth + from_end.depth) as usize);
         for &at in meets {
-            let heads = from_start.dag.trails(self.graph, at)?;
-            let tails = from_end.dag.trails(self.graph, at)?;
-            for head in &heads {
-                for tail in &tails {
-                    let mut trail = head.clone();
-                    trail.extend(tail.iter().rev());
-                    out.push(trail);
-                }
+            let halted = from_start
+                .dag
+                .for_each_trail_ordered(self.graph, at, true, |head| {
+                    trail.clear();
+                    trail.extend_from_slice(head);
+                    let head_len = trail.len();
+                    from_end
+                        .dag
+                        .for_each_trail_ordered(self.graph, at, false, |tail| {
+                            trail.truncate(head_len);
+                            trail.extend_from_slice(tail);
+                            on_trail(&trail)
+                        })
+                })?;
+            if halted {
+                return Ok(true);
             }
         }
-        Ok(out)
+        Ok(false)
     }
 
     /// The shortest closed trails through `s`, of length 1 to `max`: a first

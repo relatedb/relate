@@ -14,15 +14,36 @@ use super::scratch::{BfsScratch, BidirBorrow, TreeView};
 use super::{unique_rels, FrontierEdges, Search};
 
 impl Search<'_, '_> {
+    /// Stream the pair answer as trails: every shortest trail lazily for an
+    /// all-path search (`all`), or the one [`pair`] picks otherwise, stopping
+    /// immediately when `on_trail` returns `Ok(true)`. Order unspecified for
+    /// the all-path form. Same precondition as [`pair`].
+    pub(crate) fn for_each_pair_trail(
+        &self,
+        start: NodeId,
+        end: NodeId,
+        mut on_trail: impl FnMut(&[RelId]) -> Result<bool>,
+    ) -> Result<bool> {
+        if self.all {
+            self.for_each_all_shortest_trail(start, end, on_trail)
+        } else if let Some(trail) = pair(self, start, end)? {
+            on_trail(&trail)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// The pair answer as trails: every shortest trail for an all-path
     /// search (`all`), the one [`pair`] picks (or none) otherwise. Order
     /// unspecified for the all-path form. Same precondition as [`pair`].
+    #[cfg(test)]
     pub(crate) fn pair_trails(&self, start: NodeId, end: NodeId) -> Result<Vec<Vec<RelId>>> {
-        if self.all {
-            self.all_shortest_trails(start, end)
-        } else {
-            Ok(pair(self, start, end)?.into_iter().collect())
-        }
+        let mut out = Vec::new();
+        self.for_each_pair_trail(start, end, |trail| {
+            out.push(trail.to_vec());
+            Ok(false)
+        })?;
+        Ok(out)
     }
 
     /// The pair answer as `(depth, count)` without constructing any trail:

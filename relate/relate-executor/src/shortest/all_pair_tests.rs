@@ -201,3 +201,43 @@ fn two_hub_pair_expands_far_fewer_relationships_than_one_side() {
         "bidirectional {bi_work} vs one-sided {one_work}"
     );
 }
+
+#[test]
+fn streaming_join_at_halts_immediately_on_million_path_diamond_chain() {
+    // 20 chained diamonds => 2^20 = 1,048,576 shortest trails of length 40.
+    // Materializing `heads`/`tails` or the full product would allocate
+    // millions of trails; streaming `for_each_all_shortest_trail` halts at 5.
+    const STAGES: usize = 20;
+    let mut edges = Vec::with_capacity(STAGES * 4);
+    for i in 0..STAGES {
+        let base = i * 3;
+        edges.push((base, base + 1, "R"));
+        edges.push((base, base + 2, "R"));
+        edges.push((base + 1, base + 3, "R"));
+        edges.push((base + 2, base + 3, "R"));
+    }
+    let n = STAGES * 3 + 1;
+    let Built {
+        graph: g,
+        nodes: ids,
+        ..
+    } = build(&vec![&[][..]; n], &edges);
+    let view = ExecGraph::read(&g);
+    let s = keeping(&search(&view, Direction::Outgoing, 64), true);
+
+    let mut seen = Vec::new();
+    let halted = s
+        .for_each_all_shortest_trail(ids[0], ids[n - 1], |trail| {
+            assert_eq!(trail.len(), STAGES * 2);
+            seen.push(trail.to_vec());
+            Ok(seen.len() >= 5)
+        })
+        .expect("streamed all_shortest");
+    assert!(halted);
+    assert_eq!(seen.len(), 5);
+    // All 5 emitted trails must be distinct.
+    let mut dedup = seen.clone();
+    dedup.sort();
+    dedup.dedup();
+    assert_eq!(dedup.len(), 5);
+}

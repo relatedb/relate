@@ -151,27 +151,23 @@ impl FanConsumer for TrailFan<'_, '_, '_> {
         source: FanSource<'_>,
     ) -> Result<()> {
         match source {
-            FanSource::SelfPair => route.partition(
-                s,
-                e,
-                srow,
-                self.0,
-                None::<fn(NodeId, NodeId) -> Result<Vec<Vec<relate_core::RelId>>>>,
-            ),
+            FanSource::SelfPair => {
+                route.partition(s, e, srow, self.0, super::route::TrailSource::SelfPair)
+            }
             FanSource::Layered { layer, far, way } => route.partition(
                 s,
                 e,
                 srow,
                 self.0,
-                Some(|_, _| Ok(way.orient(layer.trails(route.ctx.graph, far)?))),
+                super::route::TrailSource::Layered {
+                    layer,
+                    far,
+                    origin_first: matches!(way, Way::Forward),
+                },
             ),
-            FanSource::Swept { .. } => route.partition(
-                s,
-                e,
-                srow,
-                self.0,
-                Some(|s: NodeId, e: NodeId| route.search.pair_trails(s, e)),
-            ),
+            FanSource::Swept { .. } => {
+                route.partition(s, e, srow, self.0, super::route::TrailSource::Swept)
+            }
         }
     }
 }

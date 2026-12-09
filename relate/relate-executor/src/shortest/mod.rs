@@ -12,9 +12,10 @@
 //! - [`class_walk::ClassWalk`]: the trails of one exact length between two
 //!   nodes, the class enumeration of `SHORTEST k` and `SHORTEST k GROUPS`
 //!   (ADR-0607).
-//! - [`Search::pair_trails`]: the pair answer as trails; an all-path
-//!   search grows a layered DAG from each end and joins them where they
-//!   meet (ADR-0601), sharing the layer step with [`Search::dag`].
+//! - [`Search::for_each_pair_trail`]: streams the pair answer as trails; an
+//!   all-path search grows a layered DAG from each end and streams their
+//!   join lazily where they meet (ADR-0555, ADR-0601), sharing the layer
+//!   step with [`Search::dag_layers`].
 //!
 //! Searches take the graph and the pattern's direction, types and hop
 //! bounds, and return relationship-id trails; callers build paths with

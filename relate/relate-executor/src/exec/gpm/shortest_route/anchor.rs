@@ -7,7 +7,7 @@
 #[cfg(test)]
 use std::cell::Cell;
 
-use relate_core::{Error, NodeId, RelId, Result};
+use relate_core::{Error, NodeId, Result};
 use relate_ir::NodePattern;
 
 use crate::ctx::ExecCtx;
@@ -284,14 +284,6 @@ impl Way {
             Way::Forward => (origin, far),
             Way::Backward => (far, origin),
         }
-    }
-
-    /// Trails read from the origin, turned to run start → end.
-    pub(super) fn orient(self, mut trails: Vec<Vec<RelId>>) -> Vec<Vec<RelId>> {
-        if matches!(self, Way::Backward) {
-            trails.iter_mut().for_each(|t| t.reverse());
-        }
-        trails
     }
 }
 
