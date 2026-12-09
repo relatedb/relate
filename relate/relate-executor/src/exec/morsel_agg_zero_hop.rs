@@ -249,38 +249,16 @@ fn eval_zero_hop_batch(
     np: &NodePattern,
     var_name: Option<&str>,
     entering: &Row,
-    scratch_row: &mut Row,
+    surviving: &mut Vec<NodeId>,
     conjuncts: &[Expr],
     tally: &mut u64,
 ) -> Result<ControlFlow<()>> {
-    let graph = ctx.graph;
-    let params = ctx.params;
-    for &id in batch {
-        graph.cancel_tick()?;
-        if !node_ok(graph, id, np, entering, params)? {
-            continue;
-        }
-        if let Some(name) = var_name {
-            scratch_row.insert(name.to_owned(), bind_node_stub(graph, id));
-        }
-        if let Some(inline_where) = &np.where_clause {
-            if !predicate_holds(graph, scratch_row, inline_where, params)? {
-                continue;
-            }
-        }
-        let mut holds = true;
-        for conj in conjuncts {
-            if !predicate_holds(graph, scratch_row, conj, params)? {
-                holds = false;
-                break;
-            }
-        }
-        if holds {
-            *tally = tally
-                .checked_add(1)
-                .ok_or_else(|| Error::execution("count overflow"))?;
-        }
-    }
+    let count = select_surviving_nodes(
+        ctx, batch, np, var_name, entering, conjuncts, &mut None, surviving,
+    )?;
+    *tally = tally
+        .checked_add(count as u64)
+        .ok_or_else(|| Error::execution("count overflow"))?;
     Ok(ControlFlow::Continue(()))
 }
 
@@ -373,7 +351,7 @@ fn try_fold_zero_hop_parallel_count(
         CHARGE_QUANTUM_BYTES,
         0u64,
         |worker_ctx, source| {
-            let mut scratch_row = entering.clone();
+            let mut surviving = Vec::with_capacity(BATCH_ROWS);
             let mut local_tally = 0u64;
             source.for_each_batch(worker_ctx.graph, |batch| {
                 eval_zero_hop_batch(
@@ -382,7 +360,7 @@ fn try_fold_zero_hop_parallel_count(
                     np,
                     var_name.as_deref(),
                     entering,
-                    &mut scratch_row,
+                    &mut surviving,
                     conjuncts,
                     &mut local_tally,
                 )
@@ -398,7 +376,7 @@ fn try_fold_zero_hop_parallel_count(
     )? {
         parallel_total
     } else {
-        let mut scratch_row = entering.clone();
+        let mut surviving = Vec::with_capacity(BATCH_ROWS);
         let mut serial_tally = 0u64;
         stream.for_each_batch(graph, BATCH_ROWS, |batch| {
             eval_zero_hop_batch(
@@ -407,7 +385,7 @@ fn try_fold_zero_hop_parallel_count(
                 np,
                 var_name.as_deref(),
                 entering,
-                &mut scratch_row,
+                &mut surviving,
                 conjuncts,
                 &mut serial_tally,
             )

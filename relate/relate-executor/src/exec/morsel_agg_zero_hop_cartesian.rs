@@ -34,7 +34,7 @@ use crate::pattern_walk::node_candidate_stream;
 use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
-use super::count_stats::{exact_stats_count, single_node_count_probe};
+use super::count_stats::{exact_stats_count, population_count_probe};
 use super::morsel_agg_zero_hop::{
     finish_zero_hop_count, optional_pattern_binding, select_surviving_nodes,
     try_compile_zero_hop_target,
@@ -264,7 +264,7 @@ fn classify_node_identity_cmp(
     ((l == v0 && r == v1) || (l == v1 && r == v0)).then_some(cmp)
 }
 
-fn unfiltered_population<'a>(side: &'a Side<'a>) -> Option<Pop<'a>> {
+fn unfiltered_population<'a>(side: &Side<'a>) -> Option<Pop<'a>> {
     if !side.conjs.is_empty() || side.np.force_scan {
         return None;
     }
@@ -279,10 +279,7 @@ fn is_all_live_nodes(side: &Side<'_>) -> bool {
 }
 
 fn exact_unfiltered_count(graph: &ExecGraph<'_>, side: &Side<'_>) -> Option<u64> {
-    if !side.conjs.is_empty() || side.np.force_scan {
-        return None;
-    }
-    let probe = single_node_count_probe(side.np)?;
+    let probe = population_count_probe(unfiltered_population(side)?)?;
     exact_stats_count(graph, probe)
 }
 

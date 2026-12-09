@@ -13,8 +13,8 @@ tags:
 title: 0-hop 2-node Cartesian pure counts via set-cardinality inclusion-exclusion
 REFERENCES:
   - "[[adr/0463-expression-allocation-budget]]"
-  - "[[adr/0720-node-bytecode-predicate-evaluator]]"
-  - "[[adr/0730-composable-morsel-aggregate-sink]]"
+  - "[[adr/0720-flat-bytecode-node-predicate-evaluator]]"
+  - "[[adr/0730-morsel-aggregate-sink]]"
 ---
 
 # 0847: 0-hop 2-node Cartesian pure counts via set-cardinality inclusion-exclusion
@@ -51,7 +51,7 @@ This does **not** add a new top-level rung to `match_folds.rs` and does **not**
 add a new predicate compiler. It lives inside `morsel_agg`'s 0-hop aggregate
 module (`morsel_agg_zero_hop_cartesian.rs`) and reuses the existing composable
 primitives: `NodeBytecode` (`PreparedNodeFilter`,
-[ADR-0720](./0720-node-bytecode-predicate-evaluator.md)) for per-side batch
+[ADR-0720](./0720-flat-bytecode-node-predicate-evaluator.md)) for per-side batch
 filtering, `CountProbe` (`count_stats.rs`) for `O(1)` MVCC-exact unfiltered
 counts, and `WorkspaceCharge` / `map_entries_bytes`
 ([ADR-0463](./0463-expression-allocation-budget.md)) for bounded intersection

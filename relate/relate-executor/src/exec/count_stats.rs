@@ -154,14 +154,18 @@ fn recognize_count_shape(clauses: &[Clause]) -> Option<(CountProbe, &Projection)
     Some((probe, item))
 }
 
-/// The canonical `NodePattern -> CountProbe` mapping for a single unfiltered
-/// node (either a single plain label or all live nodes).
-pub(super) fn single_node_count_probe(node: &relate_ir::NodePattern) -> Option<CountProbe> {
-    match node_population(node) {
+/// The canonical `Pop -> CountProbe` mapping for an unfiltered single node
+/// (either a single plain label or all live nodes).
+pub(super) fn population_count_probe(pop: Pop<'_>) -> Option<CountProbe> {
+    match pop {
         Pop::Label(label) => Some(CountProbe::Label(label.to_string())),
         Pop::Any => Some(CountProbe::AllNodes),
         Pop::No => None,
     }
+}
+
+fn single_node_count_probe(node: &relate_ir::NodePattern) -> Option<CountProbe> {
+    population_count_probe(node_population(node))
 }
 
 /// Read an exact base-store count under the stats lock window, returning
