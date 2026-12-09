@@ -88,6 +88,13 @@ pub(super) fn exec_match_arm<'a>(
         unreachable!("exec_match_arm is dispatched on a MATCH clause")
     };
     let (optional, match_mode) = (*optional, *match_mode);
+    // Pre-dispatch static and parameter-only pattern validation (51N23
+    // self-endpoint shortest-path rejection and selector count parameter
+    // validation) — per entering row, matching `dispatch::zero_row`'s one
+    // validation entry point.
+    if !rows.is_empty() {
+        super::validate_match_patterns(patterns, params)?;
+    }
     let mut out = MatchArm {
         rows: Vec::new(),
         last_result: None,

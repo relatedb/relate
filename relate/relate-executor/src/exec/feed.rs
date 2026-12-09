@@ -131,6 +131,11 @@ impl<'a> RowStream<'a> {
         }
     }
 
+    /// An empty held stream — zero rows, zero allocation.
+    pub(crate) fn empty() -> Self {
+        Self::held(Vec::new())
+    }
+
     /// Wrap the rows a clause arm already holds — the held path.
     pub(crate) fn held(rows: Vec<Row>) -> Self {
         Self::from_source(Source::Held(rows.into_iter()), None)

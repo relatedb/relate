@@ -35,6 +35,7 @@ mod sink;
 mod walk;
 
 pub(crate) use parallel_count::try_fold_gpm_parallel_count;
+pub(super) use selector::validate_selector_count;
 
 use crate::exec::rider::Rider;
 use crate::shortest::reject_static_common_end_nodes;

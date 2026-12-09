@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use relate_core::{CancelToken, Error, QueryClockGuard, Result, Value};
-use relate_ir::{Clause, LabelExpr};
+use relate_ir::{Clause, LabelExpr, PathPattern};
 use relate_names::{SmallName, Token};
 use relate_planner::{clause_mutates_store, clause_writes_store, plan_any_clause, LogicalPlan};
 
@@ -217,6 +217,21 @@ pub(crate) fn mutates_store(clause: &Clause) -> bool {
         Clause::Call { name, .. } => name.with_str(call_writes_store),
         other => clause_writes_store(other),
     }
+}
+
+/// Static and parameter-only pre-dispatch validation for a `MATCH` clause's
+/// patterns (51N23 self-endpoint shortest-path rejection and path-selector
+/// count parameter validation), shared by `MATCH` dispatch (`exec_match_arm`)
+/// and the zero-row barrier lookahead (`dispatch::zero_row`).
+pub(in crate::exec) fn validate_match_patterns(
+    patterns: &[PathPattern],
+    params: &BTreeMap<String, Value>,
+) -> Result<()> {
+    for pat in patterns {
+        crate::shortest::reject_static_common_end_nodes(pat)?;
+        gpm::validate_selector_count(pat.selector.as_ref(), params)?;
+    }
+    Ok(())
 }
 
 /// Whether `plan` holds a mutation operator — the statement's ADR-0402

@@ -16,12 +16,14 @@ use crate::row::Row;
 mod handoff;
 mod pre_loop;
 pub(crate) mod read_parts;
+mod zero_row;
 
 use handoff::{
     call_product_parks, defer_produced, drain_across_boundary, park_and_defer, projection_follows,
     write_and_defer,
 };
 use pre_loop::run_generator_batches;
+use zero_row::ZeroRowSkipPlan;
 
 use super::aggregate::Aggregation;
 use super::batch_tail::generator_seeded_tail;
@@ -42,7 +44,7 @@ use super::match_arm::exec_match_arm;
 use super::match_chain::ClassSlots;
 use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
-use super::profile_tick::{finish_parked_feed, profile_tick, ProfileTick};
+use super::profile_tick::{finish_parked_feed, profile_tick, record_fused_clauses, ProfileTick};
 use super::project::{
     classed, project_rows, return_result, stream_terminal_return, stream_with,
     streams_mapping_with, ProjectionInput, RowSource, TerminalProjection,
@@ -208,9 +210,10 @@ impl<'a> ClauseFrame<'a> {
     }
 
     /// Close one iteration's frame: advance the working scope across every
-    /// `WITH` consumed by this clause (plus whatever a `MATCH` fast path
-    /// swallowed), record the clause's PROFILE metrics if its tick was not
-    /// deferred to a produced stream, and return the next clause index.
+    /// `WITH` consumed by this clause (plus whatever a `MATCH` fast path or
+    /// zero-row barrier short-circuit skipped), record the clause's PROFILE
+    /// metrics if its tick was not deferred or stamped by a range skip, and
+    /// return the next clause index.
     fn finish(
         self,
         graph: &ExecGraph<'_>,
@@ -219,8 +222,8 @@ impl<'a> ClauseFrame<'a> {
         stream: &RowStream<'_>,
     ) -> usize {
         if let Some(scope) = scope.as_mut() {
-            for consumed in &clauses[self.index..=self.index + self.skip] {
-                if let Clause::With { items, .. } = consumed {
+            for clause in &clauses[self.index..=self.index + self.skip] {
+                if let Clause::With { items, .. } = clause {
                     scope.advance_for_with(graph, items);
                 }
             }
@@ -309,19 +312,32 @@ pub(super) fn run_clause_loop(
     // container is the common producer form: each arm drains it through the
     // batch protocol and hands its output back as the next stream — or
     // parks a fused generator in this same slot.
+    let skip_plan = ZeroRowSkipPlan::compute(ctx, clauses);
     let mut stream = RowStream::held(rows);
     let mut clause_i = 0;
     while clause_i < clauses.len() {
-        let clause = &clauses[clause_i];
         ctx.graph.check_cancelled()?;
-        stream = drain_across_boundary(stream, clause)?;
+        let skip_target = skip_plan.target(clause_i);
         if mode.is_read() {
-            if let Some(reason) = super::read_path_rejection(clause) {
-                return Err(Error::semantic(reason));
+            let step_end = skip_target.unwrap_or(clause_i + 1);
+            for clause in &clauses[clause_i..step_end] {
+                if let Some(reason) = super::read_path_rejection(clause) {
+                    return Err(Error::semantic(reason));
+                }
             }
         }
         let mut frame = ClauseFrame::begin(ctx.graph, profile, clause_i, &mut state.rows_source);
-        stream = state.dispatch_clause(clause, stream, &mut frame)?;
+        // REL8-3150: a pure read-only prefix feeding a provably empty page
+        // (`LIMIT 0`) emits no observable rows. Route the skipped prefix
+        // through the same `ClauseFrame` so `rows_source`, working scope,
+        // PROFILE entries, and clause advancement go through one transition.
+        if let Some(target_i) = skip_target {
+            stream = state.skip_to_barrier(stream, &mut frame, target_i)?;
+        } else {
+            let clause = &clauses[clause_i];
+            stream = drain_across_boundary(stream, clause)?;
+            stream = state.dispatch_clause(clause, stream, &mut frame)?;
+        }
         clause_i = frame.finish(ctx.graph, clauses, &mut state.working, &stream);
     }
     Ok((stream.drain()?, state.last_result))
@@ -339,6 +355,28 @@ fn current_scope<'s>(working: &'s Option<ExecScope>, base: Scope<'s>) -> Scope<'
 }
 
 impl<'a> ClauseLoop<'a, '_, '_> {
+    /// Skip a provably empty read-only prefix `self.clauses[frame.index..target]`:
+    /// complete any pending upstream stream, clear any folded aggregation,
+    /// stamp zero-work PROFILE entries for the skipped range, and advance
+    /// `frame.skip` so [`ClauseFrame::finish`] advances the working scope and
+    /// lands the loop on `target` through the one inter-clause transition.
+    fn skip_to_barrier(
+        &mut self,
+        mut stream: RowStream<'a>,
+        frame: &mut ClauseFrame<'a>,
+        target: usize,
+    ) -> Result<RowStream<'a>> {
+        debug_assert!(target > frame.index);
+        stream.stop()?;
+        self.folded = None;
+        frame.metrics_tick = None;
+        if let Some(site) = self.profile {
+            record_fused_clauses(site, frame.index, target - 1, 0, 0);
+        }
+        frame.skip = target - frame.index - 1;
+        Ok(RowStream::empty())
+    }
+
     /// Dispatch one clause against the loop's stream and frame, returning
     /// the output stream for the next clause.
     fn dispatch_clause(

@@ -21,7 +21,7 @@ use relate_core::{Result, Value};
 use relate_ir::Clause;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bound_is_row_invariant;
+use crate::eval::page_bounds_are_row_invariant;
 use crate::exec::order_basis::OrderBasis;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -251,7 +251,7 @@ pub(crate) fn open_sink<'a>(
     }
     // A non-provable bound (a `rand()` limit) is the held path's: the sink
     // and the projection must resolve one page.
-    if !bounds_are_provable(&fields) {
+    if !page_bounds_are_row_invariant(fields.skip, fields.limit) {
         return Ok(None);
     }
     // The class construction rides the one seam
@@ -288,12 +288,4 @@ pub(crate) fn open_sink<'a>(
 enum SinkLanding {
     Window(std::num::NonZeroUsize),
     Page,
-}
-
-/// Whether the clause's page bounds resolve to one value: a literal or
-/// parameter does, a nondeterministic call (`rand()`) does not — the sink
-/// resolves them here and the projection resolves them again when it runs.
-fn bounds_are_provable(fields: &ProjectionFields<'_>) -> bool {
-    fields.limit.is_none_or(bound_is_row_invariant)
-        && fields.skip.is_none_or(bound_is_row_invariant)
 }

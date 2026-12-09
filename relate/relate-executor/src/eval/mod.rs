@@ -101,6 +101,12 @@ pub(crate) fn bound_is_row_invariant(bound: &Expr) -> bool {
     bound_ready(bound, &Row::new())
 }
 
+/// Whether both optional `SKIP` and `LIMIT` bounds are row-invariant
+/// ([`bound_is_row_invariant`]).
+pub(crate) fn page_bounds_are_row_invariant(skip: Option<&Expr>, limit: Option<&Expr>) -> bool {
+    skip.is_none_or(bound_is_row_invariant) && limit.is_none_or(bound_is_row_invariant)
+}
+
 /// Whether `expr` may evaluate on `row` as a seek recognizer's bound
 /// side: every variable it reads is already bound in `row`
 /// ([`all_vars_satisfy`] against the row), and the expression is

@@ -34,6 +34,14 @@ pub(crate) fn resolve_gpm_count(
     }
 }
 
+/// Validate `selector`'s count parameter (when present) against `params`.
+pub(in crate::exec) fn validate_selector_count(
+    selector: Option<&PathSelector>,
+    params: &BTreeMap<String, Value>,
+) -> Result<()> {
+    Plan::resolve(selector, params).map(|_| ())
+}
+
 /// One partitioned state (F-1-1: the selector's member tuple grew a
 /// fourth positional field; a named struct keeps the fields honest).
 #[derive(Clone)]
@@ -62,6 +70,44 @@ enum Plan {
     ShortestGroups(usize),
 }
 
+impl Plan {
+    /// Resolve `selector` against `params` once; `None` and `PathSelector::All`
+    /// need no partitioning plan and return `Ok(None)`.
+    fn resolve(
+        selector: Option<&PathSelector>,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<Option<Self>> {
+        let Some(selector) = selector else {
+            return Ok(None);
+        };
+        Ok(match selector {
+            PathSelector::All => None,
+            // `ANY` chooses arbitrarily, and the reference's arbitrary choice is
+            // its breadth-first enumeration order — so the `count` paths it keeps
+            // are the `count` shortest, sharing `SHORTEST`'s tie-break. The
+            // conformance suite pins exactly that: every `ANY k` expectation is
+            // its `SHORTEST k` row (`ANY` == `ANY SHORTEST`, `ANY 2` == `SHORTEST
+            // 2`), and a DFS enumeration's first `count` paths are the deepest,
+            // which no reference result matches.
+            PathSelector::Any(count) => Some(Self::ShortestPaths(resolve_gpm_count(
+                count.as_ref(),
+                1,
+                params,
+            )?)),
+            PathSelector::AnyShortest => Some(Self::ShortestPaths(1)),
+            PathSelector::AllShortest => Some(Self::ShortestGroups(1)),
+            PathSelector::Shortest { count, group } => {
+                let count = resolve_gpm_count(count.as_ref(), 1, params)?;
+                Some(if *group {
+                    Self::ShortestGroups(count)
+                } else {
+                    Self::ShortestPaths(count)
+                })
+            }
+        })
+    }
+}
+
 /// Keep the members `selector` chooses from the complete `states`.
 /// The walk's states carry rel ids (`GpmState`), so the rel-type
 /// tie-break reads each walked rel's type through `rel_type` — the
@@ -73,34 +119,11 @@ pub(crate) fn apply_gpm_selector(
     params: &BTreeMap<String, Value>,
     rel_type: impl Fn(RelId) -> Arc<str>,
 ) -> Result<Vec<GpmState>> {
-    let Some(selector) = selector else {
-        return Ok(states);
-    };
-    // `All` keeps every state — no partition map at all (F-1-2: it used to
-    // build the whole map, clone every state's node sequence, and then
+    // `None` and `All` keep every state — no partition map at all (F-1-2: it
+    // used to build the whole map, clone every state's node sequence, and then
     // return the input unchanged).
-    let plan = match selector {
-        PathSelector::All => return Ok(states),
-        // `ANY` chooses arbitrarily, and the reference's arbitrary choice is
-        // its breadth-first enumeration order — so the `count` paths it keeps
-        // are the `count` shortest, sharing `SHORTEST`'s tie-break. The
-        // conformance suite pins exactly that: every `ANY k` expectation is
-        // its `SHORTEST k` row (`ANY` == `ANY SHORTEST`, `ANY 2` == `SHORTEST
-        // 2`), and a DFS enumeration's first `count` paths are the deepest,
-        // which no reference result matches.
-        PathSelector::Any(count) => {
-            Plan::ShortestPaths(resolve_gpm_count(count.as_ref(), 1, params)?)
-        }
-        PathSelector::AnyShortest => Plan::ShortestPaths(1),
-        PathSelector::AllShortest => Plan::ShortestGroups(1),
-        PathSelector::Shortest { count, group } => {
-            let count = resolve_gpm_count(count.as_ref(), 1, params)?;
-            if *group {
-                Plan::ShortestGroups(count)
-            } else {
-                Plan::ShortestPaths(count)
-            }
-        }
+    let Some(plan) = Plan::resolve(selector, params)? else {
+        return Ok(states);
     };
     // Each walk's rel-type sequence, read once per walked rel; then the
     // names are interned once per select call: a BTreeSet yields them

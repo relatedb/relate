@@ -156,6 +156,11 @@ pub fn column_strings(connection: &mut relate::Connection, query: &str) -> Vec<S
     first_column_strings(&run(connection, query))
 }
 
+/// The result's column names in header order.
+pub fn column_names(result: &relate::QueryResult) -> Vec<&str> {
+    result.header.columns.iter().map(String::as_str).collect()
+}
+
 /// The first column of every result row as a `Value` — the Value twin of
 /// [`first_column_strings`], the shape the LABS-1584 gap-4 visibility
 /// assertions spelled inline four times over.

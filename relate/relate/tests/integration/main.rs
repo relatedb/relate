@@ -316,6 +316,7 @@ mod with_where_after_page;
 mod write_barrier_charge;
 mod write_effect;
 mod write_validation;
+mod zero_row_path_queries;
 
 /// A file under this directory that no `mod` line declares would
 /// silently never compile or run.

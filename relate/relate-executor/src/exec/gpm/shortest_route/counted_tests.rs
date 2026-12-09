@@ -131,6 +131,17 @@ fn exponential_diamond_counts_million_paths_without_enumerating_trails() {
     assert_eq!(paged, vec![vec![Value::Int(21)]; 5]);
     assert!(take_counted_runs() > 0);
 
+    // SKIP past every shortest path still runs the counted route and yields empty.
+    let _ = take_counted_runs();
+    let (past_end, _) = run(
+        g,
+        "MATCH p = allShortestPaths((a:N {id: 0})-[:R*]->(b:N {id: 41})) \
+         RETURN length(p) SKIP 2000000 LIMIT 5",
+    );
+    assert!(past_end.is_empty());
+    assert!(take_counted_runs() > 0);
+
+    // LIMIT 0 short-circuits before the MATCH runs at all (REL8-3150).
     let _ = take_counted_runs();
     let (empty, _) = run(
         g,
@@ -138,7 +149,7 @@ fn exponential_diamond_counts_million_paths_without_enumerating_trails() {
          RETURN length(p) LIMIT 0",
     );
     assert!(empty.is_empty());
-    assert!(take_counted_runs() > 0);
+    assert_eq!(take_counted_runs(), 0);
 }
 
 #[test]
