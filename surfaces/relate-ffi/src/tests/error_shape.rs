@@ -18,7 +18,7 @@ fn error_shape_json_renders_the_documented_keys_and_escapes_the_message() {
         stage: ErrorStage::Compile,
         retryable: false,
     };
-    let json = error_shape_json(&info, "SyntaxError", "quote \" newline\n unicode é");
+    let json = error_shape_json(&info, "SyntaxError", "quote \" newline\n unicode é", None);
     // The documented byte order of the shape (ADR-0502 §2, ADR-0745).
     assert_eq!(
         json.as_str(),
@@ -32,6 +32,29 @@ fn error_shape_json_renders_the_documented_keys_and_escapes_the_message() {
     assert_eq!(parsed["kind"], "SyntaxError");
     assert_eq!(parsed["message"], "quote \" newline\n unicode é");
     assert_eq!(parsed.as_object().unwrap().len(), 6);
+}
+
+/// A located error carries `line`, `column` and `offset` after `message`
+/// (ADR-0824); an unlocated one carries none of them.
+#[test]
+fn a_located_error_shape_carries_its_position() {
+    let located = Error::semantic("bad")
+        .at(relate::Span::new(7, 8))
+        .resolve_position("RETURN 1");
+    let parsed: serde_json::Value =
+        serde_json::from_str(engine_error_json(&located).as_str()).unwrap();
+    assert_eq!(parsed["message"], located.to_string());
+    assert_eq!(
+        (
+            parsed["line"].clone(),
+            parsed["column"].clone(),
+            parsed["offset"].clone()
+        ),
+        (1.into(), 8.into(), 7.into())
+    );
+    let plain: serde_json::Value =
+        serde_json::from_str(engine_error_json(&Error::semantic("bad")).as_str()).unwrap();
+    assert!(plain.get("line").is_none() && plain.get("column").is_none());
 }
 
 /// Every stage renders as its ABI spelling — the exhaustive match cannot
@@ -49,7 +72,7 @@ fn error_shape_stage_spellings() {
             stage,
             retryable: false,
         };
-        assert!(error_shape_json(&info, "k", "m")
+        assert!(error_shape_json(&info, "k", "m", None)
             .as_str()
             .contains(&format!("\"stage\":\"{expected}\"")));
     }

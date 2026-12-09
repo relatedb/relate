@@ -100,6 +100,7 @@ pub use relate_core::{
     MAX_TRAVERSAL_DEPTH_CEILING,
 };
 pub use relate_core::{ExecutionReceipt, TokenEstimate, TokenOutcome};
+pub use relate_core::{Position, Span};
 pub use relate_core::{PreviewFeature, PreviewFeatures};
 /// The engine's one error classification (ADR-0502 §2): the Neo4j status
 /// code, the GQLSTATUS, the compile/runtime/internal stage (ADR-0319) and
@@ -108,7 +109,8 @@ pub use relate_core::{PreviewFeature, PreviewFeatures};
 /// exit-code classifier, Python and the C ABI derive from, never a second
 /// table.
 pub use relate_error::{
-    client_message, embedded_message, error_info, log_internal_original, ErrorInfo, ErrorStage,
+    client_message, embedded_message, error_info, log_internal_original, position_echo,
+    position_suffix, sanitize_with_column, ErrorInfo, ErrorStage, PositionEcho,
     INTERNAL_ERROR_INFO, INTERNAL_MESSAGE,
 };
 pub use relate_executor::{

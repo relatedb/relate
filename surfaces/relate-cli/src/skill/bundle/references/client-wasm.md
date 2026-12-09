@@ -60,7 +60,9 @@ drop is the implicit rollback).
 - **Wire-JSON envelope** — `execute` returns a **string**; always
   `JSON.parse` it. Rows are column-keyed objects (`[{ n: 1 }]`), not
   positional arrays. Engine errors (parse, planning, execution) flow through
-  `error` in the envelope — they do not throw; check `result.error`.
+  `error` in the envelope — they do not throw; check `result.error`. A
+  statement rejected at a source position also carries `line`, `column`
+  and `offset` in the envelope (absent otherwise).
 - **`notifications` is always there** — the envelope carries an ADR-0363
   `notifications` array (`code`, `gql_status`, `severity`, `category`,
   `title`, `description`, `remedy`, plus `operator_id` on operator-scoped

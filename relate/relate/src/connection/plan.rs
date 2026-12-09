@@ -27,7 +27,7 @@ impl Connection {
     /// reports, and a planned write leaves the graph untouched.
     pub fn explain_plan(&mut self, cypher: &str) -> Result<crate::PlanNode> {
         let result = self.dispatch_plan_only(|conn| conn.plan_body(cypher));
-        self.plan_only_epilogue(result)
+        self.plan_only_epilogue(result, cypher)
     }
 
     /// Classify a statement without executing it (ADR-0773): the
@@ -92,7 +92,7 @@ impl Connection {
         params: BTreeMap<String, Value>,
     ) -> Result<QueryResult> {
         let result = self.dispatch_plan_only(|conn| conn.classify_body(cypher, &params));
-        self.plan_only_epilogue(result)
+        self.plan_only_epilogue(result, cypher)
     }
 
     /// The one worker dispatch of a plan-only body (`explain_plan`,
@@ -120,12 +120,13 @@ impl Connection {
     /// explicit transaction's scratch in an unknown state; fail it like
     /// any other query error. Planning admits no read, so the health check
     /// always applies.
-    fn plan_only_epilogue<T>(&mut self, result: Result<T>) -> Result<T> {
+    fn plan_only_epilogue<T>(&mut self, result: Result<T>, statement: &str) -> Result<T> {
         if result.is_err() {
             self.fail_txn();
         }
         self.inner.check_healthy()?;
-        result
+        // ADR-0824: the one place a plan-only error learns its position.
+        result.map_err(|error| error.resolve_position(statement))
     }
 
     /// The plan body, run on the connection's worker thread (ADR-0259):

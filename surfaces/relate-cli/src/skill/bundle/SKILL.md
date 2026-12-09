@@ -267,7 +267,9 @@ attribute access for valid identifiers, plus `.data()`, `.keys()`, and
 `pl.from_arrow()` both work). `cursor.consume()` returns a
 `ResultSummary` (counters, resolved namespace, query type,
 `bookmark`, engine-reported `elapsed_ms`). Errors carry the engine's
-`neo4j_code`, `gql_status`, `stage` and `retryable`; durations arrive as
+`neo4j_code`, `gql_status`, `stage` and `retryable` (plus `line`,
+`column` and `offset` when the engine rejected the statement at a source
+position); durations arrive as
 `relate.Duration`, vectors as `relate.Vector`, and `element_id` is
 Cypher's `elementId()` — see [client-python](references/client-python.md). `cursor.description` type codes come from
 the engine-reported column types (ADR-0224): `STRING`/`BINARY` map to

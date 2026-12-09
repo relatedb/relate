@@ -76,7 +76,10 @@ exact sweep; `companion: 1` is the binary companion, ADR-0424);
   `stage` (`compile`/`runtime`/`internal`) and `retryable`, from the
   engine's one source. Retry a transaction only when `e.retryable` is true
   (a write-write conflict); all four are `None` on a binding-level misuse
-  (closed connection, wrong thread).
+  (closed connection, wrong thread). A statement rejected at a source
+  position also sets `line`, `column` and `offset` (1-based line and
+  column, byte offset; `None` otherwise) — read them, never parse the
+  message.
 - **Durations are `relate.Duration`, never `timedelta`** — months,
   days, seconds and nanoseconds as Cypher keeps them, so `PT36H !=
   P1DT12H`; `.to_timedelta()` is the explicit lossy projection. Bind

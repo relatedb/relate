@@ -48,6 +48,7 @@ pub(super) fn relate_err_to_py(py: Python<'_>, e: &RelateError) -> PyErr {
         kind,
         Some(tck_class),
         Some(error_info(e)),
+        e.position(),
     )
 }
 
@@ -102,7 +103,7 @@ impl BindingErrorKind {
 /// classified it, so its [`ErrorInfo`] facts are absent (`None` in
 /// Python), never fabricated.
 pub(super) fn binding_err_to_py(py: Python<'_>, kind: BindingErrorKind, message: String) -> PyErr {
-    native_error(py, message, kind.as_str(), None, None)
+    native_error(py, message, kind.as_str(), None, None, None)
 }
 
 /// The one native-error constructor: build a [`RelateNativeError`] and
@@ -124,6 +125,7 @@ fn native_error(
     kind: &str,
     tck_class: Option<&str>,
     info: Option<ErrorInfo>,
+    position: Option<&relate::Position>,
 ) -> PyErr {
     let err = RelateNativeError::new_err(message);
     let value = err.value(py).as_any();
@@ -133,5 +135,9 @@ fn native_error(
     set_error_attr(value, "gql_status", info.map(|i| i.gql_status));
     set_error_attr(value, "stage", info.map(|i| i.stage.as_str()));
     set_error_attr(value, "retryable", info.map(|i| i.retryable));
+    // ADR-0824: where a located error points, `None` otherwise.
+    set_error_attr(value, "line", position.map(|p| p.line));
+    set_error_attr(value, "column", position.map(|p| p.column));
+    set_error_attr(value, "offset", position.map(|p| p.offset));
     err
 }

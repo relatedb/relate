@@ -290,6 +290,10 @@ pub enum Error {
     Located {
         error: Box<Error>,
         span: relate_model::Span,
+        /// The span start resolved against the statement, filled once at
+        /// the connection boundary by [`Error::resolve_position`]
+        /// (ADR-0824); `None` until then, and when the span does not fit.
+        position: Option<relate_model::Position>,
     },
 }
 
@@ -312,6 +316,7 @@ impl Error {
             error => Error::Located {
                 error: Box::new(error),
                 span,
+                position: None,
             },
         }
     }
@@ -322,7 +327,8 @@ impl Error {
     /// `Located` holds one span.
     pub fn span(&self) -> Option<relate_model::Span> {
         match self {
-            Error::Located { error, span } => Some(error.span().unwrap_or(*span)),
+            // `at` never nests, so this is the innermost span.
+            Error::Located { span, .. } => Some(*span),
             _ => None,
         }
     }
@@ -332,6 +338,42 @@ impl Error {
     pub fn unlocated(&self) -> &Error {
         match self {
             Error::Located { error, .. } => error.unlocated(),
+            other => other,
+        }
+    }
+
+    /// The resolved position of a located error (ADR-0824), once
+    /// [`Error::resolve_position`] has run and the span fit the statement.
+    pub fn position(&self) -> Option<&relate_model::Position> {
+        match self {
+            Error::Located { position, .. } => position.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Fills the position of a located error from the `statement` it was
+    /// raised in (ADR-0824). Idempotent; a no-op on an unlocated error; leaves
+    /// `None` when the span does not fit the text, never a fabricated
+    /// position.
+    ///
+    /// ```
+    /// use relate_core::{Error, Span};
+    ///
+    /// let e = Error::semantic("bad").at(Span::new(7, 8)).resolve_position("RETURN 1");
+    /// let p = e.position().unwrap();
+    /// assert_eq!((p.line, p.column, p.offset), (1, 8, 7));
+    /// ```
+    pub fn resolve_position(self, statement: &str) -> Self {
+        match self {
+            Error::Located {
+                error,
+                span,
+                position: None,
+            } => Error::Located {
+                position: span.position(statement),
+                error,
+                span,
+            },
             other => other,
         }
     }
@@ -549,7 +591,16 @@ impl Error {
     pub fn into_syntax(self) -> Self {
         match self {
             // The re-class keeps the position (ADR-0800).
-            Error::Located { error, span } => error.into_syntax().at(span),
+            Error::Located {
+                error,
+                span,
+                position,
+            } => Error::Located {
+                // `at` never nests, so the inner error is not located.
+                error: Box::new(error.into_syntax()),
+                span,
+                position,
+            },
             Error::Type(detail) | Error::Semantic(detail) => Self::syntax(detail),
             other => match other.typed_detail_text() {
                 Some(text) => Self::syntax(text),

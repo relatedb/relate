@@ -160,7 +160,10 @@ params=None)`, mirroring `execute`.
   `e.neo4j_code`, `e.gql_status`, `e.stage` (`compile`/`runtime`/
   `internal`) and `e.retryable` — retry a transaction only when
   `e.retryable` is true (a write-write conflict). All four are `None` on a
-  binding-level misuse (closed connection, wrong thread).
+  binding-level misuse (closed connection, wrong thread). A statement the
+  engine rejects at a source position also sets `e.line`, `e.column` and
+  `e.offset` (1-based line and column, byte offset); they are `None`
+  otherwise.
 - Write counters live on `cursor.stats` (11 counters, zero-padded; Neo4j's
   counting: labels per node, every property write, schema DDL counted).
 - Temporal values are `datetime` objects when stdlib carries them losslessly

@@ -818,6 +818,14 @@ timing block.
 {"errors": [{"code": "42N00", "message": "semantic error: DatabaseNotFound: Graph not found: movies"}]}
 ```
 
+An error the engine raised at a source position (ADR-0824) ends its `message`
+with the Neo4j suffix `(line L, column C (offset: O))` and carries the same
+numbers as a structured member, absent otherwise:
+
+```json
+{"errors": [{"code": "22G03", "message": "type error: … (line 1, column 8 (offset: 7))", "position": {"line": 1, "column": 8, "offset": 7}}]}
+```
+
 HTTP status and `code` by failure:
 
 | Status | Code | Failure |

@@ -2492,6 +2492,24 @@ pending (`relate --bolt 7687 service`), or a pending statement whose
 first word is not a plausible command typo (`relate "RETURN 1" --bolt`),
 prints exactly the pre-ADR-0518 output.
 
+### Where a rejected statement points (ADR-0824)
+
+An error the engine raises at a source position — the static expression
+checks today (a non-boolean `AND` operand, a non-string `=~` operand, a
+non-string `||` operand) — adds the Neo4j position suffix to its stderr line,
+then the sanitized source line and a caret under the offending text. The
+envelope's error object gains `line`, `column` (both 1-based, the column in
+characters) and `offset` (the byte offset), statement-relative; they are
+absent, never null, on an error with no position. The `message` field stays
+the error's own text.
+
+```text
+semantic error: …expected a boolean, got an integer (line 1, column 8 (offset: 7))
+  RETURN 1 AND 2
+         ^
+{"error":{"code":"validation_error","column":8,"exit_code":6,"kind":"syntax","line":1,"message":"…","offset":7,"retryable":false}}
+```
+
 ### Progress of a multi-statement run
 
 A run of several statements that stops on a failure says how far it got

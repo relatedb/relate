@@ -270,8 +270,24 @@ pub fn classify_wire(
         })
     }) {
         Ok(envelope) => envelope,
-        Err(e) => wire::error_envelope(&e.to_string()),
+        Err(e) => located_error_envelope(&e),
     }
+}
+
+/// The error envelope of an engine error: the message, plus `line`, `column`
+/// and `offset` when the error is located (ADR-0824) — absent, never null,
+/// otherwise.
+fn located_error_envelope(e: &Error) -> serde_json::Value {
+    let mut envelope = wire::error_envelope(&e.to_string());
+    if let Some(p) = e.position() {
+        let object = envelope
+            .as_object_mut()
+            .expect("the error envelope is an object");
+        object.insert("line".into(), p.line.into());
+        object.insert("column".into(), p.column.into());
+        object.insert("offset".into(), p.offset.into());
+    }
+    envelope
 }
 
 /// The one reading of "optional JSON text, `None` or blank means none" —
@@ -298,7 +314,7 @@ fn optional_params(
 fn statement_envelope(result: Result<QueryResult, Error>) -> serde_json::Value {
     match result.and_then(|result| query_result_to_wire(&result)) {
         Ok(envelope) => envelope,
-        Err(e) => wire::error_envelope(&e.to_string()),
+        Err(e) => located_error_envelope(&e),
     }
 }
 

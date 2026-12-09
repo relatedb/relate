@@ -31,6 +31,44 @@ fn wire_failure(e: &relate::Error) -> Pack {
     failure_map(read_msg(&mut &buf[..]))
 }
 
+/// A located error's FAILURE carries the Neo4j suffix in the message and the
+/// structured position in the metadata (ADR-0824); an unlocated one has no
+/// `position` key.
+#[test]
+fn a_located_failure_carries_the_suffix_and_the_position_map() {
+    let located = relate::Error::semantic("bad")
+        .at(relate::Span::new(7, 8))
+        .resolve_position("RETURN 1");
+    let Pack::Map(entries) = wire_failure(&located) else {
+        panic!("failure metadata is a map");
+    };
+    let get = |k: &str| {
+        entries
+            .iter()
+            .find(|(key, _)| matches!(key, Pack::String(s) if s == k))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(
+        get("message"),
+        Some(Pack::String(
+            "semantic error: bad (line 1, column 8 (offset: 7))".into()
+        ))
+    );
+    let Some(Pack::Map(position)) = get("position") else {
+        panic!("no position map");
+    };
+    assert_eq!(position.len(), 3);
+    assert_eq!(position[0].1, Pack::Int(1));
+    assert_eq!(position[1].1, Pack::Int(8));
+    assert_eq!(position[2].1, Pack::Int(7));
+    let Pack::Map(plain) = wire_failure(&relate::Error::semantic("bad")) else {
+        panic!("failure metadata is a map");
+    };
+    assert!(!plain
+        .iter()
+        .any(|(k, _)| matches!(k, Pack::String(s) if s == "position")));
+}
+
 /// The ADR-0307 table, one row per engine variant, with the literal code
 /// and message strings so a policy change cannot hide behind a mirror.
 #[test]

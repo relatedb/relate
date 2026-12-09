@@ -136,6 +136,7 @@ mod labs680_safe_mode;
 mod labs801_reltype_ids;
 mod labs832_phase_envelope;
 mod load_csv;
+mod located_position;
 mod map_literal_string_key;
 mod map_projection_target;
 mod markdown_exclude_e2e;

@@ -27,6 +27,7 @@ use std::fmt;
 
 mod classification;
 mod nested_class;
+mod position;
 mod storage;
 
 pub use classification::{
@@ -42,6 +43,7 @@ pub use nested_class::{
     nested_error_class, NestedErrorClass, ACCESS_MODE_CODE, ENTITY_NOT_FOUND_CODE,
     GQLSTATUS_DATABASE_NOT_FOUND, GQLSTATUS_GENERAL, GQLSTATUS_SYNTAX,
 };
+pub use position::{position_echo, position_suffix, sanitize_with_column, PositionEcho};
 pub use relate_core::{
     duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,
     TckErrorClass,

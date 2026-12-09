@@ -198,10 +198,19 @@ pub struct ErrorInfo {
 /// [`INTERNAL_MESSAGE`], because engine-internal, IO, storage and locked
 /// messages can hold file paths and engine internals. A boundary that
 /// wants the original for its own log reads it itself (it has `e`) —
-/// this helper never leaks it.
+/// this helper never leaks it. A located error whose position was resolved
+/// (ADR-0824) carries the Neo4j `(line L, column C (offset: O))` suffix, the
+/// form drivers display; the structured position rides the surface's
+/// metadata.
 pub fn client_message(e: &Error) -> std::borrow::Cow<'_, str> {
     match error_info(e).stage {
-        ErrorStage::Compile | ErrorStage::Runtime => std::borrow::Cow::Owned(e.to_string()),
+        ErrorStage::Compile | ErrorStage::Runtime => match e.position() {
+            Some(position) => std::borrow::Cow::Owned(format!(
+                "{e} {}",
+                crate::position::position_suffix(position)
+            )),
+            None => std::borrow::Cow::Owned(e.to_string()),
+        },
         ErrorStage::Internal => std::borrow::Cow::Borrowed(INTERNAL_MESSAGE),
     }
 }

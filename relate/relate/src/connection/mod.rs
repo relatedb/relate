@@ -625,6 +625,15 @@ impl Connection {
         if !outcome.admitted {
             self.inner.check_healthy()?;
         }
-        outcome.result
+        // ADR-0824: the one place a statement error learns its position,
+        // whether it failed outright or as a staged execution failure.
+        match outcome.result {
+            Err(error) => Err(error.resolve_position(cypher)),
+            Ok(Executed::Failed(mut failure)) => {
+                failure.error = failure.error.resolve_position(cypher);
+                Ok(Executed::Failed(failure))
+            }
+            ok => ok,
+        }
     }
 }

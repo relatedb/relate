@@ -611,8 +611,9 @@ subclass declare them):
 | `gql_status` | the GQLSTATUS, e.g. `42N02` |
 | `stage` | `"compile"` (the statement was rejected before any work), `"runtime"` (discovered while producing rows) or `"internal"` (not the statement's fault), ADR-0319 |
 | `retryable` | `True` exactly when retrying the transaction can succeed — a write-write conflict, a retryable processing cap; `False` otherwise |
+| `line` / `column` / `offset` | where the engine rejected the statement (ADR-0824): the 1-based line, the 1-based character column and the byte offset, statement-relative; `None` on an error with no source position. The message text is unchanged |
 
-All four engine facts are `None` on a failure the engine never classified: a
+The four engine facts and the position are `None` on a failure the engine never classified: a
 binding-level refusal (`WrongThread`, `ConnectionClosed`, an Arrow
 conversion `InternalError`) or an error the Python layer raises itself (a
 closed connection, a parameter-shape mistake).

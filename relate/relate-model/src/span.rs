@@ -55,9 +55,51 @@ impl Span {
     }
 }
 
+/// A span start resolved against its statement text (ADR-0824): what a
+/// surface renders, so no surface needs the text itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Position {
+    /// 1-based line of the span start.
+    pub line: usize,
+    /// 1-based column of the span start, counted in characters.
+    pub column: usize,
+    /// Byte offset of the span start in the statement.
+    pub offset: usize,
+    /// The text of that source line, without its line terminator.
+    pub source_line: String,
+}
+
+impl Span {
+    /// This span's start resolved against `source` (ADR-0824), or `None`
+    /// when the span does not start inside `source`.
+    pub fn position(self, source: &str) -> Option<Position> {
+        let (line, column) = self.line_col(source)?;
+        let offset = self.start as usize;
+        let line_start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let rest = &source[line_start..];
+        let line_text = rest.split_once('\n').map_or(rest, |(line, _)| line);
+        Some(Position {
+            line,
+            column,
+            offset,
+            source_line: line_text.trim_end_matches('\r').to_owned(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Span;
+
+    #[test]
+    fn position_resolves_line_column_offset_and_the_source_line() {
+        let src = "MATCH (n)\r\nRETURN 1 + 'a'";
+        let off = src.find('+').unwrap() as u32;
+        let p = Span::new(off, off + 1).position(src).unwrap();
+        assert_eq!((p.line, p.column, p.offset), (2, 10, off as usize));
+        assert_eq!(p.source_line, "RETURN 1 + 'a'");
+        assert_eq!(Span::new(99, 100).position(src), None);
+    }
 
     #[test]
     fn accessors_read_the_range() {

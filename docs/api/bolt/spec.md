@@ -466,6 +466,12 @@ leaves that connection usable for the next statement.
 
 ### Failure codes (ADR-0307)
 
+An error the engine raised at a source position (ADR-0824) ends its FAILURE
+`message` with the Neo4j suffix `(line L, column C (offset: O))` — what
+drivers display — and the FAILURE metadata carries the same numbers as a
+`position` map `{line, column, offset}` (Integers, statement-relative). An
+error with no position carries no `position` key.
+
 Every FAILURE carries a Neo4j status code, so drivers classify it as Neo4j
 would: the classification segment decides whether a managed transaction
 retries, and the category picks the exception type. The message is the

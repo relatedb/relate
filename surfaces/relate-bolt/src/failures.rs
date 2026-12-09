@@ -117,7 +117,22 @@ pub(crate) fn send_engine_failure<W: Write>(
 ) -> Result<(), std::io::Error> {
     let info = error_info(e);
     log_internal_original(e, "bolt");
-    send_failure_with_code(stream, info.neo4j_code, &client_message(e))
+    let mut metadata = failure_metadata(info.neo4j_code, &client_message(e));
+    // ADR-0824: a located error's resolved position rides the metadata as a
+    // structured map beside the message's `(line L, column C (offset: O))`
+    // suffix; absent for an unlocated error.
+    if let Some(p) = e.position() {
+        let int = |n: usize| Pack::Int(i64::try_from(n).expect("a statement position fits i64"));
+        metadata.push((
+            Pack::String("position".into()),
+            Pack::Map(vec![
+                (Pack::String("line".into()), int(p.line)),
+                (Pack::String("column".into()), int(p.column)),
+                (Pack::String("offset".into()), int(p.offset)),
+            ]),
+        ));
+    }
+    stream.write_all(&try_struct_msg(0x7F, vec![Pack::Map(metadata)]).map_err(encode_error)?)
 }
 
 pub(crate) fn send_ignored<W: Write>(stream: &mut W) -> Result<(), std::io::Error> {

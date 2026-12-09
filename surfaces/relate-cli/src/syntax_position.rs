@@ -8,8 +8,6 @@
 //! (or `line`/`column`) as data. Text that matches neither shape yields no
 //! position, and the caller reports the error exactly as before.
 
-use relate_core::is_unsafe_output_char;
-
 /// Where in the statement a syntax error points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyntaxPosition {
@@ -55,7 +53,7 @@ impl SyntaxPosition {
         if !offset.chars().all(|c| c == ' ') {
             return None;
         }
-        let (source, column) = sanitize_with_column(excerpt, offset.chars().count() + 1);
+        let (source, column) = relate::sanitize_with_column(excerpt, offset.chars().count() + 1);
         Some(Self::Excerpt { source, column })
     }
 
@@ -74,29 +72,14 @@ impl SyntaxPosition {
         let Self::Excerpt { source, column } = self else {
             return None;
         };
-        Some([
-            format!("  {source}"),
-            format!("  {}^", " ".repeat(column - 1)),
-        ])
-    }
-}
-
-/// `source` with its unsafe characters removed, and the 1-based character
-/// `column` moved left by the number removed before it, so the caret still lines
-/// up under the same character of the sanitized text.
-fn sanitize_with_column(source: &str, column: usize) -> (String, usize) {
-    let mut clean = String::with_capacity(source.len());
-    let mut removed_before = 0;
-    for (i, c) in source.chars().enumerate() {
-        if is_unsafe_output_char(c) {
-            if i + 1 < column {
-                removed_before += 1;
+        Some(
+            relate::PositionEcho {
+                source: source.clone(),
+                column: *column,
             }
-        } else {
-            clean.push(c);
-        }
+            .lines(),
+        )
     }
-    (clean, column - removed_before)
 }
 
 #[cfg(test)]

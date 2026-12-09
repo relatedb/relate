@@ -12,6 +12,11 @@
  *    "stage":"compile|runtime|internal","retryable":<bool>,
  *    "kind":"<binding kind>","message":"<message>"}
  *
+ * An error raised at a source position (ADR-0824) adds, after message,
+ * the integers "line", "column" (both 1-based; the column counts
+ * characters) and "offset" (byte offset), statement-relative; they are
+ * absent otherwise, never null. Decoders ignore keys they do not know.
+ *
  * The classification — code, gql_status, stage, retryable — is the
  * engine's single table (`relate::error_info`), and kind is the binding
  * kind from the engine's one binding table (`relate::binding_error_metadata`,

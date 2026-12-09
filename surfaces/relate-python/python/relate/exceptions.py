@@ -49,12 +49,16 @@ ENGINE_ERROR_ATTRS = (
     "retryable",
 )
 
+# Where a located error points in its statement (ADR-0824): ``None`` unless
+# the engine raised the error at a source position.
+POSITION_ERROR_ATTRS = ("line", "column", "offset")
+
 # The native error-fact vocabulary: the attribute names the native module
 # attaches to every ``RelateNativeError`` and the DB-API mapping in
 # connection.py carries over unchanged — the binding vocabulary
-# (``kind``/``tck_class``) plus the engine facts above. One source:
-# ``Error``'s class defaults are derived from it below.
-NATIVE_ERROR_ATTRS = ("kind", "tck_class") + ENGINE_ERROR_ATTRS
+# (``kind``/``tck_class``), the engine facts above and the position. One
+# source: ``Error``'s class defaults are derived from it below.
+NATIVE_ERROR_ATTRS = ("kind", "tck_class") + ENGINE_ERROR_ATTRS + POSITION_ERROR_ATTRS
 
 
 class Error(Exception):
@@ -75,10 +79,16 @@ class Error(Exception):
             unless the engine classified the error.
         retryable: Whether retrying the transaction can succeed —
             ``None`` unless the engine classified the error.
+        line: The 1-based line the engine rejected the statement at
+            (ADR-0824) — ``None`` unless the error is located.
+        column: The 1-based character column of that position — ``None``
+            unless the error is located.
+        offset: The byte offset of that position in the statement —
+            ``None`` unless the error is located.
     """
 
 
-# The six error facts default to ``None`` on ``Error`` (and every
+# The nine error facts default to ``None`` on ``Error`` (and every
 # subclass), so an error the Python layer raised itself still exposes
 # them. Derived from ``NATIVE_ERROR_ATTRS`` — the one vocabulary source:
 # connection.py's native-error mapping reads the same tuple, never a

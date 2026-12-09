@@ -413,6 +413,14 @@ fn report_envelope(
 /// when the parser echoed the line, `line` and `column` when it reported only a
 /// position. Absent, never null, when the position is unknown.
 fn add_syntax_position(error: &mut serde_json::Map<String, serde_json::Value>, e: &relate::Error) {
+    // ADR-0824: a located error's resolved position, as data. It is the
+    // only position source for a located error, so the two never overwrite.
+    if let Some(p) = e.position() {
+        error.insert("line".into(), p.line.into());
+        error.insert("column".into(), p.column.into());
+        error.insert("offset".into(), p.offset.into());
+        return;
+    }
     match SyntaxPosition::from_error(e) {
         Some(SyntaxPosition::Excerpt { source, column }) => {
             error.insert("column".into(), column.into());
@@ -431,6 +439,18 @@ fn add_syntax_position(error: &mut serde_json::Map<String, serde_json::Value>, e
 /// separate lines (ADR-0290); otherwise `prefix` and the engine text on one
 /// sanitized line, exactly as before.
 fn print_human(prefix: &str, e: &relate::Error, diagnostics: &mut dyn Write) {
+    // ADR-0824: a located error shows the Neo4j suffix on its line and the
+    // sanitized source line with the caret under the position.
+    if let Some(p) = e.position() {
+        write_error(
+            diagnostics,
+            format_args!("{prefix}{e} {}", relate::position_suffix(p)),
+        );
+        for line in relate::position_echo(p).lines() {
+            write_report(diagnostics, line);
+        }
+        return;
+    }
     let Some(echo) = SyntaxPosition::from_error(e).and_then(|p| p.echo_lines()) else {
         write_error(diagnostics, format_args!("{prefix}{e}"));
         return;
@@ -747,6 +767,40 @@ mod tests {
             envelope_value(&err, Some(unknown_origin))["error"]["committed"],
             0
         );
+    }
+
+    /// ADR-0824: a located error's envelope carries `line`, `column` and
+    /// `offset`, its stderr shows the suffix and the caret, and an unlocated
+    /// error carries neither.
+    #[test]
+    fn a_located_error_reports_its_position() {
+        let located = E::semantic("bad")
+            .at(relate::Span::new(7, 8))
+            .resolve_position("RETURN 1 AND 2");
+        let v = envelope_value(&located, None);
+        assert_eq!(
+            (
+                &v["error"]["line"],
+                &v["error"]["column"],
+                &v["error"]["offset"]
+            ),
+            (&1.into(), &8.into(), &7.into())
+        );
+        let mut diagnostics = Vec::new();
+        print_human("", &located, &mut diagnostics);
+        let text = String::from_utf8(diagnostics).unwrap();
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "semantic error: bad (line 1, column 8 (offset: 7))",
+                "  RETURN 1 AND 2",
+                "         ^"
+            ],
+            "{text}"
+        );
+        assert!(envelope_value(&E::semantic("bad"), None)["error"]
+            .get("line")
+            .is_none());
     }
 
     #[test]

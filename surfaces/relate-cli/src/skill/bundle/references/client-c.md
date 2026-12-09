@@ -66,7 +66,9 @@ explicit transaction — `"relate:<n>"`, the engine's commit sequence.
   `"StorageError"` / `"SyntaxError"` / `"WriteConflict"`) and `message`
   (the engine's own text for every engine error but the engine-internal
   variant, ADR-0745; the fixed `internal error` for engine-internal
-  failures and caught panics). Parse it once, branch on
+  failures and caught panics), plus the integers `line`, `column` and
+  `offset` after it when the engine rejected the statement at a source
+  position (absent otherwise; ignore keys you do not know). Parse it once, branch on
   `kind`, and map `retryable` to your
   transient class; never sniff message text. No thread-local slot, so the
   channel is async-safe.
