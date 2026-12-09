@@ -3022,10 +3022,13 @@ loads one row per record; the final record needs no break. A `\r` inside a
 quoted field is field data. With `FIELDTERMINATOR '\r'` a lone `\r` ends a
 field and only `\n` or `\r\n` ends a record.
 
-Fields follow RFC 4180 double-quoting: a field wrapped in `"` may contain the
-delimiter and newlines (a quoted record can span physical lines, and `""`
-inside a quoted field is one `"`), for the header row and data rows alike,
-with any `FIELDTERMINATOR`. A quoted field that is still open when the file
+Fields follow Neo4j's default double-quoting (`db.import.csv.legacy_quote_escaping = true`):
+a field wrapped in `"` may contain the delimiter and newlines (a quoted record
+can span physical lines), and inside a quoted field both `""` and `\"` yield
+one `"`, `\\` yields one `\`, and any other backslash sequence (such as `\n`
+or `\a`) is literal data — outside quotes backslashes are always literal — for
+the header row and data rows alike, with any `FIELDTERMINATOR`. A quoted field
+that is still open when the file
 ends (with `FIELDTERMINATOR '\n'`, when its line ends) fails the statement
 (`Missing end quote at position <n>`, `<n>` the character position of the
 opening quote; Neo4j's `22NAD`) instead of reading the rest of the file as

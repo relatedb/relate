@@ -503,11 +503,11 @@ fn a_closing_quote_before_a_delimiter_or_break_loads() {
 #[test]
 fn an_unterminated_quote_fails_the_statement_and_a_write_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
-    // The second data row is raw `"\""`: RFC 4180 reads the backslash
-    // literally, then an escaped quote, and the field never closes.
+    // The second data row is raw `"\"`: `\"` escapes the quote, so the field
+    // stays open across the next row (`""""` is two `""` escapes) to EOF.
     fs::write(
         dir.path().join("bad.csv"),
-        "name,x\n'Quotes 0',\"\"\n'Quotes 1',\"\\\"\"\n'Quotes 2',\"\"\"\"\n",
+        "name,x\n'Quotes 0',\"\"\n'Quotes 1',\"\\\"\n'Quotes 2',\"\"\"\"\n",
     )
     .unwrap();
     fs::write(
@@ -849,4 +849,102 @@ fn malformed_utf8_bytes_read_as_replacement_characters() {
         csv(&db, "truncated.csv").unwrap(),
         vec![vec![strings(&["a"])], vec![strings(&["b\u{FFFD}"])],]
     );
+}
+
+/// `LOAD CSV` honors Neo4j's default backslash quote escaping inside quoted
+/// fields (`\"` → `"`, `\\` → `\`, other `\x` literal, unquoted `\` literal)
+/// alongside RFC 4180 `""` doubling, in headers, list rows, multiline fields,
+/// and custom field terminators.
+#[test]
+fn backslash_escaped_quotes_and_backslashes_inside_quoted_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("backslash.csv"), "id,name\n1,\"a\\\"b\"\n").unwrap();
+    fs::write(
+        dir.path().join("quotes.csv"),
+        concat!(
+            "name,x\n",
+            "'Quotes 0',\"\"\n",
+            "'Quotes 1',\"\\\"\"\n",
+            "'Quotes 2',\"\"\"\"\n",
+            "'Quotes 3',\"\\\"\\\"\"\n",
+            "'Quotes 4',\"\"\"\"\"\"\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("edge.csv"),
+        concat!(
+            "id,\"col\\\"1\",\"col\\\\2\"\n",
+            "1,\"a\\\\\",\"\\\\\\\"\"\n",
+            "2,\"a\\nb\",\"f\\oo\"\n",
+            "3,a\\\"b,c\\\\d\n",
+            "4,\"line1\\\"\nline2\",\"\\\"mix\"\"ed\\\"\"\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("slash_delim.csv"),
+        "1\\\"a\\\"b\"\\\"c\\\\\"\n",
+    )
+    .unwrap();
+
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+
+    // Headerless list rows and `WITH HEADERS` map rows on the core fixture.
+    assert_eq!(
+        csv(&db, "file:///backslash.csv").unwrap(),
+        vec![
+            vec![strings(&["id", "name"])],
+            vec![strings(&["1", "a\"b"])]
+        ]
+    );
+    let headed = conn
+        .query("LOAD CSV WITH HEADERS FROM 'file:///backslash.csv' AS r RETURN r.id, r.name")
+        .unwrap()
+        .rows;
+    assert_eq!(headed, vec![vec![string("1"), string("a\"b")]]);
+
+    // Both `\"` and `""` quoting styles work in the same file.
+    let quotes = conn
+        .query("LOAD CSV WITH HEADERS FROM 'quotes.csv' AS line RETURN line.x")
+        .unwrap()
+        .rows;
+    assert_eq!(
+        quotes,
+        vec![
+            vec![string("")],
+            vec![string("\"")],
+            vec![string("\"")],
+            vec![string("\"\"")],
+            vec![string("\"\"")],
+        ]
+    );
+
+    // Escaped backslashes, trailing `\\` before closing `"`, non-escape `\x`,
+    // unquoted backslashes, multiline with `\"`, mixed `\"`+`""`, and quoted headers.
+    let edge = conn
+        .query(
+            "LOAD CSV WITH HEADERS FROM 'edge.csv' AS r \
+             RETURN r.id, r['col\"1'], r['col\\\\2']",
+        )
+        .unwrap()
+        .rows;
+    assert_eq!(
+        edge,
+        vec![
+            vec![string("1"), string("a\\"), string("\\\"")],
+            vec![string("2"), string("a\\nb"), string("f\\oo")],
+            vec![string("3"), string("a\\\"b"), string("c\\\\d")],
+            vec![string("4"), string("line1\"\nline2"), string("\"mix\"ed\"")],
+        ]
+    );
+
+    // Even `FIELDTERMINATOR '\\'` splits unquoted fields on `\` while keeping
+    // `\"` and `\\` escapes inside quoted fields.
+    let slash_delim = conn
+        .query("LOAD CSV FROM 'slash_delim.csv' AS r FIELDTERMINATOR '\\\\' RETURN r")
+        .unwrap()
+        .rows;
+    assert_eq!(slash_delim, vec![vec![strings(&["1", "a\"b", "c\\"])]]);
 }

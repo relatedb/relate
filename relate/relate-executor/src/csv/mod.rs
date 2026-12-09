@@ -7,7 +7,7 @@
 //! local-file root and the http(s) target validation, each behind its own
 //! read), [`remote`] (the host-supplied fetcher hook and the source
 //! classification, ADR-0723), [`errors`] (the wording both share) and
-//! [`parse`] (RFC 4180 record/field splitting and row values); this root
+//! [`parse`] (CSV record/field splitting and row values); this root
 //! keeps the per-statement [`CsvReader`] memoization that composes them.
 
 mod errors;
