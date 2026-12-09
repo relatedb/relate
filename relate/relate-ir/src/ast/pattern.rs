@@ -164,11 +164,14 @@ impl PathPattern {
         f.path_level_gpm || !f.compact_alternating || f.inline_where
     }
 
+    /// Whether this path carries path-level GPM features (a path mode, a
+    /// path selector, or a path-level `WHERE` clause).
+    pub fn has_path_level_gpm(&self) -> bool {
+        self.mode.is_some() || self.selector.is_some() || self.where_clause.is_some()
+    }
+
     fn classify_features(&self) -> PatternFeatures {
-        let path_level_gpm = self.nodes.is_empty()
-            || self.mode.is_some()
-            || self.selector.is_some()
-            || self.where_clause.is_some();
+        let path_level_gpm = self.nodes.is_empty() || self.has_path_level_gpm();
         let compact_alternating = self.elements.is_empty()
             || (self.elements.len() == self.nodes.len() + self.rels.len()
                 && self
