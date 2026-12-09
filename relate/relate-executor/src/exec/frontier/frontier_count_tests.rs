@@ -215,7 +215,7 @@ fn every_guard_shape_pins_its_verdict() {
             Expect::Declines,
         ),
         (
-            "MATCH REPEATABLE ELEMENTS (s:N {id: 0})-[:R*1..3]->(d) WITH d RETURN count(*) AS n",
+            "MATCH REPEATABLE ELEMENTS (s:N {id: 0})-[:R*1..3]->(d) WITH d SKIP 0 RETURN count(*) AS n",
             Expect::Declines,
         ),
     ] {

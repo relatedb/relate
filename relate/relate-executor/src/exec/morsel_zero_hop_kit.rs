@@ -95,7 +95,10 @@ impl<'a> ZeroHopScan<'a> {
             Some(target) => Ok(ZeroHopFilter::Compiled(PreparedNodeFilter::prepare(
                 ctx, target,
             )?)),
-            None => Ok(ZeroHopFilter::Predicates(self)),
+            None => Ok(ZeroHopFilter::Predicates {
+                scan: self,
+                local_row: self.entering.clone(),
+            }),
         }
     }
 
@@ -123,7 +126,10 @@ impl<'a> ZeroHopScan<'a> {
 /// filter or the general per-node `node_ok` + canonical `WHERE` fallback.
 pub(super) enum ZeroHopFilter<'a> {
     Compiled(PreparedNodeFilter<'a>),
-    Predicates(&'a ZeroHopScan<'a>),
+    Predicates {
+        scan: &'a ZeroHopScan<'a>,
+        local_row: Row,
+    },
 }
 
 impl ZeroHopFilter<'_> {
@@ -136,10 +142,9 @@ impl ZeroHopFilter<'_> {
     ) -> Result<()> {
         match self {
             Self::Compiled(filter) => filter.for_each_survivor(ctx, batch, on_survive),
-            Self::Predicates(scan) => {
+            Self::Predicates { scan, local_row } => {
                 let graph = ctx.graph;
                 let params = ctx.params;
-                let mut local_row = scan.entering.clone();
                 for &id in batch {
                     graph.cancel_tick()?;
                     if !node_ok(graph, id, scan.np, scan.entering, params)? {
@@ -150,10 +155,10 @@ impl ZeroHopFilter<'_> {
                     }
                     let ok = where_clause_holds(
                         graph,
-                        &local_row,
+                        local_row,
                         scan.np.where_clause.as_ref(),
                         params,
-                    )? && conjuncts_hold(graph, &local_row, scan.conjuncts, params)?;
+                    )? && conjuncts_hold(graph, local_row, scan.conjuncts, params)?;
                     if ok {
                         on_survive(id);
                     }

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, NodeId, Result, Value};
-use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern};
+use relate_ir::{BinaryOp, Expr, LabelExpr, NodePattern, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
@@ -135,18 +135,9 @@ fn parse_cartesian_plan<'a>(
     if !output.items.iter().all(|item| item_ok(&item.expr)) {
         return None;
     }
-    if inline_references_var(np0, var1) || inline_references_var(np1, var0) {
-        return None;
-    }
     if !conjuncts.iter().all(crate::eval::row_stable)
-        || np0
-            .where_clause
-            .as_ref()
-            .is_some_and(|e| !crate::eval::row_stable(e))
-        || np1
-            .where_clause
-            .as_ref()
-            .is_some_and(|e| !crate::eval::row_stable(e))
+        || !inline_exprs_ok(np0, var1)
+        || !inline_exprs_ok(np1, var0)
     {
         return None;
     }
@@ -233,18 +224,43 @@ fn eval_cartesian_count(ctx: ExecCtx<'_>, plan: &CartesianPlan<'_>, entering: &R
     }
 }
 
-fn inline_references_var(np: &NodePattern, peer: Option<&SmallName>) -> bool {
-    let Some(peer) = peer else {
-        return false;
-    };
+fn visit_label_exprs<'a>(le: &'a LabelExpr, f: &mut impl FnMut(&'a Expr)) {
+    match le {
+        LabelExpr::Label(_) | LabelExpr::Wildcard => {}
+        LabelExpr::Dynamic { expr, .. } => f(expr),
+        LabelExpr::Not(inner) => visit_label_exprs(inner, f),
+        LabelExpr::And(parts) | LabelExpr::Or(parts) => {
+            for part in parts {
+                visit_label_exprs(part, f);
+            }
+        }
+    }
+}
+
+/// Every inline expression on `np` (property map, inline `WHERE`, dynamic label
+/// operands) must be `row_stable` and must not reference the peer pattern's
+/// variable.
+fn inline_exprs_ok(np: &NodePattern, peer: Option<&SmallName>) -> bool {
     let mut vars = HashSet::new();
+    let mut stable = true;
+    let mut inspect = |expr: &Expr| {
+        if !crate::eval::row_stable(expr) {
+            stable = false;
+        }
+        if peer.is_some() {
+            expr_vars(expr, &mut vars);
+        }
+    };
     if let Some(props) = &np.properties {
-        expr_vars(props, &mut vars);
+        inspect(props);
     }
     if let Some(inline_where) = &np.where_clause {
-        expr_vars(inline_where, &mut vars);
+        inspect(inline_where);
     }
-    peer.with_str(|s| vars.contains(s))
+    if let Some(le) = &np.label_expr {
+        visit_label_exprs(le, &mut inspect);
+    }
+    stable && peer.is_none_or(|p| p.with_str(|s| !vars.contains(s)))
 }
 
 fn classify_node_identity_cmp(
