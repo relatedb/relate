@@ -32,6 +32,7 @@ mod bundle_bytes;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
 mod call_in_transactions_profile;
+mod call_star_scope;
 mod cancellation;
 mod canonical_registries;
 mod case_expression;

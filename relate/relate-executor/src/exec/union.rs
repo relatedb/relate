@@ -197,7 +197,7 @@ pub(super) fn arms_run_parallel(
     query: &Query,
     stage_values: &ExecScope,
     seeds: &[Row],
-    imports: Option<&Row>,
+    imports: &Row,
 ) -> bool {
     query.parts.len() >= 2
         && super::parallel::can_run_parallel(graph)
@@ -205,7 +205,7 @@ pub(super) fn arms_run_parallel(
         && query.parts.iter().all(|p| p.value_defs.is_empty())
         && seeds.len() <= 1
         && seeds.iter().all(Row::is_empty)
-        && imports.is_none_or(Row::is_empty)
+        && imports.is_empty()
         && query
             .parts
             .iter()

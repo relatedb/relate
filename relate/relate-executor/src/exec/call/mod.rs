@@ -35,13 +35,14 @@ pub(crate) use in_transactions::transaction_error_message;
 
 use super::row_production::body_projects_rows;
 use super::scope::{
-    has_star_item, nested_seed_row, return_columns, star_scope_names, terminal_return_items,
-    visible_keys,
+    has_star_item, nested_seed_row, push_unique, scope_names_before_call, terminal_return_items,
+    visible_keys, ExecScope,
 };
 use super::{materialize_rows, QueryResult};
 
-/// `CALL { }` clause shape (CIP-141/CIP-32), bundled to
-/// keep the executors under the argument-count lint.
+/// `CALL { }` clause shape, bundled to keep the executors under the
+/// argument-count lint.
+#[derive(Clone, Copy)]
 pub(crate) struct SubquerySpec<'a> {
     pub query: &'a Query,
     pub optional: bool,
@@ -101,6 +102,28 @@ fn scope_seed(
     }
 }
 
+/// The ordered, deduplicated names that naked `CALL { … }` arms pull in from
+/// `visible` through their leading importing `WITH` clauses. Shared by
+/// [`naked_import_row`] (building a seed row) and [`naked_import_names`]
+/// (deriving export columns without a row).
+fn naked_import_names_for<'q>(
+    parts: impl IntoIterator<Item = &'q relate_ir::SingleQuery>,
+    visible: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    let mut imported = Vec::new();
+    // The one classification of "this arm imports": the typed payload the
+    // names are then read off. An arm without one contributes nothing.
+    for with in parts
+        .into_iter()
+        .filter_map(|part| part.leading_importing_with())
+    {
+        for name in with.imports(visible) {
+            push_unique(&mut imported, name);
+        }
+    }
+    imported
+}
+
 /// The naked `CALL { … }` seed: exactly the names the given UNION arms'
 /// leading importing `WITH`s pull in from `source` (CIP-141's legacy
 /// import form — the front end's own rule,
@@ -124,16 +147,9 @@ fn naked_import_row<'q>(
     // that site.
     let visible: std::collections::BTreeSet<String> = source.keys().cloned().collect();
     let mut seed = Row::new();
-    // The one classification of "this arm imports": the typed payload the
-    // names are then read off. An arm without one contributes nothing.
-    for with in parts
-        .into_iter()
-        .filter_map(|part| part.leading_importing_with())
-    {
-        for name in with.imports(&visible) {
-            let value = import_value(&name, "the naked CALL import", source.get(&name))?;
-            seed.insert(name, value);
-        }
+    for name in naked_import_names_for(parts, &visible) {
+        let value = import_value(&name, "the naked CALL import", source.get(&name))?;
+        seed.insert(name, value);
     }
     Ok(seed)
 }
@@ -171,44 +187,11 @@ fn merge_body_export(
 
 /// The one empty-body policy: `OPTIONAL CALL` null-pads the outer row,
 /// plain `CALL` drops it.
-fn empty_body_row(
-    graph: &ExecGraph<'_>,
-    row: Row,
-    optional: bool,
-    query: &Query,
-    scope: &relate_ir::CallScope,
-) -> Option<Row> {
-    optional.then(|| null_pad_call_row(graph, row, query, scope))
-}
-
-/// The names a `CALL { … }` scope imports from the outer row — the export
-/// set's derivation (`call_export_columns`). A `(vars)` list names its
-/// bindings; the naked scope imports nothing; the `(*)` scope imports the
-/// outer row's visible names ([`visible_keys`] = the row minus the
-/// enclosing clause engine's internal columns, the same set the stripped
-/// seed binds). `None` (no row to derive from, e.g. a columns-only
-/// question over an empty table) imports nothing — the star expansion then
-/// falls back to the declared scope.
-fn imported_names(
-    graph: &ExecGraph<'_>,
-    scope: &relate_ir::CallScope,
-    outer: Option<&Row>,
-) -> HashSet<String> {
-    // The scope's own spelling of the imported names, derived without a
-    // seed row so there is no fallible step to default: a `(vars)` list
-    // names its bindings (exactly the keys [`import_seed`] would build),
-    // the naked scope imports nothing (the [`scope_imports`] scope-clause
-    // gate), and `(*)` imports the outer row's visible names (exactly the
-    // keys [`nested_seed_row`] would bind). `None` — no row to derive
-    // from, e.g. a columns-only question over an empty table — imports
-    // nothing, and the star expansion falls back to the declared scope.
-    match scope {
-        // Text render: the imported-name set is the String scope domain.
-        relate_ir::CallScope::Vars(vars) => vars.iter().map(|name| name.to_string()).collect(),
-        relate_ir::CallScope::None => HashSet::new(),
-        relate_ir::CallScope::Wildcard => outer
-            .map(|row| visible_keys(graph, row).into_iter().collect())
-            .unwrap_or_default(),
+fn empty_body_row(graph: &ExecGraph<'_>, row: Row, spec: &SubquerySpec<'_>) -> Result<Option<Row>> {
+    if spec.optional {
+        Ok(Some(null_pad_call_row(graph, row, spec.query, spec.scope)?))
+    } else {
+        Ok(None)
     }
 }
 
@@ -282,7 +265,12 @@ pub(crate) fn row_product(
 ) -> Result<Vec<Row>> {
     let mut produced = call_subquery_row(graph, row, query, scope, params, qctx)?;
     if produced.is_empty() {
-        produced.extend(empty_body_row(graph, row.clone(), optional, query, scope));
+        let spec = SubquerySpec {
+            query,
+            optional,
+            scope,
+        };
+        produced.extend(empty_body_row(graph, row.clone(), &spec)?);
     }
     Ok(produced)
 }
@@ -304,54 +292,59 @@ fn project_row<'a>(
     columns.iter().cloned().zip(values.iter().cloned())
 }
 
-/// The names a `CALL { … }` body exports into the enclosing row's scope: the
-/// shared [`return_columns`] set of its terminal `RETURN` — a `*` item
-/// expanded from the body's declared scope via `star_scope_names`, its
-/// sibling items appended after it — minus the `(vars)` imports. Both
-/// runtime consumers take it as given: the `OPTIONAL CALL` null-pad
-/// ([`null_pad_call_row`]) and the concluding CALL's result columns
-/// ([`concluding_call_columns`]).
+/// The names a `CALL { … }` body exports into the enclosing row's scope,
+/// delegated to [`relate_planner::call_subquery_export_columns`] so
+/// `OPTIONAL CALL` null-padding ([`null_pad_call_row`]) and planner
+/// validation agree on one rule across `RETURN *`, `NEXT`, `WHEN`/`ELSE`,
+/// nested `CALL`, `SHOW … YIELD`, and `REPORT STATUS`.
 ///
-/// This is the runtime export set, not the front's admission set: the front's
-/// `call_subquery_exports` threads the outer scope through the body's `WITH`s
-/// and every introducing clause arm, so it is only as equal to this as
-/// `star_scope_names`'s doc says the declared-scope walk is.
+/// The incoming scope passed to the planner matches [`scope_seed`]'s
+/// `CallScope` policy: a naked `CALL` receives only what its leading
+/// importing `WITH` clauses pull in (so `RETURN *` inside a naked
+/// `OPTIONAL CALL` never re-exports — and clobbers with `NULL` — outer
+/// variables the body never imported), `CALL (*)` receives the outer row's
+/// visible keys, and `CALL (vars)` carries its imports directly on `scope`.
 pub(crate) fn call_export_columns(
     graph: &ExecGraph<'_>,
     query: &Query,
     scope: &relate_ir::CallScope,
     outer: Option<&Row>,
-) -> Vec<String> {
-    // The columns-only path's imported set (`imported_names` — the per-row
-    // merge derives its own set from the seed it just built instead):
-    // `None` imports nothing, `(*)` imports every visible outer name,
-    // `(vars)` names its bindings. An exported name that is an import is a
-    // pass-through, never a new column.
-    let imported = imported_names(graph, scope, outer);
-    stage_export_columns(query.final_stage(), &imported)
+) -> Result<Vec<String>> {
+    let pre_call = outer
+        .map(|row| visible_keys(graph, row))
+        .unwrap_or_default();
+    call_export_columns_from_pre_call(query, scope, pre_call)
 }
 
-/// One stage's exported names: the shared [`return_columns`] set of its
-/// terminal `RETURN` minus the stage's imports. Empty when
-/// the stage's last clause is not a `RETURN` (a `WHEN` body, `FINISH`, a
-/// write) — such a stage has no projected export shape to agree on.
-fn stage_export_columns(stage: &Query, imported: &HashSet<String>) -> Vec<String> {
-    let Some((clauses, items)) = final_export_items(stage) else {
-        return Vec::new();
+/// Shared `CallScope` → planner-incoming mapping for both
+/// [`call_export_columns`] (from an outer row) and
+/// [`concluding_call_columns`] (from the clauses preceding the CALL).
+fn call_export_columns_from_pre_call(
+    query: &Query,
+    scope: &relate_ir::CallScope,
+    pre_call: Vec<String>,
+) -> Result<Vec<String>> {
+    let incoming = match scope {
+        relate_ir::CallScope::None => naked_import_names(query, &pre_call),
+        relate_ir::CallScope::Wildcard => pre_call,
+        relate_ir::CallScope::Vars(_) => Vec::new(),
     };
-    return_columns(items, || star_scope_names(clauses))
-        .into_iter()
-        .filter(|name| !imported.contains(name.as_str()))
-        .collect()
+    relate_planner::call_subquery_export_columns(query, scope, &incoming)
 }
 
-/// A body's final-stage export projection — the final stage's first part
-/// through [`terminal_return_items`] — the one derivation every
-/// export-shape consumer reads: [`stage_export_columns`]'s column walk
-/// here, and the IN TRANSACTIONS failed-batch row's per-row evaluation
+/// The names a naked `CALL { … }` body's leading importing `WITH` clauses
+/// pull in from `pre_call` (the scope standing before the `CALL`) — the
+/// name-only counterpart of [`naked_import_row`] used when the outer row
+/// has already been merged with the body's exports or is empty.
+fn naked_import_names(query: &Query, pre_call: &[String]) -> Vec<String> {
+    let visible: std::collections::BTreeSet<String> = pre_call.iter().cloned().collect();
+    naked_import_names_for(&query.parts, &visible)
+}
+
+/// A body's final-stage terminal `RETURN` projection — read by the `IN
+/// TRANSACTIONS` failed-batch row's per-row evaluation
 /// (`call::in_transactions`). `None` when the stage does not conclude in
-/// a `RETURN` (a `WHEN` body, `FINISH`, a write) — such a body has no
-/// projected export shape to agree on.
+/// a `RETURN` (a `WHEN` body, `FINISH`, a write).
 fn final_export_items(stage: &Query) -> Option<(&[Clause], &[Projection])> {
     // A `Query` invariantly carries at least one part — the same invariant
     // the subquery fold in this file asserts.
@@ -375,11 +368,11 @@ fn null_pad_call_row(
     mut row: Row,
     query: &Query,
     scope: &relate_ir::CallScope,
-) -> Row {
-    for column in call_export_columns(graph, query, scope, Some(&row)) {
+) -> Result<Row> {
+    for column in call_export_columns(graph, query, scope, Some(&row))? {
         row.insert(column, Value::Null);
     }
-    row
+    Ok(row)
 }
 
 /// Result columns for a part that concludes with a CALL instead of a
@@ -390,8 +383,8 @@ fn null_pad_call_row(
 /// leaves are the call's output rows, so their keys are the declared
 /// default columns. A concluding `CALL { … }` subquery projects exactly
 /// the body's exported columns — its terminal RETURN's output names. A
-/// unit/write-only body exports nothing and the result is empty. Returns
-/// `None` when the part does not conclude with a CALL (or a RETURN
+/// unit/write-only body exports nothing and the result is empty. Returns an
+/// empty `Vec` when the part does not conclude with a CALL (or a RETURN
 /// already produced the result). A `REPORT STATUS AS <var>` column never
 /// appears here: the planner rejects REPORT STATUS without a following
 /// RETURN, so the status column only surfaces through that trailing
@@ -400,22 +393,24 @@ fn concluding_call_columns(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
     rows: &[Row],
-) -> Option<Vec<String>> {
+    part_scope: Option<&ExecScope>,
+) -> Result<Vec<String>> {
     // One dispatch on the part's concluding clause — a `RETURN` ends its
     // part by construction, so the last clause is the only position the
-    // conclusion rule ever reads.
+    // conclusion rule ever reads. Empty means no concluding CALL result.
     match clauses.last() {
-        // A `RETURN` already produced the result.
-        Some(Clause::Return { .. }) => None,
         Some(Clause::CallSubquery { query, scope, .. }) => {
-            let columns = call_export_columns(graph, query, scope, rows.first());
-            // A unit/write-only body exports nothing: the statement result
-            // is empty (no columns, no rows), matching the pre-ADR-0210
-            // behavior for concluding subqueries — pass-through outer rows
-            // must not leak as column-less result rows. (A concluding
-            // `REPORT STATUS` column never reaches here: the planner
-            // rejects REPORT STATUS without a following RETURN.)
-            (!columns.is_empty()).then_some(columns)
+            // Derive the scope standing BEFORE the concluding CALL from
+            // the preceding clauses + NEXT seed columns (and any enclosing
+            // scope bindings), never from the post-CALL `rows`: after the
+            // CALL runs, `rows` already carries the body's merged exports,
+            // which for `CALL (*)` would falsely land in `excluded_imports`
+            // and suppress the body's own output columns.
+            let pre_call =
+                scope_names_before_call(graph, &clauses[..clauses.len() - 1], part_scope)?;
+            // A unit/write-only body exports nothing (empty vec): pass-through
+            // outer rows must not leak as column-less result rows.
+            call_export_columns_from_pre_call(query, scope, pre_call)
         }
         Some(Clause::Call { yield_items, .. }) => {
             // The procedure call must CONCLUDE the part: a call an update
@@ -429,9 +424,8 @@ fn concluding_call_columns(
             // `YIELD *` standalone form's rows are the call's own output
             // rows, so their visible keys are the declared defaults
             // (historical order: the row's own visible key order,
-            // unsorted). Both concluding arms decline with `None` on no
-            // columns — the one encoding, shared with the subquery arm.
-            let columns = match yield_items {
+            // unsorted).
+            Ok(match yield_items {
                 relate_ir::YieldItems::Named(_) => yield_items
                     .effective_names()
                     .map(SmallName::to_string)
@@ -440,10 +434,9 @@ fn concluding_call_columns(
                     .first()
                     .map(|row| visible_keys(graph, row))
                     .unwrap_or_default(),
-            };
-            (!columns.is_empty()).then_some(columns)
+            })
         }
-        _ => None,
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -458,16 +451,18 @@ pub(crate) fn concluding_part_result(
     clauses: &[Clause],
     rows: &mut [Row],
     last_result: Option<QueryResult>,
+    part_scope: Option<&ExecScope>,
     stats: QueryStats,
-) -> QueryResult {
-    last_result
-        .or_else(|| {
-            concluding_call_columns(graph, clauses, rows).map(|columns| {
-                let data = materialize_rows(rows, &columns);
-                QueryResult::intermediate(columns, data, stats.clone())
-            })
-        })
-        .unwrap_or(QueryResult::intermediate(Vec::new(), Vec::new(), stats))
+) -> Result<QueryResult> {
+    if let Some(result) = last_result {
+        return Ok(result);
+    }
+    let columns = concluding_call_columns(graph, clauses, rows, part_scope)?;
+    if !columns.is_empty() {
+        let data = materialize_rows(rows, &columns);
+        return Ok(QueryResult::intermediate(columns, data, stats));
+    }
+    Ok(QueryResult::intermediate(Vec::new(), Vec::new(), stats))
 }
 
 #[cfg(test)]

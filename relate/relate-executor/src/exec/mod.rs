@@ -237,7 +237,7 @@ pub fn plan_mutates_store(plan: &LogicalPlan) -> bool {
 }
 
 /// Record on the statement's view every name the plan declares — the one
-/// per-clause vocabulary ([`scope::clause_declared_names`]) and every
+/// per-clause vocabulary ([`relate_planner::clause_declared_names`]) and every
 /// VALUE definition binding, both folded over the one canonical plan
 /// descent: [`relate_planner::walk_plan`]'s clause sink and binding sink
 /// (the IR walk's own VALUE-binding coverage — stage, part and
@@ -253,7 +253,7 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
     relate_planner::walk_plan(
         plan,
         &mut |clause| {
-            let names = scope::clause_declared_names(clause);
+            let names = relate_planner::clause_declared_names(clause);
             graph.declare_names(names.iter().map(String::as_str));
         },
         &mut |_| {},
@@ -497,13 +497,14 @@ fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(Qu
             part_scope,
             Some(strategies),
         )?;
-        Ok(call::concluding_part_result(
+        call::concluding_part_result(
             graph,
             part_clauses,
             &mut rows,
             last,
+            part_scope,
             graph.stats(),
-        ))
+        )
     };
     let result = walk_statement(
         graph,

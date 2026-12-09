@@ -64,9 +64,7 @@ fn count_shared_body_run() {}
 /// shared-execution fast path whose one body result is computed lazily on
 /// the first open and reused for every outer row.
 pub(crate) struct SubquerySource<'a> {
-    query: &'a relate_ir::Query,
-    optional: bool,
-    scope: &'a relate_ir::CallScope,
+    spec: SubquerySpec<'a>,
     qctx: QueryCtx<'a>,
     mode: Mode,
     /// The open outer row's staged product — its body result merged, or
@@ -168,9 +166,7 @@ impl<'a> SubquerySource<'a> {
             None => Mode::PerRow,
         };
         Ok(Self {
-            query: spec.query,
-            optional: spec.optional,
-            scope: spec.scope,
+            spec,
             qctx,
             mode,
             staged: Vec::new().into_iter(),
@@ -195,16 +191,19 @@ impl FeedSource for SubquerySource<'_> {
             Mode::PerRow => row_product(
                 ctx.graph,
                 &row,
-                self.optional,
-                self.query,
-                self.scope,
+                self.spec.optional,
+                self.spec.query,
+                self.spec.scope,
                 ctx.params,
                 self.qctx,
             )?,
             Mode::Shared(shared) => {
-                let produced = shared.rows_for(ctx, &row, self.query, self.scope, self.qctx)?;
+                let produced =
+                    shared.rows_for(ctx, &row, self.spec.query, self.spec.scope, self.qctx)?;
                 if produced.is_empty() {
-                    pad_rows(ctx.graph, row, self.optional, self.query, self.scope).collect()
+                    empty_body_row(ctx.graph, row, &self.spec)?
+                        .into_iter()
+                        .collect()
                 } else {
                     produced
                 }
@@ -225,21 +224,6 @@ impl FeedSource for SubquerySource<'_> {
         ctx.graph.cancel_tick()?;
         Ok(self.staged.next())
     }
-}
-
-/// The `OPTIONAL CALL` empty-body pad as staged rows: one null-padded row
-/// for the optional form, nothing for the plain one.
-fn pad_rows(
-    graph: &ExecGraph<'_>,
-    row: Row,
-    optional: bool,
-    query: &relate_ir::Query,
-    scope: &relate_ir::CallScope,
-) -> std::vec::IntoIter<Row> {
-    empty_body_row(graph, row, optional, query, scope)
-        .into_iter()
-        .collect::<Vec<_>>()
-        .into_iter()
 }
 
 /// One `CALL { … }` clause's product as the feed the caller consumes:

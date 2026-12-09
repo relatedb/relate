@@ -13,10 +13,9 @@ use crate::overlay::ExecGraph;
 use crate::row::{row_bound, Row};
 
 pub(crate) use super::agg_fold::FoldedReturn;
+use super::classification::ProjectionFields;
 pub(crate) use super::match_cap::{match_limit_cap, MatchCap};
-use super::scope::{
-    call_scope_reads, for_each_pattern_bound_name, has_star_item, ProjectionFields,
-};
+use super::scope::{call_scope_reads, for_each_pattern_bound_name, has_star_item};
 
 static ANON: AtomicU64 = AtomicU64::new(1);
 

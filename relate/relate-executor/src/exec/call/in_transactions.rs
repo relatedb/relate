@@ -28,7 +28,6 @@ use super::{null_pad_call_row, scope_seed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::eval::eval;
 use crate::exec::feed::RowStream;
-use crate::exec::scope::star_scope_names;
 use crate::metrics::{InTxStats, ParkedRecord};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -215,7 +214,7 @@ impl InTransactionsRows<'_> {
         let Some(row) = self.input.next_row()? else {
             return Ok(None);
         };
-        let row = null_pad_call_row(self.graph, row, self.spec.query, self.spec.scope);
+        let row = null_pad_call_row(self.graph, row, self.spec.query, self.spec.scope)?;
         let mut batch = ChargedRows::new();
         batch.push(row)?;
         batch.stamp(&BatchOutcome::NeverStarted, self.status_name.as_deref())?;
@@ -627,13 +626,13 @@ fn failed_batch_row(
     let projected = super::final_export_items(query.final_stage())
         .filter(|(_, items)| super::plain_per_row_projection(items));
     let Some((clauses, items)) = projected else {
-        return Ok(null_pad_call_row(graph, outer.clone(), query, scope));
+        return null_pad_call_row(graph, outer.clone(), query, scope);
     };
     // The imports plus, for every other name the body declares before its
     // RETURN, an explicit null: a row miss is an undefined variable, and
     // the failing iteration's bindings are gone with its rolled-back row.
     let mut seed = scope_seed(graph, query, scope, outer)?;
-    for name in star_scope_names(clauses) {
+    for name in relate_planner::scope_names_before_return(clauses, Vec::new())? {
         seed.entry(name).or_insert(Value::Null);
     }
     let mut row = outer.clone();

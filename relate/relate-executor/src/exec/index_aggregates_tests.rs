@@ -22,7 +22,7 @@ fn index_answer(view: &ExecGraph<'_>, cypher: &str) -> Option<Vec<Vec<Value>>> {
     let ctx = ExecCtx::new(view, &params);
     stats_short_circuit(ctx, &clauses_of(cypher), &[Row::new()], None)
         .unwrap()
-        .map(|(_, result)| result.rows)
+        .map(|result| result.rows)
 }
 
 /// The scan's answer: a `WITH n` stage makes the statement a shape no

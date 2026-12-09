@@ -12,11 +12,97 @@ use relate_core::{Error, Result, Value};
 use crate::eval::{is_agg_expr, ClosedSlot};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use relate_ir::Expr;
+use relate_ir::{Clause, Expr, OrderItem, Projection};
 
 use super::aggregate::GroupSubclauses;
 use super::order::{resolve_page_bounds, OrderKeys, PageBounds};
-use super::scope::{has_star_item, is_star_item, projection_names, ProjectionFields};
+use super::scope::{has_star_item, is_star_item, projection_names};
+
+/// One projection's (`RETURN` / `WITH`) borrowed field bundle, so helpers
+/// over a projection read named fields instead of positional parameters
+/// (three of which are the identical `&Option<Expr>`). `where_clause` is
+/// `None` for `RETURN`, the `WITH`'s own filter otherwise.
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectionFields<'a> {
+    pub distinct: bool,
+    pub items: &'a [Projection],
+    pub group_by: Option<&'a [Expr]>,
+    pub order: &'a [OrderItem],
+    pub skip: Option<&'a Expr>,
+    pub limit: Option<&'a Expr>,
+    pub where_clause: Option<&'a Expr>,
+}
+
+impl<'a> ProjectionFields<'a> {
+    /// The one `RETURN`/`WITH` field extraction: the clause's projection
+    /// fields in the shapes every consumer reads (group-by keys and the
+    /// optional expressions as borrows), `None` for any other clause. All
+    /// cap/sink/liveness sites consult this instead of re-destructuring the
+    /// same seven fields.
+    pub(crate) fn from_clause(clause: &'a Clause) -> Option<Self> {
+        let (distinct, group_by, items, order, skip, limit, where_clause) = match clause {
+            Clause::Return {
+                distinct,
+                group_by,
+                items,
+                order,
+                skip,
+                limit,
+            } => (*distinct, group_by, items, order, skip, limit, None),
+            Clause::With {
+                distinct,
+                group_by,
+                items,
+                order,
+                skip,
+                limit,
+                where_clause,
+                ..
+            } => (
+                *distinct,
+                group_by,
+                items,
+                order,
+                skip,
+                limit,
+                where_clause.as_ref(),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            distinct,
+            items,
+            group_by: group_by.as_deref(),
+            order,
+            skip: skip.as_ref(),
+            limit: limit.as_ref(),
+            where_clause,
+        })
+    }
+
+    /// Whether an `ORDER BY` key or the `WITH` filter aggregates: the
+    /// aggregating subclauses, which make a `DISTINCT` projection
+    /// aggregating and route the filter to `HAVING`.
+    pub(crate) fn subclause_aggregates(&self) -> bool {
+        self.order.iter().any(|o| is_agg_expr(&o.expr))
+            || self.where_clause.is_some_and(is_agg_expr)
+    }
+
+    /// Whether any projected item aggregates.
+    pub(crate) fn items_aggregate(&self) -> bool {
+        self.items.iter().any(|p| is_agg_expr(&p.expr))
+    }
+
+    /// [`Self::from_clause`] for the arm that has already matched a
+    /// `WITH`/`RETURN`: the one place that states the invariant, as a
+    /// typed engine error — never a panic beside the handled `None` of
+    /// the same failure.
+    pub(crate) fn of_projection(clause: &'a Clause) -> Result<Self> {
+        Self::from_clause(clause).ok_or_else(|| {
+            Error::internal("a projection arm was dispatched on a non-projection clause")
+        })
+    }
+}
 
 /// Which merge path owns a `RETURN`/`WITH` projection — the three
 /// exclusive shapes, decided once at classification so no consumer

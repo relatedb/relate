@@ -70,13 +70,13 @@ impl<'a> BodyScope<'a> {
         }
     }
 
-    /// The row the body's bindings stay visible from, when it has one.
-    fn scope_row(&self) -> Option<&Row> {
+    /// The row the body's bindings stay visible from (empty when unscoped).
+    fn scope_row(&self) -> &Row {
         match self {
-            BodyScope::Unscoped => None,
+            BodyScope::Unscoped => crate::ctx::empty_row(),
             BodyScope::RowScope(scope)
             | BodyScope::NakedCall(scope)
-            | BodyScope::Call { scope, .. } => Some(scope),
+            | BodyScope::Call { scope, .. } => scope,
         }
     }
 
@@ -308,7 +308,7 @@ pub(super) fn execute_query_seeded_in_scope(
     // that arm imports.
     stage_values.enter_defs(
         graph,
-        entry.scope.scope_row().unwrap_or(crate::ctx::empty_row()),
+        entry.scope.scope_row(),
         &query.value_defs,
         params,
         &mut seeds,
@@ -390,7 +390,9 @@ pub(super) fn execute_query_seeded_in_scope(
             // over: the naked arm's own restriction, every other form's
             // whole scope row — resolved once, from the same match's
             // answer.
-            let imports = naked_imports.as_ref().or_else(|| entry.scope.scope_row());
+            let imports = naked_imports
+                .as_ref()
+                .unwrap_or_else(|| entry.scope.scope_row());
             let part_exec_scope = ExecScope::under(
                 graph,
                 &stage_values,
@@ -426,9 +428,7 @@ pub(super) fn execute_query_seeded_in_scope(
         let mut next_rows = next_seeds(&result, query.parts.iter().map(|p| p.clauses.as_slice()));
         let next_values = stage_values.for_next_stage(&result.columns);
         next_values.carry_into(&mut next_rows);
-        if let Some(scope_row) = entry.scope.scope_row() {
-            carry_scope_bindings(&mut next_rows, scope_row);
-        }
+        carry_scope_bindings(&mut next_rows, entry.scope.scope_row());
         let next_scope = match entry.scope {
             BodyScope::NakedCall(seed) => BodyScope::RowScope(seed),
             other => other,

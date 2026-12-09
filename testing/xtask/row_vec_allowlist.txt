@@ -46,18 +46,14 @@ exec/clause_arms.rs::exec_delete # clause arm materializes its output rows; to b
 exec/clause_arms.rs::exec_merge # clause arm materializes its output rows; to be replaced by streaming
 exec/clause_arms.rs::exec_remove # clause arm materializes its output rows; to be replaced by streaming
 exec/clause_arms.rs::exec_set # clause arm materializes its output rows; to be replaced by streaming
-exec/count_stats.rs::count_only_stats_result # bounded count-only result, one row per statement
-exec/seeded_count.rs::seeded_count_result # bounded count-only result, one row per body invocation (the ADR-0387 recognizer's answer, resolved names only)
-exec/stats_short_circuit.rs::stats_short_circuit # the one dispatch seam over the three statistics short-circuits, bounded by their own results (count-only: one row; label-set groups: ADR-0589; index aggregates: the final page of the charged group table, ADR-0611)
-exec/index_aggregates.rs::index_aggregates_result # the final page of the grouped answer, bounded by the charged first-seen group table (ADR-0611); the fold arm is one row
 exec/index_aggregates.rs::group_values # one row per distinct value, bounded by the charged first-seen group table (ADR-0611)
-exec/shortcut_common.rs::finish_grouped_rows # the grouped finish both shortcuts share: the page over the charged group table's rows (ADR-0589 / ADR-0611)
 exec/shortcut_common.rs::into_rows # the charged CountedGroups table's emission: one row per distinct group (the label-set and index-aggregate folds)
+exec/dispatch/handoff.rs::drain_across_boundary # ADR-0793 eager boundary extracted from run_clause_loop: drains pending write batches before a graph-reading clause, charged per ADR-0463
+exec/dispatch/mod.rs::dispatch_clause # per-clause arm match extracted from run_clause_loop: wraps materializing clause arms in RowStream::held; to be replaced by streaming
 exec/dispatch/mod.rs::run_clauses # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/dispatch/mod.rs::run_clauses_mode # clause driver hands its driving table to the next clause; to be replaced by streaming
-exec/dispatch/mod.rs::run_clause_loop # clause-loop body extracted from run_clauses_mode (ADR-0793 eager boundary drains pending write batches before a graph-reading clause, charged per ADR-0463)
+exec/dispatch/mod.rs::run_clause_loop # clause-loop body extracted from run_clauses_mode; wraps initial rows in RowStream::held and drains final stream
 exec/dispatch/pre_loop.rs::run_generator_batches # batch-major generator driver (ADR-0641): its rows are the empty terminal result of a write statement, never input-proportional
-exec/dispatch/pre_loop.rs::stats_short_circuit_gate # pre-loop statistics short-circuit extracted from run_clauses_mode; bounded by its own short-circuit answer (ADR-0589, ADR-0611)
 exec/dispatch/mod.rs::project_clause # the projection driver hands the rows its one input produced to the held stream; the same materializing tail `project_rows` is allowlisted for, to be replaced by streaming
 exec/dispatch/mod.rs::run_nested_clauses # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/graph_type_schema.rs::alter_current_graph_type # bounded catalog/admin/procedure result, not graph-sized
@@ -65,7 +61,6 @@ exec/graph_type_schema.rs::catalog_create_graph_type # bounded catalog/admin/pro
 exec/frontier/frontier_run.rs::try_frontier_rows # rung result handed back to the ladder, bounded by the rung's own breaker; returns FrontierRows, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
 exec/kernels/mod.rs::try_match_kernel # kernel rung result handed back to the ladder; to be replaced by streaming (ADR-0555 follow-up)
 exec/label_set_groups.rs::group_label_sets # emits one row per distinct group key, bounded by the label-set map and charged to the expression budget (ADR-0589)
-exec/label_set_groups.rs::label_set_groups_result # the final page of the grouped answer, bounded by the label-set map and charged to the expression budget (ADR-0589)
 exec/match_clause.rs::match_clause # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::match_paths # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::run_match_operator_ladder # rung result handed back to the clause driver, bounded by the rung's own breaker; returns LadderRun, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up

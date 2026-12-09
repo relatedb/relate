@@ -25,7 +25,7 @@ fn census_answer(view: &ExecGraph<'_>, cypher: &str) -> Option<Vec<Vec<Value>>> 
     let ctx = ExecCtx::new(view, &params);
     label_set_groups_result(ctx, &clauses_of(cypher), None)
         .unwrap()
-        .map(|(_, result)| result.rows)
+        .map(|result| result.rows)
 }
 
 /// The scan's answer to the same grouping: an extra `WITH n` stage makes

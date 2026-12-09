@@ -59,6 +59,13 @@ impl<'a> SeedShape<'a> {
     }
 }
 
+/// The statistics short-circuits, one ladder: the count-only operator
+/// (LABS-370), the label-set groups (ADR-0589), and the index-backed
+/// aggregates over one labeled property (ADR-0611) — tried in order behind
+/// one eligibility gate. Only invoked without a PROFILE site attached, and
+/// only over a whole-population seed (one unbound row) or a single bound
+/// `CALL (x) { … }` seed row (ADR-0689).
+///
 /// `Ok(None)` = no rung took the statement (or the view or seed is not
 /// eligible, [`stats_view_serves`], checked once here), the clause loop's
 /// scan answers.
@@ -67,7 +74,7 @@ pub(super) fn stats_short_circuit(
     clauses: &[Clause],
     seed_rows: &[Row],
     scope: Option<&ExecScope>,
-) -> Result<Option<(Vec<Row>, QueryResult)>> {
+) -> Result<Option<QueryResult>> {
     // ADR-0689: one bound seed row (a `CALL (x) { … }` body invocation)
     // answers only the count-only rung (its dynamic names were resolved
     // before the call, `resolve_seed_names`).

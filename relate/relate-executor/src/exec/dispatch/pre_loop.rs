@@ -1,10 +1,7 @@
-//! The clause loop's two pre-loop admissions: the statistics
-//! short-circuit gate (LABS-370/ADR-0589/ADR-0611) and the ADR-0641
-//! batch-major generator tail — both asked once, before the first
-//! clause runs.
+//! The clause loop's pre-loop ADR-0641 batch-major generator tail, asked once
+//! before the first clause runs.
 
 use relate_core::{Error, Result};
-use relate_ir::Clause;
 
 use crate::ctx::{ExecCtx, QueryCtx};
 use crate::row::Row;
@@ -12,38 +9,8 @@ use crate::row::Row;
 use super::super::batch_tail::{BatchTail, BATCH_ROWS};
 use super::super::load_csv::load_csv_feed;
 use super::super::scope::ExecScope;
-use super::super::stats_short_circuit::stats_short_circuit;
 use super::super::QueryResult;
 use super::{run_clause_loop, ClauseMode, Terminal};
-
-/// LABS-370 (v1): the count-only short-circuit — a whole-population
-/// count answers from the maintained statistics (the label counts, the
-/// rel-type counts, the (label, type, end-label) pair counts) instead
-/// of scanning its population. Only without the PROFILE site
-/// attached: a PROFILE run must observe the plan it describes, and
-/// the count operator's self-describing plan node + its 0-db-hit
-/// facts are the follow-up phase.
-///
-/// The incoming seed rows ride along (round 3, F-1-3): the
-/// short-circuit answers a whole-population count — one unbound
-/// seed row. A stage seeded with the previous stage's rows (a
-/// NEXT/WHEN/ELSE body) must answer N × population, so the
-/// recognizer declines on anything but that one row.
-/// ADR-0589: the grouped label aggregates answer from the
-/// maintained label-set counts under the same exactness window.
-/// The statistics short-circuits, one ladder: the count-only
-/// operator (LABS-370), the label-set groups (ADR-0589), and the
-/// index-backed aggregates over one labeled property (ADR-0611)
-/// — tried in order behind one eligibility gate.
-pub(super) fn stats_short_circuit_gate(
-    ctx: ExecCtx<'_>,
-    clauses: &[Clause],
-    seed_rows: &[Row],
-    scope: Option<&ExecScope>,
-) -> Result<Option<(Vec<Row>, Option<QueryResult>)>> {
-    Ok(stats_short_circuit(ctx, clauses, seed_rows, scope)?
-        .map(|(rows, result)| (rows, Some(result))))
-}
 
 /// The ADR-0641 batch-major driver: pull the generator's records in bounded
 /// batches and run the tail once per batch over that batch's rows, all on

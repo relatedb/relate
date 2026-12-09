@@ -211,7 +211,7 @@ pub(super) fn label_set_groups_result(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     scope: Option<&ExecScope>,
-) -> Result<Option<(Vec<Row>, QueryResult)>> {
+) -> Result<Option<QueryResult>> {
     let graph = ctx.graph;
     let Some(shape) = recognize_label_groups(clauses) else {
         return Ok(None);
@@ -223,7 +223,6 @@ pub(super) fn label_set_groups_result(
         return Ok(None);
     };
     let grouped = group_label_sets(ctx, &shape, sets)?;
-    let (rows, result) =
-        finish_grouped_rows(ctx, clauses, shape.items, shape.page, grouped, scope)?;
-    Ok(Some((rows, result)))
+    let result = finish_grouped_rows(ctx, clauses, shape.items, shape.page, grouped, scope)?;
+    Ok(Some(result))
 }

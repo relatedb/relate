@@ -612,3 +612,45 @@ fn a_when_branch_body_ending_in_a_nested_unit_call_is_unit_output() {
     let seen = exec_autocommit(&graph, "MATCH (t:T {seen: true}) RETURN count(*) AS c").unwrap();
     assert_eq!(seen.rows, vec![vec![Value::Int(0)]]);
 }
+
+#[test]
+fn call_export_and_concluding_columns_derive_pre_call_scope() {
+    let store = Graph::default();
+    let graph = ExecGraph::read(&store);
+    let outer = crate::row::Row::from([("n".to_string(), Value::Int(7))]);
+
+    // Naked `CALL { MATCH (m:Missing) RETURN * }` has no leading importing WITH,
+    // so `call_export_columns` must exclude unimported outer `n` and export only `m`.
+    let naked = relate_front::parse_and_lower(
+        "MATCH (n:L1) OPTIONAL CALL { MATCH (m:Missing) RETURN * } RETURN n, m",
+    )
+    .unwrap();
+    let relate_ir::Clause::CallSubquery { query, scope, .. } = &naked.parts[0].clauses[1] else {
+        panic!("expected CallSubquery clause");
+    };
+    assert_eq!(
+        super::call_export_columns(&graph, query, scope, Some(&outer)).unwrap(),
+        vec!["m".to_string()]
+    );
+
+    // Concluding `CALL (*)` and naked `CALL` with post-CALL merged rows carrying
+    // both `n` and `m`: `concluding_call_columns` derives pre-CALL scope from
+    // preceding clauses, so `m` is exported (not suppressed by post-CALL `rows`)
+    // and unimported `n` never leaks.
+    let merged_rows = vec![crate::row::Row::from([
+        ("n".to_string(), Value::Int(1)),
+        ("m".to_string(), Value::Int(2)),
+    ])];
+    for cypher in [
+        "MATCH (n:L1) CALL (*) { MATCH (m:L2) RETURN * } IN TRANSACTIONS",
+        "MATCH (n:L1) CALL { MATCH (m:L2) RETURN * } IN TRANSACTIONS",
+    ] {
+        let q = relate_front::parse_and_lower(cypher).unwrap();
+        assert_eq!(
+            super::concluding_call_columns(&graph, &q.parts[0].clauses, &merged_rows, None)
+                .unwrap(),
+            vec!["m".to_string()],
+            "{cypher}"
+        );
+    }
+}

@@ -16,10 +16,11 @@ use crate::group_key::{row_key, GroupKey};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
+use super::classification::ProjectionFields;
 use super::order::park_order_keys;
 use super::pattern_policies::node_occurrence_counts;
 use super::project::{classed, project_classed, return_result, ProjectionInput};
-use super::scope::{ExecScope, ProjectionFields};
+use super::scope::ExecScope;
 use super::QueryResult;
 
 /// The population a pattern node's own shape can answer a whole-count
@@ -206,7 +207,7 @@ pub(super) fn finish_grouped_rows(
     page: GroupedPage<'_>,
     mut grouped: Vec<Row>,
     scope: Option<&ExecScope>,
-) -> Result<(Vec<Row>, QueryResult)> {
+) -> Result<QueryResult> {
     // The identity projection is a column declaration only — one
     // `Variable` per output name, never evaluated — and the names come
     // from the one walk ([`projection_names`]), not a second
@@ -248,8 +249,7 @@ pub(super) fn finish_grouped_rows(
         true,
         scope.map(ExecScope::bindings),
     )?;
-    let result = return_result(ctx.graph, items, clauses, &mut rows, scope)?;
-    Ok((rows, result))
+    return_result(ctx.graph, items, clauses, &mut rows, scope)
 }
 
 /// The charged first-seen group table both grouped shortcuts fold into —

@@ -203,7 +203,7 @@ pub(super) fn index_aggregates_result(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     scope: Option<&ExecScope>,
-) -> Result<Option<(Vec<Row>, QueryResult)>> {
+) -> Result<Option<QueryResult>> {
     let graph = ctx.graph;
     let Some(Recognized {
         label,
@@ -243,12 +243,12 @@ pub(super) fn index_aggregates_result(
     match read {
         Read::Folds(row) => {
             let mut rows: Vec<Row> = vec![row];
-            let result = return_result(graph, items, clauses, &mut rows, None)?;
-            Ok(Some((rows, result)))
+            let result = return_result(graph, items, clauses, &mut rows, scope)?;
+            Ok(Some(result))
         }
         Read::Grouped { rows, page } => {
-            let answer = finish_grouped_rows(ctx, clauses, items, page, rows, scope)?;
-            Ok(Some(answer))
+            let result = finish_grouped_rows(ctx, clauses, items, page, rows, scope)?;
+            Ok(Some(result))
         }
     }
 }

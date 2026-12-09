@@ -695,7 +695,7 @@ mod tests {
                 parks: false,
                 terminal: false,
             },
-            Vec::new,
+            || Ok(Vec::new()),
         )
         .expect("the explicit-default call runs")
         {

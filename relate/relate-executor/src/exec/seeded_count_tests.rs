@@ -49,7 +49,7 @@ fn served_on(view: &ExecGraph<'_>, cypher: &str, seed: Row) -> Option<Value> {
     let resolved = resolve_seed_names(ctx, &clauses, &seed);
     stats_short_circuit(ctx, &resolved, &[seed], None)
         .unwrap()
-        .map(|(_, result)| result.rows[0][0].clone())
+        .map(|result| result.rows[0][0].clone())
 }
 
 #[test]

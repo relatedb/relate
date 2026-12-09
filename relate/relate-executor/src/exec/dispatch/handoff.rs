@@ -10,10 +10,10 @@ use relate_ir::Clause;
 use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
+use super::super::classification::ProjectionFields;
 use super::super::evidence::clause_evidence;
 use super::super::feed::{RowStream, StreamedFeed};
 use super::super::profile_tick::ProfileTick;
-use super::super::scope::ProjectionFields;
 
 /// Whether the clause after a generator is the `WITH`/`RETURN` that consumes
 /// its feed (ADR-0660): every projection takes a generated feed, deciding
@@ -36,8 +36,30 @@ pub(super) fn projection_follows(next: Option<&Clause>) -> bool {
 /// all), or any graph-reading expression (a pattern predicate, a
 /// `shortestPath`, an `EXISTS`/`COUNT`/`COLLECT` subquery). The write
 /// fact the walk also folds is not this predicate's question.
-pub(super) fn is_graph_reader(clause: &Clause) -> bool {
+fn is_graph_reader(clause: &Clause) -> bool {
     clause_evidence(clause).reads_graph()
+}
+
+/// The eager clause boundary (ADR-0793): a clause that reads the graph never
+/// runs while its input stream still carries pending writes. The write
+/// barrier emits each batch lazily, so a reader dispatched over it observes
+/// only the batches pulled so far and diverges from the statement's serial
+/// semantics — a `CREATE`-then-`MERGE` creates a second node for a key whose
+/// batch has not landed. Draining the stream first lands every remaining
+/// write batch (the drained rows one retained container charged per
+/// ADR-0463), so every clause sees the fully-written graph of all preceding
+/// clauses. A reader over a stream with no pending writes keeps streaming:
+/// the hold is paid only when writes actually pend, so the ADR-0555/0660
+/// streaming shapes (an `UNWIND` feed into `MERGE`) are unchanged.
+pub(super) fn drain_across_boundary<'a>(
+    mut stream: RowStream<'a>,
+    clause: &Clause,
+) -> Result<RowStream<'a>> {
+    if stream.has_pending_writes() && is_graph_reader(clause) {
+        Ok(RowStream::held(stream.drain()?))
+    } else {
+        Ok(stream)
+    }
 }
 
 /// The `CALL { … }` product's park admission — [`projection_follows`],

@@ -207,7 +207,7 @@ pub(crate) fn exec_call_clause<'a>(
     rows: Vec<Row>,
     call: CallSpec<'a>,
     pipeline: CallPipeline,
-    scope_names: impl FnOnce() -> Vec<String>,
+    scope_names: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<CallClauseOut<'a>> {
     // ONE resolution answers both forms: the parked path streams the
     // composition source it carries, the materializing tail below runs the
@@ -276,7 +276,7 @@ pub(crate) fn exec_call_clause<'a>(
     // it, so bind the scope names explicitly (ADR-0335) onto the pad's
     // own row — the walk paid only here, never per CALL clause.
     if let Some(mut pad) = pad {
-        for name in scope_names() {
+        for name in scope_names()? {
             pad.insert(name, Value::Null);
         }
         rows.push(pad);

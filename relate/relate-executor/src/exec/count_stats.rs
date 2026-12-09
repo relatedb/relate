@@ -191,7 +191,7 @@ pub(super) fn exact_stats_count(graph: &ExecGraph<'_>, probe: CountProbe) -> Opt
 pub(super) fn count_only_stats_result(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
-) -> Result<Option<(Vec<Row>, QueryResult)>> {
+) -> Result<Option<QueryResult>> {
     let Some((probe, item)) = recognize_count_shape(clauses) else {
         return Ok(None);
     };
@@ -202,7 +202,9 @@ pub(super) fn count_only_stats_result(
     let value = count_value(count);
     // The same result boundary the ladder's other two rungs finish
     // through — columns, the strict cell move, the view's own stats.
+    // `return_result` moves each cell out of `rows`, leaving them drained,
+    // so only the built `QueryResult` leaves this function.
     let mut rows = vec![Row::from([(item.output_name(0), value)])];
     let result = return_result(graph, std::slice::from_ref(item), clauses, &mut rows, None)?;
-    Ok(Some((rows, result)))
+    Ok(Some(result))
 }

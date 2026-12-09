@@ -13,13 +13,12 @@ use crate::eval::{filter_rows_where_clause, is_agg_expr};
 use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
+use super::classification::ProjectionFields;
 use super::order::{
     folded_order_names, page, park_values, resolve_page_bounds, sort_rows_by_parked_keys,
     unpark_order_keys, OrderKeys, PageBounds,
 };
-use super::scope::{
-    has_star_item, projection_collides_with_internal_names, result_column, ProjectionFields,
-};
+use super::scope::{has_star_item, projection_collides_with_internal_names, result_column};
 use super::QueryResult;
 
 #[cfg(test)]

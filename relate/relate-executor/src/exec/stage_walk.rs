@@ -89,7 +89,7 @@ impl StageWalk<'_> {
         let stage_scope = ExecScope::under(
             self.graph,
             &stage_scope,
-            None,
+            crate::ctx::empty_row(),
             &self.plan.value_defs,
             self.params,
             &mut seeds,
@@ -99,7 +99,7 @@ impl StageWalk<'_> {
             let part_scope = ExecScope::under(
                 self.graph,
                 &stage_scope,
-                None,
+                crate::ctx::empty_row(),
                 &part.value_defs,
                 self.params,
                 &mut part_seeds,

@@ -15,12 +15,12 @@ use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::ExecGraph;
 use crate::row::{Row, RowNames};
 
-use super::classification::pages_eagerly;
+use super::classification::{pages_eagerly, ProjectionFields};
 use super::expr_safety::{cannot_fail_on, cannot_fail_over_node, id_call_variable};
 use super::order::{parked_values, OrderKeys};
 use super::scope::{
     is_star_item, projection_collides_with_internal_names, projection_names,
-    projection_repeats_output_name, ProjectionFields,
+    projection_repeats_output_name,
 };
 
 /// A following `RETURN`/`WITH` the match sink can evaluate per path.

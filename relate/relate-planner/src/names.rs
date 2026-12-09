@@ -339,6 +339,43 @@ pub fn branch_arm_declared_columns(clauses: &[Clause]) -> Result<Vec<String>> {
     part_output_names(clauses, Vec::new(), &no_excluded_imports())
 }
 
+/// Running scope names at the end of `clauses` (stopping before any
+/// terminal `RETURN`), starting from `seed` (a `NEXT` stage's carried
+/// columns, or empty for a stage with no predecessor). Shares
+/// [`projected_scope`] and [`extend_scope`] with [`part_output_names`], so
+/// empty-table `RETURN *`/`WITH *` expansion and void `OPTIONAL CALL`
+/// null-padding see every clause kind validation sees — including nested
+/// `CALL { … }` exports, `REPORT STATUS AS`, and `SHOW … YIELD` columns.
+pub fn scope_names_before_return(
+    clauses: &[Clause],
+    mut names: Vec<String>,
+) -> Result<Vec<String>> {
+    for clause in clauses {
+        match clause {
+            Clause::With { items, .. } => names = projected_scope(items, names),
+            Clause::Return { .. } => break,
+            other => extend_scope(other, &mut names)?,
+        }
+    }
+    Ok(names)
+}
+
+/// Exported column names of a `CALL { … }` subquery body given the
+/// enclosing scope's visible names: the same derivation [`clause_bindings`]
+/// runs during validation ([`call_body_names`] +
+/// [`query_output_names_with_seed`]), so `OPTIONAL CALL` null-padding,
+/// concluding-`CALL` result columns, and semantic validation agree on one
+/// rule across `RETURN *`, `NEXT` chains, `WHEN`/`ELSE`, nested `CALL`,
+/// `SHOW … YIELD`, and `REPORT STATUS`.
+pub fn call_subquery_export_columns(
+    query: &Query,
+    scope: &relate_ir::CallScope,
+    incoming: &[String],
+) -> Result<Vec<String>> {
+    let (seed, excluded_imports) = call_body_names(scope, incoming);
+    query_output_names_with_seed(query, seed, &excluded_imports)
+}
+
 /// Apply a `WITH` projection to the running scope: a `*` item keeps the
 /// incoming names and the explicit items add to them, otherwise the item
 /// list replaces the scope.
@@ -387,27 +424,13 @@ pub(crate) fn call_body_names(
     (seed, imports)
 }
 
-/// One clause's variable introductions — the single spelling of "what a
-/// clause binds" (`names.rs` owns it; every other consumer collects this
-/// enumerator instead of re-matching the `Clause` vocabulary): pattern
-/// variables and the CIP-224 score var, `UNWIND`/`LOAD CSV` aliases,
-/// `CALL … YIELD` names, subquery exports and reporting status, catalog
-/// output columns. Projections (`WITH`/`RETURN`) replace the scope
-/// instead of extending it — their drivers own that policy — so they
-/// introduce nothing here. The introduced names come back in enumeration
-/// order and a name may appear more than once (the pattern walk's
-/// path-names prefix and payload walk can both yield it) — dedup is the
-/// caller's own policy. `incoming` is the running scope as an ordered
-/// name list (the subquery seed consumes it in declaration order — a
-/// body-level `RETURN *` expands to exactly it), supplied lazily and
-/// materialized inside the subquery arm alone — no other clause pays for
-/// a snapshot.
-pub(crate) fn clause_bindings(
-    clause: &Clause,
-    incoming: impl FnOnce() -> Vec<String>,
-) -> Result<Vec<String>> {
-    let mut introduced = Vec::new();
-    let push = &mut |name: String| introduced.push(name);
+/// Shallow non-projecting bindings introduced directly by one clause — the
+/// one exhaustive walk over `Clause` shared by [`clause_bindings`] (which
+/// adds a `CALL { … }` subquery's recursive body exports) and
+/// [`clause_declared_names`] (which adds `WITH`/`RETURN` explicit output
+/// names; `walk_plan` visits subquery bodies separately). Raw pushes (a
+/// pattern name may repeat) — dedup is the caller's own policy.
+fn shallow_clause_bindings(clause: &Clause, push: &mut impl FnMut(String)) {
     match clause {
         Clause::Match {
             patterns, search, ..
@@ -438,24 +461,8 @@ pub(crate) fn clause_bindings(
             }
         }
         Clause::CallSubquery {
-            query,
-            scope,
-            in_transactions,
-            ..
+            in_transactions, ..
         } => {
-            // The body's two name lists, derived once (seed = what the body
-            // sees; imports = the scope-clause import exclusion set).
-            let (seed, excluded_imports) = call_body_names(scope, &incoming());
-            // The scope clause's import exclusion: the body's export set
-            // carries none of the names the scope clause imported, so the
-            // star exclusion is part of the UNION-arm agreement itself (a
-            // star arm must not disagree with a sibling explicit arm on
-            // the import columns).
-            // The exclusion is applied by the name computation, so the
-            // returned names are the export set verbatim.
-            for name in query_output_names_with_seed(query, seed, &excluded_imports)? {
-                push(name);
-            }
             if let Some(status) = in_transactions
                 .as_ref()
                 .and_then(|transaction| transaction.report_status.as_ref())
@@ -468,8 +475,8 @@ pub(crate) fn clause_bindings(
                 push(name);
             }
         }
-        // Projections replace the scope (handled by the drivers); the rest
-        // introduce no variable.
+        // Projections replace the scope (handled by their drivers); the
+        // rest introduce no variable directly.
         Clause::With { .. }
         | Clause::Return { .. }
         | Clause::Conditional { .. }
@@ -483,7 +490,50 @@ pub(crate) fn clause_bindings(
         | Clause::DropIndex { .. }
         | Clause::ShowIndexes => {}
     }
+}
+
+/// One clause's variable introductions — the single spelling of "what a
+/// clause binds" (`names.rs` owns it; every other consumer collects this
+/// enumerator instead of re-matching the `Clause` vocabulary): pattern
+/// variables and the `SEARCH` score var, `UNWIND`/`LOAD CSV` aliases,
+/// `CALL … YIELD` names, subquery exports and reporting status, catalog
+/// output columns. Projections (`WITH`/`RETURN`) replace the scope
+/// instead of extending it — their drivers own that policy — so they
+/// introduce nothing here. The introduced names come back in enumeration
+/// order and a name may appear more than once (the pattern walk's
+/// path-names prefix and payload walk can both yield it) — dedup is the
+/// caller's own policy. `incoming` is the running scope as an ordered
+/// name list (the subquery seed consumes it in declaration order — a
+/// body-level `RETURN *` expands to exactly it), supplied lazily and
+/// materialized inside the subquery arm alone — no other clause pays for
+/// a snapshot.
+pub(crate) fn clause_bindings(
+    clause: &Clause,
+    incoming: impl FnOnce() -> Vec<String>,
+) -> Result<Vec<String>> {
+    let mut introduced = Vec::new();
+    if let Clause::CallSubquery { query, scope, .. } = clause {
+        introduced.extend(call_subquery_export_columns(query, scope, &incoming())?);
+    }
+    shallow_clause_bindings(clause, &mut |name| introduced.push(name));
     Ok(introduced)
+}
+
+/// The names one clause directly declares, in declaration order (deduped):
+/// every shallow binding ([`shallow_clause_bindings`]) plus the non-`*`
+/// output names of `WITH`/`RETURN`. A `CALL { … }` subquery's nested
+/// clauses are not descended into here — statement-wide callers
+/// (`declare_plan_names`) walk the plan with [`crate::walk_plan`], which
+/// visits nested bodies separately.
+pub fn clause_declared_names(clause: &Clause) -> Vec<String> {
+    let mut names = Vec::new();
+    shallow_clause_bindings(clause, &mut |name| push_name(&mut names, name));
+    if let Clause::With { items, .. } | Clause::Return { items, .. } = clause {
+        for name in projected_scope(items, Vec::new()) {
+            push_name(&mut names, name);
+        }
+    }
+    names
 }
 
 /// Extend the running scope with the names one non-projecting clause
@@ -548,3 +598,7 @@ fn pattern_names(path: &PathPattern, push: &mut impl FnMut(String)) {
         push(name.to_string());
     }
 }
+
+#[cfg(test)]
+#[path = "names_tests.rs"]
+mod tests;

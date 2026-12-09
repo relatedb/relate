@@ -223,7 +223,7 @@ pub(super) fn seeded_count_result(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     seed: &Row,
-) -> Result<Option<(Vec<Row>, QueryResult)>> {
+) -> Result<Option<QueryResult>> {
     let Some(pattern) = match_return_pattern(clauses) else {
         return Ok(None);
     };

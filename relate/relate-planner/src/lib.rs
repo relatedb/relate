@@ -75,7 +75,8 @@ pub use crate::expr_text::expr_text;
 pub use crate::hit_veto::plan_has_bound_value_dependent_site;
 pub use crate::inline::{hit_is_inline_safe, plan_is_bounded_work, plan_references_auto_parameter};
 pub use crate::names::{
-    branch_arm_declared_columns, conditional_declared_columns, query_with_persistent_imports,
+    branch_arm_declared_columns, call_subquery_export_columns, clause_declared_names,
+    conditional_declared_columns, query_with_persistent_imports, scope_names_before_return,
 };
 pub use crate::namespaces::{
     admin_command_heads_statement, composed_show_current_user, composed_show_databases,

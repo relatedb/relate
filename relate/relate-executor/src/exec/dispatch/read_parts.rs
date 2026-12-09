@@ -16,8 +16,9 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::super::call::concluding_part_result;
+use super::super::classification::ProjectionFields;
 use super::super::project::maps_each_row;
-use super::super::scope::{ExecScope, ProjectionFields};
+use super::super::scope::ExecScope;
 use super::super::QueryResult;
 use super::{run_clauses_mode, ClauseMode, Terminal};
 
@@ -122,7 +123,14 @@ pub(crate) fn execute_part_read_streamed(
     // ladder, and the seed-clone guard lives inside the seam, once.
     let mut scope = ExecScope::default();
     scope.enter_defs_over_seed(graph, part.value_defs, params, &mut rows)?;
-    let scope = ExecScope::under(graph, &scope, None, part.part_value_defs, params, &mut rows)?;
+    let scope = ExecScope::under(
+        graph,
+        &scope,
+        crate::ctx::empty_row(),
+        part.part_value_defs,
+        params,
+        &mut rows,
+    )?;
     read_part(
         graph,
         part.clauses,
@@ -162,11 +170,12 @@ fn read_part(
     )?;
     // The read path reports no write stats; its wrapper resets stats on
     // the way out regardless.
-    Ok(concluding_part_result(
+    concluding_part_result(
         graph,
         clauses,
         &mut rows,
         last_result,
+        scope,
         QueryStats::default(),
-    ))
+    )
 }

@@ -67,7 +67,7 @@ use crate::row::Row;
 use super::match_arm::hash_join_disabled;
 
 use super::aggregate::Aggregation;
-use super::classification::ProjectionClass;
+use super::classification::{ProjectionClass, ProjectionFields};
 use super::match_clause::{
     charge_and_fold, run_match_operator_ladder, LadderRun, MatchClauseInputs,
 };
@@ -80,7 +80,7 @@ use super::project::{
     maps_each_row, open_match_fold, project_scoped_batch, streams_into_projection, RowSource,
 };
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::{ExecScope, ProjectionFields};
+use super::scope::ExecScope;
 use super::sink::{sinkable_projection, SinkProjection};
 use super::StageDelta;
 

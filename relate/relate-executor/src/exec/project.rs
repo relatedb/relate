@@ -14,14 +14,14 @@ use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
 use super::aggregate::{aggregate_ex, Aggregation};
-use super::classification::{ProjectionClass, ProjectionShape};
+use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
 use super::feed::RowStream;
 use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
 use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{
-    carry_scope_bindings, empty_name_set, return_columns, star_keeps_binding, star_scope_names,
-    visible_keys_excluding, ExecScope, ProjectionFields,
+    carry_scope_bindings, empty_name_set, return_columns, star_keeps_binding,
+    star_scope_names_seeded, visible_keys_excluding, ExecScope,
 };
 use super::{materialize_rows_strict, QueryResult, RowFeed};
 use crate::consumer::{BatchFlow, StreamSink};
@@ -73,25 +73,27 @@ pub(crate) fn classed_with_shape<'a>(
 /// The statement's result columns for a `RETURN`/`WITH`: the shared
 /// [`return_columns`] item set, with a `RETURN *`/`WITH *` item expanded
 /// from the first row's visible keys — or, when the table is empty, from
-/// the declared scope `star_scope_names` walks. This answers the *result*
-/// shape the dispatcher materializes; the front's compile-time admission
-/// set for the following clause is a different question, asked by
+/// the declared scope `star_scope_names_seeded` walks. This answers the
+/// *result* shape the dispatcher materializes; the front's compile-time
+/// admission set for the following clause is a different question, asked by
 /// `clause_introduced_names` / `call_subquery_exports` in `relate-front`.
-/// The exclusion is the star exclusion as a set — an empty one expresses
-/// "nothing excluded" as plainly as an absent scope.
+/// Both the `NEXT` seed columns and the star exclusion are read from `scope`
+/// here so every caller passes `Option<&ExecScope>` once.
 pub(crate) fn projection_result_columns(
     graph: &ExecGraph<'_>,
     items: &[Projection],
     rows: &[Row],
     clauses: &[Clause],
-    star_excluded: &HashSet<String>,
-) -> Vec<String> {
+    scope: Option<&ExecScope>,
+) -> Result<Vec<String>> {
+    let seed_columns = scope.map_or(&[][..], ExecScope::seed_columns);
+    let star_excluded = scope.map_or(empty_name_set(), ExecScope::star_excluded);
     return_columns(items, || match rows.first() {
-        None => star_scope_names(clauses),
+        None => star_scope_names_seeded(clauses, seed_columns, star_excluded),
         Some(row) => {
             let mut keys = visible_keys_excluding(graph, row, star_excluded);
             keys.sort();
-            keys
+            Ok(keys)
         }
     })
 }
@@ -107,13 +109,7 @@ pub(crate) fn return_result(
     rows: &mut [Row],
     scope: Option<&ExecScope>,
 ) -> Result<QueryResult> {
-    let columns = projection_result_columns(
-        graph,
-        items,
-        rows,
-        clauses,
-        scope.map_or(empty_name_set(), ExecScope::star_excluded),
-    );
+    let columns = projection_result_columns(graph, items, rows, clauses, scope)?;
     let data = materialize_rows_strict(rows, &columns)?;
     Ok(QueryResult::intermediate(columns, data, graph.stats()))
 }
@@ -207,13 +203,8 @@ pub(crate) fn stream_terminal_return(
         clauses,
     } = terminal;
     let announce = |sink: &mut StreamSink<'_>, rows: &[Row]| -> Result<Vec<String>> {
-        let announced = projection_result_columns(
-            graph,
-            class.fields.items,
-            rows,
-            clauses,
-            &class.star_excluded,
-        );
+        let announced =
+            projection_result_columns(graph, class.fields.items, rows, clauses, *scope)?;
         sink.columns(&announced)?;
         Ok(announced)
     };

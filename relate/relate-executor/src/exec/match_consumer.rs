@@ -25,13 +25,12 @@ use crate::eval::bound_is_row_invariant;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::classification::{ProjectionClass, ProjectionShape};
+use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
 use super::match_chain::{Landing, LandingKind};
 use super::match_clause::charge_and_fold;
 use super::pattern_policies::RowFold;
 use super::post_merge::{LandedTail, OutputContainer};
 use super::project::{classed_with_shape, RowSource};
-use super::scope::ProjectionFields;
 use super::sink::{finish_match_row, SinkProjection};
 
 /// A `MATCH`'s emitted rows folded straight into the projection's bounded

@@ -227,7 +227,7 @@ pub(crate) fn status_binding(csq: &CallSubqueryClause) -> Option<&SmallName> {
 /// exports plus the `REPORT STATUS AS` binding — the one spelling for
 /// every CallSubquery arm in this module, so the walkers thread one
 /// rule instead of an extend plus a per-arm status patch.
-fn bind_call_exports(
+pub(crate) fn bind_call_exports(
     scope: &mut IdentHashSet<SmallName>,
     csq: &CallSubqueryClause,
     exports: IdentHashSet<SmallName>,

@@ -17,7 +17,7 @@ use relate_names::SmallName;
 
 use relate_parser::{Clause, Statement};
 
-use crate::ast::collect::{clause_introduced_names, is_updating_clause, projected_names};
+use crate::ast::collect::{clause_introduced_names, projected_names};
 use crate::show_columns::is_catalog_clause;
 
 /// Simulates the column-name evolution through `stmt`'s own MATCH/WITH/
@@ -64,44 +64,42 @@ pub(crate) fn local_stage_output_vars(
     let mut bound: IdentHashSet<SmallName> = seed.clone();
     let mut last_projection: Option<IdentHashSet<SmallName>> = None;
     for clause in &stmt.clauses {
-        // Each arm yields the projection standing after its clause: a
-        // binding clause voids it (`None`), a projecting clause sets it, and
-        // a clause this stage ignores leaves it as it was.
-        last_projection = match clause {
-            // Every binding clause rides the one scope-lifecycle fold
-            // ([`crate::call_scope::advance_scope`]): MATCH (pattern and
-            // SCORE variable), UNWIND, a CALL subquery's exports, and every
-            // updating clause (CREATE/MERGE bind; DELETE/SET/REMOVE/FOREACH
-            // introduce nothing) bind and void the projection. A write
-            // clause after the last projection means the body does not
-            // conclude with that projection: `WITH n DETACH DELETE n` (the
-            // legacy importing-WITH idiom, ADR-0210) exports nothing, so the
-            // importing WITH must not be mistaken for the terminal
-            // projection -- otherwise the CALL collision check reports the
-            // imported name as re-exported (`VariableAlreadyBound`). The
-            // updating set is the shared classification, never a hand-listed
-            // subset of it.
-            Clause::Match(_) | Clause::Unwind(_) | Clause::CallSubquery(_) => {
-                crate::call_scope::advance_scope(&mut bound, clause);
-                None
-            }
-            c if is_updating_clause(c) => {
-                crate::call_scope::advance_scope(&mut bound, clause);
-                None
-            }
+        // Each arm updates `bound` and `last_projection` for its clause: a
+        // projecting clause sets `last_projection`, a graph-selection or
+        // standalone-ordering clause leaves both untouched, and every other
+        // clause advances `bound` and voids `last_projection`.
+        match clause {
+            // Graph-selection and standalone-ordering clauses neither bind
+            // nor void an earlier projection.
+            Clause::Use(_) | Clause::StandaloneOrderBy(_) => continue,
             // A WITH replaces the scope (the fold's projection arm) and
             // is itself the standing projection.
             Clause::With(_) => {
                 crate::call_scope::advance_scope(&mut bound, clause);
-                Some(bound.clone())
+                last_projection = Some(bound.clone());
             }
-            Clause::Return(rc) => Some(projected_names(&rc.items, &bound)),
-            // CIP-140/CIP-213: FINISH is always terminal (enforced
-            // elsewhere) and exports nothing -- neither back into an
-            // enclosing CALL's outer scope, nor (CIP-213) forward into a
-            // following NEXT stage.
-            Clause::Finish => Some(IdentHashSet::default()),
-            // CIP-46/CIP-187: a SHOW clause introduces its YIELD'd (or,
+            Clause::Return(rc) => {
+                last_projection = Some(projected_names(&rc.items, &bound));
+            }
+            // FINISH is always terminal (enforced elsewhere) and exports
+            // nothing -- neither back into an enclosing CALL's outer scope,
+            // nor forward into a following NEXT stage.
+            Clause::Finish => {
+                last_projection = Some(IdentHashSet::default());
+            }
+            // A nested `CALL { … }` binds its exports (and any `REPORT
+            // STATUS AS` name) into `bound` for later clauses, and when it
+            // concludes the stage as a projecting subquery its own exports
+            // are the stage's output (matching `relate-planner::names` and
+            // `call_scope::walk::apply_call_to_scope`). A unit subquery
+            // exports nothing, voiding any earlier projection just like an
+            // updating tail.
+            Clause::CallSubquery(csq) => {
+                let exports = crate::call_scope::call_subquery_exports(csq, &bound);
+                crate::call_scope::bind_call_exports(&mut bound, csq, exports.clone());
+                last_projection = (!exports.is_empty()).then_some(exports);
+            }
+            // A SHOW/TERMINATE catalog clause introduces its YIELD'd (or,
             // bare/`YIELD *`, its default/full catalog) column names into
             // scope, same as `call_subquery_exports`'s identical handling
             // of these clauses -- needed so a naked `CALL { SHOW
@@ -112,19 +110,83 @@ pub(crate) fn local_stage_output_vars(
             c if is_catalog_clause(c) => {
                 let cols = clause_introduced_names(c);
                 bound.extend(cols.iter().cloned());
-                Some(cols)
+                last_projection = Some(cols);
             }
-            // CIP-135: a conditional clause is always the sole clause of
-            // its list, so `bound` here is exactly `seed`. Every
-            // branch/ELSE body projects the same output names (validated
-            // separately), so any one of them (preferring the first WHEN branch,
-            // falling back to ELSE) represents the whole clause's output.
+            // A conditional clause is always the sole clause of its list,
+            // so `bound` here is exactly `seed`. Every branch/ELSE body
+            // projects the same output names (validated separately), so any
+            // one of them (preferring the first WHEN branch, falling back
+            // to ELSE) represents the whole clause's output.
             Clause::Conditional(cc) => {
                 let inner = cc.representative_body();
-                inner.and_then(|s| compute_subquery_output_vars_seeded(s, &bound))
+                last_projection =
+                    inner.and_then(|s| compute_subquery_output_vars_seeded(s, &bound));
             }
-            _ => last_projection.take(),
-        };
+            // Every remaining clause (MATCH, UNWIND, LOAD CSV, CALL proc,
+            // updating clauses CREATE/MERGE/DELETE/SET/REMOVE/FOREACH, and
+            // DDL) rides the one scope-lifecycle fold (`advance_scope`) and
+            // voids any earlier standing projection: e.g. `WITH n DETACH
+            // DELETE n` (the legacy importing-WITH idiom, ADR-0210) exports
+            // nothing, so the importing WITH must not be mistaken for the
+            // terminal projection.
+            other => {
+                crate::call_scope::advance_scope(&mut bound, other);
+                last_projection = None;
+            }
+        }
     }
     last_projection
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body_of_call(cypher: &str) -> Statement {
+        let stmt = relate_parser::parse(cypher).expect("valid cypher");
+        for clause in stmt.clauses {
+            if let Clause::CallSubquery(csq) = clause {
+                return csq.statement.clone();
+            }
+        }
+        panic!("expected CALL subquery in {cypher}");
+    }
+
+    fn sorted_names(set: Option<IdentHashSet<SmallName>>) -> Vec<String> {
+        let mut names: Vec<String> = set
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| n.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn naked_call_star_exports_procedure_yield_load_csv_and_concluding_subquery() {
+        let proc_body = body_of_call("CALL { CALL db.labels() YIELD label RETURN * } RETURN label");
+        assert_eq!(
+            sorted_names(compute_subquery_output_vars(&proc_body)),
+            vec!["label"]
+        );
+
+        let csv_body =
+            body_of_call("CALL { LOAD CSV FROM 'file:///a.csv' AS row RETURN * } RETURN row");
+        assert_eq!(
+            sorted_names(compute_subquery_output_vars(&csv_body)),
+            vec!["row"]
+        );
+
+        let nested_projecting = body_of_call("CALL { CALL () { RETURN 1 AS x } } RETURN x");
+        assert_eq!(
+            sorted_names(compute_subquery_output_vars(&nested_projecting)),
+            vec!["x"]
+        );
+
+        // A concluding unit subquery exports nothing and voids any earlier
+        // projection (matching the importing-WITH write tail rule).
+        let nested_unit =
+            body_of_call("WITH 1 AS a CALL { WITH a CALL () { CREATE (:Tmp) } } RETURN a");
+        assert!(compute_subquery_output_vars(&nested_unit).is_none());
+    }
 }
