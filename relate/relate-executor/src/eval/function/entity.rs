@@ -71,7 +71,7 @@ pub(super) fn bi_uuid_leastsignificantbits(
 }
 pub(super) fn bi_randomuuid(_graph: &ExecGraph<'_>, _n: &str, _vals: Vec<Value>) -> Result<Value> {
     Ok(Value::String(
-        relate_core::uuid_hyphenated(generate_uuid_v7()).into(),
+        relate_core::uuid_hyphenated(generate_uuid_v4()).into(),
     ))
 }
 pub(super) fn bi_id(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -242,6 +242,13 @@ fn next_entropy() -> u64 {
     rand::random()
 }
 
+/// Generate a random UUIDv4 value (RFC 9562 §5.4): 122 random bits drawn
+/// from [`next_entropy`] *per call* with version nibble 4 and RFC 9562 §4.1
+/// variant bits (`10`).
+fn generate_uuid_v4() -> u128 {
+    relate_model::uuid::compose_v4(next_entropy(), next_entropy())
+}
+
 /// Generate a UUIDv7-shaped value (RFC 9562 §5.7): 48-bit unix-milliseconds
 /// timestamp in the high bits, version nibble 7, RFC 9562 variant bits
 /// (§4.1), and 74 random bits drawn from [`next_entropy`] *per call* -- no thread-local PRNG state
@@ -251,16 +258,12 @@ fn next_entropy() -> u64 {
 /// overlapping one u64. The version is an implementation detail, not a
 /// guarantee (CIP-246).
 fn generate_uuid_v7() -> u128 {
-    // `next_entropy` is already uniform, so mask directly.
-    let rand_a = (next_entropy() & 0x0fff) as u128;
-    let rand_b = (next_entropy() & 0x3fff_ffff_ffff_ffff) as u128;
     // The statement-pinned instant `timestamp()` reads: engine-owned clock
     // (JS `Date.now()` on wasm32, where `std::time::SystemTime::now`
     // panics), so one statement's UUIDs share one timestamp prefix.
-    let ms = u128::try_from(temporal::now_epoch_millis())
-        .expect("the statement clock reads after the unix epoch")
-        & 0xffff_ffff_ffff;
-    (ms << 80) | (0x7 << 76) | (rand_a << 64) | (0b10 << 62) | rand_b
+    let ms = u64::try_from(temporal::now_epoch_millis())
+        .expect("the statement clock reads after the unix epoch");
+    relate_model::uuid::compose_v7(ms, next_entropy(), next_entropy())
 }
 
 #[cfg(test)]
@@ -273,6 +276,54 @@ mod tests {
     use relate_ir::Expr;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    #[test]
+    fn uuid_v4_has_version_4_and_rfc9562_variant() {
+        for _ in 0..100 {
+            let u = generate_uuid_v4();
+            assert_eq!(
+                relate_model::uuid::version(u),
+                Some(relate_model::uuid::UuidVersion::V4),
+                "version nibble must be 4"
+            );
+            assert!(
+                relate_model::uuid::is_rfc9562_variant(u),
+                "variant bits must be RFC 9562 (10)"
+            );
+        }
+    }
+
+    #[test]
+    fn randomuuid_returns_lowercase_hyphenated_v4_strings() {
+        use std::collections::HashSet;
+
+        let g = Graph::default();
+        let graph = ExecGraph::read(&g);
+        let mut seen = HashSet::new();
+        for _ in 0..100 {
+            let Value::String(s) = bi_randomuuid(&graph, "randomuuid", vec![]).unwrap() else {
+                panic!("randomUUID() must return a STRING");
+            };
+            let parsed = relate_test_support::values::assert_uuid_v4_string(&s);
+            assert!(seen.insert(parsed), "randomUUID() repeated a value");
+        }
+    }
+
+    #[test]
+    fn uuid_v4_concurrent_threads_do_not_collide() {
+        use std::collections::HashSet;
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(|| (0..500).map(|_| generate_uuid_v4()).collect::<Vec<_>>())
+            })
+            .collect();
+        let seen: HashSet<u128> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(seen.len(), 1000, "concurrent uuid_v4 calls collided");
+    }
 
     #[test]
     fn uuid_v7_carries_the_statement_clock_reading() {

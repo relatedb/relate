@@ -28,6 +28,7 @@ relate-executor = { workspace = true, optional = true }
 relate-ir = { workspace = true, optional = true }
 relate-names = { workspace = true, optional = true }
 relate-core = { workspace = true }
+relate-model = { workspace = true }
 relate-engine-api = { workspace = true }
 relate-write-local = { workspace = true }
 relate-load = { workspace = true, optional = true }

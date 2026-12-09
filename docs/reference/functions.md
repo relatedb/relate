@@ -296,7 +296,7 @@ The UUID value type: constructors and 64-bit-half accessors.
 | `uuid(msb, lsb)` | Build from two 64-bit halves | `RETURN uuid(0, 0)` |
 | `uuid.mostSignificantBits(u)` | High 64 bits | `RETURN uuid.mostSignificantBits(uuid('...'))` |
 | `uuid.leastSignificantBits(u)` | Low 64 bits | `RETURN uuid.leastSignificantBits(uuid('...'))` |
-| `randomUUID()` | Random UUID **as a STRING** | `RETURN valueType(randomUUID())` |
+| `randomUUID()` | Random UUID (v4) **as a STRING** | `RETURN valueType(randomUUID())` |
 
 `toString` also renders maps, lists, and graph values in
 display form: `toString({a: 1})` → `'{a: 1}'`. The display form is

@@ -1,15 +1,16 @@
 //! Scalar-function behavior parity with live Neo4j, each expectation
 //! probed against the pinned oracle (2026.10.1, bolt://localhost:7687)
 //! before it was pinned: `^`'s Java `Math.pow` corners, `toInteger`'s
-//! boolean conversion, `valueType`'s nested list union subsumption, and
-//! `split`'s empty-input single empty part.
+//! boolean conversion, `valueType`'s nested list union subsumption,
+//! `split`'s empty-input single empty part, and `randomUUID`'s RFC 9562
+//! version-4 output.
 
 use crate::common;
 
 use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::row;
+use common::rows::{row, rows};
 
 /// Java's `Math.pow` (Neo4j) answers NaN when the base's absolute value is
 /// exactly 1 and the exponent is not finite; IEEE `pow` (Rust's `powf`)
@@ -131,4 +132,54 @@ fn value_type_merges_nested_list_unions() {
             "LIST<LIST<INTEGER> NOT NULL> NOT NULL".into()
         )]
     );
+}
+
+/// `randomUUID()` returns a 36-character lowercase hyphenated version-4 UUID
+/// string with RFC 9562 variant nibble (`8`–`b`) and distinct values per call,
+/// matching Neo4j.
+#[test]
+fn random_uuid_returns_distinct_v4_strings() {
+    use std::collections::HashSet;
+
+    let mut c = connection();
+    assert_eq!(
+        rows(
+            &mut c,
+            "UNWIND range(1, 3) AS i \
+             RETURN substring(toString(randomUUID()), 14, 1) AS v",
+        ),
+        vec![
+            vec![Value::String("4".into())],
+            vec![Value::String("4".into())],
+            vec![Value::String("4".into())],
+        ]
+    );
+
+    assert_eq!(
+        row(&mut c, "RETURN valueType(randomUUID()) AS t"),
+        vec![Value::String("STRING NOT NULL".into())]
+    );
+
+    // `uuid()` stays on UUIDv7 and returns the native UUID value type.
+    assert_eq!(
+        row(
+            &mut c,
+            "RETURN valueType(uuid()) AS t, substring(toString(uuid()), 14, 1) AS v"
+        ),
+        vec![
+            Value::String("UUID NOT NULL".into()),
+            Value::String("7".into()),
+        ]
+    );
+
+    let drawn = rows(&mut c, "UNWIND range(1, 50) AS i RETURN randomUUID() AS u");
+    assert_eq!(drawn.len(), 50);
+    let mut seen = HashSet::with_capacity(50);
+    for r in drawn {
+        let [Value::String(s)] = r.as_slice() else {
+            panic!("expected a single STRING column, got {r:?}");
+        };
+        let parsed = relate_test_support::values::assert_uuid_v4_string(s);
+        assert!(seen.insert(parsed), "randomUUID() repeated {s}");
+    }
 }
