@@ -686,7 +686,9 @@ fn test_pattern_comprehension_quantifiers_isolated_from_clause_forms() {
     // each other in the same clause (CIP-40 quantifier-mixing scenario
     // 10), and the clause's own forms still combine with each other
     // (scenario 3).
-    assert!(parse("RETURN [(n)--+(m) | m], [(n)-[*3]-(m) | m]").is_err());
+    let err = parse("RETURN [(n)-[*3]-(m) | m], [(n WHERE (n)--+(m))--(o) | o]")
+        .expect_err("the clause's own mixed forms reject");
+    assert!(err.to_string().contains("MixedQuantifiers"), "{err}");
     assert!(parse("MATCH ()-[r:A*1..2]->+() RETURN r").is_err());
 }
 
@@ -700,7 +702,7 @@ fn test_tree_cache_replay_keeps_a_comprehensions_quantifier_scope() {
     // fires whatever quantifier the enclosing clause carries. Both
     // paths reject with the quantifier-mixing rejection itself, never
     // another error the ambiguity could route to.
-    let inner = "(m WHERE [(x WHERE (x)-[:B*1..2]->(z))-[:C]->+(w) | x] <> [])";
+    let inner = "(m WHERE [(x WHERE (x)-[:B*1..2]->(z) AND (x)-->+(y))-[:C]->(w) | x] <> [])";
     for outer in ["[:A]", "[:A*1..2]"] {
         let err = parse(&format!("MATCH (n)-{outer}->{inner} RETURN n"))
             .expect_err("the comprehension-local mixed forms reject");

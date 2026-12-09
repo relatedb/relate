@@ -528,6 +528,39 @@ fn pattern_comprehension_bodies_reject_juxtaposed_node_patterns() {
     );
 }
 
+// ---- quantified relationships: a pattern comprehension body refuses them ----
+
+#[test]
+fn pattern_comprehension_bodies_reject_quantified_relationships() {
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "CREATE (a:Person {name: 'Alice'}), (b:Person {name: 'Bob'}), (a)-[:KNOWS]->(b)",
+    );
+    for query in [
+        "RETURN size([(a:Person)-[:KNOWS]->{1,2}(b) | b.name]) AS c",
+        "RETURN size([(a:Person)-[:KNOWS]->+(b) | b.name]) AS c",
+        "RETURN size([(a:Person)-->*(b) | b.name]) AS c",
+        "RETURN size([p = (a:Person)<-[:KNOWS]-{2}(b) | b.name]) AS c",
+        "MATCH (n) RETURN [(n)-[:KNOWS]->{1,2}(m) WHERE m.name = 'Bob' | m]",
+    ] {
+        assert_rejected(
+            &mut conn,
+            query,
+            "QuantifiedRelationshipInPatternComprehension: a pattern comprehension body \
+             cannot quantify a relationship pattern",
+        );
+    }
+    run(
+        &mut conn,
+        "RETURN size([(a:Person)-[:KNOWS*1..2]->(b) | b.name]) AS c",
+    );
+    run(
+        &mut conn,
+        "MATCH (a:Person)-[:KNOWS]->{1,2}(b) RETURN [(b)-[:KNOWS]->(c) | c] AS c",
+    );
+}
+
 // ---- NonLocalGroupVariableReference: CALL imports are outer values ----
 
 #[test]

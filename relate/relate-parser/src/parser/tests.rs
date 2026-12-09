@@ -24,6 +24,7 @@ mod literals;
 mod match_mode;
 mod merge;
 mod next;
+mod pattern_comprehension;
 mod patterns;
 mod qpp;
 mod schema;

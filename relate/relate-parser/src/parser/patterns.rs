@@ -18,8 +18,36 @@ pub(super) enum BodyGrammar {
     /// gate rejects the illegal pairs on the finished pattern.
     Pattern,
     /// A pattern comprehension body: an adjacent node pair is a syntax
-    /// error at the second element's `(`.
+    /// error at the second element's `(`, and so is a quantified
+    /// relationship (`->{1,2}`, `-->+`, `-->*`), reported just past its
+    /// quantifier (past the closing `)` for the elements of an adopted
+    /// unquantified group). The juxtaposition rule applies to the body's own level
+    /// only (a parenthesized group's body is read under
+    /// [`BodyGrammar::Pattern`]); the quantified-relationship rule also
+    /// covers the elements of an unquantified group adopted as the body.
     Comprehension,
+}
+
+impl BodyGrammar {
+    fn juxtaposed_node_rejection(self, last: Option<&PatternElement>) -> Option<&'static str> {
+        (self == Self::Comprehension && matches!(last, Some(PatternElement::Node(_)))).then_some(
+            "JuxtaposedNodePatterns: a pattern comprehension body cannot juxtapose node patterns",
+        )
+    }
+
+    fn adopted_relationship_rejection(self, elements: &[PatternElement]) -> Option<&'static str> {
+        elements.iter().find_map(|element| match element {
+            PatternElement::Relationship(rel) => self.quantified_relationship_rejection(rel),
+            _ => None,
+        })
+    }
+
+    fn quantified_relationship_rejection(self, rel: &RelPattern) -> Option<&'static str> {
+        (self == Self::Comprehension && rel.quantified).then_some(
+            "QuantifiedRelationshipInPatternComprehension: a pattern comprehension body \
+             cannot quantify a relationship pattern",
+        )
+    }
 }
 
 /// The property spec and element `WHERE` read after a node or relationship
@@ -318,24 +346,24 @@ impl<'a> Parser<'a> {
                     // is one more element; unquantified, it is the whole
                     // path.
                     if self.parse_parenthesized_subpath(subpath_binding_allowed, &mut path)? {
+                        if let Some(message) =
+                            grammar.adopted_relationship_rejection(&path.elements)
+                        {
+                            return Err(self.error(message));
+                        }
                         return Ok(path);
                     }
                 }
                 TokenType::LeftParen => {
-                    // The comprehension body's one grammar rule: a node
+                    // A comprehension body's juxtaposition rule: a node
                     // pattern directly after a node element is the
                     // juxtaposed pair the reference engine rejects at this
                     // `(` (a syntax error; pattern positions answer the
                     // planner's juxtaposition message instead). Checked
                     // before the token is consumed so the error points at
                     // the second element's `(`.
-                    if grammar == BodyGrammar::Comprehension
-                        && matches!(path.elements.last(), Some(PatternElement::Node(_)))
-                    {
-                        return Err(self.error(
-                            "JuxtaposedNodePatterns: a pattern comprehension body cannot \
-                             juxtapose node patterns",
-                        ));
+                    if let Some(message) = grammar.juxtaposed_node_rejection(path.elements.last()) {
+                        return Err(self.error(message));
                     }
                     let node = self.parse_node_pattern()?;
                     path.elements.push(PatternElement::Node(node));
@@ -347,6 +375,9 @@ impl<'a> Parser<'a> {
                         return Err(self.error("a pattern must start with a node pattern"));
                     }
                     let rel = self.parse_rel_pattern()?;
+                    if let Some(message) = grammar.quantified_relationship_rejection(&rel) {
+                        return Err(self.error(message));
+                    }
                     path.elements.push(PatternElement::Relationship(rel));
                     if self.peek_type() != TokenType::LeftParen {
                         return Err(self.error("expected node pattern after relationship"));
