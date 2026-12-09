@@ -642,16 +642,17 @@ pub(super) fn rel_inline_vars(rel: &RelPattern) -> HashSet<String> {
     vars
 }
 
+/// Whether `name` matches one of `own`.
+fn is_own_name(name: &str, own: &[&relate_names::SmallName]) -> bool {
+    own.iter().any(|v| *v == name)
+}
+
 /// Whether every collected name is one of `own`: the own-name half of
 /// [`vars_read_only_own_or_bound`] — the ADR-0776 invariance question's
 /// narrower rule, shared by both relationship and QPP edge-admission compile
 /// sites so one policy reads one spelling.
-pub(super) fn vars_read_only_own(
-    vars: &HashSet<String>,
-    own: &[Option<&relate_names::SmallName>],
-) -> bool {
-    vars.iter()
-        .all(|name| own.iter().flatten().any(|v| *v == name.as_str()))
+pub(super) fn vars_read_only_own(vars: &HashSet<String>, own: &[&relate_names::SmallName]) -> bool {
+    vars.iter().all(|name| is_own_name(name.as_str(), own))
 }
 
 /// Whether every collected name is `own` (when the element carries one)
@@ -664,8 +665,9 @@ pub(super) fn vars_read_only_own_or_bound(
     row: &Row,
 ) -> bool {
     let bound = row_bound(row);
+    let own_slice = own.as_slice();
     vars.iter()
-        .all(|name| own.is_some_and(|v| v == name.as_str()) || bound(name.as_str()))
+        .all(|name| is_own_name(name.as_str(), own_slice) || bound(name.as_str()))
 }
 
 /// Whether a relationship pattern's own inline predicates — its property

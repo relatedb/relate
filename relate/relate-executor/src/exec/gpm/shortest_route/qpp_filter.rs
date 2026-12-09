@@ -184,13 +184,17 @@ pub(super) fn build_edge_admission<'a>(
     let head_var = inner.head.pattern.variable.as_ref();
     let rel_var = rel.variable.as_ref();
     let tail_var = inner.tail.pattern.variable.as_ref();
+    let own_binders: Vec<_> = [head_var, rel_var, tail_var]
+        .into_iter()
+        .flatten()
+        .collect();
     let row_invariant = inner.edge_where.iter().all(|expr| {
         if !crate::eval::row_stable(expr) {
             return false;
         }
         let mut vars = HashSet::new();
         expr_vars(expr, &mut vars);
-        vars_read_only_own(&vars, &[head_var, rel_var, tail_var])
+        vars_read_only_own(&vars, &own_binders)
     });
     let head_name = head_var.map(|v| v.to_string());
     let rel_name = rel_var.map(|v| v.to_string());

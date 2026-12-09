@@ -150,7 +150,7 @@ fn build<'a>(
 /// differ per row, so its reach sets cannot be shared.
 fn own_vars_only(rel: &RelPattern, folds: &[LoweredFold<'_>]) -> bool {
     let rel_vars = rel_inline_vars(rel);
-    let pattern_ok = vars_read_only_own(&rel_vars, &[rel.variable.as_ref()])
+    let pattern_ok = vars_read_only_own(&rel_vars, rel.variable.as_ref().as_slice())
         && [rel.properties.as_ref(), rel.where_clause.as_ref()]
             .into_iter()
             .flatten()
@@ -159,7 +159,7 @@ fn own_vars_only(rel: &RelPattern, folds: &[LoweredFold<'_>]) -> bool {
         && folds.iter().all(|fold| {
             let mut vars = HashSet::new();
             expr_vars(fold.body, &mut vars);
-            vars_read_only_own(&vars, &[Some(&fold.ident)]) && crate::eval::row_stable(fold.body)
+            vars_read_only_own(&vars, &[&fold.ident]) && crate::eval::row_stable(fold.body)
         })
 }
 
