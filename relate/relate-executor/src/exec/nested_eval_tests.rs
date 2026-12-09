@@ -387,3 +387,32 @@ fn local_callable_bomb_exceeds_the_budget() {
         BOMB_BUDGET,
     );
 }
+
+/// REL8-2692: the budget is per statement and never resets between
+/// batches, so no `ON ERROR` policy of a `CALL … IN TRANSACTIONS` may
+/// absorb its refusal — it fails the statement under `FAIL`, `BREAK` and
+/// `CONTINUE` alike, instead of ending the statement normally with only
+/// `REPORT STATUS` showing it.
+#[test]
+fn on_error_policies_never_absorb_the_budget_refusal() {
+    for policy in ["FAIL", "BREAK", "CONTINUE"] {
+        let mut g = Graph::default();
+        g.set_nested_eval_budget(BOMB_BUDGET);
+        let scratch = write_scratch(&g);
+        assert_nested_eval_budget_error(
+            &error_of(exec_write_unvalidated(
+                &g,
+                &scratch,
+                &format!(
+                    "UNWIND range(1, {}) AS i \
+                     CALL (i) {{ CREATE (:T {{i: i}}) WITH i \
+                                 CALL (i) {{ RETURN i AS x }} RETURN x }} \
+                     IN TRANSACTIONS OF 1 ROW ON ERROR {policy} \
+                     RETURN count(*) AS c",
+                    rows_past_the_budget(1)
+                ),
+            )),
+            BOMB_BUDGET,
+        );
+    }
+}

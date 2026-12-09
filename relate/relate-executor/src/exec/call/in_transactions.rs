@@ -337,12 +337,15 @@ impl InTransactionsRows<'_> {
         tx_id: &str,
         error: Error,
     ) -> Result<ChargedRows> {
-        // A cancellation — the caller's stop or the statement deadline
-        // (ADR-0692) — is the statement's, not the batch's: `ON ERROR
-        // CONTINUE`/`BREAK` must not absorb it and run on past the
-        // deadline. The failed batch is already rolled back; earlier
-        // batches stay committed.
-        if matches!(error, Error::Cancelled) {
+        // A refusal that belongs to the statement, not the batch, is never
+        // absorbed by `ON ERROR CONTINUE`/`BREAK`: a cancellation — the
+        // caller's stop or the statement deadline (ADR-0692) — would run
+        // on past the deadline, and the nested-evaluation budget
+        // (ADR-0395, per statement, never reset between batches) would
+        // meet every later batch and end the statement as if it had
+        // succeeded (REL8-2692). The failed batch is already rolled
+        // back; earlier batches stay committed.
+        if is_statement_fatal(&error) {
             return Err(error);
         }
         // CALL IN TRANSACTIONS retry: not implemented — see the
@@ -675,5 +678,18 @@ pub(crate) fn transaction_error_message(error: &Error) -> String {
         other => other
             .typed_detail_text()
             .unwrap_or_else(|| other.to_string()),
+    }
+}
+
+/// Whether `error` belongs to the statement rather than one batch, so no
+/// `ON ERROR` policy absorbs it: a cancellation, or the nested-evaluation
+/// budget refusal read through the one canonical typed scan of an
+/// `Execution` payload's class.
+fn is_statement_fatal(error: &Error) -> bool {
+    match error.unlocated() {
+        Error::Cancelled => true,
+        Error::Execution(payload) => relate_error::nested_error_class(payload)
+            .is_some_and(|class| class.ends_the_statement()),
+        _ => false,
     }
 }
