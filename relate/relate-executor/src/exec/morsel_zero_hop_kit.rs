@@ -73,18 +73,9 @@ pub(super) struct ParallelZeroHop<'a> {
 }
 
 impl<'a> ZeroHopMatch<'a> {
-    /// Admit a 0-hop read-only snapshot `MATCH` eligible for parallel folding.
-    pub(super) fn admit(
-        graph: &ExecGraph<'_>,
-        rows: &'a [Row],
-        path: &'a PathPattern,
-    ) -> Option<Self> {
-        if !parallel::can_run_parallel(graph) {
-            return None;
-        }
-        let [entering] = rows else {
-            return None;
-        };
+    /// Admit a single relationship-free 0-hop `PathPattern` shape against
+    /// `entering` (no selector, no path `WHERE`, unbound or anonymous node).
+    pub(super) fn admit_path(entering: &'a Row, path: &'a PathPattern) -> Option<Self> {
         if path.selector.is_some() || path.where_clause.is_some() {
             return None;
         }
@@ -99,25 +90,42 @@ impl<'a> ZeroHopMatch<'a> {
         })
     }
 
-    /// Check MS-BFS deferral and parallel budget, build the candidate stream,
-    /// and compile the [`ZeroHopScan`]. Returns `Ok(None)` when the query
-    /// should decline to a serial or specialized path.
+    /// Admit a single-row 0-hop `MATCH` shape for the parallel folds.
+    pub(super) fn admit(rows: &'a [Row], path: &'a PathPattern) -> Option<Self> {
+        let [entering] = rows else {
+            return None;
+        };
+        Self::admit_path(entering, path)
+    }
+
+    /// Check stand-down, parallel snapshot eligibility, MS-BFS deferral, and
+    /// parallel budget, build the candidate stream, and compile [`ZeroHopScan`].
+    /// Returns `Ok(None)` when the query should decline to a serial or
+    /// specialized path.
     pub(super) fn prepare_parallel(
         self,
         ctx: ExecCtx<'_>,
         conjuncts: &'a [Expr],
-        extra_subquery: bool,
+        output: &FoldOutput<'_>,
     ) -> Result<Option<ParallelZeroHop<'a>>> {
+        if super::kernels::kernels_stood_down(ctx.graph.base())
+            || !parallel::can_run_parallel(ctx.graph)
+        {
+            return Ok(None);
+        }
         if super::frontier::ms_bfs::has_batch_exists_conjunct(ctx, conjuncts, self.var_opt) {
             return Ok(None);
         }
-        let has_subquery = extra_subquery
-            || conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
+        let has_subquery = conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
             || self
                 .np
                 .where_clause
                 .as_ref()
-                .is_some_and(|e| e.any(&mut Expr::reads_graph));
+                .is_some_and(|e| e.any(&mut Expr::reads_graph))
+            || output
+                .items
+                .iter()
+                .any(|item| item.expr.any(&mut Expr::reads_graph));
         let configured = relate_core::resolve_query_threads();
         let est_nodes =
             usize::try_from(parallel_budget::seed_node_count(ctx.graph.base(), self.np))

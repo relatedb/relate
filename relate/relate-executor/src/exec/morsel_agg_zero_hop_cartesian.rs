@@ -33,10 +33,10 @@ use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
 use super::count_stats::{exact_stats_count, population_count_probe};
-use super::morsel_zero_hop_kit::{finish_zero_hop_count, optional_pattern_binding, ZeroHopScan};
+use super::morsel_zero_hop_kit::{finish_zero_hop_count, ZeroHopMatch, ZeroHopScan};
 use super::parallel::BatchSource;
 use super::parallel_budget;
-use super::shortcut_common::{is_node_count, node_population, Pop};
+use super::shortcut_common::{is_pattern_count, node_population, Pop};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CrossCmp {
@@ -102,37 +102,24 @@ fn parse_cartesian_plan<'a>(
     patterns: (&'a PathPattern, &'a PathPattern),
     conjuncts: &'a [Expr],
     output: &FoldOutput<'_>,
-    entering: &Row,
+    entering: &'a Row,
 ) -> Option<CartesianPlan<'a>> {
     let (p0, p1) = patterns;
-    if p0.selector.is_some()
-        || p1.selector.is_some()
-        || p0.where_clause.is_some()
-        || p1.where_clause.is_some()
-    {
-        return None;
-    }
-    let ([np0], true) = (&p0.nodes[..], p0.rels.is_empty()) else {
-        return None;
-    };
-    let ([np1], true) = (&p1.nodes[..], p1.rels.is_empty()) else {
-        return None;
-    };
-
-    let var0 = optional_pattern_binding(np0, entering)?;
-    let var1 = optional_pattern_binding(np1, entering)?;
+    let m0 = ZeroHopMatch::admit_path(entering, p0)?;
+    let m1 = ZeroHopMatch::admit_path(entering, p1)?;
+    let (np0, var0) = (m0.np, m0.var_opt);
+    let (np1, var1) = (m1.np, m1.var_opt);
     if let (Some(v0), Some(v1)) = (var0, var1) {
         if v0 == v1 {
             return None;
         }
     }
 
-    let item_ok = |expr: &Expr| {
-        matches!(expr, Expr::CountStar)
-            || var0.is_some_and(|v| is_node_count(expr, v))
-            || var1.is_some_and(|v| is_node_count(expr, v))
-    };
-    if !output.items.iter().all(|item| item_ok(&item.expr)) {
+    if !output
+        .items
+        .iter()
+        .all(|item| is_pattern_count(&item.expr, var0) || is_pattern_count(&item.expr, var1))
+    {
         return None;
     }
     if !conjuncts.iter().all(crate::eval::row_stable)

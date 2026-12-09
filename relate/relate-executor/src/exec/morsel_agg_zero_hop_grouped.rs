@@ -399,6 +399,38 @@ fn eval_grouped_batch(
 
 /// Parallelize 0-hop grouped (and non-count ungrouped) `MorselAgg` over a
 /// read-only MVCC snapshot via [`parallel::run_stream_parallel`].
+/// Finalize a [`PartialTable`] into projected output rows.
+fn finish_grouped_table(
+    table: PartialTable,
+    output: &FoldOutput<'_>,
+    ranks: &[Rank],
+) -> Result<Vec<Row>> {
+    match table.storage {
+        TableStorage::Ungrouped(accs) => {
+            let vals: Vec<Value> = accs
+                .into_iter()
+                .map(AggAccum::finish)
+                .collect::<Result<_>>()?;
+            Ok(vec![project_ranked_row(output.items, ranks, &[], |a| {
+                vals[a].clone()
+            })])
+        }
+        TableStorage::Grouped(groups) => {
+            let mut out_rows = Vec::with_capacity(groups.len());
+            for (key_vals, accs) in groups.into_values() {
+                let vals: Vec<Value> = accs
+                    .into_iter()
+                    .map(AggAccum::finish)
+                    .collect::<Result<_>>()?;
+                out_rows.push(project_ranked_row(output.items, ranks, &key_vals, |a| {
+                    vals[a].clone()
+                }));
+            }
+            Ok(out_rows)
+        }
+    }
+}
+
 pub(super) fn try_fold_zero_hop_parallel_grouped(
     graph: &ExecGraph<'_>,
     rows: &[Row],
@@ -407,7 +439,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    let Some(matched) = ZeroHopMatch::admit(graph, rows, path) else {
+    let Some(matched) = ZeroHopMatch::admit(rows, path) else {
         return Ok(None);
     };
     let entering = matched.entering;
@@ -432,99 +464,55 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     }
 
     let exec_ctx = ExecCtx::new(graph, params);
-    let output_subquery = output
-        .items
-        .iter()
-        .any(|item| item.expr.any(&mut Expr::reads_graph));
     let Some(ParallelZeroHop {
         stream,
         scan,
         budget,
-    }) = matched.prepare_parallel(exec_ctx, conjuncts, output_subquery)?
+    }) = matched.prepare_parallel(exec_ctx, conjuncts, output)?
     else {
         return Ok(None);
     };
     let has_keys = !keys.is_empty();
 
-    if stream.is_empty() {
-        let out = if has_keys {
-            Vec::new()
-        } else {
-            let accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
-            let vals: Vec<Value> = accs
-                .into_iter()
-                .map(AggAccum::finish)
-                .collect::<Result<_>>()?;
-            vec![project_ranked_row(output.items, &ranks, &[], |a| {
-                vals[a].clone()
-            })]
-        };
-        #[cfg(test)]
-        super::kernels::kernel_engaged();
-        return Ok(Some(finish_folded_rows(graph, output, out)?));
-    }
-
-    let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
-
-    let fold_lane = |lane_ctx: ExecCtx<'_>, source: BatchSource<'_>| -> Result<PartialTable> {
-        let mut table = PartialTable::new(lane_ctx.graph, has_keys, &aggs)?;
-        let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-        let mut filter = scan.prepare(lane_ctx)?;
-        source.for_each_batch(lane_ctx.graph, |batch| {
-            eval_grouped_batch(
-                lane_ctx,
-                batch,
-                scan.var_name(),
-                &mut filter,
-                &keys,
-                &aggs,
-                &mut scratch,
-                &mut table,
-            )
-        })?;
-        Ok(table)
-    };
-
-    let coordinator = PartialTable::new(graph, has_keys, &aggs)?;
-    let final_table = if let Some(merged) = parallel::run_stream_parallel(
-        exec_ctx,
-        &stream,
-        budget,
-        per_worker,
-        coordinator,
-        |worker_ctx, source| fold_lane(worker_ctx, BatchSource::Parallel(source)),
-        |acc, part| acc.merge_from(graph, aggs.len(), part),
-    )? {
-        merged
+    let final_table = if stream.is_empty() {
+        PartialTable::new(graph, has_keys, &aggs)?
     } else {
-        fold_lane(exec_ctx, BatchSource::Serial(&stream))?
+        let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
+        let fold_lane = |lane_ctx: ExecCtx<'_>, source: BatchSource<'_>| -> Result<PartialTable> {
+            let mut table = PartialTable::new(lane_ctx.graph, has_keys, &aggs)?;
+            let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
+            let mut filter = scan.prepare(lane_ctx)?;
+            source.for_each_batch(lane_ctx.graph, |batch| {
+                eval_grouped_batch(
+                    lane_ctx,
+                    batch,
+                    scan.var_name(),
+                    &mut filter,
+                    &keys,
+                    &aggs,
+                    &mut scratch,
+                    &mut table,
+                )
+            })?;
+            Ok(table)
+        };
+        let coordinator = PartialTable::new(graph, has_keys, &aggs)?;
+        if let Some(merged) = parallel::run_stream_parallel(
+            exec_ctx,
+            &stream,
+            budget,
+            per_worker,
+            coordinator,
+            |worker_ctx, source| fold_lane(worker_ctx, BatchSource::Parallel(source)),
+            |acc, part| acc.merge_from(graph, aggs.len(), part),
+        )? {
+            merged
+        } else {
+            fold_lane(exec_ctx, BatchSource::Serial(&stream))?
+        }
     };
 
-    let out: Vec<Row> = match final_table.storage {
-        TableStorage::Ungrouped(accs) => {
-            let vals: Vec<Value> = accs
-                .into_iter()
-                .map(AggAccum::finish)
-                .collect::<Result<_>>()?;
-            vec![project_ranked_row(output.items, &ranks, &[], |a| {
-                vals[a].clone()
-            })]
-        }
-        TableStorage::Grouped(groups) => {
-            let mut out_rows = Vec::with_capacity(groups.len());
-            for (key_vals, accs) in groups.into_values() {
-                let vals: Vec<Value> = accs
-                    .into_iter()
-                    .map(AggAccum::finish)
-                    .collect::<Result<_>>()?;
-                out_rows.push(project_ranked_row(output.items, &ranks, &key_vals, |a| {
-                    vals[a].clone()
-                }));
-            }
-            out_rows
-        }
-    };
-
+    let out = finish_grouped_table(final_table, output, &ranks)?;
     #[cfg(test)]
     super::kernels::kernel_engaged();
     Ok(Some(finish_folded_rows(graph, output, out)?))

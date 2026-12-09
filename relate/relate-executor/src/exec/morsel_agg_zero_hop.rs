@@ -27,7 +27,7 @@ use super::morsel_zero_hop_kit::{
     finish_zero_hop_count, ParallelZeroHop, ZeroHopMatch, ZeroHopScan,
 };
 use super::parallel::{self, BatchSource};
-use super::shortcut_common::{is_node_count, node_has_no_inline_predicates};
+use super::shortcut_common::{is_node_count, is_pattern_count, node_has_no_inline_predicates};
 
 /// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
 /// parallel ungrouped pure-count, then parallel grouped / multi-aggregate.
@@ -158,13 +158,14 @@ fn try_fold_zero_hop_parallel_count(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    let Some(matched) = ZeroHopMatch::admit(graph, rows, path) else {
+    let Some(matched) = ZeroHopMatch::admit(rows, path) else {
         return Ok(None);
     };
-    if !output.items.iter().all(|item| match matched.var_opt {
-        Some(var) => is_node_count(&item.expr, var),
-        None => matches!(item.expr, Expr::CountStar),
-    }) {
+    if !output
+        .items
+        .iter()
+        .all(|item| is_pattern_count(&item.expr, matched.var_opt))
+    {
         return Ok(None);
     }
     let exec_ctx = ExecCtx::new(graph, params);
@@ -172,7 +173,7 @@ fn try_fold_zero_hop_parallel_count(
         stream,
         scan,
         budget,
-    }) = matched.prepare_parallel(exec_ctx, conjuncts, false)?
+    }) = matched.prepare_parallel(exec_ctx, conjuncts, output)?
     else {
         return Ok(None);
     };

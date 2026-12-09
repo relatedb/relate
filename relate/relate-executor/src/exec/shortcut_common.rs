@@ -164,9 +164,14 @@ pub(crate) fn count_of(expr: &Expr) -> Option<Count<'_>> {
 /// row, so equal to `count(*)`) — the grouped recognizers' count arm,
 /// derived from the one [`count_of`] grammar.
 pub(super) fn is_node_count(expr: &Expr, var: &SmallName) -> bool {
+    is_pattern_count(expr, Some(var))
+}
+
+/// Whether `expr` is `count(*)` or `count(var)` for an optional node binding.
+pub(super) fn is_pattern_count(expr: &Expr, var: Option<&SmallName>) -> bool {
     match count_of(expr) {
         Some(Count::Star) => true,
-        Some(Count::Of(v)) => v == var,
+        Some(Count::Of(v)) => var == Some(v),
         None => false,
     }
 }
