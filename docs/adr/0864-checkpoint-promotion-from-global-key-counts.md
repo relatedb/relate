@@ -1,0 +1,149 @@
+---
+type: adr
+area: engine
+claim: b66afcc308f41d3671d467245f9171a2bce7545b
+date: 2026-12-10
+name: 0864-checkpoint-promotion-from-global-key-counts
+status: proposed
+tags:
+  - checkpoint
+  - parquet
+title: Checkpoint column promotion reads global per-key counts, with hysteresis and a derived cap
+REFERENCES:
+  - "[[adr/0534-wide-column-parquet-shards]]"
+  - "[[adr/0553-wide-columns-are-the-parquet-checkpoint-format]]"
+  - "[[adr/0802-graph-export-promoted-column-stats]]"
+  - "[[adr/0844-checkpoint-writes-planned-files-in-parallel]]"
+---
+
+# ADR-0864: Checkpoint column promotion reads global per-key counts, with hysteresis and a derived cap
+
+## Context
+
+A wide part promotes a property key to its own Parquet column when at least
+half of the part's rows carry it with one flat type
+([ADR-0534](./0534-wide-column-parquet-shards.md),
+[ADR-0553](./0553-wide-columns-are-the-parquet-checkpoint-format.md)). The
+writer learns this by decoding every row of the part once before it writes
+(`derive_columns`). [ADR-0802](./0802-graph-export-promoted-column-stats.md)
+let a graph hand the writer those counts so the pass is skipped, but only the
+bulk importer implements it: every engine checkpoint still walks every row. On
+the property-light `pokec:medium` fixture the walk is about 370 ms of CPU,
+about 180 ms of it on the critical path of a roughly 485 ms checkpoint, and it
+is the main reason the Parquet checkpoint trails the other codecs.
+
+Three further facts shape the decision:
+
+- The per-part rule flips at the boundary: a key at 49% in one part and 51% in
+  the next is a column in one file and residual in the other, so a store's
+  schema churns with whichever id range a checkpoint happens to rewrite.
+- The column cap is a constant 32 per part, which stands in for two real
+  limits, the page budget of a file ([ADR-0844](./0844-checkpoint-writes-planned-files-in-parallel.md)
+  writes its planned files in parallel, and a file holds at most
+  `MAX_PAGES / (2 × leaves) × 1024` rows) and the cost of a wide row. A part
+  holds the rows of every label in its id range, so a store with several labels
+  competes for those 32 columns.
+- A promoted column that is mostly null costs almost nothing in Parquet (a
+  run-length-encoded definition stream), and a key that is promoted but sparse
+  is still stored correctly. A loose promotion decision therefore costs a
+  little space or speed; it never loses a value.
+
+## Decision
+
+1. **Global counts per entity kind.** The engine graph keeps, for nodes and for
+   relationships separately, the row count and, per property key, the count of
+   rows with a non-null value and a type state (no value seen, one flat type,
+   or mixed). The counters are exact and label-less. They are separate from the
+   planner's per-key statistics, which are lazy, sketched, budgeted and
+   node-only.
+2. **Maintained where properties change.** The counters are updated at every
+   site that installs, changes or removes a property value or a row: create,
+   set, remove, delete, store load and WAL replay. Load installs every row into
+   the graph, so the counters are rebuilt on open with no extra scan and are
+   never persisted.
+3. **Transactional.** The counters are part of the commit. A transaction's
+   counter deltas are buffered with its writes, applied when it commits
+   atomically with the publication of its versions, and discarded on rollback
+   or conflict. They count the visible committed row of each id, never a
+   superseded version or an uncommitted write. The checkpoint cut copies the
+   counter set at the cut, under the same ordering that fixes which commits the
+   cut includes, so the writer sees counts that match the rows it encodes while
+   later commits proceed (one small counter per key and kind: the copy is
+   O(keys)). Replay applies each recovered commit's deltas the way a live commit
+   does.
+4. **The writer reads them.** A new defaulted `GraphExport` method returns the
+   global counts of a kind. When a graph answers, every part of that kind takes
+   its promoted columns from them and no row is decoded for the schema. A graph
+   that does not answer derives the same global counts by one walk over the
+   kind's rows, so the stored schema never depends on which route ran.
+5. **Hysteresis.** A key is promoted when `non_null / rows >= T_up`. A key
+   already promoted by the store's previous parts (the union of their column
+   sets, which the manifest already carries) stays promoted while
+   `non_null / rows >= T_down`, with `T_down < T_up`. A key promoted in no
+   previous part needs `T_up`; a fresh store or an import uses `T_up` alone. No
+   new persisted state: the previous decision is read from the previous parts'
+   schemas. The starting values are `T_up` = one half (today's share) and
+   `T_down` = one quarter; a measurement-led retune of either is a later
+   change, and `promotes` stays the one spelling of the rule.
+6. **Type state is conservative.** A key whose rows carry more than one flat
+   type is mixed and stays residual. Removing a value cannot un-mix a key, so a
+   mixed key stays mixed until the next open recomputes the counts.
+7. **The column cap is derived, not fixed.** For a kind the cap is
+   `min(ceiling, floor(page_ceiling / (2 × groups)) - leaf_columns)`, where
+   `groups` is the smaller of the kind's row groups and the row groups of the
+   smallest file worth writing (`FILE_ROWS_FLOOR`). A small store, which fits
+   one file, may promote far more keys than a large one. The proposed starting
+   values are a floor of 250,000 rows (about 130 columns at that size) and an
+   absolute ceiling of 512 columns, to be set by measurement of footer size,
+   decode budget and row width. A part's row bound is planned from its actual
+   promoted-column count with the same formula, so a part that promotes few
+   columns keeps its large files. When more keys pass than the cap allows, the
+   keys with the highest presence ratio win, ties broken by key order, so the
+   schema stays deterministic. Keys already carried by a previous part always
+   keep their column: the cap limits new promotions, so a store that grows
+   never drops a column because its cap shrank.
+
+## Consequences
+
+- The schema pass leaves every engine checkpoint's critical path. The target,
+  to be measured, is the `pokec:medium` checkpoint at or below the rkyv codec's
+  time on the same machine.
+- A store's column set no longer depends on which id range a part covers, and
+  does not flip at the boundary.
+- Stored bytes change against the per-part rule: a part can carry an all-null
+  column for a key it lacks, and a key that is dense in one part but globally
+  rare stays residual, which reads slower. Every read stays correct and no
+  value is lost. Readers take each part's columns from its own schema, so the
+  change needs no format-version bump.
+- Memory is one small counter set per key and kind, independent of row count.
+- The importer's per-window accumulators
+  ([ADR-0802](./0802-graph-export-promoted-column-stats.md)) are summed to the
+  same global counts; their equality test against the walk becomes a test
+  against the global rule.
+- A counter that drifts from a row walk is a defect. Verification before the
+  ADR is accepted: a test compares the counters with a walk over the same rows
+  after mixed workloads (create, set, remove, delete, replay, reload); a
+  rolled-back or conflicting transaction leaves them unchanged; a checkpoint
+  taken during concurrent commits matches a walk at its cut; a measurement
+  writes the same part with 0, 8, 32 and 128 all-null promoted columns and
+  records bytes and write time, to confirm that a null column is close to free.
+
+## Alternatives considered
+
+- **Keep the per-part walk and make it cheaper** (read property statistics
+  without materializing each row, or derive in parallel). Lower risk, but the
+  pass remains and the boundary flip is untouched.
+- **Per-id-window counters** (the importer's design extended into the engine).
+  Keeps the per-part rule and its bytes, but the counters are keyed by id
+  bucket and must follow id reuse, and the boundary flip stays.
+- **Per-label counters.** The decision unit is the part, an id range, which can
+  mix labels; a label ratio then needs a rule for mixed parts.
+- **Reuse the planner's per-key statistics.** They are lazy, sketched, evicted
+  under a budget and node-only; the writer needs exact counts for every key of
+  both kinds.
+- **Persist the counters with the manifest.** Opens stay cheap, but it adds a
+  format change; rebuilding at load costs nothing extra because load already
+  installs every row.
+- **Partition parts by label.** Makes the column cap per label and removes the
+  mixed-part problem, but changes the part layout and pruning; a separate
+  direction recorded by [ADR-0534](./0534-wide-column-parquet-shards.md).
