@@ -112,6 +112,9 @@ struct Grown {
     dag: Dag,
     frontier: Vec<NodeId>,
     depth: u32,
+    /// Lazily computed edge-degree sum of `frontier`, cleared whenever `grow`
+    /// replaces `frontier`.
+    frontier_edges: Option<usize>,
 }
 
 impl Grown {
@@ -126,7 +129,16 @@ impl Grown {
             },
             frontier: vec![origin],
             depth: 0,
+            frontier_edges: None,
         }
+    }
+
+    /// Total edge degree of the current frontier layer, cached until the next
+    /// `grow` replaces it.
+    fn layer_edges(&mut self, search: &Search<'_, '_>) -> usize {
+        *self
+            .frontier_edges
+            .get_or_insert_with(|| search.frontier_edges(self.frontier.iter().copied()))
     }
 }
 
@@ -379,6 +391,7 @@ impl Search<'_, '_> {
         }
         grown.frontier = next;
         grown.depth = next_depth;
+        grown.frontier_edges = None;
         Ok(stopped)
     }
 
@@ -483,8 +496,6 @@ impl Search<'_, '_> {
         let back = self.reversed();
         let mut from_start = Grown::new(start);
         let mut from_end = Grown::new(end);
-        let mut start_edges: Option<usize> = None;
-        let mut end_edges: Option<usize> = None;
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(None);
@@ -494,18 +505,21 @@ impl Search<'_, '_> {
             if next > u64::from(self.max) {
                 return Ok(None);
             }
-            let s_edges = *start_edges
-                .get_or_insert_with(|| self.frontier_edges(from_start.frontier.iter().copied()));
-            let e_edges = *end_edges
-                .get_or_insert_with(|| back.frontier_edges(from_end.frontier.iter().copied()));
-            // Cheaper frontier edge-degree sum first, then node count, then depth.
-            let start_first = (s_edges, from_start.frontier.len(), from_start.depth)
-                <= (e_edges, from_end.frontier.len(), from_end.depth);
+            let start_first = super::cheaper_frontier(
+                (
+                    from_start.layer_edges(self),
+                    from_start.frontier.len(),
+                    from_start.depth,
+                ),
+                (
+                    from_end.layer_edges(&back),
+                    from_end.frontier.len(),
+                    from_end.depth,
+                ),
+            );
             let meets = if start_first {
-                start_edges = None;
                 self.grow_to_meets(&mut from_start, &from_end)?
             } else {
-                end_edges = None;
                 back.grow_to_meets(&mut from_end, &from_start)?
             };
             if !meets.is_empty() {

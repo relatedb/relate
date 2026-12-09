@@ -328,23 +328,45 @@ fn lazy_frontier_edges_match_degrees_and_steer_asymmetric_bidir() {
         assert_eq!(s.frontier_edges(subset), expected);
 
         if dir != Direction::Incoming {
+            let (count_ans, count_work) = counting_expands(|| s.pair_count(n[0], n[4]).unwrap());
             assert!(matches!(
-                s.pair_count(n[0], n[4]).unwrap(),
+                count_ans,
                 CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
             ));
-            let single = s.pair_trails(n[0], n[4]).unwrap();
+            assert!(
+                count_work < 20,
+                "pair_count expanded hub ({count_work} rels) for {dir:?}"
+            );
+
+            let (single, single_work) = counting_expands(|| s.pair_trails(n[0], n[4]).unwrap());
             assert_eq!(single.len(), 1);
             assert_eq!(single[0].len(), 4);
+            assert!(
+                single_work < 20,
+                "pair_trails expanded hub ({single_work} rels) for {dir:?}"
+            );
 
             let mut s_all = search(&view, dir, 8);
             s_all.all = true;
+            let (all_count, all_count_work) =
+                counting_expands(|| s_all.all_shortest_count(n[0], n[4]).unwrap());
             assert!(matches!(
-                s_all.all_shortest_count(n[0], n[4]).unwrap(),
+                all_count,
                 CountOutcome::Some(ShortestCount { depth: 4, count: 1 })
             ));
-            let all = s_all.all_shortest_trails(n[0], n[4]).unwrap();
+            assert!(
+                all_count_work < 20,
+                "all_shortest_count expanded hub ({all_count_work} rels) for {dir:?}"
+            );
+
+            let (all, all_work) =
+                counting_expands(|| s_all.all_shortest_trails(n[0], n[4]).unwrap());
             assert_eq!(all.len(), 1);
             assert_eq!(all[0].len(), 4);
+            assert!(
+                all_work < 20,
+                "all_shortest_trails expanded hub ({all_work} rels) for {dir:?}"
+            );
         }
     }
 }

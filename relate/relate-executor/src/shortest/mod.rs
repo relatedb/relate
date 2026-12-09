@@ -467,6 +467,13 @@ pub(crate) fn followable(start: &NodePattern, rel: &RelPattern, end: &NodePatter
 }
 
 /// Whether no relationship occurs twice in `trail`.
+/// Bidirectional frontier-steering tie-break: cheaper edge-degree sum first,
+/// then smaller node count, then shallower depth.
+#[inline]
+pub(crate) fn cheaper_frontier(lhs: (usize, usize, u32), rhs: (usize, usize, u32)) -> bool {
+    lhs <= rhs
+}
+
 fn unique_rels(trail: &[RelId]) -> bool {
     let mut seen = HashSet::new();
     trail.iter().all(|r| seen.insert(*r))
