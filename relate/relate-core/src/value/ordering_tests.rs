@@ -11,46 +11,55 @@ use super::*;
 use crate::value::PropertyMap;
 use crate::{Node, NodeId, Path, RelId, Relationship};
 
-fn node(id: NodeId) -> Value {
-    Value::Node(Arc::new(Node {
+fn node_with(id: NodeId, props: &Arc<PropertyMap>) -> Node {
+    Node {
         id,
         labels: Arc::new(Vec::new()),
-        properties: Arc::new(PropertyMap::new()),
-    }))
+        properties: Arc::clone(props),
+    }
+}
+
+fn rel_with(id: RelId, start: NodeId, end: NodeId, props: &Arc<PropertyMap>) -> Relationship {
+    Relationship {
+        id,
+        start,
+        end,
+        rel_type: "R".into(),
+        properties: Arc::clone(props),
+    }
+}
+
+fn node(id: NodeId) -> Value {
+    Value::Node(Arc::new(node_with(id, &Arc::new(PropertyMap::new()))))
 }
 
 fn relationship(id: RelId) -> Value {
-    Value::Relationship(Arc::new(Relationship {
-        id,
-        start: 1,
-        end: 2,
-        rel_type: "R".into(),
-        properties: Arc::new(PropertyMap::new()),
-    }))
+    Value::Relationship(Arc::new(rel_with(id, 1, 2, &Arc::new(PropertyMap::new()))))
 }
 
-fn path(node_ids: &[NodeId]) -> Value {
-    let nodes: Vec<Node> = node_ids
+/// A path over `node_ids` joined by `rel_ids`, every node and relationship
+/// carrying `props`.
+fn path_with_props(node_ids: &[NodeId], rel_ids: &[RelId], props: &Arc<PropertyMap>) -> Value {
+    assert!(!node_ids.is_empty(), "a path has at least one node");
+    assert_eq!(
+        rel_ids.len() + 1,
+        node_ids.len(),
+        "a path has one more node than relationships"
+    );
+    let nodes = node_ids.iter().map(|&id| node_with(id, props)).collect();
+    let rels = rel_ids
         .iter()
-        .map(|&id| Node {
-            id,
-            labels: Arc::new(Vec::new()),
-            properties: Arc::new(PropertyMap::new()),
-        })
-        .collect();
-    let start = node_ids[0];
-    let rels = nodes
-        .iter()
-        .skip(1)
-        .map(|n| Relationship {
-            id: n.id,
-            start,
-            end: n.id,
-            rel_type: "R".into(),
-            properties: Arc::new(PropertyMap::new()),
-        })
+        .zip(node_ids.windows(2))
+        .map(|(&id, pair)| rel_with(id, pair[0], pair[1], props))
         .collect();
     Value::Path(Arc::new(Path { nodes, rels }))
+}
+
+/// A property-free path over `node_ids`; each later node's id doubles as the
+/// id of the relationship that reaches it.
+fn path(node_ids: &[NodeId]) -> Value {
+    let rel_ids: Vec<RelId> = node_ids.iter().skip(1).copied().collect();
+    path_with_props(node_ids, &rel_ids, &Arc::new(PropertyMap::new()))
 }
 
 fn map(entries: &[(&str, Value)]) -> Value {
@@ -312,6 +321,36 @@ fn entities_order_by_id() {
     let mut lists = [list(&[node(2)]), list(&[node(1)])];
     lists.sort_by(Value::order_by_cmp);
     assert_eq!(lists, [list(&[node(1)]), list(&[node(2)])]);
+}
+
+/// REL8-3149: path equality is entity identity -- the node-id and
+/// relationship-id sequences -- so a NaN property on a node or relationship
+/// never makes a path unequal to itself, and the stored properties never
+/// make two same-identity paths differ.
+#[test]
+fn path_equality_ignores_nan_properties() {
+    let nan = Arc::new(PropertyMap::from_entries(vec![(
+        "v".into(),
+        Value::Float(f64::NAN),
+    )]));
+    let nan_path =
+        |node_ids: &[NodeId], rel_ids: &[RelId]| path_with_props(node_ids, rel_ids, &nan);
+    let zero_hop = nan_path(&[1], &[]);
+    assert_eq!(zero_hop.cypher_eq(&zero_hop.clone()), Value::Bool(true));
+    assert!(zero_hop.eq_non_null(&zero_hop.clone()));
+    let multi = nan_path(&[1, 2, 3], &[10, 11]);
+    assert_eq!(multi.cypher_eq(&multi.clone()), Value::Bool(true));
+    // Same identity, different stored properties: still the same path.
+    assert!(multi.eq_non_null(&path_with_props(
+        &[1, 2, 3],
+        &[10, 11],
+        &Arc::new(PropertyMap::new())
+    )));
+    // A different relationship id, node id or length is a different path.
+    assert!(!multi.eq_non_null(&nan_path(&[1, 2, 3], &[10, 12])));
+    assert!(!multi.eq_non_null(&nan_path(&[1, 2, 4], &[10, 11])));
+    assert!(!multi.eq_non_null(&nan_path(&[1, 2], &[10])));
+    assert_eq!(multi.order_by_cmp(&multi.clone()), Ordering::Equal);
 }
 
 /// Issue 26: the two internal representations of DATE (and of LOCAL

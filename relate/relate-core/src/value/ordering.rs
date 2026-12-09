@@ -246,7 +246,9 @@ impl Value {
             }
             (Value::Node(a), Value::Node(b)) => a.id == b.id,
             (Value::Relationship(a), Value::Relationship(b)) => a.id == b.id,
-            (Value::Path(a), Value::Path(b)) => a == b,
+            // Identity, not properties: a stored NaN must not make a path
+            // unequal to itself, so equality is the order's `Equal`.
+            (Value::Path(a), Value::Path(b)) => path_order(a, b) == Ordering::Equal,
             // The spec's temporal equality is offset/zone-sensitive and is
             // *not* `compare() == Equal`: a DST fall-back overlap is equal
             // (`Temporal::equals`) yet ordered.
