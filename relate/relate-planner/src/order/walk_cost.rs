@@ -401,28 +401,19 @@ fn decompose_estimate(estimate: Estimate) -> EstimateWalk {
     }
 }
 
-pub(super) fn walk_work<'a>(
+fn walk_work<'a>(
     estimate: Estimate,
     hops: impl Iterator<Item = Hop<'a>>,
-    hop_count: usize,
-    end_bound: bool,
+    mode: WalkMode,
     stats: &dyn PatternStats,
 ) -> u128 {
     match decompose_estimate(estimate) {
         EstimateWalk::Rank(rows) => rows,
         EstimateWalk::Scaled { rows, floor } => {
             let scaled = rows.saturating_mul(WORK_SCALE);
-            walk_hops(
-                scaled,
-                hops,
-                WalkMode::Work {
-                    hop_count,
-                    end_bound,
-                },
-                stats,
-            )
-            .1
-            .max(floor.saturating_mul(WORK_SCALE))
+            walk_hops(scaled, hops, mode, stats)
+                .1
+                .max(floor.saturating_mul(WORK_SCALE))
         }
     }
 }
@@ -490,10 +481,7 @@ fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     let walked = walk_cost(estimate, hops(), stats);
     let work = match mode {
         WalkMode::Output => walked,
-        WalkMode::Work {
-            hop_count,
-            end_bound,
-        } => walk_work(estimate, hops(), hop_count, end_bound, stats),
+        WalkMode::Work { .. } => walk_work(estimate, hops(), mode, stats),
     };
     WalkCost {
         work,
