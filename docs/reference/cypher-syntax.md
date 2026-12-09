@@ -1381,6 +1381,14 @@ ALTER CURRENT GRAPH TYPE SET { (:City => {name :: STRING NOT NULL}) };
 SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification;
 ```
 
+`ALTER CURRENT GRAPH TYPE SET` replaces the whole graph type, and, as in
+Neo4j, it also drops every constraint created with `CREATE CONSTRAINT` before
+installing the constraints the new body derives — including a uniqueness
+constraint on the same label and property. `ADD`, `ALTER` and `DROP` leave
+independent constraints alone. After a `SET`, re-run `CREATE CONSTRAINT` for
+any rule you still need, or declare it in the body, and check with
+`SHOW CONSTRAINTS`.
+
 Property declarations also accept the GQL `IS [::]` spelling instead of
 `::` (ADR-0211). The `=>` (or `IMPLIES`) marker after the label stays
 mandatory before a property block — without it the label is not an

@@ -10,7 +10,8 @@ use relate::Value;
 
 use common::fixtures::connection;
 use common::rows::{
-    assert_preview_closed, assert_preview_closed_on, err_text, rows, run, scalar_one,
+    assert_preview_closed, assert_preview_closed_on, column_strings, err_text, rows, run,
+    scalar_one,
 };
 use common::values::{list, map, params, string};
 use relate_core::PreviewFeature;
@@ -559,4 +560,28 @@ fn a_list_property_graph_type_round_trips_through_alter() {
         "CREATE GRAPH TYPE ListT AS { (:Room => {commands :: LIST<STRING NOT NULL>}) }",
     );
     run(&mut c, "ALTER CURRENT GRAPH TYPE SET GRAPH TYPE ListT");
+}
+
+/// `ALTER CURRENT GRAPH TYPE SET` replaces the whole type and drops every
+/// committed named constraint, independent ones included (Neo4j parity;
+/// documented in `docs/reference/cypher-syntax.md`). `ADD` leaves them.
+#[test]
+fn set_drops_an_independent_constraint_but_add_keeps_it() {
+    const NAMES: &str = "SHOW CONSTRAINTS YIELD name RETURN name ORDER BY name";
+    let mut c = connection();
+    run(
+        &mut c,
+        "CREATE CONSTRAINT person_name FOR (p:Person) REQUIRE p.name IS UNIQUE",
+    );
+    run(
+        &mut c,
+        "ALTER CURRENT GRAPH TYPE ADD { (:City => {name :: STRING NOT NULL}) }",
+    );
+    assert!(column_strings(&mut c, NAMES).contains(&"person_name".to_string()));
+
+    run(
+        &mut c,
+        "ALTER CURRENT GRAPH TYPE SET { (:Person => {name :: STRING NOT NULL}) }",
+    );
+    assert!(!column_strings(&mut c, NAMES).contains(&"person_name".to_string()));
 }
