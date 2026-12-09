@@ -512,6 +512,7 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
         // The RETURN this fold consumed — the span's one MATCH clause
         // is the clause being dispatched.
         consumed_after: 1,
+        matched_rows: None,
     }))
 }
 

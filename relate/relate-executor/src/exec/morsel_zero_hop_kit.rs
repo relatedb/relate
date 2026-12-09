@@ -54,7 +54,9 @@ pub(super) fn finish_zero_hop_count(
     for (idx, item) in output.items.iter().enumerate() {
         row.insert(item.output_name(idx), val.clone());
     }
-    finish_folded_rows(graph, output, vec![row])
+    // The tally is the rows the head `MATCH` matched: PROFILE reports it as
+    // the seek's `Rows`, not the one folded row.
+    Ok(finish_folded_rows(graph, output, vec![row])?.matched(count))
 }
 
 /// Admitted single-node 0-hop pattern shape (no selector, no path `WHERE`,

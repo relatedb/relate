@@ -23,8 +23,7 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound}
 use crate::row::Row;
 
 use super::agg_fold::{
-    finish_folded_rows, fold_agg_projection, note_path_binding, note_path_bindings, FoldedReturn,
-    Rank,
+    finish_folded_rows, fold_agg_projection, note_path_bindings, FoldedReturn, Rank,
 };
 use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
@@ -96,6 +95,11 @@ pub(super) struct AggregateSink<'a> {
     _charge: WorkspaceCharge,
     pub(super) group_retained: RetainedTotal,
     pub(super) group_charge: WorkspaceCharge,
+    /// The bindings of the head `MATCH` this sink folded: what PROFILE
+    /// reports as the clause's rows when the fold answers it (#1580). A
+    /// parallel run's workers each count their own and the coordinator
+    /// merges them.
+    pub(super) bindings: u64,
 }
 
 /// Sync a dynamic [`WorkspaceCharge`] with its [`RetainedTotal`] only when the
@@ -110,6 +114,14 @@ pub(super) fn sync_group_charge(
         charge.resize_with(|| total)?;
     }
     Ok(())
+}
+
+/// Record `count` folded bindings: the test counter and a sink's own
+/// `tally`, which PROFILE reports as the head `MATCH`'s rows. A free function
+/// over the field so a caller that holds other borrows of its sink can use it.
+fn note_bindings(tally: &mut u64, count: u64) {
+    note_path_bindings(count);
+    *tally = tally.saturating_add(count);
 }
 
 impl<'a> AggregateSink<'a> {
@@ -199,6 +211,7 @@ impl<'a> AggregateSink<'a> {
             _charge,
             group_retained,
             group_charge,
+            bindings: 0,
         })
     }
 
@@ -232,9 +245,10 @@ impl<'a> AggregateSink<'a> {
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
-        let delta =
-            i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
-        note_path_bindings(count.min(u128::from(u64::MAX)) as u64);
+        let overflow = || relate_core::Error::semantic("count overflow");
+        let bindings = u64::try_from(count).map_err(|_| overflow())?;
+        let delta = i64::try_from(bindings).map_err(|_| overflow())?;
+        note_bindings(&mut self.bindings, bindings);
         let accs = match &mut self.storage {
             SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
             SinkStorage::SingleNode {
@@ -260,7 +274,7 @@ impl<'a> AggregateSink<'a> {
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
         let delta =
             i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
-        note_path_bindings(count);
+        note_bindings(&mut self.bindings, count);
         let accs = match &mut self.storage {
             SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
             SinkStorage::SingleNode {
@@ -503,7 +517,7 @@ impl MorselSink for AggregateSink<'_> {
                 continue;
             }
 
-            note_path_binding();
+            note_bindings(&mut self.bindings, 1);
 
             let accs = match &mut self.storage {
                 SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
@@ -730,7 +744,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             }
             SinkStorage::SingleNode { .. } | SinkStorage::General { .. } => Vec::new(),
         };
-        return Ok(Some(finish_folded_rows(graph, &output, out)?));
+        return Ok(Some(finish_folded_rows(graph, &output, out)?.matched(0)));
     }
 
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
@@ -822,6 +836,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         mut group_charge,
         key_specs,
         agg_specs,
+        bindings,
         ..
     } = sink;
 
@@ -858,5 +873,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         }
     };
 
-    Ok(Some(finish_folded_rows(graph, &output, out)?))
+    Ok(Some(
+        finish_folded_rows(graph, &output, out)?.matched(bindings),
+    ))
 }

@@ -220,8 +220,10 @@ pub(super) fn exec_match_arm<'a>(
                     let row_count = rows.len() as u64;
                     // The fold never materialized intermediate MATCH rows:
                     // only the terminal folded clause retains the output rows.
+                    // The MATCH itself streamed what the fold counted, when
+                    // the fold knows it (#1580), not the folded row count.
                     out.streamed = Some(StreamedClause {
-                        rows: row_count,
+                        rows: folded.matched_rows.unwrap_or(row_count),
                         downstream: StageDelta::default(),
                     });
                     if let Some(site) = profile {

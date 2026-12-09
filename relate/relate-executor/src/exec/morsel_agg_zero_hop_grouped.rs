@@ -186,6 +186,9 @@ struct PartialTable {
     storage: TableStorage,
     retained: RetainedTotal,
     charge: WorkspaceCharge,
+    /// The rows that survived the node filter: what PROFILE reports as the
+    /// `MATCH`'s rows when this fold answers it (#1580). Merged across lanes.
+    matched: u64,
 }
 
 impl PartialTable {
@@ -202,6 +205,7 @@ impl PartialTable {
             storage,
             retained,
             charge,
+            matched: 0,
         })
     }
 
@@ -209,8 +213,10 @@ impl PartialTable {
         let Self {
             storage: other_storage,
             charge,
+            matched,
             ..
         } = other;
+        self.matched = self.matched.saturating_add(matched);
         match (&mut self.storage, other_storage) {
             (TableStorage::Ungrouped(dst), TableStorage::Ungrouped(src)) => {
                 for (a, b) in dst.iter_mut().zip(src) {
@@ -368,6 +374,7 @@ fn eval_grouped_batch(
     if n == 0 {
         return Ok(());
     }
+    table.matched = table.matched.saturating_add(n as u64);
 
     let graph = ctx.graph;
     let params = ctx.params;
@@ -437,6 +444,7 @@ fn finish_grouped_table(
     table: PartialTable,
     ranks: &[Rank],
 ) -> Result<FoldedReturn> {
+    let matched = table.matched;
     let mut out = Vec::new();
     push_finished_group_rows(
         output.items,
@@ -446,7 +454,7 @@ fn finish_grouped_table(
     )?;
     #[cfg(test)]
     super::kernels::kernel_engaged();
-    finish_folded_rows(graph, output, out)
+    Ok(finish_folded_rows(graph, output, out)?.matched(matched))
 }
 
 /// Classify `output.items` into grouping keys, aggregate accumulators, and

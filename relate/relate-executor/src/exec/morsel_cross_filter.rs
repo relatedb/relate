@@ -766,9 +766,18 @@ mod tests {
             let prof = profiled(&g, q);
             let head = prof.iter().find(|r| r.clause == 0);
             let ret = prof.iter().find(|r| r.clause == 1);
+            // The folded MATCH reports the bindings it matched, which the
+            // `count(f)` answer tallies (#1580), not the one folded row.
+            let counted = match got.rows.as_slice() {
+                [row] => match row.as_slice() {
+                    [Value::Int(n)] => u64::try_from(*n).expect("a count is not negative"),
+                    other => panic!("one count cell expected for `{q}`: {other:?}"),
+                },
+                other => panic!("one row expected for `{q}`: {other:?}"),
+            };
             assert!(
                 prof.len() == 2
-                    && matches!(head, Some(h) if h.rows == 1 && h.memory_bytes == 0)
+                    && matches!(head, Some(h) if h.rows == counted && h.memory_bytes == 0)
                     && matches!(ret, Some(r) if r.time_ns == 0 && r.reads.total() == 0)
                     && !prof
                         .iter()

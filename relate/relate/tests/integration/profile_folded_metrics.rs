@@ -10,7 +10,9 @@ use crate::common;
 
 use common::fixtures::connection;
 use common::plan::{find_executed_node, find_executed_nodes_where, metrics, plan};
+use common::rows::has_notification;
 use relate::{ClauseMetrics, PlanNode, QueryResult, Value};
+use relate_model::wire::NotificationKind;
 
 /// Assert every executed operator in the PROFILE plan tree carries metrics
 /// (skipping display-only fused breakdown steps and batched subquery bodies,
@@ -243,5 +245,220 @@ fn profile_fused_wcoj_records_every_operator_metrics() {
             1,
             "exactly one Expand records the fused WCOJ db_hits: {query}: {expand_db_hits:?}"
         );
+    }
+}
+
+/// The `Town` fixture the range-count tests share: 100 towns with `pop`
+/// 1..=100 behind a range index.
+fn seed_towns(conn: &mut relate::Connection) {
+    conn.query("UNWIND range(1, 100) AS i CREATE (:Town {pop: i})")
+        .unwrap();
+    conn.query("CREATE INDEX town_pop FOR (t:Town) ON (t.pop)")
+        .unwrap();
+}
+
+/// #1580: a range-indexed `count` the 0-hop range-count fold answers from
+/// the postings reports the seek's own matched rows — not the one folded
+/// row the aggregation returns — so `Rows` can be read against `Estimated
+/// Rows` and no `EstimationMiss` is raised for a right estimate.
+#[test]
+fn profile_folded_range_count_records_the_seeks_matched_rows() {
+    let mut conn = connection();
+    seed_towns(&mut conn);
+
+    for (predicate, matched) in [("t.pop < 28", 27u64), ("t.pop > 90", 10)] {
+        let query = format!("MATCH (t:Town) WHERE {predicate} RETURN count(t) AS n");
+        let profiled = profiled_matches_plain(&mut conn, &query, &BTreeMap::new(), 1);
+        assert_eq!(
+            profiled.rows,
+            vec![vec![Value::Int(matched as i64)]],
+            "{query}"
+        );
+        // The range-count fold answers from the index postings, so the
+        // operator under the aggregate is the seek.
+        let (_, head) = folded_nodes(plan(&profiled));
+        assert_eq!(head.operator, "NodeIndexSeekByRange", "{query}");
+        assert_folded_rows(&profiled, matched, 1, &query);
+    }
+}
+
+/// The `EagerAggregation` of a folded statement's plan and its one child,
+/// the head `MATCH` operator the aggregate consumed the `RETURN`/`WITH` of.
+fn folded_nodes(tree: &PlanNode) -> (&PlanNode, &PlanNode) {
+    let agg = find_executed_node(tree, "EagerAggregation").expect("EagerAggregation operator");
+    let head = agg
+        .children
+        .first()
+        .expect("the folded aggregate keeps its MATCH operator as the child");
+    (agg, head)
+}
+
+/// Assert a folded statement reports the head `MATCH`'s own matched rows and
+/// the aggregation's output rows, and raises no `EstimationMiss`.
+fn assert_folded_rows(profiled: &QueryResult, matched: u64, aggregated: u64, label: &str) {
+    let (agg, head) = folded_nodes(plan(profiled));
+    assert_eq!(
+        metrics(head).expect("head metrics").rows,
+        matched,
+        "the MATCH reports the rows it matched, not the folded rows: {label}"
+    );
+    assert_eq!(
+        metrics(agg).expect("aggregation metrics").rows,
+        aggregated,
+        "the aggregation reports its output rows: {label}"
+    );
+    assert!(
+        !has_notification(profiled, NotificationKind::EstimationMiss),
+        "a right estimate raises no EstimationMiss: {label}: {:?}",
+        profiled.notifications()
+    );
+}
+
+/// #1580: the range-count fold's seek rows hold across the spellings of the
+/// range — either bound, reversed operands, a conjunction, an inline
+/// `WHERE`, a `$param`, and the `OR`/`NOT` forms that leave the range fold
+/// for a scan — and across the `count(*)` / `WITH` / `sum` / grouped
+/// consumers.
+#[test]
+fn profile_range_count_rows_hold_across_spellings() {
+    let mut conn = connection();
+    seed_towns(&mut conn);
+    let x = common::values::params(&[("x", Value::Int(28))]);
+    let cases: [(&str, &str, u64, u64); 12] = [
+        (
+            "MATCH (t:Town) WHERE t.pop < 28 RETURN count(t) AS n",
+            "less than",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop > 90 RETURN count(t) AS n",
+            "greater than",
+            10,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE 28 > t.pop RETURN count(t) AS n",
+            "reversed",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop >= 10 AND t.pop < 28 RETURN count(t) AS n",
+            "conjunction",
+            18,
+            1,
+        ),
+        (
+            "MATCH (t:Town WHERE t.pop < 28) RETURN count(t) AS n",
+            "inline WHERE",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < $x RETURN count(t) AS n",
+            "$param",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < 10 OR t.pop > 90 RETURN count(t) AS n",
+            "OR",
+            19,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE NOT t.pop >= 28 RETURN count(t) AS n",
+            "NOT",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < 28 RETURN count(*) AS n",
+            "count(*)",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < 28 WITH count(t) AS n RETURN n",
+            "WITH",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < 28 RETURN sum(t.pop) AS s",
+            "sum",
+            27,
+            1,
+        ),
+        (
+            "MATCH (t:Town) WHERE t.pop < 28 RETURN t.pop % 2 AS k, count(t) AS n",
+            "grouped",
+            27,
+            2,
+        ),
+    ];
+    for (query, label, matched, aggregated) in cases {
+        let profiled = profiled_matches_plain(&mut conn, query, &x, aggregated as usize);
+        assert_folded_rows(&profiled, matched, aggregated, &format!("{label}: {query}"));
+    }
+}
+
+/// #1580: the other folds that consume a following `RETURN`/`WITH` report
+/// the rows the head `MATCH` matched too — the relationship count, the
+/// grouped and `sum` path folds and the distinct count — not the folded
+/// rows (1, or the group count) that made a right estimate read as a miss.
+#[test]
+fn profile_relationship_folds_record_the_matched_bindings() {
+    let mut conn = connection();
+    conn.query("UNWIND range(1, 200) AS i CREATE (:P {id: i})")
+        .unwrap();
+    // 40 followers x 5 followees, minus the five self pairs: 195 edges.
+    conn.query(
+        "MATCH (a:P), (b:P) WHERE a.id <= 40 AND b.id <= 5 AND a.id <> b.id CREATE (a)-[:F]->(b)",
+    )
+    .unwrap();
+    let cases: [(&str, &str, u64, u64); 6] = [
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN count(*) AS n",
+            "count(*)",
+            195,
+            1,
+        ),
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN count(a) AS n",
+            "count(a)",
+            195,
+            1,
+        ),
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN b.id AS id, count(a) AS n",
+            "grouped count",
+            195,
+            5,
+        ),
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN b.id AS id, sum(a.id) AS s",
+            "grouped sum",
+            195,
+            5,
+        ),
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN count(DISTINCT b) AS n",
+            "distinct",
+            195,
+            1,
+        ),
+        (
+            "MATCH (a:P)-[:F]->(b:P) WITH count(a) AS n RETURN n",
+            "WITH",
+            195,
+            1,
+        ),
+    ];
+    for (query, label, matched, aggregated) in cases {
+        let profiled =
+            profiled_matches_plain(&mut conn, query, &BTreeMap::new(), aggregated as usize);
+        assert_folded_rows(&profiled, matched, aggregated, &format!("{label}: {query}"));
     }
 }

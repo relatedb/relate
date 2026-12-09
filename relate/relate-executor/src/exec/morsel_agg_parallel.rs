@@ -37,12 +37,14 @@ use super::WalkTallies;
 struct PartialSink {
     storage: SinkStorage,
     _group_charge: WorkspaceCharge,
+    bindings: u64,
 }
 
 fn into_partial(sink: AggregateSink<'_>) -> PartialSink {
     PartialSink {
         storage: sink.storage,
         _group_charge: sink.group_charge,
+        bindings: sink.bindings,
     }
 }
 
@@ -50,7 +52,9 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
     let PartialSink {
         storage: src_storage,
         _group_charge,
+        bindings,
     } = partial;
+    dst_sink.bindings = dst_sink.bindings.saturating_add(bindings);
     let graph = dst_sink.graph;
     let agg_count = dst_sink.agg_specs.len();
     let retained = &mut dst_sink.group_retained;

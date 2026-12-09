@@ -6,8 +6,8 @@ use relate_core::{CancelToken, Value};
 
 use crate::exec::kernels::{take_kernel_engagements, with_kernels_disabled};
 use crate::exec::test_support::{
-    error_of, exec_autocommit, exec_cypher_on, exec_write, profiled, try_exec_cypher_on,
-    try_exec_cypher_params, write_scratch,
+    error_of, exec_autocommit, exec_cypher_on, exec_write, profiled, record_for,
+    try_exec_cypher_on, try_exec_cypher_params, write_scratch,
 };
 use crate::graph::test_support::seed_id_nodes;
 use crate::graph::Graph;
@@ -432,6 +432,47 @@ fn zero_hop_cartesian_count_5258_scale_and_profile_shape() {
         assert!(
             db_hits <= max_db_hits,
             "{name}: expected db_hits <= {max_db_hits}, got {db_hits}"
+        );
+    }
+}
+
+/// #1580: the parallel grouped and non-count ungrouped 0-hop fold reports the
+/// rows the head `MATCH` matched (the lanes' surviving rows, merged), not the
+/// one folded row per group the aggregation returns.
+#[test]
+fn parallel_grouped_zero_hop_fold_reports_the_matched_rows() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "UNWIND range(1, 400) AS i CREATE (:User {age: i % 90, grp: i % 4})",
+    )
+    .unwrap();
+    let matched = u64::try_from(count_scalar(
+        &g,
+        "MATCH (u:User) WHERE u.age < 50 RETURN count(u) AS n",
+        &BTreeMap::new(),
+    ))
+    .unwrap();
+    assert!(matched > 4, "the fixture must match more rows than groups");
+    for (query, aggregated) in [
+        (
+            "MATCH (u:User) WHERE u.age < 50 RETURN u.grp AS g, count(*) AS c",
+            4,
+        ),
+        ("MATCH (u:User) WHERE u.age < 50 RETURN sum(u.age) AS s", 1),
+    ] {
+        let records = crate::exec::parallel_budget::with_min_parallel_work_units(1, || {
+            relate_core::with_query_threads(4, || profiled(&g, query))
+        });
+        assert_eq!(
+            record_for(&records, 0).rows,
+            matched,
+            "the MATCH reports the rows it matched: {query}"
+        );
+        assert_eq!(
+            record_for(&records, 1).rows,
+            aggregated,
+            "the folded RETURN reports its output rows: {query}"
         );
     }
 }

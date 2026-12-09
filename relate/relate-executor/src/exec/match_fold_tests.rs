@@ -505,9 +505,12 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
             "path fold reports PROFILE metrics for both MATCH and folded RETURN for {written}"
         );
         let head = record_for(&records, 0);
+        // The MATCH reports the bindings it matched — what the folded count
+        // tallied — not the one aggregated row the fold emits (#1580).
         assert_eq!(
-            head.rows, 1,
-            "path fold emits the single aggregated group row directly for {written}"
+            i64::try_from(head.rows),
+            Ok(expected),
+            "the folded MATCH reports its matched bindings for {written}"
         );
         assert_eq!(
             head.memory_bytes, 0,
