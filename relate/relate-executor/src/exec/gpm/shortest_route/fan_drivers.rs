@@ -150,25 +150,7 @@ impl FanConsumer for TrailFan<'_, '_, '_> {
         srow: &Row,
         source: FanSource<'_>,
     ) -> Result<()> {
-        match source {
-            FanSource::SelfPair => {
-                route.partition(s, e, srow, self.0, super::route::TrailSource::SelfPair)
-            }
-            FanSource::Layered { layer, far, way } => route.partition(
-                s,
-                e,
-                srow,
-                self.0,
-                super::route::TrailSource::Layered {
-                    layer,
-                    far,
-                    origin_first: matches!(way, Way::Forward),
-                },
-            ),
-            FanSource::Swept { .. } => {
-                route.partition(s, e, srow, self.0, super::route::TrailSource::Swept)
-            }
-        }
+        route.partition(s, e, srow, self.0, Some(source))
     }
 }
 

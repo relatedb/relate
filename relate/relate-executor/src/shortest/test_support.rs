@@ -5,6 +5,7 @@
 use relate_core::{Error, NodeId, RelId};
 use relate_ir::Direction;
 
+use super::layered::take_streamed_trails;
 use super::{take_shortest_expands, Search};
 use crate::exec::test_support::Builder;
 use crate::overlay::ExecGraph;
@@ -50,6 +51,14 @@ pub(crate) fn assert_common_end_nodes(err: &Error, context: &str) {
         err.to_string().contains(COMMON_END_NODES),
         "{context}: {err}"
     );
+}
+
+/// `f`'s result and the number of trails `stream_join_at` emitted while `f`
+/// ran (test-only peer to [`counting_expands`]).
+pub(crate) fn counting_streamed_trails<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    take_streamed_trails();
+    let out = f();
+    (out, take_streamed_trails())
 }
 
 /// `f`'s result and the relationships shortest-path searches followed

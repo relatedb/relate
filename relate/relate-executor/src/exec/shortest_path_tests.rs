@@ -5,7 +5,9 @@
 use relate_core::Value;
 
 use crate::graph::Graph;
-use crate::shortest::test_support::{assert_common_end_nodes, counting_expands, TernaryTree};
+use crate::shortest::test_support::{
+    assert_common_end_nodes, counting_expands, counting_streamed_trails, TernaryTree,
+};
 
 use super::test_support::{exec_cypher, try_exec_cypher, Builder};
 
@@ -321,13 +323,19 @@ fn all_shortest_with_limit_streams_over_million_path_diamond_chain() {
         b.rel(bot, spine[i + 1], "R", &[]);
     }
     let g = b.done();
-    let rows = exec_cypher(
-        &g,
-        "MATCH p = ALL SHORTEST (a:N {idx: 0})-[:R*..64]->(b:N {idx: 20}) \
-         RETURN p LIMIT 5",
-    )
-    .rows;
+    let (rows, emitted) = counting_streamed_trails(|| {
+        exec_cypher(
+            &g,
+            "MATCH p = ALL SHORTEST (a:N {idx: 0})-[:R*..64]->(b:N {idx: 20}) \
+             RETURN p LIMIT 5",
+        )
+        .rows
+    });
     assert_eq!(rows.len(), 5);
+    assert_eq!(
+        emitted, 5,
+        "stream_join_at must halt at LIMIT 5 instead of enumerating 2^20 trails"
+    );
     for row in &rows {
         let Value::Path(path) = &row[0] else {
             panic!("expected path value, got {:?}", row[0]);

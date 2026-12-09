@@ -46,9 +46,34 @@ pub(crate) struct Dag {
     more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
 }
 
+/// Orientation in which a predecessor DAG streams its trails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrailOrder {
+    /// Emit edges from the search origin to the target (`origin -> target`).
+    OriginFirst,
+    /// Emit edges directly in predecessor-walk order (`target -> origin`)
+    /// without reversing.
+    TargetFirst,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static STREAMED_TRAILS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_streamed_trails() -> u64 {
+    STREAMED_TRAILS.with(|c| c.replace(0))
+}
+
+#[cfg(test)]
+fn note_streamed_trail() {
+    STREAMED_TRAILS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
 /// One completed layer of a layered search, handed to the `on_layer`
 /// consumer of [`Search::dag_layers`]: the nodes just reached, in discovery
-/// order, over the search's settled predecessors. Its [`Layer::trails`]
+/// order, over the search's settled predecessors. Its [`Layer::for_each_trail`]
 /// reads only the reported nodes — a node's predecessors are final once its
 /// layer completes, so a caller can read and emit the layer's trails at
 /// once, before the deeper layers expand.
@@ -64,16 +89,13 @@ impl Layer<'_> {
     }
 
     /// Stream every trail the search holds from its origin to `target`,
-    /// stopping immediately when `on_trail` returns `Ok(true)`. When
-    /// `origin_first` is `true`, trails run `origin -> target`; when `false`,
-    /// they run `target -> origin` directly from the predecessor walk without
-    /// reversing. `target` must be one of this layer's nodes, whose
-    /// predecessors are settled.
+    /// stopping immediately when `on_trail` returns `Ok(true)`. `target`
+    /// must be one of this layer's nodes, whose predecessors are settled.
     pub(crate) fn for_each_trail(
         &self,
         graph: &ExecGraph<'_>,
         target: NodeId,
-        origin_first: bool,
+        order: TrailOrder,
         on_trail: impl FnMut(&[RelId]) -> Result<bool>,
     ) -> Result<bool> {
         debug_assert!(
@@ -81,7 +103,7 @@ impl Layer<'_> {
             "Layer::for_each_trail: {target} is not a node of this layer"
         );
         self.dag
-            .for_each_trail_ordered(graph, target, origin_first, on_trail)
+            .for_each_trail_ordered(graph, target, order, on_trail)
     }
 
     /// Shortest depth and multiplicity from the search's origin to `target`
@@ -249,9 +271,8 @@ impl Dag {
     }
 
     /// Stream every trail the search holds from its origin to `target`,
-    /// calling `on_trail` with a reusable slice in `origin -> target` order
-    /// when `origin_first` is `true` or `target -> origin` order when `false`,
-    /// and halting immediately when `on_trail` returns `Ok(true)`.
+    /// calling `on_trail` with a reusable slice in `order` and halting
+    /// immediately when `on_trail` returns `Ok(true)`.
     ///
     /// Uses O(depth) scratch memory (an explicit DFS cursor stack plus one
     /// reusable trail buffer) and never materializes all trails at once
@@ -260,7 +281,7 @@ impl Dag {
         &self,
         graph: &ExecGraph<'_>,
         target: NodeId,
-        origin_first: bool,
+        order: TrailOrder,
         mut on_trail: impl FnMut(&[RelId]) -> Result<bool>,
     ) -> Result<bool> {
         if !self.holds(target) {
@@ -269,33 +290,39 @@ impl Dag {
         let Some(&(_, first_edge)) = self.first.get(&target) else {
             return on_trail(&[]);
         };
-        struct Frame<'a> {
-            first: (NodeId, RelId),
-            more: &'a [(NodeId, RelId)],
-            next_idx: usize,
+        enum FrameCursor<'a> {
+            First((NodeId, RelId), &'a [(NodeId, RelId)]),
+            More(&'a [(NodeId, RelId)]),
         }
-        let mut stack = vec![Frame {
-            first: first_edge,
-            more: self.more.get(&target).map(Vec::as_slice).unwrap_or(&[]),
-            next_idx: 0,
-        }];
+        impl FrameCursor<'_> {
+            fn next(&mut self) -> Option<(NodeId, RelId)> {
+                match self {
+                    Self::First(edge, rest) => {
+                        let out = *edge;
+                        *self = Self::More(rest);
+                        Some(out)
+                    }
+                    Self::More([head, tail @ ..]) => {
+                        let out = *head;
+                        *self = Self::More(tail);
+                        Some(out)
+                    }
+                    Self::More([]) => None,
+                }
+            }
+        }
+        let frame_for = |node: NodeId, first: (NodeId, RelId)| {
+            FrameCursor::First(
+                first,
+                self.more.get(&node).map(Vec::as_slice).unwrap_or(&[]),
+            )
+        };
+        let mut stack = vec![frame_for(target, first_edge)];
         let mut rev_buf: Vec<RelId> = Vec::new();
         let mut fwd_buf: Vec<RelId> = Vec::new();
 
         while let Some(frame) = stack.last_mut() {
-            let edge = if frame.next_idx == 0 {
-                frame.next_idx = 1;
-                Some(frame.first)
-            } else {
-                let more_idx = frame.next_idx - 1;
-                if more_idx < frame.more.len() {
-                    frame.next_idx += 1;
-                    Some(frame.more[more_idx])
-                } else {
-                    None
-                }
-            };
-            let Some((prev, rid)) = edge else {
+            let Some((prev, rid)) = frame.next() else {
                 stack.pop();
                 rev_buf.pop();
                 continue;
@@ -303,18 +330,15 @@ impl Dag {
             graph.cancel_tick()?;
             rev_buf.push(rid);
             if let Some(&(_, prev_first)) = self.first.get(&prev) {
-                stack.push(Frame {
-                    first: prev_first,
-                    more: self.more.get(&prev).map(Vec::as_slice).unwrap_or(&[]),
-                    next_idx: 0,
-                });
+                stack.push(frame_for(prev, prev_first));
             } else {
-                let halted = if origin_first {
-                    fwd_buf.clear();
-                    fwd_buf.extend(rev_buf.iter().rev().copied());
-                    on_trail(&fwd_buf)?
-                } else {
-                    on_trail(&rev_buf)?
+                let halted = match order {
+                    TrailOrder::OriginFirst => {
+                        fwd_buf.clear();
+                        fwd_buf.extend(rev_buf.iter().rev().copied());
+                        on_trail(&fwd_buf)?
+                    }
+                    TrailOrder::TargetFirst => on_trail(&rev_buf)?,
                 };
                 rev_buf.pop();
                 if halted {
@@ -330,7 +354,7 @@ impl Dag {
     /// otherwise. Empty when `target` was not reached.
     pub(crate) fn trails(&self, graph: &ExecGraph<'_>, target: NodeId) -> Result<Vec<Vec<RelId>>> {
         let mut out = Vec::new();
-        self.for_each_trail_ordered(graph, target, true, |trail| {
+        self.for_each_trail_ordered(graph, target, TrailOrder::OriginFirst, |trail| {
             out.push(trail.to_vec());
             Ok(false)
         })?;
@@ -463,30 +487,11 @@ impl Search<'_, '_> {
         Ok(stopped)
     }
 
-    /// Every shortest trail from `start` to `end` (distinct nodes) of at
-    /// most `max` relationships, each start first: the same set the
-    /// one-sided all-path `dag(start, |n, _| Ok(n == end))` search's
-    /// [`Dag::trails`] holds, found by growing a layered DAG from both
-    /// ends (ADR-0034's balanced rule, all-path form) so a distance-`d`
-    /// pair expands two balls of radius about `d / 2` instead of one of
-    /// radius `d`. The order of the trails is unspecified.
-    ///
-    /// The side with the smaller frontier grows one whole layer at a time.
-    /// With no node common to both sides yet, the distance exceeds the
-    /// sum of the two depths; so the first layer to contain a node the
-    /// other side holds lands exactly on the shortest length, and the
-    /// other side holds that node at its deepest layer. Every shortest
-    /// trail crosses the grown layer at exactly one such node, so the
-    /// trails are, per meeting node, the product of its start-side chains
-    /// and end-side chains — disjoint across nodes, and each a shortest
-    /// path, hence a trail.
-    ///
-    /// Precondition: `start` ≠ `end`, `min` ≤ 1, `all` set, no `skip`; a
-    /// violating caller gets an internal error.
-    /// Stream every shortest trail from `start` to `end` (distinct nodes)
-    /// lazily from the bidirectional layered DAGs without materializing
-    /// `heads`, `tails`, or their product `Vec<Vec<RelId>>` (ADR-0555).
-    /// Stops immediately when `on_trail` returns `Ok(true)`.
+    /// Stream every shortest trail from `start` to `end` (distinct nodes) of
+    /// at most `max` relationships lazily from the bidirectional layered DAGs
+    /// without materializing `heads`, `tails`, or their product
+    /// `Vec<Vec<RelId>>` (ADR-0555, ADR-0601). Order is unspecified; stops
+    /// immediately when `on_trail` returns `Ok(true)`.
     ///
     /// Precondition: `start` ≠ `end`, `min` ≤ 1, `all` set, no `skip`; a
     /// violating caller gets an internal error.
@@ -502,6 +507,8 @@ impl Search<'_, '_> {
         self.stream_join_at(&from_start, &from_end, &meets, on_trail)
     }
 
+    /// Test helper collecting [`Self::for_each_all_shortest_trail`] into a
+    /// `Vec<Vec<RelId>>`.
     #[cfg(test)]
     pub(crate) fn all_shortest_trails(
         &self,
@@ -643,20 +650,28 @@ impl Search<'_, '_> {
     ) -> Result<bool> {
         let mut trail = Vec::with_capacity((from_start.depth + from_end.depth) as usize);
         for &at in meets {
-            let halted = from_start
-                .dag
-                .for_each_trail_ordered(self.graph, at, true, |head| {
+            let halted = from_start.dag.for_each_trail_ordered(
+                self.graph,
+                at,
+                TrailOrder::OriginFirst,
+                |head| {
                     trail.clear();
                     trail.extend_from_slice(head);
                     let head_len = trail.len();
-                    from_end
-                        .dag
-                        .for_each_trail_ordered(self.graph, at, false, |tail| {
+                    from_end.dag.for_each_trail_ordered(
+                        self.graph,
+                        at,
+                        TrailOrder::TargetFirst,
+                        |tail| {
                             trail.truncate(head_len);
                             trail.extend_from_slice(tail);
+                            #[cfg(test)]
+                            note_streamed_trail();
                             on_trail(&trail)
-                        })
-                })?;
+                        },
+                    )
+                },
+            )?;
             if halted {
                 return Ok(true);
             }
