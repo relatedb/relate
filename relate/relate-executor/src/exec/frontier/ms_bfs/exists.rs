@@ -172,13 +172,20 @@ fn extract_batch_exists<'a>(
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
 
     for (idx, &expr) in flat_refs.iter().enumerate() {
+        // A comprehension's path shadow is a seed rule this batch's
+        // per-seed walk does not apply, so a shadowed body keeps the
+        // per-row evaluation.
         let (negated, query) = match expr {
-            Expr::ExistsSubquery { query } => (false, query),
+            Expr::ExistsSubquery { query, origin } if origin.path_shadow().is_none() => {
+                (false, query)
+            }
             Expr::Unary {
                 op: UnaryOp::Not,
                 expr: inner,
             } => match inner.as_ref() {
-                Expr::ExistsSubquery { query } => (true, query),
+                Expr::ExistsSubquery { query, origin } if origin.path_shadow().is_none() => {
+                    (true, query)
+                }
                 _ => continue,
             },
             _ => continue,

@@ -394,6 +394,26 @@ fn extend_scope(
     (inner_scope, inner_bound)
 }
 
+/// [`extend_scope`]'s inverse: the scope and bound tables with `name`
+/// removed from both — a comprehension's path variable, which the body
+/// binds for itself.
+fn without_name(
+    scope: &[String],
+    bound: &HashSet<String>,
+    name: &SmallName,
+) -> (Vec<String>, HashSet<String>) {
+    name.with_str(|text| {
+        let mut inner_bound = bound.clone();
+        inner_bound.remove(text);
+        let inner_scope = scope
+            .iter()
+            .filter(|n| n.as_str() != text)
+            .cloned()
+            .collect();
+        (inner_scope, inner_bound)
+    })
+}
+
 fn rewrite_expr_subqueries(
     expr: &mut Expr,
     scope: &[String],
@@ -401,23 +421,15 @@ fn rewrite_expr_subqueries(
     stats: &dyn PatternStats,
 ) {
     match expr {
-        Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
-            rewrite_query_with_outer(query, scope, bound, stats);
-        }
-        Expr::CollectSubquery { query, path_shadow } => {
-            if let Some(shadow) = path_shadow {
-                let s_str = shadow.to_string();
-                let filtered_scope: Vec<String> = scope
-                    .iter()
-                    .filter(|n| n.as_str() != s_str.as_str())
-                    .cloned()
-                    .collect();
-                let filtered_bound: HashSet<String> = filtered_scope.iter().cloned().collect();
-                rewrite_query_with_outer(query, &filtered_scope, &filtered_bound, stats);
-            } else {
-                rewrite_query_with_outer(query, scope, bound, stats);
+        Expr::ExistsSubquery { query, origin }
+        | Expr::CountSubquery { query, origin }
+        | Expr::CollectSubquery { query, origin } => match origin.path_shadow() {
+            Some(shadow) => {
+                let (scope, bound) = without_name(scope, bound, shadow);
+                rewrite_query_with_outer(query, &scope, &bound, stats);
             }
-        }
+            None => rewrite_query_with_outer(query, scope, bound, stats),
+        },
         Expr::PatternPred { path } | Expr::ShortestPath { path, .. } => {
             rewrite_pattern_exprs(path, &mut |e| {
                 rewrite_expr_subqueries(e, scope, bound, stats);
@@ -563,7 +575,7 @@ mod tests {
             "MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b:Person) WHERE b.name = 'Alice' } RETURN a",
         );
         let Clause::Match {
-            where_clause: Some(Expr::ExistsSubquery { query }),
+            where_clause: Some(Expr::ExistsSubquery { query, .. }),
             ..
         } = &clauses[0]
         else {
@@ -595,7 +607,7 @@ mod tests {
         let Clause::Return { items, .. } = &clauses[1] else {
             panic!("expected RETURN");
         };
-        let Expr::CountSubquery { query } = &items[0].expr else {
+        let Expr::CountSubquery { query, .. } = &items[0].expr else {
             panic!("expected COUNT subquery");
         };
         let Clause::Match {

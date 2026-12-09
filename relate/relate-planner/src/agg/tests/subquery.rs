@@ -4,7 +4,7 @@
 
 use relate_ir::{
     BinaryOp, Clause, MatchMode, NodePattern, PathPattern, PatternElement, Query, SingleQuery,
-    WithOrigin,
+    SubqueryOrigin, WithOrigin,
 };
 
 use super::*;
@@ -80,7 +80,10 @@ fn subquery_with_where_keeps_local_pre_projection_bindings_until_after_where() {
     let outer: crate::binding::Env = ["a", "b"].into_iter().map(scope_binding).collect();
     let key_a = var("a");
     check_item_grouping(
-        &Expr::CountSubquery { query: subquery },
+        &Expr::CountSubquery {
+            query: subquery,
+            origin: SubqueryOrigin::Subquery,
+        },
         &[&key_a],
         &Imports::new(),
         &outer,
@@ -96,7 +99,7 @@ fn subquery_scope_mode_distinguishes_explicit_and_implicit_grouping() {
     // `COLLECT { MATCH (n) RETURN n }`: `n` is a pattern anchor inside the subquery.
     let collect_match_n = Expr::CollectSubquery {
         query: single_query(vec![match_node("n"), return_clause(vec![item(var("n"))])]),
-        path_shadow: None,
+        origin: SubqueryOrigin::Subquery,
     };
 
     // Under explicit GROUP BY (), `MATCH (n)` binds `n` fresh locally.
@@ -127,6 +130,7 @@ fn subquery_scope_mode_distinguishes_explicit_and_implicit_grouping() {
     // explicit grouping, but reads outer `a` (not `a.p`) under implicit grouping.
     let count_ap = Expr::CountSubquery {
         query: single_query(vec![return_clause(vec![item(prop("a", "p"))])]),
+        origin: SubqueryOrigin::Subquery,
     };
     let key_ap = prop("a", "p");
     check_item_grouping(

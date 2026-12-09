@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use relate_core::{Error, Result};
-use relate_ir::{Clause, Expr, Query, ValueClause};
+use relate_ir::{Clause, Expr, Query, SubqueryOrigin, ValueClause};
 use relate_names::SmallName;
 
 use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
@@ -116,24 +116,36 @@ impl Scope {
         }
     }
 
-    /// [`Self::expression_body`] for the body ADR-0685's comprehension
-    /// lowering synthesizes: its path variable is an assignment, not a
-    /// join, so it shadows an outer name of the same spelling whatever
-    /// that name's kind — the name is therefore not an import at all
-    /// (the plan-time twin of the runtime seed's own filter), and the
-    /// body's MATCH binds it freely. `path_shadow` is that variable:
-    /// once the body scope is built it is dropped from every name table
-    /// the scope carries ([`Self::drop_name`]).
-    pub(crate) fn comprehension_body(
-        env: Env,
-        value: ValueFacts,
-        path_shadow: Option<&SmallName>,
-    ) -> Self {
-        let mut scope = Self::expression_body(env, value);
+    /// The body ADR-0685's comprehension lowering synthesizes: every
+    /// outer name is an import, as in [`Self::expression_body`], but none
+    /// is shadowable — an outer name the comprehension's pattern names
+    /// joins, so a non-entity one is the binder's type conflict. Its
+    /// path variable is an assignment, not a join, so it shadows an
+    /// outer name of the same spelling whatever that name's kind — the
+    /// name is therefore not an import at all (the plan-time twin of the
+    /// runtime seed's own filter), and the body's MATCH binds it freely.
+    /// `path_shadow` is that variable: once the body scope is built it is
+    /// dropped from every name table the scope carries
+    /// ([`Self::drop_name`]).
+    fn comprehension_body(env: Env, value: ValueFacts, path_shadow: Option<&SmallName>) -> Self {
+        let imports = env.keys().cloned().collect();
+        let mut scope = Self::stage(env, imports, value);
         if let Some(name) = path_shadow {
             scope.drop_name(name);
         }
         scope
+    }
+
+    /// An `EXISTS`/`COUNT`/`COLLECT` body, by the spelling it was lowered from: a
+    /// user-written subquery is an [`Self::expression_body`], a pattern
+    /// comprehension's synthesized body a [`Self::comprehension_body`].
+    pub(crate) fn origin_body(env: Env, value: ValueFacts, origin: &SubqueryOrigin) -> Self {
+        match origin {
+            SubqueryOrigin::Subquery => Self::expression_body(env, value),
+            SubqueryOrigin::Comprehension { path_shadow } => {
+                Self::comprehension_body(env, value, path_shadow.as_ref())
+            }
+        }
     }
 
     /// A FOREACH body: it shares the enclosing scope (`outer`), so nothing is

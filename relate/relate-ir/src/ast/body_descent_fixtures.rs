@@ -13,7 +13,7 @@ use relate_names::SmallName;
 
 use super::{
     CallArgs, CallScope, Clause, Concurrency, DisjointBy, Expr, InTransactions, OnError,
-    Projection, Query, SingleQuery, YieldItems,
+    Projection, Query, SingleQuery, SubqueryOrigin, YieldItems,
 };
 
 /// The one `CALL { … }` constructor: both spellings of the clause —
@@ -171,5 +171,6 @@ pub fn count_subquery(inner: Expr) -> Expr {
             alias: Some(SmallName::from_name("xs")),
             source_text: None,
         }])]),
+        origin: SubqueryOrigin::Subquery,
     }
 }

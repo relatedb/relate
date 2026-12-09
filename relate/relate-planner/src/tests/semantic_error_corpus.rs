@@ -149,6 +149,48 @@ fn subquery_pattern_may_shadow_a_non_entity_import() {
     assert!(rejection("MATCH (n) RETURN EXISTS { (n)-[n]->() }").contains("VariableTypeConflict"));
 }
 
+/// A pattern comprehension's pattern joins every outer name it names, so
+/// an outer non-entity binding there is the `VariableTypeConflict` live
+/// Neo4j raises at compile time — unlike a `COLLECT { … }` body, which
+/// shadows it. An `ORDER BY` key reads the projected alias, so a scalar
+/// alias over the pattern's node variable conflicts too, while a key that
+/// restates a projection item reads the incoming node, and an emptiness
+/// test over the comprehension (lowered to `EXISTS`) keeps the rule. A
+/// runtime-typed
+/// outer name adopts the pattern's kind, and the path variable still
+/// shadows whatever the outer kind.
+#[test]
+fn a_comprehension_pattern_joins_an_outer_non_entity_name() {
+    for src in [
+        "WITH 7 AS n RETURN [(n)-->(x) | 1] AS r",
+        "WITH [1] AS n RETURN [(n)-->(x) | 1] AS r",
+        "WITH {a: 1} AS n RETURN [(n)-->(x) | 1] AS r",
+        "MATCH (a)-[r*]->(b) RETURN [(a)-[r]->(x) | 1] AS l",
+        "MATCH (c1) RETURN 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "MATCH (c1) RETURN DISTINCT 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "MATCH (c1) WITH 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) RETURN c1",
+        "MATCH (c1) RETURN 7 AS c1 ORDER BY size([p = (c1)-[:KNOWS]-(x) | p])",
+        "MATCH (c1) RETURN 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) > 0",
+        "WITH 7 AS n RETURN size([(n)-->(x) | 1]) = 0 AS r",
+    ] {
+        let error = rejection(src);
+        assert!(error.contains("VariableTypeConflict"), "{src}: {error}");
+    }
+    for src in [
+        "WITH 7 AS n RETURN COLLECT { MATCH (n)-->(x) RETURN 1 } AS r",
+        "WITH 7 AS n RETURN size(COLLECT { MATCH (n)-->(x) RETURN 1 }) > 0 AS r",
+        "MATCH (c1) RETURN 7 AS c1 ORDER BY size(COLLECT { MATCH (c1)-[:KNOWS]-(x) RETURN 1 })",
+        "MATCH (c1) RETURN size([(c1)-[:KNOWS]-(x) | 1]) AS s, 7 AS c1 \
+         ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "MATCH (c1) RETURN c1.age AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "WITH $p AS n RETURN [(n)-->(x) | 1] AS r",
+        "UNWIND [1, 2] AS n RETURN [(n)-->(x) | 1] AS r",
+        "WITH 7 AS p RETURN [p = (a)-->(x) | p] AS r",
+    ] {
+        accepted(src);
+    }
+}
+
 /// A `WITH`-bearing subquery-expression body may not shadow an outer name
 /// through `UNWIND`/`LOAD CSV`: the shadowing test reads the ORIGINAL body,
 /// not the persistent-imports rewrite (which injects a bare `Variable` item

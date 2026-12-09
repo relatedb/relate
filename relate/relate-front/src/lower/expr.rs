@@ -282,6 +282,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         },
         cl::ExprKind::ExistsSubquery(s) => mdb::Expr::ExistsSubquery {
             query: lower_statement_stages(&s.statement)?,
+            origin: mdb::SubqueryOrigin::Subquery,
         },
         cl::ExprKind::ListComprehension(l) => mdb::Expr::ListComp {
             ident: l.variable.clone(),
@@ -307,7 +308,10 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             // executor's seed imports it, and every reference resolves
             // to the body's own path.
             let (query, path_shadow) = lower_pattern_comprehension_body(p)?;
-            mdb::Expr::CollectSubquery { query, path_shadow }
+            mdb::Expr::CollectSubquery {
+                query,
+                origin: mdb::SubqueryOrigin::Comprehension { path_shadow },
+            }
         }
         cl::ExprKind::ShortestPath(s) => mdb::Expr::ShortestPath {
             all: s.all,
@@ -371,13 +375,11 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         }
         cl::ExprKind::CountSubquery(s) => mdb::Expr::CountSubquery {
             query: lower_statement_stages(&s.statement)?,
+            origin: mdb::SubqueryOrigin::Subquery,
         },
         cl::ExprKind::CollectSubquery(s) => mdb::Expr::CollectSubquery {
             query: lower_statement_stages(&s.statement)?,
-            // A user-written `collect { … }` shadows nothing: rebinding
-            // an outer name in its body is the ordinary
-            // `VariableAlreadyBound` rejection.
-            path_shadow: None,
+            origin: mdb::SubqueryOrigin::Subquery,
         },
         cl::ExprKind::Reduce(r) => mdb::Expr::Reduce {
             accumulator: r.accumulator.clone(),

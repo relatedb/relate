@@ -576,10 +576,14 @@ pub fn eval(
         Expr::ShortestPath { all, path } => {
             eval_shortest(graph, row, params, *all, path, ShortestWant::Path)
         }
-        Expr::ExistsSubquery { query } => crate::exec::eval_exists_query(graph, row, params, query),
-        Expr::CountSubquery { query } => crate::exec::eval_count_query(graph, row, params, query),
-        Expr::CollectSubquery { query, path_shadow } => {
-            crate::exec::eval_collect_query(graph, row, params, query, path_shadow.as_ref())
+        Expr::ExistsSubquery { query, origin } => {
+            crate::exec::eval_exists_query(graph, row, params, query, origin.path_shadow())
+        }
+        Expr::CountSubquery { query, origin } => {
+            crate::exec::eval_count_query(graph, row, params, query, origin.path_shadow())
+        }
+        Expr::CollectSubquery { query, origin } => {
+            crate::exec::eval_collect_query(graph, row, params, query, origin.path_shadow())
         }
     }
 }

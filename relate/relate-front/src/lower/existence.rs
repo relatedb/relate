@@ -31,15 +31,19 @@ pub(super) fn comparison_expr(op: mdb::BinaryOp, left: mdb::Expr, right: mdb::Ex
 /// A row-counting expression's decoded shape — the recognizer's result, so
 /// the shape match runs once and the body builder consumes it.
 enum Counted<'a> {
-    /// `COUNT { q }`, its body borrowed (cloned only on an accepted rewrite).
-    Count(&'a mdb::Query),
+    /// `COUNT { q }`, its body and origin borrowed (cloned only on an
+    /// accepted rewrite).
+    Count(&'a mdb::Query, &'a mdb::SubqueryOrigin),
     /// `size()` of a pattern comprehension — lowered to the
     /// `collect { … }` that is its meaning (ADR-0685) — whose body is one
     /// flat MATCH + RETURN-of-a-literal (checked when the shape is
     /// classified). The MATCH clause is carried whole and cloned only on
     /// an accepted rewrite, so no field the recognizer tolerates — hints,
-    /// a search clause — is re-spelled or lost in the EXISTS body.
-    Comprehension(&'a mdb::Clause),
+    /// a search clause — is re-spelled or lost in the EXISTS body. The
+    /// collect's origin rides along — a comprehension's path shadow
+    /// included — so the EXISTS body is planned and seeded under the same
+    /// scope rules.
+    Comprehension(&'a mdb::Clause, &'a mdb::SubqueryOrigin),
 }
 
 /// The two shapes an emptiness comparison can probe.
@@ -48,23 +52,18 @@ fn counting_expr(expr: &mdb::Expr) -> Option<Counted<'_>> {
         // A CIP-213 `NEXT` body is declined: the existence evaluator answers
         // from the first stage (corpus issue 80), so rewriting a count that
         // spans the chain would change the answer.
-        mdb::Expr::CountSubquery { query } if query.next.is_none() => Some(Counted::Count(query)),
+        mdb::Expr::CountSubquery { query, origin } if query.next.is_none() => {
+            Some(Counted::Count(query, origin))
+        }
         mdb::Expr::Function {
             name,
             distinct: false,
             args,
         } if args.len() == 1 && name.with_str(|n| n.eq_ignore_ascii_case("size")) => {
-            let mdb::Expr::CollectSubquery {
-                query,
-                // A shadowed body (a comprehension's path variable)
-                // declines: the EXISTS body would need the same shadow,
-                // and the unrewritten collect path already answers.
-                path_shadow: None,
-            } = &args[0]
-            else {
+            let mdb::Expr::CollectSubquery { query, origin } = &args[0] else {
                 return None;
             };
-            comprehension_shape(query)
+            comprehension_shape(query, origin)
         }
         _ => None,
     }
@@ -76,7 +75,10 @@ fn counting_expr(expr: &mdb::Expr) -> Option<Counted<'_>> {
 /// `collect { … }` the comprehension now is. A non-literal projection is
 /// evaluated per match; dropping it could drop an error, so only a
 /// literal qualifies.
-fn comprehension_shape(query: &mdb::Query) -> Option<Counted<'_>> {
+fn comprehension_shape<'a>(
+    query: &'a mdb::Query,
+    origin: &'a mdb::SubqueryOrigin,
+) -> Option<Counted<'a>> {
     if !query.is_single_flat_part() {
         return None;
     }
@@ -114,7 +116,7 @@ fn comprehension_shape(query: &mdb::Query) -> Option<Counted<'_>> {
         return None;
     };
     literal_value(&item.expr)?;
-    Some(Counted::Comprehension(matched))
+    Some(Counted::Comprehension(matched, origin))
 }
 
 /// `Some(existence test)` when `op` against the literal `other` is one of
@@ -128,9 +130,7 @@ fn existence_test(op: mdb::BinaryOp, other: &mdb::Expr, counted: Counted<'_>) ->
         (mdb::BinaryOp::Eq, 0) | (mdb::BinaryOp::Lt, 1) | (mdb::BinaryOp::Lte, 0) => false,
         _ => return None,
     };
-    let exists = mdb::Expr::ExistsSubquery {
-        query: exists_body(counted),
-    };
+    let exists = exists_expr(counted);
     Some(if positive {
         exists
     } else {
@@ -141,21 +141,28 @@ fn existence_test(op: mdb::BinaryOp, other: &mdb::Expr, counted: Counted<'_>) ->
     })
 }
 
-/// The `EXISTS` body a counted shape names. Called only for an accepted
+/// The `EXISTS` a counted shape names. Called only for an accepted
 /// rewrite, so the count body's clone is never wasted; whether a shape can
 /// be served at all is `counting_expr`'s decision, so there is nothing left
 /// to decline here.
-fn exists_body(counted: Counted<'_>) -> mdb::Query {
-    match counted {
-        Counted::Count(query) => query.clone(),
-        Counted::Comprehension(match_clause) => mdb::Query {
-            value_defs: Vec::new(),
-            parts: vec![mdb::SingleQuery {
+fn exists_expr(counted: Counted<'_>) -> mdb::Expr {
+    let (query, origin) = match counted {
+        Counted::Count(query, origin) => (query.clone(), origin),
+        Counted::Comprehension(match_clause, origin) => (
+            mdb::Query {
                 value_defs: Vec::new(),
-                clauses: vec![match_clause.clone()],
-            }],
-            union_all: Vec::new(),
-            next: None,
-        },
+                parts: vec![mdb::SingleQuery {
+                    value_defs: Vec::new(),
+                    clauses: vec![match_clause.clone()],
+                }],
+                union_all: Vec::new(),
+                next: None,
+            },
+            origin,
+        ),
+    };
+    mdb::Expr::ExistsSubquery {
+        query,
+        origin: origin.clone(),
     }
 }

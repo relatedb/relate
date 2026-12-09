@@ -328,8 +328,8 @@ fn is_known_function(name: &str) -> bool {
 /// reject a NEXT-stage projection that shadows one, forbid `FINISH` and
 /// writes, validate the body under the enclosing bindings, and return the
 /// body's validated output names. The one kind-specific rule — COLLECT's
-/// single-column requirement — lives in its own `check_expr_ctx` arm, at the
-/// site that owns that difference. The body's chain validates through the
+/// single-column requirement — is the `check_expr_ctx` subquery arm's
+/// `CollectSubquery` test, at the site that owns that difference. The body's chain validates through the
 /// canonical driver ([`validate_query_with_env`] over
 /// [`StageSeed::expression_body`]), so the one chain-advance policy — the
 /// VALUE facts' boundary advance, the conclude rule, the `NEXT` seeding —
@@ -530,24 +530,16 @@ fn check_expr_ctx(
             }
             reject_property_on_non_map(ctx.env, target)?;
         }
-        Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
-            check_subquery_expression(
-                crate::validate::Scope::expression_body(ctx.subquery_body_env(), ctx.value_facts()),
-                is_write_procedure,
-                query,
-            )?;
-        }
-        Expr::CollectSubquery { query, path_shadow } => {
-            let names = check_subquery_expression(
-                crate::validate::Scope::comprehension_body(
-                    ctx.subquery_body_env(),
-                    ctx.value_facts(),
-                    path_shadow.as_ref(),
-                ),
-                is_write_procedure,
-                query,
-            )?;
-            if names.len() != 1 {
+        Expr::ExistsSubquery { query, origin }
+        | Expr::CountSubquery { query, origin }
+        | Expr::CollectSubquery { query, origin } => {
+            let body = crate::validate::Scope::origin_body(
+                ctx.subquery_body_env(),
+                ctx.value_facts(),
+                origin,
+            );
+            let names = check_subquery_expression(body, is_write_procedure, query)?;
+            if matches!(expr, Expr::CollectSubquery { .. }) && names.len() != 1 {
                 return Err(Error::syntax(
                     "CollectExpressionMustReturnSingleColumn: COLLECT { } requires one column",
                 ));

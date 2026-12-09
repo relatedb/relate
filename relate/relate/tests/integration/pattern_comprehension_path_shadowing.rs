@@ -68,3 +68,21 @@ fn a_pattern_element_variable_joins_instead_of_shadowing() {
     ));
     assert_eq!(l, vec![ints(&[1])], "the outer m joined");
 }
+
+/// An emptiness test over a path-shadowing comprehension rewrites to
+/// `EXISTS` and keeps the shadow: the inner `p` binds fresh per match,
+/// so each answer is the inner pattern's own, exactly as the counted
+/// comprehension answers.
+#[test]
+fn an_emptiness_test_keeps_the_path_shadow() {
+    let mut c = shadow_store();
+    let src = "MATCH p = (n:X)-->(m:Y) \
+               RETURN size([p = (m)-[:T]->(:Y) | p]) AS c, \
+                      size([p = (m)-[:T]->(:Y) | 1]) > 0 AS some, \
+                      size([p = (n)-[:T]->(:X) | 1]) = 0 AS none";
+    let row = common::rows::row(&mut c, src);
+    assert_eq!(
+        row,
+        vec![int(2), relate::Value::Bool(true), relate::Value::Bool(true)]
+    );
+}

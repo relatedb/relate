@@ -10,7 +10,7 @@ use relate_core::Value;
 use crate::graph::Graph;
 use crate::shortest::test_support::counting_expands;
 
-use super::test_support::{exec_cypher, Builder};
+use super::test_support::{error_of, exec_cypher, try_exec_cypher, Builder};
 
 /// The single value of a one-row, one-column result, and the expansions
 /// it took.
@@ -68,22 +68,28 @@ fn null_bound_end_matches_nothing_on_both_engines() {
     );
     assert_eq!(hops, Value::Int(2));
     assert!(expands > 0, "the fast path did not run the BFS");
+    // The eval walk (the classic engine, the reference — reached by a
+    // pattern comprehension): a null-bound end matches nothing, and a
+    // statically scalar end is the comprehension's plan-time type conflict.
+    let rows = exec_cypher(
+        &g,
+        "MATCH (a:N {id: 'a'}) WITH a, null AS b RETURN [(a)-[*]->(b) | 1] AS xs",
+    )
+    .rows;
+    assert_eq!(
+        rows,
+        vec![vec![Value::List(Vec::new().into())]],
+        "the walk matched a null-bound end"
+    );
+    let err = error_of(try_exec_cypher(
+        &g,
+        "MATCH (a:N {id: 'a'}) WITH a, 1 AS b RETURN [(a)-[*]->(b) | 1] AS xs",
+    ));
+    assert!(
+        err.contains("VariableTypeConflict"),
+        "unexpected error: {err}"
+    );
     for bound in ["null", "1"] {
-        // The eval walk (the classic engine, the reference — reached by a
-        // pattern comprehension): matches nothing.
-        let rows = exec_cypher(
-            &g,
-            &format!(
-                "MATCH (a:N {{id: 'a'}}) WITH a, {bound} AS b \
-                 RETURN [(a)-[*]->(b) | 1] AS xs"
-            ),
-        )
-        .rows;
-        assert_eq!(
-            rows,
-            vec![vec![Value::List(Vec::new().into())]],
-            "{bound}: the walk matched a null-bound end"
-        );
         // The fast path (min_hops ≤ 1, followable — LABS-811: it used to
         // read the null binding as unbound and return the 1-hop trail to
         // m): the same null, no search.

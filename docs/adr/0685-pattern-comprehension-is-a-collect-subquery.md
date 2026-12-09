@@ -69,7 +69,13 @@ Semantics carried by the rewrite, stated once:
 
 - Outer variables import and join: a pattern element named by an outer
   variable is bound to that value (both forms match on the imported node);
-  variables new to the pattern bind inside.
+  variables new to the pattern bind inside. Unlike a user-written
+  `collect { … }`, whose pattern may shadow an outer non-entity name, an
+  outer scalar, list or map the comprehension's pattern names is a
+  plan-time type conflict: the lowered expression records its origin
+  (`SubqueryOrigin`, carried into the `EXISTS` an emptiness test over the
+  comprehension reduces to) so the planner's nested scope can tell the
+  two apart.
 - No match yields the empty list; each match yields one element.
 - The projection is returned unaliased: the collector reads the body's
   single column and discards its name, so no synthetic element name (and
@@ -80,7 +86,7 @@ Semantics carried by the rewrite, stated once:
   `MATCH p = (n:X)-->(b) RETURN [x IN nodes(p) | size([p=(x)-->(:Y) | p])]`
   answers the inner pattern's own matches). The rewrite carries that
   shadow explicitly: the synthesized body records the path variable's name
-  (`Expr::CollectSubquery::path_shadow`), the planner's nested scope marks
+  (`SubqueryOrigin::Comprehension`'s `path_shadow`), the planner's nested scope marks
   it shadowable whatever the outer binding's kind (`Scope::comprehension_body`,
   the one entity name that scope may rebind), and the nested seed neither
   imports nor carries it — so every reference, a nested subquery's

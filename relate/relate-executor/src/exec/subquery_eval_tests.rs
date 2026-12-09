@@ -44,7 +44,7 @@ fn run_count(parts: Vec<Vec<Clause>>, union_all: Vec<bool>) -> Result<Value> {
     };
     let g = Graph::default();
     let view = ExecGraph::read(&g);
-    eval_count_query(&view, &Row::new(), &BTreeMap::new(), &query)
+    eval_count_query(&view, &Row::new(), &BTreeMap::new(), &query, None)
 }
 
 /// The hand-built clause lists the classification scans read — a
@@ -162,7 +162,13 @@ fn the_conclusion_scan_rejects_a_feeding_arm_defense_in_depth() {
 /// and the executor's seam is the only gate left to pin.
 fn run_exists(graph: &Graph, clauses: Vec<Clause>) -> Result<Value> {
     let view = ExecGraph::read(graph);
-    super::subquery_eval::eval_exists_query(&view, &Row::new(), &BTreeMap::new(), &body(clauses))
+    super::subquery_eval::eval_exists_query(
+        &view,
+        &Row::new(),
+        &BTreeMap::new(),
+        &body(clauses),
+        None,
+    )
 }
 
 /// The `nested_body` admission asks the planner's canonical question —

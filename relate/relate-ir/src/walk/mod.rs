@@ -42,9 +42,9 @@ pub use scope::{
     try_for_each_scope_child, try_map_scope_children, walk_scope_children, ChildScope,
 };
 pub use vars::{
-    all_vars_satisfy, expr_row_vars, expr_vars, label_expr_vars, map_projection_shorthand_names,
-    mentions_any_variable, path_pattern_mentions, path_pattern_vars, references_any, single_var_of,
-    single_var_of_besides,
+    all_correlated_vars_satisfy, all_vars_satisfy, expr_row_vars, expr_vars, label_expr_vars,
+    map_projection_shorthand_names, mentions_any_variable, path_pattern_mentions,
+    path_pattern_vars, references_any, single_var_of, single_var_of_besides,
 };
 pub(crate) use vars::{collect_path_pattern_mentions, expr_var_names};
 

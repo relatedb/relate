@@ -219,8 +219,9 @@ pub(crate) fn eval_exists_query(
     row: &Row,
     params: &BTreeMap<String, Value>,
     query: &Query,
+    path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
-    let body = nested_body(graph, query, row, None)?;
+    let body = nested_body(graph, query, row, path_shadow)?;
     if let Some(hit) = exists_pattern_probe(graph, &body.seed.borrowed_row(), &body.query, params)?
     {
         return Ok(Value::Bool(hit));
@@ -331,8 +332,9 @@ pub(crate) fn eval_count_query(
     row: &Row,
     params: &BTreeMap<String, Value>,
     query: &Query,
+    path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
-    let body = nested_body(graph, query, row, None)?;
+    let body = nested_body(graph, query, row, path_shadow)?;
     match admit_count_union_shapes(&body.query)? {
         CountBodyShape::OmittedReturn => {
             let mut count = 0i64;

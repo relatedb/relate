@@ -64,6 +64,7 @@ fn dynamic_label(name: &str) -> LabelExpr {
     LabelExpr::Dynamic {
         expr: Box::new(Expr::CountSubquery {
             query: body(vec![use_clause(name)]),
+            origin: crate::SubqueryOrigin::Subquery,
         }),
         quantifier: DynamicLabelQuantifier::Default,
     }
@@ -233,6 +234,7 @@ fn walk_query_descends_into_subqueries_and_next_stages() {
             items: vec![Projection {
                 expr: Expr::CountSubquery {
                     query: body(vec![use_clause("count_inner")]),
+                    origin: crate::SubqueryOrigin::Subquery,
                 },
                 alias: None,
                 source_text: None,
@@ -299,6 +301,7 @@ fn query_any_value_def_finds_defs_at_every_nesting() {
         items: vec![Projection {
             expr: Expr::CountSubquery {
                 query: in_subquery_expr,
+                origin: crate::SubqueryOrigin::Subquery,
             },
             alias: None,
             source_text: None,
@@ -348,12 +351,14 @@ fn walk_query_descends_into_query_and_part_value_defs() {
         "a",
         Expr::CountSubquery {
             query: body(vec![use_clause("query_val")]),
+            origin: crate::SubqueryOrigin::Subquery,
         },
     ));
     top.parts[0].value_defs.push(value_clause(
         "b",
         Expr::CountSubquery {
             query: body(vec![use_clause("part_val")]),
+            origin: crate::SubqueryOrigin::Subquery,
         },
     ));
     assert!(!top.is_single_flat_part());

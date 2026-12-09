@@ -17,9 +17,10 @@ use relate_names::SmallName;
 
 use super::{each_label_expr_child, reads, try_walk_scope_children, ChildScope};
 use crate::walk_query::{
-    exists_outer_vars, pattern_anchor_variables, walk_pattern, ExprNameSink, ExprRole,
+    collect_correlated_reads, exists_outer_vars, pattern_anchor_variables, walk_pattern,
+    ExprNameSink, ExprRole,
 };
-use crate::{Bearing, Expr, LabelExpr, MapProjectionItem, PathPattern};
+use crate::{Bearing, Expr, LabelExpr, MapProjectionItem, PathPattern, Query};
 
 /// The names a map projection's shorthand items read (`{n, .name, k: v}` reads
 /// `n`; `k: v` reads only what `v` reads). One policy both free-variable
@@ -58,6 +59,30 @@ enum NestedForms {
     /// The documented over-approximation: every name the subquery body or
     /// pattern mentions is read, collected once per such form.
     Mentions,
+    /// [`Self::Mentions`] with a subquery body narrowed to the names it
+    /// correlates on ([`crate::correlated_reads`]): a name its own
+    /// patterns bind is the body's, never a read of this scope.
+    Correlated,
+}
+
+impl NestedForms {
+    /// The names a payload-bearing `form` reads under this policy, in the
+    /// one deterministic (text) order — none when nested forms are
+    /// opaque: a subquery body's through the policy's collector, a
+    /// pattern's mentions.
+    fn names(self, form: Bearing<'_>) -> BTreeSet<SmallName> {
+        let mut names = BTreeSet::new();
+        let body: fn(&Query, &mut BTreeSet<SmallName>) = match self {
+            NestedForms::Opaque => return names,
+            NestedForms::Mentions => exists_outer_vars,
+            NestedForms::Correlated => collect_correlated_reads,
+        };
+        match form {
+            Bearing::Subquery { query, .. } => body(query, &mut names),
+            Bearing::Pattern(path) => collect_path_pattern_mentions(path, &mut names),
+        }
+        names
+    }
 }
 
 /// The policy of one own-scope read fold: the two axes on which its
@@ -70,7 +95,8 @@ struct ReadPolicy {
 
 /// The one fold over the scope model ([`walk_scope_children`]) every
 /// read-set walker ([`references_any`], [`expr_row_vars`], [`expr_vars`],
-/// [`all_vars_satisfy`], [`single_var_of`]) is: every unbound name `expr`
+/// [`all_vars_satisfy`], [`all_correlated_vars_satisfy`],
+/// [`single_var_of`], [`single_var_of_besides`]) is: every unbound name `expr`
 /// reads from *its own* scope — a bare variable and a map projection's
 /// shorthand items — is handed to `read`, which answers whether to stop.
 /// `policy` decides the per-element bodies and the payload-bearing
@@ -90,22 +116,11 @@ fn own_scope_reads(
     }
     // A payload-bearing variant's names come from its payload, through the
     // one classification every payload-bearing walker reads.
-    match (expr.bearing(), policy.nested) {
-        (None, _) => {}
-        (Some(_), NestedForms::Opaque) => return ControlFlow::Continue(()),
-        (Some(form), NestedForms::Mentions) => {
-            // One collector for both forms: the subquery body's mentions and
-            // the pattern's, read in the one deterministic (text) order.
-            let mut names = BTreeSet::new();
-            match form {
-                Bearing::Subquery { query, .. } => exists_outer_vars(query, &mut names),
-                Bearing::Pattern(path) => collect_path_pattern_mentions(path, &mut names),
-            }
-            for name in &names {
-                read(name)?;
-            }
-            return ControlFlow::Continue(());
+    if let Some(form) = expr.bearing() {
+        for name in &policy.nested.names(form) {
+            read(name)?;
         }
+        return ControlFlow::Continue(());
     }
     // A map projection's shorthand items are reads the children walk cannot
     // see (`MapProjectionItem::Variable` is a name, not an expression): fed
@@ -139,6 +154,13 @@ fn own_scope_reads(
 const WHOLE_EXPR: ReadPolicy = ReadPolicy {
     elements: ElementBodies::Enter,
     nested: NestedForms::Mentions,
+};
+
+/// The policy of [`all_correlated_vars_satisfy`]: [`WHOLE_EXPR`] with subquery
+/// bodies narrowed to their correlated reads.
+const CORRELATED: ReadPolicy = ReadPolicy {
+    elements: ElementBodies::Enter,
+    nested: NestedForms::Correlated,
 };
 
 /// The policy of [`references_any`]: element bodies entered, nested forms
@@ -194,7 +216,20 @@ pub fn references_any(expr: &Expr, names: &HashSet<String>) -> bool {
 /// name that fails. The readiness predicates run this per candidate, where
 /// the collecting form's allocations dominated.
 pub fn all_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
-    own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
+    all_reads_satisfy(expr, WHOLE_EXPR, ok)
+}
+
+/// [`all_vars_satisfy`] with each subquery body contributing only the
+/// names it correlates on ([`crate::correlated_reads`]) instead of every
+/// name it mentions: a name the body's own patterns bind is never a read
+/// of the enclosing row.
+pub fn all_correlated_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
+    all_reads_satisfy(expr, CORRELATED, ok)
+}
+
+/// The in-place read-set test both satisfy predicates are, under `policy`.
+fn all_reads_satisfy(expr: &Expr, policy: ReadPolicy, ok: impl Fn(&str) -> bool) -> bool {
+    own_scope_reads(expr, &mut Vec::new(), policy, &mut |name| {
         if name.with_str(&ok) {
             ControlFlow::Continue(())
         } else {

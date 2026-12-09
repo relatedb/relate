@@ -309,9 +309,15 @@ impl<'a> ClauseVisitor<'a> for OuterNameSink {
 /// caller reads names in the one deterministic (text) order and never
 /// re-parses a `String` back into a name.
 pub fn exists_outer_vars(query: &Query, out: &mut BTreeSet<SmallName>) {
+    out.extend(outer_name_sink(query).mentioned);
+}
+
+/// The one descent behind both subquery-name walks: `query`'s mentioned
+/// and bound names, filled by [`OuterNameSink`].
+fn outer_name_sink(query: &Query) -> OuterNameSink {
     let mut sink = OuterNameSink::default();
     let _ = walk_query_at(query, false, &mut sink);
-    out.extend(sink.mentioned);
+    sink
 }
 
 /// The names a subquery body **correlates** on: every name it reads or
@@ -324,13 +330,19 @@ pub fn exists_outer_vars(query: &Query, out: &mut BTreeSet<SmallName>) {
 /// anchors in `bound` beside their mentions, so the difference is a set
 /// subtraction — never a second walk of the same query.
 pub fn correlated_reads(query: &Query, out: &mut HashSet<String>) {
-    let mut sink = OuterNameSink::default();
-    let _ = walk_query_at(query, false, &mut sink);
+    let mut names = BTreeSet::new();
+    collect_correlated_reads(query, &mut names);
+    out.extend(names.iter().map(SmallName::to_string));
+}
+
+/// Typed core of [`correlated_reads`], for the internal callers that
+/// collect into a [`BTreeSet`] of [`SmallName`].
+pub(crate) fn collect_correlated_reads(query: &Query, out: &mut BTreeSet<SmallName>) {
+    let sink = outer_name_sink(query);
     out.extend(
         sink.mentioned
             .into_iter()
-            .filter(|name| !sink.bound.contains(name))
-            .map(|name| name.to_string()),
+            .filter(|name| !sink.bound.contains(name)),
     );
 }
 

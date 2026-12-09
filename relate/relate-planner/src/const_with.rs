@@ -468,8 +468,8 @@ fn subst_expr(
             all: *all,
             path: subst_path_clone(path, active, form, state)?,
         }),
-        Expr::ExistsSubquery { query }
-        | Expr::CountSubquery { query }
+        Expr::ExistsSubquery { query, .. }
+        | Expr::CountSubquery { query, .. }
         | Expr::CollectSubquery { query, .. } => {
             if subquery_mentions_active_or_star(query, active) {
                 return None;

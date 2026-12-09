@@ -361,7 +361,7 @@ mod tests {
                 ..
             }
         ));
-        let Expr::CountSubquery { query } = &items[1].expr else {
+        let Expr::CountSubquery { query, .. } = &items[1].expr else {
             panic!("expected COUNT subquery");
         };
         let Clause::Return {

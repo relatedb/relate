@@ -587,8 +587,8 @@ fn validate_expr(expr: &Expr, ctx: &mut ValidateCtx<'_>) -> bool {
             !pattern_binds(path, ctx.target)
                 && rewrite_exprs::visit_pattern_exprs(path, &mut |e| validate_expr(e, ctx))
         }
-        Expr::ExistsSubquery { query }
-        | Expr::CountSubquery { query }
+        Expr::ExistsSubquery { query, .. }
+        | Expr::CountSubquery { query, .. }
         | Expr::CollectSubquery { query, .. } => !subquery_mentions_or_star(query, ctx.target),
         other => {
             debug_assert!(
@@ -680,8 +680,8 @@ fn rewrite_expr(expr: &Expr, ctx: &mut RewriteCtx<'_>) -> Option<Expr> {
                 path: cloned,
             })
         }
-        Expr::ExistsSubquery { query }
-        | Expr::CountSubquery { query }
+        Expr::ExistsSubquery { query, .. }
+        | Expr::CountSubquery { query, .. }
         | Expr::CollectSubquery { query, .. } => {
             if subquery_mentions_or_star(query, ctx.target) {
                 return None;

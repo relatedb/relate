@@ -167,21 +167,46 @@ pub enum Expr {
     },
     ExistsSubquery {
         query: Query,
+        origin: SubqueryOrigin,
     },
     CountSubquery {
         query: Query,
+        origin: SubqueryOrigin,
     },
     CollectSubquery {
         query: Query,
-        /// The body's own path-variable binding, when the front
-        /// synthesized the body from a pattern comprehension (ADR-0685):
-        /// a comprehension's path variable shadows any outer name of the
-        /// same spelling for the body's whole scope, so the nested seed
-        /// must not import it — the one difference from a user-written
-        /// `collect { … }`, whose rebinding of an outer name is the
-        /// `VariableAlreadyBound` error.
-        path_shadow: Option<SmallName>,
+        origin: SubqueryOrigin,
     },
+}
+
+/// The spelling an expression-subquery body (`EXISTS`/`COUNT`/`COLLECT`)
+/// was lowered from: the two differ in what the body's pattern may do with
+/// an outer name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubqueryOrigin {
+    /// A user-written `EXISTS`/`COUNT`/`COLLECT { … }`: its pattern may
+    /// shadow an outer non-entity name, and rebinding an outer entity name
+    /// is the `VariableAlreadyBound` error.
+    Subquery,
+    /// The body the front synthesized from a pattern comprehension
+    /// (ADR-0685), or the `EXISTS` body an emptiness test over one reduces
+    /// it to: every outer name its pattern mentions joins, so an outer
+    /// non-entity name there is a type conflict. `path_shadow` is the
+    /// comprehension's path variable, which shadows any outer name of the
+    /// same spelling for the body's whole scope, so the nested seed must
+    /// not import it.
+    Comprehension { path_shadow: Option<SmallName> },
+}
+
+impl SubqueryOrigin {
+    /// The name the body's own path variable shadows, if any — only a
+    /// comprehension's body carries one.
+    pub fn path_shadow(&self) -> Option<&SmallName> {
+        match self {
+            SubqueryOrigin::Subquery => None,
+            SubqueryOrigin::Comprehension { path_shadow } => path_shadow.as_ref(),
+        }
+    }
 }
 
 /// One entry of a map projection (`Expr::MapProjection`).
@@ -337,15 +362,11 @@ impl Expr {
             return Some(Bearing::Pattern(path));
         }
         match self {
-            Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
-                Some(Bearing::Subquery {
-                    query,
-                    shadow: None,
-                })
-            }
-            Expr::CollectSubquery { query, path_shadow } => Some(Bearing::Subquery {
+            Expr::ExistsSubquery { query, origin }
+            | Expr::CountSubquery { query, origin }
+            | Expr::CollectSubquery { query, origin } => Some(Bearing::Subquery {
                 query,
-                shadow: path_shadow.as_ref(),
+                shadow: origin.path_shadow(),
             }),
             _ => None,
         }

@@ -649,6 +649,7 @@ fn rule5_reexcludes_value_consts_in_subquery_expression_next() {
                             ))),
                         })),
                     },
+                    origin: relate_ir::SubqueryOrigin::Subquery,
                 },
                 alias: Some("res".into()),
                 source_text: None,

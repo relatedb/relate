@@ -497,7 +497,7 @@ fn try_compile_cross_filter<'a>(
 
     let (sub_path, sub_where): (&'a PathPattern, Option<&'a Expr>) = match expr {
         Expr::PatternPred { path } => (path, None),
-        Expr::ExistsSubquery { query } => {
+        Expr::ExistsSubquery { query, .. } => {
             if !query.is_single_flat_part()
                 || relate_planner::query_any_clause(query, &mut crate::exec::mutates_store)
             {

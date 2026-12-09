@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::{Clause, NodePattern, PathPattern, PatternElement, RelPattern};
+use crate::{Clause, NodePattern, PathPattern, PatternElement, RelPattern, SubqueryOrigin};
 
 fn var(name: &str) -> Expr {
     Expr::Variable(name.into())
@@ -31,11 +31,17 @@ fn scope_bearing_variants_read_the_graph_and_match_children_skip_set() {
     let bearing: Vec<Expr> = vec![
         Expr::PatternPred { path: path.clone() },
         Expr::ShortestPath { all: false, path },
-        Expr::ExistsSubquery { query: query() },
-        Expr::CountSubquery { query: query() },
+        Expr::ExistsSubquery {
+            query: query(),
+            origin: SubqueryOrigin::Subquery,
+        },
+        Expr::CountSubquery {
+            query: query(),
+            origin: SubqueryOrigin::Subquery,
+        },
         Expr::CollectSubquery {
             query: query(),
-            path_shadow: None,
+            origin: SubqueryOrigin::Subquery,
         },
     ];
     for expr in &bearing {
@@ -233,6 +239,74 @@ fn expr_vars_excludes_comprehension_bound_idents() {
     let mut vars = HashSet::new();
     expr_vars(&expr, &mut vars);
     assert!(vars.contains("x"));
+}
+
+/// `COLLECT { MATCH (a) WHERE a.v = n RETURN m }`: the body binds `a`, so
+/// only `n` and `m` are correlated reads, while [`expr_vars`] keeps its
+/// mentions over-approximation.
+#[test]
+fn correlated_reads_drop_the_names_a_subquery_body_binds() {
+    use crate::ast::body_descent_fixtures::{body, return_clause};
+    let node = NodePattern {
+        variable: Some("a".into()),
+        labels: Vec::new(),
+        label_expr: None,
+        properties: None,
+        prop_keys: Vec::new(),
+        where_clause: None,
+        force_scan: false,
+    };
+    let path = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        elements: vec![PatternElement::Node(node.clone())],
+        nodes: vec![node],
+        rels: Vec::new(),
+        where_clause: None,
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let matched = Clause::Match {
+        optional: false,
+        match_mode: crate::MatchMode::DifferentRelationships,
+        patterns: vec![path],
+        where_clause: Some(Expr::Binary {
+            op: crate::BinaryOp::Eq,
+            left: Box::new(Expr::Property {
+                expr: Box::new(var("a")),
+                key: "v".into(),
+                key_id: relate_names::Token::Unresolved,
+            }),
+            right: Box::new(var("n")),
+        }),
+        using_index: Vec::new(),
+        using_join: Vec::new(),
+        search: None,
+    };
+    let expr = Expr::CollectSubquery {
+        query: body(vec![
+            matched,
+            return_clause(vec![crate::Projection {
+                expr: var("m"),
+                alias: None,
+                source_text: None,
+            }]),
+        ]),
+        origin: SubqueryOrigin::Comprehension { path_shadow: None },
+    };
+    let sorted = |vars: HashSet<String>| {
+        let mut names: Vec<String> = vars.into_iter().collect();
+        names.sort_unstable();
+        names
+    };
+    let mut mentions = HashSet::new();
+    expr_vars(&expr, &mut mentions);
+    assert_eq!(sorted(mentions), ["a", "m", "n"]);
+    assert!(all_correlated_vars_satisfy(&expr, |name| name != "a"));
+    assert!(!all_correlated_vars_satisfy(&expr, |name| name != "n"));
+    assert!(!all_vars_satisfy(&expr, |name| name != "a"));
 }
 
 #[test]
@@ -445,7 +519,10 @@ fn references_any_treats_a_subquery_body_as_opaque() {
         union_all: Vec::new(),
         next: None,
     };
-    let expr = Expr::ExistsSubquery { query };
+    let expr = Expr::ExistsSubquery {
+        query,
+        origin: SubqueryOrigin::Subquery,
+    };
     let names: HashSet<String> = ["outer".to_string()].into_iter().collect();
     assert!(!references_any(&expr, &names));
 }
