@@ -5,7 +5,7 @@
 //! ([`CandidateCoords`], ADR-0706) every ranked scan scores through.
 
 use relate_core::{Error, ErrorKind, Result, Value};
-use relate_model::{bf16_bits_to_f32, f16_bits_to_f32, VectorCoords};
+use relate_model::{bf16_bits_to_f32, f16_bits_to_f32, VectorCoordKind, VectorCoords};
 
 use crate::vector_config::StorableMetric;
 
@@ -519,16 +519,20 @@ impl<'a> PreparedQuery<'a> {
     /// Validate a search query vector for `metric` and hoist its per-search
     /// facts once per search.
     ///
-    /// Every coordinate must be finite. Cosine additionally requires a
-    /// positive, finite L2 norm (an all-zero vector, or one whose squared
-    /// coordinates underflow to zero or overflow to infinity, has no defined
-    /// direction); Euclidean accepts a zero query vector.
+    /// Every coordinate must be finite in the index's FLOAT32 search
+    /// representation, so a finite `f64` beyond the `f32` range is
+    /// non-finite here. Cosine additionally requires a positive, finite L2
+    /// norm (an all-zero vector, or one whose squared coordinates underflow
+    /// to zero or overflow to infinity, has no defined direction); Euclidean
+    /// accepts a zero query vector.
     pub(crate) fn prepare_for_metric(metric: StorableMetric, query: &'a [f64]) -> Result<Self> {
-        let all_finite = query.iter().all(|c| c.is_finite());
+        let all_representable = query
+            .iter()
+            .all(|&c| VectorCoordKind::Float32.narrow_float(c).is_some());
         let norm = query_norm(query);
         match metric {
             StorableMetric::Cosine => {
-                if !all_finite || !norm.is_finite() || norm <= 0.0 {
+                if !all_representable || !norm.is_finite() || norm <= 0.0 {
                     return Err(Error::argument_value_kind(
                         ErrorKind::InvalidArgumentValue,
                         "vector must have a positive, finite L2 norm and finite coordinates",
@@ -536,7 +540,7 @@ impl<'a> PreparedQuery<'a> {
                 }
             }
             StorableMetric::Euclidean => {
-                if !all_finite {
+                if !all_representable {
                     return Err(Error::argument_value_kind(
                         ErrorKind::InvalidArgumentValue,
                         "vector coordinates must be finite numbers",

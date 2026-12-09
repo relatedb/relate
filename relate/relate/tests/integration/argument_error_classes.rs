@@ -383,3 +383,90 @@ fn vector_search_euclidean_accepts_zero_and_rejects_non_finite() {
         assert_eq!(res.rows[0][1], Value::Float(0.5), "{statement}");
     }
 }
+
+/// A finite FLOAT64 query coordinate beyond the FLOAT32 range is non-finite
+/// in the index's search representation: `SEARCH` and the vector query
+/// procedures reject it with `ArgumentError` on cosine and euclidean
+/// indexes, for positive and negative overflow, while a coordinate inside the
+/// range still searches.
+#[test]
+fn vector_search_rejects_query_coordinates_beyond_float32_range() {
+    let mut conn = connection();
+    for ddl in [
+        "CREATE VECTOR INDEX doc_euc FOR (n:Doc) ON (n.emb2) \
+         OPTIONS {indexConfig: {`vector.dimensions`: 3, \
+         `vector.similarity_function`: 'euclidean'}}",
+        "CREATE VECTOR INDEX doc_cos FOR (n:Doc) ON (n.emb3) \
+         OPTIONS {indexConfig: {`vector.dimensions`: 3, \
+         `vector.similarity_function`: 'cosine'}}",
+        "CREATE VECTOR INDEX rel_euc FOR ()-[r:SIM]->() ON (r.emb) \
+         OPTIONS {indexConfig: {`vector.dimensions`: 3, \
+         `vector.similarity_function`: 'euclidean'}}",
+    ] {
+        run(&mut conn, ddl);
+    }
+    run(
+        &mut conn,
+        "UNWIND range(1, 8) AS id \
+         CREATE (:Doc {id: id, emb2: vector([toFloat(id), 1.0, 0.0], 3, FLOAT32), \
+         emb3: vector([toFloat(id), 1.0, 0.0], 3, FLOAT32)})",
+    );
+    run(
+        &mut conn,
+        "CREATE (:A)-[:SIM {emb: vector([1.0, 1.0, 0.0], 3, FLOAT32)}]->(:B)",
+    );
+
+    for (index, message) in [
+        ("doc_euc", "vector coordinates must be finite numbers"),
+        ("doc_cos", COSINE_NORM_ERROR),
+    ] {
+        for coord in ["1.0E10 ^ 8.7", "-(1.0E10 ^ 8.7)", "1.0E39"] {
+            for statement in [
+                format!(
+                    "CYPHER 25 MATCH (n:Doc) SEARCH n IN (VECTOR INDEX {index} \
+                     FOR vector([1.0, 2, {coord}], 3, FLOAT64) LIMIT 8) \
+                     SCORE AS s RETURN count(*) AS c"
+                ),
+                format!(
+                    "CYPHER 25 MATCH (n:Doc) SEARCH n IN (VECTOR INDEX {index} \
+                     FOR [1.0, 2, {coord}] LIMIT 8) SCORE AS s RETURN count(*) AS c"
+                ),
+                format!(
+                    "CALL db.index.vector.queryNodes('{index}', 8, [1.0, 2, {coord}]) \
+                     YIELD node RETURN count(*) AS c"
+                ),
+            ] {
+                assert_ce_rejection(&mut conn, &statement, message, "ArgumentError");
+            }
+        }
+        assert_ce_rejection_with_params(
+            &mut conn,
+            &format!(
+                "CYPHER 25 MATCH (n:Doc) SEARCH n IN (VECTOR INDEX {index} FOR $q LIMIT 8) \
+                 SCORE AS s RETURN count(*) AS c"
+            ),
+            params(&[("q", floats(&[1.0, 2.0, -1e87]))]),
+            message,
+            "ArgumentError",
+        );
+    }
+    assert_ce_rejection(
+        &mut conn,
+        "CALL db.index.vector.queryRelationships('rel_euc', 8, [1.0, 2, 1.0E10 ^ 8.7]) \
+         YIELD relationship RETURN count(*) AS c",
+        "vector coordinates must be finite numbers",
+        "ArgumentError",
+    );
+
+    for index in ["doc_euc", "doc_cos"] {
+        let res = run(
+            &mut conn,
+            &format!(
+                "CYPHER 25 MATCH (n:Doc) SEARCH n IN (VECTOR INDEX {index} \
+                 FOR vector([1.0, 2, 1.0E10], 3, FLOAT64) LIMIT 8) \
+                 SCORE AS s RETURN count(*) AS c"
+            ),
+        );
+        assert_eq!(res.rows, vec![vec![Value::Int(8)]], "{index}");
+    }
+}

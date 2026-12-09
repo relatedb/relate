@@ -613,10 +613,10 @@ fn scan_accumulation_is_within_bound_and_keeps_ranking() {
 }
 
 /// ADR-0842: a query the canonical f32 narrowing cannot represent declines
-/// the bulk path and scores identically to the exact f64 kernel. An
-/// out-of-range coordinate (1e39, above `f32::MAX`) and a query that
-/// underflows to all-zero in f32 (1e-50) must both decline — never score
-/// `NaN` or a fabricated zero direction.
+/// the bulk path and scores identically to the exact f64 kernel. A query
+/// that underflows to all-zero in f32 (1e-50) must decline — never score
+/// `NaN` or a fabricated zero direction. An out-of-range coordinate never
+/// reaches the scan: `prepare_for_metric` rejects it.
 #[test]
 fn unrepresentable_queries_decline_to_the_exact_kernel() {
     let dim = 8;
@@ -624,14 +624,7 @@ fn unrepresentable_queries_decline_to_the_exact_kernel() {
         0x3c00u16, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800,
     ]);
     let single = VectorCoords::from_f32(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
-    let queries: [(&str, Vec<f64>); 2] = [
-        ("out of f32 range", {
-            let mut q = vec![0.5; dim];
-            q[3] = 1e39;
-            q
-        }),
-        ("underflows to all-zero", vec![1e-50; dim]),
-    ];
+    let queries: [(&str, Vec<f64>); 1] = [("underflows to all-zero", vec![1e-50; dim])];
     for (label, q) in queries {
         let prepared = PreparedQuery::prepare(&q);
         for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
@@ -799,5 +792,38 @@ fn prepare_for_metric_enforces_cosine_norm_and_finiteness() {
             matches!(err, Error::ArgumentValue { .. }),
             "euclidean {bad:?} must raise ArgumentValue, got {err:?}"
         );
+    }
+}
+
+#[test]
+fn prepare_for_metric_rejects_coordinates_beyond_the_f32_range() {
+    use relate_core::Error;
+
+    for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+        for bad in [
+            &[1.0, 2.0, 1e87][..],
+            &[1.0, 2.0, -1e87][..],
+            &[1e39, 0.0, 0.0][..],
+            &[f64::MAX, 0.0, 0.0][..],
+        ] {
+            let err = match PreparedQuery::prepare_for_metric(metric, bad) {
+                Ok(_) => panic!("{metric:?} must reject {bad:?}"),
+                Err(err) => err,
+            };
+            assert!(
+                matches!(err, Error::ArgumentValue { .. }),
+                "{metric:?} {bad:?} must raise ArgumentValue, got {err:?}"
+            );
+        }
+        for ok in [
+            &[1.0, 2.0, 1e10][..],
+            &[f64::from(f32::MAX), 0.0, 0.0][..],
+            &[f64::from(f32::MIN), 0.0, 0.0][..],
+        ] {
+            assert!(
+                PreparedQuery::prepare_for_metric(metric, ok).is_ok(),
+                "{metric:?} must accept {ok:?}"
+            );
+        }
     }
 }

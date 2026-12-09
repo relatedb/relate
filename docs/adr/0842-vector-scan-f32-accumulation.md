@@ -20,6 +20,7 @@ REFERENCES:
   - "[[adr/0772-float16-default-stored-precision]]"
   - "[[adr/0801-vector-companion-overfetch-default]]"
   - "[[adr/0822-embedding-producer-default-precision]]"
+  - "[[adr/0855-vector-query-float32-range-rejection]]"
 ---
 
 # 0842: The vector scan accumulates in f32 and keeps the exact rerank
@@ -169,3 +170,7 @@ accumulator (which would exceed them).
   defined here.
 - [ADR-0705](./0705-vector-search-packed-matrix.md): its
   `f64`-accumulated, `f32`-rounded score clause is narrowed the same way.
+- [ADR-0855](./0855-vector-query-float32-range-rejection.md): a query
+  coordinate above the FLOAT32 range no longer declines to the exact
+  kernel; the search rejects it with `ArgumentError` before the scan. The
+  underflow and `f16` decline arms stand.
