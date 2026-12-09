@@ -130,8 +130,16 @@ fn string_interpolation() {
     // is a literal brace; a doubled backslash decodes once.
     let r = c.query(r"RETURN s'\\{3}' AS r").unwrap();
     assert_eq!(r.rows, vec![vec![Value::String("\\3".into())]]);
-    let r = c.query(r"RETURN s'\{2}' AS r").unwrap();
+    let r = c.query(r"RETURN s'\{2\}' AS r").unwrap();
     assert_eq!(r.rows, vec![vec![Value::String("{2}".into())]]);
+
+    // An unescaped `}` outside an embed is a syntax error; `\}` is literal.
+    for q in [r#"RETURN s"{1}}" AS r"#, "RETURN s'}' AS r"] {
+        let err = c.query(q).unwrap_err();
+        assert!(err.to_string().contains("unmatched }"), "{q}: {err}");
+    }
+    let r = c.query(r"RETURN s'{1}\}' AS r").unwrap();
+    assert_eq!(r.rows, vec![vec![Value::String("1}".into())]]);
     let r = c.query(r"RETURN s'm\\n{4}' AS r").unwrap();
     assert_eq!(r.rows, vec![vec![Value::String("m\\n4".into())]]);
 

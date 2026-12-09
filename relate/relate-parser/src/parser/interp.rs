@@ -27,7 +27,7 @@ fn fragment_options(options: crate::lexer::ParseOptions) -> crate::lexer::ParseO
 /// payload) into text and expression parts. `\{`/`\}` are escaped literal
 /// braces; a top-level `{` starts an expression segment that runs to its
 /// matching `}` (nesting, inner strings and backtick-quoted identifiers
-/// respected), sub-parsed with [`parse_expression_str_with_options`] under
+/// respected); an unescaped `}` in the text is an error. Embeds are sub-parsed with [`parse_expression_str_with_options`] under
 /// the caller's [`crate::lexer::ParseOptions`] as narrowed by
 /// [`fragment_options`], so an embed inherits the dialect gates of the parse
 /// that lexed the enclosing statement, except the statement-scoped ones.
@@ -50,6 +50,9 @@ pub(super) fn parse_interp_body(
         if c == '\\' && i + 1 < chars.len() {
             i += push_interp_escape(&mut text, &chars, i)?;
             continue;
+        }
+        if c == '}' {
+            return Err("unmatched } in interpolated string".into());
         }
         if c != '{' {
             text.push(c);

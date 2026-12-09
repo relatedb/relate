@@ -181,6 +181,25 @@ fn test_interp_body_unbalanced_closer_does_not_panic() {
 }
 
 #[test]
+fn test_interp_unmatched_closing_brace_is_an_error() {
+    for q in [
+        r#"RETURN s"{1}}" AS r"#,
+        "RETURN s'}' AS r",
+        "RETURN s'a}b{1}' AS r",
+        "RETURN s'{1}}{2}' AS r",
+    ] {
+        let err = parse(q).expect_err(q);
+        assert!(err.to_string().contains("unmatched }"), "{q:?}: {err}");
+    }
+
+    let parts = interp_parts(r"RETURN s'a\}b{1}\}' AS r");
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[0], InterpPart::Text(t) if t == "a}b"));
+    assert!(matches!(parts[1], InterpPart::Interp(_)));
+    assert!(matches!(&parts[2], InterpPart::Text(t) if t == "}"));
+}
+
+#[test]
 fn test_interp_embed_escaped_quote_kept_raw() {
     // Escapes inside `{...}` reach the embed's re-parse verbatim, so a
     // quoted string carrying an escaped quote is not corrupted.
@@ -208,7 +227,7 @@ fn test_interp_escaped_backslash_before_embed() {
     assert!(matches!(parts[1], InterpPart::Interp(_)));
 
     // `\{` is a literal brace: one text part, no embed.
-    let parts = interp_parts(r"RETURN s'\{1}' AS r");
+    let parts = interp_parts(r"RETURN s'\{1\}' AS r");
     assert_eq!(parts.len(), 1);
     assert!(matches!(&parts[0], InterpPart::Text(t) if t == "{1}"));
 
