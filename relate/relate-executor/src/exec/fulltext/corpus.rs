@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use relate_core::Result;
+
 use super::corpus_build::build_corpus;
 use super::Analyzer;
 use crate::exec::kernels::memo::MemoLedger;
@@ -104,7 +106,7 @@ impl CorpusMemo {
         graph: &ExecGraph<'_>,
         detail: &IndexDetailSpec,
         index: Analyzer,
-    ) -> relate_core::Result<Arc<Corpus>> {
+    ) -> Result<Arc<Corpus>> {
         let key = FulltextCorpusKey::from_detail(detail, index);
         if graph.has_no_pending_writes() {
             if let Some(corpus) =
@@ -126,7 +128,7 @@ impl CorpusMemo {
         detail: &IndexDetailSpec,
         index: Analyzer,
         key: FulltextCorpusKey,
-    ) -> relate_core::Result<Arc<Corpus>> {
+    ) -> Result<Arc<Corpus>> {
         let mut state = self.state.borrow_mut();
         // The one recency policy (the shared `RecencySlots`): a hit
         // refreshes its slot to the back.

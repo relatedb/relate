@@ -38,8 +38,8 @@ fn assert_json_snapshot_roundtrip(store: &StoreTarget, reopened: &StoreTarget) {
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
     for id in [1, 2] {
         assert_eq!(
-            loaded.node(id).unwrap().properties,
-            graph.node(id).unwrap().properties
+            loaded.node(id).unwrap().unwrap().properties,
+            graph.node(id).unwrap().unwrap().properties
         );
     }
     assert_eq!(
@@ -187,9 +187,12 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
         ..
     } = load_with_checkpoint_lsn::<relate_executor::Graph>(&store).unwrap();
     assert_eq!(marker, crate::version::SnapshotMarker::Current);
-    assert_eq!(loaded.node(1).unwrap().properties["u"], Value::Uuid(UUID));
     assert_eq!(
-        loaded.node(1).unwrap().properties["nested"],
+        loaded.node(1).unwrap().unwrap().properties["u"],
+        Value::Uuid(UUID)
+    );
+    assert_eq!(
+        loaded.node(1).unwrap().unwrap().properties["nested"],
         Value::List(vec![Value::Uuid(UUID)].into())
     );
 
@@ -213,7 +216,10 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
     } = load_with_checkpoint_lsn::<relate_executor::Graph>(&both).unwrap();
     assert_eq!(ontology.as_deref(), Some(ONTOLOGY_DOC));
     assert_eq!(marker, crate::version::SnapshotMarker::Current);
-    assert_eq!(loaded.node(1).unwrap().properties["u"], Value::Uuid(UUID));
+    assert_eq!(
+        loaded.node(1).unwrap().unwrap().properties["u"],
+        Value::Uuid(UUID)
+    );
 }
 
 /// Content-mismatched markers (ADR-0120 §8) are readable; migrate-on-open
@@ -344,7 +350,10 @@ fn snapshot_field_order_is_free_in_the_streaming_load() {
     }"#;
     let graph = raw_snapshot(text).unwrap();
     assert_eq!(graph.live_node_count(), 2);
-    assert_eq!(graph.node(1).unwrap().properties["p"], Value::Int(1));
+    assert_eq!(
+        graph.node(1).unwrap().unwrap().properties["p"],
+        Value::Int(1)
+    );
     // The relationship installed before the nodes it references: its row
     // is live with its endpoints intact.
     let rel = graph.rel(3).unwrap();
@@ -362,7 +371,7 @@ fn snapshot_field_order_is_free_in_the_streaming_load() {
 fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
     let bytes = serde_json::json!({"__type":"map","value":{"x":1}});
     let legacy = snapshot(bytes.clone(), None).unwrap();
-    let node = legacy.node_at(1, 1).unwrap();
+    let node = legacy.node_at(1, 1).unwrap().unwrap();
     let Value::Map(map) = &node.properties["p"] else {
         panic!("expected map")
     };
@@ -373,7 +382,7 @@ fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
     );
 
     let v2 = snapshot(bytes, Some(2)).unwrap();
-    let node = v2.node_at(1, 1).unwrap();
+    let node = v2.node_at(1, 1).unwrap().unwrap();
     let Value::Map(map) = &node.properties["p"] else {
         panic!("expected map")
     };

@@ -91,11 +91,14 @@ enum Population {
 
 /// The population in one enumeration (ADR-0706 decision 3 for the node
 /// arm: exact per-label ids, no per-candidate full-map rebuild).
-fn enumerate_documents(graph: &ExecGraph<'_>, detail: &IndexDetailSpec) -> Population {
+fn enumerate_documents(
+    graph: &ExecGraph<'_>,
+    detail: &IndexDetailSpec,
+) -> relate_core::Result<Population> {
     if detail.relationship {
-        Population::Records(index_population(graph, detail))
+        Ok(Population::Records(index_population(graph, detail)?))
     } else {
-        Population::Nodes(node_population_ids(graph, detail))
+        Ok(Population::Nodes(node_population_ids(graph, detail)))
     }
 }
 
@@ -106,7 +109,7 @@ pub(super) fn build_corpus(
     index: Analyzer,
 ) -> relate_core::Result<Corpus> {
     let chunk_size = parallel_chunk_size();
-    match &enumerate_documents(graph, detail) {
+    match &enumerate_documents(graph, detail)? {
         Population::Nodes(ids) => build_over(
             graph,
             detail,
@@ -257,7 +260,7 @@ fn build_chunk_nodes(
     let mut values = vec![None; ids.len()];
     for chunk in chunks.iter_mut() {
         let named = relate_names::unresolved(relate_names::SmallName::from_name(&chunk.property));
-        graph.node_prop_batch(ids, &named, &mut values);
+        graph.node_prop_batch(ids, &named, &mut values)?;
         for (slot, value) in values.iter().enumerate() {
             graph.cancel_tick()?;
             // The batch read answers None for an absent property AND for

@@ -63,7 +63,7 @@ pub fn load<G: SnapshotGraph>(target: &StoreTarget) -> Result<G> {
     let graph: G = load_snapshot_with_schema_guard(target, &OpenAdmission::Fresh)?
         .snapshot
         .graph;
-    graph.rebuild_indexes();
+    graph.rebuild_indexes()?;
     Ok(graph)
 }
 
@@ -115,7 +115,6 @@ fn load_with_checkpoint_lsn<G: SnapshotGraph>(
             codec::markdown::load_with_checkpoint_lsn::<G>(target, locator, &exclusions)
         }
         SnapshotCodecKind::Rkyv => codec::rkyv::load_with_checkpoint_lsn::<G>(target),
-        SnapshotCodecKind::Vortex => codec::vortex::load_with_checkpoint_lsn::<G>(target),
     }?;
     Ok(LoadedOpen {
         snapshot: loaded,
@@ -612,6 +611,6 @@ fn replay_after_ontology(
     // (`live_node_count`) materializes and sorts the node-id list this call
     // walks anyway. The rebuild over an empty graph is a clear plus an empty
     // refill.
-    graph.rebuild_indexes();
+    graph.rebuild_indexes()?;
     Ok(ontology)
 }

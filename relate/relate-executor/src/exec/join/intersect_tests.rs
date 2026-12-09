@@ -403,7 +403,7 @@ fn uncommitted_write_overlay_add_and_delete_parity() {
         std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
     ));
     let view = ExecGraph::write(&g, &scratch);
-    view.delete_rel(r_1_2);
+    view.delete_rel(r_1_2).unwrap();
     view.create_rel(n3, n0, "KNOWS".into(), BTreeMap::new())
         .unwrap();
 

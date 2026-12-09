@@ -35,7 +35,7 @@ fn sealed_side_table_entry_exists_only_where_a_fold_lands() {
         .unwrap();
     }
     g.commit_write();
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     let sealed = g
         .out_side()
@@ -71,7 +71,7 @@ fn a_multi_node_fold_seals_every_due_chunk() {
     }
     g.commit_write();
     let type_id = g.interner.get_id("T").unwrap();
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     for ((from, to), ids) in [((a, b), &created[0]), ((c, d), &created[1])] {
         let sealed = g
@@ -235,7 +235,7 @@ fn deleted_delta_hop_reclaims_out_of_the_sealed_stream_without_a_ghost() {
 
     // Past the horizon the reclaim drops it: no trace in the sealed stream,
     // the physical hop stream, or the hop counts.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     {
         let adj = g.out_side().delta().get(&a).unwrap();
         let sealed = g.out_side().sealed().region(a).unwrap();
@@ -286,7 +286,7 @@ fn a_never_sealed_chunk_never_seals_a_deleted_hop() {
     g.begin_write().unwrap();
     g.delete_rel(deleted);
     g.commit_write();
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     let adj = g.out_side().delta().get(&a).unwrap();
     let sealed = g.out_side().sealed().region(a).unwrap();
@@ -345,7 +345,7 @@ fn a_zero_hop_sealed_region_reclaims_its_tombstones_at_the_checkpoint() {
             "round {round}: the write records the zero-hop region"
         );
 
-        g.gc_versions();
+        g.gc_versions().unwrap();
         let sealed_tombstones = g
             .sealed_out
             .region(a)
@@ -470,7 +470,7 @@ fn gc_at_the_pinned_horizon_keeps_a_relocated_delta_hop() {
     let deleted_at = g.commit_ts();
     assert!(deleted_at > pinned);
 
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     {
         let adj = g.out_side().delta().get(&a).unwrap();
@@ -547,7 +547,7 @@ fn sealed_chunk_write_path_charges_match_the_recount_oracle() {
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 
     // The GC reclaims at the horizon, re-seals, and re-tallies the floor.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 }
 
@@ -626,19 +626,19 @@ fn the_stability_floor_seals_a_settled_mid_degree_chunk() {
     let type_id = g.interner.get_id("T").unwrap();
     // First checkpoint: below the knee and unnoted — stays delta, takes
     // its baseline.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     assert!(
         g.out_side().sealed().region(a).is_none(),
         "one pass only notes the baseline"
     );
     // No writes: the second checkpoint finds the noted length held once.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     assert!(
         g.out_side().sealed().region(a).is_none(),
         "one held interval is not evidence of a steady state"
     );
     // The hold is confirmed, so the chunk seals whole.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     assert_eq!(
         crate::graph::test_support::sealed_chunk_len(&g.out_side(), a, type_id),
         settled,

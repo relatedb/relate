@@ -281,6 +281,7 @@ pub(crate) fn open_native_uri(
         wal_native: Some(wal),
         codec: SnapshotCodecKind::Parquet,
         codec_config: None,
+        column_import: false,
     };
     target.codec = codec::resolve_codec(&target, requested)?;
     install_config(target, config)

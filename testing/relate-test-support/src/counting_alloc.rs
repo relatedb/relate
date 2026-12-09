@@ -1,5 +1,11 @@
 //! The measurement harnesses' one counting allocator (ADR-0086, ADR-0243).
 //!
+//! The type is not declared `#[global_allocator]` here: the latency suite is
+//! the one binary that must not pay a per-allocation atomic, so only the
+//! measuring binary (`pokec_profile`) installs it, reading these counters.
+//! The Vortex store-on/off A/B measurement is the CLI harness
+//! `scripts/vortex-ab.sh`.
+//!
 //! Tracks live and peak heap allocations signed so that underflow trips
 //! an explicit assertion rather than wrapping.
 

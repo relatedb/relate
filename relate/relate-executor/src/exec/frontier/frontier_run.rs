@@ -919,6 +919,7 @@ pub(super) fn bind_boundary(
             let node = ctx
                 .graph
                 .node(id)
+                .expect("the store serves a walked node's promoted columns")
                 .expect("a walked node is live under the view that walked it");
             row.insert(name.to_string(), Value::from_node(node));
         }

@@ -50,7 +50,10 @@ impl Connection {
             return;
         };
         let graph: &relate_executor::Graph = target;
-        graph.build_pending_key_stats(LABELS_PER_STATEMENT, || !token.is_cancelled());
+        // The pump runs outside any statement: a tier decode failure has no
+        // query to surface to, and the label stays unbuilt (nothing is
+        // published) so a later consult re-requests it.
+        let _ = graph.build_pending_key_stats(LABELS_PER_STATEMENT, || !token.is_cancelled());
         drop(pin);
     }
 }

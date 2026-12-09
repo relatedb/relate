@@ -712,7 +712,7 @@ impl FoldState {
             ..
         } = self
         {
-            return Ok(Some(finish_already_paged(graph, &plan.output, rows)));
+            return Ok(Some(finish_already_paged(graph, &plan.output, rows)?));
         }
         let rows = match (self, &plan.kind) {
             (FoldState::Ungrouped { accs }, PlanKind::Aggregate { ranks, .. }) => {

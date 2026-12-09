@@ -127,8 +127,8 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
     );
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
     assert_eq!(
-        loaded.node(1).unwrap().properties,
-        baseline.node(1).unwrap().properties
+        loaded.node(1).unwrap().unwrap().properties,
+        baseline.node(1).unwrap().unwrap().properties
     );
     assert_eq!(
         loaded.rel(3).unwrap().properties,
@@ -333,8 +333,8 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
                 let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
                 for id in [1, 2] {
                     assert_eq!(
-                        loaded.node(id).unwrap().properties,
-                        baseline.node(id).unwrap().properties,
+                        loaded.node(id).unwrap().unwrap().properties,
+                        baseline.node(id).unwrap().unwrap().properties,
                         "{name}"
                     );
                 }
@@ -461,8 +461,8 @@ fn assert_local_datetime_range_checkpoint(store: &StoreTarget, reopened: &StoreT
                 );
                 let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
                 assert_eq!(
-                    loaded.node(1).unwrap().properties,
-                    baseline.node(1).unwrap().properties
+                    loaded.node(1).unwrap().unwrap().properties,
+                    baseline.node(1).unwrap().unwrap().properties
                 );
                 assert_eq!(
                     loaded.rel(3).unwrap().properties,

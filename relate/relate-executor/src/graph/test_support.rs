@@ -22,6 +22,15 @@ pub(crate) fn labelled_node(g: &Graph, labels: &[&str]) -> NodeId {
     .unwrap()
 }
 
+/// The store's id for an interned name — the token a changed-token report
+/// carries.
+pub(crate) fn token(graph: &Graph, name: &str) -> u32 {
+    match relate_names::TokenResolver::resolve(graph, name) {
+        relate_names::Token::Id(id) => id.0,
+        other => panic!("`{name}` must be interned by now, resolved as {other:?}"),
+    }
+}
+
 /// Seed nodes carrying `labels`, an `id` property for each item in `ids`, and
 /// any `extra` properties inside the caller's open write.
 pub(crate) fn seed_id_nodes(
@@ -122,7 +131,7 @@ pub(crate) fn folded_floor_chunk(g: &Graph) -> (NodeId, NodeId, Vec<RelId>, u32)
     }
     g.commit_write();
     let type_id = g.interner.get_id("T").unwrap();
-    g.gc_versions();
+    g.gc_versions().unwrap();
     (a, b, ids, type_id)
 }
 
@@ -280,7 +289,7 @@ pub(crate) fn doomed_rel(g: &Graph, a: NodeId, b: NodeId, rel_type: &str) -> Rel
 /// modules outside the graph tree (the pattern-walk candidate tests,
 /// LABS-1083): `materialize_range_index` itself stays `pub(super)`.
 pub(crate) fn range_index(g: &Graph, label: &str, property: &str) {
-    g.materialize_range_index(label, property);
+    g.materialize_range_index(label, property).unwrap();
 }
 
 /// The out-of-window temporal the range-index tests build: a year past the
@@ -334,7 +343,7 @@ pub(crate) fn live_rows(g: &Graph, ts: u64) -> (Vec<Node>, Vec<Relationship>) {
     let nodes = g
         .all_node_ids_at(ts)
         .into_iter()
-        .map(|id| g.node_at(id, ts).unwrap())
+        .map(|id| g.node_at(id, ts).unwrap().unwrap())
         .collect();
     let rels = g
         .all_rel_ids_at(ts)

@@ -367,7 +367,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
             let mut seed_row = seed_input.clone();
             seed_row.insert(
                 self.junction_var.to_string(),
-                self.ctx.graph.node_value(junction_id),
+                self.ctx.graph.node_value(junction_id)?,
             );
             let var_scope = match_scope(self.ctx.graph, &seed_row, &var_patterns);
             let var_residual = Residual {

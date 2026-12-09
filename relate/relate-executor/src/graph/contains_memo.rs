@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use relate_core::NodeId;
+use relate_core::{NodeId, Result};
 use relate_planner::ContainsCount;
 
 use super::{visible_version, Graph};
@@ -94,13 +94,13 @@ impl Graph {
         label: &str,
         property: &str,
         needle: &str,
-    ) -> ContainsCount {
+    ) -> Result<ContainsCount> {
         // One epoch read threaded through both provenance paths (the TEXT
         // lookup and the sample): the two could observe different commits
         // if each took its own `commit_ts`.
         let ts = self.commit_ts();
-        if let Some(ids) = self.lookup_text_contains(&[label.to_string()], property, needle, ts) {
-            return ContainsCount::TextIndex(ids.len() as u64);
+        if let Some(ids) = self.lookup_text_contains(&[label.to_string()], property, needle, ts)? {
+            return Ok(ContainsCount::TextIndex(ids.len() as u64));
         }
         self.sampled_contains_rows(label, property, needle, ts)
     }
@@ -117,7 +117,7 @@ impl Graph {
         property: &str,
         needle: &str,
         ts: u64,
-    ) -> ContainsCount {
+    ) -> Result<ContainsCount> {
         let pair = match (self.interner.get_id(label), self.interner.get_id(property)) {
             (Some(lid), Some(kid)) => (lid, kid),
             // A key the store never interned can match nothing, but the
@@ -130,16 +130,16 @@ impl Graph {
                     .label_index
                     .get(&lid)
                     .map_or(0, |bucket| bucket.len() as u64);
-                return ContainsCount::SampleScan { rows: 0, scan };
+                return Ok(ContainsCount::SampleScan { rows: 0, scan });
             }
-            _ => return ContainsCount::SampleScan { rows: 0, scan: 0 },
+            _ => return Ok(ContainsCount::SampleScan { rows: 0, scan: 0 }),
         };
         if let Some(count) = self.contains_memo_hit(ts, pair, needle) {
-            return count;
+            return Ok(count);
         }
-        let count = self.scan_contains_sample(pair, needle, ts);
+        let count = self.scan_contains_sample(pair, needle, ts)?;
         self.contains_memo_store(ts, pair, needle, count);
-        count
+        Ok(count)
     }
 
     /// One bounded sample scan: the first `CONTAINS_SAMPLE_BOUND` ids of
@@ -155,7 +155,12 @@ impl Graph {
     /// the unseekable filter pays that scan before any match, the cost
     /// the compound start estimate (ADR-0474) floors the seed's walk
     /// with.
-    fn scan_contains_sample(&self, pair: (u32, u32), needle: &str, ts: u64) -> ContainsCount {
+    fn scan_contains_sample(
+        &self,
+        pair: (u32, u32),
+        needle: &str,
+        ts: u64,
+    ) -> Result<ContainsCount> {
         let (lid, kid) = pair;
         // (sample, bucket rows): the copy takes at most the bound, and the
         // bucket's whole size is the extrapolation's denominator base.
@@ -164,32 +169,37 @@ impl Graph {
                 bucket.iter().take(CONTAINS_SAMPLE_BOUND).copied().collect(),
                 bucket.len() as u64,
             ),
-            None => return ContainsCount::SampleScan { rows: 0, scan: 0 },
+            None => return Ok(ContainsCount::SampleScan { rows: 0, scan: 0 }),
         };
         let scanned = sample.len() as u64;
         if scanned == 0 {
-            return ContainsCount::SampleScan {
+            return Ok(ContainsCount::SampleScan {
                 rows: 0,
                 scan: total,
-            };
+            });
         }
-        let matches = sample
-            .iter()
-            .filter(|id| {
-                // The raw version's one-slot `CompactProps::get`, not
-                // `node_at`: the sample must not materialize a property
-                // map per node (the profile-hot `to_map` path, ADR-0033),
-                // and the visible version's probe stays inside the one
-                // `nodes` guard it borrows.
-                self.nodes.get(id).is_some_and(|vers| {
-                    visible_version(&vers, ts).is_some_and(|ver| {
-                        ver.live.props.get(kid).is_some_and(|value| {
-                            value.as_string().is_some_and(|s| s.contains(needle))
-                        })
-                    })
-                })
-            })
-            .count() as u64;
+        // The raw version's one-slot probe, not `node_at`: the sample
+        // must not materialize a property map per node (the profile-hot
+        // `to_map` path, ADR-0033), and the visible version's read stays
+        // inside the one `nodes` guard it borrows. `prop_for_version`
+        // serves a restored version's promoted keys from the column
+        // source (ADR-0734 point 8); a decode failure is the typed
+        // storage error it is.
+        let mut matches = 0u64;
+        for &id in &sample {
+            let Some(vers) = self.nodes.get(&id) else {
+                continue;
+            };
+            let Some(ver) = visible_version(&vers, ts) else {
+                continue;
+            };
+            if self
+                .prop_for_version(id, &ver, kid)?
+                .is_some_and(|value| value.as_string().is_some_and(|s| s.contains(needle)))
+            {
+                matches += 1;
+            }
+        }
         // The count: exact when the whole bucket was scanned (`scanned ==
         // total` collapses the formula to `matches`), extrapolated beyond
         // it. The u128 product keeps a full-bucket match count from
@@ -198,10 +208,10 @@ impl Graph {
         // (`CONTAINS_SAMPLE_FLOOR_DIVISOR` owns the one rationale).
         let counted = ((u128::from(matches) * u128::from(total)) / u128::from(scanned))
             .min(u64::MAX as u128) as u64;
-        ContainsCount::SampleScan {
+        Ok(ContainsCount::SampleScan {
             rows: counted.max(total / CONTAINS_SAMPLE_FLOOR_DIVISOR),
             scan: total,
-        }
+        })
     }
 
     /// The memo read of the current epoch: `None` on a miss or when the

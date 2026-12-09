@@ -39,7 +39,7 @@
 use std::sync::{Arc, Mutex, RwLock};
 
 use dashmap::mapref::entry::Entry;
-use relate_core::NodeId;
+use relate_core::{NodeId, Result};
 use relate_model::EntityKind;
 
 use crate::fulltext_corpus::{Corpus, FulltextCorpusKey};
@@ -414,8 +414,8 @@ impl Graph {
         &self,
         key: &FulltextCorpusKey,
         ts: u64,
-        build: impl FnOnce() -> relate_core::Result<Corpus>,
-    ) -> relate_core::Result<Option<Arc<Corpus>>> {
+        build: impl FnOnce() -> Result<Corpus>,
+    ) -> Result<Option<Arc<Corpus>>> {
         let Some(lookup) = self.acquire_fulltext_slot(key, ts) else {
             return Ok(None);
         };
@@ -693,7 +693,7 @@ mod tests {
             .unwrap()
             .expect("re-cached");
         assert_eq!(slot_count(&g), 1);
-        g.rebuild_indexes();
+        g.rebuild_indexes().unwrap();
         assert_eq!(slot_count(&g), 0);
     }
 

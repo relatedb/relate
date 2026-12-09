@@ -73,7 +73,7 @@ impl<'v> MapOperand<'v> {
             Kind::Node(node) => (
                 node.id,
                 &node.properties,
-                graph.node(node.id).map(|fresh| fresh.properties),
+                graph.node(node.id)?.map(|fresh| fresh.properties),
                 "node",
             ),
             Kind::Relationship(rel) => (

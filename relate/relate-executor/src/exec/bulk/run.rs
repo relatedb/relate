@@ -41,15 +41,15 @@ impl BulkEntity {
     /// work the delete consumed — the entity's own operation and its
     /// price in one match over the two kinds, so a new variant cannot
     /// grow one without the other.
-    fn delete(&self, view: &ExecGraph<'_>, detach: bool) -> u64 {
+    fn delete(&self, view: &ExecGraph<'_>, detach: bool) -> Result<u64> {
         match self {
             Self::Node { id, work } => {
-                view.delete_node(*id, detach);
-                *work
+                view.delete_node(*id, detach)?;
+                Ok(*work)
             }
             Self::Rel { id } => {
-                view.delete_rel(*id);
-                1
+                view.delete_rel(*id)?;
+                Ok(1)
             }
         }
     }
@@ -328,7 +328,7 @@ impl BulkWrite {
             TargetsInner::Delete { detach, entities } => {
                 let detach = *detach;
                 run_budgeted(view, cursor, entities.len() as u64, budget, |i| {
-                    Ok(entities[i as usize].delete(view, detach))
+                    entities[i as usize].delete(view, detach)
                 })?
             }
             TargetsInner::Rows { factors, payload } => {
@@ -383,7 +383,7 @@ impl BulkWrite {
             let id = ids[(rest % ids.len() as u64) as usize];
             rest /= ids.len() as u64;
             let value = match factor.source {
-                FactorSource::Nodes { .. } => view.node(id).map(Value::from_node),
+                FactorSource::Nodes { .. } => view.node(id)?.map(Value::from_node),
                 FactorSource::Rels { .. } => view.rel(id).map(Value::from_relationship),
             };
             // A concurrently deleted entity voids its combinations: the

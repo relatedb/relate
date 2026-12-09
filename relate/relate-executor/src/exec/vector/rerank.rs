@@ -143,11 +143,11 @@ impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
             top,
             |row| charge_cancel_ticks(graph, row),
             |id| {
-                let score = exact_score(graph, property, metric, prepared, id);
+                let score = exact_score(graph, property, metric, prepared, id)?;
                 if score.is_some() {
                     note_reranked_row();
                 }
-                score
+                Ok(score)
             },
             |id| node_filters_pass(graph, id, filters),
         )
@@ -184,12 +184,12 @@ fn exact_score(
     metric: StorableMetric,
     prepared: &PreparedQuery<'_>,
     id: i64,
-) -> Option<f64> {
-    let value = enumerated_node_prop(graph, id, property);
-    value
+) -> Result<Option<f64>> {
+    let value = enumerated_node_prop(graph, id, property)?;
+    Ok(value
         .as_ref()
         .and_then(value_coords)
-        .and_then(|coords| coords.score(metric, prepared))
+        .and_then(|coords| coords.score(metric, prepared)))
 }
 
 /// Stage 1's one fold: the best `width` rows by estimate into a
@@ -216,12 +216,12 @@ pub(super) fn exact_fold(
     ids: impl Iterator<Item = i64>,
     top: &mut TopWindow,
     mut before_row: impl FnMut(usize) -> Result<()>,
-    mut score: impl FnMut(i64) -> Option<f64>,
+    mut score: impl FnMut(i64) -> Result<Option<f64>>,
     mut keep: impl FnMut(i64) -> Result<bool>,
 ) -> Result<()> {
     for (row, id) in ids.enumerate() {
         before_row(row)?;
-        let Some(score) = score(id) else {
+        let Some(score) = score(id)? else {
             continue;
         };
         top.push_if_passes(score, id, || keep(id))?;

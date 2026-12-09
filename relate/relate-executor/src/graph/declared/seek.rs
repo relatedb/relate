@@ -30,17 +30,29 @@ impl Graph {
         ts: u64,
         scan: impl Fn(&St) -> Option<HashSet<NodeId>>,
         pred: impl Fn(&Value) -> bool,
-    ) -> Option<Vec<NodeId>> {
-        let (kid, lids) = self.indexed_labels(labels, key, pairs)?;
+    ) -> Result<Option<Vec<NodeId>>> {
+        let Some((kid, lids)) = self.indexed_labels(labels, key, pairs) else {
+            return Ok(None);
+        };
         let mut acc: Option<HashSet<NodeId>> = None;
         for lid in lids {
-            self.drain_pair(pairs, lid, kid);
-            let st = pairs.get(&(lid, kid))?;
-            let next = scan(&st)?;
+            self.drain_pair(pairs, lid, kid)?;
+            let Some(st) = pairs.get(&(lid, kid)) else {
+                return Ok(None);
+            };
+            let Some(next) = scan(&st) else {
+                return Ok(None);
+            };
             drop(st);
             intersect_acc(&mut acc, next);
         }
-        Some(self.finish_ids(acc.into_iter().flatten(), labels, key, ts, pred))
+        Ok(Some(self.finish_ids(
+            acc.into_iter().flatten(),
+            labels,
+            key,
+            ts,
+            pred,
+        )?))
     }
 
     pub(in crate::graph) fn lookup_text_contains(
@@ -49,8 +61,10 @@ impl Graph {
         key: &str,
         needle: &str,
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
-        let grams = text::query_grams(needle)?;
+    ) -> Result<Option<Vec<NodeId>>> {
+        let Some(grams) = text::query_grams(needle) else {
+            return Ok(None);
+        };
         self.lookup_indexed(
             &self.indexes.gram_pairs,
             labels,
@@ -67,7 +81,7 @@ impl Graph {
         key: &str,
         prefix: &str,
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Result<Option<Vec<NodeId>>> {
         self.lookup_indexed(
             &self.indexes.range_pairs,
             labels,
@@ -84,7 +98,7 @@ impl Graph {
         key: &str,
         seek: &RangeSeek,
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Result<Option<Vec<NodeId>>> {
         match seek {
             // The two equality shapes differ only in their values
             // slice; the one route decision ([`Self::eq_serve`]) holds
@@ -92,7 +106,9 @@ impl Graph {
             RangeSeek::Eq(v) => self.eq_serve(labels, key, std::slice::from_ref(v), ts),
             RangeSeek::In(vs) => self.eq_serve(labels, key, vs, ts),
             RangeSeek::Cmp { op, bound } => {
-                order::order_key(bound)?;
+                let Some(_) = order::order_key(bound) else {
+                    return Ok(None);
+                };
                 let op = *op;
                 self.lookup_indexed(
                     &self.indexes.range_pairs,
@@ -116,31 +132,19 @@ impl Graph {
     /// declared postings (ordered, no lazy build) when a declared pair
     /// covers the key; the lazy equality postings when the values pass
     /// the decline predicate; `None` otherwise — the caller scans.
-    /// ADR-0665 A/B (measured warm/cold ordering): a declared pair
-    /// always outranks the attached experimental store; behind the
-    /// declared arm the store's sorted `(key,row)` side-file preempts a
-    /// COLD lazy pair (its build was paid at attach, the postings'
-    /// build is paid at first serve) while a warm pair keeps the
-    /// engine arm — its probe beats the side-file seek. A decline falls
-    /// through to the arm.
     fn eq_serve(
         &self,
         labels: &[String],
         key: &str,
         values: &[Value],
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Result<Option<Vec<NodeId>>> {
         match self.values_equality_route(labels, key, values) {
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
-            EqualityRoute::Postings => {
-                if !self.postings_pair_ready(labels, key) {
-                    if let Some(ids) = self.prop_store_equality(labels, key, values, ts, None) {
-                        return Some(ids);
-                    }
-                }
-                Some(self.equality_postings_values(labels, key, values, ts))
-            }
-            EqualityRoute::Scan => self.prop_store_equality(labels, key, values, ts, None),
+            EqualityRoute::Postings => Ok(Some(
+                self.equality_postings_values(labels, key, values, ts)?,
+            )),
+            EqualityRoute::Scan => Ok(None),
         }
     }
 
@@ -183,7 +187,15 @@ impl Graph {
         let (kid, lids) = self.indexed_labels(labels, key, &self.indexes.range_pairs)?;
         let mut cost = 0usize;
         for lid in lids {
-            self.drain_pair(&self.indexes.range_pairs, lid, kid);
+            // A cardinality is a plan-time price with no error channel:
+            // a drain that cannot read its promoted column leaves the
+            // figure unmeasured (`None`), never a fabricated count.
+            if self
+                .drain_pair(&self.indexes.range_pairs, lid, kid)
+                .is_err()
+            {
+                return None;
+            }
             let st = self.indexes.range_pairs.get(&(lid, kid))?;
             let n = count(&st)?;
             if n == 0 {
@@ -239,8 +251,10 @@ impl Graph {
         key: &str,
         values: &[Value],
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
-        let (kid, lids) = self.indexed_labels(labels, key, &self.indexes.range_pairs)?;
+    ) -> Result<Option<Vec<NodeId>>> {
+        let Some((kid, lids)) = self.indexed_labels(labels, key, &self.indexes.range_pairs) else {
+            return Ok(None);
+        };
         let mut matched = HashSet::new();
         for v in values {
             if GroupKey::for_property_index(v).is_none() {
@@ -248,16 +262,18 @@ impl Graph {
             }
             let mut acc: Option<HashSet<NodeId>> = None;
             for lid in &lids {
-                let ids = self.range_equality_ids(*lid, kid, v)?;
+                let Some(ids) = self.range_equality_ids(*lid, kid, v)? else {
+                    return Ok(None);
+                };
                 intersect_acc(&mut acc, ids);
             }
             if let Some(ids) = acc {
                 matched.extend(ids);
             }
         }
-        Some(self.finish_ids(matched, labels, key, ts, |v| {
+        Ok(Some(self.finish_ids(matched, labels, key, ts, |v| {
             values.iter().any(|b| v.eq_non_null(b))
-        }))
+        })?))
     }
 
     /// The capped form of the declared equality seek: the matches of
@@ -274,14 +290,14 @@ impl Graph {
         props: &BTreeMap<String, Value>,
         ts: u64,
         cap: usize,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Result<Option<Vec<NodeId>>> {
         let mut best: Option<(usize, u32, u32, &Value)> = None;
         for (key, value) in props {
             if GroupKey::for_property_index(value).is_none() {
-                return Some(Vec::new());
+                return Ok(Some(Vec::new()));
             }
             let Some(kid) = self.interner.get_id(key) else {
-                return Some(Vec::new());
+                return Ok(Some(Vec::new()));
             };
             for label in labels {
                 let Some(lid) = self.interner.get_id(label) else {
@@ -290,16 +306,22 @@ impl Graph {
                 if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
                     continue;
                 }
-                self.drain_pair(&self.indexes.range_pairs, lid, kid);
-                let st = self.indexes.range_pairs.get(&(lid, kid))?;
+                self.drain_pair(&self.indexes.range_pairs, lid, kid)?;
+                let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
+                    return Ok(None);
+                };
                 let count = order::equality_count(&st, value);
                 if best.is_none_or(|(least, ..)| count < least) {
                     best = Some((count, lid, kid, value));
                 }
             }
         }
-        let (_, lid, kid, value) = best?;
-        let st = self.indexes.range_pairs.get(&(lid, kid))?;
+        let Some((_, lid, kid, value)) = best else {
+            return Ok(None);
+        };
+        let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
+            return Ok(None);
+        };
         let spec = RecheckSpec {
             labels,
             props,
@@ -307,8 +329,18 @@ impl Graph {
             cap: Some(cap),
         };
         let mut walk = self.recheck_walk(&spec);
-        order::equality_each(&st, value, |id| walk.visit(id));
-        Some(walk.finish())
+        let mut fault = None;
+        order::equality_each(&st, value, |id| match walk.visit(id) {
+            Ok(flow) => flow,
+            Err(error) => {
+                fault = Some(error);
+                std::ops::ControlFlow::Break(())
+            }
+        });
+        if let Some(error) = fault {
+            return Err(error);
+        }
+        Ok(Some(walk.finish()))
     }
 
     /// The length of [`Self::range_equality_ids`]'s answer, read from the
@@ -321,7 +353,15 @@ impl Graph {
         kid: u32,
         value: &Value,
     ) -> Option<usize> {
-        self.drain_pair(&self.indexes.range_pairs, lid, kid);
+        // A plan-time price with no error channel: a drain that cannot
+        // read its column leaves the figure unmeasured, never a fabricated
+        // count.
+        if self
+            .drain_pair(&self.indexes.range_pairs, lid, kid)
+            .is_err()
+        {
+            return None;
+        }
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
         Some(order::equality_count(&st, value))
     }
@@ -334,10 +374,12 @@ impl Graph {
         lid: u32,
         kid: u32,
         value: &Value,
-    ) -> Option<HashSet<NodeId>> {
-        self.drain_pair(&self.indexes.range_pairs, lid, kid);
-        let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        Some(order::equality_ids(&st, value))
+    ) -> Result<Option<HashSet<NodeId>>> {
+        self.drain_pair(&self.indexes.range_pairs, lid, kid)?;
+        let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
+            return Ok(None);
+        };
+        Ok(Some(order::equality_ids(&st, value)))
     }
 
     pub(crate) fn lookup_spatial_seek(
@@ -346,7 +388,7 @@ impl Graph {
         key: &str,
         seek: &SpatialSeek,
         ts: u64,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Result<Option<Vec<NodeId>>> {
         self.lookup_indexed(
             &self.indexes.point_pairs,
             labels,
@@ -371,7 +413,10 @@ impl Graph {
     ) -> Option<u64> {
         let lid = self.interner.get_id(label)?;
         let kid = self.interner.get_id(property)?;
-        if !self.drain_pair(&self.indexes.point_pairs, lid, kid) {
+        // A plan-time price with no error channel: a drain that cannot
+        // read its column leaves the figure unmeasured, never a fabricated
+        // count.
+        if !self.drain_pair(&self.indexes.point_pairs, lid, kid).ok()? {
             return None;
         }
         let st = self.indexes.point_pairs.get(&(lid, kid))?;
@@ -425,7 +470,7 @@ impl Graph {
             };
             let mut best: Option<(usize, u32)> = None;
             for lid in lids {
-                self.drain_pair(&self.indexes.range_pairs, lid, kid);
+                self.drain_pair(&self.indexes.range_pairs, lid, kid)?;
                 let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
                     return Ok(None);
                 };
@@ -460,12 +505,14 @@ impl Graph {
                     // Check label conjunction, snapshot visibility, and predicate before
                     // recording `id` in `seen` so a multi-labeled node rejected by an
                     // earlier arm is still counted if a later arm admits it.
-                    if self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
-                        match seen.insert(id_word(id), "count") {
+                    match self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
+                        Ok(true) => match seen.insert(id_word(id), "count") {
                             Ok(true) => matched += 1,
                             Ok(false) => {}
                             Err(e) => return ControlFlow::Break(e),
-                        }
+                        },
+                        Ok(false) => {}
+                        Err(e) => return ControlFlow::Break(e),
                     }
                     ControlFlow::Continue(())
                 }) {

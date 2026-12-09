@@ -34,7 +34,7 @@ impl GraphExport for Graph {
     fn all_rel_ids_at(&self, ts: u64) -> Vec<RelId> {
         Graph::all_rel_ids_at(self, ts)
     }
-    fn node_at(&self, id: NodeId, ts: u64) -> Option<Node> {
+    fn node_at(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
         Graph::node_at(self, id, ts)
     }
     fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship> {
@@ -100,13 +100,20 @@ impl GraphImport for Graph {
     fn load_checkpoint_nodes(&self, nodes: &[Node]) -> Result<()> {
         Graph::load_checkpoint_nodes(self, nodes)
     }
+    #[cfg(feature = "vortex-store")]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()> {
+        Graph::stage_node_part(self, batches)
+    }
     fn load_checkpoint_rels(&self, rels: &[Relationship]) -> Result<()> {
         Graph::load_checkpoint_rels(self, rels)
     }
     fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
         Graph::apply_replayed_redo(self, ops, commit_ts)
     }
-    fn rebuild_indexes(&self) {
+    fn rebuild_indexes(&self) -> Result<()> {
         Graph::rebuild_indexes(self)
     }
     fn restore_graph_type_spec(&self, spec: Option<&str>) -> Result<()> {

@@ -193,7 +193,7 @@ pub(crate) fn entity_filters_pass(
     if filters.is_empty() {
         return Ok(true);
     }
-    let properties = crate::exec::candidates::candidate_properties(graph, kind, id);
+    let properties = crate::exec::candidates::candidate_properties(graph, kind, id)?;
     search_filter_passes(graph, id, &properties, filters)
 }
 

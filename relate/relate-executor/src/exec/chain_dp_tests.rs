@@ -421,6 +421,7 @@ fn uncommitted_write_scratch_overlay_insert_and_delete() {
     assert_eq!(dp_par.rows, baseline.rows);
 
     // Commit and verify post-commit parity as well
+    drop(view);
     commit_scratch(&graph, scratch);
     assert_dp_parity(&graph, q, true);
 }
@@ -804,6 +805,7 @@ fn multi_label_node_committed_and_uncommitted_declines_chain_dp_soundly() {
         "uncommitted scratch overlay must decline endpoint-label DP"
     );
     assert_eq!(actual_serial.rows, expected_overlay.rows);
+    drop(view);
     assert_eq!(actual_par.rows, expected_overlay.rows);
 
     // 1b. Commit the multi-label (:Post:Tag) node: DP must STILL decline and

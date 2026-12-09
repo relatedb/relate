@@ -283,7 +283,12 @@ fn checkpoint_reload_drops_null_create_properties() {
     let seq = proptest_support::checkpoint_persistable_ops(seq);
     for_each_vfs(|store| check_checkpoint_reload(store, &seq));
     let graph = apply_prefix(&seq, seq.len());
-    assert!(graph.node(4).expect("node 4").properties.is_empty());
+    assert!(graph
+        .node(4)
+        .expect("node 4")
+        .unwrap()
+        .properties
+        .is_empty());
     let rel_props = &graph.rel(0).expect("rel 0").properties;
     assert_eq!(rel_props.len(), 1);
     assert!(rel_props.get("d").is_none());

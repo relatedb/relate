@@ -173,7 +173,7 @@ fn derive_and_merge_columns_cap_at_vector_row_budget_and_overflow_survives_resid
     let props = Arc::new(props);
 
     // 1. derive_columns promotes at most 2 x 32 KiB = 64 KiB; v3 overflows into residual
-    let cols = derive_columns(&[0], |_| Some(Arc::clone(&props)));
+    let cols = derive_columns(&[0], |_| Ok(Some(Arc::clone(&props)))).unwrap();
     assert_eq!(
         cols,
         vec![
@@ -204,7 +204,7 @@ fn derive_and_merge_columns_cap_at_vector_row_budget_and_overflow_survives_resid
 
     let graph = Graph::default();
     load_nodes(&graph, bytes.to_vec(), Origin::Part(0..1)).unwrap();
-    let loaded = graph.node_at(0, 1).unwrap();
+    let loaded = graph.node_at(0, 1).unwrap().unwrap();
     assert_eq!(loaded.properties.get("v1"), Some(&make_vec(1.0)));
     assert_eq!(loaded.properties.get("v2"), Some(&make_vec(2.0)));
     assert_eq!(loaded.properties.get("v3"), Some(&make_vec(3.0)));

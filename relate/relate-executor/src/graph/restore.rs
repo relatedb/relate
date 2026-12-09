@@ -7,8 +7,12 @@ use super::id_vec::IdVec;
 use super::*;
 use crate::store::NameCache;
 
-/// Every checkpoint row is restored as a version born at ts 1.
-const RESTORED_XMIN: u64 = 1;
+/// Every checkpoint row is restored as a version born at ts 1. The one
+/// discriminator: a version with this birth timestamp is a restored base row
+/// (never rewritten), so its promoted keys live only in the column source; a
+/// version a write created (any other `xmin`) carries its full row in the
+/// compact records.
+pub(super) const RESTORED_XMIN: u64 = 1;
 
 /// Install a slice's checkpoint rows as each id's only version, inline,
 /// under one store lock. Before any write a slot holds at most an earlier
@@ -86,9 +90,22 @@ impl Graph {
     /// plus tagged property JSON. The Parquet codec adds its Int64 column
     /// width. Borrows compact properties; does not build the property map.
     pub fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>> {
-        visible_checkpoint_bytes(&self.nodes, id, ts, |live| {
-            live.checkpoint_bytes(&self.interner)
-        })
+        let Some(vers) = self.nodes.get(&id) else {
+            return Ok(None);
+        };
+        let Some(ver) = visible_version(&vers, ts) else {
+            return Ok(None);
+        };
+        // ADR-0734 point 8: a restored row's promoted keys live only in the
+        // column source, so the payload the checkpoint will write — and the
+        // shard split it prices — includes them; a written row carries its
+        // whole record already.
+        if ver.xmin == RESTORED_XMIN {
+            let live = self.merge_promoted_live(id, ver.live.clone())?;
+            live.checkpoint_bytes(&self.interner).map(Some)
+        } else {
+            ver.live.checkpoint_bytes(&self.interner).map(Some)
+        }
     }
 
     /// Variable checkpoint payload of the relationship visible at `ts`:

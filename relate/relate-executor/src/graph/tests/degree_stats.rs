@@ -49,7 +49,7 @@ fn in_degree_histogram_and_max_degree_track_inserts_labels_and_rebuild() {
 
     // Label add on hub transfers its in-degree (20) to the new label.
     g.begin_write().unwrap();
-    g.add_labels(hub, &["Hot".into()]);
+    g.add_labels(hub, &["Hot".into()]).unwrap();
     g.commit_write();
     let hot_id = g.interner.get_id("Hot").unwrap();
     let hot_in = g.pattern_directional_degree_stats_by_id(hot_id, r_id, DegreeDir::In);
@@ -61,7 +61,7 @@ fn in_degree_histogram_and_max_degree_track_inserts_labels_and_rebuild() {
 
     // Label remove releases the node from the histogram and sum_sq.
     g.begin_write().unwrap();
-    g.remove_labels(hub, &["Hot".into()]);
+    g.remove_labels(hub, &["Hot".into()]).unwrap();
     g.commit_write();
     let hot_after = g.pattern_directional_degree_stats_by_id(hot_id, r_id, DegreeDir::In);
     assert_eq!(hot_after.edges, 0);
@@ -344,7 +344,7 @@ fn two_hop_markov2_counts_exact_on_skewed_graph_across_seal_and_rebuild() {
     };
 
     // Seal via gc_versions computes exact two-hop counts.
-    g.gc_versions();
+    g.gc_versions().unwrap();
     assert_exact_two_hop(&g);
 
     // Wholesale rebuild computes identical exact two-hop counts.
@@ -408,7 +408,7 @@ fn graph_stats_pattern_stats_trait_exposes_directional_stats_and_two_hop() {
     g.create_rel(a, b, "R1".into(), BTreeMap::new()).unwrap();
     g.create_rel(b, c, "R2".into(), BTreeMap::new()).unwrap();
     g.commit_write();
-    g.gc_versions();
+    g.gc_versions().unwrap();
 
     let params = BTreeMap::new();
     let stats = GraphStats::new(&g, &params);

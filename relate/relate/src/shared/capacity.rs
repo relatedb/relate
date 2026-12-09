@@ -30,7 +30,7 @@ impl Shared {
         let Some(limit) = self.size_limit() else {
             return Ok(());
         };
-        let estimate = self.graph.estimate_redo_delta(ops);
+        let estimate = self.graph.estimate_redo_delta(ops)?;
         self.check_capacity(0, limit, &estimate)?;
         Ok(())
     }
@@ -61,7 +61,7 @@ impl Shared {
             ops,
             constraint_growth,
             reserved.spans,
-        );
+        )?;
         let growth = self.check_capacity(reserved.bytes, limit, &estimate)?;
         // The advance is kept only for a slot that actually reserved bytes
         // (`growth > 0`, decided once in `check_capacity`): a net-freeing

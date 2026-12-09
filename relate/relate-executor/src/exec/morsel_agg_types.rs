@@ -2,12 +2,15 @@
 
 use std::collections::HashSet;
 
+use indexmap::IndexMap;
+
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr};
 use relate_names::{NamedToken, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
+use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal};
 
 use super::kernels::matcher::Chain;
@@ -626,4 +629,23 @@ fn offer_extreme(
         }
     }
     Ok(())
+}
+
+/// The aggregate's accumulator state: one accumulator set for an ungrouped
+/// aggregate, or one per distinct group with the group's key values in first
+/// landing order. The one table the parallel 0-hop fold
+/// ([`super::morsel_agg_zero_hop_grouped`]) lands into.
+pub(super) enum TableStorage {
+    Ungrouped(Vec<AggAccum>),
+    Grouped(IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
+}
+
+impl TableStorage {
+    /// The single ungrouped set, when the table holds no groups.
+    pub(super) fn ungrouped_mut(&mut self) -> Option<&mut Vec<AggAccum>> {
+        match self {
+            Self::Ungrouped(accs) => Some(accs),
+            Self::Grouped(_) => None,
+        }
+    }
 }

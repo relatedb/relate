@@ -577,7 +577,7 @@ fn complete_state(gctx: &GpmCtx<'_>, path: &PathPattern, state: &mut GpmState) -
         &state.nodes,
         &state.rels,
         &rung,
-    );
+    )?;
     if !deferred_predicates_hold(graph, &mut state.row, &state.deferred, params)? {
         return Ok(false);
     }
@@ -596,17 +596,17 @@ fn complete_state(gctx: &GpmCtx<'_>, path: &PathPattern, state: &mut GpmState) -
 /// read) and the statement's read snapshot does not move under one walk,
 /// so a miss is the enumeration invariant's break — the family's one
 /// spelling for it (`expect_enumerated_candidate`), never a skip.
-fn materialize_path(graph: &ExecGraph<'_>, nodes: &[NodeId], rels: &[RelId]) -> Path {
-    Path {
+fn materialize_path(graph: &ExecGraph<'_>, nodes: &[NodeId], rels: &[RelId]) -> Result<Path> {
+    Ok(Path {
         nodes: nodes
             .iter()
-            .map(|&id| expect_enumerated_candidate(graph.node(id), id))
-            .collect(),
+            .map(|&id| Ok(expect_enumerated_candidate(graph.node(id)?, id)))
+            .collect::<Result<_>>()?,
         rels: rels
             .iter()
             .map(|&id| expect_enumerated_candidate(graph.rel(id), id))
             .collect(),
-    }
+    })
 }
 
 /// Bind the pattern's path value (materialized from the walk's id slices,
@@ -623,10 +623,10 @@ fn bind_path_value(
     nodes: &[NodeId],
     rels: &[RelId],
     rung: &RowRung,
-) {
+) -> Result<()> {
     bind_path_names(row, path, rung, || {
-        Value::from_path(materialize_path(graph, nodes, rels))
-    });
+        Ok(Value::from_path(materialize_path(graph, nodes, rels)?))
+    })
 }
 
 fn gpm_start_nodes(

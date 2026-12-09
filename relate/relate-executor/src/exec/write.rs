@@ -49,8 +49,7 @@ pub(crate) fn apply_sets(
     params: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let resolved = resolve_sets(graph, row, items, params)?;
-    apply_resolved_writes(graph, resolved);
-    Ok(())
+    apply_resolved_writes(graph, resolved)
 }
 
 /// Resolve a label-write target (via [`resolve_label_write`], the one
@@ -161,7 +160,12 @@ fn resolve_label_write(
 /// three ops and REMOVE's [`LabelsFunctionOp::Remove`] alike): the node is
 /// already known live by [`resolve_label_target`], so this runs the
 /// labeled verb directly and cannot fail.
-fn apply_label_verb(graph: &ExecGraph<'_>, id: NodeId, op: LabelsFunctionOp, labels: Vec<String>) {
+fn apply_label_verb(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    op: LabelsFunctionOp,
+    labels: Vec<String>,
+) -> Result<()> {
     match op {
         LabelsFunctionOp::Extend => graph.add_labels(id, &labels),
         LabelsFunctionOp::Remove => graph.remove_labels(id, &labels),
@@ -341,9 +345,12 @@ fn resolve_property_target(
 /// An entity value's current properties: refreshed from the graph when the
 /// entity is still live there, otherwise the snapshot the value carries.
 /// `None` for non-entity values.
-fn current_properties(graph: &ExecGraph<'_>, value: &Value) -> Option<BTreeMap<String, Value>> {
-    match value {
-        Value::Node(n) => Some(match graph.node(n.id) {
+fn current_properties(
+    graph: &ExecGraph<'_>,
+    value: &Value,
+) -> Result<Option<BTreeMap<String, Value>>> {
+    Ok(match value {
+        Value::Node(n) => Some(match graph.node(n.id)? {
             // The live node is freshly built, so its property map is uniquely
             // owned and moves out. A deleted node's snapshot map is shared.
             // `SET n = map` still wants the Cypher map type.
@@ -355,7 +362,7 @@ fn current_properties(graph: &ExecGraph<'_>, value: &Value) -> Option<BTreeMap<S
             None => (*r.properties).clone().into(),
         }),
         _ => None,
-    }
+    })
 }
 
 /// The two SET map forms: `=` replaces every property, `+=` merges. The
@@ -441,7 +448,7 @@ fn set_map_source(
         Value::Map(m) => BTreeMap::from(Arc::unwrap_or_clone(m)),
         Value::Null if rules.null_source_clears => BTreeMap::new(),
         Value::Null => return Err(not_a_map()),
-        v => current_properties(graph, &v).ok_or_else(not_a_map)?,
+        v => current_properties(graph, &v)?.ok_or_else(not_a_map)?,
     };
     admit_props(raw, rules.nulls)
 }
@@ -590,24 +597,29 @@ pub(crate) fn resolve_sets(
 /// Consecutive property items on one entity are one change of it
 /// ([`ExecGraph::with_grouped_writes`], ADR-0765): `SET n.k1 = a, n.k2 = b`
 /// is judged by the write-time uniqueness check once, after both land.
-pub(crate) fn apply_resolved_writes(graph: &ExecGraph<'_>, resolved: Vec<ResolvedWrite>) {
+pub(crate) fn apply_resolved_writes(
+    graph: &ExecGraph<'_>,
+    resolved: Vec<ResolvedWrite>,
+) -> Result<()> {
     let mut items = resolved.into_iter().peekable();
     while let Some(item) = items.next() {
         match item.property_target() {
             Some(entity) => graph.with_grouped_writes(entity, || {
-                apply_resolved_write(graph, item);
+                apply_resolved_write(graph, item)?;
                 while let Some(next) = items.next_if(|next| next.property_target() == Some(entity))
                 {
-                    apply_resolved_write(graph, next);
+                    apply_resolved_write(graph, next)?;
                 }
-            }),
-            None => apply_resolved_write(graph, item),
+                Ok(())
+            })?,
+            None => apply_resolved_write(graph, item)?,
         }
     }
+    Ok(())
 }
 
 /// Apply one resolved SET or REMOVE item.
-fn apply_resolved_write(graph: &ExecGraph<'_>, item: ResolvedWrite) {
+fn apply_resolved_write(graph: &ExecGraph<'_>, item: ResolvedWrite) -> Result<()> {
     match item {
         ResolvedWrite::ReplaceAllProps(entity, map) => graph.replace_properties(entity, map),
         ResolvedWrite::Prop(entity, key, val) => graph.set_property(entity, &key, val),
@@ -677,8 +689,7 @@ pub(crate) fn apply_removes(
     params: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let resolved = resolve_removes(graph, row, items, params)?;
-    apply_resolved_writes(graph, resolved);
-    Ok(())
+    apply_resolved_writes(graph, resolved)
 }
 
 /// The DELETE clause's one delete set (LABS-819): every relationship the
@@ -696,10 +707,10 @@ pub(crate) fn delete_values(graph: &ExecGraph<'_>, values: &[Value], detach: boo
         collect_delete(value, &mut rels, &mut nodes)?;
     }
     for id in rels {
-        graph.delete_rel(id);
+        graph.delete_rel(id)?;
     }
     for id in nodes {
-        graph.delete_node(id, detach);
+        graph.delete_node(id, detach)?;
     }
     Ok(())
 }

@@ -410,7 +410,7 @@ fn uncommitted_overlay_and_committed_mutations_never_serve_stale_stats() {
     // Wholesale rebuild (triggered by an aborted write or checkpoint restore)
     // clears dirty_adj_types and recomputes homogeneity & self-loop flags.
     g.begin_write().unwrap();
-    g.abort_write();
+    g.abort_write().unwrap();
     check_all_committed(&g);
 
     // Verify walker parity after full mutation + rebuild lifecycle.

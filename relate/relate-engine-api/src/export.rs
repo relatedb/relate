@@ -23,7 +23,11 @@ pub trait GraphExport {
     fn checkpoint_dirty(&self) -> CheckpointDirty;
     fn all_node_ids_at(&self, ts: u64) -> Vec<NodeId>;
     fn all_rel_ids_at(&self, ts: u64) -> Vec<RelId>;
-    fn node_at(&self, id: NodeId, ts: u64) -> Option<Node>;
+    /// A node materialized at `ts`. Fallible: a store-on restore leaves the
+    /// promoted properties to the column source, so a store decode failure
+    /// is a typed storage error — there is no compact record left to answer
+    /// the key (ADR-0734 point 8).
+    fn node_at(&self, id: NodeId, ts: u64) -> Result<Option<Node>>;
     fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship>;
     fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>>;
     fn rel_checkpoint_bytes(&self, id: RelId, ts: u64) -> Result<Option<u64>>;
@@ -92,6 +96,22 @@ pub trait GraphImport: GraphExport + Sync {
     /// every id in the slice is validated here, so a caller does not
     /// repeat it, and an earlier row for an id is replaced by the later one.
     fn load_checkpoint_nodes(&self, nodes: &[Node]) -> Result<()>;
+    /// The Vortex row-group store's column-batch hook (ADR-0734 point 2):
+    /// hand one parquet-wide node part's decoded Arrow batches — the `id`
+    /// column first, then one nullable column per promoted key — to the
+    /// engine, which seals them into one row-group table for that part. The
+    /// batches are pulled in file order as the loader decodes the part's row
+    /// groups on the load pool, so the loader retains one wave of them,
+    /// never the whole part. The promoted columns reach the store straight
+    /// from Arrow; they are never built as `Node`/`PropertyMap` values on
+    /// this path. The part's compact record is built without the promoted
+    /// keys in the same pass, so each promoted key has one home.
+    #[cfg(feature = "vortex-store")]
+    #[doc(hidden)]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()>;
     /// Relationship sibling of [`Self::load_checkpoint_nodes`], with the
     /// same id obligation over a row's id and both endpoints.
     fn load_checkpoint_rels(&self, rels: &[Relationship]) -> Result<()>;
@@ -106,7 +126,7 @@ pub trait GraphImport: GraphExport + Sync {
         self.load_checkpoint_rels(std::slice::from_ref(&rel))
     }
     fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()>;
-    fn rebuild_indexes(&self);
+    fn rebuild_indexes(&self) -> Result<()>;
     fn restore_graph_type_spec(&self, spec: Option<&str>) -> Result<()>;
     fn restore_legacy_enforced_constraints(&self, constraints: Vec<Constraint>) -> Result<()>;
 }

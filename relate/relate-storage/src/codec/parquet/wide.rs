@@ -60,6 +60,15 @@ impl ColumnType {
         }
     }
 
+    /// Whether the Vortex row-group store answers this column as one of its
+    /// own promoted columns (ADR-0734 point 8). A vector column has no
+    /// store-side promoted kind, so it stays in the compact records: the
+    /// loader's store projection and its promoted-drop set both consult this
+    /// one predicate, keeping the two in step.
+    pub(super) fn store_promotable(self) -> bool {
+        !matches!(self, Self::Vector(_))
+    }
+
     /// The column a graph's scalar statistics shape names (ADR-0802).
     fn from_shape(shape: FlatShape) -> Self {
         match shape {
@@ -83,15 +92,16 @@ fn promotes(present: u64, rows: u64) -> bool {
 /// not count toward the denominator.
 pub(super) fn derive_columns(
     ids: &[i64],
-    mut props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
-) -> Vec<(String, ColumnType)> {
+    mut props_of: impl FnMut(i64) -> Result<Option<Arc<PropertyMap>>>,
+) -> Result<Vec<(String, ColumnType)>> {
     let mut stats: PromotedStats<ColumnType> = PromotedStats::default();
     for &id in ids {
-        if let Some(props) = props_of(id) {
-            stats.observe_row(props.iter(), ColumnType::of_value);
-        }
+        let Some(props) = props_of(id)? else {
+            continue;
+        };
+        stats.observe_row(props.iter(), ColumnType::of_value);
     }
-    columns_from_stats(stats, Some)
+    Ok(columns_from_stats(stats, Some))
 }
 
 /// The promoted columns a graph's own (scalar) statistics choose (ADR-0802),
@@ -430,19 +440,42 @@ impl<'a> ColumnValues<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Property-map inserts [`overlay_values`] made since the last call: the
+    /// seat of ADR-0734 point 8's skip — a row whose map took no promoted
+    /// cell inserts none, where an insert-then-drop would count each one.
+    static OVERLAY_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Property-map inserts [`overlay_values`] made since the last call.
+#[cfg(test)]
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+pub(super) fn take_overlay_inserts() -> usize {
+    OVERLAY_INSERTS.replace(0)
+}
+
 /// Overlay row `i`'s column values onto its decoded residual map — the
 /// read-side counterpart of [`place_columns`]: a column speaks for its
 /// key on the rows it carries, a null slot leaves the residual's entry,
-/// which is where a rerouted or unpromoted value lives.
+/// which is where a rerouted or unpromoted value lives. A `dropped` key's
+/// cell is the column source's, so it is never inserted; a null slot
+/// still leaves the residual entry untouched either way.
 pub(super) fn overlay_values(
     values: &[ColumnValues<'_>],
     properties: &mut BTreeMap<String, Value>,
     columns: &[(String, ColumnType)],
     i: usize,
+    dropped: &[&str],
 ) -> Result<()> {
     debug_assert_eq!(columns.len(), values.len());
     for ((key, _), val) in columns.iter().zip(values) {
+        if dropped.contains(&key.as_str()) {
+            continue;
+        }
         if let Some(value) = val.value(i)? {
+            #[cfg(test)]
+            OVERLAY_INSERTS.with(|count| count.set(count.get() + 1));
             properties.insert(key.clone(), value);
         }
     }

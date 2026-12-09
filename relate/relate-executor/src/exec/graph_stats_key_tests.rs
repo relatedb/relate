@@ -55,7 +55,7 @@ fn estimate(stats: &GraphStats<'_>, key: &str, value: &Expr) -> Option<(u64, Pro
 fn built<'a>(g: &'a Graph, params: &'a BTreeMap<String, Value>) -> GraphStats<'a> {
     let probe = GraphStats::new(g, params);
     assert_eq!(estimate(&probe, "country", &Expr::Int(0)), None);
-    assert_eq!(g.build_pending_key_stats(usize::MAX, || true), 1);
+    assert_eq!(g.build_pending_key_stats(usize::MAX, || true).unwrap(), 1);
     probe
 }
 

@@ -49,10 +49,10 @@ pub(super) fn lookup_arm(
     labels: &[String],
     props: &BTreeMap<String, Value>,
     cap: Option<usize>,
-) -> Vec<NodeId> {
-    graph
-        .lookup_nodes_upto(labels, props, cap)
-        .expect("a disjunction arm's labels are non-empty: lookup_nodes always serves")
+) -> Result<Vec<NodeId>> {
+    Ok(graph
+        .lookup_nodes_upto(labels, props, cap)?
+        .expect("a disjunction arm's labels are non-empty: lookup_nodes always serves"))
 }
 
 /// The disjunction fold's union serve (LABS-1083): every arm's label set
@@ -110,7 +110,7 @@ pub(super) fn seek_union(
         match class {
             ArmClass::Declined(labels) => plan.push(ArmSource::Scan(labels)),
             ArmClass::Serve(labels) => {
-                let Some(ids) = seek.serve(graph, &labels, None) else {
+                let Some(ids) = seek.serve(graph, &labels, None)? else {
                     return Ok(None);
                 };
                 plan.push(ArmSource::Served(ids.into_ids()));
@@ -139,11 +139,14 @@ pub(super) fn materialize_union(
     plan: Vec<ArmSource>,
 ) -> Result<Vec<NodeId>> {
     let empty_props = BTreeMap::new();
-    let per_arm = plan.into_iter().map(|source| match source {
-        ArmSource::Served(ids) => ids,
-        ArmSource::Scan(labels) => lookup_arm(graph, &labels, &empty_props, None),
-    });
-    union_dedup(per_arm)
+    let mut per_arm: Vec<Vec<NodeId>> = Vec::with_capacity(plan.len());
+    for source in plan {
+        per_arm.push(match source {
+            ArmSource::Served(ids) => ids,
+            ArmSource::Scan(labels) => lookup_arm(graph, &labels, &empty_props, None)?,
+        });
+    }
+    union_dedup(per_arm.into_iter())
 }
 
 /// The union of the per-arm served answers, deduplicated by node id and

@@ -77,7 +77,7 @@ fn assert_corpus_fully_loaded(graph: &relate_executor::Graph, copied_files: usiz
          REFERENCES) or a dropped file breaks the count"
     );
     for id in ids {
-        let node = graph.node_at(id, u64::MAX).unwrap();
+        let node = graph.node_at(id, u64::MAX).unwrap().unwrap();
         string_property(&node, "name");
         string_property(&node, "status");
         string_property(&node, "area");

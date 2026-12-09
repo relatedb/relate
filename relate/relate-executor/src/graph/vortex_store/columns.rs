@@ -1,7 +1,6 @@
-//! The generic Vortex array plumbing the store's arms share: the one
+//! The generic Vortex array plumbing the row-group reads share: the one
 //! single-column projected read and the field/chunk decomposition of its
-//! result — ported from the lab seam with the store (ADR-0665). The
-//! sorted side-file's own machinery lives in `side.rs`.
+//! result.
 
 use relate_core::{Error, Result};
 
@@ -11,15 +10,16 @@ use vortex::array::ArrayRef;
 use vortex::file::VortexFile;
 use vortex::io::runtime::BlockingRuntime;
 
-/// The module's one single-column read: bind the projection, optimize it,
-/// scan the file for exactly that column (the lab store's `projected`,
-/// ported with the store). A failure is a typed storage error — the
-/// caller either propagates it or declines the read to the compact
-/// records; nothing here panics on the user read path.
-pub(super) fn projected<R: BlockingRuntime>(
+/// The module's one single-column read over an optional row range — the
+/// row-group table's per-group read (ADR-0734): `None` reads the whole
+/// column. A failure is a typed storage error — the caller either
+/// propagates it or declines the read; nothing here panics on the user
+/// read path.
+pub(super) fn projected_in<R: BlockingRuntime>(
     rt: &R,
     vfile: &VortexFile,
     name: &str,
+    rows: Option<std::ops::Range<u64>>,
 ) -> Result<ArrayRef> {
     use vortex::array::stream::ArrayStreamExt;
     use vortex::expr::{col, BoundExpression};
@@ -33,7 +33,10 @@ pub(super) fn projected<R: BlockingRuntime>(
     // spells (ported for this module's one single-column read).
     let arr = rt
         .block_on(async {
-            let b = vfile.scan()?.with_projection(projection.clone());
+            let mut b = vfile.scan()?.with_projection(projection.clone());
+            if let Some(range) = rows {
+                b = b.with_row_range(range);
+            }
             b.into_array_stream()?.read_all().await
         })
         .map_err(vortex_error)?;
@@ -44,6 +47,74 @@ pub(super) fn projected<R: BlockingRuntime>(
         )));
     }
     field_of(arr, name)
+}
+
+/// One row range read of the whole row: `root()` projects the id column
+/// beside every promoted column, so a whole-node read decodes its K cells in
+/// one scan instead of one per key (ADR-0734's whole-node item). Answers the
+/// named columns' arrays, in `names` order.
+pub(super) fn row_fields<R: BlockingRuntime>(
+    rt: &R,
+    vfile: &VortexFile,
+    rows: std::ops::Range<u64>,
+    names: &[&str],
+) -> Result<Vec<ArrayRef>> {
+    use vortex::array::stream::ArrayStreamExt;
+    use vortex::expr::{root, BoundExpression};
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(test)]
+    note_promoted_scan();
+    let projection: BoundExpression = root()
+        .bind(vfile.dtype())
+        .map_err(vortex_error)?
+        .optimize_recursive()
+        .map_err(vortex_error)?;
+    let arr = rt
+        .block_on(async {
+            vfile
+                .scan()?
+                .with_projection(projection)
+                .with_row_range(rows)
+                .into_array_stream()?
+                .read_all()
+                .await
+        })
+        .map_err(vortex_error)?;
+    let Some(view) = arr.as_opt::<Struct>() else {
+        return Err(Error::storage(
+            "a whole-row scan yielded no struct array — a broken read",
+        ));
+    };
+    names
+        .iter()
+        .map(|name| {
+            view.unmasked_field_by_name(*name)
+                .cloned()
+                .map_err(vortex_error)
+        })
+        .collect()
+}
+
+// The promoted-column scan tally: how many projected reads decoded promoted
+// cells (the whole-node read's one scan-per-part shape, never one per key).
+#[cfg(test)]
+thread_local! {
+    static PROMOTED_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Take (and clear) the promoted-column scan tally.
+#[cfg(test)]
+pub(in crate::graph::vortex_store) fn take_promoted_scans() -> u64 {
+    PROMOTED_SCANS.with(|scans| scans.replace(0))
+}
+
+/// Note one promoted-column scan — the row-group reads call this, never the
+/// id column's metadata decode.
+#[cfg(test)]
+pub(in crate::graph::vortex_store) fn note_promoted_scan() {
+    PROMOTED_SCANS.with(|scans| scans.set(scans.get() + 1));
 }
 
 /// The one field extraction: a struct array yields its named field (an

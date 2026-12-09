@@ -362,9 +362,9 @@ enum Refresh<'a> {
 
 impl Refresh<'_> {
     /// The policy applied to one value.
-    fn apply(&mut self, graph: &ExecGraph<'_>, value: Value) -> Value {
+    fn apply(&mut self, graph: &ExecGraph<'_>, value: Value) -> Result<Value> {
         match self {
-            Refresh::Identity => value,
+            Refresh::Identity => Ok(value),
             Refresh::Materialize(cache) => graph.materialize_cached(value, cache),
         }
     }
@@ -373,18 +373,19 @@ impl Refresh<'_> {
     /// The parked `__ord*` sort keys keep the values the group or sink
     /// produced — they are compared, not returned, so they are not inflation
     /// surface.
-    fn rows(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) {
+    fn rows(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) -> Result<()> {
         if matches!(self, Refresh::Identity) {
-            return;
+            return Ok(());
         }
         for row in rows {
             for (key, value) in row.iter_mut() {
                 if !graph.is_internal_key(key) {
                     let taken = std::mem::replace(value, Value::Null);
-                    *value = self.apply(graph, taken);
+                    *value = self.apply(graph, taken)?;
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -560,11 +561,11 @@ pub(super) fn project_classed(
 fn merge_rows(run: &mut ProjectionRun<'_>, input: ProjectionInput<'_>) -> Result<Landed> {
     match (input, run.class.shape) {
         (ProjectionInput::SinkProjected(mut rows), ProjectionShape::Plain) => {
-            run.refresh.rows(run.graph, &mut rows);
+            run.refresh.rows(run.graph, &mut rows)?;
             adopt_rows(run.graph, run.class, run.bounds, rows)
         }
         (ProjectionInput::SinkLanded(mut landed), ProjectionShape::Plain) => {
-            run.refresh.rows(run.graph, &mut landed.rows);
+            run.refresh.rows(run.graph, &mut landed.rows)?;
             Ok(landed)
         }
         (ProjectionInput::SinkProjected(_) | ProjectionInput::SinkLanded(_), _) => Err(
@@ -724,13 +725,13 @@ fn star_output_row(
     let mut n = Row::new();
     for (k, v) in &r {
         if !graph.is_internal_key(k) && star_keeps_binding(k, &class.star_excluded, keep) {
-            n.insert(k.clone(), refresh.apply(graph, v.clone()));
+            n.insert(k.clone(), refresh.apply(graph, v.clone())?);
         }
     }
     carry_position_keys(&r, &mut n);
     for (name, slot) in &class.value_items {
         let value = slot.eval(graph, &r, params)?;
-        n.insert(name.clone(), refresh.apply(graph, value));
+        n.insert(name.clone(), refresh.apply(graph, value)?);
     }
     drop(r);
     Ok(n)
@@ -754,7 +755,13 @@ fn aggregate_rows(run: &mut ProjectionRun<'_>, feed: RowFeed<'_>) -> Result<Vec<
                 .group_subclauses(run.scope.map(std::borrow::Cow::Borrowed)),
         )?,
     };
-    run.refresh.rows(run.graph, &mut agg);
+    run.refresh.rows(run.graph, &mut agg)?;
+    // The rows were charged inside aggregate_ex's emission loop, as each
+    // group row landed; the inflate refresh above materializes graph-cached
+    // payloads into row-owned copies whose delta rides uncharged (a bounded
+    // approximation: the subquery-scope materialization path, its payloads
+    // already counted once at their construction or borrowed from the
+    // store).
     Ok(agg)
 }
 
@@ -862,7 +869,7 @@ fn plain_output_row(
     let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.value_items.len());
     for (name, slot) in &class.value_items {
         let val = slot.eval(graph, &row, params)?;
-        projected.push((name.clone(), refresh.apply(graph, val)));
+        projected.push((name.clone(), refresh.apply(graph, val)?));
     }
     let mut row2 = Row::new();
     carry_position_keys(&row, &mut row2);
@@ -909,7 +916,9 @@ mod refresh_tests {
         let before = interned_schema_calls();
         let snapshot = rows.clone();
         let ptrs: Vec<_> = rows.iter().map(Row::schema_ptr).collect();
-        Refresh::Materialize(&mut cache).rows(&view, &mut rows);
+        Refresh::Materialize(&mut cache)
+            .rows(&view, &mut rows)
+            .unwrap();
         assert_eq!(interned_schema_calls() - before, 0);
         // `Row` equality compares schema names by value; the pointers pin
         // that no row swapped its shared schema for an equal copy.

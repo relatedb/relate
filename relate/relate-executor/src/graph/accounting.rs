@@ -74,6 +74,11 @@ impl Graph {
         // too; it carries the bytes each entry was charged, so the recount
         // and the incremental charge cannot drift.
         n = n.saturating_add(self.constraint_keys_structure_bytes());
+        // ADR-0734 point 9: an attached property-column tier's retained
+        // compressed chunks, bounded decode cache and delta are retained
+        // structure too — the recount oracle must include the charge they
+        // paid.
+        n = n.saturating_add(self.column_source_structure_bytes());
         n
     }
 
@@ -114,10 +119,11 @@ impl Graph {
     /// order — a caller holding a seed (the group admission walk) instead
     /// passes its own term to [`Graph::estimate_redo_delta_with_constraint_growth`].
     #[doc(hidden)]
-    pub fn estimate_redo_delta(&self, ops: &[RedoOp]) -> crate::memory::RedoDelta {
-        let growth = self.estimate_constraint_key_entry_growth(ops);
-        self.estimate_redo_delta_with_constraint_growth(ops, growth, self.dense_spans())
-            .0
+    pub fn estimate_redo_delta(&self, ops: &[RedoOp]) -> Result<crate::memory::RedoDelta> {
+        let growth = self.estimate_constraint_key_entry_growth(ops)?;
+        Ok(self
+            .estimate_redo_delta_with_constraint_growth(ops, growth, self.dense_spans())?
+            .0)
     }
 
     /// [`Graph::estimate_redo_delta`] with the constraint-key entry-growth
@@ -136,7 +142,7 @@ impl Graph {
         ops: &[RedoOp],
         constraint_growth: i64,
         spans: crate::memory::DenseSpans,
-    ) -> (crate::memory::RedoDelta, crate::memory::DenseSpans) {
+    ) -> Result<(crate::memory::RedoDelta, crate::memory::DenseSpans)> {
         let before = self.index_charge();
         let after = self.charge_after_ops(ops);
         let (
@@ -156,7 +162,7 @@ impl Graph {
             |s| crate::memory::chain_bytes(s, rel_version_stride()),
             spans,
             &after,
-        );
+        )?;
         let (adj, adj_spans) = self.estimate_adj_delta(ops, &spans);
         delta += adj.refusable + adj.spill;
         spill += adj.spill;
@@ -174,15 +180,33 @@ impl Graph {
         // or the delta the group admission walk already computed.
         delta += constraint_growth;
         if before.as_ref() != &after {
+            // ADR-0734 point 8: a restored row's promoted keys live only in
+            // the column source, so the index-charge re-pricing reads them
+            // through the store — the compact row alone would price a
+            // declared RANGE/TEXT/POINT index on a promoted key at zero. One
+            // walk visits each occupied slot once, so no id is looked up a
+            // second time.
+            let mut failure = None;
             self.nodes.for_each(|id, vers| {
+                if failure.is_some() {
+                    return;
+                }
                 for v in vers.iter() {
                     let n = v.live.to_node(id, &self.interner);
-                    delta += crate::memory::live_node_account(&n, &after) as i64
-                        - crate::memory::live_node_account(&n, &before) as i64;
+                    match self.merge_promoted_node(id, v.xmin, n) {
+                        Ok(n) => {
+                            delta += crate::memory::live_node_account(&n, &after) as i64
+                                - crate::memory::live_node_account(&n, &before) as i64;
+                        }
+                        Err(error) => failure = Some(error),
+                    }
                 }
             });
+            if let Some(error) = failure {
+                return Err(error);
+            }
         }
-        (
+        Ok((
             crate::memory::RedoDelta {
                 total: delta,
                 spill,
@@ -199,7 +223,7 @@ impl Graph {
                 sealed_out: adj_spans.sealed_out,
                 sealed_in: adj_spans.sealed_in,
             },
-        )
+        ))
     }
 
     fn estimate_intern_delta(&self, ops: &[RedoOp]) -> i64 {
@@ -272,7 +296,7 @@ impl Graph {
         crate::memory::IndexCharge::from_details(details.values())
     }
 
-    pub(super) fn charge(&self, delta: i64) {
+    pub(crate) fn charge(&self, delta: i64) {
         // One policy in three stated cases: nothing to apply (routine —
         // `charge(0)` is the no-constrained-tuple-moved call), a plain
         // growth, and a release that is the saturation itself
@@ -341,8 +365,10 @@ impl Graph {
         id: NodeId,
         before: Option<&Node>,
         before_shape: ChainShape,
-    ) {
-        let after = self.node(id);
+    ) -> Result<()> {
+        // The edit installed a written version, so this read never consults
+        // the column source — `?` is the type's honesty, not a live error.
+        let after = self.node(id)?;
         let after_shape = self.node_chain_shape(id);
         if after_shape != before_shape {
             let charge = self.index_charge();
@@ -356,5 +382,6 @@ impl Graph {
         } else {
             self.charge_node_swap(before, after.as_ref());
         }
+        Ok(())
     }
 }

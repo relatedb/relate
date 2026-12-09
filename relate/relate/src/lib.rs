@@ -38,6 +38,10 @@ mod tests;
 mod token_budget;
 mod token_changes;
 mod typed_value;
+// The `vortex-store` build's test and store-info seams (ADR-0734), one gated
+// module so the facade's own file carries no per-method feature gate.
+#[cfg(feature = "vortex-store")]
+mod vortex_seams;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -382,16 +386,20 @@ pub struct OpenOptions {
     /// aggregate). Default `false`; never auto-detected. A policy, not a
     /// database limit.
     pub safe_mode: bool,
-    /// The experimental Vortex columnar property store (ADR-0665, the
-    /// gate is ADR-0703): `true` attaches the store at this open — point
-    /// reads and the equality/aggregate lookups route to it, writes
-    /// publish through its delta overlay, answers unchanged. `false`
-    /// (the default) keeps the compact records FOR THIS OPEN — the
-    /// `RELATE_PREVIEW=vortex-store` row outranks it: with the row set,
-    /// every open in the process attaches, whatever this field says.
-    /// Served only by a build carrying the `vortex-store` cargo feature —
-    /// the opt-in on any other build fails the open closed naming the
-    /// feature, never silently ignored.
+    /// The experimental Vortex row-group property store (ADR-0665,
+    /// ADR-0734; the gate is ADR-0703): `true` opts in at this open — a
+    /// parquet-wide restore loads each node part's promoted columns into
+    /// the store's row-group chunks and leaves those keys out of the
+    /// compact records (the residual tagged-JSON keys stay compact), and
+    /// writes publish through a delta the next checkpoint's seal folds
+    /// back. Answers, the Cypher dialect and the checkpoint format are
+    /// unchanged, and a store with no parquet-wide checkpoint attaches no
+    /// tier. `false` (the default) keeps every property in the compact
+    /// records FOR THIS OPEN — the `RELATE_PREVIEW=vortex-store` row
+    /// outranks it: with the row set, every open in the process opts in,
+    /// whatever this field says. Served only by a build carrying the
+    /// `vortex-store` cargo feature — the opt-in on any other build fails
+    /// the open closed naming the feature, never silently ignored.
     pub vortex_store: bool,
     /// The typed preview-feature opt-in (ADR-0719): an already-resolved
     /// set — each surface parses its own spelling once, at its own
@@ -622,18 +630,13 @@ impl Database {
         &self.inner.graph
     }
 
-    /// ADR-0703: whether this open attached the experimental Vortex
-    /// property store — the opt-in resolved at open (the typed field or
-    /// the `vortex-store` preview row), served only by a feature build.
-    /// The CLI's store-info note is the reader; doc-hidden like the seam
-    /// it asks.
+    /// ADR-0703: whether an experimental Vortex store is attached to this
+    /// graph — ADR-0734's row-group column source (the one store tier a
+    /// parquet-wide restore attaches). The CLI's store-info note and the
+    /// serve banner are the readers; doc-hidden like the seam it asks.
     #[doc(hidden)]
     pub fn vortex_store_attached(&self) -> bool {
-        // The executor's predicate is compiled unconditionally (the
-        // attach cell exists in every build) and answers false wherever
-        // nothing attached — no second feature-gated path for one
-        // boolean.
-        self.inner.graph.has_attached_prop_store()
+        self.inner.graph.has_column_source()
     }
 
     /// Checkpoint when this handle can write. A read-only or follow handle

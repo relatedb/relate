@@ -306,7 +306,8 @@ mod tests {
             .clauses
             .last()
             .expect("the statement ends in its RETURN");
-        sinkable_projection(&ExecGraph::read(&g), ret).expect("the RETURN clause is sinkable")
+        let view = ExecGraph::read(&g);
+        sinkable_projection(&view, ret).expect("the RETURN clause is sinkable")
     }
 
     /// A row binding `n` to a map with the given properties.

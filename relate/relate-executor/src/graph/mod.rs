@@ -33,8 +33,12 @@ pub(crate) enum EntityId {
 }
 
 mod access;
+mod write_errors;
 #[allow(unused_imports)]
 pub(crate) use access::{NodeScanRange, DEFAULT_SCAN_CHUNK};
+pub(crate) use write_errors::{
+    alloc_exhaustible_id, delete_connected_node_error, missing_rel_endpoint_error,
+};
 mod accounting;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod build_counter;
@@ -81,8 +85,7 @@ mod label_probe;
 mod pair_postings;
 mod pin;
 mod prop_read;
-mod prop_store;
-pub use prop_store::{PropFold, PropStore, PublishedRow};
+pub(crate) use prop_read::{MemoCharge, PointMemo, ZoneGroup};
 mod query_stats;
 #[cfg(feature = "vortex-store")]
 mod vortex_store;
@@ -92,8 +95,21 @@ use pin::PIN_ACQUIRE_RETRIES;
 #[cfg(test)]
 use pin::PIN_CLAIMING;
 use pin::{PIN_FREE, PIN_SLOTS};
-#[cfg(feature = "vortex-store")]
-pub use vortex_store::{attach_vortex_store, VortexStore};
+// The loader's row-group size, overridden by a dependent crate's tests
+// (`test-hooks`) that need many small groups.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use vortex_store::with_column_group_rows;
+// The seal's fault injection, used by a dependent crate's crash-consistency
+// tests (`test-hooks`).
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use vortex_store::with_seal_fault_after;
+// The column decode's fault injection, used by a dependent crate's hard-error
+// tests (`test-hooks`).
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use vortex_store::with_column_decode_fault;
 mod rebuild;
 mod redo_preflight;
 mod rel_postings;
@@ -196,70 +212,6 @@ impl Graph {
 pub(crate) use theater::{apply_show_overlay, DatabasesCatalog, ShowSchema};
 pub use theater::{CheckpointTheater, DatabaseEntry, SchemaSnapshot};
 
-/// An exhaustible `i64` id counter shared by the committed graph counters and
-/// the overlay scratch counters. Both allocate the current value and advance;
-/// both must fail rather than wrap once `i64::MAX` is reached. The two atomic
-/// widths exist because the overlay seeds its counters from the graph's.
-pub(crate) trait ExhaustibleIdCounter {
-    fn try_alloc_id(&self) -> Option<i64>;
-}
-
-impl ExhaustibleIdCounter for AtomicI64 {
-    fn try_alloc_id(&self) -> Option<i64> {
-        // `try_update` is `fetch_update`'s name since Rust 1.95 (the old
-        // name is deprecated in 1.99). It retries a lost race itself and
-        // returns `Err` only for the closure's `None` — the counter at
-        // its ceiling — so `.ok()` is "not allocated".
-        self.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-            if (0..i64::MAX).contains(&id) {
-                Some(id + 1)
-            } else {
-                None
-            }
-        })
-        .ok()
-    }
-}
-
-impl ExhaustibleIdCounter for AtomicU64 {
-    fn try_alloc_id(&self) -> Option<i64> {
-        self.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-            (id < i64::MAX as u64).then_some(id + 1)
-        })
-        .ok()
-        .map(|id| id as i64)
-    }
-}
-
-/// The `DeleteConnectedNode` execution error, shared by every node-delete
-/// path so the message never drifts between them. The class token leads the
-/// payload: live Neo4j 2026.10.1 reports the
-/// `ConstraintVerificationFailed` class (G1001), and the bindings recover
-/// it through the one nested-class scan of still-stringly payloads. The
-/// token composes from the typed class vocabulary, so its spelling cannot
-/// drift from the scan's.
-pub(crate) fn delete_connected_node_error() -> relate_core::Error {
-    relate_core::Error::execution(format!(
-        "{}: DeleteConnectedNode: Cannot delete node with relationships unless DETACH",
-        relate_error::NestedErrorClass::ConstraintVerificationFailed.as_str(),
-    ))
-}
-
-/// The one typed reply for a relationship whose endpoint is not a live node:
-/// the create path's semantic error, shared by the overlay's create, the
-/// primitive's endpoint validation, and the redo preflight.
-pub(crate) fn missing_rel_endpoint_error() -> relate_core::Error {
-    relate_core::Error::semantic("cannot create relationship on missing node")
-}
-
-/// Allocate the next exhaustible id from `counter`, mapping exhaustion to the
-/// caller's `<what> ID exhausted` error.
-pub(crate) fn alloc_exhaustible_id(counter: &impl ExhaustibleIdCounter, what: &str) -> Result<i64> {
-    counter
-        .try_alloc_id()
-        .ok_or_else(|| relate_core::Error::execution(format!("{what} ID exhausted")))
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Procedure {
     pub name: String,
@@ -343,11 +295,17 @@ pub struct Graph {
     /// [`Graph::configure_load_csv`], [`Graph::configure_preview`] and
     /// [`Graph::share_services_from`].
     services: Arc<StoreServices>,
-    /// The attached experimental property store's whole state (ADR-0665):
-    /// the shared cell, the publication feed's pending rows, and their
-    /// write-lifecycle hooks — the bundle lives beside its contract in
-    /// [`prop_store`](super::prop_store).
-    attached_store: prop_store::AttachedStore,
+    /// The attached property-column tier (ADR-0734 point 3): one engine-owned
+    /// seam, whether the Vortex row-group source or a test backend. Its
+    /// retained bytes are charged to the memory counter and counted by
+    /// `structure_bytes`.
+    columns: std::sync::OnceLock<Arc<dyn prop_read::PropertyColumns>>,
+    /// The rows a write window marked for the attached tier's publication
+    /// feed (ADR-0734 point 6) — taken and handed to the tier at the commit's
+    /// publication close, cleared on abort. Beside the checkpoint's own dirty
+    /// sets, not part of them: the checkpoint's take-and-clear must never
+    /// starve the feed.
+    feed_pending: Mutex<HashSet<NodeId>>,
     next_node_id: AtomicI64,
     next_rel_id: AtomicI64,
     /// Last published commit (ADR-0012 / ADR-0013). Stored after apply (ADR-0018).
@@ -460,7 +418,8 @@ impl Default for Graph {
         Self {
             namespace: Namespace::Neo4j,
             services: Arc::new(StoreServices::default()),
-            attached_store: Default::default(),
+            columns: std::sync::OnceLock::new(),
+            feed_pending: Mutex::new(HashSet::new()),
             next_node_id: AtomicI64::new(0),
             next_rel_id: AtomicI64::new(0),
             published_ts: AtomicU64::new(0),
@@ -621,11 +580,19 @@ impl Graph {
 
     fn mark_node_dirty(&self, id: NodeId) {
         self.dirty_nodes.lock().unwrap().insert(id);
-        // The attached store's publication feed (ADR-0665 versioning
-        // step 1): the same choke point the checkpoint dirty set reads.
-        // One acquire load when nothing is attached — the default path
-        // never pays the second mutex for a set nobody drains.
-        self.attached_store.mark_dirty(id);
+        // The attached tier's publication feed (ADR-0734 point 6): the same
+        // choke point the checkpoint dirty set reads. One load when no tier
+        // is attached — the default path never pays the second mutex for a
+        // set nobody drains.
+        if self.publication_feed_armed() {
+            self.feed_pending.lock().unwrap().insert(id);
+        }
+    }
+
+    /// Whether an attached tier consumes the publication feed — the restored
+    /// column source's serving gate.
+    fn publication_feed_armed(&self) -> bool {
+        self.columns.get().is_some()
     }
 
     fn mark_rel_dirty(&self, id: RelId) {
@@ -693,22 +660,21 @@ impl Graph {
         std::mem::take(&mut *self.pending_redo.lock().unwrap())
     }
 
-    /// The write window's one close: publish `commit_ts`, feed the
-    /// attached store the rows this commit changed, then the shared
-    /// window end — a graph that took a write is live, whatever shape its
-    /// version chains hold.
+    /// The write window's one close: feed the attached tiers the rows this
+    /// commit changed, publish `commit_ts`, then the shared window end — a
+    /// graph that took a write is live, whatever shape its version chains
+    /// hold.
     fn end_write(&self, commit_ts: u64) {
-        // ADR-0665's feed ordering: the store's delta holds the
-        // publication's rows BEFORE a reader can resolve ts = commit_ts.
-        // Storing published_ts first opened a window where a reader
-        // resolved the new ts and the store — whose delta was still
-        // empty — answered point reads from its pre-commit columns
-        // beside the compact records' committed rows: a torn row. The
-        // feed's materialization reads the write window's own rows at
-        // the passed ts, never published_ts, so this order is the one
-        // both halves agree on; a reader at an older ts ignores the
-        // newer delta version, exactly as before.
-        self.publish_to_prop_store(commit_ts);
+        // ADR-0665's feed ordering: the attached tiers hold the
+        // publication BEFORE a reader can resolve ts = commit_ts. Storing
+        // published_ts first opened a window where a reader resolved the
+        // new ts and the store — whose delta was still empty — answered
+        // point reads from its pre-commit columns beside the compact
+        // records' committed rows: a torn row. The feed reads the write
+        // window's own rows at the passed ts, never published_ts, so this
+        // order is the one both halves agree on; a reader at an older ts
+        // ignores the newer delta version, exactly as before.
+        self.publish_commit(commit_ts);
         self.set_commit_ts(commit_ts);
         self.close_window();
         self.close_restoring();
@@ -728,26 +694,41 @@ impl Graph {
         self.end_write(self.write_ts.load(Ordering::Acquire));
     }
 
-    pub fn abort_write(&self) {
+    pub fn abort_write(&self) -> Result<()> {
         let ts = self.write_ts.load(Ordering::Acquire);
         self.nodes.retain(|_, vers| vers.abort(ts));
         self.rels.retain(|_, vers| vers.abort(ts));
-        // An aborted write never reaches the attached store's feed.
-        self.attached_store.clear();
+        // An aborted write never reaches the attached tier's feed.
+        self.feed_pending.lock().unwrap().clear();
         self.rebuild_adj();
-        self.rebuild_indexes();
+        // A rebuild can fail (a promoted-key decode on a restored row), but
+        // the abort's window must still close and the epoch advance: the
+        // captured error travels back after the window is shut, never leaves
+        // the graph stuck in a write.
+        let rebuilt = self.rebuild_indexes();
         self.write_epoch.fetch_add(1, Ordering::Release);
         self.close_window();
+        rebuilt
     }
 
     pub fn reset_stats(&self) {
         *self.stats.lock().unwrap() = QueryStats::default();
     }
 
-    pub fn node_at(&self, id: NodeId, ts: u64) -> Option<Node> {
-        self.nodes
-            .get(&id)
-            .and_then(|vers| visible_version(&vers, ts).map(|v| v.live.to_node(id, &self.interner)))
+    pub fn node_at(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
+        let Some(vers) = self.nodes.get(&id) else {
+            return Ok(None);
+        };
+        let Some(ver) = visible_version(&vers, ts) else {
+            return Ok(None);
+        };
+        let node = ver.live.to_node(id, &self.interner);
+        // ADR-0734 points 7-8: a restored version's materialized row merges
+        // the promoted keys the loader left to the column source with the
+        // residual compact record, so `to_node` / export / the checkpoint
+        // writer see the full row. A decode failure is a typed storage error
+        // — after the drop no compact record answers the key.
+        Ok(Some(self.merge_promoted_node(id, ver.xmin, node)?))
     }
 
     /// Label-only view of a node — no property-map materialization (ADR-0033).
@@ -807,10 +788,11 @@ impl Graph {
             .and_then(|vers| visible_version(&vers, ts).map(|v| v.live.stub(id)))
     }
 
-    pub fn node_prop_at(&self, id: NodeId, ts: u64, key: &str) -> Option<Value> {
-        self.interner
-            .get_id(key)
-            .and_then(|kid| self.node_prop_id_at(id, ts, kid))
+    pub fn node_prop_at(&self, id: NodeId, ts: u64, key: &str) -> Result<Option<Value>> {
+        let Some(kid) = self.interner.get_id(key) else {
+            return Ok(None);
+        };
+        self.node_prop_id_at(id, ts, kid)
     }
 
     pub fn rel_prop_at(&self, id: RelId, ts: u64, key: &str) -> Option<Value> {
@@ -819,13 +801,17 @@ impl Graph {
         })
     }
 
-    pub fn node_prop_keys_at(&self, id: NodeId, ts: u64) -> Vec<String> {
-        self.nodes
-            .get(&id)
-            .and_then(|vers| {
-                visible_version(&vers, ts).map(|v| v.live.props.keys_as_strings(&self.interner))
-            })
-            .unwrap_or_default()
+    pub fn node_prop_keys_at(&self, id: NodeId, ts: u64) -> Result<Vec<String>> {
+        let Some(vers) = self.nodes.get(&id) else {
+            return Ok(Vec::new());
+        };
+        let Some(ver) = visible_version(&vers, ts) else {
+            return Ok(Vec::new());
+        };
+        // ADR-0734 points 7-8: a restored row's key set includes every
+        // promoted key the column source holds. A decode failure is a typed
+        // storage error — after the drop no compact record answers the key.
+        self.push_promoted_keys(id, ver.xmin, ver.live.props.keys_as_strings(&self.interner))
     }
 
     pub fn rel_prop_keys_at(&self, id: RelId, ts: u64) -> Vec<String> {
@@ -843,7 +829,7 @@ impl Graph {
             .is_some_and(|vers| visible_version(&vers, ts).is_some())
     }
 
-    pub fn node(&self, id: NodeId) -> Option<Node> {
+    pub fn node(&self, id: NodeId) -> Result<Option<Node>> {
         self.node_at(id, self.read_ts())
     }
 

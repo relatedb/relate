@@ -150,9 +150,9 @@ fn served(
     labels: &[String],
     label_seekable: bool,
     cap: Option<usize>,
-) -> Option<ServedIds> {
+) -> Result<Option<ServedIds>> {
     if !seek.servable(graph, labels, label_seekable) {
-        return None;
+        return Ok(None);
     }
     seek.serve(graph, labels, cap)
 }
@@ -179,8 +179,13 @@ fn index_leaf(var: &SmallName, expr: &Expr, ctx: &OrCtx<'_>) -> IndexArm {
     let Some(seek) = leaf_seek(var, expr, ctx.graph, ctx.row, ctx.params) else {
         return IndexArm::Decline;
     };
-    served(&seek, ctx.graph, ctx.labels, ctx.label_seekable, None)
-        .map_or(IndexArm::Unserved, IndexArm::Served)
+    // A candidate serve that cannot read its column declines the index
+    // arm: the scan fallback reads the same values and surfaces the typed
+    // storage error (`served`'s `Err`).
+    match served(&seek, ctx.graph, ctx.labels, ctx.label_seekable, None) {
+        Ok(served) => served.map_or(IndexArm::Unserved, IndexArm::Served),
+        Err(_) => IndexArm::Unserved,
+    }
 }
 
 /// Every residual conjunct that is a seek on `v`, cheapest rank first —
@@ -305,7 +310,12 @@ impl Prepared<'_> {
         if self.union_step(seek).is_some() {
             return None;
         }
-        served(seek, graph, &self.labels, self.label_seekable, cap)
+        // A serve that cannot read its column declines to the scan, whose
+        // own value read surfaces the typed storage error.
+        let Ok(served) = served(seek, graph, &self.labels, self.label_seekable, cap) else {
+            return None;
+        };
+        served
     }
 
     /// The point-only walk ([`point_arm`]'s one question): the first seek
@@ -911,7 +921,7 @@ fn scan_stream(
         LabelScanShape::Conjunction => {
             // Same render-once bridge as the seek loop above.
             let labels = pattern_labels(np);
-            if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {
+            if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap)? {
                 return Ok(CandidateStream::Ids(ids));
             }
             // The lookup's one decline is the both-empty shape (no labels, no
@@ -960,11 +970,11 @@ fn scan_disjunction_arms(
     cap: Option<usize>,
 ) -> Result<Option<Vec<NodeId>>> {
     if !props.is_empty() {
-        return union_dedup(
-            arms.arms()
-                .map(|arm| lookup_arm(graph, &arm_labels(arm), props, cap)),
-        )
-        .map(Some);
+        let per_arm: Result<Vec<Vec<NodeId>>> = arms
+            .arms()
+            .map(|arm| lookup_arm(graph, &arm_labels(arm), props, cap))
+            .collect();
+        return union_dedup(per_arm?.into_iter()).map(Some);
     }
     // No equalities to key on: the fold's And-with-arms shape scans
     // its conjunction base (the pre-fold label scan), the `Or` arms
@@ -972,7 +982,7 @@ fn scan_disjunction_arms(
     // the lookup's one decline (the both-empty shape) cannot fire.
     if !arms.base().is_empty() {
         let labels = arm_labels(arms.base().iter().copied());
-        return Ok(Some(lookup_arm(graph, &labels, props, cap)));
+        return Ok(Some(lookup_arm(graph, &labels, props, cap)?));
     }
     Ok(None)
 }

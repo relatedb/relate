@@ -174,10 +174,13 @@ impl ExecGraph<'_> {
     /// the write-time uniqueness check judges the entity once, after the
     /// last of them, never an intermediate tuple between two of them. A
     /// group nested in an open group of the same entity joins it.
-    pub(crate) fn with_grouped_writes(&self, entity: EntityId, writes: impl FnOnce()) {
+    pub(crate) fn with_grouped_writes(
+        &self,
+        entity: EntityId,
+        writes: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if self.scratch_mut().open_group_of(entity).is_some() {
-            writes();
-            return;
+            return writes();
         }
         let outer = self
             .scratch_mut()
@@ -187,12 +190,13 @@ impl ExecGraph<'_> {
                 entity,
                 pending: false,
             });
-        writes();
+        let result = writes();
         let group = std::mem::replace(&mut self.scratch_mut().statement.grouped_writes, outer)
             .expect("the group this call opened is still open");
         if group.pending {
-            self.check_unique_at_write(UniqueWrite::Whole(entity));
+            self.check_unique_at_write(UniqueWrite::Whole(entity))?;
         }
+        result
     }
 
     /// The write-time uniqueness check (ADR-0765): after `write` landed, the
@@ -201,24 +205,37 @@ impl ExecGraph<'_> {
     /// violation of the statement is recorded and raised by
     /// [`Self::check_unique_writes`]; the record is never cleared by a later
     /// write, so a later clause cannot repair it.
-    pub(super) fn check_unique_at_write(&self, write: UniqueWrite<'_>) {
+    pub(super) fn check_unique_at_write(&self, write: UniqueWrite<'_>) -> Result<()> {
         if self.scratch_mut().statement.unique_violation.is_some() {
-            return;
+            return Ok(());
         }
         let specs = self.unique_specs();
         let id = raw_id(write.entity());
-        let violated = specs.iter().find(|def| {
+        let mut violated = None;
+        for def in specs.iter() {
             let key = UniqueKey::of(def);
-            write.reaches(key)
-                && self.unique_values(key, id).is_some_and(|values| {
-                    self.unique_candidates(key, id, &values)
-                        .into_iter()
-                        .any(|y| self.holds_unique_tuple(key, y, &values))
-                })
-        });
-        if let Some(def) = violated {
-            self.scratch_mut().statement.unique_violation = Some(def.name.clone());
+            if !write.reaches(key) {
+                continue;
+            }
+            let Some(values) = self.unique_values(key, id)? else {
+                continue;
+            };
+            let mut holds = false;
+            for y in self.unique_candidates(key, id, &values)? {
+                if self.holds_unique_tuple(key, y, &values)? {
+                    holds = true;
+                    break;
+                }
+            }
+            if holds {
+                violated = Some(def.name.clone());
+                break;
+            }
         }
+        if let Some(name) = violated {
+            self.scratch_mut().statement.unique_violation = Some(name);
+        }
+        Ok(())
     }
 
     /// The write boundary's uniqueness step (ADR-0765): a write of this
@@ -261,29 +278,43 @@ impl ExecGraph<'_> {
     /// The complete constrained tuple of live entity `id` under `key`:
     /// `None` when it does not carry the label or type, is not live, or
     /// lacks a constrained property.
-    fn unique_values(&self, key: UniqueKey<'_>, id: i64) -> Option<Vec<Value>> {
-        type Prop<'g> = fn(&ExecGraph<'g>, i64, &str) -> Option<Value>;
-        let (carries, prop): (bool, Prop<'_>) = match key.entity {
-            EntityKind::Node => (
-                self.node_has_label(id, key.label) == Some(true),
-                Self::node_prop,
-            ),
-            EntityKind::Relationship => (
-                self.rel_type(id).is_some_and(|t| t == key.label),
-                Self::rel_prop,
-            ),
+    fn unique_values(&self, key: UniqueKey<'_>, id: i64) -> Result<Option<Vec<Value>>> {
+        let carries = match key.entity {
+            EntityKind::Node => self.node_has_label(id, key.label) == Some(true),
+            EntityKind::Relationship => self.rel_type(id).is_some_and(|t| t == key.label),
         };
         if !carries {
-            return None;
+            return Ok(None);
         }
-        key.properties.iter().map(|p| prop(self, id, p)).collect()
+        let values = match key.entity {
+            EntityKind::Node => key
+                .properties
+                .iter()
+                .map(|p| self.node_prop(id, p))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .collect(),
+            EntityKind::Relationship => key
+                .properties
+                .iter()
+                .map(|p| self.rel_prop(id, p))
+                .collect(),
+        };
+        Ok(values)
     }
 
     /// Whether entity `y` holds `values` under `key`: it carries the label
     /// or type and its complete tuple equals `values` ([`tuples_equal`]).
-    pub(crate) fn holds_unique_tuple(&self, key: UniqueKey<'_>, y: i64, values: &[Value]) -> bool {
-        self.unique_values(key, y)
-            .is_some_and(|candidate| tuples_equal(values, &candidate))
+    pub(crate) fn holds_unique_tuple(
+        &self,
+        key: UniqueKey<'_>,
+        y: i64,
+        values: &[Value],
+    ) -> Result<bool> {
+        let Some(candidate) = self.unique_values(key, y)? else {
+            return Ok(false);
+        };
+        Ok(tuples_equal(values, &candidate))
     }
 
     /// The candidate partners of `x`'s tuple `values` under `key`, `x`
@@ -296,28 +327,30 @@ impl ExecGraph<'_> {
         key: UniqueKey<'_>,
         x: i64,
         values: &[Value],
-    ) -> Vec<i64> {
+    ) -> Result<Vec<i64>> {
         let properties = key.properties;
         debug_assert_eq!(
             values.len(),
             properties.len(),
             "a probed tuple holds one value per constrained property"
         );
-        type Bucket<'g, T> = fn(&ExecGraph<'g>, &str, &str, &Value) -> T;
+        type Bucket<'g, T> = fn(&ExecGraph<'g>, &str, &str, &Value) -> Result<T>;
         let (bucket_len, bucket): (Bucket<'_, usize>, Bucket<'_, Vec<i64>>) = match key.entity {
             EntityKind::Node => (Self::equality_bucket_len, Self::equality_candidates),
             EntityKind::Relationship => {
                 (Self::rel_equality_bucket_len, Self::rel_equality_candidates)
             }
         };
-        let Some(i) = select_probe_property(properties.len(), |i| {
-            bucket_len(self, key.label, &properties[i], &values[i])
-        }) else {
-            return Vec::new();
+        let mut lens = Vec::with_capacity(properties.len());
+        for i in 0..properties.len() {
+            lens.push(bucket_len(self, key.label, &properties[i], &values[i])?);
+        }
+        let Some(i) = select_probe_property(properties.len(), |i| lens[i]) else {
+            return Ok(Vec::new());
         };
-        let mut candidates = bucket(self, key.label, &properties[i], &values[i]);
+        let mut candidates = bucket(self, key.label, &properties[i], &values[i])?;
         candidates.retain(|&y| y != x);
-        candidates
+        Ok(candidates)
     }
 }
 

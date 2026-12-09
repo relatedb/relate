@@ -58,7 +58,8 @@ fn drop_index_retires_the_pairs_companion_slot() {
     // A write after the drop neither re-creates the slot nor grows its dirty
     // map.
     g.begin_write().unwrap();
-    g.set_property_node(id, "embedding", Value::Float(0.0));
+    g.set_property_node(id, "embedding", Value::Float(0.0))
+        .unwrap();
     g.commit_write();
     assert!(g.indexes.caches.vector_companions.is_empty());
 }

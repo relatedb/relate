@@ -38,17 +38,7 @@ pub use codec::cut::{CheckpointCut, Rewrite};
 pub use codec::markdown::MarkdownBodyProperties;
 pub use codec::markdown::{recorded_body_properties, recorded_label_keys};
 pub use codec::open_config::CodecOpenConfig;
-pub use codec::vortex::shard_object_name;
-/// The Vortex shard codec's install hook (ADR-0665), compiled only behind
-/// the `vortex-store` feature (ADR-0703).
-#[cfg(feature = "vortex-store")]
-#[doc(hidden)]
-pub use codec::vortex_shard::install as install_vortex_shard_codec;
 pub use codec::SnapshotCodecKind;
-/// The shard-codec install hook the experiment crate calls (ADR-0665),
-/// with the encode/decode types its signature names.
-#[doc(hidden)]
-pub use codec::{install_shard_codec, ShardDecode, ShardEncode};
 #[cfg(not(target_arch = "wasm32"))]
 pub use info::{store_info, store_info_uri, StoreInfo, StoreLayout, StoreSnapshot};
 pub use manifest::Manifest;
@@ -110,6 +100,9 @@ pub struct StoreTarget {
     /// The resolved codec-specific open-time configuration
     /// ([`CodecOpenConfig`]), spent by the matching codec only.
     pub(crate) codec_config: Option<CodecOpenConfig>,
+    /// ADR-0734 point 2: whether the Parquet loader hands a restored part's
+    /// promoted columns to the engine's column-batch hook (the store tier).
+    pub(crate) column_import: bool,
 }
 
 /// Message prefix of the [`Error::Storage`] an exclusive destination create
@@ -389,6 +382,7 @@ pub(crate) fn on_vfs(vfs: Arc<dyn Vfs>, codec: SnapshotCodecKind) -> StoreTarget
         wal_native: None,
         codec,
         codec_config: None,
+        column_import: false,
     }
 }
 
@@ -433,6 +427,7 @@ pub(crate) fn on_vfs_with_empty_memory_wal(
         wal_native: None,
         codec,
         codec_config: None,
+        column_import: false,
     })
 }
 
@@ -472,6 +467,13 @@ impl std::fmt::Debug for StoreTarget {
 }
 
 impl StoreTarget {
+    /// ADR-0734 point 2: ask the Parquet loader for the column-batch import,
+    /// so a store-on restore fills the row-group tables from the shards and
+    /// leaves the promoted keys to the column source.
+    pub fn set_column_import(&mut self, on: bool) {
+        self.column_import = on;
+    }
+
     /// Snapshot and WAL on one caller-supplied [`Vfs`] (ADR-0145).
     ///
     /// The WAL prefix is `wal`. There is no native directory, so follow and

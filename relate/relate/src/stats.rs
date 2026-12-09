@@ -364,7 +364,10 @@ mod tests {
         assert!(stats.key_stats(&city, &country).is_none(), "unbuilt");
         assert!(stats.equality_estimate(&city, &country, &value).is_none());
 
-        assert_eq!(graph.build_pending_key_stats(usize::MAX, || true), 1);
+        assert_eq!(
+            graph.build_pending_key_stats(usize::MAX, || true).unwrap(),
+            1
+        );
 
         let built = stats.key_stats(&city, &country).expect("built");
         assert_eq!(built.count, 60);

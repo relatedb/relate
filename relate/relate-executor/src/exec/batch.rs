@@ -38,7 +38,7 @@
 //! kinds the min/max over the non-null values — and the filter consults
 //! it before walking a conjunct's rows. The metadata is DERIVED from the
 //! batch's contents, never estimated: a skip decision must be a provable
-//! implication of the predicate and the min/max ([`zone_proves_no_match`]
+//! implication of the predicate and the min/max ([`compare_bounds`]
 //! states each rule), because a wrong zone map is a correctness bug, not
 //! a missed optimization. The skip IS the correct result — a conjunct
 //! that provably holds for no value makes the survivor set empty — and
@@ -62,8 +62,6 @@
 //! other behavior — rows kept, rows dropped, nulls, error timing against
 //! an empty survivor set — is the per-row path's, by construction.
 
-use std::cmp::Ordering;
-
 use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{
     is_pred_op, var_prop_named, BinaryOp, Expr, MatchMode, NodePattern, PathPattern, UnaryOp,
@@ -71,6 +69,7 @@ use relate_ir::{
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::zone::{compare_bounds, Bounds};
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval};
@@ -174,7 +173,7 @@ pub(crate) fn try_scan_filter_batch(
         graph.cancel_tick()?;
         #[cfg(test)]
         batch_scanned(batch.len());
-        let chunk = scan_chunk(graph, &plan, &batch);
+        let chunk = scan_chunk(graph, &plan, &batch)?;
         let survivors = filter_chunk(ctx, seed, &plan, &chunk, &batch)?;
         let kept = chunk.retain_rows(&survivors);
         let bound = kept.select_columns(&[VAR_SLOT]);
@@ -364,31 +363,44 @@ fn compile_pred(
 }
 
 /// The scan operator: one chunk over a batch of admitted candidates —
-/// the node binding at [`VAR_SLOT`], one scratch column per key, each
-/// read through the store's canonical property accessor (the same
-/// `node_prop` read the per-row `eval` of `<var>.<key>` makes).
-fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Chunk {
+/// the node binding at [`VAR_SLOT`], one scratch column per key. Each
+/// scratch column is built from an attached row-group column source's
+/// decoded groups with the zone from their file statistics when one
+/// answers the whole batch (ADR-0734 point 3), else read per node through
+/// the store's canonical property accessor (the same `node_prop` read the
+/// per-row `eval` of `<var>.<key>` makes). A source decode failure is the
+/// typed storage error it is, never a per-node default.
+fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Result<Chunk> {
     let mut binding: Vec<Value> = Vec::with_capacity(batch.len());
-    let mut scratch: Vec<Vec<Value>> = plan
-        .keys
-        .iter()
-        .map(|_| Vec::with_capacity(batch.len()))
-        .collect();
     for &id in batch {
         binding.push(crate::pattern_walk::bind_node_stub(graph, id));
-        for (key, column) in plan.keys.iter().zip(&mut scratch) {
-            column.push(graph.node_prop_resolved(id, key).unwrap_or(Value::Null));
-        }
     }
     let mut names: Vec<String> = Vec::with_capacity(1 + plan.keys.len());
     names.push(plan.var.clone());
-    names.extend(plan.keys.iter().map(|(name, _)| name.to_string()));
     let mut columns: Vec<Column> = Vec::with_capacity(names.len());
     columns.push(Column::from_values(&binding));
-    for column in &scratch {
-        columns.push(Column::from_values(column));
+    for key in &plan.keys {
+        names.push(key.0.to_string());
+        columns.push(scan_column(graph, key, batch)?);
     }
-    Chunk::from_columns(&names, columns)
+    Ok(Chunk::from_columns(&names, columns))
+}
+
+/// One scratch column's construction: the attached tier's decoded groups
+/// when it answers the whole batch, else the per-node property reads. A
+/// write overlay shadows the base tier — the scratch's uncommitted values
+/// are the only answer then, exactly as [`ExecGraph::node_prop_batch`]
+/// decides it (ADR-0734 point 6), and the read enters through the statement
+/// view so no operator can bypass it.
+fn scan_column(graph: &ExecGraph<'_>, key: &NamedToken, batch: &[NodeId]) -> Result<Column> {
+    if let Some(column) = graph.node_scan_column(key, batch)? {
+        return Ok(column);
+    }
+    let mut values: Vec<Value> = Vec::with_capacity(batch.len());
+    for &id in batch {
+        values.push(graph.node_prop_resolved(id, key)?.unwrap_or(Value::Null));
+    }
+    Ok(Column::from_values(&values))
 }
 
 /// The filter operator: the chunk's surviving rows, as a selection
@@ -439,51 +451,34 @@ fn filter_chunk(
 
 /// The zone skip's one decision (LABS-645): whether `op` against `bound`
 /// provably cannot hold for any non-null value of a column whose zone is
-/// `zone`. Every answer is an implication of the engine's own comparison
-/// semantics — the zone's bounds are `Value`s of the column's kind, so
-/// [`binary`] and [`Value::compare`] decide over them exactly as the row
-/// loop decides over the column's values, and a typed column's single
-/// kind makes comparability uniform across its slots:
-///
-/// - the ordering operators are monotone over the totally ordered kind,
-///   so `<`/`<=` hold for some value iff they hold at the minimum,
-///   `>`/`>=` at the maximum; an incomparable pair (cross-kind) is null
-///   for every slot uniformly, and a null comparison drops;
-/// - `=` holds for some value iff the bound lies within the bounds — the
-///   kind is totally ordered, so a bound outside them equals no value,
-///   and cross-kind equality is false, so it holds for no value either;
-/// - `<>` holds for no value only when both bounds fail it, which pins
-///   every value between them to the bound.
-///
-/// `Ok(false)` for the ops the zone cannot speak to (`IN`, the string
-/// predicates, `=~`) and for every column without bounds (the fallback,
-/// a NaN-bearing Float buffer, no non-null value) — no facts, no skip,
-/// never an estimate.
-fn zone_proves_no_match(op: BinaryOp, zone: &ColumnZone, bound: &Value) -> Result<bool> {
+/// `zone` — the shared zone-bound comparison ([`compare_bounds`]) says no
+/// pair of the zone's bounds makes `op` true, so no slot of the column can
+/// (the zone is a proof over the column's values). The zone's exactness rides
+/// along, so a statistics zone's bounds are never read as values. `false` for
+/// the ops the zone cannot speak to (`IN`, the string predicates, `=~`) and
+/// for every column without bounds (the fallback, a NaN-bearing Float buffer,
+/// no non-null value) — no facts, no skip, never an estimate.
+pub(crate) fn zone_proves_no_match(op: BinaryOp, zone: &ColumnZone, bound: &Value) -> bool {
     let Some((min, max)) = zone.min_max() else {
-        return Ok(false);
+        return false;
     };
-    // The zone bounds are the constant-time ordering and equality
-    // comparisons only — `=~` (and every string predicate) takes the
-    // `_ => false` arm above before a bound is evaluated, so no poll is
-    // needed here: nothing this fn can run costs more than a compare.
-    Ok(match op {
-        BinaryOp::Lt | BinaryOp::Lte => {
-            binary_pure(None, op, min.clone(), bound.clone())?.truthy() != Some(true)
-        }
-        BinaryOp::Gt | BinaryOp::Gte => {
-            binary_pure(None, op, max.clone(), bound.clone())?.truthy() != Some(true)
-        }
-        BinaryOp::Eq => {
-            !(min.compare(bound).is_some_and(|o| o != Ordering::Greater)
-                && max.compare(bound).is_some_and(|o| o != Ordering::Less))
-        }
-        BinaryOp::Neq => {
-            binary_pure(None, op, min.clone(), bound.clone())?.truthy() != Some(true)
-                && binary_pure(None, op, max.clone(), bound.clone())?.truthy() != Some(true)
+    match op {
+        BinaryOp::Eq
+        | BinaryOp::Neq
+        | BinaryOp::Lt
+        | BinaryOp::Gt
+        | BinaryOp::Lte
+        | BinaryOp::Gte => {
+            let bounds = Bounds {
+                lo: min,
+                hi: max,
+                exact: zone.bounds_exact(),
+            };
+            let (may_true, _, _) = compare_bounds(bounds, Bounds::single(bound), op);
+            !may_true
         }
         _ => false,
-    })
+    }
 }
 
 /// One `Cmp` conjunct's pass over the survivor set (LABS-645: the zone
@@ -497,7 +492,7 @@ fn apply_cmp(
     bound: &Value,
     survivors: Vec<usize>,
 ) -> Result<Vec<usize>> {
-    if zone_proves_no_match(op, column.zone(), bound)? {
+    if zone_proves_no_match(op, column.zone(), bound) {
         // The skip IS the correct result: the conjunct holds for no
         // non-null value in the column, so the survivor set is empty and
         // this conjunct's row walk for the chunk never runs.
