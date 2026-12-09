@@ -21,7 +21,8 @@ fn err(pattern: &str) -> ClassEscape {
 
 #[test]
 fn only_a_rewritten_pattern_allocates() {
-    assert!(matches!(source("a.c"), Cow::Borrowed(_)));
+    assert!(matches!(source("abc"), Cow::Borrowed(_)));
+    assert!(matches!(source("(?s)a.c"), Cow::Borrowed(_)));
     assert!(matches!(source(r"\\w"), Cow::Borrowed(_)));
     assert!(matches!(source(""), Cow::Borrowed(_)));
     assert!(matches!(source(r"(?=a)a"), Cow::Borrowed(_)));
@@ -29,6 +30,7 @@ fn only_a_rewritten_pattern_allocates() {
     assert!(matches!(source(r"\w"), Cow::Owned(_)));
     assert!(matches!(source("[[:alpha:]]"), Cow::Owned(_)));
     assert!(matches!(source(r"\R"), Cow::Owned(_)));
+    assert!(matches!(source("a.c"), Cow::Owned(_)));
     // An empty quote still rewrote: the borrowed pattern would
     // hand the engines the `\Q` they reject.
     assert!(matches!(source(r"\Q\E"), Cow::Owned(_)));
@@ -129,7 +131,7 @@ fn a_quoted_span_becomes_escaped_literals() {
     // Text after the closing `\E` is ordinary pattern again: the `.`
     // outside the quote keeps its metacharacter meaning.
     assert_eq!(source(r"\Qab\Ec"), r"abc");
-    assert_eq!(source(r"\Qa\E.c"), r"a.c");
+    assert_eq!(source(r"\Qa\E.c"), format!("a{JAVA_DOT}c"));
     // A nested `\Q` and a `\R` are span text, not a second opening
     // or a linebreak: only the `\E` pair closes the quote.
     assert_eq!(source(r"\Qa\Qb\E"), r"a\\Qb");
@@ -297,4 +299,78 @@ fn a_group_open_inside_a_class_is_a_member_not_syntax() {
     // rejects it before any engine sees the pattern.
     assert_eq!(err(r"[\1]x"), ClassEscape::Backref);
     assert_eq!(err(r"[\k<n>]x"), ClassEscape::NamedBackref);
+}
+
+#[test]
+fn a_bare_dot_excludes_javas_line_terminators() {
+    assert_eq!(source("a.c"), format!("a{JAVA_DOT}c"));
+    assert_eq!(source(".*"), format!("{JAVA_DOT}*"));
+    // An escaped dot, a dot in a class and a dot in a quote are
+    // literals, never the wildcard.
+    assert_eq!(source(r"a\.c"), r"a\.c");
+    assert_eq!(source("[.]"), "[.]");
+    assert_eq!(source("[a[.]]"), "[a[.]]");
+    assert_eq!(source(r"\Q.\E"), r"\.");
+    // The rewrite is a class, so a quantifier after it and an
+    // alternation around it read the same.
+    assert_eq!(source("a|.+"), format!("a|{JAVA_DOT}+"));
+}
+
+#[test]
+fn dot_all_keeps_the_bare_dot() {
+    assert_eq!(source("(?s)a.c"), "(?s)a.c");
+    assert_eq!(source("(?is)a.c"), "(?is)a.c");
+    assert_eq!(source("(?s-i)a.c"), "(?s-i)a.c");
+    // `(?-s)` turns it back off for the rest of the group.
+    assert_eq!(source("(?s).(?-s)."), format!("(?s).(?-s){JAVA_DOT}"));
+    assert_eq!(source("(?i-s)."), format!("(?i-s){JAVA_DOT}"));
+    // A flag that is not `s` leaves the dot alone.
+    assert_eq!(source("(?i)."), format!("(?i){JAVA_DOT}"));
+}
+
+#[test]
+fn a_group_scopes_the_dot_all_flag() {
+    // A scoped flag group covers its own body only.
+    assert_eq!(source("(?s:.)."), format!("(?s:.){JAVA_DOT}"));
+    assert_eq!(source("(?s)(?-s:.)."), format!("(?s)(?-s:{JAVA_DOT})."));
+    // A bare flag setting inside a group ends at the group's `)`.
+    assert_eq!(source("((?s).)."), format!("((?s).){JAVA_DOT}"));
+    assert_eq!(source("(?:(?s).)."), format!("(?:(?s).){JAVA_DOT}"));
+    assert_eq!(source("(?<n>(?s).)."), format!("(?<n>(?s).){JAVA_DOT}"));
+    // Nested groups restore one level at a time.
+    assert_eq!(
+        source("(?s:(?-s:.).)."),
+        format!("(?s:(?-s:{JAVA_DOT}).){JAVA_DOT}")
+    );
+    // A bare flag setting at the top reaches into later groups.
+    assert_eq!(source("(?s)(a.)"), "(?s)(a.)");
+    // A lookaround's body inherits and restores like any group.
+    assert_eq!(source("(?s)(?=.)."), "(?s)(?=.).");
+    assert_eq!(source("(?=(?s).)."), format!("(?=(?s).){JAVA_DOT}"));
+    // A parenthesis in a class or a quote opens no group.
+    assert_eq!(source("[(](?s)."), "[(](?s).");
+    assert_eq!(source(r"\Q(\E(?s)."), r"\((?s).");
+    assert_eq!(source(r"\((?s).\)."), r"\((?s).\).");
+}
+
+#[test]
+fn the_dot_rewrite_matches_on_both_engines() {
+    use crate::eval::regex_cache::regex_is_match;
+    for terminator in ["\r", "\u{85}", "\u{2028}", "\u{2029}", "\n"] {
+        let subject = format!("a{terminator}b");
+        for pattern in ["a.b", "(?=a)a.b", "(?-s:a.b)", "(?s:a).b"] {
+            assert!(
+                !regex_is_match(&subject, pattern).unwrap(),
+                "{pattern:?} on {subject:?}"
+            );
+        }
+        for pattern in ["(?s)a.b", "(?s)(?=a)a.b", "(?s:a.b)", "(?s)(a)\\1?.b"] {
+            assert!(
+                regex_is_match(&subject, pattern).unwrap(),
+                "{pattern:?} on {subject:?}"
+            );
+        }
+    }
+    assert!(regex_is_match("a\u{b}b", "a.b").unwrap());
+    assert!(regex_is_match("a\u{c}b", "a.b").unwrap());
 }

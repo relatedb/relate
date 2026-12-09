@@ -9,7 +9,8 @@
 //!
 //! One walk reads a pattern twice over (ADR-0763): it rewrites the
 //! constructs the engines below lack — `\R` becomes Java's own
-//! linebreak alternation, a `\Q…\E` span becomes escaped literals,
+//! linebreak alternation, a bare `.` excludes Java's line terminators,
+//! a `\Q…\E` span becomes escaped literals,
 //! both spelled so an inline `(?x)` cannot strip them and an inline
 //! `(?i)` still reaches the span's letters — and, in the same pass, it
 //! classifies the constructs no automata engine can compile:
@@ -47,6 +48,11 @@ const ASCII_CLASSES: [(char, &str); 6] = [
 /// own spelling of the construct, which is why `\R\R` still matches
 /// `"\r\n"` (the first `\R` takes just the `\r`, the second the `\n`).
 const LINEBREAK: &str = r"(?:\r\n|[\n\x0B\f\r\x{85}\x{2028}\x{2029}])";
+
+/// Java's `.` outside dot-all mode: any character but its line
+/// terminators — `\n`, `\r`, NEL and the two Unicode separators —
+/// where the engines' bare dot excludes only `\n`.
+const JAVA_DOT: &str = r"[^\n\r\x{85}\x{2028}\x{2029}]";
 
 /// The punctuation that is syntax inside a character class, so a
 /// quoted span sitting in one is escaped as exactly these members: the
@@ -142,7 +148,8 @@ pub(super) enum Engine {
 #[derive(Debug)]
 pub(super) struct Dialect<'a> {
     /// The rewritten source: each class escape in Java's ASCII
-    /// spelling, `[:` escaped, `\R` and `\Q…\E` translated.
+    /// spelling, `[:` escaped, `\R` and `\Q…\E` translated, a bare
+    /// `.` outside dot-all as [`JAVA_DOT`].
     pub(super) source: Cow<'a, str>,
     /// The engine the pattern's constructs need.
     pub(super) engine: Engine,
@@ -171,6 +178,10 @@ fn ascii_class(escaped: char) -> Option<&'static str> {
 ///   the colon stops the engines reading a POSIX class and leaves
 ///   exactly that set;
 /// * `\R` outside a character class becomes [`LINEBREAK`];
+/// * a `.` outside a character class, where the inline `s` flag is
+///   off, becomes [`JAVA_DOT`] — the flag tracked through `(?s)`,
+///   `(?-s)` and the scoped `(?s:…)` / `(?-s:…)`, each group restoring
+///   the enclosing state at its `)`;
 /// * a `\Q` starts literal quoting up to the closing `\E` or the end
 ///   of the pattern (Java quotes an unterminated `\Q` to the end; a
 ///   nested `\Q` is span text, not a second opening), the span
@@ -179,7 +190,7 @@ fn ascii_class(escaped: char) -> Option<&'static str> {
 /// The classification rides the same walk, so the pattern is lexed
 /// once: outside classes and quotes, a lookaround group (`(?=`,
 /// `(?!`, `(?<=`, `(?<!)`) or a backreference (`\1`.., `\k`) routes to
-/// [`Engine::Backtrack`]. Everything else is copied verbatim — `.`,
+/// [`Engine::Backtrack`]. Everything else is copied verbatim —
 /// negated classes, `\p{…}`, non-ASCII literals, inline flags, named
 /// groups — and stays on [`Engine::Automata`].
 pub(super) fn java_defaults(pattern: &str) -> Result<Dialect<'_>, ClassEscape> {
@@ -199,6 +210,9 @@ pub(super) fn java_defaults(pattern: &str) -> Result<Dialect<'_>, ClassEscape> {
     // The engine the walk's classification settles on — sticky, one
     // such construct routes the whole pattern.
     let mut engine = Engine::Automata;
+    // Whether the inline `s` flag is on where the walk stands, and the
+    // state each open group's `)` restores.
+    let mut dot_all = DotAllScope::default();
     let mut cursor = pattern.char_indices().peekable();
     while let Some((at, c)) = cursor.next() {
         // The context this character sits in, derived once per
@@ -277,24 +291,27 @@ pub(super) fn java_defaults(pattern: &str) -> Result<Dialect<'_>, ClassEscape> {
             {
                 Some(Cow::Borrowed(r"\:"))
             }
-            // A lookaround group outside classes routes to the
-            // backtracking engine; inline flags and named groups
-            // (`(?i)`, `(?<n>`, `(?P<n>`) stay on the automata engine.
-            // Past the `?`: the four lookaround spellings are `=`,
-            // `!`, `<=` and `<!`.
-            '(' if context == SpanContext::TopLevel
-                && cursor.peek().is_some_and(|&(_, next)| next == '?') =>
-            {
-                let mut ahead = cursor.clone();
-                ahead.next();
-                match ahead.next() {
-                    Some((_, '=' | '!')) => engine = Engine::Backtrack,
-                    Some((_, '<')) if matches!(ahead.next(), Some((_, '=' | '!'))) => {
-                        engine = Engine::Backtrack;
-                    }
-                    _ => {}
+            // A group open outside classes: a lookaround routes to the
+            // backtracking engine, and the dot-all scope takes the
+            // group. A bare flag setting opens no group, so it is read
+            // through its own `)`.
+            '(' if context == SpanContext::TopLevel => {
+                let open = group_open(cursor.clone());
+                if matches!(open, GroupOpen::Lookaround) {
+                    engine = Engine::Backtrack;
                 }
+                if matches!(open, GroupOpen::SetFlags { .. }) {
+                    cursor.by_ref().find(|&(_, c)| c == ')');
+                }
+                dot_all.enter(open);
                 None
+            }
+            ')' if context == SpanContext::TopLevel => {
+                dot_all.leave();
+                None
+            }
+            '.' if context == SpanContext::TopLevel && !dot_all.on() => {
+                Some(Cow::Borrowed(JAVA_DOT))
             }
             // Class brackets nest in Java; the depth decides the
             // class-sensitive escapes above.
@@ -326,6 +343,91 @@ pub(super) fn java_defaults(pattern: &str) -> Result<Dialect<'_>, ClassEscape> {
         Cow::Borrowed(pattern)
     };
     Ok(Dialect { source, engine })
+}
+
+/// What a `(` outside a character class opens.
+enum GroupOpen {
+    /// `(?=`, `(?!`, `(?<=` or `(?<!`.
+    Lookaround,
+    /// `(?flags)`: sets the flags for the rest of the enclosing group.
+    /// `dot_all` is the `s` flag's new value, `None` when it is left
+    /// alone.
+    SetFlags { dot_all: Option<bool> },
+    /// `(?flags:…)`, the flagless `(?:…)` included: sets the flags for
+    /// its own body only.
+    ScopedFlags { dot_all: Option<bool> },
+    /// A capturing or named group.
+    Plain,
+}
+
+/// The inline `s` flag where the walk stands, and the state each open
+/// group's `)` restores: every group but a bare flag setting opens a
+/// scope, so flags set in its body end with it, as in Java.
+#[derive(Default)]
+struct DotAllScope {
+    current: bool,
+    open: Vec<bool>,
+}
+
+impl DotAllScope {
+    fn on(&self) -> bool {
+        self.current
+    }
+
+    fn enter(&mut self, group: GroupOpen) {
+        let set = match group {
+            GroupOpen::SetFlags { dot_all } => dot_all,
+            GroupOpen::ScopedFlags { dot_all } => {
+                self.open.push(self.current);
+                dot_all
+            }
+            GroupOpen::Lookaround | GroupOpen::Plain => {
+                self.open.push(self.current);
+                None
+            }
+        };
+        self.current = set.unwrap_or(self.current);
+    }
+
+    /// An unbalanced `)` is left to the engines' own rejection.
+    fn leave(&mut self) {
+        if let Some(restored) = self.open.pop() {
+            self.current = restored;
+        }
+    }
+}
+
+/// Reads the group a `(` opens from a copy of the cursor standing just
+/// past it, without consuming anything: the walk still copies the
+/// group's text verbatim.
+fn group_open(mut ahead: std::iter::Peekable<std::str::CharIndices<'_>>) -> GroupOpen {
+    if !matches!(ahead.next(), Some((_, '?'))) {
+        return GroupOpen::Plain;
+    }
+    match ahead.peek() {
+        Some((_, '=' | '!')) => return GroupOpen::Lookaround,
+        Some((_, '<')) => {
+            ahead.next();
+            return match ahead.next() {
+                Some((_, '=' | '!')) => GroupOpen::Lookaround,
+                _ => GroupOpen::Plain,
+            };
+        }
+        _ => {}
+    }
+    let mut dot_all = None;
+    let mut negated = false;
+    for (_, c) in ahead {
+        match c {
+            '-' => negated = true,
+            's' => dot_all = Some(!negated),
+            ')' => return GroupOpen::SetFlags { dot_all },
+            ':' => return GroupOpen::ScopedFlags { dot_all },
+            c if c.is_ascii_alphabetic() => {}
+            _ => return GroupOpen::Plain,
+        }
+    }
+    GroupOpen::Plain
 }
 
 /// The literal spelling of one `\Q…\E` span, taken from the cursor
