@@ -1,4 +1,7 @@
-# REL8-3023 verification of #1516 on the post-#1523 base.
-965386e923d42a14fb76aca7df1caddeca2e08fd  # pre-#1386 baseline (parent of GQL VALUE definitions)
-d6fad33cf48e924021460de62bf40e072f7ac7c9  # main just before #1516
-b6c52663c3b1eb7b651f36dcdac16e630030e98e  # #1516 merged
+# REL8-3023: why #1516 recovers nothing on the post-#1523 base.
+965386e923d42a14fb76aca7df1caddeca2e08fd  # pre-#1386 baseline
+c5a8570f6a30f31d3b7c82c6fbadbdc6a3f3ea47  # #1386 GQL VALUE definitions
+e68503b8517a8210e3489eaad72ad7592a66df8e  # old base the fix was measured on
+9fc2ea5416f57a3786e401b0025ddef948d1afdc  # fix on the old base (pre-#1523)
+0e8518d0369c77fb5be90e05c91e1e7a71a581be  # #1523 parent
+c21b72f6765a2103f614b95410e62b07bc8ebb58  # #1523 scope unification
