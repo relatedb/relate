@@ -2,7 +2,8 @@
 //! (ADR-0555 §3, ADR-0660): the ordered top-k window of a following
 //! `ORDER BY … LIMIT`, the pass-through page of a following named
 //! `DISTINCT` (first-seen gate, page, then the trailing plain `WHERE` on the
-//! answered page), or the count-only sink of a provably empty page. One type
+//! answered page), or the count-only sink of a provably empty page or a
+//! `FINISH`-discarded run. One type
 //! over the projection's one landing container policy — the container owns
 //! the selection, the seen-set keying, the page and the charge; the sink
 //! supplies the sink projection and the charge for a rung's finished
@@ -128,14 +129,15 @@ impl RowFold for BoundedSink<'_> {
     }
 }
 
-/// The count-only sink for a provably empty page (`LIMIT 0`): the answer
-/// needs no rows, so it counts what it is offered and stores nothing — no
-/// container, no projection, no keying.
-pub(crate) struct EmptySink {
+/// The count-only sink for an answer that needs no rows — a provably empty
+/// page (`LIMIT 0`) or a run whose rows a `FINISH` discards: it counts
+/// what it is offered and stores nothing — no container, no projection,
+/// no keying.
+pub(crate) struct CountingSink {
     offered: Cell<u64>,
 }
 
-impl EmptySink {
+impl CountingSink {
     fn new() -> Self {
         Self {
             offered: Cell::new(0),
@@ -155,7 +157,7 @@ impl EmptySink {
     }
 }
 
-impl RowFold for EmptySink {
+impl RowFold for CountingSink {
     fn offer(&self, _: &ExecGraph<'_>, _: Row) -> Result<()> {
         self.offered.set(self.offered.get() + 1);
         Ok(())
@@ -170,32 +172,39 @@ impl RowFold for EmptySink {
 }
 
 /// The bounded sink the admission chose: a container fold, or the count-only
-/// sink of a provably empty page.
+/// sink of an answer that needs no rows.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Sink<'a> {
     Bounded(BoundedSink<'a>),
-    Empty(EmptySink),
+    Counting(CountingSink),
 }
 
 impl<'a> Sink<'a> {
+    /// The count-only sink: a provably empty page, or a run whose rows a
+    /// `FINISH` discards. Every row is still produced (so its errors raise)
+    /// and none is retained.
+    pub(crate) fn count_only() -> Self {
+        Sink::Counting(CountingSink::new())
+    }
+
     pub(crate) fn as_fold(&self) -> &dyn RowFold {
         match self {
             Sink::Bounded(sink) => sink,
-            Sink::Empty(sink) => sink,
+            Sink::Counting(sink) => sink,
         }
     }
 
     pub(crate) fn finish(self) -> Landing<'a> {
         match self {
             Sink::Bounded(sink) => sink.finish(),
-            Sink::Empty(sink) => sink.finish(),
+            Sink::Counting(sink) => sink.finish(),
         }
     }
 
     pub(crate) fn retained_bytes(&self) -> u64 {
         match self {
             Sink::Bounded(sink) => sink.retained_bytes(),
-            Sink::Empty(_) => 0,
+            Sink::Counting(_) => 0,
         }
     }
 }
@@ -248,7 +257,7 @@ pub(crate) fn open_sink<'a>(
     // A provably empty page needs no rows: the count-only sink, so no input
     // row is projected or keyed for an answer known to be empty.
     if bounds.answers_nothing() {
-        return Ok(Some(Sink::Empty(EmptySink::new())));
+        return Ok(Some(Sink::count_only()));
     }
     // The page here is the named-`DISTINCT` form alone: the plain page's rows
     // are the projection path's.

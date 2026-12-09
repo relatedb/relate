@@ -97,6 +97,7 @@ mod dynamic_operand_validation;
 mod equality_postings_serve_labs1731;
 mod existence_constraint_commit_deferred;
 mod explain_profile;
+mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;
 mod foreach_create_shadow;
 mod foreach_set_collected;

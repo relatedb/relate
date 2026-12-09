@@ -8,28 +8,11 @@ use crate::common;
 
 use std::collections::BTreeMap;
 
-use relate::{Connection, Value};
+use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::scalar_one;
+use common::rows::{assert_omitted, scalar_one};
 use common::values::{empty_map, map, string};
-
-/// Run `statement` and assert the result is empty: no rows, no columns.
-fn assert_omitted(conn: &mut Connection, statement: &str, params: BTreeMap<String, Value>) {
-    let result = conn
-        .query_with_params(statement, params)
-        .unwrap_or_else(|error| panic!("`{statement}` failed: {error}"));
-    assert!(
-        result.rows.is_empty(),
-        "`{statement}`: expected zero rows, got {:?}",
-        result.rows
-    );
-    assert!(
-        result.header.columns.is_empty(),
-        "`{statement}`: expected zero columns, got {:?}",
-        result.header.columns
-    );
-}
 
 #[test]
 fn schema_ddl_returns_zero_rows_and_zero_columns() {

@@ -30,7 +30,9 @@
 //! vector; that vector is charged per row into one retaining container
 //! (ADR-0463), exactly as the clause's own output vector was, so memory
 //! scales with what the last stage emits, never with what an earlier stage
-//! produced.
+//! produced. A `FINISH` after the run (or right after the head) keeps
+//! nothing: the rows land in the count-only sink, still produced so their
+//! errors raise.
 //!
 //! Semantics are the held path's. Row order: batches are consecutive
 //! slices of the upstream output and every stage emits per input row in
@@ -361,6 +363,7 @@ fn stage_run<'a>(
     let mut popped = false;
     while matches!(run.last(), Some(Transform::With { .. }))
         && !streams_into_projection(clauses.get(run.len()))
+        && !matches!(clauses.get(run.len()), Some(Clause::Finish))
     {
         run.pop();
         popped = true;
@@ -431,6 +434,7 @@ pub(crate) fn open_match_chain<'a>(
     let after = clauses.get(1 + stages);
     let after_idx = base_idx + 1 + stages;
     let terminal = match after {
+        Some(Clause::Finish) => Next::Sink(Box::new(Sink::count_only())),
         Some(next) => {
             // The barrier's fold classifies under the run's advanced
             // scope — the WITH boundaries the chain consumed are already
@@ -798,6 +802,9 @@ pub(crate) fn open_match_consumer<'a>(
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;
+    if matches!(clauses.get(1), Some(Clause::Finish)) {
+        return Ok(Some(MatchConsumer::Sink(Sink::count_only())));
+    }
     if let Some(next) = clauses.get(1) {
         if let Some(fold) =
             open_match_fold(graph, Some(next), slots.slot(base_idx + 1), params, scope)?

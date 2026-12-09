@@ -373,6 +373,26 @@ pub fn run_with_params(
         .unwrap_or_else(|e| panic!("query failed: {e}\n{query}"))
 }
 
+/// Run `statement` and assert the omitted result shape: no rows, no
+/// columns — what DDL and a `FINISH`-ended query answer.
+pub fn assert_omitted(
+    connection: &mut relate::Connection,
+    statement: &str,
+    params: BTreeMap<String, relate::Value>,
+) {
+    let result = run_with_params(connection, statement, params);
+    assert!(
+        result.rows.is_empty(),
+        "`{statement}`: expected zero rows, got {:?}",
+        result.rows
+    );
+    assert!(
+        result.header.columns.is_empty(),
+        "`{statement}`: expected zero columns, got {:?}",
+        result.header.columns
+    );
+}
+
 /// The rows of `query`, which must succeed.
 pub fn rows(connection: &mut relate::Connection, query: &str) -> Vec<Vec<relate::Value>> {
     run(connection, query).rows
