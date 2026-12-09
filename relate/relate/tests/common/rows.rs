@@ -14,6 +14,19 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
     result.err().expect("expected an error").to_string()
 }
 
+/// Assert that `query` is rejected with an error whose rendering contains
+/// `needle`, over a caller-owned connection. The error is returned, so a
+/// caller asserting a further facet (its class) reads the same run.
+pub fn assert_rejected(conn: &mut relate::Connection, query: &str, needle: &str) -> relate::Error {
+    let error = refused_literal(conn, query);
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains(needle),
+        "{query}\n  expected {needle:?}, got: {rendered}"
+    );
+    error
+}
+
 /// Assert that `query` fails closed with the authored preview-gate error for
 /// `feature` (ADR-0371) — the one closed-side assertion every gated-feature
 /// test binary shares, over a caller-owned connection: the expected text

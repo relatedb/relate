@@ -222,6 +222,10 @@ fn set_on_a_present_entity_still_evaluates_the_right_hand_side() {
     for (query, expected) in [
         ("MATCH (n:Person) SET n.age = 1/0", "/ by zero"),
         ("MATCH (n:Person) SET n += null", "+= requires a map"),
+        (
+            "MATCH (n:Person) SET n = null",
+            "SET all properties requires a map",
+        ),
     ] {
         let g = named();
         rejects(&g, query, expected);

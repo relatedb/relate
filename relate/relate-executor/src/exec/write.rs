@@ -360,9 +360,8 @@ fn current_properties(graph: &ExecGraph<'_>, value: &Value) -> Option<BTreeMap<S
 
 /// The two SET map forms: `=` replaces every property, `+=` merges. The
 /// form owns everything the arms differ by — the entry null policy
-/// ([`NullPolicy`]), what a null *source* coerces to, and the expected-map
-/// error text — one table ([`SetMapForm::rules`]), so the three can never
-/// disagree.
+/// ([`NullPolicy`]) and the expected-map error text — one table
+/// ([`SetMapForm::rules`]), so the two can never disagree.
 #[derive(Clone, Copy)]
 enum SetMapForm {
     Replace,
@@ -370,7 +369,7 @@ enum SetMapForm {
 }
 
 /// What one [`SetMapForm`] decides, read from the one table
-/// ([`SetMapForm::rules`]): the source/entry null semantics
+/// ([`SetMapForm::rules`]): the entry null semantics
 /// [`set_map_source`] applies, and the two facts [`resolve_map_write`]
 /// needs once the map is admitted — the target's expected-shape error and
 /// which [`ResolvedWrite`] variant the form resolves to (stellar F-5-2:
@@ -381,14 +380,13 @@ struct SetMapRules {
     /// `+=` keeps it — it records the key's removal (`merge_properties_*`
     /// runs it through the set verb).
     nulls: NullPolicy,
-    /// Whether a null *source* coerces to the empty map: `SET n = null`
-    /// clears; `+=` fails a null source like every other non-map source.
-    null_source_clears: bool,
     /// The expected-map error text of the form.
     expected_map_error: &'static str,
     /// The form's target-shape error, raised when the target expression
     /// is not a node or relationship.
     target_error: &'static str,
+    /// The [`ResolvedWrite`] variant the form resolves an admitted map to.
+    resolved: fn(EntityId, BTreeMap<String, Value>) -> ResolvedWrite,
 }
 
 impl SetMapForm {
@@ -397,24 +395,16 @@ impl SetMapForm {
         match self {
             SetMapForm::Replace => SetMapRules {
                 nulls: NullPolicy::Drop,
-                null_source_clears: true,
                 expected_map_error: "SET all properties requires a map",
                 target_error: "SET map target must be a node or relationship",
+                resolved: ResolvedWrite::ReplaceAllProps,
             },
             SetMapForm::Merge => SetMapRules {
                 nulls: NullPolicy::Keep,
-                null_source_clears: false,
                 expected_map_error: "+= requires a map",
                 target_error: "+= target must be a node or relationship",
+                resolved: ResolvedWrite::MergeMap,
             },
-        }
-    }
-
-    /// The [`ResolvedWrite`] variant this form resolves an admitted map to.
-    fn resolved(self, entity: EntityId, map: BTreeMap<String, Value>) -> ResolvedWrite {
-        match self {
-            SetMapForm::Replace => ResolvedWrite::ReplaceAllProps(entity, map),
-            SetMapForm::Merge => ResolvedWrite::MergeMap(entity, map),
         }
     }
 }
@@ -424,10 +414,10 @@ impl SetMapForm {
 /// input, an entity-shaped value re-reads its current properties as the
 /// map (the openCypher TCK's `ON MATCH SET r = a` copy scenarios pin this;
 /// live Neo4j 2026 rejects it, so the engine keeps the TCK floor), and
-/// anything else fails with the form's expected-map error. The
-/// [`SetMapForm`] owns the whole null semantics — the source half via
-/// [`SetMapRules::null_source_clears`], the entry half via the [`NullPolicy`]
-/// [`admit_props`] applies — so `=` and `+=` differ by exactly the form.
+/// anything else — a null source included, for both forms — fails with
+/// the form's expected-map error. The [`SetMapForm`] owns the entry null
+/// semantics via the [`NullPolicy`] [`admit_props`] applies, so `=` and
+/// `+=` differ by exactly the form.
 fn set_map_source(
     graph: &ExecGraph<'_>,
     v: Value,
@@ -439,8 +429,6 @@ fn set_map_source(
         // By value: a uniquely-owned map Arc unwraps into the raw map
         // (zero-copy) instead of deep-cloning through a borrowed Value.
         Value::Map(m) => BTreeMap::from(Arc::unwrap_or_clone(m)),
-        Value::Null if rules.null_source_clears => BTreeMap::new(),
-        Value::Null => return Err(not_a_map()),
         v => current_properties(graph, &v).ok_or_else(not_a_map)?,
     };
     admit_props(raw, rules.nulls)
@@ -451,7 +439,7 @@ fn set_map_source(
 /// before the map expression runs — the whole-RHS skip every SET arm
 /// shares, REL8-2596), evaluate the source, admit it through the form's
 /// rules ([`set_map_source`]), and pair them through
-/// [`SetMapForm::resolved`] — the one body [`resolve_sets`]'s
+/// [`SetMapRules::resolved`] — the one body [`resolve_sets`]'s
 /// `ReplaceAll`/`MergeMap` arms both drove by hand (stellar F-5-2). A null
 /// target yields `None`, same as every other write target.
 fn resolve_map_write(
@@ -462,11 +450,12 @@ fn resolve_map_write(
     value: &Expr,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<ResolvedWrite>> {
+    let rules = form.rules();
     let Some(entity) = resolve_entity(
         graph,
         row,
         target,
-        form.rules().target_error,
+        rules.target_error,
         TargetReject::classify(target),
         params,
     )?
@@ -475,7 +464,7 @@ fn resolve_map_write(
     };
     let val = eval(graph, row, value, params)?;
     let map = set_map_source(graph, val, form)?;
-    Ok(Some(form.resolved(entity, map)))
+    Ok(Some((rules.resolved)(entity, map)))
 }
 
 /// Resolve one `SET n.k = v` / `SET n[expr] = v` property item — the
@@ -527,8 +516,8 @@ pub(crate) fn resolve_sets(
             SetItem::ReplaceAll { target, value } => {
                 // `SET n = <map>` (the front minted the variant where the
                 // parser keeps the fact): a map replaces every property,
-                // null clears them, any other entity-shaped value re-reads
-                // its current properties as the replacement map.
+                // an entity-shaped value re-reads its current properties
+                // as the replacement map, null is rejected.
                 resolved.extend(resolve_map_write(
                     graph,
                     row,

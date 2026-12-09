@@ -216,9 +216,9 @@ fn list_item_kind(v: &Value) -> Option<ListItemKind> {
 
 /// How the one property-map admission walk ([`admit_props`]) treats a null
 /// entry — the entry half of the policy only (null itself is storable and
-/// transparent, [`check_property_value`]). What a null *source* means and
-/// which error text a non-map earns belong to the reader, not here
-/// (`SetMapForm` in the write module; the pattern evaluator).
+/// transparent, [`check_property_value`]). Which error text a non-map
+/// source earns belongs to the reader, not here (`SetMapForm` in the
+/// write module; the pattern evaluator).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NullPolicy {
     /// Drop the entry: a null is not stored. The policy of the

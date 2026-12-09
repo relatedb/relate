@@ -10,16 +10,8 @@
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{err_text, run, scalar_one};
+use common::rows::{assert_rejected, err_text, run, scalar_one};
 use relate::Value;
-
-fn assert_rejected(conn: &mut relate::Connection, query: &str, needle: &str) {
-    let rendered = err_text(conn.query(query));
-    assert!(
-        rendered.contains(needle),
-        "{query}\n  expected {needle:?}, got: {rendered}"
-    );
-}
 
 // ---- 42N42: a named parenthesized group needs a selective path search ----
 
