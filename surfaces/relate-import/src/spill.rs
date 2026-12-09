@@ -8,6 +8,22 @@ use std::sync::Mutex;
 
 const WINDOW: usize = 1 << 20;
 
+/// Read-ahead windows held, one per reading thread (modulo): concurrent
+/// readers (the checkpoint's parallel file writers, ADR-0844) each keep
+/// their own window instead of evicting one shared one on every read.
+const SLOTS: usize = 64;
+
+/// The window slot of the calling thread: threads take consecutive slots
+/// in first-read order, so up to `SLOTS` readers never share one.
+fn thread_slot() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SLOT: usize = NEXT.fetch_add(1, Ordering::Relaxed) % SLOTS;
+    }
+    SLOT.with(|slot| *slot)
+}
+
 pub struct SpillWriter {
     out: BufWriter<File>,
     pos: u64,
@@ -33,7 +49,7 @@ impl SpillWriter {
         let file = self.out.into_inner().map_err(|e| e.into_error())?;
         Ok(SpillReader {
             file,
-            cache: Mutex::new(Window::default()),
+            cache: (0..SLOTS).map(|_| Mutex::new(Window::default())).collect(),
         })
     }
 }
@@ -46,7 +62,7 @@ struct Window {
 
 pub struct SpillReader {
     file: File,
-    cache: Mutex<Window>,
+    cache: Vec<Mutex<Window>>,
 }
 
 #[cfg(unix)]
@@ -61,7 +77,9 @@ fn read_at(file: &File, buf: &mut [u8], off: u64) -> io::Result<usize> {
 
 impl SpillReader {
     pub fn read(&self, off: u64, out: &mut [u8]) -> io::Result<()> {
-        let mut w = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let mut w = self.cache[thread_slot()]
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let end = off + out.len() as u64;
         if !(off >= w.start && end <= w.start + w.buf.len() as u64) {
             let want = WINDOW.max(out.len());

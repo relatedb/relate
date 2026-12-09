@@ -34,7 +34,7 @@ fn source(kept: &[&ShardPart], dirty: &[i64], id: i64) -> Option<usize> {
 /// What a unit decided about its kept parts, fixed when it is built: the
 /// inputs every run decision and copy reads, apart from the cursor the
 /// copies advance.
-struct Inputs<'u> {
+pub(super) struct Inputs<'u> {
     /// The kind this unit rewrites, fixed by its pass.
     kind: Kind,
     /// The kept parts whose previous shards hold the unit's clean rows and
@@ -51,9 +51,9 @@ struct Inputs<'u> {
 /// rows out of the kept parts' previous shards and encoding the rest,
 /// through one cursor. Every file is a wide part (ADR-0534): its columns
 /// carried from the parts it copies and promoted from the rows it encodes.
-pub(super) struct UnitWriter<'u, 'a> {
-    ctx: &'u mut ShardWrite<'a>,
-    inputs: Inputs<'u>,
+pub(super) struct UnitWriter<'i, 'u, 'a> {
+    ctx: &'i mut ShardWrite<'a>,
+    inputs: &'i Inputs<'u>,
     /// The one previous shard held open.
     open: Option<OpenShard>,
 }
@@ -72,23 +72,21 @@ struct OpenShard {
     cursor: ShardCursor,
 }
 
-impl<'u, 'a> UnitWriter<'u, 'a> {
+impl<'u> Inputs<'u> {
+    /// What the unit decided about `kept`, read once per unit and shared
+    /// by every file task of the unit (ADR-0844).
     pub(super) fn new(
-        ctx: &'u mut ShardWrite<'a>,
+        ctx: &ShardWrite<'_>,
         kind: Kind,
         kept: &[&'u ShardPart],
         dirty: &'u [i64],
     ) -> Result<Self> {
         let carried = Self::carried_columns(ctx, kind, kept)?;
         Ok(Self {
-            ctx,
-            inputs: Inputs {
-                kind,
-                kept: carried.copied,
-                dirty,
-                carried: carried.columns,
-            },
-            open: None,
+            kind,
+            kept: carried.copied,
+            dirty,
+            carried: carried.columns,
         })
     }
 
@@ -129,18 +127,21 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
         }
         Ok(Carried { columns, copied })
     }
+}
 
-    /// Write the planned `files`, which tile the unit's range, in id order.
-    pub(super) fn write(
-        &mut self,
-        files: &[Range<i64>],
-        all_ids: &[i64],
-    ) -> Result<Vec<ShardPart>> {
-        let mut out = Vec::with_capacity(files.len());
-        for file in files {
-            out.extend(self.write_file(file.clone(), ids_in(all_ids, file))?);
+impl<'i, 'u, 'a> UnitWriter<'i, 'u, 'a> {
+    pub(super) fn new(ctx: &'i mut ShardWrite<'a>, inputs: &'i Inputs<'u>) -> Self {
+        Self {
+            ctx,
+            inputs,
+            open: None,
         }
-        Ok(out)
+    }
+
+    /// Write one planned `file` of the unit: the part, or the parts it was
+    /// halved into on an envelope miss, in id order.
+    pub(super) fn write(&mut self, file: &Range<i64>, all_ids: &[i64]) -> Result<Vec<ShardPart>> {
+        self.write_file(file.clone(), ids_in(all_ids, file))
     }
 
     /// Write `ids`, the live ids in `file`, as one part. A file of more than
@@ -203,7 +204,7 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
             kept,
             dirty,
             carried,
-        } = &self.inputs;
+        } = self.inputs;
         let kind = *kind;
         // ADR-0534: the rows the file encodes are its dirty and new ids
         // plus the rows of a kept part the unit re-encodes; `source` is
@@ -225,7 +226,7 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
         let hint = (encoded.len() == ids.len()).then(|| file.clone());
         let columns = part_columns(kind, graph, ts, &encoded, carried, hint);
         let vfs = Arc::clone(&self.ctx.target.vfs);
-        let (inputs, open) = (&self.inputs, &mut self.open);
+        let (inputs, open) = (self.inputs, &mut self.open);
         publish_candidate(self.ctx, kind, file, &columns, cap, |writer| {
             let mut written = 0;
             for (run, part) in runs {

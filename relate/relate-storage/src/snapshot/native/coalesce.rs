@@ -10,6 +10,9 @@
 //! shards and encodes the rest. Kept parts outside every unit are kept as
 //! is, and an incremental rewrite absorbs no neighbour at all.
 
+mod pool;
+#[cfg(test)]
+pub(in crate::snapshot::native) use pool::with_pool_width;
 mod unit;
 
 use super::layout::{lay_out, Slot};
@@ -18,7 +21,7 @@ use super::*;
 use std::ops::Range;
 
 use crate::codec::parquet::{file_ceiling, DecodedBudget};
-use unit::UnitWriter;
+use unit::{Inputs, UnitWriter};
 
 /// Rewrite one kind's previous `parts`, in any order, around its sorted
 /// `dirty` ids: lay them out over the sorted live `all_ids` with new
@@ -34,20 +37,90 @@ pub(super) fn rewrite(
 ) -> Result<(Vec<ShardPart>, Vec<String>)> {
     // Decision 1: from here on the slots are disjoint.
     let (slots, mut retired) = lay_out(parts, all_ids, w);
+    let steps = plan_units(ctx, kind, &slots, all_ids, dirty)?;
+    // Each unit's inputs are read once and shared by its file tasks; the
+    // files of every unit are one flat task list (ADR-0844). The paths of
+    // the kept parts a unit rewrites are retired with it: on a failure the
+    // whole rewrite is dropped, so none is retired.
+    let mut inputs = Vec::new();
+    let mut tasks = Vec::new();
+    for step in &steps {
+        if let Step::Rewrite(unit) = step {
+            let kept: Vec<&ShardPart> = slots[unit.slots.clone()]
+                .iter()
+                .filter_map(Slot::kept)
+                .collect();
+            retired.extend(kept.iter().map(|part| part.path.clone()));
+            let unit_index = inputs.len();
+            inputs.push(Inputs::new(ctx, kind, &kept, dirty)?);
+            tasks.extend(unit.files.iter().map(|file| FileTask {
+                unit: unit_index,
+                file,
+            }));
+        }
+    }
+    let mut written = write_files(ctx, &tasks, &inputs, all_ids)?.into_iter();
     let mut out = Vec::with_capacity(slots.len());
-    for step in plan_units(ctx, kind, &slots, all_ids, dirty)? {
+    for step in steps {
         match step {
             // Decision 4: a part outside every unit is reused verbatim.
             Step::Keep(part) => out.push(part.clone()),
             Step::Rewrite(unit) => {
-                let kept: Vec<&ShardPart> =
-                    slots[unit.slots].iter().filter_map(Slot::kept).collect();
-                out.extend(UnitWriter::new(ctx, kind, &kept, dirty)?.write(&unit.files, all_ids)?);
-                retired.extend(kept.into_iter().map(|part| part.path.clone()));
+                for _ in &unit.files {
+                    out.extend(written.next().expect("one result per planned file"));
+                }
             }
         }
     }
     Ok((out, retired))
+}
+
+/// One planned file and the unit (an index into the units' inputs) it
+/// belongs to.
+struct FileTask<'a> {
+    unit: usize,
+    file: &'a Range<i64>,
+}
+
+/// Write every task's file on the pool (ADR-0844) and return each file's
+/// parts in task order. Every candidate any task created is owned by `ctx`,
+/// in task order, whether or not a later task failed: the caller removes
+/// them on error. The earliest failing task's error is the one returned.
+fn write_files(
+    ctx: &mut ShardWrite<'_>,
+    tasks: &[FileTask<'_>],
+    inputs: &[Inputs<'_>],
+    all_ids: &[i64],
+) -> Result<Vec<Vec<ShardPart>>> {
+    let (target, graph, ts, target_bytes, rewrite) =
+        (ctx.target, ctx.graph, ctx.ts, ctx.target_bytes, ctx.rewrite);
+    let results = pool::map_ordered(tasks.len(), |task| {
+        let FileTask { unit, file } = &tasks[task];
+        let mut owned = Vec::new();
+        let mut local = ShardWrite::new(target, graph, ts, target_bytes, rewrite, &mut owned);
+        let parts = UnitWriter::new(&mut local, &inputs[*unit]).write(file, all_ids);
+        // A failure stops the pool from claiming more files, and the
+        // candidates this task created are owned either way.
+        parts
+            .map(|parts| (parts, std::mem::take(&mut owned)))
+            .map_err(|error| (error, owned))
+    });
+    let mut written = Vec::with_capacity(tasks.len());
+    let mut failure = None;
+    for result in results {
+        match result {
+            Some(Ok((parts, owned))) => {
+                ctx.owned.extend(owned);
+                written.push(parts);
+            }
+            Some(Err((error, owned))) => {
+                ctx.owned.extend(owned);
+                failure.get_or_insert(error);
+            }
+            None => {}
+        }
+    }
+    failure.map_or(Ok(written), Err)
 }
 
 /// What planning does with each slot, in id order.

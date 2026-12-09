@@ -12,7 +12,7 @@ use crate::catalog_image::CheckpointTheater;
 use crate::promoted::PromotedStats;
 use crate::redo::RedoOp;
 
-pub trait GraphExport {
+pub trait GraphExport: Sync {
     fn commit_ts(&self) -> u64;
     fn next_node_id(&self) -> i64;
     fn next_rel_id(&self) -> i64;
