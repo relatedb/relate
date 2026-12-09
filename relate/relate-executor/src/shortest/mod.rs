@@ -336,7 +336,6 @@ impl Search<'_, '_> {
         }
     }
 
-    /// Degree of `node` along this search's direction and types — the
     /// Sum the edge degrees of `nodes` under a single held `AdjReadGuards`
     /// acquisition, avoiding per-node `RwLock` churn during bidirectional BFS
     /// frontier selection.
@@ -466,7 +465,23 @@ pub(crate) fn followable(start: &NodePattern, rel: &RelPattern, end: &NodePatter
     rel.types_are_complete_filter() && start.labels_serve_by_name() && end.labels_serve_by_name()
 }
 
-/// Whether no relationship occurs twice in `trail`.
+/// Lazily memoized frontier edge-degree sum shared by bidirectional search
+/// sides (`Side` in `pair.rs` and `Grown` in `layered.rs`).
+#[derive(Default)]
+pub(super) struct FrontierEdges(Option<usize>);
+
+impl FrontierEdges {
+    #[inline]
+    pub(super) fn get(&mut self, compute: impl FnOnce() -> usize) -> usize {
+        *self.0.get_or_insert_with(compute)
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
 /// Bidirectional frontier-steering tie-break: cheaper edge-degree sum first,
 /// then smaller node count, then shallower depth.
 #[inline]
@@ -474,6 +489,7 @@ pub(crate) fn cheaper_frontier(lhs: (usize, usize, u32), rhs: (usize, usize, u32
     lhs <= rhs
 }
 
+/// Whether no relationship occurs twice in `trail`.
 fn unique_rels(trail: &[RelId]) -> bool {
     let mut seen = HashSet::new();
     trail.iter().all(|r| seen.insert(*r))

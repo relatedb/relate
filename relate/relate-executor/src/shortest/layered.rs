@@ -13,7 +13,7 @@ use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;
 use crate::workspace::map_entries_bytes;
 
-use super::Search;
+use super::{FrontierEdges, Search};
 
 /// Summary of the shortest trails between two nodes without constructing any
 /// trail: their common length (in relationships) and exact multiplicity.
@@ -112,9 +112,7 @@ struct Grown {
     dag: Dag,
     frontier: Vec<NodeId>,
     depth: u32,
-    /// Lazily computed edge-degree sum of `frontier`, cleared whenever `grow`
-    /// replaces `frontier`.
-    frontier_edges: Option<usize>,
+    frontier_edges: FrontierEdges,
 }
 
 impl Grown {
@@ -129,16 +127,15 @@ impl Grown {
             },
             frontier: vec![origin],
             depth: 0,
-            frontier_edges: None,
+            frontier_edges: FrontierEdges::default(),
         }
     }
 
     /// Total edge degree of the current frontier layer, cached until the next
     /// `grow` replaces it.
     fn layer_edges(&mut self, search: &Search<'_, '_>) -> usize {
-        *self
-            .frontier_edges
-            .get_or_insert_with(|| search.frontier_edges(self.frontier.iter().copied()))
+        self.frontier_edges
+            .get(|| search.frontier_edges(self.frontier.iter().copied()))
     }
 }
 
@@ -391,7 +388,7 @@ impl Search<'_, '_> {
         }
         grown.frontier = next;
         grown.depth = next_depth;
-        grown.frontier_edges = None;
+        grown.frontier_edges.clear();
         Ok(stopped)
     }
 
