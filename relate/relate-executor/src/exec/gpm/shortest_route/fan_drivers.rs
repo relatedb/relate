@@ -150,7 +150,7 @@ impl FanConsumer for TrailFan<'_, '_, '_> {
         srow: &Row,
         source: FanSource<'_>,
     ) -> Result<()> {
-        route.partition(s, e, srow, self.0, Some(source))
+        route.partition(s, e, srow, self.0, super::route::PartitionFeed::Fan(source))
     }
 }
 

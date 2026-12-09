@@ -71,6 +71,9 @@ fn note_streamed_trail() {
     STREAMED_TRAILS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
+#[cfg(not(test))]
+fn note_streamed_trail() {}
+
 /// One completed layer of a layered search, handed to the `on_layer`
 /// consumer of [`Search::dag_layers`]: the nodes just reached, in discovery
 /// order, over the search's settled predecessors. Its [`Layer::for_each_trail`]
@@ -665,7 +668,6 @@ impl Search<'_, '_> {
                         |tail| {
                             trail.truncate(head_len);
                             trail.extend_from_slice(tail);
-                            #[cfg(test)]
                             note_streamed_trail();
                             on_trail(&trail)
                         },
