@@ -10,9 +10,11 @@ use crate::exec::kernels::program::{InternedLabels, NodeTarget};
 
 /// Mutually exclusive per-batch admission strategy paired with static labels.
 enum NodeCheck<'a> {
-    Bytecode(PreparedBytecode<'a>),
-    Memo(MemoState<()>),
+    /// Target admitted every live node (`NodeTarget::unfiltered()`).
+    Pass,
     LabelsOnly,
+    Memo(MemoState<()>),
+    Bytecode(PreparedBytecode<'a>),
 }
 
 /// Prepared node filter checking static labels and compiled [`PreparedBytecode`].
@@ -42,9 +44,11 @@ impl<'a> PreparedNodeFilter<'a> {
         allow_memo: bool,
     ) -> Result<Self> {
         let labels = InternedLabels::resolve(ctx, target.pattern);
-        let check = if let Some(code) = target.bytecode.as_ref() {
+        let check = if target.unfiltered() {
+            NodeCheck::Pass
+        } else if let Some(code) = target.bytecode.as_ref() {
             NodeCheck::Bytecode(code.prepare(ctx)?)
-        } else if allow_memo && !target.unfiltered() {
+        } else if allow_memo {
             NodeCheck::Memo(MemoState::new((), ctx.graph))
         } else {
             NodeCheck::LabelsOnly
@@ -52,22 +56,31 @@ impl<'a> PreparedNodeFilter<'a> {
         Ok(Self { labels, check })
     }
 
-    /// Whether this filter admits every live node (no static labels and no
-    /// compiled bytecode; mirrors `NodeTarget::unfiltered()`).
+    /// Whether this filter admits every live node (captured from
+    /// [`NodeTarget::unfiltered`] at preparation time).
     #[inline]
     pub(crate) fn is_unfiltered(&self) -> bool {
-        self.labels.is_empty() && matches!(self.check, NodeCheck::LabelsOnly)
+        matches!(self.check, NodeCheck::Pass)
     }
 
     /// Evaluate admission for a single `node`.
     #[inline]
     pub(crate) fn admits(&mut self, ctx: ExecCtx<'_>, node: NodeId) -> Result<bool> {
-        if !matches!(self.check, NodeCheck::Bytecode(_)) {
-            return Ok(self.labels.admits(ctx.graph, node));
+        match &mut self.check {
+            NodeCheck::Pass => Ok(true),
+            NodeCheck::LabelsOnly => Ok(self.labels.admits(ctx.graph, node)),
+            NodeCheck::Memo(memo) => {
+                memo.answer(ctx.graph, node, || Ok(self.labels.admits(ctx.graph, node)))
+            }
+            NodeCheck::Bytecode(bc) => {
+                if !self.labels.admits(ctx.graph, node) {
+                    return Ok(false);
+                }
+                let mut mask = SelectionMask::all_set(1);
+                bc.eval_batch(ctx, &[node], &mut mask)?;
+                Ok(mask.is_set(0))
+            }
         }
-        let mut mask = SelectionMask::all_set(1);
-        self.filter_batch(ctx, &[node], &mut mask)?;
-        Ok(mask.is_set(0))
     }
 
     /// Filter a candidate batch and invoke `on_survive` for each surviving node.
@@ -95,6 +108,10 @@ impl<'a> PreparedNodeFilter<'a> {
         mask: &mut SelectionMask,
     ) -> Result<()> {
         match &mut self.check {
+            NodeCheck::Pass => {}
+            NodeCheck::LabelsOnly => {
+                self.labels.filter_batch(ctx.graph, nodes, mask);
+            }
             NodeCheck::Memo(memo) => {
                 let graph = ctx.graph;
                 for (i, &node) in nodes.iter().enumerate() {
@@ -112,9 +129,6 @@ impl<'a> PreparedNodeFilter<'a> {
                 if mask.count_ones(nodes.len()) > 0 {
                     bc.eval_batch(ctx, nodes, mask)?;
                 }
-            }
-            NodeCheck::LabelsOnly => {
-                self.labels.filter_batch(ctx.graph, nodes, mask);
             }
         }
         Ok(())

@@ -18,7 +18,6 @@
 //! and `WHERE` predicates.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ops::ControlFlow;
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, NodeId, Result, Value};
@@ -35,9 +34,8 @@ use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
 use super::count_stats::{exact_stats_count, population_count_probe};
-use super::morsel_agg_zero_hop::{
-    finish_zero_hop_count, optional_pattern_binding, try_compile_zero_hop_target, ZeroHopFilter,
-};
+use super::morsel_zero_hop_kit::{finish_zero_hop_count, optional_pattern_binding, ZeroHopScan};
+use super::parallel::BatchSource;
 use super::parallel_budget;
 use super::shortcut_common::{is_node_count, node_population, Pop};
 
@@ -139,6 +137,18 @@ fn parse_cartesian_plan<'a>(
         return None;
     }
     if inline_references_var(np0, var1) || inline_references_var(np1, var0) {
+        return None;
+    }
+    if !conjuncts.iter().all(crate::eval::row_stable)
+        || np0
+            .where_clause
+            .as_ref()
+            .is_some_and(|e| !crate::eval::row_stable(e))
+        || np1
+            .where_clause
+            .as_ref()
+            .is_some_and(|e| !crate::eval::row_stable(e))
+    {
         return None;
     }
 
@@ -289,23 +299,15 @@ fn for_each_side_batch(
     if stream.is_empty() {
         return Ok(());
     }
-    let compiled_target = try_compile_zero_hop_target(side.np, &side.conjs, side.var, entering);
-    let var_name = side.var.map(|v| v.to_string());
-    let mut filter = ZeroHopFilter::prepare(
-        ctx,
-        compiled_target.as_ref(),
-        side.np,
-        var_name.as_deref(),
-        entering,
-        &side.conjs,
-    )?;
+    let scan = ZeroHopScan::compile(side.np, side.var, entering, &side.conjs);
+    let mut filter = scan.prepare(ctx)?;
     let mut surviving = Vec::with_capacity(BATCH_ROWS);
-    stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+    BatchSource::Serial(&stream).for_each_batch(ctx.graph, |batch| {
         let count = filter.select_into(ctx, batch, &mut surviving)?;
         if count > 0 {
             on_batch(&surviving)?;
         }
-        Ok(ControlFlow::Continue(()))
+        Ok(())
     })
 }
 

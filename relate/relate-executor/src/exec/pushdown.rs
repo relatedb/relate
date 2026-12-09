@@ -125,14 +125,14 @@ pub(crate) fn ready_conjuncts<'a>(
 /// Whether every conjunct of `ready` (a [`ready_conjuncts`] list) holds on
 /// `row`: the per-candidate half of [`residual_ok`], the evaluation the
 /// once-per-loop readiness derivation feeds.
-pub(crate) fn conjuncts_hold(
+pub(crate) fn conjuncts_hold<E: std::borrow::Borrow<Expr>>(
     graph: &ExecGraph<'_>,
     row: &Row,
-    ready: &[&Expr],
+    ready: &[E],
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
     for c in ready {
-        if !predicate_holds(graph, row, c, params)? {
+        if !predicate_holds(graph, row, c.borrow(), params)? {
             return Ok(false);
         }
     }

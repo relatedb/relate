@@ -11,162 +11,22 @@
 //!    answers 0-hop grouped and non-count ungrouped aggregates over read-only
 //!    MVCC snapshots with `NodeBytecode` batching and coordinator merge.
 
-use std::collections::{BTreeMap, HashSet};
-use std::ops::ControlFlow;
+use std::collections::BTreeMap;
 
 use relate_core::tokens::CHARGE_QUANTUM_BYTES;
-use relate_core::{Error, NodeId, Result, Value};
-use relate_ir::{Expr, LabelScanShape, NodePattern, PathPattern};
-use relate_names::SmallName;
+use relate_core::{Error, Result, Value};
+use relate_ir::{Expr, LabelScanShape, PathPattern};
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::{expr_vars, predicate_holds};
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{bind_node_stub, binding, leaf_seek, node_candidate_stream, Binding};
+use crate::pattern_walk::{binding, leaf_seek, node_candidate_stream, Binding};
 use crate::row::Row;
 
-use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
-use super::candidates::node_ok;
-use super::kernels::program::{compile_node_in_scope, NodeTarget};
-use super::morsel_node_filter::PreparedNodeFilter;
-use super::parallel;
+use super::agg_fold::{FoldOutput, FoldedReturn};
+use super::morsel_zero_hop_kit::{finish_zero_hop_count, ZeroHopScan};
+use super::parallel::{self, BatchSource};
 use super::parallel_budget;
-use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
-
-/// Resolve a 0-hop node pattern's unbound variable name against `entering`:
-/// `Some(Some(var))` for an unbound named node, `Some(None)` for an anonymous
-/// node, and `None` when the variable is already bound or mismatched.
-pub(super) fn optional_pattern_binding<'a>(
-    np: &'a NodePattern,
-    entering: &Row,
-) -> Option<Option<&'a SmallName>> {
-    match binding(np, entering) {
-        Binding::Unbound(var) => Some(Some(var)),
-        Binding::Anonymous => Some(None),
-        Binding::Bound(_) | Binding::Mismatch => None,
-    }
-}
-
-/// Compile a 0-hop node pattern and its single-node `WHERE` conjuncts into a
-/// `NodeTarget` for `NodeBytecode` batch filtering (ADR-0720).
-pub(super) fn try_compile_zero_hop_target<'a>(
-    np: &'a NodePattern,
-    conjuncts: &'a [Expr],
-    var: Option<&SmallName>,
-    entering: &Row,
-) -> Option<NodeTarget<'a>> {
-    if !entering.is_empty() {
-        return None;
-    }
-    let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
-    let mut vars = HashSet::new();
-    for conj in conjuncts {
-        vars.clear();
-        expr_vars(conj, &mut vars);
-        let v = var?;
-        if vars.len() != 1 || !v.with_str(|vs| vars.iter().all(|name| name == vs)) {
-            return None;
-        }
-        grouped.entry(v.clone()).or_default().push(conj);
-    }
-    compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
-}
-
-/// Prepared 0-hop candidate-batch filter: either a compiled `NodeBytecode`
-/// filter or the general per-node `node_ok` + `predicate_holds` fallback.
-pub(super) enum ZeroHopFilter<'a> {
-    Compiled(PreparedNodeFilter<'a>),
-    Predicates {
-        np: &'a NodePattern,
-        var_name: Option<&'a str>,
-        entering: &'a Row,
-        conjuncts: &'a [Expr],
-    },
-}
-
-impl<'a> ZeroHopFilter<'a> {
-    /// Prepare a batch filter from an optional compiled target, falling back
-    /// to per-node predicate evaluation when compilation declined.
-    pub(super) fn prepare(
-        ctx: ExecCtx<'_>,
-        compiled_target: Option<&'a NodeTarget<'a>>,
-        np: &'a NodePattern,
-        var_name: Option<&'a str>,
-        entering: &'a Row,
-        conjuncts: &'a [Expr],
-    ) -> Result<Self> {
-        match compiled_target {
-            Some(target) => Ok(Self::Compiled(PreparedNodeFilter::prepare(ctx, target)?)),
-            None => Ok(Self::Predicates {
-                np,
-                var_name,
-                entering,
-                conjuncts,
-            }),
-        }
-    }
-
-    /// Invoke `on_survive` for every node in `batch` admitted by this filter.
-    pub(super) fn for_each_survivor(
-        &mut self,
-        ctx: ExecCtx<'_>,
-        batch: &[NodeId],
-        mut on_survive: impl FnMut(NodeId),
-    ) -> Result<()> {
-        match self {
-            Self::Compiled(filter) => filter.for_each_survivor(ctx, batch, on_survive),
-            Self::Predicates {
-                np,
-                var_name,
-                entering,
-                conjuncts,
-            } => {
-                let graph = ctx.graph;
-                let params = ctx.params;
-                let mut local_row = (*entering).clone();
-                for &id in batch {
-                    graph.cancel_tick()?;
-                    if !node_ok(graph, id, np, entering, params)? {
-                        continue;
-                    }
-                    if let Some(name) = *var_name {
-                        local_row.insert(name.to_owned(), bind_node_stub(graph, id));
-                    }
-                    if let Some(inline_where) = &np.where_clause {
-                        if !predicate_holds(graph, &local_row, inline_where, params)? {
-                            continue;
-                        }
-                    }
-                    let mut holds = true;
-                    for conj in *conjuncts {
-                        if !predicate_holds(graph, &local_row, conj, params)? {
-                            holds = false;
-                            break;
-                        }
-                    }
-                    if holds {
-                        on_survive(id);
-                    }
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// Collect surviving `NodeId`s for `batch` into `surviving` and return the
-    /// survivor count.
-    pub(super) fn select_into(
-        &mut self,
-        ctx: ExecCtx<'_>,
-        batch: &[NodeId],
-        surviving: &mut Vec<NodeId>,
-    ) -> Result<usize> {
-        surviving.clear();
-        self.for_each_survivor(ctx, batch, |id| surviving.push(id))?;
-        Ok(surviving.len())
-    }
-}
+use super::shortcut_common::{is_node_count, node_has_no_inline_predicates};
 
 /// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
 /// parallel ungrouped pure-count, then parallel grouped / multi-aggregate.
@@ -191,21 +51,6 @@ pub(super) fn try_fold_zero_hop(
     super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped(
         graph, rows, path, conjuncts, output, params,
     )
-}
-
-pub(super) fn finish_zero_hop_count(
-    graph: &ExecGraph<'_>,
-    output: &FoldOutput<'_>,
-    count: u64,
-) -> Result<FoldedReturn> {
-    #[cfg(test)]
-    super::kernels::kernel_engaged();
-    let val = count_value(count);
-    let mut row = Row::new();
-    for (idx, item) in output.items.iter().enumerate() {
-        row.insert(item.output_name(idx), val.clone());
-    }
-    finish_folded_rows(graph, output, vec![row])
 }
 
 /// Try to fold a 0-hop ungrouped pure-count `MATCH` (`count(*)` / `count(var)`)
@@ -278,38 +123,13 @@ fn try_fold_zero_hop_range_count(
     Ok(Some(finish_zero_hop_count(graph, output, matched as u64)?))
 }
 
-/// Concrete batch source for [`fold_batches_count`]: either a parallel worker's
-/// [`parallel::MorselSource`] or a serial [`crate::pattern_walk::CandidateStream`].
-enum BatchSource<'a> {
-    Parallel(&'a parallel::MorselSource<'a>),
-    Serial(&'a crate::pattern_walk::CandidateStream),
-}
-
-impl BatchSource<'_> {
-    fn for_each_batch(
-        &self,
-        graph: &ExecGraph<'_>,
-        mut on_batch: impl FnMut(&[NodeId]) -> Result<()>,
-    ) -> Result<()> {
-        match self {
-            Self::Parallel(source) => source.for_each_batch(graph, |b| {
-                on_batch(b)?;
-                Ok(ControlFlow::Continue(()))
-            }),
-            Self::Serial(stream) => stream.for_each_batch(graph, BATCH_ROWS, |b| {
-                on_batch(b)?;
-                Ok(ControlFlow::Continue(()))
-            }),
-        }
-    }
-}
-
-/// Fold every batch from `source` through `filter` into a surviving-node tally.
+/// Fold every batch from `source` through `scan` into a surviving-node tally.
 fn fold_batches_count(
     ctx: ExecCtx<'_>,
-    filter: &mut ZeroHopFilter<'_>,
+    scan: &ZeroHopScan<'_>,
     source: BatchSource<'_>,
 ) -> Result<u64> {
+    let mut filter = scan.prepare(ctx)?;
     let mut tally = 0u64;
     source.for_each_batch(ctx.graph, |batch| {
         let mut count = 0u64;
@@ -349,30 +169,29 @@ fn try_fold_zero_hop_parallel_count(
     let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
         return Ok(None);
     };
-    let (var_opt, var_name): (Option<&relate_names::SmallName>, Option<String>) =
-        match binding(np, entering) {
-            Binding::Unbound(var) => {
-                if !output
-                    .items
-                    .iter()
-                    .all(|item| is_node_count(&item.expr, var))
-                {
-                    return Ok(None);
-                }
-                (Some(var), Some(var.to_string()))
+    let var_opt = match binding(np, entering) {
+        Binding::Unbound(var) => {
+            if !output
+                .items
+                .iter()
+                .all(|item| is_node_count(&item.expr, var))
+            {
+                return Ok(None);
             }
-            Binding::Anonymous => {
-                if !output
-                    .items
-                    .iter()
-                    .all(|item| matches!(item.expr, Expr::CountStar))
-                {
-                    return Ok(None);
-                }
-                (None, None)
+            Some(var)
+        }
+        Binding::Anonymous => {
+            if !output
+                .items
+                .iter()
+                .all(|item| matches!(item.expr, Expr::CountStar))
+            {
+                return Ok(None);
             }
-            Binding::Bound(_) | Binding::Mismatch => return Ok(None),
-        };
+            None
+        }
+        Binding::Bound(_) | Binding::Mismatch => return Ok(None),
+    };
 
     let exec_ctx = ExecCtx::new(graph, params);
     // Defer var-length correlated `[NOT] EXISTS { (s)-[:R*]->(:T) }` to 64-lane
@@ -404,24 +223,14 @@ fn try_fold_zero_hop_parallel_count(
     let n_starts = parallel_budget::stream_estimated_len(&stream, graph);
     let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
 
-    let compiled_target = try_compile_zero_hop_target(np, conjuncts, var_opt, entering);
+    let scan = ZeroHopScan::compile(np, var_opt, entering, conjuncts);
     let total = if let Some(parallel_total) = parallel::run_stream_parallel(
         exec_ctx,
         &stream,
         budget,
         CHARGE_QUANTUM_BYTES,
         0u64,
-        |worker_ctx, source| {
-            let mut filter = ZeroHopFilter::prepare(
-                worker_ctx,
-                compiled_target.as_ref(),
-                np,
-                var_name.as_deref(),
-                entering,
-                conjuncts,
-            )?;
-            fold_batches_count(worker_ctx, &mut filter, BatchSource::Parallel(source))
-        },
+        |worker_ctx, source| fold_batches_count(worker_ctx, &scan, BatchSource::Parallel(source)),
         |acc, part| {
             *acc = acc
                 .checked_add(part)
@@ -431,15 +240,7 @@ fn try_fold_zero_hop_parallel_count(
     )? {
         parallel_total
     } else {
-        let mut filter = ZeroHopFilter::prepare(
-            exec_ctx,
-            compiled_target.as_ref(),
-            np,
-            var_name.as_deref(),
-            entering,
-            conjuncts,
-        )?;
-        fold_batches_count(exec_ctx, &mut filter, BatchSource::Serial(&stream))?
+        fold_batches_count(exec_ctx, &scan, BatchSource::Serial(&stream))?
     };
 
     Ok(Some(finish_zero_hop_count(graph, output, total)?))

@@ -11,7 +11,6 @@
 //! coordinator via [`AggAccum::merge_from`].
 
 use std::collections::BTreeMap;
-use std::ops::ControlFlow;
 
 use indexmap::map::Entry;
 use indexmap::IndexMap;
@@ -32,10 +31,8 @@ use crate::row::Row;
 use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::AggAccum;
-use super::morsel_agg_zero_hop::{
-    optional_pattern_binding, try_compile_zero_hop_target, ZeroHopFilter,
-};
-use super::parallel;
+use super::morsel_zero_hop_kit::{optional_pattern_binding, ZeroHopFilter, ZeroHopScan};
+use super::parallel::{self, BatchSource};
 use super::parallel_budget;
 
 /// One 0-hop operand shared by grouping keys and aggregate arguments.
@@ -335,10 +332,10 @@ fn eval_grouped_batch(
     aggs: &[ZeroHopAgg<'_>],
     scratch: &mut WorkerScratch,
     table: &mut PartialTable,
-) -> Result<ControlFlow<()>> {
+) -> Result<()> {
     let n = filter.select_into(ctx, batch, &mut scratch.surviving)?;
     if n == 0 {
-        return Ok(ControlFlow::Continue(()));
+        return Ok(());
     }
 
     let graph = ctx.graph;
@@ -398,7 +395,7 @@ fn eval_grouped_batch(
     }
 
     sync_group_charge(&table.retained, &mut table.charge)?;
-    Ok(ControlFlow::Continue(()))
+    Ok(())
 }
 
 /// Parallelize 0-hop grouped (and non-count ungrouped) `MorselAgg` over a
@@ -426,7 +423,6 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     let Some(var_opt) = optional_pattern_binding(np, entering) else {
         return Ok(None);
     };
-    let var_name = var_opt.map(|v| v.to_string());
 
     let mut keys = Vec::new();
     let mut aggs = Vec::new();
@@ -490,7 +486,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         return Ok(Some(finish_folded_rows(graph, output, out)?));
     }
 
-    let compiled_target = try_compile_zero_hop_target(np, conjuncts, var_opt, entering);
+    let scan = ZeroHopScan::compile(np, var_opt, entering, conjuncts);
     let n_starts = parallel_budget::stream_estimated_len(&stream, graph);
     let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
     let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
@@ -505,19 +501,12 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         |worker_ctx, source| {
             let mut local = PartialTable::new(worker_ctx.graph, has_keys, &aggs)?;
             let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-            let mut filter = ZeroHopFilter::prepare(
-                worker_ctx,
-                compiled_target.as_ref(),
-                np,
-                var_name.as_deref(),
-                entering,
-                conjuncts,
-            )?;
-            source.for_each_batch(worker_ctx.graph, |batch| {
+            let mut filter = scan.prepare(worker_ctx)?;
+            BatchSource::Parallel(source).for_each_batch(worker_ctx.graph, |batch| {
                 eval_grouped_batch(
                     worker_ctx,
                     batch,
-                    var_name.as_deref(),
+                    scan.var_name(),
                     &mut filter,
                     &keys,
                     &aggs,
@@ -533,19 +522,12 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     } else {
         let mut serial = PartialTable::new(graph, has_keys, &aggs)?;
         let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-        let mut filter = ZeroHopFilter::prepare(
-            exec_ctx,
-            compiled_target.as_ref(),
-            np,
-            var_name.as_deref(),
-            entering,
-            conjuncts,
-        )?;
-        stream.for_each_batch(graph, BATCH_ROWS, |batch| {
+        let mut filter = scan.prepare(exec_ctx)?;
+        BatchSource::Serial(&stream).for_each_batch(graph, |batch| {
             eval_grouped_batch(
                 exec_ctx,
                 batch,
-                var_name.as_deref(),
+                scan.var_name(),
                 &mut filter,
                 &keys,
                 &aggs,

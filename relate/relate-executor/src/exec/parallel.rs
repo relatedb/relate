@@ -20,7 +20,7 @@ use crate::pattern_walk::CandidateStream;
 
 #[cfg(not(target_arch = "wasm32"))]
 use sources::MorselSourceKind;
-pub(crate) use sources::{ChunkSource, MorselSource};
+pub(crate) use sources::{BatchSource, ChunkSource, MorselSource};
 mod sources;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
