@@ -11,8 +11,10 @@ use relate_core::{value_type_name, Value};
 use crate::exec::catalog::string_list;
 use crate::overlay::ExecGraph;
 
+mod meta_schema;
 mod visualization;
 
+pub(super) use meta_schema::apoc_meta_schema_rows;
 pub(super) use visualization::schema_visualization_rows;
 
 /// Inferred property schema for one entity category: a node's full sorted

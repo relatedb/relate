@@ -51,11 +51,33 @@ pub(crate) fn constraint_binding<'a>(
     def: &relate_catalog::ConstraintDef,
     derived: &'a BTreeMap<String, relate_model::Constraint>,
 ) -> ConstraintBinding<'a> {
+    let (kind, entity) = constraint_kind_and_entity(def);
     ConstraintBinding {
-        kind: relate_model::ConstraintType::from_str(&def.kind).ok(),
-        entity: EntityKind::from_relationship_flag(def.relationship),
+        kind,
+        entity,
         detail: derived.get(&def.name),
     }
+}
+
+/// The kind/entity half of [`constraint_binding`]: the stored kind tag
+/// parsed once (`None` an unparseable tag) and the entity kind from the
+/// relationship flag, for callers with no derived-constraint join to
+/// make (the `apoc.meta.schema` flag capture).
+pub(crate) fn constraint_kind_and_entity(
+    def: &relate_catalog::ConstraintDef,
+) -> (Option<relate_model::ConstraintType>, EntityKind) {
+    (
+        relate_model::ConstraintType::from_str(&def.kind).ok(),
+        EntityKind::from_relationship_flag(def.relationship),
+    )
+}
+
+/// A graph counter as the integer a Cypher result carries. Counters are
+/// bounded by the entity count, and a persisted entity id is below
+/// `i64::MAX`, so the conversion is total — the one home of the policy,
+/// shared by the `db.stats.retrieve` and `apoc.meta.schema` producers.
+pub(crate) fn count_value(n: u64) -> Value {
+    Value::Int(i64::try_from(n).expect("a graph counter is bounded by the entity count"))
 }
 
 /// One constraint's typed binding: the stored kind tag parsed (`None` an

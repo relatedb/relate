@@ -22,7 +22,9 @@ mod stats;
 #[cfg(test)]
 mod test_helpers;
 
-use schema::{schema_node_type_rows, schema_rel_type_rows, schema_visualization_rows};
+use schema::{
+    apoc_meta_schema_rows, schema_node_type_rows, schema_rel_type_rows, schema_visualization_rows,
+};
 
 /// The executable signature of a built-in name, `None` when the registry does
 /// not list it as callable (a catalog-only `SHOW PROCEDURES` row). `CALL`
@@ -128,10 +130,11 @@ impl crate::procedure_registry::RowProducer {
         principal: Option<&str>,
         args: &BTreeMap<String, Value>,
     ) -> Result<Vec<BTreeMap<String, Value>>> {
-        // Every producer but `db.stats.retrieve` is infallible; that one arm
-        // ends in `?` (its own section contract), so the match yields the rows
-        // and the single trailing `Ok` wraps them. A per-arm `Ok` would hide
-        // which arm is the fallible one.
+        // Every producer but `db.stats.retrieve` and `apoc.meta.schema` is
+        // infallible; those arms end in `?` (the section contract, the
+        // catalog read), so the match yields the rows and the single
+        // trailing `Ok` wraps them. A per-arm `Ok` would hide which arms
+        // are the fallible ones.
         let rows = match self {
             Self::ApocAlgoDijkstra => dijkstra::dijkstra_rows(graph, args)?,
             Self::TxGetMetaData => tx_get_metadata_rows(),
@@ -157,6 +160,7 @@ impl crate::procedure_registry::RowProducer {
             Self::SchemaNodeTypeProperties => schema_node_type_rows(graph),
             Self::SchemaRelTypeProperties => schema_rel_type_rows(graph),
             Self::SchemaVisualization => schema_visualization_rows(graph, args.get("options")),
+            Self::ApocMetaSchema => apoc_meta_schema_rows(graph)?,
         };
         Ok(rows)
     }

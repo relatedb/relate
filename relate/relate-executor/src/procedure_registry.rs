@@ -52,6 +52,7 @@ pub(crate) enum RowProducer {
     SchemaNodeTypeProperties,
     SchemaRelTypeProperties,
     SchemaVisualization,
+    ApocMetaSchema,
 }
 
 /// Static signature and catalog metadata of a built-in procedure.

@@ -22,6 +22,7 @@ use super::pattern_policies::node_occurrence_counts;
 use super::project::{classed, project_classed, return_result, ProjectionInput};
 use super::scope::ExecScope;
 use super::QueryResult;
+use crate::exec::catalog::count_value;
 
 /// The population a pattern node's own shape can answer a whole-count
 /// for — the one classification both node arms share (LABS-851's
@@ -372,14 +373,6 @@ impl CountedGroups {
                 .expect("count overflow: a group sum past u64 is a broken store")
         })
     }
-}
-
-/// The one count emission: a group's summed count as the answer's Int —
-/// the conversion and its invariant stated once for every shortcut that
-/// answers a `count(*)` (the fold rung, the grouped rows, the label-set
-/// groups).
-pub(super) fn count_value(count: u64) -> Value {
-    Value::Int(i64::try_from(count).expect("a group count past i64 is a broken store"))
 }
 
 /// One grouped row under the shared emission policy: the summed count in

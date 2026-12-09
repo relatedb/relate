@@ -139,6 +139,28 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             ),
         ])
         .returns(&[ProcArgMeta::described("rel", "The merged relationship.", "RELATIONSHIP")]),
+    // ADR-0846: the APOC meta-schema map Neo4j's MCP server
+    // (`mcp-neo4j-cypher`) reads for `get_neo4j_schema`
+    // (relatedb/relate#1500). A Rust row producer over the ADR-0112
+    // inferred-schema scan — the ADR-0699 Cypher-body form cannot build
+    // the dynamic-keyed output map. `config` is accepted and ignored:
+    // every count is exact (upstream's sampled per-direction counts are
+    // an artifact the consumer never reads).
+    ProcSignature::read("apoc.meta.schema")
+        .works_on_system()
+        .described("Compatibility (ADR-0846): the APOC meta-schema map — one map keyed by label and relationship type, with counts, inferred property types and the catalog's index/constraint flags. The config map is accepted and ignored; counts are exact.")
+        .args(&[ProcArgMeta::with_default(
+            "config",
+            "The APOC config map (`sample`, `maxRels`, …). Accepted and ignored; counts are exact.",
+            "MAP",
+            "{}",
+        )])
+        .returns(&[ProcArgMeta::described(
+            "value",
+            "The meta-schema map, keyed by label and relationship type.",
+            "MAP",
+        )])
+        .rows(RowProducer::ApocMetaSchema),
     // Neo4j 2026.05 still lists the older singular
     // `db.awaitIndex` alongside the current plural
     // `db.awaitIndexes` (see the worked "Combining all

@@ -497,3 +497,99 @@ fn visualization_virtual_entities_expose_their_property_maps() {
         Some(&Value::String("ACTED_IN".into()))
     );
 }
+
+/// The map-value read the meta-schema assertions share.
+fn meta_get<'v>(value: &'v Value, key: &str) -> &'v Value {
+    match value {
+        Value::Map(map) => map.get(key).unwrap_or_else(|| panic!("missing key {key}")),
+        other => panic!("expected a map, got {other:?}"),
+    }
+}
+
+/// `apoc.meta.schema` (ADR-0846, relatedb/relate#1500): the exact call
+/// shape Neo4j's MCP server (`mcp-neo4j-cypher`) issues for
+/// `get_neo4j_schema` answers one row whose `value` map follows the
+/// recorded APOC contract — keyed by label and relationship type, node
+/// entries with `type`/`count`/`labels`/`properties`/`relationships`,
+/// relationship entries with `type`/`count`/`properties`.
+#[test]
+fn apoc_meta_schema_answers_the_mcp_server_call_shape() {
+    let mut c = connection();
+    c.query(
+        "CREATE (a:Person {name: 'Alice'})-[:ACTED_IN {roles: ['Dom Cobb']}]->(m:Movie {title: 'Inception', year: 2010})",
+    )
+    .unwrap();
+
+    // The verbatim `mcp-neo4j-cypher` statement, config map included.
+    let result = c
+        .query("CALL apoc.meta.schema({sample: 1000}) YIELD value RETURN value")
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let value = &result.rows[0][0];
+
+    let person = meta_get(value, "Person");
+    assert_eq!(meta_get(person, "type"), &string("node"));
+    assert_eq!(meta_get(person, "count"), &Value::Int(1));
+    assert_eq!(meta_get(person, "labels"), &Value::List(Vec::new().into()));
+    let name = meta_get(meta_get(person, "properties"), "name");
+    assert_eq!(meta_get(name, "type"), &string("STRING"));
+    assert_eq!(meta_get(name, "array"), &Value::Bool(false));
+    let acted_in = meta_get(meta_get(person, "relationships"), "ACTED_IN");
+    assert_eq!(meta_get(acted_in, "direction"), &string("out"));
+    assert_eq!(meta_get(acted_in, "count"), &Value::Int(1));
+    assert_eq!(
+        meta_get(acted_in, "labels"),
+        &Value::List(vec![string("Movie")].into())
+    );
+    let roles = meta_get(meta_get(acted_in, "properties"), "roles");
+    assert_eq!(meta_get(roles, "type"), &string("LIST"));
+    assert_eq!(meta_get(roles, "array"), &Value::Bool(true));
+
+    let movie = meta_get(value, "Movie");
+    assert_eq!(
+        meta_get(
+            meta_get(meta_get(movie, "relationships"), "ACTED_IN"),
+            "direction"
+        ),
+        &string("in")
+    );
+
+    let rel = meta_get(value, "ACTED_IN");
+    assert_eq!(meta_get(rel, "type"), &string("relationship"));
+    assert_eq!(meta_get(rel, "count"), &Value::Int(1));
+    let roles = meta_get(meta_get(rel, "properties"), "roles");
+    assert_eq!(meta_get(roles, "type"), &string("LIST"));
+    // A relationship property entry carries no `unique` flag.
+    let Value::Map(roles) = roles else {
+        panic!("roles is a map, got {roles:?}");
+    };
+    assert!(roles.get("unique").is_none());
+}
+
+/// The zero-arg and null-config forms answer the same one-row shape, and
+/// the catalog lists the procedure like its `db.schema.*` siblings.
+#[test]
+fn apoc_meta_schema_forms_and_catalog_listing() {
+    let mut c = connection();
+    c.query("CREATE (:Widget {name: 'w'})").unwrap();
+    for call in [
+        "CALL apoc.meta.schema()",
+        "CALL apoc.meta.schema({})",
+        "CALL apoc.meta.schema(null)",
+    ] {
+        let result = c
+            .query(&format!("{call} YIELD value RETURN value"))
+            .unwrap();
+        assert_eq!(result.rows.len(), 1, "{call}");
+        assert!(
+            matches!(&result.rows[0][0], Value::Map(m) if m.get("Widget").is_some()),
+            "{call}: {:?}",
+            result.rows[0][0]
+        );
+    }
+
+    let listed = c
+        .query("SHOW PROCEDURES YIELD name WHERE name = 'apoc.meta.schema' RETURN name")
+        .unwrap();
+    assert_eq!(listed.rows.len(), 1);
+}

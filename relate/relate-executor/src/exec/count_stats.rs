@@ -15,9 +15,10 @@ use crate::row::Row;
 use super::label_expr_ok;
 use super::project::return_result;
 use super::shortcut_common::{
-    count_of, count_value, match_return_pattern, node_population, node_vars_unique, Count, Pop,
+    count_of, match_return_pattern, node_population, node_vars_unique, Count, Pop,
 };
 use super::QueryResult;
+use crate::exec::catalog::count_value;
 
 /// LABS-370 (v1): the count-only shape recognizer (LABS-425, the round-6
 /// decomposition of the round-1 F-1-4 finding — the recognizer, the

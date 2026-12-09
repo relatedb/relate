@@ -24,7 +24,7 @@ use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel::{self, BatchSource};
 use super::parallel_budget::{self, ParallelBudget};
 use super::pushdown::conjuncts_hold;
-use super::shortcut_common::count_value;
+use crate::exec::catalog::count_value;
 
 /// Resolve a 0-hop node pattern's unbound variable name against `entering`:
 /// `Some(Some(var))` for an unbound named node, `Some(None)` for an anonymous

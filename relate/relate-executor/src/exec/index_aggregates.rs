@@ -26,10 +26,11 @@ use super::order::order_on_columns;
 use super::project::return_result;
 use super::scope::{projection_names, ExecScope};
 use super::shortcut_common::{
-    count_value, finish_grouped_rows, grouped_row, is_node_count, match_return_pattern,
-    single_label_node, CountedGroups, GroupedPage,
+    finish_grouped_rows, grouped_row, is_node_count, match_return_pattern, single_label_node,
+    CountedGroups, GroupedPage,
 };
 use super::QueryResult;
+use crate::exec::catalog::count_value;
 
 /// A recognized statement over `(label, key)` — the node variable is
 /// resolved away: every item reads it only through `n.key`.

@@ -12,7 +12,7 @@ use relate_model::{ConstraintType, EnforcedLabelSite, EntityKind};
 
 use crate::overlay::ExecGraph;
 
-use crate::exec::catalog::{constraint_binding, string_list, ConstraintBinding};
+use crate::exec::catalog::{constraint_binding, count_value, string_list, ConstraintBinding};
 use crate::redo::backing_constraint_by_name;
 use crate::redo::IndexFacts;
 
@@ -133,13 +133,6 @@ fn key_statistics_entry(published: &crate::graph::PublishedKeyStats) -> Value {
         ("mean".to_string(), figure(stats.mean().map(Value::Float))),
         ("heavy".to_string(), Value::List(heavy.into())),
     ]))
-}
-
-/// A statistics counter as the integer a Cypher result carries. The
-/// collector's counters are bounded by the node count, and a persisted node
-/// id is below `i64::MAX`, so the conversion is total.
-fn count_value(n: u64) -> Value {
-    Value::Int(i64::try_from(n).expect("a statistics counter is bounded by the node count"))
 }
 
 /// The GRAPH COUNTS row: the requested `section` echoed back and `data`

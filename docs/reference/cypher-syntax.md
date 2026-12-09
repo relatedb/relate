@@ -869,6 +869,30 @@ RETURN size(relationships) AS relationshipCount;
 These procedures report no counts; use plain Cypher
 (`MATCH (n:Label) RETURN count(n)`) for aggregates.
 
+`apoc.meta.schema()` (ADR-0846) answers the APOC meta-schema map Neo4j's
+MCP server (`mcp-neo4j-cypher`) reads for `get_neo4j_schema`: one row
+whose `value` is a map keyed by label and relationship type. A label entry
+carries `type: "node"`, an exact `count`, an empty `labels` list,
+`properties` (per key: `type` as a bare `valueType()` name — `LIST<…>`
+collapses to `"LIST"` with `array: true` — plus `existence`, `indexed`
+and `unique` read from the catalog's constraints and indexes), and a
+`relationships` block keyed by relationship type with the exact
+per-direction `count`, the `direction` from the label's perspective, the
+other end's `labels`, and the type's `properties` repeated. A
+relationship-type entry carries `type: "relationship"`, `count` and
+`properties` (no `unique` flag). The optional `config` map (`{sample:
+1000}`, …) is accepted and ignored — unlike upstream's sampling, every
+count is exact.
+
+| Name | Type |
+|------|------|
+| `value` | `MAP` |
+
+```cypher
+CREATE (:Person {name: 'Alice'})-[:KNOWS {since: 2020}]->(:Person {name: 'Bob'});
+CALL apoc.meta.schema({sample: 1000}) YIELD value RETURN value;
+```
+
 `db.stats.retrieve('GRAPH COUNTS')` (ADR-0497, ADR-0696) returns one row of
 `section` (the argument echoed back) and `data`, a map with three lists:
 `constraints` and `indexes` (one entry per named constraint or index, the
