@@ -130,7 +130,7 @@ regex = "1"
 # `regex` crate uses. The tree already carried fancy-regex 0.14 (a dev
 # closure's dependency) with bit-set; this adds the 0.20 copy the
 # engine links, for its variable-length lookbehind and capture APIs.
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 thiserror = "2"
 
 # Spatial
