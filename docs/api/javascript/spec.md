@@ -65,6 +65,12 @@ engine's `message` (`storage locked: <path>`), and succeeds only once the
 writer closes. Use a directory store when an inspection command must read
 the store while an application holds it open for writing.
 
+A statement error the engine located in the source (ADR-0824) carries
+`error.position` — `{ line, column, offset }`, the 1-based line, the 1-based
+character column and the byte offset of the offending text's start — and
+`null` otherwise (including every client-side refusal). The `message` is
+unchanged; read the place from `position`.
+
 ## Experimental storage preview (ADR-0703)
 
 The Vortex columnar property store (ADR-0665) is experimental: an

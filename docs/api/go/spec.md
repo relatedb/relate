@@ -49,6 +49,7 @@ type Error struct {
     Stage     Stage  // StageCompile | StageRuntime | StageInternal
     Retryable bool   // true exactly when re-running the same work may succeed
     Kind      string // the binding kind (ADR-0745): "StorageError", "SyntaxError", "WriteConflict" — the class to branch on
+    Position  *Position // where a located error points in the statement (ADR-0824), nil otherwise: Line, Column (1-based), Offset (bytes)
     Message   string // the engine's own text for every engine error but Error::Internal (the internal stage's storage/locked/IO messages name the store the caller supplied, ADR-0745; the engine-internal variant keeps the fixed text); the boundary's for StageInternal
 }
 func (e *Error) Error() string // returns Message

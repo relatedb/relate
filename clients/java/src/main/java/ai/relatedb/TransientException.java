@@ -11,7 +11,8 @@ package ai.relatedb;
 public class TransientException extends RelateException {
     private static final long serialVersionUID = 1L;
 
-    TransientException(String message, String code, String gqlStatus, Stage stage, String kind) {
-        super(message, code, gqlStatus, stage, true, kind, null);
+    TransientException(String message, String code, String gqlStatus, Stage stage, String kind,
+            Position position) {
+        super(message, code, gqlStatus, stage, true, kind, position, null);
     }
 }

@@ -133,8 +133,9 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
   (`RelateError.invalidParameter`).
 - **Errors are typed** — calls are `throws(RelateError)`, so a `catch`
   block's `error` needs no cast. Every engine error carries `code`,
-  `gqlStatus`, `stage` (`compile`/`runtime`/`internal`), `retryable` and
-  `kind` (the machine binding kind, ADR-0745: `"StorageError"`,
+  `gqlStatus`, `stage` (`compile`/`runtime`/`internal`), `retryable`,
+  `position` (`line`/`column`/`offset` when the engine located the error in
+  the statement, ADR-0824; `nil` otherwise) and `kind` (the machine binding kind, ADR-0745: `"StorageError"`,
   `"SyntaxError"`, `"WriteConflict"`)
   (`error.engineError`); branch on `isConstraintViolation`, `isSyntaxError`,
   `isMissingParameter`, `isWriteConflict` or `classification`, and retry

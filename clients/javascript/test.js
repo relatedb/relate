@@ -343,6 +343,24 @@ assert.strictEqual(parsed.gqlStatus, "22G03");
 assert.strictEqual(parsed.stage, "runtime");
 assert.strictEqual(parsed.retryable, false);
 assert.strictEqual(parsed.kind, "ArithmeticError");
+// A located statement error carries its position from the engine (ADR-0824).
+assert.throws(
+  () => conn.query("MATCH (n)\nRETURN 1 AND 2"),
+  (e) => e.position.line === 2 && e.position.column === 8 && e.position.offset === 17
+);
+assert.throws(() => conn.query("RETURN"), (e) => e.position === null);
+// The optional position group (ADR-0824): absent is null, all three is the
+// place, a partial or mistyped set is an ABI contract violation.
+assert.strictEqual(parsed.position, null);
+assert.deepStrictEqual(
+  { ...errorFromJson(shape({ line: 2, column: 7, offset: 19 })).position },
+  { line: 2, column: 7, offset: 19 }
+);
+assert.throws(() => errorFromJson(shape({ line: 2, column: 7 })), /ABI contract violated: .*partial position/);
+assert.throws(
+  () => errorFromJson(shape({ line: "2", column: 7, offset: 19 })),
+  /ABI contract violated: .*"line" must be an integer/
+);
 assert.strictEqual(parsed.isRetriable, false);
 // A retryable one keeps its flag end to end.
 const transient = errorFromJson(shape({

@@ -69,6 +69,18 @@ type Error struct {
 	// which name the store the caller itself supplied (ADR-0745) — or
 	// the boundary's for a failure the engine never saw.
 	Message string `json:"message"`
+	// Position is where the engine located the failure in the statement
+	// (ADR-0824), nil for an error with no source position. Read it instead
+	// of parsing the message; it is not a wire key of its own (see
+	// decodePosition), so it never joins the required-key list.
+	Position *Position `json:"-"`
+}
+
+// Position is a located error's place in the statement text (ADR-0824):
+// the 1-based Line, the 1-based character Column and the byte Offset of the
+// offending text's start. Statement-relative.
+type Position struct {
+	Line, Column, Offset int
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -84,7 +96,10 @@ func errorWireKeys() []string {
 	keys := make([]string, 0, typ.NumField())
 	for i := 0; i < typ.NumField(); i++ {
 		name, opts := jsonTagName(typ.Field(i))
-		if name == "" || name == "-" || opts != "" {
+		if name == "-" {
+			continue // a decoded-apart field (Position), not a wire key
+		}
+		if name == "" || opts != "" {
 			panic(fmt.Sprintf("Error field %s carries %q; every field is a bare json name on the wire",
 				typ.Field(i).Name, typ.Field(i).Tag.Get("json")))
 		}
@@ -106,7 +121,10 @@ func decodeError(raw string) (*Error, error) {
 	// the stage is read as text and typed through its closed vocabulary.
 	var shape struct {
 		Error
-		Stage string `json:"stage"`
+		Stage  string `json:"stage"`
+		Line   *int   `json:"line"`
+		Column *int   `json:"column"`
+		Offset *int   `json:"offset"`
 	}
 	if err := json.Unmarshal([]byte(raw), &shape); err != nil {
 		return nil, fmt.Errorf("ABI contract violated: decoding error shape: %w", err)
@@ -117,7 +135,27 @@ func decodeError(raw string) (*Error, error) {
 	}
 	e := shape.Error
 	e.Stage = stage
+	pos, err := positionFrom(shape.Line, shape.Column, shape.Offset)
+	if err != nil {
+		return nil, err
+	}
+	e.Position = pos
 	return &e, nil
+}
+
+// positionFrom reads the optional line/column/offset keys (ADR-0824): all
+// absent (or null) is no position (nil); all three present and integral is
+// one. A partial set is an ABI contract violation naming the keys, never a
+// zero value standing in for a missing one; a mistyped value already failed
+// the shape decode.
+func positionFrom(line, column, offset *int) (*Position, error) {
+	switch {
+	case line == nil && column == nil && offset == nil:
+		return nil, nil
+	case line == nil || column == nil || offset == nil:
+		return nil, errors.New("ABI contract violated: error shape carries a partial position; line, column and offset come together")
+	}
+	return &Position{Line: *line, Column: *column, Offset: *offset}, nil
 }
 
 // takeError copies and frees a caller-owned error_json out-param. The out-param

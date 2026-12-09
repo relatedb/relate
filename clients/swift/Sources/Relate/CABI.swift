@@ -13,7 +13,7 @@ func check(
     throw takeError(err, what)
 }
 
-/// The error channel's one decode: the six-key `error_json` document into
+/// The error channel's one decode: the `error_json` document (six keys, plus the optional position keys) into
 /// the typed engine error. A NULL or malformed json is a contract
 /// violation through `required`'s single path; a well-formed but unknown
 /// document is the typed error it returns, with the raw json riding the
@@ -26,17 +26,39 @@ func engineError(from json: UnsafePointer<CChar>?, what: String) -> RelateError 
         let retryable: Bool
         let kind: String
         let message: String
+        let line: Int?
+        let column: Int?
+        let offset: Int?
     }
     do {
         let text = try required(json, what)
         let wire = try decodeMetadata(
             Wire.self, text, what: "the error channel is not the documented shape: \(safeWire(text))")
         let stage: EngineError.Stage = try closedWire(wire.stage, what: "unknown error stage")
+        let position = try enginePosition(wire.line, wire.column, wire.offset, text: text)
         return .engine(EngineError(
             code: wire.code, gqlStatus: wire.gqlStatus, stage: stage,
-            retryable: wire.retryable, kind: wire.kind, message: wire.message))
+            retryable: wire.retryable, kind: wire.kind, message: wire.message,
+            position: position))
     } catch {
         return error
+    }
+}
+
+/// The optional `line`/`column`/`offset` keys (ADR-0824): all absent is no
+/// position, all three present is one, a partial set is a contract
+/// violation — never a zero standing in for a missing key.
+func enginePosition(
+    _ line: Int?, _ column: Int?, _ offset: Int?, text: String
+) throws(RelateError) -> EngineError.Position? {
+    switch (line, column, offset) {
+    case (nil, nil, nil):
+        return nil
+    case let (line?, column?, offset?):
+        return .init(line: line, column: column, offset: offset)
+    default:
+        throw RelateError.decoding(
+            "the error channel carries a partial position (line, column and offset come together): \(safeWire(text))")
     }
 }
 

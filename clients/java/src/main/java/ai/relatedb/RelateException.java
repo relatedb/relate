@@ -40,6 +40,7 @@ public class RelateException extends RuntimeException {
     private final Stage stage;
     private final boolean retryable;
     private final String kind;
+    private final Position position;
 
     public RelateException(String message) {
         this(message, null);
@@ -49,17 +50,18 @@ public class RelateException extends RuntimeException {
     // failure the engine never classified): null code, gqlStatus, stage
     // and kind, never retryable — spread exactly once, here.
     public RelateException(String message, Throwable cause) {
-        this(message, null, null, null, false, null, cause);
+        this(message, null, null, null, false, null, null, cause);
     }
 
     RelateException(String message, String code, String gqlStatus, Stage stage,
-                        boolean retryable, String kind, Throwable cause) {
+                        boolean retryable, String kind, Position position, Throwable cause) {
         super(message, cause);
         this.code = code;
         this.gqlStatus = gqlStatus;
         this.stage = stage;
         this.retryable = retryable;
         this.kind = kind;
+        this.position = position;
     }
 
     /** The Neo4j status code, e.g. {@code Neo.ClientError.Statement.ArithmeticError}; null on a non-ABI failure. */
@@ -76,6 +78,20 @@ public class RelateException extends RuntimeException {
 
     /** The machine-readable binding kind (ADR-0745), e.g. {@code "StorageError"}; null on a non-ABI failure. */
     public String getKind() { return kind; }
+
+    /**
+     * Where the engine located the failure in the statement (ADR-0824);
+     * null for an error with no source position (and on a non-ABI
+     * failure). Read it instead of parsing the message.
+     */
+    public Position getPosition() { return position; }
+
+    /**
+     * A located error's place in the statement text (ADR-0824): the
+     * 1-based {@code line}, the 1-based character {@code column} and the
+     * byte {@code offset} of the offending text's start, statement-relative.
+     */
+    public record Position(long line, long column, long offset) { }
 
     /**
      * Where a failure arose (ADR-0502 §2), as a closed enum — never an
@@ -127,7 +143,27 @@ public class RelateException extends RuntimeException {
                 Json.requireWire(Stage.class, node, "stage", "error shape", json),
                 Json.requireBool(node, "retryable", "error shape", json),
                 Json.requireText(node, "message", "error shape", json),
-                Json.requireText(node, "kind", "error shape", json));
+                Json.requireText(node, "kind", "error shape", json),
+                position(node, json));
+    }
+
+    /**
+     * The optional line/column/offset keys (ADR-0824): all absent is no
+     * position, all three present is one, a partial set is an ABI contract
+     * violation — never a zero standing in for a missing key.
+     */
+    private static Position position(JsonNode node, String json) {
+        Long line = Json.optionalLong(node, "line", "error shape", json);
+        Long column = Json.optionalLong(node, "column", "error shape", json);
+        Long offset = Json.optionalLong(node, "offset", "error shape", json);
+        if (line == null && column == null && offset == null) {
+            return null;
+        }
+        if (line == null || column == null || offset == null) {
+            throw new RelateException("error shape has a partial position (line, column and offset"
+                    + " come together): " + Json.safe(json, 200));
+        }
+        return new Position(line, column, offset);
     }
 
     /**
@@ -164,21 +200,22 @@ public class RelateException extends RuntimeException {
     }
 
     private static RelateException classify(String code, String gqlStatus,
-                                                Stage stage, boolean retryable, String message, String kind) {
+                                                Stage stage, boolean retryable, String message, String kind,
+                                                Position position) {
         if (retryable) {
-            return new TransientException(message, code, gqlStatus, stage, kind);
+            return new TransientException(message, code, gqlStatus, stage, kind, position);
         }
         Classification classification = Classification.of(code);
         if (classification == Classification.CLIENT) {
-            return new ClientException(message, code, gqlStatus, stage, kind);
+            return new ClientException(message, code, gqlStatus, stage, kind, position);
         }
         if (classification == Classification.DATABASE) {
-            return new DatabaseException(message, code, gqlStatus, stage, kind);
+            return new DatabaseException(message, code, gqlStatus, stage, kind, position);
         }
         // TRANSIENT (a transient code the engine did not mark retryable)
         // and null (a code outside the Neo shape) both keep the base
         // class: the retry verdict, not the code's class, picks
         // TransientException — the engine's table is the source.
-        return new RelateException(message, code, gqlStatus, stage, false, kind, null);
+        return new RelateException(message, code, gqlStatus, stage, false, kind, position, null);
     }
 }

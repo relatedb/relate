@@ -111,7 +111,9 @@ artifact, not the plain `ai.relatedb:relate` jar, on Android.
   `DatabaseException` for `Neo.DatabaseError.*`; every exception carries
   `getCode()`, `getGqlStatus()`, `getStage()` (the closed enum
   `RelateException.Stage`: `COMPILE` / `RUNTIME` / `INTERNAL`),
-  `isRetryable()` and `getKind()` (the machine binding kind, ADR-0745:
+  `isRetryable()`, `getPosition()` (a `Position(line, column, offset)` record
+  when the engine located the error in the statement, ADR-0824; null
+  otherwise) and `getKind()` (the machine binding kind, ADR-0745:
   `"StorageError"`, `"SyntaxError"`, `"WriteConflict"` — branch on it,
   never on the message, which is the engine's own text for every engine
   error but the engine-internal variant, ADR-0745).

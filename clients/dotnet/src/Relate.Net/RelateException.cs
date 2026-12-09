@@ -23,6 +23,13 @@ public enum ErrorStage
 }
 
 /// <summary>
+/// Where the engine located a failure in the statement text (ADR-0824): the 1-based
+/// <paramref name="Line"/>, the 1-based character <paramref name="Column"/> and the byte
+/// <paramref name="Offset"/> of the offending text's start, statement-relative.
+/// </summary>
+public readonly record struct ErrorPosition(long Line, long Column, long Offset);
+
+/// <summary>
 /// The exception thrown when relate reports a failure. It carries the Neo4j-compatible status
 /// <see cref="Code"/>, the ISO GQL <see cref="GqlStatus"/>, the failing <see cref="Stage"/>, the
 /// machine-readable binding <see cref="Kind"/> and whether the operation
@@ -63,7 +70,8 @@ public class RelateException : Exception
         ErrorStage stage = ErrorStage.Unknown,
         bool isRetryable = false,
         string kind = "",
-        Exception? innerException = null)
+        Exception? innerException = null,
+        ErrorPosition? position = null)
         : base(message, innerException)
     {
         Code = code;
@@ -71,6 +79,7 @@ public class RelateException : Exception
         Stage = stage;
         IsRetryable = isRetryable;
         Kind = kind;
+        Position = position;
     }
 
     /// <summary>The Neo4j-compatible status code, e.g. <c>Neo.ClientError.Statement.SyntaxError</c>.</summary>
@@ -91,6 +100,13 @@ public class RelateException : Exception
     /// a non-ABI failure.
     /// </summary>
     public string Kind { get; }
+
+    /// <summary>
+    /// Where the engine located the failure in the statement (ADR-0824), read instead of parsing
+    /// the message; <see langword="null"/> for an error with no source position and on a non-ABI
+    /// failure.
+    /// </summary>
+    public ErrorPosition? Position { get; }
 
     /// <inheritdoc />
     public override string ToString() =>
@@ -118,7 +134,42 @@ public class RelateException : Exception
             ReadStage(root, operation),
             JsonValues.RequiredBoolean(root, "retryable", Document(operation)),
             JsonValues.RequiredString(root, "kind", Document(operation)),
-            innerException: null);
+            innerException: null,
+            position: ReadPosition(root, operation));
+    }
+
+    /// <summary>
+    /// Reads the optional <c>line</c>/<c>column</c>/<c>offset</c> keys (ADR-0824): all absent is no
+    /// position, all three integers is one, and a partial or mistyped set is contract drift — never
+    /// a zero standing in for a missing key.
+    /// </summary>
+    private static ErrorPosition? ReadPosition(JsonElement root, string operation)
+    {
+        string[] keys = ["line", "column", "offset"];
+        long[] values = new long[keys.Length];
+        int present = 0;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (!root.TryGetProperty(keys[i], out JsonElement value) || value.ValueKind == JsonValueKind.Null)
+            {
+                continue;
+            }
+
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out values[i]))
+            {
+                throw new FormatException($"The {Document(operation)} has a non-integer '{keys[i]}'.");
+            }
+
+            present++;
+        }
+
+        return present switch
+        {
+            0 => null,
+            3 => new ErrorPosition(values[0], values[1], values[2]),
+            _ => throw new FormatException(
+                $"The {Document(operation)} has a partial position; line, column and offset come together."),
+        };
     }
 
     /// <summary>

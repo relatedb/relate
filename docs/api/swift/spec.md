@@ -132,6 +132,7 @@ public struct EngineError: Sendable, Hashable {
     public let stage: Stage        // .compile | .runtime | .internal (the engine's internal class, or a boundary failure)
     public let retryable: Bool     // the drivers' transient test: retry exactly when true
     public let kind: String        // the binding kind (ADR-0745): "StorageError", "SyntaxError", "WriteConflict" — the class to branch on
+    public let position: Position? // where a located error points in the statement (ADR-0824): line, column (1-based), offset (bytes); nil otherwise
     public let message: String     // the engine's own text for every engine error but the engine-internal variant (ADR-0745); "internal error" for engine-internal failures and caught panics
     public enum Stage: String, Sendable, Hashable { case compile, runtime, internal }
 

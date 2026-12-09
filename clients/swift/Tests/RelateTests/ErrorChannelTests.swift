@@ -128,3 +128,25 @@ import Testing
         #expect(!RelateError.decoding("x").isBoundaryFailure)
     }
 }
+
+@Suite struct ErrorPositionTests {
+    private let base = "\"code\":\"Neo.ClientError.Statement.SyntaxError\",\"gql_status\":\"42001\","
+        + "\"stage\":\"compile\",\"retryable\":false,\"kind\":\"SyntaxError\",\"message\":\"m\""
+
+    private func decode(_ json: String) -> RelateError {
+        json.withCString { engineError(from: $0, what: "error") }
+    }
+
+    // ADR-0824: the optional line/column/offset keys decode as one group.
+    @Test func aLocatedErrorCarriesItsPosition() {
+        #expect(decode("{\(base)}").engineError?.position == nil)
+        let located = decode("{\(base),\"line\":2,\"column\":7,\"offset\":19}").engineError
+        #expect(located?.position == .init(line: 2, column: 7, offset: 19))
+    }
+
+    @Test func aPartialPositionIsAContractViolation() {
+        let error = decode("{\(base),\"line\":2,\"column\":7}")
+        #expect(error.engineError == nil)
+        #expect(error.message.contains("partial position"))
+    }
+}

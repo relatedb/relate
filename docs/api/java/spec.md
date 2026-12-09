@@ -114,7 +114,10 @@ the client never sniffs message text:
 | `RelateException` (base) | a code outside the Neo4j classifications, or a client-side failure (native loading, a malformed ABI payload) — `getCode()` is then null |
 
 All four carry `getCode()`, `getGqlStatus()`, `getStage()`,
-`isRetryable()` and `getKind()`. `getKind()` is the machine-readable
+`isRetryable()`, `getPosition()` (a `RelateException.Position(line,
+column, offset)` record for an error the engine located in the statement,
+ADR-0824: 1-based line and character column, byte offset; `null` otherwise)
+and `getKind()`. `getKind()` is the machine-readable
 binding kind (ADR-0745) — `"StorageError"`, `"SyntaxError"`,
 `"WriteConflict"` — the failure class to branch on without parsing the
 message; `getMessage()` is the engine's own text for every engine error but

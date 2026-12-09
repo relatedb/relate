@@ -45,6 +45,10 @@ class RelateError extends Error {
     for (const [abiKey, jsKey] of ERROR_FIELDS) {
       if (jsKey !== null) this[jsKey] = facts[abiKey];
     }
+    // Where the engine located the failure (ADR-0824): {line, column,
+    // offset} or null — an optional, all-or-nothing group, so not a row of
+    // ERROR_FIELDS (whose entries are all required).
+    this.position = facts.position ?? null;
   }
 
   /// The drivers' retriable spelling, like Neo4j's Neo4jError.isRetriable().
@@ -128,6 +132,24 @@ const ERROR_STAGES = Object.freeze(["compile", "runtime", "internal"]);
 /// The stage check through the one closed-vocabulary policy.
 const decodeStage = (raw) => decodeClosed(ERROR_STAGES, "error stage", raw);
 
+/// The optional line/column/offset keys (ADR-0824): all absent is no
+/// position (null), all three present integers is one, anything between is
+/// an ABI contract violation — never a zero standing in for a missing key.
+const POSITION_KEYS = ["line", "column", "offset"];
+function decodePosition(facts, json) {
+  const present = POSITION_KEYS.filter((k) => facts[k] !== undefined && facts[k] !== null);
+  if (present.length === 0) return null;
+  if (present.length !== POSITION_KEYS.length) {
+    throw abiViolation(`the error shape carries a partial position (line, column and offset come together): ${json}`);
+  }
+  for (const k of POSITION_KEYS) {
+    if (!Number.isInteger(facts[k])) {
+      throw abiViolation(`error shape field "${k}" must be an integer, got ${typeof facts[k]}`);
+    }
+  }
+  return Object.freeze({ line: facts.line, column: facts.column, offset: facts.offset });
+}
+
 /// Parse the error shape once into the typed exception. Input is the ABI's
 /// JSON text (the one JSON that remains on the error path — metadata, not
 /// cell payloads). Every field is required and correctly typed, and the
@@ -155,7 +177,7 @@ function errorFromJson(json) {
     }
   }
   decodeStage(facts.stage);
-  return new RelateError(facts.message, facts);
+  return new RelateError(facts.message, { ...facts, position: decodePosition(facts, json) });
 }
 
 module.exports = {

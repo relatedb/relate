@@ -37,6 +37,16 @@ public class ErrorsTest {
     }
 
     @Test
+    void aLocatedStatementErrorCarriesItsPositionFromTheEngine() {
+        Database db = Database.open(":memory:");
+        RelateException e = assertThrows(RelateException.class,
+                () -> db.connect().query("MATCH (n)\nRETURN 1 AND 2"));
+        assertEquals(new RelateException.Position(2, 8, 17), e.getPosition());
+        // an unlocated error carries none
+        assertNull(assertThrows(RelateException.class, () -> db.connect().query("RETURN")).getPosition());
+    }
+
+    @Test
     void missingParameterIsAClientException() {
         Database db = Database.open(":memory:");
         ClientException e = assertThrows(ClientException.class,
@@ -113,6 +123,19 @@ public class ErrorsTest {
                         "{\"code\":\"Neo.ClientError.Statement.ArithmeticError\"}", "test"));
         assertTrue(e.getMessage().contains("gql_status"), "names the missing key: " + e.getMessage());
         assertNull(e.getCode(), "a malformed shape is not classified");
+    }
+
+    @Test
+    void aLocatedErrorCarriesItsPositionAndAPartialOneRefuses() {
+        String base = "{\"code\":\"Neo.ClientError.Statement.SyntaxError\",\"gql_status\":\"42001\","
+                + "\"stage\":\"compile\",\"retryable\":false,\"kind\":\"SyntaxError\",\"message\":\"m\"";
+        assertNull(RelateException.fromErrorJson(base + "}", "test").getPosition());
+        RelateException.Position p = RelateException.fromErrorJson(
+                base + ",\"line\":2,\"column\":7,\"offset\":19}", "test").getPosition();
+        assertEquals(new RelateException.Position(2, 7, 19), p);
+        RelateException partial = assertThrows(RelateException.class,
+                () -> RelateException.fromErrorJson(base + ",\"line\":2,\"column\":7}", "test"));
+        assertTrue(partial.getMessage().contains("partial position"), partial.getMessage());
     }
 
     @Test

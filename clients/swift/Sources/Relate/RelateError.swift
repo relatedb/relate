@@ -29,18 +29,33 @@ public struct EngineError: Sendable, Hashable {
     /// on without parsing the message.
     public let kind: String
     public let message: String
+    /// Where the engine located the failure in the statement (ADR-0824);
+    /// `nil` for an error with no source position. Read it instead of
+    /// parsing the message.
+    public let position: Position?
+
+    /// A located error's place in the statement text (ADR-0824): the 1-based
+    /// `line`, the 1-based character `column` and the byte `offset` of the
+    /// offending text's start, statement-relative.
+    public struct Position: Sendable, Hashable {
+        public let line: Int
+        public let column: Int
+        public let offset: Int
+    }
 
     public enum Stage: String, Sendable, Hashable {
         case compile, runtime, `internal`
     }
 
-    init(code: String, gqlStatus: String, stage: Stage, retryable: Bool, kind: String, message: String) {
+    init(code: String, gqlStatus: String, stage: Stage, retryable: Bool, kind: String, message: String,
+         position: Position? = nil) {
         self.code = code
         self.gqlStatus = gqlStatus
         self.stage = stage
         self.retryable = retryable
         self.kind = kind
         self.message = message
+        self.position = position
     }
 }
 

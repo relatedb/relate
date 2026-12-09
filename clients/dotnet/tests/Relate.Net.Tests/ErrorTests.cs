@@ -19,6 +19,18 @@ public class ErrorTests
     }
 
     [Fact]
+    public void LocatedError_CarriesItsPositionFromTheEngine()
+    {
+        using var t = new TestDb();
+
+        var located = Assert.Throws<RelateException>(() => t.Connection.Query("MATCH (n)\nRETURN 1 AND 2"));
+        Assert.Equal(new ErrorPosition(2, 8, 17), located.Position);
+
+        var unlocated = Assert.Throws<RelateException>(() => t.Connection.Query("RETURN"));
+        Assert.Null(unlocated.Position);
+    }
+
+    [Fact]
     public void RuntimeError_IsRuntimeStageRelateException()
     {
         using var t = new TestDb();

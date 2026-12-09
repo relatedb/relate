@@ -153,6 +153,13 @@ export interface PlanDocument {
   root: PlanNode;
 }
 
+/** A located error's place in the statement text (ADR-0824). */
+export interface ErrorPosition {
+  readonly line: number;
+  readonly column: number;
+  readonly offset: number;
+}
+
 /**
  * The error every failing call throws (ADR-0502 §2, ADR-0745): the
  * engine's own classification and binding kind — never re-derived from
@@ -179,6 +186,13 @@ export class RelateError extends Error {
    * class without parsing the message. `null` on a client-side refusal.
    */
   readonly kind: string | null;
+  /**
+   * Where the engine located the failure in the statement (ADR-0824):
+   * the 1-based line, the 1-based character column and the byte offset
+   * of the offending text's start. `null` for an error with no source
+   * position (and for a client-side refusal).
+   */
+  readonly position: ErrorPosition | null;
   /** The drivers' retriable spelling (=== retryable). */
   get isRetriable(): boolean;
 }
@@ -193,6 +207,7 @@ declare class RefusalError extends RelateError {
   readonly gqlStatus: null;
   readonly stage: null;
   readonly kind: null;
+  readonly position: null;
   readonly retryable: false;
 }
 
