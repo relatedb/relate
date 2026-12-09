@@ -152,16 +152,39 @@ by the fixed 1 000 000-pass per-statement budget (ADR-0395, raised
 from 100 000 by ADR-0670). All three limits
 are fixed: no option or environment override.
 
+The nested-evaluation budget counts passes of a nested body across the whole
+statement: a `CALL (x) { RETURN x AS y }` run once per row of
+`UNWIND range(1, 1000000)` sits exactly at the budget, and a 1 000 001st pass
+fails with `NestedEvaluationBudgetExceeded: nested evaluation exceeds 1000000
+passes per statement`. `CALL { … } IN TRANSACTIONS` does **not** reset the
+count per batch, and the message names no setting because there is none (it
+is `OperationalError` in Python). A body that runs as a single batch pass —
+`EXPLAIN` marks the `CallSubquery` operator `batch pass` rather than `per-row`,
+as for a plain `CREATE` body — is not charged per row:
+`UNWIND range(1, 1000001) AS x CALL (x) { CREATE (:B {x: x}) } IN TRANSACTIONS
+OF 1000 ROWS` completes. To stay under the budget, move the loop out of the
+statement (one statement per slice of rows), make the body a batch-pass shape,
+or replace the nested evaluation with a flat `UNWIND` or `reduce`.
+
 ## Traversal depth
 
 An explicit variable-length hop bound (`*1..N`, `*..N`, or the CIP-28
 group form `{1,N}`) is bounded at statement admission: a bound above the
 limit is rejected with `TraversalDepthExceeded` — a syntax error, before
 the statement is planned or run ([ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md)).
-An unbounded upper bound (`*`, `*1..`, `{1,}`) is exempt: the classic
-walk already stops at 32 hops, and the GPM walk machine runs unbounded
-walks to the live relationship count without touching the native stack
+An unbounded upper bound (`*`, `*1..`, `{1,}`) is exempt, so the limit is
+not a ceiling on path length: on a 3 000-node chain `MATCH (a)-[:R*]->(b)`
+walks the full 2 999 hops, and walks run to the live relationship count
+without touching the native stack
 ([ADR-0758](https://github.com/relatedb/relate/blob/main/docs/adr/0758-gpm-walk-explicit-stack-machine.md)).
+Only an *explicit* bound above the limit is refused, even where no path is
+that long: `*1..600` is refused on a chain whose longest path is 10 hops. The count is of relationships, not of
+repetitions: a quantified path pattern is counted as its upper bound times
+the relationships in one repetition, so `((x)-[:V]->()-[:R]->()){0,300}`
+asks for 600 hops. The refusal quotes the bound the *query* asked for (`This
+query allows paths up to 600 hops`), not the configured limit, and is
+reported as a syntax error because it is raised at admission, before the
+statement runs.
 
 | | |
 |---|---|
@@ -180,6 +203,36 @@ live relationship count. `WALK` and `REPEATABLE ELEMENTS` patterns remain
 subject to `max_traversal_depth`. Neo4j has no equivalent traversal ceiling,
 so a non-shortest-path query ported from Neo4j with an explicit bound above
 500 needs the knob raised.
+
+## Setting limits per surface
+
+The limits that have a setting use one name per surface and one default on
+every surface — native and WebAssembly alike (WebAssembly has no process
+environment, so its options object is the only source):
+
+| Limit | Default | CLI / `serve` | Rust `OpenOptions` | Python | WebAssembly `options` |
+|---|---|---|---|---|---|
+| Expression memory (per built value) | 256 MiB | `--expression-memory-limit SIZE` | `expression_memory_limit` | `RELATE_EXPRESSION_MEMORY_LIMIT` before `connect()` | `expressionMemoryLimit` (bytes; `0` = no cap) |
+| Explicit traversal bound | 500 hops (1–10000) | `--max-traversal-depth N` | `max_traversal_depth` | `RELATE_MAX_TRAVERSAL_DEPTH` before `connect()` | `maxTraversalDepth` |
+| Live graph + index | unlimited | `--logical-graph-size-limit SIZE` | `logical_graph_size_limit` | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | `logicalGraphSizeLimit` |
+| Concurrent workspace pool | admission off | `--concurrent-logical-workspace-limit SIZE` | `concurrent_logical_workspace_limit` | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | `concurrentLogicalWorkspaceLimit` |
+| Statement run time | none | `--timeout DURATION` | `Connection::set_statement_timeout` | `Connection.statement_timeout` | none (no timer thread in the browser build) |
+| Nested evaluations per statement | 1 000 000 | none | none | none | none |
+| Query text size / static nesting / value nesting | 4 MiB / 500 / 500 | none | none | none | none |
+
+Every environment variable above is also the CLI default when the flag is
+absent (`--max-traversal-depth` > `RELATE_MAX_TRAVERSAL_DEPTH` > 500), and
+an embedded open (`Database::open`, Python `relate.connect`) reads it once,
+when the connection opens: set it before `relate.connect(...)`. Refusal messages name the CLI spelling of a knob; on
+another surface use the matching cell of the table. The error class differs
+by surface: Python raises `DataError` for the expression cap,
+`ProgrammingError` for the traversal cap and `OperationalError` for the
+nested-evaluation budget (Bolt and HTTP report the traversal cap as a syntax
+error, 42N06). The expression cap is checked per value: a `range(1, N)` list
+is refused above about 4.2 million elements (2²² = 4 194 304 elements are
+accepted, one more is refused at the default), while `UNWIND range(1, 9000000)`
+streams and is not. Raising the cap does not make the value cheaper: it is
+still held in memory.
 
 ## Memory limits
 

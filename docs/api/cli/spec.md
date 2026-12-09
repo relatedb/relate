@@ -65,6 +65,42 @@ architecture's binary — `Depends: libc6
 <https://relatedb.ai/apt> ([ADR-0659](../../adr/0659-package-manager-distribution-channels.md),
 install steps in the README).
 
+### macOS, Windows, CPU features and virtual machines
+
+- **macOS.** `relate-darwin-arm64` (Apple silicon) needs macOS 11.0 or newer
+  (the binary's Mach-O minimum OS version, `LC_BUILD_VERSION minos 11.0`);
+  `relate-darwin-amd64` (Intel) is built on the toolchain's default
+  deployment target for `x86_64-apple-darwin`, macOS 10.12. The release
+  workflow sets no `MACOSX_DEPLOYMENT_TARGET` for either. The Swift package
+  and XCFramework target macOS 13 and iOS 16.
+- **Windows.** `relate-windows-amd64.exe` links the C runtime statically, so
+  it needs no Visual C++ redistributable and starts on a clean Windows
+  Sandbox or Server Core host. It is a Rust MSVC-target binary, so the
+  operating-system floor is the toolchain's, Windows 10 or newer.
+- **CPU, x86-64.** The Linux x86-64 binary is compiled for the baseline
+  x86-64 instruction set (no SSE4.2, AVX or other x86-64-v2/v3 requirement;
+  the release gate fails the build otherwise). Faster kernels are chosen at
+  run time from CPUID — `popcnt` for the vector-index popcount, `avx` +
+  `f16c` for half-precision widening — and fall back to portable code when
+  the CPU or the hypervisor does not report the feature. A virtual machine
+  that masks CPU features therefore changes speed, not whether `relate`
+  starts. A startup failure on such a guest should not come from a
+  missing CPU feature on the baseline binary; check the glibc floor above
+  first (`ldd --version`), and include the CPU flags (`/proc/cpuinfo`) in a
+  bug report.
+- **CPU, arm64.** arm64 builds target the baseline ARMv8-A with NEON;
+  half-precision kernels are enabled at run time when the CPU reports them.
+- **Building from source.** Rust 1.99 or newer (`rust-version = "1.99"`; CI
+  pins 1.99.1). Release binaries are built with the pinned toolchain, so a
+  source build with a different compiler version is not the shipped binary.
+- **Python wheel.** `relate-db` ships `abi3` wheels for CPython 3.9 or newer:
+  Linux x86-64 and arm64 (`manylinux_2_17` wheels, which carry an older glibc
+  floor than the CLI binary's), macOS 10.12+ on Intel and 11.0+ on Apple
+  silicon, and Windows x86-64.
+- **Browser (WASM).** The WebAssembly build needs a browser with WebAssembly
+  and, for the durable `opfs://` store, the Origin Private File System; see
+  the [WASM spec](../wasm/spec.md).
+
 ## Installation channels
 
 Release binaries install through six package-manager channels besides the

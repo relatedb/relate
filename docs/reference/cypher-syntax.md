@@ -1219,6 +1219,47 @@ CALL { MATCH (n:Row) RETURN n } IN TRANSACTIONS;
 
 Within a batch, each execution of the body observes the writes of the earlier executions of the same batch — and nothing of the later ones — matching Neo4j's nested loop at every batch size (ADR-0748). A body whose graph reads and writes sit in different clauses — in either order — runs one execution per row; reads and writes inside one same clause are coincident when the read is the clause's own pattern matching (a lone `MERGE` upsert keeps the batch pass), while a graph-reading expression inside a write clause (a pattern comprehension, an `EXISTS`/`COUNT`/`COLLECT` subquery) is never coincident — the batch evaluates the clause's expressions for every row before its writes land — so it runs per row. A body carrying a procedure call runs per row. `EXPLAIN` names which path a body takes on the `CallSubquery` operator (`batch pass` / `per-row`).
 
+#### Loops that end on an error: the final round rolls back
+
+A fixed-point loop — run the body until nothing is left to do — is commonly
+written as `CALL { … } IN TRANSACTIONS OF 1 ROW ON ERROR BREAK`, with a
+deliberate error (`1 / 0`) as the exit. The round that raises the error is a
+failed batch: **everything it wrote is rolled back**, the rounds before it
+stay committed, and `ON ERROR BREAK` stops the remaining rows (they report
+`committed: false`). A body that writes first and fails last therefore leaves
+the last round's writes undone:
+
+```cypher
+CREATE (:C {todo: 3, done: 0});
+
+-- writes, then fails when todo reaches 0 (1 / 0): the 3rd round is rolled back
+UNWIND range(1, 1000000) AS x
+CALL (x) { MATCH (c:C) SET c.todo = c.todo - 1, c.done = c.done + 1
+           WITH c RETURN 1 / c.todo AS q }
+  IN TRANSACTIONS OF 1 ROW ON ERROR BREAK REPORT STATUS AS s
+RETURN s.committed, s.errorMessage;
+-- c.todo = 1, c.done = 2   (the round that took todo to 0 did not commit)
+```
+
+Test for termination **before** the body writes, so the failing round has
+nothing to undo, and count the work after the loop rather than trusting the
+last round:
+
+```cypher
+UNWIND range(1, 1000000) AS x
+CALL (x) { MATCH (c:C) WITH c, 1 / c.todo AS guard
+           SET c.todo = c.todo - 1, c.done = c.done + 1 }
+  IN TRANSACTIONS OF 1 ROW ON ERROR BREAK REPORT STATUS AS s
+RETURN s.committed;
+-- c.todo = 0, c.done = 3
+```
+
+The same applies to labels and relationships: a loop that moves a label from
+one node per round leaves the last node's old label in place if that round
+failed, so a `MATCH` after the loop must not assume the loop finished every
+item. A loop ported from a runner that commits the round that ends it needs
+this reordering.
+
 ### Clause annotations (`@name(params)`, not supported)
 
 A clause may be preceded by one or more annotations (ADR-0454): parsed

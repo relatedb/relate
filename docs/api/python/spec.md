@@ -289,6 +289,41 @@ conn.statement_timeout = None      # clear; the connection is still usable
 The parameter is named `namespace`, not `database`, because `database` already
 names the store path.
 
+## Safety limits
+
+`relate.connect()` takes no limit keyword arguments. The engine's safety
+limits are read from the process environment when the connection opens, so
+set the variable **before** `relate.connect(...)`; a connection keeps the
+values it opened with, and a later change affects only connections opened
+after it.
+
+| Limit | Environment variable | Default | Value |
+| --- | --- | --- | --- |
+| Largest value one expression builds (`range`, `collect`, a comprehension, a materialized `UNWIND`) | `RELATE_EXPRESSION_MEMORY_LIMIT` | 256 MiB | bytes, `mb`/`mib`/`gb`/`gib` suffix, or `none`/`0` for no cap |
+| Largest explicit hop bound (`*1..N`, `{1,N}`) | `RELATE_MAX_TRAVERSAL_DEPTH` | 500 | 1 to 10000 |
+| Live graph + index bytes | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | unlimited | bytes or size suffix |
+| Concurrent query workspace pool | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | admission off | bytes or size suffix |
+| Statement run time | `Connection.statement_timeout` (above) | none | seconds |
+
+A refusal from the engine names the CLI spelling of the knob
+(`--expression-memory-limit`, `--max-traversal-depth`); from Python, set the
+environment variable in the table instead. The refusals surface as
+`DataError` (expression memory), `ProgrammingError` (traversal depth, a
+syntax error raised before the statement runs) and `OperationalError`
+(`NestedEvaluationBudgetExceeded`). The per-statement budget of 1 000 000
+nested evaluations (`CALL`, `FOREACH`, filtered `EXISTS`/`COUNT` subqueries)
+has no setting on any surface. See
+[Limitations](../../limitations.md#setting-limits-per-surface) for the
+cross-surface table, the defaults and what each limit counts.
+
+```python
+import os
+os.environ["RELATE_EXPRESSION_MEMORY_LIMIT"] = "1gb"   # before connect()
+conn = relate.connect(":memory:")
+conn.execute("RETURN size(range(1, 5000000)) AS n")    # refused at the 256 MiB default
+```
+
+
 ## QueryResult metadata (ADR-0285)
 
 The native `QueryResult` returned by `Database.execute()` carries these
