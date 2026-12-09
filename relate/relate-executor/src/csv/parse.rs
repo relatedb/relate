@@ -14,6 +14,7 @@ use relate_core::{Error, Result, Value};
 struct QuoteScan {
     in_quotes: bool,
     field_started: bool,
+    field_quoted: bool,
 }
 
 /// What one input character means under the [`QuoteScan`] rule.
@@ -21,7 +22,7 @@ enum QuoteEvent {
     /// `c` is field data. Inside quotes that includes delimiters and
     /// newlines; outside quotes it includes a stray `"` that cannot open a
     /// field. Callers distinguish a record-breaking newline from quoted
-    /// data via [`QuoteScan::in_quotes`].
+    /// data by tracking the `EnterQuotes`/`ExitQuotes` events.
     Data(char),
     /// `c` opened a quoted field.
     EnterQuotes,
@@ -52,6 +53,7 @@ impl QuoteScan {
         if c == '"' && !self.field_started {
             self.in_quotes = true;
             self.field_started = true;
+            self.field_quoted = true;
             return QuoteEvent::EnterQuotes;
         }
         if c == delim {
@@ -62,10 +64,10 @@ impl QuoteScan {
         QuoteEvent::Data(c)
     }
 
-    /// Whether the scanner is inside a quoted field — a `Data('\n')` event
-    /// in this state is quoted field content, not a record break.
-    fn in_quotes(&self) -> bool {
-        self.in_quotes
+    /// Whether the field just ended opened with a quote, resetting the
+    /// flag for the next field.
+    fn take_field_quoted(&mut self) -> bool {
+        std::mem::take(&mut self.field_quoted)
     }
 }
 
@@ -217,7 +219,7 @@ fn scan_record(text: &str, delim: char) -> RecordScan {
             QuoteEvent::EscapedQuote => {
                 iter.next();
             }
-            QuoteEvent::Data('\n') if !scan.in_quotes() => return RecordScan::Break(i),
+            QuoteEvent::Data('\n') if quote_open.is_none() => return RecordScan::Break(i),
             QuoteEvent::EnterQuotes => quote_open = Some(i),
             QuoteEvent::ExitQuotes => quote_open = None,
             QuoteEvent::Data(_) | QuoteEvent::FieldEnd => {}
@@ -247,8 +249,9 @@ fn missing_end_quote(text: &str, quote_open: usize) -> Error {
 /// terminated quotes from `LOAD CSV`; given a stray open quote directly it
 /// keeps whatever was read (no silent data loss).
 /// Leading/trailing spaces outside quotes are kept, matching the unquoted
-/// splitter's behavior.
-pub(crate) fn split_csv_line(line: &str, delim: char) -> Vec<String> {
+/// splitter's behavior. An empty unquoted field is `None` — Neo4j reads it
+/// as `null` — while a quoted empty field (`""`) is the empty string.
+pub(crate) fn split_csv_line(line: &str, delim: char) -> Vec<Option<String>> {
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut scan = QuoteScan::default();
@@ -260,12 +263,28 @@ pub(crate) fn split_csv_line(line: &str, delim: char) -> Vec<String> {
                 cur.push('"');
                 chars.next();
             }
-            QuoteEvent::FieldEnd => cells.push(std::mem::take(&mut cur)),
+            QuoteEvent::FieldEnd => {
+                cells.push(field(std::mem::take(&mut cur), scan.take_field_quoted()))
+            }
             QuoteEvent::EnterQuotes | QuoteEvent::ExitQuotes => {}
         }
     }
-    cells.push(cur);
+    cells.push(field(cur, scan.take_field_quoted()));
     cells
+}
+
+fn field(text: String, quoted: bool) -> Option<String> {
+    (quoted || !text.is_empty()).then_some(text)
+}
+
+/// Split the `WITH HEADERS` header record into its names. An empty header
+/// cell names the empty-string key (Neo4j's `keys()` reports `''`), quoted
+/// or not.
+pub(crate) fn split_csv_header(line: &str, delim: char) -> Vec<String> {
+    split_csv_line(line, delim)
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect()
 }
 
 /// Resolve the `FIELDTERMINATOR` literal to the split delimiter. The
@@ -292,29 +311,28 @@ pub(crate) fn field_terminator_char(field_terminator: Option<&str>) -> Result<ch
 
 /// Zip header names with row cells under the ragged-row width rule
 /// (docs/api/cli/spec.md): a row with fewer cells than the header maps the
-/// missing names to `null` — Neo4j's `LOAD CSV WITH HEADERS` semantics,
-/// adopted deliberately so an absent field is distinguishable from an
-/// empty one (this supersedes the earlier empty-string padding) — and
-/// extra cells past the header width are dropped, so the row map is keyed
-/// by exactly the header names.
+/// missing names to `null` — Neo4j's `LOAD CSV WITH HEADERS` semantics —
+/// as does an empty unquoted cell, and extra cells past the header width
+/// are dropped, so the row map is keyed by exactly the header names.
 fn zip_with_header_nulls<'a>(
     headers: &'a [String],
-    cells: &'a [String],
+    cells: &'a [Option<String>],
 ) -> impl Iterator<Item = (&'a String, Value)> + 'a {
-    headers.iter().enumerate().map(|(i, key)| {
-        let value = match cells.get(i) {
-            Some(cell) => Value::String(cell.as_str().into()),
-            None => Value::Null,
-        };
-        (key, value)
-    })
+    headers
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (key, cell_value(cells.get(i).and_then(Option::as_deref))))
+}
+
+fn cell_value(cell: Option<&str>) -> Value {
+    cell.map_or(Value::Null, |text| Value::String(text.into()))
 }
 
 /// Build the `LOAD CSV` row value for one parsed record: a `Map` keyed by
 /// the header row under `WITH HEADERS` (ragged rows follow
 /// [`zip_with_header_nulls`]), a `List` of every cell otherwise — list
 /// rows keep their natural width, never padded or truncated.
-pub(crate) fn record_value(headers: Option<&[String]>, cells: Vec<String>) -> Value {
+pub(crate) fn record_value(headers: Option<&[String]>, cells: Vec<Option<String>>) -> Value {
     match headers {
         Some(headers) => Value::map(
             zip_with_header_nulls(headers, &cells)
@@ -324,7 +342,7 @@ pub(crate) fn record_value(headers: Option<&[String]>, cells: Vec<String>) -> Va
         None => Value::List(
             cells
                 .into_iter()
-                .map(|c| Value::String(c.into()))
+                .map(|c| cell_value(c.as_deref()))
                 .collect::<Vec<_>>()
                 .into(),
         ),
@@ -333,7 +351,7 @@ pub(crate) fn record_value(headers: Option<&[String]>, cells: Vec<String>) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::{field_terminator_char, split_csv_line, RecordCursor};
+    use super::{field_terminator_char, split_csv_header, split_csv_line, RecordCursor};
 
     /// The cursor's records as one vector — the record-breaking policy's
     /// one test spelling.
@@ -356,37 +374,37 @@ mod tests {
     fn newline_field_terminator_keeps_one_row_per_line() {
         let rs = split("1\n2\n3", '\n');
         assert_eq!(rs, ["1", "2", "3"]);
-        assert_eq!(split_csv_line("1", '\n'), vec!["1".to_string()]);
+        assert_eq!(split_csv_header("1", '\n'), vec!["1".to_string()]);
     }
 
     #[test]
     fn quoted_field_with_delimiter_stays_one_cell() {
-        let cells = split_csv_line("1,\"Neo4j, Cypher and graphs\",x", ',');
+        let cells = split_csv_header("1,\"Neo4j, Cypher and graphs\",x", ',');
         assert_eq!(cells, vec!["1", "Neo4j, Cypher and graphs", "x"]);
     }
 
     #[test]
     fn doubled_quote_inside_quoted_field_is_one_quote() {
-        let cells = split_csv_line("\"a \"\"quoted\"\" b\",2", ',');
+        let cells = split_csv_header("\"a \"\"quoted\"\" b\",2", ',');
         assert_eq!(cells, vec!["a \"quoted\" b", "2"]);
     }
 
     #[test]
     fn header_row_is_quote_aware_too() {
-        let cells = split_csv_line("id,\"the, header\",n", ',');
+        let cells = split_csv_header("id,\"the, header\",n", ',');
         assert_eq!(cells, vec!["id", "the, header", "n"]);
     }
 
     #[test]
     fn unquoted_lines_are_unchanged() {
-        assert_eq!(split_csv_line("a,b,c", ','), vec!["a", "b", "c"]);
-        assert_eq!(split_csv_line("a", ','), vec!["a"]);
+        assert_eq!(split_csv_header("a,b,c", ','), vec!["a", "b", "c"]);
+        assert_eq!(split_csv_header("a", ','), vec!["a"]);
     }
 
     #[test]
     fn unterminated_quote_is_preserved_not_dropped() {
         // RFC violation, but the row must not silently lose data.
-        let cells = split_csv_line("\"open,ended", ',');
+        let cells = split_csv_header("\"open,ended", ',');
         assert_eq!(cells, vec!["open,ended"]);
     }
 
@@ -395,7 +413,7 @@ mod tests {
         let records = split("1,\"line one\nline two\",3\n4,four,5\n", ',');
         assert_eq!(records, vec!["1,\"line one\nline two\",3", "4,four,5"]);
         assert_eq!(
-            split_csv_line(&records[0], ','),
+            split_csv_header(&records[0], ','),
             vec!["1", "line one\nline two", "3"]
         );
     }
@@ -416,14 +434,25 @@ mod tests {
 
     #[test]
     fn custom_field_terminator_respects_quotes() {
-        let cells = split_csv_line("a\t\"b\tc\"\td", '\t');
+        let cells = split_csv_header("a\t\"b\tc\"\td", '\t');
         assert_eq!(cells, vec!["a", "b\tc", "d"]);
     }
 
     #[test]
     fn empty_fields_and_only_quotes() {
-        assert_eq!(split_csv_line(",\"\",x", ','), vec!["", "", "x"]);
-        assert_eq!(split_csv_line("a,,", ','), vec!["a", "", ""]);
+        assert_eq!(split_csv_header(",\"\",x", ','), vec!["", "", "x"]);
+        assert_eq!(split_csv_header("a,,", ','), vec!["a", "", ""]);
+    }
+
+    #[test]
+    fn an_unquoted_empty_field_is_absent_and_a_quoted_one_is_empty() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            split_csv_line(",\"\",x,,\"\"", ','),
+            vec![None, s(""), s("x"), None, s("")]
+        );
+        assert_eq!(split_csv_line("", ','), vec![None]);
+        assert_eq!(split_csv_line("a,", ','), vec![s("a"), None]);
     }
 
     #[test]

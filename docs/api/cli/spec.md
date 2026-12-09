@@ -2979,11 +2979,14 @@ ends (with `FIELDTERMINATOR '\n'`, when its line ends) fails the statement
 (`Missing end quote at position <n>`, `<n>` the character position of the
 opening quote; Neo4j's `22NAD`) instead of reading the rest of the file as
 one field; rows before it have already been produced, and a write statement
-rolls back like any other failing statement. A
+rolls back like any other failing statement. An
+empty unquoted field (`7,,9`) is null, in list rows and `WITH HEADERS` map
+rows alike, while a quoted empty field (`""`) is the empty string (Neo4j's
+semantics); an empty header cell still names the `''` key. A
 data row with fewer fields than the `WITH HEADERS` header maps the missing
-keys to null (Neo4j's `LOAD CSV WITH HEADERS` semantics, so an absent field
-is distinguishable from an empty one); extra fields past the header width
-are dropped, so the row map is keyed by exactly the header names. The header is always
+keys to null (Neo4j's `LOAD CSV WITH HEADERS` semantics); extra fields past
+the header width are dropped, so the row map is keyed by exactly the header
+names. The header is always
 the file's first record; blank records after it produce no data rows.
 
 `linenumber()` and `file()` report the position of the row a `LOAD CSV`

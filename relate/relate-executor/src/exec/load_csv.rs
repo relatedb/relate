@@ -22,8 +22,8 @@ use relate_ir::Expr;
 use relate_names::SmallName;
 
 use crate::csv::{
-    field_terminator_char, record_value, split_csv_line, RecordCursor, FILE_KEY, LINE_KEY,
-    POSITION_KEYS,
+    field_terminator_char, record_value, split_csv_header, split_csv_line, RecordCursor, FILE_KEY,
+    LINE_KEY, POSITION_KEYS,
 };
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
@@ -143,7 +143,7 @@ impl FeedSource for LoadCsvSource<'_> {
         let headers: Option<Vec<String>> = if self.with_headers {
             cursor
                 .next_record(self.delim)?
-                .map(|h| split_csv_line(h, self.delim))
+                .map(|h| split_csv_header(h, self.delim))
         } else {
             None
         };
@@ -498,9 +498,9 @@ mod tests {
     }
 
     /// Neo4j-parity ragged-row rule: under WITH HEADERS a short record maps
-    /// the missing names to null (an absent field is distinguishable from
-    /// an empty one); extra cells past the header width are dropped; list
-    /// rows keep their natural width.
+    /// the missing names to null, as does an empty unquoted cell; extra
+    /// cells past the header width are dropped; list rows keep their
+    /// natural width.
     #[test]
     fn load_csv_with_headers_maps_missing_cells_to_null() {
         let dir = test_root();
@@ -518,7 +518,7 @@ mod tests {
             vec![
                 vec![s("1"), s("2"), Value::Null],
                 vec![s("3"), s("4"), s("5")],
-                vec![s("9"), s(""), Value::Null],
+                vec![s("9"), Value::Null, Value::Null],
             ]
         );
         let lists = exec_cypher_on(&view, "LOAD CSV FROM 'ragged.csv' AS row RETURN row");
@@ -528,7 +528,7 @@ mod tests {
                 vec![Value::List(vec![s("a"), s("b"), s("c")].into())],
                 vec![Value::List(vec![s("1"), s("2")].into())],
                 vec![Value::List(vec![s("3"), s("4"), s("5"), s("6")].into())],
-                vec![Value::List(vec![s("9"), s("")].into())],
+                vec![Value::List(vec![s("9"), Value::Null].into())],
             ]
         );
     }

@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use relate_core::Result;
 
-pub(crate) use parse::{field_terminator_char, record_value, split_csv_line, RecordCursor};
+pub(crate) use parse::{
+    field_terminator_char, record_value, split_csv_header, split_csv_line, RecordCursor,
+};
 pub use policy::{
     parse_load_csv_max_bytes, require_load_csv_max_bytes, CsvPolicy, DEFAULT_LOAD_CSV_MAX_BYTES,
 };

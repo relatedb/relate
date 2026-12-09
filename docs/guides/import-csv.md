@@ -36,7 +36,8 @@ LOAD CSV FROM '/path/to/people.csv' AS row
 CREATE (:Person {name: row[0], age: row[1], city: row[2]});
 ```
 
-Each `row` is a list of string values accessed by index.
+Each `row` is a list of string values accessed by index. An empty field
+(`Alice,,NYC`) is `null`; a quoted empty field (`""`) is the empty string.
 
 ### Custom field separator
 
