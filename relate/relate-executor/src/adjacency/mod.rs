@@ -47,7 +47,7 @@ use relate_core::RelId;
 /// a consumer engages it).
 #[cfg(test)]
 pub(crate) use self::pages::{decode_block, decode_ranged, encode_block, zone_maps};
-use crate::memory::{vec_growth, vec_heap};
+use crate::memory::vec_growth;
 
 /// A never-sealed chunk seals only when its delta reaches this hop count
 /// (ADR-0551: the measured knee of the cutoff sweep).
@@ -83,8 +83,8 @@ mod span_table;
 #[cfg(test)]
 pub(crate) use self::arena::with_arena_wall;
 pub(crate) use self::arena::{
-    arena_admits, hop_count, streams_admit, tombstone_stride, ArenaReadGuard, Entry, SealedArena,
-    SealedRegion, SealedStream, Supersede, Tombstone,
+    arena_admits, hop_count, streams_admit, tombstone_bucket_stride, ArenaReadGuard, Entry,
+    SealedArena, SealedRegion, SealedStream, Supersede, Tombstone, TombstoneColumn,
 };
 pub(crate) use self::span_table::{span_stride, MAX_SPAN_TYPES};
 
@@ -92,7 +92,7 @@ pub(crate) use self::span_table::{span_stride, MAX_SPAN_TYPES};
 /// entries, at the lengths `entries`/`tombstones` hold now.
 pub(crate) fn entry_column_growth(entries: usize, tombstones: usize, added: usize) -> u64 {
     vec_growth(entries, added, size_of::<Entry>() as u64)
-        + vec_growth(tombstones, added, size_of::<Vec<Tombstone>>() as u64)
+        + vec_growth(tombstones, added, size_of::<TombstoneColumn>() as u64)
 }
 
 /// Floor bytes one fresh joining chunk brings besides the entry-column growth:
@@ -100,7 +100,7 @@ pub(crate) fn entry_column_growth(entries: usize, tombstones: usize, added: usiz
 /// The apply path is `tombstone_deleted` on a never-sealed type, so the
 /// admission estimate needs the same term.
 pub(crate) fn fresh_sealed_chunk_floor_bytes(tombstone_count: usize) -> u64 {
-    vec_heap(tombstone_count, tombstone_stride())
+    crate::memory::id_map_heap(tombstone_count, tombstone_bucket_stride())
 }
 
 /// Merge a delta chunk — its raw hop slice and presence boundary derived

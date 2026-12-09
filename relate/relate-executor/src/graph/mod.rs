@@ -49,6 +49,7 @@ pub(crate) use adj_guards::{
 mod adjacency;
 mod apply_redo;
 mod homogeneity;
+mod write_window;
 // The research-only heap-census harness (ADR-0476 quarantine shape): the
 // testing example of the same name reads it through the research feature.
 // Private module with root re-exports only (one public path per item).
@@ -653,93 +654,12 @@ impl Graph {
         }
     }
 
-    /// Begin a write statement: versions get xmin = commit_ts+1 until publish.
-    /// Returns `Execution` if the next timestamp is the unsupported sentinel.
-    pub fn begin_write(&self) -> Result<()> {
-        let ts = self
-            .commit_ts()
-            .checked_add(1)
-            .filter(|ts| *ts < u64::MAX)
-            .ok_or_else(|| relate_core::Error::execution("write timestamp exhausted"))?;
-        self.begin_write_at(ts)
-    }
-
-    /// Begin a write with an explicit txn id (ADR-0015 optimistic snapshot).
-    /// Returns `Execution` if `write_ts` is the unsupported sentinel.
-    pub fn begin_write_at(&self, write_ts: u64) -> Result<()> {
-        if write_ts == u64::MAX {
-            return Err(relate_core::Error::execution("write timestamp exhausted"));
-        }
-        self.write_epoch.fetch_add(1, Ordering::Release);
-        self.in_write.store(true, Ordering::Release);
-        self.write_ts.store(write_ts, Ordering::Release);
-        self.pending_redo.lock().unwrap().clear();
-        self.record_redo.store(true, Ordering::Release);
-        self.reset_stats();
-        Ok(())
-    }
-
     fn alloc_node_id(&self) -> Result<NodeId> {
         alloc_exhaustible_id(&self.next_node_id, "node")
     }
 
     fn alloc_rel_id(&self) -> Result<RelId> {
         alloc_exhaustible_id(&self.next_rel_id, "relationship")
-    }
-
-    pub fn pending_commit_ts(&self) -> u64 {
-        self.write_ts.load(Ordering::Acquire)
-    }
-
-    pub fn take_redo(&self) -> Vec<RedoOp> {
-        std::mem::take(&mut *self.pending_redo.lock().unwrap())
-    }
-
-    /// The write window's one close: publish `commit_ts`, feed the
-    /// attached store the rows this commit changed, then the shared
-    /// window end — a graph that took a write is live, whatever shape its
-    /// version chains hold.
-    fn end_write(&self, commit_ts: u64) {
-        // ADR-0665's feed ordering: the store's delta holds the
-        // publication's rows BEFORE a reader can resolve ts = commit_ts.
-        // Storing published_ts first opened a window where a reader
-        // resolved the new ts and the store — whose delta was still
-        // empty — answered point reads from its pre-commit columns
-        // beside the compact records' committed rows: a torn row. The
-        // feed's materialization reads the write window's own rows at
-        // the passed ts, never published_ts, so this order is the one
-        // both halves agree on; a reader at an older ts ignores the
-        // newer delta version, exactly as before.
-        self.publish_to_prop_store(commit_ts);
-        self.set_commit_ts(commit_ts);
-        self.close_window();
-        self.close_restoring();
-    }
-
-    /// Drop the in-flight flag and the buffered redo — the half of the
-    /// window's end a commit and an abort share. An abort leaves the restore
-    /// phase alone: it never opened a load, and the phase is the load's
-    /// guard, not the write's.
-    fn close_window(&self) {
-        self.in_write.store(false, Ordering::Release);
-        self.pending_redo.lock().unwrap().clear();
-    }
-
-    /// Publish after WAL fsync.
-    pub fn commit_write(&self) {
-        self.end_write(self.write_ts.load(Ordering::Acquire));
-    }
-
-    pub fn abort_write(&self) {
-        let ts = self.write_ts.load(Ordering::Acquire);
-        self.nodes.retain(|_, vers| vers.abort(ts));
-        self.rels.retain(|_, vers| vers.abort(ts));
-        // An aborted write never reaches the attached store's feed.
-        self.attached_store.clear();
-        self.rebuild_adj();
-        self.rebuild_indexes();
-        self.write_epoch.fetch_add(1, Ordering::Release);
-        self.close_window();
     }
 
     pub fn reset_stats(&self) {

@@ -134,13 +134,14 @@ fn opened_store_has_the_adjacency_of_the_graph_that_wrote_it() {
             };
             assert_eq!(opened.commit_ts(), writer.commit_ts(), "{codec:?}");
             assert_eq!(adjacency(&opened), expected, "{codec:?}");
-            // A delete leaves its hops stored, so a snapshot older than it
-            // still expands them. The tail's deletes are stored as the
-            // writer's own deletes leave them: one hop at each endpoint,
-            // which no read at the commit timestamp sees.
-            for (deleted, start, end) in [(0, 0, 1), (4, 2, 0)] {
+            // ADR-0850: a delete no pinned snapshot can see reclaims its
+            // hops at commit, and the WAL tail's replay reclaims them
+            // again at open — the tail's deletes hold no hops anywhere,
+            // and no read at the commit timestamp sees them.
+            for deleted in [0, 4] {
                 let holders = hop_holders(&opened, deleted);
-                assert_eq!(holders, [[start], [end]], "{codec:?}: {deleted}");
+                let empty: [Vec<NodeId>; 2] = [vec![], vec![]];
+                assert_eq!(holders, empty, "{codec:?}: {deleted}");
                 let hidden = opened.rel_at(deleted, opened.commit_ts()).is_none();
                 assert!(hidden, "{codec:?}: {deleted}");
             }

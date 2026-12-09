@@ -449,8 +449,6 @@ impl Graph {
             (start, end, type_id)
         };
         let (start, end, type_id) = deleted;
-        let (out_side, in_side) = (self.out_side(), self.in_side());
-        let adj_before = out_side.floor(start) + in_side.floor(end);
         // The sealed charge is the event's price_side terms — the one
         // formula the admission estimate prices batches with — priced
         // before the tombstones land, never a whole-tier floor walk.
@@ -461,16 +459,16 @@ impl Graph {
         // or in the sealed stream. Recording it unconditionally keeps the
         // write path decode-free; the fold resolves a tombstone whose hop
         // only ever lived in the delta.
-        out_side.tombstone_deleted(start, type_id, id, ts);
-        in_side.tombstone_deleted(end, type_id, id, ts);
-        let adj_after = out_side.floor(start) + in_side.floor(end);
+        let adj = self.adj_floor_delta(start, end, |out_side, in_side| {
+            out_side.tombstone_deleted(start, type_id, id, ts);
+            in_side.tombstone_deleted(end, type_id, id, ts);
+        });
         self.charge(
             crate::memory::chain_growth(
                 before_shape,
                 before_shape.after_delete(),
                 rel_version_stride(),
-            ) + adj_after as i64
-                - adj_before as i64
+            ) + adj
                 + sealed_refusable
                 + sealed_spill,
         );

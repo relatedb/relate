@@ -120,6 +120,45 @@ pub fn vec_growth(len: usize, added: usize, elem: u64) -> u64 {
         .saturating_sub(reserved_len_saturating(len).saturating_mul(elem))
 }
 
+/// Bucket count of an `IdMap` holding `len` entries (ADR-0850):
+/// hashbrown's power-of-two bucket array at 7/8 load, a 4-bucket minimum,
+/// no allocation while empty. The one ladder both the live-capacity floor
+/// and the growth estimates read, so a charge and its prediction cannot
+/// drift apart.
+pub(crate) fn id_map_buckets(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    // ceil(len * 8/7), then the next power of two, at least 4.
+    let needed = len.saturating_mul(8).saturating_add(6) / 7;
+    needed.next_power_of_two().max(4)
+}
+
+/// Heap of an `IdMap`'s slot array at `len` entries with `bucket`-byte
+/// buckets (key + value + one control byte): the bucket array alone — the
+/// map header rides inside the parent structure's `size_of`, and the Fx
+/// hasher is a unit. Charged at the live ladder rung, the capacity a pure
+/// insert/collect workload always holds.
+pub(crate) fn id_map_heap(len: usize, bucket: u64) -> u64 {
+    id_map_buckets(len) as u64 * bucket
+}
+
+/// Heap an `IdMap` gains from `added` more entries — the map spelling of
+/// [`vec_growth`], the one formula the tombstone price paths predict with.
+pub(crate) fn id_map_growth(len: usize, added: usize, bucket: u64) -> u64 {
+    id_map_heap(len.saturating_add(added), bucket).saturating_sub(id_map_heap(len, bucket))
+}
+
+/// The usable capacity of an `IdMap` at `len` entries — hashbrown's 7/8
+/// of the bucket rung, the inverse direction of [`id_map_buckets`]. A
+/// live map never holds a capacity off the ladder (insert-only growth and
+/// exact-hint collects land on rungs), so `id_map_heap(capacity, bucket)`
+/// is the heap a live map occupies — the floor's one spelling.
+#[cfg(test)]
+pub(crate) fn id_map_capacity(len: usize) -> usize {
+    id_map_buckets(len) * 7 / 8
+}
+
 /// Where one id lands in a span array (ADR-0086) — the one statement of
 /// the placement policy, whose [`classify`](SpanPlacement::classify) every
 /// consumer consults and then applies its own effect to: the store's

@@ -300,7 +300,7 @@ fn reused_rel_id_graph() -> Graph {
     use crate::graph::RedoOp;
 
     let g = Graph::default();
-    g.apply_redo(
+    g.apply_replayed_redo(
         vec![
             RedoOp::create_node(1, vec!["A".to_string()], BTreeMap::new()),
             RedoOp::create_node(2, vec!["B".to_string()], BTreeMap::new()),
@@ -309,7 +309,7 @@ fn reused_rel_id_graph() -> Graph {
         1,
     )
     .unwrap();
-    g.apply_redo(
+    g.apply_replayed_redo(
         vec![RedoOp::create_rel(
             6,
             1,
@@ -324,8 +324,13 @@ fn reused_rel_id_graph() -> Graph {
         2,
     )
     .unwrap();
-    g.apply_redo(vec![RedoOp::delete_rel(6)], 3).unwrap();
-    g.apply_redo(
+    // A pin across the delete and re-create keeps the commit-time reclaim
+    // (ADR-0850) from pruning the first life's hop — the stale-hop history
+    // this fixture exists for.
+    let pin = g.pin_now().unwrap();
+    g.apply_replayed_redo(vec![RedoOp::delete_rel(6)], 3)
+        .unwrap();
+    g.apply_replayed_redo(
         vec![RedoOp::create_rel(
             6,
             1,
@@ -336,6 +341,7 @@ fn reused_rel_id_graph() -> Graph {
         4,
     )
     .unwrap();
+    drop(pin);
     g
 }
 

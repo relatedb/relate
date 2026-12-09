@@ -208,9 +208,14 @@ fn deleted_delta_hop_reclaims_out_of_the_sealed_stream_without_a_ghost() {
     }
     g.commit_write();
     let deleted = extra[0];
+    // A pin over the delete's commit stands the commit-time reclaim
+    // (ADR-0850) down: the fold's seal-under-tombstone is what this test
+    // pins.
+    let pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     g.delete_rel(deleted);
     g.commit_write();
+    drop(pin);
 
     // The fold below the horizon seals the hop under its tombstone, so an
     // older snapshot still sees it (ADR-0551).
@@ -333,10 +338,15 @@ fn a_zero_hop_sealed_region_reclaims_its_tombstones_at_the_checkpoint() {
             )
             .unwrap();
         g.commit_write();
+        // A pin over the delete's commit stands the commit-time reclaim
+        // (ADR-0850) down: the checkpoint fold's bounded-tombstone
+        // mechanics are what this test pins.
+        let pin = g.pin_now().unwrap();
         g.begin_write().unwrap();
         g.set_property_rel(id, "ts", Value::Int(1000 + round));
         g.delete_rel(id);
         g.commit_write();
+        drop(pin);
         assert!(
             g.out_side()
                 .sealed()

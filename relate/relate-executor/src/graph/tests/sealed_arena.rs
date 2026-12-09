@@ -193,9 +193,13 @@ fn sealed_delete_in_a_folded_chunk_is_all_spill() {
     let g = Graph::default();
     let (_, _, ids, _) = crate::graph::test_support::folded_floor_chunk(&g);
     let (AdjDelta { refusable, spill }, sealed) = delete_delta(&g, ids[0]);
-    let stride = crate::adjacency::tombstone_stride() as i64;
+    let stride = crate::adjacency::tombstone_bucket_stride();
     assert_eq!(refusable, 0);
-    assert_eq!(spill, 2 * stride, "one tombstone slot per endpoint");
+    assert_eq!(
+        spill,
+        2 * crate::memory::id_map_heap(1, stride) as i64,
+        "one tombstone slot per endpoint (ADR-0850: a fresh map's first rung)"
+    );
     step_matches_charge(&g, sealed, true);
 }
 
@@ -239,6 +243,9 @@ fn sealed_delete_founding_slot_growth_is_refusable() {
     let g = Graph::default();
     crate::graph::test_support::folded_floor_chunk(&g);
     let (edge, other) = crate::graph::test_support::endpoints(&g);
+    // A held pin stands the commit-time reclaim (ADR-0850) down, so the
+    // estimate pins the founding's routing alone.
+    let _pin = g.pin_now().unwrap();
     let founder = crate::graph::test_support::doomed_rel(&g, edge, other, "Y");
     let (
         AdjDelta {
@@ -269,6 +276,9 @@ fn sealed_delete_founding_at_a_side_map_id_refuses_nothing() {
         g.commit_ts() + 1,
     )
     .unwrap();
+    // A held pin stands the commit-time reclaim (ADR-0850) down, so the
+    // estimate pins the founding's routing alone.
+    let _pin = g.pin_now().unwrap();
     let doomed = crate::graph::test_support::doomed_rel(&g, sparse, 0, "Z");
     let (
         AdjDelta {

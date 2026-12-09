@@ -9,6 +9,7 @@ use relate_core::{Node, NodeId, RelId};
 use super::*;
 
 pub(super) mod adjacency;
+pub(super) mod adjacency_sim;
 
 impl Graph {
     /// Live graph + index logical bytes (ADR-0042, ADR-0202).
@@ -270,6 +271,24 @@ impl Graph {
         drop(theater);
         crate::redo::project_index_details(&mut details, ops);
         crate::memory::IndexCharge::from_details(details.values())
+    }
+
+    /// The two-sided adjacency-floor delta of an out/in mutation — the
+    /// one before/after frame the delete path's charges share (ADR-0850):
+    /// the commit-time reclaim's hop prune and `delete_rel`'s tombstone
+    /// pair. Callers with interleaved terms (a create's array and
+    /// histogram reads) keep their own.
+    pub(super) fn adj_floor_delta(
+        &self,
+        start: NodeId,
+        end: NodeId,
+        edit: impl FnOnce(&crate::graph::adjacency::AdjSide<'_>, &crate::graph::adjacency::AdjSide<'_>),
+    ) -> i64 {
+        let (out_side, in_side) = (self.out_side(), self.in_side());
+        let before = out_side.floor(start) + in_side.floor(end);
+        edit(&out_side, &in_side);
+        let after = out_side.floor(start) + in_side.floor(end);
+        after as i64 - before as i64
     }
 
     pub(super) fn charge(&self, delta: i64) {

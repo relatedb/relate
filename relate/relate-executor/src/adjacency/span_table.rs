@@ -167,6 +167,23 @@ impl SpanTable {
         }
     }
 
+    /// Every live span as `(node, span)` — the dense array's live slots
+    /// by index, then the side map's. The fold's region-only walk is the
+    /// one consumer (ADR-0850).
+    pub(super) fn live_spans(&self) -> impl Iterator<Item = (NodeId, Span)> + '_ {
+        self.spans
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_live())
+            .map(|(i, s)| (i as NodeId, *s))
+            .chain(
+                self.overflow
+                    .iter()
+                    .filter(|(_, s)| s.is_live())
+                    .map(|(&n, &s)| (n, s)),
+            )
+    }
+
     /// The node's live span — the precondition both length mutators
     /// state once, at the boundary. The founding case is the caller's
     /// `set`, per the table's contract.
@@ -206,7 +223,7 @@ impl SpanTable {
     /// map cannot hold a zero span (`set` removes its entry when a span
     /// clears), so its whole length counts.
     pub(super) fn live_node_count(&self) -> usize {
-        self.spans.iter().filter(|sp| sp.is_live()).count() + self.overflow.len()
+        self.live_spans().count()
     }
 
     /// Trim the dense array's trailing zero spans — the holes a cleared

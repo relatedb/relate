@@ -17,6 +17,7 @@ mod poisoned;
 mod prop_store;
 mod range;
 mod rebuild;
+mod reclaim;
 mod restore;
 mod sealed;
 mod sealed_arena;

@@ -10,6 +10,16 @@ use super::shard::{self, ShardPartition};
 use super::*;
 use crate::adjacency::{streams_admit, Hop, SealedRegion, SealedStream};
 
+/// One adjacency chunk's type with its delta and sealed hop counts split —
+/// named, because the two integers swap silently as a tuple (ADR-0850: the
+/// reclaim refund's simulation prices the delta tier alone).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ChunkLens {
+    pub(super) type_id: u32,
+    pub(super) delta: usize,
+    pub(super) sealed: usize,
+}
+
 /// One adjacency chunk's type and delta + sealed hop count — named, because
 /// the two integers swap silently as a tuple.
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +149,42 @@ impl<'a> AdjSide<'a> {
         self.delta.get(&node).map_or(0, |adj| adj.floor_bytes())
     }
 
+    /// [`Self::remove`] that leaves the sealed region standing when the
+    /// chunk empties (ADR-0850): the commit-time reclaim prunes the delta
+    /// hop only; the tombstone the delete recorded is the fold's to
+    /// resolve.
+    pub(super) fn remove_keep_region(&self, node: NodeId, type_id: u32, id: RelId) {
+        if let Some(mut adj) = self.delta.get_mut(&node) {
+            adj.remove_keep_region(self.sealed.region(node), type_id, id);
+        }
+        self.delta.remove_if(&node, TypedAdj::is_empty);
+    }
+
+    /// Whether `id`'s hop sits in `node`'s `type_id` delta chunk — the
+    /// admission estimate's residence probe for the reclaim refund
+    /// (ADR-0850): only a delta-resident hop is pruned at commit.
+    pub(super) fn delta_hop_present(&self, node: NodeId, type_id: u32, id: RelId) -> bool {
+        self.delta
+            .get(&node)
+            .is_some_and(|adj| adj.chunk_contains(type_id, id))
+    }
+
+    /// One [`ChunkLens`] per chunk of `node`, in first-seen type order —
+    /// the split the reclaim refund's simulation prices (ADR-0850): the
+    /// refund moves the delta tier alone.
+    pub(super) fn chunk_lens_split(&self, node: NodeId) -> Vec<ChunkLens> {
+        self.with_adj(node, |adj, region| {
+            adj.chunk_lens(region)
+                .map(|(type_id, delta, sealed)| ChunkLens {
+                    type_id,
+                    delta,
+                    sealed,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// One [`ChunkHops`] per chunk of `node`, in first-seen type order.
     pub(super) fn hop_counts(&self, node: NodeId) -> Vec<ChunkHops> {
         self.with_adj(node, |adj, region| {
@@ -234,6 +280,21 @@ impl<'a> AdjSide<'a> {
                 continue;
             };
             adj.fold_at(self.sealed.region_or_default(node), horizon);
+        }
+        // ADR-0850: the commit-time reclaim drops the delta entry but
+        // keeps the region; its tombstones are reclaimed here, where the
+        // delta walk can no longer drive it. The delta-membership filter
+        // is stated here, and reclaimability is stamp-based
+        // (`TombstoneStamps::dead_at`), not residence-based: the sweep
+        // visits only entries holding a tombstone dead at the horizon,
+        // and `reclaim_streamless`'s retain keeps any above it.
+        for node in self.sealed.streamless_reclaimable_nodes(horizon) {
+            if self.delta.contains_key(&node) {
+                continue;
+            }
+            self.sealed
+                .region_or_default(node)
+                .reclaim_streamless(horizon);
         }
     }
 

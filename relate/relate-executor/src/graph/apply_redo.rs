@@ -29,6 +29,12 @@ impl Graph {
         self.in_write.store(true, Ordering::Release);
         self.write_ts.store(commit_ts, Ordering::Release);
         self.record_redo.store(false, Ordering::Release);
+        // ADR-0850: the commit's relationship deletes are collected for
+        // the reclaim pass below. Replay takes it too: a replayed
+        // delete's chain is dead at the replay's own horizon, and
+        // reclaiming it keeps a WAL-replayed adjacency identical to the
+        // live writer's (and to a checkpoint rebuild's).
+        let mut deleted = Vec::new();
         for op in ops {
             match op {
                 RedoOp::CreateNode {
@@ -66,6 +72,7 @@ impl Graph {
                 RedoOp::DeleteRel { id } => {
                     self.delete_rel(id);
                     self.drop_pull_identity(PullKind::Rel, id);
+                    deleted.push(id);
                 }
                 RedoOp::SetNodeProp { id, key, value } => {
                     self.set_property_node(id, &key, value);
@@ -247,6 +254,10 @@ impl Graph {
         }
         self.end_write(commit_ts);
         self.record_redo.store(true, Ordering::Release);
+        // ADR-0850: reclaim this commit's relationship deletes no pinned
+        // snapshot can still see — after the window's end published the
+        // commit ts, so the horizon reads it.
+        self.reclaim_unpinned_rel_deletes(&deleted);
         // ADR-0595: reclaim the label postings the removal sites
         // suspected — here, the single-writer apply's tail, after every
         // op of this commit is installed, so no concurrent `index_add`

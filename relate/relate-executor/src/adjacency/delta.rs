@@ -475,22 +475,59 @@ impl TypedAdj {
     /// ghost hop. A missing hop is a no-op (the removal is idempotent by
     /// construction).
     pub(crate) fn remove(&mut self, sealed: Option<SealedRegion<'_>>, type_id: u32, rid: RelId) {
+        self.remove_inner(sealed, type_id, rid, true);
+    }
+
+    /// [`Self::remove`] that leaves the sealed region standing when the
+    /// chunk empties (ADR-0850): the commit-time reclaim prunes the delta
+    /// hop only — the tombstone the delete recorded names no position, so
+    /// the fold drops it, and the region lives until then.
+    pub(crate) fn remove_keep_region(
+        &mut self,
+        sealed: Option<SealedRegion<'_>>,
+        type_id: u32,
+        rid: RelId,
+    ) {
+        self.remove_inner(sealed, type_id, rid, false);
+    }
+
+    /// Whether `rid`'s hop sits in `type_id`'s delta chunk — the admission
+    /// estimate's residence probe for the reclaim refund (ADR-0850).
+    pub(crate) fn chunk_contains(&self, type_id: u32, rid: RelId) -> bool {
+        self.chunk_ref(type_id)
+            .is_some_and(|c| c.hops.iter().any(|h| h.id == rid))
+    }
+
+    fn remove_inner(
+        &mut self,
+        sealed: Option<SealedRegion<'_>>,
+        type_id: u32,
+        rid: RelId,
+        drop_region: bool,
+    ) {
         let Some(ci) = self.chunks.iter().position(|c| c.type_id == type_id) else {
             return;
         };
-        if !self.chunks[ci].remove_hop(rid) {
-            return;
-        }
-        let emptied = self.chunks[ci].hops.is_empty();
+        let removed = self.chunks[ci].remove_hop(rid);
         // The sealed *stream* holds the slot, not the sealed region: a
         // zero-hop chunk (a never-sealed type that only recorded a tombstone)
         // covers no hop, so the type's slot goes as it did before the
-        // tombstone existed — and its empty region goes with it.
-        if emptied && Self::sealed_len(sealed, type_id) == 0 {
+        // tombstone existed. The drop runs whether this remove took the
+        // last hop or the commit-time reclaim beat it to the hop
+        // (ADR-0850): a chunk left empty covers nothing, and a zero-hop
+        // region beside it holds only tombstones whose hops are gone.
+        // `drop_region` decides the region: the GC takes it, the reclaim
+        // keeps it for the fold's region-only visit arm.
+        if self.chunks[ci].hops.is_empty()
+            && Self::sealed_len(sealed, type_id) == 0
+            && (removed || drop_region)
+        {
             self.chunks.remove(ci);
-            if let Some(sealed) = sealed {
-                // The drop arm appends no stream: the walls never refuse it.
-                sealed.put_chunk(type_id, &[], Vec::new());
+            if drop_region {
+                if let Some(sealed) = sealed {
+                    // The drop arm appends no stream: the walls never refuse it.
+                    sealed.put_chunk(type_id, &[], Vec::new());
+                }
             }
         }
     }

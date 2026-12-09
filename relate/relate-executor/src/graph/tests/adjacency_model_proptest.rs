@@ -16,14 +16,13 @@
 //! direction) iteration order and contents that `for_each_typed_ends` /
 //! `neighbors_at` expose — chunks in first-seen type order, hops
 //! missing-`ts`-first then `ts` DESC with newest-relationship-first ties
-//! (ADR-0035, ADR-0203, `cmp_ts_desc`). A delete is an MVCC tombstone: the
-//! hop stays in today's `TypedAdj` and is filtered by visibility, so the
-//! real side is observed through [`Graph::rel_exists`]. The model mirrors
-//! that physical policy (a tombstoned hop keeps its chunk slot) so the
-//! comparison itself stays purely observable: the rework may change the
-//! internals (sealed blocks, delta overlays, eager hop removal) and the
-//! suite stays green as long as the observable iteration does not move.
-//! That is the guard's contract: it pins behaviour, not layout.
+//! (ADR-0035, ADR-0203, `cmp_ts_desc`). A delete is an MVCC tombstone —
+//! and, at an unpinned commit, the reclaim prunes the hop outright
+//! (ADR-0850): the slot goes, and an emptied chunk with it. The model
+//! mirrors that policy so the comparison itself stays purely observable:
+//! the store may change the internals (sealed blocks, delta overlays) and
+//! the suite stays green as long as the observable iteration does not
+//! move. That is the guard's contract: it pins behaviour, not layout.
 //!
 //! # The eight properties
 //!
@@ -96,11 +95,12 @@ type ModelChunks = Vec<(u32, Vec<ModelHop>)>;
 /// then `ts` DESC, then id DESC), plus the set of tombstoned relationship
 /// ids.
 ///
-/// The chunks mirror the physical `TypedAdj` policy exactly: a delete only
-/// tombstones (the hop keeps its slot), while a reposition removes-then-
-/// reinserts and so drops an emptied chunk before pushing the type afresh
-/// at the end. Emptied chunks are dropped at comparison time, on both sides — that is
-/// the observable shape `for_each_typed_ends` exposes.
+/// The chunks mirror the physical `TypedAdj` policy exactly: an unpinned
+/// commit's delete prunes the hop and drops an emptied chunk (ADR-0850),
+/// while a reposition removes-then-reinserts and so drops an emptied chunk
+/// before pushing the type afresh at the end. Emptied chunks are dropped
+/// at comparison time, on both sides — that is the observable shape
+/// `for_each_typed_ends` exposes.
 #[derive(Debug, Default)]
 struct ModelAdj {
     /// `(node, is_outgoing)` → chunks.
@@ -170,11 +170,24 @@ impl ModelAdj {
         }
     }
 
-    /// A delete is an MVCC tombstone: the physical hop stays and visibility
-    /// filters it, so the model only records the id. A tombstoned hop keeps
-    /// its chunk slot, exactly as in the store.
+    /// A delete is an MVCC tombstone — and, at an unpinned commit, the
+    /// store's reclaim prunes the hop outright (ADR-0850): the slot goes,
+    /// and an emptied chunk with it, so a later re-create of the type
+    /// appends afresh. Every op here is its own unpinned committed write,
+    /// so the model drops the hop with the commit, exactly as the store.
     fn delete(&mut self, id: RelId) {
         self.dead.insert(id);
+        for chunks in self.adj.values_mut() {
+            if let Some(ci) = chunks
+                .iter()
+                .position(|(_, hops)| hops.iter().any(|h| h.1 == id))
+            {
+                chunks[ci].1.retain(|h| h.1 != id);
+                if chunks[ci].1.is_empty() {
+                    chunks.remove(ci);
+                }
+            }
+        }
     }
 
     /// The observable chunks of `node` in one direction: tombstoned hops

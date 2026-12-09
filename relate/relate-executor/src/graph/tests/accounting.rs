@@ -223,13 +223,17 @@ fn self_loop_delete_charges_both_sealed_regions() {
     // helper it checks: one 12-byte arena entry into the existing column,
     // one tombstone slot (the zero-hop stream appends no arena bytes,
     // ADR-0599).
+    // A held pin stands the commit-time reclaim (ADR-0850) down, so the
+    // estimate pins the sealed-region routing alone: no delta-hop refund
+    // nets against it.
+    let _pin = g.pin_now().unwrap();
     let (entries, tombstones) = g.out_side().sealed().entry_counts();
     let entry = std::mem::size_of::<crate::adjacency::Entry>() as u64;
-    let column = std::mem::size_of::<Vec<crate::adjacency::Tombstone>>() as u64;
-    let tombstone = crate::adjacency::tombstone_stride();
+    let column = std::mem::size_of::<crate::adjacency::TombstoneColumn>() as u64;
+    let tombstone = crate::adjacency::tombstone_bucket_stride();
     let region = (crate::memory::vec_growth(entries, 1, entry)
         + crate::memory::vec_growth(tombstones, 1, column)
-        + crate::memory::vec_heap(1, tombstone)) as i64;
+        + crate::memory::id_map_heap(1, tombstone)) as i64;
     let delta = |id: i64| {
         let AdjDelta { refusable, spill } = g
             .estimate_adj_delta(&[RedoOp::DeleteRel { id }], &g.dense_spans())

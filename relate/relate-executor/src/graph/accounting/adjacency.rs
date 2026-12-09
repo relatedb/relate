@@ -10,7 +10,9 @@ use std::mem::size_of;
 use relate_core::{Error, NodeId};
 
 use crate::adjacency::{AdjHop, SealedRegion, Supersede, MAX_SPAN_TYPES};
-use crate::graph::adjacency::{AdjSide, ChunkHops};
+use crate::graph::adjacency::AdjSide;
+
+use super::adjacency_sim::{bump_adj, unbump_adj, SimChunk};
 use crate::graph::*;
 
 impl Graph {
@@ -48,6 +50,16 @@ impl Graph {
         let mut created: HashMap<RelId, (NodeId, NodeId, u32)> = HashMap::new();
         let mut pending_out: PendingTombstones = HashMap::new();
         let mut pending_in: PendingTombstones = HashMap::new();
+        // ADR-0850: with no reader pinned, the commit reclaims every
+        // delete's delta hop — the estimate refunds the hop's delta terms
+        // for the deletes it can prove resident. A pin acquired between
+        // the estimate and the commit keeps the hop instead: the apply
+        // then lands more than estimated, never less.
+        let reclaimable = !self.snapshot_pinned();
+        // Ids this batch already deleted: a second delete tombstones
+        // nothing in the apply path (the chain's newest version is dead),
+        // so it prices and refunds nothing here either.
+        let mut deleted: HashSet<RelId> = HashSet::new();
         for op in ops {
             match op {
                 RedoOp::CreateRel {
@@ -62,24 +74,13 @@ impl Graph {
                     delta.refusable += out.create(*start, type_id) + inn.create(*end, type_id);
                 }
                 RedoOp::DeleteRel { id } => {
-                    let Some((start, end, type_id)) = created
-                        .get(id)
-                        .copied()
-                        // The store's rels answer through the one live-identity
-                        // spelling (a dead version's delete tombstones nothing,
-                        // as in the apply path).
-                        .or_else(|| self.rel_live_identity(*id))
-                    else {
-                        continue;
-                    };
-                    for (pending, node) in [(&mut pending_out, start), (&mut pending_in, end)] {
-                        pending
-                            .entry(node)
-                            .or_default()
-                            .entry(type_id)
-                            .or_default()
-                            .insert(*id);
-                    }
+                    delta.refusable += self.price_delete(
+                        *id,
+                        &created,
+                        &mut deleted,
+                        reclaimable,
+                        [(&mut pending_out, &mut out), (&mut pending_in, &mut inn)],
+                    );
                 }
                 _ => {}
             }
@@ -167,6 +168,58 @@ impl Graph {
             }
         }
         Ok(())
+    }
+
+    /// One delete's terms (ADR-0850): the tombstone it records per
+    /// endpoint joins the pending maps the spill pass prices, and — when
+    /// no reader is pinned — the commit's reclaim refunds the delta hop's
+    /// terms here. A repeated delete of one id prices nothing, as the
+    /// apply path's second tombstone is a no-op.
+    fn price_delete(
+        &self,
+        id: RelId,
+        created: &HashMap<RelId, (NodeId, NodeId, u32)>,
+        deleted: &mut HashSet<RelId>,
+        reclaimable: bool,
+        // Each endpoint as one value: the pending map and the admission
+        // sim travel together; the one `[start, end]` order fact lives at
+        // the zip below (out first, as everywhere in this module).
+        endpoints: [(&mut PendingTombstones, &mut SideAdmission<'_>); 2],
+    ) -> i64 {
+        if !deleted.insert(id) {
+            return 0;
+        }
+        let in_batch = created.get(&id).copied();
+        // The store's rels answer through the one live-identity spelling
+        // (a dead version's delete tombstones nothing, as in the apply
+        // path).
+        let Some((start, end, type_id)) = in_batch.or_else(|| self.rel_live_identity(id)) else {
+            return 0;
+        };
+        let mut refund = 0;
+        for ((pending, side), node) in endpoints.into_iter().zip([start, end]) {
+            pending
+                .entry(node)
+                .or_default()
+                .entry(type_id)
+                .or_default()
+                .insert(id);
+            // The commit prunes the delta hop: refund its delta-tier
+            // terms. A hop that lives in a sealed chunk is the fold's,
+            // not the reclaim's. The wrapped side is `Copy`: bind it, so
+            // the sim's mutable borrow and the probe's shared one never
+            // overlap.
+            let adj = side.side;
+            if reclaimable && (in_batch.is_some() || adj.delta_hop_present(node, type_id, id)) {
+                refund += unbump_adj(&mut side.pending, node, type_id, || {
+                    adj.chunk_lens_split(node)
+                        .into_iter()
+                        .map(SimChunk::from)
+                        .collect()
+                });
+            }
+        }
+        refund
     }
 
     /// The batch's delete terms: every delete
@@ -392,7 +445,7 @@ struct SideAdmission<'a> {
     side: AdjSide<'a>,
     span: usize,
     wide: HashSet<NodeId>,
-    pending: HashMap<NodeId, Vec<ChunkHops>>,
+    pending: HashMap<NodeId, Vec<SimChunk>>,
     slot: u64,
     overflow: u64,
 }
@@ -425,7 +478,11 @@ impl<'a> SideAdmission<'a> {
         }
         bytes
             + bump_adj(&mut self.pending, node, type_id, || {
-                self.side.hop_counts(node)
+                self.side
+                    .chunk_lens_split(node)
+                    .into_iter()
+                    .map(SimChunk::from)
+                    .collect()
             })
     }
 }
@@ -586,11 +643,8 @@ fn price_sealed_key(
     tombstones: &mut usize,
     supersede: Supersede,
 ) -> i64 {
-    match region.filter(|r| r.has_chunk(type_id)) {
-        Some(region) => {
-            let fresh = region.fresh_tombstone_count(type_id, ids);
-            region.tombstone_growth_bytes(type_id, fresh) as i64
-        }
+    match region.and_then(|r| r.tombstone_growth_bytes(type_id, ids)) {
+        Some(growth) => growth as i64,
         None if supersede == Supersede::Deleted => {
             let mut spill = crate::adjacency::fresh_sealed_chunk_floor_bytes(ids.len()) as i64;
             spill += crate::adjacency::entry_column_growth(*entries, *tombstones, 1) as i64;
@@ -624,20 +678,4 @@ fn price_sealed_node(
         );
     }
     (0, 0)
-}
-
-fn bump_adj(
-    sim: &mut HashMap<NodeId, Vec<ChunkHops>>,
-    node: NodeId,
-    type_id: u32,
-    init: impl FnOnce() -> Vec<ChunkHops>,
-) -> i64 {
-    let chunks = sim.entry(node).or_insert_with(init);
-    let before = crate::adjacency::adjacency_bytes(chunks.iter().map(|c| c.hops));
-    if let Some(slot) = chunks.iter_mut().find(|c| c.type_id == type_id) {
-        slot.hops += 1;
-    } else {
-        chunks.push(ChunkHops { type_id, hops: 1 });
-    }
-    crate::adjacency::adjacency_bytes(chunks.iter().map(|c| c.hops)) as i64 - before as i64
 }
