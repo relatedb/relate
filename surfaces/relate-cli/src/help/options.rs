@@ -242,7 +242,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     OptionEntry {
         headline: "  --vortex-store      Attach the experimental Vortex columnar property store",
         continuation: &[
-            "                       (ADR-0665/0703) at open: point reads and the equality and",
+            "                       at open: point reads and the equality and",
             "                       aggregate lookups route to it, writes publish through",
             "                       its delta overlay; answers and the Cypher dialect are",
             "                       unchanged. Needs the vortex-store build feature; the",
