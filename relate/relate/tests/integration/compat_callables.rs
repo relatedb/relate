@@ -12,28 +12,29 @@
 
 use common::fixtures::{connection, database};
 use common::rows::{err_text, row, run_with_params, scalar_one};
-use common::values::{floats, int, list, map, params, string, strings};
+use common::values::{default_kind_vector, floats, int, list, map, params, string, strings};
 
 use crate::common;
 
-/// The bare void calls, one entity form per row: the dynamic property
-/// key stores the embedding as a list property.
+/// The bare void calls, one entity form per row: the dynamic property key
+/// stores the embedding as a `VECTOR` of the default kind (ADR-0822 §2),
+/// each coordinate rounded at ingest.
 #[test]
-fn the_vector_property_procedures_store_the_embedding_as_a_list_property() {
+fn the_vector_property_procedures_store_a_default_kind_vector() {
     for (setup, call, expected) in [
         (
             "CREATE (n:Chunk)",
             "MATCH (n:Chunk) \
              CALL db.create.setNodeVectorProperty(n, 'embedding', [0.1, 0.2, 0.3]) \
              RETURN n.embedding AS e",
-            floats(&[0.1, 0.2, 0.3]),
+            default_kind_vector(&[0.1, 0.2, 0.3]),
         ),
         (
             "CREATE (a:P)-[r:LINK]->(b:Q)",
             "MATCH ()-[r:LINK]->() \
              CALL db.create.setRelationshipVectorProperty(r, 'embedding', [0.5, 0.6]) \
              RETURN r.embedding AS e",
-            floats(&[0.5, 0.6]),
+            default_kind_vector(&[0.5, 0.6]),
         ),
     ] {
         let mut c = connection();
@@ -41,6 +42,33 @@ fn the_vector_property_procedures_store_the_embedding_as_a_list_property() {
         let r = c.query(call).unwrap();
         assert_eq!(r.rows, vec![vec![expected]], "{call}");
     }
+}
+
+/// The stored property's Cypher type is `VECTOR` (ADR-0822 §3's consequence,
+/// ADR-0736 §2's no-inference rule): `valueType` says so, list indexing
+/// rejects, and equality with the list the caller passed is false.
+#[test]
+fn the_compat_write_stores_a_vector_and_list_indexing_rejects() {
+    let mut c = connection();
+    c.query("CREATE (n:Chunk)").unwrap();
+    c.query("MATCH (n:Chunk) CALL db.create.setNodeVectorProperty(n, 'embedding', [0.1, 0.2])")
+        .unwrap();
+    assert_eq!(
+        scalar_one(&mut c, "MATCH (n:Chunk) RETURN valueType(n.embedding) AS t"),
+        string("VECTOR<FLOAT16 NOT NULL>(2) NOT NULL")
+    );
+    let indexed = err_text(c.query("MATCH (n:Chunk) RETURN n.embedding[0] AS first"));
+    assert!(
+        indexed.contains("vector indexing is not supported"),
+        "list indexing on a stored vector must reject, got {indexed}"
+    );
+    assert_eq!(
+        scalar_one(
+            &mut c,
+            "MATCH (n:Chunk) RETURN n.embedding = [0.1, 0.2] AS eq"
+        ),
+        relate::Value::Bool(false)
+    );
 }
 
 /// `YIELD node` maps: the body's `RETURN nodes AS node` exports under the
@@ -142,7 +170,7 @@ fn the_graphrag_node_upsert_query_runs_as_written() {
         vec![
             strings(&["__KGBuilder__", "Chunk", "__Entity__"]),
             string("Neo4j"),
-            floats(&[0.1, 0.2]),
+            default_kind_vector(&[0.1, 0.2]),
         ]
     );
 }
@@ -199,7 +227,10 @@ fn the_graphrag_relationship_upsert_query_runs_as_written() {
     let merged = c
         .query("MATCH ()-[r:MENTIONS]->() RETURN count(r) AS n, r.weight AS w, r.embedding AS e")
         .unwrap();
-    assert_eq!(merged.rows, vec![vec![int(1), int(2), floats(&[0.5, 0.6])]]);
+    assert_eq!(
+        merged.rows,
+        vec![vec![int(1), int(2), default_kind_vector(&[0.5, 0.6])]]
+    );
 }
 
 /// A name the table does not carry fails exactly as before: the

@@ -589,13 +589,13 @@ db = relate.connect(":memory:")
 db.execute("""
     CREATE (:Document {
         title: 'Graph Databases',
-        embedding: vector([0.1, 0.8, 0.3, 0.5])
+        embedding: vector([0.1, 0.8, 0.3, 0.5], 4)
     })
 """)
 db.execute("""
     CREATE (:Document {
         title: 'Relational DBs',
-        embedding: vector([0.9, 0.1, 0.4, 0.2])
+        embedding: vector([0.9, 0.1, 0.4, 0.2], 4)
     })
 """)
 
@@ -607,7 +607,7 @@ db.execute("""
 
 # Query similar documents
 cursor = db.execute("""
-    CALL db.index.vector.queryNodes('doc_embedding', 2, vector([0.1, 0.9, 0.3, 0.4]))
+    CALL db.index.vector.queryNodes('doc_embedding', 2, vector([0.1, 0.9, 0.3, 0.4], 4))
     YIELD node, score
     RETURN node.title, score
     ORDER BY score DESC

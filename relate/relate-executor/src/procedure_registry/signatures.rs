@@ -194,7 +194,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .described("Clears all query caches.")
         .executable(false),
     ProcSignature::write("db.create.setNodeVectorProperty")
-        .described("Compatibility (ADR-0699): stores the embedding as a list property — the Cypher `SET node[key] = vector` the dynamic property key expresses.")
+        .described("Compatibility (ADR-0699, ADR-0822): stores the embedding as a vector property of the default kind — the Cypher `SET node[key] = vector(vector, size(vector))` the dynamic property key expresses.")
         .writes()
         .args(&[
             ProcArgMeta::described("node", "The node on which the new property will be stored.", "NODE"),
@@ -202,7 +202,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             ProcArgMeta::described("vector", "The embedding to store.", "LIST<FLOAT>"),
         ]),
     ProcSignature::write("db.create.setRelationshipVectorProperty")
-        .described("Compatibility (ADR-0699): stores the embedding as a list property — the Cypher `SET relationship[key] = vector` the dynamic property key expresses.")
+        .described("Compatibility (ADR-0699, ADR-0822): stores the embedding as a vector property of the default kind — the Cypher `SET relationship[key] = vector(vector, size(vector))` the dynamic property key expresses.")
         .writes()
         .args(&[
             ProcArgMeta::described(

@@ -320,8 +320,10 @@ const ARITY_NULLIF: Arity =
 const ARITY_FORMAT: Arity =
     shared_arity(FORMAT_ARITY, "requires one or two arguments", &["format"]);
 
-/// `vector()`: exactly three, from the shared contract.
-const ARITY_VECTOR: Arity = shared_arity(VECTOR_ARITY, "requires three arguments", &["vector"]);
+/// `vector()`: two or three (the coordinate kind is optional, ADR-0822),
+/// from the shared contract.
+const ARITY_VECTOR: Arity =
+    shared_arity(VECTOR_ARITY, "requires two or three arguments", &["vector"]);
 
 /// `char_length()`/`character_length()`: exactly one, from the shared contract.
 const ARITY_CHAR_LENGTH: Arity = shared_arity(

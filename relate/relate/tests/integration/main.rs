@@ -323,6 +323,7 @@ mod uuid_label_predicates;
 mod varlen_morsel_agg_plan_shape;
 mod varlen_param_bounds;
 mod vector_companion;
+mod vector_constructor_default_kind;
 mod vector_profile_path;
 mod vector_quantization_type;
 mod vector_search_candidates;

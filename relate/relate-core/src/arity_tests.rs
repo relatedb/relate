@@ -57,9 +57,9 @@ fn range_and_single_sentence_contracts_keep_their_own_text() {
         (
             "vector",
             VECTOR_ARITY,
-            &[3][..],
-            &[2, 4][..],
-            "vector() requires three arguments",
+            &[2, 3][..],
+            &[1, 4][..],
+            "vector() requires two or three arguments",
         ),
     ] {
         assert_eq!(builtin_arity(name), Some(contract), "{name}");

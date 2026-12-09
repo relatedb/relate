@@ -4,7 +4,25 @@ This guide covers practical patterns for using vector embeddings with Relate.
 
 ## Store embeddings on nodes
 
-Store embedding vectors as list properties:
+Build the embedding with the two-argument `vector()` constructor:
+
+```cypher
+CREATE (:Article {
+  title: 'Graph Theory',
+  embedding: vector([0.12, -0.34, 0.56, 0.78, -0.91], 5)
+});
+```
+
+The omitted coordinate type is the **default stored kind, FLOAT16**: two bytes
+per coordinate, each coordinate rounded to the nearest binary16 (`0.1` reads
+back `0.0999755859375`), with a non-finite or out-of-range coordinate refused
+rather than clamped. The importer's `vector{dimensions:N}` header without
+`coordinateType`, and a legacy unkinded Arrow `vector-v1` marker over a float
+child, store the same kind. Declare `coordinateType` when exact FLOAT32/FLOAT64
+storage matters: `vector([0.12, -0.34, 0.56, 0.78, -0.91], 5, FLOAT32)`.
+
+A plain list property is **not** a vector: it stays a list (about 48 bytes per
+coordinate resident), so a list is the shape for data used as a list:
 
 ```cypher
 CREATE (:Article {
@@ -13,15 +31,14 @@ CREATE (:Article {
 });
 ```
 
-A plain list property is **not** a vector: it stays a list (about 48 bytes per
-coordinate resident). A first-class `VECTOR` value costs less, and an
-**undeclared** vector — the importer's `vector{dimensions:N}` header without
-`coordinateType`, or a legacy unkinded Arrow `vector-v1` marker over a float
-child — is stored as **FLOAT16**: two bytes per coordinate, each coordinate
-rounded to the nearest binary16 (`0.1` reads back `0.0999755859375`), with a
-non-finite or out-of-range coordinate refused rather than clamped. Declare
-`coordinateType` (`float`, `double`, …) when exact FLOAT32/FLOAT64 storage
-matters.
+The engine never infers a stored type from a vector index or a later DDL. To
+convert an existing list property, rewrite it explicitly:
+
+```cypher
+MATCH (a:Article)
+WHERE a.embedding IS :: LIST<FLOAT>
+SET a.embedding = vector(a.embedding, size(a.embedding));
+```
 
 ## Find top-K similar items
 
@@ -189,9 +206,12 @@ RETURN vector_dimension_count(v) AS dims, vector_norm(v, EUCLIDEAN) AS len;
 // Returns 2 and 5.0
 ```
 
-Use `vector()` to construct a first-class vector value from a list, its dimensionality, and a coordinate type (`FLOAT32`, `INT8`, `INT16`, or `INT32`):
+Use `vector()` to construct a first-class vector value from a list and its
+dimensionality; the coordinate type is optional and defaults to FLOAT16.
+Declared kinds are `FLOAT32`, `FLOAT64`, `INT8`, `INT16`, `INT32` and `INT64`:
 
 ```cypher
+RETURN vector([0.1, 0.2, 0.3], 3) AS v;         // FLOAT16 (the default)
 RETURN vector([0.1, 0.2, 0.3], 3, FLOAT32) AS v;
 ```
 

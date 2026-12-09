@@ -38,6 +38,7 @@ mod subqueries;
 mod type_predicates;
 mod type_union_nullability;
 mod unicode_identifiers;
+mod vector_call;
 
 // ADR-0116 §2: every database administration command outside CE's
 // supported set fails the parse with a `ParseError` tagged

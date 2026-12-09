@@ -218,6 +218,12 @@ pub enum VectorCoordKind {
     Float64,
 }
 
+/// The one spelling of the two-token `SIGNED INTEGER` alias — the key
+/// [`VectorCoordKind::from_alias`] matches. A reader that lexes the pair as
+/// two tokens joins it to this constant, so the spelling cannot drift from
+/// the alias table.
+pub const SIGNED_INTEGER_ALIAS: &str = "SIGNED INTEGER";
+
 impl VectorCoordKind {
     /// Whether this coordinate kind stores its elements as `CypherValue::Int`
     /// (the four integer-family kinds) vs `CypherValue::Float` (the two

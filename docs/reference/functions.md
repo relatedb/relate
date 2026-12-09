@@ -371,13 +371,19 @@ RETURN vector_distance(vector([0,0], 2, INT8), vector([3,4], 2, INT8), MANHATTAN
 
 ### Vector constructor
 
-`vector(list, dimensions, coordinateType)` constructs a first-class
-`VECTOR<type>(dim)` value. All **three** arguments are required, and
-`coordinateType` is a **bare keyword** (not a string): one of `INT8`/`INTEGER8`,
-`INT16`/`INTEGER16`, `INT32`/`INTEGER32`, `FLOAT32`, or the 64-bit
-`INT`/`INTEGER`/`FLOAT`.
+`vector(list, dimensions[, coordinateType])` constructs a first-class
+`VECTOR<type>(dim)` value. The coordinate type is **optional**; omitted, the
+vector is stored at the default **FLOAT16** kind and each coordinate rounds at
+ingest (nearest binary16, ties to even), so `0.1` reads back
+`0.0999755859375`. A non-finite or out-of-range coordinate is refused with a
+typed error. When declared, `coordinateType` is a **bare keyword** (not a
+string): one of `INT8`/`INTEGER8`, `INT16`/`INTEGER16`, `INT32`/`INTEGER32`,
+`FLOAT32`, or the 64-bit `INT`/`INTEGER`/`FLOAT`.
 
 ```cypher
+RETURN vector([1, 2], 2)
+-- vector([1, 2], 2, FLOAT16)
+
 RETURN vector([1, 2, 3], 3, INT8)
 -- vector([1, 2, 3], 3, INTEGER8 NOT NULL)
 
@@ -454,7 +460,7 @@ Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment)
 - `valueType(x)` — the Cypher type name of a value (e.g. `LIST<INTEGER NOT NULL> NOT NULL`)
 - `x IS :: TYPE` / `x IS NOT :: TYPE` — type-predicate expressions
 - `elementId(n)` — stable element id string
-- `vector(list, dimensions, coordinateType)` — construct a `VECTOR<type>(dim)` value; `valueType` reports the vector type
+- `vector(list, dimensions[, coordinateType])` — construct a `VECTOR<type>(dim)` value, the omitted coordinate type defaulting to FLOAT16; `valueType` reports the vector type
 
 ### Aggregation
 

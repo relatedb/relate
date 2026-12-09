@@ -23,6 +23,9 @@ impl TrimSpec {
     }
 }
 
+/// Zero-based position of `vector()`'s coordinate-type keyword (the third operand).
+const VECTOR_COORD_OPERAND: usize = 2;
+
 impl<'a> Parser<'a> {
     /// The comma spelling's lowered form: the specification is an ordinary
     /// expression, so the direction cannot be baked into the dispatch name
@@ -259,46 +262,43 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// Parses `vector(list)` or `vector(list, dimension, coordType)`
-    /// (CIP-214), already having consumed the `VECTOR` keyword and
-    /// confirmed the next token is `(`. The optional third argument is a
-    /// bare coordinate-type keyword (`INT32`, `FLOAT`, ...), not an
-    /// ordinary expression -- like `normalize()`'s normal form and
+    /// Parses a `vector(…)` call, already having consumed the `VECTOR`
+    /// keyword and confirmed the next token is `(`. Position three is a bare
+    /// coordinate-type keyword (`INT32`, `FLOAT`, ...), not an ordinary
+    /// expression -- like `normalize()`'s normal form and
     /// `PROPERTY_EXISTS()`'s property name, it needs dedicated parsing so
     /// the static variable-scope validator doesn't reject it as an
-    /// undefined variable reference. Only this construction shape is
-    /// supported (as CIP-216 eval-suite test-data setup); full CIP-214
-    /// `vector()` semantics are otherwise out of scope.
+    /// undefined variable reference. The argument count is not a grammar
+    /// fact: the loop admits any list and the shared arity contract owns the
+    /// two-or-three decision (ADR-0822 §1), including the two-argument form
+    /// whose omitted kind the executor resolves to
+    /// `DEFAULT_STORED_VECTOR_KIND`.
     pub(in crate::parser) fn parse_vector_call(&mut self) -> ParseResult<Expr> {
         self.next_token(); // consume (
-        if self.peek_type() == TokenType::RightParen {
-            return Err(self.error("vector() requires at least 1 argument"));
-        }
-        let mut args = vec![self.parse_expression()?];
-        if self.peek_type() == TokenType::Comma {
-            self.next_token();
-            args.push(self.parse_expression()?);
-            self.expect(TokenType::Comma)?;
-            let coord_tok = self.peek().clone();
-            if !coord_tok.ty.is_ident_like() {
-                return Err(self.error_at_token(
-                    &coord_tok,
-                    "vector() third argument must be a coordinate type keyword",
-                ));
-            }
-            self.next_token();
-            // "SIGNED INTEGER" (CIP-200's two-word alias for INTEGER) is the
-            // only multi-word coordinate type keyword.
-            let mut coord_name = coord_tok.literal.to_ascii_uppercase();
-            if coord_name == "SIGNED" && self.peek_is_ident("INTEGER") {
-                self.next_token();
-                coord_name.push_str(" INTEGER");
-            }
-            args.push(Expr::unspanned(ExprKind::Literal(LiteralValue::String(
-                coord_name,
-            ))));
-        }
-        self.expect(TokenType::RightParen)?;
+        let args = self.parse_arg_list_with(Self::parse_vector_operand)?;
         Ok(Expr::call("vector", args))
+    }
+
+    /// One `vector()` operand by position: the third is the lexical
+    /// coordinate-type keyword, every other position an ordinary
+    /// expression. The alias is consumed through the one join of the
+    /// two-token `SIGNED INTEGER` spelling, shared with the `VECTOR<…>`
+    /// type position; an unknown alias stays a string here and the static
+    /// check rejects it.
+    fn parse_vector_operand(&mut self, position: usize) -> ParseResult<Expr> {
+        if position != VECTOR_COORD_OPERAND {
+            return self.parse_expression();
+        }
+        let coord_tok = self.peek().clone();
+        if !coord_tok.ty.is_ident_like() {
+            return Err(self.error_at_token(
+                &coord_tok,
+                "vector() third argument must be a coordinate type keyword",
+            ));
+        }
+        let coord_name = self.take_vector_coord_alias();
+        Ok(Expr::unspanned(ExprKind::Literal(LiteralValue::String(
+            coord_name,
+        ))))
     }
 }

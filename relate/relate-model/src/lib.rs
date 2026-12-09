@@ -23,7 +23,7 @@ pub use schema::{
 };
 pub use span::{Position, Span};
 pub use spanned::{HasSpan, SourceSpan, Spanned};
-pub use value::{CoordError, CypherValue, GeometryValue, VectorCoordKind};
+pub use value::{CoordError, CypherValue, GeometryValue, VectorCoordKind, SIGNED_INTEGER_ALIAS};
 pub use vector::coordinates::{
     arrow_vector_value_type, dimension_range_text, VectorCoordToken, ARROW_VALUE_TYPE_KEY,
     ARROW_VECTOR_VALUE_TYPE_PREFIX, VECTOR_DIMENSION_RANGE,

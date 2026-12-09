@@ -125,10 +125,11 @@ pub static COMPAT_CALLABLES: &[CompatCallable] = &[
             CompatParam::new("vector", "LIST<FLOAT>"),
         ],
         returns: &[],
-        description: "Compatibility (ADR-0699): stores the embedding as a \
-                      list property — the Cypher `SET node[key] = vector` \
-                      the dynamic property key expresses.",
-        body: "SET node[key] = vector FINISH",
+        description: "Compatibility (ADR-0699, ADR-0822): stores the embedding \
+                      as a vector property of the default kind — the Cypher \
+                      `SET node[key] = vector(vector, size(vector))` the \
+                      dynamic property key expresses.",
+        body: "SET node[key] = vector(vector, size(vector)) FINISH",
     },
     CompatCallable {
         name: "db.create.setRelationshipVectorProperty",
@@ -139,10 +140,11 @@ pub static COMPAT_CALLABLES: &[CompatCallable] = &[
             CompatParam::new("vector", "LIST<FLOAT>"),
         ],
         returns: &[],
-        description: "Compatibility (ADR-0699): stores the embedding as a \
-                      list property — the Cypher `SET relationship[key] = \
-                      vector` the dynamic property key expresses.",
-        body: "SET relationship[key] = vector FINISH",
+        description: "Compatibility (ADR-0699, ADR-0822): stores the embedding \
+                      as a vector property of the default kind — the Cypher \
+                      `SET relationship[key] = vector(vector, size(vector))` \
+                      the dynamic property key expresses.",
+        body: "SET relationship[key] = vector(vector, size(vector)) FINISH",
     },
     CompatCallable {
         name: "apoc.create.addLabels",

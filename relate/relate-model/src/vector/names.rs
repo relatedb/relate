@@ -54,8 +54,10 @@ impl VectorCoordKind {
     /// Canonical coordinate name inside `VECTOR<...>` type expressions and
     /// durable/wire metadata: `Int64`/`Float64` render as `INTEGER`/`FLOAT`.
     /// For vector value rendering (`vector([…], N, COORD)`), use
-    /// [`VectorCoordKind::value_display_name`].
-    pub fn canonical_name(&self) -> &'static str {
+    /// [`VectorCoordKind::value_display_name`]. A `const fn` so a catalog
+    /// row can name [`DEFAULT_STORED_VECTOR_KIND`](crate::DEFAULT_STORED_VECTOR_KIND)
+    /// rather than re-spell its canonical name.
+    pub const fn canonical_name(&self) -> &'static str {
         self.names().canonical
     }
 

@@ -768,13 +768,26 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_arg_list(&mut self) -> ParseResult<Vec<Expr>> {
+        self.parse_arg_list_with(|parser, _| parser.parse_expression())
+    }
+
+    /// The one argument-list loop: an empty list, or operands separated by
+    /// commas where a comma must be followed by another operand (a trailing
+    /// comma is rejected), closed by `)`. `operand` parses the operand at the
+    /// given zero-based position, so a call with a lexical slot (`vector()`'s
+    /// coordinate keyword) shares this loop and its comma policy.
+    pub(super) fn parse_arg_list_with(
+        &mut self,
+        mut operand: impl FnMut(&mut Self, usize) -> ParseResult<Expr>,
+    ) -> ParseResult<Vec<Expr>> {
         let mut args = Vec::new();
         if self.peek_type() == TokenType::RightParen {
             self.next_token();
             return Ok(args);
         }
         loop {
-            args.push(self.parse_expression()?);
+            let next = operand(self, args.len())?;
+            args.push(next);
             if self.peek_type() != TokenType::Comma {
                 break;
             }

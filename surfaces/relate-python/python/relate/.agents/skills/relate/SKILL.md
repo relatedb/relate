@@ -181,7 +181,9 @@ params=None)`, mirroring `execute`.
   `relate.Duration(months=1)` for a month duration.
 - Vectors are `relate.Vector` (`.coordinate_type`, `.dimension`,
   `.values`) at every depth, never a dict; a returned one binds back as a
-  parameter. Build new ones in Cypher: `vector($list, 3, FLOAT32)`.
+  parameter. Build new ones in Cypher: `vector($list, 3)` stores the default
+  FLOAT16 kind (coordinates round at ingest); `vector($list, 3, FLOAT32)`
+  keeps FLOAT32 exactly.
 - `bytes`/`bytearray` parameters arrive as a `LIST<INTEGER>` (0–255) and
   come back as a `list` of `int`; the engine's real byte array (ADR-0327)
   is Bolt-only and cannot be stored as a property.

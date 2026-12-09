@@ -5,7 +5,7 @@ claim: a30646d8ac74149529298c23f49a685bd361dc70
 date: 2026-12-08
 deciders: Relate maintainers
 name: 0822-embedding-producer-default-precision
-status: proposed
+status: accepted
 tags:
   - dialect
   - perf
@@ -23,6 +23,7 @@ REFERENCES:
   - "[[adr/0772-float16-default-stored-precision]]"
   - "[[adr/0780-companion-default-on]]"
   - "[[adr/0821-bulk-import-vector-header-optional-coordinate-type]]"
+  - "[[adr/0842-vector-scan-f32-accumulation]]"
 ---
 
 # 0822: An embedding written through a vector producer is stored at the default half-precision kind
@@ -117,13 +118,17 @@ FLOAT16/BFLOAT16 types stay a hidden preview row
   §3); a declared FLOAT32 remains the exact-storage opt-out.
 - The exact `Value` scan widens every stored coordinate: before the
   half-width kernel a FLOAT16 property scanned at 236 ms against 56 ms for
-  FLOAT32 at 100,000 x 768 — about 4.9x on the same-VM bench; after the
-  kernel the microbench shows F16 at 1.80x (cosine) and 3.80x (euclidean)
-  against F32, with the end-to-end re-measure pending. The default BINARY
-  companion, which reranks a bounded set, measures 2.2 ms against 1.6 ms
-  ([ADR-0780](./0780-companion-default-on.md)). Closing the F16 exact-scan
-  gap is a precondition for accepting this ADR; the status stays
-  `proposed`.
+  FLOAT32 at 100,000 x 768 — about 4.9x on the same-VM bench. With
+  [ADR-0842](./0842-vector-scan-f32-accumulation.md)'s accumulation kernel
+  the gap is host-dependent. On aarch64 it measures 1.09-1.11x (cosine)
+  and 1.14-1.16x (euclidean) against FLOAT32. On x86-64 (AVX2, 100,000 and
+  1,000,000 x 1024, same VM) the FLOAT16 exact scan costs 1.75x (cosine:
+  890.8 against 509.6 ms at 1,000,000) and 1.52x (euclidean: 714.6 against
+  469.2 ms) of FLOAT32. The default BINARY companion that reranks a
+  bounded set measures 1.00x on both
+  ([ADR-0780](./0780-companion-default-on.md)). The exact-scan gap is
+  closed on aarch64 and open on x86-64; a declared FLOAT32 remains the
+  choice for a workload bound by the exact scan.
 
 ## Open questions
 

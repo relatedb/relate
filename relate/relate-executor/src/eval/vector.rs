@@ -5,7 +5,7 @@ use relate_ir::VectorMetric;
 
 use crate::vector_config::{vector_dimension, VECTOR_DIMENSIONS_MAX, VECTOR_DIMENSIONS_MIN};
 use crate::vector_similarity::{value_coords, CandidateCoords};
-use relate_model::{CoordError, VectorCoords};
+use relate_model::{CoordError, VectorCoords, DEFAULT_STORED_VECTOR_KIND};
 
 /// Why a list/VECTOR argument is not a valid vector. The faults stay
 /// distinct because live Neo4j 2026.10.1 classes them differently: a null
@@ -94,8 +94,8 @@ impl Coords<'_> {
 }
 
 pub(crate) fn vector_construct(vals: &[Value]) -> Result<Value> {
-    // The three-argument count is the registry row's contract, enforced
-    // before any argument is evaluated.
+    // The two-or-three-argument count is the registry row's contract,
+    // enforced before any argument is evaluated (ADR-0822 §1).
     if vals.iter().any(Value::is_null) {
         return Ok(Value::Null);
     }
@@ -129,16 +129,21 @@ pub(crate) fn vector_construct(vals: &[Value]) -> Result<Value> {
     if dimension != numbers.len() {
         return Err(Error::ty("vector() dimension does not match list"));
     }
-    let coord_name = vals[2]
-        .as_string()
-        .ok_or_else(|| Error::ty("vector() coordinate type must be a keyword"))?
-        .to_ascii_uppercase();
-    let coord = VectorCoordKind::from_alias(&coord_name)
-        .ok_or_else(|| Error::ty("unknown vector coordinate type"))?;
-    // The coerced coordinates land packed through the model's one
-    // kind→family spelling (ADR-0706): `VectorCoordKind::coerce` owns the
-    // per-kind value rules, `from_coords` picks the family — no local
-    // three-way branch.
+    // An omitted kind is the stored default (ADR-0822 §1, ADR-0772 §1), so
+    // a two-argument construction is a FLOAT16 vector whose coordinates
+    // round at ingest through the same `coerce` a declared kind uses. A
+    // declared kind is honored exactly.
+    let coord = match vals.get(2) {
+        Some(kind) => {
+            let coord_name = kind
+                .as_string()
+                .ok_or_else(|| Error::ty("vector() coordinate type must be a keyword"))?
+                .to_ascii_uppercase();
+            VectorCoordKind::from_alias(&coord_name)
+                .ok_or_else(|| Error::ty("unknown vector coordinate type"))?
+        }
+        None => DEFAULT_STORED_VECTOR_KIND,
+    };
     let ns = (0..numbers.len())
         .map(|i| {
             numbers
@@ -146,23 +151,14 @@ pub(crate) fn vector_construct(vals: &[Value]) -> Result<Value> {
                 .ok_or_else(|| Error::ty("vector() coordinates must be numbers"))
         })
         .collect::<Result<Vec<f64>>>()?;
-    let tokens = ns
-        .iter()
-        .map(|&n| {
-            coord.coerce(n).map_err(|reason| {
-                // One message per reason, at the boundary that renders it.
-                match reason {
-                    CoordError::NonFinite => {
-                        Error::ty("vector() coordinates must be finite numbers")
-                    }
-                    CoordError::Overflow => Error::ty("Overflow"),
-                    CoordError::Inexact => Error::ty("InvalidVectorCoordinates"),
-                }
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let coords = VectorCoords::from_coords(coord, tokens.into_iter())
-        .expect("coerced coordinates conform to their kind by construction");
+    // The producer loop is the model's one coerce-then-pack spelling
+    // (ADR-0706): `coerce_f64s` owns the per-kind value rules and the
+    // family selection, so this boundary keeps only the per-reason message.
+    let coords = VectorCoords::coerce_f64s(coord, ns).map_err(|(_, reason)| match reason {
+        CoordError::NonFinite => Error::ty("vector() coordinates must be finite numbers"),
+        CoordError::Overflow => Error::ty("Overflow"),
+        CoordError::Inexact => Error::ty("InvalidVectorCoordinates"),
+    })?;
     Ok(Value::vector(coord, coords))
 }
 
@@ -336,6 +332,49 @@ mod tests {
 
     fn construct(items: Value, dim: i64, coord: &str) -> Result<Value> {
         vector_construct(&[items, Value::Int(dim), Value::String(coord.into())])
+    }
+
+    /// The two-argument form: the kind is omitted and resolves to the
+    /// stored default (ADR-0822 §1).
+    fn construct_default_kind(items: Value, dim: i64) -> Result<Value> {
+        vector_construct(&[items, Value::Int(dim)])
+    }
+
+    #[test]
+    fn omitted_kind_is_the_default_stored_kind_and_rounds_at_ingest() {
+        let kind = relate_model::DEFAULT_STORED_VECTOR_KIND;
+        assert_eq!(kind, VectorCoordKind::Float16);
+        let rounded = kind.narrow_float(0.1).expect("0.1 is in range");
+        // The rounding ADR-0772 §3 states: binary16 nearest-even.
+        assert_eq!(rounded, 0.0999755859375);
+        assert_eq!(
+            construct_default_kind(list(&[0.1]), 1).unwrap(),
+            Value::vector(
+                kind,
+                VectorCoords::from_coords(kind, [relate_model::Coord::F(rounded)].into_iter())
+                    .expect("the coerced coordinate conforms")
+            )
+        );
+    }
+
+    #[test]
+    fn omitted_kind_rejects_non_finite_and_out_of_range_coordinates() {
+        assert!(construct_default_kind(list(&[f64::NAN]), 1).is_err());
+        assert!(construct_default_kind(list(&[f64::INFINITY]), 1).is_err());
+        // 70,000 is finite in f64 but overflows binary16's +-65504 range.
+        assert!(construct_default_kind(list(&[70_000.0]), 1).is_err());
+    }
+
+    #[test]
+    fn declared_kind_is_honored_exactly() {
+        // A declared FLOAT32 keeps the exact f64-matching value where the
+        // default half-width kind would round it.
+        let v = construct(list(&[0.1]), 1, "FLOAT32").unwrap();
+        assert_eq!(
+            v,
+            Value::vector(VectorCoordKind::Float32, VectorCoords::from_f32(vec![0.1]))
+        );
+        assert_ne!(v, construct_default_kind(list(&[0.1]), 1).unwrap());
     }
 
     #[test]

@@ -30,14 +30,14 @@ use std::sync::Arc;
 /// value — so a producer narrows through `coerce` first and packs the
 /// result.
 ///
-/// Two in-tree producers read it: the importer's `vector{dimensions:N}`
-/// header when `coordinateType` is omitted, and the Arrow reader's legacy
-/// unkinded `vector-v1` marker over a float child (an integer child keeps
-/// its integer kind, which is legal under every kind and exact). The rest
-/// still declare or are not vectors: `vector()` requires its third argument,
-/// a driver's typed vector carries its kind, and a list column with no
-/// vector header is a list. Flipping the stored default back is this one
-/// line.
+/// Three in-tree producers read it: the two-argument `vector()` constructor
+/// (ADR-0822), the importer's `vector{dimensions:N}` header when
+/// `coordinateType` is omitted, and the Arrow reader's legacy unkinded
+/// `vector-v1` marker over a float child (an integer child keeps its integer
+/// kind, which is legal under every kind and exact). The rest still declare
+/// or are not vectors: a declared kind is honored exactly, a driver's typed
+/// vector carries its kind, and a list write stays a list — the engine never
+/// infers a stored type. Flipping the stored default back is this one line.
 ///
 /// ```
 /// use relate_model::{VectorCoordKind, DEFAULT_STORED_VECTOR_KIND};

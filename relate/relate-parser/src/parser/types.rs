@@ -414,30 +414,45 @@ impl<'a> Parser<'a> {
     /// too, including the two-word `SIGNED INTEGER` spelling.
     fn parse_vector_coord_type(&mut self) -> ParseResult<VectorCoordKind> {
         let tok = self.peek().clone();
-        if tok.ty != TokenType::Identifier {
-            return Err(self.error_at_token(
-                &tok,
-                format!("{} is not a valid vector coordinate type", tok.literal),
-            ));
+        // The same token gate the `vector()` constructor uses; a word the
+        // alias table does not know is rejected by `from_alias` below. Both
+        // rejections share one construction.
+        if !tok.ty.is_ident_like() {
+            return Err(self.invalid_vector_coord_type(&tok));
         }
-        // `SIGNED INTEGER` is one alias in two tokens: join the pair before
-        // consulting the table.
-        let name = if tok.literal.eq_ignore_ascii_case("SIGNED") {
-            self.next_token();
-            self.expect_keyword_ident("INTEGER")?;
-            "SIGNED INTEGER".to_string()
-        } else {
-            self.next_token();
-            tok.literal.to_ascii_uppercase()
-        };
-        let kind = VectorCoordKind::from_alias(&name).ok_or_else(|| {
-            self.error_at_token(
-                &tok,
-                format!("{} is not a valid vector coordinate type", tok.literal),
-            )
-        })?;
+        let name = self.take_vector_coord_alias();
+        let kind = VectorCoordKind::from_alias(&name)
+            .ok_or_else(|| self.invalid_vector_coord_type(&tok))?;
         self.maybe_consume_not_null();
         Ok(kind)
+    }
+
+    /// The one construction of the coordinate-type rejection: the token gate
+    /// and the alias-table miss both raise it.
+    fn invalid_vector_coord_type(&self, tok: &Token) -> ParseError {
+        self.error_at_token(
+            tok,
+            format!("{} is not a valid vector coordinate type", tok.literal),
+        )
+    }
+
+    /// Consumes a vector coordinate-type keyword and returns its uppercase
+    /// alias, joining the two-token `SIGNED INTEGER` spelling — the
+    /// one place the pair is joined, read by the `VECTOR<…>` type position
+    /// and by the `vector()` constructor's third argument. A bare `SIGNED`
+    /// stays `SIGNED`; both callers reject it through the alias table
+    /// (`VectorCoordKind::from_alias` has no such alias), so no lenient /
+    /// strict mode flag exists, and the helper itself cannot fail.
+    pub(in crate::parser) fn take_vector_coord_alias(&mut self) -> String {
+        let tok = self.peek().clone();
+        self.next_token();
+        if tok.literal.eq_ignore_ascii_case("SIGNED") && self.peek_is_ident("INTEGER") {
+            self.next_token();
+            // The spelling comes from the alias table's own key, so the
+            // join cannot drift from what `from_alias` matches.
+            return relate_model::SIGNED_INTEGER_ALIAS.to_string();
+        }
+        tok.literal.to_ascii_uppercase()
     }
 
     /// Parses a vector's `(DIMENSION)` integer literal, validating the

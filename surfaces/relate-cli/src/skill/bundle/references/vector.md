@@ -6,21 +6,31 @@ procedure.
 
 ## Store embeddings
 
-Store embedding vectors as list properties on nodes:
+Build the embedding with the two-argument `vector()` constructor:
 
 ```cypher
 CREATE (:Article {
   title: 'Graph Theory',
-  embedding: [0.12, -0.34, 0.56, 0.78, -0.91]
+  embedding: vector([0.12, -0.34, 0.56, 0.78, -0.91], 5)
 });
 ```
 
-A plain list is not a `VECTOR` and stays a list (~48 B/coord resident). An
-undeclared vector — the importer header `vector{dimensions:N}` without
-`coordinateType`, or a legacy unkinded Arrow `vector-v1` marker over a float
-child — stores as **FLOAT16**: 2 B/coord, each coordinate rounded to the
-nearest binary16, out-of-range or non-finite refused. Declare
-`coordinateType` (`float`, `double`, ...) to keep FLOAT32/FLOAT64 exactly.
+The omitted coordinate type is the **default stored kind, FLOAT16**:
+2 B/coord, each coordinate rounded to the nearest binary16, out-of-range or
+non-finite refused. The importer header `vector{dimensions:N}` without
+`coordinateType`, and a legacy unkinded Arrow `vector-v1` marker over a float
+child, store the same kind. Declare `coordinateType` (`float`, `double`, ...)
+to keep FLOAT32/FLOAT64 exactly.
+
+A plain list is not a `VECTOR` and stays a list (~48 B/coord resident) — the
+shape for data used as a list. The engine never infers a stored type from a
+vector index or later DDL; convert an existing list explicitly:
+
+```cypher
+MATCH (a:Article)
+WHERE a.embedding IS :: LIST<FLOAT>
+SET a.embedding = vector(a.embedding, size(a.embedding));
+```
 
 ## Similarity functions
 
@@ -55,12 +65,14 @@ RETURN vector_distance(vector([0, 0], 2, INT8), vector([3, 4], 2, INT8), EUCLIDE
 
 ## Vector constructor
 
-`vector(list, dimensions, coordinateType)` constructs a first-class
-`VECTOR<type>(dim)` value. All three arguments are required. `coordinateType`
-is a bare keyword: `INT8`/`INTEGER8`, `INT16`/`INTEGER16`, `INT32`/`INTEGER32`,
-`FLOAT32`, or `INT`/`INTEGER`/`FLOAT`.
+`vector(list, dimensions[, coordinateType])` constructs a first-class
+`VECTOR<type>(dim)` value. The coordinate type is optional: omitted, the vector
+is stored at the default FLOAT16 kind and each coordinate rounds at ingest.
+When declared, it is a bare keyword: `INT8`/`INTEGER8`, `INT16`/`INTEGER16`,
+`INT32`/`INTEGER32`, `FLOAT32`, or `INT`/`INTEGER`/`FLOAT`.
 
 ```cypher
+RETURN vector([1.0, 2.0, 3.0], 3) AS v;         -- FLOAT16 (the default)
 RETURN vector([1.0, 2.0, 3.0], 3, FLOAT32) AS v;
 ```
 

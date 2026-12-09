@@ -154,7 +154,9 @@ dict:
 A returned `Vector` binds back as a parameter unchanged. `Vector` has no
 Python constructor: build a new vector in Cypher, e.g.
 `vector($values, 3, FLOAT32)` — the engine's constructor owns coordinate
-validation (range, precision narrowing).
+validation (range, precision narrowing). Omitting the coordinate type,
+`vector($values, 3)`, stores the default FLOAT16 kind (ADR-0822) and rounds
+each coordinate at ingest.
 
 ### Returned temporal values
 

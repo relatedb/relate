@@ -90,9 +90,11 @@ const STRING_REGEXREPLACE_INSUFFICIENT_PARAMETERS: &str =
 const STRING_REGEXREPLACE_TOO_MANY_PARAMETERS: &str =
     "Too many parameters for function 'string.regexReplace'";
 
-/// The one spelling of `vector()`'s three-argument arity requirement, shared
-/// by the front-end check and the executor's implementation.
-pub(crate) const VECTOR_REQUIRES_THREE_ARGUMENTS: &str = "vector() requires three arguments";
+/// The one spelling of `vector()`'s two-or-three-argument arity
+/// requirement, shared by the front-end check and the executor's
+/// implementation (ADR-0822 §1: the coordinate kind is optional).
+pub(crate) const VECTOR_REQUIRES_TWO_OR_THREE_ARGUMENTS: &str =
+    "vector() requires two or three arguments";
 
 /// One builtin's compile-phase arity contract: the accepted argument-count
 /// range together with the authored rejection *detail* (bare, without the
@@ -236,8 +238,10 @@ pub const STRING_REGEXREPLACE_ARITY: ArityContract = ArityContract::exact_direct
     STRING_REGEXREPLACE_TOO_MANY_PARAMETERS,
 );
 
-/// `vector()`'s three-argument contract.
-pub const VECTOR_ARITY: ArityContract = ArityContract::exact(3, VECTOR_REQUIRES_THREE_ARGUMENTS);
+/// `vector()`'s two-or-three-argument contract: the coordinate kind is
+/// optional (ADR-0822 §1).
+pub const VECTOR_ARITY: ArityContract =
+    ArityContract::range(2, 3, VECTOR_REQUIRES_TWO_OR_THREE_ARGUMENTS);
 
 /// The cross-layer builtin arity table, matched ASCII case-insensitively
 /// without allocating.

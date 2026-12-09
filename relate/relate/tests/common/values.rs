@@ -84,6 +84,17 @@ pub fn ints(values: &[i64]) -> relate::Value {
     )
 }
 
+/// A `Value::Vector` at the default stored kind (FLOAT16, ADR-0772), each
+/// coordinate narrowed exactly as the engine's `vector()` producer narrows
+/// it — `0.1` becomes `0.0999755859375`. The expectation builder for a
+/// write that goes through the two-argument constructor (ADR-0822).
+pub fn default_kind_vector(values: &[f64]) -> relate::Value {
+    let kind = relate_model::DEFAULT_STORED_VECTOR_KIND;
+    let coords = relate_model::VectorCoords::coerce_f64s(kind, values.iter().copied())
+        .expect("the fixture coordinates are in the default kind's range");
+    relate::Value::vector(kind, coords)
+}
+
 /// A `Value::List` of `Value::Float` — the float twin of [`strings`] and
 /// [`ints`], the canonical spelling of an embedding-list expectation
 /// (the compat-callables suite's `db.create.set*VectorProperty` rows).

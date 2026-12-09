@@ -91,7 +91,8 @@ exact sweep; `companion: 1` is the binary companion, ADR-0424);
   `datetime`; it crosses as the engine's ISO text (`"+10000-01-01"`).
 - **Vectors are `relate.Vector`** at every depth (`.coordinate_type`,
   `.dimension`, `.values`), never a dict; build new ones in Cypher with
-  `vector($list, 3, FLOAT32)`.
+  `vector($list, 3)` (default FLOAT16, coordinates round at ingest) or
+  `vector($list, 3, FLOAT32)` (exact).
 - **Element ids are Cypher's `elementId()`** — `4:rl-id:n<id>` /
   `5:rl-id:r<id>`; relationships add `start_node_element_id` /
   `end_node_element_id`. Integer ids stay on `.id` / `.start_node` /
