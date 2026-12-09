@@ -120,9 +120,21 @@ const FLOOR_BYTES_PER_ROW: f64 = 256.0;
 const ASSUMED_BYTES_PER_ROW: f64 = 1024.0;
 
 pub fn shard_target_bytes() -> Result<u64> {
-    match std::env::var("RELATE_SHARD_TARGET_BYTES") {
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_SHARD_TARGET_BYTES),
-        Ok(value) => parse_shard_target(&value),
+    shard_target_from_setting(std::env::var("RELATE_SHARD_TARGET_BYTES"))
+}
+
+/// The shard byte budget from an already-read `RELATE_SHARD_TARGET_BYTES`
+/// value: unset or blank is the default (the shared
+/// [`relate_core::present_env_value`] triage), a present value must parse in
+/// `1..=MAX_FILE`, and a value that is not valid UTF-8 fails naming the
+/// variable. Pure in the raw result, so tests never touch the process
+/// environment.
+pub(crate) fn shard_target_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<u64> {
+    match relate_core::present_env_value(raw) {
+        Ok(None) => Ok(DEFAULT_SHARD_TARGET_BYTES),
+        Ok(Some(value)) => parse_shard_target(value.trim()),
         Err(_) => Err(Error::storage(format!(
             "RELATE_SHARD_TARGET_BYTES must be valid UTF-8 in 1..={MAX_FILE}"
         ))),

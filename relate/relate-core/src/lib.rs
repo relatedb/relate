@@ -20,6 +20,7 @@ pub mod deadline;
 /// read.
 mod determinism;
 mod dynamic;
+mod env_value;
 mod error;
 /// The shared error-kind vocabulary (ADR-0502 §2 moved it here from
 /// `relate-error`, which re-exports it): the finest TCK-aligned
@@ -60,6 +61,7 @@ pub use determinism::{is_aggregate_nondeterministic, is_statement_volatile};
 pub use dynamic::{
     dynamic_label_names, dynamic_property_key, DynamicAccessError, DynamicNameToken,
 };
+pub use env_value::{is_blank_env_value, present_env_value, EnvValueNotUtf8};
 pub use error::{
     destination_exists_text, expected_type_detail, invalid_argument_text,
     map_entity_mismatch_detail, negate_mismatch_detail, negative_page_bound_text,

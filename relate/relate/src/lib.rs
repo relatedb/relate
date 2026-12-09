@@ -311,7 +311,9 @@ pub struct OpenOptions {
     /// to `<dir>/wal`.
     pub wal_dir: Option<PathBuf>,
     /// Timer period. `None` uses `RELATE_CHECKPOINT_INTERVAL_SECS` (default
-    /// 300). `Some(Duration::ZERO)` disables the timer.
+    /// 300 when unset or blank; a set value that is not a whole number of
+    /// seconds fails the open naming the variable).
+    /// `Some(Duration::ZERO)` disables the timer.
     pub checkpoint_interval: Option<Duration>,
     /// Commit durability policy (ADR-0077, ADR-0470). `Some(mode)` wins;
     /// `None` uses `RELATE_DURABILITY_MODE`

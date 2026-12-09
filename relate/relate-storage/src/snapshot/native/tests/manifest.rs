@@ -158,3 +158,31 @@ fn missing_manifest_opens_as_empty_graph() {
     assert_eq!(g.live_node_count(), 0);
     assert!(super::super::read_manifest(&target).unwrap().is_none());
 }
+
+#[test]
+fn shard_target_setting_unset_blank_valid_and_invalid() {
+    use std::env::VarError;
+    for blank in [
+        Err(VarError::NotPresent),
+        Ok(String::new()),
+        Ok("  ".into()),
+    ] {
+        assert_eq!(
+            shard_target_from_setting(blank).unwrap(),
+            DEFAULT_SHARD_TARGET_BYTES
+        );
+    }
+    assert_eq!(shard_target_from_setting(Ok("4096".into())).unwrap(), 4096);
+    for bad in ["0", "invalid", "1073741825"] {
+        let err = shard_target_from_setting(Ok(bad.into()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("RELATE_SHARD_TARGET_BYTES"), "{err}");
+    }
+    assert!(
+        shard_target_from_setting(Err(VarError::NotUnicode("\u{1}".into())))
+            .unwrap_err()
+            .to_string()
+            .contains("RELATE_SHARD_TARGET_BYTES")
+    );
+}

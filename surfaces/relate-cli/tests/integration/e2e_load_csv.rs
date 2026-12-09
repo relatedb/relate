@@ -286,3 +286,17 @@ fn bad_load_csv_max_bytes_values_are_usage_errors() {
         assert!(error.contains(expected), "{bad}: {error}");
     }
 }
+
+#[test]
+fn load_csv_dir_env_blank_is_unset() {
+    // A blank variable is unset like every other value variable: the open
+    // succeeds and local files stay denied.
+    for blank in ["", "   "] {
+        let out = run(&["RETURN 1 AS n"], Some(blank), None);
+        assert!(
+            out.status.success(),
+            "{blank:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

@@ -79,3 +79,25 @@ fn durability_mode_env_default_flag_wins_and_bad_value_fails() {
         "{stderr}"
     );
 }
+
+#[test]
+fn checkpoint_interval_env_unset_blank_valid_and_unparseable() {
+    // The value variables share one policy: unset or blank is the default,
+    // a valid value applies, an unparseable value fails the open naming the
+    // variable.
+    let name = "RELATE_CHECKPOINT_INTERVAL_SECS";
+    let run_env = |value: &str| {
+        support::run_cli(CliRunOptions::new(&["RETURN 1 AS n"]).with_envs(&[(name, value)]))
+    };
+    for ok in ["", "   ", "0", "45"] {
+        let (status, _, stderr) = run_env(ok);
+        assert!(status.success(), "{ok:?}: {stderr}");
+    }
+    assert!(run(&["RETURN 1 AS n"]).status.success());
+    for bad in ["abc", "-1", "1.5"] {
+        let (status, _, stderr) = run_env(bad);
+        assert!(!status.success(), "{bad:?} was accepted");
+        assert!(stderr.contains(&format!("invalid {name}")), "{stderr}");
+        assert!(stderr.contains(bad), "{stderr}");
+    }
+}

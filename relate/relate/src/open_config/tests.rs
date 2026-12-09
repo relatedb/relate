@@ -641,3 +641,46 @@ fn expression_memo_budget_resolution_defaults_and_fails_loud() {
     let err = resolve_expression_memo_budget(&opts).unwrap_err();
     assert!(err.to_string().contains("expression_memo_budget"), "{err}");
 }
+
+#[test]
+fn checkpoint_interval_setting_unset_blank_valid_and_unparseable() {
+    use std::env::VarError;
+    for blank in [
+        Err(VarError::NotPresent),
+        Ok(String::new()),
+        Ok("  ".into()),
+    ] {
+        assert_eq!(checkpoint_interval_from_setting(blank).unwrap(), None);
+    }
+    assert_eq!(
+        checkpoint_interval_from_setting(Ok("45".into())).unwrap(),
+        Some(Duration::from_secs(45))
+    );
+    assert_eq!(
+        checkpoint_interval_from_setting(Ok("0".into())).unwrap(),
+        Some(Duration::ZERO)
+    );
+    for bad in ["abc", "-1", "1.5", "300s"] {
+        let err = checkpoint_interval_from_setting(Ok(bad.into()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("RELATE_CHECKPOINT_INTERVAL_SECS"), "{err}");
+        assert!(err.contains(bad), "{err}");
+    }
+    let err = checkpoint_interval_from_setting(Err(VarError::NotUnicode("\u{1}".into())))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("RELATE_CHECKPOINT_INTERVAL_SECS"), "{err}");
+}
+
+#[test]
+fn load_csv_dir_setting_blank_is_unset_and_a_value_is_kept_as_written() {
+    use std::ffi::OsString;
+    assert_eq!(load_csv_dir_from_setting(None), None);
+    assert_eq!(load_csv_dir_from_setting(Some(OsString::new())), None);
+    assert_eq!(load_csv_dir_from_setting(Some("  ".into())), None);
+    assert_eq!(
+        load_csv_dir_from_setting(Some("/data/csv".into())),
+        Some(std::path::PathBuf::from("/data/csv"))
+    );
+}

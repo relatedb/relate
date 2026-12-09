@@ -23,10 +23,10 @@ use super::ontology;
 use super::open_config::{
     reject_cypherlite_env, resolve_bulk_batch_limits, resolve_checkpoint_interval,
     resolve_codec_config, resolve_durability_mode, resolve_expression_memo_budget,
-    resolve_expression_memory_limit, resolve_load_csv_max_bytes, resolve_load_threads,
-    resolve_max_traversal_depth, resolve_memory_limit, resolve_pattern_engine,
-    resolve_preflight_preview, resolve_snapshot_codec, resolve_token_limits,
-    resolve_wal_payload_limit, PreflightPreview,
+    resolve_expression_memory_limit, resolve_load_csv_dir, resolve_load_csv_max_bytes,
+    resolve_load_threads, resolve_max_traversal_depth, resolve_memory_limit,
+    resolve_pattern_engine, resolve_preflight_preview, resolve_snapshot_codec,
+    resolve_token_limits, resolve_wal_payload_limit, PreflightPreview,
 };
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
@@ -454,10 +454,7 @@ impl Database {
     /// not create the database directory — the fail-before-lease contract
     /// the preflight below upholds.
     fn load_csv_policy(opts: &OpenOptions) -> Result<CsvPolicy> {
-        let root = opts
-            .load_csv_dir
-            .clone()
-            .or_else(|| std::env::var_os("RELATE_LOAD_CSV_DIR").map(PathBuf::from));
+        let root = resolve_load_csv_dir(opts);
         let policy = CsvPolicy::new(root, resolve_load_csv_max_bytes(opts)?)?;
         Ok(match &opts.load_csv_remote {
             Some(remote) => policy.with_remote(Arc::clone(remote)),
@@ -486,7 +483,7 @@ impl Database {
             pattern_engine: resolve_pattern_engine()?,
             snapshot_codec: resolve_snapshot_codec(opts)?,
             codec_config: resolve_codec_config(opts)?,
-            checkpoint_interval: resolve_checkpoint_interval(opts),
+            checkpoint_interval: resolve_checkpoint_interval(opts)?,
             bulk_batch_limits: resolve_bulk_batch_limits()?,
             wal_payload_limit: resolve_wal_payload_limit(opts)?,
             token_limits: resolve_token_limits(opts)?,

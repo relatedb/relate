@@ -68,14 +68,8 @@ fn present_env_value(
     name: &'static str,
     raw: std::result::Result<String, std::env::VarError>,
 ) -> Result<Option<String>> {
-    match raw {
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(crate::Error::semantic(format!(
-            "invalid {name}: value is not valid UTF-8"
-        ))),
-        Ok(value) if value.trim().is_empty() => Ok(None),
-        Ok(value) => Ok(Some(value)),
-    }
+    relate_core::present_env_value(raw)
+        .map_err(|_| crate::Error::semantic(format!("invalid {name}: value is not valid UTF-8")))
 }
 
 /// The markdown vault's body-property configuration from an already-read
@@ -584,13 +578,60 @@ pub(crate) fn resolve_pattern_engine() -> Result<PatternEngine> {
     pattern_engine_from_setting(std::env::var("RELATE_PATTERN_ENGINE"))
 }
 
-pub(crate) fn resolve_checkpoint_interval(opts: &OpenOptions) -> Duration {
+/// The LOAD CSV root from the ladder's chosen raw value (ADR-0081): blank
+/// is unset ([`relate_core::is_blank_env_value`], the one blank test), so a
+/// blank typed option and a blank variable both leave local files denied; a
+/// set value is a path as written, so a path that is not valid UTF-8 stays
+/// usable. Pure in the raw value.
+pub(crate) fn load_csv_dir_from_setting(
+    raw: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    raw.filter(|v| !relate_core::is_blank_env_value(v))
+        .map(std::path::PathBuf::from)
+}
+
+/// The LOAD CSV root (ADR-0081), resolved once at open: the typed
+/// `OpenOptions.load_csv_dir` wins, then `RELATE_LOAD_CSV_DIR`, then `None`
+/// (local files denied); blank at either rung is unset
+/// ([`load_csv_dir_from_setting`]).
+pub(crate) fn resolve_load_csv_dir(opts: &OpenOptions) -> Option<std::path::PathBuf> {
+    load_csv_dir_from_setting(
+        opts.load_csv_dir
+            .clone()
+            .map(Into::into)
+            .or_else(|| std::env::var_os("RELATE_LOAD_CSV_DIR")),
+    )
+}
+
+/// The timed-checkpoint period from an already-read
+/// `RELATE_CHECKPOINT_INTERVAL_SECS` value. Unset, blank, and whitespace
+/// are `None` (the default governs); a present value is whole seconds
+/// (`0` disables the timer) and one that is not fails the open naming the
+/// variable and the value — never a silent default. Pure in the raw
+/// result, so tests never touch the process environment.
+pub(crate) fn checkpoint_interval_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<Duration>> {
+    from_setting("RELATE_CHECKPOINT_INTERVAL_SECS", raw, |value| {
+        value.parse::<u64>().map(Duration::from_secs).map_err(|_| {
+            Error::semantic(format!(
+                "expected a whole number of seconds (0 disables), got '{value}'"
+            ))
+        })
+    })
+}
+
+/// The timed-checkpoint period: the option's value wins, then
+/// `RELATE_CHECKPOINT_INTERVAL_SECS`, then the 300 s default. A set value
+/// that does not parse fails the open (in the fail-before-lease
+/// preflight), the contract every value variable carries.
+pub(crate) fn resolve_checkpoint_interval(opts: &OpenOptions) -> Result<Duration> {
     match opts.checkpoint_interval {
-        Some(d) => d,
-        None => match env_setting("RELATE_CHECKPOINT_INTERVAL_SECS") {
-            Some(s) => Duration::from_secs(s.parse().unwrap_or(DEFAULT_CHECKPOINT_INTERVAL_SECS)),
-            None => Duration::from_secs(DEFAULT_CHECKPOINT_INTERVAL_SECS),
-        },
+        Some(d) => Ok(d),
+        None => Ok(checkpoint_interval_from_setting(std::env::var(
+            "RELATE_CHECKPOINT_INTERVAL_SECS",
+        ))?
+        .unwrap_or(Duration::from_secs(DEFAULT_CHECKPOINT_INTERVAL_SECS))),
     }
 }
 
@@ -618,9 +659,8 @@ pub fn durability_mode_from_setting(
 /// The commit durability policy (ADR-0077, ADR-0470): the option's
 /// `Some(mode)` wins, then `RELATE_DURABILITY_MODE`, then
 /// [`DurabilityMode::default`] (`full`) — the same ladder as
-/// [`resolve_checkpoint_interval`], but with the fail-open contract every
-/// value variable documented since the interval carries: a set value that
-/// does not parse fails the open (in the fail-before-lease preflight),
+/// [`resolve_checkpoint_interval`]: a set value that does not parse fails
+/// the open (in the fail-before-lease preflight),
 /// never a silent default.
 pub(crate) fn resolve_durability_mode(opts: &OpenOptions) -> Result<DurabilityMode> {
     Ok(match opts.durability_mode {
