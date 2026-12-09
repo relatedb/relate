@@ -8,7 +8,7 @@ use relate_core::{Node, NodeId, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
 use relate_names::Token;
 
-use super::ExecGraph;
+use super::{ExecGraph, WriteScratch};
 
 /// One candidate node as the scan-predicate check reads it: the write
 /// scratch's materialized copy (string-keyed), or the snapshot's live
@@ -153,6 +153,53 @@ impl ExecGraph<'_> {
     pub fn hop(&self, current: NodeId, rid: RelId, dir: Direction) -> Option<NodeId> {
         let (start, end) = self.rel_ends(rid)?;
         crate::store::hop_other(current, start, end, dir)
+    }
+
+    /// One past the largest node id this view can show: committed ids are
+    /// below the graph's counter, and a write view's scratch-created ids
+    /// come from the scratch's own counter (seeded from the graph's, then
+    /// advanced independently), so the bound is the larger of the two. A
+    /// dense per-node table sized to it never misses a node.
+    pub(crate) fn node_id_bound(&self) -> NodeId {
+        self.id_bound(self.base.next_node_id(), |s| &s.node_id_alloc)
+    }
+
+    /// The relationship half of [`Self::node_id_bound`].
+    pub(crate) fn rel_id_bound(&self) -> RelId {
+        self.id_bound(self.base.next_rel_id(), |s| &s.rel_id_alloc)
+    }
+
+    /// Whether `id` names a node a committed write deleted before this
+    /// view's snapshot (an earlier `CALL { … } IN TRANSACTIONS` batch): an
+    /// id the allocators issued that the view no longer shows and the
+    /// current batch did not delete. A non-issued id is a broken payload,
+    /// never a deleted node.
+    pub(crate) fn is_committed_deleted_node(&self, id: NodeId) -> bool {
+        (0..self.node_id_bound()).contains(&id)
+            && matches!(self.node_prologue(id, |_| ()), ScratchAnswer::Snapshot)
+            && !self.base.node_visible_at(id, self.snapshot_ts())
+    }
+
+    /// The relationship half of [`Self::is_committed_deleted_node`].
+    pub(crate) fn is_committed_deleted_rel(&self, id: RelId) -> bool {
+        (0..self.rel_id_bound()).contains(&id)
+            && matches!(self.rel_prologue(id, |_| ()), ScratchAnswer::Snapshot)
+            && !self.base.rel_visible_at(id, self.snapshot_ts())
+    }
+
+    fn id_bound(
+        &self,
+        committed: i64,
+        alloc: impl FnOnce(&WriteScratch) -> &std::sync::atomic::AtomicU64,
+    ) -> i64 {
+        match self.scratch {
+            None => committed,
+            Some(cell) => {
+                let scratch = alloc(&cell.borrow()).load(std::sync::atomic::Ordering::Relaxed);
+                committed
+                    .max(i64::try_from(scratch).expect("the scratch id counter stops at i64::MAX"))
+            }
+        }
     }
 
     /// Plan-time label cardinality estimate (ADR-0218), forwarded for the

@@ -14,7 +14,7 @@ use relate_core::{
     camel_value_name, is_virtual_id, Error, Node, PropertyMap, Relationship, Result, Value,
 };
 
-use super::expr::reject_deleted_access;
+use super::entity_access::EntityAccess;
 use crate::overlay::ExecGraph;
 
 /// A non-null map-entity operand, classified once by [`MapOperand::admit`]
@@ -59,15 +59,24 @@ impl<'v> MapOperand<'v> {
     }
 
     /// The operand's backing map: a map's own entries, or an entity's store
-    /// entry — the deleted binding rejected first, then the CIP-257 policy
-    /// ([`backing_properties`]) over the store read the kind selects
+    /// entry — classified first ([`EntityAccess::read`]: a batch deletion
+    /// refused, a committed deletion the empty map), then the CIP-257
+    /// policy ([`backing_properties`]) over the store read the kind selects
     /// (`reader` names the consumer in the internal error).
     pub(super) fn read(
         &self,
         graph: &ExecGraph<'_>,
         reader: &'static str,
     ) -> Result<BackingMap<'v>> {
-        reject_deleted_access(graph, self.value)?;
+        let committed_deleted = EntityAccess::read(
+            graph,
+            self.value,
+            Some(crate::store::empty_properties()),
+            || None,
+        )?;
+        if let Some(empty) = committed_deleted {
+            return Ok(BackingMap(Resolved::Stored(empty)));
+        }
         let (id, own, stored, entity) = match self.kind {
             Kind::Map(map) => return Ok(BackingMap(Resolved::Own(map))),
             Kind::Node(node) => (

@@ -34,6 +34,7 @@ mod bundle_bytes_clone_into_vfs;
 mod bundle_bytes_open;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
+mod call_in_transactions_deleted_reads;
 mod call_in_transactions_profile;
 mod call_star_scope;
 mod cancellation;

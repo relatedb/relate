@@ -29,6 +29,7 @@ pub(crate) mod bytecode;
 mod closed;
 mod collection;
 mod comprehension;
+mod entity_access;
 mod expr;
 use comprehension::{eval_list_comp, eval_map_comp};
 mod fold;

@@ -90,7 +90,7 @@ pub(crate) fn apply_sets(
 /// verbs define. A node an earlier clause of the same statement deleted
 /// (through any alias) fails with the same `DeletedEntityAccess` token a
 /// deleted read raises (`relate_core::Error::deleted_entity_access`, also
-/// used by `crate::eval::expr::reject_deleted_access`): live rejects a
+/// used by `crate::eval::entity_access::reject_deleted_access`): live rejects a
 /// label SET/REMOVE on it (EntityNotFound), unlike a property write,
 /// which both engines keep accepting as a no-op — so this guard sits
 /// only in the label arms, never in the property targets

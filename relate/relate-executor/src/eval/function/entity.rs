@@ -8,7 +8,7 @@ use relate_core::{temporal, ElementIdRef, Error, Result, Value};
 
 use crate::overlay::ExecGraph;
 
-use super::super::expr::reject_deleted_access;
+use super::super::entity_access::EntityAccess;
 use super::super::map_source::MapOperand;
 
 /// A `Value::List` of property keys, in map order, shared by the node,
@@ -134,22 +134,30 @@ pub(super) fn bi_db_namefromelementid(
 pub(super) fn bi_labels(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
     Ok(match vals.first() {
         Some(v @ Value::Node(x)) => {
-            reject_deleted_access(graph, v)?;
-            Value::List(
-                x.labels
-                    .iter()
-                    .map(|l| Value::String(l.as_str().into()))
-                    .collect::<Vec<_>>()
-                    .into(),
-            )
+            EntityAccess::read(graph, v, Value::List(Vec::new().into()), || {
+                Value::List(
+                    x.labels
+                        .iter()
+                        .map(|l| Value::String(l.as_str().into()))
+                        .collect::<Vec<_>>()
+                        .into(),
+                )
+            })?
         }
         Some(Value::Null) | None => Value::Null,
         _ => return Err(Error::ty("InvalidArgumentValue: labels() needs a node")),
     })
 }
-pub(super) fn bi_type(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+pub(super) fn bi_type(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
     Ok(match vals.first() {
-        Some(Value::Relationship(x)) => Value::String(x.rel_type.as_str().into()),
+        // Neo4j keeps answering the type of a relationship its own
+        // transaction deleted, so only a committed deletion reads `null`.
+        Some(v @ Value::Relationship(x)) => match EntityAccess::of(graph, v) {
+            EntityAccess::CommittedDeleted => Value::Null,
+            EntityAccess::Live | EntityAccess::DeletedInBatch(_) => {
+                Value::String(x.rel_type.as_str().into())
+            }
+        },
         Some(Value::Null) | None => Value::Null,
         _ => {
             return Err(Error::ty(
@@ -439,6 +447,45 @@ mod tests {
         assert_eq!(
             bi_keys(&graph, "keys", vec![map]).unwrap(),
             key_list(["a".to_string()])
+        );
+    }
+
+    /// A node a committed write deleted reads as the empty entity, while an
+    /// id no write ever issued stays the internal broken-payload error.
+    #[test]
+    fn a_committed_deleted_node_reads_empty_and_an_unissued_id_errors() {
+        let g = Graph::default();
+        let id = g
+            .create_node(
+                vec!["L".to_string()],
+                BTreeMap::from([("p".to_string(), Value::Int(1))]),
+            )
+            .unwrap();
+        let stale = Value::from_node(g.node(id).unwrap());
+        g.delete_node(id, true).unwrap();
+        let graph = ExecGraph::read(&g);
+        assert_eq!(
+            bi_properties(&graph, "properties", vec![stale.clone()]).unwrap(),
+            Value::map(BTreeMap::new())
+        );
+        assert_eq!(
+            bi_keys(&graph, "keys", vec![stale.clone()]).unwrap(),
+            Value::List(Vec::new().into())
+        );
+        assert_eq!(
+            bi_labels(&graph, "labels", vec![stale]).unwrap(),
+            Value::List(Vec::new().into())
+        );
+        let unissued = Value::from_node(relate_core::Node {
+            id: id + 1,
+            labels: Arc::new(vec![]),
+            properties: relate_core::PropertyMap::share(BTreeMap::new()),
+        });
+        let err = bi_properties(&graph, "properties", vec![unissued]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("properties() node has no store entry"),
+            "{err}"
         );
     }
 

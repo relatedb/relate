@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use relate_core::{Error, Result, Value};
 use relate_ir::{Expr, MapProjectionItem};
 
+use super::entity_access::reject_deleted_access;
 use super::eval;
-use super::expr::{prop, reject_deleted_access};
+use super::expr::prop;
 use super::map_source::MapOperand;
 use crate::ctx::EvalCtx;
 

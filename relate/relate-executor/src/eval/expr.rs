@@ -16,22 +16,11 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
+use super::entity_access::reject_deleted_access;
 use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
 use super::string::char_range;
 use super::{bool_operand, eval, predicate_value_holds, short_circuit};
-
-pub(crate) fn reject_deleted_access(graph: &ExecGraph<'_>, v: &Value) -> Result<()> {
-    match v {
-        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::deleted_entity_access(
-            "cannot access properties of a deleted node",
-        )),
-        Value::Relationship(r) if graph.is_deleted_rel(r.id) => Err(Error::deleted_entity_access(
-            "cannot access properties of a deleted relationship",
-        )),
-        _ => Ok(()),
-    }
-}
 
 /// `key` is the property name beside its plan-resolved token;
 /// `Token::Unresolved` for a key the plan never saw (a dynamic or
