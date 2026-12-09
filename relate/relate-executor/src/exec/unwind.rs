@@ -19,6 +19,7 @@ use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::{open_source, Elements};
+use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
 use super::feed::StreamedFeed;
@@ -275,13 +276,13 @@ pub(super) fn unwind_feed<'a>(
     inputs: Vec<Row>,
     expression: &'a Expr,
     alias: &'a SmallName,
-    profiled: bool,
+    record: Option<ParkedRecord<'a>>,
 ) -> StreamedFeed<'a> {
     StreamedFeed::new(
         ctx,
         inputs,
         Box::new(UnwindSource::new(tail, expression, alias)),
-        profiled,
+        record,
     )
 }
 

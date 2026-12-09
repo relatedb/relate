@@ -27,6 +27,7 @@ use crate::csv::{
 };
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
+use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
 use super::feed::{FeedSource, StreamedFeed};
@@ -223,7 +224,7 @@ pub(super) fn exec_load_csv(
     rows: Vec<Row>,
     spec: LoadCsvSpec<'_>,
 ) -> Result<Vec<Row>> {
-    load_csv_feed(ctx, rows, spec, false)?.materialize()
+    load_csv_feed(ctx, rows, spec, None)?.materialize()
 }
 
 /// The clause's feed over its source: the constructor both the parked
@@ -233,18 +234,19 @@ pub(super) fn load_csv_feed<'a>(
     ctx: ExecCtx<'a>,
     rows: Vec<Row>,
     spec: LoadCsvSpec<'a>,
-    profiled: bool,
+    record: Option<ParkedRecord<'a>>,
 ) -> Result<StreamedFeed<'a>> {
     Ok(StreamedFeed::new(
         ctx,
         rows,
         Box::new(LoadCsvSource::new(spec)?),
-        profiled,
+        record,
     ))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::fs;
 
@@ -254,11 +256,13 @@ mod tests {
 
     use super::super::test_support::{
         column, exec_cypher_on, int_cell, profiled_write_routed, try_exec_cypher_on, value_cell,
+        ClauseRecords,
     };
     use super::{exec_load_csv, load_csv_feed, LoadCsvSource, LoadCsvSpec};
     use crate::csv::{local_file_url, test_root, CsvPolicy};
     use crate::ctx::ExecCtx;
     use crate::exec::feed::FeedSource;
+    use crate::metrics::{ParkedRecord, PlanMetricsSite};
     use crate::row::Row;
     use crate::{ExecGraph, Graph};
 
@@ -747,6 +751,7 @@ mod tests {
         let params = BTreeMap::new();
         let url = Expr::String("rows.csv".into());
         let variable = SmallName::from_name("row");
+        let sink = ClauseRecords(RefCell::new(Vec::new()));
         let feed = load_csv_feed(
             ExecCtx::new(&view, &params),
             vec![Row::new()],
@@ -756,12 +761,15 @@ mod tests {
                 variable: &variable,
                 field_terminator: None,
             },
-            true,
+            Some(ParkedRecord::at(PlanMetricsSite::at(&sink, 1, 0), 0)),
         )
         .unwrap();
-        let stats = feed.stats();
+        let facts = feed.facts().expect("a feed built with a record has facts");
         assert_eq!(feed.materialize().unwrap().len(), 3);
-        assert_eq!(stats.rows(), 3, "the collecting drain notes every row");
+        facts.report();
+        let records = sink.0.take();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].rows, 3, "the collecting drain notes every row");
     }
 
     /// LABS-1845: a streamed `LOAD CSV` reports its own clause facts after

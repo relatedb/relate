@@ -86,10 +86,9 @@ pub(super) fn call_product_parks(next: Option<&Clause>, clause: &Clause) -> bool
 /// recording it again).
 pub(super) fn park_and_defer<'a>(
     feed: StreamedFeed<'a>,
-    record: Option<ParkedRecord<'a>>,
     metrics_tick: &mut Option<ProfileTick<'a>>,
 ) -> RowStream<'a> {
-    defer_produced(RowStream::profiled(feed, record), metrics_tick)
+    defer_produced(RowStream::profiled(feed), metrics_tick)
 }
 
 /// The write family's counterpart to the parking form: a write clause's

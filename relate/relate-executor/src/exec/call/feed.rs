@@ -23,6 +23,7 @@ use relate_core::Result;
 use crate::ctx::{ExecCtx, QueryCtx};
 use crate::exec::feed::{FeedSource, StreamedFeed};
 use crate::exec::QueryResult;
+use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -236,10 +237,10 @@ pub(crate) fn call_subquery_feed<'a>(
     qctx: QueryCtx<'a>,
     rows: Vec<Row>,
     spec: SubquerySpec<'a>,
-    profiled: bool,
+    record: Option<ParkedRecord<'a>>,
 ) -> Result<StreamedFeed<'a>> {
     let source = SubquerySource::new(ctx.graph, spec, &rows, qctx)?;
-    Ok(StreamedFeed::new(ctx, rows, Box::new(source), profiled))
+    Ok(StreamedFeed::new(ctx, rows, Box::new(source), record))
 }
 
 /// The clause's materializing form: the feed spine's `materialize` for a
@@ -251,5 +252,5 @@ pub(crate) fn exec_call_subquery<'a>(
     rows: Vec<Row>,
     spec: SubquerySpec<'a>,
 ) -> Result<Vec<Row>> {
-    call_subquery_feed(ctx, qctx, rows, spec, false)?.materialize()
+    call_subquery_feed(ctx, qctx, rows, spec, None)?.materialize()
 }

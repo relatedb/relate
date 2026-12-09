@@ -90,6 +90,7 @@ mod existence_constraint_commit_deferred;
 mod explain_profile;
 mod float16_coordinate_types_gate;
 mod foreach_create_shadow;
+mod foreach_set_collected;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
 mod fulltext_folding;

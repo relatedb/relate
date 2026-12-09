@@ -407,8 +407,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     field_terminator: field_terminator.as_deref(),
                 };
                 park_and_defer(
-                    load_csv_feed(ctx, stream.drain()?, spec, record.is_some())?,
-                    record,
+                    load_csv_feed(ctx, stream.drain()?, spec, record)?,
                     metrics_tick,
                 )
             }
@@ -456,8 +455,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     defer_produced(out, metrics_tick)
                 } else if call_product_parks(clauses.get(i + 1), clause) {
                     park_and_defer(
-                        call_subquery_feed(ctx, qctx, stream.drain()?, spec, record.is_some())?,
-                        record,
+                        call_subquery_feed(ctx, qctx, stream.drain()?, spec, record)?,
                         metrics_tick,
                     )
                 } else {
@@ -585,10 +583,10 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     stream.drain()?,
                     expression,
                     alias,
-                    record.is_some(),
+                    record,
                 );
                 if projection_follows(clauses.get(i + 1)) {
-                    park_and_defer(feed, record, metrics_tick)
+                    park_and_defer(feed, metrics_tick)
                 } else {
                     // The expanding form: a follower that is not a projection
                     // pulls the generator's rows as it consumes them
@@ -597,7 +595,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     // the clause reports the rows it produced when the
                     // follower drains it — the tail must not record its zero
                     // probe in the meantime.
-                    defer_produced(RowStream::expanding(feed, record), metrics_tick)
+                    defer_produced(RowStream::expanding(feed), metrics_tick)
                 }
             }
             Clause::Call {
@@ -629,7 +627,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         where_clause: where_clause.as_ref(),
                     },
                     CallPipeline {
-                        profiled: record.is_some(),
+                        record,
                         parks: projection_follows(clauses.get(i + 1)),
                         terminal: i + 1 == clauses.len(),
                     },
@@ -642,7 +640,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         self.last_result = call_result.or(self.last_result.take());
                         RowStream::held(call_rows)
                     }
-                    CallClauseOut::Parked(feed) => park_and_defer(feed, record, metrics_tick),
+                    CallClauseOut::Parked(feed) => park_and_defer(feed, metrics_tick),
                 }
             }
             Clause::With { .. } => {

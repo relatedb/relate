@@ -691,7 +691,7 @@ mod tests {
             vec![Row::new()],
             call,
             super::super::CallPipeline {
-                profiled: false,
+                record: None,
                 parks: false,
                 terminal: false,
             },

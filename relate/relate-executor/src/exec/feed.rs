@@ -1,7 +1,6 @@
 //! The streamed-generator feed spine (ADR-0555): the one copy of the
 //! protocol every generator clause (`UNWIND`, `LOAD CSV`) shares — the
-//! input iteration, the PROFILE stats, the `Iterator` timing wrap, the
-//! ADR-0463 materializing charge — over a per-producer [`FeedSource`]
+//! input iteration, the PROFILE stats, the ADR-0463 materializing charge — over a per-producer [`FeedSource`]
 //! that owns exactly its own facts: how a source opens and how a row is
 //! pulled.
 //!
@@ -23,7 +22,7 @@ use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
 use super::batch_tail::BATCH_ROWS;
-use super::profile_tick::{ParkedFacts, StreamedStats};
+use super::profile_tick::{counted, timed, ParkedFacts};
 
 /// The batch-construction stride between `retained_rows_of` repricings: the
 /// walk is O(batch), so it is amortized over this many rows instead of per
@@ -83,7 +82,6 @@ struct MappedBatches<'a> {
     /// The batch the transform last handed back, charged for as long as the
     /// consumer holds it.
     retained: WorkspaceCharge,
-    stats: Rc<StreamedStats>,
 }
 
 impl MappedBatches<'_> {
@@ -145,14 +143,13 @@ impl<'a> RowStream<'a> {
     /// forms'. The rows are in hand, so the count is known up front; the
     /// clause's own time is the arm's, not this stream's.
     pub(crate) fn held_profiled(rows: Vec<Row>, record: Option<ParkedRecord<'a>>) -> Self {
-        let stats = Rc::new(StreamedStats::new(record.is_some()));
-        for row in &rows {
-            stats.note_row(row);
+        let facts = ParkedFacts::new(record);
+        if let Some(facts) = &facts {
+            for row in &rows {
+                facts.note_row(row);
+            }
         }
-        Self::from_source(
-            Source::Held(rows.into_iter()),
-            ParkedFacts::new(stats, record),
-        )
+        Self::from_source(Source::Held(rows.into_iter()), facts)
     }
 
     /// Wrap a sequence produced one row at a time — a breaker emitting
@@ -181,34 +178,28 @@ impl<'a> RowStream<'a> {
         rows: impl Iterator<Item = Result<Row>> + 'a,
         record: Option<ParkedRecord<'a>>,
     ) -> Self {
-        let stats = Rc::new(StreamedStats::new(record.is_some()));
-        let facts = ParkedFacts::new(Rc::clone(&stats), record);
-        let mut inner = rows;
-        let counted = std::iter::from_fn(move || {
-            iterator_item(stats.counted_step(|| inner.next().transpose()))
-        });
-        Self::from_source(Source::Completing(Box::new(counted)), facts)
+        Self::from_source(Source::Completing(Box::new(rows)), ParkedFacts::new(record))
     }
 
     /// Wrap a generator clause's spine as the stream — the parked form,
     /// whose projection consumer may materialize it under the generator's
     /// own charge — carrying its PROFILE position so the clause reports the
     /// rows it generated once the consumer is done.
-    pub(crate) fn profiled(feed: StreamedFeed<'a>, record: Option<ParkedRecord<'a>>) -> Self {
+    pub(crate) fn profiled(feed: StreamedFeed<'a>) -> Self {
         // The stats handle is derived from the feed that owns it, never
         // carried beside it — read before the feed moves into the source.
-        let facts = ParkedFacts::new(feed.stats(), record);
+        let facts = feed.facts();
         Self::from_source(Source::Generator(feed), facts)
     }
 
     /// Wrap a generated sequence that no consumer materializes — the
     /// expanding form, drained or stopped by the clause that follows —
     /// carrying the generator's PROFILE facts.
-    pub(crate) fn expanding(feed: StreamedFeed<'a>, record: Option<ParkedRecord<'a>>) -> Self {
+    pub(crate) fn expanding(feed: StreamedFeed<'a>) -> Self {
         // The stats handle is read before the feed moves into the source,
         // as `profiled` does — the expanding twin states its whole value
         // in one construction, the unprofiled `emitting` never patched.
-        let facts = ParkedFacts::new(feed.stats(), record);
+        let facts = feed.facts();
         Self::from_source(Source::Produced(Box::new(feed)), facts)
     }
 
@@ -228,17 +219,14 @@ impl<'a> RowStream<'a> {
     where
         'a: 'b,
     {
-        let stats = Rc::new(StreamedStats::new(record.is_some()));
-        let facts = ParkedFacts::new(Rc::clone(&stats), record);
         RowStream::from_source(
             Source::Mapped(MappedBatches {
                 input: Box::new(self),
                 map: Box::new(map),
                 pending: Vec::new().into_iter(),
                 retained: WorkspaceCharge::empty(),
-                stats,
             }),
-            facts,
+            ParkedFacts::new(record),
         )
     }
 
@@ -292,23 +280,23 @@ impl<'a> RowStream<'a> {
         if self.stopped {
             return Ok(None);
         }
+        let facts = self.facts.as_deref();
         let next = match &mut self.rows {
-            Source::Held(rows) => rows.next().map(Ok),
-            Source::Produced(rows) | Source::Completing(rows) => rows.next(),
-            Source::Generator(feed) => feed.next(),
-            Source::Mapped(mapped) => {
-                let stats = Rc::clone(&mapped.stats);
-                stats.counted_step(|| mapped.pull()).transpose()
+            Source::Held(rows) => Ok(rows.next()),
+            Source::Produced(rows) | Source::Completing(rows) => {
+                counted(facts, || rows.next().transpose())
             }
+            Source::Generator(feed) => counted(facts, || feed.generate()),
+            Source::Mapped(mapped) => counted(facts, || mapped.pull()),
         };
         match next {
-            Some(Ok(row)) => Ok(Some(row)),
-            Some(Err(error)) => {
+            Ok(Some(row)) => Ok(Some(row)),
+            Err(error) => {
                 self.stopped = true;
                 self.report_facts();
                 Err(error)
             }
-            None => {
+            Ok(None) => {
                 self.report_facts();
                 Ok(None)
             }
@@ -575,11 +563,11 @@ pub(crate) trait FeedSource {
 
     /// The next row of the open source, `Ok(None)` once it is spent, an
     /// error when the source fails (the producer's natural answer: next
-    /// row, done, or error — the one reshape into the `Iterator` item
-    /// lives in [`StreamedFeed`]). The implementation samples
-    /// `cancel_tick` once per loop iteration — including the iterations
-    /// that skip a non-row (a blank record, a spent element) — and the
-    /// spine notes every yielded row's PROFILE stats itself.
+    /// row, done, or error). The implementation samples `cancel_tick` once
+    /// per loop iteration — including the iterations that skip a non-row (a
+    /// blank record, a spent element). The PROFILE timing and row note are
+    /// the stream's: [`RowStream::next_row`]'s `counted` wrap on the
+    /// streamed path, `held_rows` on the materializing drain.
     fn pull(&mut self, ctx: ExecCtx<'_>) -> Result<Option<Row>>;
 }
 
@@ -592,33 +580,32 @@ pub(crate) struct StreamedFeed<'a> {
     inputs: std::vec::IntoIter<Row>,
     source: Box<dyn FeedSource + 'a>,
     /// Shared with the dispatcher so the PROFILE record of this clause can
-    /// report after a consumer drained the feed.
-    stats: Rc<StreamedStats>,
+    /// report after a consumer drained the feed. `None` when unprofiled.
+    facts: Option<Rc<ParkedFacts<'a>>>,
 }
 
 impl<'a> StreamedFeed<'a> {
-    /// The feed owns its own stats handle — built here from whether a
-    /// PROFILE sink is attached, never carried beside the feed by every
-    /// producer that parks one.
+    /// The feed owns its PROFILE facts — built here from the clause's
+    /// record, never carried beside the feed by every producer that parks
+    /// one.
     pub(crate) fn new(
         ctx: ExecCtx<'a>,
         rows: Vec<Row>,
         source: Box<dyn FeedSource + 'a>,
-        profiled: bool,
+        record: Option<ParkedRecord<'a>>,
     ) -> Self {
         Self {
             ctx,
             inputs: rows.into_iter(),
             source,
-            stats: Rc::new(StreamedStats::new(profiled)),
+            facts: ParkedFacts::new(record),
         }
     }
 
-    /// The feed's own stats handle — the parked form's PROFILE facts,
-    /// cloned off the feed by [`RowStream::profiled`] before a consumer
-    /// takes it.
-    pub(super) fn stats(&self) -> Rc<StreamedStats> {
-        Rc::clone(&self.stats)
+    /// The feed's own PROFILE facts, shared with [`RowStream::profiled`]
+    /// before a consumer takes the feed.
+    pub(super) fn facts(&self) -> Option<Rc<ParkedFacts<'a>>> {
+        self.facts.clone()
     }
 
     /// The next generated row: the open source's next row, or — once it is
@@ -654,14 +641,16 @@ impl<'a> StreamedFeed<'a> {
             ctx,
             inputs,
             source,
-            stats,
+            facts,
         } = self;
-        stats.timed_step(|| held_rows(ctx, inputs, source, Some(&stats)))
+        timed(facts.as_deref(), || {
+            held_rows(ctx, inputs, source, facts.as_deref())
+        })
     }
 }
 
 /// The materializing drain: open each input row's source, charge its output
-/// before its first row is built, pull the rows. `stats` is the PROFILE
+/// before its first row is built, pull the rows. `facts` is the PROFILE
 /// facts of a feed whose rows are being collected; a source drained alone
 /// (the `CALL` composition's materializing form, which has no streamed
 /// clause to report) passes none, so nothing is fabricated for the rows a
@@ -670,7 +659,7 @@ pub(super) fn held_rows(
     ctx: ExecCtx<'_>,
     inputs: impl IntoIterator<Item = Row>,
     mut source: Box<dyn FeedSource + '_>,
-    stats: Option<&StreamedStats>,
+    facts: Option<&ParkedFacts<'_>>,
 ) -> Result<Vec<Row>> {
     let mut retained = ctx.graph.retain_bytes(0)?;
     let mut rows = Vec::new();
@@ -682,8 +671,8 @@ pub(super) fn held_rows(
         let (count, width) = source.charge_facts()?;
         retained.add_rows(ctx.graph, count, width)?;
         while let Some(row) = source.pull(ctx)? {
-            if let Some(stats) = stats {
-                stats.note_row(&row);
+            if let Some(facts) = facts {
+                facts.note_row(&row);
             }
             rows.push(row);
         }
@@ -695,17 +684,7 @@ impl Iterator for StreamedFeed<'_> {
     type Item = Result<Row>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        iterator_item(Rc::clone(&self.stats).counted_step(|| self.generate()))
-    }
-}
-
-/// The Iterator protocol's one reshape of a producer step's answer:
-/// `Ok(None)` is exhaustion, every error an item.
-fn iterator_item(generated: Result<Option<Row>>) -> Option<Result<Row>> {
-    match generated {
-        Ok(Some(row)) => Some(Ok(row)),
-        Ok(None) => None,
-        Err(error) => Some(Err(error)),
+        self.generate().transpose()
     }
 }
 

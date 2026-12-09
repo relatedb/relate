@@ -37,7 +37,7 @@ pub(super) fn run_generator_batches(
     qctx: QueryCtx<'_>,
     scope: Option<&ExecScope>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    let mut feed = load_csv_feed(ctx, rows, head.generator, false)?;
+    let mut feed = load_csv_feed(ctx, rows, head.generator, None)?;
     loop {
         ctx.graph.check_cancelled()?;
         let batch: Vec<Row> = feed.by_ref().take(BATCH_ROWS).collect::<Result<_>>()?;

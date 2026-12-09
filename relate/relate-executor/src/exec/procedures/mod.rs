@@ -28,6 +28,7 @@ use relate_core::{Result, Value};
 use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
+use crate::metrics::ParkedRecord;
 use crate::procedure_registry::ProcSignature;
 use crate::row::Row;
 
@@ -185,9 +186,10 @@ pub(crate) enum CallClauseOut<'a> {
 /// The dispatcher's pipeline facts for one `CALL`, passed in as one named
 /// value — this module reads call facts and the dispatcher's own pipeline
 /// facts, never the clause pipeline itself.
-pub(crate) struct CallPipeline {
-    /// A PROFILE sink is attached.
-    pub(crate) profiled: bool,
+pub(crate) struct CallPipeline<'a> {
+    /// The clause's PROFILE record, when a sink is attached; a parked
+    /// generator carries it.
+    pub(crate) record: Option<ParkedRecord<'a>>,
     /// The follower is a projection, which takes the call's generator as a
     /// feed — the same `projection_follows` guard the `LOAD CSV` and
     /// `UNWIND` arms park by.
@@ -206,7 +208,7 @@ pub(crate) fn exec_call_clause<'a>(
     ctx: ExecCtx<'a>,
     rows: Vec<Row>,
     call: CallSpec<'a>,
-    pipeline: CallPipeline,
+    pipeline: CallPipeline<'a>,
     scope_names: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<CallClauseOut<'a>> {
     // ONE resolution answers both forms: the parked path streams the
@@ -225,7 +227,7 @@ pub(crate) fn exec_call_clause<'a>(
                 ctx,
                 rows,
                 Box::new(source),
-                pipeline.profiled,
+                pipeline.record,
             )));
         }
         resolution => resolution,

@@ -83,7 +83,7 @@ pub(crate) fn clause_record(
 /// One stage's PROFILE facts — present only when the run observes itself
 /// (`Stage::stats`), so every method here is already on the observing
 /// path: an unprofiled run has no sidecar, no clock, no counter read, no
-/// walk-start swap, `StreamedStats::timed_step`'s rule by construction.
+/// walk-start swap, `profile_tick::timed`'s rule by construction.
 pub(crate) struct StageStats {
     /// Rows the stage emitted to its consumer, counted at the emission
     /// boundary through [`CountingFold`]: a fold consumer takes rows as
