@@ -202,16 +202,39 @@ pub(super) fn element_hops(path: &PathPattern, reversed: bool) -> Option<Hop<'_>
     Some(Hop::new(seed, rel, seed_on_rel_start(rel, reversed)))
 }
 
-/// Oriented hop iterator for a compact `PathPattern` (written or reversed).
-pub(super) fn compact_hops(path: &PathPattern, reversed: bool) -> impl Iterator<Item = Hop<'_>> {
-    let mut nodes = path.nodes.iter();
-    let mut rels = path.rels.iter();
-    std::iter::from_fn(move || {
-        let (node, rel) = if reversed {
-            (nodes.next_back()?, rels.next_back()?)
+/// Oriented hop iterator for a compact `PathPattern` (written or reversed)
+/// carrying its exact hop count via [`ExactSizeIterator`].
+pub(super) struct CompactHops<'a> {
+    nodes: std::slice::Iter<'a, NodePattern>,
+    rels: std::slice::Iter<'a, RelPattern>,
+    reversed: bool,
+}
+
+impl<'a> Iterator for CompactHops<'a> {
+    type Item = Hop<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (node, rel) = if self.reversed {
+            (self.nodes.next_back()?, self.rels.next_back()?)
         } else {
-            (nodes.next()?, rels.next()?)
+            (self.nodes.next()?, self.rels.next()?)
         };
-        Some(Hop::new(node, rel, seed_on_rel_start(rel, reversed)))
-    })
+        Some(Hop::new(node, rel, seed_on_rel_start(rel, self.reversed)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.rels.len().min(self.nodes.len());
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for CompactHops<'_> {}
+
+/// Oriented hop iterator for a compact `PathPattern` (written or reversed).
+pub(super) fn compact_hops(path: &PathPattern, reversed: bool) -> CompactHops<'_> {
+    CompactHops {
+        nodes: path.nodes.iter(),
+        rels: path.rels.iter(),
+        reversed,
+    }
 }

@@ -502,8 +502,9 @@ fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     }
 }
 
-/// Price an element-pattern hop chain under output cardinality mode.
-pub(super) fn score_element_hops<'a, I: Iterator<Item = Hop<'a>>>(
+/// Price a hop chain under output cardinality mode (element patterns and
+/// 0/1-hop compact paths).
+pub(super) fn score_output_walk<'a, I: Iterator<Item = Hop<'a>>>(
     estimate: Estimate,
     hops: impl Fn() -> I,
     stats: &dyn PatternStats,
@@ -511,22 +512,22 @@ pub(super) fn score_element_hops<'a, I: Iterator<Item = Hop<'a>>>(
     score_hops(estimate, hops, WalkMode::Output, stats)
 }
 
-/// Price a compact hop chain, selecting cumulative work mode for multi-hop
-/// chains and output cardinality mode for 0/1-hop chains.
-pub(super) fn score_compact_hops<'a, I: Iterator<Item = Hop<'a>>>(
+/// Price a multi-hop compact chain (`hops.len() >= 2`) under cumulative work
+/// mode, reading the hop count directly from the iterator's exact length.
+pub(super) fn score_multi_hop_work<'a, I: ExactSizeIterator<Item = Hop<'a>>>(
     estimate: Estimate,
     hops: impl Fn() -> I,
-    hop_count: usize,
     end_bound: bool,
     stats: &dyn PatternStats,
 ) -> WalkCost {
-    let mode = if hop_count >= 2 {
+    let hop_count = hops().len();
+    score_hops(
+        estimate,
+        hops,
         WalkMode::Work {
             hop_count,
             end_bound,
-        }
-    } else {
-        WalkMode::Output
-    };
-    score_hops(estimate, hops, mode, stats)
+        },
+        stats,
+    )
 }

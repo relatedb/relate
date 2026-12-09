@@ -46,7 +46,7 @@ pub use strategy::{
     HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
-use walk_cost::{scale_rate, score_compact_hops, score_element_hops, RelTypes, WalkCost};
+use walk_cost::{scale_rate, score_multi_hop_work, score_output_walk, RelTypes, WalkCost};
 pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
@@ -315,7 +315,7 @@ fn direction_cost(
             };
         };
         let estimate = endpoint_estimate(hop.node, bound, where_conjuncts.iter().copied(), stats);
-        let cost = score_element_hops(estimate, || std::iter::once(hop), stats);
+        let cost = score_output_walk(estimate, || std::iter::once(hop), stats);
         return direction_cost_from_walk(estimate, cost);
     }
     let (first, last) = path_endpoints(path).expect("nodes is non-empty");
@@ -325,14 +325,16 @@ fn direction_cost(
         (first, last)
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
-    let end_bound = endpoint_bound(dest, bound);
-    let cost = score_compact_hops(
-        estimate,
-        || compact_hops(path, reversed),
-        path.rels.len(),
-        end_bound,
-        stats,
-    );
+    let cost = if path.rels.len() >= 2 {
+        score_multi_hop_work(
+            estimate,
+            || compact_hops(path, reversed),
+            endpoint_bound(dest, bound),
+            stats,
+        )
+    } else {
+        score_output_walk(estimate, || compact_hops(path, reversed), stats)
+    };
     direction_cost_from_walk(estimate, cost)
 }
 
