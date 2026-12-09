@@ -35,6 +35,8 @@ use crate::catalog_meta::{DeprecatedBy, ProcArgMeta};
 pub(crate) enum RowProducer {
     ApocAlgoDijkstra,
     TxGetMetaData,
+    /// A void signature's producer: runs per bound row for its effect.
+    TxSetMetaData,
     DbmsComponents,
     DbPing,
     DbCheckpoint,

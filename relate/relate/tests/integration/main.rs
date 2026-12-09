@@ -287,6 +287,7 @@ mod to_string_path_display;
 mod tointeger_unicode_digits;
 mod transaction_clock;
 mod tx_created_delete_stats;
+mod tx_metadata;
 mod type_error_classes;
 mod typed_ir_exprs;
 mod unary_minus_duration;

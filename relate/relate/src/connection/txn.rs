@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use relate_core::{Error, Result, TransactionClock};
 use relate_executor::{
-    ExecRequest, QueryResult as ExecResult, RedoOp, SchemaSnapshot, StatementMark, WriteScratch,
+    ExecRequest, QueryResult as ExecResult, RedoOp, SchemaSnapshot, StatementMark, TxMetadata,
+    WriteScratch,
 };
 use relate_planner::LogicalPlan;
 use relate_storage::PayloadTally;
@@ -104,6 +105,10 @@ pub(crate) struct OpenTxn {
     /// (ADR-0667). A shared handle (pointer clone), never a
     /// document-sized copy.
     ontology_document: Option<Arc<str>>,
+    /// The metadata `tx.setMetaData` attaches: the transaction's own slot,
+    /// read by `tx.getMetaData` in every later statement and dropped with
+    /// the transaction, so a commit or rollback ends it.
+    metadata: TxMetadata,
     /// The explicit transaction's statement-history mixing class
     /// (ADR-0667): the class of the successful statements it has run —
     /// a read or a schema command is [`MixClass::None`] and records
@@ -391,6 +396,7 @@ impl Connection {
             failure: RefCell::new(None),
             pin_slot,
             ontology_document: self.inner.ontology.get(),
+            metadata: TxMetadata::default(),
             mix_class: Cell::new(MixClass::None),
             cap_tally: RefCell::new(PayloadTally::default()),
             clock: TransactionClock::begin(),
@@ -732,7 +738,8 @@ impl Connection {
                 .with_schema(run.schema)
                 .with_cancel(Some(token))
                 .with_ontology_document(txn.ontology_document.as_deref())
-                .with_transaction_clock(txn.clock);
+                .with_transaction_clock(txn.clock)
+                .with_transaction_metadata(&txn.metadata);
             run.target.execute(
                 &view,
                 &ExecRequest {

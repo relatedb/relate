@@ -543,5 +543,6 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // system-database-capable, so `works_on_system` stays off.
     ProcSignature::dbms("tx.setMetaData")
         .described("Attaches a map of data to the transaction. The data will be printed when listing queries, and inserted into the query log.")
-        .args(&[ProcArgMeta::new("metadata", "MAP")]),
+        .args(&[ProcArgMeta::new("metadata", "MAP")])
+        .rows(RowProducer::TxSetMetaData),
 ];

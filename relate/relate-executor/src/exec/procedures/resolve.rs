@@ -129,8 +129,9 @@ impl<'a> CallBinding<'a> {
     }
 
     /// A void call's per-row work: [`Self::bind_row`], then the producer a
-    /// void built-in row declares (`db.awaitIndex`), run for its contract
-    /// errors only — its rows are empty by construction.
+    /// void built-in row declares, run for its contract errors
+    /// (`db.awaitIndex`) or its effect (`tx.setMetaData`) — its rows are
+    /// empty by construction.
     pub(crate) fn run_void_row(
         &self,
         row: &Row,

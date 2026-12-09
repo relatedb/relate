@@ -16,9 +16,11 @@ use crate::row::Row;
 mod budget;
 mod idlists;
 mod spelled;
+mod tx_metadata;
 mod value_frame;
 
 pub(crate) use spelled::is_internal_column;
+pub use tx_metadata::TxMetadata;
 
 #[cfg(test)]
 pub(crate) use budget::memo_table_ceiling;
@@ -96,6 +98,12 @@ pub struct ExecGraph<'a> {
     /// statement's clock pin reads one `<kind>.transaction()` instant
     /// ([`Self::with_transaction_clock`]); `None` = autocommit.
     transaction_clock: Option<TransactionClock>,
+    /// The metadata of the explicit transaction this statement runs in
+    /// ([`Self::with_transaction_metadata`]); `None` = autocommit, whose
+    /// statement is its own transaction and uses `statement_metadata`.
+    transaction_metadata: Option<&'a TxMetadata>,
+    /// The autocommit statement's own metadata slot, dropped with the view.
+    statement_metadata: TxMetadata,
     pub(crate) csv: CsvReader<'a>,
     /// The `__`-prefixed names this statement declares itself, so the
     /// executor's synthetic columns can be told from a user's binding
@@ -327,6 +335,8 @@ impl<'a> ExecGraph<'a> {
             memo_live,
             ontology_document: None,
             transaction_clock: None,
+            transaction_metadata: None,
+            statement_metadata: TxMetadata::default(),
             csv: CsvReader::new(base.csv_policy()),
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
@@ -369,6 +379,21 @@ impl<'a> ExecGraph<'a> {
     pub fn with_transaction_clock(mut self, clock: TransactionClock) -> Self {
         self.transaction_clock = Some(clock);
         self
+    }
+
+    /// Attach the explicit transaction's metadata slot: per-admission state
+    /// like [`Self::with_transaction_clock`]. The slot lives as long as the
+    /// transaction, so `tx.setMetaData` in one statement is read by
+    /// `tx.getMetaData` in a later one, and a commit or rollback ends it.
+    pub fn with_transaction_metadata(mut self, metadata: &'a TxMetadata) -> Self {
+        self.transaction_metadata = Some(metadata);
+        self
+    }
+
+    /// The metadata slot of the transaction this view runs in.
+    pub(crate) fn tx_metadata(&self) -> &TxMetadata {
+        self.transaction_metadata
+            .unwrap_or(&self.statement_metadata)
     }
 
     /// The transaction clock attached by [`Self::with_transaction_clock`].

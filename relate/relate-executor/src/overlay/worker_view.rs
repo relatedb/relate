@@ -18,6 +18,7 @@ use crate::graph::{Graph, PropStore, SchemaSnapshot};
 
 use super::budget::{ExpressionBudgetCounter, MemoLive, NestedEvalCounter};
 use super::spelled::SpelledNames;
+use super::tx_metadata::TxMetadata;
 use super::value_frame::ActiveValueStack;
 use super::ExecGraph;
 
@@ -64,6 +65,8 @@ impl<'a> SharedReadView<'a> {
             memo_live: self.memo_live.clone(),
             ontology_document: self.ontology_document,
             transaction_clock: self.transaction_clock,
+            transaction_metadata: None,
+            statement_metadata: TxMetadata::default(),
             csv: CsvReader::new(self.base.csv_policy()),
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),

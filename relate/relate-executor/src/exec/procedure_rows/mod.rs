@@ -6,6 +6,7 @@
 //! fulltext/vector query executors live in `exec::procedures`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use relate_core::{Error, Result, Value};
 
@@ -107,7 +108,8 @@ pub(crate) fn builtin_procedure_rows(
     // A void procedure — the signature declares no return columns
     // (`tx.setMetaData`, `db.createLabel`, `db.awaitIndexes`) — is a unit
     // operation with no rows, unless its row declares a producer for the
-    // call's own contract errors (`db.awaitIndex`).
+    // call's own contract errors (`db.awaitIndex`) or its effect
+    // (`tx.setMetaData`).
     if signature.is_void() && signature.rows.is_none() {
         return Ok(Vec::new());
     }
@@ -132,14 +134,13 @@ impl crate::procedure_registry::RowProducer {
         principal: Option<&str>,
         args: &BTreeMap<String, Value>,
     ) -> Result<Vec<BTreeMap<String, Value>>> {
-        // Every producer but `db.stats.retrieve`, `db.awaitIndex` and
-        // `apoc.meta.schema` is infallible; those arms end in `?` (the
-        // section contract, the index-name check, the catalog read), so the match yields the rows and the single
-        // trailing `Ok` wraps them. A per-arm `Ok` would hide which arms
-        // are the fallible ones.
+        // The fallible arms end in `?`, so the match yields the rows and the
+        // single trailing `Ok` wraps them. A per-arm `Ok` would hide which
+        // arms are the fallible ones.
         let rows = match self {
             Self::ApocAlgoDijkstra => dijkstra::dijkstra_rows(graph, args)?,
-            Self::TxGetMetaData => tx_get_metadata_rows(),
+            Self::TxGetMetaData => tx_get_metadata_rows(graph),
+            Self::TxSetMetaData => tx_set_metadata(graph, args)?,
             Self::DbmsComponents => dbms::dbms_components_rows(),
             Self::DbPing => ping_rows(),
             Self::DbCheckpoint => checkpoint_rows(),
@@ -193,16 +194,31 @@ fn await_index_rows(
     }
 }
 
-/// Row for `tx.getMetaData` (CIP-230): the fixed `source: 'cip230'`
-/// metadata map.
-fn tx_get_metadata_rows() -> Vec<BTreeMap<String, Value>> {
+/// Row for `tx.getMetaData`: the map the transaction's `tx.setMetaData`
+/// attached, the empty map when none was.
+fn tx_get_metadata_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<String, Value>> {
     vec![BTreeMap::from([(
         "metadata".into(),
-        Value::map(BTreeMap::from([(
-            "source".into(),
-            Value::String("cip230".into()),
-        )])),
+        graph.tx_metadata().current(),
     )])]
+}
+
+/// `tx.setMetaData`: replace the transaction's attached map (never a
+/// merge). NULL passes the CALL type check, so it is rejected here with a
+/// typed error, never stored.
+fn tx_set_metadata(
+    graph: &ExecGraph<'_>,
+    args: &BTreeMap<String, Value>,
+) -> Result<Vec<BTreeMap<String, Value>>> {
+    match args.get("metadata") {
+        Some(Value::Map(map)) => {
+            graph.tx_metadata().replace(Arc::clone(map));
+            Ok(Vec::new())
+        }
+        _ => Err(Error::invalid_argument_value(
+            "tx.setMetaData expects a MAP, got NULL",
+        )),
+    }
 }
 
 /// Shared producer for the single-column distinct-string procedures

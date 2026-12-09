@@ -939,6 +939,41 @@ same row of `SHOW PROCEDURES`; only its payload grew. These behaviours are
 pinned by the executor tests in `graph_counts/key_statistics_tests.rs` and the
 `Connection` tests in `tests/key_statistics_counts.rs`.
 
+#### Transaction metadata: `tx.setMetaData` and `tx.getMetaData`
+
+`CALL tx.setMetaData(map)` attaches a map to the current transaction and
+`CALL tx.getMetaData()` reads it back. The map is per-transaction state:
+
+- A statement outside an explicit transaction is its own transaction, so the
+  map set by one statement is visible to the rest of that statement and gone
+  afterwards.
+- Inside an explicit transaction (`.begin` … `.commit`/`.rollback` in the
+  shell, or a client's `begin()`) the map stays for every later statement of the
+  transaction; `COMMIT` or `ROLLBACK` ends it, and the next transaction
+  starts with the empty map.
+- `tx.setMetaData` **replaces** the map, it does not merge: `{b: 2}` after
+  `{a: 1}` leaves `{b: 2}`; `{}` clears it. Nested values (lists, maps,
+  `null` entries) round-trip unchanged.
+- With nothing set, `tx.getMetaData()` returns the empty map `{}`.
+- A non-map argument is the type error `InvalidArgumentType`; `null` is
+  `InvalidArgumentValue: tx.setMetaData expects a MAP, got NULL`.
+
+```cypher
+-- inside one explicit transaction (`.begin` in the shell, `begin()` in a client)
+CALL tx.setMetaData({job: 'nightly-import', batch: 7});
+CALL tx.getMetaData() YIELD metadata RETURN metadata;   -- {job: "nightly-import", batch: 7}
+CALL tx.setMetaData({job: 'cleanup'});
+CALL tx.getMetaData() YIELD metadata RETURN metadata;   -- {job: "cleanup"}
+-- after `.commit`, in the next transaction:
+CALL tx.getMetaData() YIELD metadata RETURN metadata;   -- {}
+```
+
+Limits of this support: `SHOW TRANSACTIONS` does not report the map, there is
+no query log to insert it into, and the Bolt `tx_metadata` extra a driver can
+send is not read — the map is only ever what a `tx.setMetaData` call put
+there. Neo4j's default map also carries the driver's own entries (`app`,
+`type`); Relate's default is the empty map.
+
 ### EXISTS subquery
 
 Test if a pattern exists as a boolean expression:
