@@ -484,9 +484,7 @@ fn inner_predicates_cannot_raise(head: &NodePattern, rel: &RelPattern, tail: &No
     let own = qpp_own_vars(head, rel, tail);
     let properties_ok = |props: Option<&Expr>| match props {
         None => true,
-        Some(Expr::Map(entries)) => entries
-            .iter()
-            .all(|(_, v)| crate::exec::expr_safety::literal_or_parameter(v)),
+        Some(Expr::Map(entries)) => entries.iter().all(|(_, v)| v.is_seek_const()),
         Some(_) => false,
     };
     let where_ok =

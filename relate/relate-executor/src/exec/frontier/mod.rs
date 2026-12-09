@@ -17,6 +17,8 @@ pub(crate) mod frontier_match;
 #[cfg(test)]
 mod frontier_match_tests;
 
+pub(crate) mod frontier_names;
+
 pub(crate) mod frontier_emit;
 #[cfg(test)]
 mod frontier_emit_tests;
@@ -41,11 +43,15 @@ mod frontier_differential_tests;
 mod frontier_pair_tests;
 
 #[cfg(test)]
+mod frontier_exists_pair_tests;
+
+#[cfg(test)]
 mod frontier_short_cap_tests;
 
 #[cfg(test)]
 mod frontier_decline_tests;
 
+pub(crate) mod guard;
 pub(crate) mod guard_memo;
 
 pub(crate) mod ms_bfs;

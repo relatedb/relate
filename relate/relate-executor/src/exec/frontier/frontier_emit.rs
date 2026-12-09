@@ -183,7 +183,6 @@ pub(crate) fn capped_rows(
     tables: &mut FrontierTables,
     bufs: &mut RuleBuffers,
 ) -> Result<CappedRun> {
-    let pool = contract.pool;
     let mut emission = Emission {
         ctx,
         seed,
@@ -203,7 +202,7 @@ pub(crate) fn capped_rows(
         seed,
         &contract.nfa,
         WalkBudget::standard(),
-        pool,
+        contract.admission(),
         tables,
         bufs,
         |parents: &Parents<'_>, endpoints: &[Endpoint]| emission.on_level(parents, endpoints),

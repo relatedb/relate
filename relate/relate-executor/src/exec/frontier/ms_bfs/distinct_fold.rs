@@ -40,7 +40,7 @@ use crate::row::Row;
 use crate::store::RelTypes;
 
 use super::super::frontier::{walk_budget_exceeded, FRONTIER_WALK_BUDGET};
-use super::super::frontier_match::{boundary, compile_frontier, BoundaryPair, Consumer};
+use super::super::frontier_match::{compile_frontier, BoundaryPair, Consumer, FrontierContract};
 use super::super::frontier_run::{record_run, seeds, single_quantified};
 use super::super::frontier_tables::arms;
 use super::{
@@ -405,7 +405,7 @@ fn try_fold_quantified(
     let [pattern] = ctx.patterns else {
         return Ok(None);
     };
-    let Some((start_node, target_node)) = boundary(pattern) else {
+    let Some((start_node, target_node)) = pattern.boundary_nodes() else {
         return Ok(None);
     };
     let Some(plan) = decode_distinct_fold(
@@ -453,7 +453,6 @@ fn try_fold_quantified(
     let resolved = arms(ctx.graph, &contract.nfa);
     let types = &resolved[0][0].types;
     let pair = contract.consumer.pair();
-    let target_pred = Memoized(&contract.target);
 
     #[cfg(test)]
     {
@@ -481,31 +480,17 @@ fn try_fold_quantified(
             let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
             let mut target_prepared = None;
             source.for_each_chunk(worker_ctx.graph, |chunk| {
-                acc.begin_chunk();
-                let lookup =
-                    (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(chunk));
-                let _ = sweep_chunk(
+                sweep_distinct_chunk(
+                    worker_ctx,
                     &mut ws,
-                    worker_ctx.graph,
                     &contract,
                     types,
                     chunk,
-                    |_seed| Ok(pair == BoundaryPair::Unconstrained),
-                    |v, mut emit_lanes, _active| {
-                        if let Some(ref lookup) = lookup {
-                            emit_lanes &= !lookup.self_bit(v);
-                            if emit_lanes == 0 {
-                                return Ok(ControlFlow::Continue(()));
-                            }
-                        }
-                        if target_pred.admits(&mut target_prepared, worker_ctx, v)? {
-                            acc.record(v, emit_lanes);
-                        }
-                        Ok(ControlFlow::Continue(()))
-                    },
-                )?;
-                acc.end_chunk();
-                Ok(())
+                    pair,
+                    &contract.target,
+                    &mut target_prepared,
+                    &mut acc,
+                )
             })?;
             Ok(acc)
         },
@@ -525,31 +510,62 @@ fn try_fold_quantified(
     let mut target_prepared = None;
 
     for chunk in seed_list.chunks(LANES) {
-        acc.begin_chunk();
-        let lookup = (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(chunk));
-        let _ = sweep_chunk(
+        sweep_distinct_chunk(
+            exec_ctx,
             &mut ws,
-            ctx.graph,
             &contract,
             types,
             chunk,
-            |_seed| Ok(pair == BoundaryPair::Unconstrained),
-            |v, mut emit_lanes, _active| {
-                if let Some(ref lookup) = lookup {
-                    emit_lanes &= !lookup.self_bit(v);
-                    if emit_lanes == 0 {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                }
-                if target_pred.admits(&mut target_prepared, exec_ctx, v)? {
-                    acc.record(v, emit_lanes);
-                }
-                Ok(ControlFlow::Continue(()))
-            },
+            pair,
+            &contract.target,
+            &mut target_prepared,
+            &mut acc,
         )?;
-        acc.end_chunk();
     }
     Ok(build_return(ctx.graph, &plan, |m| acc.metric(m)))
+}
+
+/// One chunk of the quantified arm's distinct fold: the sweep with its
+/// arrival fold recorded into `acc` — a lane's arrival first admitted
+/// per the pair ([`BoundaryPair::lanes`] drops or keeps the lane whose
+/// seed the endpoint is), then through the target's memoized admission —
+/// the one per-chunk body the parallel rung's worker loop and the
+/// sequential fallback share.
+#[allow(clippy::too_many_arguments)]
+fn sweep_distinct_chunk<'a>(
+    ctx: ExecCtx<'_>,
+    ws: &mut MsBfsWorkspace,
+    contract: &FrontierContract<'_>,
+    types: &RelTypes,
+    chunk: &[NodeId],
+    pair: BoundaryPair,
+    target: &'a NodeTarget<'a>,
+    target_prepared: &mut Option<<Memoized<&'a NodeTarget<'a>> as NodePred>::Prepared>,
+    acc: &mut PopcountAcc,
+) -> Result<()> {
+    let target = Memoized(target);
+    acc.begin_chunk();
+    let lookup = SeedLookup::from_seeds(chunk);
+    let _ = sweep_chunk(
+        ws,
+        ctx.graph,
+        contract,
+        types,
+        chunk,
+        |seed| Ok(pair.admits(seed, seed)),
+        |v, mut emit_lanes, _active| {
+            emit_lanes = pair.lanes(emit_lanes, lookup.self_bit(v));
+            if emit_lanes == 0 {
+                return Ok(ControlFlow::Continue(()));
+            }
+            if target.admits(target_prepared, ctx, v)? {
+                acc.record(v, emit_lanes);
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
+    acc.end_chunk();
+    Ok(())
 }
 
 /// Arm 2: fixed-length chain (`hops.len() >= 2`) via level-by-level 64-lane
@@ -769,15 +785,11 @@ fn sweep_fixed_chain_chunk<'a>(
         let prepared = &mut hop_prepared[h];
 
         if h == last_hop {
-            let lookup =
-                (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(chunk_seeds));
+            let lookup = SeedLookup::from_seeds(chunk_seeds);
             for v in ws.next_nodes.drain(..) {
                 let v_idx = v as usize;
-                let mut mask = ws.next[v_idx];
+                let mask = pair.lanes(ws.next[v_idx], lookup.self_bit(v));
                 ws.next[v_idx] = 0;
-                if let Some(ref lookup) = lookup {
-                    mask &= !lookup.self_bit(v);
-                }
                 if mask == 0 {
                     continue;
                 }

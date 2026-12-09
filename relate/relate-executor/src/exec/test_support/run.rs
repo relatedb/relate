@@ -1,7 +1,6 @@
 //! The run harness: lower Cypher with the product front-end and execute it at a pinned snapshot.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::thread::LocalKey;
 
 use relate_core::tokens::{workspace_meter, LedgerGuard, TokenLedger};
@@ -14,7 +13,6 @@ use crate::graph::Graph;
 use crate::metrics::{ClauseMetricsRecord, PlanMetricsSink, StatementMemoRecord};
 use crate::overlay::ExecGraph;
 use crate::pattern_engine::PatternEngine;
-use crate::test_support::PeakPoolDouble;
 
 use super::super::{
     execute, execute_read_at, execute_read_streaming_at, ExecRequest, QueryResult, ReadAdmission,
@@ -291,13 +289,7 @@ fn run_metered_with(
     cypher: &str,
     sink: Option<&dyn PlanMetricsSink>,
 ) -> (QueryResult, u64) {
-    let pool = Arc::new(PeakPoolDouble::new(u64::MAX / 4));
-    assert!(relate_core::tokens::PeakPool::try_grow(pool.as_ref(), 1));
-    let mut ledger = TokenLedger::new(u64::MAX / 4, 1, pool);
-    let _guard = LedgerGuard::install(&mut ledger);
-    let result = run_cypher_with(g, cypher, &BTreeMap::new(), sink);
-    let (_, peak, _) = workspace_meter().expect("ledger installed");
-    (result, peak)
+    metered_peak(|| run_cypher_with(g, cypher, &BTreeMap::new(), sink))
 }
 
 /// Run `cypher` PROFILEd under the same workspace ledger: the result
@@ -313,6 +305,21 @@ pub(crate) fn profiled_metered(g: &Graph, cypher: &str) -> (Vec<Vec<Value>>, u64
 /// the run — the view-bound counterpart of [`exec_cypher`].
 pub(crate) fn exec_cypher_on(graph: &ExecGraph<'_>, cypher: &str) -> QueryResult {
     try_exec_cypher_on(graph, cypher).unwrap()
+}
+
+/// Run `body` under a roomy workspace ledger, returning its value and
+/// the peak workspace bytes charged while it ran: [`run_metered`]'s
+/// closure form — the one meter for a run whose shape the caller
+/// assembles (the MS-BFS workspace-charge legs' batch and per-seed
+/// spellings), so the ledger-install and peak-read scaffolding is
+/// never spelled inline.
+pub(crate) fn metered_peak<R>(body: impl FnOnce() -> R) -> (R, u64) {
+    let mut ledger = crate::test_support::roomy_ledger();
+    let guard = LedgerGuard::install(&mut ledger);
+    let value = body();
+    let (_, peak, _) = workspace_meter().expect("the ledger is installed");
+    drop(guard);
+    (value, peak)
 }
 
 /// The fallible form of [`exec_cypher_on`].

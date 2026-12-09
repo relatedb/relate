@@ -126,6 +126,69 @@ pub(crate) enum Pool {
     Default,
 }
 
+/// The run's admission contract: which in-bounds accepting arrivals a
+/// run admits outright and which the re-arrival rule proves — one typed
+/// fact folding the `Exists` consumer's pair-level verdict (REL8-2951)
+/// into the pool it qualifies, resolved once by the frontier contract
+/// ([`super::frontier_match::FrontierContract::admission`]), so the
+/// runner branches on one discriminant and the meaningless cross cell —
+/// a pair-witness verdict over the walk pool, which already admits
+/// every in-bounds arrival outright — is unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// The default pool's trail exactness: every in-bounds accepting
+    /// arrival is admitted only through the rule's proofs (the row
+    /// consumers' variant).
+    Rule,
+    /// The `Exists` consumer's verdict contract (REL8-2951): an
+    /// in-bounds accepting arrival is a witness outright — existence is
+    /// pair-level, so the rule's admission asks and their budget never
+    /// govern the run.
+    PairWitness,
+    /// The bounded WALK spelling's native semantics: rel reuse is
+    /// legal, every in-bounds arrival an endpoint outright.
+    WalkNative,
+}
+
+impl Admission {
+    /// The run's admission under `pool` with the consumer's pair-level
+    /// verdict contract folded in — the one derivation, consulted
+    /// through [`super::frontier_match::FrontierContract::admission`]:
+    /// the verdict qualifies only the default pool's rule-governed
+    /// arrivals — a walk-native run already admits every in-bounds
+    /// arrival outright — so its cell of the cross product is
+    /// [`Admission::WalkNative`]'s own fact.
+    pub(crate) fn resolve(pool: Pool, pair_witness: bool) -> Self {
+        match (pool, pair_witness) {
+            (Pool::Default, false) => Admission::Rule,
+            (Pool::Default, true) => Admission::PairWitness,
+            (Pool::Walk, _) => Admission::WalkNative,
+        }
+    }
+
+    /// The pool whose search policy the run's re-arrival rule and
+    /// below-min candidates answer in — derived from the one admission
+    /// fact, never spelled beside it.
+    pub(crate) fn pool(self) -> Pool {
+        match self {
+            Admission::Rule | Admission::PairWitness => Pool::Default,
+            Admission::WalkNative => Pool::Walk,
+        }
+    }
+
+    /// Whether the run's seed-side re-arrivals need the re-arrival
+    /// rule's proof rather than an outright pair-witness mark: a
+    /// pair-witness run whose NFA carries an undirected hop — the
+    /// closed out-and-back `s -r- u -r- s` reuses `r` and contains no
+    /// closed trail, so the seed's own re-arrival is rule-proven like a
+    /// rule-admitted arrival. Every other admission marks arrivals
+    /// outright (a directed closed walk contains a simple cycle; a
+    /// walk-native run admits rel reuse).
+    pub(crate) fn self_arrivals_need_rule(self, undirected_hop: bool) -> bool {
+        self == Admission::PairWitness && undirected_hop
+    }
+}
+
 /// One rel-consuming transition: the prototype's shape (from, to, the
 /// interned type union, the hoisted accepts flag) plus the per-hop
 /// direction tag the production transitions carry.
@@ -191,6 +254,62 @@ pub(crate) struct FrontierNfa {
     pub(crate) max_hops: Option<u32>,
 }
 
+/// How a run over `pool` answers a seed's own re-arrival — the one
+/// typed self-arrival decision ([`FrontierNfa::self_arrivals`]) the
+/// MS-BFS sweep reads, replacing two unconnected `min_hops == 1` gates
+/// that each spelled the boundary's cases apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelfArrivals {
+    /// Emitted in-sweep, at the depth the run reaches the seed again: a
+    /// directed run's first arrival is the answer, and the walk pool
+    /// admits rel reuse outright — no trail question opens on the
+    /// seed's own re-arrival.
+    Emitted,
+    /// An undirected run under trail semantics (`Pool::Default`): a
+    /// non-seed arrival is a shortest path — an exact trail — while a
+    /// seed re-reaching itself is an undirected cycle of length
+    /// `1..=max_hops` through it (self-loop, parallel edge, or simple
+    /// cycle), proven by the sweep's tail pass.
+    UndirectedCycle,
+    /// Dropped by the visited bit: every run whose floor is not the
+    /// single hop — the seed's own slot holds its lane from the start,
+    /// so its re-arrival is never re-emitted.
+    Dropped,
+}
+
+impl FrontierNfa {
+    /// Whether any transition traverses its rel undirected (`-`): the
+    /// one direction fact the self-arrival gates read — a closed walk
+    /// over an undirected hop can be the rel-reusing out-and-back that
+    /// contains no trail, so the seed's own re-arrival and the
+    /// self-target pair keep their proofs there (the runner's
+    /// `Admission::self_arrivals_need_rule`, the contract admission's
+    /// `pair_level_witness`).
+    pub(crate) fn has_undirected_hop(&self) -> bool {
+        self.transitions
+            .iter()
+            .any(|t| t.direction == Direction::Both)
+    }
+
+    /// The run's self-arrival decision over `pool` — the one derivation
+    /// behind both of the MS-BFS sweep's reads (the in-sweep tracking
+    /// and the undirected tail pass), on the flat 1-state shape every
+    /// `ms_bfs::eligible` contract carries: `min_hops == 1` is the
+    /// boundary, and within it an undirected hop under trail semantics
+    /// is the one case the in-sweep first arrival cannot answer — the
+    /// out-and-back reuses its rel and contains no trail.
+    pub(crate) fn self_arrivals(&self, pool: Pool) -> SelfArrivals {
+        if self.min_hops != 1 {
+            return SelfArrivals::Dropped;
+        }
+        if self.has_undirected_hop() && pool == Pool::Default {
+            SelfArrivals::UndirectedCycle
+        } else {
+            SelfArrivals::Emitted
+        }
+    }
+}
+
 /// The one-cycle shape fact the compile requires and the ladder rung's
 /// cheap pre-gate (`frontier_run::try_frontier_rows`) shares: exactly one
 /// top-level `Quantified` element — a juxtaposed second group (the parser
@@ -206,6 +325,7 @@ pub(crate) fn exactly_one_quantified(elements: &[PatternElement]) -> bool {
 
 /// A hop position of an alternating chain: a plain relationship or a
 /// quantified group (named apart from `matcher::Hop`).
+#[derive(Clone, Copy)]
 enum ChainHop<'a> {
     Rel(&'a RelPattern),
     Quantified(&'a QuantifiedPathPattern),
@@ -233,12 +353,24 @@ enum ChainPosition<'a> {
 }
 
 /// The typed position view of a strictly alternating element chain that
-/// starts and ends with a node — nodes at the even positions, hops (plain
-/// rels and quantified groups) at the odd ones — and therefore at least
-/// one hop (a chain shorter than three elements has no interior to
-/// alternate over). `None` when the chain is not of that shape: the one
-/// decline both walks share. Positions come in element order.
+/// starts and ends with a node — nodes at the even positions, hops
+/// (plain rels and quantified groups) at the odd ones — and therefore
+/// at least one hop (a chain shorter than three elements has no interior
+/// to alternate over). A sole quantified group (REL8-2951) is
+/// normalized into its own chain view first: the group's first node,
+/// the group as the one hop, its last node — exactly the positions the
+/// equivalent `(x)group(y)` attach form holds, so this one producer
+/// owns the position shape for both spellings. `None` when the shape is
+/// neither: the one decline both walks share. Positions come in element
+/// order.
 fn chain_positions(elements: &[PatternElement]) -> Option<Vec<ChainPosition<'_>>> {
+    if let [PatternElement::Quantified(quantified)] = elements {
+        let (first, last) = quantified.boundary_nodes()?;
+        return Some(chain_shape(
+            first,
+            &[(ChainHop::Quantified(quantified), last)],
+        ));
+    }
     if elements.len() < 3 || elements.len().is_multiple_of(2) {
         return None;
     }
@@ -251,13 +383,8 @@ fn chain_positions(elements: &[PatternElement]) -> Option<Vec<ChainPosition<'_>>
         remainder.is_empty(),
         "an odd-length chain pairs its hops and nodes exactly"
     );
-    let hop_count = hops.len();
-    let mut positions = Vec::with_capacity(elements.len());
-    positions.push(ChainPosition::Node {
-        node: first,
-        boundary: true,
-    });
-    for (n, pair) in hops.iter().enumerate() {
+    let mut pairs = Vec::with_capacity(hops.len());
+    for pair in hops {
         let hop = match &pair[0] {
             PatternElement::Relationship(rel) => ChainHop::Rel(rel),
             PatternElement::Quantified(quantified) => ChainHop::Quantified(quantified),
@@ -266,14 +393,38 @@ fn chain_positions(elements: &[PatternElement]) -> Option<Vec<ChainPosition<'_>>
         let PatternElement::Node(next) = &pair[1] else {
             return None;
         };
+        pairs.push((hop, next));
+    }
+    Some(chain_shape(first, &pairs))
+}
+
+/// The alternating chain's position shape, the one form both spellings
+/// produce through: the boundary seed node, then each hop beside the
+/// node that follows it — the last hop's follower is the boundary
+/// target, and no other follower is a boundary.
+fn chain_shape<'a>(
+    first: &'a NodePattern,
+    hops: &[(ChainHop<'a>, &'a NodePattern)],
+) -> Vec<ChainPosition<'a>> {
+    let hop_count = hops.len();
+    let mut positions = Vec::with_capacity(2 * hop_count + 1);
+    positions.push(ChainPosition::Node {
+        node: first,
+        boundary: true,
+    });
+    for (n, (hop, next)) in hops.iter().enumerate() {
         let last = n + 1 == hop_count;
-        positions.push(ChainPosition::Hop { hop, last, next });
+        positions.push(ChainPosition::Hop {
+            hop: *hop,
+            last,
+            next,
+        });
         positions.push(ChainPosition::Node {
             node: next,
             boundary: last,
         });
     }
-    Some(positions)
+    positions
 }
 
 /// Compile `pattern` into the frontier NFA, or `None` on any shape out
@@ -305,12 +456,14 @@ pub(crate) fn compile(
     // node, and exactly one `Quantified` element at a hop position — the
     // one cycle the hop interval may pin. A juxtaposed second group (the
     // parser allows `(x)((a)-->(b))*((c)-->(d))*`) would be a second
-    // cycle: decline.
+    // cycle: decline. A sole quantified group (REL8-2951) is the same
+    // chain view — [`chain_positions`] normalizes it (the group's own
+    // first/last nodes as the boundary, the group as the one hop).
     let elements = &pattern.elements;
     let positions = chain_positions(elements)?;
     // The Quantified group (exactly one, by the gate below) sits at a
-    // hop position — `chain_positions` already establishes that, so it
-    // needs no separate spine parity check.
+    // hop position — the position reads above already establish that, so
+    // it needs no separate spine parity check.
     if !exactly_one_quantified(elements) {
         return None;
     }

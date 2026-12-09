@@ -205,6 +205,51 @@ fn rounds_family_parity() {
     assert!(nfa.epsilons.is_empty());
 }
 
+/// The sole quantified group (REL8-2951): the whole pattern is the one
+/// quantified element, so the chain it traces is the group's own — the
+/// same cycle the attach form `(x)group(y)` compiles to, minus the
+/// outer boundary nodes: one state (the group's round boundary, its own
+/// first/last node positions), the inner hops as self-loops, the bounds
+/// the quantifier's own. The `Exists` consumer's boundary read names
+/// the group's first/last pair (`frontier_names::exists_boundary`);
+/// the row consumers keep the top-level decline (their answers bind the
+/// group's inner names as lists).
+#[test]
+fn sole_quantified_group_compiles_as_its_own_rounds_cycle() {
+    let (graph, nfa) = compiled("MATCH ((x)-[:knows]->(y)){1,} RETURN 1", &["knows"]);
+    assert_eq!((nfa.states, nfa.start), (1, 0));
+    assert_eq!(nfa.accepting, vec![true]);
+    assert!(nfa.epsilons.is_empty());
+    assert_eq!(nfa.transitions.len(), 1);
+    assert_eq!((nfa.transitions[0].from, nfa.transitions[0].to), (0, 0));
+    assert_eq!(
+        nfa.transitions[0].types,
+        vec![graph.rel_type_id("knows").unwrap()]
+    );
+    assert!(nfa.transitions[0].accepts);
+    assert_eq!((nfa.min_hops, nfa.max_hops), (1, None));
+    // The bounded twin: the same one-state cycle, the quantifier's own
+    // bounds.
+    let (_, nfa) = compiled("MATCH ((x)-[:knows]->(y)){2,4} RETURN 1", &["knows"]);
+    assert_eq!(nfa.states, 1);
+    assert_eq!((nfa.min_hops, nfa.max_hops), (2, Some(4)));
+    // A var-length rel inside the group unrolls the round — the spine's
+    // own nested decline, unchanged for the sole shape. (Hand-built IR:
+    // the parser's `NestedQuantification` rule rejects the spelling.)
+    declines_ir(
+        &path_pattern(vec![PatternElement::Quantified(quantified(
+            vec![
+                PatternElement::Node(named_node("x")),
+                PatternElement::Relationship(var_length_rel(&["knows"], 1, None)),
+                PatternElement::Node(named_node("y")),
+            ],
+            1,
+            None,
+        ))]),
+        &["knows"],
+    );
+}
+
 /// The concatenation context (the scan+segment classes): plain
 /// sibling rels around the quantified element compile to transitions
 /// in the same chain, the bounds offset by the fixed context hops.

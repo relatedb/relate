@@ -11,7 +11,7 @@ use relate_core::NodeId;
 
 use super::frontier::{run as run_frontier, RunOutcome, WalkBudget};
 use super::frontier_tables::{fresh_tables, within_table_budget, FrontierTables, Parent, Step};
-use super::nfa::{compile, Pool};
+use super::nfa::{compile, Admission};
 use super::rearival::RuleBuffers;
 use super::with_frontier_table_budget;
 use crate::ctx::ExecCtx;
@@ -143,7 +143,7 @@ fn a_recycled_second_seed_does_not_observe_the_first_seeds_endpoints() {
             seed,
             &nfa,
             WalkBudget::standard(),
-            Pool::Default,
+            Admission::Rule,
             &mut tables,
             &mut bufs,
         )
@@ -252,7 +252,7 @@ fn a_run_over_the_table_ceiling_declines_with_the_table_budget_reason() {
             built.nodes[0],
             &nfa,
             WalkBudget::standard(),
-            Pool::Default,
+            Admission::Rule,
             tables,
             &mut RuleBuffers::new(),
         )

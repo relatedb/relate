@@ -5,6 +5,8 @@
 //! the skipped evaluation raises, so each admits only what these predicates
 //! prove cannot.
 
+use std::collections::{BTreeMap, HashSet};
+
 use relate_core::Value;
 use relate_ir::{BinaryOp, Expr, PathPattern};
 use relate_names::SmallName;
@@ -28,16 +30,43 @@ pub(crate) fn id_call_variable(expr: &Expr) -> Option<&SmallName> {
     }
 }
 
+/// The literal variants of `Expr` — the one spelling of the fact every
+/// safety predicate in this module reads: a literal carries no name and
+/// no store access, so evaluating it cannot raise on any row.
+/// `RuntimeValue` — the front's folded temporal constant
+/// (`date('1990-01-01')`, parsed once at lowering, never per row) — is
+/// a literal leaf here: its evaluation is a plain value clone. A new
+/// literal variant is added here, once.
+fn is_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Null
+            | Expr::Bool(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::String(_)
+            | Expr::RuntimeValue(_)
+    )
+}
+
+/// The root variable of a single-hop property read — the read-safety
+/// vocabulary's one property shape, the canonical predicate every
+/// safety grammar's `Property` arm consults with its own membership
+/// test over the root. A deeper chain or any other root is `None`.
+fn property_root(expr: &Expr) -> Option<&SmallName> {
+    let Expr::Property { expr, .. } = expr else {
+        return None;
+    };
+    match expr.as_ref() {
+        Expr::Variable(name) => Some(name),
+        _ => None,
+    }
+}
+
 /// A literal, or a property of `var`: the operands of a comparison that
 /// cannot raise on a node `var` binds.
 fn literal_or_property_of(expr: &Expr, var: &SmallName) -> bool {
-    match expr {
-        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) => true,
-        Expr::Property { expr, .. } => {
-            matches!(expr.as_ref(), Expr::Variable(name) if name == var)
-        }
-        _ => false,
-    }
+    is_literal(expr) || property_root(expr) == Some(var)
 }
 
 /// Whether `expr` cannot raise on any row of a scan that binds `var` to a
@@ -47,6 +76,44 @@ pub(crate) fn cannot_fail_over_node(expr: &Expr, var: &SmallName) -> bool {
     literal_or_property_of(expr, var)
         || matches!(expr, Expr::Variable(name) if name == var)
         || id_call_variable(expr) == Some(var)
+}
+
+/// Whether evaluating `expr` cannot raise on any row the body's own
+/// patterns bind: a literal, a bound parameter (the one constant policy,
+/// [`Expr::seek_value`] — an unbound one keeps the engine path that
+/// raises on it), a variable read (a bound name is a lookup, never a
+/// store access), or a single-hop property of a name `bound` carries.
+/// The set is the caller's contract: only names proven to bind a
+/// map-like value — a node, or a single-hop plain relationship — never
+/// a var-length relationship's or quantified group's list binding, a
+/// subpath or path name, whose property reads the engine raises on (the
+/// EXISTS probe's exempt set, `map_like_bound_names`). A deeper
+/// property chain is not proven: its root being a seek constant (a
+/// parameter, another property read) proves the root is constant, not
+/// that its value is map-like, and the engine raises on `b.id.name` and
+/// `$p.id` over a scalar. A property read of any other name (an outer
+/// name whose entity may have been deleted, a subscript, a function,
+/// arithmetic) is not proven either, so the caller that skips the
+/// evaluation keeps the engine path that performs it. The EXISTS
+/// probe's trailing-`RETURN` decode reads this: the probe answers
+/// existence without projecting, so it may consume a `RETURN` only
+/// whose skipped items this proves cannot raise (the CLI's
+/// auto-parameterization spells `RETURN 1` as `RETURN $__AUTO_INT_n__`,
+/// so the parameter arm is the common case).
+pub(crate) fn cannot_fail_over_bound_names(
+    expr: &Expr,
+    bound: &HashSet<SmallName>,
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    if is_literal(expr) {
+        return true;
+    }
+    match expr {
+        Expr::Variable(_) => true,
+        Expr::Parameter(_) => expr.seek_value(params).is_some(),
+        Expr::Property { .. } => property_root(expr).is_some_and(|name| bound.contains(name)),
+        _ => false,
+    }
 }
 
 /// Whether a `MATCH … WHERE` predicate cannot raise on any node `var` scans:
@@ -114,13 +181,14 @@ pub(crate) fn cannot_fail_on(expr: &Expr, row: &Row, graph: &ExecGraph<'_>) -> b
         Some(Value::Map(_) | Value::Null) => true,
         _ => false,
     };
+    if is_literal(expr) {
+        return true;
+    }
     match expr {
-        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) => true,
         Expr::Variable(name) => row.get_name(name).is_some(),
-        Expr::Property { expr, .. } => match expr.as_ref() {
-            Expr::Variable(name) => readable(row.get_name(name)),
-            _ => false,
-        },
+        Expr::Property { .. } => {
+            property_root(expr).is_some_and(|name| readable(row.get_name(name)))
+        }
         Expr::Function { .. } => id_call_variable(expr).is_some_and(|arg| {
             matches!(
                 row.get_name(arg),
@@ -129,20 +197,6 @@ pub(crate) fn cannot_fail_on(expr: &Expr, row: &Row, graph: &ExecGraph<'_>) -> b
         }),
         _ => false,
     }
-}
-
-/// A literal or a parameter: a value expression that evaluates without a row
-/// and cannot raise.
-pub(crate) fn literal_or_parameter(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Null
-            | Expr::Bool(_)
-            | Expr::Int(_)
-            | Expr::Float(_)
-            | Expr::String(_)
-            | Expr::Parameter(_)
-    )
 }
 
 /// Whether evaluating the predicate `conjunct` can never raise, over whatever
@@ -157,13 +211,11 @@ pub(crate) fn literal_or_parameter(expr: &Expr) -> bool {
 pub(crate) fn cannot_raise_over(conjunct: &Expr, own: &dyn Fn(&str) -> bool) -> bool {
     fn operand(e: &Expr, own: &dyn Fn(&str) -> bool) -> bool {
         match e {
-            e if literal_or_parameter(e) => true,
+            e if e.is_seek_const() => true,
             // Reading a bound name never raises; comparing it never does
             // either (incomparable values compare to null).
             Expr::Variable(_) => true,
-            Expr::Property { expr, .. } => {
-                matches!(&**expr, Expr::Variable(v) if v.with_str(own))
-            }
+            Expr::Property { .. } => property_root(e).is_some_and(|v| v.with_str(own)),
             _ => false,
         }
     }
@@ -237,5 +289,43 @@ mod tests {
         assert!(!stoppable("MATCH (n:N), (m:M) RETURN n"));
         assert!(!stoppable("MATCH (n:N)-[]->(m) RETURN n"));
         assert!(!stoppable("MATCH p = (n:N) RETURN n"));
+    }
+
+    /// REL8-2951: the bound-name safety grammar — the projections the
+    /// EXISTS probe's trailing-`RETURN` decode may skip evaluating,
+    /// because evaluating them cannot raise on any row the body's own
+    /// patterns bind: a literal, a bound parameter, a variable, or a
+    /// single-hop property of a name the caller's exempt set carries
+    /// (a map-like binding only — the set's own walk lives in the
+    /// probe). A deeper chain declines — its root being a seek
+    /// constant proves constancy, not map-likeness (`b.id.name` reads
+    /// `.name` over the store's integer, `$p.id` reads `.id` over a
+    /// scalar) — and a property read of any other name (an outer name
+    /// whose entity may have been deleted), arithmetic, functions and
+    /// subscripts decline too, so those returns keep the engine path
+    /// that performs the evaluation.
+    #[test]
+    fn the_bound_name_safety_grammar() {
+        let bound: HashSet<SmallName> = [SmallName::from("b")].into();
+        let params = BTreeMap::from([("p".to_string(), Value::Int(1))]);
+        let safe = |cypher: &str| {
+            let query = parse_and_lower(cypher).unwrap();
+            let Clause::Return { items, .. } = query.parts[0].clauses.last().unwrap() else {
+                panic!("{cypher}: the statement ends in a RETURN");
+            };
+            cannot_fail_over_bound_names(&items[0].expr, &bound, &params)
+        };
+        assert!(safe("MATCH (b) RETURN 1"));
+        assert!(safe("MATCH (b) RETURN $p"));
+        assert!(safe("MATCH (b) RETURN b"));
+        assert!(safe("MATCH (b) RETURN b.id"));
+        assert!(safe("MATCH (b) RETURN date('1990-01-01')"));
+        assert!(!safe("MATCH (b) RETURN b.id.name"));
+        assert!(!safe("MATCH (b) RETURN $p.id"));
+        assert!(!safe("MATCH (b) RETURN $missing"));
+        assert!(!safe("MATCH (b)-[r:R]->(c) RETURN r.id"));
+        assert!(!safe("MATCH (b) RETURN b.id + 1"));
+        assert!(!safe("MATCH (b) RETURN size(b.tags)"));
+        assert!(!safe("MATCH (b) RETURN b.tags[0]"));
     }
 }

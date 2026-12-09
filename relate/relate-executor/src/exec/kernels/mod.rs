@@ -88,7 +88,7 @@ use super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::record_walk_start;
 use super::shortcut_common::{count_of, Count};
 
-use crate::exec::frontier::frontier_match::{boundary, boundary_vars};
+use crate::exec::frontier::frontier_names::boundary_vars;
 use matcher::Contract;
 use program::{NodePred, NodeTarget};
 
@@ -125,7 +125,7 @@ pub(crate) fn counted_return<'c>(
     match count {
         Count::Star => Some(item),
         Count::Of(var) => {
-            let (start, target) = boundary(pattern)?;
+            let (start, target) = pattern.boundary_nodes()?;
             boundary_vars(start, target)
                 .into_iter()
                 .flatten()

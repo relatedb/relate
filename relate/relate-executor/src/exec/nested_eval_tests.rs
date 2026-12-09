@@ -29,9 +29,11 @@ use std::collections::BTreeMap;
 use relate_core::Value;
 use relate_test_support::nested_eval::assert_nested_eval_budget_error;
 
+use super::frontier::with_frontier_disabled;
 use super::kernels::{take_kernel_engagements, with_kernels_disabled};
 use super::test_support::{
-    error_of, exec_write_unvalidated, try_exec_cypher, try_exec_cypher_on, write_scratch,
+    cycle_chords_31, error_of, exec_write_unvalidated, reset_frontier_facts, try_exec_cypher,
+    try_exec_cypher_on, write_scratch,
 };
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
@@ -363,6 +365,70 @@ fn kernel_served_exists_walk_ticks_the_budget_once() {
     assert_eq!(take_kernel_engagements(), 0);
     assert_eq!(probed.rows, vec![vec![Value::Bool(true)]]);
     assert_eq!(view.nested_evals().count(), 1);
+}
+
+/// The widened frontier-EXISTS arms (REL8-2951): the pair-level conjunct,
+/// the `MATCH … RETURN 1` body, the sole quantified group and its attach
+/// form — whichever arm serves one evaluation, the frontier's pair-level
+/// run or, with the family stood down, the depth-first seek, the nested
+/// budget ticks exactly once (ADR-0395's contract over the widened
+/// admission): no widened arm is an evaluation route that escapes the
+/// accounting or double-ticks it. Each leg runs on its own fresh view —
+/// the counter accumulates within a statement, never across them.
+#[test]
+fn the_widened_exists_arms_tick_the_nested_budget_once_whichever_arm_serves() {
+    for (leg, query) in [
+        (
+            "the pair-conjunct arm",
+            "MATCH (a:N {id:0}) \
+             RETURN EXISTS { (a)-[:R]->+(c) WHERE c.id = 5 } AS e",
+        ),
+        (
+            "the MATCH-body arm",
+            "MATCH (a:N {id:0}) \
+             RETURN EXISTS { MATCH (a)-[:R*]->(b) WHERE b.id = 5 RETURN 1 } AS e",
+        ),
+        (
+            "the sole-group arm",
+            "RETURN EXISTS { ((x)-[:R]->(y)){1,} } AS e",
+        ),
+        (
+            "the attach-form arm",
+            "MATCH (a:N {id:0}), (b:N {id:5}) \
+             RETURN EXISTS { (a)((x)-[:R]->(y)){1,}(b) } AS e",
+        ),
+    ] {
+        let engaged_graph = cycle_chords_31();
+        let engaged_view = ExecGraph::read(&engaged_graph);
+        reset_frontier_facts();
+        let engaged = try_exec_cypher_on(&engaged_view, query).unwrap();
+        assert_eq!(engaged.rows, vec![vec![Value::Bool(true)]], "{leg}");
+        assert_eq!(
+            take_kernel_engagements(),
+            1,
+            "{leg}: the frontier arm served the evaluation"
+        );
+        assert_eq!(
+            engaged_view.nested_evals().count(),
+            1,
+            "{leg}: one tick on the frontier arm"
+        );
+        let sought_graph = cycle_chords_31();
+        let sought_view = ExecGraph::read(&sought_graph);
+        reset_frontier_facts();
+        let sought = with_frontier_disabled(|| try_exec_cypher_on(&sought_view, query).unwrap());
+        assert_eq!(sought.rows, vec![vec![Value::Bool(true)]], "{leg}");
+        assert_eq!(
+            take_kernel_engagements(),
+            0,
+            "{leg}: the stood-down run sought"
+        );
+        assert_eq!(
+            sought_view.nested_evals().count(),
+            1,
+            "{leg}: one tick on the seek arm"
+        );
+    }
 }
 
 /// The local-callable counting site (LABS-416's residue): a procedure

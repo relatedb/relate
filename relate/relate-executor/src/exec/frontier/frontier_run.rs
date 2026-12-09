@@ -297,10 +297,10 @@ impl<'a, 'g> ClauseRun<'a, 'g> {
 }
 
 /// One seed's standard run over the clause's tables and buffers — the
-/// cancellation tick, the walk under the clause's pool and the standard
-/// budget, and the run's facts, either way. The two serving shapes and the
-/// EXISTS probe share it; each caller keeps only its own decline mapping,
-/// its pass and the run's reclaim.
+/// cancellation tick, the walk under the contract's admission and the
+/// standard budget, and the run's facts, either way. The two serving
+/// shapes and the EXISTS probe share it; each caller keeps only its
+/// own decline mapping, its pass and the run's reclaim.
 fn seed_run(
     ctx: ExecCtx<'_>,
     contract: &FrontierContract<'_>,
@@ -314,7 +314,7 @@ fn seed_run(
         seed,
         &contract.nfa,
         WalkBudget::standard(),
-        contract.pool,
+        contract.admission(),
         tables,
         bufs,
     )?;

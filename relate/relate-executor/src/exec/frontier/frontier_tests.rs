@@ -37,7 +37,7 @@ use relate_ir::{Direction, NodePattern, PatternElement};
 // beside direct calls of the core.
 use super::frontier::{run as run_frontier, FrontierRun, WalkBudget, FRONTIER_WALK_BUDGET};
 use super::frontier_tables::{fresh_tables, Arrival, Endpoint, Parent, Step};
-use super::nfa::{compile, Pool};
+use super::nfa::{compile, Admission};
 use super::rearival::RuleBuffers;
 use crate::ctx::ExecCtx;
 use crate::exec::test_support::{
@@ -80,7 +80,7 @@ fn undirected_edge_visits_are_the_degree_sum() {
         "MATCH p = (x)-[:knows*1..]-(y) RETURN p",
         &built.graph,
         built.nodes[0],
-        Pool::Default,
+        Admission::Rule,
     );
     assert_eq!(run.edge_visits, 7);
     // One pair per (node, state): three nodes, one state, saturated.
@@ -130,7 +130,7 @@ fn directed_transitions_visit_each_rel_once_from_the_traversed_side() {
         "MATCH p = (x)-[:knows*1..]->(y) RETURN p",
         &built.graph,
         built.nodes[0],
-        Pool::Default,
+        Admission::Rule,
     );
     assert_eq!(out.edge_visits, 4);
     assert_eq!(endpoint_nodes(&out), vec![built.nodes[1], built.nodes[2]]);
@@ -139,7 +139,7 @@ fn directed_transitions_visit_each_rel_once_from_the_traversed_side() {
         "MATCH p = (x)<-[:knows*1..]-(y) RETURN p",
         &built.graph,
         built.nodes[2],
-        Pool::Default,
+        Admission::Rule,
     );
     assert_eq!(inc.edge_visits, 4);
     assert_eq!(endpoint_nodes(&inc), vec![built.nodes[0], built.nodes[1]]);
@@ -157,7 +157,7 @@ fn accept_on_arrival_marks_a_later_in_bounds_re_reach() {
         "MATCH p = (x)-[:knows*2..2]-(y) RETURN p",
         &built.graph,
         built.nodes[0],
-        Pool::Default,
+        Admission::Rule,
     );
     // The accepting arrival: the seed re-reached at hop 2 from node 1.
     // Which of the two mutually-connecting rels the arrival and node
@@ -219,7 +219,7 @@ fn work_budget_fails_fast_with_the_typed_error() {
         built.nodes[0],
         &nfa,
         WalkBudget::for_tests(10),
-        Pool::Default,
+        Admission::Rule,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -248,7 +248,7 @@ fn work_budget_fails_fast_with_the_typed_error() {
         built.nodes[0],
         &nfa,
         WalkBudget::for_tests(11),
-        Pool::Default,
+        Admission::Rule,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -262,7 +262,7 @@ fn work_budget_fails_fast_with_the_typed_error() {
         built.nodes[0],
         &nfa,
         WalkBudget::standard(),
-        Pool::Default,
+        Admission::Rule,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -302,7 +302,7 @@ fn overlay_scratch_writes_are_traversed_deletions_and_later_commits_are_not() {
         x,
         &nfa,
         WalkBudget::standard(),
-        Pool::Walk,
+        Admission::WalkNative,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -333,7 +333,7 @@ fn overlay_scratch_writes_are_traversed_deletions_and_later_commits_are_not() {
         built.nodes[0],
         &nfa,
         WalkBudget::standard(),
-        Pool::Walk,
+        Admission::WalkNative,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -350,7 +350,7 @@ fn overlay_scratch_writes_are_traversed_deletions_and_later_commits_are_not() {
         built.nodes[1],
         &nfa,
         WalkBudget::standard(),
-        Pool::Walk,
+        Admission::WalkNative,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -371,7 +371,7 @@ fn overlay_scratch_writes_are_traversed_deletions_and_later_commits_are_not() {
         built.nodes[0],
         &nfa,
         WalkBudget::standard(),
-        Pool::Walk,
+        Admission::WalkNative,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -419,7 +419,7 @@ fn epsilon_skips_reach_the_in_bounds_endpoints() {
         built.nodes[0],
         &nfa,
         WalkBudget::standard(),
-        Pool::Default,
+        Admission::Rule,
         &mut fresh_tables(&nfa),
         &mut RuleBuffers::new(),
     )
@@ -453,7 +453,7 @@ fn zero_length_endpoint_and_first_arrival_parents() {
         "MATCH p = (x)-[:knows*0..]->(y) RETURN p",
         &built.graph,
         built.nodes[0],
-        Pool::Default,
+        Admission::Rule,
     );
     assert_eq!(
         run.endpoints,
@@ -500,11 +500,11 @@ fn direction_rides_per_transition() {
         &[(0, 1, "knows"), (1, 2, "likes")],
     );
     let cypher = "MATCH p = (x)-[:knows*1..]-()-[:likes]->(y) RETURN p";
-    let run = served_frontier_run(cypher, &built.graph, built.nodes[0], Pool::Default);
+    let run = served_frontier_run(cypher, &built.graph, built.nodes[0], Admission::Rule);
     // Bounds {2, unbounded}: the context hop plus one round.
     assert_eq!(endpoint_nodes(&run), vec![built.nodes[2]]);
 
-    let none = served_frontier_run(cypher, &built.graph, built.nodes[2], Pool::Default);
+    let none = served_frontier_run(cypher, &built.graph, built.nodes[2], Admission::Rule);
     assert!(none.endpoints.is_empty());
 }
 
@@ -548,7 +548,7 @@ fn recycled_tables_and_buffers_answer_exactly_as_fresh_ones() {
             seed,
             &nfa,
             WalkBudget::standard(),
-            Pool::Default,
+            Admission::Rule,
             &mut tables,
             &mut bufs,
         )
@@ -564,7 +564,7 @@ fn recycled_tables_and_buffers_answer_exactly_as_fresh_ones() {
             seed,
             &nfa,
             WalkBudget::standard(),
-            Pool::Default,
+            Admission::Rule,
             &mut fresh_tables(&nfa),
             &mut RuleBuffers::new(),
         )
@@ -613,7 +613,7 @@ fn label_guard_failing_arrival_is_not_admitted_and_never_marked() {
     let cypher = "MATCH p = (x)((m)-[:B]->(n:Keep)){1,}(y) RETURN p";
     let nfa = compile(&graph, &patterns(cypher)[0], PatternEngine::Nfa).unwrap();
     let states = nfa.states;
-    let run = served_nfa_run(&nfa, &graph, seed_id(&graph, "n0"), Pool::Default);
+    let run = served_nfa_run(&nfa, &graph, seed_id(&graph, "n0"), Admission::Rule);
     // The one endpoint: the labelled round end. The unlabelled node is
     // not an endpoint and never becomes one — its cell was never marked,
     // so the walk beyond it never ran (keep2 stays unreached).
@@ -657,7 +657,7 @@ fn group_predicate_failing_arrival_is_not_admitted_and_never_marked() {
     let cypher = "MATCH p = (x)((m)-[:B]->(w)-[:B]->(n) WHERE m.k < n.k){1,}(y) RETURN p";
     let nfa = compile(&graph, &patterns(cypher)[0], PatternEngine::Nfa).unwrap();
     let states = nfa.states;
-    let run = served_nfa_run(&nfa, &graph, seed_id(&graph, "n0"), Pool::Default);
+    let run = served_nfa_run(&nfa, &graph, seed_id(&graph, "n0"), Admission::Rule);
     // The satisfying round end is the one endpoint; the failing one
     // (1 < 0) is not admitted.
     let (ok, bad) = (seed_id(&graph, "ok"), seed_id(&graph, "bad"));

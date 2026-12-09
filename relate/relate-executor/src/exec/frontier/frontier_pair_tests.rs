@@ -3,7 +3,10 @@
 //! the PROFILE record carries (LABS-1437).
 //!
 //! Three layers: the matcher's decisions (which statements carry the
-//! comparison, which keep the `Conjunct` decline), the differential of
+//! comparison, which keep the `Conjunct` decline — the `Exists`
+//! consumer's own decisions, the pair-level conjuncts and the
+//! self-target, live in `frontier_exists_pair_tests`, chartered beside
+//! the arm they pin), the differential of
 //! the engaged answers against the per-row walker (the diagnostic
 //! switch's `walk`, and the cost-gated `auto`, over generated
 //! multigraphs with self-loops, parallel rels, cycles back to the seed

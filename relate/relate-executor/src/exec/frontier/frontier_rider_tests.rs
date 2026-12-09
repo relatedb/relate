@@ -656,3 +656,34 @@ fn clique_inside_the_budget_still_frontier_serves() {
         );
     }
 }
+
+/// (REL8-2951) The Exists consumer's pair-level runs: over the same
+/// clique whose exact `*4..4` row answers drain the re-arrival rule's
+/// budget, an unbounded `*1..` verdict is served outright — the frontier
+/// ran, the exists arm engaged — never declined on the rule's budget,
+/// and the verdict is the stood-down DFS's. The pair-level contract
+/// (`min_hops <= 1` runs mark arrivals as witnesses, the rule never
+/// asked) is what makes the decline structurally impossible here.
+#[test]
+fn clique_unbounded_exists_is_served_pair_level() {
+    for n in [28usize, 32, 36] {
+        let g = clique_graph(n);
+        let query = "MATCH (s:User {id:'s'}) RETURN EXISTS { (s)-[:R*1..]->(n:User) } AS e";
+        let engaged = exec_cypher(&g, query);
+        assert!(
+            take_frontier_counters().levels > 0,
+            "the frontier ran for N={n}"
+        );
+        assert!(
+            take_kernel_engagements() > 0,
+            "the exists arm served the verdict for N={n}: no budget decline"
+        );
+        assert_eq!(
+            engaged.rows,
+            vec![vec![Value::Bool(true)]],
+            "the served verdict for N={n}"
+        );
+        let dfs = with_frontier_disabled(|| exec_cypher(&g, query));
+        assert_eq!(dfs.rows, engaged.rows, "the stood-down DFS for N={n}");
+    }
+}

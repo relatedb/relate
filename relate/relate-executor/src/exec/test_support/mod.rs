@@ -1,5 +1,6 @@
 //! Shared test helpers, one family module each: the run harness, catalog-show
-//! pins, result readers, write machinery, aggregate fixtures, graph builders,
+//! pins, result readers, write machinery, aggregate fixtures, the REL8-2951
+//! budgeted leg harness, graph builders, the REL8-2951 exists-matrix stores,
 //! and the frontier vocabulary. Each module keeps its helpers' one canonical
 //! definition; this root re-exports them so call sites keep one path.
 
@@ -14,6 +15,8 @@ use crate::metrics::ClauseMetricsRecord;
 
 mod aggregate;
 mod catalog_show;
+mod exists_legs;
+mod exists_matrix;
 mod frontier;
 mod graphs;
 mod readers;
@@ -36,6 +39,8 @@ impl crate::metrics::PlanMetricsSink for ClauseRecords {
 
 pub(crate) use aggregate::*;
 pub(crate) use catalog_show::*;
+pub(crate) use exists_legs::*;
+pub(crate) use exists_matrix::*;
 pub(crate) use frontier::*;
 pub(crate) use graphs::*;
 pub(crate) use readers::*;

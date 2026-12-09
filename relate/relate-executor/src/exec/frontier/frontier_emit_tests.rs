@@ -35,7 +35,7 @@ use relate_core::{NodeId, RelId, Value};
 
 use super::frontier::FrontierRun;
 use super::frontier_emit::{capped_rows, CappedRun};
-use super::frontier_match::{boundary, Consumer, FrontierContract};
+use super::frontier_match::{Consumer, FrontierContract};
 use super::frontier_tables::fresh_tables;
 use super::nfa::{compile, Pool};
 use super::rearival::RuleBuffers;
@@ -54,8 +54,9 @@ use crate::row::Row;
 /// `pool`, capped at `want`: the rows (with their used-rel sets) and the
 /// run (the halt pins' observability). The contract is hand-built — the
 /// matcher arm's own suite pins its gates; this suite pins the emission
-/// on the shapes that pass them. The boundary node targets come from the
-/// matcher's own `boundary` pair (the one spelling of that fact).
+/// on the shapes that pass them. The boundary node targets come from
+/// the pattern's own `boundary_nodes()` pair (the one spelling of that
+/// fact).
 fn capped(
     graph: &Graph,
     cypher: &str,
@@ -78,8 +79,9 @@ fn capped_answer(graph: &Graph, cypher: &str, seed: NodeId, pool: Pool, want: us
     let pattern = &patterns(cypher)[0];
     let nfa = compile(graph, pattern, PatternEngine::Auto)
         .unwrap_or_else(|| panic!("{cypher} should compile"));
-    let (start, target) =
-        boundary(pattern).unwrap_or_else(|| panic!("{cypher}: the pattern's boundary is nodes"));
+    let (start, target) = pattern
+        .boundary_nodes()
+        .unwrap_or_else(|| panic!("{cypher}: the pattern's boundary is nodes"));
     let bare = |node| NodeTarget {
         pattern: node,
         prog: Prog::Bare,
@@ -91,6 +93,7 @@ fn capped_answer(graph: &Graph, cypher: &str, seed: NodeId, pool: Pool, want: us
         start: bare(start),
         target: bare(target),
         consumer: Consumer::Capped { want },
+        pair_conjuncts: Vec::new(),
         pool,
     };
     let view = ExecGraph::read(graph);

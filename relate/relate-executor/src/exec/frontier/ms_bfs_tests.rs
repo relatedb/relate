@@ -4,12 +4,13 @@
 use relate_core::{CancelToken, Error, Value};
 
 use crate::exec::test_support::{
-    exec_cypher, profiled, same_rows, try_exec_cypher_on, write_scratch, Builder,
+    cycle_chords_31, exec_cypher, metered_peak, profiled, reset_frontier_facts, same_rows,
+    try_exec_cypher, try_exec_cypher_on, write_scratch, Builder, CORRELATED_SELF_TARGET_LEGS,
 };
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
 
-use super::ms_bfs::{take_ms_bfs_engagements, with_ms_bfs_disabled};
+use super::ms_bfs::{take_ms_bfs_engagements, with_ms_bfs_disabled, MsBfsWorkspace};
 
 /// Build a shared-DAG / attack-path graph with `n_sources` `:S` nodes feeding
 /// into a layered DAG of `:M` relays and `:T` targets, plus disconnected `:S`
@@ -386,4 +387,68 @@ fn null_prebound_seed_unbounded_exists_returns_zero() {
     let baseline = with_ms_bfs_disabled(|| exec_cypher(&g, cypher));
     assert!(same_rows(&with_ms, &baseline));
     assert_eq!(with_ms.rows, vec![vec![Value::Int(0)]]);
+}
+
+/// REL8-2951's round-5 HIGH pin: the correlated self-target's `Same`
+/// pair rides the MS-BFS batch (both spellings compile to it), and the
+/// batch's verdict must be the pair's — the shared legs
+/// ([`CORRELATED_SELF_TARGET_LEGS`], the table the regression matrix
+/// also iterates) answered with the batch engaged and stood down
+/// agreeing per seed through the frontier exists arm.
+#[test]
+fn correlated_self_target_rides_the_batch_and_answers_the_pair() {
+    for leg in CORRELATED_SELF_TARGET_LEGS {
+        let g = (leg.fixture)();
+        assert_parity_with_engagement(&g, leg.cypher, true);
+        assert_eq!(
+            exec_cypher(&g, leg.cypher).rows,
+            vec![vec![Value::Int(leg.want)]]
+        );
+    }
+}
+
+/// REL8-2951's widened exists arm on its multi-seed shape: the sole
+/// quantified group over an unbound start makes every node a seed, so
+/// the evaluation retains the MS-BFS batch workspace — and that
+/// retained state charges the workspace pool (ADR-0463): the pool's
+/// peak on the batch run carries the workspace's own estimated bytes,
+/// while the same statement with the batch stood down
+/// ([`with_ms_bfs_disabled`], the per-seed tables path that retains no
+/// workspace) peaks below them — the charge is the batch workspace's,
+/// never a silent uncharged retention.
+#[test]
+fn the_exists_arms_ms_bfs_workspace_charges_the_pool() {
+    let multi_seed = "RETURN EXISTS { ((x)-[:R]->(y)){1,} } AS e";
+    let fitting = cycle_chords_31();
+    reset_frontier_facts();
+    let served = try_exec_cypher(&fitting, multi_seed).unwrap();
+    assert_eq!(served.rows, vec![vec![Value::Bool(true)]]);
+    assert!(
+        take_ms_bfs_engagements() >= 1,
+        "the sole-group evaluation ran the MS-BFS batch"
+    );
+
+    let span =
+        usize::try_from(ExecGraph::read(&cycle_chords_31()).node_id_bound()).expect("dense ids");
+    let estimate = MsBfsWorkspace::estimated_bytes(span);
+    let (batch, batch_peak) =
+        metered_peak(|| try_exec_cypher(&cycle_chords_31(), multi_seed).unwrap());
+    assert_eq!(batch.rows, vec![vec![Value::Bool(true)]]);
+    assert!(
+        batch_peak >= estimate,
+        "the batch run's pool peak ({batch_peak}) carries the workspace's estimated \
+         {estimate} bytes"
+    );
+
+    let (tables, tables_peak) =
+        metered_peak(|| with_ms_bfs_disabled(|| try_exec_cypher(&cycle_chords_31(), multi_seed)));
+    assert_eq!(
+        tables.unwrap().rows,
+        vec![vec![Value::Bool(true)]],
+        "the per-seed tables path answers the same verdict"
+    );
+    assert!(
+        tables_peak < estimate,
+        "the tables path's pool peak ({tables_peak}) never holds the workspace's {estimate} bytes"
+    );
 }

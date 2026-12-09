@@ -1,9 +1,11 @@
-//! The per-state guard memo the frontier BFS and the re-arrival search
-//! share (LABS-1478): an NFA state's guards are a pure function of the
-//! node over the run's fixed view (the empty row, the stage's parameters),
-//! so one [`NodeMemo`] per guarded state answers each (state, node) pair
-//! once per run once warm. Errors are never remembered; an unguarded
-//! state never reaches the memo.
+//! The frontier run's guard memo (LABS-1478): the per-state memo the
+//! frontier BFS and the re-arrival search share — an NFA state's guards
+//! are a pure function of the node over the run's fixed view (the
+//! empty row, the stage's parameters), so one [`NodeMemo`] per guarded
+//! state answers each (state, node) pair once per run once warm. Errors
+//! are never remembered; an unguarded state never reaches the memo.
+//! The run's guard bundle that answers through it is
+//! [`RunGuards`](super::guard::RunGuards).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

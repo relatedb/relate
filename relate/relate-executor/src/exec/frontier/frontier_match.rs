@@ -52,8 +52,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{NodeId, Value};
 use relate_ir::{
-    classify_aggregate, AggregateKind, BinaryOp, Clause, Expr, MatchMode, NodePattern, PathMode,
-    PathPattern, PatternElement, QuantifiedPathPattern,
+    classify_aggregate, AggregateKind, Clause, Expr, MatchMode, PathMode, PathPattern,
+    PatternElement, QuantifiedPathPattern,
 };
 use relate_names::SmallName;
 use relate_planner::PatternStats;
@@ -66,9 +66,13 @@ use crate::pattern_engine::PatternEngine;
 use crate::row::Row;
 
 use super::super::match_cap::return_with_suffix;
-use super::super::pattern_policies::{gpm_group_vocabulary, inlined_all_reduces};
+use super::super::pattern_policies::inlined_all_reduces;
 use super::frontier_cost::frontier_engages;
-use super::nfa::{self, FrontierNfa, Pool};
+use super::frontier_names::{
+    boundary_contains, boundary_vars, exists_boundary, is_boundary_pair_neq, names_boundary_only,
+    names_boundary_or_outer, names_unique_for, pattern_binds_non_boundary,
+};
+use super::nfa::{self, Admission, FrontierNfa, Pool};
 use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget};
 
 /// The answer shapes the frontier serves (ADR-0478 Decision 2): the
@@ -113,13 +117,16 @@ pub(crate) enum Consumer {
 }
 
 /// The boundary-pair comparison a `WHERE` conjunct between the two
-/// boundary variables states (`n <> p`): the one vocabulary entry beyond
-/// the per-variable property predicates, decided per (seed, endpoint)
-/// pair at arrival. Only `<>` is admitted — the pair set a `<>` filters is
-/// exactly the pairs the BFS reports (the walker's row filter over the
-/// same trail endpoints), the self pair dropped. Carried only by the
-/// distinct-endpoint consumer, whose answer is the pair set itself: every
-/// other consumer declines the conjunct (`Conjunct`), as before.
+/// boundary variables states (`n <> p`), or the pattern itself states by
+/// naming one variable at both ends (`(s)-[:R*]->(s)`): the vocabulary
+/// beyond the per-variable property predicates, decided per (seed,
+/// endpoint) pair at arrival. `<>` between two distinct boundary names is
+/// admitted for the pair-set consumers (`BoundaryPair::Distinct`); the
+/// shared name is the Exists consumer's self-target shape
+/// (`BoundaryPair::Same`), whose verdict is exactly "the seed re-reached
+/// itself" — the walker's pre-bound reconciliation of one variable at
+/// both ends, a pair fact. Every other consumer declines both
+/// (`Conjunct`/`PinnedBinding`), as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundaryPair {
     /// No conjunct between the boundary variables: every admitted
@@ -129,6 +136,12 @@ pub(crate) enum BoundaryPair {
     /// re-reached by a cycle or a self-loop, or the zero-length arrival
     /// of a `min = 0` quantifier — does not answer.
     Distinct,
+    /// The two boundary node patterns share their variable — the
+    /// self-target shape: an endpoint answers only when it is the seed
+    /// itself. Set by the compile for the `Exists` consumer alone (a row
+    /// consumer's emission binds both slots from one witness trail, the
+    /// reconstruction's business, never a pair fact).
+    Same,
 }
 
 impl BoundaryPair {
@@ -139,6 +152,21 @@ impl BoundaryPair {
         match self {
             BoundaryPair::Unconstrained => true,
             BoundaryPair::Distinct => seed != endpoint,
+            BoundaryPair::Same => seed == endpoint,
+        }
+    }
+
+    /// The lane-mask form of [`BoundaryPair::admits`]: `arrived` folded
+    /// to the lanes whose seeds the pair admits for the node carrying
+    /// `self_bit`'s lane bit (the chunk's `SeedLookup`) — the one
+    /// spelling of the pair decision the 64-lane folds read
+    /// (`ms_bfs::exists`'s batch and `ms_bfs::distinct_fold`'s sweeps),
+    /// so the mask and the per-endpoint verdict cannot drift.
+    pub(crate) fn lanes(self, arrived: u64, self_bit: u64) -> u64 {
+        match self {
+            BoundaryPair::Unconstrained => arrived,
+            BoundaryPair::Distinct => arrived & !self_bit,
+            BoundaryPair::Same => arrived & self_bit,
         }
     }
 }
@@ -153,6 +181,37 @@ impl Consumer {
             Consumer::WalkCount | Consumer::Capped { .. } => BoundaryPair::Unconstrained,
         }
     }
+}
+
+/// Whether the NFA's in-bounds accepting arrivals are pair-exact
+/// witnesses — the `Exists` consumer's run contract (REL8-2951): the
+/// empty window (`min_hops == 0`, whose zero-length arrival is the
+/// witness outright), or `min_hops == 1` over an unguarded spine whose
+/// closed walks stay directed when the pair is the self-target. The
+/// walk an arrival's chain realizes then always contains a
+/// rel-distinct trail of in-window length: an open walk contains a
+/// simple path, and a directed closed walk a simple directed cycle —
+/// a closed walk over an undirected hop does not (the out-and-back
+/// `s -r- u -r- s` reuses `r` and contains no closed trail at all, so
+/// an acyclic store answers false where the pair arrival says true).
+/// The undirected self-target therefore keeps the re-arrival rule's
+/// per-arrival proofs and its budget in every spelling: the shared
+/// boundary name declines the whole run statically here (one fact the
+/// MS-BFS batch's `admission != Rule` gate reads too — the batch
+/// answers pure pair reachability), and every other spelling of the
+/// same identity — two variables bound to one node, a `WHERE a = b`
+/// — is gated per arrival in the runner (`run_with_halt` marks the
+/// seed's own re-arrival only when the rule proves its trail), never
+/// on the variable spelling. A floor of two or more hops admits pair
+/// arrivals whose every realizing trail falls below the floor (a
+/// two-node two-rel digraph: the `>= 2`-hop walks to the target all
+/// reuse a rel), and a guarded spine (the forced rung's class K) pins
+/// nodes to positions a contained trail reassigns — both keep the
+/// rule as well.
+fn pair_level_witness(nfa: &FrontierNfa, pair: BoundaryPair) -> bool {
+    nfa.min_hops <= 1
+        && nfa.state_guards.iter().all(Vec::is_empty)
+        && (nfa.min_hops == 0 || pair != BoundaryPair::Same || !nfa.has_undirected_hop())
 }
 
 /// The plan-time artifact the matcher returns: everything the BFS runner
@@ -177,6 +236,16 @@ pub(crate) struct FrontierContract<'a> {
     /// The answer shape the runner serves (the answer-shape gate's
     /// survivor).
     pub(crate) consumer: Consumer,
+    /// The `Exists` consumer's pair-level conjuncts (REL8-2951): the
+    /// flattened `WHERE` conjuncts that read the boundary pair together —
+    /// or a boundary variable beside an outer name — cloned at compile
+    /// time and evaluated per (seed, endpoint) pair at the exists arm's
+    /// arrival check, on the entering row plus the boundary bindings.
+    /// Empty for every other consumer (they decline such conjuncts,
+    /// `Conjunct`) and for an `Exists` compile whose conjuncts all decode
+    /// onto single boundary variables (those ride the boundary admissions
+    /// as before).
+    pub(crate) pair_conjuncts: Vec<Expr>,
     /// The pool a run of this contract answers in (ADR-0478 §3), set
     /// once here from the match mode and the written path mode — the
     /// typed fact every driver reads, never re-derived: `Walk` for the
@@ -185,6 +254,27 @@ pub(crate) struct FrontierContract<'a> {
     /// its below-min candidates), `Default` for everything else (the
     /// default pool's trail exactness is the rule's jurisdiction).
     pub(crate) pool: Pool,
+}
+
+impl FrontierContract<'_> {
+    /// The run's admission contract — the one derivation, beside the
+    /// fields it reads: the pool plus the consumer, the `Exists`
+    /// consumer's verdict folding its pair-level witness
+    /// ([`pair_level_witness`]) into the pool it qualifies. Every
+    /// driver — the exists arm, the capped emission, the row rung's
+    /// `frontier::run` — consults this instead of re-spelling the
+    /// resolution beside the pool.
+    pub(crate) fn admission(&self) -> Admission {
+        Admission::resolve(
+            self.pool,
+            match self.consumer {
+                Consumer::Exists { pair } => pair_level_witness(&self.nfa, pair),
+                Consumer::DistinctEndpoints { .. }
+                | Consumer::WalkCount
+                | Consumer::Capped { .. } => false,
+            },
+        )
+    }
 }
 
 /// The clause's row gate: the two proofs that read the entering row and
@@ -207,9 +297,10 @@ pub(crate) fn frontier_row_gate(
     // seed-side variable. `EXISTS` probes additionally permit prebound target
     // endpoints and unrelated outer variables — rejecting only bindings that
     // collide with the pattern's non-boundary variables (interior nodes, rels,
-    // path/subpath vars, QPP group vars).
-    let (start_node, _) = boundary(pattern).ok_or(FrontierDecline::NfaShape)?;
-    let seed_var = start_node.variable.as_ref();
+    // path/subpath vars, QPP group vars). The `EXISTS` arm reads no boundary
+    // here: a sole quantified group (REL8-2951) has no top-level boundary
+    // slots, and its admission boundary is the compile's own read
+    // (`exists_boundary`).
     if matches!(consumer, Consumer::Exists { .. }) {
         if row
             .keys()
@@ -217,11 +308,15 @@ pub(crate) fn frontier_row_gate(
         {
             return Err(FrontierDecline::CarryingRow);
         }
-    } else if row
-        .keys()
-        .any(|name| seed_var.is_none_or(|var| var != name.as_str()))
-    {
-        return Err(FrontierDecline::CarryingRow);
+    } else {
+        let (start_node, _) = pattern.boundary_nodes().ok_or(FrontierDecline::NfaShape)?;
+        let seed_var = start_node.variable.as_ref();
+        if row
+            .keys()
+            .any(|name| seed_var.is_none_or(|var| var != name.as_str()))
+        {
+            return Err(FrontierDecline::CarryingRow);
+        }
     }
     // The allReduce conflict (ADR-0478 §2, hard decline): the inliner's
     // own extraction, against this row — a spec it returns is a group of
@@ -232,39 +327,6 @@ pub(crate) fn frontier_row_gate(
         return Err(FrontierDecline::AllReduceGroup);
     }
     Ok(())
-}
-
-/// Whether `name` is bound by any non-boundary element of `pattern` (interior
-/// node, relationship, path/subpath variable, or quantified group vocabulary).
-fn pattern_binds_non_boundary(pattern: &PathPattern, name: &str) -> bool {
-    if pattern.path_names().any(|v| v == name) {
-        return true;
-    }
-    let last_idx = pattern.elements.len().saturating_sub(1);
-    let mut vocab = Vec::new();
-    for (idx, elem) in pattern.elements.iter().enumerate() {
-        match elem {
-            PatternElement::Node(node) if idx > 0 && idx < last_idx => {
-                if node.variable.as_ref().is_some_and(|v| v == name) {
-                    return true;
-                }
-            }
-            PatternElement::Relationship(rel) => {
-                if rel.variable.as_ref().is_some_and(|v| v == name) {
-                    return true;
-                }
-            }
-            PatternElement::Quantified(qpp) => {
-                vocab.clear();
-                gpm_group_vocabulary(qpp, &mut vocab);
-                if vocab.iter().any(|v| v == name) {
-                    return true;
-                }
-            }
-            PatternElement::Node(_) => {}
-        }
-    }
-    false
 }
 
 /// The frontier family's matcher arm: the plan-time proofs that decide
@@ -302,7 +364,16 @@ pub(crate) fn compile_frontier<'a>(
     for row in rows {
         frontier_row_gate(pattern, row, conjuncts, consumer)?;
     }
-    let (start_node, target_node) = boundary(pattern).ok_or(FrontierDecline::NfaShape)?;
+    // The admission boundary: every consumer's is the pattern's
+    // top-level pair but the `Exists` consumer's sole quantified group
+    // (REL8-2951), whose boundary is the group's own first/last node
+    // patterns — [`exists_boundary`], the one canonical read of that
+    // fact.
+    let (start_node, target_node) = match consumer {
+        Consumer::Exists { .. } => exists_boundary(pattern),
+        _ => pattern.boundary_nodes(),
+    }
+    .ok_or(FrontierDecline::NfaShape)?;
     // The mode proofs. The default pool's per-witness mode checks are
     // the emission's (`frontier_emit`): an explicit TRAIL rides the
     // default pool exactly like the unwritten mode, and the CAPPED
@@ -352,7 +423,28 @@ pub(crate) fn compile_frontier<'a>(
         // (ADR-0478 §5) — declining keeps the DFS path that raises it.
         return Err(FrontierDecline::Mode);
     }
-    if !names_unique(pattern) {
+    // The `Exists` consumer's self-target (REL8-2951): the two boundary
+    // node patterns sharing one variable — the walker's one-variable
+    // pre-bound reconciliation, a pair fact here, answered by
+    // `BoundaryPair::Same` ("the seed re-reached itself"). The shared
+    // name must span exactly the two boundary slots; any other repeat of
+    // it, and every other repeated name, stays the walker's
+    // pre-bound reconciliation, which the pair-dedup cannot reproduce.
+    let mut consumer = consumer;
+    let shared_boundary = match &mut consumer {
+        Consumer::Exists { pair } => {
+            let shared = start_node
+                .variable
+                .as_ref()
+                .filter(|name| target_node.variable.as_ref() == Some(name));
+            if shared.is_some() {
+                *pair = BoundaryPair::Same;
+            }
+            shared
+        }
+        _ => None,
+    };
+    if !names_unique_for(pattern, shared_boundary) {
         return Err(FrontierDecline::PinnedBinding);
     }
     // The spine gate (the emission's premise, `frontier_emit`): the one
@@ -370,13 +462,25 @@ pub(crate) fn compile_frontier<'a>(
     }
     // The boundary conjuncts: every flattened WHERE conjunct decodes into
     // the closed predicate vocabulary onto one boundary variable, at most
-    // one per variable (the property-map fold's own bound).
+    // one per variable (the property-map fold's own bound) — or, for the
+    // `Exists` consumer alone, into the pair-check list (REL8-2951's
+    // pair-level conjuncts). The vocabulary's boundary names are the
+    // pattern's **top-level** pair — a sole quantified group's own
+    // first/last nodes bind group lists, one entry per round, so they
+    // are not decidable per (seed, endpoint) pair: for that shape the
+    // comparison, the per-variable property admission and the
+    // pair-check list's boundary arm all collapse, and only conjuncts
+    // reading outer names (facts of the entering row) admit.
     // Text render: the compiled boundary programs are keyed by the
     // variable's String spelling (sorted iteration stays text order).
+    let checkable: [Option<&SmallName>; 2] = match pattern.boundary_nodes() {
+        Some((start, target)) => boundary_vars(start, target),
+        None => [None, None],
+    };
     let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
-    let mut consumer = consumer;
+    let mut pair_conjuncts = Vec::new();
     for conjunct in conjuncts {
-        if is_boundary_pair_neq(conjunct, start_node, target_node) {
+        if is_boundary_pair_neq(conjunct, checkable) {
             // The pair comparison rides the consumers whose answer is a
             // function of the endpoint pair (`DistinctEndpoints` and `Exists`).
             match &mut consumer {
@@ -390,13 +494,26 @@ pub(crate) fn compile_frontier<'a>(
             }
         }
         let Some(var) = relate_ir::single_var_of(conjunct) else {
+            // The `Exists` consumer's pair-level conjunct (REL8-2951):
+            // one reading the boundary pair together, or a boundary
+            // variable beside an outer name the pattern never binds —
+            // decidable per (seed, endpoint) pair at the exists arm's
+            // arrival check, on the entering row plus the boundary
+            // bindings. Existence is pair-level, so a conjunct over the
+            // pair is a pair fact; a conjunct naming anything a
+            // non-boundary element binds — an interior node, a rel, a
+            // group list, the path variable — reads a binding only a
+            // witness trail carries, and keeps the `Conjunct` decline
+            // for every consumer, the `Exists` consumer included.
+            if matches!(consumer, Consumer::Exists { .. })
+                && names_boundary_or_outer(conjunct, pattern, checkable)
+            {
+                pair_conjuncts.push(conjunct.clone());
+                continue;
+            }
             return Err(FrontierDecline::Conjunct);
         };
-        if !boundary_vars(start_node, target_node)
-            .into_iter()
-            .flatten()
-            .any(|name| var.with_str(|s| s == name))
-        {
+        if !var.with_str(|s| boundary_contains(checkable, s)) {
             return Err(FrontierDecline::Conjunct);
         }
         grouped.entry(var).or_default().push(conjunct);
@@ -463,32 +580,9 @@ pub(crate) fn compile_frontier<'a>(
         start,
         target,
         consumer,
+        pair_conjuncts,
         pool,
     })
-}
-
-/// Whether `conjunct` is `<>` between the two boundary variables, either
-/// order — the one pair comparison the closed vocabulary admits
-/// ([`BoundaryPair::Distinct`]). Both sides must be exactly the pattern's
-/// two named boundary variables: a comparison against an interior, outer
-/// or group variable, or against the same variable twice, is not this
-/// shape and keeps the `Conjunct` decline.
-fn is_boundary_pair_neq(conjunct: &Expr, start: &NodePattern, target: &NodePattern) -> bool {
-    let Expr::Binary {
-        op: BinaryOp::Neq,
-        left,
-        right,
-    } = conjunct
-    else {
-        return false;
-    };
-    let (Expr::Variable(left), Expr::Variable(right)) = (left.as_ref(), right.as_ref()) else {
-        return false;
-    };
-    let [Some(start), Some(target)] = boundary_vars(start, target) else {
-        return false;
-    };
-    (left == start && right == target) || (left == target && right == start)
 }
 
 /// The consumer of a `MATCH`'s rows as the statement's suffix proves it —
@@ -519,7 +613,7 @@ pub(crate) fn decode_consumer(
     if s.group_by.is_some() || s.where_clause.is_some() {
         return Err(FrontierDecline::FullEnumeration);
     }
-    let (start, target) = boundary(pattern).ok_or(FrontierDecline::NfaShape)?;
+    let (start, target) = pattern.boundary_nodes().ok_or(FrontierDecline::NfaShape)?;
     // Every name the clause consumes: the projection items and the order
     // keys (an `ORDER BY` over a path shape consumes it as surely as a
     // projected item does).
@@ -605,142 +699,6 @@ fn spine_unrolls(qpp: &QuantifiedPathPattern) -> bool {
         PatternElement::Quantified(_) => true,
         PatternElement::Node(_) => false,
     })
-}
-
-/// The pattern's boundary node patterns: the first and last elements —
-/// the seed side and the target side of the walk. `None` when the
-/// elements do not start and end with a node (the alternation the NFA
-/// compile itself requires and declines). `pub(crate)`: the emission's
-/// test suite builds its boundary node targets through it.
-pub(crate) fn boundary(pattern: &PathPattern) -> Option<(&NodePattern, &NodePattern)> {
-    pattern.boundary_nodes()
-}
-
-/// The boundary pair's variable names, seed side first — the one
-/// spelling of the boundary-variable fact every re-derivation site
-/// consults: the conjunct decode's name lookup (here, in
-/// [`compile_frontier`]), the consumer decode's boundary-only rule
-/// ([`decode_consumer`]), and the exists arm's counted-expression gate
-/// (`frontier_run::try_frontier_exists`) — both of the latter through
-/// [`names_boundary_only`].
-pub(crate) fn boundary_vars<'a>(
-    start: &'a NodePattern,
-    target: &'a NodePattern,
-) -> [Option<&'a SmallName>; 2] {
-    [start.variable.as_ref(), target.variable.as_ref()]
-}
-
-/// Whether every name in `referenced` is one of the boundary pair's
-/// variables — the one closed-boundary rule: the frontier binds only the
-/// boundary pair (a full node value each), so an expression naming
-/// anything else (the path variable, a group list, an interior or outer
-/// variable) reads a binding only a witness carries.
-pub(crate) fn names_boundary_only(
-    referenced: &HashSet<String>,
-    start: &NodePattern,
-    target: &NodePattern,
-) -> bool {
-    let boundary = boundary_vars(start, target);
-    referenced.iter().all(|name| {
-        boundary
-            .into_iter()
-            .flatten()
-            .any(|var| var == name.as_str())
-    })
-}
-
-/// The top-level element names are unique: every node element's variable
-/// (the boundary pair and the interior context nodes) and every plain
-/// rel's variable occurs exactly once, the quantified groups' inner
-/// names bind each name once (an inner node variable colliding with an
-/// inner rel variable is a pin, not a merge), and the groups' accumulated
-/// names (group lists, subpath variables — the canonical
-/// `gpm_group_vocabulary` spelling) collide with none of them — the tail
-/// check owns that last fact, so no mid-scan copy of it exists. A
-/// repeat is the walker's pre-bound reconciliation, which the
-/// pair-dedup cannot reproduce.
-fn names_unique(pattern: &PathPattern) -> bool {
-    // The plain-element half: one per-scope scan over the top-level
-    // elements — the same skeleton every quantified group's inner scan
-    // below runs.
-    let Some((nodes, rels)) = named_element_scan(&pattern.elements) else {
-        return false;
-    };
-    let mut groups: HashSet<String> = HashSet::new();
-    for element in &pattern.elements {
-        let PatternElement::Quantified(qpp) = element else {
-            continue;
-        };
-        // One group's inner vocabulary binds each name once per kind —
-        // the same per-scope scan the top level runs. The scan is
-        // kind-aware because the accumulated vocabulary
-        // (`gpm_group_vocabulary`, below) merges both kinds into one
-        // name set and would hide the collision.
-        if named_element_scan(&qpp.elements).is_none() {
-            return false;
-        }
-        // The group's whole vocabulary — inner element names plus the
-        // subpath variable — from the one spelling every consumer reads.
-        let mut vocabulary = Vec::new();
-        gpm_group_vocabulary(qpp, &mut vocabulary);
-        groups.extend(vocabulary);
-    }
-    // The collected group vocabulary is String-keyed; each entry is
-    // classified into the name domain once, here, to probe the pattern's
-    // own element-name sets.
-    groups.iter().all(|name| {
-        let probe = SmallName::from_name(name.as_str());
-        !nodes.contains(&probe) && !rels.contains(&probe)
-    })
-}
-
-/// One scope's plain-element name scan: the node elements' variables and
-/// the plain rels' variables, each an insert-or-reject against the
-/// sibling kind, `None` the collision verdict — the one skeleton the
-/// top-level element scan and every quantified group's inner scan run
-/// (`names_unique`). A quantified element is passed by: its names are
-/// the caller's to accumulate (the top level's `groups` set; a nested
-/// group contributes only its subpath variable, through the enclosing
-/// group's `gpm_group_vocabulary` — its inner names are never checked
-/// here, and a nested quantified shape is declined before the frontier
-/// by the spine gate).
-fn named_element_scan<'s>(
-    elements: &'s [PatternElement],
-) -> Option<(HashSet<&'s SmallName>, HashSet<&'s SmallName>)> {
-    let mut nodes: HashSet<&'s SmallName> = HashSet::new();
-    let mut rels: HashSet<&'s SmallName> = HashSet::new();
-    for element in elements {
-        match element {
-            PatternElement::Node(node) => {
-                if let Some(var) = node.variable.as_ref() {
-                    if !insert_or_reject(&mut nodes, &rels, var) {
-                        return None;
-                    }
-                }
-            }
-            PatternElement::Relationship(rel) => {
-                if let Some(var) = rel.variable.as_ref() {
-                    if !insert_or_reject(&mut rels, &nodes, var) {
-                        return None;
-                    }
-                }
-            }
-            PatternElement::Quantified(_) => {}
-        }
-    }
-    Some((nodes, rels))
-}
-
-/// One scope's insert-or-reject: `var` binds in `own`'s kind — a repeat
-/// is the pre-bound pin — and must not already bind in the sibling kind.
-/// Both of `named_element_scan`'s kinds consult the one spelling,
-/// symmetrically.
-fn insert_or_reject<'s>(
-    own: &mut HashSet<&'s SmallName>,
-    sibling: &HashSet<&'s SmallName>,
-    var: &'s SmallName,
-) -> bool {
-    own.insert(var) && !sibling.contains(var)
 }
 
 /// The aggregate calls inside `expr`, each as its typed kind plus the

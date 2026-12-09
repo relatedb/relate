@@ -23,6 +23,11 @@ pub mod deep_plan;
 pub mod durability;
 #[cfg(feature = "envelope")]
 pub mod envelope;
+/// The committed stores of the unbounded-`EXISTS` regression matrix
+/// (REL8-2951) as one edge-list definition both seeded sides render —
+/// the executor's `Graph` fixtures and the integration tests' Cypher
+/// seeders.
+pub mod exists_matrix;
 #[cfg(feature = "fetch")]
 pub mod fetch;
 #[cfg(feature = "fold_shapes")]
@@ -70,6 +75,51 @@ pub mod vfs_walk;
 /// depth tests recurse ~500 levels of parsing/lowering/validation, which
 /// overflows the default 2 MiB test-thread stack in debug builds.
 pub const BIG_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// The wall-clock budget every budgeted test leg answers within: the
+/// REL8-2951 legs answer in milliseconds on their committed stores, so
+/// this holds the fixed path with headroom on loaded CI runners while a
+/// regressed leg still fails in seconds, never a hang.
+pub const LEG_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The budgeted big-stack leg runner: `body` on a fresh worker with the
+/// engine's per-query stack shape ([`BIG_STACK_BYTES`]), bounded by
+/// `budget` on the caller's thread. The three named failures — the
+/// leg's timeout (the non-terminating walk a regression declines to),
+/// the leg's error, and a leg that panicked — live here once; every
+/// test leg supplies only its body and its post-receive asserts.
+///
+/// # Panics
+///
+/// Panics through the three named failures above, on the calling
+/// thread, naming `leg` in each message.
+pub fn budgeted_leg<T: Send + 'static>(
+    budget: std::time::Duration,
+    leg: &str,
+    body: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> T {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(BIG_STACK_BYTES)
+        .spawn(move || {
+            let _ = done.send(
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+                    Ok(Ok(facts)) => Ok(facts),
+                    Ok(Err(error)) => Err(error),
+                    Err(panic) => Err(format!("the leg panicked: {panic:?}")),
+                },
+            );
+        })
+        .expect("the leg worker spawns");
+    match answer.recv_timeout(budget) {
+        Ok(Ok(facts)) => facts,
+        Ok(Err(error)) => panic!("REL8-2951 leg `{leg}` errored: {error}"),
+        Err(_) => panic!(
+            "REL8-2951 leg `{leg}` did not answer within {budget:?} — \
+             the trail enumeration is back"
+        ),
+    }
+}
 
 /// The nearest-rank percentile index over `len` samples (an ascending
 /// slice): `ceil(p * len) - 1`, clamped into range. The one definition of

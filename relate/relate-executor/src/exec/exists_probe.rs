@@ -8,12 +8,14 @@
 
 use crate::UsedSet;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    classify_aggregate, AggregateKind, BinaryOp, Clause, Expr, MatchMode, PathPattern, Projection,
+    classify_aggregate, AggregateKind, BinaryOp, Clause, Expr, MatchMode, OrderItem, PathPattern,
+    PatternPayload, Projection, RelPattern,
 };
+use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
@@ -22,6 +24,7 @@ use crate::pattern_walk::resolved_endpoints_exist;
 use crate::row::Row;
 
 use super::agg_fold::FoldedResult;
+use super::expr_safety::cannot_fail_over_bound_names;
 use super::match_folds::FoldCtx;
 use super::one_path::{match_one_path, PathFilters};
 use super::pattern_policies::MatchTail;
@@ -203,6 +206,18 @@ struct PlainMatch<'a> {
     where_clause: Option<&'a Expr>,
 }
 
+impl PlainMatch<'_> {
+    /// The clause's `WHERE` as the residual list `patterns_exist` takes
+    /// — at most one element, so an `Option` in the decoded clause: the
+    /// one decode every fold reads.
+    fn wheres(&self) -> &[Expr] {
+        match self.where_clause {
+            Some(expr) => std::slice::from_ref(expr),
+            None => &[],
+        }
+    }
+}
+
 /// A non-optional, non-search `MATCH` in `DIFFERENT RELATIONSHIPS` mode.
 /// The one decoder of the plain-MATCH vocabulary (optional, search, walk
 /// mode): every eligibility in this module — the boolean-count span, the
@@ -231,15 +246,135 @@ fn plain_match(clause: &Clause) -> Option<PlainMatch<'_>> {
 }
 
 /// The clause-list shape the `EXISTS` probe decodes: exactly one plain
-/// `MATCH` clause. Relationship uniqueness is scoped to one clause, so
-/// the patterns of two clauses cannot be probed as one `DIFFERENT
-/// RELATIONSHIPS` list — the general engine answers multi-clause
+/// `MATCH` clause, optionally closed by a trailing `RETURN` that is
+/// existence-neutral ([`existence_neutral_return`]) — one output row per
+/// matched row whose projection cannot raise, so the body is non-empty
+/// exactly when the `MATCH` is. Relationship uniqueness is scoped to one
+/// clause, so the patterns of two clauses cannot be probed as one
+/// `DIFFERENT RELATIONSHIPS` list — the general engine answers multi-clause
 /// bodies.
-fn single_plain_match(clauses: &[Clause]) -> Option<PlainMatch<'_>> {
-    let [clause] = clauses else {
-        return None;
+fn single_plain_match<'c>(
+    clauses: &'c [Clause],
+    params: &BTreeMap<String, Value>,
+) -> Option<PlainMatch<'c>> {
+    match clauses {
+        [clause] => plain_match(clause),
+        [match_clause, ret] => {
+            let plain = plain_match(match_clause)?;
+            existence_neutral_return(ret, plain.patterns, params).then_some(plain)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a decoded `RETURN` carries a window: a grouping, `ORDER BY`
+/// keys, or a `SKIP`/`LIMIT` page — the one spelling of the window
+/// fact both `RETURN` decoders in this module consult
+/// ([`existence_neutral_return`] and [`boolean_count_span`]), so the
+/// two cannot drift on which fields re-shape or page the clause's rows.
+fn return_has_window(
+    group_by: &Option<Vec<Expr>>,
+    order: &[OrderItem],
+    skip: &Option<Expr>,
+    limit: &Option<Expr>,
+) -> bool {
+    group_by.is_some() || !order.is_empty() || skip.is_some() || limit.is_some()
+}
+
+/// Whether a trailing `RETURN` decides nothing about the body's
+/// non-emptiness the `MATCH` itself has not: one row per matched row — no
+/// aggregation (an aggregate over an empty input yields its identity row),
+/// no window ([`return_has_window`]: no grouping, no `ORDER BY` keys, no
+/// `SKIP`/`LIMIT` page — the keys' evaluation is the engine's, and the
+/// probe answers without projecting) — and every projection item an
+/// evaluation that cannot raise
+/// ([`cannot_fail_over_bound_names`], over the body's map-like bound
+/// names — [`map_like_bound_names`] — and `params`, the CLI spelling
+/// `RETURN 1` as an auto-parameter): the probe skips the projection
+/// whole, so it may consume only items whose skipped evaluation cannot
+/// hide an error the engine would raise. `DISTINCT` collapses rows but
+/// never empties a non-empty set, so it stays neutral.
+fn existence_neutral_return(
+    clause: &Clause,
+    patterns: &[PathPattern],
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    let Clause::Return {
+        distinct: _,
+        group_by,
+        items,
+        order,
+        skip,
+        limit,
+    } = clause
+    else {
+        return false;
     };
-    plain_match(clause)
+    if return_has_window(group_by, order, skip, limit) {
+        return false;
+    }
+    let bound = map_like_bound_names(patterns);
+    items
+        .iter()
+        .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
+}
+
+/// The exempt set's one walk: the names `patterns` bind to provably
+/// map-like values — a node, or a single-hop plain relationship. Every
+/// other binding a pattern makes is a list or a path: a var-length
+/// relationship's name (`-[r:R*]->`), a quantified group's inner
+/// element names and its subpath variable, a named path and its length
+/// variable — all excluded, because the engine raises on a property
+/// read over every one of them, so a projection reading such a name
+/// keeps the engine path that performs it. Both views of the pattern
+/// are walked, exactly as the scope walk
+/// ([`super::scope::for_each_pattern_bound_name`]) walks them: the compact
+/// `nodes`/`rels` pair (a var-length rel keeps its name there with its
+/// `var_length` marker, the one the filter excludes it by) and the GPM
+/// `elements` sequence, whose `Quantified` groups bind lists and are
+/// skipped whole — each element through [`PatternPayload::of`],
+/// relate-ir's one canonical three-variant dispatch.
+fn map_like_bound_names(patterns: &[PathPattern]) -> HashSet<SmallName> {
+    let mut bound = HashSet::new();
+    for pattern in patterns {
+        for node in &pattern.nodes {
+            if let Some(variable) = &node.variable {
+                bound.insert(variable.clone());
+            }
+        }
+        for rel in &pattern.rels {
+            if let Some(variable) = map_like_rel_name(rel) {
+                bound.insert(variable.clone());
+            }
+        }
+        for element in &pattern.elements {
+            match PatternPayload::of(element) {
+                PatternPayload::Node(node) => {
+                    if let Some(variable) = &node.variable {
+                        bound.insert(variable.clone());
+                    }
+                }
+                PatternPayload::Relationship(rel) => {
+                    if let Some(variable) = map_like_rel_name(rel) {
+                        bound.insert(variable.clone());
+                    }
+                }
+                PatternPayload::Quantified(_) => {}
+            }
+        }
+    }
+    bound
+}
+
+/// A relationship's name when it binds one relationship: a single-hop
+/// plain hop. A var-length or quantified spelling binds a list, so its
+/// name is not map-like and answers `None` — the one filter both views
+/// of the pattern's relationships read.
+fn map_like_rel_name(rel: &RelPattern) -> Option<&SmallName> {
+    if rel.var_length || rel.quantified {
+        return None;
+    }
+    rel.variable.as_ref()
 }
 
 struct BoolCount<'a> {
@@ -277,13 +412,7 @@ fn boolean_count_span<'a>(
     else {
         return None;
     };
-    if *distinct
-        || group_by.is_some()
-        || !order.is_empty()
-        || skip.is_some()
-        || limit.is_some()
-        || items.len() != 1
-    {
+    if *distinct || return_has_window(group_by, order, skip, limit) || items.len() != 1 {
         return None;
     }
     let Projection { expr, .. } = &items[0];
@@ -353,13 +482,7 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     // decides whether the counted expression is non-null.
     let pred = ExistencePred::Counted(span.counted);
     let mut hit = false;
-    // The one clause's WHERE as the residual list `patterns_exist`
-    // takes — at most one element, so an `Option` in the decoded
-    // clause.
-    let wheres: &[Expr] = match span.plain.where_clause {
-        Some(expr) => std::slice::from_ref(expr),
-        None => &[],
-    };
+    let wheres = span.plain.wheres();
     for row in rows {
         graph.cancel_tick()?;
         match patterns_exist(
@@ -392,54 +515,58 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     }))
 }
 
+/// The LABS-193 endpoint rung, a WHERE-less sole pattern only: the
+/// anchored probe's own shape. GPM eligibility is decided where it is
+/// owned: needs_gpm in resolved_endpoints_exist (the path-level gates),
+/// the walk mode in the plain-MATCH vocabulary plain_match owns.
+/// `Ok(None)` keeps the ladder's next rung — the depth-first walk.
+fn endpoint_rung(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    plain: &PlainMatch<'_>,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<bool>> {
+    if !plain.wheres().is_empty() {
+        return Ok(None);
+    }
+    let [pattern] = plain.patterns else {
+        return Ok(None);
+    };
+    resolved_endpoints_exist(graph, row, pattern, params)
+}
+
 /// `EXISTS { MATCH ... }` bodies of one plain (non-optional, non-search,
-/// WHERE-less, DIFFERENT RELATIONSHIPS) MATCH clause, one pattern or
-/// many — the one clause-level probe ladder. The clause decodes through
-/// [`single_plain_match`] exactly once here; a decoded list holding
-/// exactly one pattern answers on the LABS-193 endpoint probe first, and
-/// a declined shape (multi-hop, var-length, GPM) and every other
-/// eligible body walk the depth-first probe, which stops at the first
-/// hit. `Ok(None)` keeps the subquery engine; the empty-patterns decline
-/// is [`patterns_exist`]'s own gate, not spelled again here.
+/// DIFFERENT RELATIONSHIPS) MATCH clause, one pattern or many — the one
+/// clause-level probe ladder, with or without a `WHERE` and closed or not
+/// by an existence-neutral trailing `RETURN` ([`single_plain_match`]).
+/// The clause decodes through [`single_plain_match`] exactly once here;
+/// a decoded list holding exactly one pattern answers on the LABS-193
+/// endpoint probe first (a `WHERE`-less body — the rung's shape), and
+/// every decoded body then walks [`patterns_exist`], which tries the
+/// contracted kernels (the frontier family's EXISTS arm among them) and
+/// on their decline runs the depth-first seek: the walk with the
+/// early-exit rider, a streaming first-row consumer that never
+/// materializes the body's rows (ADR-0555) — the fail-through a run the
+/// frontier served until a run-time decline (the table ceiling) lands in
+/// too, never the engine's materializing fold. `Ok(None)` keeps the
+/// subquery engine; the empty-patterns decline is [`patterns_exist`]'s
+/// own gate, not spelled again here.
 pub(crate) fn probe_multi_pattern_exists(
     graph: &ExecGraph<'_>,
     row: &Row,
     clauses: &[Clause],
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<bool>> {
-    let Some(plain) = single_plain_match(clauses) else {
+    let Some(plain) = single_plain_match(clauses, params) else {
         return Ok(None);
     };
-    if let Some(where_expr) = plain.where_clause {
-        if let Some(hit) = super::kernels::try_exists_kernel(
-            ExecCtx::new(graph, params),
-            plain.patterns,
-            std::slice::from_ref(where_expr),
-            row,
-            MatchMode::DifferentRelationships,
-            None,
-        )? {
-            graph.nested_evals().tick()?;
-            return Ok(Some(hit));
-        }
-        return Ok(None);
-    }
-    // The LABS-193 endpoint rung. GPM eligibility is decided where it is
-    // owned: needs_gpm in resolved_endpoints_exist (the path-level
-    // gates), the walk mode in the plain-MATCH vocabulary plain_match
-    // owns. A decline falls through to the depth-first walk below —
-    // through the GPM engine with the early-exit rider for GPM shapes
-    // (ADR-0471's lost early exit restored), through the classic
-    // ProbeSink otherwise.
-    if let [pattern] = plain.patterns {
-        if let Some(hit) = resolved_endpoints_exist(graph, row, pattern, params)? {
-            return Ok(Some(hit));
-        }
+    if let Some(hit) = endpoint_rung(graph, row, &plain, params)? {
+        return Ok(Some(hit));
     }
     patterns_exist(
         ExecCtx::new(graph, params),
         plain.patterns,
-        &[],
+        plain.wheres(),
         row.clone(),
         ExistencePred::Any,
     )
@@ -501,5 +628,93 @@ mod threshold_tests {
         assert!(counted_existence(&gt_param, &params("other", Value::Int(0))).is_none());
         assert!(counted_existence(&gt_param, &params("zero", Value::String("0".into()))).is_none());
         assert!(counted_existence(&gt_param, &no_params()).is_none());
+    }
+}
+
+/// REL8-2951: the existence span's decode — one plain `MATCH` clause,
+/// closed or not by an existence-neutral trailing `RETURN` (one row per
+/// matched row whose skipped projection cannot raise). Every other
+/// clause list keeps the subquery engine.
+#[cfg(test)]
+mod span_tests {
+    use std::collections::BTreeMap;
+
+    use relate_core::Value;
+    use relate_front::parse_and_lower;
+
+    use super::single_plain_match;
+
+    fn decodes(cypher: &str) -> bool {
+        let query = parse_and_lower(cypher).unwrap();
+        single_plain_match(&query.parts[0].clauses, &BTreeMap::new()).is_some()
+    }
+
+    /// The neutral closings keep the span: a bare literal, the
+    /// front-folded temporal constant (`date('1990-01-01')` lowers to
+    /// an `Expr::RuntimeValue` item — a literal leaf whose evaluation
+    /// is a plain value clone), variables, `DISTINCT`, and property
+    /// reads of the body's own names — with or without a `WHERE`.
+    #[test]
+    fn neutral_trailing_returns_keep_the_span() {
+        assert!(decodes("MATCH (a)-[:R*]->(b) WHERE b.id = 1 RETURN 1"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN 1"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN date('1990-01-01')"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN b"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN DISTINCT b"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN b.id"));
+        assert!(decodes("MATCH (a)-[:R*]->(b) RETURN a, b.id"));
+    }
+
+    /// Every other trailing shape declines: an aggregation (its identity
+    /// row over an empty input is a different existence answer), a
+    /// paging window, order keys, an arithmetic or function projection
+    /// (its evaluation is the engine's, and skipping it could hide an
+    /// error), a property chain whose root is not a bound name (the
+    /// root being a seek constant proves constancy, not map-likeness —
+    /// the engine raises on `b.id.name` over the store's integer), and
+    /// every clause list that is not one plain `MATCH` — the engine
+    /// answers those.
+    #[test]
+    fn every_other_trailing_shape_declines() {
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN count(*)"));
+        assert!(!decodes(
+            "MATCH (a)-[:R*]->(b) RETURN count(DISTINCT b) > 0"
+        ));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN b, count(*)"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN b.id + 1"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN size(b.tags)"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN b.id.name"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN 1 LIMIT 1"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN 1 SKIP 1"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) RETURN b ORDER BY b.id"));
+        assert!(!decodes("MATCH (a)-[:R*]->(b) WITH b RETURN b"));
+    }
+
+    /// A chain rooted at a *bound* parameter declines too: the
+    /// parameter resolves, but its value is a scalar, so the engine
+    /// keeps the projection and raises on `$p.id` there — the round-3
+    /// grammar fix's own spelling, with the parameter bound.
+    #[test]
+    fn a_property_chain_rooted_at_a_bound_parameter_declines() {
+        let query = parse_and_lower("MATCH (a)-[:R*]->(b) RETURN $p.id").unwrap();
+        let params = BTreeMap::from([("p".to_string(), Value::Int(1))]);
+        assert!(single_plain_match(&query.parts[0].clauses, &params).is_none());
+    }
+
+    /// The list-bound names decline (REL8-2951's round-6 rust-review
+    /// Medium): a var-length relationship's name (`-[r:R*]->` binds
+    /// `List<Relationship>`) and a quantified group's inner element
+    /// names bind lists, so a property read of them raises in the
+    /// engine — the exempt set carries only the map-like bindings (a
+    /// top-level node, a single-hop plain relationship), and those keep
+    /// the span.
+    #[test]
+    fn list_bound_names_decline_the_neutral_return() {
+        assert!(!decodes("MATCH (a)-[r:R*1..2]->(b) RETURN r.id"));
+        assert!(!decodes("MATCH (a)-[r:R*]->(b) RETURN r.id"));
+        assert!(!decodes("MATCH ((x)-[:R]->(y)){1,} RETURN x.id"));
+        assert!(!decodes("MATCH (a)((x)-[:R]->(y)){1,}(b) RETURN x.id"));
+        assert!(decodes("MATCH (a)-[r:R]->(b) RETURN r.id"));
+        assert!(decodes("MATCH (a)((x)-[:R]->(y)){1,}(b) RETURN a.id"));
     }
 }

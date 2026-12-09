@@ -52,7 +52,7 @@ use proptest::{collection, prelude::*};
 use relate_core::NodeId;
 
 use super::frontier_tables::arms;
-use super::nfa::{compile, Pool};
+use super::nfa::{compile, Admission, Pool};
 use super::rearival::{RearivalRule, RuleBuffers, Verdict};
 use crate::exec::test_support::{
     build, column, endpoint_nodes, exec_cypher, node_id, patterns, served_frontier_run, Built,
@@ -88,15 +88,20 @@ fn engine_pool_endpoints(graph: &Graph, prefix: &str, body: &str) -> Vec<NodeId>
     column(&result, "y", |v| Some(node_id(v)))
 }
 
-/// The frontier's endpoint set for `body` from `seed` in `pool` — the
-/// served-run harness plus the endpoint-nodes read, one wrapper over
-/// the two.
-fn frontier_endpoints(graph: &Graph, body: &str, seed: NodeId, pool: Pool) -> Vec<NodeId> {
+/// The frontier's endpoint set for `body` from `seed` under
+/// `admission` — the served-run harness plus the endpoint-nodes read,
+/// one wrapper over the two.
+fn frontier_endpoints(
+    graph: &Graph,
+    body: &str,
+    seed: NodeId,
+    admission: Admission,
+) -> Vec<NodeId> {
     endpoint_nodes(&served_frontier_run(
         &format!("MATCH {body} RETURN y"),
         graph,
         seed,
-        pool,
+        admission,
     ))
 }
 
@@ -135,12 +140,12 @@ fn measured_divergence_shape_answers_like_the_dfs_default_pool() {
     assert_eq!(engine, vec![built.nodes[1], built.nodes[2]]);
     // 855-shape: the seed is NOT a default-pool endpoint.
     assert_eq!(
-        frontier_endpoints(&built.graph, bounded, seed, Pool::Default),
+        frontier_endpoints(&built.graph, bounded, seed, Admission::Rule),
         engine
     );
     // 856-shape: the walk pool's native answer — one endpoint more,
     // and the delta is exactly the seed.
-    let walk = frontier_endpoints(&built.graph, bounded, seed, Pool::Walk);
+    let walk = frontier_endpoints(&built.graph, bounded, seed, Admission::WalkNative);
     assert_eq!(walk, vec![seed, built.nodes[1], built.nodes[2]]);
 
     // The unbounded spelling on the same graph: the seed IS reachable
@@ -150,7 +155,7 @@ fn measured_divergence_shape_answers_like_the_dfs_default_pool() {
     let engine_unbounded = engine_endpoints(&built.graph, unbounded);
     assert_eq!(engine_unbounded, vec![seed, built.nodes[1], built.nodes[2]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, unbounded, seed, Pool::Default),
+        frontier_endpoints(&built.graph, unbounded, seed, Admission::Rule),
         engine_unbounded
     );
 }
@@ -168,7 +173,7 @@ fn parallel_rels_close_the_seed_trail_and_admit() {
     let engine = engine_endpoints(&built.graph, body);
     assert_eq!(engine, vec![seed]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![seed]
     );
 }
@@ -185,7 +190,7 @@ fn self_loop_walks_are_trails_only_with_distinct_rels() {
     let engine = engine_endpoints(&built.graph, body);
     assert_eq!(engine, vec![built.nodes[1]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![built.nodes[1]]
     );
 }
@@ -210,14 +215,14 @@ fn type_blind_parallelism_is_not_a_trail_proof() {
     // 0-1-0-1) reuse a rel.
     assert_eq!(engine_endpoints(&built.graph, body), Vec::<NodeId>::new());
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         Vec::<NodeId>::new()
     );
     // The walk pool's native answer diverges by exactly the re-arrived
     // node — the shape (b) would have wrongly admitted to the default
     // pool.
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Walk),
+        frontier_endpoints(&built.graph, body, seed, Admission::WalkNative),
         vec![built.nodes[1]]
     );
 }
@@ -244,12 +249,12 @@ fn first_arrival_through_a_rel_reusing_context_needs_the_rule() {
     let engine = engine_endpoints(&built.graph, body);
     assert_eq!(engine, vec![built.nodes[2]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![built.nodes[2]]
     );
     // The walk pool's native answer carries both divergent endpoints.
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Walk),
+        frontier_endpoints(&built.graph, body, seed, Admission::WalkNative),
         vec![seed, built.nodes[1], built.nodes[2]]
     );
 }
@@ -278,7 +283,7 @@ fn chain_proof_admits_rearrivals_without_a_search() {
     let engine = engine_endpoints(&built.graph, body);
     assert_eq!(engine, vec![built.nodes[3]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![built.nodes[3]]
     );
 
@@ -288,7 +293,7 @@ fn chain_proof_admits_rearrivals_without_a_search() {
     let cypher = format!("MATCH {body} RETURN y");
     let nfa = compile(&built.graph, &patterns(&cypher)[0], PatternEngine::Auto).unwrap();
     let view = ExecGraph::read(&built.graph);
-    let run = served_frontier_run(&cypher, &built.graph, seed, Pool::Default);
+    let run = served_frontier_run(&cypher, &built.graph, seed, Admission::Rule);
     let arms = arms(&view, &nfa);
     let mut broke_bufs = RuleBuffers::new();
     let mut broke =
@@ -332,13 +337,13 @@ fn exhausted_budget_surfaces_exhaustion_never_a_disproof() {
     // The production rule: the chain proof refuses (the representative
     // 0-1-0 repeats the seed), the search proves the parallel 2-trail.
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![seed]
     );
     let cypher = format!("MATCH {body} RETURN y");
     let nfa = compile(&built.graph, &patterns(&cypher)[0], PatternEngine::Auto).unwrap();
     let view = ExecGraph::read(&built.graph);
-    let run = served_frontier_run(&cypher, &built.graph, seed, Pool::Default);
+    let run = served_frontier_run(&cypher, &built.graph, seed, Admission::Rule);
     let arms = arms(&view, &nfa);
     let mut rule_bufs = RuleBuffers::new();
     let mut rule = RearivalRule::new(&view, &nfa, &arms, seed, Pool::Default, &mut rule_bufs);
@@ -373,7 +378,7 @@ fn a_cut_search_memoizes_as_exhausted_never_disproven() {
     let cypher = format!("MATCH {body} RETURN y");
     let nfa = compile(&built.graph, &patterns(&cypher)[0], PatternEngine::Auto).unwrap();
     let view = ExecGraph::read(&built.graph);
-    let run = served_frontier_run(&cypher, &built.graph, seed, Pool::Default);
+    let run = served_frontier_run(&cypher, &built.graph, seed, Admission::Rule);
     let arms = arms(&view, &nfa);
     let mut bufs = RuleBuffers::new();
     let mut rule = RearivalRule::with_budget(&view, &nfa, &arms, seed, Pool::Default, 0, &mut bufs);
@@ -415,7 +420,7 @@ fn below_min_candidates_cover_trails_the_bfs_cannot_observe() {
     let engine = engine_endpoints(&built.graph, body);
     assert_eq!(engine, vec![built.nodes[0]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![built.nodes[0]]
     );
 }
@@ -446,14 +451,14 @@ fn walk_pool_below_min_candidates_answer_through_the_walk_length_check() {
         vec![built.nodes[0], built.nodes[1]]
     );
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Walk),
+        frontier_endpoints(&built.graph, body, seed, Admission::WalkNative),
         vec![built.nodes[0], built.nodes[1]]
     );
     // The pools' contrast on the same graph, each matching its own
     // engine spelling.
     assert_eq!(engine_endpoints(&built.graph, body), vec![built.nodes[0]]);
     assert_eq!(
-        frontier_endpoints(&built.graph, body, seed, Pool::Default),
+        frontier_endpoints(&built.graph, body, seed, Admission::Rule),
         vec![built.nodes[0]]
     );
 }
@@ -622,10 +627,10 @@ proptest! {
         let anchor = built.nodes[seed];
 
         let engine = engine_endpoints(&built.graph, &body);
-        let default = frontier_endpoints(&built.graph, &body, anchor, Pool::Default);
+        let default = frontier_endpoints(&built.graph, &body, anchor, Admission::Rule);
         prop_assert_eq!(engine, default, "default pool vs engine: {}", body);
         let walk_engine = engine_walk_endpoints(&built.graph, &body);
-        let walk = frontier_endpoints(&built.graph, &body, anchor, Pool::Walk);
+        let walk = frontier_endpoints(&built.graph, &body, anchor, Admission::WalkNative);
         prop_assert_eq!(walk_engine, walk, "walk pool vs engine REPEATABLE: {}", body);
     }
 }

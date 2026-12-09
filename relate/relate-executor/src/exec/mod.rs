@@ -780,6 +780,10 @@ mod effect_tests;
 #[cfg(test)]
 mod exists_probe_tests;
 #[cfg(test)]
+mod exists_unbounded_contract_pins;
+#[cfg(test)]
+mod exists_unbounded_regression_tests;
+#[cfg(test)]
 mod expand_tests;
 #[cfg(test)]
 mod far_node_tests;

@@ -32,7 +32,7 @@ use super::frontier::{walk_budget_exceeded, FRONTIER_WALK_BUDGET};
 use super::frontier_match::{BoundaryPair, FrontierContract};
 use super::frontier_run::record_run;
 use super::frontier_tables::arms;
-use super::nfa::Pool;
+use super::nfa::SelfArrivals;
 
 pub(crate) use distinct_fold::try_fold_ms_bfs_distinct;
 pub(crate) use exists::{
@@ -239,7 +239,6 @@ pub(super) fn sweep_chunk(
     let direction = nfa.transitions[0].direction;
     let min_hops = nfa.min_hops;
     let max_level = nfa.max_hops.unwrap_or(u32::MAX);
-    let pool = contract.pool;
 
     let mut active: u64 = if unique_seeds.len() == LANES {
         u64::MAX
@@ -247,8 +246,8 @@ pub(super) fn sweep_chunk(
         (1u64 << unique_seeds.len()) - 1
     };
 
-    let track_self_on_arrival =
-        min_hops == 1 && (direction != Direction::Both || pool == Pool::Walk);
+    let self_arrivals = nfa.self_arrivals(contract.pool);
+    let track_self_on_arrival = self_arrivals == SelfArrivals::Emitted;
     let seed_count = unique_seeds.len();
 
     for (lane, &seed) in unique_seeds.iter().enumerate() {
@@ -354,17 +353,9 @@ pub(super) fn sweep_chunk(
         std::mem::swap(&mut ws.frontier_nodes, &mut ws.next_nodes);
     }
 
-    // Undirected `min_hops == 1` under trail semantics (`Pool::Default`):
-    // non-seed arrivals are shortest paths (hence exact trails), while a seed
-    // re-reaching itself requires an undirected cycle of length `1..=max_level`
-    // through that seed (self-loop, parallel edge, or simple cycle).
-    if !halted
-        && active != 0
-        && min_hops == 1
-        && direction == Direction::Both
-        && pool == Pool::Default
-        && max_level >= 1
-    {
+    // The undirected trail case (`SelfArrivals::UndirectedCycle`'s own
+    // doc): the sweep's tail pass proves each surviving seed's cycle.
+    if !halted && active != 0 && self_arrivals == SelfArrivals::UndirectedCycle {
         for (lane, &seed) in unique_seeds.iter().enumerate() {
             let bit = 1u64 << lane;
             if (active & bit) == 0 {

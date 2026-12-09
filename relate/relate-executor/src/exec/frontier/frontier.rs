@@ -84,20 +84,20 @@
 //! consumer's early exit is the `halt` probe of [`run_with_halt`]:
 //! asked at every level boundary, never inside an expansion.
 
-use relate_core::{Error, NodeId, Result, Value};
+use relate_core::{Error, NodeId, RelId, Result};
 
 use crate::ctx::ExecCtx;
-use crate::eval::{eval, predicate_value_holds};
 use crate::frontier_decline::FrontierRunDecline;
 use crate::metrics::FrontierCounters;
-use crate::row::Row;
+use crate::overlay::ExecGraph;
 
 use super::frontier_tables::{
     arms, within_table_budget, Arm, Arrival, Endpoint, FrontierTables, Parent, Parents, Step,
     TableCeiling,
 };
+use super::guard::RunGuards;
 use super::guard_memo::StateMemos;
-use super::nfa::{FrontierNfa, Pool, STATE_CEILING};
+use super::nfa::{Admission, FrontierNfa};
 use super::rearival::{RearivalRule, RuleBuffers, Verdict};
 
 /// The frontier run's edge-visit work budget (ADR-0478 Decision 6, the
@@ -280,29 +280,55 @@ impl RunOutcome {
 
 /// Run `nfa` from `seed` over the overlay view to fixpoint or `max`:
 /// the every-arrival shape — the DistinctEndpoints and Exists
-/// consumers' runner. See [`run_with_halt`] for the BFS's own contract
-/// and [`RunOutcome`] for the run's answer shape.
+/// consumers' runner, over the admission the caller's contract
+/// resolved ([`super::frontier_match::FrontierContract::admission`]).
+/// See [`run_with_halt`] for the BFS's own contract and [`RunOutcome`]
+/// for the run's answer shape.
 pub(crate) fn run(
     ctx: ExecCtx<'_>,
     seed: NodeId,
     nfa: &FrontierNfa,
     budget: WalkBudget,
-    pool: Pool,
+    admission: Admission,
     tables: &mut FrontierTables,
     bufs: &mut RuleBuffers,
 ) -> Result<RunOutcome> {
-    run_with_halt(ctx, seed, nfa, budget, pool, tables, bufs, |_, _| Ok(false))
+    run_with_halt(ctx, seed, nfa, budget, admission, tables, bufs, |_, _| {
+        Ok(false)
+    })
 }
 
 /// Run `nfa` from `seed` over the overlay view: the level-synchronous
 /// BFS of ADR-0478 Decision 1. The seed is the caller's admitted, live
 /// node (the engagement proofs' scan segment), and the caller owns the
-/// answer-shape gate — this core answers pair-level facts only. `pool`
-/// selects the semantics the endpoints answer in ([`Pool::Walk`] — the
-/// frontier's native walks, its below-min candidates answered by the
-/// rule's walk-length check — or [`Pool::Default`] — the default pool's
-/// trails, the re-arrival rule's jurisdiction, ADR-0478 §3): the
-/// caller reads the contract's own mapping (`FrontierContract::pool`).
+/// answer-shape gate — this core answers pair-level facts only.
+/// `admission` is the run's admission contract, resolved once by the
+/// contract the caller holds
+/// ([`super::frontier_match::FrontierContract::admission`]): which
+/// in-bounds accepting arrivals the run admits outright and which the
+/// re-arrival rule proves, plus — through [`Admission::pool`] — the
+/// pool whose search policy the rule and the below-min candidates
+/// answer in ([`super::nfa::Pool::Walk`] — the frontier's native
+/// walks, its below-min candidates answered by the rule's
+/// walk-length check — or [`super::nfa::Pool::Default`] — the
+/// default pool's trails, the re-arrival rule's jurisdiction,
+/// ADR-0478 §3).
+///
+/// [`Admission::PairWitness`] is the Exists consumer's verdict contract
+/// (REL8-2951): an in-bounds accepting arrival is a witness outright,
+/// never a per-arrival trail proof — existence is pair-level, so the
+/// re-arrival rule's admission asks (and the shared work budget they
+/// can exhaust, ADR-0516) do not govern the run. The caller may pass
+/// it only over an NFA whose arrivals are pair-exact witnesses — the
+/// empty window (`min_hops == 0`), or `min_hops == 1` with no
+/// per-state guards and, for the self-target pair, no undirected hop
+/// (a directed closed walk contains a simple cycle, an open walk a
+/// simple path, but a closed walk over an undirected hop can be the
+/// rel-reusing out-and-back that contains no trail); a
+/// bounded-below quantifier (`min_hops >= 2`) admits pair arrivals
+/// whose every realizing trail falls below the floor, so those runs
+/// keep the rule and the row consumers' discipline
+/// ([`Admission::Rule`]).
 ///
 /// `tables` and `bufs` are the clause's recycled table set (the
 /// allocation bound above): this run takes the tables whole and returns
@@ -332,7 +358,7 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     seed: NodeId,
     nfa: &FrontierNfa,
     budget: WalkBudget,
-    pool: Pool,
+    admission: Admission,
     tables: &mut FrontierTables,
     bufs: &mut RuleBuffers,
     mut halt: HALT,
@@ -354,13 +380,27 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     // arrival record per arrival — one per node, in arrival order.
     let mut endpoints: Vec<Endpoint> = Vec::new();
     let arms = arms(view, nfa);
-    // The re-arrival rule (ADR-0478 §3), under the run's pool: the
+    // The re-arrival rule (ADR-0478 §3), under the run's pool — derived
+    // from the one admission fact (`Admission::pool`), never spelled
+    // beside it: the
     // default pool consults it at every accepting arrival it cannot
     // already prove a trail for; the walk pool's in-bounds arrivals are
     // its native semantics (never asked), and its below-min candidates
     // are — the walk-length check. The rule's span-indexed memo rides
     // the clause's recycled buffers, stamped fresh for this run.
-    let mut rule = RearivalRule::new(view, nfa, &arms, seed, pool, bufs);
+    let mut rule = RearivalRule::new(view, nfa, &arms, seed, admission.pool(), bufs);
+    // The pair-witness marking's one identity exception (REL8-2951,
+    // ADR-0809 D1): over an undirected hop a closed walk can reuse its
+    // rel — the out-and-back `s -r- u -r- s` — so the seed's own
+    // re-arrival is proven by the rule like a rule-admitted arrival,
+    // never marked a witness outright; every spelling of the
+    // self-target (the shared boundary name, which the exists arm
+    // declines statically, two variables bound to one node, a
+    // `WHERE a = b`) is this one arrival-identity fact, never the
+    // variable spelling. The question is the admission contract's own
+    // ([`Admission::self_arrivals_need_rule`], beside the pool it
+    // qualifies).
+    let self_arrivals_proven = admission.self_arrivals_need_rule(nfa.has_undirected_hop());
     // Below-min accepting arrivals, under either pool: a node whose
     // every observed accepting arrival sits below `min` may still hold
     // an in-bounds path whose final hop departs a pair the dedup filter
@@ -384,21 +424,20 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     // the dedup filter's own check-and-set: the per-seed reset above
     // left the tables empty, so the arrival is new by construction (the
     // one parentless pair — every chain's terminator).
-    // Whether the run's tables crossed the allocation ceiling — the
-    // run-time decline's fact, read when the outcome is typed below.
-    // Set at the level boundary by the byte check and per arrival by
-    // the table backstop: either way the run stops before another
-    // level expands, and the one tail below declines it.
-    let mut over_ceiling = false;
-    // A recycled table set keeps its capacity, so even the seed's
-    // arrival and closure can cross the ceiling: the crossing is the
-    // same run-time decline, never an expect — it rides the one tail.
-    if tables.arrive(seed, nfa.start, None).is_err()
-        || close_epsilons(seed, nfa.start, &guards, &mut tables, &nfa.eps_from)? == Closed::Ceiling
-    {
-        over_ceiling = true;
-    }
-    if !over_ceiling && nfa.min_hops == 0 {
+    // The run's typed ceiling fact — the run-time decline's answer,
+    // read when the outcome is typed below. Set at the level boundary
+    // by the byte check and per arrival by the table backstop: either
+    // way the run stops before another level expands, and the one tail
+    // below declines it. A recycled table set keeps its capacity, so
+    // even the seed's arrival and closure can cross the ceiling: the
+    // crossing is the same run-time decline, never an expect — it rides
+    // the one tail.
+    let mut closed = if tables.arrive(seed, nfa.start, None).is_err() {
+        Closed::Ceiling
+    } else {
+        close_epsilons(seed, nfa.start, &guards, &mut tables, &nfa.eps_from)?
+    };
+    if closed == Closed::Done && nfa.min_hops == 0 {
         // The walk completes at hop 0 in any accepting state of the
         // seed's pair set; the first in state order is the recorded one
         // (the node sequence is empty either way).
@@ -416,177 +455,76 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
         }
     }
 
-    // The level loop: expand every pair of the current level over its
-    // state's transitions, accept on arrival before the dedup filter,
-    // and gate expansion on the pair bitmask. The pairs of the level
-    // sit in the ledger's `[level_start, level_end)` window — the level
-    // grows the ledger in place, level boundaries in `per_level`. `max_hops
-    // = None` runs to the pair-saturation fixpoint (an empty level),
-    // never a depth cap; a bounded run stops after `max_hops`
-    // expansions.
     let max_level = nfa.max_hops.unwrap_or(u32::MAX);
     let mut per_level = vec![tables.pair_count()];
-    let mut edge_visits = 0u64;
-    let mut hops = 0u32;
     // The early-halt seam's first ask: the zero-length endpoint can
     // fill a `LIMIT 1` cap before any expansion runs at all.
     let mut halted = halt(&tables.parents(), &endpoints)?;
     let mut level_start = 0usize;
     let mut level_end = tables.pair_count();
-    while !halted && !over_ceiling && level_start != level_end {
-        if hops == max_level {
-            break;
-        }
-        // The work budget, checked per level (Decision 6): the check
-        // sees every level before it, so a run may overshoot its budget
-        // by at most one level's bounded expansion, never a fixpoint.
-        if edge_visits > budget.0 {
-            return Err(walk_budget_exceeded());
-        }
-        // The allocation ceiling, checked at the same boundary over the
-        // exact bytes the tables and the rule's buffers hold — the same
-        // one-level overshoot bound as the work budget's. A crossing
-        // declines the run (the DFS fall-through), never an error.
-        if !within_table_budget(tables.heap_bytes() + rule.heap_bytes()) {
-            over_ceiling = true;
-            break;
-        }
-        // The cancellation window, sampled per level (ADR-0111: the
-        // statement-wide counter, so depth cannot reset it).
-        view.cancel_tick()?;
-        hops += 1;
-        // The loop's `max_level` break pins `hops <= max_level`; the
-        // interval is spelled for the contract the arrival check reads.
-        let in_bounds = hops >= nfa.min_hops && hops <= max_level;
-        for index in level_start..level_end {
-            let (u, s) = tables.pair_at(index);
-            for arm in &arms[s as usize] {
-                let t = &nfa.transitions[arm.transition];
-                view.try_for_each_hop_resolved::<Error>(u, t.direction, &arm.types, |rid, v| {
-                    edge_visits += 1;
-                    // The guards (the forced rung's gap classes): an
-                    // arrival failing its state's admission or the
-                    // transition's group predicate is not admitted — no
-                    // endpoint, no candidate, no cell — the (node, state)
-                    // pair the DFS would never bind. `node_ok` is the
-                    // walker's own check, so a marked cell's admission is
-                    // the DFS's semantics exactly; the predicate reads the
-                    // referenced variables' last bindings (the class F
-                    // contract, `TransitionPredicate`).
-                    if !guards.state_admits(t.to, v)?
-                        || !guards.predicate_admits(
-                            arm.transition,
-                            (u, s),
-                            v,
-                            t.to,
-                            &tables.parents(),
-                        )?
-                    {
-                        return Ok(());
-                    }
-                    // The dedup filter's check-and-set, one record
-                    // lookup: a newly-marked pair joins the ledger (the
-                    // level's window grows in place) with its
-                    // first-arrival parent, and the node's endpoint mark
-                    // as it stood BEFORE this arrival rides the answer.
-                    let arrived = tables.arrive(
-                        v,
-                        t.to,
-                        Some(Parent {
-                            node: u,
-                            state: s,
-                            step: Step::Rel(rid),
-                        }),
-                    );
-                    // The ledger's index backstop: an arrival the ledger
-                    // could not record sets the ceiling fact and this
-                    // neighbour pass stops admitting — the level loop's
-                    // condition ends the run before another level
-                    // expands, and the crossing declines it.
-                    let arrived = match arrived {
-                        Ok(arrived) => arrived,
-                        Err(TableCeiling) => {
-                            over_ceiling = true;
-                            return Ok(());
-                        }
-                    };
-                    // Accept on arrival, BEFORE the dedup filter decides
-                    // expansion: a node first seen earlier is still an
-                    // endpoint at this hop count — and in the default
-                    // pool, only when the rule can prove a trail
-                    // (ADR-0478 §3: the representative-chain proof
-                    // settles most arrivals without a search, first or
-                    // re-; the bounded search settles the rest). The
-                    // walk pool admits every in-bounds arrival outright
-                    // — its native semantics.
-                    if t.accepts && !arrived.endpoint {
-                        if in_bounds {
-                            let admitted = if pool == Pool::Default {
-                                // The rule's admission answer: a
-                                // disproof is the one rejection, and a
-                                // budget cut neither admits nor rejects
-                                // — the cut surfaces through the rule's
-                                // exhaustion flag, which declines the
-                                // run's outcome (ADR-0516), so no
-                                // answer escapes on an unproven arrival.
-                                rule.admits(&tables.parents(), (u, s), v)?
-                            } else {
-                                true
-                            };
-                            if admitted {
-                                tables.mark_endpoint(v);
-                                endpoints.push(Endpoint {
-                                    node: v,
-                                    state: t.to,
-                                    hops,
-                                    arrival: Arrival::Rel {
-                                        pred: (u, s),
-                                        rel: rid,
-                                    },
-                                });
-                            }
-                        } else if !tables.candidate_marked(v) {
-                            // Below `min` — the loop's break pins
-                            // `hops <= max_level`, so out of bounds can
-                            // only be under the floor. A candidate under
-                            // either pool: the observed arrival is out
-                            // of bounds, but an in-bounds path to this
-                            // node may exist unobserved (the dedup
-                            // filter expanded its departure pair only
-                            // at an earlier level).
-                            tables.mark_candidate(v);
-                            candidates.push(Endpoint {
-                                node: v,
-                                state: t.to,
-                                hops,
-                                arrival: Arrival::Rel {
-                                    pred: (u, s),
-                                    rel: rid,
-                                },
-                            });
-                        }
-                    }
-                    // Expansion only for the newly-marked pair: its
-                    // epsilon closure joins the same level.
-                    if arrived.new
-                        && close_epsilons(v, t.to, &guards, &mut tables, &nfa.eps_from)?
-                            == Closed::Ceiling
-                    {
-                        over_ceiling = true;
-                        return Ok(());
-                    }
-                    Ok(())
-                })?;
+    // The level loop's per-hop bundle owns the run's mutable state for
+    // the loop's duration ([`NeighborPass`]); the edge-visit counter
+    // comes back out for the run's tail, the ceiling fact already home
+    // in the typed [`Closed`] channel the pass's expansion returns.
+    let edge_visits = {
+        let mut pass = NeighborPass {
+            nfa,
+            guards,
+            rule: &mut rule,
+            admission,
+            seed,
+            self_arrivals_proven,
+            hops: 0,
+            in_bounds: false,
+            tables: &mut tables,
+            endpoints: &mut endpoints,
+            candidates: &mut candidates,
+            edge_visits: 0,
+        };
+        // The level loop: expand every pair of the current level over its
+        // state's transitions, accept on arrival before the dedup filter,
+        // and gate expansion on the pair bitmask. The pairs of the level
+        // sit in the ledger's `[level_start, level_end)` window — the level
+        // grows the ledger in place, level boundaries in `per_level`. `max_hops
+        // = None` runs to the pair-saturation fixpoint (an empty level),
+        // never a depth cap; a bounded run stops after `max_hops`
+        // expansions.
+        while !halted && closed == Closed::Done && level_start != level_end {
+            if pass.hops == max_level {
+                break;
             }
+            // The work budget, checked per level (Decision 6): the check
+            // sees every level before it, so a run may overshoot its budget
+            // by at most one level's bounded expansion, never a fixpoint.
+            if pass.edge_visits > budget.0 {
+                return Err(walk_budget_exceeded());
+            }
+            // The allocation ceiling, checked at the same boundary over the
+            // exact bytes the tables and the rule's buffers hold — the same
+            // one-level overshoot bound as the work budget's. A crossing
+            // declines the run (the DFS fall-through), never an error.
+            if !within_table_budget(pass.tables.heap_bytes() + pass.rule.heap_bytes()) {
+                closed = Closed::Ceiling;
+                break;
+            }
+            // The cancellation window, sampled per level (ADR-0111: the
+            // statement-wide counter, so depth cannot reset it).
+            view.cancel_tick()?;
+            pass.hops += 1;
+            // The loop's `max_level` break pins `hops <= max_level`; the
+            // interval is spelled for the contract the arrival check reads.
+            pass.in_bounds = pass.hops >= nfa.min_hops && pass.hops <= max_level;
+            closed = pass.expand_level(view, &arms, level_start, level_end)?;
+            per_level.push(pass.tables.pair_count() - level_end);
+            level_start = level_end;
+            level_end = pass.tables.pair_count();
+            // The early-halt seam's per-level ask: every arrival of the
+            // level just expanded is already recorded, so the capped
+            // consumer's reconstruction sees a complete level.
+            halted = halt(&pass.tables.parents(), &*pass.endpoints)?;
         }
-        per_level.push(tables.pair_count() - level_end);
-        level_start = level_end;
-        level_end = tables.pair_count();
-        // The early-halt seam's per-level ask: every arrival of the
-        // level just expanded is already recorded, so the capped
-        // consumer's reconstruction sees a complete level.
-        halted = halt(&tables.parents(), &endpoints)?;
-    }
+        pass.edge_visits
+    };
 
     // The below-min candidates, after the BFS: one rule question per
     // node under either pool (memoized, budget-shared — the default
@@ -600,7 +538,7 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     // enumerated (the MatchCap semantics, ADR-0475). A run over the
     // allocation ceiling skips it too: it declines below, whatever the
     // candidates would answer.
-    if !halted && !over_ceiling {
+    if !halted && closed == Closed::Done {
         for candidate in candidates {
             // Only a proven path admits: a disproof rejects, and a
             // budget cut neither admits nor rejects — the run's
@@ -622,7 +560,7 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     // so no consumer can reach an endpoint set the rule could not prove.
     // The ceiling's crossing is the second run-time decline (ADR-0521),
     // typed the same way.
-    let declined = if over_ceiling {
+    let declined = if closed == Closed::Ceiling {
         Some(FrontierRunDecline::TableBudget)
     } else if rule.budget_exhausted() {
         Some(FrontierRunDecline::RearrivalBudget)
@@ -647,10 +585,11 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     })
 }
 
-/// The epsilon closure's outcome: every target joined the ledger, or
-/// the table ceiling cut one of them — the typed fact the callers fold
-/// into the run's table-budget decline (never an untyped bool on the
-/// success channel).
+/// The level loop's typed outcome: every arrival joined the ledger, or
+/// the table ceiling cut one of them — the typed fact `hop`,
+/// `expand_level` and `close_epsilons` return and the run folds into
+/// its table-budget decline (never an untyped bool on the success
+/// channel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Closed {
     /// Every epsilon target was recorded.
@@ -698,95 +637,172 @@ fn close_epsilons(
     Ok(Closed::Done)
 }
 
-/// One run's guard facts: the NFA's own guard tables (the forced rung's
-/// compile, [`super::nfa`]) read against the run's evaluation context —
-/// the one bundle the BFS's check points share. The per-state guards
-/// are the walker's own `node_ok` over each state's interior node
-/// patterns; the per-transition predicates are the group WHEREs, each
-/// referenced variable resolved to its last binding on the walk.
-struct RunGuards<'c, 'n> {
-    ctx: ExecCtx<'c>,
+/// The level loop's neighbour pass: everything one hop of an expansion
+/// reads — the automaton, the run's guard bundle, the re-arrival rule,
+/// the admission contract with its self-arrival fact, the seed, and the
+/// level's hop count with its bounds window — owning the run's mutable
+/// state (the tables, the endpoint and candidate lists, the edge-visit
+/// counter) for the level loop's duration. One [`Self::hop`] entry per
+/// resolved neighbour answers whether the pass kept admitting or
+/// crossed the table ceiling — the typed [`Closed`] fact the run's
+/// decline reads, the same shape [`close_epsilons`] returns.
+struct NeighborPass<'n, 'c, 'r, 'a, 'g> {
     nfa: &'n FrontierNfa,
-    /// The per-state verdict memos (LABS-1478): a guard reads only the
-    /// node, the stage's parameters and the run's fixed view.
-    memos: StateMemos,
+    guards: RunGuards<'c, 'n>,
+    rule: &'r mut RearivalRule<'a, 'g>,
+    admission: Admission,
+    seed: NodeId,
+    self_arrivals_proven: bool,
+    hops: u32,
+    in_bounds: bool,
+    tables: &'r mut FrontierTables,
+    endpoints: &'r mut Vec<Endpoint>,
+    candidates: &'r mut Vec<Endpoint>,
+    edge_visits: u64,
 }
 
-impl RunGuards<'_, '_> {
-    /// Whether `node` satisfies every guard the state carries: `Ok(true)`
-    /// on an unguarded state without a read, and a failing guard is a
-    /// plain `false` — the pair-level answer the DFS's own per-node check
-    /// would give for the same position.
-    fn state_admits(&self, state: u32, node: NodeId) -> Result<bool> {
-        self.memos
-            .state_admits(self.ctx.graph, self.nfa, self.ctx.params, state, node)
+impl NeighborPass<'_, '_, '_, '_, '_> {
+    /// One level's expansion: every pair of the ledger's
+    /// `[level_start, level_end)` window over its state's resolved arms,
+    /// each resolved neighbour through [`Self::hop`] — the typed
+    /// [`Closed`] fact folded across the level's hops.
+    fn expand_level(
+        &mut self,
+        view: &ExecGraph<'_>,
+        arms: &[Vec<Arm>],
+        level_start: usize,
+        level_end: usize,
+    ) -> Result<Closed> {
+        let mut closed = Closed::Done;
+        for index in level_start..level_end {
+            let (u, s) = self.tables.pair_at(index);
+            for arm in &arms[s as usize] {
+                let direction = self.nfa.transitions[arm.transition].direction;
+                view.try_for_each_hop_resolved::<Error>(u, direction, &arm.types, |rid, v| {
+                    if self.hop(u, s, arm, rid, v)? == Closed::Ceiling {
+                        closed = Closed::Ceiling;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(closed)
     }
 
-    /// The transition's group predicate at one arrival: each referenced
-    /// variable reads its LAST binding — the arrival node at the
-    /// transition's landing state, the departure node at its source
-    /// state, the first-arrival chain's most recent cell at any earlier
-    /// state — and the predicate evaluates over that binding row with
-    /// the engine's own evaluator, the DFS's per-round semantics spelled
-    /// at the pair level. An unguarded transition is a plain `true`.
-    fn predicate_admits(
-        &self,
-        transition: usize,
-        from: (NodeId, u32),
-        arrival: NodeId,
-        to: u32,
-        parents: &Parents<'_>,
-    ) -> Result<bool> {
-        let Some(predicate) = &self.nfa.predicates[transition] else {
-            return Ok(true);
+    /// One resolved neighbour `v` of the pair `(u, s)` over `arm`'s
+    /// transition: the guard checks, the dedup filter's check-and-set,
+    /// acceptance on arrival before the dedup filter's expansion
+    /// verdict, the below-min candidate mark, and the newly-marked
+    /// pair's epsilon closure — the BFS's one-hop contract, one entry.
+    /// A table-ceiling crossing is the returned [`Closed::Ceiling`] —
+    /// the run's table-budget decline fact, the one channel the level
+    /// loop's condition ends the run on — and this hop stops there.
+    fn hop(&mut self, u: NodeId, s: u32, arm: &Arm, rid: RelId, v: NodeId) -> Result<Closed> {
+        self.edge_visits += 1;
+        let t = &self.nfa.transitions[arm.transition];
+        // The guards (the forced rung's gap classes): an
+        // arrival failing its state's admission or the
+        // transition's group predicate is not admitted — no
+        // endpoint, no candidate, no cell — the (node, state)
+        // pair the DFS would never bind. `node_ok` is the
+        // walker's own check, so a marked cell's admission is
+        // the DFS's semantics exactly; the predicate reads the
+        // referenced variables' last bindings (the class F
+        // contract, `TransitionPredicate`).
+        if !self.guards.state_admits(t.to, v)?
+            || !self.guards.predicate_admits(
+                arm.transition,
+                (u, s),
+                v,
+                t.to,
+                &self.tables.parents(),
+            )?
+        {
+            return Ok(Closed::Done);
+        }
+        // The dedup filter's check-and-set, one record
+        // lookup: a newly-marked pair joins the ledger (the
+        // level's window grows in place) with its
+        // first-arrival parent, and the node's endpoint mark
+        // as it stood BEFORE this arrival rides the answer.
+        let arrived = match self.tables.arrive(
+            v,
+            t.to,
+            Some(Parent {
+                node: u,
+                state: s,
+                step: Step::Rel(rid),
+            }),
+        ) {
+            // The ledger's index backstop: an arrival the ledger
+            // could not record is the returned ceiling fact and this
+            // hop stops there — the level loop's condition ends the
+            // run before another level expands, and the crossing
+            // declines it.
+            Ok(arrived) => arrived,
+            Err(TableCeiling) => return Ok(Closed::Ceiling),
         };
-        let mut row = Row::new();
-        for (name, state) in &predicate.vars {
-            let node = if *state == to {
-                arrival
-            } else if *state == from.1 {
-                from.0
-            } else {
-                last_bound(parents, from, *state)
+        // Accept on arrival, BEFORE the dedup filter decides
+        // expansion: a node first seen earlier is still an
+        // endpoint at this hop count — and in a
+        // rule-admitted run, only when the rule can prove a
+        // trail (ADR-0478 §3: the representative-chain proof
+        // settles most arrivals without a search, first or
+        // re-; the bounded search settles the rest). A
+        // walk-native run admits every in-bounds arrival
+        // outright — its native semantics — and so does a
+        // pair-witness run (REL8-2951) except its one
+        // identity exception: the seed's own re-arrival over
+        // an undirected hop, which the rule proves — the
+        // out-and-back reuses its rel, so marking it outright
+        // would answer true where no closed trail exists.
+        if t.accepts && !arrived.endpoint {
+            let endpoint = Endpoint {
+                node: v,
+                state: t.to,
+                hops: self.hops,
+                arrival: Arrival::Rel {
+                    pred: (u, s),
+                    rel: rid,
+                },
             };
-            let node = self
-                .ctx
-                .graph
-                .node(node)
-                .expect("a walked node is live under the view that walked it");
-            row.insert(name.clone(), Value::from_node(node));
+            if self.in_bounds {
+                let admitted = if self.admission == Admission::Rule
+                    || (self.self_arrivals_proven && v == self.seed)
+                {
+                    // The rule's admission answer: a
+                    // disproof is the one rejection, and a
+                    // budget cut neither admits nor rejects
+                    // — the cut surfaces through the rule's
+                    // exhaustion flag, which declines the
+                    // run's outcome (ADR-0516), so no
+                    // answer escapes on an unproven arrival.
+                    self.rule.admits(&self.tables.parents(), (u, s), v)?
+                } else {
+                    true
+                };
+                if admitted {
+                    self.tables.mark_endpoint(v);
+                    self.endpoints.push(endpoint);
+                }
+            } else if !self.tables.candidate_marked(v) {
+                // Below `min` — the loop's break pins
+                // `hops <= max_level`, so out of bounds can
+                // only be under the floor. A candidate under
+                // either pool: the observed arrival is out
+                // of bounds, but an in-bounds path to this
+                // node may exist unobserved (the dedup
+                // filter expanded its departure pair only
+                // at an earlier level).
+                self.tables.mark_candidate(v);
+                self.candidates.push(endpoint);
+            }
         }
-        // The pattern engines' per-trial WHERE reads the one predicate
-        // policy (ADR-0458 §7): a runtime list/path converts (live: a QPP
-        // leg `WHERE r.ls` accepts a non-empty list), a non-boolean is the
-        // typed rejection live raises (22N01).
-        predicate_value_holds(&eval(
-            self.ctx.graph,
-            &row,
-            &predicate.expr,
-            self.ctx.params,
-        )?)
-    }
-}
-
-/// The variable's last binding on the first-arrival chain: walk back
-/// from `from` to the most recent cell at `state`. The compile proved
-/// every referenced position lies between the round's start and the
-/// guard's departure state, so the walk finds the binding within the
-/// round, never past its boundary — the expects below are that proof's
-/// invariant, not a handled failure (there is no form of it: the
-/// predicate would not have compiled).
-fn last_bound(parents: &Parents<'_>, from: (NodeId, u32), state: u32) -> NodeId {
-    let (mut node, mut at) = from;
-    for _ in 0..STATE_CEILING {
-        let parent = parents
-            .parent_of(node, at)
-            .expect("the compile proved the referenced position lies on the chain");
-        if parent.state == state {
-            return parent.node;
+        // Expansion only for the newly-marked pair: its
+        // epsilon closure joins the same level.
+        if arrived.new {
+            return close_epsilons(v, t.to, &self.guards, self.tables, &self.nfa.eps_from);
         }
-        node = parent.node;
-        at = parent.state;
+        Ok(Closed::Done)
     }
-    unreachable!("the first-arrival chain is shorter than the state ceiling")
 }

@@ -95,3 +95,11 @@ a single row.
 - No new executor fast-path rung is introduced: `ms_bfs` operates strictly
   inside the existing `FrontierNfa` rung and declines transparently to per-seed
   `frontier::run` outside its flat 1-state `min_hops <= 1` envelope.
+
+## Later references
+
+[ADR-0809](./0809-exists-verdicts-are-pair-level.md): the `Exists` consumer's admission widened to
+pair-level conjuncts, so the batched arm this decision wires no longer
+serves every subquery that compiles — a sub-body carrying a pair-level
+conjunct declines the batch here and keeps the per-row evaluation, whose
+arrival check consults the conjunct per (seed, endpoint) pair.

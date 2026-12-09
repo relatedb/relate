@@ -89,12 +89,7 @@ impl PathPattern {
     /// (the frontier compile, the shortest-path static common-end rule)
     /// consults; `None` for any other element sequence.
     pub fn boundary_nodes(&self) -> Option<(&NodePattern, &NodePattern)> {
-        match (self.elements.first(), self.elements.last()) {
-            (Some(PatternElement::Node(start)), Some(PatternElement::Node(end))) => {
-                Some((start, end))
-            }
-            _ => None,
-        }
+        elements_boundary_nodes(&self.elements)
     }
 
     /// Every relationship variable the pattern binds, in element order,
@@ -327,6 +322,26 @@ impl QuantifiedPathPattern {
             return None;
         }
         Some(rel)
+    }
+
+    /// The group's boundary node patterns: its first and last elements,
+    /// when both are nodes — the seed and the target sides of the walk a
+    /// sole quantified group's repetitions trace, the `Exists`
+    /// consumer's boundary for that shape (REL8-2951). The same endpoint
+    /// read as [`PathPattern::boundary_nodes`], one level in; `None` for
+    /// any other element sequence.
+    pub fn boundary_nodes(&self) -> Option<(&NodePattern, &NodePattern)> {
+        elements_boundary_nodes(&self.elements)
+    }
+}
+
+/// The endpoint read both boundary consumers share — a chain's first
+/// and last elements, when both are nodes — one implementation of the
+/// boundary rule, two named entry points.
+fn elements_boundary_nodes(elements: &[PatternElement]) -> Option<(&NodePattern, &NodePattern)> {
+    match (elements.first(), elements.last()) {
+        (Some(PatternElement::Node(start)), Some(PatternElement::Node(end))) => Some((start, end)),
+        _ => None,
     }
 }
 

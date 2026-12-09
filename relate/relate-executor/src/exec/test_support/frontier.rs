@@ -20,7 +20,7 @@ use super::super::frontier::frontier_match::{
     compile_frontier, decode_consumer, Consumer, FrontierContract,
 };
 use super::super::frontier::frontier_tables::fresh_tables;
-use super::super::frontier::nfa::{compile, FrontierNfa, Pool};
+use super::super::frontier::nfa::{compile, Admission, FrontierNfa};
 use super::super::frontier::rearival::RuleBuffers;
 use super::super::graph_stats::GraphStats;
 use super::super::pushdown::flatten_and_owned;
@@ -136,23 +136,23 @@ pub(crate) fn endpoint_nodes(run: &FrontierRun) -> Vec<NodeId> {
 }
 
 /// Compile `cypher`'s first `MATCH` pattern against `graph`'s store on
-/// the auto rung and run the frontier from `seed` over a read view, in
-/// `pool`, under the standard budget with fresh tables and a served run —
-/// the frontier suites' one run-harness spelling (the runner suite's
-/// pins, the re-arrival suite's endpoint comparisons, and its
-/// direct-rule pins' served runs): an authored panic on either failure,
-/// the decline named. The low-level budget, recycling, and
+/// the auto rung and run the frontier from `seed` over a read view,
+/// under `admission`, the standard budget with fresh tables and a
+/// served run — the frontier suites' one run-harness spelling (the
+/// runner suite's pins, the re-arrival suite's endpoint comparisons,
+/// and its direct-rule pins' served runs): an authored panic on either
+/// failure, the decline named. The low-level budget, recycling, and
 /// overlay-visibility pins drive `kernels::frontier::run` directly
 /// instead — this is the happy-path spelling, never the only one.
 pub(crate) fn served_frontier_run(
     cypher: &str,
     graph: &Graph,
     seed: NodeId,
-    pool: Pool,
+    admission: Admission,
 ) -> FrontierRun {
     let nfa = compile(graph, &patterns(cypher)[0], PatternEngine::Auto)
         .unwrap_or_else(|| panic!("{cypher} should compile"));
-    served_nfa_run(&nfa, graph, seed, pool)
+    served_nfa_run(&nfa, graph, seed, admission)
 }
 
 /// [`served_frontier_run`]'s run half over an already-compiled `nfa` —
@@ -162,7 +162,7 @@ pub(crate) fn served_nfa_run(
     nfa: &FrontierNfa,
     graph: &Graph,
     seed: NodeId,
-    pool: Pool,
+    admission: Admission,
 ) -> FrontierRun {
     let view = ExecGraph::read(graph);
     run(
@@ -170,7 +170,7 @@ pub(crate) fn served_nfa_run(
         seed,
         nfa,
         WalkBudget::standard(),
-        pool,
+        admission,
         &mut fresh_tables(nfa),
         &mut RuleBuffers::new(),
     )
@@ -331,11 +331,13 @@ pub(crate) fn frontier_decline_of(
     reason
 }
 
-/// Drain the frontier family's thread-local test facts — the kernel
-/// engagement tick and the run counters — so the next statement's
-/// assertions read only their own. The one spelling of the reset every
-/// frontier suite performs before (and after) a run it measures.
+/// Drain the frontier family's thread-local test facts — the kernel and
+/// MS-BFS engagement ticks and the run counters — so the next
+/// statement's assertions read only their own. The one spelling of the
+/// reset every frontier suite performs before (and after) a run it
+/// measures.
 pub(crate) fn reset_frontier_facts() {
     let _ = super::super::kernels::take_kernel_engagements();
     let _ = super::super::take_frontier_counters();
+    let _ = super::super::frontier::ms_bfs::take_ms_bfs_engagements();
 }

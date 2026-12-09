@@ -12,7 +12,10 @@
 //! `store` (WAL segment readers, the frame encoder, the crash-seeded
 //! store fixtures, the test-store open policy), `checkpoint` (the
 //! ADR-0120 format-marker assertion), `env_seam` (the reentrant lock
-//! every env pin and test store open runs under), `show_variants` (the
+//! every env pin and test store open runs under), `exists_matrix`
+//! (REL8-2951's committed exists-matrix stores, seeded through Cypher
+//! from the one edge-list definition the unit fixtures render too),
+//! `show_variants` (the
 //! CIP-275 display-variant fixtures), `fulltext` (the fulltext family's
 //! scaffolding), `companion` (the vector companion's test switch), `plan`
 //! (the plan-tree probes and wire-arg readers), `vault` (the
@@ -30,6 +33,7 @@ pub mod ce_errors;
 pub mod checkpoint;
 pub mod companion;
 pub mod env_seam;
+pub mod exists_matrix;
 pub mod fixtures;
 pub mod fulltext;
 pub mod namespace;
