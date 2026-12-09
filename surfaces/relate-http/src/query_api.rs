@@ -164,8 +164,7 @@ fn route(
         // dialect resolved by the arm's one guard.
         [] => {
             let dialect = post_dialect(request)?;
-            let body: StatementRequest =
-                serde_json::from_slice(&request.body).map_err(invalid_request_body)?;
+            let body = parse_statement_body(&request.body)?;
             // `{databaseName}` selects one of the ADR-0116 fixed
             // namespaces; an unknown name fails with the engine's 42N00
             // DatabaseNotFound.
@@ -247,6 +246,13 @@ fn route(
         }
         _ => Err(not_found()),
     }
+}
+
+/// The auto-commit statement body: the ADR-0860 integer check on the text,
+/// then the strict parse — the sibling of `tx::parse_tx_body`.
+fn parse_statement_body(body: &[u8]) -> Result<StatementRequest, Reply> {
+    relate_model::serde_value::check_integer_tokens(body).map_err(bad_request)?;
+    serde_json::from_slice(body).map_err(invalid_request_body)
 }
 
 /// Resolve the owner from the verified credential and the host-declared

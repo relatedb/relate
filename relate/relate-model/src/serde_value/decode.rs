@@ -310,7 +310,7 @@ pub(super) fn number_token(val: &JsonValue, path: &str) -> Result<NumberToken, E
             if let Some(i) = n.as_i64() {
                 Ok(NumberToken::Int(i))
             } else if n.is_u64() {
-                Err(invalid(path, "integer exceeds i64 range"))
+                Err(invalid(path, super::INTEGER_OUT_OF_RANGE))
             } else {
                 Ok(NumberToken::Float(number(val, path)?))
             }

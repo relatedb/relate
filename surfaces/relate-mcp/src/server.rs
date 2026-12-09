@@ -269,9 +269,17 @@ impl McpServer {
                 );
             }
         };
-        let outcome = match &request.params {
-            Some(params) => self.dispatch(&request.method, params),
-            None => self.dispatch(&request.method, &Value::Null),
+        // ADR-0860: the integer check needs the text, so it runs on the raw
+        // body once the envelope decoded, and answers under the request's id.
+        let outcome = match relate_model::serde_value::check_integer_tokens(body.as_bytes()) {
+            Err(message) => Err(RpcError {
+                code: relate_wire::mcp::INVALID_PARAMS,
+                message: message.to_string(),
+            }),
+            Ok(()) => self.dispatch(
+                &request.method,
+                request.params.as_ref().unwrap_or(&Value::Null),
+            ),
         };
         // The notification rule frames the whole response: no id, no answer.
         request.id.map(|id| match outcome {
@@ -427,6 +435,25 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("resources/list"));
+    }
+
+    #[test]
+    fn an_integer_outside_i64_is_refused_with_invalid_params() {
+        let server = memory_server();
+        let response = server
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"parameters":{"n":18446744073709551616}}}}"#,
+            )
+            .unwrap();
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            value["error"]["code"],
+            json!(relate_wire::mcp::INVALID_PARAMS)
+        );
+        assert!(value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("integer exceeds i64 range"));
     }
 
     #[test]

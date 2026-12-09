@@ -731,3 +731,22 @@ fn a_tx_run_replies_expires_that_advances_with_activity_on_the_wire() {
     let (status, _) = exchange(port, close.as_bytes());
     assert_eq!(status, 202);
 }
+
+#[test]
+fn a_parameter_integer_outside_i64_is_a_400_and_a_float_spelling_binds() {
+    // ADR-0860: never a silent lossy FLOAT; `1e20` stays a FLOAT.
+    let port = start(
+        Database::open(":memory:").unwrap(),
+        HttpConfig::new(AuthConfig::None),
+    );
+    let body = r#"{"statement":"RETURN $x AS x","parameters":{"x":18446744073709551616}}"#;
+    let (status, reply) = exchange_json(port, post_db("neo4j", body, None));
+    assert_eq!(status, 400, "{reply}");
+    assert!(reply["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("integer exceeds i64 range"));
+    let body = r#"{"statement":"RETURN $x AS x","parameters":{"x":1e20}}"#;
+    let (status, reply) = exchange_json(port, post_db("neo4j", body, None));
+    assert_eq!(status, 200, "{reply}");
+}

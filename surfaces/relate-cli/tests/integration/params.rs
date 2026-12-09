@@ -103,7 +103,7 @@ fn test_param_invalid_json_and_unrepresentable_values_are_usage_errors() {
         ("p=1e400", "invalid parameter JSON"),
         (
             r#"p={"nested":[18446744073709551615]}"#,
-            "parameter p: $.nested[0]: integer exceeds i64 range",
+            "parameter p: $: integer exceeds i64 range",
         ),
         ("p=18446744073709551615", "integer exceeds i64 range"),
     ] {
@@ -161,52 +161,39 @@ fn test_unbound_param_fails_with_parameter_missing() {
 }
 
 #[test]
-fn test_param_overflow_not_int_zero() {
-    // Regression for audit finding 1: a 20-digit integer param
-    // (99999999999999999999 = 1e20) overflows u64/i64, so serde_json stores it
-    // as an f64 and as_i64()/as_u64() both return None. The Number branch must
-    // then bind a Float -- it MUST NOT silently coerce to Int(0).
-    //
-    // JSON wire mode: serde_json renders the Float 1e20 as `1e+20`. Parse the
-    // output and compare numerically to prove the bound value is 1e20, not Int(0).
-    let (status, stdout, stderr) = run_cli(Opts::new(&[
-        "--param",
-        "x=99999999999999999999",
-        "-json",
-        "RETURN $x AS v",
-    ]));
-    assert!(
-        status.success(),
-        "overflow param must bind (as Float), failed: {stderr}"
-    );
-    assert!(
-        stdout.contains("1e+20"),
-        "expected the f64 rendering of 1e20 in JSON wire output, got: {stdout}"
-    );
-    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
-        .unwrap_or_else(|e| panic!("invalid JSON ({e}): {stdout}"));
-    let arr = parsed["data"].as_array().expect("expected the data array");
-    assert_eq!(
-        arr[0]["v"],
-        serde_json::json!(1e20),
-        "bound value must be the 1e20 Float, not Int(0): {stdout}"
-    );
+fn test_param_integer_outside_i64_is_an_error() {
+    // ADR-0860: an integer token outside i64 never binds as a lossy FLOAT,
+    // whatever its magnitude; fraction/exponent spellings stay FLOAT.
+    for token in [
+        "9223372036854775808",
+        "18446744073709551616",
+        "99999999999999999999",
+        "-9223372036854775809",
+    ] {
+        let arg = format!("x={token}");
+        let (status, _stdout, stderr) =
+            run_cli(Opts::new(&["--param", &arg, "-json", "RETURN $x AS v"]));
+        assert!(!status.success(), "{token} must be refused");
+        assert!(
+            stderr.contains("integer exceeds i64 range"),
+            "{token}: unexpected error: {stderr}"
+        );
+    }
+    let (status, stdout, stderr) =
+        run_cli(Opts::new(&["--param", "x=1e20", "-json", "RETURN $x AS v"]));
+    assert!(status.success(), "1e20 stays a FLOAT: {stderr}");
+    assert!(stdout.contains("1e+20"), "got: {stdout}");
+}
 
-    // Table mode renders the same Float with its full digit run
-    // (100000000000000000000.0); the digit run is the f64 rendering of 1e20.
+#[test]
+fn test_param_bare_string_with_a_long_digit_run_stays_a_string() {
+    // The text check runs only on a value that parses as JSON (ADR-0860):
+    // a bare string that merely carries a long digit run is not a number.
     let (status, stdout, stderr) = run_cli(Opts::new(&[
-        "--mode",
-        "table",
         "--param",
-        "x=99999999999999999999",
+        "x=abc18446744073709551616",
         "RETURN $x AS v",
     ]));
-    assert!(
-        status.success(),
-        "table-mode overflow param failed: {stderr}"
-    );
-    assert!(
-        stdout.contains("100000000000000000000"),
-        "expected the 1e20 digit run in table output, got: {stdout}"
-    );
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("abc18446744073709551616"), "{stdout}");
 }

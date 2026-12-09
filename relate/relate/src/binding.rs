@@ -90,8 +90,14 @@ pub fn query_stats_to_wire(stats: &QueryStats) -> relate_model::wire::WireStatsS
 /// assert_eq!(params["n"], Value::Float(1.0));
 /// assert!(matches!(params["p"], Value::Map(_)));
 /// assert!(params_from_json("[1]").unwrap_err().contains("JSON object"));
+/// assert!(params_from_json(r#"{"n": 18446744073709551616}"#)
+///     .unwrap_err()
+///     .contains("integer exceeds i64 range"));
+/// assert!(params_from_json(r#"{"n": 1e20}"#).is_ok());
 /// ```
 pub fn params_from_json(text: &str) -> Result<BTreeMap<String, Value>, String> {
+    relate_model::serde_value::check_integer_tokens(text.as_bytes())
+        .map_err(|e| format!("invalid params JSON: {e}"))?;
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value) => params_from_value(&value),
         Err(e) => Err(format!("invalid params JSON: {e}")),

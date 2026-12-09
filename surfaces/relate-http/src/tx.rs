@@ -72,6 +72,7 @@ fn parse_tx_body(body: &[u8]) -> Result<TxRequest, Reply> {
     if body.is_empty() {
         return Ok(TxRequest::default());
     }
+    relate_model::serde_value::check_integer_tokens(body).map_err(crate::reply::bad_request)?;
     serde_json::from_slice(body).map_err(invalid_request_body)
 }
 

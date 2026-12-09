@@ -7,6 +7,7 @@
 
 mod decode;
 mod encode;
+mod integer_tokens;
 #[cfg(test)]
 mod tests;
 mod vector;
@@ -19,6 +20,7 @@ pub use decode::{
     try_json_to_cypher_value_legacy, try_json_to_cypher_value_v2, try_json_to_param_value,
     try_json_to_props, try_json_to_props_legacy, try_json_to_props_v2,
 };
+pub use integer_tokens::{check_integer_tokens, INTEGER_OUT_OF_RANGE};
 /// The FLOAT32 case of [`VectorCoordKind::is_exact`] — one owner (the
 /// kind's own predicate), plus this one spelling of the documented
 /// `relate_model::serde_value::float32_exact` path.
