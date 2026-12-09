@@ -222,7 +222,7 @@ xxhash-rust = { version = "0.8", default-features = false, features = ["xxh3"] }
 rstar = "0.13"
 # Advisory file locks: relate-storage's bundle locks and the
 # query-latency per-dataset ensure lock (single pin for both consumers).
-fs4 = "=1.1.0"
+fs4 = "=1.1.1"
 # Native uses std::time::Instant; wasm32 has no monotonic clock in std. `web-time`
 # is a drop-in that maps to `performance.now()` on wasm32 (ADR-0085).
 web-time = "1"
