@@ -33,6 +33,48 @@ pub(crate) const MAX_TOTAL_SUBST_NODES: usize = 1024;
 struct ConstBinding {
     expr: Expr,
     nodes: usize,
+    /// What a use site that is evaluated repeatedly substitutes. For a
+    /// list/map constant it is the value pre-built once as an `Arc`-backed
+    /// [`Expr::RuntimeValue`] — the literal form is rebuilt (every element
+    /// evaluated, the container collected) at each evaluation of its use
+    /// site: once per element inside a `reduce` or comprehension body, once
+    /// per row in a projection; the shared form is a pointer clone. For a
+    /// scalar, or a structured constant the planner cannot fold to a value
+    /// (a client `$param` element), it is the literal itself.
+    shared: Expr,
+}
+
+/// Which form of a constant a use site substitutes. The literal survives
+/// only where the planner consumes it — a `MATCH` pattern or `WHERE`,
+/// outside any `reduce`/comprehension body — so seek and `IN`-list folding
+/// (the reason the pass exists) still see concrete values; every other
+/// site takes the shared pre-built value.
+#[derive(Clone, Copy)]
+enum Form {
+    Literal,
+    Shared,
+}
+
+impl ConstBinding {
+    fn new(expr: Expr, nodes: usize) -> Self {
+        let shared = match expr {
+            Expr::List(_) | Expr::Map(_) => crate::literal::static_arg_value(&expr)
+                .map_or_else(|| expr.clone(), Expr::RuntimeValue),
+            _ => expr.clone(),
+        };
+        Self {
+            expr,
+            nodes,
+            shared,
+        }
+    }
+
+    fn form(&self, form: Form) -> &Expr {
+        match form {
+            Form::Literal => &self.expr,
+            Form::Shared => &self.shared,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -42,13 +84,13 @@ struct SubstState {
 }
 
 impl SubstState {
-    fn record(&mut self, name: &SmallName, binding: &ConstBinding) -> Option<Expr> {
+    fn record(&mut self, name: &SmallName, binding: &ConstBinding, form: Form) -> Option<Expr> {
         self.total_nodes = self.total_nodes.saturating_add(binding.nodes);
         if self.total_nodes > MAX_TOTAL_SUBST_NODES {
             return None;
         }
         self.substituted.insert(name.clone());
-        Some(binding.expr.clone())
+        Some(binding.form(form).clone())
     }
 }
 
@@ -124,16 +166,10 @@ fn extract_leading_const_with(
     for item in items {
         let alias = item.alias.as_ref()?;
         let nodes = const_expr_size(&item.expr)?;
-        if item
-            .expr
-            .any(&mut |expr| matches!(expr, Expr::Parameter(_)))
-        {
+        if mentions_parameter(&item.expr) {
             param_bindings.insert(alias.clone());
         }
-        let binding = ConstBinding {
-            expr: item.expr.clone(),
-            nodes,
-        };
+        let binding = ConstBinding::new(item.expr.clone(), nodes);
         if bindings.insert(alias.clone(), binding).is_some() {
             return None;
         }
@@ -141,12 +177,25 @@ fn extract_leading_const_with(
     Some((bindings, param_bindings))
 }
 
+/// Whether `expr` reads a parameter anywhere — the one spelling of the
+/// question both the extraction (a `$param` binding must be substituted or
+/// the `WITH` kept) and the structured-constant guard ask.
+fn mentions_parameter(expr: &Expr) -> bool {
+    expr.any(&mut |e| matches!(e, Expr::Parameter(_)))
+}
+
 /// AST node count of a pure row-invariant constant, or `None` if `expr` is
 /// not a pure constant or exceeds [`MAX_CONST_EXPR_NODES`].
 ///
 /// Pure constants are [`Expr::is_seek_const`] literals/parameters, signed
 /// numeric literals (`+1`, `-1`, `-3.5`), and list/map literals recursively
-/// composed solely of pure constants.
+/// composed solely of pure constants — and, for those structured literals,
+/// containing no parameter at all. A parameter inside a structured literal
+/// is a plan-cache placeholder (ADR-0503) or a client value, bound afresh on
+/// every execution of a cached plan: the shared pre-built form
+/// ([`ConstBinding::shared`]) would freeze the planning statement's values
+/// into the plan, so such a binding is not a constant here and the `WITH`
+/// stays (its value is then read as an `Arc`-shared variable).
 fn const_expr_size(expr: &Expr) -> Option<usize> {
     if expr.is_seek_const() {
         return Some(1);
@@ -156,6 +205,7 @@ fn const_expr_size(expr: &Expr) -> Option<usize> {
             op: UnaryOp::Plus | UnaryOp::Minus,
             expr: inner,
         } if matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_)) => Some(2),
+        Expr::List(_) | Expr::Map(_) if mentions_parameter(expr) => None,
         Expr::List(items) => sum_const_sizes(items.iter()),
         Expr::Map(entries) => sum_const_sizes(entries.iter().map(|(_, value)| value)),
         _ => None,
@@ -178,6 +228,7 @@ fn sum_const_sizes<'a>(items: impl Iterator<Item = &'a Expr>) -> Option<usize> {
 
 struct ConstRewriter<'a> {
     active: &'a HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &'a mut SubstState,
 }
 
@@ -187,7 +238,7 @@ impl ClauseRewriter for ConstRewriter<'_> {
     }
 
     fn rewrite_expr(&mut self, expr: &mut Expr) -> bool {
-        subst_expr_in_place(expr, self.active, self.state)
+        subst_expr_in_place(expr, self.active, self.form, self.state)
     }
 }
 
@@ -223,7 +274,7 @@ fn rewrite_clause(
                 || where_clause
                     .as_ref()
                     .is_some_and(|expr| expr_mentions_active(expr, active))
-                || !subst_projection(items, group_by, active, state)
+                || !subst_projection(items, group_by, active, Form::Shared, state)
             {
                 return false;
             }
@@ -245,9 +296,9 @@ fn rewrite_clause(
                 .enumerate()
                 .map(|(index, item)| item.output_name(index))
                 .collect();
-            if !subst_projection(items, group_by, active, state)
-                || !subst_opt_expr(skip, active, state)
-                || !subst_opt_expr(limit, active, state)
+            if !subst_projection(items, group_by, active, Form::Shared, state)
+                || !subst_opt_expr(skip, active, Form::Shared, state)
+                || !subst_opt_expr(limit, active, Form::Shared, state)
             {
                 return false;
             }
@@ -259,18 +310,29 @@ fn rewrite_clause(
                     .filter(|(name, _)| !name.with_str(|text| return_names.contains(text)))
                     .map(|(name, binding)| (name.clone(), binding.clone()))
                     .collect();
-                if !order
-                    .iter_mut()
-                    .all(|item| subst_expr_in_place(&mut item.expr, &order_active, state))
-                {
+                if !order.iter_mut().all(|item| {
+                    subst_expr_in_place(&mut item.expr, &order_active, Form::Shared, state)
+                }) {
                     return false;
                 }
             }
             active.clear();
             true
         }
+        // Only a `MATCH` keeps the literal form: its patterns and `WHERE`
+        // feed the planner's seek and `IN`-list folding. Every other clause
+        // evaluates its expressions per row, so it takes the shared value.
         other => {
-            let mut rewriter = ConstRewriter { active, state };
+            let form = if matches!(other, Clause::Match { .. }) {
+                Form::Literal
+            } else {
+                Form::Shared
+            };
+            let mut rewriter = ConstRewriter {
+                active,
+                form,
+                state,
+            };
             rewrite_exprs::rewrite_non_projection_clause(other, &mut rewriter)
         }
     }
@@ -284,6 +346,7 @@ fn subst_projection(
     items: &mut [Projection],
     group_by: &mut Option<Vec<Expr>>,
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> bool {
     if items.iter().any(|item| matches!(item.expr, Expr::Star))
@@ -295,18 +358,19 @@ fn subst_projection(
     }
     items
         .iter_mut()
-        .all(|item| subst_expr_in_place(&mut item.expr, active, state))
+        .all(|item| subst_expr_in_place(&mut item.expr, active, form, state))
         && group_by
             .as_deref_mut()
-            .is_none_or(|keys| subst_expr_slice(keys, active, state))
+            .is_none_or(|keys| subst_expr_slice(keys, active, form, state))
 }
 
 fn subst_expr_in_place(
     expr: &mut Expr,
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> bool {
-    let Some(next) = subst_expr(expr, active, state) else {
+    let Some(next) = subst_expr(expr, active, form, state) else {
         return false;
     };
     *expr = next;
@@ -316,17 +380,19 @@ fn subst_expr_in_place(
 fn subst_opt_expr(
     expr: &mut Option<Expr>,
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> bool {
-    rewrite_exprs::rewrite_opt_expr(expr, &mut |e| subst_expr_in_place(e, active, state))
+    rewrite_exprs::rewrite_opt_expr(expr, &mut |e| subst_expr_in_place(e, active, form, state))
 }
 
 fn subst_expr_slice(
     exprs: &mut [Expr],
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> bool {
-    rewrite_exprs::rewrite_expr_slice(exprs, &mut |e| subst_expr_in_place(e, active, state))
+    rewrite_exprs::rewrite_expr_slice(exprs, &mut |e| subst_expr_in_place(e, active, form, state))
 }
 
 /// Whether `pattern` declares any node, relationship, path, or subpath
@@ -340,6 +406,7 @@ fn pattern_binds_any(pattern: &PathPattern, active: &HashMap<SmallName, ConstBin
 fn subst_path_clone(
     path: &PathPattern,
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> Option<PathPattern> {
     if pattern_binds_any(path, active) {
@@ -347,7 +414,7 @@ fn subst_path_clone(
     }
     let mut cloned = path.clone();
     rewrite_exprs::rewrite_pattern_exprs(&mut cloned, &mut |e| {
-        subst_expr_in_place(e, active, state)
+        subst_expr_in_place(e, active, form, state)
     })
     .then_some(cloned)
 }
@@ -358,6 +425,7 @@ fn subst_path_clone(
 fn subst_expr(
     expr: &Expr,
     active: &HashMap<SmallName, ConstBinding>,
+    form: Form,
     state: &mut SubstState,
 ) -> Option<Expr> {
     if active.is_empty() {
@@ -365,24 +433,24 @@ fn subst_expr(
     }
     match expr {
         Expr::Variable(name) => match active.get(name) {
-            Some(binding) => state.record(name, binding),
+            Some(binding) => state.record(name, binding, form),
             None => Some(expr.clone()),
         },
         Expr::MapProjection { expr, items } => {
-            let expr = Box::new(subst_expr(expr, active, state)?);
+            let expr = Box::new(subst_expr(expr, active, form, state)?);
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 match item {
                     MapProjectionItem::KeyValue { key, value } => {
                         out.push(MapProjectionItem::KeyValue {
                             key: key.clone(),
-                            value: subst_expr(value, active, state)?,
+                            value: subst_expr(value, active, form, state)?,
                         });
                     }
                     MapProjectionItem::Variable { name } => match active.get(name) {
                         Some(binding) => out.push(MapProjectionItem::KeyValue {
                             key: name.clone(),
-                            value: state.record(name, binding)?,
+                            value: state.record(name, binding, form)?,
                         }),
                         None => out.push(MapProjectionItem::Variable { name: name.clone() }),
                     },
@@ -394,11 +462,11 @@ fn subst_expr(
             Some(Expr::MapProjection { expr, items: out })
         }
         Expr::PatternPred { path } => Some(Expr::PatternPred {
-            path: subst_path_clone(path, active, state)?,
+            path: subst_path_clone(path, active, form, state)?,
         }),
         Expr::ShortestPath { all, path } => Some(Expr::ShortestPath {
             all: *all,
-            path: subst_path_clone(path, active, state)?,
+            path: subst_path_clone(path, active, form, state)?,
         }),
         Expr::ExistsSubquery { query }
         | Expr::CountSubquery { query }
@@ -415,10 +483,12 @@ fn subst_expr(
             );
             relate_ir::try_map_scope_children(other, &mut |child, scope| {
                 match scope {
-                    ChildScope::Enclosing => subst_expr(child, active, state),
+                    ChildScope::Enclosing => subst_expr(child, active, form, state),
                     ChildScope::Element(bound) => {
+                        // A lambda body runs once per element: structured
+                        // constants enter it as their shared value.
                         let inner = without_bindings(active, &bound);
-                        subst_expr(child, &inner, state)
+                        subst_expr(child, &inner, Form::Shared, state)
                     }
                 }
                 .ok_or(())

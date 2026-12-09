@@ -423,3 +423,92 @@ fn oversized_list_literal_declines_cleanly() {
         format!("WITH [{elems}] AS big MATCH (n:User) WHERE n.id IN big RETURN count(*) AS c");
     assert_leading_with_kept(&[&cypher]);
 }
+
+/// A structured constant keeps its literal form only where the planner reads
+/// it (a `MATCH` `WHERE`); in a repeatedly evaluated position it substitutes
+/// as one shared pre-built value, never a literal rebuilt per evaluation.
+#[test]
+fn structured_constant_is_shared_outside_match_and_inside_lambda_bodies() {
+    let has = |expr: &Expr, pred: fn(&Expr) -> bool| expr.any(&mut |e| pred(e));
+
+    // reduce body: the map is a shared value, not a literal.
+    let plan = assert_leading_with_elided(
+        "WITH {k0: 0, k1: 1, k2: 2} AS m \
+         RETURN reduce(t = 0, x IN range(1, 10) | t + m.k1) AS s",
+    );
+    let Clause::Return { items, .. } = &plan.parts[0].clauses[0] else {
+        panic!("expected RETURN at index 0");
+    };
+    assert!(has(&items[0].expr, |e| matches!(e, Expr::RuntimeValue(_))));
+    assert!(!has(&items[0].expr, |e| matches!(e, Expr::Map(_))));
+
+    // per-row projection: shared too.
+    let plan = assert_leading_with_elided(
+        "WITH [1, 2, 3] AS ids MATCH (n:User) RETURN n.id IN ids AS hit",
+    );
+    let Clause::Return { items, .. } = &plan.parts[0].clauses[1] else {
+        panic!("expected RETURN at index 1");
+    };
+    assert!(has(&items[0].expr, |e| matches!(e, Expr::RuntimeValue(_))));
+    assert!(!has(&items[0].expr, |e| matches!(e, Expr::List(_))));
+
+    // MATCH WHERE: the literal list survives for seek / IN folding.
+    let plan = assert_leading_with_elided(
+        "WITH [1, 2, 3] AS ids MATCH (n:User) WHERE n.id IN ids RETURN n.id",
+    );
+    let Clause::Match { where_clause, .. } = &plan.parts[0].clauses[0] else {
+        panic!("expected MATCH at index 0");
+    };
+    let Some(Expr::Binary { right, .. }) = where_clause else {
+        panic!("expected IN predicate, got {where_clause:?}");
+    };
+    assert_eq!(
+        right.as_ref(),
+        &Expr::List(vec![Expr::Int(1), Expr::Int(2), Expr::Int(3)])
+    );
+}
+
+/// Plan-shape perturbation (the pokec q34 id-list shape): a list bound by a
+/// leading `WITH` and read in a `MATCH` `WHERE` lands on the same strategy
+/// as the inline list literal, with the literal list in the predicate — the
+/// shared-value form never reaches the planner's seek/`IN` folding.
+#[test]
+fn list_where_via_leading_with_plans_like_the_inline_list() {
+    let via_with = assert_leading_with_elided(
+        "WITH [5867, 1891, 5935, 189] AS ids \
+         MATCH (a:User), (b:User) \
+         WHERE a.ID IN ids AND b.ID IN ids AND a.ID < b.ID RETURN count(*) AS c",
+    );
+    let inline = plan_of(
+        "MATCH (a:User), (b:User) \
+         WHERE a.ID IN [5867, 1891, 5935, 189] AND b.ID IN [5867, 1891, 5935, 189] \
+         AND a.ID < b.ID RETURN count(*) AS c",
+    );
+    assert_eq!(via_with.match_strategy(0, 0), inline.match_strategy(0, 0));
+
+    let Clause::Match { where_clause, .. } = &via_with.parts[0].clauses[0] else {
+        panic!("expected MATCH at index 0");
+    };
+    let where_clause = where_clause.as_ref().expect("WHERE kept");
+    assert!(
+        where_clause.any(&mut |e| matches!(e, Expr::List(_))),
+        "the WHERE keeps the literal list: {where_clause:?}"
+    );
+    assert!(
+        !where_clause.any(&mut |e| matches!(e, Expr::RuntimeValue(_))),
+        "no shared value in a MATCH WHERE: {where_clause:?}"
+    );
+}
+
+/// A structured constant holding a parameter — a plan-cache placeholder or a
+/// client value, re-bound on every execution of a cached plan — is not
+/// pre-built into a shared value (it would freeze the planning statement's
+/// values): the `WITH` stays and the map is read as a variable.
+#[test]
+fn structured_constant_with_a_parameter_keeps_its_with() {
+    assert_leading_with_kept(&[
+        "WITH {k: $p} AS m RETURN reduce(t = 0, x IN range(1, 10) | t + m.k) AS s",
+        "WITH [$p, 2] AS l MATCH (n:User) WHERE n.id IN l RETURN n.id",
+        "WITH {a: {b: [1, $p]}} AS m RETURN m.a AS a",
+    ]);
+}
