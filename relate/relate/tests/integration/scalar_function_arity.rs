@@ -135,9 +135,10 @@ fn calls_above_their_rows_contract_are_arity_errors() {
     }
 }
 
-/// The four shared-contract rows the reference server answers with its
+/// The shared-contract rows the reference server answers with its
 /// direction-split sentence family (live 2026.10.2, probed 2026-12-05):
-/// `tail`, `size`, `char_length` and `nullIf` — too few is `Insufficient
+/// `tail`, `size`, `char_length`, `nullIf` and the `string.*` library
+/// functions (`indexOf`, `join`, `regexReplace`) — too few is `Insufficient
 /// parameters for function '<canonical name>'`, too many `Too many
 /// parameters for …`, the canonical spelling however the user spelled
 /// the name (`character_length` for both alias spellings, `nullIf`'s
@@ -182,12 +183,54 @@ fn the_shared_contract_rows_answer_the_reference_directed_sentences() {
             "RETURN nullif(1, 2, 3)",
             "Too many parameters for function 'nullIf'",
         ),
+        (
+            "RETURN string.indexOf('hello', 'l', 3) AS r",
+            "Too many parameters for function 'string.indexOf'",
+        ),
+        (
+            "RETURN string.indexOf('hello') AS r",
+            "Insufficient parameters for function 'string.indexOf'",
+        ),
+        (
+            "RETURN STRING.INDEXOF('hello', 'l', 3) AS r",
+            "Too many parameters for function 'string.indexOf'",
+        ),
+        (
+            "RETURN string.regexReplace('aaa', 'a', 'b', 1) AS r",
+            "Too many parameters for function 'string.regexReplace'",
+        ),
+        (
+            "RETURN string.regexReplace('aaa', 'a') AS r",
+            "Insufficient parameters for function 'string.regexReplace'",
+        ),
+        (
+            "RETURN string.join(['a', 'b'], ',', 1) AS r",
+            "Too many parameters for function 'string.join'",
+        ),
+        (
+            "RETURN string.join(['a', 'b']) AS r",
+            "Insufficient parameters for function 'string.join'",
+        ),
     ] {
         let text = common::rows::err_text(conn.execute(query));
         assert!(
             text.contains("InvalidNumberOfArguments") && text.contains(sentence),
             "{query}: {text}"
         );
+    }
+}
+
+/// The `string.*` library functions accept their exact argument count
+/// only.
+#[test]
+fn string_library_functions_accept_their_exact_arity() {
+    let mut conn = common::fixtures::connection();
+    for query in [
+        "RETURN string.indexOf('hello', 'l') AS r",
+        "RETURN string.regexReplace('aaa', 'a', 'b') AS r",
+        "RETURN string.join(['a', 'b'], ',') AS r",
+    ] {
+        common::rows::run(&mut conn, query);
     }
 }
 
@@ -227,6 +270,10 @@ fn an_unevaluated_call_is_resolved_at_compile_time() {
         (
             "RETURN [x IN [] | single(x)] AS v",
             "UnknownFunction: unknown function single()",
+        ),
+        (
+            "UNWIND [] AS x RETURN string.indexOf('hello', 'l', 3) AS r",
+            "InvalidNumberOfArguments: Too many parameters for function 'string.indexOf'",
         ),
     ] {
         let text = common::rows::err_text(conn.execute(query));

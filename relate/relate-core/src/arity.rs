@@ -75,6 +75,21 @@ const KEYS_INSUFFICIENT_PARAMETERS: &str = "Insufficient parameters for function
 /// 2026.10.2: `keys(1, 2)` is `Too many parameters for function 'keys'`).
 const KEYS_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'keys'";
 
+/// The reference's direction-split sentences for the `string.*` library
+/// functions, each naming the canonical spelling however the user spelled
+/// the call (`string.indexOf` / `string.join` / `string.regexReplace`).
+const STRING_INDEXOF_INSUFFICIENT_PARAMETERS: &str =
+    "Insufficient parameters for function 'string.indexOf'";
+const STRING_INDEXOF_TOO_MANY_PARAMETERS: &str =
+    "Too many parameters for function 'string.indexOf'";
+const STRING_JOIN_INSUFFICIENT_PARAMETERS: &str =
+    "Insufficient parameters for function 'string.join'";
+const STRING_JOIN_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'string.join'";
+const STRING_REGEXREPLACE_INSUFFICIENT_PARAMETERS: &str =
+    "Insufficient parameters for function 'string.regexReplace'";
+const STRING_REGEXREPLACE_TOO_MANY_PARAMETERS: &str =
+    "Too many parameters for function 'string.regexReplace'";
+
 /// The one spelling of `vector()`'s three-argument arity requirement, shared
 /// by the front-end check and the executor's implementation.
 pub(crate) const VECTOR_REQUIRES_THREE_ARGUMENTS: &str = "vector() requires three arguments";
@@ -197,6 +212,30 @@ pub const FORMAT_ARITY: ArityContract =
 pub const KEYS_ARITY: ArityContract =
     ArityContract::exact_directed(1, KEYS_INSUFFICIENT_PARAMETERS, KEYS_TOO_MANY_PARAMETERS);
 
+/// `string.indexOf()`'s two-argument contract, with the reference's
+/// direction-split sentences.
+pub const STRING_INDEXOF_ARITY: ArityContract = ArityContract::exact_directed(
+    2,
+    STRING_INDEXOF_INSUFFICIENT_PARAMETERS,
+    STRING_INDEXOF_TOO_MANY_PARAMETERS,
+);
+
+/// `string.join()`'s two-argument contract, with the reference's
+/// direction-split sentences.
+pub const STRING_JOIN_ARITY: ArityContract = ArityContract::exact_directed(
+    2,
+    STRING_JOIN_INSUFFICIENT_PARAMETERS,
+    STRING_JOIN_TOO_MANY_PARAMETERS,
+);
+
+/// `string.regexReplace()`'s three-argument contract, with the reference's
+/// direction-split sentences.
+pub const STRING_REGEXREPLACE_ARITY: ArityContract = ArityContract::exact_directed(
+    3,
+    STRING_REGEXREPLACE_INSUFFICIENT_PARAMETERS,
+    STRING_REGEXREPLACE_TOO_MANY_PARAMETERS,
+);
+
 /// `vector()`'s three-argument contract.
 pub const VECTOR_ARITY: ArityContract = ArityContract::exact(3, VECTOR_REQUIRES_THREE_ARGUMENTS);
 
@@ -211,8 +250,15 @@ pub fn builtin_arity(name: &str) -> Option<ArityContract> {
         "format" => FORMAT_ARITY,
         "keys" => KEYS_ARITY,
         "size" => SIZE_ARITY,
+        "string.indexof" => STRING_INDEXOF_ARITY,
+        "string.join" => STRING_JOIN_ARITY,
+        "string.regexreplace" => STRING_REGEXREPLACE_ARITY,
         "tail" => TAIL_ARITY,
         "vector" => VECTOR_ARITY,
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "arity_tests.rs"]
+mod tests;

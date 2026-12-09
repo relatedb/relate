@@ -5,7 +5,8 @@
 
 use relate_core::temporal::{clock_spelling_rows, BetweenUnit, ClockKind};
 use relate_core::{
-    ArityContract, CHAR_LENGTH_ARITY, FORMAT_ARITY, KEYS_ARITY, NULLIF_ARITY, VECTOR_ARITY,
+    ArityContract, CHAR_LENGTH_ARITY, FORMAT_ARITY, KEYS_ARITY, NULLIF_ARITY, STRING_INDEXOF_ARITY,
+    STRING_JOIN_ARITY, STRING_REGEXREPLACE_ARITY, VECTOR_ARITY,
 };
 use relate_ir::Expr;
 
@@ -298,6 +299,27 @@ const ARITY_CHAR_LENGTH: Arity = shared_arity(
 /// layer owns the direction-split sentences; this row only states the
 /// count and the layer's 42I13 wording).
 const ARITY_KEYS: Arity = shared_arity(KEYS_ARITY, "requires exactly one argument", &["keys"]);
+
+/// `string.indexOf()`: exactly two, from the shared contract.
+const ARITY_STRING_INDEXOF: Arity = shared_arity(
+    STRING_INDEXOF_ARITY,
+    "requires exactly two arguments",
+    &["string.indexof"],
+);
+
+/// `string.join()`: exactly two, from the shared contract.
+const ARITY_STRING_JOIN: Arity = shared_arity(
+    STRING_JOIN_ARITY,
+    "requires exactly two arguments",
+    &["string.join"],
+);
+
+/// `string.regexReplace()`: exactly three, from the shared contract.
+const ARITY_STRING_REGEXREPLACE: Arity = shared_arity(
+    STRING_REGEXREPLACE_ARITY,
+    "requires exactly three arguments",
+    &["string.regexreplace"],
+);
 
 /// The one spelling of the row-driven arity rejection (LABS-667): it names
 /// the function, the requirement, and the count — the Neo4j 42I13 shape.
@@ -622,7 +644,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         "string.indexof",
         string::bi_string_indexof,
         false,
-        ARITY_AT_LEAST_ONE,
+        ARITY_STRING_INDEXOF,
     ),
     row(
         "string.interp",
@@ -634,13 +656,13 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         "string.join",
         string::bi_string_join,
         false,
-        ARITY_AT_LEAST_ONE,
+        ARITY_STRING_JOIN,
     ),
     row(
         "string.regexreplace",
         string::bi_string_regexreplace,
         false,
-        ARITY_AT_LEAST_ONE,
+        ARITY_STRING_REGEXREPLACE,
     ),
     row("substring", string::bi_substring, false, ARITY_AT_LEAST_ONE),
     row("tail", list::bi_tail, false, ARITY_AT_LEAST_ONE),

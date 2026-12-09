@@ -46,7 +46,8 @@ mod value;
 
 pub use arity::{
     builtin_arity, ArityContract, CHAR_LENGTH_ARITY, FORMAT_ARITY, FUNCTION_REQUIRES_ONE_ARGUMENT,
-    KEYS_ARITY, LENGTH_REQUIRES_A_PATH, NULLIF_ARITY, VECTOR_ARITY,
+    KEYS_ARITY, LENGTH_REQUIRES_A_PATH, NULLIF_ARITY, STRING_INDEXOF_ARITY, STRING_JOIN_ARITY,
+    STRING_REGEXREPLACE_ARITY, VECTOR_ARITY,
 };
 pub use auto_literal::{auto_literal, AutoLiteralGuard};
 pub use cancel::{check_cancelled, CancelToken};

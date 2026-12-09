@@ -1,0 +1,79 @@
+//! The arity registry's pin tests: one contract per shared builtin, by
+//! name — the reference's direction-split sentences for the exact rows,
+//! and `format`/`vector`'s own single sentence.
+
+use super::*;
+
+/// One arity contract per shared builtin, by name: the front-end check, the
+/// planner's table and the executor's dispatch read the same count and
+/// text — the reference's direction-split sentences (probed 2026.10.2:
+/// the canonical spelling however the user spelled the name).
+#[test]
+fn exact_arity_contracts_answer_the_directed_sentences() {
+    for (name, count, contract, canonical) in [
+        ("char_length", 1, CHAR_LENGTH_ARITY, "character_length"),
+        ("character_length", 1, CHAR_LENGTH_ARITY, "character_length"),
+        ("nullif", 2, NULLIF_ARITY, "nullIf"),
+        ("keys", 1, KEYS_ARITY, "keys"),
+        ("size", 1, SIZE_ARITY, "size"),
+        ("tail", 1, TAIL_ARITY, "tail"),
+        ("string.indexof", 2, STRING_INDEXOF_ARITY, "string.indexOf"),
+        ("string.join", 2, STRING_JOIN_ARITY, "string.join"),
+        (
+            "string.regexreplace",
+            3,
+            STRING_REGEXREPLACE_ARITY,
+            "string.regexReplace",
+        ),
+    ] {
+        assert_eq!(builtin_arity(name), Some(contract), "{name}");
+        assert_eq!((contract.min(), contract.max()), (count, count), "{name}");
+        assert_eq!(contract.violation(count), None, "{name}");
+        assert_eq!(
+            contract.violation(count - 1),
+            Some(format!("Insufficient parameters for function '{canonical}'").as_str()),
+            "{name}"
+        );
+        assert_eq!(
+            contract.violation(count + 1),
+            Some(format!("Too many parameters for function '{canonical}'").as_str()),
+            "{name}"
+        );
+    }
+}
+
+/// The range and single-sentence rows keep their own contracts: the one
+/// sentence answers every rejected count.
+#[test]
+fn range_and_single_sentence_contracts_keep_their_own_text() {
+    for (name, contract, accepted, rejected, sentence) in [
+        (
+            "format",
+            FORMAT_ARITY,
+            &[1, 2][..],
+            &[0, 3][..],
+            "format() requires one or two arguments",
+        ),
+        (
+            "vector",
+            VECTOR_ARITY,
+            &[3][..],
+            &[2, 4][..],
+            "vector() requires three arguments",
+        ),
+    ] {
+        assert_eq!(builtin_arity(name), Some(contract), "{name}");
+        for &count in accepted {
+            assert_eq!(contract.violation(count), None, "{name} {count}");
+        }
+        for &count in rejected {
+            assert_eq!(contract.violation(count), Some(sentence), "{name} {count}");
+        }
+    }
+}
+
+/// A name with no cross-layer contract resolves to none.
+#[test]
+fn a_name_without_a_shared_contract_resolves_to_none() {
+    assert_eq!(builtin_arity("lower"), None);
+}
