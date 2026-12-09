@@ -578,7 +578,7 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
 
     let mut merged_hub = req_hubs[0].clone();
     for occ in &req_hubs[1..] {
-        let Some(next) = matcher::merge_nodes(&merged_hub, occ) else {
+        let Some(next) = merged_hub.merged_with(occ) else {
             return Ok(None);
         };
         merged_hub = next;

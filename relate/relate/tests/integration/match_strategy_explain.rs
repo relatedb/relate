@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 use crate::common;
 use relate::{PlanNode, Value};
 
-/// The one spelling of the strategy prefix a plan's MATCH details
-/// carry (`strategy: <name>`) — the probes' needle, read from its one
-/// home.
-const STRATEGY_PREFIX: &str = "strategy: ";
+/// The strategy prefix, read from its one home.
+use common::plan::STRATEGY_PREFIX;
 
 /// The plan's strategy-bearing MATCH detail lines, pre-order — the
 /// readable form the assertions' failure messages dump, collected

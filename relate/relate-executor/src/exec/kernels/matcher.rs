@@ -747,49 +747,6 @@ pub(crate) fn compile_chain_in_scope<'a>(
     })
 }
 
-fn push_missing<T: PartialEq + Clone>(dst: &mut Vec<T>, src: &[T]) {
-    for item in src {
-        if !dst.contains(item) {
-            dst.push(item.clone());
-        }
-    }
-}
-
-pub(crate) fn merge_nodes(
-    n0: &relate_ir::NodePattern,
-    n1: &relate_ir::NodePattern,
-) -> Option<relate_ir::NodePattern> {
-    if n0.where_clause.is_some() || n1.where_clause.is_some() {
-        return None;
-    }
-    let properties = match (&n0.properties, &n1.properties) {
-        (None, None) => None,
-        (Some(p), None) => Some(p.clone()),
-        (None, Some(p)) => Some(p.clone()),
-        (Some(_), Some(_)) => return None,
-    };
-    let mut labels = n0.labels.clone();
-    push_missing(&mut labels, &n1.labels);
-    let mut prop_keys = n0.prop_keys.clone();
-    push_missing(&mut prop_keys, &n1.prop_keys);
-    let label_expr = match (&n0.label_expr, &n1.label_expr) {
-        (None, None) => None,
-        (Some(e), None) => Some(e.clone()),
-        (None, Some(e)) => Some(e.clone()),
-        (Some(e0), Some(e1)) if e0 == e1 => Some(e0.clone()),
-        (Some(e0), Some(e1)) => Some(relate_ir::LabelExpr::And(vec![e0.clone(), e1.clone()])),
-    };
-    Some(relate_ir::NodePattern {
-        variable: n0.variable.clone().or_else(|| n1.variable.clone()),
-        labels,
-        label_expr,
-        properties,
-        prop_keys,
-        where_clause: None,
-        force_scan: n0.force_scan || n1.force_scan,
-    })
-}
-
 /// Merge two comma-separated 1-hop patterns sharing a single join node into one
 /// 2-hop linear `PathPattern` for chain matching and degree-product folding.
 pub(crate) fn merge_two_one_hop_patterns(
@@ -818,7 +775,7 @@ pub(crate) fn merge_two_one_hop_patterns(
     }
 
     if m_10 {
-        let shared = merge_nodes(&p0.nodes[1], &p1.nodes[0])?;
+        let shared = p0.nodes[1].merged_with(&p1.nodes[0])?;
         let mut merged = p0.clone();
         merged.elements.clear();
         merged.nodes[1] = shared;
@@ -827,7 +784,7 @@ pub(crate) fn merge_two_one_hop_patterns(
         return Some(merged);
     }
     if m_11 {
-        let shared = merge_nodes(&p0.nodes[1], &p1.nodes[1])?;
+        let shared = p0.nodes[1].merged_with(&p1.nodes[1])?;
         let mut merged = p0.clone();
         merged.elements.clear();
         merged.nodes[1] = shared;
@@ -838,7 +795,7 @@ pub(crate) fn merge_two_one_hop_patterns(
         return Some(merged);
     }
     if m_00 {
-        let shared = merge_nodes(&p0.nodes[0], &p1.nodes[0])?;
+        let shared = p0.nodes[0].merged_with(&p1.nodes[0])?;
         let mut merged = relate_ir::PathPattern {
             nodes: vec![p0.nodes[1].clone(), shared, p1.nodes[1].clone()],
             rels: vec![
@@ -855,7 +812,7 @@ pub(crate) fn merge_two_one_hop_patterns(
         return Some(merged);
     }
     if m_01 {
-        let shared = merge_nodes(&p0.nodes[0], &p1.nodes[1])?;
+        let shared = p0.nodes[0].merged_with(&p1.nodes[1])?;
         let mut merged = p1.clone();
         merged.elements.clear();
         merged.nodes[1] = shared;

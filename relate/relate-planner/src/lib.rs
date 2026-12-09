@@ -37,6 +37,7 @@
 
 mod access;
 mod agg;
+mod bare_node_parts;
 mod binding;
 mod clause_kind;
 mod const_with;

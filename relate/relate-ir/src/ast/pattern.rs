@@ -31,6 +31,17 @@ pub fn pattern_prop_key(keys: &[NamedToken], name: &str) -> NamedToken {
     named_token(keys, name)
 }
 
+/// `first` followed by the entries of `second` it does not already hold.
+fn union_missing<T: PartialEq + Clone>(first: &[T], second: &[T]) -> Vec<T> {
+    let mut out = first.to_vec();
+    for item in second {
+        if !out.contains(item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PathPattern {
     /// Named path: `MATCH p = (a)-[]->(b)`.
@@ -63,6 +74,21 @@ pub enum PatternElement {
 }
 
 impl PathPattern {
+    /// Replace node `index` of a compact alternating pattern, keeping the
+    /// lossless `elements` view in step (node `k` is element `2k`; an empty
+    /// `elements` view stays empty). The one write both views share —
+    /// callers never poke the parallel vectors. Panics unless the pattern
+    /// [`has_compact_alternating_elements`](Self::has_compact_alternating_elements):
+    /// node `k` is element `2k` only then.
+    pub fn replace_node(&mut self, index: usize, node: NodePattern) {
+        assert!(
+            self.has_compact_alternating_elements(),
+            "replace_node needs the compact alternating element view"
+        );
+        self.nodes[index] = node;
+        self.rebuild_elements();
+    }
+
     /// Whether node `np` of this CREATE/MERGE path is a *reference* to an
     /// existing binding of its name instead of a fresh declaration. Only a
     /// bare variable beside a relationship reuses (`(a)-[:R]->(b)`, the
@@ -419,6 +445,39 @@ pub struct NodePattern {
 }
 
 impl NodePattern {
+    /// The one node two occurrences of the same variable constrain together:
+    /// the union of their labels (a label expression pair becomes an `And`),
+    /// the property map either spells, the first variable name. `None` when
+    /// the union is not a single node pattern — an inline `WHERE` on either
+    /// side, or a property map on both (their conjunction is not a map). The
+    /// one merge the planner's bare-node absorption, the executor's comma
+    /// merge and the star-count's hub merge share.
+    pub fn merged_with(&self, other: &NodePattern) -> Option<NodePattern> {
+        if self.where_clause.is_some() || other.where_clause.is_some() {
+            return None;
+        }
+        let properties = match (&self.properties, &other.properties) {
+            (None, None) => None,
+            (Some(p), None) | (None, Some(p)) => Some(p.clone()),
+            (Some(_), Some(_)) => return None,
+        };
+        let label_expr = match (&self.label_expr, &other.label_expr) {
+            (None, None) => None,
+            (Some(e), None) | (None, Some(e)) => Some(e.clone()),
+            (Some(e0), Some(e1)) if e0 == e1 => Some(e0.clone()),
+            (Some(e0), Some(e1)) => Some(LabelExpr::And(vec![e0.clone(), e1.clone()])),
+        };
+        Some(NodePattern {
+            variable: self.variable.clone().or_else(|| other.variable.clone()),
+            labels: union_missing(&self.labels, &other.labels),
+            label_expr,
+            properties,
+            prop_keys: union_missing(&self.prop_keys, &other.prop_keys),
+            where_clause: None,
+            force_scan: self.force_scan || other.force_scan,
+        })
+    }
+
     /// Whether the node spells a label requirement or a property map: the
     /// shape that makes an element variable a *declaration* rather than a
     /// bare reference to an existing binding. The one predicate behind

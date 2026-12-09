@@ -45,7 +45,7 @@ impl LabelExpr {
     /// seek/fold/shortest-path guards) holds the full operand set for
     /// the grouped spelling exactly as for the flat one. A pattern
     /// merged from comma-separated MATCH parts also builds the grouped
-    /// shape (`merge_nodes`), with the merged list carrying the same
+    /// shape (`NodePattern::merged_with`), with the merged list carrying the same
     /// operands.
     pub fn is_static_conjunction(&self) -> bool {
         match self {
@@ -136,7 +136,7 @@ impl LabelExpr {
     /// expression. `None` for everything else: no disjunction (a plain
     /// label or conjunction — the `or?` below declines it), a nested
     /// `Or`, an `And` of several `Or`s — a DNF a merged comma pattern
-    /// does build (`merge_nodes` folds two disjunction-labelled nodes
+    /// does build (`NodePattern::merged_with` folds two disjunction-labelled nodes
     /// into one grouped `And`), and it declines to the walker here, or
     /// any wildcard, dynamic, or negated leaf. The arm-extraction twin
     /// of [`is_static_conjunction`](Self::is_static_conjunction):

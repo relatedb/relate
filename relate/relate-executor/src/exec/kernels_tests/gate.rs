@@ -111,25 +111,28 @@ fn scratch_labels_admit_through_the_kernel() {
     assert_eq!(kernaled.rows, vec![vec![Value::String("z".into())]]);
 }
 
-/// The matcher's declines (stellar blockers 10 and 11, pair): a one-node
-/// pattern is not a side — declined before engagement (the cost gate's
+/// The matcher's declines (stellar blockers 10 and 11, pair): two bare
+/// nodes are no side — declined before engagement (the cost gate's
 /// terminal estimate once read an empty side, a reachable expect-panic) —
 /// and a fully anonymous pair shares no hub variable, which the hub-star is
-/// defined by. The walker's rows are identical.
+/// defined by. A bare node beside a relationship part that reuses it is that
+/// node's constraint (the planner absorbs it): the clause is one one-hop
+/// pattern and the chain kernel takes it. The walker's rows are identical.
 #[test]
 fn the_matcher_declines_one_node_sides_and_anonymous_pairs() {
     let g = families();
-    // Both orderings, and the both-sides-one-node shape.
+    // Both orderings: absorbed into the one-hop pattern, so engaged.
     differential(
         &g,
         "MATCH (h:Hub), (h)-[:A]->(t:Tag) RETURN h.k AS hk, t.name AS tn LIMIT 99",
-        ExpectedEngagement::Declined,
+        ExpectedEngagement::Engaged,
     );
     differential(
         &g,
         "MATCH (h:Hub)-[:A]->(t:Tag), (h) RETURN h.k AS hk, t.name AS tn LIMIT 99",
-        ExpectedEngagement::Declined,
+        ExpectedEngagement::Engaged,
     );
+    // Both sides one node: still no relationship part to absorb into.
     differential(
         &g,
         "MATCH (h:Hub {k: 5}), (h) RETURN h.k AS hk LIMIT 99",

@@ -406,6 +406,10 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
     // shape, unconditionally — rows entering the part or not — and ahead
     // of every other part rewrite.
     crate::optional_anti_join::fuse_optional_match_anti_join(clauses);
+    // A bare node part a relationship part reuses is that node's constraint,
+    // so the clause is one pattern: the strategy and the aggregate path fold
+    // that serve the one-pattern spelling serve the comma spelling.
+    crate::bare_node_parts::absorb_bare_node_parts(clauses);
     // A statement-volatile key evaluates once per entering row (ADR-0851); the
     // pass gates itself on `entering_rows` and on a downstream `*`.
     crate::volatile_keys::hoist_volatile_match_keys(clauses, facts.entering_rows);

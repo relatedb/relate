@@ -211,7 +211,7 @@ fn the_grouped_spellings_and_the_flat_chain_share_the_batched_seek() {
 }
 
 /// A node merged from comma-separated MATCH parts keeps the batched
-/// kernel its grouped conjunction serves: `merge_nodes` combines two
+/// kernel its grouped conjunction serves: `NodePattern::merged_with` combines two
 /// patterns' label expressions into a grouped `And` beside the merged
 /// operand list, and the derived list carries every operand — the
 /// merged shape stays static, served from the kernel, never declined

@@ -163,10 +163,12 @@ fn unmatched_plan_shapes() {
     declined("MATCH (c)-[r:a]->(t), (c)-[r:b]->(l) RETURN c");
     // A one-node pattern is not a hub-star side (stellar B10): zero
     // hops, no side to expand — the ceiling alone admitted it, and the
-    // cost gate's terminal estimate reads a side's hops. Both
-    // orderings, and the both-sides-one-node shape.
-    declined("MATCH (a), (a)-[:x]->(b) RETURN a");
-    declined("MATCH (a)-[:x]->(b), (a) RETURN a");
+    // cost gate's terminal estimate reads a side's hops. The
+    // both-sides-one-node shape declines; a bare node beside a
+    // relationship part reusing it is that node's constraint, absorbed by
+    // the planner into the one pattern (a chain).
+    matched("MATCH (a), (a)-[:x]->(b) RETURN a", "chain");
+    matched("MATCH (a)-[:x]->(b), (a) RETURN a", "chain");
     declined("MATCH (a), (a) RETURN a");
     // A fully anonymous pair shares no hub variable (stellar B11's
     // pair arm): the hub-star is defined by one.

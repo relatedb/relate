@@ -5,6 +5,17 @@
 //! (`common::plan::…`, the `common::store` precedent); the module's
 //! `pub fn`s are the member list.
 
+/// The prefix a plan's MATCH detail line spells its strategy under
+/// (`strategy: <name>`) — the one home of the probes' needle.
+pub const STRATEGY_PREFIX: &str = "strategy: ";
+
+/// The strategy name a MATCH detail line carries, `None` for any other node.
+pub fn strategy_of(node: &relate::PlanNode) -> Option<&str> {
+    node.details
+        .rsplit_once(STRATEGY_PREFIX)
+        .map(|(_, name)| name)
+}
+
 /// The plan tree an `EXPLAIN`/`PROFILE` statement stamps on its result —
 /// the shared guarded accessor: the per-test files never re-spell
 /// `plan_root().expect(…)`.
