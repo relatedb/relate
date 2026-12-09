@@ -642,17 +642,16 @@ pub(super) fn rel_inline_vars(rel: &RelPattern) -> HashSet<String> {
     vars
 }
 
-/// Whether every collected name is `own` (when the element carries
-/// one): the own-name half of [`vars_read_only_own_or_bound`] — the
-/// ADR-0776 invariance question's narrower rule, so the admission's
-/// compile site reads the guard's own spelling instead of re-rolling
-/// it.
+/// Whether every collected name is one of `own`: the own-name half of
+/// [`vars_read_only_own_or_bound`] — the ADR-0776 invariance question's
+/// narrower rule, shared by both relationship and QPP edge-admission compile
+/// sites so one policy reads one spelling.
 pub(super) fn vars_read_only_own(
     vars: &HashSet<String>,
-    own: Option<&relate_names::SmallName>,
+    own: &[Option<&relate_names::SmallName>],
 ) -> bool {
     vars.iter()
-        .all(|name| own.is_some_and(|v| v == name.as_str()))
+        .all(|name| own.iter().flatten().any(|v| *v == name.as_str()))
 }
 
 /// Whether every collected name is `own` (when the element carries one)

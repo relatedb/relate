@@ -160,7 +160,7 @@ impl<'a> Route<'a> {
             .filter(|filters| !filters.is_unconstrained())
             .map(|filters| {
                 let filters = Rc::clone(filters);
-                memoised_verdicts(move |id: NodeId| filters.admits_pair(ctx, id, id, row))
+                memoised_verdicts(move |id: NodeId| filters.admits_node(ctx, id, row))
             });
         let edges = shape
             .qpp_inner

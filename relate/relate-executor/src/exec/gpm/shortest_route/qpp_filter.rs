@@ -20,7 +20,7 @@ use crate::row::Row;
 use crate::shortest::{path_from_trail, EdgeAdmission};
 use crate::ExecGraph;
 
-use super::guard::{InnerNode, InnerPlan, QppInner};
+use super::guard::{vars_read_only_own, InnerNode, InnerPlan, QppInner};
 use super::memoised_verdicts;
 #[cfg(test)]
 use super::note_qpp_plan;
@@ -121,6 +121,13 @@ impl<'a> QppFilters<'a> {
         self.head.is_unconstrained() && self.tail.is_unconstrained()
     }
 
+    /// Whether a single interior node satisfies both the inner head and inner
+    /// tail filters (an interior node serves as the tail of the incoming hop
+    /// and the head of the outgoing hop).
+    pub(super) fn admits_node(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
+        self.admits_pair(ctx, id, id, row)
+    }
+
     /// Whether `head_at` satisfies the inner head filter and `tail_at`
     /// satisfies the inner tail filter.
     pub(super) fn admits_pair(
@@ -183,11 +190,7 @@ pub(super) fn build_edge_admission<'a>(
         }
         let mut vars = HashSet::new();
         expr_vars(expr, &mut vars);
-        vars.iter().all(|name| {
-            head_var.is_some_and(|v| v == name.as_str())
-                || rel_var.is_some_and(|v| v == name.as_str())
-                || tail_var.is_some_and(|v| v == name.as_str())
-        })
+        vars_read_only_own(&vars, &[head_var, rel_var, tail_var])
     });
     let head_name = head_var.map(|v| v.to_string());
     let rel_name = rel_var.map(|v| v.to_string());
