@@ -443,6 +443,31 @@ Process, not code shape:
   work-picking queries and backlog sweeps read that state; anything else
   is invisible to pickers until manually re-stated. `In Progress`/`Done`
   = the worker's lifecycle to drive, never the filer's default
+- **Deferred review findings are filed per PR and consolidated per
+  hotspot, never one ticket per finding.** A PR's deferred design /
+  architecture / code-rot findings go into ONE `review-tasks` ticket
+  (`deferred findings #<PR>`, a `Files:` section, one line per finding
+  with its id and `file:line`). Actual defects are fixed in the PR, never
+  deferred. A re-reported or already-ticketed finding files nothing.
+  **Every deferral ticket has a hotspot umbrella as its Linear parent**
+  (`parentId`), never a stand-alone filing. The **umbrella** ticket
+  (Agent Backlog, `relate` project, one Area and the `code-health` Theme
+  label, a `Files:` section and the merged fix brief) covers one area
+  (crate or hotspot). Filing a deferral: find the open umbrella whose
+  `Files:` cover the finding's files and file the ticket as its
+  sub-issue; none open → create the umbrella first, then the sub-issue.
+  A new deferral never opens a second umbrella over files an open one
+  covers. A Linear issue has one parent: a ticket that already has one is
+  flagged, never re-parented silently
+- **Hotspot umbrellas are ranked and closed by evidence.** Rank by change
+  frequency × complexity (indentation depth, with its trend), weighted by
+  fix-commit count and open deferral count per file or crate; skip an
+  area whose files open PRs touch. The refactor PR carries the umbrella's
+  id; its own deferred findings are NOT ticketed (they fold into the next
+  ranking). On merge, verify each child's `file:line` premise is gone from
+  `main` before moving it to Done together with the umbrella; a child the
+  PR did not cover is detached (`parentId` cleared), stays in Agent
+  Backlog, and says what was left
 - **Clean up after yourself at merge time.** Every workspace a PR used —
   worktree (`git worktree remove` + branch delete, local + remote),
   scratch clones and experiment dirs, gbuild trees/nodes and the
@@ -513,9 +538,10 @@ Process, not code shape:
 ## Merge bar and review-loop bounds
 
 - **Fix before merge: blocker / critical / high / medium** findings from
-  any review bot. **Defer nits and lows** — batch them into a
-  `review-tasks` Linear issue (Agent Backlog, with a `Files:` section) and
-  merge without them; never block a security or feature PR on polish
+  any review bot. **Defer nits and lows** — batch them into the PR's one
+  `review-tasks` Linear issue (Agent Backlog, with a `Files:` section; see
+  the deferral and hotspot-umbrella rules above) and merge without them;
+  never block a security or feature PR on polish
 - **Bound the loop.** A round that only re-reports stale entries or
   repeats an already-ticketed class ends the loop: land the PR — target
   hours, not days
