@@ -737,7 +737,7 @@ fn estimate_pattern_rows(
         .nodes
         .iter()
         .zip(pat.rels.iter())
-        .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false)));
+        .map(|(node, rel)| super::Hop::new(node, rel, seed_on_rel_start(rel, false)));
     let start_bound = first.variable.as_ref().is_some_and(|v| v.with_str(bound));
     if start_bound {
         return Some(walk_cost(Estimate::Measured(input_rows), hops, stats));

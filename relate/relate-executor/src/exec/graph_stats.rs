@@ -164,7 +164,7 @@ impl<'a> GraphStats<'a> {
             estimate,
             first_hop
                 .into_iter()
-                .map(|rel| (np, rel, seed_on_rel_start(rel, reversed))),
+                .map(|rel| relate_planner::Hop::new(np, rel, seed_on_rel_start(rel, reversed))),
             self,
         );
         StartEstimate {

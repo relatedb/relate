@@ -46,7 +46,7 @@ pub use strategy::{
     HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
-use walk_cost::{scale_rate, walk_work, HopRows, RelTypes};
+use walk_cost::{scale_rate, walk_work, RelTypes};
 pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
@@ -274,7 +274,7 @@ pub fn hop_extension(
     } else {
         dstats.rate()
     };
-    let scaled = scale_rate(rows, rate, Some(dstats.edges), HopRows::Seeds);
+    let scaled = scale_rate(rows, rate, Some(dstats.edges));
     Some(HopExtension {
         rate,
         rows: scaled,
@@ -301,10 +301,12 @@ fn walk_uncertainty<'a>(
     stats: &dyn PatternStats,
 ) -> OrderedF64 {
     let mut peak = 1.0_f64;
-    for (node, rel, seed_is_start) in hops {
-        let dir = TraversalDir::from_hop(rel, seed_is_start);
-        for rel_type in &rel.types {
-            if let Some(dstats) = directional_stats_for_labels(&node.labels, rel_type, dir, stats) {
+    for hop in hops {
+        let dir = TraversalDir::from_hop(hop.rel, hop.seed_is_start);
+        for rel_type in &hop.rel.types {
+            if let Some(dstats) =
+                directional_stats_for_labels(&hop.node.labels, rel_type, dir, stats)
+            {
                 peak = peak.max(dstats.uncertainty());
             }
         }
@@ -377,7 +379,7 @@ fn direction_cost(
                 .iter()
                 .rev()
                 .zip(path.rels.iter().rev())
-                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, true)))
+                .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, true)))
         };
         let walked = walk_cost(estimate, hops(), stats);
         let work = if path.rels.len() >= 2 {
@@ -391,7 +393,7 @@ fn direction_cost(
             path.nodes
                 .iter()
                 .zip(path.rels.iter())
-                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false)))
+                .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, false)))
         };
         let walked = walk_cost(estimate, hops(), stats);
         let work = if path.rels.len() >= 2 {

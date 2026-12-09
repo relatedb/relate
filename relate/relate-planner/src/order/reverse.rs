@@ -201,5 +201,5 @@ pub(super) fn element_hops(path: &PathPattern, reversed: bool) -> Option<Hop<'_>
     };
     let rel = qpp.implicit_var_length_rel()?;
     let seed = if reversed { last } else { first };
-    Some((seed, rel, seed_on_rel_start(rel, reversed)))
+    Some(Hop::new(seed, rel, seed_on_rel_start(rel, reversed)))
 }

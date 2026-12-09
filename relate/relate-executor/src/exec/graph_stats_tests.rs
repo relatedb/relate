@@ -510,7 +510,11 @@ fn the_compound_first_hop_is_the_planners_sample_scan_arithmetic() {
             scan: u128::from(scan),
             basis: Basis::Sampled,
         },
-        std::iter::once((np, rel, seed_on_rel_start(rel, false))),
+        std::iter::once(relate_planner::Hop::new(
+            np,
+            rel,
+            seed_on_rel_start(rel, false),
+        )),
         &stats,
     );
     assert_eq!(u128::from(got.rows), want);

@@ -10,7 +10,7 @@ use relate_names::NamedToken;
 use crate::stats::{ContainsCount, DegreeDir, DirectionalDegreeStats, PatternStats, TwoHopShape};
 
 use super::{
-    apply_degree, choose_orientation, hop_extension, seed_on_rel_start, walk_cost, Estimate,
+    apply_degree, choose_orientation, hop_extension, seed_on_rel_start, walk_cost, Estimate, Hop,
 };
 
 struct DirectionalStubStats {
@@ -322,7 +322,7 @@ fn two_hop_walk_uses_markov2_count_and_falls_back_when_none() {
         path.nodes
             .iter()
             .zip(path.rels.iter())
-            .map(|(n, r)| (n, r, seed_on_rel_start(r, false)))
+            .map(|(n, r)| Hop::new(n, r, seed_on_rel_start(r, false)))
     };
 
     // Without two_hop_count: independence product 1_000 * 10 * 5 = 50_000.
@@ -525,7 +525,7 @@ fn q1_q2_q8_q9_hop_estimates_match_actuals() {
         q1.nodes
             .iter()
             .zip(q1.rels.iter())
-            .map(|(n, r)| (n, r, seed_on_rel_start(r, false))),
+            .map(|(n, r)| Hop::new(n, r, seed_on_rel_start(r, false))),
         &stats,
     );
     assert_eq!(
@@ -553,7 +553,7 @@ fn q1_q2_q8_q9_hop_estimates_match_actuals() {
         q8.nodes
             .iter()
             .zip(q8.rels.iter())
-            .map(|(n, r)| (n, r, seed_on_rel_start(r, false))),
+            .map(|(n, r)| Hop::new(n, r, seed_on_rel_start(r, false))),
         &stats,
     );
     assert_eq!(q8_est, 216_000, "Q8 Tag<-Post<-Comment Markov-2 estimate");
@@ -566,7 +566,7 @@ fn q1_q2_q8_q9_hop_estimates_match_actuals() {
         q9.nodes
             .iter()
             .zip(q9.rels.iter())
-            .map(|(n, r)| (n, r, seed_on_rel_start(r, false))),
+            .map(|(n, r)| Hop::new(n, r, seed_on_rel_start(r, false))),
         &stats,
     );
     assert_eq!(
