@@ -19,13 +19,14 @@ use relate_ir::{Expr, LabelScanShape, PathPattern};
 
 use crate::ctx::ExecCtx;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{binding, leaf_seek, node_candidate_stream, Binding};
+use crate::pattern_walk::{binding, leaf_seek, Binding};
 use crate::row::Row;
 
 use super::agg_fold::{FoldOutput, FoldedReturn};
-use super::morsel_zero_hop_kit::{finish_zero_hop_count, optional_pattern_binding, ZeroHopScan};
+use super::morsel_zero_hop_kit::{
+    finish_zero_hop_count, ParallelZeroHop, ZeroHopMatch, ZeroHopScan,
+};
 use super::parallel::{self, BatchSource};
-use super::parallel_budget;
 use super::shortcut_common::{is_node_count, node_has_no_inline_predicates};
 
 /// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
@@ -157,60 +158,28 @@ fn try_fold_zero_hop_parallel_count(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    if !parallel::can_run_parallel(graph) {
-        return Ok(None);
-    }
-    let [entering] = rows else {
+    let Some(matched) = ZeroHopMatch::admit(graph, rows, path) else {
         return Ok(None);
     };
-    if path.selector.is_some() || path.where_clause.is_some() {
-        return Ok(None);
-    }
-    let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
-        return Ok(None);
-    };
-    let Some(var_opt) = optional_pattern_binding(np, entering) else {
-        return Ok(None);
-    };
-    let all_pure_count = output.items.iter().all(|item| match var_opt {
+    if !output.items.iter().all(|item| match matched.var_opt {
         Some(var) => is_node_count(&item.expr, var),
         None => matches!(item.expr, Expr::CountStar),
-    });
-    if !all_pure_count {
+    }) {
         return Ok(None);
     }
-
     let exec_ctx = ExecCtx::new(graph, params);
-    // Defer var-length correlated `[NOT] EXISTS { (s)-[:R*]->(:T) }` to 64-lane
-    // MS-BFS batch evaluation, which avoids per-seed traversals.
-    if super::frontier::ms_bfs::has_batch_exists_conjunct(exec_ctx, conjuncts, var_opt) {
+    let Some(ParallelZeroHop {
+        stream,
+        scan,
+        budget,
+    }) = matched.prepare_parallel(exec_ctx, conjuncts, false)?
+    else {
         return Ok(None);
-    }
-
-    let has_subquery = conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
-        || np
-            .where_clause
-            .as_ref()
-            .is_some_and(|e| e.any(&mut Expr::reads_graph));
-    let configured = relate_core::resolve_query_threads();
-    let est_nodes =
-        usize::try_from(parallel_budget::seed_node_count(graph.base(), np)).unwrap_or(usize::MAX);
-    if parallel_budget::zero_hop_filter_budget(est_nodes, has_subquery)
-        .decide(est_nodes, configured)
-        .is_none()
-    {
-        return Ok(None);
-    }
-
-    let stream = node_candidate_stream(graph, np, entering, params, conjuncts)?;
+    };
     if stream.is_empty() {
         return Ok(Some(finish_zero_hop_count(graph, output, 0)?));
     }
 
-    let n_starts = parallel_budget::stream_estimated_len(&stream, graph);
-    let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
-
-    let scan = ZeroHopScan::compile(np, var_opt, entering, conjuncts);
     let total = if let Some(parallel_total) = parallel::run_stream_parallel(
         exec_ctx,
         &stream,

@@ -25,15 +25,14 @@ use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
 use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
-use crate::pattern_walk::{bind_node_stub, node_candidate_stream};
+use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::AggAccum;
-use super::morsel_zero_hop_kit::{optional_pattern_binding, ZeroHopFilter, ZeroHopScan};
+use super::morsel_zero_hop_kit::{ParallelZeroHop, ZeroHopFilter, ZeroHopMatch};
 use super::parallel::{self, BatchSource};
-use super::parallel_budget;
 
 /// One 0-hop operand shared by grouping keys and aggregate arguments.
 enum ZeroHopOperand<'a> {
@@ -408,35 +407,24 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    if !parallel::can_run_parallel(graph) {
-        return Ok(None);
-    }
-    let [entering] = rows else {
+    let Some(matched) = ZeroHopMatch::admit(graph, rows, path) else {
         return Ok(None);
     };
-    if path.selector.is_some() || path.where_clause.is_some() {
-        return Ok(None);
-    }
-    let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
-        return Ok(None);
-    };
-    let Some(var_opt) = optional_pattern_binding(np, entering) else {
-        return Ok(None);
-    };
+    let entering = matched.entering;
 
     let mut keys = Vec::new();
     let mut aggs = Vec::new();
     let mut ranks = Vec::with_capacity(output.items.len());
     for item in output.items {
         if is_agg_expr(&item.expr) {
-            let Some(agg) = classify_zero_hop_agg(&item.expr, var_opt) else {
+            let Some(agg) = classify_zero_hop_agg(&item.expr, matched.var_opt) else {
                 return Ok(None);
             };
             ranks.push(Rank::Agg(aggs.len()));
             aggs.push(agg);
         } else {
             ranks.push(Rank::Key(keys.len()));
-            keys.push(classify_operand(&item.expr, var_opt));
+            keys.push(classify_operand(&item.expr, matched.var_opt));
         }
     }
     if aggs.is_empty() {
@@ -444,30 +432,18 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     }
 
     let exec_ctx = ExecCtx::new(graph, params);
-    if super::frontier::ms_bfs::has_batch_exists_conjunct(exec_ctx, conjuncts, var_opt) {
+    let output_subquery = output
+        .items
+        .iter()
+        .any(|item| item.expr.any(&mut Expr::reads_graph));
+    let Some(ParallelZeroHop {
+        stream,
+        scan,
+        budget,
+    }) = matched.prepare_parallel(exec_ctx, conjuncts, output_subquery)?
+    else {
         return Ok(None);
-    }
-
-    let has_subquery = conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
-        || np
-            .where_clause
-            .as_ref()
-            .is_some_and(|e| e.any(&mut Expr::reads_graph))
-        || output
-            .items
-            .iter()
-            .any(|item| item.expr.any(&mut Expr::reads_graph));
-    let configured = relate_core::resolve_query_threads();
-    let est_nodes =
-        usize::try_from(parallel_budget::seed_node_count(graph.base(), np)).unwrap_or(usize::MAX);
-    if parallel_budget::zero_hop_filter_budget(est_nodes, has_subquery)
-        .decide(est_nodes, configured)
-        .is_none()
-    {
-        return Ok(None);
-    }
-
-    let stream = node_candidate_stream(graph, np, entering, params, conjuncts)?;
+    };
     let has_keys = !keys.is_empty();
 
     if stream.is_empty() {
@@ -483,12 +459,11 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
                 vals[a].clone()
             })]
         };
+        #[cfg(test)]
+        super::kernels::kernel_engaged();
         return Ok(Some(finish_folded_rows(graph, output, out)?));
     }
 
-    let scan = ZeroHopScan::compile(np, var_opt, entering, conjuncts);
-    let n_starts = parallel_budget::stream_estimated_len(&stream, graph);
-    let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
     let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
 
     let fold_lane = |lane_ctx: ExecCtx<'_>, source: BatchSource<'_>| -> Result<PartialTable> {
@@ -550,5 +525,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         }
     };
 
+    #[cfg(test)]
+    super::kernels::kernel_engaged();
     Ok(Some(finish_folded_rows(graph, output, out)?))
 }

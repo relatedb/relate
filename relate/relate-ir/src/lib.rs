@@ -25,8 +25,8 @@ pub use walk::{
 };
 pub use walk_query::{
     any_pattern_payload, clause_read_vars, correlated_reads, exists_outer_vars,
-    pattern_anchor_variables, pattern_node_anchor_variables, patterns_share_an_anchor,
-    query_any_value_def, walk_clauses, walk_clauses_value_defs, walk_clauses_with_roles,
-    walk_pattern_elements, walk_pattern_payloads, walk_query, walk_value_clauses, ExprRole,
-    PatternPayload,
+    for_each_payload_field, pattern_anchor_variables, pattern_node_anchor_variables,
+    patterns_share_an_anchor, query_any_value_def, walk_clauses, walk_clauses_value_defs,
+    walk_clauses_with_roles, walk_pattern_elements, walk_pattern_payloads, walk_query,
+    walk_value_clauses, ExprRole, PatternPayload,
 };

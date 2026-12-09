@@ -81,10 +81,7 @@ pub fn walk_pattern_payloads<'a>(
 /// its label/type expression, its property map and its inline predicate.
 /// The one payload field list: the clause-tree walk and the read-set
 /// collector both build on it, so a new payload field is handled here once.
-pub(crate) fn for_each_payload_field<'a>(
-    payload: PatternPayload<'a>,
-    on_expr: &mut impl FnMut(&'a Expr),
-) {
+pub fn for_each_payload_field<'a>(payload: PatternPayload<'a>, on_expr: &mut impl FnMut(&'a Expr)) {
     match payload {
         PatternPayload::Node(node) => {
             if let Some(labels) = &node.label_expr {

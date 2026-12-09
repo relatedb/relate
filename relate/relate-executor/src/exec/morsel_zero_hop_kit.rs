@@ -5,21 +5,24 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{NodeId, Result};
-use relate_ir::{Expr, NodePattern};
+use relate_ir::{Expr, NodePattern, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{expr_vars, where_clause_holds};
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{bind_node_stub, binding, Binding};
+use crate::pattern_walk::{
+    bind_node_stub, binding, node_candidate_stream, Binding, CandidateStream,
+};
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use super::candidates::node_ok;
 use super::kernels::program::{compile_node_in_scope, NodeTarget};
 use super::morsel_node_filter::PreparedNodeFilter;
-use super::parallel::BatchSource;
+use super::parallel::{self, BatchSource};
+use super::parallel_budget::{self, ParallelBudget};
 use super::pushdown::conjuncts_hold;
 use super::shortcut_common::count_value;
 
@@ -52,6 +55,90 @@ pub(super) fn finish_zero_hop_count(
         row.insert(item.output_name(idx), val.clone());
     }
     finish_folded_rows(graph, output, vec![row])
+}
+
+/// Admitted 0-hop parallel `MATCH` shape shared by `try_fold_zero_hop_parallel_count`
+/// and `try_fold_zero_hop_parallel_grouped`.
+pub(super) struct ZeroHopMatch<'a> {
+    pub(super) entering: &'a Row,
+    pub(super) np: &'a NodePattern,
+    pub(super) var_opt: Option<&'a SmallName>,
+}
+
+/// Prepared parallel 0-hop stream, compiled scan, and thread budget.
+pub(super) struct ParallelZeroHop<'a> {
+    pub(super) stream: CandidateStream,
+    pub(super) scan: ZeroHopScan<'a>,
+    pub(super) budget: ParallelBudget,
+}
+
+impl<'a> ZeroHopMatch<'a> {
+    /// Admit a 0-hop read-only snapshot `MATCH` eligible for parallel folding.
+    pub(super) fn admit(
+        graph: &ExecGraph<'_>,
+        rows: &'a [Row],
+        path: &'a PathPattern,
+    ) -> Option<Self> {
+        if !parallel::can_run_parallel(graph) {
+            return None;
+        }
+        let [entering] = rows else {
+            return None;
+        };
+        if path.selector.is_some() || path.where_clause.is_some() {
+            return None;
+        }
+        let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
+            return None;
+        };
+        let var_opt = optional_pattern_binding(np, entering)?;
+        Some(Self {
+            entering,
+            np,
+            var_opt,
+        })
+    }
+
+    /// Check MS-BFS deferral and parallel budget, build the candidate stream,
+    /// and compile the [`ZeroHopScan`]. Returns `Ok(None)` when the query
+    /// should decline to a serial or specialized path.
+    pub(super) fn prepare_parallel(
+        self,
+        ctx: ExecCtx<'_>,
+        conjuncts: &'a [Expr],
+        extra_subquery: bool,
+    ) -> Result<Option<ParallelZeroHop<'a>>> {
+        if super::frontier::ms_bfs::has_batch_exists_conjunct(ctx, conjuncts, self.var_opt) {
+            return Ok(None);
+        }
+        let has_subquery = extra_subquery
+            || conjuncts.iter().any(|e| e.any(&mut Expr::reads_graph))
+            || self
+                .np
+                .where_clause
+                .as_ref()
+                .is_some_and(|e| e.any(&mut Expr::reads_graph));
+        let configured = relate_core::resolve_query_threads();
+        let est_nodes =
+            usize::try_from(parallel_budget::seed_node_count(ctx.graph.base(), self.np))
+                .unwrap_or(usize::MAX);
+        if parallel_budget::zero_hop_filter_budget(est_nodes, has_subquery)
+            .decide(est_nodes, configured)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let stream =
+            node_candidate_stream(ctx.graph, self.np, self.entering, ctx.params, conjuncts)?;
+        let n_starts = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+        let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
+        let scan = ZeroHopScan::compile(self.np, self.var_opt, self.entering, conjuncts);
+        Ok(Some(ParallelZeroHop {
+            stream,
+            scan,
+            budget,
+        }))
+    }
 }
 
 /// Immutable description of a 0-hop node scan plus its optional compiled
@@ -95,10 +182,7 @@ impl<'a> ZeroHopScan<'a> {
             Some(target) => Ok(ZeroHopFilter::Compiled(PreparedNodeFilter::prepare(
                 ctx, target,
             )?)),
-            None => Ok(ZeroHopFilter::Predicates {
-                scan: self,
-                local_row: self.entering.clone(),
-            }),
+            None => Ok(ZeroHopFilter::Predicates(self)),
         }
     }
 
@@ -126,10 +210,7 @@ impl<'a> ZeroHopScan<'a> {
 /// filter or the general per-node `node_ok` + canonical `WHERE` fallback.
 pub(super) enum ZeroHopFilter<'a> {
     Compiled(PreparedNodeFilter<'a>),
-    Predicates {
-        scan: &'a ZeroHopScan<'a>,
-        local_row: Row,
-    },
+    Predicates(&'a ZeroHopScan<'a>),
 }
 
 impl ZeroHopFilter<'_> {
@@ -142,9 +223,10 @@ impl ZeroHopFilter<'_> {
     ) -> Result<()> {
         match self {
             Self::Compiled(filter) => filter.for_each_survivor(ctx, batch, on_survive),
-            Self::Predicates { scan, local_row } => {
+            Self::Predicates(scan) => {
                 let graph = ctx.graph;
                 let params = ctx.params;
+                let mut local_row = scan.entering.clone();
                 for &id in batch {
                     graph.cancel_tick()?;
                     if !node_ok(graph, id, scan.np, scan.entering, params)? {
@@ -155,10 +237,10 @@ impl ZeroHopFilter<'_> {
                     }
                     let ok = where_clause_holds(
                         graph,
-                        local_row,
+                        &local_row,
                         scan.np.where_clause.as_ref(),
                         params,
-                    )? && conjuncts_hold(graph, local_row, scan.conjuncts, params)?;
+                    )? && conjuncts_hold(graph, &local_row, scan.conjuncts, params)?;
                     if ok {
                         on_survive(id);
                     }
