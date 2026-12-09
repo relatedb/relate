@@ -2,7 +2,7 @@
 //! the scratch's catalog ops replayed over it (ADR-0172 §8), and the named
 //! index / constraint DDL that appends those ops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::Result;
@@ -90,19 +90,44 @@ impl WriteScratch {
     }
 }
 
+/// One coherent catalog capture (the pinned `SchemaSnapshot` when admitted,
+/// else a single `base.schema_snapshot()` read) with the overlay's scratch
+/// catalog ops folded onto it — shared by [`ExecGraph::index_facts`],
+/// `SHOW INDEXES`, and the DDL conflict gates so indexes, constraints,
+/// base-catalog commitment, and `ShowSchema` details cannot tear across
+/// separate reads.
+pub(crate) struct CapturedSchema {
+    /// Names of indexes committed in the base catalog at capture time.
+    pub(crate) committed_index_names: BTreeSet<String>,
+    /// Effective stored catalog indexes (committed plus scratch overlay).
+    pub(crate) indexes: Vec<IndexDef>,
+    /// Effective stored catalog constraints (committed plus scratch overlay).
+    pub(crate) constraints: Vec<ConstraintDef>,
+    /// Show metadata with the scratch overlay replayed over this capture.
+    pub(crate) show: ShowSchema,
+}
+
+impl CapturedSchema {
+    /// Effective constraints (with enforced labels resolved from
+    /// `derived_constraints`) derived from this single capture.
+    pub(crate) fn effective_constraints(&self) -> Vec<ConstraintDef> {
+        resolve_enforced_labels(
+            self.constraints.clone(),
+            &self.show.data.derived_constraints,
+        )
+    }
+}
+
 impl<'a> ExecGraph<'a> {
-    /// The typed facts of every named index, resolved through the one
-    /// [`IndexFacts`] precedence (detail, then backing constraint, then
-    /// the legacy encoding) in the catalog's name order — the snapshot a
-    /// statement-scoped index reader (the 03N95 dynamic-property
-    /// detector) reads instead of re-spelling the chain over raw
-    /// [`IndexDef`] rows.
-    pub fn index_facts(&self) -> Result<Vec<IndexFacts>> {
+    /// Capture one coherent snapshot of the store's catalog state (the pinned
+    /// `SchemaSnapshot` if admitted, else one `base.schema_snapshot()` read)
+    /// and replay the overlay's scratch catalog ops onto it once.
+    pub(crate) fn capture_schema(&self) -> Result<CapturedSchema> {
         // One admission boundary for the three catalog views (the pinned
         // snapshot the view carries, else the base's single capture): the
         // per-kind scratch folds and the show overlay replay over this one
-        // capture, where three separate reader calls could tear.
-        let (indexes, constraints, mut show) = match self.schema {
+        // capture, where separate reader calls could tear.
+        let (committed_indexes, committed_constraints, mut show) = match self.schema {
             Some(schema) => (
                 schema.indexes.clone(),
                 schema.constraints.clone(),
@@ -113,16 +138,35 @@ impl<'a> ExecGraph<'a> {
                 (snapshot.indexes, snapshot.constraints, snapshot.show)
             }
         };
-        let indexes = self.fold_named_indexes(indexes);
-        let constraints = self.fold_named_constraints(constraints);
+        let committed_index_names = committed_indexes
+            .iter()
+            .map(|def| def.name.clone())
+            .collect();
+        let indexes = self.fold_named_indexes(committed_indexes);
+        let constraints = self.fold_named_constraints(committed_constraints);
         if let Some(scratch) = self.scratch {
             crate::graph::apply_show_overlay(&mut show, scratch.borrow().redo.catalog_ops())?;
         }
-        let details = &show.data.index_details;
+        Ok(CapturedSchema {
+            committed_index_names,
+            indexes,
+            constraints,
+            show,
+        })
+    }
+
+    /// The typed facts of every named index, resolved through the one
+    /// [`IndexFacts`] precedence (detail, then backing constraint, then
+    /// the legacy encoding) in the catalog's name order — the snapshot a
+    /// statement-scoped index reader (the 03N95 dynamic-property
+    /// detector) reads instead of re-spelling the chain over raw
+    /// [`IndexDef`] rows.
+    pub fn index_facts(&self) -> Result<Vec<IndexFacts>> {
+        let captured = self.capture_schema()?;
         Ok(crate::redo::resolve_index_facts(
-            &indexes,
-            details,
-            &constraints,
+            &captured.indexes,
+            &captured.show.data.index_details,
+            &captured.constraints,
         ))
     }
 

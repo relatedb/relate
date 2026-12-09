@@ -10,11 +10,6 @@ use common::values::string;
 #[test]
 fn lookup_index_create_statement_renders_the_each_form() {
     let mut conn = connection();
-    conn.query("CREATE LOOKUP INDEX li FOR (n) ON EACH labels(n)")
-        .unwrap();
-    conn.query("CREATE LOOKUP INDEX ri FOR ()-[r]-() ON EACH type(r)")
-        .unwrap();
-
     let result = conn
         .query(
             "SHOW INDEXES YIELD name, createStatement RETURN name, createStatement ORDER BY name",
@@ -30,14 +25,6 @@ fn lookup_index_create_statement_renders_the_each_form() {
             vec![
                 string("index_460996c0"),
                 string("CREATE LOOKUP INDEX `index_460996c0` FOR (n) ON EACH labels(n)"),
-            ],
-            vec![
-                string("li"),
-                string("CREATE LOOKUP INDEX `li` FOR (n) ON EACH labels(n)"),
-            ],
-            vec![
-                string("ri"),
-                string("CREATE LOOKUP INDEX `ri` FOR ()-[r]-() ON EACH type(r)"),
             ],
         ]
     );

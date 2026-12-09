@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 
 use relate_catalog::{derived_install_disposition, ConstraintDef, RuleDisposition};
 use relate_core::{Error, Result, Value};
+use relate_error::NestedErrorClass;
 use relate_ir::DropIndexTarget;
 use relate_names::SmallName;
 use relate_parser::IndexKind;
 
 use crate::overlay::ExecGraph;
 use crate::redo::{backing_constraint_by_name, IndexDetailSpec, RedoOp};
+
+use super::default_lookup::{effective_index_rules, index_rule_named, EffectiveIndexRule};
 
 pub(crate) fn default_index_name(label: &str, property: &str) -> String {
     format!("{label}_{property}")
@@ -95,21 +98,13 @@ pub(crate) fn push_index_detail(
     graph.push_catalog_redo(index_detail_op(name, detail, options));
 }
 
-/// The existing index an `IF NOT EXISTS` create accepted, carried out of the
-/// gate so the `00NA0` note renders the same index row instead of re-probing
-/// the catalog.
-pub(crate) struct ExistingIndexRule {
-    pub index: relate_catalog::IndexDef,
-    pub detail: Option<IndexDetailSpec>,
-}
-
 /// The rule that made an `IF NOT EXISTS` create a no-op, carried out of the
 /// gate so the notification detectors read the gate's own verdict instead of
 /// re-probing the catalog.
 pub(crate) enum ExistingRule {
     /// An index the create would duplicate (by name, legacy encoding, or
     /// schema equivalence).
-    Index(ExistingIndexRule),
+    Index(EffectiveIndexRule),
     /// An index-backed constraint that already owns the rule: the constraint
     /// an index create's serving pair conflicts with, or the constraint a
     /// constraint create would duplicate. Neither has an index row the
@@ -244,21 +239,18 @@ impl IndexFacts {
 /// constraint gate's twin; shape validation stays in `ddl_options`. A skip
 /// carries the rule that caused it, so the notification detector reads the
 /// gate's own evidence (one policy, not a mirrored probe set).
-pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> Result<Gate> {
-    // The one schema read the equivalence probe and the skip evidence share.
-    let details = graph.show_schema()?.data.index_details;
-    let index_rule = |index: relate_catalog::IndexDef| {
-        let detail = details.get(&index.name).cloned();
-        ExistingRule::Index(ExistingIndexRule { index, detail })
-    };
+fn resolve_index_conflict(
+    indexes: &[EffectiveIndexRule],
+    constraints: &[ConstraintDef],
+    facts: &IndexFacts,
+) -> Result<Gate> {
     // Index and constraint names share one namespace in Neo4j. An
     // index-backed constraint owns an index under its own name, so
     // `IF NOT EXISTS` treats it as the existing index (a no-op); every other
     // collision -- a constraint with no backing index, or no `IF NOT EXISTS`
     // -- is rejected (live-verified 2026-11-02 on neo4j:2026.09-enterprise).
-    if let Some(constraint) = graph
-        .named_constraints()
-        .into_iter()
+    if let Some(constraint) = constraints
+        .iter()
         .find(|constraint| constraint.name == facts.name)
     {
         let err = Error::semantic(format!(
@@ -270,20 +262,17 @@ pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> 
         }
         // The backing index carries the constraint's name; the note renders
         // that row when the catalog holds it.
-        return match graph.named_index(&facts.name) {
-            Some(index) => skip_existing(facts.if_not_exists, err, index_rule(index)),
-            None => skip_existing(
-                facts.if_not_exists,
-                err,
-                ExistingRule::Constraint(constraint),
-            ),
+        let existing = match index_rule_named(indexes, &facts.name) {
+            Some(entry) => ExistingRule::Index(entry.clone()),
+            None => ExistingRule::Constraint(constraint.clone()),
         };
+        return skip_existing(facts.if_not_exists, err, existing);
     }
-    if let Some(index) = graph.named_index(&facts.name) {
+    if let Some(entry) = index_rule_named(indexes, &facts.name) {
         return skip_existing(
             facts.if_not_exists,
-            Error::semantic("IndexAlreadyExists"),
-            index_rule(index),
+            Error::semantic(NestedErrorClass::IndexAlreadyExists.as_str()),
+            ExistingRule::Index(entry.clone()),
         );
     }
     // The legacy catalog rows (`named_indexes`) predate `CatalogIndexDetail`:
@@ -297,32 +286,27 @@ pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> 
     // already judged it, so a TEXT index on the same schema is not a
     // RANGE-equivalent rule (live Neo4j allows both on one schema).
     if !facts.relationship && matches!(facts.kind, IndexKind::Range) && facts.labels.len() == 1 {
-        let legacy = graph.named_indexes().into_iter().find(|index| {
-            !details.contains_key(&index.name)
-                && crate::redo::holds_index_pair(
-                    index,
-                    &facts.labels[0],
-                    &facts.properties.join(","),
-                )
-        });
-        if let Some(index) = legacy {
+        let property = facts.properties.join(",");
+        if let Some(entry) = indexes.iter().find(|entry| {
+            entry.detail.is_none()
+                && crate::redo::holds_index_pair(&entry.index, &facts.labels[0], &property)
+        }) {
             return skip_existing(
                 facts.if_not_exists,
-                Error::semantic("EquivalentSchemaRuleAlreadyExists"),
-                index_rule(index),
+                Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
+                ExistingRule::Index(entry.clone()),
             );
         }
     }
     let probe = facts.to_detail();
-    let equivalent = graph
-        .named_indexes()
-        .into_iter()
-        .find(|index| details.get(&index.name) == Some(&probe));
-    if let Some(index) = equivalent {
+    if let Some(entry) = indexes
+        .iter()
+        .find(|entry| entry.detail.as_ref() == Some(&probe))
+    {
         return skip_existing(
             facts.if_not_exists,
-            Error::semantic("EquivalentSchemaRuleAlreadyExists"),
-            index_rule(index),
+            Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
+            ExistingRule::Index(entry.clone()),
         );
     }
     // ADR-0372: the schema-rule conflict is narrowed to serving pairs —
@@ -331,7 +315,7 @@ pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> 
     // entity/label/properties. FULLTEXT/VECTOR/POINT indexes coexist with
     // every constraint: they serve search, not validation, and cannot
     // serve as a backing.
-    let conflicting = graph.named_constraints().into_iter().find(|constraint| {
+    match constraints.iter().find(|constraint| {
         crate::redo::serving_pair_conflicts(
             crate::redo::ServingPairIndex {
                 kind: crate::redo::IndexKindSpec::from(facts.kind),
@@ -346,15 +330,21 @@ pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> 
                 properties: &constraint.properties,
             },
         )
-    });
-    if let Some(constraint) = conflicting {
-        return skip_existing(
+    }) {
+        Some(constraint) => skip_existing(
             facts.if_not_exists,
-            Error::semantic("IndexWithNameAlreadyExists"),
-            ExistingRule::Constraint(constraint),
-        );
+            Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
+            ExistingRule::Constraint(constraint.clone()),
+        ),
+        None => Ok(Gate::Proceed),
     }
-    Ok(Gate::Proceed)
+}
+
+pub(crate) fn index_conflict_gate(graph: &ExecGraph<'_>, facts: &IndexFacts) -> Result<Gate> {
+    // One catalog capture shared across every probe in the gate.
+    let captured = graph.capture_schema()?;
+    let indexes = effective_index_rules(&captured);
+    resolve_index_conflict(&indexes, &captured.constraints, facts)
 }
 
 pub(crate) fn exec_create_index(
@@ -885,61 +875,5 @@ mod tests {
         });
         assert!(fulltext, "the FULLTEXT index must coexist");
         assert!(backing, "the constraint's backing range index must exist");
-    }
-}
-
-#[cfg(test)]
-mod index_shapes {
-    use crate::exec::test_support::{exec_autocommit, exec_cypher};
-    use crate::graph::Graph;
-
-    /// A TEXT index and a RANGE index on the same label/property are two
-    /// distinct rules (live Neo4j allows both); only a same-kind schema is
-    /// the equivalent-rule conflict. The legacy probe must not treat a
-    /// detailed (kind-known) row as a legacy row.
-    #[test]
-    fn a_range_index_may_share_a_text_index_schema() {
-        let g = Graph::default();
-        exec_autocommit(&g, "CREATE TEXT INDEX t FOR (n:L) ON (n.p)").unwrap();
-        exec_autocommit(&g, "CREATE RANGE INDEX r FOR (n:L) ON (n.p)").unwrap();
-        exec_autocommit(&g, "CREATE RANGE INDEX IF NOT EXISTS r2 FOR (n:L) ON (n.p)").unwrap();
-        let rows = exec_cypher(&g, "SHOW INDEXES YIELD name, type RETURN name, type");
-        // The two default lookup rows every store carries plus the pair.
-        assert_eq!(rows.rows.len(), 4, "{:?}", rows.rows);
-    }
-
-    /// An unnamed index's generated name encodes the whole schema identity
-    /// (`IndexFacts::to_detail`), so every schema Neo4j treats as distinct —
-    /// the `WITH` list and its order, the entity type, the LOOKUP entity
-    /// slot — never collapses into one `IF NOT EXISTS` no-op.
-    #[test]
-    fn generated_names_distinguish_the_whole_schema_identity() {
-        let g = Graph::default();
-        // The VECTOR `WITH` list, and its order.
-        exec_autocommit(&g, "CREATE VECTOR INDEX FOR (n:L) ON (n.p) WITH [n.a, n.b]").unwrap();
-        exec_autocommit(
-            &g,
-            "CREATE VECTOR INDEX IF NOT EXISTS FOR (n:L) ON (n.p) WITH [n.b, n.a]",
-        )
-        .unwrap();
-        exec_autocommit(&g, "CREATE VECTOR INDEX IF NOT EXISTS FOR (n:L) ON (n.p)").unwrap();
-        // A node and a relationship index on the same label/property are
-        // different schemas.
-        exec_autocommit(&g, "CREATE INDEX IF NOT EXISTS FOR (n:R) ON (n.p)").unwrap();
-        exec_autocommit(&g, "CREATE INDEX IF NOT EXISTS FOR ()-[r:R]-() ON (r.p)").unwrap();
-        // Two LOOKUP indexes differ by entity type alone.
-        exec_autocommit(
-            &g,
-            "CREATE LOOKUP INDEX IF NOT EXISTS FOR (n) ON EACH labels(n)",
-        )
-        .unwrap();
-        exec_autocommit(
-            &g,
-            "CREATE LOOKUP INDEX IF NOT EXISTS FOR ()-[r]-() ON EACH type(r)",
-        )
-        .unwrap();
-        let rows = exec_cypher(&g, "SHOW INDEXES YIELD name RETURN name");
-        // Seven created rows plus the two default lookup rows.
-        assert_eq!(rows.rows.len(), 9, "{:?}", rows.rows);
     }
 }

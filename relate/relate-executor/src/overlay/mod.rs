@@ -919,6 +919,7 @@ mod virtual_nodes;
 mod worker_view;
 mod writes;
 
+pub(crate) use catalog::CapturedSchema;
 pub(crate) use materialize::MaterializeCache;
 pub(crate) use reads::ScanNode;
 pub(crate) use redo_log::ValidatedCatalog;

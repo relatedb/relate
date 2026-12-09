@@ -881,4 +881,36 @@ mod tests {
             Some("FOR (e) ON EACH labels(e)".to_string())
         );
     }
+
+    #[test]
+    fn duplicate_lookup_if_not_exists_raises_already_exists_note() {
+        let g = Graph::default();
+        let node_note = assert_single_note(
+            &g,
+            "EXPLAIN CREATE LOOKUP INDEX l IF NOT EXISTS FOR (n) ON EACH labels(n)",
+            NotificationKind::SchemaIndexOrConstraintAlreadyExists,
+            "00NA0",
+        );
+        assert!(
+            node_note
+                .description()
+                .contains("LOOKUP INDEX index_460996c0 FOR (e) ON EACH labels(e)"),
+            "{}",
+            node_note.description()
+        );
+
+        let rel_note = assert_single_note(
+            &g,
+            "EXPLAIN CREATE LOOKUP INDEX lr IF NOT EXISTS FOR ()-[r]-() ON EACH type(r)",
+            NotificationKind::SchemaIndexOrConstraintAlreadyExists,
+            "00NA0",
+        );
+        assert!(
+            rel_note
+                .description()
+                .contains("LOOKUP INDEX index_1b9dcc97 FOR ()-[e]-() ON EACH type(e)"),
+            "{}",
+            rel_note.description()
+        );
+    }
 }

@@ -19,6 +19,7 @@ use super::ddl::{
     index_conflict_gate, push_index_detail, skip_existing, ExistingRule, Gate, IndexFacts,
 };
 use super::ddl_options::{index_label, resolve_index_options, validate_constraint_options};
+use super::default_lookup::{effective_index_rules, index_rule_named};
 
 pub(crate) fn catalog_create_index(
     graph: &ExecGraph<'_>,
@@ -192,18 +193,22 @@ pub(crate) fn constraint_create_gate(
     params: &BTreeMap<String, Value>,
 ) -> Result<Gate> {
     validate_constraint_options(graph, c, constraint_type, params)?;
-    // One catalog snapshot for the two views this gate reads (the current
-    // graph type and the index details); the effective-constraint view
-    // below resolves its own derived records from the same snapshot shape.
-    let schema = graph.show_schema()?;
-    if let Some(existing) = graph.named_constraint(&def.name) {
+    // One catalog capture shared across every view this gate reads (stored
+    // constraints, effective constraints, current graph type, index details,
+    // and effective index rules).
+    let captured = graph.capture_schema()?;
+    if let Some(existing) = captured
+        .constraints
+        .iter()
+        .find(|existing| existing.name == def.name)
+    {
         return skip_existing(
             c.if_not_exists,
             Error::semantic("ConstraintAlreadyExists"),
-            ExistingRule::Constraint(existing),
+            ExistingRule::Constraint(existing.clone()),
         );
     }
-    let constraints = graph.effective_constraints_in(&schema);
+    let constraints = captured.effective_constraints();
     match rule_disposition(&constraints, &def.schema()) {
         // Two outcomes, flat: `IF NOT EXISTS` accepts the existing rule;
         // every other form gets the duplicate-schema reply. The earlier
@@ -228,7 +233,7 @@ pub(crate) fn constraint_create_gate(
         constraint_type,
         ConstraintType::Exists | ConstraintType::PropertyType
     ) && crate::graph_type::label_identifies_type(
-        &schema.data.current_graph_type.to_body(),
+        &captured.show.data.current_graph_type.to_body(),
         def.relationship,
         &def.label,
     ) {
@@ -247,7 +252,7 @@ pub(crate) fn constraint_create_gate(
     // hard conflict, not an `IF NOT EXISTS` no-op -- Neo4j rejects the create
     // with "There already exists an index (...)" whether or not the flag is
     // present (live corpus: `Create*ConstraintCommandsPart3`, 22N73).
-    if serving_pair_range_conflict(&schema.data.index_details, backed, def) {
+    if serving_pair_range_conflict(&captured.show.data.index_details, backed, def) {
         let schema_text = if def.relationship {
             format!("()-[:{} {{{}}}]-()", def.label, def.properties.join(", "))
         } else {
@@ -258,8 +263,11 @@ pub(crate) fn constraint_create_gate(
              be created until the index has been dropped."
         )));
     }
-    if graph.named_index(&def.name).is_some() {
-        return Err(Error::semantic("DuplicatedIndexName"));
+    let indexes = effective_index_rules(&captured);
+    if index_rule_named(&indexes, &def.name).is_some() {
+        return Err(Error::semantic(
+            NestedErrorClass::DuplicatedIndexName.as_str(),
+        ));
     }
     Ok(Gate::Proceed)
 }

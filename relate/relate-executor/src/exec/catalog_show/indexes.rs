@@ -11,6 +11,7 @@ use crate::row::Row;
 use super::super::QueryResult;
 use super::{entity_pattern, entity_variable};
 use crate::exec::catalog::{backtick, catalog_row, optional_string_cell, string_list};
+use crate::exec::default_lookup::{effective_index_rules, IndexRuleOrigin};
 use crate::redo::{backing_constraint_by_name, IndexDetailSpec, IndexFacts, IndexKindSpec};
 
 // `SHOW INDEXES` rendering helpers over the shared
@@ -303,81 +304,49 @@ pub(crate) fn show_indexes_result(graph: &ExecGraph<'_>) -> Result<QueryResult> 
     ))
 }
 
-/// The two lookup indexes every store carries without a DDL statement:
-/// the engine-generated, stable names live Neo4j 2026.10.1 reports
-/// (`SHOW INDEXES` on a fresh database), relationship first, node second.
-/// They ride no stored catalog — SHOW synthesizes their rows, so this
-/// table is their one definition.
-///
-/// shortcut: a synthesized default cannot be `DROP`ped (there is no
-/// catalog row to remove); seed them into the catalog if a surface ever
-/// needs `DROP INDEX index_460996c0` without `IF EXISTS`.
-const DEFAULT_LOOKUP_INDEXES: [(&str, bool); 2] =
-    [("index_1b9dcc97", true), ("index_460996c0", false)];
-
-/// One default lookup index's `SHOW INDEXES` row, built through the same
-/// [`index_row`] as a stored index: a LOOKUP index carries no
-/// label/property tokens, so its detail is the entity kind alone.
-fn default_lookup_row(name: &str, relationship: bool, ctx: IndexRowContext<'_>) -> Row {
-    let detail = IndexDetailSpec {
-        kind: IndexKindSpec::Lookup,
-        relationship,
-        labels: Vec::new(),
-        properties: Vec::new(),
-        with_properties: Vec::new(),
-    };
-    let idx = relate_catalog::IndexDef {
-        name: name.to_string(),
-        label: String::new(),
-        property: String::new(),
-    };
-    let facts = IndexFacts::resolve(&idx, Some(&detail), None);
-    index_row(idx, Some(&detail), &facts, None, true, ctx)
-}
-
 pub(crate) fn show_indexes_rows(
     graph: &ExecGraph<'_>,
     c: &relate_parser::ShowIndexesClause,
 ) -> Result<Vec<Row>> {
-    let show = graph.show_schema()?;
-    let details = &show.data.index_details;
-    let current = show.data.current_graph_type.to_body();
+    let captured = graph.capture_schema()?;
+    let current = captured.show.data.current_graph_type.to_body();
     let ctx = IndexRowContext {
-        index_options: &show.data.index_options,
+        index_options: &captured.show.data.index_options,
         current: &current,
-        derived: &show.data.derived_constraints,
+        derived: &captured.show.data.derived_constraints,
     };
-    let constraints = graph.named_constraints();
-    // One kind filter, one predicate, both streams: the defaults are
-    // LOOKUP rows, so a lookup-only SHOW renders exactly the two rows
-    // live does — and the defaults lead by construction.
+    // One effective rule stream (synthesized default lookup indexes followed
+    // by stored catalog rows) derived from the single capture and filtered
+    // by one kind predicate.
     let wanted = c.kind_filter.map(IndexKindSpec::from);
     let passes = |kind: IndexKindSpec| wanted.is_none_or(|w| w == kind);
-    let default_rows = DEFAULT_LOOKUP_INDEXES
-        .iter()
-        .filter(|_| passes(IndexKindSpec::Lookup))
-        .map(|&(name, relationship)| default_lookup_row(name, relationship, ctx));
-    let named_rows = graph
-        .named_indexes()
+    let rows = effective_index_rules(&captured)
         .into_iter()
-        .filter_map(|idx| {
-            // Resolve the row's facts once, through the one [`IndexFacts`]
-            // precedence; the kind filter and the row's columns read from
-            // this single binding (the createStatement renderer reads its
-            // own `detail.kind`, equal by construction).
-            let detail = details.get(&idx.name);
-            let backing = backing_constraint_by_name(&idx.name, &constraints);
-            let facts = IndexFacts::resolve(&idx, detail, backing);
-            passes(facts.kind).then_some((idx, detail, facts, backing))
+        .filter_map(|entry| {
+            // Synthesized defaults carry no stored catalog row (never owned
+            // by a constraint) and always render a schema id; stored rows
+            // resolve their backing constraint by name and render a schema id
+            // only once committed.
+            let (backing, has_schema_id) = match entry.origin {
+                IndexRuleOrigin::Stored { committed } => (
+                    backing_constraint_by_name(&entry.index.name, &captured.constraints),
+                    committed,
+                ),
+                IndexRuleOrigin::Default => (None, true),
+            };
+            let facts = IndexFacts::resolve(&entry.index, entry.detail.as_ref(), backing);
+            passes(facts.kind).then(|| {
+                index_row(
+                    entry.index,
+                    entry.detail.as_ref(),
+                    &facts,
+                    backing,
+                    has_schema_id,
+                    ctx,
+                )
+            })
         })
-        .map(|(idx, detail, facts, backing)| {
-            // The committed catalog alone decides the schema id: a rule the
-            // open transaction created is uncommitted (NULL), exactly as the
-            // constraint row reports its twin.
-            let committed = graph.base().named_index(&idx.name).is_some();
-            index_row(idx, detail, &facts, backing, committed, ctx)
-        });
-    let rows: Vec<Row> = default_rows.chain(named_rows).collect();
+        .collect();
     Ok(rows)
 }
 

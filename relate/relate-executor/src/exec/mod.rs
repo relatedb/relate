@@ -61,6 +61,7 @@ pub(crate) mod create;
 pub(crate) mod ddl;
 pub(crate) mod ddl_notifications;
 pub(crate) mod ddl_options;
+pub(crate) mod default_lookup;
 pub(crate) mod dispatch;
 #[cfg(test)]
 mod eager_boundary_tests;
@@ -774,6 +775,8 @@ mod conditional_tests;
 mod count_stats;
 #[cfg(test)]
 mod count_stats_tests;
+#[cfg(test)]
+mod ddl_tests;
 #[cfg(test)]
 mod direct_fold_tests;
 #[cfg(test)]
