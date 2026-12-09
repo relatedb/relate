@@ -14,7 +14,9 @@
 use std::sync::Arc;
 
 use relate_core::{Result, Value};
-use relate_ir::{var_prop_owned, walk_clauses, Clause, Expr, MapProjectionItem};
+use relate_ir::{
+    call_scope_imports, var_prop_owned, walk_clauses, Clause, Expr, MapProjectionItem,
+};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
@@ -23,7 +25,6 @@ use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
 use super::feed::StreamedFeed;
-use super::scope::call_scope_reads;
 
 pub(super) enum Source {
     /// `UNWIND xs AS x`: drop the `xs` column.
@@ -143,13 +144,13 @@ fn suffix_keeps(source: &Source, suffix: &[Clause]) -> bool {
 
 /// Whether a clause reads the row without an expression naming it: the
 /// naked and `(*)` `CALL { … }` scopes take the whole row, and an import
-/// list must find every name it names — the one [`call_scope_reads`] rule
-/// [`super::pushdown::live_from`] applies to the same clause.
+/// list must find every name it names — the one [`call_scope_imports`]
+/// rule [`super::pushdown::live_from`] applies to the same clause.
 fn call_scope_reads_row(clause: &Clause, source: &Source) -> bool {
-    let Clause::CallSubquery { scope, .. } = clause else {
+    let Clause::CallSubquery { .. } = clause else {
         return false;
     };
-    call_scope_reads(scope).is_none_or(|vars| vars.iter().any(|name| name == source.var()))
+    call_scope_imports(clause).is_none_or(|vars| vars.iter().any(|name| name == source.var()))
 }
 
 fn note(expr: &Expr, source: &Source, hits: &mut Hits) {

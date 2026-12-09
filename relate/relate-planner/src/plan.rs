@@ -266,35 +266,33 @@ pub fn plan_with_stats(
     stats: &dyn PatternStats,
 ) -> Result<LogicalPlan> {
     let memo = StatsMemo::new(stats);
-    let mut plan = plan_checked(query, is_write_procedure, &memo)?;
-    // ADR-0116 §3/§10: lift the statement's `USE` target into the plan.
-    // Resolution walks the whole statement (UNION arms, CALL subqueries,
-    // WHEN branches, expression subqueries, NEXT stages), so it runs once,
-    // on the top-level plan.
-    plan.use_target = crate::use_target::resolve_use_target(&plan)?;
-    Ok(plan)
+    plan_checked(query, is_write_procedure, &memo, None)
 }
 
-/// [`plan_with_stats`] after resolving the statement's labels, relationship
-/// types and property keys to token ids against `resolver` (ADR-0541), once,
-/// before any planning step reads them. The ids ride the compiled plan; the
-/// caller's statement tree (cloned into `query`) stays id-free.
+/// [`plan_with_stats`] with token resolution against `resolver` (ADR-0541):
+/// validation runs first over uniform `Token::Unresolved` expressions (so
+/// structural comparisons in validation never face mixed resolved/unresolved
+/// `Expr::Property::key_id` fields and invalid queries fail before paying
+/// for token lookup), then labels, relationship types and property keys are
+/// resolved once before stage planning and MATCH rewriting read them. The
+/// ids ride the compiled plan; the caller's statement tree stays id-free.
 pub fn plan_with_tokens(
-    mut query: Query,
+    query: Query,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     stats: &dyn PatternStats,
     resolver: &dyn TokenResolver,
 ) -> Result<LogicalPlan> {
-    crate::resolve::resolve_query(&mut query, resolver);
-    plan_with_stats(query, is_write_procedure, stats)
+    let memo = StatsMemo::new(stats);
+    plan_checked(query, is_write_procedure, &memo, Some(resolver))
 }
 
-/// Validate one statement, then bind it to a plan (ADR-0009) and rewrite
-/// its MATCH parts (ADR-0024). `stats` is whatever the caller holds; the
-/// one production caller ([`plan_with_stats`]) passes its per-statement
-/// [`StatsMemo`] (ADR-0508), which the assembly recursion below threads
-/// unchanged — the memo's lifetime is the whole statement's plan call,
-/// never re-wrapped per stage.
+/// Validate one statement, optionally resolve its tokens against `resolver`,
+/// bind it to a plan (ADR-0009), rewrite its MATCH parts (ADR-0024), and lift
+/// its top-level `USE` target (ADR-0116 §3/§10). `stats` is whatever the
+/// caller holds; the production callers ([`plan_with_stats`] and
+/// [`plan_with_tokens`]) pass a per-statement [`StatsMemo`] (ADR-0508), which
+/// the assembly recursion below threads unchanged — the memo's lifetime is
+/// the whole statement's plan call, never re-wrapped per stage.
 ///
 /// Validation is the validate layer's whole-chain walk, run once here
 /// through the same driver a `CALL { … }` body uses — so the one
@@ -304,9 +302,10 @@ pub fn plan_with_tokens(
 /// assembly reads no scope, and each stage validates exactly once, as
 /// before.
 pub(crate) fn plan_checked(
-    query: Query,
+    mut query: Query,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     stats: &dyn PatternStats,
+    resolver: Option<&dyn TokenResolver>,
 ) -> Result<LogicalPlan> {
     validate_query_with_env(
         &query,
@@ -314,7 +313,16 @@ pub(crate) fn plan_checked(
         is_write_procedure,
         ConcludingScope::Judged,
     )?;
-    Ok(plan_stages(query, stats, false))
+    if let Some(resolver) = resolver {
+        crate::resolve::resolve_query(&mut query, resolver);
+    }
+    let mut plan = plan_stages(query, stats, false);
+    // ADR-0116 §3/§10: lift the statement's `USE` target into the plan.
+    // Resolution walks the whole statement (UNION arms, CALL subqueries,
+    // WHEN branches, expression subqueries, NEXT stages), so it runs once,
+    // on the top-level plan.
+    plan.use_target = crate::use_target::resolve_use_target(&plan)?;
+    Ok(plan)
 }
 
 /// The part-level facts the one per-part rewrite pipeline reads, named at

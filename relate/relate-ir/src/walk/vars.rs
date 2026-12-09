@@ -17,7 +17,7 @@ use relate_names::SmallName;
 
 use super::{each_label_expr_child, reads, try_walk_scope_children, ChildScope};
 use crate::walk_query::{
-    exists_outer_vars, pattern_anchor_variables, walk_pattern, ExprRole, ExprVarSink,
+    exists_outer_vars, pattern_anchor_variables, walk_pattern, ExprNameSink, ExprRole,
 };
 use crate::{Bearing, Expr, LabelExpr, MapProjectionItem, PathPattern};
 
@@ -98,12 +98,8 @@ fn own_scope_reads(
             // the pattern's, read in the one deterministic (text) order.
             let mut names = BTreeSet::new();
             match form {
-                Bearing::Subquery(query) => exists_outer_vars(query, &mut names),
-                Bearing::Pattern(path) => {
-                    let mut mentioned = HashSet::new();
-                    path_pattern_mentions(path, &mut mentioned);
-                    names.extend(mentioned.iter().map(|name| SmallName::from_name(name)));
-                }
+                Bearing::Subquery { query, .. } => exists_outer_vars(query, &mut names),
+                Bearing::Pattern(path) => collect_path_pattern_mentions(path, &mut names),
             }
             for name in &names {
                 read(name)?;
@@ -313,6 +309,25 @@ pub fn path_pattern_vars(path: &PathPattern) -> impl Iterator<Item = &SmallName>
         .chain(path.rels.iter().filter_map(|r| r.variable.as_ref()))
 }
 
+/// Typed companion to [`expr_vars`]: collects every variable name `expr` reads
+/// under [`WHOLE_EXPR`] directly into a typed [`BTreeSet`] without rendering
+/// through `String`.
+pub(crate) fn expr_var_names(expr: &Expr, out: &mut BTreeSet<SmallName>) {
+    let _ = own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
+        out.insert(name.clone());
+        ControlFlow::Continue(())
+    });
+}
+
+/// Typed core of [`path_pattern_mentions`]: collects every anchor and
+/// expression-referenced name directly into a [`BTreeSet`] of [`SmallName`] so
+/// internal typed callers (`own_scope_reads`, `OuterNameSink`) never render
+/// through `String` and re-parse.
+pub(crate) fn collect_path_pattern_mentions(path: &PathPattern, out: &mut BTreeSet<SmallName>) {
+    out.extend(pattern_anchor_variables(path));
+    let _ = walk_pattern(path, ExprRole::Read, &mut ExprNameSink { out });
+}
+
 /// Every variable name a path pattern *mentions*: each bound variable
 /// (path, node, relationship, quantified subpath — a bound name equal to
 /// an already-bound outer name is a correlation predicate, not a fresh
@@ -326,10 +341,7 @@ pub fn path_pattern_vars(path: &PathPattern) -> impl Iterator<Item = &SmallName>
 /// [`crate::walk_query::walk_pattern`], ridden through the one
 /// expr-collecting sink.
 pub fn path_pattern_mentions(path: &PathPattern, out: &mut HashSet<String>) {
-    out.extend(
-        pattern_anchor_variables(path)
-            .into_iter()
-            .map(|name| name.to_string()),
-    );
-    let _ = walk_pattern(path, ExprRole::Read, &mut ExprVarSink { out });
+    let mut names = BTreeSet::new();
+    collect_path_pattern_mentions(path, &mut names);
+    out.extend(names.iter().map(SmallName::to_string));
 }

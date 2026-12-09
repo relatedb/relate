@@ -18,7 +18,7 @@ mod names;
 mod row;
 
 pub(crate) use names::{
-    call_scope_reads, fill_columns, for_each_pattern_bound_name, has_star_item, is_star_item,
+    fill_columns, for_each_pattern_bound_name, has_star_item, is_star_item,
     projection_collides_with_internal_names, projection_names, projection_repeats_output_name,
     projects_name, result_column, return_columns, scope_names_before_call, star_scope_names_seeded,
     terminal_return_items,

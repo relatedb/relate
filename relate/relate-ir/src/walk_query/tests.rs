@@ -4,7 +4,8 @@
 use super::*;
 use crate::{
     body_descent_fixtures::body, path_pattern_mentions, Direction, DynamicLabelQuantifier,
-    MatchMode, NodePattern, PatternElement, QuantifiedPathPattern, RelPattern,
+    MatchMode, NodePattern, PatternElement, Projection, QuantifiedPathPattern, RelPattern,
+    RemoveItem, SetItem,
 };
 
 fn var(name: &str) -> Expr {
@@ -416,4 +417,117 @@ fn path_pattern_mentions_covers_bindings_predicates_and_compact_view() {
         assert!(out.contains(expected), "missing mention {expected}");
     }
     assert!(!out.contains("n"));
+}
+
+#[test]
+fn direct_slots_skips_projections_handles_empty_conditional_and_propagates_errors() {
+    let with_clause = Clause::With {
+        distinct: false,
+        items: vec![Projection {
+            expr: var("a"),
+            alias: None,
+            source_text: None,
+        }],
+        order: Vec::new(),
+        skip: None,
+        limit: None,
+        where_clause: Some(var("b")),
+        group_by: Some(vec![var("c")]),
+        origin: crate::WithOrigin::Explicit,
+    };
+    let mut reads = HashSet::new();
+    clause_read_vars(&with_clause, &mut reads);
+    assert!(reads.is_empty());
+
+    let empty_conditional = Clause::Conditional {
+        branches: Vec::new(),
+        else_query: None,
+    };
+    clause_read_vars(&empty_conditional, &mut reads);
+    assert!(reads.is_empty());
+
+    let pattern = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        nodes: Vec::new(),
+        rels: Vec::new(),
+        elements: vec![PatternElement::Node(node_pattern(
+            Some("n"),
+            None,
+            Some(var("first")),
+            Some(var("second")),
+        ))],
+        where_clause: Some(Box::new(var("third"))),
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let mut seen = Vec::new();
+    let err = try_for_each_pattern_expr(&pattern, &mut |expr| {
+        seen.push(expr.clone());
+        Err(relate_core::Error::syntax("stop"))
+    });
+    assert!(err.is_err());
+    assert_eq!(seen, vec![var("first")]);
+}
+
+#[test]
+fn walk_query_with_fires_stage_part_phases_and_evaluates_value_expr_before_binding() {
+    let mut query = body(vec![use_clause("p1")]);
+    query.value_defs.push(value_clause("s1", var("outer")));
+    query.parts[0]
+        .value_defs
+        .push(value_clause("v1", var("s1")));
+
+    struct Recorder(Vec<String>);
+    impl<'a> ClauseVisitor<'a> for Recorder {
+        fn on_query_phase(&mut self, phase: QueryPhase<'a>) -> ControlFlow<()> {
+            let tag = match phase {
+                QueryPhase::StageBegin => "stage_begin",
+                QueryPhase::PartBegin => "part_begin",
+                QueryPhase::PartClauses => "part_clauses",
+                QueryPhase::PartExit => "part_exit",
+                QueryPhase::StageExit(_) => "stage_exit",
+            };
+            self.0.push(tag.to_string());
+            ControlFlow::Continue(())
+        }
+
+        fn on_expr(&mut self, expr: &'a Expr, _role: ExprRole) -> ControlFlow<()> {
+            if let Expr::Variable(name) = expr {
+                self.0.push(format!("expr:{name}"));
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn on_binding(&mut self, name: &SmallName) {
+            self.0.push(format!("bind:{name}"));
+        }
+
+        fn on_clause(&mut self, _clause: &'a Clause, _nested: bool) -> ControlFlow<()> {
+            self.0.push("clause".to_string());
+            ControlFlow::Continue(())
+        }
+    }
+
+    let mut rec = Recorder(Vec::new());
+    let flow = walk_query_with(&query, &mut rec);
+    assert!(flow.is_continue());
+    assert_eq!(
+        rec.0,
+        vec![
+            "stage_begin",
+            "expr:outer",
+            "bind:s1",
+            "part_begin",
+            "expr:s1",
+            "bind:v1",
+            "part_clauses",
+            "clause",
+            "expr:p1",
+            "part_exit",
+            "stage_exit",
+        ]
+    );
 }

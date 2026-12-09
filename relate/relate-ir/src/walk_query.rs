@@ -14,26 +14,25 @@
 //! their `()`-returning callbacks — they adapt onto the visitor,
 //! continuing through every expression, and discard the flow.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use relate_names::SmallName;
 
-use crate::search::SearchSpec;
-use crate::walk::{each_label_expr_child, path_pattern_mentions};
-use crate::Bearing;
-use crate::{
-    conditional_arm_bodies, Clause, Expr, LabelExpr, OrderItem, PathPattern, Projection, Query,
-    RemoveItem, SetItem,
+use crate::walk::{
+    collect_path_pattern_mentions, each_label_expr_child, expr_var_names, until_break,
 };
+use crate::Bearing;
+use crate::{Clause, Expr, LabelExpr, PathPattern, Query};
 
 mod pattern;
 
 mod clause;
 
-pub(crate) use clause::call_import_vars;
-pub(crate) use clause::clause_patterns;
-pub use clause::clause_read_vars;
+use clause::{call_import_vars, clause_anchor_names, walk_clause};
+pub use clause::{
+    call_scope_imports, clause_patterns, clause_read_vars, try_for_each_pattern_expr,
+};
 pub use pattern::{
     any_pattern_payload, for_each_payload_field, pattern_anchor_variables,
     pattern_node_anchor_variables, patterns_share_an_anchor, walk_pattern_elements,
@@ -51,24 +50,111 @@ pub enum ExprRole {
     WriteTarget,
 }
 
-/// The clause-tree walk's one visitor: the four callbacks the descent
-/// fires, each with its no-op default, so the whole chain threads one
-/// argument (besides the nesting it reports) instead of a positional
-/// callback list, and a walk that needs one callback implements one
-/// method.
-pub(crate) trait ClauseVisitor<'a> {
-    /// Every clause, with its own nesting: `false` for the list's
+/// How deeply [`walk_clauses_at`] and [`walk_expr`] descend from a clause's
+/// own expression slots: either the whole query tree (projections, nested
+/// bodies, and every child expression), each clause's own top-level slots
+/// including projections and nested-body hooks without descending into
+/// expressions, or just one clause's / pattern's direct expression slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkDescent {
+    /// Whole query tree: clauses, projections, nested bodies, and every
+    /// expression and subquery inside them.
+    WholeTree,
+    /// Clause-level top expressions (including projections, mid-clause phase
+    /// hooks, and nested-body hooks) without descending inside each
+    /// expression — for callers that run their own scoped expression walker.
+    ClauseSlots,
+    /// One clause's or pattern's top-level expression slots only
+    /// ([`clause_read_vars`], [`try_for_each_pattern_expr`]),
+    /// skipping projections, nested query/clause bodies, and descent into
+    /// each expression.
+    DirectSlots,
+}
+
+impl WalkDescent {
+    pub(crate) fn descends_into_exprs(self) -> bool {
+        match self {
+            Self::WholeTree => true,
+            Self::ClauseSlots | Self::DirectSlots => false,
+        }
+    }
+
+    pub(crate) fn walks_projections_and_bodies(self) -> bool {
+        match self {
+            Self::WholeTree | Self::ClauseSlots => true,
+            Self::DirectSlots => false,
+        }
+    }
+}
+
+/// Stage and part lifecycle transitions fired by [`walk_query_at`] around
+/// stage/part `VALUE` definitions and clause lists.
+#[derive(Clone, Copy)]
+pub enum QueryPhase<'a> {
+    /// Before walking `stage.value_defs` and `stage.parts`.
+    StageBegin,
+    /// Before walking a part's `value_defs` and `clauses`.
+    PartBegin,
+    /// After `part.value_defs` and before walking `part.clauses`.
+    PartClauses,
+    /// After `part.clauses` have completed.
+    PartExit,
+    /// After all parts of `stage` have completed.
+    StageExit(&'a Query),
+}
+
+/// Mid-clause scoping transitions fired by [`walk_clause`] between a clause's
+/// pre-binding expressions and its post-binding tail expressions.
+#[derive(Clone, Copy)]
+pub enum ClausePhase<'a> {
+    /// Inside `MATCH … SEARCH`: after `search.spec` expressions and before
+    /// `search.post_where`, when [`crate::SearchClause::bound_names`] enter
+    /// scope.
+    SearchBound(&'a crate::SearchClause),
+    /// Inside `CALL proc(…) YIELD … WHERE …`: after procedure arguments and
+    /// before `where_clause`, when yielded names enter scope.
+    CallYieldBound,
+    /// Inside `WITH`/`RETURN`: after projection `items` and `group_by` and
+    /// before `order`, `skip`, `limit`, and `where_clause`, when projected
+    /// aliases enter tail scope.
+    ProjectionTail(&'a [crate::Projection]),
+}
+
+/// The clause-tree walk's one visitor: every callback has a no-op or
+/// default-descent implementation, so a walk that needs one hook implements
+/// one method and scoped callers can ride the canonical [`Clause`] dispatch
+/// without duplicating clause matching.
+pub trait ClauseVisitor<'a, B = ()> {
+    /// A stage or part lifecycle transition during [`walk_query_with`] (see
+    /// [`QueryPhase`]).
+    fn on_query_phase(&mut self, _phase: QueryPhase<'a>) -> ControlFlow<B> {
+        ControlFlow::Continue(())
+    }
+
+    /// Every clause on entry, with its own nesting: `false` for the list's
     /// top-level clauses, `true` for every clause inside a `CALL { … }`
-    /// body, a `WHEN` branch, a `FOREACH` body or an expression
-    /// subquery.
-    fn on_clause(&mut self, _clause: &'a Clause, _nested: bool) {}
+    /// body, a `WHEN` branch, a `FOREACH` body or an expression subquery.
+    fn on_clause(&mut self, _clause: &'a Clause, _nested: bool) -> ControlFlow<B> {
+        ControlFlow::Continue(())
+    }
+
+    /// A mid-clause scoping transition (see [`ClausePhase`]).
+    fn on_clause_phase(&mut self, _clause: &'a Clause, _phase: ClausePhase<'a>) -> ControlFlow<B> {
+        ControlFlow::Continue(())
+    }
+
+    /// Every clause on exit, after its expressions, phases, and nested
+    /// bodies have completed.
+    fn on_clause_exit(&mut self, _clause: &'a Clause, _nested: bool) -> ControlFlow<B> {
+        ControlFlow::Continue(())
+    }
 
     /// Every expression, with its syntactic role. A
     /// [`Break`](ControlFlow::Break) stops the whole descent — this walk
     /// and every clause walk above it — at the first expression that
     /// answers, the early-exit seam [`Expr::any_deep`](crate::Expr::any_deep)
-    /// rides.
-    fn on_expr(&mut self, _expr: &'a Expr, _role: ExprRole) -> ControlFlow<()> {
+    /// and the fallible direct-slot enumerators ride.
+    fn on_expr(&mut self, _expr: &'a Expr, _role: ExprRole) -> ControlFlow<B> {
         ControlFlow::Continue(())
     }
 
@@ -78,20 +164,46 @@ pub(crate) trait ClauseVisitor<'a> {
     /// Every VALUE definition clause. A [`Break`](ControlFlow::Break)
     /// stops the whole descent at the first definition that answers —
     /// [`query_any_value_def`]'s presence fold rides it.
-    fn on_value_clause(&mut self, _def: &'a crate::ValueClause) -> ControlFlow<()> {
+    fn on_value_clause(&mut self, _def: &'a crate::ValueClause) -> ControlFlow<B> {
         ControlFlow::Continue(())
     }
 
-    /// Whether the descent continues past a clause's own row-reading
-    /// slots: into a `WITH`/`RETURN` projection and its tail, and into
-    /// the nested bodies (a `CALL { … }` body, a `WHEN`/`ELSE` arm, a
-    /// `FOREACH` body, an expression subquery's body). The per-clause
-    /// read enumeration ([`crate::clause_read_vars`]' sink) answers
-    /// `false` — a projection's live set is its caller's position
-    /// policy and a nested body's reads are its own walk's — every
-    /// other visitor keeps the default whole-tree descent.
-    fn enters_projections_and_bodies(&self) -> bool {
-        true
+    /// A nested query body (`CALL { … }`, `WHEN`/`ELSE` arm). Defaults to
+    /// descending when [`Self::descent`] walks nested bodies.
+    fn on_nested_query(&mut self, _clause: &'a Clause, query: &'a Query) -> ControlFlow<B>
+    where
+        Self: Sized,
+    {
+        descend_body(query, self)
+    }
+
+    /// A `FOREACH` clause's loop body with its loop variable. Defaults to
+    /// descending when [`Self::descent`] walks nested bodies.
+    fn on_foreach(
+        &mut self,
+        _clause: &'a Clause,
+        _variable: &'a SmallName,
+        clauses: &'a [Clause],
+    ) -> ControlFlow<B>
+    where
+        Self: Sized,
+    {
+        descend_body_clauses(clauses, self)
+    }
+
+    /// Called when a `Clause::Conditional` arrives with no `WHEN` branches
+    /// (`try_conditional_arm_bodies` fails). Infallible visitors inherit the
+    /// grammar-invariant panic; fallible visitors override it to turn `err`
+    /// into their `Break` payload so the walk stops cleanly without panicking.
+    fn on_invalid_conditional(&mut self, _clause: &'a Clause, err: relate_core::Error) -> B {
+        panic!("a WHEN clause carries at least one branch: {err}")
+    }
+
+    /// How deeply the walk descends past each clause's own slots. Defaults
+    /// to [`WalkDescent::WholeTree`]; non-descending per-clause slot
+    /// enumerators pick [`WalkDescent::DirectSlots`].
+    fn descent(&self) -> WalkDescent {
+        WalkDescent::WholeTree
     }
 }
 
@@ -115,8 +227,9 @@ where
     E: FnMut(&'a Expr, ExprRole),
     B: FnMut(&SmallName),
 {
-    fn on_clause(&mut self, clause: &'a Clause, nested: bool) {
+    fn on_clause(&mut self, clause: &'a Clause, nested: bool) -> ControlFlow<()> {
         (self.on_clause)(clause, nested);
+        ControlFlow::Continue(())
     }
 
     fn on_expr(&mut self, expr: &'a Expr, role: ExprRole) -> ControlFlow<()> {
@@ -131,34 +244,18 @@ where
 
 /// The one expr-collecting visitor sink: every expression it sees feeds
 /// [`crate::expr_vars`]. The pattern-mention walk
-/// ([`crate::path_pattern_mentions`], in the name-collection module) and
-/// the SET/REMOVE item reads (`clause.rs`) fold through it, so the
-/// `ControlFlow` plumbing of a collecting walk is not re-fabricated per
-/// consumer.
-pub(crate) struct ExprVarSink<'v> {
-    pub(crate) out: &'v mut HashSet<String>,
+/// ([`crate::path_pattern_mentions`], in the name-collection module) folds
+/// through it, so the `ControlFlow` plumbing of a collecting walk is not
+/// re-fabricated per consumer.
+pub(crate) struct ExprNameSink<'v> {
+    pub(crate) out: &'v mut BTreeSet<SmallName>,
 }
 
-impl<'a> ClauseVisitor<'a> for ExprVarSink<'_> {
+impl<'a> ClauseVisitor<'a> for ExprNameSink<'_> {
     fn on_expr(&mut self, expr: &'a Expr, _role: ExprRole) -> ControlFlow<()> {
-        crate::expr_vars(expr, self.out);
+        expr_var_names(expr, self.out);
         ControlFlow::Continue(())
     }
-}
-
-/// The per-clause pattern/import fold the clause-tree sinks run: every
-/// pattern the clause carries contributes its mentions
-/// ([`crate::path_pattern_mentions`]) and a `CALL (vars) { … }` scope
-/// clause's import list reads from the enclosing row
-/// ([`call_import_vars`]) — into `mentioned`. One spelling behind both
-/// [`OuterNameSink`]'s per-clause fold and [`crate::clause_read_vars`]'
-/// sink, so the two cannot disagree about what a clause's patterns
-/// contribute.
-fn fold_clause_mentioned(clause: &Clause, mentioned: &mut HashSet<String>) {
-    for path in clause_patterns(clause) {
-        path_pattern_mentions(path, mentioned);
-    }
-    mentioned.extend(call_import_vars(clause).iter().map(SmallName::to_string));
 }
 
 /// The one clause-tree visitor behind both subquery-name walks
@@ -169,29 +266,28 @@ fn fold_clause_mentioned(clause: &Clause, mentioned: &mut HashSet<String>) {
 /// and never share a set through borrow plumbing.
 #[derive(Default)]
 struct OuterNameSink {
-    mentioned: HashSet<String>,
-    bound: HashSet<String>,
+    mentioned: BTreeSet<SmallName>,
+    bound: BTreeSet<SmallName>,
 }
 
 impl<'a> ClauseVisitor<'a> for OuterNameSink {
-    fn on_clause(&mut self, clause: &'a Clause, _nested: bool) {
-        // The patterns the clause carries (the one clause→patterns
-        // selection) contribute their mentions — and their anchors to
-        // `bound`, recorded in the same loop — plus the import list a
-        // `CALL (vars) { }` scope clause reads from the enclosing row.
-        fold_clause_mentioned(clause, &mut self.mentioned);
+    fn on_clause(&mut self, clause: &'a Clause, _nested: bool) -> ControlFlow<()> {
+        // Every pattern the clause carries contributes its mentions (including
+        // CREATE/MERGE target payloads, which the Read filter skips in
+        // `on_expr`) and its anchors to `bound`, plus any `CALL (vars)` import
+        // list reading from the enclosing row.
         for path in clause_patterns(clause) {
-            self.bound.extend(
-                pattern_anchor_variables(path)
-                    .into_iter()
-                    .map(|name| name.to_string()),
-            );
+            collect_path_pattern_mentions(path, &mut self.mentioned);
         }
+        self.bound.extend(clause_anchor_names(clause));
+        self.mentioned
+            .extend(call_import_vars(clause).iter().cloned());
+        ControlFlow::Continue(())
     }
 
     fn on_expr(&mut self, expr: &'a Expr, role: ExprRole) -> ControlFlow<()> {
         if matches!(role, ExprRole::Read) {
-            crate::expr_vars(expr, &mut self.mentioned);
+            expr_var_names(expr, &mut self.mentioned);
         }
         ControlFlow::Continue(())
     }
@@ -212,10 +308,10 @@ impl<'a> ClauseVisitor<'a> for OuterNameSink {
 /// The sink is typed and ordered: a [`BTreeSet`] of [`SmallName`], so a
 /// caller reads names in the one deterministic (text) order and never
 /// re-parses a `String` back into a name.
-pub fn exists_outer_vars(query: &Query, out: &mut std::collections::BTreeSet<SmallName>) {
+pub fn exists_outer_vars(query: &Query, out: &mut BTreeSet<SmallName>) {
     let mut sink = OuterNameSink::default();
     let _ = walk_query_at(query, false, &mut sink);
-    out.extend(sink.mentioned.iter().map(|name| SmallName::from_name(name)));
+    out.extend(sink.mentioned);
 }
 
 /// The names a subquery body **correlates** on: every name it reads or
@@ -233,26 +329,9 @@ pub fn correlated_reads(query: &Query, out: &mut HashSet<String>) {
     out.extend(
         sink.mentioned
             .into_iter()
-            .filter(|name| !sink.bound.contains(name)),
+            .filter(|name| !sink.bound.contains(name))
+            .map(|name| name.to_string()),
     );
-}
-
-/// The one early-exit policy's fold: run `enumerate`'s visit callback
-/// for every item until `step` answers [`Break`](ControlFlow::Break) —
-/// one spelling for the "invoke each child until one answers" pattern
-/// every guarded descent in this module rides, so no call site
-/// re-decides how to carry the accumulated flow.
-fn until_break<T>(
-    enumerate: impl FnOnce(&mut dyn FnMut(T)),
-    mut step: impl FnMut(T) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    let mut flow = ControlFlow::Continue(());
-    enumerate(&mut |item| {
-        if flow.is_continue() {
-            flow = step(item);
-        }
-    });
-    flow
 }
 
 /// Pre-order walk over a statement's clause tree.
@@ -283,15 +362,15 @@ pub fn walk_query<'a>(
     );
 }
 
-fn walk_value_clauses_at<'a, V: ClauseVisitor<'a>>(
+fn walk_value_clauses_at<'a, B, V: ClauseVisitor<'a, B>>(
     value_defs: &'a [crate::ValueClause],
     visitor: &mut V,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     for value_clause in value_defs {
         visitor.on_value_clause(value_clause)?;
         for binding in &value_clause.bindings {
-            visitor.on_binding(&binding.name);
             walk_expr(&binding.expr, ExprRole::Read, visitor)?;
+            visitor.on_binding(&binding.name);
         }
     }
     ControlFlow::Continue(())
@@ -373,22 +452,38 @@ pub fn query_any_value_def(query: &Query) -> bool {
 /// data — never derived from the callback order. The crate-internal
 /// visitor seam: the adapters and sinks in this module and the
 /// name-collection visitors (`walk/vars.rs`) ride it directly.
-pub(crate) fn walk_query_at<'a, V: ClauseVisitor<'a>>(
+pub(crate) fn walk_query_at<'a, B, V: ClauseVisitor<'a, B>>(
     query: &'a Query,
     nested: bool,
     visitor: &mut V,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     // `NEXT` is a statement stage, not a nested body: every stage of the
     // chain walks at the head's own nesting, through the one stage cursor
     // (`Query::stages`), never a hand-rolled `while let` loop per stage.
     for stage in query.stages() {
+        visitor.on_query_phase(QueryPhase::StageBegin)?;
         walk_value_clauses_at(&stage.value_defs, visitor)?;
         for part in &stage.parts {
+            visitor.on_query_phase(QueryPhase::PartBegin)?;
             walk_value_clauses_at(&part.value_defs, visitor)?;
+            visitor.on_query_phase(QueryPhase::PartClauses)?;
             walk_clauses_at(&part.clauses, nested, visitor)?;
+            visitor.on_query_phase(QueryPhase::PartExit)?;
         }
+        visitor.on_query_phase(QueryPhase::StageExit(stage))?;
     }
     ControlFlow::Continue(())
+}
+
+/// Walk `query` (its stages, stage/part `VALUE` definitions, and clause
+/// trees) through a caller-supplied [`ClauseVisitor`], preserving early-exit
+/// [`ControlFlow::Break`] payloads — the query-level twin of
+/// [`walk_clauses_with`].
+pub fn walk_query_with<'a, B, V: ClauseVisitor<'a, B>>(
+    query: &'a Query,
+    visitor: &mut V,
+) -> ControlFlow<B> {
+    walk_query_at(query, false, visitor)
 }
 
 /// [`walk_query`] over a clause list, for plan shapes that store clauses
@@ -431,172 +526,49 @@ pub fn walk_clauses_with_roles<'a>(
     );
 }
 
-/// The one clause-list walk: `nested` is the list's own context, and the
-/// nested bodies it descends into pass `true`.
-fn walk_clauses_at<'a, V: ClauseVisitor<'a>>(
+/// Walk `clauses` through a caller-supplied [`ClauseVisitor`], preserving
+/// early-exit [`ControlFlow::Break`] payloads — the public seam behind
+/// scoped clause walkers that ride the canonical [`Clause`] dispatch.
+pub fn walk_clauses_with<'a, B, V: ClauseVisitor<'a, B>>(
     clauses: &'a [Clause],
-    nested: bool,
     visitor: &mut V,
-) -> ControlFlow<()> {
-    for clause in clauses {
-        visitor.on_clause(clause, nested);
-        match clause {
-            Clause::Match {
-                patterns,
-                where_clause,
-                search,
-                ..
-            } => {
-                for pattern in patterns {
-                    walk_pattern(pattern, ExprRole::Read, visitor)?;
-                }
-                if let Some(where_clause) = where_clause {
-                    walk_expr(where_clause, ExprRole::Read, visitor)?;
-                }
-                if let Some(search) = search {
-                    // The window split's score half rides the SEARCH
-                    // clause and reads exactly like the entity half
-                    // (ADR-0678): every whole-tree walk — traversal
-                    // bounds, variable collection, notifications — sees
-                    // both, never the entity side alone.
-                    if let Some(post_where) = &search.post_where {
-                        walk_expr(post_where, ExprRole::Read, visitor)?;
-                    }
-                    walk_search_spec(&search.spec, visitor)?;
-                }
-            }
-            // A write target's own payload names what the statement brings
-            // into existence, so it is a write target, not read evidence.
-            Clause::Create { patterns } => {
-                for pattern in patterns {
-                    walk_pattern(pattern, ExprRole::WriteTarget, visitor)?;
-                }
-            }
-            Clause::Merge {
-                pattern,
-                on_create,
-                on_match,
-            } => {
-                walk_pattern(pattern, ExprRole::WriteTarget, visitor)?;
-                for item in on_create.iter().chain(on_match) {
-                    walk_set_item(item, visitor)?;
-                }
-            }
-            Clause::Call {
-                args, where_clause, ..
-            } => {
-                for arg in args.args() {
-                    walk_expr(arg, ExprRole::Read, visitor)?;
-                }
-                if let Some(where_clause) = where_clause {
-                    walk_expr(where_clause, ExprRole::Read, visitor)?;
-                }
-            }
-            Clause::Delete { expressions, .. } => {
-                for expr in expressions {
-                    walk_expr(expr, ExprRole::Read, visitor)?;
-                }
-            }
-            Clause::Set { items } => {
-                for item in items {
-                    walk_set_item(item, visitor)?;
-                }
-            }
-            Clause::Remove { items } => {
-                for item in items {
-                    walk_remove_item(item, visitor)?;
-                }
-            }
-            Clause::With {
-                items,
-                order,
-                skip,
-                limit,
-                where_clause,
-                group_by,
-                ..
-            } => {
-                // The projection and its tail are the caller's position
-                // policy under the non-descending walk.
-                if visitor.enters_projections_and_bodies() {
-                    walk_projection(items, order, skip, limit, group_by, visitor)?;
-                    if let Some(where_clause) = where_clause {
-                        walk_expr(where_clause, ExprRole::Read, visitor)?;
-                    }
-                }
-            }
-            Clause::Return {
-                items,
-                order,
-                skip,
-                limit,
-                group_by,
-                ..
-            } => {
-                if visitor.enters_projections_and_bodies() {
-                    walk_projection(items, order, skip, limit, group_by, visitor)?;
-                }
-            }
-            Clause::Unwind { expression, .. } => walk_expr(expression, ExprRole::Read, visitor)?,
-            Clause::LoadCsv { url, .. } => walk_expr(url, ExprRole::Read, visitor)?,
-            Clause::CallSubquery {
-                query,
-                in_transactions,
-                ..
-            } => {
-                if visitor.enters_projections_and_bodies() {
-                    walk_query_at(query, true, visitor)?;
-                }
-                if let Some(tx) = in_transactions {
-                    // The one slot enumeration lives in
-                    // `InTransactions::exprs`, so the walker cannot drift
-                    // from the planner's modifier checks.
-                    for expr in tx.exprs() {
-                        walk_expr(expr, ExprRole::Read, visitor)?;
-                    }
-                }
-            }
-            Clause::Conditional {
-                branches,
-                else_query,
-            } => {
-                for (predicate, query) in conditional_arm_bodies(branches, else_query.as_deref()) {
-                    if let Some(predicate) = predicate {
-                        walk_expr(predicate, ExprRole::Read, visitor)?;
-                    }
-                    if visitor.enters_projections_and_bodies() {
-                        walk_query_at(query, true, visitor)?;
-                    }
-                }
-            }
-            Clause::Foreach { list, clauses, .. } => {
-                walk_expr(list, ExprRole::Read, visitor)?;
-                if visitor.enters_projections_and_bodies() {
-                    walk_clauses_at(clauses, true, visitor)?;
-                }
-            }
-            Clause::Use { graph } => walk_expr(graph, ExprRole::Read, visitor)?,
-            Clause::Catalog(_)
-            | Clause::CreateIndex { .. }
-            | Clause::DropIndex { .. }
-            | Clause::ShowIndexes
-            | Clause::Finish => {}
-        }
+) -> ControlFlow<B> {
+    walk_clauses_at(clauses, false, visitor)
+}
+
+/// Descend into a nested query body (`CALL { … }`, `WHEN`/`ELSE`, expression
+/// subqueries) whenever `visitor.descent()` walks nested bodies.
+fn descend_body<'a, B, V: ClauseVisitor<'a, B>>(
+    query: &'a Query,
+    visitor: &mut V,
+) -> ControlFlow<B> {
+    if visitor.descent().walks_projections_and_bodies() {
+        walk_query_at(query, true, visitor)?;
     }
     ControlFlow::Continue(())
 }
 
-/// Walk every expression of a `<source specification clause>`.
-/// The slot enumeration and its exhaustive-match compile guarantee live
-/// in `SearchSpec::exprs` (ADR-0379); the planner consumes the same
-/// exactly `SearchSpec::exprs()`'s consumer, so there is no second
-/// match here to drift.
-fn walk_search_spec<'a, V: ClauseVisitor<'a>>(
-    spec: &'a SearchSpec,
+/// Descend into a nested clause-list body (`FOREACH`) whenever
+/// `visitor.descent()` walks nested bodies.
+fn descend_body_clauses<'a, B, V: ClauseVisitor<'a, B>>(
+    clauses: &'a [Clause],
     visitor: &mut V,
-) -> ControlFlow<()> {
-    for expr in spec.exprs() {
-        walk_expr(expr, ExprRole::Read, visitor)?;
+) -> ControlFlow<B> {
+    if visitor.descent().walks_projections_and_bodies() {
+        walk_clauses_at(clauses, true, visitor)?;
+    }
+    ControlFlow::Continue(())
+}
+
+/// The one clause-list walk: `nested` is the list's own context, and the
+/// nested bodies it descends into pass `true`.
+fn walk_clauses_at<'a, B, V: ClauseVisitor<'a, B>>(
+    clauses: &'a [Clause],
+    nested: bool,
+    visitor: &mut V,
+) -> ControlFlow<B> {
+    for clause in clauses {
+        walk_clause(clause, nested, visitor)?;
     }
     ControlFlow::Continue(())
 }
@@ -609,33 +581,27 @@ fn walk_search_spec<'a, V: ClauseVisitor<'a>>(
 /// stops the whole descent — this walk and every clause walk above it —
 /// at the first expression that answers, the early-exit seam
 /// [`Expr::any_deep`](crate::Expr::any_deep) rides.
-pub(crate) fn walk_expr<'a, V: ClauseVisitor<'a>>(
+pub(crate) fn walk_expr<'a, B, V: ClauseVisitor<'a, B>>(
     expr: &'a Expr,
     role: ExprRole,
     visitor: &mut V,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     visitor.on_expr(expr, role)?;
+    if !visitor.descent().descends_into_exprs() {
+        return ControlFlow::Continue(());
+    }
     // An expression-subquery body is walked as a nested query instead of
     // the generic child descent — the one accessor decides which
-    // expressions open one (a new variant extends it, not every walk) —
-    // and only for a visitor that descends past a clause's own reads;
-    // the non-descending sink's own `expr_vars` already carries the
-    // body's mentions (its documented over-approximation).
+    // expressions open one (a new variant extends it, not every walk).
     match expr.bearing() {
-        Some(Bearing::Subquery(query)) if visitor.enters_projections_and_bodies() => {
-            walk_query_at(query, true, visitor)
-        }
-        Some(Bearing::Subquery(_)) => ControlFlow::Continue(()),
+        Some(Bearing::Subquery { query, .. }) => walk_query_at(query, true, visitor),
         Some(Bearing::Pattern(path)) => walk_pattern(path, role, visitor),
         None => {
             // Every scope-bearing variant is matched above (the
             // classification and the match read the same `bearing`
             // answer), so what remains is the flat child walk, folded
             // through the one early-exit policy.
-            until_break(
-                |visit| expr.each_child(&mut |child| visit(child)),
-                |child| walk_expr(child, role, visitor),
-            )
+            expr.each_child_until(&mut |child| walk_expr(child, role, visitor))
         }
     }
 }
@@ -669,71 +635,6 @@ pub(crate) fn expr_any_deep(expr: &Expr, pred: &mut impl FnMut(&Expr) -> bool) -
     walk_expr(expr, ExprRole::Read, &mut PredSink { pred }).is_break()
 }
 
-/// The shared projection shape of `WITH` and `RETURN`; every position is a
-/// read.
-fn walk_projection<'a, V: ClauseVisitor<'a>>(
-    items: &'a [Projection],
-    order: &'a [OrderItem],
-    skip: &'a Option<Expr>,
-    limit: &'a Option<Expr>,
-    group_by: &'a Option<Vec<Expr>>,
-    visitor: &mut V,
-) -> ControlFlow<()> {
-    for item in items {
-        walk_expr(&item.expr, ExprRole::Read, visitor)?;
-    }
-    for item in order {
-        walk_expr(&item.expr, ExprRole::Read, visitor)?;
-    }
-    for expr in skip.iter().chain(limit) {
-        walk_expr(expr, ExprRole::Read, visitor)?;
-    }
-    if let Some(group_by) = group_by {
-        for expr in group_by {
-            walk_expr(expr, ExprRole::Read, visitor)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-/// A `SET` item: the target is a write target, the value a read (so
-/// `SET n.key = n.other` still reads `other` — ADR-0363 decision 13).
-fn walk_set_item<'a, V: ClauseVisitor<'a>>(item: &'a SetItem, visitor: &mut V) -> ControlFlow<()> {
-    match item {
-        SetItem::Property { target, value }
-        | SetItem::ReplaceAll { target, value }
-        | SetItem::MergeMap { target, value }
-        | SetItem::LabelsFunction { target, value, .. } => {
-            walk_expr(target, ExprRole::WriteTarget, visitor)?;
-            walk_expr(value, ExprRole::Read, visitor)
-        }
-        SetItem::Labels { target, labels } => {
-            walk_expr(target, ExprRole::WriteTarget, visitor)?;
-            for label in labels {
-                walk_label_expr(label, ExprRole::WriteTarget, visitor)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-/// A `REMOVE` item: every position is a write target.
-fn walk_remove_item<'a, V: ClauseVisitor<'a>>(
-    item: &'a RemoveItem,
-    visitor: &mut V,
-) -> ControlFlow<()> {
-    match item {
-        RemoveItem::Property { target } => walk_expr(target, ExprRole::WriteTarget, visitor),
-        RemoveItem::Labels { target, labels } => {
-            walk_expr(target, ExprRole::WriteTarget, visitor)?;
-            for label in labels {
-                walk_label_expr(label, ExprRole::WriteTarget, visitor)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
 /// Every expression a path pattern carries — each payload field's, then
 /// the pattern's own `WHERE` — each level folded through the one
 /// early-exit policy. The pattern's *binding* positions are not walked
@@ -742,11 +643,11 @@ fn walk_remove_item<'a, V: ClauseVisitor<'a>>(
 /// "every name a pattern mentions" reads that list beside this walk
 /// ([`crate::path_pattern_mentions`], the name-collection module's
 /// collector built on both).
-pub(crate) fn walk_pattern<'a, V: ClauseVisitor<'a>>(
+pub(crate) fn walk_pattern<'a, B, V: ClauseVisitor<'a, B>>(
     pattern: &'a PathPattern,
     role: ExprRole,
     visitor: &mut V,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     until_break(
         |visit| walk_pattern_payloads(pattern, &mut |payload| visit(payload)),
         |payload| {
@@ -763,11 +664,11 @@ pub(crate) fn walk_pattern<'a, V: ClauseVisitor<'a>>(
 }
 
 /// The expressions inside a label expression's dynamic (`$(…)`) forms.
-fn walk_label_expr<'a, V: ClauseVisitor<'a>>(
+fn walk_label_expr<'a, B, V: ClauseVisitor<'a, B>>(
     label_expr: &'a LabelExpr,
     role: ExprRole,
     visitor: &mut V,
-) -> ControlFlow<()> {
+) -> ControlFlow<B> {
     until_break(
         |visit| each_label_expr_child(label_expr, &mut |child| visit(child)),
         |child| walk_expr(child, role, visitor),

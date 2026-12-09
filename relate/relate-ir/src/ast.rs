@@ -58,7 +58,7 @@ impl Query {
     /// neither re-spells the `while let Some(next)` loop by hand. UNION
     /// arms are `parts` *inside* one `Query`, so the chain walk needs no
     /// union guard.
-    pub(crate) fn stages(&self) -> impl Iterator<Item = &Query> {
+    pub fn stages(&self) -> impl Iterator<Item = &Query> {
         std::iter::successors(Some(self), |stage| stage.next.as_deref())
     }
 
@@ -470,6 +470,65 @@ impl Clause {
             Clause::Call { yield_items, .. } if !yield_items.has_yield()
         )
     }
+
+    /// Projected items of a `WITH` or `RETURN` clause, or `None` on every
+    /// other clause — projected from [`Self::projection_slots`] so projection
+    /// clause recognition stays in one place.
+    pub fn projection_items(&self) -> Option<&[Projection]> {
+        self.projection_slots().map(|slots| slots.items)
+    }
+
+    /// Borrowed expression slots shared by `WITH` and `RETURN` projection
+    /// clauses, or `None` on every other clause — the one projection-slot
+    /// view backing `walk_query`'s projection descent.
+    pub(crate) fn projection_slots(&self) -> Option<ProjectionSlots<'_>> {
+        match self {
+            Clause::With {
+                items,
+                group_by,
+                order,
+                skip,
+                limit,
+                where_clause,
+                ..
+            } => Some(ProjectionSlots {
+                items,
+                group_by: group_by.as_deref(),
+                order,
+                skip: skip.as_ref(),
+                limit: limit.as_ref(),
+                where_clause: where_clause.as_ref(),
+            }),
+            Clause::Return {
+                items,
+                group_by,
+                order,
+                skip,
+                limit,
+                ..
+            } => Some(ProjectionSlots {
+                items,
+                group_by: group_by.as_deref(),
+                order,
+                skip: skip.as_ref(),
+                limit: limit.as_ref(),
+                where_clause: None,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Borrowed expression slots of a `WITH` or `RETURN` projection clause,
+/// returned by [`Clause::projection_slots`].
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectionSlots<'a> {
+    pub(crate) items: &'a [Projection],
+    pub(crate) group_by: Option<&'a [Expr]>,
+    pub(crate) order: &'a [OrderItem],
+    pub(crate) skip: Option<&'a Expr>,
+    pub(crate) limit: Option<&'a Expr>,
+    pub(crate) where_clause: Option<&'a Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

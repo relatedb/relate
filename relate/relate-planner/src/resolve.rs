@@ -329,4 +329,53 @@ mod tests {
         assert_eq!(node.labels[0].1, Token::Unresolved);
         assert_eq!(rel.types[0].1, Token::Unresolved);
     }
+
+    #[test]
+    fn plan_with_tokens_validates_subquery_property_against_explicit_group_key() {
+        // Validation must run before token resolution: `resolve_expr` leaves
+        // expression-subquery bodies (`COUNT { RETURN a.age }`) at
+        // `Token::Unresolved` while resolving outer projection items and
+        // `GROUP BY` keys to `Token::Id`, so running validation first keeps
+        // both sides uniform for structural key matching.
+        let plan =
+            plan_of("MATCH (a) RETURN a.age AS k, COUNT { RETURN a.age } AS c GROUP BY a.age");
+        let Clause::Return {
+            items,
+            group_by: Some(keys),
+            ..
+        } = &plan.parts[0].clauses[1]
+        else {
+            panic!("expected RETURN with explicit GROUP BY");
+        };
+        assert!(matches!(
+            &items[0].expr,
+            Expr::Property {
+                key_id: Token::Id(TokenId(2)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &keys[0],
+            Expr::Property {
+                key_id: Token::Id(TokenId(2)),
+                ..
+            }
+        ));
+        let Expr::CountSubquery { query } = &items[1].expr else {
+            panic!("expected COUNT subquery");
+        };
+        let Clause::Return {
+            items: sub_items, ..
+        } = &query.parts[0].clauses[0]
+        else {
+            panic!("expected subquery RETURN");
+        };
+        assert!(matches!(
+            &sub_items[0].expr,
+            Expr::Property {
+                key_id: Token::Unresolved,
+                ..
+            }
+        ));
+    }
 }

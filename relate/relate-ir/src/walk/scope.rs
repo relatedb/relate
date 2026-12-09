@@ -151,13 +151,13 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
 
 /// [`walk_scope_children`]'s stoppable form: the first child whose visitor
 /// breaks ends the walk — the one enumeration of the scope model, so a fold
-/// that must stop early (a read-set predicate) never hand-rolls a flow
-/// accumulator around the unconditional walk. [`walk_scope_children`] is
-/// this with a visitor that always continues.
-pub(crate) fn try_walk_scope_children<'a>(
+/// that must stop early (a read-set predicate or a fallible walk) never
+/// hand-rolls a flow accumulator around the unconditional walk.
+/// [`walk_scope_children`] and [`try_for_each_scope_child`] both ride this.
+pub(crate) fn try_walk_scope_children<'a, B>(
     expr: &'a Expr,
-    f: &mut impl FnMut(&'a Expr, ChildScope) -> ControlFlow<()>,
-) -> ControlFlow<()> {
+    f: &mut impl FnMut(&'a Expr, ChildScope) -> ControlFlow<B>,
+) -> ControlFlow<B> {
     match binding_scopes(expr) {
         Some(slots) => {
             for (child, scope) in slots {
@@ -167,6 +167,18 @@ pub(crate) fn try_walk_scope_children<'a>(
         }
         None => expr.each_child_until(&mut |child| f(child, ChildScope::Enclosing)),
     }
+}
+
+/// [`walk_scope_children`]'s fallible form (mirroring
+/// [`try_map_scope_children`]): visits each direct child with its
+/// [`ChildScope`] and stops immediately on the first `Err`.
+pub fn try_for_each_scope_child<'a, E>(
+    expr: &'a Expr,
+    f: &mut impl FnMut(&'a Expr, ChildScope) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    super::control_to_result(try_walk_scope_children(expr, &mut |child, scope| {
+        super::result_to_control(f(child, scope))
+    }))
 }
 
 /// Rebuild `expr` with every direct child mapped through `f`, handing `f` each

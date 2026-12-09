@@ -11,10 +11,8 @@
 use relate_core::{Error, Result};
 use relate_ir::{is_agg_call, is_agg_expr, Expr, OrderItem, Projection};
 
-use super::{
-    collect_non_agg_leaves, collect_row_scope_leaves, contains_subquery_expression, grouping_keys,
-    leaf_allowed_as_group, leaf_root_name, projection_aggregates, Imports,
-};
+use super::leaves::{collect_scoped_leaves, is_outer_name, leaf_root_name, LeafWalkPolicy};
+use super::{grouping_keys, leaf_allowed_as_group, projection_aggregates, Imports};
 use crate::binding::Env;
 use crate::expr_check::ExprCtx;
 
@@ -41,6 +39,10 @@ pub(crate) struct SubclauseScope<'a> {
     /// Whether the projection drops incoming names from its row: it
     /// aggregates and has no `*` item, decided once.
     drops_row: bool,
+    /// Output names the same clause re-introduces as non-aggregating
+    /// constants (mentioning no variable), derived once so every ORDER BY /
+    /// WHERE check shares it.
+    reintroduced: Vec<String>,
 }
 
 impl<'a> SubclauseScope<'a> {
@@ -52,15 +54,20 @@ impl<'a> SubclauseScope<'a> {
         outer_names: &'a Env,
     ) -> Self {
         let aggregating = projection_aggregates(items, group_by, distinct);
+        let group_keys = grouping_keys(items, group_by);
+        let names = output_names(items);
+        let drops_row = aggregating && !items.iter().any(|i| matches!(i.expr, Expr::Star));
+        let reintroduced = reintroduced_names(items, &names);
         Self {
             items,
             group_by,
             imports,
             outer_names,
             aggregating,
-            group_keys: grouping_keys(items, group_by),
-            names: output_names(items),
-            drops_row: aggregating && !items.iter().any(|i| matches!(i.expr, Expr::Star)),
+            group_keys,
+            names,
+            drops_row,
+            reintroduced,
         }
     }
 
@@ -167,10 +174,9 @@ impl<'a> SubclauseScope<'a> {
     /// WHERE COUNT { RETURN a } > 0`), so such an `expr` drops nothing.
     fn row_dropped_for(&self, expr: &Expr) -> Vec<String> {
         if self.group_by.is_none()
-            && self
-                .group_keys
-                .iter()
-                .any(|key| contains_subquery_expression(key) && subexpr_contains(expr, key))
+            && self.group_keys.iter().any(|key| {
+                key.any(&mut |node| node.subquery_body().is_some()) && subexpr_contains(expr, key)
+            })
         {
             return Vec::new();
         }
@@ -188,6 +194,16 @@ impl<'a> SubclauseScope<'a> {
     ) -> R {
         let row_dropped = self.row_dropped_for(expr);
         f(ctx.with_row_dropped(&row_dropped))
+    }
+
+    /// Collect every variable/property leaf `expr` reads outside its
+    /// aggregate calls against this clause's incoming scope.
+    fn collect_leaves(&self, expr: &Expr) -> Result<Vec<Expr>> {
+        collect_scoped_leaves(
+            expr,
+            self.outer_names,
+            LeafWalkPolicy::PostProjectionSubclause,
+        )
     }
 }
 
@@ -234,16 +250,12 @@ pub(crate) fn check_post_projection_leaves(
     expr: &Expr,
     context: &str,
 ) -> Result<()> {
-    let leaves = collect_row_scope_leaves(expr);
+    let leaves = scope.collect_leaves(expr)?;
     for leaf in &leaves {
-        // A name the subclause's own nested scopes bind — a comprehension's
-        // or pattern predicate's element name (`s` in `exists((s)-[:R]->(o))`
-        // where the row never bound `s`) — is not a read of this clause's
-        // row. Subquery-expression bodies stay uncollected entirely (the
-        // row-scope entry's doc).
-        if leaf_root_name(leaf)
-            .is_some_and(|name| !name.with_str(|text| scope.outer_names.contains_key(text)))
-        {
+        // A name absent from the enclosing row scope (an undefined name in
+        // ORDER BY/WHERE) is left for the binder's own rejection rather than
+        // misreported as a non-projecting variable.
+        if leaf_root_name(leaf).is_some_and(|name| !is_outer_name(name, scope.outer_names)) {
             continue;
         }
         if leaf_allowed_in_subclause(leaf, &scope.group_keys, &scope.names, scope.imports) {
@@ -305,6 +317,26 @@ pub(crate) fn output_names(items: &[Projection]) -> Vec<String> {
         .collect()
 }
 
+/// Output names the same clause re-introduces as non-aggregating constants
+/// (mentioning no row variable) — ADR-0453 ([30]/[32] `sum(c) + y` beside
+/// `1 AS y`): a reference to a name the same clause declares as a CONSTANT is
+/// the rejected same-clause reference. An item derived from outer variables
+/// (`me.age AS age`, ReturnOrderBy6 [2]; `a.p AS a`,
+/// ProjectionSubclauseDeprecation [77]/[78]) introduces a grouping key, and its
+/// alias stays referenceable. An aggregating item's alias names the projected
+/// aggregate — also never a same-clause variable reference ([68]/[75]
+/// `ORDER BY s + sum(a.p)` beside `sum(a.p) AS s`).
+fn reintroduced_names(items: &[Projection], names: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .zip(names)
+        .filter(|(item, _)| {
+            !is_agg_expr(&item.expr) && !relate_ir::mentions_any_variable(&item.expr)
+        })
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
 /// ADR-0453: the one leaf-discipline check an aggregating subclause
 /// expression passes through. Aggregate calls recompute over the group, so
 /// anything inside them is the aggregation's own input; every leaf a
@@ -322,30 +354,9 @@ pub(crate) fn check_subclause_agg_leaves(
     imports: &Imports,
     context: &str,
 ) -> Result<()> {
-    // ADR-0453 ([30]/[32] `sum(c) + y` beside `1 AS y`): a reference to a
-    // name the same clause declares as a CONSTANT is the rejected
-    // same-clause reference. An item derived from outer variables (`me.age
-    // AS age`, ReturnOrderBy6 [2]; `a.p AS a`, ProjectionSubclauseDeprecation
-    // [77]/[78]) introduces a grouping key, and its alias stays referenceable.
-    // An aggregating item's alias names the projected aggregate — also never
-    // a same-clause variable reference ([68]/[75] `ORDER BY s + sum(a.p)`
-    // beside `sum(a.p) AS s`).
-    // `any` tests the item itself before its descendants, so it already
-    // covers a bare `Expr::Variable` item: a pass-through (`a`, `a AS a`)
-    // re-binds nothing.
-    let reintroduced: Vec<String> = scope
-        .items
-        .iter()
-        .zip(&scope.names)
-        .filter(|(item, _)| {
-            !is_agg_expr(&item.expr) && !item.expr.any(&mut |e| matches!(e, Expr::Variable(_)))
-        })
-        .map(|(_, name)| name.clone())
-        .collect();
-    let mut leaves = Vec::new();
-    collect_non_agg_leaves(expr, &mut leaves);
+    let leaves = scope.collect_leaves(expr)?;
     for leaf in &leaves {
-        if matches!(leaf, Expr::Variable(v) if v.with_str(|t| reintroduced.iter().any(|r| r == t)))
+        if matches!(leaf, Expr::Variable(v) if v.with_str(|t| scope.reintroduced.iter().any(|r| r == t)))
         {
             return Err(same_clause_ref(context));
         }
@@ -366,7 +377,7 @@ pub(crate) fn check_subclause_agg_leaves(
             )));
         }
     }
-    check_same_clause_refs(scope.items, expr, &reintroduced, context)?;
+    check_same_clause_refs(scope.items, expr, &scope.reintroduced, context)?;
     Ok(())
 }
 

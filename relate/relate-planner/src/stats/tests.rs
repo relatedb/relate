@@ -246,11 +246,9 @@ fn memoized_planning_matches_unmemoized() {
         relate_front::parse_and_lower(STMT).unwrap(),
         &mut |_| false,
         &stats,
+        None,
     )
     .unwrap();
-    // No `USE` clause, so the entry-point `use_target` lift is `None`
-    // on both sides and the debug renders compare plan-shape for
-    // plan-shape.
     assert_eq!(format!("{memoized:?}"), format!("{raw:?}"));
 }
 

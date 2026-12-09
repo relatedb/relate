@@ -466,3 +466,34 @@ fn clean_aggregations_inside_nested_bodies_still_validate() {
         assert!(ok.is_ok(), "{query}: {ok:?}");
     }
 }
+
+#[test]
+fn grouping_element_referencing_aggregation_alias_is_rejected() {
+    for query in [
+        "MATCH (n) RETURN count(n) AS c GROUP BY c",
+        "MATCH (n) WITH count(n) AS c GROUP BY c RETURN c",
+        "MATCH (a) RETURN a.p AS k, count(*) AS a GROUP BY k",
+        "MATCH (a) WITH a.p AS k, count(*) AS a GROUP BY k RETURN k, a",
+        "MATCH (a) RETURN a.p AS k, count(*) AS a GROUP BY (k)",
+        "CALL { MATCH (a) RETURN a.p AS k, count(*) AS a GROUP BY k } RETURN k",
+        "MATCH (n) RETURN COLLECT { MATCH (a) WITH a.p AS k, count(*) AS a GROUP BY k RETURN k } AS xs",
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ErrorKind::InvalidAggregation,
+            "{query}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn grouping_element_alias_not_reaching_aggregation_stays_valid() {
+    for query in [
+        "MATCH (a) RETURN a.p AS k, count(*) AS c GROUP BY k",
+        "WITH [1, 2] AS xs RETURN [c IN xs | c + 1] AS k, count(*) AS c GROUP BY k",
+    ] {
+        let ok = validate_semantics(query);
+        assert!(ok.is_ok(), "{query}: {ok:?}");
+    }
+}

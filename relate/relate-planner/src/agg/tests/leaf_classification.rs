@@ -1,7 +1,7 @@
-//! The atomic-leaf classification's own pins — `is_row_leaf` and the
+//! The atomic-leaf classification's own pins — `classify_leaf` and the
 //! row-variable question its property arm consults
-//! (`mentions_row_var`): what the classification admits as a leaf
-//! and what it keeps atomic (the aggregate-carrying target, the
+//! (`relate_ir::mentions_any_variable`): what the classification admits as a
+//! leaf and what it keeps atomic (the aggregate-carrying target, the
 //! non-row target including literals and client parameters, the
 //! dynamic spellings, the nameless rejected leaves). Split out of
 //! `tests.rs` (itself split out of `agg.rs` for the size gate) when
@@ -43,8 +43,14 @@ fn a_rejected_leaf_without_a_nameable_variable_still_raises() {
     let chained = Expr::property(prop("a", "p"), "q".into());
     let container_prop = Expr::property(map_expr(&[("a", var("n"))]), "a".into());
     for leaf in [chained, container_prop] {
-        let err = check_item_grouping(&leaf, &[], &Imports::new(), &Default::default())
-            .expect_err("a non-grouping leaf must be rejected");
+        let err = check_item_grouping(
+            &leaf,
+            &[],
+            &Imports::new(),
+            &Default::default(),
+            SubqueryScopeMode::Implicit,
+        )
+        .expect_err("a non-grouping leaf must be rejected");
         // The rejection fires; with no nameable variable the message
         // carries no `…sub-expression `x`` clause.
         assert!(
@@ -53,8 +59,14 @@ fn a_rejected_leaf_without_a_nameable_variable_still_raises() {
         );
     }
     // A nameable leaf still names the variable.
-    let err = check_item_grouping(&var("a"), &[], &Imports::new(), &Default::default())
-        .expect_err("a bare non-grouping variable is rejected");
+    let err = check_item_grouping(
+        &var("a"),
+        &[],
+        &Imports::new(),
+        &Default::default(),
+        SubqueryScopeMode::Implicit,
+    )
+    .expect_err("a bare non-grouping variable is rejected");
     assert!(err.to_string().contains("`a`"), "got: {err}");
 }
 
@@ -253,7 +265,7 @@ fn row_reading_targets_stay_leaves_beside_an_aggregate() {
 }
 
 /// Aggregating subclauses (`ORDER BY` and `WHERE` over an aggregating
-/// projection) share `is_row_leaf`: parameter properties such as
+/// projection) share `classify_leaf`: parameter properties such as
 /// `count(*) * $p.x` and `count(*) * $p.x > 0` are admitted, while
 /// unprojected row properties such as `count(*) * n.x` stay rejected.
 #[test]
@@ -322,10 +334,10 @@ fn a_chained_dynamic_target_descends_to_its_resolving_base_leaf() {
 
 #[test]
 fn a_row_varying_dynamic_key_in_a_nested_scope_is_its_own_read() {
-    // The nested-scope walker mirrors `is_row_leaf`: a dynamic property
-    // whose key is a row read is not an atomic leaf, so the key surfaces
-    // as its own read — `a[k]` inside a comprehension's WHERE under
-    // `GROUP BY a` (a per-row `k`) is rejected naming `k`, instead of
+    // The nested-scope walker (`LeafWalk::walk_expr`) shares `classify_leaf`:
+    // a dynamic property whose key is a row read is not an atomic leaf, so the
+    // key surfaces as its own read — `a[k]` inside a comprehension's WHERE
+    // under `GROUP BY a` (a per-row `k`) is rejected naming `k`, instead of
     // being swallowed by the base-variable allowance on `a`.
     let items = vec![item(var("a")), item(collect(var("c")))];
     let outer: crate::binding::Env = ["a", "c", "k"].into_iter().map(scope_binding).collect();
@@ -354,4 +366,31 @@ fn a_row_varying_dynamic_key_in_a_nested_scope_is_its_own_read() {
     );
     check(&constant)
         .expect("a constant-keyed dynamic property in a nested scope resolves through its base");
+}
+
+/// A chained property (`map.b.c`) is not a simple grouping leaf: even when
+/// projected verbatim as its own column, referencing `map.b.c` inside an
+/// aggregating expression (`map.b.c + count(*)`) is rejected as an implicit
+/// grouping expression.
+#[test]
+fn chained_property_inside_aggregating_item_is_rejected() {
+    let chained = Expr::property(prop("map", "b"), "c".into());
+    let err = implicit(&[item(chained.clone()), item(plus(chained, Expr::CountStar))])
+        .expect_err("chained property in aggregating expression must be rejected")
+        .to_string();
+    assert!(err.contains("must be a grouping key"), "got: {err}");
+}
+
+/// A static property chained onto a dynamic lookup (`x[k].p`) must not stop
+/// at `x` when `x` is locally bound: `classify_leaf` treats `x[k].p` as a
+/// compound property so `collect_scoped_leaves` / `LeafWalk::walk_expr`
+/// descends through `x[k]` and surfaces the ungrouped outer key `k`.
+#[test]
+fn chained_property_over_dynamic_lookup_surfaces_row_key() {
+    let chained_dyn = Expr::property(dyn_prop(var("x"), var("k")), "p".into());
+    let comp = list_comp(collect(var("n")), Some(chained_dyn));
+    let err = implicit(&[item(comp)])
+        .expect_err("row-varying key inside x[k].p must be rejected")
+        .to_string();
+    assert!(err.contains("`k`"), "got: {err}");
 }

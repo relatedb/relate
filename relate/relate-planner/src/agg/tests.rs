@@ -3,6 +3,7 @@
 //! atomic-leaf classification's own pins moved to
 //! [`leaf_classification`] when this file crossed the size gate again.
 mod leaf_classification;
+mod subquery;
 
 use super::subclause::{
     check_aggregating_subclause, check_post_projection_leaves, is_projected_item, SubclauseScope,
@@ -144,12 +145,16 @@ fn param(name: &str) -> Expr {
     Expr::Parameter(name.into())
 }
 
-fn item(expr: Expr) -> Projection {
+fn item_as(expr: Expr, alias: &str) -> Projection {
     Projection {
         expr,
-        alias: Some("xs".into()),
+        alias: Some(alias.into()),
         source_text: None,
     }
+}
+
+fn item(expr: Expr) -> Projection {
+    item_as(expr, "xs")
 }
 
 // GroupByAcceptance [21]/[33]/[35]/[36]/[41]/[42]: a non-aggregating

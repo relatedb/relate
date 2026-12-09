@@ -6,8 +6,7 @@ use std::collections::HashSet;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    walk_pattern_elements, CallScope, Clause, Expr, PathPattern, PatternElement, Projection,
-    SingleQuery,
+    walk_pattern_elements, Clause, Expr, PathPattern, PatternElement, Projection, SingleQuery,
 };
 use relate_names::SmallName;
 
@@ -219,19 +218,6 @@ pub(crate) fn return_columns(
         relate_ir::push_unique(&mut columns, item.output_name(index));
     }
     Ok(columns)
-}
-
-/// The names a `CALL { … }` clause reads from the enclosing row, or `None`
-/// when its scope reads the whole row (the naked `CALL { … }` and
-/// `CALL (*) { … }` forms). The one statement of that rule, at the
-/// granularity both liveness walks need: the `UNWIND` source strip asks
-/// whether a given column is among them (`unwind`), the expression
-/// liveness pass takes the whole set (`pushdown::live_from`).
-pub(crate) fn call_scope_reads(scope: &CallScope) -> Option<&[SmallName]> {
-    match scope {
-        CallScope::Vars(vars) => Some(vars),
-        CallScope::None | CallScope::Wildcard => None,
-    }
 }
 
 /// Refill `out` with the row's named columns, cloned — the one spelling of

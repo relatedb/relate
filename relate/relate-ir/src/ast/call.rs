@@ -81,6 +81,20 @@ impl CallScope {
         !matches!(self, Self::None)
     }
 
+    /// Whether the scope clause is `CALL (a, b) { … }` / `CALL () { … }`,
+    /// which isolates the subquery body from the enclosing row so the body
+    /// reaches the enclosing scope only through its explicit import list.
+    /// Returns `Some(vars)` when isolated, or `None` for `CALL (*) { … }` and
+    /// naked `CALL { … }`, whose bodies reach the enclosing scope directly.
+    /// The one home of the per-scope isolation rule, projected to clauses by
+    /// [`crate::call_scope_imports`].
+    pub(crate) fn isolated_imports(&self) -> Option<&[SmallName]> {
+        match self {
+            Self::Vars(vars) => Some(vars),
+            Self::None | Self::Wildcard => None,
+        }
+    }
+
     /// The incoming name list a `CALL { … }` body's own scope starts
     /// from, given the enclosing scope's visible names: the arms'
     /// leading importing `WITH` imports for a naked body (a bare body

@@ -510,3 +510,176 @@ fn plain_where_after_group_by_reads_the_grouping_key() {
     assert_eq!(r.rows.len(), 1, "rows: {:?}", r.rows);
     assert_eq!(r.rows[0][0], Value::Int(1), "the surviving group's count");
 }
+
+#[test]
+fn explicit_group_by_rejects_non_grouping_outer_refs_in_subqueries() {
+    let mut c = connection();
+    c.query("CREATE (:Item {a: 1, b: 10, age: 5})").unwrap();
+
+    for query in [
+        "MATCH (n:Item) RETURN COLLECT { RETURN n } AS xs GROUP BY ()",
+        "MATCH (n:Item) WITH COLLECT { RETURN n } AS xs GROUP BY () RETURN xs",
+        "MATCH (n:Item) RETURN COLLECT { MATCH (m:Item) RETURN n } AS xs GROUP BY ()",
+        "MATCH (n:Item) WITH COLLECT { MATCH (m:Item) RETURN n } AS xs GROUP BY () RETURN xs",
+        "MATCH (n:Item) RETURN COLLECT { MATCH (m:Item) RETURN count(n.age) GROUP BY () } AS xs GROUP BY ()",
+        "MATCH (n:Item) WITH COLLECT { MATCH (m:Item) RETURN count(n.age) GROUP BY () } AS xs GROUP BY () RETURN xs",
+        "MATCH (n:Item) RETURN n.a AS a, COLLECT { RETURN n.b } AS bs GROUP BY n.a",
+        "MATCH (n:Item) WITH n.a AS a, COLLECT { RETURN n.b } AS bs GROUP BY n.a RETURN a, bs",
+        // Implicit grouping: subquery body reads outer `a` rather than inset key `a.a`.
+        "MATCH (a:Item) RETURN a.a AS x, COUNT { RETURN a.a + 1 } + count(a) AS cnt",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(
+            err.contains("AmbiguousAggregationExpression"),
+            "{query}: expected AmbiguousAggregationExpression, got: {err}"
+        );
+    }
+
+    // Projection aliases (`x`) and unbound names (`nonexistent`) are not in
+    // scope inside a projection's own subquery expression.
+    for query in [
+        "MATCH (n:Item) RETURN n.a AS x, COLLECT { RETURN x } AS xs GROUP BY n.a",
+        "MATCH (n:Item) WITH n.a AS x, COLLECT { RETURN x } AS xs GROUP BY n.a RETURN x, xs",
+        "MATCH (n:Item) RETURN COLLECT { MATCH (m:Item) RETURN nonexistent } AS xs GROUP BY ()",
+        "MATCH (n:Item) WITH COLLECT { MATCH (m:Item) RETURN nonexistent } AS xs GROUP BY () RETURN xs",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(
+            err.contains("UndefinedVariable"),
+            "{query}: expected UndefinedVariable, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn explicit_group_by_rejects_grouping_element_reaching_aggregation_alias() {
+    let mut c = connection();
+    for query in [
+        "MATCH (a) RETURN a.p AS k, count(*) AS a GROUP BY k",
+        "MATCH (a) WITH a.p AS k, count(*) AS a GROUP BY k RETURN k, a",
+        "MATCH (a) RETURN count(a) AS cnt GROUP BY cnt",
+        "MATCH (a) WITH count(a) AS cnt GROUP BY cnt RETURN cnt",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(
+            err.contains("InvalidAggregation"),
+            "{query}: expected InvalidAggregation, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn explicit_group_by_accepts_subquery_grouping_keys_and_fresh_pattern_bindings() {
+    let mut c = connection();
+    c.query("CREATE (:Box {p: 1}), (:Box {p: 2})").unwrap();
+
+    // Inset property grouping key inside COUNT { ... } matches even after
+    // property-key token resolution.
+    let r = c
+        .query(
+            "UNWIND [{a: {p: 1}, c: 10}, {a: {p: 1}, c: 20}, {a: {p: 2}, c: 30}] AS r \
+             WITH r.a AS a, r.c AS c \
+             RETURN COUNT { UNWIND range(1, a.p) AS x RETURN x } AS n, count(c) AS cnt \
+               GROUP BY a.p \
+             ORDER BY n",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Value::Int(1), Value::Int(2)],
+            vec![Value::Int(2), Value::Int(1)],
+        ]
+    );
+
+    // Under explicit GROUP BY (), `MATCH (n:Box)` inside COLLECT { ... } binds `n`
+    // fresh rather than reading the ungrouped outer `n`.
+    let r = c
+        .query(
+            "MATCH (n:Box) \
+             RETURN COLLECT { MATCH (n:Box) RETURN n.p ORDER BY n.p } AS ps, count(n) AS cnt \
+               GROUP BY ()",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::List(vec![Value::Int(1), Value::Int(2)].into()),
+            Value::Int(2),
+        ]]
+    );
+}
+
+#[test]
+fn post_projection_subclause_accepts_compound_properties_of_grouped_variable() {
+    let mut c = connection();
+    c.query("CREATE (:Entry {name: 'b', x: 1}), (:Entry {name: 'a', x: 2})")
+        .unwrap();
+
+    // Chained property (`n.a.b`) in ORDER BY / WITH ... WHERE over a grouped map variable.
+    let r = c
+        .query(
+            "UNWIND [{id: 2, a: {b: 2}}, {id: 1, a: {b: 1}}] AS n \
+             RETURN n.id AS id, count(*) AS c GROUP BY n ORDER BY n.a.b",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Value::Int(1), Value::Int(1)],
+            vec![Value::Int(2), Value::Int(1)],
+        ]
+    );
+
+    let r = c
+        .query(
+            "UNWIND [{a: {b: 2}}, {a: {b: 1}}] AS n \
+             WITH n, count(*) AS c GROUP BY n WHERE n.a.b > 1 \
+             RETURN n.a.b AS b, c",
+        )
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(2), Value::Int(1)]]);
+
+    // Computed property (`properties(n).name`) and indexed-chain (`n.list[0].name`).
+    let r = c
+        .query(
+            "MATCH (n:Entry) \
+             RETURN n.name AS name, count(*) AS c GROUP BY n ORDER BY properties(n).name",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Value::String("a".into()), Value::Int(1)],
+            vec![Value::String("b".into()), Value::Int(1)],
+        ]
+    );
+
+    let r = c
+        .query(
+            "UNWIND [{id: 2, list: [{name: 'z'}]}, {id: 1, list: [{name: 'a'}]}] AS n \
+             RETURN n.id AS id, count(*) AS c GROUP BY n ORDER BY n.list[0].name",
+        )
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Value::Int(1), Value::Int(1)],
+            vec![Value::Int(2), Value::Int(1)],
+        ]
+    );
+
+    // Negative cases: when only `n.x` is grouped (not `n`), compound properties
+    // referencing `n` stay rejected in both ORDER BY and WITH ... WHERE.
+    for query in [
+        "MATCH (n:Entry) RETURN n.x AS x, count(*) AS c GROUP BY n.x ORDER BY properties(n).name",
+        "UNWIND [{x: 1, a: {b: 2}}] AS n RETURN n.x AS x, count(*) AS c GROUP BY n.x ORDER BY n.a.b",
+        "UNWIND [{x: 1, a: {b: 2}}] AS n WITH n.x AS x, count(*) AS c GROUP BY n.x WHERE n.a.b > 0 RETURN x, c",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(
+            err.contains("UndefinedVariable"),
+            "{query}: expected UndefinedVariable, got: {err}"
+        );
+    }
+}

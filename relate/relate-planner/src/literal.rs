@@ -46,7 +46,7 @@ pub(crate) enum LiteralKind {
 /// pure-constant subset (`const_expr_size` — a `WITH` it can elide
 /// must carry no parameter), and the aggregation walks state their
 /// policy directly over row variables instead — whether a property's
-/// target mentions any row variable (`agg::mentions_row_var`) — so they
+/// target mentions any row variable (`relate_ir::mentions_any_variable`) — so they
 /// consume nothing from here: neither client parameters nor volatile
 /// call sites are row/grouping inputs there.
 pub(crate) fn is_statement_constant(expr: &Expr) -> bool {

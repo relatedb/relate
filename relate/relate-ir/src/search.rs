@@ -2,7 +2,9 @@
 //! index and combined source specs, their expression-slot enumeration,
 //! and the decomposed single-stage filter predicates.
 
-use crate::ast::Expr;
+use std::ops::ControlFlow;
+
+use crate::ast::{Expr, SearchClause};
 
 use crate::BinaryOp;
 use relate_names::SmallName;
@@ -337,6 +339,43 @@ impl SearchSpec {
 enum SearchSlot<'a> {
     Expr(&'a Expr),
     Pred(&'a SearchFilterPred),
+}
+
+/// One evaluation-order step of a [`SearchClause`]: a read expression
+/// (`spec` control/filter expressions before binding, or `post_where` after
+/// binding), or the binding boundary where [`SearchClause::bound_names`]
+/// enter scope.
+#[derive(Clone, Copy)]
+pub(crate) enum SearchStep<'a> {
+    Expr(&'a Expr),
+    Bind,
+}
+
+impl SearchClause {
+    /// Variables bound by this `<search clause>` (`binding_var` and optional
+    /// `SCORE AS` variable) after its source specification evaluates and
+    /// before `post_where` runs.
+    pub fn bound_names(&self) -> impl Iterator<Item = &SmallName> {
+        std::iter::once(&self.binding_var).chain(self.score_var.as_ref())
+    }
+
+    /// Walk every expression of this `<search clause>` in evaluation order:
+    /// the source specification's control/filter expressions first, then
+    /// [`SearchStep::Bind`] once [`Self::bound_names`] enter scope, then the
+    /// optional `post_where` predicate (ADR-0678).
+    pub(crate) fn walk_steps<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(SearchStep<'a>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        for expr in self.spec.exprs() {
+            f(SearchStep::Expr(expr))?;
+        }
+        f(SearchStep::Bind)?;
+        if let Some(post_where) = &self.post_where {
+            f(SearchStep::Expr(post_where))?;
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 impl From<relate_parser::SearchKind> for SearchKind {

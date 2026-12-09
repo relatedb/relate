@@ -250,7 +250,10 @@ impl VectorMetric {
 // implement `PartialEq` only.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Bearing<'a> {
-    Subquery(&'a Query),
+    Subquery {
+        query: &'a Query,
+        shadow: Option<&'a SmallName>,
+    },
     Pattern(&'a PathPattern),
 }
 
@@ -322,15 +325,27 @@ impl Expr {
         )
     }
 
-    /// The one scope-bearing payload classification: the subquery body
-    /// or the pattern payload a scope-bearing variant carries, so a
-    /// payload-bearing walker's prologue is one exhaustive match on
-    /// [`bearing`](Self::bearing) instead of one accessor probe per half.
+    /// The one scope-bearing payload classification: the subquery body (with
+    /// any path-comprehension shadow binding it introduces) or the pattern
+    /// payload a scope-bearing variant carries, so a payload-bearing walker's
+    /// prologue is one exhaustive match on [`bearing`](Self::bearing) instead
+    /// of one accessor probe per half.
     pub fn bearing(&self) -> Option<Bearing<'_>> {
         if let Some(path) = self.pattern_path() {
-            Some(Bearing::Pattern(path))
-        } else {
-            self.subquery_body().map(Bearing::Subquery)
+            return Some(Bearing::Pattern(path));
+        }
+        match self {
+            Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
+                Some(Bearing::Subquery {
+                    query,
+                    shadow: None,
+                })
+            }
+            Expr::CollectSubquery { query, path_shadow } => Some(Bearing::Subquery {
+                query,
+                shadow: path_shadow.as_ref(),
+            }),
+            _ => None,
         }
     }
 
@@ -349,16 +364,12 @@ impl Expr {
 
     /// The subquery body this expression opens, if it is an
     /// expression-subquery variant (`EXISTS`/`COUNT`/`COLLECT`), else
-    /// `None` — the one published answer to "which expressions open a
-    /// subquery body", beside [`seek_value`](Self::seek_value), so a
-    /// future variant extends this accessor instead of being hunted down
-    /// in every consumer's match.
+    /// `None` — projected from [`bearing`](Self::bearing) so subquery-variant
+    /// recognition stays in one place.
     pub fn subquery_body(&self) -> Option<&Query> {
-        match self {
-            Expr::ExistsSubquery { query }
-            | Expr::CountSubquery { query }
-            | Expr::CollectSubquery { query, .. } => Some(query),
-            _ => None,
+        match self.bearing() {
+            Some(Bearing::Subquery { query, .. }) => Some(query),
+            Some(Bearing::Pattern(_)) | None => None,
         }
     }
 }

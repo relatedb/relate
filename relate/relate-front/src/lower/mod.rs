@@ -332,9 +332,9 @@ fn lower_group_by(
     Ok(Some(match spec {
         cl::GroupBySpec::Empty => Vec::new(),
         // `GROUP BY ALL` is the non-aggregating partition — its one
-        // home (`validate::aggregation::non_aggregating`), the same
+        // home (`validate::aggregation::non_aggregating_items`), the same
         // partition the inferred grouping keys derive from.
-        cl::GroupBySpec::All => crate::validate::non_aggregating(items)
+        cl::GroupBySpec::All => crate::validate::non_aggregating_items(items)
             .map(|i| lower_expr(&i.expr))
             .collect::<Result<Vec<_>>>()?,
         cl::GroupBySpec::Keys(keys) => keys

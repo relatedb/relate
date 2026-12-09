@@ -38,12 +38,52 @@ pub use qpp::{
 };
 use scope::reads;
 pub(crate) use scope::try_walk_scope_children;
-pub use scope::{try_map_scope_children, walk_scope_children, ChildScope};
+pub use scope::{
+    try_for_each_scope_child, try_map_scope_children, walk_scope_children, ChildScope,
+};
 pub use vars::{
     all_vars_satisfy, expr_row_vars, expr_vars, label_expr_vars, map_projection_shorthand_names,
     mentions_any_variable, path_pattern_mentions, path_pattern_vars, references_any, single_var_of,
     single_var_of_besides,
 };
+pub(crate) use vars::{collect_path_pattern_mentions, expr_var_names};
+
+/// Run `enumerate`'s visit callback for every item until `step` answers
+/// [`Break`](ControlFlow::Break) — the one spelling for the "invoke each
+/// child until one answers" fold shared by [`Expr::each_child_until`] and
+/// the clause-tree / pattern / label walks in [`crate::walk_query`].
+pub(crate) fn until_break<T, B>(
+    enumerate: impl FnOnce(&mut dyn FnMut(T)),
+    mut step: impl FnMut(T) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let mut flow = ControlFlow::Continue(());
+    enumerate(&mut |item| {
+        if flow.is_continue() {
+            flow = step(item);
+        }
+    });
+    flow
+}
+
+/// Reduce a fallible walk's [`ControlFlow<E>`] to [`Result<(), E>`] — the
+/// one conversion shared by [`try_for_each_scope_child`],
+/// [`crate::walk_query`]'s direct-slot sinks, and fallible
+/// [`ClauseVisitor`](crate::ClauseVisitor) drivers.
+pub fn control_to_result<E>(flow: ControlFlow<E>) -> std::result::Result<(), E> {
+    match flow {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(err) => Err(err),
+    }
+}
+
+/// Lift a [`Result<(), E>`] into a [`ControlFlow<E>`] for fallible
+/// callbacks riding [`ControlFlow`]-based walks.
+pub fn result_to_control<E>(res: std::result::Result<(), E>) -> ControlFlow<E> {
+    match res {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(err) => ControlFlow::Break(err),
+    }
+}
 
 impl Expr {
     /// Direct child expressions, one canonical callback traversal.
@@ -241,17 +281,11 @@ impl Expr {
     /// whose visitor breaks stops the walk, and the remaining children are
     /// not visited. The one carrier of the stop flow for the scope folds, so
     /// none re-spells a `ControlFlow` -> `Result` -> `ControlFlow` round trip.
-    pub(crate) fn each_child_until<'a>(
+    pub(crate) fn each_child_until<'a, B>(
         &'a self,
-        visit: &mut impl FnMut(&'a Expr) -> ControlFlow<()>,
-    ) -> ControlFlow<()> {
-        let mut flow = ControlFlow::Continue(());
-        self.each_child(&mut |child| {
-            if flow.is_continue() {
-                flow = visit(child);
-            }
-        });
-        flow
+        visit: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        until_break(|emit| self.each_child(&mut |child| emit(child)), visit)
     }
 
     /// Rebuild the expression with every direct child (the same set
