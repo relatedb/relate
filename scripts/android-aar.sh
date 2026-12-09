@@ -91,6 +91,15 @@ assemble() {
     [ -s "$JAVA/target/relate-$version-$kind.jar" ] \
       || { echo "missing clients/java/target/relate-$version-$kind.jar (build with the sources and javadoc goals)" >&2; exit 1; }
   done
+  # A sources jar carries Java, never the staged natives (the v1.6.0 jars
+  # shipped ~160 MB of them); the pom's maven-source-plugin config keeps them
+  # out and this refuses a regression before anything is published.
+  listing="$(unzip -Z1 "$JAVA/target/relate-$version-sources.jar")" \
+    || { echo "cannot list relate-$version-sources.jar" >&2; exit 1; }
+  if grep -q '^native/' <<<"$listing"; then
+    echo "relate-$version-sources.jar contains native/ files; check maven-source-plugin excludeResources" >&2
+    exit 1
+  fi
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' RETURN
   mkdir -p "$work/aar/jni" "$work/stage"
