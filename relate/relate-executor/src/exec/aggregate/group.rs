@@ -10,7 +10,7 @@ use relate_core::{Result, Value};
 use relate_ir::{Expr, Projection};
 use relate_names::SmallName;
 
-use crate::eval::{eval, is_agg_expr};
+use crate::eval::{eval, eval_row_invariant, is_agg_expr};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -349,7 +349,7 @@ impl<'a> Aggregation<'a> {
                     ItemRole::Key(slot) => key_values[slot].clone(),
                     ItemRole::Leaf => match seed_row {
                         Some(row) => eval(graph, row, &p.expr, params)?,
-                        None => Value::Null,
+                        None => eval_row_invariant(&p.expr, graph, params)?.unwrap_or(Value::Null),
                     },
                 };
                 n.insert(p.output_name(i), val);

@@ -94,6 +94,7 @@ mod duration_large_seconds_arithmetic;
 mod duration_negative_components;
 mod duration_overflow_texts;
 mod dynamic_operand_validation;
+mod empty_grouping_constants;
 mod equality_postings_serve_labs1731;
 mod existence_constraint_commit_deferred;
 mod explain_profile;
