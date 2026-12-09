@@ -52,6 +52,32 @@ const MCP: ServeSurface = ServeSurface {
                    stdin — no auth challenge",
 };
 
+/// The one statement of why a Bolt deployment sets `--bolt-identity`: the
+/// official Java and Python drivers validate the HELLO `server` agent. A
+/// macro so `concat!` can splice the same literal into the help row and the
+/// `agent-context serve` example comment, which therefore cannot drift.
+#[cfg(feature = "bolt")]
+macro_rules! bolt_driver_note {
+    () => {
+        "the official Java and Python drivers reject a server agent not starting with `Neo4j/` (default Relate/<version>)"
+    };
+}
+
+/// The `serve` page's examples (the help page and `agent-context serve`
+/// both print this slice): the HTTP + MCP one, plus — in a Bolt build — the
+/// identity-shim one, its comment carrying [`bolt_driver_note`].
+pub(super) const EXAMPLES: &[crate::examples::Example] = &[
+    (
+        "Serve the HTTP Query API and MCP on one store",
+        "relate serve --database ./mydata --http 7474 --mcp 8000",
+    ),
+    #[cfg(feature = "bolt")]
+    (
+        concat!("Serve Bolt: ", bolt_driver_note!()),
+        "relate serve --database ./mydata --bolt 7687 --bolt-identity Neo4j/5.26.0",
+    ),
+];
+
 #[cfg(feature = "bolt")]
 const BOLT: ServeSurface = ServeSurface {
     usage: " [--bolt PORT [--bolt-identity STRING] [--ws-allow-origin ORIGIN] [--ws-max-connections N]]",
@@ -61,7 +87,7 @@ const BOLT: ServeSurface = ServeSurface {
         "--ws-allow-origin",
         "--ws-max-connections",
     ],
-    rows: "  --bolt PORT    Bolt server (Bolt + Bolt-over-WebSocket) on --host:PORT.
+    rows: concat!("  --bolt PORT    Bolt server (Bolt + Bolt-over-WebSocket) on --host:PORT.
                    WebSocket Origins default to loopback (any port) plus the
                    hosted Neo4j Browser and Neo4j Console; another Origin
                    needs --ws-allow-origin
@@ -76,12 +102,13 @@ const BOLT: ServeSurface = ServeSurface {
                    Default: RELATE_IDENTITY, else
                    Relate/<version>. Sent verbatim — a Neo4j-shaped
                    value (Neo4j/5.26.0) admits strict tooling like
-                   cypher-shell without claiming feature parity
+                   cypher-shell without claiming feature parity. Needed
+                   because ", bolt_driver_note!(), "
   --ws-max-connections N
                    Opt-in cap on concurrent WebSocket sessions.
                    Default: RELATE_WS_MAX_CONNECTIONS, else unlimited —
                    bulk data transfers legitimately run many sessions. The
-                   process-wide --max-connections cap still applies",
+                   process-wide --max-connections cap still applies"),
 };
 
 /// The surfaces compiled into this build, in help order.
@@ -383,6 +410,27 @@ have no defaults, and a taken port is a startup error.
 mod tests {
     use super::*;
     use crate::help::{command_help, HelpScope, HelpTopic};
+
+    /// The official-driver note is one source: the `--bolt-identity` help
+    /// row and the Bolt example's comment (what `agent-context serve`
+    /// prints) both carry it, and the example is the shimmed invocation.
+    #[cfg(feature = "bolt")]
+    #[test]
+    fn the_bolt_driver_note_is_in_the_help_row_and_the_agent_context_example() {
+        let note = bolt_driver_note!();
+        assert!(command_help(HelpTopic::Serve).contains(note));
+        let (comment, command) = EXAMPLES
+            .iter()
+            .find(|(_, command)| command.contains("--bolt-identity"))
+            .expect("a Bolt build lists the identity example");
+        assert!(comment.contains(note), "{comment}");
+        assert_eq!(
+            *command,
+            "relate serve --database ./mydata --bolt 7687 --bolt-identity Neo4j/5.26.0"
+        );
+        let spec = crate::help::find_command("serve").expect("serve is compiled in");
+        assert_eq!(spec.examples, EXAMPLES);
+    }
 
     #[test]
     fn serve_help_lists_the_shared_synopsis_and_its_flags() {

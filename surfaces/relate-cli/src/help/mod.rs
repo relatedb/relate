@@ -463,10 +463,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
             store_home: Some("relate serve --database PATH"),
         },
         flags: serve::serve_flags().into(),
-        examples: &[(
-            "Serve the HTTP Query API and MCP on one store",
-            "relate serve --database ./mydata --http 7474 --mcp 8000",
-        )],
+        examples: serve::EXAMPLES,
         help: serve::serve_help,
     },
     #[cfg(feature = "agent-context")]

@@ -327,7 +327,8 @@ client, not the server.
 - **The official Java and Python drivers need the `--bolt-identity`
   shim (LABS-649).** The neo4j-java-driver (since 5.0, every 5.x/6.x;
   4.4.x predates the check) and the neo4j-python-driver (verified
-  5.23 through 5.28) both validate the HELLO SUCCESS `server` agent and
+  5.23 through 5.28; re-verified on Python 5.28.8 and Java 5.28.5 and 6.5.0:
+  each refuses the default identity and connects behind the shim) both validate the HELLO SUCCESS `server` agent and
   throw `UntrustedServerException` / `UnsupportedServerProduct` unless
   it starts with `Neo4j/` — the default `Relate/<version>` identity
   (ADR-0293) is rejected. The neo4j-go-driver does not gate, so it keeps
