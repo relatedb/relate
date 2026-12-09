@@ -19,6 +19,7 @@ mod aggregate_in_pattern_comprehension;
 mod aggregate_multi_property_arithmetic;
 mod aggregate_postfix;
 mod aggregate_transparent_positions;
+mod all_reduce_accumulator_types;
 mod argument_error_classes;
 mod avg_duration_split;
 mod avg_float_running_mean;

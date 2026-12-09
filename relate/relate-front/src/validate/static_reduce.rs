@@ -1,6 +1,6 @@
-//! The `reduce()` static type rules — two front-end faults live Neo4j's type
-//! checker raises during semantic analysis (both probed 2026.10.1), one home
-//! per policy, both reading the shared literal-type vocabulary in
+//! The `reduce()`/`allReduce()` static type rules — front-end faults live Neo4j's type
+//! checker raises during semantic analysis, one home
+//! per policy, each reading the shared literal-type vocabulary in
 //! `static_literal` and dispatched from `static_types`:
 //!
 //! * the temporal-arithmetic fault — a numerically-initialised accumulator
@@ -12,14 +12,18 @@
 //! * the accumulator/body unification — when both sides have decided static
 //!   types, the body's type must be one the accumulator can absorb
 //!   (`reduce(a = 1, b in ['s'] | 's')` -> 22G03 `Type mismatch:
-//!   accumulator is Integer but expression has type String`).
+//!   accumulator is Integer but expression has type String`);
+//! * the `allReduce()` accumulator/reduction unification — the same rule
+//!   up to coercion only (`allReduce(r = 1, x IN [] | 1.5, false)` -> 22G03
+//!   `Type mismatch: accumulator is Integer but reduction has type Float`).
 //!
 //! Only the statically decidable shapes qualify; every other operand type
 //! stays runtime-decided.
 
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Expr, ExprKind, ReduceExpr};
+use relate_names::SmallName;
+use relate_parser::{AllReduceExpr, Expr, ExprKind, ReduceExpr};
 
 use crate::ast::tree::unparen;
 
@@ -81,44 +85,117 @@ pub(super) fn check_reduce_temporal_arithmetic(r: &ReduceExpr) -> Result<(), Eng
 /// qualify, and the temporal pair keeps
 /// [`check_reduce_temporal_arithmetic`]'s own text.
 pub(super) fn check_reduce_accumulator_type(r: &ReduceExpr) -> Result<(), EngineError> {
-    let Some(acc_ty) = static_literal_type(&r.init_expr) else {
+    check_accumulator_type(
+        ReduceParts {
+            accumulator: &r.accumulator,
+            init: &r.init_expr,
+            variable: &r.variable,
+            list: &r.list_expr,
+            body: &r.expression,
+        },
+        AccumulatorRule::Reduce,
+    )
+}
+
+/// `allReduce(acc = <literal>, v IN <list> | <step>, <predicate>)`: the
+/// reduction step must have the accumulator's type, up to coercion only —
+/// live rejects `allReduce(r = 'a', x IN [1] | 2, true)` and
+/// `allReduce(r = 1, x IN [] | 1.5, false)` at compile time (`Type
+/// mismatch: accumulator is Integer but reduction has type Float`), where
+/// `reduce()` converts between the numeric kinds.
+pub(super) fn check_all_reduce_accumulator_type(r: &AllReduceExpr) -> Result<(), EngineError> {
+    check_accumulator_type(
+        ReduceParts {
+            accumulator: &r.accumulator,
+            init: &r.init_expr,
+            variable: &r.variable,
+            list: &r.list_expr,
+            body: &r.expression,
+        },
+        AccumulatorRule::AllReduce,
+    )
+}
+
+/// The accumulator-bearing shape `reduce` and `allReduce` share.
+struct ReduceParts<'a> {
+    accumulator: &'a SmallName,
+    init: &'a Expr,
+    variable: &'a SmallName,
+    list: &'a Expr,
+    body: &'a Expr,
+}
+
+/// Which accumulator/body unification applies: `reduce()` converts between
+/// the numeric kinds, `allReduce()` admits coercion only.
+#[derive(Clone, Copy)]
+enum AccumulatorRule {
+    Reduce,
+    AllReduce,
+}
+
+impl AccumulatorRule {
+    /// Whether an accumulator of kind `acc` takes a body of kind `body`: the
+    /// same kind or a null on either side, then the rule's own widening —
+    /// `reduce()` the whole numeric family, `allReduce()` the reference's
+    /// coercions only (Integer to Float, List to Boolean), never the
+    /// Float-to-Integer narrowing.
+    fn fits(self, acc: LiteralValueKind, body: LiteralValueKind) -> bool {
+        use LiteralValueKind::{Boolean, Float, Integer, List, Null};
+        if acc == body || acc == Null || body == Null {
+            return true;
+        }
+        match self {
+            Self::Reduce => acc.is_numeric() && body.is_numeric(),
+            Self::AllReduce => matches!((acc, body), (Float, Integer) | (Boolean, List)),
+        }
+    }
+
+    /// The body's name in the rule's mismatch sentence.
+    fn body_noun(self) -> &'static str {
+        match self {
+            Self::Reduce => "expression",
+            Self::AllReduce => "reduction",
+        }
+    }
+}
+
+/// The one accumulator/body unification: when the init literal and the
+/// body have decided kinds — the body resolved through the one resolver
+/// with the accumulator and element variables bound to theirs — the body
+/// must fit the accumulator under `rule`. An element variable spelled like
+/// the accumulator shadows it in the body; a runtime-decided side defers to
+/// the runtime.
+fn check_accumulator_type(
+    parts: ReduceParts<'_>,
+    rule: AccumulatorRule,
+) -> Result<(), EngineError> {
+    let Some(acc_ty) = static_literal_type(parts.init) else {
         return Ok(());
     };
-    let elem_ty = uniform_list_element_type(&r.list_expr);
-    // The one resolver, with the accumulator and element variables bound
-    // to their decided types — the body's type through the same operator
-    // table every static check reads.
-    let Some(body_ty) = static_type_in(&r.expression, &|name| {
-        if name == &r.accumulator {
-            Some(acc_ty)
-        } else if name == &r.variable {
+    let elem_ty = uniform_list_element_type(parts.list);
+    let Some(body_ty) = static_type_in(parts.body, &|name| {
+        if name == parts.variable {
             elem_ty
+        } else if name == parts.accumulator {
+            Some(acc_ty)
         } else {
             None
         }
     }) else {
         return Ok(());
     };
-    if absorbs(acc_ty, body_ty) {
+    if rule.fits(acc_ty, body_ty) {
         return Ok(());
     }
     Err(EngineError::semantic(
         ErrorKind::InvalidArgumentType,
         format!(
-            "Type mismatch: accumulator is {} but expression has type {}",
+            "Type mismatch: accumulator is {} but {} has type {}",
             acc_ty.camel_name(),
+            rule.body_noun(),
             body_ty.camel_name()
         ),
     ))
-}
-
-/// Whether an accumulator of kind `acc` can absorb a `reduce` body of kind
-/// `body`: the same kind, the one numeric family, or a null on either side.
-fn absorbs(acc: LiteralValueKind, body: LiteralValueKind) -> bool {
-    acc == body
-        || acc == LiteralValueKind::Null
-        || body == LiteralValueKind::Null
-        || (acc.is_numeric() && body.is_numeric())
 }
 
 /// The uniform element kind of a list *literal* (or its plan-cache
@@ -149,6 +226,14 @@ mod tests {
         assert!(
             parse_and_check_static_ops(query).is_ok(),
             "`{query}` must not be rejected by the static pass"
+        );
+    }
+
+    fn assert_all_reduce_mismatch(query: &str, text: &str) {
+        let err = static_rejection(query, ErrorKind::InvalidArgumentType);
+        assert!(
+            err.to_string().contains(text),
+            "`{query}` must carry `{text}`, got {err}"
         );
     }
 
@@ -237,6 +322,9 @@ mod tests {
     fn an_integer_accumulator_rejects_a_string_body() {
         for query in [
             "RETURN reduce(a = 1, b in ['s'] | 's') AS r",
+            // The element shadowing the accumulator leaves a literal body
+            // decided.
+            "RETURN reduce(a = 1, a in [1] | 's') AS r",
             "RETURN reduce(a = 0, b in ['a', 'b'] | a + b) AS r",
         ] {
             let err = parse_and_check_static_ops(query)
@@ -268,6 +356,57 @@ mod tests {
             // pair is runtime-decided, never a typed mismatch.
             "RETURN reduce(a = 1, b in [null] | a + b) AS r",
             "RETURN reduce(a = 1, b in ['s'] | a + null) AS r",
+            // An element spelled like the accumulator shadows it in the
+            // body.
+            "RETURN reduce(a = 1, a in [2] | a) AS r",
+            "RETURN reduce(a = 1, a in $xs | a) AS r",
+        ] {
+            assert_untouched(query);
+        }
+    }
+
+    #[test]
+    fn all_reduce_rejects_a_reduction_the_accumulator_cannot_take() {
+        for (query, text) in [
+            (
+                "RETURN allReduce(r = 1, x IN [1.5] | r + x, true) AS c",
+                "Type mismatch: accumulator is Integer but reduction has type Float",
+            ),
+            (
+                "RETURN allReduce(r = 1, x IN ['s'] | x, true) AS c",
+                "Type mismatch: accumulator is Integer but reduction has type String",
+            ),
+            (
+                "RETURN allReduce(r = true, x IN [1] | 1, r) AS c",
+                "Type mismatch: accumulator is Boolean but reduction has type Integer",
+            ),
+            // The element shadows the accumulator, so the step reads the
+            // String element.
+            (
+                "RETURN allReduce(r = 1, r IN ['s'] | r, true) AS c",
+                "Type mismatch: accumulator is Integer but reduction has type String",
+            ),
+        ] {
+            assert_all_reduce_mismatch(query, text);
+        }
+    }
+
+    #[test]
+    fn all_reduce_reductions_the_accumulator_takes_stay_green() {
+        for query in [
+            "RETURN allReduce(r = 0, x IN [1, 2] | r + x, r < 5) AS c",
+            "RETURN allReduce(r = 0.0, x IN [1, 2] | r + x, r < 5) AS c",
+            "RETURN allReduce(r = 'a', x IN ['b'] | r + x, true) AS c",
+            "RETURN allReduce(r = null, x IN [1] | 's', true) AS c",
+            "RETURN allReduce(r = 1, x IN [1] | null, true) AS c",
+            "RETURN allReduce(r = [], x IN [1] | r + x, true) AS c",
+            // A list step coerces into a boolean accumulator.
+            "RETURN allReduce(r = true, x IN [1] | [x], true) AS c",
+            // Runtime-decided steps: a parameter list, a mixed-kind list,
+            // and an element shadowing the accumulator over a parameter.
+            "RETURN allReduce(r = 1, x IN $xs | x, true) AS c",
+            "RETURN allReduce(r = 1, x IN [1, 'a'] | x, true) AS c",
+            "RETURN allReduce(r = 1, r IN $xs | r, true) AS c",
         ] {
             assert_untouched(query);
         }

@@ -8,7 +8,7 @@
 //! non-numeric list literal. The builtin-call
 //! argument rules — `properties()` and the rest — live in
 //! [`super::static_calls`]; page bounds live in [`super::page_bounds`], the
-//! `reduce()` accumulator rule in [`super::static_reduce`]. Everything whose
+//! `reduce()`/`allReduce()` accumulator rules in [`super::static_reduce`]. Everything whose
 //! type depends on runtime data is deliberately left to the runtime evaluator.
 
 use relate_core::PreviewFeatures;
@@ -27,7 +27,10 @@ use super::static_literal::{
     reject_temporal_operand, require_list_operand, require_static_type_kind, string_type_mismatch,
     STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
 };
-use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
+use super::static_reduce::{
+    check_all_reduce_accumulator_type, check_reduce_accumulator_type,
+    check_reduce_temporal_arithmetic,
+};
 
 /// One boolean position's operand contract, stated once: the rules'
 /// authored rejections through the dispatcher
@@ -274,6 +277,9 @@ fn check_static_operator_types(e: &Expr, preview: PreviewFeatures) -> Result<(),
             check_reduce_temporal_arithmetic(r)?;
             check_reduce_accumulator_type(r)?;
         }
+        // `allReduce`'s reduction step unifies with its accumulator up to
+        // coercion only (`allReduce(r = 1, x IN [] | 1.5, false)` -> 22G03).
+        ExprKind::AllReduce(r) => check_all_reduce_accumulator_type(r)?,
         _ => {}
     }
     Ok(())
