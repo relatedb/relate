@@ -32,9 +32,22 @@ const HASH_JOIN_GUESS_MARGIN: u128 = 2;
 /// integer `NodeId` hash-table build entry (`2:1`). With this ratio:
 /// - whenever flipping does not reduce graph edge walks (`build_walked >= nested_edges`),
 ///   `2 * build_walked + row_count > 2 * nested_edges`, so hash join always declines;
-/// - whenever flipping cuts edge walks by at least `row_count / 2` (including 1:1 / N:1
-///   patterns with a selective filter on the unshared end), hash join pays.
+/// - whenever flipping cuts edge walks enough that the build side prices at most
+///   `1 / CROSS_CLAUSE_MIN_ADVANTAGE` of the nested walk (including 1:1 / N:1 patterns
+///   with a selective filter on the unshared end), hash join pays.
 const CROSS_CLAUSE_HOP_COST: u128 = 2;
+
+/// How many times fewer edges than the nested expansion the build side must
+/// walk before the cross-clause hash join pays. The nested side prices one
+/// expansion per carried row from a degree estimate that is a bucket's
+/// upper bound (up to 2x the mean), and the build side is a row table that
+/// holds every edge it walked in memory (ADR-0463), so a join whose walk is
+/// only slightly under the nested estimate saves nothing in the usual case
+/// and holds a table of the whole second pattern: a mask of every `Person`
+/// over `(a)-[:FOLLOWS]->(b:Person)` walked 2.4M edges against a 3.2M nested
+/// estimate (the true nested walk is 2.4M) and was refused at the
+/// expression cap.
+const CROSS_CLAUSE_MIN_ADVANTAGE: u128 = 2;
 
 /// Planner-selected physical execution strategy for one `MATCH` clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +170,7 @@ pub fn evaluate_cross_clause_cost(
             .saturating_mul(CROSS_CLAUSE_HOP_COST)
             .saturating_add(row_count)
             <= nested_cost
+            && cost.walked.saturating_mul(CROSS_CLAUSE_MIN_ADVANTAGE) <= nested_edges
     });
 
     CrossClauseCost { cheapest_end, pays }

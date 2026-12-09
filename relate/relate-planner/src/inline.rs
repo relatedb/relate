@@ -621,7 +621,9 @@ mod tests {
             // materialized at the second MATCH, and the third's join
             // cannot undo it — detected where it happens, not by a
             // final component count.
-            "MATCH (a) MATCH (b) MATCH (a)-[:T]->(b) RETURN b",
+            // (the second MATCH carries an inline WHERE so the leading-node
+            // merge leaves it a product)
+            "MATCH (a) MATCH (b WHERE b.x > 1) MATCH (a)-[:T]->(b) RETURN b",
             // Fixed-length multi-hop compounds multiplicatively
             // (degree^hops per row) — the same data-proportional class
             // as var-length, connected or not, wherever the hops are

@@ -443,3 +443,35 @@ fn measured_seed_scan_floor_keeps_indexed_start_past_degree_256_hub() {
         );
     }
 }
+
+#[test]
+fn a_build_that_walks_nearly_as_many_edges_as_the_nested_expansion_does_not_pay() {
+    // 100k Person, 1.8M FOLLOWS (mean out-degree 18). The second pattern is
+    // `(a)-[:FOLLOWS]->(b:Person)` with `a` carried: the unshared end `b`
+    // walks every FOLLOWS edge. With 130k carried rows (the nested side's
+    // degree estimate overshooting the true walk, as a bucketed degree does)
+    // the nested expansion prices 2.34M edges against a 1.8M walk: under the
+    // old comparison the join paid and held a row table of all 1.8M edges for
+    // no saving. It must not pay unless the build walks at most half the
+    // nested edges.
+    let stats = MatrixStats::new()
+        .label("Person", 100_000)
+        .rel("FOLLOWS", 1_800_000);
+    let patterns = super::tests::patterns_of(
+        "MATCH (a:Person)-[:FOLLOWS]->(b:Person) RETURN count(*)",
+        &stats,
+    );
+    let a_var = patterns[0].nodes[0].variable.as_ref().expect("a variable");
+    let near = evaluate_cross_clause_cost(&patterns[0], &[a_var], &[], 130_000, &stats);
+    assert!(
+        !near.pays,
+        "a 1.8M-edge build against 2.34M nested edges must not pay"
+    );
+    // The same pattern with enough carried rows that the build walks under
+    // half the nested edges still pays.
+    let far = evaluate_cross_clause_cost(&patterns[0], &[a_var], &[], 400_000, &stats);
+    assert!(
+        far.pays,
+        "a 1.8M-edge build against 7.2M nested edges still pays"
+    );
+}

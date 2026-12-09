@@ -10,6 +10,14 @@
 //! it is one pattern, so every rung that serves the single-pattern
 //! spelling serves it too — no new operator.
 //!
+//! The same holds across two consecutive plain `MATCH` clauses:
+//! `MATCH (f:Person) MATCH (f)-[:FOLLOWS]->(p:Person)` is the single
+//! pattern too. Relationship uniqueness is per clause and the leading
+//! clause holds no relationship, so merging changes no row; the leading
+//! clause must be exactly one bare node with no `WHERE`, no `SEARCH` and
+//! no index or join hint, and the clause after it must be a plain
+//! `MATCH` whose relationship part reuses the node.
+//!
 //! The absorbed node merges by [`NodePattern::merged_with`] (labels
 //! union, one property map). A part is left alone when:
 //! - its variable is not reused by a relationship part — an unshared bare
@@ -23,9 +31,10 @@
 use relate_ir::{Clause, NodePattern, PathPattern};
 
 /// Absorb every bare node part of each plain `MATCH` in `clauses` into the
-/// relationship part that reuses its variable.
-pub(crate) fn absorb_bare_node_parts(clauses: &mut [Clause]) {
-    for clause in clauses {
+/// relationship part that reuses its variable, then every single-node
+/// `MATCH` into the plain `MATCH` right after it that reuses the node.
+pub(crate) fn absorb_bare_node_parts(clauses: &mut Vec<Clause>) {
+    for clause in clauses.iter_mut() {
         if let Clause::Match {
             optional: false,
             patterns,
@@ -36,6 +45,55 @@ pub(crate) fn absorb_bare_node_parts(clauses: &mut [Clause]) {
             while absorb_one(patterns) {}
         }
     }
+    let mut at = 0;
+    while at + 1 < clauses.len() {
+        if absorb_leading_match(clauses, at) {
+            clauses.remove(at);
+            // The clause before `at` is now adjacent to the merged one
+            // (`MATCH (a) MATCH (b) MATCH (a)-[:R]->(b)` folds to one
+            // pattern in two merges), so re-examine that pair.
+            at = at.saturating_sub(1);
+        } else {
+            at += 1;
+        }
+    }
+}
+
+/// Merge the single bare node of the `MATCH` at `at` into the plain
+/// `MATCH` after it; whether it was absorbed (the caller drops the clause).
+fn absorb_leading_match(clauses: &mut [Clause], at: usize) -> bool {
+    let Clause::Match {
+        optional: false,
+        patterns,
+        where_clause: None,
+        using_index,
+        using_join,
+        search: None,
+        ..
+    } = &clauses[at]
+    else {
+        return false;
+    };
+    let ([pattern], true, true) = (
+        patterns.as_slice(),
+        using_index.is_empty(),
+        using_join.is_empty(),
+    ) else {
+        return false;
+    };
+    let Some(bare) = bare_node(pattern).cloned() else {
+        return false;
+    };
+    let Clause::Match {
+        optional: false,
+        patterns: target,
+        search: None,
+        ..
+    } = &mut clauses[at + 1]
+    else {
+        return false;
+    };
+    merge_into_target(target, &bare)
 }
 
 /// The bare part's single node, when `pattern` is a plain bare node with a
@@ -60,29 +118,38 @@ fn absorbs_into(pattern: &PathPattern) -> bool {
         && pattern.has_compact_alternating_elements()
 }
 
+/// Merge `bare` into the first relationship part that reuses its variable
+/// and takes the merge; whether it was merged. A bare node holds no
+/// relationship, so [`absorbs_into`] never selects the bare part itself.
+fn merge_into_target(patterns: &mut [PathPattern], bare: &NodePattern) -> bool {
+    for target in patterns.iter_mut() {
+        if !absorbs_into(target) {
+            continue;
+        }
+        let Some(node_at) = target
+            .nodes
+            .iter()
+            .position(|n| n.variable == bare.variable)
+        else {
+            continue;
+        };
+        let Some(merged) = target.nodes[node_at].merged_with(bare) else {
+            continue;
+        };
+        target.replace_node(node_at, merged);
+        return true;
+    }
+    false
+}
+
 /// Merge the first absorbable bare part into its target and drop it;
 /// whether one was absorbed.
 fn absorb_one(patterns: &mut Vec<PathPattern>) -> bool {
     for bare_at in 0..patterns.len() {
-        let Some(bare) = bare_node(&patterns[bare_at]) else {
+        let Some(bare) = bare_node(&patterns[bare_at]).cloned() else {
             continue;
         };
-        for target_at in 0..patterns.len() {
-            if target_at == bare_at || !absorbs_into(&patterns[target_at]) {
-                continue;
-            }
-            let target = &patterns[target_at];
-            let Some(node_at) = target
-                .nodes
-                .iter()
-                .position(|n| n.variable == bare.variable)
-            else {
-                continue;
-            };
-            let Some(merged) = target.nodes[node_at].merged_with(bare) else {
-                continue;
-            };
-            patterns[target_at].replace_node(node_at, merged);
+        if merge_into_target(patterns, &bare) {
             patterns.remove(bare_at);
             return true;
         }
@@ -94,20 +161,35 @@ fn absorb_one(patterns: &mut Vec<PathPattern>) -> bool {
 mod tests {
     use relate_ir::Clause;
 
-    /// The pattern list of the first `MATCH` of a planned statement, each
-    /// pattern as its node variables.
-    fn parts(query: &str) -> Vec<Vec<String>> {
+    /// The clauses of a planned one-part statement: the one place the
+    /// single-part invariant and its failure text live.
+    fn planned_clauses(query: &str) -> Vec<Clause> {
         let plan = crate::plan_of(query);
         let [part] = plan.parts.as_slice() else {
             panic!("expected one part");
         };
-        let Some(Clause::Match { patterns, .. }) = part
-            .clauses
-            .iter()
-            .find(|c| matches!(c, Clause::Match { .. }))
-        else {
-            panic!("no MATCH");
-        };
+        part.clauses.clone()
+    }
+
+    /// The pattern list of the first `MATCH` of a planned statement.
+    fn first_match_patterns(query: &str) -> Vec<relate_ir::PathPattern> {
+        planned_clauses(query)
+            .into_iter()
+            .find_map(|c| match c {
+                Clause::Match { patterns, .. } => Some(patterns),
+                _ => None,
+            })
+            .expect("no MATCH")
+    }
+
+    /// Each pattern of the first `MATCH` as its node variables (an
+    /// anonymous node as `""`).
+    fn parts(query: &str) -> Vec<Vec<String>> {
+        node_vars(&first_match_patterns(query))
+    }
+
+    /// Each pattern as its node variables (an anonymous node as `""`).
+    fn node_vars(patterns: &[relate_ir::PathPattern]) -> Vec<Vec<String>> {
         patterns
             .iter()
             .map(|p| {
@@ -120,15 +202,7 @@ mod tests {
     }
 
     fn labels_of(query: &str, var: &str) -> Vec<String> {
-        let plan = crate::plan_of(query);
-        let Some(Clause::Match { patterns, .. }) = plan.parts[0]
-            .clauses
-            .iter()
-            .find(|c| matches!(c, Clause::Match { .. }))
-        else {
-            panic!("no MATCH");
-        };
-        patterns
+        first_match_patterns(query)
             .iter()
             .flat_map(|p| p.nodes.iter())
             .find(|n| n.variable.as_ref().is_some_and(|v| v == var))
@@ -212,5 +286,99 @@ mod tests {
             parts("MATCH (f:A), (f) ((a)-[:R]->(b))+ (p) RETURN count(*)").len(),
             2
         );
+    }
+    /// The `MATCH` clauses of a planned statement's first part, as
+    /// `(pattern node variables, has a WHERE)`.
+    fn match_clauses(query: &str) -> Vec<(Vec<Vec<String>>, bool)> {
+        planned_clauses(query)
+            .iter()
+            .filter_map(|c| match c {
+                Clause::Match {
+                    patterns,
+                    where_clause,
+                    ..
+                } => Some((node_vars(patterns), where_clause.is_some())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_leading_single_node_match_is_absorbed_into_the_next_match() {
+        let q = "MATCH (f:Person) MATCH (f)-[:R]->(p:Person) RETURN count(f)";
+        assert_eq!(
+            match_clauses(q),
+            [(vec![vec!["f".to_string(), "p".to_string()]], false)]
+        );
+        assert_eq!(labels_of(q, "f"), ["Person"]);
+    }
+
+    #[test]
+    fn the_node_the_next_match_ends_on_is_absorbed_too() {
+        let q = "MATCH (p:Person) MATCH (f:Person)-[:R]->(p) RETURN count(f)";
+        assert_eq!(match_clauses(q).len(), 1);
+        assert_eq!(labels_of(q, "p"), ["Person"]);
+    }
+
+    #[test]
+    fn the_next_match_keeps_its_where() {
+        let q = "MATCH (f:Person) MATCH (f)-[:R]->(p) WHERE p.x > 1 RETURN count(f)";
+        assert_eq!(
+            match_clauses(q),
+            [(vec![vec!["f".to_string(), "p".to_string()]], true)]
+        );
+    }
+
+    #[test]
+    fn the_leading_match_is_left_whole_unless_it_is_one_plain_bare_node() {
+        for q in [
+            // a WHERE on the leading clause
+            "MATCH (f:Person) WHERE f.x > 1 MATCH (f)-[:R]->(p) RETURN count(f)",
+            // an inline WHERE on its node
+            "MATCH (f:Person WHERE f.x > 1) MATCH (f)-[:R]->(p) RETURN count(f)",
+            // a relationship in the leading clause
+            "MATCH (f:Person)-[:S]->(g) MATCH (f)-[:R]->(p) RETURN count(f)",
+            // two patterns in the leading clause
+            "MATCH (f:Person), (g:Person) MATCH (f)-[:R]->(p) RETURN count(f)",
+            // a node the next clause does not reuse
+            "MATCH (x:Person) MATCH (f)-[:R]->(p) RETURN count(f)",
+            // a named path
+            "MATCH q = (f:Person) MATCH (f)-[:R]->(p) RETURN count(f)",
+            // two property maps: the merge is not one node pattern
+            "MATCH (f {id: 1}) MATCH (f {id: 1})-[:R]->(p) RETURN count(f)",
+        ] {
+            assert_eq!(match_clauses(q).len(), 2, "{q}");
+        }
+    }
+
+    #[test]
+    fn an_optional_or_searching_next_match_is_not_a_target() {
+        assert_eq!(
+            match_clauses("MATCH (f:Person) OPTIONAL MATCH (f)-[:R]->(p) RETURN count(f)").len(),
+            2
+        );
+        assert_eq!(
+            match_clauses("OPTIONAL MATCH (f:Person) MATCH (f)-[:R]->(p) RETURN count(f)").len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_clause_between_the_two_matches_stops_the_merge() {
+        assert_eq!(
+            match_clauses("MATCH (f:Person) WITH f MATCH (f)-[:R]->(p) RETURN count(f)").len(),
+            2
+        );
+    }
+    #[test]
+    fn a_chain_of_bare_matches_folds_to_one_pattern() {
+        // The leading node merges only after the second bare node has
+        // merged into the relationship part, so the earlier pair is
+        // re-examined after a removal.
+        let q = "MATCH (a:Person) MATCH (b:Person) MATCH (a)-[:R]->(b) RETURN count(*)";
+        assert_eq!(match_clauses(q).len(), 1);
+        assert_eq!(parts(q), [["a", "b"]]);
+        assert_eq!(labels_of(q, "a"), ["Person"]);
+        assert_eq!(labels_of(q, "b"), ["Person"]);
     }
 }
