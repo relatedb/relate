@@ -62,28 +62,76 @@ impl<'a> SubclauseScope<'a> {
     pub(crate) fn aggregating(&self) -> bool {
         self.aggregating
     }
+
+    /// Whether `expr` verbatim restates one of the clause's projection
+    /// items ([`is_projected_item`]).
+    fn restates_item(&self, expr: &Expr) -> bool {
+        is_projected_item(self.items, expr)
+    }
+
+    /// The aggregating-context leaf discipline for a subclause expression
+    /// that does not restate a projection item: once the projection
+    /// aggregates, a non-aggregating expression may only read grouping
+    /// keys and projected names.
+    fn check_subclause_expr(&self, expr: &Expr, context: &str) -> Result<()> {
+        if !self.aggregating || is_agg_expr(expr) {
+            return Ok(());
+        }
+        check_post_projection_leaves(self, expr, context)
+    }
+
+    /// The one per-key validation of a projection's ORDER BY.
+    /// `check_projected` type-checks the key over the order-key
+    /// environment, where a projected alias shadows the incoming name.
+    ///
+    /// - A key that does not restate a projection item passes the
+    ///   aggregating-context leaf discipline, then `check_projected`.
+    /// - A key that restates an item with no explicit `GROUP BY` (plain,
+    ///   DISTINCT or aggregating projection) is that item's own value,
+    ///   already checked over the incoming scope: a projected alias
+    ///   shadowing one of its variables must not re-type it (`RETURN
+    ///   c1.title AS t, 1 AS c1 ORDER BY c1.title`, live Neo4j 2026.10.1),
+    ///   so `check_projected` is skipped.
+    /// - Under an explicit `GROUP BY` (`GROUP BY ALL` included) a restated
+    ///   key is still a column for the leaf discipline, but its names
+    ///   resolve over the projected row (`b AS a … GROUP BY ALL ORDER BY
+    ///   a.p` is a type error), so `check_projected` runs.
+    pub(crate) fn check_order_key(
+        &self,
+        expr: &Expr,
+        check_projected: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if self.restates_item(expr) {
+            if self.group_by.is_some() {
+                check_projected()?;
+            }
+            return Ok(());
+        }
+        self.check_subclause_expr(expr, "ORDER BY")?;
+        check_projected()
+    }
 }
 
-/// The one aggregating-context gate a projection's subclauses pass
-/// through (GroupByAcceptance [20], [68], [70], [91], [92]; ADR-0453):
-/// once a projection aggregates — an aggregate item, an explicit
-/// `GROUP BY`, or `DISTINCT`, judged by the one [`projection_aggregates`]
-/// predicate (a DISTINCT projection's items are its grouping keys) — a
-/// non-aggregating ORDER BY / WHERE expression may only read grouping
-/// keys and projected names. An aggregating subclause expression keeps
-/// its own discipline ([`reject_order_by_agg`] /
-/// [`check_subclause_agg_leaves`]), and a restated projection item is
-/// that column ([`is_projected_item`]), so both are left to their
-/// owners.
+/// The aggregating-context gate a projection's `WHERE` (and any other
+/// non-ORDER BY subclause expression) passes through (GroupByAcceptance
+/// [20], [68], [70], [91], [92]; ADR-0453); ORDER BY keys go through
+/// [`SubclauseScope::check_order_key`] instead. Once a projection
+/// aggregates — an aggregate item, an explicit `GROUP BY`, or `DISTINCT`,
+/// judged by the one [`projection_aggregates`] predicate (a DISTINCT
+/// projection's items are its grouping keys) — a non-aggregating
+/// expression may only read grouping keys and projected names. An
+/// aggregating subclause expression keeps its own discipline
+/// ([`check_subclause_agg_leaves`]), and a restated projection item is
+/// that column ([`is_projected_item`]), so both are left to their owners.
 pub(crate) fn check_aggregating_subclause(
     scope: &SubclauseScope<'_>,
     expr: &Expr,
     context: &str,
 ) -> Result<()> {
-    if !scope.aggregating || is_agg_expr(expr) || is_projected_item(scope.items, expr) {
+    if scope.restates_item(expr) {
         return Ok(());
     }
-    check_post_projection_leaves(scope, expr, context)
+    scope.check_subclause_expr(expr, context)
 }
 
 /// The post-projection leaf discipline an aggregating projection's ORDER BY

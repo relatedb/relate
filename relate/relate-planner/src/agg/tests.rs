@@ -4,7 +4,9 @@
 //! [`leaf_classification`] when this file crossed the size gate again.
 mod leaf_classification;
 
-use super::subclause::{check_post_projection_leaves, is_projected_item, SubclauseScope};
+use super::subclause::{
+    check_aggregating_subclause, check_post_projection_leaves, is_projected_item, SubclauseScope,
+};
 use super::*;
 
 /// `check_agg_projections_scoped` under implicit grouping — the fixed

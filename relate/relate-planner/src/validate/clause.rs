@@ -8,8 +8,8 @@ use relate_ir::{
 use relate_names::SmallName;
 
 use crate::agg::{
-    check_agg_projections_scoped, check_aggregating_subclause, check_where_subclause,
-    refuse_aggregation, reject_agg_in_pred, reject_order_by_agg, relaxed_imports, SubclauseScope,
+    check_agg_projections_scoped, check_where_subclause, refuse_aggregation, reject_agg_in_pred,
+    reject_order_by_agg, relaxed_imports, SubclauseScope,
 };
 use crate::binding::{
     bind_create_path, bind_path, projected_bindings, refuse_value_const_rebind, resolve_bound,
@@ -352,9 +352,9 @@ fn check_let_rebinding(items: &[relate_ir::Projection], scope: &Scope) -> Result
 }
 
 /// The ORDER BY / SKIP / LIMIT subclause battery a `WITH` and a `RETURN`
-/// share, one spelling: every ORDER BY key passes the aggregating-scope
-/// check ([`check_aggregating_subclause`]) and is checked as an
-/// expression over the boundary's order-key environment, and SKIP /
+/// share, one spelling: every ORDER BY key passes
+/// [`SubclauseScope::check_order_key`] with the expression check over
+/// the boundary's order-key environment, and SKIP /
 /// LIMIT are checked and must be non-negative integers. An empty
 /// battery is a no-op.
 fn check_order_skip_limit(
@@ -366,8 +366,9 @@ fn check_order_skip_limit(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> Result<()> {
     for o in order {
-        check_aggregating_subclause(subclauses, &o.expr, "ORDER BY")?;
-        check_expr(order_ctx, is_write_procedure, &o.expr)?;
+        subclauses.check_order_key(&o.expr, || {
+            check_expr(order_ctx, is_write_procedure, &o.expr)
+        })?;
     }
     if let Some(s) = skip {
         check_expr(order_ctx, is_write_procedure, s)?;

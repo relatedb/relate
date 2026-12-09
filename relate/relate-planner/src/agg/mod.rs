@@ -17,8 +17,7 @@ use crate::validate::ValueFacts;
 mod subclause;
 
 pub(crate) use subclause::{
-    check_aggregating_subclause, check_where_subclause, reject_agg_in_pred, reject_order_by_agg,
-    SubclauseScope,
+    check_where_subclause, reject_agg_in_pred, reject_order_by_agg, SubclauseScope,
 };
 
 /// ADR-0453: the names a CALL subquery imports (`CALL (tax) { ... }`), for

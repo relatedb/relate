@@ -473,6 +473,35 @@ fn distinct_order_by_key_outside_the_projection_is_the_planners_rejection() {
     );
 }
 
+/// REL8-3145: an ORDER BY key restating a projection item is that column,
+/// checked over the incoming scope — a scalar alias shadowing its
+/// variable (`1 AS c1`) does not re-type it. Any other key, and every key
+/// under an explicit `GROUP BY`, still reads the projected scalar.
+#[test]
+fn order_by_restated_item_ignores_a_shadowing_scalar_alias() {
+    for src in [
+        "MATCH (c1) RETURN c1.title AS t, 1 AS c1 ORDER BY c1.title",
+        "MATCH (c1) RETURN c1.title AS t, 1 AS c1 ORDER BY (c1.title)",
+        "MATCH (c1) RETURN DISTINCT c1.title AS t, 1 AS c1 ORDER BY c1.title",
+        "MATCH (c1) WITH c1.title AS t, 1 AS c1 ORDER BY c1.title RETURN t",
+        "MATCH (c1) RETURN count(c1.title) AS n, 1 AS c1 ORDER BY count(c1.title)",
+        "MATCH (c1) RETURN c1.title AS t, 1 AS c1 ORDER BY c1",
+    ] {
+        plan_of(src);
+    }
+    for src in [
+        "MATCH (c1) RETURN c1.title AS t, 1 AS c1 ORDER BY c1.title + 'x'",
+        "MATCH (c1) RETURN 1 AS c1 ORDER BY c1.title",
+        "MATCH (c1) RETURN c1.title AS t, 1 AS c1 GROUP BY ALL ORDER BY c1.title",
+    ] {
+        let err = rejection(src);
+        assert!(
+            err.contains("property access on a non-map value"),
+            "{src}: {err}"
+        );
+    }
+}
+
 #[test]
 fn merge_already_bound_node_is_error() {
     let err = rejection("MATCH (a) MERGE (a)");

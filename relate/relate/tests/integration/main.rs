@@ -159,6 +159,7 @@ mod notifications;
 mod number_literal_chain_regroup;
 mod ontology_file_open_tail;
 mod order_by_id_scan_order;
+mod order_by_shadowed_alias;
 mod order_by_top_k_bounds;
 mod order_by_window_scan;
 mod parallel_morsels;
