@@ -632,16 +632,19 @@ fn offer_extreme(
 
 /// Finish one group's accumulators and project them beside `key_vals` into a
 /// single output [`Row`].
+///
+/// Every `SinkStorage` and `TableStorage` finish path routes through this
+/// helper (directly or via [`push_finished_group_rows`]).
 pub(super) fn finish_accum_row(
     items: &[Projection],
     ranks: &[Rank],
     key_vals: &[Value],
     accs: Vec<AggAccum>,
 ) -> Result<Row> {
-    let vals: Vec<Value> = accs
+    let vals = accs
         .into_iter()
         .map(AggAccum::finish)
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<Value>>>()?;
     Ok(project_ranked_row(items, ranks, key_vals, |a| {
         vals[a].clone()
     }))
