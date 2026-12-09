@@ -150,6 +150,7 @@ pub(crate) mod scope;
 mod scope_view;
 pub(crate) mod search;
 pub(crate) mod search_filters;
+mod seeded_body;
 mod seeded_count;
 #[cfg(test)]
 mod seeded_count_tests;

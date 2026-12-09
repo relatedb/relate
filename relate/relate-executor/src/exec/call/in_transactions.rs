@@ -634,7 +634,7 @@ fn failed_batch_row(
     // The imports plus, for every other name the body declares before its
     // RETURN, an explicit null: a row miss is an undefined variable, and
     // the failing iteration's bindings are gone with its rolled-back row.
-    let mut seed = scope_seed(graph, query, scope, outer)?;
+    let mut seed = scope_seed(graph, query, scope, outer)?.into_row();
     for name in relate_planner::scope_names_before_return(clauses, Vec::new())? {
         seed.entry(name).or_insert(Value::Null);
     }

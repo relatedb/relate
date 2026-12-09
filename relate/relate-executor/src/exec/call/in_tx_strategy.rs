@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use relate_core::{Result, Value};
 use relate_ir::{Clause, Query};
 
-use super::{execute_query_seeded, row_product, scope_seed, SubquerySpec};
+use super::super::seeded_body::execute_query_seeded;
+use super::{row_product, scope_seed, BodySeed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::exec::call::in_transactions::ChargedRows;
 use crate::exec::evidence::clause_evidence;
@@ -193,7 +194,7 @@ pub(super) fn pass_batch_rows(
     let mut seeds = ChargedRows::from_rows(
         batch
             .iter()
-            .map(|row| scope_seed(graph, spec.query, spec.scope, row))
+            .map(|row| scope_seed(graph, spec.query, spec.scope, row).map(BodySeed::into_row))
             .collect::<Result<Vec<_>>>()?,
     )?;
     // The seeds are a second copy of the batch, live for the crossing's

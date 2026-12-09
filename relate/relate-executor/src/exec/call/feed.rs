@@ -27,8 +27,9 @@ use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+use super::super::seeded_body::CallImports;
 use super::shared::{import_invariant_body, shared_execution_plan, SharedExecution};
-use super::{empty_body_row, merge_body_export, row_product, SubquerySpec};
+use super::{empty_body_row, merge_body_export, row_product, scope_imports, SubquerySpec};
 
 #[cfg(test)]
 thread_local! {
@@ -92,10 +93,10 @@ enum Mode {
 /// shares with the per-row path.
 struct SharedBody {
     plan: SharedExecution,
-    /// The merge's exclusion set — the plan's checked names (the seed's
-    /// keys), derived once at construction (the admission test already
-    /// needed it).
-    check: HashSet<String>,
+    /// The body's import set ([`scope_imports`] over the plan's seed),
+    /// derived once at construction: the one policy the body run's form
+    /// and the merge's exclusion both read, as the per-row path does.
+    imports: Option<HashSet<String>>,
     /// The one body result, boxed: it dwarfs the rest. `None` until the
     /// first open computes it.
     body: Option<Box<QueryResult>>,
@@ -105,28 +106,26 @@ impl SharedBody {
     /// The outer row's merged rows. The one shared body result is
     /// computed on the first call — `Option::insert` hands back the
     /// placed reference, so init-once is one expression — and every
-    /// outer row's merged view of it is built under the check-set
+    /// outer row's merged view of it is built under the import form's
     /// exclusion.
     fn rows_for(
         &mut self,
         ctx: ExecCtx<'_>,
         row: &Row,
         query: &relate_ir::Query,
-        scope: &relate_ir::CallScope,
         qctx: QueryCtx<'_>,
     ) -> Result<Vec<Row>> {
+        let imports = CallImports::of(self.imports.as_ref());
         let body: &QueryResult = match self.body.as_deref() {
             Some(existing) => existing,
             None => {
                 count_shared_body_run();
-                // The set the plan reduced at construction is the one the
-                // body form and the arm strip both read.
                 let executed = super::execute_query_scoped(
                     ctx.graph,
                     query,
                     ctx.params,
-                    self.plan.seed.clone(),
-                    scope.has_scope_clause().then_some(&self.check),
+                    &self.plan.seed,
+                    imports,
                     qctx,
                 )?;
                 self.body.insert(Box::new(executed))
@@ -137,7 +136,7 @@ impl SharedBody {
         Ok(body
             .rows
             .iter()
-            .map(|values| merge_body_export(row, &body.columns, values, &self.check))
+            .map(|values| merge_body_export(row, &body.columns, values, imports.excluded()))
             .collect())
     }
 }
@@ -153,11 +152,11 @@ impl<'a> SubquerySource<'a> {
     ) -> Result<Self> {
         let mode = match shared_execution_plan(graph, spec.query, spec.scope, rows)? {
             Some(plan) => {
-                let check = plan.check();
-                if import_invariant_body(spec.query, &check) {
+                if import_invariant_body(spec.query, &plan.check()) {
+                    let imports = scope_imports(spec.scope, &plan.seed);
                     Mode::Shared(SharedBody {
                         plan,
-                        check,
+                        imports,
                         body: None,
                     })
                 } else {
@@ -199,8 +198,7 @@ impl FeedSource for SubquerySource<'_> {
                 self.qctx,
             )?,
             Mode::Shared(shared) => {
-                let produced =
-                    shared.rows_for(ctx, &row, self.spec.query, self.spec.scope, self.qctx)?;
+                let produced = shared.rows_for(ctx, &row, self.spec.query, self.qctx)?;
                 if produced.is_empty() {
                     empty_body_row(ctx.graph, row, &self.spec)?
                         .into_iter()

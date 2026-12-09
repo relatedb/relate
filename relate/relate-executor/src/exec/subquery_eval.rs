@@ -10,96 +10,15 @@ use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
 use relate_names::SmallName;
 
-use super::call::execute_expression_body;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
-use super::scope::{nested_seed_row, ExecScope, Scope};
+use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
+use super::seeded_body::execute_expression_body;
+use super::QueryResult;
 use crate::ctx::QueryCtx;
 use crate::overlay::ExecGraph;
 use crate::procedure_registry::call_is_write;
 use crate::row::Row;
-
-#[allow(clippy::too_many_arguments)]
-/// The one nested-body fold both expression-subquery engines read,
-/// whichever shape the body is — the chain-vs-flat routing of
-/// REL8-2028 spelled once, here: a `NEXT` chain is one pipeline judged
-/// on its final stage's rows (the seeded statement engine's, never a
-/// per-part fold), a flat body answers one clause-engine pass per part
-/// (ADR-0395). `inherited_scope` — the VALUE definitions surrounding the
-/// expression — threads through every arm: the chain's statement engine
-/// reads it as its value scope, a flat part runs under it with the
-/// body's own VALUE definitions layered in. `step` sees one row count —
-/// a chain's final stage's, or one flat part's — and answers whether the
-/// body's answer is decided (EXISTS stops at the first non-empty count;
-/// COUNT sums them all); the fold returns whether `step` said done. The
-/// body-rows answer is decided on the flat arm, once: a part's
-/// concluding result counts as its rows — a `RETURN`'s, a catalog
-/// `SHOW`'s — except a part concluding in a void call, which counts the
-/// driving rows the call passed through (a lone void-call body its one
-/// unit row): the terminal call's empty unit result is the
-/// statement-boundary fact, never the body's rows.
-fn fold_nested_body(
-    graph: &ExecGraph<'_>,
-    query: &Query,
-    params: &BTreeMap<String, Value>,
-    seed: &Row,
-    inherited_scope: &ExecScope,
-    qctx: QueryCtx<'_>,
-    mut step: impl FnMut(usize) -> bool,
-) -> Result<bool> {
-    if query.next.is_some() {
-        let result = execute_expression_body(
-            graph,
-            query,
-            params,
-            seed.clone(),
-            Some(inherited_scope),
-            qctx,
-        )?;
-        return Ok(step(result.rows.len()));
-    }
-    let mut stage_scope = inherited_scope.clone();
-    let mut stage_seed = seed.clone();
-    // The definitions' base is the driving seed — also the row the
-    // ladder carries into (the one base/rows alias) — and the
-    // evaluate-and-carry ladder is the scope-owned seam
-    // [`ExecScope::enter_defs_over_seed`], its clone guard included.
-    stage_scope.enter_defs_over_seed(
-        graph,
-        &query.value_defs,
-        params,
-        std::slice::from_mut(&mut stage_seed),
-    )?;
-    for part in &query.parts {
-        let mut part_scope = stage_scope.clone();
-        let mut part_seed = stage_seed.clone();
-        part_scope.enter_defs_over_seed(
-            graph,
-            &part.value_defs,
-            params,
-            std::slice::from_mut(&mut part_seed),
-        )?;
-        let (rows, last) = run_nested_clauses(
-            graph,
-            &part.clauses,
-            params,
-            vec![part_seed],
-            qctx,
-            Scope::from(Some(&part_scope)),
-        )?;
-        let count = if part_concluding_clause(&part.clauses).is_void_call() {
-            rows.len()
-        } else {
-            last.as_ref()
-                .map(|result| result.rows.len())
-                .unwrap_or(rows.len())
-        };
-        if step(count) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
 
 /// The prepared nested body the three expression-subquery engines run:
 /// the import-persistent rewrite, the fresh statement context, the
@@ -110,8 +29,99 @@ fn fold_nested_body(
 struct NestedBody {
     query: Query,
     qctx: QueryCtx<'static>,
-    seed: Row,
+    seed: BodySeed,
     scope: ExecScope,
+}
+
+impl NestedBody {
+    /// The one nested-body fold both expression-subquery engines read,
+    /// whichever shape the body is — the chain-vs-flat routing of
+    /// REL8-2028 spelled once, here: a `NEXT` chain is one pipeline judged
+    /// on its final stage's rows (the seeded statement engine's, never a
+    /// per-part fold), a flat body answers one clause-engine pass per part
+    /// (ADR-0395). The inherited scope — the VALUE definitions surrounding
+    /// the expression — threads through every arm: the chain's statement
+    /// engine reads it as its value scope, a flat part runs under it with
+    /// the body's own VALUE definitions layered in. `step` sees one row count —
+    /// a chain's final stage's, or one flat part's — and answers whether the
+    /// body's answer is decided (EXISTS stops at the first non-empty count;
+    /// COUNT sums them all); the fold returns whether `step` said done. The
+    /// body-rows answer is decided on the flat arm, once: a part's
+    /// concluding result counts as its rows — a `RETURN`'s, a catalog
+    /// `SHOW`'s — except a part concluding in a void call, which counts the
+    /// driving rows the call passed through (a lone void-call body its one
+    /// unit row): the terminal call's empty unit result is the
+    /// statement-boundary fact, never the body's rows.
+    fn fold(
+        &self,
+        graph: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+        mut step: impl FnMut(usize) -> bool,
+    ) -> Result<bool> {
+        let query = &self.query;
+        if query.next.is_some() {
+            let result = self.execute_expression(graph, params)?;
+            return Ok(step(result.rows.len()));
+        }
+        let mut stage_scope = self.scope.clone();
+        let mut stage_seed = self.seed.to_row();
+        // The definitions' base is the driving seed — also the row the
+        // ladder carries into (the one base/rows alias) — and the
+        // evaluate-and-carry ladder is the scope-owned seam
+        // [`ExecScope::enter_defs_over_seed`], its clone guard included.
+        stage_scope.enter_defs_over_seed(
+            graph,
+            &query.value_defs,
+            params,
+            std::slice::from_mut(&mut stage_seed),
+        )?;
+        for part in &query.parts {
+            let mut part_scope = stage_scope.clone();
+            let mut part_seed = stage_seed.clone();
+            part_scope.enter_defs_over_seed(
+                graph,
+                &part.value_defs,
+                params,
+                std::slice::from_mut(&mut part_seed),
+            )?;
+            let (rows, last) = run_nested_clauses(
+                graph,
+                &part.clauses,
+                params,
+                vec![part_seed],
+                self.qctx,
+                Scope::from(Some(&part_scope)),
+            )?;
+            let count = if part_concluding_clause(&part.clauses).is_void_call() {
+                rows.len()
+            } else {
+                last.as_ref()
+                    .map(|result| result.rows.len())
+                    .unwrap_or(rows.len())
+            };
+            if step(count) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Run the body through the seeded statement engine
+    /// ([`execute_expression_body`]) under the inherited scope.
+    fn execute_expression(
+        &self,
+        graph: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<QueryResult> {
+        execute_expression_body(
+            graph,
+            &self.query,
+            params,
+            &self.seed,
+            &self.scope,
+            self.qctx,
+        )
+    }
 }
 
 /// The one nested-body preparation the three expression-subquery engines
@@ -128,10 +138,13 @@ struct NestedBody {
 /// rode the context (ADR-0395): every nested entry ticks the view-owned
 /// counter at the engine entries, so a fresh context cannot reset it.
 ///
-/// The seed row is returned because the body must run on the stripped
-/// row, not the caller's: a `__`-prefixed column left on it would be
-/// imported as a persistent binding and read by the body's projection as
-/// its own state (`nested_seed_row`).
+/// The seed is returned because the body must run on it, not on the
+/// caller's row: a [`BodySeed`] holds the stripped row's bindings — a
+/// `__`-prefixed column left among them would be imported as a persistent
+/// binding and read by the body's projection as its own state
+/// (`nested_seed_row`) — and, apart from them, the enclosing row's
+/// `LOAD CSV` position, which the body's starting row carries but which is
+/// never imported as a binding.
 ///
 /// The inherited [`ExecScope`] rides it so every engine threads the
 /// definitions into the body (a comprehension's path shadow drops its own
@@ -156,14 +169,15 @@ fn nested_body(
     // off the seed row through the one per-row construction.
     let mut scope = graph
         .current_value_scope()
-        .map_or_else(ExecScope::default, |frame| ExecScope::lifted(&frame, &seed));
-    if let Some(shadowed) = path_shadow {
-        shadowed.with_str(|text| {
-            seed.shift_remove(text);
+        .map_or_else(ExecScope::default, |frame| {
+            ExecScope::lifted(&frame, seed.bindings())
         });
+    if let Some(shadowed) = path_shadow {
+        shadowed.with_str(|text| seed.remove_binding(text));
         scope = scope.without_shadowed(shadowed);
     }
     let imported: Vec<String> = seed
+        .bindings()
         .keys()
         .filter(|name| !scope.value_names().contains(*name))
         .cloned()
@@ -207,18 +221,11 @@ pub(crate) fn eval_exists_query(
     query: &Query,
 ) -> Result<Value> {
     let body = nested_body(graph, query, row, None)?;
-    if let Some(hit) = exists_pattern_probe(graph, &body.seed, &body.query, params)? {
+    if let Some(hit) = exists_pattern_probe(graph, &body.seed.borrowed_row(), &body.query, params)?
+    {
         return Ok(Value::Bool(hit));
     }
-    let hit = fold_nested_body(
-        graph,
-        &body.query,
-        params,
-        &body.seed,
-        &body.scope,
-        body.qctx,
-        |count| count > 0,
-    )?;
+    let hit = body.fold(graph, params, |count| count > 0)?;
     Ok(Value::Bool(hit))
 }
 
@@ -252,7 +259,7 @@ fn part_explicitly_returns(clauses: &[Clause]) -> bool {
 /// that selects it.
 enum CountBodyShape {
     /// Every part omits its `RETURN`: the count is the body's row
-    /// answer, whichever shape the body is ([`fold_nested_body`] owns
+    /// answer, whichever shape the body is ([`NestedBody::fold`] owns
     /// the chain-vs-flat routing).
     OmittedReturn,
     /// Every part explicitly returns: the seeded statement engine's rows
@@ -329,34 +336,17 @@ pub(crate) fn eval_count_query(
     match admit_count_union_shapes(&body.query)? {
         CountBodyShape::OmittedReturn => {
             let mut count = 0i64;
-            fold_nested_body(
-                graph,
-                &body.query,
-                params,
-                &body.seed,
-                &body.scope,
-                body.qctx,
-                |n| {
-                    // The count path's checked-add policy: the
-                    // bool-returning step cannot carry an error, so a row
-                    // count wider than `i64` or a sum past it saturates —
-                    // the same saturating form the engine's other
-                    // row-count sums take.
-                    count = count.saturating_add(i64::try_from(n).unwrap_or(i64::MAX));
-                    false
-                },
-            )?;
+            body.fold(graph, params, |n| {
+                // A part's row count converts as the explicit-return
+                // arm's does; the bool-returning step cannot carry an
+                // error, so the sum saturates.
+                count = count.saturating_add(n as i64);
+                false
+            })?;
             Ok(Value::Int(count))
         }
         CountBodyShape::ExplicitReturn => {
-            let result = execute_expression_body(
-                graph,
-                &body.query,
-                params,
-                body.seed,
-                Some(&body.scope),
-                body.qctx,
-            )?;
+            let result = body.execute_expression(graph, params)?;
             Ok(Value::Int(result.rows.len() as i64))
         }
     }
@@ -370,14 +360,7 @@ pub(crate) fn eval_collect_query(
     path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
     let body = nested_body(graph, query, row, path_shadow)?;
-    let result = execute_expression_body(
-        graph,
-        &body.query,
-        params,
-        body.seed,
-        Some(&body.scope),
-        body.qctx,
-    )?;
+    let result = body.execute_expression(graph, params)?;
     if result.columns.len() != 1 {
         return Err(Error::syntax(
             "CollectExpressionMustReturnSingleColumn: COLLECT { } requires one column",

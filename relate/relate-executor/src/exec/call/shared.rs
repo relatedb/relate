@@ -20,7 +20,7 @@ use relate_core::Result;
 use relate_ir::{expr_vars, Clause, Expr, Projection, Query};
 
 use super::import_seed;
-use crate::exec::scope::{nested_seed_row, terminal_return_items};
+use crate::exec::scope::{nested_seed_row, terminal_return_items, BodySeed};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -30,22 +30,22 @@ use crate::row::Row;
 /// spelling, not a parallel set).
 pub(super) struct SharedExecution {
     /// The single seed row: the first outer row's bindings.
-    pub(super) seed: Row,
+    pub(super) seed: BodySeed,
 }
 
 impl SharedExecution {
     /// Outer names the body must not *compute* from (bare same-name
     /// pass-through projections excepted) for one shared execution to be
-    /// row-equivalent; the merge also excludes these columns, mirroring the
-    /// per-row path's imported-name exclusion. Exactly the seed's keys: for
+    /// row-equivalent. Exactly the seed's keys ([`BodySeed::key_set`]): for
     /// a `(vars)` scope the seed is built from exactly those names, and for
     /// the naked form from its arms' leading importing `WITH` names
-    /// ([`super::naked_import_row`]) — a body-exported column colliding with an
-    /// import is a same-name pass-through (a body that rebinds the name is
-    /// declined as not import-invariant), so keeping the outer row's own
-    /// value matches the per-row merge.
+    /// ([`super::naked_import_row`]). The merge reads the body's import
+    /// form instead (`scope_imports`, as the per-row path does): a
+    /// body-exported column colliding with an import is a same-name
+    /// pass-through (a body that rebinds the name is declined as not
+    /// import-invariant), so either merge keeps the outer row's value.
     pub(super) fn check(&self) -> HashSet<String> {
-        self.seed.keys().cloned().collect()
+        self.seed.key_set()
     }
 }
 

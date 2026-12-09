@@ -1,7 +1,7 @@
 //! The UNION joiner (ADR-0344, ADR-0507): the stage's union mode derived
 //! once, the fold state both part folds share, the column alignment, and
 //! the first-seen dedup. Both folds — the plan-level [`fold_parts`] and
-//! the subquery walker (`call::execute_query_seeded_in_scope`) — merge
+//! the subquery walker (`seeded_body::execute_query_seeded_in_scope`) — merge
 //! through [`UnionFold`], so the dedup policy cannot drift between them.
 
 use relate_core::tokens::CHARGE_QUANTUM_BYTES;

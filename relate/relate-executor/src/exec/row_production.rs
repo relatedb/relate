@@ -44,7 +44,7 @@ pub(in crate::exec) fn body_projects_rows(body: &Query) -> bool {
 /// The slice is the type-level distinction: a whole NEXT-chained body is
 /// not a stage, and only [`body_projects_rows`] — the FINAL-stage
 /// cursor's one owner here — may hand one in.
-/// `execute_query_seeded_in_scope` (in `call`) is the one stage-level
+/// `execute_query_seeded_in_scope` (in `seeded_body`) is the one stage-level
 /// caller, naming the stage it runs; every other consumer reads
 /// [`body_projects_rows`]. The privacy fence covers exec-level
 /// consumers; `call`'s descendants stay on it by this doc, since an

@@ -2,11 +2,13 @@
 //! nested-body seed stripping, scope-binding carry, and post-write row
 //! refresh.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use relate_core::Value;
 
+use crate::csv::carry_position_keys;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -88,10 +90,83 @@ pub(crate) fn star_distinct_columns(
 /// row unchanged — a sink projection only ever feeds the clause
 /// immediately after its MATCH, so a `Conditional`/`Foreach` body can never
 /// receive sink-parked `__ord*`/`__agg_*` rows, and no strip is needed.
-pub(crate) fn nested_seed_row(graph: &ExecGraph<'_>, row: &Row) -> Row {
-    let mut seed = row.clone();
-    seed.retain(|name, _| !graph.is_internal_key(name));
-    seed
+///
+/// The enclosing row's `LOAD CSV` position survives the strip, beside the
+/// bindings ([`BodySeed`]).
+pub(crate) fn nested_seed_row(graph: &ExecGraph<'_>, row: &Row) -> BodySeed {
+    let mut bindings = row.clone();
+    bindings.retain(|name, _| !graph.is_internal_key(name));
+    BodySeed::new(bindings, row)
+}
+
+/// A nested body's seed: the bindings it imports, kept apart from the
+/// `LOAD CSV` position columns of the row it was derived from. The
+/// position describes the record the enclosing row was read from, not
+/// clause state, so `linenumber()`/`file()` answer inside the body
+/// whatever it imports (ADR-0731) — but it is no binding: every import
+/// set, check set and visible-name walk reads [`Self::bindings`] (as a set,
+/// [`Self::key_set`]), a body's importing scope is the bindings alone, and
+/// the two meet only in the row the body starts on ([`Self::to_row`]).
+#[derive(Clone)]
+pub(crate) struct BodySeed {
+    bindings: Row,
+    /// Only the position columns; empty outside a `LOAD CSV`.
+    position: Row,
+}
+
+impl BodySeed {
+    /// `bindings` with the position columns `source` carries.
+    pub(crate) fn new(bindings: Row, source: &Row) -> Self {
+        let mut position = Row::new();
+        carry_position_keys(source, &mut position);
+        Self { bindings, position }
+    }
+
+    /// Other `bindings` over this seed's position (a per-arm restriction).
+    pub(crate) fn with_bindings(&self, bindings: Row) -> Self {
+        Self {
+            bindings,
+            position: self.position.clone(),
+        }
+    }
+
+    pub(crate) fn bindings(&self) -> &Row {
+        &self.bindings
+    }
+
+    /// The binding names as a set — the one owner of a seed's import set.
+    pub(crate) fn key_set(&self) -> HashSet<String> {
+        self.bindings.keys().cloned().collect()
+    }
+
+    pub(crate) fn remove_binding(&mut self, name: &str) {
+        self.bindings.shift_remove(name);
+    }
+
+    /// The row the body starts on, built once: the bindings plus the
+    /// position.
+    pub(crate) fn to_row(&self) -> Row {
+        let mut row = self.bindings.clone();
+        carry_position_keys(&self.position, &mut row);
+        row
+    }
+
+    /// [`Self::to_row`] for a reader that only borrows it (the existence
+    /// probe, a `CALL` body's importing scope row): the bindings
+    /// themselves, uncloned, when there is no position.
+    pub(crate) fn borrowed_row(&self) -> Cow<'_, Row> {
+        if self.position.is_empty() {
+            Cow::Borrowed(&self.bindings)
+        } else {
+            Cow::Owned(self.to_row())
+        }
+    }
+
+    /// [`Self::to_row`], consuming the seed.
+    pub(crate) fn into_row(mut self) -> Row {
+        carry_position_keys(&self.position, &mut self.bindings);
+        self.bindings
+    }
 }
 
 /// Insert-if-absent so an existing binding wins — the one precedence

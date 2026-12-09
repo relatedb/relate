@@ -2995,7 +2995,10 @@ counts as a line. `file()` is the source exactly as the query spelled it
 path. Both are `null` outside a `LOAD CSV`. A non-aggregating `WITH` (plain, `*`, or one that drops the record variable)
 carries them forward, so `WITH row RETURN linenumber()` answers; an aggregating
 `WITH` ends the per-record context and they are `null` afterwards. A
-`CALL { … }` body does not see them (Neo4j does).
+nested body run per row — `CALL { … }` in every import form, and the
+`COLLECT { … }`, `COUNT { … }` and `EXISTS { … }` subqueries — sees the
+enclosing row's position, so `RETURN COLLECT { RETURN linenumber() }`
+answers each record's own line.
 
 For enabled `LOAD CSV`, relative paths resolve within the configured root;
 absolute paths require local `file:///` and must remain under it. Traversal,

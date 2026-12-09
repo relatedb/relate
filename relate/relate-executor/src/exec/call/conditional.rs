@@ -11,7 +11,10 @@ use relate_ir::Query;
 
 use crate::ctx::QueryCtx;
 
-use super::{execute_query_seeded_in_scope, project_row, ArmColumns, BodyEntry, BodyScope};
+use super::super::seeded_body::{
+    execute_query_seeded_in_scope, ArmColumns, BodyEntry, BodyScope, CallImports,
+};
+use super::project_row;
 use crate::eval::{bool_or_null, eval};
 use crate::exec::conditional_branches::ConditionalBranches;
 use crate::exec::row_production::body_projects_rows;
@@ -56,6 +59,7 @@ pub(in crate::exec) fn exec_conditional(
             qctx,
             BodyEntry {
                 scope: BodyScope::RowScope(&row),
+                imports: CallImports::Naked,
                 values: branch_values.as_ref(),
                 arms: ArmColumns::DeclaredOnly(&row),
             },

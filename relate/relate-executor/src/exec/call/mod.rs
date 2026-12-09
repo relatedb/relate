@@ -21,11 +21,8 @@ mod in_tx_profile;
 pub(crate) mod in_tx_strategy;
 mod shared;
 
-pub(crate) use body_entry::execute_expression_body;
-use body_entry::{
-    execute_query_scoped, execute_query_seeded, execute_query_seeded_in_scope, ArmColumns,
-    BodyEntry, BodyScope,
-};
+use super::seeded_body::CallImports;
+use body_entry::execute_query_scoped;
 
 pub(in crate::exec) use conditional::exec_conditional;
 pub(crate) use feed::{call_subquery_feed, exec_call_subquery};
@@ -36,7 +33,7 @@ pub(crate) use in_transactions::transaction_error_message;
 use super::row_production::body_projects_rows;
 use super::scope::{
     has_star_item, nested_seed_row, scope_names_before_call, terminal_return_items, visible_keys,
-    ExecScope, Scope,
+    BodySeed, ExecScope, Scope,
 };
 use super::{materialize_rows, QueryResult};
 
@@ -50,19 +47,18 @@ pub(crate) struct SubquerySpec<'a> {
 }
 
 /// The seed row of one outer row for a `CALL (vars) { … }` body — the
-/// imported bindings. An import the clause's planner scope promises must
-/// survive every row-shape pass (the `UNWIND` source strip, the liveness
-/// trim, the `OPTIONAL CALL` null-pad); a miss is therefore an internal
-/// error, reported rather than turned into a panic.
-fn import_seed(vars: &[SmallName], outer: &Row) -> Result<Row> {
-    vars.iter()
+/// imported bindings, each read through [`import_value`].
+fn import_seed(vars: &[SmallName], outer: &Row) -> Result<BodySeed> {
+    let bindings = vars
+        .iter()
         .map(|name| {
             // Row reads and the seed row's String keys bridge here.
             let value = name
                 .with_str(|text| import_value(text, "imported variable", outer.get_name(name)))?;
             Ok((name.to_string(), value))
         })
-        .collect()
+        .collect::<Result<Row>>()?;
+    Ok(BodySeed::new(bindings, outer))
 }
 
 /// One import's value out of the row that seeds the body — the one
@@ -86,13 +82,14 @@ fn import_value(name: &str, site: &str, value: Option<&Value>) -> Result<Value> 
 /// clause's state, never a binding the body may read as its own. The naked
 /// scope imports only the names its leading importing `WITH` pulls in
 /// ([`naked_import_row`]); a `(vars)` import list names its bindings explicitly,
-/// so it needs no strip ([`import_seed`]).
+/// so it needs no strip ([`import_seed`]). Every form keeps the outer
+/// row's `LOAD CSV` position beside its bindings ([`BodySeed`]).
 fn scope_seed(
     graph: &ExecGraph<'_>,
     query: &Query,
     scope: &relate_ir::CallScope,
     outer: &Row,
-) -> Result<Row> {
+) -> Result<BodySeed> {
     match scope {
         relate_ir::CallScope::None => {
             naked_import_row(query.parts.iter(), &nested_seed_row(graph, outer))
@@ -113,43 +110,42 @@ fn scope_seed(
 ///
 /// One read for both consumers — the stage seed (every arm, over the
 /// stripped outer row) and the per-arm restriction
-/// ([`execute_query_seeded_in_scope`], one arm, over the stage seed), which
+/// ([`execute_query_scoped`]'s naked arm seed, over the stage seed), which
 /// is what keeps one arm's imports out of an arm that imports none.
 fn naked_import_row<'q>(
     parts: impl IntoIterator<Item = &'q relate_ir::SingleQuery>,
-    source: &Row,
-) -> Result<Row> {
+    source: &BodySeed,
+) -> Result<BodySeed> {
     // `visible` is the key set of whatever row seeds this call — the stage
     // seed's caller passes the stripped outer row, the per-arm restriction
     // passes the stage seed — i.e. exactly the names an import may name at
     // that site.
-    let visible: Vec<String> = source.keys().cloned().collect();
-    let mut seed = Row::new();
+    let source_bindings = source.bindings();
+    let visible: Vec<String> = source_bindings.keys().cloned().collect();
+    let mut bindings = Row::new();
     for name in relate_ir::naked_leading_import_names(parts, &visible) {
-        let value = import_value(&name, "the naked CALL import", source.get(&name))?;
-        seed.insert(name, value);
+        let value = import_value(&name, "the naked CALL import", source_bindings.get(&name))?;
+        bindings.insert(name, value);
     }
-    Ok(seed)
+    Ok(source.with_bindings(bindings))
 }
 
-/// The import set a body run excludes from its merge: the seed's own
-/// keys, only under a scope clause. `None` therefore means the naked form,
-/// which is what the body scope's one `for_call` construction turns into
-/// the body's form; the per-row path derives the set from its fresh seed,
-/// the shared fast path passes the check set it already reduced at
+/// A `CALL` body's import set: the seed's own keys
+/// ([`BodySeed::key_set`]), only under a scope clause. `None` is the naked
+/// form; [`CallImports::of`] turns the answer into the body's import form,
+/// the one policy the body run and the merge both read. The per-row path
+/// derives it from its fresh seed, the shared fast path once at
 /// construction.
-fn scope_imports(scope: &relate_ir::CallScope, seed: &Row) -> Option<HashSet<String>> {
-    scope
-        .has_scope_clause()
-        .then(|| seed.keys().cloned().collect())
+fn scope_imports(scope: &relate_ir::CallScope, seed: &BodySeed) -> Option<HashSet<String>> {
+    scope.has_scope_clause().then(|| seed.key_set())
 }
 
 /// The one row-merge policy of both subquery paths: the body's export
 /// overlays the outer row except for the `excluded` column names, which
-/// always keep the outer row's own value. Callers pass the scope clause's
-/// imported names (both the per-row path and the shared plan's check set);
-/// the naked form excludes nothing — its imports are per arm and its
-/// exports are never pass-throughs.
+/// always keep the outer row's own value. Both paths pass their import
+/// form's [`CallImports::excluded`]: a scope clause's imported names, and
+/// nothing for the naked form — its imports are per arm and its exports
+/// are never pass-throughs.
 fn merge_body_export(
     outer: &Row,
     columns: &[String],
@@ -199,10 +195,11 @@ pub(crate) fn call_subquery_row(
     // only its arms' leading imports, so it has no exclusion set either
     // (its arms' exports are never pass-throughs).
     let imported = scope_imports(scope, &seed);
+    let imports = CallImports::of(imported.as_ref());
     // The one CALL-body scope construction — the shared fast path
     // (`call/feed.rs`) and the null-pad path take the same one: the
     // import set alone decides the form.
-    let result = execute_query_scoped(graph, query, params, seed, imported.as_ref(), qctx)?;
+    let result = execute_query_scoped(graph, query, params, &seed, imports, qctx)?;
     // A part merges its rows back only when the body's FINAL stage projects
     // a statement result (`body_projects_rows` — the same trailing-clause
     // classification the conditional branch body and the nested-call
@@ -211,7 +208,6 @@ pub(crate) fn call_subquery_row(
     if !body_projects_rows(query) {
         return Ok(vec![outer.clone()]);
     }
-    let excluded = imported.unwrap_or_default();
     let mut produced = Vec::new();
     for values in result.rows {
         // Exclusion is by column name: imported bindings pass through from
@@ -220,7 +216,7 @@ pub(crate) fn call_subquery_row(
             outer,
             &result.columns,
             &values,
-            &excluded,
+            imports.excluded(),
         ));
     }
     Ok(produced)

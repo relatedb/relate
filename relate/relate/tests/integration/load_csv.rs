@@ -598,6 +598,120 @@ fn linenumber_and_file_describe_the_row_the_clause_is_reading() {
 }
 
 #[test]
+fn linenumber_and_file_answer_inside_subquery_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("nums.csv"), "1,2,3\n4,5,6\n7,,9\n").unwrap();
+    // `VALUE` (a preview feature) drives the owned-scope body path.
+    let db = Database::open_with(
+        ":memory:",
+        OpenOptions {
+            preview: relate::PreviewFeatures::none().with_feature(relate::PreviewFeature::GqlValue),
+            ..options(dir.path(), None)
+        },
+    )
+    .unwrap();
+    let mut conn = db.connect().unwrap();
+    let file = || Value::String("nums.csv".into());
+    let per_row = |cells: [Value; 3]| -> Vec<Vec<Value>> {
+        cells.into_iter().map(|cell| vec![cell]).collect()
+    };
+    let list = |v: Value| Value::List(vec![v].into());
+    let cases = [
+        (
+            "RETURN COLLECT { RETURN linenumber() AS k } AS v",
+            per_row([1, 2, 3].map(|n| list(Value::Int(n)))),
+        ),
+        (
+            "RETURN COLLECT { RETURN file() AS k } AS v",
+            per_row([list(file()), list(file()), list(file())]),
+        ),
+        (
+            "RETURN COLLECT { WITH linenumber() AS n RETURN n + 10 AS k } AS v",
+            per_row([11, 12, 13].map(|n| list(Value::Int(n)))),
+        ),
+        (
+            "RETURN COUNT { WITH linenumber() AS n WHERE n > 1 RETURN n } AS v",
+            per_row([0, 1, 1].map(Value::Int)),
+        ),
+        (
+            "RETURN EXISTS { WITH linenumber() AS n WHERE n = 2 RETURN n } AS v",
+            per_row([false, true, false].map(Value::Bool)),
+        ),
+        (
+            "RETURN EXISTS { WITH file() AS f WHERE f = 'nums.csv' RETURN f } AS v",
+            per_row([true, true, true].map(Value::Bool)),
+        ),
+        (
+            "CALL (*) { RETURN linenumber() AS k } RETURN k AS v",
+            per_row([1, 2, 3].map(Value::Int)),
+        ),
+        (
+            "CALL { RETURN file() AS k } RETURN k AS v",
+            per_row([file(), file(), file()]),
+        ),
+        (
+            "CALL { WITH r RETURN linenumber() AS k } RETURN k AS v",
+            per_row([1, 2, 3].map(Value::Int)),
+        ),
+        (
+            "CALL (r) { RETURN linenumber() AS k } RETURN k AS v",
+            per_row([1, 2, 3].map(Value::Int)),
+        ),
+        (
+            "CALL () { RETURN file() AS k } RETURN k AS v",
+            per_row([file(), file(), file()]),
+        ),
+        // A body with no VALUE definitions borrows its imports row; a body
+        // `WITH` that drops the import still keeps the position.
+        (
+            "CALL (r) { WITH 1 AS one RETURN linenumber() + one AS k } RETURN k AS v",
+            per_row([2, 3, 4].map(Value::Int)),
+        ),
+        (
+            "CALL { WITH r WITH r[0] AS a RETURN file() + a AS k } RETURN k AS v",
+            per_row(["nums.csv1", "nums.csv4", "nums.csv7"].map(|s| Value::String(s.into()))),
+        ),
+        // The owned scope (a VALUE definition in force) answers the same.
+        (
+            "CALL (r) { VALUE base = 10 RETURN linenumber() + base AS k } RETURN k AS v",
+            per_row([11, 12, 13].map(Value::Int)),
+        ),
+        (
+            "RETURN COLLECT { UNWIND [1, 2] AS x RETURN linenumber() * x AS k } AS v",
+            [[1, 2], [2, 4], [3, 6]]
+                .into_iter()
+                .map(|ks| vec![Value::List(ks.map(Value::Int).to_vec().into())])
+                .collect(),
+        ),
+        (
+            "RETURN COLLECT { CALL (*) { RETURN COUNT { RETURN linenumber() } AS c } \
+             RETURN linenumber() + c AS k } AS v",
+            per_row([2, 3, 4].map(|n| list(Value::Int(n)))),
+        ),
+    ];
+    for (tail, expected) in cases {
+        let query = format!("LOAD CSV FROM 'nums.csv' AS r {tail}");
+        let rows = conn
+            .query(&query)
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows;
+        assert_eq!(rows, expected, "{query}");
+    }
+    // The position columns ride the body's seed but never surface as a
+    // binding: star projections inside and after the body list only `r`
+    // and the body's export.
+    let starred = conn
+        .query(
+            "LOAD CSV FROM 'nums.csv' AS r \
+             CALL (*) { WITH * RETURN linenumber() AS k } RETURN * LIMIT 1",
+        )
+        .unwrap();
+    let mut columns = starred.header.columns.clone();
+    columns.sort();
+    assert_eq!(columns, ["k", "r"]);
+}
+
+#[test]
 fn a_load_csv_row_variable_is_visible_in_a_scoped_call_body() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rows.csv");

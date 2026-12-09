@@ -25,7 +25,7 @@ pub(crate) use names::{
 };
 pub(crate) use row::{
     carry_scope_bindings, nested_seed_row, refresh_rows, star_distinct_columns, star_keeps_binding,
-    visible_keys, visible_keys_excluding,
+    visible_keys, visible_keys_excluding, BodySeed,
 };
 
 use row::carry_into_row;
@@ -256,6 +256,26 @@ impl ExecScope {
         scope.adopt_imports(imports);
         scope.enter_defs(graph, crate::ctx::empty_row(), defs, params, seeds)?;
         Ok(scope)
+    }
+
+    /// [`Self::under`] only when something is in force — the parent's
+    /// bindings, VALUE names or NEXT columns, or the level's own `defs`.
+    /// With nothing in force, `None`: the importing row alone is the whole
+    /// scope ([`Scope::Imports`]), borrowed with no clone, and `seeds` are
+    /// untouched (`under` would only adopt the imports into an empty
+    /// clone and evaluate no definitions).
+    pub(crate) fn under_in_force(
+        graph: &ExecGraph<'_>,
+        parent: &Self,
+        imports: &Row,
+        defs: &[ValueClause],
+        params: &BTreeMap<String, Value>,
+        seeds: &mut [Row],
+    ) -> Result<Option<Self>> {
+        if parent.is_empty() && defs.is_empty() {
+            return Ok(None);
+        }
+        Self::under(graph, parent, imports, defs, params, seeds).map(Some)
     }
 
     /// Evaluate this level's VALUE `defs` into the scope over the seeds'
