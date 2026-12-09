@@ -18,12 +18,15 @@ fn hinted_store() -> relate::Connection {
     for statement in [
         "CREATE (:Person {name: 'Alice', age: 30}), (:Person {name: 'Bob', age: 40}), \
          (:Movie {title: 'Heat'}), (:Movie {title: 'Alien'}), (:Genre {title: 'Heat'}), \
-         (:PtC {id: 1, v: point({x: 1.0, y: 2.0})}), (:PtC {id: 4, v: point({x: 1.0, y: 2.0})})",
+         (:PtC {id: 1, v: point({x: 1.0, y: 2.0})}), (:PtC {id: 4, v: point({x: 1.0, y: 2.0})}), \
+         (:Comp {id: 1, a: 1, b: 'a'}), (:Comp {id: 2, a: 1, b: 'b'}), \
+         (:Comp {id: 3, a: 1, b: 'c'})",
         "CREATE RANGE INDEX FOR (n:Person) ON (n.age)",
         "CREATE TEXT INDEX FOR (n:Person) ON (n.name)",
         "CREATE TEXT INDEX FOR (n:Movie) ON (n.title)",
         "CREATE RANGE INDEX FOR (n:Movie) ON (n.title)",
         "CREATE POINT INDEX p_PtC FOR (n:PtC) ON (n.v)",
+        "CREATE RANGE INDEX comp_ab FOR (n:Comp) ON (n.a, n.b)",
     ] {
         run(&mut conn, statement);
     }
@@ -189,6 +192,41 @@ fn servable_hints_keep_their_answers() {
         params(&[("name", string("Bob"))]),
     );
     assert_eq!(parameterized.rows, vec![vec![int(1)]]);
+}
+
+/// A composite hint needs a predicate on every hinted key: one key alone is
+/// refused, while both keys — from WHERE, an inline map, or both — answer
+/// what the unhinted query does (live Neo4j 2026.11).
+#[test]
+fn a_composite_hint_needs_every_key() {
+    let mut conn = hinted_store();
+    for (statement, hint) in [
+        (
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 RETURN n.id AS id ORDER BY id",
+            "USING INDEX n:Comp(a, b)",
+        ),
+        (
+            "MATCH (n:Comp {a: 1}) USING RANGE INDEX n:Comp(a, b) RETURN n.id AS id",
+            "USING RANGE INDEX n:Comp(a, b)",
+        ),
+    ] {
+        assert_ce_rejection(
+            &mut conn,
+            statement,
+            &format!("the hint(s) {hint} cannot be fulfilled"),
+            "SyntaxError",
+        );
+    }
+    for statement in [
+        "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 AND n.b = 'b' \
+         RETURN n.id AS id",
+        "MATCH (n:Comp {a: 1}) USING INDEX n:Comp(a, b) WHERE n.b = 'b' RETURN n.id AS id",
+        "MATCH (n:Comp {a: 1, b: 'b'}) USING INDEX n:Comp(a, b) RETURN n.id AS id",
+        "MATCH (n:Comp {b: 'b'}) USING RANGE INDEX n:Comp(b, a) WHERE n.a = 1 \
+         RETURN n.id AS id",
+    ] {
+        assert_eq!(scalar_one(&mut conn, statement), int(2), "{statement}");
+    }
 }
 
 /// The operator names of a PROFILE plan, pre-order.

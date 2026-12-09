@@ -9,7 +9,9 @@
 //! label predicate asserts no single label, live 2026.09) or as a
 //! *relationship* of type `<Label>` (in the pattern's type expression),
 //! and the WHERE clause
-//! contains a compatible predicate on `<var>.<prop>` — an
+//! contains a compatible predicate on `<var>.<prop>` for every hinted
+//! property (a composite hint `(a, b)` needs both keys, each from the
+//! inline map, an element `WHERE` or the clause `WHERE`) — an
 //! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
 //! (served from a RANGE index, so not under a `TEXT INDEX` or `POINT INDEX`
 //! hint), a `point.withinBBox(<var>.<prop>, …)` bounding box, or a bounded
@@ -150,15 +152,20 @@ impl<'a> VarBinding<'a> {
                     .any(|expr| where_has_label(expr, &hint.variable, &hint.label)))
     }
 
-    /// Whether the pattern's inline property map or an in-scope `WHERE` carries
-    /// an index-servable predicate on the hint's property.
+    /// Whether every one of the hint's properties carries an index-servable
+    /// predicate in the pattern's inline property map or an in-scope
+    /// `WHERE` — a composite hint `(a, b)` needs both keys, each from any of
+    /// those sources (live Neo4j 2026.11).
     fn serves_predicate(&self, hint: &IndexHint, clause_where: Option<&'a Expr>) -> bool {
         let caps = capabilities(hint.kind);
-        self.inline.iter().any(|(key, value)| {
-            hint.properties.contains(key) && admissible(Operand::Scalar(value), caps)
-        }) || self
-            .where_exprs(clause_where)
-            .any(|expr| where_has_index_predicate(expr, hint))
+        hint.properties.iter().all(|property| {
+            self.inline
+                .iter()
+                .any(|(key, value)| *key == property && admissible(Operand::Scalar(value), caps))
+                || self
+                    .where_exprs(clause_where)
+                    .any(|expr| where_has_index_predicate(expr, &hint.variable, property, caps))
+        })
     }
 }
 
@@ -388,13 +395,15 @@ fn admissible(operand: Operand<'_>, caps: HintCapabilities) -> bool {
 }
 
 /// Whether the WHERE clause contains a compatible index predicate on the
-/// hint's `<variable>.<property>`.
-fn where_has_index_predicate(expr: &Expr, hint: &IndexHint) -> bool {
-    let caps = capabilities(hint.kind);
-    let target = |e: &Expr| {
-        var_property(e)
-            .is_some_and(|(var, prop)| var == &hint.variable && hint.properties.contains(prop))
-    };
+/// hinted `<variable>.<property>` an index of `caps` can serve.
+fn where_has_index_predicate(
+    expr: &Expr,
+    variable: &SmallName,
+    property: &SmallName,
+    caps: HintCapabilities,
+) -> bool {
+    let target =
+        |e: &Expr| var_property(e).is_some_and(|(var, prop)| var == variable && prop == property);
     // Only the top-level boolean structure is searched (see
     // `descends_in_where`); subquery bodies stay opaque: an
     // index predicate lives in this clause's own WHERE.
@@ -619,6 +628,20 @@ mod tests {
              WHERE n.name IN ['Alice', null] RETURN n",
             "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN [null] RETURN n",
             "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN [1, 2] RETURN n",
+            // A composite hint needs a predicate on every key (live 2026.11):
+            // one key alone, inline or in WHERE, the other only under XOR,
+            // on another variable, or against an id() value.
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING RANGE INDEX n:Comp(a, b) WHERE n.a = 1 RETURN n",
+            "MATCH (n:Comp {a: 1}) USING INDEX n:Comp(a, b) RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 AND n.a = 2 RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) \
+             WHERE n.a = 1 AND (n.b = 'a' XOR false) RETURN n",
+            "MATCH (n:Comp), (m:Comp) USING INDEX n:Comp(a, b) \
+             WHERE n.a = 1 AND m.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 AND n.b = id(n) RETURN n",
+            "MATCH ()-[r:R]->() USING INDEX r:R(a, b) WHERE r.a = 1 RETURN r",
         ] {
             let err = validate(query).unwrap_err();
             assert!(err.contains("cannot be fulfilled"), "{query}: {err}");
@@ -708,6 +731,26 @@ mod tests {
             "MATCH (n:Movie) USING INDEX n:Movie(title) WHERE NOT (n.title = 'Heat') RETURN n",
             "MATCH (n:Movie) USING INDEX n:Movie(title) \
              WHERE (n.released > 1990 AND (n.title = 'Heat' OR false)) RETURN n",
+            // A composite hint served on every key, each from any source:
+            // WHERE, inline map, element WHERE, in either hint order, and
+            // through AND, OR and NOT (live 2026.11).
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a = 1 AND n.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(b, a) WHERE n.a = 1 AND n.b = 'a' RETURN n",
+            "MATCH (n:Comp {a: 1}) USING INDEX n:Comp(a, b) WHERE n.b = 'a' RETURN n",
+            "MATCH (n:Comp {a: 1, b: 'a'}) USING INDEX n:Comp(a, b) RETURN n",
+            "MATCH (n:Comp WHERE n.a = 1) USING INDEX n:Comp(a, b) WHERE n.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) \
+             WHERE n.a IS NOT NULL AND n.b IS NOT NULL RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE n.a IN [1] AND n.b > 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) \
+             WHERE n.a = 1 AND n.b STARTS WITH 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) \
+             WHERE (n.a = 1 AND n.b = 'a') OR (n.a = 2 AND n.b = 'b') RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, b) WHERE NOT n.a = 1 AND n.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING RANGE INDEX n:Comp(a, b) WHERE n.a = 1 AND n.b = 'a' RETURN n",
+            "MATCH (n:Comp) USING INDEX n:Comp(a, a) WHERE n.a = 1 RETURN n",
+            "MATCH ()-[r:R]->() USING INDEX r:R(a, b) WHERE r.a = 1 AND r.b = 2 RETURN r",
+            "MATCH ()-[r:R {a: 1}]->() USING INDEX r:R(a, b) WHERE r.b = 2 RETURN r",
         ] {
             assert!(validate(query).is_ok(), "{query}: {:?}", validate(query));
         }
