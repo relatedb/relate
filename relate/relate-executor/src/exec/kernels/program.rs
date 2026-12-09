@@ -542,11 +542,17 @@ mod tests {
     fn where_conjuncts(cypher: &str) -> Vec<Expr> {
         let query = parse_and_lower(cypher).unwrap();
         let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-        match &plan.parts[0].clauses[0] {
-            Clause::Match {
+        // The first `MATCH`: a statement-volatile bound plans a hoisted
+        // `WITH` ahead of it (ADR-0851), so the clause is not always first.
+        let clause = plan.parts[0]
+            .clauses
+            .iter()
+            .find(|clause| matches!(clause, Clause::Match { .. }));
+        match clause {
+            Some(Clause::Match {
                 where_clause: Some(w),
                 ..
-            } => crate::exec::pushdown::flatten_and_owned(w),
+            }) => crate::exec::pushdown::flatten_and_owned(w),
             other => panic!("not a MATCH with WHERE: {other:?}"),
         }
     }
@@ -607,6 +613,8 @@ mod tests {
             "MATCH (n) WHERE size(n.k) > 3 RETURN n",
             "MATCH (n) WHERE n.k > 1 OR n.j < 2 RETURN n",
             "MATCH (n) WHERE NOT n.k > 1 RETURN n",
+            // the volatile bound plans as a hoisted row variable (ADR-0851),
+            // which the scope-free decode does not admit
             "MATCH (n) WHERE n.k > toInteger(rand()) RETURN n",
             "MATCH (n) WHERE [1] IN n.k RETURN n",
         ];

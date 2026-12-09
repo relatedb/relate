@@ -398,6 +398,9 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
     // shape, unconditionally — rows entering the part or not — and ahead
     // of every other part rewrite.
     crate::optional_anti_join::fuse_optional_match_anti_join(clauses);
+    // A statement-volatile key evaluates once per entering row (ADR-0851); the
+    // pass gates itself on `entering_rows` and on a downstream `*`.
+    crate::volatile_keys::hoist_volatile_match_keys(clauses, facts.entering_rows);
     if !facts.entering_rows {
         crate::const_with::propagate_and_elide_leading_const_with(clauses, facts.has_value_consts);
         crate::path_length::rewrite_length_only_paths(clauses);

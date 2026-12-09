@@ -288,6 +288,7 @@ mod vector_companion;
 mod vector_profile_path;
 mod vector_quantization_type;
 mod vector_search_candidates;
+mod volatile_match_key;
 mod wal_payload_limit;
 mod with_map_projection;
 mod with_where_after_page;
