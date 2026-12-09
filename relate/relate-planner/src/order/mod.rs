@@ -46,7 +46,7 @@ pub use strategy::{
     HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
-use walk_cost::{scale_rate, walk_work, RelTypes};
+use walk_cost::{scale_rate, score_compact_path, score_hops, RelTypes, WalkMode};
 pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
@@ -296,40 +296,6 @@ struct DirectionCost {
     uncertainty: OrderedF64,
 }
 
-fn walk_uncertainty<'a>(
-    hops: impl Iterator<Item = Hop<'a>>,
-    stats: &dyn PatternStats,
-) -> OrderedF64 {
-    let mut peak = 1.0_f64;
-    for hop in hops {
-        let dir = TraversalDir::from_hop(hop.rel, hop.seed_is_start);
-        for rel_type in &hop.rel.types {
-            if let Some(dstats) =
-                directional_stats_for_labels(&hop.node.labels, rel_type, dir, stats)
-            {
-                peak = peak.max(dstats.uncertainty());
-            }
-        }
-    }
-    OrderedF64(peak)
-}
-
-fn score_walk<'a, I: Iterator<Item = Hop<'a>>>(
-    estimate: Estimate,
-    hops: impl Fn() -> I,
-    rel_len: usize,
-    end_bound: bool,
-    stats: &dyn PatternStats,
-) -> (u128, u128, OrderedF64) {
-    let walked = walk_cost(estimate, hops(), stats);
-    let work = if rel_len >= 2 {
-        walk_work(estimate, hops(), rel_len, end_bound, stats)
-    } else {
-        walked
-    };
-    (work, walked, walk_uncertainty(hops(), stats))
-}
-
 /// The price of walking `path` in one direction.
 fn direction_cost(
     path: &PathPattern,
@@ -360,22 +326,16 @@ fn direction_cost(
         let seed = if reversed { last } else { first };
         let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
         let hops = element_hops(path, reversed);
-        let walked = walk_cost(estimate, hops.into_iter(), stats);
+        let (work, walked, uncertainty) =
+            score_hops(estimate, || hops.into_iter(), WalkMode::Output, stats);
         return DirectionCost {
-            work: walked,
+            work,
             walked,
             seed: seed_rows(estimate),
             basis: estimate.basis(),
-            uncertainty: walk_uncertainty(hops.into_iter(), stats),
+            uncertainty,
         };
     }
-    // The walk cost and the tie-break seed both read the one shared
-    // spellings — [`walk_cost`] and [`seed_rows`] — the same arithmetic
-    // the executor's estimate runs (LABS-671). The oriented view is two
-    // iterator directions, never the collected `Vec` pair this used to
-    // build per call: the seed endpoint is the walk's first node in the
-    // walked direction, the hop chain zips nodes with rels in it, and
-    // the orientation fact is derived beside both.
     let (seed, dest) = if reversed {
         (
             path.nodes.last().expect("nodes is non-empty"),
@@ -389,34 +349,8 @@ fn direction_cost(
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
     let end_bound = endpoint_bound(dest, bound);
-    let (work, walked, uncertainty) = if reversed {
-        score_walk(
-            estimate,
-            || {
-                path.nodes
-                    .iter()
-                    .rev()
-                    .zip(path.rels.iter().rev())
-                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, true)))
-            },
-            path.rels.len(),
-            end_bound,
-            stats,
-        )
-    } else {
-        score_walk(
-            estimate,
-            || {
-                path.nodes
-                    .iter()
-                    .zip(path.rels.iter())
-                    .map(|(node, rel)| Hop::new(node, rel, seed_on_rel_start(rel, false)))
-            },
-            path.rels.len(),
-            end_bound,
-            stats,
-        )
-    };
+    let (work, walked, uncertainty) =
+        score_compact_path(estimate, path, reversed, end_bound, stats);
     DirectionCost {
         work,
         walked,
