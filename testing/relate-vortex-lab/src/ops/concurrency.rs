@@ -1,5 +1,5 @@
 //! Concurrency kernel: how four ways of sharing one decoded column scale with
-//! reader threads (the re-measurement `concurrency-findings.md` asks for).
+//! reader threads (the re-measurement `docs/design/vortex/concurrency-findings.md` asks for).
 //!
 //! Each arm caches the same canonical `Vec<i64>` (attr0, 150k rows, 1.2 MB) and
 //! is read by N barrier-synchronized threads:

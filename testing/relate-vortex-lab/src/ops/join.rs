@@ -1,5 +1,5 @@
 //! O7 property-key join, O8 intra-row / cross-row property compare, O11
-//! gather-then-compare (spec: `workload-mapping-findings.md`).
+//! gather-then-compare (spec: `docs/design/vortex/workload-mapping-findings.md`).
 //!
 //! O7 join key = the `attr0` integer property (1000 distinct values) of the
 //! synthetic table split into two row halves — the `a.birthday = b.birthday`

@@ -9,7 +9,7 @@
 #
 # CI caveat printed into the summary: these are shared-runner numbers
 # with a load stamp, not the quiet-box protocol the recorded baselines
-# in vortex-research-results.md use — compare shapes and ratios, not
+# in docs/design/vortex/vortex-research-results.md use — compare shapes and ratios, not
 # absolute times, across runs.
 name: Vortex lab (report-only)
 
@@ -256,7 +256,7 @@ jobs:
             echo
             echo "**CI caveat**: shared-runner numbers with the lab's own load stamp —"
             echo "compare shapes and ratios across runs, not absolute times. The recorded"
-            echo "quiet-box baselines live in \`vortex-research-results.md\`."
+            echo "quiet-box baselines live in \`docs/design/vortex/vortex-research-results.md\`."
             echo
             for f in "$OUT"/stdio/*.txt; do
               echo "## $(basename "$f" .txt)"

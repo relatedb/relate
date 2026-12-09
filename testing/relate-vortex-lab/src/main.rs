@@ -1,6 +1,6 @@
 //! Round-1 harness for the vortex property-store evaluation.
 //!
-//! Kernels are named O1..O20 in `workload-mapping-findings.md`; each reports
+//! Kernels are named O1..O20 in `docs/design/vortex/workload-mapping-findings.md`; each reports
 //! ns/op, allocs/op, B/op with a load stamp. Measurements are serialized —
 //! one kernel at a time on a shared box (quiet-box protocol).
 
