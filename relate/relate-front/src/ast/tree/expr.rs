@@ -93,6 +93,21 @@ pub(crate) fn unparen(expr: &Expr) -> &Expr {
     expr.unparen()
 }
 
+/// Flatten a left-recursive chain of binary expressions matching `op`,
+/// reading through [`unparen`] at every step so `(a AND b)` splits like
+/// `a AND b` and non-matching connectives stay whole.
+pub(crate) fn flatten_binary<'a>(expr: &'a Expr, op: &str, out: &mut Vec<&'a Expr>) {
+    let expr = unparen(expr);
+    if let ExprKind::Binary(b) = &expr.kind {
+        if b.op == op {
+            flatten_binary(&b.left, op, out);
+            flatten_binary(&b.right, op, out);
+            return;
+        }
+    }
+    out.push(expr);
+}
+
 /// The `v.key` static property access — a property of a variable by a
 /// static name, never a dynamic `n[expr]` bracket access. The one
 /// recognizer for the parser AST, beside [`unparen`], owning the whole

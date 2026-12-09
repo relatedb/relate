@@ -177,14 +177,15 @@ pub struct ScanHint {
 }
 
 /// The index kind a `USING INDEX`-family hint names: the plain
-/// `USING INDEX [SEEK]` form, the range-typed `USING RANGE INDEX` form,
-/// the text-typed `USING TEXT INDEX` form, or the point-typed
-/// `USING POINT INDEX` form. The kinds differ in the spelling rendered
-/// back to the user via [`IndexHintKind::as_written`] and in the
-/// predicate-serving rules enforced by the front end.
+/// `USING INDEX` form, the explicit-seek `USING INDEX SEEK` form, the
+/// range-typed `USING RANGE INDEX` form, the text-typed `USING TEXT INDEX`
+/// form, or the point-typed `USING POINT INDEX` form. The kinds differ in
+/// the spelling rendered back to the user via [`IndexHintKind::as_written`]
+/// and in the predicate-serving and conflict rules enforced by the front end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexHintKind {
     Index,
+    IndexSeek,
     RangeIndex,
     TextIndex,
     PointIndex,
@@ -192,13 +193,14 @@ pub enum IndexHintKind {
 
 impl IndexHintKind {
     /// The kind as written between `USING` and the variable — `INDEX`,
-    /// `RANGE INDEX`, `TEXT INDEX`, or `POINT INDEX` — the one spelling
-    /// the front end's unfulfillable-hint error (42N76), the plan-time
-    /// `01N31` description and the parser's after-USING expected-list
-    /// render; every consumer reads it here, none re-stores it.
+    /// `INDEX SEEK`, `RANGE INDEX`, `TEXT INDEX`, or `POINT INDEX` — the
+    /// one spelling the front end's unfulfillable-hint error (42N76), the
+    /// plan-time `01N31` description and the parser's after-USING
+    /// expected-list render; every consumer reads it here, none re-stores it.
     pub fn as_written(&self) -> &'static str {
         match self {
             IndexHintKind::Index => "INDEX",
+            IndexHintKind::IndexSeek => "INDEX SEEK",
             IndexHintKind::RangeIndex => "RANGE INDEX",
             IndexHintKind::TextIndex => "TEXT INDEX",
             IndexHintKind::PointIndex => "POINT INDEX",
@@ -206,11 +208,11 @@ impl IndexHintKind {
     }
 }
 
-/// One index hint — `USING INDEX`, `USING RANGE INDEX`, `USING TEXT
+/// One index hint — `USING INDEX [SEEK]`, `USING RANGE INDEX`, `USING TEXT
 /// INDEX`, or `USING POINT INDEX` — naming
-/// `<variable>:<Label>(<property>[, …])`; the `[SEEK]` modifier belongs to
-/// the plain spelling only (`USING INDEX SEEK`; the RANGE, TEXT, and POINT
-/// spellings take no modifier).
+/// `<variable>:<Label>(<property>[, …])`; the `SEEK` modifier belongs to
+/// the plain spelling only (`IndexHintKind::IndexSeek`; the RANGE, TEXT,
+/// and POINT spellings take no modifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexHint {
     pub kind: IndexHintKind,

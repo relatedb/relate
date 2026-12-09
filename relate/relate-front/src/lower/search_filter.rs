@@ -16,15 +16,15 @@ use relate_error::{EngineError, ErrorKind};
 use relate_ir::{expr_vars, SearchFilterPred, SearchKind, SearchOp};
 use relate_parser::{Expr, ExprKind};
 
-use super::expr::{cmp_op, flatten_and, unary_op};
+use super::expr::{cmp_op, unary_op};
 use super::lower_expr;
-use crate::ast::tree::{unparen, var_property};
+use crate::ast::tree::{flatten_binary, unparen, var_property};
 
 /// Decompose and lower a `SEARCH` clause's inner `WHERE <search condition>`
 /// into its predicate list against the clause's `binding_var` and
 /// the index source's `FOR <expr>`. Which grammar runs is the `kind`'s
 /// (ADR-0714): a `VECTOR` window takes the vector predicate forms —
-/// flattened top-level `AND` (the one canonical [`flatten_and`]), the
+/// flattened top-level `AND` (the one canonical [`flatten_binary`]), the
 /// `NOT <property>` and flipped-operand rewrites (the short-form-range
 /// rewrite, e.g. `a < x.prop <= b`, needs no extra work here -- the
 /// parser's own chained-comparison desugaring, `Parser::parse_comparison`,
@@ -66,7 +66,7 @@ pub(super) fn lower_search_filters(
 }
 
 /// The shared term walk, the scaffold stated once: flatten the one
-/// canonical `AND` ([`flatten_and`]), lower each term through the kind's
+/// canonical `AND` ([`flatten_binary`]), lower each term through the kind's
 /// per-term lowering — a closure over the grammar's own context — then
 /// the kind's combination rule, in that order. [`to_predicate`] with the
 /// vector window's `FOR` entity variable and [`validate_and_combination`]
@@ -79,7 +79,7 @@ fn lower_terms(
     validate: fn(&[SearchFilterPred]) -> Result<()>,
 ) -> Result<Vec<SearchFilterPred>> {
     let mut terms = Vec::new();
-    flatten_and(where_expr, &mut terms);
+    flatten_binary(where_expr, "AND", &mut terms);
     let mut predicates = Vec::with_capacity(terms.len());
     for term in terms {
         predicates.push(lower_term(term)?);
@@ -109,7 +109,7 @@ fn lower_match_filter_term(binding_var: &SmallName, term: &Expr) -> Result<Searc
 /// classification, when the term is one of the two match-filter forms —
 /// the entity-set form ([`InLhs::EntityVar`]) or its id-spelled twin
 /// ([`InLhs::IdCall`]); `None` for every other term. Terms arrive
-/// unparenthesized ([`flatten_and`]'s contract), so the one
+/// unparenthesized ([`flatten_binary`]'s contract), so the one
 /// classification walk answers for the whole term.
 fn classify_match_filter(term: &Expr) -> Option<(&relate_parser::InExpr, InLhs<'_>)> {
     match &term.kind {

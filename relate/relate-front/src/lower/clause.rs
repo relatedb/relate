@@ -417,10 +417,10 @@ struct MatchWhereHalves {
 
 /// ADR-0678's window split, one lowering for both halves: a searching
 /// MATCH's outer WHERE splits at its top-level `AND` conjuncts (the one
-/// canonical [`flatten_and`](super::expr::flatten_and), paren-transparent
-/// so `(a AND s)` splits like its paren-free spelling) — the conjuncts
-/// that never mention the `SCORE AS` variable stay the MATCH's
-/// `where_clause`, the mentioning ones become the SEARCH clause's
+/// canonical [`flatten_binary`](crate::ast::tree::flatten_binary),
+/// paren-transparent so `(a AND s)` splits like its paren-free spelling) —
+/// the conjuncts that never mention the `SCORE AS` variable stay the
+/// MATCH's `where_clause`, the mentioning ones become the SEARCH clause's
 /// `post_where`. Which half carries which conjunct, and why the score
 /// cannot join the window's count, is `SearchClause::post_where`'s
 /// contract — the one statement of the rule (ADR-0678). A MATCH with no
@@ -441,7 +441,7 @@ fn split_match_where(m: &cl::MatchClause) -> Result<MatchWhereHalves> {
         });
     };
     let mut conjuncts = Vec::new();
-    super::expr::flatten_and(where_expr, &mut conjuncts);
+    crate::ast::tree::flatten_binary(where_expr, "AND", &mut conjuncts);
     // The score half is the whole-tree mention test (ADR-0678's split):
     // a score reference inside a correlated subquery or comprehension
     // body is still a score conjunct — the scope collector would miss

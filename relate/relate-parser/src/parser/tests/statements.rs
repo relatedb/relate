@@ -246,8 +246,16 @@ fn test_using_index_hint_is_parsed_and_ignored() {
         }
         other => panic!("expected Match clause, got {other:?}"),
     }
-    // `USING INDEX SEEK` is the explicit-seek spelling of the same hint.
-    assert!(parse("MATCH (n:Person) USING INDEX SEEK n:Person(age) RETURN n").is_ok());
+    // `USING INDEX SEEK` records its own kind variant on the plain spelling.
+    let seek_stmt = parse("MATCH (n:Person) USING INDEX SEEK n:Person(age) RETURN n").unwrap();
+    match &seek_stmt.clauses[0] {
+        Clause::Match(m) => {
+            assert_eq!(m.using_index.len(), 1);
+            assert_eq!(m.using_index[0].kind, IndexHintKind::IndexSeek);
+            assert_eq!(m.using_index[0].kind.as_written(), "INDEX SEEK");
+        }
+        other => panic!("expected Match clause, got {other:?}"),
+    }
 }
 
 /// One row per typed index-hint spelling: (bare introducer word, query,

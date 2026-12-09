@@ -167,12 +167,16 @@ impl<'a> Parser<'a> {
                     // optional `SEEK` modifier may follow --
                     // `USING INDEX [SEEK] n:Label(prop)` -- same hint,
                     // just a stronger one.
-                    if ast_kind != IndexHintKind::Index {
+                    let kind = if ast_kind != IndexHintKind::Index {
                         self.expect(TokenType::INDEX)?;
+                        ast_kind
                     } else if self.peek_is_ident("seek") {
                         self.next_token();
-                    }
-                    hints.index.push(self.parse_index_hint_tail(ast_kind)?);
+                        IndexHintKind::IndexSeek
+                    } else {
+                        IndexHintKind::Index
+                    };
+                    hints.index.push(self.parse_index_hint_tail(kind)?);
                 }
                 Some(UsingHintKind::Join) => {
                     // `ON` is mandatory in `USING JOIN ON <var>…` — every
