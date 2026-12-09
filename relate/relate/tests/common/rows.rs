@@ -382,6 +382,20 @@ pub fn scalar_one(connection: &mut relate::Connection, query: &str) -> relate::V
     take_single_row(rows(connection, query), query).remove(0)
 }
 
+/// [`scalar_one`] on a fresh empty-graph connection.
+pub fn fresh_scalar_one(query: &str) -> relate::Value {
+    scalar_one(&mut connection(), query)
+}
+
+/// Assert that `query` raises the integer division-by-zero error.
+pub fn assert_division_by_zero(conn: &mut relate::Connection, query: &str) {
+    assert_eq!(
+        refused_literal(conn, query),
+        relate::Error::arithmetic(relate::ArithmeticFailure::DivisionByZero),
+        "{query}"
+    );
+}
+
 /// The single-row integer `count(…)` of `query`, which must succeed.
 pub fn count(connection: &mut relate::Connection, query: &str) -> i64 {
     scalar_one(connection, query)

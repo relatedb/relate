@@ -16,6 +16,7 @@ use super::eval;
 mod bar;
 mod convert;
 pub(super) mod entity;
+mod implementation;
 mod list;
 mod load_csv;
 pub(crate) use list::{RangePlan, RangeValues};
@@ -28,8 +29,9 @@ mod string;
 mod temporal;
 mod vector;
 
+use implementation::{BuiltinImplementation, Form};
 pub(crate) use registry::is_row_unstable_node;
-use registry::{arity_rejection, lookup_builtin, Applied, BuiltinImplementation, BuiltinRow};
+use registry::{arity_rejection, lookup_builtin, BuiltinRow};
 
 /// The one resolution of a call against the builtin table, shared by both
 /// call spellings — the scalar [`function`] dispatcher and the UNWIND
@@ -45,6 +47,22 @@ fn resolve_call(n: &str, args: &[Expr]) -> Result<Option<&'static BuiltinRow>> {
         return Err(Error::syntax(arity_rejection(n, requirement, args.len())));
     }
     Ok(Some(builtin))
+}
+
+/// Evaluate each argument in order with `eval_arg`, answering the first
+/// non-null value without evaluating the rest; null when every argument is
+/// null — the `coalesce` row's policy.
+fn first_non_null<'e>(
+    args: &'e [Expr],
+    mut eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
+) -> Result<Value> {
+    for arg in args {
+        let value = eval_arg(arg)?;
+        if !value.is_null() {
+            return Ok(value);
+        }
+    }
+    Ok(Value::Null)
 }
 
 /// The compile-time half of [`function`]'s resolution for one call: a call
@@ -101,6 +119,40 @@ pub(crate) fn function(
     _distinct: bool,
     args: &[Expr],
 ) -> Result<Value> {
+    dispatch(
+        graph,
+        name,
+        args,
+        |arg| eval(graph, row, arg, params),
+        |form| form(graph, row, params, args),
+    )
+}
+
+/// [`function`] with the caller's argument evaluator — the call twin of
+/// [`super::eval_connective`] and [`super::eval_case_with`], for an
+/// evaluator that reads operands its own way (the aggregate projection's
+/// folded values). The call resolves once; every value-taking row's
+/// arguments, and the `coalesce` row's lazily, go through `eval_arg`. A
+/// form row takes syntax rather than values, so the caller answers it
+/// through `on_form`.
+pub(crate) fn eval_function_with<'e>(
+    graph: &ExecGraph<'_>,
+    name: &str,
+    args: &'e [Expr],
+    eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
+    on_form: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    dispatch(graph, name, args, eval_arg, |_| on_form())
+}
+
+/// The one call dispatch behind [`function`] and [`eval_function_with`].
+fn dispatch<'e>(
+    graph: &ExecGraph<'_>,
+    name: &str,
+    args: &'e [Expr],
+    eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
+    on_form: impl FnOnce(Form) -> Result<Value>,
+) -> Result<Value> {
     let n = lowercase_name(name);
     let n: &str = &n;
     // Resolve the row and validate the call's shape before evaluating any
@@ -129,49 +181,37 @@ pub(crate) fn function(
         // trailing argument is syntax (a property-name identifier, a
         // distance-metric literal), never a value, so no argument is
         // evaluated before the form's own lowering.
-        BuiltinImplementation::Form(form) => form(graph, row, params, args),
+        BuiltinImplementation::Form(form) => on_form(form),
+        // `coalesce` evaluates only up to its first non-null argument.
+        BuiltinImplementation::FirstNonNull => first_non_null(args, eval_arg),
         // Every value-taking shape: the arguments are evaluated exactly
         // once, in order, at this one site, before any implementation
         // runs.
         BuiltinImplementation::Applied(applied) => {
-            let vals = eval_args(graph, row, params, args)?;
-            match applied {
-                Applied::Plain(implementation) => implementation(graph, n, vals),
-                // The clock-access spelling's kind and mode come from the
-                // row, so the implementation never re-parses the call
-                // name; its argument is a timezone (never a value), and
-                // the row's one-argument contract was enforced above.
-                Applied::Clock(kind, mode) => {
-                    relate_core::temporal::construct_clock(kind, mode, vals.first())
-                }
-                Applied::Truncate(kind) => temporal::truncate_call(kind, vals),
-                // The between family's unit comes from the row and its two
-                // operands are the row's arity contract; the message names
-                // the signature, never the called spelling (every spelling
-                // prints `Between`, probed live).
-                Applied::Between(unit) => temporal::between_call(
-                    unit,
-                    <[Value; 2]>::try_from(vals).expect("the between row's arity is exactly two"),
-                ),
-            }
+            applied.call(graph, n, eval_arguments(args, eval_arg)?)
         }
     }
 }
 
-/// Evaluate a call's arguments in order — the shared prelude of every
-/// value-taking implementation shape (the form rows take their arguments
-/// unevaluated and never reach this).
+/// Evaluate every argument in order with `eval_arg`, stopping at the first
+/// error — the one prelude of every value-taking implementation shape.
+fn eval_arguments<'e, F>(args: &'e [Expr], eval_arg: F) -> Result<Vec<Value>>
+where
+    F: FnMut(&'e Expr) -> Result<Value>,
+{
+    args.iter().map(eval_arg).collect()
+}
+
+/// [`eval_arguments`] with the scalar evaluator over `row`, for the callers
+/// that evaluate a call's arguments outside [`dispatch`]: the range plan
+/// and the shortest-path `length` form's non-path fallback.
 fn eval_args(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     args: &[Expr],
 ) -> Result<Vec<Value>> {
-    let mut vals = Vec::new();
-    for a in args {
-        vals.push(eval(graph, row, a, params)?);
-    }
-    Ok(vals)
+    eval_arguments(args, |arg| eval(graph, row, arg, params))
 }
 
 /// The accepted scalar set's rendering, stated once: a STRING passes
@@ -370,5 +410,28 @@ mod tests {
         assert!(shared(
             bi_string_interp(&graph, "string.interp", vec![input.clone()]).unwrap()
         ));
+    }
+
+    /// Arguments are evaluated in order and the walk stops at the first
+    /// non-null value; an all-null call is null.
+    #[test]
+    fn first_non_null_stops_at_the_first_non_null_argument() {
+        let args = [Expr::Null, Expr::Int(1), Expr::Int(2)];
+        let mut seen = Vec::new();
+        let value = first_non_null(&args, |arg| {
+            seen.push(arg.clone());
+            match arg {
+                Expr::Null => Ok(Value::Null),
+                Expr::Int(1) => Ok(Value::Int(1)),
+                _ => Err(Error::internal("evaluated past the answer")),
+            }
+        })
+        .unwrap();
+        assert_eq!(value, Value::Int(1));
+        assert_eq!(seen, vec![Expr::Null, Expr::Int(1)]);
+        assert_eq!(
+            first_non_null(&[Expr::Null, Expr::Null], |_| Ok(Value::Null)).unwrap(),
+            Value::Null
+        );
     }
 }

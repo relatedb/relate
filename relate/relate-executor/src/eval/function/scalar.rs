@@ -1,4 +1,5 @@
-//! Generic scalar builtins: `coalesce`, `nullif`, `exists`, and `valueType`.
+//! Generic scalar builtins: `nullif`, `exists`, and `valueType` (`coalesce`
+//! is the dispatcher's lazy `FirstNonNull` row).
 
 use relate_core::{value_type_name, Result, Value};
 
@@ -10,13 +11,6 @@ pub(super) fn bi_exists(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> R
         Some(Value::Null) | None => Value::Bool(false),
         Some(_) => Value::Bool(true),
     })
-}
-
-pub(super) fn bi_coalesce(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(vals
-        .into_iter()
-        .find(|v| !v.is_null())
-        .unwrap_or(Value::Null))
 }
 
 pub(super) fn bi_nullif(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {

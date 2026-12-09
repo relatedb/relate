@@ -84,8 +84,35 @@ pub(crate) fn eval_binary(
     left: &Expr,
     right: &Expr,
 ) -> Result<Value> {
+    with_absorbing_fold(
+        op,
+        left,
+        right,
+        |folded| Ok(Value::Bool(folded)),
+        || {
+            eval_connective(graph, op, left, right, |operand| {
+                eval(graph, row, operand, params)
+            })
+        },
+    )
+}
+
+/// The one home of the absorbing-constant fold: `on_folded` answers a node
+/// a literal operand decides without reading the other (`x OR true`,
+/// `x AND false`), `otherwise` every other node. With [`eval_connective`]
+/// it is the two-step binary seam [`eval_binary`] and the
+/// aggregate-projection evaluator both run, each with its own operand
+/// evaluator (the aggregate pass also answers a folded node during
+/// discovery without walking either operand).
+pub(crate) fn with_absorbing_fold(
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+    on_folded: impl FnOnce(bool) -> Result<Value>,
+    otherwise: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
     // The absorbing-constant fold (`x OR true`, `x AND false`)
-    // runs here, at evaluation, not at lowering: REL8-2583 moved
+    // runs at evaluation, not at lowering: REL8-2583 moved
     // variable resolution to run over both operands unconditionally
     // (`true OR zz` must still raise `UndefinedVariable`), so the
     // fold can no longer discard the dead operand before that
@@ -96,15 +123,28 @@ pub(crate) fn eval_binary(
     // `true`/`false` operand; a dynamic left operand that decides
     // (`n.flag OR (1 / 0 = 1)` with a true flag) is stopped by the
     // runtime short-circuit below instead (ADR-0761).
-    if let Some(folded) = op.absorbing_constant(left, right) {
-        return Ok(Value::Bool(folded));
+    match op.absorbing_constant(left, right) {
+        Some(folded) => on_folded(folded),
+        None => otherwise(),
     }
-    let l = eval(graph, row, left, params)?;
-    // `AND`/`OR` stop once the left operand decides (ADR-0761).
+}
+
+/// A binary node [`with_absorbing_fold`] left open — the seam's second
+/// step: each operand read once through `eval_operand`, and `AND`/`OR`
+/// stop once the left operand decides (ADR-0761) without evaluating the
+/// right.
+pub(crate) fn eval_connective<'e>(
+    graph: &ExecGraph<'_>,
+    op: BinaryOp,
+    left: &'e Expr,
+    right: &'e Expr,
+    mut eval_operand: impl FnMut(&'e Expr) -> Result<Value>,
+) -> Result<Value> {
+    let l = eval_operand(left)?;
     if let Some(decided) = short_circuit(op, &l)? {
         return Ok(Value::Bool(decided));
     }
-    let r = eval(graph, row, right, params)?;
+    let r = eval_operand(right)?;
     binary(graph, op, l, r)
 }
 

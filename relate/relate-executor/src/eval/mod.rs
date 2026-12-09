@@ -75,8 +75,9 @@ pub(crate) use relate_ir::{
 };
 
 pub(crate) use expr::{
-    binary, binary_pure, cmp_bool, eval_case_with, in_op, in_rhs, is_membership_scalar,
-    ordering_operator, unary, OrderingOperator, OrderingSide,
+    binary, binary_pure, cmp_bool, eval_case_with, eval_connective, in_op, in_rhs,
+    is_membership_scalar, ordering_operator, unary, with_absorbing_fold, OrderingOperator,
+    OrderingSide,
 };
 use expr::{case_operand_value, eval_binary, eval_case, prop, slice, subscript};
 /// Whether every variable `expr` reads is in `allowed`.
@@ -160,6 +161,7 @@ pub(crate) fn eval_row_invariant(
 }
 
 pub(crate) use function::check_call_arity;
+pub(crate) use function::eval_function_with;
 use function::function;
 pub(crate) use function::is_row_unstable_node;
 pub(crate) use predicates::plain_where_holds;

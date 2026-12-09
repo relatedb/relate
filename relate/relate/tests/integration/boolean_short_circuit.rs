@@ -6,14 +6,13 @@ use crate::common;
 
 use std::collections::BTreeMap;
 
-use relate::{ArithmeticFailure, Error, Value};
+use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::{assert_error_class, refused_literal, rows, run_with_params, scalar_one};
-
-fn one(query: &str) -> Value {
-    scalar_one(&mut connection(), query)
-}
+use common::rows::{
+    assert_division_by_zero, assert_error_class, fresh_scalar_one as one, refused_literal, rows,
+    run_with_params,
+};
 
 #[test]
 fn a_false_left_operand_protects_the_right_of_and() {
@@ -53,13 +52,20 @@ fn an_undecided_left_still_evaluates_the_right() {
     assert_eq!(one("RETURN null OR true AS r"), Value::Bool(true));
     assert_eq!(one("RETURN null AND true AS r"), Value::Null);
     // true AND <error> and false OR <error> still raise.
-    assert_eq!(
-        refused_literal(
-            &mut connection(),
-            "WITH 0 AS x RETURN x = 0 AND 1/x > 0 AS r"
-        ),
-        Error::arithmetic(ArithmeticFailure::DivisionByZero)
+    assert_division_by_zero(
+        &mut connection(),
+        "WITH 0 AS x RETURN x = 0 AND 1/x > 0 AS r",
     );
+    // A runtime-undecided left (false OR, true AND, null) evaluates the
+    // right too.
+    for query in [
+        "UNWIND [false] AS b RETURN b OR (1 / 0 = 1) AS m",
+        "UNWIND [true] AS b RETURN b AND (1 / 0 = 1) AS m",
+        "UNWIND [null] AS b RETURN b AND (1 / 0 = 1) AS m",
+        "UNWIND [null] AS b RETURN b OR (1 / 0 = 1) AS m",
+    ] {
+        assert_division_by_zero(&mut connection(), query);
+    }
 }
 
 #[test]
@@ -116,4 +122,44 @@ fn a_long_and_or_chain_over_aggregates_stays_linear() {
         one(&format!("UNWIND [1] AS x RETURN {chain} AS r")),
         Value::Bool(true)
     );
+}
+
+#[test]
+fn a_runtime_decided_left_operand_protects_a_constant_erroring_right() {
+    for (query, want) in [
+        ("UNWIND [true] AS b RETURN b OR (1 / 0 = 1) AS m", true),
+        ("UNWIND [false] AS b RETURN b AND (1 / 0 = 1) AS m", false),
+    ] {
+        assert_eq!(one(query), Value::Bool(want), "{query}");
+    }
+    assert_eq!(
+        rows(
+            &mut connection(),
+            "UNWIND [true, true] AS b WITH b WHERE b OR (1 / 0 = 1) RETURN count(*) AS c"
+        ),
+        vec![vec![Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection(),
+            "UNWIND [false] AS b WITH b WHERE b AND (1 / 0 = 1) RETURN b"
+        ),
+        Vec::<Vec<Value>>::new()
+    );
+}
+
+#[test]
+fn a_property_left_operand_protects_the_right_in_a_node_scan_filter() {
+    let mut conn = connection();
+    common::rows::run(&mut conn, "CREATE (:P {v: 1, f: false, t: true})");
+    for (query, want) in [
+        (
+            "MATCH (n:P) WHERE n.t OR 1 / 0 = 1 RETURN n.v",
+            vec![vec![Value::Int(1)]],
+        ),
+        ("MATCH (n:P) WHERE n.f AND 1 / 0 = 1 RETURN n.v", vec![]),
+    ] {
+        assert_eq!(rows(&mut conn, query), want, "{query}");
+    }
+    assert_division_by_zero(&mut conn, "MATCH (n:P) WHERE n.t AND 1 / 0 = 1 RETURN n.v");
 }

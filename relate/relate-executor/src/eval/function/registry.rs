@@ -3,18 +3,13 @@
 //! the determinism classification. The parent module's `function()` is the
 //! dispatch that reads this table.
 
-use std::collections::BTreeMap;
-
-use relate_core::temporal::{clock_spelling_rows, BetweenUnit, ClockKind, ClockMode};
+use relate_core::temporal::{clock_spelling_rows, BetweenUnit, ClockKind};
 use relate_core::{
-    ArityContract, Result, Value, CHAR_LENGTH_ARITY, FORMAT_ARITY, KEYS_ARITY, NULLIF_ARITY,
-    VECTOR_ARITY,
+    ArityContract, CHAR_LENGTH_ARITY, FORMAT_ARITY, KEYS_ARITY, NULLIF_ARITY, VECTOR_ARITY,
 };
 use relate_ir::Expr;
 
-use crate::overlay::ExecGraph;
-use crate::row::Row;
-
+use super::implementation::{Applied, Builtin, BuiltinImplementation, Form};
 use super::{
     bar, convert, entity, list, load_csv, math, property, scalar, spatial, string, temporal, vector,
 };
@@ -46,60 +41,6 @@ pub(crate) fn is_nondeterministic(name: &str) -> bool {
 pub(crate) fn is_row_unstable_node(expr: &Expr) -> bool {
     matches!(expr, Expr::Function { name, .. } if name.with_str(is_nondeterministic))
         || expr.is_scope_bearing()
-}
-
-/// A builtin implementation.
-pub(super) type Builtin = fn(&ExecGraph<'_>, &str, Vec<Value>) -> Result<Value>;
-
-/// A form-row implementation: like [`Builtin`], but the call's arguments
-/// arrive **unevaluated** — a form's trailing argument is syntax the form
-/// lowers itself (a property-name identifier, a distance-metric literal),
-/// never a value, so the dispatcher hands it the argument expressions.
-pub(super) type Form = fn(&ExecGraph<'_>, &Row, &BTreeMap<String, Value>, &[Expr]) -> Result<Value>;
-
-/// The implementation shape a builtin row carries, split on the one
-/// policy the dispatcher acts on: a form row takes its arguments
-/// unevaluated, and every value-taking shape wraps an [`Applied`] row —
-/// the dispatcher evaluates the arguments exactly once, in order, before
-/// any implementation runs.
-#[derive(Clone, Copy)]
-pub(super) enum BuiltinImplementation {
-    /// A form row: the implementation receives the call's unevaluated
-    /// argument expressions ([`Form`]).
-    Form(Form),
-    /// A value-taking row: the arguments are evaluated before the
-    /// implementation runs (the dispatcher's one evaluation site).
-    Applied(Applied),
-}
-
-/// The value-taking implementation shapes whose type is part of the
-/// registration: the plain form for every name, and the row shapes that
-/// carry their own data — the clock-access spelling names its kind and
-/// mode, the truncate spelling its kind, the `duration.between`/
-/// `duration.in*` family its [`BetweenUnit`] — so no implementation
-/// re-derives it from the call name.
-#[derive(Clone, Copy)]
-pub(super) enum Applied {
-    Plain(Builtin),
-    Clock(ClockKind, ClockMode),
-    Truncate(ClockKind),
-    /// A `duration.between`/`duration.in*` row: the unit is part of the
-    /// registration, so the implementation never re-derives it from the
-    /// call name.
-    Between(BetweenUnit),
-}
-
-impl BuiltinImplementation {
-    /// Whether the implementation reads the clock on every call: the clock
-    /// accessors do by definition, and the one-argument truncate truncates
-    /// the current value. Derived from the shape, so a row cannot mislabel
-    /// its own sampling.
-    fn samples_clock(self) -> bool {
-        matches!(
-            self,
-            BuiltinImplementation::Applied(Applied::Clock(..) | Applied::Truncate(_))
-        )
-    }
 }
 
 /// One builtin row: implementation plus its per-call determinism
@@ -463,7 +404,12 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         false,
         ARITY_CHAR_LENGTH,
     ),
-    row("coalesce", scalar::bi_coalesce, false, ARITY_AT_LEAST_ONE),
+    BuiltinRow {
+        name: "coalesce",
+        implementation: BuiltinImplementation::FirstNonNull,
+        nondeterministic: false,
+        arity: ARITY_AT_LEAST_ONE,
+    },
     row(
         "coll.distinct",
         list::bi_coll_distinct,
