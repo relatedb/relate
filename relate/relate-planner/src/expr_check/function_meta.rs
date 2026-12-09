@@ -1,11 +1,12 @@
 //! The per-name planner-side rule table for builtin calls: one
-//! [`FunctionMeta`] row per lowercased name, carrying the arity contract
-//! (42I13), the argument-shape rule, the ADR-0175 integer-argument sites,
-//! and the binding-kind / scope rules. Split from the expression checker
-//! (`shadowing` sets the split precedent) so the checker file is the
-//! traversal/predicate policy and this file is the table machinery. The
-//! temporal constructor family — whose many alias spellings a row per name
-//! would duplicate from `is_constructor` — is the one family rule
+//! [`FunctionMeta`] row per builtin name, matched case-insensitively by
+//! [`FunctionName`], carrying the arity contract (42I13), the argument-shape
+//! rule, the ADR-0175 integer-argument sites, the binding-kind / scope rules,
+//! and the argument-walk policy ([`ArgWalk`]). Split from the
+//! expression checker (`shadowing` sets the split precedent) so the checker
+//! file is the traversal/predicate policy and this file is the table
+//! machinery. The temporal constructor family — whose many alias spellings a
+//! row per name would duplicate from `is_constructor` — is the one family rule
 //! [`apply_function_meta`] runs before the row lookup, so the dispatcher stays
 //! the single place per-name call rules fire.
 
@@ -14,8 +15,9 @@ use relate_core::{
     FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
 };
 use relate_ir::Expr;
-use relate_names::SmallName;
+use relate_names::FunctionName;
 
+use super::ExprPos;
 use crate::binding::{Binding, Env, EnvBridge};
 use crate::literal::{reject_non_integer_literal, static_arg_value};
 
@@ -27,13 +29,31 @@ type CallRule = fn(&[Expr]) -> Result<()>;
 /// rule column of [`FUNCTION_META`] because it reads the binding scope.
 type EnvCallRule = fn(&Env, &[Expr]) -> Result<()>;
 
-/// One planner-side rule for a builtin call, keyed by its lowercased name.
+/// Argument-walk policy for a builtin call, returned by [`apply_function_meta`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ArgWalk {
+    /// Expression position in which each checked argument is evaluated.
+    pub(super) pos: ExprPos,
+    /// Optional argument index skipped during argument expression checking
+    /// (e.g. `property_exists`'s second argument is a property identifier).
+    pub(super) skip: Option<usize>,
+}
+
+impl ArgWalk {
+    const DEFAULT: Self = Self {
+        pos: ExprPos::Value,
+        skip: None,
+    };
+}
+
+/// One planner-side rule for a builtin call, matched by [`FunctionName`].
 ///
-/// One table, so a name's arity contract, argument-shape rule and
-/// integer-argument sites are decided in one row instead of four
+/// One table, so a name's arity contract, argument-shape rule, argument-walk
+/// policy, and integer-argument sites are decided in one row instead of
 /// independent name lookups. The columns are consulted in the order
 /// [`apply_function_meta`] documents; a name appears at most once (the
 /// `function_meta_rows_are_sorted_and_unique` test).
+#[derive(Debug)]
 struct FunctionMeta {
     name: &'static str,
     /// 42I13: the argument-count contract a call must satisfy, with the
@@ -51,6 +71,8 @@ struct FunctionMeta {
     rejected_kinds: Option<(&'static [Binding], &'static str)>,
     /// The env-dependent rule for shapes the kind gate cannot express.
     env_rule: Option<EnvCallRule>,
+    /// Argument-walk policy applied after the per-name rules pass.
+    walk: ArgWalk,
 }
 
 const fn shape_rule(name: &'static str, rule: CallRule) -> FunctionMeta {
@@ -61,6 +83,7 @@ const fn shape_rule(name: &'static str, rule: CallRule) -> FunctionMeta {
         int_sites: &[],
         rejected_kinds: None,
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     }
 }
 
@@ -72,6 +95,7 @@ const fn arity_row(name: &'static str, arity: ArityContract) -> FunctionMeta {
         int_sites: &[],
         rejected_kinds: None,
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     }
 }
 
@@ -86,6 +110,7 @@ const fn int_sites_row(
         int_sites: sites,
         rejected_kinds: None,
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     }
 }
 
@@ -101,6 +126,7 @@ const fn kind_row(
         int_sites: &[],
         rejected_kinds: Some((rejected, message)),
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     }
 }
 
@@ -120,6 +146,7 @@ const fn list_conversion_row(name: &'static str, detail: &'static str) -> Functi
         int_sites: &[],
         rejected_kinds: Some((&[Binding::Node, Binding::Rel], detail)),
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     }
 }
 
@@ -135,7 +162,18 @@ const FUNCTION_META: &[FunctionMeta] = &[
     arity_row("coll.sort", ONE_ARGUMENT),
     arity_row("cosh", ONE_ARGUMENT),
     arity_row("coth", ONE_ARGUMENT),
-    shape_rule("exists", reject_removed_exists_property_form),
+    FunctionMeta {
+        name: "exists",
+        arity: None,
+        rule: Some(reject_removed_exists_property_form),
+        int_sites: &[],
+        rejected_kinds: None,
+        env_rule: None,
+        walk: ArgWalk {
+            pos: ExprPos::Boolean("exists"),
+            skip: None,
+        },
+    },
     arity_row("haversin", ONE_ARGUMENT),
     arity_row("head", ONE_ARGUMENT),
     arity_row("isempty", ONE_ARGUMENT),
@@ -158,6 +196,7 @@ const FUNCTION_META: &[FunctionMeta] = &[
             LENGTH_REQUIRES_A_PATH,
         )),
         env_rule: None,
+        walk: ArgWalk::DEFAULT,
     },
     arity_row("lower", ONE_ARGUMENT),
     arity_row("octet_length", ONE_ARGUMENT),
@@ -172,6 +211,18 @@ const FUNCTION_META: &[FunctionMeta] = &[
         ],
         "properties() needs a node, relationship, or map",
     ),
+    FunctionMeta {
+        name: "property_exists",
+        arity: None,
+        rule: None,
+        int_sites: &[],
+        rejected_kinds: None,
+        env_rule: None,
+        walk: ArgWalk {
+            pos: ExprPos::Value,
+            skip: Some(1),
+        },
+    },
     int_sites_row(
         "range",
         &[
@@ -190,6 +241,7 @@ const FUNCTION_META: &[FunctionMeta] = &[
         int_sites: &[],
         rejected_kinds: None,
         env_rule: Some(rule_size_argument),
+        walk: ArgWalk::DEFAULT,
     },
     int_sites_row(
         "substring",
@@ -222,7 +274,8 @@ const FUNCTION_META: &[FunctionMeta] = &[
 
 /// Apply the per-name rules for `name`: the temporal constructor family's
 /// static construction check, the cross-layer arity contract, then the
-/// [`FUNCTION_META`] row, if any.
+/// [`FUNCTION_META`] row, if any. Returns the call's [`ArgWalk`] policy
+/// ([`ArgWalk::DEFAULT`] when no row matches) without exposing table rows.
 ///
 /// The column order is the historical one: the argument-list shape rule,
 /// then the ADR-0175 integer-argument sites (a non-INTEGER literal fails
@@ -231,21 +284,29 @@ const FUNCTION_META: &[FunctionMeta] = &[
 /// rule. No name carries two columns whose relative order would matter
 /// today, but the sequence is stated once so a future row cannot reorder
 /// it by accident.
-pub(super) fn apply_function_meta(env: &Env, name: &str, args: &[Expr]) -> Result<()> {
+pub(super) fn apply_function_meta(
+    env: &Env,
+    name: &FunctionName,
+    args: &[Expr],
+) -> Result<ArgWalk> {
     // The temporal constructor family is a name-family rule (a row per alias
     // spelling would duplicate `is_constructor`), so it runs here, before the
     // per-name row: this dispatcher stays the one place call rules fire.
-    if relate_core::temporal::is_constructor(name) {
-        check_static_temporal_construction(name, args)?;
-    }
+    name.with_str(|text| {
+        if relate_core::temporal::is_constructor(text) {
+            check_static_temporal_construction(text, args)
+        } else {
+            Ok(())
+        }
+    })?;
     // The arity contracts the front end also enforces live in `relate-core`
     // (one fact per name), not in this table; a name with a row below and a
     // contract here carries both, in this one order.
-    if let Some(contract) = builtin_arity(name) {
+    if let Some(contract) = name.with_str(builtin_arity) {
         check_arity_contract(contract, args.len())?;
     }
-    let Some(meta) = meta_row(name) else {
-        return Ok(());
+    let Some(meta) = meta_for(name) else {
+        return Ok(ArgWalk::DEFAULT);
     };
     if let Some(rule) = meta.rule {
         rule(args)?;
@@ -269,7 +330,7 @@ pub(super) fn apply_function_meta(env: &Env, name: &str, args: &[Expr]) -> Resul
     if let Some(rule) = meta.env_rule {
         rule(env, args)?;
     }
-    Ok(())
+    Ok(meta.walk)
 }
 
 /// The 42I13 rejection for a call outside `contract`: the contract's bare
@@ -300,11 +361,10 @@ fn rejected_first_arg_detail(
     binding.matches_rejected(rejected).then_some(detail)
 }
 
-/// The row for `name`, keyed by the lowercased spelling [`check_call`]
-/// normalizes to — the table lookup has this one home; callers holding a
-/// raw [`SmallName`] normalize through [`call_rejects_first_arg`].
-fn meta_row(name: &str) -> Option<&'static FunctionMeta> {
-    FUNCTION_META.iter().find(|meta| meta.name == name)
+/// The row for `name`, matched through [`FunctionName`]'s case-insensitive
+/// equality — the single lookup home for [`FUNCTION_META`].
+fn meta_for(name: &FunctionName) -> Option<&'static FunctionMeta> {
+    FUNCTION_META.iter().find(|meta| name == meta.name)
 }
 
 /// Whether call `name` rejects `binding` as a bare-variable first
@@ -312,8 +372,8 @@ fn meta_row(name: &str) -> Option<&'static FunctionMeta> {
 /// whose pinned UNWIND/FOR element kind a call rejects must fall to an
 /// uncached compile, which re-derives the binding under the current
 /// values.
-pub(crate) fn call_rejects_first_arg(name: &SmallName, args: &[Expr], binding: Binding) -> bool {
-    name.with_str(|n| meta_row(&n.to_ascii_lowercase()))
+pub(crate) fn call_rejects_first_arg(name: &FunctionName, args: &[Expr], binding: Binding) -> bool {
+    meta_for(name)
         .and_then(|meta| rejected_first_arg_detail(meta, args, binding))
         .is_some()
 }
@@ -455,42 +515,62 @@ mod tests {
         assert_eq!(names, sorted, "FUNCTION_META must be sorted and unique");
     }
 
-    /// The kind gate and the arity contract still fire from the table, and
-    /// an unrelated name is unaffected.
+    /// The kind gate, arity contract, and argument-walk metadata fire from
+    /// the table regardless of casing, and an unrelated name is unaffected.
     #[test]
     fn function_meta_applies_the_row_it_names() {
         let mut env = Env::new();
         env.insert_name(SmallName::from_name("n"), Binding::Node);
 
-        let type_call = Expr::Function {
-            name: SmallName::from_name("type"),
-            distinct: false,
-            args: vec![Expr::Variable(SmallName::from_name("n"))],
-        };
-        let Expr::Function { args, .. } = &type_call else {
-            unreachable!()
-        };
-        let err = apply_function_meta(&env, "type", args).unwrap_err();
+        let node_args = [Expr::Variable(SmallName::from_name("n"))];
+        let err =
+            apply_function_meta(&env, &FunctionName::from_name("TYPE"), &node_args).unwrap_err();
         assert!(
             err.to_string().contains("type() needs a relationship"),
             "{err}"
         );
+        assert!(call_rejects_first_arg(
+            &FunctionName::from_name("Type"),
+            &node_args,
+            Binding::Node
+        ));
 
-        let timestamp = Expr::Function {
-            name: SmallName::from_name("timestamp"),
-            distinct: false,
-            args: vec![Expr::Int(1)],
-        };
-        let Expr::Function { args, .. } = &timestamp else {
-            unreachable!()
-        };
-        let err = apply_function_meta(&env, "timestamp", args).unwrap_err();
+        let one_int = [Expr::Int(1)];
+        let err =
+            apply_function_meta(&env, &FunctionName::from_name("Timestamp"), &one_int).unwrap_err();
         assert!(
             err.to_string().contains("InvalidNumberOfArguments"),
             "{err}"
         );
 
-        assert!(apply_function_meta(&env, "toString", args).is_ok());
+        let exists_walk =
+            apply_function_meta(&env, &FunctionName::from_name("EXISTS"), &one_int).unwrap();
+        assert_eq!(
+            exists_walk,
+            ArgWalk {
+                pos: ExprPos::Boolean("exists"),
+                skip: None,
+            }
+        );
+
+        let prop_exists_walk = apply_function_meta(
+            &env,
+            &FunctionName::from_name("Property_Exists"),
+            &node_args,
+        )
+        .unwrap();
+        assert_eq!(
+            prop_exists_walk,
+            ArgWalk {
+                pos: ExprPos::Value,
+                skip: Some(1),
+            }
+        );
+
+        assert_eq!(
+            apply_function_meta(&env, &FunctionName::from_name("toString"), &one_int).unwrap(),
+            ArgWalk::DEFAULT
+        );
     }
 
     /// The statically-known type faults live Neo4j reports as GQLSTATUS
@@ -510,34 +590,41 @@ mod tests {
         let list = vec![Expr::Variable(SmallName::from_name("l"))];
         let map = vec![Expr::Variable(SmallName::from_name("m"))];
 
-        assert!(apply_function_meta(&env, "labels", &rel).is_err());
-        assert!(apply_function_meta(&env, "labels", &node).is_ok());
+        assert!(apply_function_meta(&env, &FunctionName::from_name("labels"), &rel).is_err());
+        assert!(apply_function_meta(&env, &FunctionName::from_name("labels"), &node).is_ok());
         for name in [
-            "tostringlist",
-            "tointegerlist",
-            "tofloatlist",
-            "tobooleanlist",
+            "toStringList",
+            "toIntegerList",
+            "toFloatList",
+            "toBooleanList",
         ] {
+            let fn_name = FunctionName::from_name(name);
             assert!(
-                apply_function_meta(&env, name, &node).is_err(),
+                apply_function_meta(&env, &fn_name, &node).is_err(),
                 "{name} / node"
             );
             assert!(
-                apply_function_meta(&env, name, &rel).is_err(),
+                apply_function_meta(&env, &fn_name, &rel).is_err(),
                 "{name} / rel"
             );
         }
-        assert!(apply_function_meta(&env, "tostringlist", &[Expr::List(Vec::new())]).is_ok());
+        assert!(apply_function_meta(
+            &env,
+            &FunctionName::from_name("toStringList"),
+            &[Expr::List(Vec::new())]
+        )
+        .is_ok());
         // length(): a string/list literal and a bound list agree on the
         // plan-time rejection; the number/boolean/map shapes keep the
         // runtime backstop (same class live reports there).
+        let length = FunctionName::from_name("length");
         for args in [
             vec![Expr::String("s".into())],
             vec![Expr::List(Vec::new())],
             list,
         ] {
             assert!(
-                apply_function_meta(&env, "length", &args).is_err(),
+                apply_function_meta(&env, &length, &args).is_err(),
                 "{args:?}"
             );
         }
@@ -549,12 +636,12 @@ mod tests {
             map,
         ] {
             assert!(
-                apply_function_meta(&env, "length", &args).is_ok(),
+                apply_function_meta(&env, &length, &args).is_ok(),
                 "{args:?}"
             );
         }
         // A dynamic argument keeps the runtime backstop.
-        assert!(apply_function_meta(&env, "length", &[Expr::Parameter("p".into())]).is_ok());
-        assert!(apply_function_meta(&env, "length", &[Expr::Null]).is_ok());
+        assert!(apply_function_meta(&env, &length, &[Expr::Parameter("p".into())]).is_ok());
+        assert!(apply_function_meta(&env, &length, &[Expr::Null]).is_ok());
     }
 }

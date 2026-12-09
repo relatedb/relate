@@ -1,6 +1,6 @@
 use super::*;
 
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 
 use relate_core::{temporal, Value};
 
@@ -105,9 +105,9 @@ fn lower_pattern_comprehension_body(
 /// The IR name for a parsed function call: the alias table's lowered
 /// spelling (aggregate display, CIP-128; scalar rename, CIP-245), or the
 /// parsed spelling when the name is not an alias.
-fn lower_function_name(f: &cl::FunctionCallExpr, lowered_name: &str) -> SmallName {
+fn lower_function_name(f: &cl::FunctionCallExpr, lowered_name: &str) -> FunctionName {
     crate::agg::lowered_alias_name(lowered_name)
-        .map_or_else(|| f.name.clone(), SmallName::from_name)
+        .map_or_else(|| f.name.clone(), FunctionName::from_name)
 }
 
 /// A lowered expression that is entirely a literal — scalars, and lists
@@ -142,7 +142,11 @@ pub(super) fn literal_value(e: &mdb::Expr) -> Option<Value> {
 /// construction error stays a call, so it keeps raising at evaluation
 /// exactly where and when the unfolded engine would, and a null argument
 /// (which constructs null) stays a call too.
-fn fold_temporal_call(name: &SmallName, distinct: bool, args: &[mdb::Expr]) -> Option<mdb::Expr> {
+fn fold_temporal_call(
+    name: &FunctionName,
+    distinct: bool,
+    args: &[mdb::Expr],
+) -> Option<mdb::Expr> {
     if distinct || args.is_empty() || !name.with_str(temporal::is_constructor) {
         return None;
     }

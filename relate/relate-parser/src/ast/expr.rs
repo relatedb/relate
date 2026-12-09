@@ -2,6 +2,7 @@
 
 use super::*;
 use relate_model::Span;
+use relate_names::FunctionName;
 
 /// One segment of a CIP-261 interpolated string literal.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,9 +161,12 @@ pub struct PropertyAccess {
 }
 
 /// Function call like count(x).
+///
+/// `name` uses [`FunctionName`] so equality compares function names ASCII
+/// case-insensitively while preserving the authored spelling for display.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionCallExpr {
-    pub name: SmallName,
+    pub name: FunctionName,
     pub args: Vec<Expr>,
     pub distinct: bool,
 }
@@ -271,7 +275,7 @@ impl Expr {
     /// parser-lowered special form (`trim`, `normalize`, `vector`, ...) takes.
     pub fn call(name: &str, args: Vec<Expr>) -> Expr {
         Expr::unspanned(ExprKind::FunctionCall(FunctionCallExpr {
-            name: SmallName::from_name(name),
+            name: FunctionName::from_name(name),
             args,
             distinct: false,
         }))

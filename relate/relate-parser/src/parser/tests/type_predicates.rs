@@ -593,7 +593,7 @@ fn a_type_named_map_base_takes_the_pipe_from_the_union() {
             "{query}"
         );
         assert!(
-            matches!(&lc.map_expr, Some(Expr { kind: ExprKind::FunctionCall(f), .. }) if f.name == SmallName::from_name(is_the_map)),
+            matches!(&lc.map_expr, Some(Expr { kind: ExprKind::FunctionCall(f), .. }) if f.name == is_the_map),
             "{query}: the map expression is the {is_the_map} call, got {:?}",
             lc.map_expr
         );
@@ -660,7 +660,7 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
     else {
         panic!("{query}: the WHERE is the call, got {:?}", lc.where_expr)
     };
-    assert_eq!(call.name, SmallName::from_name("coalesce"));
+    assert_eq!(call.name, "coalesce");
     assert!(
         matches!(&call.args[0].kind, ExprKind::IsType(it)
             if matches!(&it.type_expr, TypeExpr::Union(parts) if parts.len() == 2)),

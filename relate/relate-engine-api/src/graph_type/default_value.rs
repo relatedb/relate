@@ -27,7 +27,7 @@
 use relate_core::{Error, Result};
 use relate_error::EngineError;
 use relate_model::identifier::quote_identifier_always;
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 use relate_parser::type_normalize::{type_expr_to_canon, CanonKind, CanonType};
 use relate_parser::{
     Expr, ExprKind, FunctionCallExpr, LiteralValue, MapPair, PredefinedKind, TypeExpr,
@@ -310,7 +310,7 @@ impl DefaultValue {
                     .collect(),
             ),
             Self::Constructor { name, args } => ExprKind::FunctionCall(FunctionCallExpr {
-                name: SmallName::from_name(name.as_str()),
+                name: FunctionName::from_name(name.as_str()),
                 args: args.iter().map(Self::to_expr).collect(),
                 distinct: false,
             }),

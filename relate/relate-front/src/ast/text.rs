@@ -30,8 +30,12 @@ pub(crate) fn structural_expr_text(expr: &Expr, fallback: &str) -> String {
 /// backtick-quoted, the spelling that re-parses as itself), with any
 /// unsafe output character inside escaped visibly — the output-safety
 /// escape every client surface shares.
+fn escaped_name(text: &str) -> String {
+    escape_unsafe_output(&quote_identifier_shaped(text))
+}
+
 fn name_text(name: &SmallName) -> String {
-    escape_unsafe_output(&name.with_str(quote_identifier_shaped))
+    name.with_str(escaped_name)
 }
 
 /// The term's structural spelling, `None` when any part of it is a shape
@@ -85,7 +89,7 @@ fn render_expr(expr: &Expr) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?;
             format!(
                 "{}({}{})",
-                name_text(&call.name),
+                call.name.with_str(escaped_name),
                 if call.distinct { "DISTINCT " } else { "" },
                 args.join(", ")
             )

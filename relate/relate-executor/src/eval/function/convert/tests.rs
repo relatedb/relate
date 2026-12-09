@@ -12,7 +12,6 @@ use crate::row::Row;
 use std::collections::BTreeMap;
 
 use relate_ir::Expr;
-use relate_names::SmallName;
 
 mod probes;
 
@@ -339,7 +338,7 @@ fn arity_is_reported_before_any_argument_is_evaluated() {
     let g = Graph::default();
     let graph = ExecGraph::read(&g);
     let boom = Expr::Function {
-        name: SmallName::from_name("no_such_function"),
+        name: "no_such_function".into(),
         distinct: false,
         args: Vec::new(),
     };

@@ -239,24 +239,31 @@ pub const STRING_REGEXREPLACE_ARITY: ArityContract = ArityContract::exact_direct
 /// `vector()`'s three-argument contract.
 pub const VECTOR_ARITY: ArityContract = ArityContract::exact(3, VECTOR_REQUIRES_THREE_ARGUMENTS);
 
+/// The cross-layer builtin arity table, matched ASCII case-insensitively
+/// without allocating.
+const BUILTIN_ARITIES: &[(&str, ArityContract)] = &[
+    ("char_length", CHAR_LENGTH_ARITY),
+    ("character_length", CHAR_LENGTH_ARITY),
+    ("nullif", NULLIF_ARITY),
+    ("format", FORMAT_ARITY),
+    ("keys", KEYS_ARITY),
+    ("size", SIZE_ARITY),
+    ("string.indexof", STRING_INDEXOF_ARITY),
+    ("string.join", STRING_JOIN_ARITY),
+    ("string.regexreplace", STRING_REGEXREPLACE_ARITY),
+    ("tail", TAIL_ARITY),
+    ("vector", VECTOR_ARITY),
+];
+
 /// The arity contract shared across the front-end check, the planner's rule
-/// table and the executor's dispatch, by lowercased builtin name. `None` for
-/// a name with no cross-layer contract (its arity, if any, is owned by one
+/// table and the executor's dispatch, matched ASCII case-insensitively. `None`
+/// for a name with no cross-layer contract (its arity, if any, is owned by one
 /// layer alone).
 pub fn builtin_arity(name: &str) -> Option<ArityContract> {
-    Some(match name {
-        "char_length" | "character_length" => CHAR_LENGTH_ARITY,
-        "nullif" => NULLIF_ARITY,
-        "format" => FORMAT_ARITY,
-        "keys" => KEYS_ARITY,
-        "size" => SIZE_ARITY,
-        "string.indexof" => STRING_INDEXOF_ARITY,
-        "string.join" => STRING_JOIN_ARITY,
-        "string.regexreplace" => STRING_REGEXREPLACE_ARITY,
-        "tail" => TAIL_ARITY,
-        "vector" => VECTOR_ARITY,
-        _ => return None,
-    })
+    BUILTIN_ARITIES
+        .iter()
+        .find(|(builtin, _)| name.eq_ignore_ascii_case(builtin))
+        .map(|(_, contract)| *contract)
 }
 
 #[cfg(test)]

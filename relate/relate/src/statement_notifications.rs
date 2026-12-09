@@ -389,7 +389,9 @@ impl Facts {
                 self.property_keys.insert(key.to_string());
             }
             Expr::Function { name, .. } => {
-                deprecation::push(&mut self.notifications, DeprecationSurface::Function, name);
+                name.with_str(|text| {
+                    deprecation::push(&mut self.notifications, DeprecationSurface::Function, text);
+                });
             }
             // `expr { .key }` is a property access the expression walker
             // does not flatten into `Expr::Property`.
@@ -425,7 +427,9 @@ impl Facts {
         if registered.is_some() {
             return;
         }
-        deprecation::push(&mut self.notifications, DeprecationSurface::Procedure, name);
+        name.with_str(|text| {
+            deprecation::push(&mut self.notifications, DeprecationSurface::Procedure, text);
+        });
     }
 
     /// One searching MATCH's decomposed filter call sites: the lowering
@@ -437,7 +441,9 @@ impl Facts {
     /// notification per call).
     fn observe_search_filter_callsites(&mut self, spec: &SearchSpec) {
         for call in spec.consumed_function_calls() {
-            deprecation::push(&mut self.notifications, DeprecationSurface::Function, call);
+            call.with_str(|text| {
+                deprecation::push(&mut self.notifications, DeprecationSurface::Function, text);
+            });
         }
     }
 

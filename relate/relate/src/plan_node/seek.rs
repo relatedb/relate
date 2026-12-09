@@ -426,7 +426,7 @@ mod tests {
     fn a_point_window_narrates_a_point_index_seek() {
         let patterns = [compact(vec![node(Some("c"), &["City"])], Vec::new())];
         let near = Expr::Function {
-            name: SmallName::from_name("point.distance"),
+            name: "point.distance".into(),
             distinct: false,
             args: vec![
                 Expr::Variable(SmallName::from_name("c")),
@@ -506,7 +506,7 @@ mod tests {
             "age",
             BinaryOp::Gt,
             Expr::Function {
-                name: SmallName::from_name("toInteger"),
+                name: "toInteger".into(),
                 distinct: false,
                 args: vec![Expr::String("100".into())],
             },

@@ -36,7 +36,9 @@ impl Resolver {
         // validators' own pass.
         if clauses.iter().any(|clause| {
             matches!(clause, Clause::CallProcedure(call)
-                if self.frame_callable(LocalCallableKind::Procedure, &call.procedure).is_some())
+            if call.procedure.with_str(|text| {
+                self.frame_callable(LocalCallableKind::Procedure, text).is_some()
+            }))
         }) {
             validate::validate_local_call_sites(clauses, site)?;
         }
@@ -76,7 +78,10 @@ impl Resolver {
         if let Some(where_expr) = &mut call.where_expr {
             self.visit_expr(where_expr)?;
         }
-        let Some(callable) = self.lookup(LocalCallableKind::Procedure, &call.procedure)? else {
+        let Some(callable) = call
+            .procedure
+            .with_str(|text| self.lookup(LocalCallableKind::Procedure, text))?
+        else {
             return Ok(None);
         };
         self.rewrite_procedure_call(

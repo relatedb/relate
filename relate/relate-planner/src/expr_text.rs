@@ -1,20 +1,25 @@
 //! Best-effort source spelling of a planner-IR expression, for diagnostics
-//! that must name the offending expression (the 42I28 importing-WITH
-//! message).
+//! that must name the offending expression:
 //!
-//! Every form whose operands the IR retains is rendered from those
-//! operands — including the carried modifiers (`IS NOT :: …`, `IS NOT
-//! NORMALIZED`, `IS NOT BEFORE …`) — so the quoted text is Cypher the query
-//! could have written. Two families are structural summaries instead of
-//! source text, because the IR keeps their tree and not their spelling:
-//! pattern forms (`(pattern)`) and subquery forms (`EXISTS { … }`); a
-//! literal the IR holds as an evaluated value renders as `<value>`. Callers
-//! prefer [`Projection::source_text`](relate_ir::Projection::source_text)
-//! when it exists, so these summaries are the synthetic-projection fallback.
+//! - [`expr_text`] renders general expressions for the 42I28 importing-WITH
+//!   message. Every form whose operands the IR retains is rendered from those
+//!   operands — including the carried modifiers (`IS NOT :: …`, `IS NOT
+//!   NORMALIZED`, `IS NOT BEFORE …`) — so the quoted text is Cypher the query
+//!   could have written. Two families are structural summaries instead of
+//!   source text, because the IR keeps their tree and not their spelling:
+//!   pattern forms (`(pattern)`) and subquery forms (`EXISTS { … }`); a
+//!   literal the IR holds as an evaluated value renders as `<value>`. Callers
+//!   prefer [`Projection::source_text`](relate_ir::Projection::source_text)
+//!   when it exists, so these summaries are the synthetic-projection fallback.
+//! - [`graph_call_text`] and [`graph_expr_text`] render graph-selector targets
+//!   for CE's `Attempted to access graph …` diagnostics (`USE` resolution and
+//!   expression checking): strings, variables, parameters, properties, and
+//!   function calls render as source, while any other shape degrades to CE's
+//!   `<dynamic>` stand-in.
 
 use relate_ir::{ChronoOp, Expr, LabelExpr, MapProjectionItem, QuantifierKind, TypeExpr};
 use relate_model::identifier::parameter_reference;
-use relate_names::SmallName;
+use relate_names::FunctionName;
 
 /// Render `expr` the way the query spelled it, as far as the IR retains the
 /// spelling. Idempotent and allocation-light; recursion follows the arms
@@ -239,7 +244,7 @@ pub fn expr_text(expr: &Expr) -> String {
 
 /// Render a `graph.*` call as written for CE's `Attempted to access graph
 /// …` line (`graph.byName('neo4j')`).
-pub(crate) fn graph_call_text(name: &SmallName, args: &[Expr]) -> String {
+pub(crate) fn graph_call_text(name: &FunctionName, args: &[Expr]) -> String {
     let inner = args
         .iter()
         .map(graph_expr_text)
@@ -446,8 +451,10 @@ mod tests {
         let label = Expr::LabelPredicate {
             expr: Box::new(var("n")),
             label_expr: LabelExpr::And(vec![
-                LabelExpr::Label(SmallName::from_name("A")),
-                LabelExpr::Not(Box::new(LabelExpr::Label(SmallName::from_name("B")))),
+                LabelExpr::Label(relate_names::SmallName::from_name("A")),
+                LabelExpr::Not(Box::new(LabelExpr::Label(
+                    relate_names::SmallName::from_name("B"),
+                ))),
             ]),
             strict: false,
         };

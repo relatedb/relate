@@ -9,7 +9,7 @@
 //! check already works for the outer CIP-224 `SEARCH` surface.
 
 use crate::ident_hash::IdentHashMap;
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 
 use relate_core::{Error, Result};
 use relate_error::{EngineError, ErrorKind};
@@ -167,7 +167,7 @@ fn id_argument_variable(arg: &Expr) -> Option<&SmallName> {
 enum InLhs<'a> {
     /// `id(<variable>)`, the id-spelled entity-set match filter: the
     /// call's own name beside the variable it wraps.
-    IdCall(&'a SmallName, &'a SmallName),
+    IdCall(&'a FunctionName, &'a SmallName),
     /// A bare variable: the entity-set match filter.
     EntityVar(&'a SmallName),
     /// A variable property: the property-in-set filter.
@@ -177,16 +177,15 @@ enum InLhs<'a> {
 }
 
 /// Classify an `IN` predicate's LHS with one paren-transparent walk: the
-/// `id(<one argument>)` call (the `id` name through the registry's
-/// lowercase-then-compare idiom, `validate/index_hint.rs`'s spelling)
-/// whose argument is a bare variable, a bare variable itself, or a
-/// variable property. Anything else is [`InLhs::Other`]. The id-call
-/// form carries the call's own name — the one site that recognizes it
-/// is also the one site that spells it.
+/// `id(<one argument>)` call (matched through [`FunctionName`]'s
+/// case-insensitive equality) whose argument is a bare variable, a bare
+/// variable itself, or a variable property. Anything else is
+/// [`InLhs::Other`]. The id-call form carries the call's own name — the one
+/// site that recognizes it is also the one site that spells it.
 fn classify_in_lhs(lhs: &Expr) -> InLhs<'_> {
     let lhs = unparen(lhs);
     if let ExprKind::FunctionCall(call) = &lhs.kind {
-        if call.name.with_str(str::to_ascii_lowercase) == "id" && call.args.len() == 1 {
+        if call.name == "id" && call.args.len() == 1 {
             return match id_argument_variable(&call.args[0]) {
                 Some(var) => InLhs::IdCall(&call.name, var),
                 None => InLhs::Other,
@@ -424,7 +423,7 @@ fn lower_in_predicate(
             let rhs = lower_expr(&in_expr.list)?;
             validate_property_rule(var, binding_var, None, Some(&rhs))?;
             Ok(SearchFilterPred::IdInSet {
-                call: call.clone(),
+                call: call.with_str(SmallName::from_name),
                 rhs,
             })
         }

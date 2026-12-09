@@ -11,7 +11,7 @@ use relate_core::{Error, Result};
 // against these single definitions instead of keeping local copies.
 use relate_front::agg::is_aggregate_name as is_agg_fn;
 use relate_ir::{BinaryOp, Expr, MapProjectionItem, UnaryOp};
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 
 use crate::binding::{require_bound, Binding, Env, EnvBridge};
 use crate::expr_text::graph_call_text;
@@ -33,7 +33,7 @@ use shadowing::{reject_binding_shadowing, reject_projection_shadowing};
 /// statically non-boolean operand is rejected. A boolean position reads a
 /// predicate, so a pattern expression is legal even in a projection (`RETURN
 /// NOT ()--()`), exactly as the front end's projection rule allows.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExprPos {
     /// An ordinary value position.
     Value,
@@ -574,43 +574,40 @@ fn check_expr_ctx(
 fn check_call(
     ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    name: &SmallName,
+    name: &FunctionName,
     args: &[Expr],
 ) -> Result<()> {
-    let n = name.with_str(str::to_ascii_lowercase);
-    if relate_core::is_graph_selector_function_name(&n) {
+    if name.with_str(relate_core::is_graph_selector_function_name) {
         let call_text = graph_call_text(name, args);
-        relate_core::ce_messages::check_graph_selector_arity(&call_text, &n, args.len())?;
+        name.with_str(|text| {
+            relate_core::ce_messages::check_graph_selector_arity(&call_text, text, args.len())
+        })?;
         return Err(relate_core::ce_messages::composite_only_graph_function(
             &call_text,
         ));
     }
-    if !is_known_function(&n) {
+    if !name.with_str(is_known_function) {
         return Err(name.with_str(Error::unknown_function));
     }
-    apply_function_meta(ctx.env, &n, args)?;
-    let arg_pos = if n == "exists" {
-        ExprPos::Boolean("exists")
-    } else {
-        ExprPos::Value
-    };
-    if is_agg_fn(&n) && args.iter().any(expr_contains_rand) {
+    let walk = apply_function_meta(ctx.env, name, args)?;
+    let is_agg = name.with_str(is_agg_fn);
+    if is_agg && args.iter().any(expr_contains_rand) {
         return Err(Error::syntax(
             "NonConstantExpression: aggregations cannot contain rand()",
         ));
     }
     // An aggregate's arguments read the incoming row, before the
     // projection drops any name from it.
-    let arg_ctx = if is_agg_fn(&n) {
+    let arg_ctx = if is_agg {
         ctx.with_row_dropped(&[])
     } else {
         ctx
     };
     for (index, a) in args.iter().enumerate() {
-        if n == "property_exists" && index == 1 {
+        if walk.skip == Some(index) {
             continue;
         }
-        check_expr_ctx(arg_ctx, is_write_procedure, a, arg_pos)?;
+        check_expr_ctx(arg_ctx, is_write_procedure, a, walk.pos)?;
     }
     Ok(())
 }

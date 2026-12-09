@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::parser::operators::{CONCAT, DIV, MINUS, MOD, MUL, PLUS, POW};
+use relate_names::FunctionName;
 
 impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_add_sub(&mut self) -> ParseResult<Expr> {
@@ -282,7 +283,7 @@ impl<'a> Parser<'a> {
                             base = PostfixBase::Built(
                                 self.node(
                                     ExprKind::FunctionCall(FunctionCallExpr {
-                                        name: SmallName::from_name(&func_name),
+                                        name: FunctionName::from_name(&func_name),
                                         args,
                                         distinct: false,
                                     }),

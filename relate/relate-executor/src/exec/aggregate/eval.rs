@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, Result, Value};
 use relate_ir::{walk_scope_children, BinaryOp, ChildScope, Expr};
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 
 use crate::eval::{
     eval, eval_case_with, eval_connective, eval_function_with, expr_vars, row_independent_leaf,
@@ -336,23 +336,21 @@ fn agg_eval_function<'e>(
     graph: &ExecGraph<'_>,
     scope: AggScope<'_, 'e>,
     expr: &'e Expr,
-    name: &SmallName,
+    name: &FunctionName,
     args: &'e [Expr],
     params: &BTreeMap<String, Value>,
 ) -> Result<Value> {
-    if name.with_str(relate_ir::classify_aggregate).is_some() {
+    if relate_ir::is_agg_call(expr) {
         return scope.aggregate_call(expr);
     }
     eval_or_discover(graph, scope, expr, params, || {
-        name.with_str(|text| {
-            eval_function_with(
-                graph,
-                text,
-                args,
-                |arg| agg_eval(graph, scope, arg, params),
-                || agg_eval_compound(graph, scope, expr, params),
-            )
-        })
+        eval_function_with(
+            graph,
+            name,
+            args,
+            |arg| agg_eval(graph, scope, arg, params),
+            || agg_eval_compound(graph, scope, expr, params),
+        )
     })
 }
 

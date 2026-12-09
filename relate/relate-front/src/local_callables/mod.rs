@@ -98,6 +98,11 @@ pub fn statement_uses_local_callables(stmt: &Statement) -> std::result::Result<b
 /// One registered local callable: everything a call-site rewrite needs,
 /// cloned out of its frame at lookup (a callable may be called many times,
 /// and each rewrite consumes its own copy of the body).
+///
+/// Local callables are deliberately keyed by verbatim authored spelling
+/// (`SmallName`), for both procedures and functions — distinct from
+/// built-in functions' case-insensitive `FunctionName` identity — so
+/// `frame_callable` and `lookup` compare raw authored text (`&str`).
 #[derive(Clone)]
 struct Callable {
     kind: LocalCallableKind,
@@ -242,8 +247,9 @@ impl Resolver {
 
     /// The visible local callable of `kind` named `name`, innermost frame
     /// first: the one frame search the call-site validation's predicate and
-    /// [`Resolver::lookup`] both read.
-    fn frame_callable(&self, kind: LocalCallableKind, name: &SmallName) -> Option<&Callable> {
+    /// [`Resolver::lookup`] both read. Matches verbatim authored spelling
+    /// (`&str`) — local callables are spelling-keyed for both kinds.
+    fn frame_callable(&self, kind: LocalCallableKind, name: &str) -> Option<&Callable> {
         self.frames.iter().rev().find_map(|frame| {
             frame
                 .iter()
@@ -251,15 +257,16 @@ impl Resolver {
         })
     }
 
-    /// The visible callable of `kind` named `name`, innermost frame first,
-    /// or `None` when the name is not a visible local callable (the call
-    /// site then falls through to the engine's own named-callable
-    /// handling). A name on the body stack is the recursion error.
-    fn lookup(&mut self, kind: LocalCallableKind, name: &SmallName) -> Result<Option<Callable>> {
+    /// The visible callable of `kind` named `name` (verbatim authored
+    /// spelling), innermost frame first, or `None` when the name is not a
+    /// visible local callable (the call site then falls through to the
+    /// engine's own named-callable handling). A name on the body stack is the
+    /// recursion error.
+    fn lookup(&mut self, kind: LocalCallableKind, name: &str) -> Result<Option<Callable>> {
         if self
             .bodies
             .iter()
-            .any(|(body_kind, body_name)| *body_kind == kind && body_name == name)
+            .any(|(body_kind, body_name)| *body_kind == kind && *body_name == *name)
         {
             return Err(Error::syntax(format!(
                 "Local callable {name}() is not visible from this call site: recursive \
@@ -288,7 +295,10 @@ impl Resolver {
         let ExprKind::FunctionCall(call) = &mut expr.kind else {
             return Ok(());
         };
-        let Some(callable) = self.lookup(LocalCallableKind::Function, &call.name)? else {
+        let Some(callable) = call
+            .name
+            .with_str(|text| self.lookup(LocalCallableKind::Function, text))?
+        else {
             return Ok(());
         };
         let mut args = std::mem::take(&mut call.args);

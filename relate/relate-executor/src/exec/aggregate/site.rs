@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, ErrorKind, Result, Value};
 use relate_ir::{classify_aggregate, AggregateArity, AggregateKind, Expr};
-use relate_names::SmallName;
+use relate_names::FunctionName;
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{
@@ -45,7 +45,7 @@ const BTREE_ENTRY_OVERHEAD: u64 = 16;
 #[derive(Clone, Copy)]
 pub(super) struct PercentileCall<'e> {
     pub(super) kind: AggregateKind,
-    pub(super) name: &'e SmallName,
+    pub(super) name: &'e FunctionName,
     pub(super) operand: &'e Expr,
     pub(super) percentile: &'e Expr,
 }
@@ -61,7 +61,7 @@ pub(super) enum Call<'e> {
     /// deviation, `collect`.
     Plain {
         kind: AggregateKind,
-        name: &'e SmallName,
+        name: &'e FunctionName,
         operand: &'e Expr,
     },
     /// A `PercentilePair` call: the percentile argument rides in the arm's
@@ -70,7 +70,7 @@ pub(super) enum Call<'e> {
 }
 
 impl<'e> Call<'e> {
-    pub(super) fn name(&self) -> &'e SmallName {
+    pub(super) fn name(&self) -> &'e FunctionName {
         match self {
             Self::Plain { name, .. } => name,
             Self::Percentile(call) => call.name,

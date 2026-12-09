@@ -11,7 +11,7 @@
 //! (`ast::call` sets the same precedent).
 
 use super::{BinaryOp, ChronoOp, LabelExpr, PathPattern, Query, UnaryOp};
-use relate_names::{SmallName, Token};
+use relate_names::{FunctionName, SmallName, Token};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -57,7 +57,9 @@ pub enum Expr {
         right: Box<Expr>,
     },
     Function {
-        name: SmallName,
+        /// Compares ASCII case-insensitively for identity while `Display` and
+        /// `with_str` preserve the authored spelling.
+        name: FunctionName,
         distinct: bool,
         args: Vec<Expr>,
     },

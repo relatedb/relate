@@ -7,8 +7,6 @@
 //! left-hand sides) all route through [`push`], so the lookup, the
 //! construction and the push can never drift into two spellings.
 
-use relate_names::SmallName;
-
 use relate_executor::{
     builtin_function_deprecation, builtin_procedure_deprecation, DeprecatedBy, DeprecationForm,
 };
@@ -56,12 +54,8 @@ impl DeprecationSurface {
 /// The one deprecated-builtin notify policy: look the name up in its
 /// surface's catalog table and push one notification when it is marked
 /// deprecated.
-pub(super) fn push(
-    notifications: &mut Vec<Notification>,
-    surface: DeprecationSurface,
-    name: &SmallName,
-) {
-    name.with_str(|text| notifications.extend(surface.notification(text)));
+pub(super) fn push(notifications: &mut Vec<Notification>, surface: DeprecationSurface, name: &str) {
+    notifications.extend(surface.notification(name));
 }
 
 /// The instance remedy for a catalog replacement: an identifier/call is

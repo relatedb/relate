@@ -41,6 +41,10 @@
 //! *lookup cost* (hashing/equality over a `u64` instead of str bytes), not
 //! struct width.
 
+mod function_name;
+
+pub use function_name::FunctionName;
+
 use std::fmt;
 use std::sync::Arc;
 

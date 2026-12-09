@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use relate_core::{Error, Result, Value};
 use relate_ir::Expr;
+use relate_names::FunctionName;
 
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -137,12 +138,12 @@ pub(crate) fn function(
 /// through `on_form`.
 pub(crate) fn eval_function_with<'e>(
     graph: &ExecGraph<'_>,
-    name: &str,
+    name: &FunctionName,
     args: &'e [Expr],
     eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
     on_form: impl FnOnce() -> Result<Value>,
 ) -> Result<Value> {
-    dispatch(graph, name, args, eval_arg, |_| on_form())
+    name.with_str(|text| dispatch(graph, text, args, eval_arg, |_| on_form()))
 }
 
 /// The one call dispatch behind [`function`] and [`eval_function_with`].

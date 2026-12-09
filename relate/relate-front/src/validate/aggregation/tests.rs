@@ -497,3 +497,34 @@ fn grouping_element_alias_not_reaching_aggregation_stays_valid() {
         assert!(ok.is_ok(), "{query}: {ok:?}");
     }
 }
+
+// REL8-3184: function names are case-insensitive in Cypher, so ORDER BY
+// (and GROUP BY) matches a projected function expression regardless of
+// function-name casing while variables, property keys, and distinct
+// function names remain sensitive.
+#[test]
+fn order_by_matches_projected_function_case_insensitively() {
+    for query in [
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY ABS(n.age)",
+        "MATCH (n:Person) RETURN DISTINCT ABS(n.age) ORDER BY abs(n.age)",
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY AbS(n.age)",
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY 100 - ABS(n.age)",
+        "MATCH (n:Person) RETURN abs(n.age) AS a, count(*) ORDER BY ABS(n.age)",
+        "MATCH (n:Person) RETURN abs(n.age), count(*) ORDER BY ABS(n.age) + count(*)",
+        "MATCH (n:Person) RETURN abs(n.age), count(*) GROUP BY ABS(n.age) ORDER BY abs(n.age)",
+        "MATCH (n:Person) WITH DISTINCT abs(n.age) AS a ORDER BY ABS(n.age) RETURN a",
+    ] {
+        let ok = validate_semantics(query);
+        assert!(ok.is_ok(), "{query}: {ok:?}");
+    }
+
+    for query in [
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY sign(n.age)",
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY ABS(m.age)",
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY ABS(N.age)",
+        "MATCH (n:Person) RETURN DISTINCT abs(n.age) ORDER BY ABS(n.AGE)",
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UndefinedVariable, "{query}: {err:?}");
+    }
+}

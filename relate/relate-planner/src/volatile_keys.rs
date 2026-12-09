@@ -241,7 +241,7 @@ mod tests {
 
     fn call(name: &str, args: Vec<Expr>) -> Expr {
         Expr::Function {
-            name: SmallName::from_name(name),
+            name: name.into(),
             distinct: false,
             args,
         }

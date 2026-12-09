@@ -1,5 +1,6 @@
 use super::operators::{AND, NOT, OR, PLUS, XOR};
 use super::*;
+use relate_names::FunctionName;
 
 impl<'a> Parser<'a> {
     // ---- Expression parsing (precedence climbing) ----
@@ -426,7 +427,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenType::RightParen)?;
                 Ok(self.node(
                     ExprKind::FunctionCall(FunctionCallExpr {
-                        name: SmallName::from_name("count"),
+                        name: FunctionName::from_name("count"),
                         args: vec![arg],
                         distinct,
                     }),
@@ -668,7 +669,7 @@ impl<'a> Parser<'a> {
         let args = self.parse_arg_list()?;
         Ok(self.node(
             ExprKind::FunctionCall(FunctionCallExpr {
-                name: SmallName::from_name(&tok.literal),
+                name: FunctionName::from_name(&tok.literal),
                 args,
                 distinct,
             }),
@@ -756,7 +757,7 @@ impl<'a> Parser<'a> {
             let args = self.parse_arg_list()?;
             return Ok(self.node(
                 ExprKind::FunctionCall(FunctionCallExpr {
-                    name: SmallName::from_name(&tok.literal),
+                    name: FunctionName::from_name(&tok.literal),
                     args,
                     distinct,
                 }),

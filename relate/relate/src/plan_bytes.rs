@@ -239,9 +239,9 @@ fn expr_payload(expr: &Expr) -> u64 {
             name_bytes(key).saturating_add(std::mem::size_of::<Token>() as u64)
         }
         Expr::Variable(name)
-        | Expr::Function { name, .. }
         | Expr::ListComp { ident: name, .. }
         | Expr::Quantifier { ident: name, .. } => name_bytes(name),
+        Expr::Function { name, .. } => name.with_str(str_logical_bytes),
         Expr::MapComp {
             key_ident,
             value_ident,
