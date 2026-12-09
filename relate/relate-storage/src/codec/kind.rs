@@ -23,6 +23,9 @@ pub enum SnapshotCodecKind {
     /// (ADR-0665). Installed at runtime by the experiment crate (ADR-0677);
     /// measurement only until the engine-side A/B promotes it.
     Vortex,
+    /// EXPERIMENTAL, default off (`iceberg-codec`, ADR-0829): a filesystem
+    /// Apache Iceberg v2 table pair, readable by Iceberg engines.
+    Iceberg,
 }
 
 impl Default for SnapshotCodecKind {
@@ -46,12 +49,13 @@ impl SnapshotCodecKind {
     /// compile-forced arm in each layout fact ([`Self::wal_dir`],
     /// [`Self::checkpoint_image`], [`Self::engine_dir`],
     /// [`Self::feature_name`], [`Self::unavailable_hint`]).
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Parquet,
         Self::Json,
         Self::Markdown,
         Self::Rkyv,
         Self::Vortex,
+        Self::Iceberg,
     ];
 
     /// Whether this codec is compiled into the build. JSON always is;
@@ -73,6 +77,7 @@ impl SnapshotCodecKind {
             Self::Parquet => cfg!(parquet_codec),
             Self::Rkyv => cfg!(rkyv_codec),
             Self::Vortex => super::shard_codec::installed(),
+            Self::Iceberg => cfg!(iceberg_codec),
             Self::Json | Self::Markdown => true,
         }
     }
@@ -86,6 +91,7 @@ impl SnapshotCodecKind {
         match self {
             Self::Parquet => Some("parquet"),
             Self::Rkyv => Some("rkyv-codec"),
+            Self::Iceberg => Some("iceberg-codec"),
             Self::Vortex | Self::Json | Self::Markdown => None,
         }
     }
@@ -106,7 +112,7 @@ impl SnapshotCodecKind {
                     Some("build with the \"vortex-store\" cargo feature; the open wiring installs it")
                 }
             }
-            Self::Parquet | Self::Rkyv | Self::Json | Self::Markdown => None,
+            Self::Parquet | Self::Rkyv | Self::Iceberg | Self::Json | Self::Markdown => None,
         }
     }
 
@@ -190,7 +196,7 @@ impl SnapshotCodecKind {
     /// vault's own files (ADR-0406 §3).
     pub const fn wal_dir(self) -> &'static str {
         match self {
-            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => "wal",
+            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex | Self::Iceberg => "wal",
             Self::Markdown => super::markdown::WAL_DIR,
         }
     }
@@ -205,7 +211,9 @@ impl SnapshotCodecKind {
     /// vocabulary its consumers pin.
     pub const fn checkpoint_image(self) -> &'static str {
         match self {
-            Self::Parquet | Self::Rkyv | Self::Vortex => crate::snapshot::MANIFEST_JSON,
+            Self::Parquet | Self::Rkyv | Self::Vortex | Self::Iceberg => {
+                crate::snapshot::MANIFEST_JSON
+            }
             Self::Json => super::json::GRAPH_JSON,
             Self::Markdown => super::markdown::MANIFEST,
         }
@@ -223,6 +231,10 @@ impl SnapshotCodecKind {
             // The payload manifest names the row shards, whose set is
             // dynamic; the static root objects are these two.
             Self::Vortex => &[crate::snapshot::MANIFEST_JSON, super::GRAPH_VORTEX_META],
+            // The Iceberg table objects (metadata, manifests, data files) are
+            // dynamic, like the Vortex shard set; the static root objects are
+            // the envelope and the payload pointer.
+            Self::Iceberg => &[crate::snapshot::MANIFEST_JSON, super::GRAPH_ICEBERG_META],
             Self::Markdown => &[super::markdown::MANIFEST],
         }
     }
@@ -236,7 +248,7 @@ impl SnapshotCodecKind {
     pub const fn engine_dir(self) -> Option<&'static str> {
         match self {
             Self::Markdown => Some(super::markdown::ENGINE_DIR),
-            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => None,
+            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex | Self::Iceberg => None,
         }
     }
 
@@ -273,6 +285,7 @@ impl SnapshotCodecKind {
             Self::Markdown => "markdown",
             Self::Rkyv => "rkyv",
             Self::Vortex => "vortex",
+            Self::Iceberg => "iceberg",
         }
     }
 

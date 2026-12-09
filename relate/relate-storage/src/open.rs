@@ -116,6 +116,7 @@ fn load_with_checkpoint_lsn<G: SnapshotGraph>(
         }
         SnapshotCodecKind::Rkyv => codec::rkyv::load_with_checkpoint_lsn::<G>(target),
         SnapshotCodecKind::Vortex => codec::vortex::load_with_checkpoint_lsn::<G>(target),
+        SnapshotCodecKind::Iceberg => codec::iceberg::load_with_checkpoint_lsn::<G>(target),
     }?;
     Ok(LoadedOpen {
         snapshot: loaded,

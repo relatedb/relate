@@ -15,7 +15,7 @@ use crate::{checkpoint, load, memory_store_with_codec, SnapshotCodecKind};
 /// A graph exercising the value vocabulary the cypher-json bridge carries:
 /// labels, a relationship type, and null/bool/int/float/string/list/map
 /// properties.
-fn rich() -> Graph {
+pub(crate) fn rich() -> Graph {
     let graph = Graph::default();
     graph
         .load_checkpoint_node(Node {
@@ -70,11 +70,24 @@ fn rich() -> Graph {
     graph
 }
 
-fn json_reference() -> String {
+pub(crate) fn json_reference() -> String {
     let graph = rich();
     let store = memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
     checkpoint(&store, &graph, None).unwrap();
     signature(&load(&store).unwrap())
+}
+
+/// Without the `iceberg-codec` feature the Iceberg codec fails closed at
+/// the store's open, like every other compiled-out codec (ADR-0829).
+#[cfg(not(iceberg_codec))]
+#[test]
+fn iceberg_request_fails_closed_without_the_feature() {
+    let error = memory_store_with_codec(SnapshotCodecKind::Iceberg)
+        .expect_err("an Iceberg store must not open without its codec");
+    assert!(
+        error.to_string().contains("iceberg-codec"),
+        "unexpected error: {error}"
+    );
 }
 
 #[cfg(rkyv_codec)]
