@@ -3030,7 +3030,14 @@ ends (with `FIELDTERMINATOR '\n'`, when its line ends) fails the statement
 (`Missing end quote at position <n>`, `<n>` the character position of the
 opening quote; Neo4j's `22NAD`) instead of reading the rest of the file as
 one field; rows before it have already been produced, and a write statement
-rolls back like any other failing statement. An
+rolls back like any other failing statement. After a quoted field's closing
+`"` only the field terminator, a record break or the end of the file may
+follow: any other character — a letter, a space, a second quote that does not
+double the first — fails the statement (`Characters after an ending quote in a
+CSV field are not supported at position <n>`, `<n>` the character position of
+the offending character), for the header row and data rows alike, the way Neo4j
+rejects it; with `FIELDTERMINATOR ' '` a space after the closing quote is the
+terminator and is valid. An
 empty unquoted field (`7,,9`) is null, in list rows and `WITH HEADERS` map
 rows alike, while a quoted empty field (`""`) is the empty string (Neo4j's
 semantics); an empty header cell still names the `''` key. A

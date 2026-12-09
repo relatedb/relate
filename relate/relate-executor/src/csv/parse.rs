@@ -9,12 +9,23 @@ use relate_core::{Error, Result, Value};
 /// once:
 /// a `"` opens a quoted field only at a field start; inside quotes `""` is
 /// one literal `"` and a lone `"` closes the field; every other character —
-/// delimiter and newline included — is field data.
+/// delimiter and newline included — is field data. After the closing `"`
+/// only the delimiter (or a record break) may follow: any other character
+/// is [`QuoteEvent::AfterClose`], which Neo4j refuses.
 #[derive(Default)]
 struct QuoteScan {
-    in_quotes: bool,
-    field_started: bool,
+    state: FieldState,
     field_quoted: bool,
+}
+
+/// Where the scan is inside the current field.
+#[derive(Default)]
+enum FieldState {
+    #[default]
+    Start,
+    Unquoted,
+    Quoted,
+    AfterClose,
 }
 
 /// What one input character means under the [`QuoteScan`] rule.
@@ -33,6 +44,9 @@ enum QuoteEvent {
     EscapedQuote,
     /// `c` is the field delimiter outside quotes: the field ends here.
     FieldEnd,
+    /// `c` follows a quoted field's closing `"` and is not the delimiter.
+    /// [`scan_record`] refuses it; [`split_csv_line`] keeps it as data.
+    AfterClose(char),
 }
 
 impl QuoteScan {
@@ -40,28 +54,28 @@ impl QuoteScan {
     /// following character so a `""` escape is recognized without consuming
     /// it; `delim` is the field terminator.
     fn advance(&mut self, c: char, next_is_quote: bool, delim: char) -> QuoteEvent {
-        if self.in_quotes {
-            if c == '"' {
-                if next_is_quote {
-                    return QuoteEvent::EscapedQuote;
-                }
-                self.in_quotes = false;
-                return QuoteEvent::ExitQuotes;
+        match (&self.state, c) {
+            (FieldState::Quoted, '"') if next_is_quote => QuoteEvent::EscapedQuote,
+            (FieldState::Quoted, '"') => {
+                self.state = FieldState::AfterClose;
+                QuoteEvent::ExitQuotes
             }
-            return QuoteEvent::Data(c);
+            (FieldState::Quoted, _) => QuoteEvent::Data(c),
+            (FieldState::Start, '"') => {
+                self.state = FieldState::Quoted;
+                self.field_quoted = true;
+                QuoteEvent::EnterQuotes
+            }
+            (_, _) if c == delim => {
+                self.state = FieldState::Start;
+                QuoteEvent::FieldEnd
+            }
+            (FieldState::AfterClose, _) => QuoteEvent::AfterClose(c),
+            (FieldState::Start | FieldState::Unquoted, _) => {
+                self.state = FieldState::Unquoted;
+                QuoteEvent::Data(c)
+            }
         }
-        if c == '"' && !self.field_started {
-            self.in_quotes = true;
-            self.field_started = true;
-            self.field_quoted = true;
-            return QuoteEvent::EnterQuotes;
-        }
-        if c == delim {
-            self.field_started = false;
-            return QuoteEvent::FieldEnd;
-        }
-        self.field_started = true;
-        QuoteEvent::Data(c)
     }
 
     /// Whether the field just ended opened with a quote, resetting the
@@ -148,6 +162,9 @@ impl<S: AsRef<str>> RecordCursor<S> {
             // record: reading on would have folded every following line
             // into one field.
             RecordScan::Open(offset) => Err(missing_end_quote(text, pos + offset)),
+            // Text after a closing quote is malformed too, in the header
+            // record and data records alike.
+            RecordScan::AfterClose(offset) => Err(text_after_closing_quote(text, pos + offset)),
             // The final record without a line ending still counts.
             RecordScan::Closed => Ok(Some((pos, text.len(), text.len()))),
         }
@@ -162,6 +179,9 @@ enum RecordScan {
     /// The text ended with a quoted field still open; it opened at this
     /// byte offset.
     Open(usize),
+    /// A character other than the delimiter followed a quoted field's
+    /// closing quote, at this byte offset.
+    AfterClose(usize),
     /// The text ended with every quoted field closed.
     Closed,
 }
@@ -210,10 +230,17 @@ fn scan_record(text: &str, delim: char) -> RecordScan {
             }
             QuoteEvent::EnterQuotes => quote_open = Some(i),
             QuoteEvent::ExitQuotes => quote_open = None,
+            QuoteEvent::AfterClose(_) => return RecordScan::AfterClose(i),
             QuoteEvent::Data(_) | QuoteEvent::FieldEnd => {}
         }
     }
     quote_open.map_or(RecordScan::Closed, RecordScan::Open)
+}
+
+/// The character position of byte offset `offset`, counted from the start
+/// of the source — the one position policy both refusals report.
+fn char_position(text: &str, offset: usize) -> usize {
+    text[..offset].chars().count()
 }
 
 /// The refusal of a quoted field that never closes: Neo4j's wording
@@ -222,9 +249,21 @@ fn scan_record(text: &str, delim: char) -> RecordScan {
 /// message carries neither the source nor any of its text (ADR-0081's
 /// no-leak rule) — the position is what lets the author find the field.
 fn missing_end_quote(text: &str, quote_open: usize) -> Error {
-    let position = text[..quote_open].chars().count();
+    let position = char_position(text, quote_open);
     Error::execution(format!(
         "LOAD CSV field has no closing quote: Missing end quote at position {position}"
+    ))
+}
+
+/// The refusal of a character after a quoted field's closing quote: Neo4j's
+/// wording, with the character position of the offending character counted
+/// from the start of the source. Like [`missing_end_quote`] it carries no
+/// source text (ADR-0081's no-leak rule).
+fn text_after_closing_quote(text: &str, offending: usize) -> Error {
+    let position = char_position(text, offending);
+    Error::execution(format!(
+        "LOAD CSV field has text after its closing quote: Characters after an \
+         ending quote in a CSV field are not supported at position {position}"
     ))
 }
 
@@ -246,7 +285,7 @@ pub(crate) fn split_csv_line(line: &str, delim: char) -> Vec<Option<String>> {
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match scan.advance(c, chars.peek() == Some(&'"'), delim) {
-            QuoteEvent::Data(c) => cur.push(c),
+            QuoteEvent::Data(c) | QuoteEvent::AfterClose(c) => cur.push(c),
             QuoteEvent::EscapedQuote => {
                 cur.push('"');
                 chars.next();
@@ -339,7 +378,10 @@ pub(crate) fn record_value(headers: Option<&[String]>, cells: Vec<Option<String>
 
 #[cfg(test)]
 mod tests {
-    use super::{field_terminator_char, split_csv_header, split_csv_line, RecordCursor};
+    use super::{
+        field_terminator_char, split_csv_header, split_csv_line, text_after_closing_quote,
+        RecordCursor,
+    };
 
     /// The cursor's records as one vector — the record-breaking policy's
     /// one test spelling.
@@ -521,9 +563,13 @@ mod tests {
 
     /// The error a cursor ends in, or `None` when it walks clean.
     fn walk_error(text: &str) -> Option<String> {
+        walk_error_with(text, ',')
+    }
+
+    fn walk_error_with(text: &str, delim: char) -> Option<String> {
         let mut cursor = RecordCursor::new(text);
         loop {
-            match cursor.next_record(',') {
+            match cursor.next_record(delim) {
                 Ok(Some(_)) => {}
                 Ok(None) => return None,
                 Err(error) => return Some(error.to_string()),
@@ -620,5 +666,81 @@ mod tests {
             "{message}"
         );
         assert!(message.len() < 200, "the message must stay bounded");
+    }
+
+    /// The walk over `text` under `delim` refuses the character at byte
+    /// `offending` after a closing quote — the typed refusal, not its text.
+    fn assert_refused_after_close(text: &str, delim: char, offending: usize) {
+        assert_eq!(
+            walk_error_with(text, delim),
+            Some(text_after_closing_quote(text, offending).to_string()),
+            "{text:?} delim {delim:?}"
+        );
+    }
+
+    fn assert_walks_clean(text: &str, delim: char) {
+        assert_eq!(walk_error_with(text, delim), None, "{text:?} {delim:?}");
+    }
+
+    #[test]
+    fn text_after_a_closing_quote_is_refused_with_its_position() {
+        assert_refused_after_close("id,name\n2,\"d\"e\n", ',', 13);
+        assert_refused_after_close("\"a\"b", ',', 3);
+        assert_refused_after_close("\"d\" ,x", ',', 3);
+        assert_refused_after_close("\"id\"x,name\n1,a", ',', 4);
+        assert_refused_after_close("a,\"b\"\"c\"d", ',', 8);
+    }
+
+    #[test]
+    fn a_quote_after_a_closing_quote_is_refused_unless_it_is_escaped() {
+        assert_refused_after_close("\"a\"\"\"b", ',', 5);
+        assert_refused_after_close("\"a\" \"b\"", ',', 3);
+    }
+
+    #[test]
+    fn a_closing_quote_followed_by_a_delimiter_or_break_is_valid() {
+        for text in [
+            "\"a\",",
+            "\"a\",b",
+            "\"a\"\r\n",
+            "\"a\"\r",
+            "\"a\"\n",
+            "\"a\"",
+            "\"\"",
+            "\"a\"\"b\"",
+            "\"a\",\"b\"\n\"c\",\"d\"\r\n",
+        ] {
+            assert_walks_clean(text, ',');
+        }
+    }
+
+    #[test]
+    fn the_refusal_follows_the_field_terminator() {
+        assert_walks_clean("\"a\";\"b\"", ';');
+        assert_refused_after_close("\"a\",b", ';', 3);
+        assert_walks_clean("\"a\" \"b\"", ' ');
+        assert_walks_clean("\"a\"\tb", '\t');
+        assert_refused_after_close("\"a\" b", '\t', 3);
+        assert_walks_clean("\"a\"\n\"b\"\n", '\n');
+        assert_refused_after_close("\"a\"x\n", '\n', 3);
+        assert_walks_clean("\"a\"\r\"b\"", '\r');
+    }
+
+    #[test]
+    fn the_count_fails_with_the_walks_own_error_after_a_closing_quote() {
+        let text = "a,\"b\"c\n";
+        let counted = RecordCursor::new(text)
+            .remaining_records(',', |_| true)
+            .unwrap_err()
+            .to_string();
+        assert!(counted.contains("after an ending quote"), "{counted}");
+        assert_refused_after_close(text, ',', 5);
+    }
+
+    #[test]
+    fn a_refusal_carries_none_of_the_source_text() {
+        let mut cursor = RecordCursor::new("secret,\"hidden\"x");
+        let message = cursor.next_record(',').unwrap_err().to_string();
+        assert!(!message.contains("secret") && !message.contains("hidden"));
     }
 }

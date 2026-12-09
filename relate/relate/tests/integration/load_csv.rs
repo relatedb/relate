@@ -415,6 +415,87 @@ fn a_lone_cr_ends_a_record_and_crlf_is_one_break() {
     );
 }
 
+/// A character after a quoted field's closing quote fails the statement
+/// with Neo4j's wording — in the header row and data rows alike, for a
+/// write atomically.
+#[test]
+fn text_after_a_closing_quote_fails_the_statement_and_a_write_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("stray_quote.csv"), "id,name\n2,\"d\"e\n").unwrap();
+    fs::write(dir.path().join("space.csv"), "id,name\n1,\"d\" ,x\n").unwrap();
+    fs::write(dir.path().join("header.csv"), "\"id\"x,name\n1,a\n").unwrap();
+    fs::write(dir.path().join("semi.csv"), "a;\"b\"c\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let refusal = "Characters after an ending quote in a CSV field are not supported";
+
+    for (source, position) in [
+        ("stray_quote.csv", "13"),
+        ("space.csv", "13"),
+        ("header.csv", "4"),
+    ] {
+        for tail in [
+            "RETURN r",
+            "WITH r RETURN count(r)",
+            "CREATE (:Row) RETURN count(*)",
+        ] {
+            let statement = format!("LOAD CSV FROM '{source}' AS r {tail}");
+            let message = conn.query(&statement).unwrap_err().to_string();
+            assert!(message.contains(refusal), "{statement}: {message}");
+            assert!(
+                message.contains(&format!("at position {position}")),
+                "{statement}: {message}"
+            );
+            assert!(!message.contains(source), "{message}");
+        }
+    }
+    let headed = conn
+        .query("LOAD CSV WITH HEADERS FROM 'header.csv' AS r RETURN r")
+        .unwrap_err()
+        .to_string();
+    assert!(headed.contains(refusal), "{headed}");
+    let semicolon = conn
+        .query("LOAD CSV FROM 'semi.csv' AS r FIELDTERMINATOR ';' RETURN r")
+        .unwrap_err()
+        .to_string();
+    assert!(semicolon.contains(refusal), "{semicolon}");
+    let created = conn.query("MATCH (r:Row) RETURN count(r)").unwrap();
+    assert_eq!(
+        created.rows,
+        vec![vec![Value::Int(0)]],
+        "writes rolled back"
+    );
+}
+
+/// A closing quote followed by a delimiter, a record break or the end of
+/// the file loads, as do escaped quotes and empty quoted fields, under the
+/// default and a custom `FIELDTERMINATOR`.
+#[test]
+fn a_closing_quote_before_a_delimiter_or_break_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("valid.csv"),
+        "\"a\"\"b\",\"\",\"c\"\r\n\"d\",\"e\"\r\"f\",\"g\"\n\"h\"",
+    )
+    .unwrap();
+    fs::write(dir.path().join("valid_semi.csv"), "\"a\";\"b\"\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    assert_eq!(
+        csv(&db, "valid.csv").unwrap(),
+        vec![
+            vec![strings(&["a\"b", "", "c"])],
+            vec![strings(&["d", "e"])],
+            vec![strings(&["f", "g"])],
+            vec![strings(&["h"])],
+        ]
+    );
+    let mut conn = db.connect().unwrap();
+    let valid_semi = conn
+        .query("LOAD CSV FROM 'valid_semi.csv' AS r FIELDTERMINATOR ';' RETURN r")
+        .unwrap();
+    assert_eq!(valid_semi.rows, vec![vec![strings(&["a", "b"])]]);
+}
+
 /// A quoted field that is still open when the source ends fails the
 /// statement with Neo4j's wording and the opening quote's position — for a
 /// read and, atomically, for a write — instead of folding the rest of the
