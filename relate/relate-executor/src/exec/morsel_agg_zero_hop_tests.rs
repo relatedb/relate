@@ -6,7 +6,7 @@ use relate_core::{CancelToken, Value};
 
 use crate::exec::kernels::{take_kernel_engagements, with_kernels_disabled};
 use crate::exec::test_support::{
-    error_of, exec_autocommit, exec_cypher_on, exec_write, try_exec_cypher_on,
+    error_of, exec_autocommit, exec_cypher_on, exec_write, profiled, try_exec_cypher_on,
     try_exec_cypher_params, write_scratch,
 };
 use crate::graph::test_support::seed_id_nodes;
@@ -376,42 +376,62 @@ fn zero_hop_cartesian_count_5258_scale_and_profile_shape() {
     }
     g.commit_write();
 
+    let mut a_count = 0i64;
+    let mut b_count = 0i64;
+    let mut ab_overlap = 0i64;
+    for i in 0..5258i64 {
+        let score = i % 100;
+        let is_prompt_hot = i < 250;
+        let is_hot = i < 250 || (i >= 500 && i % 2 == 0);
+        let in_a = is_prompt_hot && score < 50;
+        let in_b = is_hot && score >= 25;
+        if in_a {
+            a_count += 1;
+        }
+        if in_b {
+            b_count += 1;
+        }
+        if in_a && in_b {
+            ab_overlap += 1;
+        }
+    }
+    let expected_filtered = a_count * b_count - ab_overlap;
+
     let empty = BTreeMap::new();
-    for (name, query, expected) in [
+    for (name, query, expected, max_db_hits) in [
         (
             "pairx-count-5258",
             "MATCH (p:Prompt), (n) WHERE n <> p RETURN count(*) AS pairs",
-            Some(500i64 * 5257),
+            500i64 * 5257,
+            100u64,
         ),
         (
             "pairx-with-5258",
             "MATCH (p:Prompt), (n) WHERE n <> p WITH p, n RETURN count(*) AS pairs",
-            Some(500i64 * 5257),
+            500i64 * 5257,
+            100u64,
         ),
         (
             "filtered-multilabel-5258",
             "MATCH (a:Prompt:Hot), (b:Hot) WHERE a.score < 50 AND b.score >= 25 AND a <> b RETURN count(*) AS pairs",
-            None,
+            expected_filtered,
+            20_000u64,
         ),
     ] {
         let _ = take_kernel_engagements();
-        let t0 = std::time::Instant::now();
         let res = run_query(&g, query, &empty);
-        let elapsed = t0.elapsed();
         let engaged = take_kernel_engagements();
         assert!(engaged > 0, "{name} must engage Cartesian count fold");
-        let got = match res.rows[0][0] {
-            Value::Int(n) => n,
-            ref other => panic!("{name}: expected Int, got {other:?}"),
-        };
-        if let Some(exp) = expected {
-            assert_eq!(got, exp, "{name}");
-        } else {
-            assert!(got > 0, "{name}");
-        }
-        // PROFILE must report low store reads (not O(|A| * |B|) = ~2.6M).
-        let profiled = run_query(&g, &format!("PROFILE {query}"), &empty);
-        assert_eq!(profiled.rows[0][0], Value::Int(got), "PROFILE parity for {name}");
-        eprintln!("[bench] {name}: count={got}, elapsed={elapsed:?}");
+        assert_eq!(res.rows[0][0], Value::Int(expected), "{name}");
+        // PROFILE must report O(1) / O(|A| + |B|) db_hits, never O(|A| * |B|) (~2.6M).
+        let records = profiled(&g, query);
+        let db_hits: u64 = records
+            .iter()
+            .map(|r| r.reads.hops + r.reads.neighbor_walks + r.reads.node_reads)
+            .sum();
+        assert!(
+            db_hits <= max_db_hits,
+            "{name}: expected db_hits <= {max_db_hits}, got {db_hits}"
+        );
     }
 }

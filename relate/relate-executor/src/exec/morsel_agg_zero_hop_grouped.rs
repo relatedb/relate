@@ -10,7 +10,7 @@
 //! strict `RetainedTotal` + `WorkspaceCharge` accounting, and merging on the
 //! coordinator via [`AggAccum::merge_from`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use indexmap::map::Entry;
@@ -24,18 +24,19 @@ use relate_ir::{
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
-use crate::eval::{eval, expr_vars, is_agg_expr, predicate_holds, Aggregate, Extreme, SumAcc};
+use crate::eval::bytecode::BATCH_ROWS;
+use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
 use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
-use crate::pattern_walk::{bind_node_stub, binding, node_candidate_stream, Binding};
+use crate::pattern_walk::{bind_node_stub, node_candidate_stream};
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
-use super::candidates::node_ok;
-use super::kernels::program::{compile_node_in_scope, NodeTarget};
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::AggAccum;
+use super::morsel_agg_zero_hop::{
+    optional_pattern_binding, select_surviving_nodes, try_compile_zero_hop_target,
+};
 use super::morsel_pipeline::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
@@ -275,81 +276,6 @@ impl WorkerScratch {
     }
 }
 
-pub(super) fn try_compile_zero_hop_target<'a>(
-    np: &'a NodePattern,
-    conjuncts: &'a [Expr],
-    var: Option<&SmallName>,
-    entering: &Row,
-) -> Option<NodeTarget<'a>> {
-    if !entering.is_empty() {
-        return None;
-    }
-    let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
-    let mut vars = HashSet::new();
-    for conj in conjuncts {
-        vars.clear();
-        expr_vars(conj, &mut vars);
-        let v = var?;
-        if vars.len() != 1 || !v.with_str(|vs| vars.iter().all(|name| name == vs)) {
-            return None;
-        }
-        grouped.entry(v.clone()).or_default().push(conj);
-    }
-    compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn select_surviving_nodes(
-    ctx: ExecCtx<'_>,
-    batch: &[NodeId],
-    np: &NodePattern,
-    var_name: Option<&str>,
-    entering: &Row,
-    conjuncts: &[Expr],
-    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
-    surviving: &mut Vec<NodeId>,
-    scratch_row: &mut Row,
-) -> Result<usize> {
-    let graph = ctx.graph;
-    let params = ctx.params;
-    surviving.clear();
-
-    if let Some(filter) = compiled_filter.as_mut() {
-        graph.cancel_tick()?;
-        let mut mask = SelectionMask::all_set(batch.len());
-        filter.filter_batch(ctx, batch, &mut mask)?;
-        for idx in mask.iter_set(batch.len()) {
-            surviving.push(batch[idx]);
-        }
-    } else {
-        for &id in batch {
-            graph.cancel_tick()?;
-            if !node_ok(graph, id, np, entering, params)? {
-                continue;
-            }
-            if let Some(name) = var_name {
-                scratch_row.insert(name.to_owned(), bind_node_stub(graph, id));
-            }
-            if let Some(inline_where) = &np.where_clause {
-                if !predicate_holds(graph, scratch_row, inline_where, params)? {
-                    continue;
-                }
-            }
-            let mut holds = true;
-            for conj in conjuncts {
-                if !predicate_holds(graph, scratch_row, conj, params)? {
-                    holds = false;
-                    break;
-                }
-            }
-            if holds {
-                surviving.push(id);
-            }
-        }
-    }
-    Ok(surviving.len())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn select_surviving(
     ctx: ExecCtx<'_>,
@@ -370,7 +296,6 @@ fn select_surviving(
         conjuncts,
         compiled_filter,
         &mut scratch.surviving,
-        &mut scratch.row,
     )
 }
 
@@ -536,11 +461,10 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     let ([np], true) = (&path.nodes[..], path.rels.is_empty()) else {
         return Ok(None);
     };
-    let (var_opt, var_name): (Option<&SmallName>, Option<String>) = match binding(np, entering) {
-        Binding::Unbound(var) => (Some(var), Some(var.to_string())),
-        Binding::Anonymous => (None, None),
-        Binding::Bound(_) | Binding::Mismatch => return Ok(None),
+    let Some(var_opt) = optional_pattern_binding(np, entering) else {
+        return Ok(None);
     };
+    let var_name = var_opt.map(|v| v.to_string());
 
     let mut keys = Vec::new();
     let mut aggs = Vec::new();

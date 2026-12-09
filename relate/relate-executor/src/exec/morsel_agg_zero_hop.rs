@@ -11,25 +11,123 @@
 //!    answers 0-hop grouped and non-count ungrouped aggregates over read-only
 //!    MVCC snapshots with `NodeBytecode` batching and coordinator merge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 
 use relate_core::tokens::CHARGE_QUANTUM_BYTES;
 use relate_core::{Error, NodeId, Result, Value};
 use relate_ir::{Expr, LabelScanShape, NodePattern, PathPattern};
+use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::predicate_holds;
+use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
+use crate::eval::{expr_vars, predicate_holds};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, binding, leaf_seek, node_candidate_stream, Binding};
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use super::candidates::node_ok;
+use super::kernels::program::{compile_node_in_scope, NodeTarget};
+use super::morsel_pipeline::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
 use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
+
+/// Resolve a 0-hop node pattern's unbound variable name against `entering`:
+/// `Some(Some(var))` for an unbound named node, `Some(None)` for an anonymous
+/// node, and `None` when the variable is already bound or mismatched.
+pub(super) fn optional_pattern_binding<'a>(
+    np: &'a NodePattern,
+    entering: &Row,
+) -> Option<Option<&'a SmallName>> {
+    match binding(np, entering) {
+        Binding::Unbound(var) => Some(Some(var)),
+        Binding::Anonymous => Some(None),
+        Binding::Bound(_) | Binding::Mismatch => None,
+    }
+}
+
+/// Compile a 0-hop node pattern and its single-node `WHERE` conjuncts into a
+/// `NodeTarget` for `NodeBytecode` batch filtering (ADR-0720).
+pub(super) fn try_compile_zero_hop_target<'a>(
+    np: &'a NodePattern,
+    conjuncts: &'a [Expr],
+    var: Option<&SmallName>,
+    entering: &Row,
+) -> Option<NodeTarget<'a>> {
+    if !entering.is_empty() {
+        return None;
+    }
+    let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
+    let mut vars = HashSet::new();
+    for conj in conjuncts {
+        vars.clear();
+        expr_vars(conj, &mut vars);
+        let v = var?;
+        if vars.len() != 1 || !v.with_str(|vs| vars.iter().all(|name| name == vs)) {
+            return None;
+        }
+        grouped.entry(v.clone()).or_default().push(conj);
+    }
+    compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
+}
+
+/// Filter a batch of candidate `NodeId`s for a 0-hop node pattern into
+/// `surviving`, using `NodeBytecode` when compiled and falling back to
+/// per-node `node_ok` + `predicate_holds` otherwise. Leaves caller state
+/// identical across both arms.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn select_surviving_nodes(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    np: &NodePattern,
+    var_name: Option<&str>,
+    entering: &Row,
+    conjuncts: &[Expr],
+    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
+    surviving: &mut Vec<NodeId>,
+) -> Result<usize> {
+    let graph = ctx.graph;
+    let params = ctx.params;
+    surviving.clear();
+
+    if let Some(filter) = compiled_filter.as_mut() {
+        graph.cancel_tick()?;
+        let mut mask = SelectionMask::all_set(batch.len());
+        filter.filter_batch(ctx, batch, &mut mask)?;
+        for idx in mask.iter_set(batch.len()) {
+            surviving.push(batch[idx]);
+        }
+    } else {
+        let mut local_row = entering.clone();
+        for &id in batch {
+            graph.cancel_tick()?;
+            if !node_ok(graph, id, np, entering, params)? {
+                continue;
+            }
+            if let Some(name) = var_name {
+                local_row.insert(name.to_owned(), bind_node_stub(graph, id));
+            }
+            if let Some(inline_where) = &np.where_clause {
+                if !predicate_holds(graph, &local_row, inline_where, params)? {
+                    continue;
+                }
+            }
+            let mut holds = true;
+            for conj in conjuncts {
+                if !predicate_holds(graph, &local_row, conj, params)? {
+                    holds = false;
+                    break;
+                }
+            }
+            if holds {
+                surviving.push(id);
+            }
+        }
+    }
+    Ok(surviving.len())
+}
 
 /// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
 /// parallel ungrouped pure-count, then parallel grouped / multi-aggregate.

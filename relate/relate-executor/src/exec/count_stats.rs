@@ -74,16 +74,7 @@ fn recognize_count_shape(clauses: &[Clause]) -> Option<(CountProbe, &Projection)
         let [node] = &pattern.nodes[..] else {
             return None;
         };
-        match node_population(node) {
-            // The exact per-label live count — the label index's rows are a
-            // plan-time upper bound (deleted ids stay until checkpoint GC),
-            // this map follows every mutation seam exactly.
-            Pop::Label(label) => Some(CountProbe::Label(label.to_string())),
-            // LABS-851: the whole node population, the label-less nodes
-            // included (the per-label map never sees them).
-            Pop::Any => Some(CountProbe::AllNodes),
-            Pop::No => None,
-        }
+        single_node_count_probe(node)
     } else if pattern.rels.len() == 1 && pattern.nodes.len() == 2 {
         let rp = &pattern.rels[0];
         // Round 3, F-1-3: the rel-side predicate fields — a dynamic or
@@ -175,6 +166,24 @@ fn recognize_count_shape(clauses: &[Clause]) -> Option<(CountProbe, &Projection)
 /// `run_clauses_mode` runs per part with the previous stage's rows — a
 /// NEXT/WHEN/ELSE body seeded with N rows must answer N × population, 0
 /// when N = 0, which the single-population read cannot express).
+/// The canonical `NodePattern -> CountProbe` mapping for a single unfiltered
+/// node (either a single plain label or all live nodes).
+pub(super) fn single_node_count_probe(node: &relate_ir::NodePattern) -> Option<CountProbe> {
+    match node_population(node) {
+        Pop::Label(label) => Some(CountProbe::Label(label.to_string())),
+        Pop::Any => Some(CountProbe::AllNodes),
+        Pop::No => None,
+    }
+}
+
+/// Read an exact base-store count under the stats lock window, returning
+/// `None` whenever an active write overlay makes base-store counts stale.
+pub(super) fn exact_stats_count(graph: &ExecGraph<'_>, probe: CountProbe) -> Option<u64> {
+    graph
+        .base()
+        .windowed_stats_count(|| graph.sees_exact_base_stats(), probe)
+}
+
 pub(super) fn count_only_stats_result(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
@@ -182,15 +191,7 @@ pub(super) fn count_only_stats_result(
     let Some((probe, item)) = recognize_count_shape(clauses) else {
         return Ok(None);
     };
-    // Round 3, F-1-5: the consistency window — the exactness check and
-    // the count read under BOTH count-map locks (the pre-check above
-    // only filters; a writer that opens between it and here is closed by
-    // the under-lock re-check). The None≡0-by-exactness boundary lives
-    // inside the stats family (a drained entry leaves the map).
-    let Some(count) = graph
-        .base()
-        .windowed_stats_count(|| graph.sees_exact_base_stats(), probe)
-    else {
+    let Some(count) = exact_stats_count(graph, probe) else {
         return Ok(None);
     };
     // Round 3, F-1-18: the value is constructed once.

@@ -88,17 +88,11 @@ pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
 }
 
 fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
-    let Clause::With {
-        where_clause: Some(_),
-        ..
-    } = clause
-    else {
-        return None;
-    };
-    passthrough_with_projection(clause)
+    let (has_where, has_wildcard, names) = passthrough_with_projection(clause)?;
+    has_where.then_some((has_wildcard, names))
 }
 
-fn passthrough_with_projection(clause: &Clause) -> Option<(bool, HashSet<String>)> {
+fn passthrough_with_projection(clause: &Clause) -> Option<(bool, bool, HashSet<String>)> {
     let Clause::With {
         distinct: false,
         group_by: None,
@@ -106,6 +100,7 @@ fn passthrough_with_projection(clause: &Clause) -> Option<(bool, HashSet<String>
         order,
         skip: None,
         limit: None,
+        where_clause,
         ..
     } = clause
     else {
@@ -132,46 +127,39 @@ fn passthrough_with_projection(clause: &Clause) -> Option<(bool, HashSet<String>
             _ => return None,
         }
     }
-    Some((has_wildcard, names))
+    Some((where_clause.is_some(), has_wildcard, names))
 }
 
-/// Elide pure identity pass-through `WITH` clauses (`WITH a, b` with no
-/// `WHERE`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, renaming, or aggregation)
-/// sitting directly between a `MATCH` and a non-`*` `RETURN`.
+/// Elide a pure identity pass-through `WITH` clause (`WITH a, b` / `WITH *`
+/// with no `WHERE`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, renaming, or
+/// aggregation) sitting directly between a `MATCH` and a non-`*` `RETURN`.
 ///
 /// Removing such a `WITH` preserves row count, row order, and every variable
 /// binding read by `RETURN`, while letting downstream `MATCH` + `RETURN`
 /// aggregate folds see the `MATCH` directly instead of streaming through an
 /// intermediate projection stage.
 pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
-    loop {
-        let len = clauses.len();
-        if len < 3 {
-            break;
-        }
-        let Clause::Return {
-            items: ret_items, ..
-        } = &clauses[len - 1]
-        else {
-            break;
-        };
-        if ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
-            break;
-        }
-        let is_plain_passthrough_with = matches!(
-            &clauses[len - 2],
-            Clause::With {
-                where_clause: None,
-                ..
-            }
-        ) && passthrough_with_projection(&clauses[len - 2])
-            .is_some();
-        let preceded_by_match = matches!(&clauses[len - 3], Clause::Match { .. });
-        if is_plain_passthrough_with && preceded_by_match {
-            clauses.remove(len - 2);
-        } else {
-            break;
-        }
+    let len = clauses.len();
+    if len < 3 {
+        return;
+    }
+    let Clause::Return {
+        items: ret_items, ..
+    } = &clauses[len - 1]
+    else {
+        return;
+    };
+    if ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
+        return;
+    }
+    if !matches!(
+        passthrough_with_projection(&clauses[len - 2]),
+        Some((false, _, _))
+    ) {
+        return;
+    }
+    if matches!(&clauses[len - 3], Clause::Match { .. }) {
+        clauses.remove(len - 2);
     }
 }
 
