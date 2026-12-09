@@ -7,3 +7,4 @@ repository.workspace = true
 description = "Shared Cypher statement splitting and input-completeness scanning for Relate"
 
 [dependencies]
+relate-core = { workspace = true }

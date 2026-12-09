@@ -3801,6 +3801,9 @@ dependencies = [
 [[package]]
 name = "relate-splitter"
 version = "1.6.1"
+dependencies = [
+ "relate-core",
+]
 
 [[package]]
 name = "relate-storage"

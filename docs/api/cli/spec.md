@@ -2971,6 +2971,11 @@ second tool) must run beside a long-lived writer; pick a `.rl` bundle for a
 single-owner, copy-and-ship artifact. The same rule holds on every client
 surface (Rust `Error::Locked`, Python, JavaScript, C).
 
+A UTF-8 byte-order mark at the very start of a file (local or remote) is
+dropped before the first record is read, so a header or first field never
+carries `\u{FEFF}`; only that one leading mark goes — a second one, or one
+anywhere else, is data.
+
 Fields follow RFC 4180 double-quoting: a field wrapped in `"` may contain the
 delimiter and newlines (a quoted record can span physical lines, and `""`
 inside a quoted field is one `"`), for the header row and data rows alike,

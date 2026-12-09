@@ -8,6 +8,7 @@ pub const MAX_WIRE_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 mod arity;
 mod auto_literal;
+mod byte_order_mark;
 mod cancel;
 pub mod ce_messages;
 mod convert;
@@ -50,6 +51,7 @@ pub use arity::{
     STRING_REGEXREPLACE_ARITY, VECTOR_ARITY,
 };
 pub use auto_literal::{auto_literal, AutoLiteralGuard};
+pub use byte_order_mark::{strip_leading_bom, UTF8_BOM};
 pub use cancel::{check_cancelled, CancelToken};
 pub use convert::{
     column_type_name, cypher_to_value, plan_value_to_cypher, value_to_cypher, MAX_PLAN_WIRE_DEPTH,

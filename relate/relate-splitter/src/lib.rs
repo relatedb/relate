@@ -29,21 +29,6 @@ struct LexState {
     in_block_comment: bool,
 }
 
-/// A single leading UTF-8 byte-order mark (U+FEFF), stripped from script
-/// input before scanning.
-///
-/// Windows PowerShell prepends one when piping UTF-8 text to a program
-/// (`Get-Content -Raw q.cypher | relate query …`), and Windows editors
-/// write `.cypher` files with one. Every script-input path — CLI one-shot
-/// and piped stdin, the engine's script runner, the load surfaces' `--query`
-/// file/stdin, the REPL buffer — flows through this scanner, so the policy
-/// lives here, once. Exactly one is stripped, only at the very start: a
-/// BOM anywhere else (after leading whitespace, mid-script, doubled) is
-/// left in place for the parser to reject as `InvalidUnicodeCharacter`.
-fn strip_leading_bom(input: &str) -> &str {
-    input.strip_prefix('\u{feff}').unwrap_or(input)
-}
-
 /// A statement the scan terminated.
 struct Piece {
     text: String,
@@ -81,9 +66,9 @@ struct Scan {
 /// the emitted statement.
 fn scan(input: &str) -> Scan {
     // A single leading BOM is input decoration, not statement content
-    // (see [`strip_leading_bom`]); strip it before any scanning so it never
+    // (see [`relate_core::strip_leading_bom`]); strip it before any scanning so it never
     // reaches a statement's text.
-    let input = strip_leading_bom(input);
+    let input = relate_core::strip_leading_bom(input);
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut st = LexState::default();

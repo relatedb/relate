@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use relate_core::Result;
+use relate_core::{strip_leading_bom, Result};
 
 pub(crate) use parse::{
     field_terminator_char, record_value, split_csv_header, split_csv_line, RecordCursor,
@@ -152,7 +152,9 @@ impl<'a> CsvReader<'a> {
         let target = self.policy.remote_target(url, canonical)?;
         #[cfg(test)]
         self.reads.set(self.reads.get() + 1);
-        Ok(self.policy.read_remote(&target)?.into())
+        Ok(Arc::from(strip_leading_bom(
+            &self.policy.read_remote(&target)?,
+        )))
     }
 
     /// A local file under the policy's root, memoized by canonical target.
@@ -164,7 +166,7 @@ impl<'a> CsvReader<'a> {
         }
         #[cfg(test)]
         self.reads.set(self.reads.get() + 1);
-        let text: Arc<str> = self.policy.read(&target)?.into();
+        let text: Arc<str> = Arc::from(strip_leading_bom(&self.policy.read(&target)?));
         self.canonical_memo
             .borrow_mut()
             .insert(target.path, text.clone());
@@ -397,6 +399,25 @@ mod tests {
             .load("https://example.org/binary.csv")
             .unwrap_err();
         assert_eq!(error, not_utf8());
+    }
+
+    #[test]
+    fn a_local_file_loses_its_leading_bom() {
+        let dir = test_root();
+        let root = dir.path();
+        std::fs::write(root.join("bom.csv"), b"\xEF\xBB\xBFid\n1\n").unwrap();
+        let policy = CsvPolicy::new(Some(root.to_path_buf()), None).unwrap();
+        let text = CsvReader::new(&policy).load("bom.csv").unwrap();
+        assert_eq!(text.as_ref(), "id\n1\n");
+    }
+
+    #[test]
+    fn a_remote_body_loses_its_leading_bom() {
+        let policy = CsvPolicy::default().with_remote(StubRemote::serving(b"\xEF\xBB\xBFid\n1\n"));
+        let text = CsvReader::new(&policy)
+            .load("https://example.org/bom.csv")
+            .unwrap();
+        assert_eq!(text.as_ref(), "id\n1\n");
     }
 
     #[test]

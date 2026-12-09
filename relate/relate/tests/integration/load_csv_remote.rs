@@ -6,6 +6,7 @@ use relate::{CsvRemote, Database, Error, OpenOptions, RemoteFailure, Value};
 use crate::common;
 use common::fixtures::local_file_url;
 use common::load_csv::{assert_remote_not_enabled, assert_unavailable, csv, options};
+use common::values::string;
 
 /// A host fetcher with a canned answer that records the URLs it was asked for.
 #[derive(Debug)]
@@ -83,6 +84,18 @@ fn a_host_fetcher_serves_http_sources_through_a_query() {
     conn.query("LOAD CSV FROM 'https://example.org/people.csv?sig=1' AS row RETURN count(*)")
         .unwrap();
     assert_eq!(remote.urls().len(), 2);
+}
+
+#[test]
+fn a_leading_utf8_bom_in_a_remote_body_is_not_part_of_the_first_header() {
+    let remote = CannedRemote::new(Ok(b"\xEF\xBB\xBFid\n1\n2\n".to_vec()));
+    let db = Database::open_with(":memory:", remote_options(&remote)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let rows = conn
+        .query("LOAD CSV WITH HEADERS FROM 'https://example.org/bom.csv' AS r RETURN r.id AS i")
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![string("1")], vec![string("2")]]);
 }
 
 #[test]

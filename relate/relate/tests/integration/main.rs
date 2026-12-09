@@ -149,6 +149,7 @@ mod labs680_safe_mode;
 mod labs801_reltype_ids;
 mod labs832_phase_envelope;
 mod load_csv;
+mod load_csv_bom;
 mod load_csv_remote;
 mod located_position;
 mod map_literal_string_key;

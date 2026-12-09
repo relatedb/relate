@@ -4,6 +4,8 @@
 
 use std::io::{self, BufRead};
 
+use relate_core::UTF8_BOM;
+
 const CANDIDATES: [u8; 4] = *b",|\t;";
 const QUOTE: u8 = b'"';
 
@@ -35,16 +37,13 @@ impl<R: BufRead> CsvReader<R> {
     /// unquoted candidate counts) and strip a BOM.
     pub fn new(mut reader: R) -> io::Result<Self> {
         let head = reader.fill_buf()?;
-        let bom = head.starts_with(&[0xEF, 0xBB, 0xBF]);
-        let first_line = {
-            let start = if bom { 3 } else { 0 };
-            let end = head.iter().position(|b| *b == b'\n').unwrap_or(head.len());
-            head[start.min(end)..end].to_vec()
-        };
+        let (head, bom_len) = head
+            .strip_prefix(UTF8_BOM)
+            .map_or((head, 0), |rest| (rest, UTF8_BOM.len()));
+        let end = head.iter().position(|b| *b == b'\n').unwrap_or(head.len());
+        let first_line = head[..end].to_vec();
         let delimiter = sniff(&first_line);
-        if bom {
-            reader.consume(3);
-        }
+        reader.consume(bom_len);
         Ok(Self {
             reader,
             delimiter,
