@@ -22,8 +22,8 @@ use relate_ir::Expr;
 use relate_names::SmallName;
 
 use crate::csv::{
-    field_terminator_char, record_value, split_csv_header, split_csv_line, RecordCursor, FILE_KEY,
-    LINE_KEY, POSITION_KEYS,
+    field_terminator_char, record_value, reported_source, split_csv_header, split_csv_line,
+    RecordCursor, FILE_KEY, LINE_KEY, POSITION_KEYS,
 };
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
@@ -40,7 +40,8 @@ struct OpenRead {
     template: Row,
     cursor: RecordCursor<Arc<str>>,
     headers: Option<Vec<String>>,
-    /// The source as the query spelled it — the value `file()` reads.
+    /// The source as `file()` reports it: the query's spelling without a
+    /// local `file:` scheme (ADR-0861).
     source: Arc<str>,
     /// Records consumed so far, the header record included: the next
     /// record's `linenumber()` is this plus one.
@@ -154,7 +155,7 @@ impl FeedSource for LoadCsvSource<'_> {
             template: row,
             cursor,
             headers,
-            source: path,
+            source: Arc::from(reported_source(&path)),
             line,
         });
         Ok(true)
@@ -423,8 +424,8 @@ mod tests {
         assert_eq!(width, built.len());
     }
 
-    /// `file()` is the source as the query spelled it, never the resolved
-    /// host path (ADR-0081); both functions are `null` outside `LOAD CSV`
+    /// `file()` is the source as the query spelled it minus a local `file:`
+    /// scheme, never the resolved host path (ADR-0081, ADR-0861); both functions are `null` outside `LOAD CSV`
     /// and after an aggregating `WITH`; a non-aggregating `WITH` carries
     /// them (ADR-0731).
     #[test]

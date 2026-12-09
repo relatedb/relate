@@ -325,7 +325,7 @@ pub(super) const ENTRIES: &[FunctionMeta] = &[
     FunctionMeta::described(
         "file",
         FunctionCategory::Scalar,
-        "Returns the source the LOAD CSV clause is reading, as the query spelled it.",
+        "Returns the source the LOAD CSV clause is reading, as the query spelled it without a local `file:` scheme.",
         &[],
         "STRING",
     ),

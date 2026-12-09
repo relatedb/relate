@@ -445,15 +445,27 @@ fn linenumber_and_file_describe_the_row_the_clause_is_reading() {
             vec![Value::Int(3)]
         ]
     );
-    // `file()` is the spelling the query used: no host directory leaks.
+    // `file()` is the spelling the query used minus the `file:` scheme of a
+    // local URL (ADR-0861): no host directory leaks.
     let url = local_file_url(&dir.path().join("people.csv"));
+    let reported = url.strip_prefix("file:").unwrap().to_string();
     let by_url = conn
         .query_with_params(
             "LOAD CSV FROM $src AS row RETURN file() LIMIT 1",
             BTreeMap::from([("src".into(), Value::String(url.clone().into()))]),
         )
         .unwrap();
-    assert_eq!(by_url.rows, vec![vec![Value::String(url.into())]]);
+    assert_eq!(by_url.rows, vec![vec![Value::String(reported.into())]]);
+    #[cfg(not(windows))]
+    {
+        let literal = conn
+            .query("LOAD CSV FROM 'file:///people.csv' AS row RETURN file() LIMIT 1")
+            .unwrap();
+        assert_eq!(
+            literal.rows,
+            vec![vec![Value::String("///people.csv".into())]]
+        );
+    }
     // Outside `LOAD CSV` both are null.
     let outside = conn.query("RETURN linenumber(), file()").unwrap();
     assert_eq!(outside.rows, vec![vec![Value::Null, Value::Null]]);

@@ -3034,9 +3034,10 @@ the file's first record; blank records after it produce no data rows.
 clause is building. `linenumber()` is the 1-based record number in the
 source: under `WITH HEADERS` the header record is line 1 and the first data
 row is line 2, without headers the first row is line 1, and a blank record
-counts as a line. `file()` is the source exactly as the query spelled it
-(for example `people.csv` or a `file:///…` URL), never the resolved host
-path. Both are `null` outside a `LOAD CSV`. A non-aggregating `WITH` (plain, `*`, or one that drops the record variable)
+counts as a line. `file()` is the source as the query spelled it, never the resolved host
+path, with the `file:` scheme of a local URL dropped: `people.csv` reads
+`people.csv`, `file:///people.csv` reads `///people.csv` (Neo4j's answer for
+a local URL); a remote `http(s)` URL is returned as written. Both are `null` outside a `LOAD CSV`. A non-aggregating `WITH` (plain, `*`, or one that drops the record variable)
 carries them forward, so `WITH row RETURN linenumber()` answers; an aggregating
 `WITH` ends the per-record context and they are `null` afterwards. A
 nested body run per row — `CALL { … }` in every import form, and the

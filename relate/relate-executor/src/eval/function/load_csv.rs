@@ -33,7 +33,7 @@ pub(super) fn linenumber_form(
 }
 
 /// `file()`: the source the `LOAD CSV` clause read, as the query spelled
-/// it; `null` where the row carries none (see [`linenumber_form`]).
+/// it minus a local `file:` scheme (ADR-0861); `null` where the row carries none (see [`linenumber_form`]).
 pub(super) fn file_form(
     _graph: &ExecGraph<'_>,
     row: &Row,

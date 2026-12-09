@@ -62,3 +62,9 @@ host path in errors. The clause is a streaming generator
   pipeline and breaks under reordering and nested subqueries.
 - **Canonical absolute path for `file()`.** Matches Neo4j and the old
   description, but exposes the host directory layout to query authors.
+
+## Later references
+
+- **[ADR-0861](./0861-load-csv-file-drops-local-scheme.md)** revises the
+  spelling of `file()` for a local `file:` URL: the scheme is dropped
+  (`file:///people.csv` reports `///people.csv`), as Neo4j does.

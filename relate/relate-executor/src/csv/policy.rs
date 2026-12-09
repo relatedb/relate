@@ -25,6 +25,23 @@ use super::LOAD_CSV_MAX_BYTES_CEILING;
 /// surface's help and spec can cite the one constant.
 pub const DEFAULT_LOAD_CSV_MAX_BYTES: u64 = 8_388_608;
 
+/// The scheme of a local-file URL, the one prefix [`local_url_path`] and
+/// [`reported_source`] share.
+const LOCAL_URL_SCHEME: &str = "file:";
+
+/// The text after a local-file URL's `file://`, or `None` for any other
+/// spelling: the form [`CsvPolicy::classify`] validates.
+fn local_url_path(spelled: &str) -> Option<&str> {
+    spelled.strip_prefix(LOCAL_URL_SCHEME)?.strip_prefix("//")
+}
+
+/// The source `file()` reports (ADR-0861): the spelling the query used minus
+/// the local `file:` scheme, so `file:///a.csv` reads `///a.csv`. Every other
+/// spelling is returned as written; none carries a resolved host path.
+pub(crate) fn reported_source(spelled: &str) -> &str {
+    spelled.strip_prefix(LOCAL_URL_SCHEME).unwrap_or(spelled)
+}
+
 /// The range rule itself (ADR-0081): a cap is `1 <= n <= 64 MiB` — zero
 /// is never unlimited and the ceiling is never lifted. One predicate
 /// behind both of its error wordings: [`require_load_csv_max_bytes`]'s
@@ -222,7 +239,7 @@ impl CsvPolicy {
     ///   or a parent component; otherwise its one candidate is the path
     ///   joined to `root`.
     fn classify(source: &str, root: &Path) -> Result<Vec<PathBuf>> {
-        if let Some(url_path) = source.strip_prefix("file://") {
+        if let Some(url_path) = local_url_path(source) {
             // The only accepted URL form is file:///absolute/path. In
             // particular, file://localhost and file:////host are rejected.
             if !url_path.starts_with('/')
@@ -340,6 +357,22 @@ mod tests {
     use super::super::{local_file_url, test_root};
     use super::*;
     use std::fs;
+
+    #[test]
+    fn reported_source_drops_only_the_local_file_scheme() {
+        assert_eq!(reported_source("file:///people.csv"), "///people.csv");
+        assert_eq!(reported_source("file:///a/b.csv"), "///a/b.csv");
+        assert_eq!(reported_source("people.csv"), "people.csv");
+        assert_eq!(
+            reported_source("https://x.example/a.csv"),
+            "https://x.example/a.csv"
+        );
+        assert_eq!(
+            reported_source("http://x.example/a.csv"),
+            "http://x.example/a.csv"
+        );
+        assert_eq!(reported_source("FILE:///a.csv"), "FILE:///a.csv");
+    }
 
     /// `CsvPolicy::new`'s own validation: the byte-limit range and the
     /// existing-directory root rule. The Graph-side surface (defaults,

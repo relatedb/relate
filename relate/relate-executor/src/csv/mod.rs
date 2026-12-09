@@ -28,6 +28,7 @@ use relate_core::{strip_leading_bom, Result};
 pub(crate) use parse::{
     field_terminator_char, record_value, split_csv_header, split_csv_line, RecordCursor,
 };
+pub(crate) use policy::reported_source;
 pub use policy::{
     parse_load_csv_max_bytes, require_load_csv_max_bytes, CsvPolicy, DEFAULT_LOAD_CSV_MAX_BYTES,
 };
@@ -55,9 +56,9 @@ pub const LOAD_CSV_MAX_BYTES_CEILING: u64 = 67_108_864;
 /// so it is an internal key — never projected, never listed by `*`.
 pub(crate) const LINE_KEY: &str = "__load_csv_line";
 
-/// The hidden row column carrying the source the clause read, spelled as
-/// the query spelled it (never the resolved host path, ADR-0081).
-/// `file()` reads it back.
+/// The hidden row column carrying the source the clause read, as the query
+/// spelled it minus a local `file:` scheme (never the resolved host path,
+/// ADR-0081, ADR-0861). `file()` reads it back.
 pub(crate) const FILE_KEY: &str = "__load_csv_file";
 
 /// The hidden position columns, the one spelling of the set: the stamp
