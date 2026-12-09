@@ -340,3 +340,40 @@ fn combine_requires_two_sources() {
         "{error}"
     );
 }
+
+/// REL8-3176: a `COMBINE` search validates its row-invariant vector sources
+/// even when the upstream driving table is empty, raising the same
+/// `VectorIndexDimensionalityMismatch` as non-empty input while valid
+/// dimensions return `c = 0`.
+#[test]
+fn combine_validates_vector_dimensions_on_empty_input() {
+    let mut c = film_store();
+    let query = |prefix: &str, vector: &str| {
+        format!(
+            "{prefix}MATCH (node) \
+             SEARCH node IN ( \
+               COMBINE ( \
+                 FULLTEXT INDEX filmSynopsisFulltext \
+                   FOR 'lunar freighter' LIMIT 5, \
+                 VECTOR INDEX filmSynopsisEmbeddings \
+                   FOR {vector} LIMIT 5 \
+               ) USING WRRF \
+             ) SCORE AS score \
+             RETURN count(*) AS c"
+        )
+    };
+    let control = common::rows::err_text(c.query(&query("", "[0.85, 0.50]")));
+    assert!(
+        control.contains("VectorIndexDimensionalityMismatch"),
+        "control must report VectorIndexDimensionalityMismatch: {control}"
+    );
+
+    let empty_err =
+        common::rows::err_text(c.query(&query("WITH 1 AS x WHERE false ", "[0.85, 0.50]")));
+    assert_eq!(empty_err, control);
+
+    let ok = c
+        .query(&query("WITH 1 AS x WHERE false ", "[0.85, 0.50, 0.15]"))
+        .unwrap();
+    assert_eq!(ok.rows, vec![vec![Value::Int(0)]]);
+}

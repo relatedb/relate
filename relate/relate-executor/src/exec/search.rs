@@ -20,7 +20,7 @@ use relate_model::EntityKind;
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::{eval, filter_rows_where_clause};
+use crate::eval::{eval, eval_row_invariant, filter_rows_where_clause};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -373,6 +373,33 @@ fn path_pattern_binding_kind(patterns: &[PathPattern], name: &str) -> Option<Ent
     })
 }
 
+/// The eager half of vector-search validation (REL8-3176): a row-invariant
+/// `FOR` expression evaluates to the same query vector for every input row, so
+/// its operand shape, index lookup, configured dimensionality, and metric
+/// domain are validated once before the driving-row loop. An empty upstream
+/// input (e.g. `WITH 1 AS x WHERE false`), a `LIMIT 0` window, or a pre-bound
+/// `null` row therefore raises the same `VectorIndexDimensionalityMismatch`
+/// (and operand/metric/index) rejection as a non-empty input, while
+/// row-dependent or row-unstable `FOR` expressions (`eval_row_invariant`
+/// returning `Ok(None)`) and `null` query vectors (`vector_operand` returning
+/// `Ok(None)`) stay untouched. Entity-kind mismatches remain with the candidate
+/// fetch so `LIMIT 0` keeps its pre-fetch answer (REL8-2128).
+fn validate_row_invariant_vector_specs(ctx: ExecCtx<'_>, spec: &SearchSpec) -> Result<()> {
+    for index in spec.indexes() {
+        if index.kind != SearchKind::Vector {
+            continue;
+        }
+        let Some(query) = eval_row_invariant(&index.for_expr, ctx.graph, ctx.params)? else {
+            continue;
+        };
+        let Some(query) = vector_operand(&query)? else {
+            continue;
+        };
+        vector::resolve_vector_index(ctx.graph, &index.index_name, &query)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn search_match_clause(
     ctx: ExecCtx<'_>,
     rows: Vec<Row>,
@@ -380,6 +407,7 @@ pub(crate) fn search_match_clause(
     search: &SearchClause,
     fold: Option<&dyn RowFold>,
 ) -> Result<Vec<Row>> {
+    validate_row_invariant_vector_specs(ctx, &search.spec)?;
     let MatchClauseInputs {
         optional,
         match_mode,
@@ -463,264 +491,4 @@ pub(crate) fn search_match_clause(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::exec::test_support::{
-        exec_autocommit, exec_cypher, named_node, profiled, try_exec_cypher,
-    };
-    use crate::graph::Graph;
-    use crate::metrics::KernelRung;
-    use relate_core::CapacityKind;
-    use relate_ir::{Direction, NodePattern, PatternElement, RelPattern};
-
-    fn rel(variable: &str) -> RelPattern {
-        RelPattern {
-            variable: Some(variable.into()),
-            types: Vec::new(),
-            type_expr: None,
-            direction: Direction::Outgoing,
-            properties: None,
-            prop_keys: Vec::new(),
-            var_length: false,
-            min_hops: 0,
-            max_hops: None,
-            where_clause: None,
-            quantified: false,
-            legacy_type_separator: false,
-        }
-    }
-
-    fn pattern(nodes: Vec<NodePattern>, rels: Vec<RelPattern>) -> PathPattern {
-        PathPattern {
-            variable: None,
-            subpath_variable: None,
-            length_variable: None,
-            elements: Vec::new(),
-            nodes,
-            rels,
-            where_clause: None,
-            mode: None,
-            selector: None,
-            is_shortest_path_function: false,
-        }
-    }
-
-    /// The binding kind comes from the canonical pattern walk, so both the
-    /// compact view and the elements sequence resolve the same name, and a
-    /// name no node/relationship binds (a path name) is `None`.
-    #[test]
-    fn binding_kind_reads_the_canonical_pattern_walk() {
-        let compact = pattern(vec![named_node("n")], vec![rel("r")]);
-        assert_eq!(
-            path_pattern_binding_kind(std::slice::from_ref(&compact), "n"),
-            Some(EntityKind::Node)
-        );
-        assert_eq!(
-            path_pattern_binding_kind(std::slice::from_ref(&compact), "r"),
-            Some(EntityKind::Relationship)
-        );
-        assert_eq!(
-            path_pattern_binding_kind(std::slice::from_ref(&compact), "p"),
-            None
-        );
-        let elements = PathPattern {
-            elements: vec![
-                PatternElement::Node(named_node("n")),
-                PatternElement::Relationship(rel("r")),
-            ],
-            ..pattern(Vec::new(), Vec::new())
-        };
-        assert_eq!(
-            path_pattern_binding_kind(&[elements], "r"),
-            Some(EntityKind::Relationship)
-        );
-    }
-
-    /// F-2-5: an unbound binding name and a kind mismatch are distinct
-    /// rejections, not one folded message.
-    #[test]
-    fn check_binding_kind_separates_mismatch_from_unbound() {
-        assert!(check_binding_kind(Some(EntityKind::Node), EntityKind::Node).is_ok());
-        let mismatch =
-            check_binding_kind(Some(EntityKind::Relationship), EntityKind::Node).unwrap_err();
-        assert!(
-            mismatch.to_string().contains("does not match index"),
-            "{mismatch}"
-        );
-        let unbound = check_binding_kind(None, EntityKind::Node).unwrap_err();
-        assert!(
-            unbound
-                .to_string()
-                .contains("must be bound as a node or relationship"),
-            "{unbound}"
-        );
-    }
-
-    /// F-2-4: one score-attachment policy, including the OPTIONAL null row
-    /// and the unnamed-score case.
-    #[test]
-    fn attach_score_writes_only_a_named_score_column() {
-        let mut unnamed = Row::new();
-        attach_score(&mut unnamed, None, Value::Float(1.0));
-        assert!(unnamed.get("score").is_none());
-
-        let mut scored = Row::new();
-        attach_score(
-            &mut scored,
-            Some(&SmallName::from_name("score")),
-            Value::Float(1.0),
-        );
-        assert_eq!(scored.get("score"), Some(&Value::Float(1.0)));
-
-        let mut nulled = Row::new();
-        attach_score(
-            &mut nulled,
-            Some(&SmallName::from_name("score")),
-            Value::Null,
-        );
-        assert_eq!(nulled.get("score"), Some(&Value::Null));
-    }
-
-    /// Eight `Person`s with two-dimension embeddings indexed by `vidx`: a
-    /// four-entry SEARCH window has four candidates for every driving row.
-    /// The index is NONE-quantized so the binary companion (on by default,
-    /// ADR-0424) stays off: these tests pin the exact scan's reads, not the
-    /// prune path.
-    fn vector_index_graph() -> Graph {
-        let g = Graph::default();
-        exec_autocommit(
-            &g,
-            "CREATE VECTOR INDEX vidx FOR (p:Person) ON p.embed \
-             OPTIONS {indexConfig: {`vector.quantization.type`: 'NONE'}}",
-        )
-        .unwrap();
-        g.begin_write().unwrap();
-        for i in 0..8 {
-            g.create_node(
-                vec!["Person".into()],
-                BTreeMap::from([
-                    ("name".into(), Value::String(format!("p{i}").into())),
-                    (
-                        "embed".into(),
-                        Value::List(vec![Value::Float(1.0), Value::Float(i as f64)].into()),
-                    ),
-                ]),
-            )
-            .unwrap();
-        }
-        g.commit_write();
-        g
-    }
-
-    /// The driving-table statement: `driving` rows each SEARCHing a
-    /// four-entry window, with `tail` as the consumer.
-    fn search_over_driving(driving: usize, tail: &str) -> String {
-        format!(
-            "UNWIND range(1, {driving}) AS i \
-             MATCH (p:Person) \
-             SEARCH p IN (VECTOR INDEX vidx FOR [1.0, 0.0] LIMIT 4) {tail}"
-        )
-    }
-
-    /// ADR-0555/ADR-0660: a SEARCH MATCH feeding a folding consumer emits
-    /// each matched row as its walk produces it, so the clause holds nothing
-    /// that grows with the driving row count — 120,000 matched rows pass
-    /// under a 4 MiB expression cap. The same clause holding its output for a
-    /// plain `RETURN` is refused at the cap.
-    #[test]
-    fn a_search_match_feeding_a_fold_holds_no_rows() {
-        const DRIVING: usize = 30_000;
-        const CAP: u64 = 4 * 1024 * 1024;
-        let mut g = vector_index_graph();
-        g.configure_expression_memory_limit(Some(CAP));
-        let rows = exec_cypher(&g, &search_over_driving(DRIVING, "RETURN count(*) AS c")).rows;
-        assert_eq!(rows[0][0], Value::Int(4 * DRIVING as i64));
-        let error = try_exec_cypher(&g, &search_over_driving(DRIVING, "RETURN p.name AS name"))
-            .err()
-            .expect("the materializing form must be refused at the cap");
-        assert!(
-            matches!(
-                error,
-                Error::Capacity {
-                    kind: CapacityKind::Expression,
-                    ..
-                }
-            ),
-            "{error}"
-        );
-    }
-
-    /// PROFILE keeps reporting the SEARCH clause's own facts when its rows
-    /// stream: the walker rung that served it, the store reads its
-    /// per-candidate walks made, and the rows it emitted into the fold (a
-    /// streamed clause holds nothing).
-    #[test]
-    fn a_streamed_search_match_reports_the_walker_and_its_reads() {
-        let g = vector_index_graph();
-        let records = profiled(&g, &search_over_driving(3, "RETURN count(*) AS c"));
-        let record = records
-            .iter()
-            .find(|record| record.kernel.is_some())
-            .expect("the SEARCH MATCH records its rung");
-        assert_eq!(record.kernel, Some(KernelRung::Walker));
-        // Three driving rows × the four-entry window: one node-store read
-        // per candidate the walk examined, and one row emitted per candidate.
-        assert_eq!(record.reads.node_reads, 12, "{:?}", record.reads);
-        assert_eq!(record.rows, 12, "the rows the clause emitted into the fold");
-        assert_eq!(record.memory_bytes, 0, "a streamed clause holds nothing");
-    }
-
-    /// A pre-bound row's window of one is decided before any fetch: a
-    /// LIMIT-0 window keeps nothing, so the clause answers empty without
-    /// reaching the index — the entity-kind rejection a fetch would raise
-    /// (a relationship binding against a node index) is not reached.
-    /// Deliberate, ticket-prescribed (REL8-2128); the control shows the
-    /// same statement with LIMIT 1 does reach the index and is rejected.
-    #[test]
-    fn a_pre_bound_limit_zero_window_answers_before_the_index_is_read() {
-        let g = vector_index_graph();
-        exec_autocommit(&g, "CREATE (:Person)-[:KNOWS]->(:Person)").unwrap();
-        let search = |limit: u32| {
-            format!(
-                "MATCH ()-[r:KNOWS]->() WITH r MATCH ()-[r]->() \
-                 SEARCH r IN (VECTOR INDEX vidx FOR [1.0, 0.0] LIMIT {limit}) \
-                 RETURN count(*) AS c"
-            )
-        };
-        let rejected = try_exec_cypher(&g, &search(1))
-            .err()
-            .expect("a LIMIT-1 window reads the index and rejects the kind mismatch");
-        assert!(
-            rejected.to_string().contains("does not match index"),
-            "{rejected}"
-        );
-        let rows = exec_cypher(&g, &search(0)).rows;
-        assert_eq!(rows[0][0], Value::Int(0));
-    }
-
-    /// The direct twin of the pre-bound LIMIT-0 test: a LIMIT-0 window
-    /// ends in the growth loop before any fetch, so the entity-kind
-    /// rejection a fetch would raise is not reached; LIMIT 1 is the
-    /// control that reaches the index and is rejected.
-    #[test]
-    fn a_direct_limit_zero_window_answers_before_the_index_is_read() {
-        let g = vector_index_graph();
-        exec_autocommit(&g, "CREATE (:Person)-[:KNOWS]->(:Person)").unwrap();
-        let search = |limit: u32| {
-            format!(
-                "MATCH ()-[r:KNOWS]->() \
-                 SEARCH r IN (VECTOR INDEX vidx FOR [1.0, 0.0] LIMIT {limit}) \
-                 RETURN count(*) AS c"
-            )
-        };
-        let rejected = try_exec_cypher(&g, &search(1))
-            .err()
-            .expect("a LIMIT-1 window reads the index and rejects the kind mismatch");
-        assert!(
-            rejected.to_string().contains("does not match index"),
-            "{rejected}"
-        );
-        let rows = exec_cypher(&g, &search(0)).rows;
-        assert_eq!(rows[0][0], Value::Int(0));
-    }
-}
+mod tests;

@@ -60,6 +60,16 @@ pub(crate) fn named_node(name: &str) -> NodePattern {
     }
 }
 
+/// A named outgoing one-hop relationship — the relationship twin of
+/// [`named_node`].
+pub(crate) fn named_rel(name: &str) -> RelPattern {
+    RelPattern {
+        variable: Some(name.into()),
+        direction: Direction::Outgoing,
+        ..one_hop_rel(&[])
+    }
+}
+
 /// A plain one-hop undirected rel over a static type list.
 pub(crate) fn one_hop_rel(types: &[&str]) -> RelPattern {
     RelPattern {
@@ -113,16 +123,18 @@ pub(crate) fn quantified(
 /// compilers read the lossless `elements`).
 pub(crate) fn path_pattern(elements: Vec<PatternElement>) -> PathPattern {
     PathPattern {
-        variable: None,
-        subpath_variable: None,
-        length_variable: None,
         elements,
-        nodes: Vec::new(),
-        rels: Vec::new(),
-        where_clause: None,
-        mode: None,
-        selector: None,
-        is_shortest_path_function: false,
+        ..Default::default()
+    }
+}
+
+/// A compact path pattern populated by `nodes` and `rels` with the
+/// lossless `elements` sequence cleared.
+pub(crate) fn compact_path_pattern(nodes: Vec<NodePattern>, rels: Vec<RelPattern>) -> PathPattern {
+    PathPattern {
+        nodes,
+        rels,
+        ..Default::default()
     }
 }
 

@@ -64,18 +64,17 @@ pub(super) fn observe_subquery_scopes(ctx: &mut ShapeCtx<'_>, parts: &[&[Clause]
     let subquery_scan = meter.charge_pairs(subqueries, declared.len());
     // The one visit both checks share: the SEARCH shadow test always, the
     // `CALL { … }` body test only while the subquery scan is affordable.
-    let mut visit = |clause: &Clause, scope: &Scope, own: &BTreeSet<String>| {
-        observe_search_shadow(notifications, clause, scope, own);
-        if let Clause::CallSubquery {
+    let mut visit = |clause: &Clause, scope: &Scope, own: &BTreeSet<String>| match clause {
+        Clause::Match {
+            search: Some(search),
+            ..
+        } => observe_search_shadow(notifications, &search.spec, scope, own),
+        Clause::CallSubquery {
             query,
             scope: call_scope,
             ..
-        } = clause
-        {
-            if subquery_scan {
-                observe_call_body(notifications, query, call_scope, scope);
-            }
-        }
+        } if subquery_scan => observe_call_body(notifications, query, call_scope, scope),
+        _ => {}
     };
     // A UNION arm and a `NEXT` stage are independent statements: each is its
     // own clause list, so neither sees the other's names.
@@ -119,25 +118,20 @@ fn walk_scope_frame(
 /// clause's own pattern variables, which its index specification sees).
 fn observe_search_shadow(
     notifications: &mut Vec<Notification>,
-    clause: &Clause,
+    spec: &SearchSpec,
     scope: &Scope,
     own: &BTreeSet<String>,
 ) {
-    if let Clause::Match {
-        search: Some(search),
-        ..
-    } = clause
-    {
-        for name in search_index_names(&search.spec) {
-            if scope.contains(name) || own.contains(name) {
-                notifications.push(Notification::new(
-                    NotificationKind::SearchIdentifierShadowingVariable,
-                    format!(
-                        "The identifier `{name}` in the index specification clause has \
-                         the same name as a variable in scope."
-                    ),
-                ));
-            }
+    for index in spec.indexes() {
+        let name = index.index_name.as_str();
+        if scope.contains(name) || own.contains(name) {
+            notifications.push(Notification::new(
+                NotificationKind::SearchIdentifierShadowingVariable,
+                format!(
+                    "The identifier `{name}` in the index specification clause has \
+                     the same name as a variable in scope."
+                ),
+            ));
         }
     }
 }
@@ -317,18 +311,6 @@ pub(super) fn call_imports(
             .parts
             .iter()
             .map(|part| part.leading_imports(outer))
-            .collect(),
-    }
-}
-
-/// The index names a `SEARCH` source specification names.
-fn search_index_names(spec: &SearchSpec) -> Vec<&str> {
-    match spec {
-        SearchSpec::Index(index) => vec![index.index_name.as_str()],
-        SearchSpec::Combine(combine) => combine
-            .sources
-            .iter()
-            .flat_map(|source| search_index_names(&source.spec))
             .collect(),
     }
 }
