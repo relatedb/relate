@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, refused_literal};
+use common::fixtures::connection;
+use common::rows::refused_literal;
 
 /// Both non-aggregating slots of the pattern form are rejected at compile
 /// time with the family's class, exactly as the list and map forms are.

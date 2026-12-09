@@ -10,8 +10,8 @@ use crate::common;
 use relate::Value;
 
 fn star(query: &str) -> (Vec<String>, Vec<Vec<Value>>) {
-    let mut c = common::connection();
-    let r = common::run(&mut c, query);
+    let mut c = common::fixtures::connection();
+    let r = common::rows::run(&mut c, query);
     (
         r.header.columns.iter().map(|c| c.to_string()).collect(),
         r.rows,
@@ -66,9 +66,9 @@ fn call_subquery_imports_the_alias_under_star_scope() {
 
 #[test]
 fn pattern_variable_with_the_prefix_is_visible() {
-    let mut c = common::connection();
-    common::run(&mut c, "CREATE (:T {v: 1})");
-    let r = common::run(&mut c, "MATCH (`__n`:T) RETURN *");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "CREATE (:T {v: 1})");
+    let r = common::rows::run(&mut c, "MATCH (`__n`:T) RETURN *");
     assert_eq!(
         r.header
             .columns
@@ -82,14 +82,14 @@ fn pattern_variable_with_the_prefix_is_visible() {
 
 #[test]
 fn match_predicates_read_the_alias() {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND [1,2,3] AS v CREATE (:T {v: v})");
-    let r = common::run(
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND [1,2,3] AS v CREATE (:T {v: v})");
+    let r = common::rows::run(
         &mut c,
         "UNWIND [2,3] AS i WITH i AS `__x` MATCH (n:T) WHERE n.v = `__x` RETURN n.v ORDER BY n.v",
     );
     assert_eq!(r.rows, vec![vec![Value::Int(2)], vec![Value::Int(3)]]);
-    let r = common::run(
+    let r = common::rows::run(
         &mut c,
         "UNWIND [2,3] AS i WITH i AS `__x` MATCH (n:T)-[r*0..1]-(m:T) WHERE n.v = `__x` RETURN count(*) AS c",
     );
@@ -143,8 +143,8 @@ fn nested_body_spelling_does_not_flip_outer_internality() {
 /// the `__a` namespace.
 #[test]
 fn anonymous_element_does_not_overwrite_a_user_binding() {
-    let mut c = common::connection();
-    let r = common::run(
+    let mut c = common::fixtures::connection();
+    let r = common::rows::run(
         &mut c,
         "UNWIND [1,2] AS v WITH v AS `__a1` CREATE (:T) RETURN *",
     );
@@ -158,10 +158,10 @@ fn anonymous_element_does_not_overwrite_a_user_binding() {
 /// neither clobbered by the walk nor read back as the seat's stub value.
 #[test]
 fn pattern_seats_do_not_clobber_user_bindings_of_the_same_spelling() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE (:A)-[:R]->(:B)").unwrap();
     for seat in ["__node0", "__trail0"] {
-        let r = common::run(
+        let r = common::rows::run(
             &mut c,
             &format!("WITH 1 AS `{seat}` MATCH p = ()-[]->() RETURN *"),
         );
@@ -183,11 +183,11 @@ fn pattern_seats_do_not_clobber_user_bindings_of_the_same_spelling() {
 /// a synthetic column.
 #[test]
 fn a_search_score_column_spelled_with_the_prefix_survives_star() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE VECTOR INDEX filmVectors FOR (f:Film) ON f.embedding")
         .unwrap();
     c.query("CREATE (:Film {embedding: [1.0, 0.0]})").unwrap();
-    let r = common::run(
+    let r = common::rows::run(
         &mut c,
         "MATCH (f:Film) SEARCH f IN (VECTOR INDEX filmVectors FOR [1.0, 0.0] LIMIT 1) \
          SCORE AS `__score` RETURN *",

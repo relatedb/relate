@@ -8,7 +8,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, scalar, unique_constrained, uniqueness};
+use common::fixtures::{connection, unique_constrained};
+use common::rows::{err_text, scalar};
+use common::values::uniqueness;
 
 const COUNT_P: &str = "MATCH (n:P) RETURN count(n) AS c";
 

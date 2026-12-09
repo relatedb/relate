@@ -1,6 +1,7 @@
 //! The graph-type display-variant suites' shared fixtures.
 
-use super::{gated_connection, scalar_one};
+use super::fixtures::gated_connection;
+use super::rows::scalar_one;
 
 use relate::{OpenOptions, PreviewFeature};
 
@@ -17,10 +18,10 @@ const SHOW_VARIANTS_FEATURES: &[PreviewFeature] = &[
     PreviewFeature::GraphTypeShowVariants,
 ];
 
-/// The suites' fixtures as the typed open option ([`super::preview_options`]
+/// The suites' fixtures as the typed open option ([`super::fixtures::preview_options`]
 /// over the list above) — the spelling a directory-store open carries.
 pub fn show_variants_options() -> OpenOptions {
-    super::preview_options(SHOW_VARIANTS_FEATURES)
+    super::fixtures::preview_options(SHOW_VARIANTS_FEATURES)
 }
 
 /// The graph-type display-variant suites' shared gated connection.

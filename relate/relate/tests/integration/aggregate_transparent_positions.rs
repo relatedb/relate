@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, scalar_one};
+use common::fixtures::connection;
+use common::rows::scalar_one;
 
 fn scalar(query: &str) -> Value {
     scalar_one(&mut connection(), query)

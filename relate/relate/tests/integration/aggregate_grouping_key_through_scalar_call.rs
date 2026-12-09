@@ -14,7 +14,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 /// Decode a (coverage, key) row set into native pairs sorted by coverage:
 /// the control queries assert exact row sets, and the engine's row order

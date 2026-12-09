@@ -14,10 +14,9 @@
 
 use crate::common;
 
-use common::{
-    connection, duration_value, first_column, params, refused, refused_literal, run,
-    run_with_params, scalar_one,
-};
+use common::fixtures::connection;
+use common::rows::{first_column, refused, refused_literal, run, run_with_params, scalar_one};
+use common::values::{duration_value, params};
 use relate::Value;
 
 /// The pinned expectation, hand-spelled once (a pin must not compose its

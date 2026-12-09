@@ -11,12 +11,12 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use relate::Connection;
 
 /// The query's rows as sorted canonical strings.
 fn rows(conn: &mut Connection, q: &str) -> Vec<String> {
-    let mut out: Vec<String> = common::rows(conn, q)
+    let mut out: Vec<String> = common::rows::rows(conn, q)
         .iter()
         .map(|row| format!("{row:?}"))
         .collect();

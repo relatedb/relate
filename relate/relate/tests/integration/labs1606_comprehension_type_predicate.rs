@@ -4,7 +4,9 @@
 
 use crate::common;
 
-use common::{connection, run, scalar_one, strings};
+use common::fixtures::connection;
+use common::rows::{run, scalar_one};
+use common::values::strings;
 
 /// The compat scenario [9] contract (live-verified against Neo4j
 /// Enterprise 2026.10.1): filtering a node's keys by their value's type

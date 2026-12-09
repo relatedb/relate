@@ -8,7 +8,7 @@
 //! derived-type model, which import nothing from it; the positions
 //! (`static_types`, `static_calls`) read it.
 
-use relate_core::{builtin_returns_list, PreviewFeatures, StaticArgKind};
+use relate_core::{builtin_returns_list, LiteralValueKind, PreviewFeatures};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, ExprKind, FunctionCallExpr};
 
@@ -19,7 +19,7 @@ use super::aggregation::{aggregate_arity_rejection, AggregateOperands};
 use super::functions::contains_closed_gated_call;
 use super::static_literal::{at_node, is_literal_spelling, list_construction};
 use super::static_result::{
-    arithmetic_operand_mismatch, derived_type_in, judges_arity, DerivedType, TypeEnv,
+    derived_type_in, judges_arity, operand::arithmetic_operand_mismatch, DerivedType, TypeEnv,
 };
 
 /// The operand-slot rejection one position reads: the classifier
@@ -244,11 +244,20 @@ pub(super) fn boolean_operand_check_in(
     // carries one (`WITH [1, 2] AS xs … WHERE xs`, a var-length
     // relationship variable passed through a projection), a subscript
     // reading one (`[[1]][0]`, `[1][0..1]`), an element-decided call
-    // (`head([[1]])`) — answers the coercion sentence (live 2026.10.1,
-    // ADR-0789); a literal spelling keeps the literal rule's pinned
-    // sentence.
+    // (`head([[1]])`), the alias-carried `collect` listing over a
+    // property read — answers the coercion sentence (live 2026.10.1,
+    // ADR-0789; live 2026.10.2, ADR-0803: `WITH collect(n.x) AS c
+    // WHERE c` answers it too); a literal spelling keeps the literal
+    // rule's pinned sentence.
     match derived_type_in(operand, env) {
-        Some(DerivedType::Kind(StaticArgKind::List(_))) if !is_literal_spelling(operand) => {
+        // The derived type's own literal kind decides list-ness — the
+        // one place that does (`DerivedType::literal_kind`, a
+        // `Kind(List(..))` and the collect candidates listing alike),
+        // never a re-enumeration of the list-shaped variants here.
+        Some(ty)
+            if ty.literal_kind() == Some(LiteralValueKind::List)
+                && !is_literal_spelling(operand) =>
+        {
             BooleanOperandCheck::ListCoercion
         }
         Some(ty) if !ty.may_be_boolean() => BooleanOperandCheck::NonBoolean(ty),
@@ -301,7 +310,7 @@ fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relate_core::PreviewFeature;
+    use relate_core::{PreviewFeature, StaticArgKind};
     use relate_names::SmallName;
 
     use crate::ast::tree::tests::return_expr_of;

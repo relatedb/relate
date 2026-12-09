@@ -109,6 +109,24 @@ pub(crate) fn static_arg_value(expr: &Expr) -> Option<Value> {
     }
 }
 
+/// The scalar-literal value an expression spells — [`static_arg_value`]
+/// over the scalar shapes only: a plain literal, a folded eager value,
+/// and every scalar shape `static_arg_value` later grows; never a list
+/// or map literal, a sign, or a parameter — those are the callers' own
+/// arms (the hit-veto folds read a list's items through the pin model
+/// and a parameter through the value-decision ladder's rung). The one
+/// statement of the scalar-literal shape set, so the two folds reading
+/// it cannot drift apart or miss a shape.
+pub(crate) fn scalar_value(expr: &Expr) -> Option<Value> {
+    if matches!(
+        expr,
+        Expr::List(_) | Expr::Map(_) | Expr::Unary { .. } | Expr::Parameter(_)
+    ) {
+        return None;
+    }
+    static_arg_value(expr)
+}
+
 /// The literal an expression spells, bucketed by the kind each caller tests
 /// for. A collection literal is `List`/`Map` even when an element is dynamic:
 /// the kind a site tests for is the collection. A sign is transparent

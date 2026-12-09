@@ -18,7 +18,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, first_column_bools, run};
+use common::fixtures::connection;
+use common::rows::{err_text, first_column_bools, run};
 
 /// The finding's graph: two Person nodes, one of them a Movie too, so a
 /// `n1:(Movie)` predicate also has a true verdict to write (an
@@ -41,7 +42,7 @@ fn the_repro_queries_answer_nothing_on_the_empty_graph() {
         let mut conn = connection();
         assert!(run(&mut conn, repro).rows.is_empty(), "{repro}");
         assert_eq!(
-            common::count(&mut conn, "MATCH (n) RETURN count(*) AS c"),
+            common::rows::count(&mut conn, "MATCH (n) RETURN count(*) AS c"),
             0,
             "{repro}"
         );
@@ -124,7 +125,7 @@ fn the_paren_group_fact_stays_clause_local() {
     want.rows.append(&mut person.rows);
     assert_eq!(created.rows, want.rows);
     assert_eq!(
-        common::count(&mut conn, "MATCH (m:Person) RETURN count(*) AS c"),
+        common::rows::count(&mut conn, "MATCH (m:Person) RETURN count(*) AS c"),
         1
     );
 
@@ -134,7 +135,7 @@ fn the_paren_group_fact_stays_clause_local() {
     let mut conn = connection();
     run(&mut conn, "CREATE (m:Movie)");
     assert_eq!(
-        common::scalar(
+        common::rows::scalar(
             &mut conn,
             "INSERT (c:Out5 {a: EXISTS { MATCH (x:(Movie&Movie)) RETURN true }}) RETURN c.a AS a"
         ),

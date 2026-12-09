@@ -13,8 +13,8 @@ mod common;
 
 use relate::Value;
 
+use common::rows::{rows, run, scalar_one};
 use common::show_variants::show_spec;
-use common::{rows, run, scalar_one};
 
 /// The engine's own, unprinted specification: byte-identity checks.
 fn raw_spec(c: &mut relate::Connection, variant: &str) -> Value {

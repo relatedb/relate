@@ -11,7 +11,7 @@ use crate::common;
 
 use relate::Value;
 
-use common::connection;
+use common::fixtures::connection;
 use common::plan::plan;
 
 /// The hops of a whole plan tree — [`common::plan::tree_metric`] over the
@@ -40,7 +40,7 @@ fn tree_walks(node: &relate::PlanNode) -> u64 {
 /// operator's node ([`common::plan::find_node`], ADR-0359's shared lookup), read
 /// its `metrics.rows`.
 fn clause_rows(conn: &mut relate::Connection, query: &str, operator: &str) -> u64 {
-    let result = common::run(conn, query);
+    let result = common::rows::run(conn, query);
     let tree = plan(&result);
     let node = common::plan::find_node(tree, operator)
         .unwrap_or_else(|| panic!("the {operator} clause node"));
@@ -554,11 +554,11 @@ fn profile_marks_the_batch_scan_filter_chain() {
     assert!(!root.batched, "the projection never batches: {root:?}");
     // The wire emits the fact with the metric set, only when true.
     assert_eq!(
-        common::wire_arg(scan, plan_keys::BATCHED),
+        common::plan::wire_arg(scan, plan_keys::BATCHED),
         Some(Value::Bool(true))
     );
     assert!(
-        common::wire_arg(tree, plan_keys::BATCHED).is_none(),
+        common::plan::wire_arg(tree, plan_keys::BATCHED).is_none(),
         "a declined operator emits no {} key",
         plan_keys::BATCHED
     );
@@ -598,11 +598,11 @@ fn profile_counts_the_batch_filters_zone_skips() {
     assert_eq!(root.zone_skips, 0, "the projection never skips: {root:?}");
     // The wire emits the count with the metric set, only when nonzero.
     assert_eq!(
-        common::wire_arg(scan, plan_keys::ZONE_SKIPS),
+        common::plan::wire_arg(scan, plan_keys::ZONE_SKIPS),
         Some(Value::Int(2))
     );
     assert!(
-        common::wire_arg(tree, plan_keys::ZONE_SKIPS).is_none(),
+        common::plan::wire_arg(tree, plan_keys::ZONE_SKIPS).is_none(),
         "an operator that skipped nothing emits no {} key",
         plan_keys::ZONE_SKIPS
     );
@@ -777,11 +777,13 @@ fn profile_reports_expand_into_probes_and_reversed() {
         .unwrap();
     let tree = plan(&result);
     let target = common::plan::find_node(tree, "Expand").expect("the expand operator");
-    let Some(Value::Int(probes)) = common::wire_arg(target, plan_keys::EXPAND_INTO_PROBES) else {
+    let Some(Value::Int(probes)) = common::plan::wire_arg(target, plan_keys::EXPAND_INTO_PROBES)
+    else {
         panic!("ExpandIntoProbes is integer");
     };
     assert!(probes > 0);
-    let Some(Value::Int(reversed)) = common::wire_arg(target, plan_keys::EXPAND_INTO_REVERSED)
+    let Some(Value::Int(reversed)) =
+        common::plan::wire_arg(target, plan_keys::EXPAND_INTO_REVERSED)
     else {
         panic!("ExpandIntoReversed is integer");
     };
@@ -809,15 +811,18 @@ fn profile_reports_hash_join_build_probe_and_semi_mask_rejected() {
         .unwrap();
     let tree = plan(&result);
     let target = common::plan::find_node(tree, "Expand").expect("the expand operator");
-    let Some(Value::Int(build)) = common::wire_arg(target, plan_keys::HASH_JOIN_BUILD_ROWS) else {
+    let Some(Value::Int(build)) = common::plan::wire_arg(target, plan_keys::HASH_JOIN_BUILD_ROWS)
+    else {
         panic!("HashJoinBuildRows is integer");
     };
     assert!(build >= 200);
-    let Some(Value::Int(probe)) = common::wire_arg(target, plan_keys::HASH_JOIN_PROBE_ROWS) else {
+    let Some(Value::Int(probe)) = common::plan::wire_arg(target, plan_keys::HASH_JOIN_PROBE_ROWS)
+    else {
         panic!("HashJoinProbeRows is integer");
     };
     assert!(probe > 0);
-    let Some(Value::Int(rejected)) = common::wire_arg(target, plan_keys::SEMI_MASK_REJECTED) else {
+    let Some(Value::Int(rejected)) = common::plan::wire_arg(target, plan_keys::SEMI_MASK_REJECTED)
+    else {
         panic!("SemiMaskRejected is integer");
     };
     assert!(rejected > 0);

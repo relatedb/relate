@@ -15,7 +15,8 @@
 
 use crate::common;
 
-use common::{connection, run};
+use common::fixtures::connection;
+use common::rows::run;
 use relate::{Connection, PlanCacheOutcome, Value};
 
 /// The three `:User` rows every point-read arm plans against.

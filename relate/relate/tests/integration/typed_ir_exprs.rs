@@ -8,7 +8,7 @@ use crate::common;
 
 use relate::Value;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn non_static_concurrency_cannot_hide_behind_a_list_comprehension() {
@@ -111,7 +111,7 @@ fn map_projection_is_typed_and_checks_its_variables() {
         .unwrap();
     assert_eq!(
         result.rows,
-        vec![vec![common::map(&[
+        vec![vec![common::values::map(&[
             ("name", Value::String("Alice".into())),
             ("years", Value::Int(33)),
         ])]]

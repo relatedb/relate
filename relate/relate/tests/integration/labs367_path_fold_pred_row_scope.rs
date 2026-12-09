@@ -6,7 +6,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, run, string};
+use common::fixtures::connection;
+use common::rows::run;
+use common::values::string;
 
 /// LABS-367: the path fold's predicate cache is row-scoped. A path
 /// predicate's other operand may reference an outer row variable

@@ -17,7 +17,8 @@ use crate::common;
 
 use relate::{Connection, Value};
 
-use common::{connection, err_text, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one};
 
 /// The one rejection pin every mixed-nullability test asserts through:
 /// the query fails with the closed-union mixed-nullability parse error.

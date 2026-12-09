@@ -9,12 +9,12 @@ use crate::common;
 
 #[test]
 fn a_changed_map_literal_in_a_reduce_body_answers_its_own_value() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     for k in [1_i64, 2, 3, 1] {
         let statement =
             format!("WITH {{k: {k}}} AS m RETURN reduce(t = 0, x IN range(1, 10) | t + m.k) AS s");
         assert_eq!(
-            common::scalar_one(&mut conn, &statement),
+            common::rows::scalar_one(&mut conn, &statement),
             relate::Value::Int(10 * k),
             "{statement}: the map's own value, not a cached statement's"
         );
@@ -23,13 +23,13 @@ fn a_changed_map_literal_in_a_reduce_body_answers_its_own_value() {
 
 #[test]
 fn a_changed_list_literal_in_a_reduce_body_answers_its_own_value() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     for (xs, expected) in [("[1, 2, 3]", 60_i64), ("[4, 5, 6]", 150), ("[1, 2, 3]", 60)] {
         let statement = format!(
             "WITH {xs} AS l RETURN reduce(t = 0, x IN range(1, 10) | t + l[0] + l[1] + l[2]) AS s"
         );
         assert_eq!(
-            common::scalar_one(&mut conn, &statement),
+            common::rows::scalar_one(&mut conn, &statement),
             relate::Value::Int(expected),
             "{statement}: the list's own values, not a cached statement's"
         );

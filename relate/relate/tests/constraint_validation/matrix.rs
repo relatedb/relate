@@ -2,7 +2,7 @@
 //! ADR-0172's section-2 table, each asserting today's exact error text and an
 //! unchanged graph, plus the error-selection order.
 
-use crate::common::{creation_failure, property_type, requires, uniqueness};
+use crate::common::values::{creation_failure, property_type, requires, uniqueness};
 use crate::support::*;
 
 // `unique`, node form.

@@ -10,7 +10,9 @@ use crate::common;
 use relate::Value;
 use relate_parser::token::{lookup_keyword, CLAUSE_KEYWORDS};
 
-use common::{connection, rows, run, string};
+use common::fixtures::connection;
+use common::rows::{rows, run};
+use common::values::string;
 
 /// A small northwind graph with unquoted `:Order` labels. Maria Anders
 /// (ALFKI) orders Produce only, Ana Trujillo (ANATR) orders Produce and

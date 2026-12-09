@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use relate::{Connection, Value};
 
-use common::{connection, empty_map, map, scalar_one, string};
+use common::fixtures::connection;
+use common::rows::scalar_one;
+use common::values::{empty_map, map, string};
 
 /// Run `statement` and assert the result is empty: no rows, no columns.
 fn assert_omitted(conn: &mut Connection, statement: &str, params: BTreeMap<String, Value>) {

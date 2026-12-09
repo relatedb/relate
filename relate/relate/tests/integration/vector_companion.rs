@@ -104,7 +104,7 @@ fn insert(c: &mut Connection, label: &str, id: i64, v: Value, g: Value) {
 
 /// [`insert`] for an index of another dimension.
 fn insert_dim(c: &mut Connection, label: &str, dim: usize, id: i64, v: Value, g: Value) {
-    let p = common::params(&[("id", Value::Int(id)), ("v", v), ("g", g)]);
+    let p = common::values::params(&[("id", Value::Int(id)), ("v", v), ("g", g)]);
     c.query_with_params(&create_with_dim(label, dim), p)
         .unwrap();
 }
@@ -134,7 +134,7 @@ fn a_wide_rerank_answers_exactly_through_a_write_walk() {
         let id = Value::Int(rng.below(next_id as u64) as i64);
         match rng.below(8) {
             0 | 1 => {
-                let p = common::params(&[
+                let p = common::values::params(&[
                     ("id", Value::Int(next_id)),
                     ("v", vector(&mut rng)),
                     ("g", group(&mut rng)),
@@ -145,35 +145,35 @@ fn a_wide_rerank_answers_exactly_through_a_write_walk() {
             2 | 3 => {
                 c.query_with_params(
                     &format!("MATCH (n {{id: $id}}) SET n.emb = vector($v, {DIM}, FLOAT32)"),
-                    common::params(&[("id", id), ("v", vector(&mut rng))]),
+                    common::values::params(&[("id", id), ("v", vector(&mut rng))]),
                 )
                 .unwrap();
             }
             4 => {
                 c.query_with_params(
                     "MATCH (n {id: $id}) SET n.hits = n.hits + 1",
-                    common::params(&[("id", id)]),
+                    common::values::params(&[("id", id)]),
                 )
                 .unwrap();
             }
             5 => {
                 c.query_with_params(
                     &format!("MATCH (n:{WALK} {{id: $id}}) REMOVE n:{WALK}"),
-                    common::params(&[("id", id)]),
+                    common::values::params(&[("id", id)]),
                 )
                 .unwrap();
             }
             6 => {
                 c.query_with_params(
                     &format!("MATCH (n {{id: $id}}) SET n:{WALK}"),
-                    common::params(&[("id", id)]),
+                    common::values::params(&[("id", id)]),
                 )
                 .unwrap();
             }
             _ => {
                 c.query_with_params(
                     "MATCH (n {id: $id}) DETACH DELETE n",
-                    common::params(&[("id", id)]),
+                    common::values::params(&[("id", id)]),
                 )
                 .unwrap();
             }
@@ -206,8 +206,8 @@ fn exact_top10(
     q: Value,
     n: i64,
 ) -> (BTreeMap<i64, u64>, BTreeSet<i64>) {
-    let everything = common::params(&[("q", q), ("k", Value::Int(n))]);
-    let exact = common::declined_answer(c, &unfiltered(label), &everything);
+    let everything = common::values::params(&[("q", q), ("k", Value::Int(n))]);
+    let exact = common::vector::declined_answer(c, &unfiltered(label), &everything);
     let exact_by_id = exact.iter().copied().collect();
     let top = exact.iter().take(10).map(|(id, _)| *id).collect();
     (exact_by_id, top)
@@ -224,8 +224,8 @@ fn assert_exact_scores_and_measure_recall(
     n: i64,
 ) -> f64 {
     let (exact_by_id, top) = exact_top10(c, label, q.clone(), n);
-    let ten = common::params(&[("q", q), ("k", Value::Int(10))]);
-    let got = common::answer(c, &unfiltered(label), &ten);
+    let ten = common::values::params(&[("q", q), ("k", Value::Int(10))]);
+    let got = common::vector::answer(c, &unfiltered(label), &ten);
     let hits = got.iter().filter(|(id, _)| top.contains(id)).count();
     for (id, bits) in &got {
         let want = exact_by_id
@@ -261,16 +261,16 @@ fn recall_run(label: &str, expansion: f64) -> f64 {
         // helper with the clustered corpora.
         hit += assert_exact_scores_and_measure_recall(&mut c, label, q.clone(), n);
         total += 1;
-        let fi = common::params(&[
+        let fi = common::values::params(&[
             ("q", q),
             ("k", Value::Int(10)),
             ("g", Value::String("a".into())),
         ]);
-        for (id, _) in common::answer(&mut c, &filtered(label), &fi) {
+        for (id, _) in common::vector::answer(&mut c, &filtered(label), &fi) {
             let group = c
                 .query_with_params(
                     &format!("MATCH (n:{label} {{id: $id}}) RETURN n.grp AS g"),
-                    common::params(&[("id", Value::Int(id))]),
+                    common::values::params(&[("id", Value::Int(id))]),
                 )
                 .unwrap();
             assert_eq!(
@@ -349,11 +349,11 @@ fn an_uncommitted_write_declines_to_the_exact_scan() {
     let mut rng = Rng(0x7e57_0001);
     populate(&mut c, PENDING, &mut rng, 80);
     let q = vector(&mut rng);
-    let p = common::params(&[("q", q), ("k", Value::Int(5))]);
+    let p = common::values::params(&[("q", q), ("k", Value::Int(5))]);
     take_vector_companion_serves(PENDING);
-    let pending = common::declined_answer(&mut c, &unfiltered(PENDING), &p);
+    let pending = common::vector::declined_answer(&mut c, &unfiltered(PENDING), &p);
     assert_eq!(take_vector_companion_serves(PENDING), 0, "declined");
-    let control = common::answer(&mut c, &unfiltered(PENDING), &p);
+    let control = common::vector::answer(&mut c, &unfiltered(PENDING), &p);
     assert!(
         common::vector::answers_agree_within_bound(&pending, &control),
         "the declined answer matches the companion within the ADR-0842 bound: {pending:?} vs {control:?}"
@@ -396,8 +396,8 @@ fn a_recreated_index_of_another_dimension_is_served_by_the_companion() {
         )
     };
     let search = |c: &mut Connection, q: Value| {
-        let p = common::params(&[("q", q), ("k", Value::Int(5))]);
-        common::answer(c, &unfiltered(REDIM), &p)
+        let p = common::values::params(&[("q", q), ("k", Value::Int(5))]);
+        common::vector::answer(c, &unfiltered(REDIM), &p)
     };
 
     // A 4-dimension index builds and serves its companion.
@@ -441,8 +441,8 @@ fn a_recreated_index_of_another_dimension_is_served_by_the_companion() {
         "the re-created index of another dimension engages the companion"
     );
     // The served answer is the exact one.
-    let p = common::params(&[("q", q), ("k", Value::Int(5))]);
-    let declined = common::declined_answer(&mut c, &unfiltered(REDIM), &p);
+    let p = common::values::params(&[("q", q), ("k", Value::Int(5))]);
+    let declined = common::vector::declined_answer(&mut c, &unfiltered(REDIM), &p);
     assert!(
         common::vector::answers_agree_within_bound(&served, &declined),
         "the companion's answer matches the sweep within the ADR-0842 bound: {served:?} vs {declined:?}"
@@ -515,8 +515,12 @@ fn the_default_rerank_width_keeps_the_documented_recall_on_clustered_data() {
         for x in &mut query {
             *x += 0.05 * gaussian(&mut rng);
         }
-        let recall =
-            assert_exact_scores_and_measure_recall(&mut c, CLUSTER_DOC, common::floats(&query), n);
+        let recall = assert_exact_scores_and_measure_recall(
+            &mut c,
+            CLUSTER_DOC,
+            common::values::floats(&query),
+            n,
+        );
         assert!(recall >= 0.95, "clustered recall@10 {recall}");
         hits += recall;
     }

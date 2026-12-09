@@ -32,17 +32,17 @@ fn setup(conn: &mut relate::Connection) {
 
 #[test]
 fn labs273_unbound_part_orients_toward_the_rare_label() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     setup(&mut conn);
 
     let selective_last = "MATCH (s:Seed), (h:Hub)-[:R]->(t:Target) RETURN count(*)";
     let selective_first = "MATCH (s:Seed), (t:Target)<-[:R]-(h:Hub) RETURN count(*)";
     assert_eq!(
-        common::scalar_one(&mut conn, selective_last),
+        common::rows::scalar_one(&mut conn, selective_last),
         Value::Int(5000)
     );
     assert_eq!(
-        common::scalar_one(&mut conn, selective_first),
+        common::rows::scalar_one(&mut conn, selective_first),
         Value::Int(5000)
     );
 
@@ -51,7 +51,7 @@ fn labs273_unbound_part_orients_toward_the_rare_label() {
     // at this scale. 30 s catches the regression where CI runs tests
     // (debug), with headroom for loaded runners.
     let started = Instant::now();
-    let count = common::scalar_one(&mut conn, selective_last);
+    let count = common::rows::scalar_one(&mut conn, selective_last);
     let elapsed = started.elapsed();
     assert_eq!(count, Value::Int(5000));
     assert!(
@@ -62,7 +62,7 @@ fn labs273_unbound_part_orients_toward_the_rare_label() {
 
 #[test]
 fn labs273_comma_match_results_are_unchanged() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.query("UNWIND range(0,4) AS i CREATE (:A {id:i})")
         .unwrap();
     conn.query("UNWIND range(0,2) AS i CREATE (:B {id:i})")
@@ -85,13 +85,13 @@ fn labs273_comma_match_results_are_unchanged() {
     // The cartesian product of independent parts is preserved by spec:
     // 5 :A rows × 2 rel-walks.
     let product = "MATCH (a:A), (x:A)-[:R]->(b:B) RETURN count(*)";
-    assert_eq!(common::scalar_one(&mut conn, product), Value::Int(10));
+    assert_eq!(common::rows::scalar_one(&mut conn, product), Value::Int(10));
 
     // Parts that DO share a binding (LABS-157 ground) keep working with
     // statistics on: the middle variable anchors the second part.
     let chained = "MATCH (a:A)-[:R]->(b:B), (b)-[:R]->(c:B) RETURN count(*)";
-    assert_eq!(common::scalar_one(&mut conn, chained), Value::Int(0));
+    assert_eq!(common::rows::scalar_one(&mut conn, chained), Value::Int(0));
     conn.query("MATCH (b:B {id:0}) CREATE (b)-[:R]->(:B {id:9})")
         .unwrap();
-    assert_eq!(common::scalar_one(&mut conn, chained), Value::Int(1));
+    assert_eq!(common::rows::scalar_one(&mut conn, chained), Value::Int(1));
 }

@@ -34,7 +34,7 @@ fn companion_off() -> common::env_seam::EnvSeamWindow {
 }
 
 fn rows(c: &mut Connection, statement: &str) -> Vec<(i64, u64)> {
-    common::answer(c, statement, &BTreeMap::new())
+    common::vector::answer(c, statement, &BTreeMap::new())
 }
 
 /// The exact-path contract shared by the escape hatch and a non-BINARY
@@ -98,7 +98,7 @@ fn a_binary_index_is_companion_served_by_default_and_returns_exact_scores() {
     // statement inside a transaction with an unrelated uncommitted write
     // declines the companion and runs the exact sweep.
     let companion_rows = rows(&mut c, &common::vector::plain_search(DEFAULT_LABEL, false));
-    let exact = common::declined_answer(
+    let exact = common::vector::declined_answer(
         &mut c,
         &common::vector::plain_search(DEFAULT_LABEL, false),
         &BTreeMap::new(),
@@ -136,7 +136,7 @@ fn the_perturbations_of_one_search_land_on_the_same_companion_operator() {
     let mut operator = None;
     for statement in &spellings {
         let result = c
-            .query_with_params(statement, common::params(&[("q", q.clone())]))
+            .query_with_params(statement, common::values::params(&[("q", q.clone())]))
             .unwrap();
         assert_eq!(
             common::plan::vector_scans(&result),
@@ -146,7 +146,7 @@ fn the_perturbations_of_one_search_land_on_the_same_companion_operator() {
         let node = common::plan::vector_scanning_node(&result);
         common::plan::assert_one_operator(&mut operator, node);
         assert_eq!(
-            common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
+            common::plan::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
             Some(Value::Int(1)),
             "the wire names the companion path: {statement}"
         );

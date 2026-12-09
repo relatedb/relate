@@ -14,30 +14,30 @@ use relate::Value;
 /// never the first `limit` rows that pass out of the whole input.
 #[test]
 fn a_with_where_filters_the_page_its_order_skip_limit_produced() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     for (statement, expected) in [
         (
             "UNWIND range(1, 20) AS x WITH x ORDER BY x LIMIT 5 WHERE x > 3 RETURN collect(x) AS c",
-            common::ints(&[4, 5]),
+            common::values::ints(&[4, 5]),
         ),
         (
             "UNWIND range(1, 20) AS x WITH x, x % 3 AS m ORDER BY m, x LIMIT 4 WHERE m = 1 \
              RETURN collect(x) AS c",
-            common::ints(&[]),
+            common::values::ints(&[]),
         ),
         (
             "UNWIND range(1, 20) AS x WITH x ORDER BY x SKIP 2 LIMIT 5 WHERE x % 2 = 0 \
              RETURN collect(x) AS c",
-            common::ints(&[4, 6]),
+            common::values::ints(&[4, 6]),
         ),
         (
             "UNWIND [1, 2, 3, 9] AS id WITH id ORDER BY id LIMIT 1 WHERE id > 5 \
              RETURN collect(id) AS c",
-            common::ints(&[]),
+            common::values::ints(&[]),
         ),
     ] {
         assert_eq!(
-            common::scalar_one(&mut c, statement),
+            common::rows::scalar_one(&mut c, statement),
             expected,
             "{statement}"
         );
@@ -48,20 +48,20 @@ fn a_with_where_filters_the_page_its_order_skip_limit_produced() {
 /// then filters them: the page is cut from the unfiltered stream.
 #[test]
 fn a_with_limit_then_where_keeps_the_first_rows_of_the_page() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut c,
             "UNWIND range(1, 20) AS x WITH x LIMIT 5 WHERE x > 3 RETURN collect(x) AS c"
         ),
-        common::ints(&[4, 5])
+        common::values::ints(&[4, 5])
     );
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut c,
             "UNWIND range(1, 20) AS x WITH x SKIP 2 LIMIT 5 WHERE x > 100 RETURN collect(x) AS c"
         ),
-        common::ints(&[])
+        common::values::ints(&[])
     );
 }
 
@@ -69,25 +69,25 @@ fn a_with_limit_then_where_keeps_the_first_rows_of_the_page() {
 /// visible to the `SET` that follows the `WITH`.
 #[test]
 fn a_with_page_then_where_feeds_a_write_only_the_surviving_rows() {
-    let mut c = common::connection();
-    common::run(
+    let mut c = common::fixtures::connection();
+    common::rows::run(
         &mut c,
         "CREATE (:N {id: 1}), (:N {id: 2}), (:N {id: 3}), (:N {id: 9})",
     );
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut c,
             "MATCH (n:N) WITH n ORDER BY n.id LIMIT 1 WHERE n.id > 5 \
              RETURN collect(n.id) AS c"
         ),
-        common::ints(&[])
+        common::values::ints(&[])
     );
-    common::run(
+    common::rows::run(
         &mut c,
         "MATCH (n:N) WITH n ORDER BY n.id LIMIT 1 WHERE n.id > 5 SET n.marked = true",
     );
     assert_eq!(
-        common::scalar(&mut c, "MATCH (n:N) WHERE n.marked RETURN count(*) AS c"),
+        common::rows::scalar(&mut c, "MATCH (n:N) WHERE n.marked RETURN count(*) AS c"),
         Value::Int(0)
     );
 }
@@ -97,20 +97,20 @@ fn a_with_page_then_where_feeds_a_write_only_the_surviving_rows() {
 /// it now does too.
 #[test]
 fn the_show_and_with_spellings_page_before_the_where() {
-    let mut c = common::connection();
-    let show = common::scalar_one(
+    let mut c = common::fixtures::connection();
+    let show = common::rows::scalar_one(
         &mut c,
         "SHOW FUNCTIONS YIELD name ORDER BY name LIMIT 5 WHERE name STARTS WITH 'c' \
          RETURN collect(name) AS c",
     );
-    let with = common::scalar_one(
+    let with = common::rows::scalar_one(
         &mut c,
         "SHOW FUNCTIONS YIELD name WITH name ORDER BY name LIMIT 5 \
          WHERE name STARTS WITH 'c' RETURN collect(name) AS c",
     );
     assert_eq!(
         show,
-        common::strings(&[]),
+        common::values::strings(&[]),
         "the SHOW spelling pages before its WHERE"
     );
     assert_eq!(with, show, "the WITH spelling pages before its WHERE too");
@@ -121,10 +121,10 @@ fn the_show_and_with_spellings_page_before_the_where() {
 /// cap answers it (ADR-0555 §3).
 #[test]
 fn the_ordered_window_still_bounds_its_input_under_a_trailing_where() {
-    let mut c = common::expression_capped(common::EXPRESSION_CAP);
-    let large = common::LARGE_INPUT;
+    let mut c = common::fixtures::expression_capped(common::fixtures::EXPRESSION_CAP);
+    let large = common::fixtures::LARGE_INPUT;
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut c,
             &format!(
                 "UNWIND range(1, {large}) AS i WITH i AS v ORDER BY v DESC LIMIT 5 \
@@ -132,7 +132,7 @@ fn the_ordered_window_still_bounds_its_input_under_a_trailing_where() {
                 large - 3
             )
         ),
-        common::ints(&[large, large - 1, large - 2])
+        common::values::ints(&[large, large - 1, large - 2])
     );
 }
 
@@ -141,16 +141,16 @@ fn the_ordered_window_still_bounds_its_input_under_a_trailing_where() {
 /// two-million-row input never lands (ADR-0660).
 #[test]
 fn a_with_page_still_stops_its_generator_under_a_trailing_where() {
-    let mut c = common::expression_capped(common::EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(common::fixtures::EXPRESSION_CAP);
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut c,
             &format!(
                 "UNWIND range(1, {}) AS i WITH i AS v LIMIT 5 WHERE v > 3 RETURN collect(v) AS c",
-                common::LARGE_INPUT
+                common::fixtures::LARGE_INPUT
             )
         ),
-        common::ints(&[4, 5])
+        common::values::ints(&[4, 5])
     );
 }
 
@@ -161,18 +161,18 @@ fn a_with_page_still_stops_its_generator_under_a_trailing_where() {
 /// order-preserving.
 #[test]
 fn the_fused_and_split_spellings_answer_differently() {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 10) AS i CREATE (:N {a: i})");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 10) AS i CREATE (:N {a: i})");
 
     let fused = "MATCH (n:N) WITH n.a AS a ORDER BY a LIMIT 3 WHERE a >= 4 RETURN a";
     let split = "MATCH (n:N) WITH n.a AS a WHERE a >= 4 ORDER BY a LIMIT 3 RETURN a";
     assert_eq!(
-        common::first_column(&common::run(&mut c, fused)),
+        common::rows::first_column(&common::rows::run(&mut c, fused)),
         Vec::new(),
         "the window selects the first three rows, then the trailing WHERE filters them"
     );
     assert_eq!(
-        common::first_column(&common::run(&mut c, split)),
+        common::rows::first_column(&common::rows::run(&mut c, split)),
         vec![Value::Int(4), Value::Int(5), Value::Int(6)],
         "the split spelling filters before it pages"
     );

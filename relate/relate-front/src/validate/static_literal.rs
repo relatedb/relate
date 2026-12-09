@@ -497,6 +497,15 @@ impl ArithmeticOp {
             Self::Power => "^",
         }
     }
+
+    /// Whether the operator also concatenates and appends, and so
+    /// carries no strict arithmetic policy: `+` alone. Its
+    /// decided-operand mismatch keeps the runtime's answer, and only
+    /// two decided scalars give its result a type — the one row every
+    /// strict-arithmetic reader consults.
+    pub(super) fn is_concatenating(self) -> bool {
+        self == Self::Add
+    }
 }
 
 /// Whether `op` is one of the [`ArithmeticOp`]s.

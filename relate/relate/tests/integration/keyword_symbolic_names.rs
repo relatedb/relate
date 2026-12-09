@@ -10,7 +10,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, rows, run, string};
+use common::fixtures::connection;
+use common::rows::{rows, run};
+use common::values::string;
 
 /// `as` is bound as a node pattern variable and read as a RETURN item's
 /// property base: binding position to reference position.

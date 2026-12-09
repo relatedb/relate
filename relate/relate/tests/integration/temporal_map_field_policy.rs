@@ -15,7 +15,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, scalar_one, text};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one, text};
 
 /// B3: the lowercase epoch spelling is the same field as the camelCase one —
 /// it selects the epoch form and takes part in the exclusion. (Neo4j agrees:

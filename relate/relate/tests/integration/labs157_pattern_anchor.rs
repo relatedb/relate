@@ -37,7 +37,7 @@ fn setup(conn: &mut relate::Connection) {
 
 #[test]
 fn labs157_comma_pattern_orients_toward_the_bound_node() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     setup(&mut conn);
 
     let connected = "MATCH (u:U {name:'u'})-[r:RATED]->(m:M)-[:IN_GENRE]->(g:G) RETURN count(*)";
@@ -47,10 +47,13 @@ fn labs157_comma_pattern_orients_toward_the_bound_node() {
     let comma_reversed =
         "MATCH (u:U {name:'u'})-[r:RATED]->(m:M), (g:G)<-[:IN_GENRE]-(m) RETURN count(*)";
 
-    assert_eq!(common::scalar_one(&mut conn, connected), Value::Int(100));
-    assert_eq!(common::scalar_one(&mut conn, comma), Value::Int(100));
     assert_eq!(
-        common::scalar_one(&mut conn, comma_reversed),
+        common::rows::scalar_one(&mut conn, connected),
+        Value::Int(100)
+    );
+    assert_eq!(common::rows::scalar_one(&mut conn, comma), Value::Int(100));
+    assert_eq!(
+        common::rows::scalar_one(&mut conn, comma_reversed),
         Value::Int(100)
     );
 
@@ -59,7 +62,7 @@ fn labs157_comma_pattern_orients_toward_the_bound_node() {
     // build, ~2 s in release at this scale. 10 s catches the regression
     // where CI runs tests (debug), with headroom for loaded runners.
     let started = Instant::now();
-    let count = common::scalar_one(&mut conn, comma);
+    let count = common::rows::scalar_one(&mut conn, comma);
     let elapsed = started.elapsed();
     assert_eq!(count, Value::Int(100));
     assert!(
@@ -70,7 +73,7 @@ fn labs157_comma_pattern_orients_toward_the_bound_node() {
 
 #[test]
 fn labs157_binding_semantics_are_unchanged() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.query("CREATE (a:A)-[:R]->(b:B)").unwrap();
 
     // A non-node binding in a node position is Neo4j 2026's 22N27
@@ -78,7 +81,7 @@ fn labs157_binding_semantics_are_unchanged() {
     // type-checks the pattern position). A null binding still matches
     // nothing (the next arm).
     let non_node = "UNWIND [1] AS m MATCH (a:A), (m)-[:R]->(b:B) RETURN count(*)";
-    let rendered = common::err_text(conn.query(non_node));
+    let rendered = common::rows::err_text(conn.query(non_node));
     assert!(
         rendered.contains("Expected to be NODE"),
         "a scalar in a node position must be 22N27, got: {rendered}"
@@ -87,15 +90,18 @@ fn labs157_binding_semantics_are_unchanged() {
     // A Null binding (OPTIONAL MATCH miss) matches nothing, like Neo4j.
     let null_bound = "OPTIONAL MATCH (x:Missing) WITH x \
                       MATCH (a:A), (x)-[:R]->(b:B) RETURN count(*)";
-    assert_eq!(common::scalar_one(&mut conn, null_bound), Value::Int(0));
+    assert_eq!(
+        common::rows::scalar_one(&mut conn, null_bound),
+        Value::Int(0)
+    );
 
     // Three patterns, each anchored on the previous one's binding.
     conn.query("MATCH (a:A) CREATE (:C)-[:R2]->(a)").unwrap();
     let chained = "MATCH (c:C)-[:R2]->(a), (a)-[:R]->(b), (b)-[:R]->(x:B) \
                    RETURN count(*)";
-    assert_eq!(common::scalar_one(&mut conn, chained), Value::Int(0)); // b has no outgoing R
+    assert_eq!(common::rows::scalar_one(&mut conn, chained), Value::Int(0)); // b has no outgoing R
     conn.query("MATCH (b:B) CREATE (b)-[:R]->(:B2)").unwrap();
     let chained2 = "MATCH (c:C)-[:R2]->(a), (a)-[:R]->(b), (b)-[:R]->(x) \
                     RETURN count(*)";
-    assert_eq!(common::scalar_one(&mut conn, chained2), Value::Int(1));
+    assert_eq!(common::rows::scalar_one(&mut conn, chained2), Value::Int(1));
 }

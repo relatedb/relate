@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 /// A duration the stored lanes cannot carry names the lanes its producer
 /// handed the constructor, a float lane past `long` names its double,
@@ -44,7 +45,7 @@ fn overflow_texts_and_exact_integer_scaling() {
         let err = c.query(query).expect_err("the query must fail");
         assert_eq!(err.to_string(), expected, "{query}");
         // The reference reports every one of these as an `ArgumentError`.
-        common::assert_error_class(&err, "ArgumentError", query);
+        common::rows::assert_error_class(&err, "ArgumentError", query);
     }
     for (query, expected) in [
         (

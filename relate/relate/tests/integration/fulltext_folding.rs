@@ -8,13 +8,13 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::fulltext::assert_syntax_error_on_both_paths;
 use common::fulltext::fulltext_agree;
 use common::fulltext::fulltext_search;
 use common::fulltext::sorted_names;
 use common::fulltext::AnalyzerOverride;
-use common::run;
+use common::rows::run;
 
 /// The speaker corpus — the fact every speaker-count assertion derives
 /// from.

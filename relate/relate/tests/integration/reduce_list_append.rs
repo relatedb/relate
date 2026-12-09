@@ -3,7 +3,9 @@
 
 use crate::common;
 
-use common::{connection, list, run};
+use common::fixtures::connection;
+use common::rows::run;
+use common::values::list;
 
 use relate::Value;
 use std::time::{Duration, Instant};

@@ -15,9 +15,9 @@ use relate::{Database, Value};
 use relate_ontology::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI as SCHEMA_URI};
 use relate_storage::{MemoryVfs, Vfs};
 
-use common::err_text;
 use common::namespace::assert_system_ontologies_hidden;
 use common::ontology::{canonical, get_doc, set_doc, DOC_JSON, MOVIES};
+use common::rows::err_text;
 
 /// The one read of the current graph type's specification.
 const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
@@ -378,7 +378,7 @@ fn an_older_released_version_flows_through_set_get_and_apply() {
     // And the applied graph type is current: the older URI's version
     // changes nothing but the spelling.
     conn.query("CALL db.ontology.apply()").unwrap();
-    let spec = common::scalar_one(&mut conn, SHOW_SPEC);
+    let spec = common::rows::scalar_one(&mut conn, SHOW_SPEC);
     assert!(
         spec.as_string().unwrap().contains("Person"),
         "the applied graph type is current: {spec:?}"
@@ -516,7 +516,7 @@ fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
     let result = conn
         .query("CALL dbms.listCapabilities() YIELD name, value RETURN name, value")
         .unwrap();
-    let names = common::first_column_strings(&result);
+    let names = common::rows::first_column_strings(&result);
     assert_eq!(
         names,
         [
@@ -617,7 +617,7 @@ fn system_ontologies_stays_hidden_with_the_opt_in_after_set() {
         Value::String(canonical(DOC_JSON).into())
     );
     conn.query("CALL db.ontology.apply()").unwrap();
-    let spec = common::scalar_one(&mut conn, SHOW_SPEC);
+    let spec = common::rows::scalar_one(&mut conn, SHOW_SPEC);
     assert!(
         spec.as_string().unwrap().contains("Person"),
         "{}",

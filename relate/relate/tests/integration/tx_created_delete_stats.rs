@@ -36,7 +36,7 @@ fn delete_stats(conn: &mut Connection, query: &str) -> relate::QueryStats {
 /// commits, and the connection stays usable.
 #[test]
 fn tx_delete_of_node_created_by_earlier_statement_counts_the_delete() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.begin().unwrap();
     let created = conn.query("CREATE (:T {k: 2})").unwrap().stats;
     assert_eq!(created.nodes_created, 1);
@@ -58,7 +58,7 @@ fn tx_delete_of_node_created_by_earlier_statement_counts_the_delete() {
 /// delete (no node counters move).
 #[test]
 fn tx_delete_of_rel_created_by_earlier_statement_counts_the_delete() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.begin().unwrap();
     let created = conn.query("CREATE (:A)-[:R {x: 1}]->(:B)").unwrap().stats;
     assert_eq!(created.relationships_created, 1);
@@ -80,7 +80,7 @@ fn tx_delete_of_rel_created_by_earlier_statement_counts_the_delete() {
 /// transaction just as in auto-commit.
 #[test]
 fn tx_create_then_delete_in_one_statement_still_nets() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.begin().unwrap();
     let stats = delete_stats(&mut conn, "CREATE (n:T {k: 3}) WITH n DELETE n");
     assert_eq!(stats.nodes_created, 0);

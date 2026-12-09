@@ -8,7 +8,9 @@
 
 use crate::common;
 
-use common::{connection, date_value, first_column, list, params, refused, refused_literal, run};
+use common::fixtures::connection;
+use common::rows::{first_column, refused, refused_literal, run};
+use common::values::{date_value, list, params};
 use relate::Value;
 
 /// Every runtime-typed operand family `keys()` refuses with live's

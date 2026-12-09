@@ -35,10 +35,10 @@ fn sum_of(n: i64, f: impl Fn(i64) -> i64) -> i64 {
 /// an order of magnitude apart.
 #[test]
 fn a_comprehension_source_aggregates_whatever_the_input_count() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
     for n in [20_000, 2_000_000] {
         let q = format!("UNWIND [i IN range(1, {n}) | i * 2] AS x RETURN sum(x)");
-        let values = common::first_column(&common::run(&mut c, &q));
+        let values = common::rows::first_column(&common::rows::run(&mut c, &q));
         assert_eq!(values, vec![Value::Int(sum_of(n, |i| i * 2))], "n = {n}");
     }
 }
@@ -48,10 +48,10 @@ fn a_comprehension_source_aggregates_whatever_the_input_count() {
 /// element is one pull of the source, never a materialized row.
 #[test]
 fn a_filtered_comprehension_source_aggregates_exactly() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
     let q = "UNWIND [i IN range(1, 2_000_000) WHERE i % 7 = 3 | i * 2] AS x \
              RETURN sum(x)";
-    let values = common::first_column(&common::run(&mut c, q));
+    let values = common::rows::first_column(&common::rows::run(&mut c, q));
     assert_eq!(
         values,
         vec![Value::Int(sum_of(2_000_000, |i| if i % 7 == 3 {
@@ -70,15 +70,15 @@ fn a_filtered_comprehension_source_aggregates_exactly() {
 /// form (which yields nothing for an empty list) keeps every input row too.
 #[test]
 fn a_streamed_comprehension_source_answers_the_value_form() {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 4) AS k CREATE (:N {k: k * 10})");
-    let value_form = common::run(
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 4) AS k CREATE (:N {k: k * 10})");
+    let value_form = common::rows::run(
         &mut c,
         "MATCH (n:N) \
          RETURN n.k AS k, [i IN range(1, 3) WHERE i + n.k > 11 | i + n.k] AS xs \
          ORDER BY k",
     );
-    let streamed = common::run(
+    let streamed = common::rows::run(
         &mut c,
         "MATCH (n:N) WITH n \
          UNWIND [i IN range(1, 3) WHERE i + n.k > 11 | i + n.k] AS x \
@@ -109,9 +109,9 @@ fn a_streamed_comprehension_source_answers_the_value_form() {
 /// both levels: neither the inner nor the outer projected list is built.
 #[test]
 fn a_nested_comprehension_source_aggregates_whatever_the_input_count() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
     let q = "UNWIND [x IN [i IN range(1, 1_000_000) | i * 3] | x + 1] AS y RETURN sum(y)";
-    let values = common::first_column(&common::run(&mut c, q));
+    let values = common::rows::first_column(&common::rows::run(&mut c, q));
     assert_eq!(values, vec![Value::Int(sum_of(1_000_000, |i| i * 3 + 1))]);
 }
 
@@ -121,18 +121,21 @@ fn a_nested_comprehension_source_aggregates_whatever_the_input_count() {
 /// 16 MiB cap refuses instead of allocating silently.
 #[test]
 fn a_query_sized_list_literal_is_refused_on_the_expression_cap() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
     let elements = query_sized_elements(300_000);
     let q = format!("UNWIND [{elements}] AS x RETURN count(x)");
-    common::refused_expression_cap(&mut c, &q);
+    common::rows::refused_expression_cap(&mut c, &q);
 }
 
 /// A small literal is unaffected: the charge is a bound check, and every
 /// ordinary `[1, 2, 3]` in every expression still evaluates.
 #[test]
 fn a_small_list_literal_evaluates_under_the_cap() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
-    let values = common::first_column(&common::run(&mut c, "UNWIND [1, 2, 3] AS x RETURN sum(x)"));
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
+    let values = common::rows::first_column(&common::rows::run(
+        &mut c,
+        "UNWIND [1, 2, 3] AS x RETURN sum(x)",
+    ));
     assert_eq!(values, vec![Value::Int(6)]);
 }
 
@@ -143,13 +146,13 @@ fn a_small_list_literal_evaluates_under_the_cap() {
 /// other one: 350k query-sized entries bill well past 8 MiB.
 #[test]
 fn a_query_sized_map_literal_is_refused_on_the_expression_cap() {
-    let mut c = common::expression_capped(EXPRESSION_CAP / 2);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP / 2);
     let elements = (0..350_000)
         .map(|i| format!("k{i}: 1"))
         .collect::<Vec<_>>()
         .join(",");
     let q = format!("RETURN {{{elements}}} AS m");
-    common::refused_expression_cap(&mut c, &q);
+    common::rows::refused_expression_cap(&mut c, &q);
 }
 
 /// The aggregate evaluator's literals charge too: a non-aggregate
@@ -160,10 +163,10 @@ fn a_query_sized_map_literal_is_refused_on_the_expression_cap() {
 /// projection just as it does in a plain one.
 #[test]
 fn a_query_sized_literal_in_an_aggregating_projection_is_refused() {
-    let mut c = common::expression_capped(EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(EXPRESSION_CAP);
     let elements = query_sized_elements(300_000);
     let q = format!("UNWIND range(1, 3) AS i RETURN [{elements}] AS xs, count(i)");
-    common::refused_expression_cap(&mut c, &q);
+    common::rows::refused_expression_cap(&mut c, &q);
 }
 
 /// REL8-1372's residual, pinned at its new home: a pattern-comprehension
@@ -175,16 +178,16 @@ fn a_query_sized_literal_in_an_aggregating_projection_is_refused() {
 /// folding win is bounded by the same admission both spellings pay.
 #[test]
 fn a_pattern_comprehension_source_refuses_like_its_collect_subquery() {
-    let (_dir, mut c) = common::reopened_expression_capped(
+    let (_dir, mut c) = common::fixtures::reopened_expression_capped(
         EXPRESSION_CAP,
         &["CREATE (n:N {id: 1}) WITH n \
            UNWIND range(1, 400_000) AS i CREATE (n)-[:R {v: i}]->(:M {v: i})"],
     );
-    common::refused_expression_cap(
+    common::rows::refused_expression_cap(
         &mut c,
         "MATCH (n:N {id: 1}) UNWIND [(n)-[:R]->(m) | m.v] AS x RETURN sum(x)",
     );
-    common::refused_expression_cap(
+    common::rows::refused_expression_cap(
         &mut c,
         "MATCH (n:N {id: 1}) \
          UNWIND collect { MATCH (n)-[:R]->(m) RETURN m.v } AS x \

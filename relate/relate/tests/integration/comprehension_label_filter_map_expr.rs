@@ -9,7 +9,9 @@
 
 use crate::common;
 
-use common::{connection, first_column, list, map, string, strings};
+use common::fixtures::connection;
+use common::rows::first_column;
+use common::values::{list, map, string, strings};
 
 /// Two labeled nodes so the label filter admits one and rejects the
 /// other, making the map expression observable.
@@ -99,7 +101,7 @@ fn function_call_map_expression_controls() {
 /// and the map separator is the later pipe.
 #[test]
 fn label_disjunction_in_comprehension_where_keeps_committing() {
-    let mut c = common::abc_store();
+    let mut c = common::fixtures::abc_store();
     // `x:A|B` filters to two rows; the map expression is the later pipe.
     assert_eq!(
         first_column(

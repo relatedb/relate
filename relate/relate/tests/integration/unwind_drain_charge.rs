@@ -23,8 +23,8 @@ const EXPANSION: i64 = 200_000;
 /// statement holds; it must be on the pool.
 #[test]
 fn a_nested_unwind_refuses_when_the_drained_expansion_crosses_the_pool() {
-    let mut c = common::workspace_capped(BUDGET);
-    common::refused_workspace_limit(
+    let mut c = common::fixtures::workspace_capped(BUDGET);
+    common::rows::refused_workspace_limit(
         &mut c,
         &format!("UNWIND range(1, {EXPANSION}) AS i UNWIND [i] AS j RETURN count(*) AS n"),
     );
@@ -32,7 +32,7 @@ fn a_nested_unwind_refuses_when_the_drained_expansion_crosses_the_pool() {
     // The same first generator with no follower draining it answers under
     // the pool, so the refusal above is the drain's charge, not the
     // generator's own.
-    let counted = common::scalar(
+    let counted = common::rows::scalar(
         &mut c,
         &format!("UNWIND range(1, {EXPANSION}) AS i RETURN count(*) AS n"),
     );

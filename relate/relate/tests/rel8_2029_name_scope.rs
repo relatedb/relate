@@ -15,7 +15,9 @@
 
 mod common;
 
-use common::{connection, first_column, for_each_engine, int, rows, run, scalar_one};
+use common::fixtures::{connection, for_each_engine};
+use common::rows::{first_column, rows, run, scalar_one};
+use common::values::int;
 use relate::Value;
 
 /// Issue 34's graph: `(:A {id: 1})-[:R]->(:M {id: 2})-[:R]->(:B {id: 3})`.

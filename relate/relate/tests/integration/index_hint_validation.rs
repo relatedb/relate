@@ -8,10 +8,10 @@
 
 use crate::common;
 
+use common::fixtures::connection;
 use common::plan::{find_node, find_nodes_where, plan};
-use common::{
-    assert_ce_rejection, connection, int, params, run, run_with_params, scalar_one, string,
-};
+use common::rows::{assert_ce_rejection, run, run_with_params, scalar_one};
+use common::values::{int, params, string};
 
 fn hinted_store() -> relate::Connection {
     let mut conn = connection();

@@ -17,7 +17,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 
 /// The runtime `NumberOutOfRange` sites, with the detail token each
 /// carries.

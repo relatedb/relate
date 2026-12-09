@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The reported shapes plus the neighborhood: every time-bearing string
 /// kind, the zone-suffix and bracket spellings, the far-year civil body,

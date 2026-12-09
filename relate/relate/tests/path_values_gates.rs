@@ -12,16 +12,16 @@ use relate::{query_result_to_wire, Value};
 use relate_core::{preview_feature_disabled_text, PreviewFeature};
 use serde_json::json;
 
-use common::{err_text, run};
+use common::rows::{err_text, run};
 
 const SEED: &str = "CREATE (a:A {n: 1})-[:R {w: 5}]->(b:B {n: 2})-[:S]->(c:C {n: 3}), (:D {n: 4})";
 const CONSTRUCT: &str = "MATCH (a:A)-[r]->(b:B) RETURN PATH [a, r, b] AS p";
 const CONCAT: &str = "MATCH p1 = (:A)-[]->(:B), p2 = (:B)-[]->(:C) RETURN p1 || p2 AS p";
 
 /// A fresh seeded store opened with `features` enabled (`&[]` = none) —
-/// [`common::gated_connection`] plus this suite's seed data.
+/// [`common::fixtures::gated_connection`] plus this suite's seed data.
 fn open_with(features: &[PreviewFeature]) -> relate::Connection {
-    let mut conn = common::gated_connection(features);
+    let mut conn = common::fixtures::gated_connection(features);
     run(&mut conn, SEED);
     conn
 }

@@ -6,12 +6,12 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::fulltext::assert_syntax_error_naming_char_on_both_paths;
 use common::fulltext::assert_syntax_error_on_both_paths;
 use common::fulltext::fulltext_agree;
 use common::fulltext::sorted_names;
-use common::run;
+use common::rows::run;
 
 /// The issue-43 store: six documents and one fulltext index over title and
 /// body, enough data for every rejected construct to have told two readings

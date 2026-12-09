@@ -11,13 +11,14 @@
 
 mod common;
 
-use common::{connection, err_text, set_preview_once};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 const PREVIEW: &str = "mixed-label-syntax";
 
 #[test]
 fn within_one_label_expression_the_mixing_stays_rejected() {
-    set_preview_once(PREVIEW);
+    relate_test_support::preview::set_preview_once(PREVIEW);
     let mut c = connection();
     for query in [
         "MATCH (n:A|B:C) RETURN n",
@@ -34,7 +35,7 @@ fn within_one_label_expression_the_mixing_stays_rejected() {
 
 #[test]
 fn mixing_across_separate_label_expressions_is_admitted() {
-    set_preview_once(PREVIEW);
+    relate_test_support::preview::set_preview_once(PREVIEW);
     let mut c = connection();
     // The corpus's own positive shape: a colon chain on one element beside a
     // GQL disjunction of a conjunction on another.

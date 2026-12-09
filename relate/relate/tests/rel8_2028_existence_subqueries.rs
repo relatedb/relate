@@ -15,9 +15,9 @@
 
 mod common;
 
-use common::{
-    assert_ce_rejection, connection, first_column, for_each_engine, list, rows, run, scalar_one,
-};
+use common::fixtures::{connection, for_each_engine};
+use common::rows::{assert_ce_rejection, first_column, rows, run, scalar_one};
+use common::values::list;
 use relate::Value;
 
 /// Issue 37: a name an outer row binds, read only by a quantified group's

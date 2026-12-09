@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::plan::{find_executed_node, find_executed_nodes_where, metrics, plan};
 use relate::{ClauseMetrics, PlanNode, QueryResult, Value};
 

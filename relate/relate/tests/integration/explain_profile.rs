@@ -12,8 +12,9 @@ use crate::common;
 
 use relate::{QueryType, Value};
 
+use common::fixtures::connection;
 use common::plan::{find_node, find_nodes, plan};
-use common::{connection, scalar_one};
+use common::rows::scalar_one;
 use relate_model::wire::plan_keys;
 
 #[test]
@@ -613,9 +614,12 @@ fn explain_bare_relationship_expand_has_no_ladder_estimate() {
     assert!(expand.details.contains("()-[k:KNOWS]->()"), "{tree:?}");
     assert!(expand.estimate.is_none(), "{tree:?}");
     // The wire form carries neither key.
-    assert_eq!(common::wire_arg(expand, plan_keys::ESTIMATED_ROWS), None);
     assert_eq!(
-        common::wire_arg(expand, plan_keys::ESTIMATE_PROVENANCE),
+        common::plan::wire_arg(expand, plan_keys::ESTIMATED_ROWS),
+        None
+    );
+    assert_eq!(
+        common::plan::wire_arg(expand, plan_keys::ESTIMATE_PROVENANCE),
         None
     );
 }
@@ -893,27 +897,30 @@ fn fused_breakdown_wire_form_links_each_child_to_its_parent() {
         let parent = &tree.children[0];
         let (seek, hop0) = (&parent.children[0], &parent.children[1]);
         assert_eq!(
-            common::wire_arg(seek, "Fused"),
+            common::plan::wire_arg(seek, "Fused"),
             None,
             "{prefix}: no redundant flag beside the parent link"
         );
         assert_eq!(
-            common::wire_arg(seek, "FusedInto"),
+            common::plan::wire_arg(seek, "FusedInto"),
             Some(Value::Int(parent.id as i64)),
             "{prefix}"
         );
         assert_eq!(
-            common::wire_arg(seek, "Rows"),
+            common::plan::wire_arg(seek, "Rows"),
             None,
             "{prefix}: a child never carries the parent's rows"
         );
         if prefix == "PROFILE" {
             assert!(
-                matches!(common::wire_arg(seek, "SeekTimeNs"), Some(Value::Int(_))),
+                matches!(
+                    common::plan::wire_arg(seek, "SeekTimeNs"),
+                    Some(Value::Int(_))
+                ),
                 "{prefix}: the seek step's measured pair rides the wire"
             );
             assert_eq!(
-                common::wire_arg(hop0, "SeekTimeNs"),
+                common::plan::wire_arg(hop0, "SeekTimeNs"),
                 None,
                 "{prefix}: a hop step carries no metrics"
             );

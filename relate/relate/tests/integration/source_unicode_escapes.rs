@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, row};
+use common::fixtures::connection;
+use common::rows::{err_text, row};
 
 #[test]
 fn an_escape_spells_whitespace_between_tokens() {

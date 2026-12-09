@@ -9,9 +9,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::common;
+use common::rows::{column_strings, row, text};
 use common::store::{preview_rows, write_store_config};
+use common::values::string;
 use common::vault::{committed_vault, vault_note, ONTOLOGY};
-use common::{column_strings, row, string, text};
 use relate::test_opts::writable;
 use relate::{
     CloneOptions, Database, Error, OpenMode, OpenOptions, PreviewFeatures, SnapshotCodecKind, Value,
@@ -505,7 +506,7 @@ fn repo_docs_adr_vault_opens_readonly_and_ephemeral_without_mutating_docs() {
     let ro = Database::open_read_only(uri(&docs)).unwrap();
     let ro_count = {
         let mut conn = ro.connect().unwrap();
-        let count = common::count(&mut conn, "MATCH (a:adr) RETURN count(a) AS c");
+        let count = common::rows::count(&mut conn, "MATCH (a:adr) RETURN count(a) AS c");
         assert!(count > 0, "expected ADR nodes in docs/, got {count}");
         count
     };
@@ -516,7 +517,7 @@ fn repo_docs_adr_vault_opens_readonly_and_ephemeral_without_mutating_docs() {
     {
         let mut conn = eph.connect().unwrap();
         assert_eq!(
-            common::count(&mut conn, "MATCH (a:adr) RETURN count(a) AS c"),
+            common::rows::count(&mut conn, "MATCH (a:adr) RETURN count(a) AS c"),
             ro_count
         );
     }

@@ -6,7 +6,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 // REL8-2508: `WITH DISTINCT *` after a scoped `CALL` (both `EXPLAIN` and
 // execution, populated and empty graph) keeps the subquery's exported
@@ -202,7 +203,7 @@ fn naked_optional_call_return_star_preserves_unimported_outer_vars() {
 
     // `VALUE` closes the naked CALL body from implicit outer imports, so the
     // outer row carries `n` while the naked body imports nothing.
-    let mut vc = common::gated_connection(&[relate::PreviewFeature::GqlValue]);
+    let mut vc = common::fixtures::gated_connection(&[relate::PreviewFeature::GqlValue]);
     vc.query("CREATE (:L1 {id: 7})").unwrap();
     let valued = vc
         .query(

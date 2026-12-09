@@ -13,9 +13,9 @@ use relate::{Database, Value};
 use relate_storage::{MemoryVfs, SnapshotCodecKind, Vfs};
 
 use common::checkpoint::{assert_checkpoint_format, ExpectedOntology};
-use common::err_text;
 use common::namespace::assert_system_ontologies_hidden;
 use common::ontology::{get_doc, set_doc};
+use common::rows::err_text;
 use common::store::{magics, opts, plant_ontology_record, seed_store};
 
 /// A small main-shape document (the gate URI, one node entry with two
@@ -356,7 +356,7 @@ fn an_older_released_stored_document_renders_and_applies() {
 
     // `apply` reads it through the same gate: the document applies.
     conn.query("CALL db.ontology.apply()").unwrap();
-    let spec = common::scalar_one(
+    let spec = common::rows::scalar_one(
         &mut conn,
         "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification",
     );

@@ -13,9 +13,9 @@ use crate::common;
 // Relate is allowed to warn more than Neo4j (LABS-710), so an exact-list
 // assertion would pin the extra coverage as if it were the contract; the
 // hint kinds are what these tests pin.
-use common::{
-    connection, has_notification, int, kinds, notifications_of_kind, run, scalar_one, string,
-};
+use common::fixtures::connection;
+use common::rows::{has_notification, kinds, notifications_of_kind, run, scalar_one};
+use common::values::{int, string};
 use relate_model::wire::NotificationKind;
 
 /// The index-hint rule: a hint with no catalog index on its label warns
@@ -337,9 +337,9 @@ fn an_index_hint_is_fulfilled_by_is_not_null() {
         int(2)
     );
     let statement = "MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NULL RETURN n";
-    let err = common::refused_literal(&mut conn, statement);
+    let err = common::rows::refused_literal(&mut conn, statement);
     assert!(err.to_string().contains("cannot be fulfilled"), "{err}");
-    common::assert_error_class(&err, "SyntaxError", statement);
+    common::rows::assert_error_class(&err, "SyntaxError", statement);
 }
 
 /// A hint on a relationship variable is served by a relationship index on

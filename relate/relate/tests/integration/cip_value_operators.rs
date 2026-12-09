@@ -13,7 +13,9 @@ use crate::common;
 
 use relate::{Database, Value};
 
-use common::{connection, map, rows, run, text};
+use common::fixtures::connection;
+use common::rows::{rows, run, text};
+use common::values::map;
 
 // Map addition: MAP + MAP merges with last-write-wins; null on either
 // side is null; MAP + LIST / LIST + MAP build a list; anything else is a

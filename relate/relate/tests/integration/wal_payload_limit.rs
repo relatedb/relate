@@ -23,7 +23,7 @@ fn a_lowered_cap_refuses_the_oversized_commit_naming_the_configured_value() {
     let err = c
         .query_with_params(
             "CREATE (:Big {p: $p})",
-            common::params(&[("p", Value::String(big.into()))]),
+            common::values::params(&[("p", Value::String(big.into()))]),
         )
         .unwrap_err();
     let text = err.to_string();
@@ -37,7 +37,7 @@ fn a_lowered_cap_refuses_the_oversized_commit_naming_the_configured_value() {
     );
     // Nothing landed: the refusal precedes any frame.
     assert_eq!(
-        common::rows(&mut c, "MATCH (n) RETURN count(n)"),
+        common::rows::rows(&mut c, "MATCH (n) RETURN count(n)"),
         vec![vec![Value::Int(0)]]
     );
 }

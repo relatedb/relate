@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use relate::{Database, Value};
 
-use common::string;
+use common::values::string;
 
 /// The unquoted names, used verbatim by both the write and the read query:
 /// label `Ärzte`, relationship type `BESCHÄFTIGT`, property key `Größe` and

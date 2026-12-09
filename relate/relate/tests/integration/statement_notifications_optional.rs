@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, has_notification, notifications_of_kind};
+use common::fixtures::connection;
+use common::rows::{has_notification, notifications_of_kind};
 use relate_model::wire::NotificationKind;
 
 /// `OPTIONAL CALL { … }` over a body with no `RETURN` is a unit subquery:

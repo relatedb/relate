@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{assert_comparison_cases, connection, row};
+use common::fixtures::connection;
+use common::rows::{assert_comparison_cases, row};
 
 // `=~` matches the whole string (Neo4j's `Pattern.matches`), which is what
 // the index and non-index predicate paths both read.
@@ -55,7 +56,7 @@ fn regex_match_does_not_chain() {
         "RETURN false ENDS WITH 0 =~ 'a' AS x",
         "RETURN 'abc' CONTAINS 'b' =~ 'c' AS x",
     ] {
-        let text = common::err_text(c.execute(query));
+        let text = common::rows::err_text(c.execute(query));
         assert!(
             text.contains("parse error") && text.contains("unexpected token \"=~\""),
             "{query}: {text}"
@@ -144,7 +145,7 @@ fn regex_match_accepts_javas_lookaround_backrefs_r_and_q() {
         "RETURN 'a' =~ '[a\\1]' AS c",
         "RETURN 'a' =~ '(?=a' AS c",
     ] {
-        let text = common::err_text(c.execute(query));
+        let text = common::rows::err_text(c.execute(query));
         assert!(
             text.contains("invalid regular expression"),
             "{query}: {text}"

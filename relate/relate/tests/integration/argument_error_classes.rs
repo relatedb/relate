@@ -4,7 +4,9 @@
 
 use crate::common;
 
-use common::{connection, error_class, error_class_literal, params, run};
+use common::fixtures::connection;
+use common::rows::{error_class, error_class_literal, run};
+use common::values::params;
 use relate::Value;
 
 /// The vector argument family: an empty or zero vector, a null or NaN

@@ -3,7 +3,7 @@
 
 use relate::Value;
 
-use crate::common::{err_text, scalar};
+use crate::common::rows::{err_text, scalar};
 use crate::support::UNIQUE;
 
 /// ADR-0174 protocol: an open transaction whose `earlier` writes violate a

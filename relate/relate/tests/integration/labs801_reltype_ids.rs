@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, rows, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{rows, run, scalar_one};
 
 /// One rel type: only the `R` edges expand.
 #[test]

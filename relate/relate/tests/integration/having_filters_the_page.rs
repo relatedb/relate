@@ -12,7 +12,9 @@
 
 use crate::common;
 
-use common::{connection, ints, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{run, scalar_one};
+use common::values::ints;
 
 /// The corpus probe's input over a fresh connection: three 1s, two 2s,
 /// one 3 — group counts 3, 2, 1.
@@ -119,7 +121,7 @@ fn a_having_gates_the_write_behind_the_page() {
     );
     assert_eq!(
         scalar_one(&mut c, "MATCH (k:Kept) RETURN count(*) AS n"),
-        common::int(1),
+        common::values::int(1),
         "the write saw the filtered page, not the groups"
     );
 }
@@ -131,7 +133,7 @@ fn a_having_gates_the_write_behind_the_page() {
 #[test]
 fn a_having_naming_an_unprojected_aggregate_is_refused() {
     let mut c = unbound();
-    let err = common::refused_literal(
+    let err = common::rows::refused_literal(
         &mut c,
         "MATCH (u:U) WITH u.v AS g WHERE count(*) > 2 RETURN collect(g) AS gs",
     );

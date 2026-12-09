@@ -11,7 +11,7 @@ use relate::Value;
 /// A store of 20 000 `:N` nodes whose `s` cycles through 20 strings, built
 /// unlimited and reopened under `pool` bytes of workspace.
 fn twenty_thousand(pool: u64) -> (tempfile::TempDir, relate::Connection) {
-    common::reopened_under(
+    common::fixtures::reopened_under(
         pool,
         &["UNWIND range(1, 20000) AS i CREATE (:N {k: i, s: 's' + toString(i % 20)})"],
     )
@@ -27,7 +27,7 @@ fn a_match_fed_distinct_holds_only_its_keys() {
         "MATCH (n:N) RETURN DISTINCT n.s AS s",
         "MATCH (n:N) WITH DISTINCT n.s AS s RETURN s",
     ] {
-        let mut values: Vec<String> = common::first_column(&common::run(&mut c, q))
+        let mut values: Vec<String> = common::rows::first_column(&common::rows::run(&mut c, q))
             .into_iter()
             .map(|v| match v {
                 Value::String(s) => s.to_string(),
@@ -46,7 +46,7 @@ fn a_match_fed_distinct_holds_only_its_keys() {
 #[test]
 fn a_generated_feed_distinct_holds_only_its_keys() {
     let (_dir, mut c) = twenty_thousand(400 << 10);
-    let mut values: Vec<i64> = common::first_column(&common::run(
+    let mut values: Vec<i64> = common::rows::first_column(&common::rows::run(
         &mut c,
         "UNWIND range(1, 20000) AS x RETURN DISTINCT x % 20 AS s",
     ))
@@ -65,7 +65,7 @@ fn a_generated_feed_distinct_holds_only_its_keys() {
 #[test]
 fn a_fused_distinct_where_filters_before_the_key() {
     let (_dir, mut c) = twenty_thousand(16 << 20);
-    let mut values = common::first_column_strings(&common::run(
+    let mut values = common::rows::first_column_strings(&common::rows::run(
         &mut c,
         "MATCH (n:N) WITH DISTINCT n.s AS s WHERE s STARTS WITH 's1' RETURN s",
     ));
@@ -82,7 +82,7 @@ fn a_fused_distinct_where_filters_before_the_key() {
 fn a_distinct_fold_answers_what_the_grouping_answers() {
     let (_dir, mut c) = twenty_thousand(16 << 20);
     let keys = |q: &str, c: &mut relate::Connection| {
-        let mut keys: Vec<String> = common::first_column(&common::run(c, q))
+        let mut keys: Vec<String> = common::rows::first_column(&common::rows::run(c, q))
             .into_iter()
             .map(|v| format!("{v:?}"))
             .collect();
@@ -95,7 +95,7 @@ fn a_distinct_fold_answers_what_the_grouping_answers() {
         "DISTINCT and the grouping agree on the keys"
     );
     // Post-key ordering and paging stay the tail's.
-    let page = common::first_column(&common::run(
+    let page = common::rows::first_column(&common::rows::run(
         &mut c,
         "MATCH (n:N) RETURN DISTINCT n.s AS s ORDER BY s DESC LIMIT 5",
     ));
@@ -115,11 +115,11 @@ fn a_distinct_fold_answers_what_the_grouping_answers() {
 /// sink is the path).
 #[test]
 fn a_distinct_limit_zero_answers_nothing_without_keying() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         400 << 10,
         &["UNWIND range(1, 200_000) AS i CREATE (:N {k: i})"],
     );
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "MATCH (n:N) WHERE n.k > 0 RETURN DISTINCT n.k AS k LIMIT 0",
     );

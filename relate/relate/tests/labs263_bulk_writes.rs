@@ -7,7 +7,8 @@
 
 mod common;
 
-use common::{run, scalar_one, BatchEnv};
+use common::fixtures::BatchEnv;
+use common::rows::{run, scalar_one};
 
 /// WAL records committed so far. Each commit advances the LSN by one.
 fn committed_records(db: &relate::Database) -> u64 {
@@ -103,14 +104,14 @@ fn non_detach_delete_error_is_preflighted_atomically() {
         &mut conn,
         "UNWIND range(1, 120) AS i CREATE (:N {id: i})-[:R]->(:M {id: i})",
     );
-    let error = common::err_text(conn.query("MATCH (n:N) DELETE n"));
+    let error = common::rows::err_text(conn.query("MATCH (n:N) DELETE n"));
     assert!(
         error.contains("DeleteConnectedNode"),
         "unexpected error: {error}"
     );
     // ADR-0565: live Neo4j reports the ConstraintVerificationFailed class.
     assert_eq!(
-        common::error_class_literal(&mut conn, "MATCH (n:N) DELETE n"),
+        common::rows::error_class_literal(&mut conn, "MATCH (n:N) DELETE n"),
         "ConstraintVerificationFailed"
     );
     // The preflight raised before any batch committed.
@@ -136,8 +137,8 @@ fn node_then_relationship_delete_repairs_under_forced_batching() {
         "UNWIND range(1, 120) AS i CREATE (:N {id: i})-[:R]->(:M {id: i})",
     );
     let refused = "MATCH (n:N) DELETE n";
-    let error = common::refused_literal(&mut conn, refused);
-    common::assert_error_class(&error, "ConstraintVerificationFailed", refused);
+    let error = common::rows::refused_literal(&mut conn, refused);
+    common::rows::assert_error_class(&error, "ConstraintVerificationFailed", refused);
     let result = run(&mut conn, "MATCH (n:N)-[r:R]->() DELETE n DELETE r");
     assert_eq!(result.stats.nodes_deleted, 120);
     assert_eq!(result.stats.relationships_deleted, 120);
@@ -162,7 +163,7 @@ fn constrained_catalog_keeps_the_atomic_unbatched_path() {
     );
     run(&mut conn, "UNWIND range(1, 120) AS i CREATE (:N {id: i})");
     let before = committed_records(&db);
-    let error = common::err_text(conn.query("MATCH (n:N) SET n.id = 1"));
+    let error = common::rows::err_text(conn.query("MATCH (n:N) SET n.id = 1"));
     assert!(
         error.contains("ConstraintValidationFailed"),
         "unexpected error: {error}"
@@ -248,9 +249,12 @@ fn a_bulk_set_over_the_range_index_cap_fails_before_the_first_commit() {
     run(&mut conn, "CREATE RANGE INDEX n_big FOR (n:N) ON (n.big)");
     run(&mut conn, "UNWIND range(1, 120) AS i CREATE (:N {id: i})");
     let before = committed_records(&db);
-    // The big-string idiom through `common::chars`, the one home of it.
-    let statement = format!("MATCH (n:N) SET n.big = {}", common::chars(10_000));
-    let error = common::err_text(conn.query(&statement));
+    // The big-string idiom through `common::fixtures::chars`, the one home of it.
+    let statement = format!(
+        "MATCH (n:N) SET n.big = {}",
+        common::fixtures::chars(10_000)
+    );
+    let error = common::rows::err_text(conn.query(&statement));
     assert!(
         error.contains("ArgumentError: The property value size: 10011 is too large"),
         "unexpected error: {error}"

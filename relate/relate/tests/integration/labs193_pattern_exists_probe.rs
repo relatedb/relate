@@ -28,7 +28,7 @@ fn labs193_probe_results_match_the_walked_form() {
     conn.query("MATCH (c:U {name:'c'}), (x:X) CREATE (c)-[:BLOCKS]->(x)")
         .unwrap();
 
-    let q = |conn: &mut relate::Connection, stmt: &str| common::scalar_one(conn, stmt);
+    let q = |conn: &mut relate::Connection, stmt: &str| common::rows::scalar_one(conn, stmt);
 
     // bound-bound, both spellings, negated
     assert_eq!(
@@ -177,13 +177,16 @@ fn labs193_destination_checks_run_with_the_rel_bound() {
     let mismatch = "MATCH (a:A {name:'a'}) \
                     RETURN EXISTS { MATCH (a)-[r:R]->(m:M {v: r.v}) }";
     assert_eq!(
-        common::scalar_one(&mut conn, mismatch),
+        common::rows::scalar_one(&mut conn, mismatch),
         Value::Bool(false),
         "r.v=1 != m.v=2: the destination constraint must reject the edge"
     );
     let matched = "MATCH (b:B {name:'b'}) \
                     RETURN EXISTS { MATCH (b)-[r:R2]->(n:N {v: r.v}) }";
-    assert_eq!(common::scalar_one(&mut conn, matched), Value::Bool(true));
+    assert_eq!(
+        common::rows::scalar_one(&mut conn, matched),
+        Value::Bool(true)
+    );
 }
 
 #[test]
@@ -207,7 +210,7 @@ fn labs193_hub_side_predicate_is_not_quadratic() {
                  WHERE (ou)-[:FOLLOWS]->(:Me) AND NOT (:Me)<-[:FOLLOWS]-(ou) \
                  RETURN count(*)";
     let started = Instant::now();
-    let count = common::scalar_one(&mut conn, query);
+    let count = common::rows::scalar_one(&mut conn, query);
     let elapsed = started.elapsed();
     assert_eq!(count, Value::Int(0));
     assert!(

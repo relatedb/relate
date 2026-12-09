@@ -23,7 +23,8 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use common::{connection, run};
+use common::fixtures::connection;
+use common::rows::run;
 
 /// Reads timed per round.
 const READS: usize = 1000;

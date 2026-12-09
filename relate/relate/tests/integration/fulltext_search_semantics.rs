@@ -16,9 +16,7 @@
 
 use crate::common;
 
-use common::connection;
-use common::first_column;
-use common::first_column_strings as titles;
+use common::fixtures::connection;
 use common::fulltext::assert_syntax_error_on_both_paths;
 use common::fulltext::fulltext_agree;
 use common::fulltext::fulltext_procedure;
@@ -27,7 +25,9 @@ use common::fulltext::scored;
 use common::fulltext::scored_names;
 use common::fulltext::sorted_names;
 use common::fulltext::AnalyzerOverride;
-use common::run;
+use common::rows::first_column;
+use common::rows::first_column_strings as titles;
+use common::rows::run;
 use relate::Value;
 
 /// The FulltextSearchAcceptance background: the three fulltext indexes and
@@ -671,7 +671,7 @@ fn the_procedure_options_map_pages_the_ranking() {
     assert_eq!(the(&mut c, ""), ids(&[5]));
     assert_eq!(the(&mut c, ", {analyzer: 'english'}"), Vec::<Value>::new());
     // An unknown analyzer name is the analyzer reader's own rejection.
-    let error = common::refused_literal(
+    let error = common::rows::refused_literal(
         &mut c,
         "CALL db.index.fulltext.queryNodes('optFt', 'apple', {analyzer: 'nope'}) \
          YIELD node RETURN node.id",
@@ -683,7 +683,7 @@ fn the_procedure_options_map_pages_the_ranking() {
             "CALL db.index.fulltext.queryNodes('optFt', 'apple'{options}) \
              YIELD node RETURN node.id"
         );
-        let error = common::refused_literal(&mut c, &statement);
+        let error = common::rows::refused_literal(&mut c, &statement);
         assert!(error.to_string().contains("option"), "{options}: {error}");
     }
 }
@@ -695,18 +695,18 @@ fn the_procedure_options_map_pages_the_ranking() {
 #[test]
 fn await_eventually_consistent_refresh_is_a_void_no_op() {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE FULLTEXT INDEX movieTitlesEventuallyConsistent \
            FOR (m:Movie) ON EACH [m.title] \
            OPTIONS {indexConfig: {`fulltext.eventually_consistent`: true}}",
     );
-    common::run(&mut c, "CALL db.awaitIndexes()");
-    common::run(
+    common::rows::run(&mut c, "CALL db.awaitIndexes()");
+    common::rows::run(
         &mut c,
         "CREATE (:Movie {title: 'Snow White', plot: 'A gentle princess flees a jealous queen.'})",
     );
-    let result = common::run(
+    let result = common::rows::run(
         &mut c,
         "CALL db.index.fulltext.awaitEventuallyConsistentIndexRefresh()",
     );
@@ -719,18 +719,18 @@ fn await_eventually_consistent_refresh_is_a_void_no_op() {
 #[test]
 fn a_search_over_an_eventually_consistent_index_is_rejected() {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE FULLTEXT INDEX ecTitles FOR (m:Movie) ON EACH [m.title] \
            OPTIONS {indexConfig: {`fulltext.eventually_consistent`: true}}",
     );
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE FULLTEXT INDEX ecNotes FOR ()-[r:SIMILAR_TO]->() ON EACH [r.note] \
            OPTIONS {indexConfig: {`fulltext.eventually_consistent`: true}}",
     );
-    common::run(&mut c, "CALL db.awaitIndexes()");
-    common::run(
+    common::rows::run(&mut c, "CALL db.awaitIndexes()");
+    common::rows::run(
         &mut c,
         "CREATE (:Movie {title: 'Snow White'})-[:SIMILAR_TO {note: 'a royal story'}]->(:Movie)",
     );
@@ -740,7 +740,7 @@ fn a_search_over_an_eventually_consistent_index_is_rejected() {
         "MATCH ()-[r:SIMILAR_TO]->() \
              SEARCH r IN (FULLTEXT INDEX ecNotes FOR 'royal' LIMIT 2) RETURN r.note AS note",
     ] {
-        let error = common::refused_literal(&mut c, query);
+        let error = common::rows::refused_literal(&mut c, query);
         assert!(
             error
                 .to_string()
@@ -749,7 +749,7 @@ fn a_search_over_an_eventually_consistent_index_is_rejected() {
         );
     }
     // The procedures remain the supported surface for the same index.
-    let result = common::run(
+    let result = common::rows::run(
         &mut c,
         "CALL db.index.fulltext.queryNodes('ecTitles', 'snow') YIELD node \
              RETURN node.title AS title",

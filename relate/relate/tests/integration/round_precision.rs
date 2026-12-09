@@ -9,7 +9,8 @@ use crate::common;
 use relate::{Error, Value};
 use relate_core::ErrorKind;
 
-use common::{connection, error_class_literal, refused_literal, row, rows};
+use common::fixtures::connection;
+use common::rows::{error_class_literal, refused_literal, row, rows};
 
 #[test]
 fn round_precision_bounds_are_argument_errors() {

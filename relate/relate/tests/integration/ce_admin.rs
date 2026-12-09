@@ -16,17 +16,16 @@
 //! composability text (the §4 whitelist completed) — both pinned against
 //! live CE 2026.09 (testdata/ce-errors/neo4j-ce.json).
 
-use relate::{Database, Value};
+use relate::{Database, Namespace, Value};
 
 use crate::common;
 
 use common::ce_errors::{
     NEEDS_SYSTEM_DATABASE_SUFFIX, USE_WITH_ADMIN_SUFFIX, WITH_ON_SYSTEM_SUFFIX,
 };
-use common::{
-    assert_ce_rejection, assert_ce_rejection_with_params, connection, connection_in, err_text,
-    params,
-};
+use common::fixtures::{connection, connection_in};
+use common::rows::{assert_ce_rejection, assert_ce_rejection_with_params, err_text};
+use common::values::params;
 
 /// The statement is echoed verbatim; a leading `CYPHER n` preamble is
 /// stripped from the echo.
@@ -328,7 +327,7 @@ fn with_composing_a_show_command_is_rejected_on_system() {
     }
     // The same rejection through the session namespace alone (no `USE`
     // clause): §4 gates the *routed* namespace.
-    let mut system = connection_in("system");
+    let mut system = connection_in(Namespace::System);
     assert_ce_rejection(
         &mut system,
         "SHOW DATABASES YIELD name AS d1 WITH 1 AS n RETURN n",

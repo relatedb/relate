@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
+use common::fixtures::connection;
 use common::plan::{find_node, plan};
-use common::{connection, has_notification, run, run_with_params};
+use common::rows::{has_notification, run, run_with_params};
 use relate::Value;
 use relate_model::wire::NotificationKind;
 

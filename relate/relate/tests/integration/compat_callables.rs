@@ -10,10 +10,9 @@
 //! unknown-name error, and the `SHOW PROCEDURES` rows that
 //! self-document the compat policy.
 
-use common::{
-    connection, database, err_text, floats, int, list, map, params, row, run_with_params,
-    scalar_one, string, strings,
-};
+use common::fixtures::{connection, database};
+use common::rows::{err_text, row, run_with_params, scalar_one};
+use common::values::{floats, int, list, map, params, string, strings};
 
 use crate::common;
 

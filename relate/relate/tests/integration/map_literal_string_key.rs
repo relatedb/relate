@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one};
 use relate::Value;
 
 #[test]

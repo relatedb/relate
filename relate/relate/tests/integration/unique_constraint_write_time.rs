@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::{run, scalar_one};
+use common::rows::{run, scalar_one};
 use relate::Value;
 
 /// The plain duplicate refusal of one constraint, captured from the engine
@@ -20,7 +20,7 @@ struct Refusal {
 /// The refusal of `duplicate`, a plain create of a value the store already
 /// holds under `constraint`.
 fn baseline_refusal(conn: &mut relate::Connection, duplicate: &str, constraint: &str) -> Refusal {
-    let error = common::refused_literal(conn, duplicate);
+    let error = common::rows::refused_literal(conn, duplicate);
     let text = error.to_string();
     assert!(
         text.contains("ConstraintValidationFailed") && text.contains(constraint),
@@ -43,7 +43,7 @@ fn person_refusal(conn: &mut relate::Connection) -> Refusal {
 /// One `:City {name: 'Paris'}` and one `:Person {name: 'taken'}`, each
 /// under a uniqueness constraint on `name`.
 fn city_store() -> relate::Connection {
-    let mut conn = common::unique_constrained("uq_city_name", "City", "name");
+    let mut conn = common::fixtures::unique_constrained("uq_city_name", "City", "name");
     run(
         &mut conn,
         "CREATE CONSTRAINT uq_person_name FOR (n:Person) REQUIRE n.name IS UNIQUE",
@@ -62,7 +62,7 @@ fn count(conn: &mut relate::Connection) -> Value {
 }
 
 fn assert_refused(conn: &mut relate::Connection, query: &str, refusal: &Refusal) {
-    let error = common::refused_literal(conn, query);
+    let error = common::rows::refused_literal(conn, query);
     assert_eq!(
         relate::binding_error_metadata(&error).1,
         refusal.class,
@@ -142,7 +142,7 @@ fn writes_without_a_duplicate_at_the_write_succeed() {
     // A removal never violates.
     run(&mut conn, "MATCH (c:City {name: 'Lyon'}) REMOVE c.name");
     assert_eq!(
-        common::column_strings(
+        common::rows::column_strings(
             &mut conn,
             "MATCH (c:City) WHERE c.name IS NOT NULL RETURN c.name ORDER BY c.name"
         ),
@@ -159,7 +159,8 @@ fn explicit_transaction_statement_fails_at_the_write() {
     let refusal = city_refusal(&mut conn);
     conn.begin().unwrap();
     run(&mut conn, "CREATE (:City {name: 'Rome'})");
-    let error = common::refused_literal(&mut conn, "CREATE (c:City {name: 'Rome'}) REMOVE c.name");
+    let error =
+        common::rows::refused_literal(&mut conn, "CREATE (c:City {name: 'Rome'}) REMOVE c.name");
     assert_eq!(relate::binding_error_metadata(&error).1, refusal.class);
     assert_eq!(error.to_string(), refusal.text);
     conn.rollback().expect("a failed transaction rolls back");
@@ -169,13 +170,13 @@ fn explicit_transaction_statement_fails_at_the_write() {
 /// Relationship uniqueness is checked at the write the same way.
 #[test]
 fn relationship_uniqueness_is_checked_at_the_write() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     run(
         &mut conn,
         "CREATE CONSTRAINT uq_r FOR ()-[r:R]-() REQUIRE r.k IS UNIQUE",
     );
     run(&mut conn, "CREATE (:A)-[:R {k: 1}]->(:B)");
-    let error = common::refused_literal(
+    let error = common::rows::refused_literal(
         &mut conn,
         "MATCH (a:A), (b:B) CREATE (a)-[r:R {k: 1}]->(b) SET r.k = 2",
     );
@@ -200,7 +201,7 @@ fn one_entitys_set_items_are_judged_together() {
         "SET n = {k1: 'v3', k2: 'v4'}",
         "SET n += {k1: 'v3', k2: 'v4'}",
     ] {
-        let mut conn = common::connection();
+        let mut conn = common::fixtures::connection();
         run(
             &mut conn,
             "CREATE CONSTRAINT l_k FOR (n:L) REQUIRE (n.k1, n.k2) IS UNIQUE",

@@ -7,10 +7,10 @@
 use crate::common;
 
 fn seeded() -> relate::Connection {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 25) AS i CREATE (:N {k: i})");
-    common::run(&mut c, "MATCH (n:N) WHERE n.k % 5 = 0 DETACH DELETE n");
-    common::run(&mut c, "UNWIND range(1, 3) AS i CREATE (:M {k: i})");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 25) AS i CREATE (:N {k: i})");
+    common::rows::run(&mut c, "MATCH (n:N) WHERE n.k % 5 = 0 DETACH DELETE n");
+    common::rows::run(&mut c, "UNWIND range(1, 3) AS i CREATE (:M {k: i})");
     c
 }
 
@@ -24,12 +24,12 @@ fn the_dropped_sort_answers_what_the_sort_answers() {
         "SKIP 100 LIMIT 3",
         "LIMIT 0",
     ] {
-        let fast = common::column_ints(
+        let fast = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n) RETURN id(n) AS i ORDER BY id(n) {page}"),
         );
         // The oracle sorts a projected column, a shape the rewrite never touches.
-        let oracle = common::column_ints(
+        let oracle = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n) WITH id(n) AS i ORDER BY i {page} RETURN i"),
         );
@@ -40,20 +40,20 @@ fn the_dropped_sort_answers_what_the_sort_answers() {
 #[test]
 fn shapes_outside_the_rewrite_keep_their_order() {
     let mut c = seeded();
-    let desc = common::column_ints(
+    let desc = common::rows::column_ints(
         &mut c,
         "MATCH (n) RETURN id(n) AS i ORDER BY id(n) DESC LIMIT 3",
     );
     assert!(desc.windows(2).all(|w| w[0] > w[1]), "{desc:?}");
-    let labeled = common::column_ints(
+    let labeled = common::rows::column_ints(
         &mut c,
         "MATCH (n:M) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
     );
     assert!(labeled.windows(2).all(|w| w[0] < w[1]), "{labeled:?}");
     // An alias named like the variable rebinds it: id(n) reads the alias.
     let rebound =
-        common::refused_literal(&mut c, "MATCH (n) RETURN n.k AS n ORDER BY id(n) LIMIT 3");
-    common::assert_error_class(&rebound, "TypeError", "the alias rebinds n");
+        common::rows::refused_literal(&mut c, "MATCH (n) RETURN n.k AS n ORDER BY id(n) LIMIT 3");
+    common::rows::assert_error_class(&rebound, "TypeError", "the alias rebinds n");
 }
 
 /// The operator row that serves the statement's result under PROFILE: its
@@ -90,6 +90,6 @@ fn a_later_stage_matching_an_imported_variable_keeps_its_sort() {
     let mut c = seeded();
     let q = "MATCH (n:N) WITH n ORDER BY id(n) DESC LIMIT 3 RETURN n NEXT \
              MATCH (n) RETURN id(n) AS i ORDER BY id(n) LIMIT 5";
-    let got = common::column_ints(&mut c, q);
+    let got = common::rows::column_ints(&mut c, q);
     assert!(got.windows(2).all(|w| w[0] < w[1]), "{got:?}");
 }

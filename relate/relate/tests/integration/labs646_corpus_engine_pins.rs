@@ -20,12 +20,13 @@
 
 use crate::common;
 
-use common::{connection, rows};
+use common::fixtures::connection;
+use common::rows::rows;
 
 #[test]
 fn labs646_count_over_a_fixed_length_path_variable_matches_var_length() {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE (a:A {i: 1})-[:R]->(b:A {i: 2}), (a)-[:R]->(:A {i: 3})",
     );
@@ -61,7 +62,7 @@ fn labs646_count_over_a_fixed_length_path_variable_matches_var_length() {
 #[test]
 fn labs646_union_branch_limits_compose_additively_over_distinct_rows() {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "UNWIND range(1, 60) AS i \
          CREATE (s:S {g: 1})-[:R {i: i}]->(t:T {g: 1, i: i}), \

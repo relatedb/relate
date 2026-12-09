@@ -21,7 +21,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, empty_map, error_class_literal, map, params};
+use common::fixtures::connection;
+use common::rows::error_class_literal;
+use common::values::{empty_map, map, params};
 
 /// Live's pinned key-rejection text, byte-for-byte: `key` as the rejecting
 /// spelling renders it (the parameter spelling lowercases it).
@@ -60,7 +62,7 @@ fn constraint_options_key_is_a_syntax_error() {
              OPTIONS {indexProvider: 'text-1.0'}",
         )
         .unwrap_err();
-    common::assert_syntax_error(&error);
+    common::rows::assert_syntax_error(&error);
     assert!(
         error.to_string().contains(&key_rejection("indexProvider")),
         "{error}"
@@ -93,7 +95,7 @@ fn constraint_options_parameter_rejections_are_argument_errors() {
                 params(&[("opts", options)]),
             )
             .unwrap_err();
-        common::assert_argument_error(&error);
+        common::rows::assert_argument_error(&error);
         if let Some(key) = rejected_key {
             assert!(error.to_string().contains(&key_rejection(key)), "{error}");
         }
@@ -149,7 +151,7 @@ fn constraint_options_parameter_is_validated_before_if_not_exists() {
             params(&[("opts", map(&[("indexConfig", empty_map())]))]),
         )
         .unwrap_err();
-    common::assert_argument_error(&error);
+    common::rows::assert_argument_error(&error);
 }
 
 /// The KEY is a compile-time shape rule: an invalid key is rejected before
@@ -245,7 +247,7 @@ fn index_options_key_rejections_name_the_key() {
         ),
     ] {
         let error = conn.query(statement).unwrap_err();
-        common::assert_syntax_error(&error);
+        common::rows::assert_syntax_error(&error);
         assert!(error.to_string().contains(&key_rejection(key)), "{error}");
     }
 }
@@ -265,7 +267,7 @@ fn index_options_parameter_rejections_are_argument_errors() {
                 params(&[("options", map(&[("indexProvider", payload)]))]),
             )
             .unwrap_err();
-        common::assert_argument_error(&error);
+        common::rows::assert_argument_error(&error);
         assert!(
             error.to_string().contains(&key_rejection("indexprovider")),
             "{error}"
@@ -280,7 +282,7 @@ fn index_options_parameter_rejections_are_argument_errors() {
             params(&[("options", Value::String("nope".into()))]),
         )
         .unwrap_err();
-    common::assert_argument_error(&error);
+    common::rows::assert_argument_error(&error);
 }
 
 #[test]
@@ -375,7 +377,7 @@ fn graph_type_constraint_options_parameter_must_be_a_map() {
             params(&[("opts", Value::Int(7))]),
         )
         .unwrap_err();
-    common::assert_argument_error(&error);
+    common::rows::assert_argument_error(&error);
 }
 
 /// A LOOKUP index's `ON EACH labels(...)`/`type(...)` argument must be the
@@ -389,7 +391,7 @@ fn lookup_index_foreign_variable_is_tagged_undefined_variable() {
     let error = conn
         .query("CREATE LOOKUP INDEX i FOR (n) ON EACH labels(x)")
         .unwrap_err();
-    common::assert_syntax_error(&error);
+    common::rows::assert_syntax_error(&error);
     assert!(error.to_string().contains("UndefinedVariable"), "{error}");
 }
 

@@ -23,7 +23,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 use relate_test_support::temporal::{
     week_form_rejection_text, WEEK_FORM_DATE_CONTROLS, WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS,
 };

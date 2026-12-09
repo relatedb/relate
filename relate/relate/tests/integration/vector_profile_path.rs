@@ -15,7 +15,7 @@ use relate_model::wire::plan_keys;
 use crate::common;
 
 fn store(label: &str, quantization: Option<&str>) -> Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query(&common::vector::index_ddl(label, quantization))
         .unwrap();
     common::vector::populate(&mut c, label);
@@ -39,16 +39,16 @@ fn a_none_quantized_search_reports_the_value_scan() {
     );
     let node = common::plan::vector_scanning_node(&result);
     assert_eq!(
-        common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
+        common::plan::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
         Some(Value::Int(1))
     );
     assert_eq!(
-        common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
+        common::plan::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
         Some(Value::Int(0)),
         "the group names every path, a zero included"
     );
     assert!(
-        common::wire_arg(node, "VectorScanMatrix").is_none(),
+        common::plan::wire_arg(node, "VectorScanMatrix").is_none(),
         "the deleted matrix has no wire key"
     );
 }
@@ -103,7 +103,7 @@ fn quantization_types_share_the_operator_and_name_their_path() {
 /// a designed corpus with known scores, no cached structure in between.
 #[test]
 fn a_none_index_returns_exact_results() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query(&common::vector::index_ddl("PathExactDoc", Some("NONE")))
         .unwrap();
     let dim = common::vector::FIXTURE_DIM;
@@ -122,7 +122,7 @@ fn a_none_index_returns_exact_results() {
          RETURN n.id AS id, s"
     );
     let result = c.query(&statement).unwrap();
-    let ids = common::first_column_ints(&result);
+    let ids = common::rows::first_column_ints(&result);
     // id 0 is parallel to the query; id 1 is the next-best cosine. The
     // FLOAT64 carrier (id 3) is scored by the same exact sweep.
     assert_eq!(ids, vec![0, 1], "the exact cosine ranking");
@@ -158,7 +158,7 @@ fn an_uncommitted_write_in_the_view_reports_the_value_scan() {
 /// `Value` sweep.
 #[test]
 fn a_multi_label_index_reports_the_value_scan() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query(
         "CREATE VECTOR INDEX idx_multi FOR (n:PathAlpha|PathBeta) ON n.emb \
          OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
@@ -190,7 +190,7 @@ fn a_multi_label_index_reports_the_value_scan() {
 /// answers it.
 #[test]
 fn a_relationship_index_reports_the_value_scan() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query(
         "CREATE VECTOR INDEX idx_rel FOR ()-[r:PATHREL]->() ON r.vec \
          OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
@@ -222,7 +222,7 @@ fn syntactic_perturbations_of_one_search_report_the_same_path() {
     let (spellings, q) = common::vector::search_perturbations(label);
     for statement in &spellings {
         let result = c
-            .query_with_params(statement, common::params(&[("q", q.clone())]))
+            .query_with_params(statement, common::values::params(&[("q", q.clone())]))
             .unwrap();
         assert_eq!(
             common::plan::vector_scans(&result),
@@ -235,7 +235,7 @@ fn syntactic_perturbations_of_one_search_report_the_same_path() {
 /// A statement with no vector scan carries no group on any operator.
 #[test]
 fn a_plan_without_a_vector_scan_emits_no_group() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE (:Plain {id: 1})").unwrap();
     let result = c.query("PROFILE MATCH (n:Plain) RETURN n.id").unwrap();
     // The summed relate::VectorScanCounters::default() is the presence rule (the wire emits the
@@ -249,7 +249,7 @@ fn a_plan_without_a_vector_scan_emits_no_group() {
         common::plan::find_node_where(common::plan::plan(&result), |node| {
             plan_keys::VECTOR_SCAN_GROUP_KEYS
                 .iter()
-                .any(|key| common::wire_arg(node, key).is_some())
+                .any(|key| common::plan::wire_arg(node, key).is_some())
         })
         .is_none(),
         "no operator carries the vector-scan group's keys"
@@ -291,7 +291,7 @@ fn a_companion_search_reports_the_companion_under_perturbations() {
     let mut c = store(label, None);
     let (spellings, q) = common::vector::search_perturbations(label);
     let run = |c: &mut Connection, statement: &str| {
-        c.query_with_params(statement, common::params(&[("q", q.clone())]))
+        c.query_with_params(statement, common::values::params(&[("q", q.clone())]))
             .unwrap()
     };
     for statement in &spellings {
@@ -303,11 +303,11 @@ fn a_companion_search_reports_the_companion_under_perturbations() {
         );
         let node = common::plan::vector_scanning_node(&result);
         assert_eq!(
-            common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
+            common::plan::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
             Some(Value::Int(1))
         );
         assert_eq!(
-            common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
+            common::plan::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
             Some(Value::Int(0))
         );
     }

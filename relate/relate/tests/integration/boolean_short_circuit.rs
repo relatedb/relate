@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use relate::{ArithmeticFailure, Error, Value};
 
-use common::{assert_error_class, connection, refused_literal, rows, run_with_params, scalar_one};
+use common::fixtures::connection;
+use common::rows::{assert_error_class, refused_literal, rows, run_with_params, scalar_one};
 
 fn one(query: &str) -> Value {
     scalar_one(&mut connection(), query)

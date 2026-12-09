@@ -8,7 +8,9 @@
 
 use crate::common;
 
-use common::{assert_ce_rejection, assert_ce_rejection_with_params, connection, params, text};
+use common::fixtures::connection;
+use common::rows::{assert_ce_rejection, assert_ce_rejection_with_params, text};
+use common::values::params;
 use relate::Value;
 
 const NULL_TIME: &str = "Cannot construct time from: NO_VALUE";

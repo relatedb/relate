@@ -9,7 +9,7 @@ mod common;
 use relate::{Database, OpenOptions, Value};
 use relate_test_support::EnvRestore;
 
-use common::{err_text, rows};
+use common::rows::{err_text, rows};
 
 fn open_at(budget: Option<u64>) -> relate::Connection {
     Database::open_with(

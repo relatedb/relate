@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use relate::Value;
 
 /// The repro's exact shape, executing: the WHERE keeps its label

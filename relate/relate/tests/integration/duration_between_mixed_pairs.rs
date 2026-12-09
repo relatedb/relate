@@ -12,7 +12,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 #[test]
 fn mixed_naive_and_zoned_pairs_step_the_zoned_sides_local_timeline() {

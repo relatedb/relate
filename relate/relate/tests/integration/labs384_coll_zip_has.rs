@@ -17,16 +17,20 @@
 
 use crate::common;
 
-use common::{column_strings, err_text, list, scalar_one, string};
+use common::rows::{column_strings, err_text, scalar_one};
+use common::values::{list, string};
 use relate::{PreviewFeature, Value};
 
-/// The tree's gated-fixture name over [`common::gated_connection`], with this suite's preview opt-ins:
+/// The tree's gated-fixture name over [`common::fixtures::gated_connection`], with this suite's preview opt-ins:
 /// `coll.zip` and `coll.has*` are callable and listed only while their
 /// features are enabled (ADR-0497), and the set is built from the
 /// registry's own constructor (ADR-0756 — the enabled path stays tested
 /// for the reopening).
 fn gated_connection() -> relate::Connection {
-    common::gated_connection(&[PreviewFeature::CollectionZip, PreviewFeature::CollectionHas])
+    common::fixtures::gated_connection(&[
+        PreviewFeature::CollectionZip,
+        PreviewFeature::CollectionHas,
+    ])
 }
 
 fn i(n: i64) -> Value {
@@ -475,7 +479,7 @@ fn the_coll_zip_opt_in_name_enables_exactly_coll_zip() {
     // `PreviewFeatures::parse` grammar every name-resolved carrier
     // resolves through (ADR-0719), so the flag a user spells is the
     // flag tested here.
-    let mut conn = common::connection_with(relate::OpenOptions {
+    let mut conn = common::fixtures::connection_with(relate::OpenOptions {
         preview: relate::PreviewFeatures::parse("coll-zip").unwrap(),
         ..Default::default()
     });

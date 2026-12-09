@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, first_column, rows};
+use common::fixtures::connection;
+use common::rows::{err_text, first_column, rows};
 use relate::Value;
 
 /// One `:L1`/`:L2` pair with an `:R` edge each way, so every direction

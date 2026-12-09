@@ -8,14 +8,14 @@ use crate::common;
 
 use relate::Value;
 
-use common::{row, scalar_one};
+use common::rows::{row, scalar_one};
 
 /// The four operators live behind the ADR-0371 `chronological-comparisons`
 /// preview gate, hidden (ADR-0756): no preview source can name it, so this
 /// suite opts in through the shared typed fixture, once per connection —
 /// safe to share this binary's process.
 fn gated_connection() -> relate::Connection {
-    common::gated_connection(&[relate::PreviewFeature::ChronologicalComparisons])
+    common::fixtures::gated_connection(&[relate::PreviewFeature::ChronologicalComparisons])
 }
 
 /// The operator matrix: one query per row of the zoned-datetime and

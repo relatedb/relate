@@ -3,7 +3,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, row, rows};
+use common::fixtures::connection;
+use common::rows::{err_text, row, rows};
 
 #[test]
 fn bar_is_callable_and_renders_blocks() {

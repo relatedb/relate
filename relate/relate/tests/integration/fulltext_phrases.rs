@@ -4,10 +4,10 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::fulltext::fulltext_agree;
 use common::fulltext::sorted_names;
-use common::run;
+use common::rows::run;
 
 /// Exact phrase terms match adjacent tokens in order inside one indexed field
 /// only, and compose with field prefixes, boosts, and boolean operators; an

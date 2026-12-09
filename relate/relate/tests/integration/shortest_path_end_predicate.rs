@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, scalar};
+use common::fixtures::connection;
+use common::rows::scalar;
 use relate::Value;
 
 /// The corpus setup: a chain of levels, one A-coded child per level —
@@ -23,7 +24,7 @@ const CHAIN: &[&str] = &[
 fn seeded() -> relate::Connection {
     let mut c = connection();
     for statement in CHAIN {
-        common::run(&mut c, statement);
+        common::rows::run(&mut c, statement);
     }
     c
 }
@@ -49,7 +50,7 @@ fn an_origin_satisfying_the_end_predicate_keeps_the_rejection() {
     let mut c = seeded();
     // The origin satisfies `e.level >= 0`, so the same-node pair forms and
     // 51N23 rejects it exactly as before.
-    let err = common::err_text(c.query(
+    let err = common::rows::err_text(c.query(
         "MATCH p = shortestPath((:N {level: 0})-[r*]-(e:N WHERE e.level >= 0)) \
          RETURN count(p) AS c",
     ));

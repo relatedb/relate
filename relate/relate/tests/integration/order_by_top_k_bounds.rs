@@ -22,7 +22,7 @@ const BUDGET: u64 = 16 << 20;
 fn assert_limit_zero_answers_nothing(c: &mut relate::Connection, queries: &[&str]) {
     for q in queries {
         assert!(
-            common::rows(c, q).is_empty(),
+            common::rows::rows(c, q).is_empty(),
             "a LIMIT 0 answers nothing: {q}"
         );
     }
@@ -32,7 +32,7 @@ fn assert_limit_zero_answers_nothing(c: &mut relate::Connection, queries: &[&str
 /// workspace: the answer is the last five ids, whatever `n` is.
 fn top_five(conn: &mut relate::Connection, n: i64) -> Vec<Value> {
     let q = format!("UNWIND range(1, {n}) AS i WITH i AS v ORDER BY v DESC LIMIT 5 RETURN v");
-    common::first_column(&common::run(conn, &q))
+    common::rows::first_column(&common::rows::run(conn, &q))
 }
 
 /// The generated feed never materializes: `UNWIND` streams into any
@@ -51,7 +51,7 @@ fn top_five(conn: &mut relate::Connection, n: i64) -> Vec<Value> {
 /// this test with a `concurrent-logical-workspace-limit` refusal.
 #[test]
 fn an_unwind_feed_streams_into_the_window_whatever_the_input_count() {
-    let mut c = common::workspace_capped(BUDGET);
+    let mut c = common::fixtures::workspace_capped(BUDGET);
     assert_eq!(
         top_five(&mut c, 2_000_000),
         vec![
@@ -70,11 +70,11 @@ fn an_unwind_feed_streams_into_the_window_whatever_the_input_count() {
 /// a 2 MiB pool the held feed could not fit.
 #[test]
 fn a_match_fed_window_holds_only_its_page() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &["UNWIND range(1, 30_000) AS i CREATE (:N {a: i})"],
     );
-    let values = common::first_column(&common::run(
+    let values = common::rows::first_column(&common::rows::run(
         &mut c,
         "MATCH (n:N) WITH n.a AS a ORDER BY a DESC LIMIT 5 RETURN a",
     ));
@@ -89,7 +89,7 @@ fn a_match_fed_window_holds_only_its_page() {
         ]
     );
     // The MATCH's own `WHERE` still gates what reaches the window.
-    let values = common::first_column(&common::run(
+    let values = common::rows::first_column(&common::rows::run(
         &mut c,
         "MATCH (n:N) WHERE n.a <= 5000 WITH n.a AS a ORDER BY a DESC LIMIT 5 RETURN a",
     ));
@@ -111,14 +111,14 @@ fn a_match_fed_window_holds_only_its_page() {
 /// pool that holds nowhere near the product.
 #[test]
 fn a_staged_match_run_feeds_the_window() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &[
             "UNWIND range(1, 300) AS i CREATE (:A {k: i})",
             "UNWIND range(1, 300) AS i CREATE (:B {k: i})",
         ],
     );
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "MATCH (a:A) WITH a MATCH (b:B) \
          RETURN a.k AS a, b.k AS b ORDER BY a DESC, b DESC LIMIT 5",
@@ -141,11 +141,11 @@ fn a_staged_match_run_feeds_the_window() {
 /// page the window guessed.
 #[test]
 fn a_nondeterministic_page_bound_keeps_the_held_path() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &["UNWIND range(1, 30_000) AS i CREATE (:N {a: i})"],
     );
-    let error = common::err_text(c.query(
+    let error = common::rows::err_text(c.query(
         "MATCH (n:N) WITH n.a AS a ORDER BY a DESC LIMIT toInteger(rand() * 5 + 1) RETURN a",
     ));
     assert!(
@@ -159,11 +159,11 @@ fn a_nondeterministic_page_bound_keeps_the_held_path() {
 /// answer fits a 2 MiB pool the held path could not.
 #[test]
 fn a_match_fed_window_limit_zero_answers_nothing_without_collecting() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &["UNWIND range(1, 50_000) AS i CREATE (:N {k: i})"],
     );
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "MATCH (n:N) WHERE n.k > 0 WITH n.k AS k ORDER BY k DESC LIMIT 0 RETURN k",
     );
@@ -177,7 +177,7 @@ fn a_match_fed_window_limit_zero_answers_nothing_without_collecting() {
 /// container is the only thing that can cross the cap.
 #[test]
 fn a_large_ordered_window_is_refused_without_a_workspace_ledger() {
-    let mut c = common::expression_capped(common::EXPRESSION_CAP);
+    let mut c = common::fixtures::expression_capped(common::fixtures::EXPRESSION_CAP);
     // Each projected row carries one ~128 KB list — every single
     // allocation stays under the cap, so the only quantity that can cross
     // it is the window's live total over fifty entries. The list reads `i`,
@@ -188,7 +188,7 @@ fn a_large_ordered_window_is_refused_without_a_workspace_ledger() {
              WITH i, range(i, i + 7999) AS pad \
              ORDER BY i DESC LIMIT 50 \
              RETURN i";
-    common::refused_expression_cap(&mut c, q);
+    common::rows::refused_expression_cap(&mut c, q);
 }
 
 /// The selection answers what a full sort answers: mixed ASC/DESC keys,
@@ -196,20 +196,20 @@ fn a_large_ordered_window_is_refused_without_a_workspace_ledger() {
 /// window. The unbounded spellings (no `LIMIT`) are the oracle.
 #[test]
 fn order_by_skip_limit_answers_what_the_full_sort_answers() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     // `b` from a bounded set so `(a, b)` ties exist: the oracle's stable
     // full sort keeps arrival order, so the equality assertion pins the
     // window's arrival-order tiebreak (`TopKEntry::seq`) too.
     let setup = "UNWIND range(1, 500) AS i CREATE (:N {a: i % 7, b: i % 5})";
-    common::run(&mut c, setup);
+    common::rows::run(&mut c, setup);
 
     let bounded =
         "MATCH (n:N) WITH n.a AS a, n.b AS b ORDER BY a ASC, b DESC SKIP 3 LIMIT 8 RETURN a, b";
     let oracle =
         "MATCH (n:N) WITH n.a AS a, n.b AS b ORDER BY a ASC, b DESC RETURN a, b SKIP 3 LIMIT 8";
     assert_eq!(
-        common::rows(&mut c, bounded),
-        common::rows(&mut c, oracle),
+        common::rows::rows(&mut c, bounded),
+        common::rows::rows(&mut c, oracle),
         "the bounded window must equal the full sort's page"
     );
 }
@@ -221,8 +221,8 @@ fn order_by_skip_limit_answers_what_the_full_sort_answers() {
 /// answer stays empty across the shapes, not which path produced it.
 #[test]
 fn order_by_limit_zero_answers_nothing() {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 100) AS i CREATE (:N {a: i})");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 100) AS i CREATE (:N {a: i})");
     let queries = [
         "MATCH (n:N) RETURN n.a AS a ORDER BY a LIMIT 0",
         "MATCH (n:N) RETURN n.a AS a LIMIT 0",
@@ -239,7 +239,7 @@ fn order_by_limit_zero_answers_nothing() {
 /// paging, which the answer alone cannot.
 #[test]
 fn a_limit_zero_costs_nothing_whatever_the_input() {
-    let mut c = common::workspace_capped(BUDGET);
+    let mut c = common::fixtures::workspace_capped(BUDGET);
     // Every spelling that can carry a zero page, including the `SKIP` forms
     // whose capacity arithmetic (`skip + 0`) would otherwise still be
     // positive and build a window.
@@ -259,12 +259,12 @@ fn a_limit_zero_costs_nothing_whatever_the_input() {
 /// `with_where_after_page.rs`.
 #[test]
 fn an_ordered_window_filters_before_it_selects() {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 500) AS i CREATE (:N {a: i})");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 500) AS i CREATE (:N {a: i})");
 
     let bounded = "MATCH (n:N) WITH n.a AS a WHERE a % 2 = 0 ORDER BY a DESC LIMIT 5 RETURN a";
     // The pin: an unfiltered window would answer 500, 499, 498, … here.
-    let values: Vec<Value> = common::first_column(&common::run(&mut c, bounded));
+    let values: Vec<Value> = common::rows::first_column(&common::rows::run(&mut c, bounded));
     assert_eq!(
         values,
         vec![
@@ -279,9 +279,9 @@ fn an_ordered_window_filters_before_it_selects() {
 
     // And the page still equals the unbounded filtered sort's page.
     let oracle = "MATCH (n:N) WITH n.a AS a WHERE a % 2 = 0 ORDER BY a DESC RETURN a";
-    let mut expected = common::rows(&mut c, oracle);
+    let mut expected = common::rows::rows(&mut c, oracle);
     expected.truncate(5);
-    assert_eq!(common::rows(&mut c, bounded), expected);
+    assert_eq!(common::rows::rows(&mut c, bounded), expected);
 }
 
 /// REL8-842: SNB `in-09` shape (`MATCH ...-[:KNOWS*1..2]-... WITH DISTINCT
@@ -295,7 +295,7 @@ fn an_ordered_window_filters_before_it_selects() {
 /// query succeeds with the exact top-20 rows.
 #[test]
 fn snb_in09_distinct_then_match_streams_into_top_k_window() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &[
             // Root person (id 0) + 10 1-hop friends + 15 2-hop friends (with
@@ -325,7 +325,7 @@ fn snb_in09_distinct_then_match_streams_into_top_k_window() {
         RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
         ORDER BY ts DESC, mid ASC \
         LIMIT 20";
-    let rows = common::rows(&mut c, in09);
+    let rows = common::rows::rows(&mut c, in09);
     assert_eq!(rows.len(), 20);
     // Largest creationDate < 45000 is 44999 (= 1799 * 25 + 24, friend 24, j 1799).
     for (idx, row) in rows.iter().enumerate() {
@@ -350,7 +350,7 @@ fn snb_in09_distinct_then_match_streams_into_top_k_window() {
         WHERE msg.creationDate < 45000 \
         RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
         ORDER BY ts DESC, mid ASC";
-    let error = common::err_text(c.query(unbounded));
+    let error = common::rows::err_text(c.query(unbounded));
     assert!(
         error.contains("concurrent-logical-workspace-limit"),
         "expected workspace refusal on unbounded sort, got: {error}"
@@ -363,7 +363,7 @@ fn snb_in09_distinct_then_match_streams_into_top_k_window() {
 /// own classification slot and stream under a 2 MiB `TokenLedger` pool.
 #[test]
 fn multiple_bounded_sinks_in_one_query_part_all_stream() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &[
             "UNWIND range(1, 30) AS i CREATE (:A {k: i})",
@@ -383,7 +383,7 @@ fn multiple_bounded_sinks_in_one_query_part_all_stream() {
         RETURN a.k AS ak, b.id AS bid, b.score AS score \
         ORDER BY score DESC, ak DESC \
         LIMIT 20";
-    let rows = common::rows(&mut c, two_windows);
+    let rows = common::rows::rows(&mut c, two_windows);
     assert_eq!(rows.len(), 20);
     // Top 20 all have score = 2000, ak = 30 down to 11.
     for (idx, row) in rows.iter().enumerate() {
@@ -406,7 +406,7 @@ fn multiple_bounded_sinks_in_one_query_part_all_stream() {
 /// into 50,000 rows).
 #[test]
 fn multi_match_chains_stream_last_stage_directly_into_top_k_window() {
-    let (_dir, mut c) = common::reopened_under(
+    let (_dir, mut c) = common::fixtures::reopened_under(
         2 << 20,
         &[
             "CREATE (r:Root {id: 1})",
@@ -427,7 +427,7 @@ fn multi_match_chains_stream_last_stage_directly_into_top_k_window() {
         RETURN a.id AS aid, b.id AS bid, b.ts AS ts \
         ORDER BY ts DESC, bid ASC \
         LIMIT 20";
-    let rows2 = common::rows(&mut c, two_match);
+    let rows2 = common::rows::rows(&mut c, two_match);
     assert_eq!(rows2.len(), 20);
     assert_eq!(
         rows2[0],
@@ -443,7 +443,7 @@ fn multi_match_chains_stream_last_stage_directly_into_top_k_window() {
         RETURN a.id AS aid, b.id AS bid, b.ts AS ts \
         ORDER BY ts DESC, bid ASC \
         LIMIT 20";
-    let rows3 = common::rows(&mut c, three_match);
+    let rows3 = common::rows::rows(&mut c, three_match);
     assert_eq!(rows3, rows2);
 }
 
@@ -452,19 +452,19 @@ fn multi_match_chains_stream_last_stage_directly_into_top_k_window() {
 /// chains, `WHERE`, `SKIP`, and tie-breaking) against unbounded full sorts.
 #[test]
 fn multi_match_top_k_differential_parity() {
-    let mut c = common::connection();
-    common::run(&mut c, "CREATE (:Person {id: 0})");
-    common::run(
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "CREATE (:Person {id: 0})");
+    common::rows::run(
         &mut c,
         "UNWIND range(1, 6) AS i MATCH (p:Person {id: 0}) CREATE (f:Person {id: i}), (p)-[:KNOWS]->(f)",
     );
-    common::run(
+    common::rows::run(
         &mut c,
         "UNWIND range(7, 12) AS i \
          MATCH (f1:Person {id: ((i - 7) % 6) + 1}), (f2:Person {id: ((i - 6) % 6) + 1}) \
          CREATE (f:Person {id: i}), (f1)-[:KNOWS]->(f), (f2)-[:KNOWS]->(f)",
     );
-    common::run(
+    common::rows::run(
         &mut c,
         "MATCH (f:Person) WHERE f.id > 0 \
          UNWIND range(1, 15) AS j \
@@ -532,8 +532,8 @@ fn multi_match_top_k_differential_parity() {
 
     for (bounded, oracle) in pairs {
         assert_eq!(
-            common::rows(&mut c, bounded),
-            common::rows(&mut c, oracle),
+            common::rows::rows(&mut c, bounded),
+            common::rows::rows(&mut c, oracle),
             "bounded TopKWindow disagreed with unbounded oracle:\n  bounded: {bounded}\n  oracle:  {oracle}"
         );
     }

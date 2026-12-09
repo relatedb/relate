@@ -3,7 +3,8 @@
 
 use relate::Value;
 
-use crate::common::{err_text, scalar, uniqueness};
+use crate::common::rows::{err_text, scalar};
+use crate::common::values::uniqueness;
 use crate::support::REL_UNIQUE;
 
 /// Close and reopen the directory store at `uri` — the earlier relationship

@@ -16,14 +16,15 @@ use crate::common;
 
 use relate::{PreviewFeature, Value};
 
-use common::{assert_preview_closed_on, err_text, run, scalar_one, string};
+use common::rows::{assert_preview_closed_on, err_text, run, scalar_one};
+use common::values::string;
 
 /// The gated connection: the trio's three preview features, enabled
 /// through the typed open option built from the registry's own
 /// constructor (ADR-0756 — the enabled path stays tested for the
 /// reopening).
 fn gated_connection() -> relate::Connection {
-    common::gated_connection(&[
+    common::fixtures::gated_connection(&[
         PreviewFeature::GraphTypeOptProps,
         PreviewFeature::GraphTypeDefaultValues,
         PreviewFeature::GraphTypeImpliedLabels,
@@ -54,7 +55,7 @@ fn each_feature_admits_only_its_own_construct() {
         ),
     ];
     for enabled in constructs.iter().map(|(feature, _)| *feature) {
-        let mut c = common::gated_connection(&[enabled]);
+        let mut c = common::fixtures::gated_connection(&[enabled]);
         for (feature, query) in constructs {
             if feature == enabled {
                 run(&mut c, query);
@@ -750,7 +751,7 @@ fn show_as_graph_targets_the_parent_element_type_node() {
 
 /// The first column of every row, as a flat value list.
 fn rows_of(c: &mut relate::Connection, query: &str) -> Vec<Value> {
-    common::rows(c, query)
+    common::rows::rows(c, query)
         .into_iter()
         .map(|row| row.into_iter().next().expect("one column"))
         .collect()

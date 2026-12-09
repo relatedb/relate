@@ -26,8 +26,9 @@
 
 use crate::common;
 
+use common::fixtures::connection;
+use common::plan::wire_arg;
 use common::plan::{find_node, plan, rung, served};
-use common::{connection, wire_arg};
 use relate_model::wire::plan_keys;
 
 /// The finding's graph — the probe's smallest repro plus one
@@ -55,7 +56,7 @@ fn a_grouped_conjunction_under_and_matches_no_node_the_graph_lacks() {
         "MATCH (n:City&(Person&City)) RETURN count(*) AS c",
         "MATCH (n:(City&Person)&City)-[:ACTED_IN]->(:Movie) RETURN count(*) AS c",
     ] {
-        assert_eq!(common::count(&mut conn, repro), 0, "{repro}");
+        assert_eq!(common::rows::count(&mut conn, repro), 0, "{repro}");
     }
 }
 
@@ -72,7 +73,7 @@ fn the_agreeing_shapes_stay_specific_to_the_grouped_conjunction() {
         "MATCH (n:(City|Person)&City) RETURN count(*) AS c",
         "MATCH (n) WHERE n:(City&Person)&City RETURN count(*) AS c",
     ] {
-        assert_eq!(common::count(&mut conn, agree), 0, "{agree}");
+        assert_eq!(common::rows::count(&mut conn, agree), 0, "{agree}");
     }
 }
 
@@ -88,12 +89,12 @@ fn a_grouped_conjunction_finds_the_both_labels_node_like_the_flat_chain() {
         "MATCH (n:Person&(Movie&Person)) RETURN count(*) AS c",
         "MATCH (n:Person&Movie&Person) RETURN count(*) AS c",
     ] {
-        assert_eq!(common::count(&mut conn, shape), 1, "{shape}");
+        assert_eq!(common::rows::count(&mut conn, shape), 1, "{shape}");
     }
     // The chain is conjunctive, never disjunctive: a third label the
     // node lacks excludes it.
     assert_eq!(
-        common::count(
+        common::rows::count(
             &mut conn,
             "MATCH (n:(Person&Movie)&City) RETURN count(*) AS c"
         ),
@@ -110,14 +111,14 @@ fn a_grouped_conjunction_finds_the_both_labels_node_like_the_flat_chain() {
 fn a_grouped_conjunction_with_a_where_label_conjunct_stays_correct() {
     let mut conn = graph();
     assert_eq!(
-        common::count(
+        common::rows::count(
             &mut conn,
             "MATCH (n:(City&Person)&City) WHERE n:Person RETURN count(*) AS c"
         ),
         0
     );
     assert_eq!(
-        common::count(
+        common::rows::count(
             &mut conn,
             "MATCH (n:(Person&Movie)&Person) WHERE n:Movie RETURN count(*) AS c"
         ),
@@ -140,7 +141,7 @@ fn type_conjunctions_under_and_match_no_relationship_they_lack() {
         "MATCH ()-[r:(ACTED_IN&X)&ACTED_IN]->() RETURN count(*) AS c",
         "MATCH ()-[r:ACTED_IN&X]->() RETURN count(*) AS c",
     ] {
-        assert_eq!(common::count(&mut conn, shape), 0, "{shape}");
+        assert_eq!(common::rows::count(&mut conn, shape), 0, "{shape}");
     }
 }
 
@@ -152,8 +153,8 @@ fn create_resolves_a_grouped_conjunction_to_every_label() {
     let mut conn = connection();
     conn.query("CREATE (m:(A&B)&C)").unwrap();
     assert_eq!(
-        common::scalar(&mut conn, "MATCH (m) RETURN labels(m) AS l"),
-        common::scalar(&mut conn, "RETURN ['A', 'B', 'C'] AS l"),
+        common::rows::scalar(&mut conn, "MATCH (m) RETURN labels(m) AS l"),
+        common::rows::scalar(&mut conn, "RETURN ['A', 'B', 'C'] AS l"),
         "the grouped CREATE spelling still writes all three labels"
     );
 }
@@ -226,7 +227,7 @@ fn a_comma_merged_grouped_conjunction_keeps_the_batched_kernel() {
     let merged = "MATCH (a:Actor)-[:R]->(n:Person&Movie), (n:Movie&Person)-[:S]->(b) \
                   RETURN count(*) AS c";
     assert_eq!(
-        common::count(&mut conn, merged),
+        common::rows::count(&mut conn, merged),
         0,
         "no merged node satisfies the grouped conjunction"
     );

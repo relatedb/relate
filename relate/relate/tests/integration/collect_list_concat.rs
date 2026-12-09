@@ -17,7 +17,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, int, list, refused_literal, run};
+use common::fixtures::connection;
+use common::rows::{err_text, refused_literal, run};
+use common::values::{int, list};
 
 fn seed() -> relate::Connection {
     let mut c = connection();

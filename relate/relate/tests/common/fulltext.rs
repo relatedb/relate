@@ -6,7 +6,7 @@
 //! entry-point wrappers over them, the entry-point agreement helper, the
 //! ranked-hit extractors, and the shared query-syntax rejection checks.
 
-use super::{assert_syntax_error, run};
+use super::rows::{assert_syntax_error, run};
 
 /// Every result row as a `(String, f64)` score pair — the ranked-hit
 /// shape the fulltext test crates assert on (name plus score, best

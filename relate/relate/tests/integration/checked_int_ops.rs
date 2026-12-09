@@ -71,13 +71,13 @@ const OVERFLOW_QUERIES: &[&str] = &[
 /// never reaches an operator).
 #[test]
 fn duration_assembly_overflow_stops_at_the_duration_seam() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     for query in [
         r#"RETURN duration('P2000000000000M') + duration('P2000000000000M')"#,
         r#"RETURN (duration('P2000000000000M') + duration('P2000000000000M')).months - 1"#,
         r#"RETURN abs(duration('P2000000000000M') + duration('P2000000000000M')).months"#,
     ] {
-        let err = common::refused_literal(&mut c, query);
+        let err = common::rows::refused_literal(&mut c, query);
         assert!(
             err.to_string()
                 .contains("Invalid value for duration, will cause overflow"),
@@ -87,7 +87,7 @@ fn duration_assembly_overflow_stops_at_the_duration_seam() {
         // carries: the detail text, then the class — the representability
         // refusal is an `ArgumentError`-class failure, matched on the
         // class, never only the rendering.
-        common::assert_error_class(&err, "ArgumentError", query);
+        common::rows::assert_error_class(&err, "ArgumentError", query);
     }
 }
 

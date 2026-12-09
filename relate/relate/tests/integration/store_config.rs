@@ -8,7 +8,7 @@
 //! `ontology_file_open_tail`.
 
 use crate::common;
-use common::scalar_one;
+use common::rows::scalar_one;
 use common::store::{opts, preview_rows, write_store_config};
 use common::vault::{committed_vault, ONTOLOGY};
 use relate::{Database, OpenMode, OpenOptions, SnapshotCodecKind, Value};
@@ -53,7 +53,7 @@ fn the_sources_union_additively() {
     write_store_config(dir.path(), "version: 1\npreview:\n  - ontology\n");
     // The typed carrier in its own shape: an already-resolved set from
     // the shared fixture constructor, never a re-parsed name string.
-    let opts = common::preview_options(&[relate::PreviewFeature::MixedLabelSyntax]);
+    let opts = common::fixtures::preview_options(&[relate::PreviewFeature::MixedLabelSyntax]);
     let db = open(dir.path(), opts).unwrap();
     assert_eq!(
         preview_rows(&db),

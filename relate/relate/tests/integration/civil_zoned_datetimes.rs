@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, reopened_under, scalar};
+use common::fixtures::{connection, reopened_under};
+use common::rows::scalar;
 use relate::Value;
 
 /// The TCK sentinels setup: the two far-year values and the in-range one

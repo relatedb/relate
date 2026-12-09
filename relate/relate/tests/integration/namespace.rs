@@ -12,12 +12,11 @@ use relate::{Database, Namespace, Procedure, Value};
 
 use crate::common;
 
-use common::assert_ce_rejection;
 use common::ce_errors::{
     CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX, MUST_CONCLUDE_SUFFIX,
     NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN, SYSTEM_CLAUSES_SUFFIX,
 };
-use common::err_text;
+use common::rows::{assert_ce_rejection, err_text};
 use std::sync::Arc;
 
 #[test]
@@ -271,7 +270,7 @@ fn write_procedures_nested_in_branches_subqueries_and_stages_run_on_neo4j() {
 /// before read-only enforcement, the ce-errors fixture's capture).
 #[test]
 fn a_result_returning_call_subquery_is_refused_before_the_gate() {
-    let mut conn = common::connection_in("system");
+    let mut conn = common::fixtures::connection_in(Namespace::System);
     for statement in ["CALL { RETURN 1 AS x }", "CALL { MATCH (n) RETURN n }"] {
         assert_ce_rejection(&mut conn, statement, MUST_CONCLUDE_SUFFIX, "SyntaxError");
     }

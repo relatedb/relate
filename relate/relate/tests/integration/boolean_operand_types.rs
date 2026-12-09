@@ -24,7 +24,9 @@
 
 use crate::common;
 
-use common::{connection, date_value, params, refused_literal, run, run_with_params, scalar_one};
+use common::fixtures::connection;
+use common::rows::{refused_literal, run, run_with_params, scalar_one};
+use common::values::{date_value, params};
 use relate::Value;
 
 /// Every temporal-returning builtin kind, both `OR` operand orders and

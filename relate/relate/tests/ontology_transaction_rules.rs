@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use relate::{Database, Value};
 
-use common::err_text;
 use common::ontology::{canonical, get_doc, set_doc, DOC_JSON, MOVIES};
+use common::rows::err_text;
 
 const GET: &str = "CALL db.ontology.get('json') YIELD ontology RETURN ontology";
 
@@ -114,7 +114,7 @@ fn a_statement_may_not_mix_an_ontology_write_with_data_updates() {
     }
     // The refused statements wrote nothing.
     assert_eq!(
-        common::scalar_one(&mut conn, "MATCH (n) RETURN count(n) AS c"),
+        common::rows::scalar_one(&mut conn, "MATCH (n) RETURN count(n) AS c"),
         Value::Int(0)
     );
 }
@@ -174,7 +174,7 @@ fn data_after_a_schema_update_is_refused() {
     );
     conn.rollback().unwrap();
     assert_eq!(
-        common::scalar_one(&mut conn, "MATCH (t:Thing) RETURN count(t) AS c"),
+        common::rows::scalar_one(&mut conn, "MATCH (t:Thing) RETURN count(t) AS c"),
         Value::Int(0)
     );
 }
@@ -207,7 +207,7 @@ fn an_ontology_write_after_data_updates_is_refused() {
     );
     conn.rollback().unwrap();
     assert_eq!(
-        common::scalar_one(&mut conn, "MATCH (t:Thing) RETURN count(t) AS c"),
+        common::rows::scalar_one(&mut conn, "MATCH (t:Thing) RETURN count(t) AS c"),
         Value::Int(0)
     );
 }

@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, has_notification, kinds, run, two_label_store};
+use common::fixtures::{connection, two_label_store};
+use common::rows::{has_notification, kinds, run};
 use relate::Database;
 use relate_model::wire::NotificationKind;
 

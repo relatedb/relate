@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use relate::{CsvRemote, Database, Error, OpenOptions, RemoteFailure, Value};
 
 use crate::common;
-use common::local_file_url;
+use common::fixtures::local_file_url;
 
 fn options(root: &Path, limit: Option<u64>) -> OpenOptions {
     OpenOptions {

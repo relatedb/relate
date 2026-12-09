@@ -18,7 +18,9 @@
 use crate::common;
 
 use common::builtin_arguments::assert_compile_time_rejected;
-use common::{connection, err_text, params, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one};
+use common::values::params;
 use relate::Value;
 
 /// The acceptance shape: no row ever reaches the call, and the statement
@@ -429,7 +431,7 @@ fn bound_parameters_are_refused_with_the_parameter_sentence() {
         assert_compile_time_rejected(&mut conn, statement, params(&bound), sentence);
     }
     // A parameter of an admitted kind keeps its answer.
-    let admitted = common::run_with_params(
+    let admitted = common::rows::run_with_params(
         &mut conn,
         "RETURN toUpper($p) AS v",
         params(&[("p", Value::String("a".into()))]),
@@ -488,7 +490,7 @@ fn runtime_typed_arguments_keep_the_runtime_type_error() {
         "MATCH (n:Nope) WITH n, n.p AS x RETURN toLower(x) AS v",
         "MATCH (n:Nope) UNWIND [n.p] AS x RETURN toUpper(x) AS v",
     ] {
-        assert!(common::rows(&mut conn, query).is_empty(), "{query}");
+        assert!(common::rows::rows(&mut conn, query).is_empty(), "{query}");
     }
 }
 
@@ -530,7 +532,7 @@ fn admitted_arguments_keep_their_answers() {
         scalar_one(&mut conn, "RETURN isEmpty([1]) AS v"),
         Value::Bool(false)
     );
-    assert!(common::rows(&mut conn, "MATCH (n:Nope) RETURN upper('x') AS v").is_empty());
+    assert!(common::rows::rows(&mut conn, "MATCH (n:Nope) RETURN upper('x') AS v").is_empty());
 }
 
 /// A wrong argument count is still the arity rule's rejection, and it

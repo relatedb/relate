@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use relate::Value;
 
-use crate::common::{err_text, scalar, uniqueness};
+use crate::common::rows::{err_text, scalar};
+use crate::common::values::uniqueness;
 use crate::support::{REL_UNIQUE, UNIQUE};
 
 /// ADR-0439: the concurrent duplicate-commit gap is closed at the commit

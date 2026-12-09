@@ -15,7 +15,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn dynamic_slice_bounds_saturate_instead_of_erroring() {
@@ -56,7 +56,11 @@ fn dynamic_slice_bounds_saturate_instead_of_erroring() {
         ),
     ] {
         let result = conn.query(statement).unwrap();
-        assert_eq!(common::first_column(&result), *expected, "{statement}");
+        assert_eq!(
+            common::rows::first_column(&result),
+            *expected,
+            "{statement}"
+        );
     }
 }
 

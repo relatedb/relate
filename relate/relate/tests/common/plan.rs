@@ -261,3 +261,16 @@ pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value 
     let doc = relate::plan_wire_json(result).unwrap().expect("a plan");
     group(&doc["root"]).expect("a served operator names its vector-scan group")
 }
+
+/// One wire arg of the given plan node, spelled once for the plan-metric
+/// suites that read serialized args: the node's serialized `args` map
+/// entry, cloned out — `None` when the producer emitted no such key.
+pub fn wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
+    let relate::Value::Map(map) = node.to_value() else {
+        panic!("to_value is a map");
+    };
+    let Some(relate::Value::Map(args)) = map.get(relate_model::wire::plan_keys::ARGS) else {
+        panic!("args is a map");
+    };
+    args.get(key).cloned()
+}

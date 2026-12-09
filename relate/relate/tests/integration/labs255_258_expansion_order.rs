@@ -20,7 +20,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, list, rows, run, string};
+use common::fixtures::connection;
+use common::rows::{rows, run};
+use common::values::{list, string};
 
 /// Two parallel relationships `a→m` (`old` created first, `new` second)
 /// and one `m→z`: the only shortest `a`→`z` trail takes one of the
@@ -43,7 +45,7 @@ fn labs255_shortest_path_takes_the_newest_parallel_relationship() {
             "MATCH p = shortestPath({pattern}) RETURN [r IN relationships(p) | r.tag] AS tags"
         );
         assert_eq!(
-            common::scalar_one(&mut c, &query),
+            common::rows::scalar_one(&mut c, &query),
             list(vec![string("new"), string("mz")]),
             "{pattern}"
         );
@@ -76,7 +78,7 @@ fn labs255_shortest_path_picks_the_path_reached_via_the_newest_relationship() {
         &mut c,
         "MATCH (m2:M {name: 'm2'}), (z:Z) CREATE (m2)-[:R]->(z)",
     );
-    let got = common::scalar_one(
+    let got = common::rows::scalar_one(
         &mut c,
         "MATCH p = shortestPath((a:A)-[:R*]-(z:Z)) \
          RETURN [n IN nodes(p) | coalesce(n.name, '?')] AS names",

@@ -9,11 +9,11 @@
 
 use crate::common;
 
-use common::{rows, run};
+use common::rows::{rows, run};
 
 #[test]
 fn a_property_on_the_right_of_in_evaluates_through_the_residual() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     run(&mut c, "CREATE (:Person {name:'trap', tags: [30]})");
     // `[30] IN p.tags` asks whether the LIST [30] is a member of tags —
     // and a stored list property's elements are never lists, so no node

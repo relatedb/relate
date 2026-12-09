@@ -62,14 +62,14 @@ fn open(root: &Path) -> relate::Connection {
 /// held boundary is the record payload and dwarfs the transaction's redo.
 fn seeded(dir: &Path) -> (relate::Connection, String) {
     let mut c = open(dir);
-    common::run(
+    common::rows::run(
         &mut c,
         &format!(
             "UNWIND range(0, {}) AS i CREATE (:User {{id: toString(i)}})",
             USERS - 1
         ),
     );
-    common::run(&mut c, "CREATE INDEX user_id FOR (u:User) ON (u.id)");
+    common::rows::run(&mut c, "CREATE INDEX user_id FOR (u:User) ON (u.id)");
     let path = dir.join("rels.csv");
     let pad = "x".repeat(1024);
     let mut text = String::from("src,dst,pad\n");
@@ -77,13 +77,13 @@ fn seeded(dir: &Path) -> (relate::Connection, String) {
         text.push_str(&format!("{},{},{}\n", r % USERS, (r * 7 + 1) % USERS, pad));
     }
     fs::write(&path, text).unwrap();
-    let src = common::local_file_url(&path);
+    let src = common::fixtures::local_file_url(&path);
     (c, src)
 }
 
 /// The one parameter every statement here binds: the CSV source URL.
 fn params(src: &str) -> BTreeMap<String, Value> {
-    common::params(&[("src", Value::String(src.into()))])
+    common::values::params(&[("src", Value::String(src.into()))])
 }
 
 fn run_load(c: &mut relate::Connection, src: &str) -> Result<relate::QueryResult, relate::Error> {
@@ -101,7 +101,7 @@ fn assert_tail_creates(
 ) {
     c.query_with_params(query, params(src))
         .expect("the admitted tail answers under the shared budget");
-    let count = common::first_column(&common::run(
+    let count = common::rows::first_column(&common::rows::run(
         c,
         &format!("MATCH (w:{label}) RETURN count(w)"),
     ));
@@ -109,7 +109,10 @@ fn assert_tail_creates(
 }
 
 fn rel_count(c: &mut relate::Connection) -> Vec<Value> {
-    common::first_column(&common::run(c, "MATCH ()-[r:REL]->() RETURN count(r)"))
+    common::rows::first_column(&common::rows::run(
+        c,
+        "MATCH ()-[r:REL]->() RETURN count(r)",
+    ))
 }
 
 /// The batched load answers under the shared budget and creates exactly its

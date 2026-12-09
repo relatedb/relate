@@ -10,8 +10,9 @@
 
 mod common;
 
+use common::fixtures::{connection, for_each_engine};
 use common::plan::{plan, tree_metric};
-use common::{connection, first_column, for_each_engine, run};
+use common::rows::{first_column, run};
 use relate::Value;
 
 /// Fifty `:H` hubs, each with twenty `:T` edges to its own `:X` nodes, so a

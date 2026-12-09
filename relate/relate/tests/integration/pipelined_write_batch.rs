@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{err_text, run, scalar_one};
+use common::rows::{err_text, run, scalar_one};
 
 /// WAL records committed so far. Each commit advances the LSN by one.
 fn committed_records(db: &relate::Database) -> u64 {

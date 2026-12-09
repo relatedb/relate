@@ -9,7 +9,9 @@
 
 use crate::common;
 
-use common::{connection, first_column, params, refused, refused_literal, run, run_with_params};
+use common::fixtures::connection;
+use common::rows::{first_column, refused, refused_literal, run, run_with_params};
+use common::values::params;
 use relate::Value;
 
 /// The invalid argument is rejected over an empty input: both percentile

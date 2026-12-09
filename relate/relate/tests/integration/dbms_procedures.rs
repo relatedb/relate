@@ -19,7 +19,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{assert_unknown_output_fails, connection, string};
+use common::fixtures::connection;
+use common::rows::assert_unknown_output_fails;
+use common::values::string;
 
 /// Relate engine version. The executor's `RELATE_VERSION` const is
 /// crate-private, so this re-derives it from the test crate's own

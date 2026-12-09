@@ -8,7 +8,8 @@ use crate::common;
 
 use relate::{Error, Value};
 
-use common::{connection, params};
+use common::fixtures::connection;
+use common::values::params;
 
 /// [`Error::parameters_missing`] over the names the statement referenced —
 /// the typed constructor owns the `Expected parameter(s): ` prefix and the

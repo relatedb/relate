@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, count, run_with_params, scalar_one};
+use common::fixtures::connection;
+use common::rows::{count, run_with_params, scalar_one};
 use relate::Value;
 
 /// A 150-node chain, a one-hop bypass over every tenth pair (`n` to
@@ -19,13 +20,13 @@ use relate::Value;
 /// skipping any one costs a hop.
 fn seeded() -> relate::Connection {
     let mut c = connection();
-    common::run(&mut c, "UNWIND range(1, 300) AS k CREATE (:Seg {id: k})");
-    common::run(
+    common::rows::run(&mut c, "UNWIND range(1, 300) AS k CREATE (:Seg {id: k})");
+    common::rows::run(
         &mut c,
         "MATCH (a:Seg), (b:Seg) WHERE b.id = a.id + 1 \
          CREATE (a)-[:R {k: a.id + '>' + b.id}]->(b)",
     );
-    common::run(
+    common::rows::run(
         &mut c,
         "MATCH (a:Seg), (b:Seg) WHERE a.id % 10 = 0 AND b.id = a.id + 2 \
          CREATE (a)-[:R {k: a.id + '>' + b.id}]->(b)",

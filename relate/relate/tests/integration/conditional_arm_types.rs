@@ -22,9 +22,9 @@
 use crate::common;
 
 use common::ce_errors::MUST_CONCLUDE_SUFFIX;
-use common::{
-    assert_ce_rejection, assert_syntax_error, column_ints, connection, count, refused_literal,
-    rows, run,
+use common::fixtures::connection;
+use common::rows::{
+    assert_ce_rejection, assert_syntax_error, column_ints, count, refused_literal, rows, run,
 };
 
 /// The refusal every mixed-class shape must raise, verbatim.
@@ -270,7 +270,7 @@ fn a_registered_read_procedure_arm_rides_the_conservative_write_gate() {
     // registration-counting approximation, pinned as the engine's
     // answer (the built-ins carry exact flags; narrowing the predicate
     // for the classification is follow-up work).
-    let db = common::database();
+    let db = common::fixtures::database();
     db.register_procedure(relate::Procedure {
         name: "custom.ping".to_string(),
         arg_names: vec![],

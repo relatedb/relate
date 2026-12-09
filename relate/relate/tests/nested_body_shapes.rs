@@ -185,7 +185,7 @@ const BANDS: [Band; 4] = [
 /// pin, which has no typed carrier.
 fn gated_connection() -> relate::Connection {
     std::env::set_var("RELATE_QUERY_THREADS", "1");
-    common::gated_connection(&[relate::PreviewFeature::LocalCallables])
+    common::fixtures::gated_connection(&[relate::PreviewFeature::LocalCallables])
 }
 
 /// Each shape's minimum wall time in milliseconds over [`REPS`]

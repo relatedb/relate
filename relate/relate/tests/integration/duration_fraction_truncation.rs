@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 #[test]
 fn fractional_year_and_month_components_truncate() {

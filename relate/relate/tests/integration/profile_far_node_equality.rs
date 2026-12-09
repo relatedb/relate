@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::plan::plan;
 
 const INLINE: &str = "MATCH (e:E) WITH e MATCH (e)<-[:MENTIONS]-(r:M) \

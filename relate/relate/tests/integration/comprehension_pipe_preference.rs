@@ -9,7 +9,9 @@
 
 use crate::common;
 
-use common::{abc_store, err_text, first_column, run, strings};
+use common::fixtures::abc_store;
+use common::rows::{err_text, first_column, run};
+use common::values::strings;
 
 /// A single pipe with no later pipe in the comprehension is the map
 /// separator: the map expression is the bare would-be disjunct, an

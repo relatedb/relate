@@ -21,7 +21,8 @@
 use crate::common;
 
 use common::ce_errors::MUST_CONCLUDE_SUFFIX;
-use common::{assert_ce_rejection, column_ints, connection, rows};
+use common::fixtures::connection;
+use common::rows::{assert_ce_rejection, column_ints, rows};
 
 /// The refusal, in the positions live Neo4j judges: the finding's two
 /// repros (scope-less and importing, plus the naked pre-25 spelling and

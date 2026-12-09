@@ -15,7 +15,7 @@ fn store() -> relate::Connection {
     // The one connection path installs the companion's label allow-list, so
     // this unlisted label stays exact (ADR-0424) and the candidate
     // enumeration is what these tests pin.
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query(
         "CREATE VECTOR INDEX movieEmbeddings IF NOT EXISTS \
          FOR (movie:Movie) ON movie.embedding \

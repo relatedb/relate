@@ -11,8 +11,9 @@ use crate::common;
 
 use relate::{QueryType, Value};
 
+use common::fixtures::connection;
 use common::plan::{find_node, plan};
-use common::{connection, scalar_one};
+use common::rows::scalar_one;
 
 #[test]
 fn classify_reports_the_query_type_and_plan_of_the_statement_as_sent() {

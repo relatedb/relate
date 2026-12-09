@@ -712,9 +712,9 @@ fn the_clone_carries_the_config_in_band_into_a_bundle() {
         "the carried contract resolves in-band"
     );
     let mut conn = cloned.connect().unwrap();
-    let total = common::count(&mut conn, "SHOW PROCEDURES YIELD name RETURN count(*) AS n");
+    let total = common::rows::count(&mut conn, "SHOW PROCEDURES YIELD name RETURN count(*) AS n");
     assert_eq!(
-        common::count(
+        common::rows::count(
             &mut conn,
             "SHOW PROCEDURES YIELD name WHERE name STARTS WITH 'db.ontology.' \
              RETURN count(*) AS n",
@@ -801,7 +801,7 @@ fn a_markdown_clone_carries_the_committed_ontology_file() {
         );
         let cloned = Database::open_with(uri(&dst), read_only()).unwrap();
         assert_eq!(
-            common::count(
+            common::rows::count(
                 &mut cloned.connect().unwrap(),
                 "SHOW INDEXES YIELD name WHERE name = 'title_range' RETURN count(*) AS n",
             ),

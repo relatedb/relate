@@ -210,15 +210,15 @@ fn read_only_refuses_a_write_inside_an_explicit_transaction_at_the_statement() {
     let db = Database::open_with(uri(&path), read_only()).unwrap();
     let mut conn = db.connect().unwrap();
 
-    let auto = common::err_text(conn.query("CREATE (:Item)"));
+    let auto = common::rows::err_text(conn.query("CREATE (:Item)"));
     assert!(auto.contains("WriteOnReadOnlyAccessDatabase"), "{auto}");
 
     conn.begin().unwrap();
-    let in_txn = common::err_text(conn.query("CREATE (:Item)"));
+    let in_txn = common::rows::err_text(conn.query("CREATE (:Item)"));
     assert_eq!(in_txn, auto, "the same refusal as auto-commit");
     // The refused statement fails the transaction like any failed
     // statement: nothing was accepted, and only rollback recovers it.
-    let after = common::err_text(conn.query("MATCH (n:Item) RETURN count(n)"));
+    let after = common::rows::err_text(conn.query("MATCH (n:Item) RETURN count(n)"));
     assert!(after.contains("rollback required"), "{after}");
     conn.rollback().unwrap();
 

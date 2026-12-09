@@ -1,7 +1,10 @@
 //! The vector-SEARCH fixture family: the spelling perturbations one search
 //! is asserted under (plain, a `$param` query, the filtered form), the shared
-//! query value, and the cached-path differential step. A statement fixture,
-//! not a plan probe — `common::plan` owns the plan-tree readers.
+//! query value, the `(id, score)` answer readers, and the cached-path
+//! differential step. A statement fixture, not a plan probe — `common::plan`
+//! owns the plan-tree readers.
+
+use std::collections::BTreeMap;
 
 use relate::Value;
 
@@ -74,7 +77,7 @@ pub fn search_perturbations(label: &str) -> ([String; 3], Value) {
         search_statement(label, "$q", "", true),
         search_statement(label, &coords, " WHERE n.grp = 1", true),
     ];
-    let q = super::floats(&COORDS);
+    let q = super::values::floats(&COORDS);
     (spellings, q)
 }
 
@@ -94,6 +97,40 @@ pub fn companion_scan() -> relate::VectorScanCounters {
     }
 }
 
+/// The `(id, score bits)` rows a vector SEARCH returns, in answer order —
+/// the vector suites' one answer reader, so the row shape and the panic
+/// text live once.
+pub fn answer(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    super::rows::run_with_params(c, statement, p.clone())
+        .rows
+        .iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (relate::Value::Int(id), relate::Value::Float(score)) => (*id, score.to_bits()),
+            other => panic!("a SEARCH row yields an int id and a float score, got {other:?}"),
+        })
+        .collect()
+}
+
+/// The exact `Value` scan's answer at `c`'s snapshot: an unrelated
+/// uncommitted write makes the cached serve path (the companion) decline,
+/// then the transaction rolls back. The oracle every differential suite
+/// compares a cached answer against.
+pub fn declined_answer(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    c.begin().unwrap();
+    super::rows::run(c, "CREATE (:Scratch)");
+    let rows = answer(c, statement, p);
+    c.rollback().unwrap();
+    rows
+}
+
 /// One cached-path differential step at walk `step`, window `k`: the
 /// unfiltered and the filtered answer must equal the exact `Value` scan's,
 /// for query `q` and filter value `g`. The one loop both cached-path suites
@@ -107,16 +144,16 @@ pub fn assert_paths_agree(
     step: usize,
     k: i64,
 ) {
-    let un = super::params(&[("q", q.clone()), ("k", Value::Int(k))]);
-    let got = super::answer(c, unfiltered, &un);
-    let want = super::declined_answer(c, unfiltered, &un);
+    let un = super::values::params(&[("q", q.clone()), ("k", Value::Int(k))]);
+    let got = answer(c, unfiltered, &un);
+    let want = declined_answer(c, unfiltered, &un);
     assert!(
         answers_agree_within_bound(&got, &want),
         "unfiltered step={step} k={k}: {got:?} vs {want:?}"
     );
-    let fi = super::params(&[("q", q.clone()), ("k", Value::Int(k)), ("g", g.clone())]);
-    let got = super::answer(c, filtered, &fi);
-    let want = super::declined_answer(c, filtered, &fi);
+    let fi = super::values::params(&[("q", q.clone()), ("k", Value::Int(k)), ("g", g.clone())]);
+    let got = answer(c, filtered, &fi);
+    let want = declined_answer(c, filtered, &fi);
     assert!(
         answers_agree_within_bound(&got, &want),
         "filtered step={step} k={k}: {got:?} vs {want:?}"

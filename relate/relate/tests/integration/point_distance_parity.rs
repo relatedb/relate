@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, scalar_one};
+use common::fixtures::connection;
+use common::rows::scalar_one;
 use relate::Value;
 
 /// The reference pair the engines answer bit-for-bit identically

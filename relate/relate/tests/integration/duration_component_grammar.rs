@@ -11,7 +11,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The four reported shapes plus the neighborhood: a repeat in either
 /// half, a reorder in either half, the week after the day, and a

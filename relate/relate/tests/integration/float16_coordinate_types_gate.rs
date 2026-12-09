@@ -15,7 +15,7 @@ use relate::PreviewFeature;
 
 #[test]
 fn float16_and_bfloat16_vector_coordinate_kinds_are_distinct() {
-    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     let r = c
         .query(
             "RETURN VECTOR([1, 2, 3], 3, FLOAT16) IS :: VECTOR<FLOAT16>(3) AS a, \
@@ -37,7 +37,7 @@ fn bfloat16_orders_before_float16() {
     // CIP-200's coordinate-type order is BFLOAT16 < FLOAT16 (Neo4j's
     // `CypherTypeOrder`); VectorValueAcceptance's "Ordering of Vectors
     // amongst other types" pins the same relative order.
-    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     let r = c
         .query(
             "UNWIND [VECTOR([1.0, 2.0, 1.0, 4.0, 5.0], 5, FLOAT16), \
@@ -64,7 +64,7 @@ fn bfloat16_orders_before_float16() {
 
 #[test]
 fn float16_coordinate_types_work_in_declared_property_types() {
-    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     c.query("CREATE CONSTRAINT v FOR (n:V) REQUIRE n.embedding IS :: VECTOR<FLOAT16>(3)")
         .expect("a FLOAT16-typed property constraint lowers behind the gate");
 }
@@ -75,7 +75,7 @@ fn float32_coordinates_need_no_opt_in() {
     // stay on the dialect floor.
     // Ungated: the claim is about the dialect floor, so the fixture must
     // be the floor (a gated connection would admit it either way).
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     let r = c.query("RETURN VECTOR([1], 1, FLOAT32) AS v").unwrap();
     assert!(matches!(r.rows[0][0], Value::Vector { .. }));
 }

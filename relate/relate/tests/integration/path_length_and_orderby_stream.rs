@@ -12,11 +12,11 @@ fn text(s: &str) -> Value {
 }
 
 fn seed_chain(conn: &mut relate::Connection, len: i64) {
-    common::run(
+    common::rows::run(
         conn,
         &format!("UNWIND range(1, {len}) AS i CREATE (:N {{id: i}})"),
     );
-    common::run(
+    common::rows::run(
         conn,
         &format!(
             "UNWIND range(1, {}) AS i \
@@ -29,10 +29,10 @@ fn seed_chain(conn: &mut relate::Connection, len: i64) {
 
 #[test]
 fn fixed_length_path_returns_exact_counts_and_column_names() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     seed_chain(&mut conn, 4);
 
-    let res = common::run(
+    let res = common::rows::run(
         &mut conn,
         "MATCH p = (a:N)-[:E]->(b:N)-[:E]->(c:N) \
          RETURN a.id, c.id, length(p), size(relationships(p)), size(nodes(p)) \
@@ -71,10 +71,10 @@ fn fixed_length_path_returns_exact_counts_and_column_names() {
 
 #[test]
 fn var_length_path_matches_materialized_reference_including_zero_hops() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     seed_chain(&mut conn, 6);
 
-    let rewritten = common::run(
+    let rewritten = common::rows::run(
         &mut conn,
         "MATCH p = (a:N {id: 1})-[:E*0..4]->(b:N) \
          RETURN b.id, length(p), size(relationships(p)), size(nodes(p)) \
@@ -90,7 +90,7 @@ fn var_length_path_matches_materialized_reference_including_zero_hops() {
         ]
     );
     // Reference query forces path materialization via `p IS NOT NULL`.
-    let reference = common::run(
+    let reference = common::rows::run(
         &mut conn,
         "MATCH p = (a:N {id: 1})-[:E*0..4]->(b:N) \
          WHERE p IS NOT NULL \
@@ -111,12 +111,12 @@ fn var_length_path_matches_materialized_reference_including_zero_hops() {
 
 #[test]
 fn optional_match_fixed_and_varlen_propagate_null_on_miss() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     seed_chain(&mut conn, 3);
     // Isolated node with no outgoing :E edge.
-    common::run(&mut conn, "CREATE (:N {id: 99})");
+    common::rows::run(&mut conn, "CREATE (:N {id: 99})");
 
-    let fixed = common::run(
+    let fixed = common::rows::run(
         &mut conn,
         "MATCH (a:N) WHERE a.id IN [1, 99] \
          OPTIONAL MATCH p = (a)-[:E]->(b:N) \
@@ -131,7 +131,7 @@ fn optional_match_fixed_and_varlen_propagate_null_on_miss() {
         ]
     );
 
-    let varlen = common::run(
+    let varlen = common::rows::run(
         &mut conn,
         "MATCH (a:N) WHERE a.id IN [1, 99] \
          OPTIONAL MATCH p = (a)-[:E*1..2]->(b:N) \
@@ -168,8 +168,8 @@ fn optional_match_fixed_and_varlen_propagate_null_on_miss() {
 
 #[test]
 fn with_unlimited_order_by_handles_projected_and_unprojected_sort_keys() {
-    let mut conn = common::connection();
-    common::run(
+    let mut conn = common::fixtures::connection();
+    common::rows::run(
         &mut conn,
         "CREATE (:P {name: 'carol', age: 30}), \
                 (:P {name: 'alice', age: 40}), \
@@ -177,7 +177,7 @@ fn with_unlimited_order_by_handles_projected_and_unprojected_sort_keys() {
     );
 
     // Order keys reference only projected aliases.
-    let by_alias = common::rows(
+    let by_alias = common::rows::rows(
         &mut conn,
         "MATCH (a:P) WITH a.name AS n, a.age AS age ORDER BY n, age RETURN n, age",
     );
@@ -191,7 +191,7 @@ fn with_unlimited_order_by_handles_projected_and_unprojected_sort_keys() {
     );
 
     // Order key references non-projected pre-WITH variable `a.age`.
-    let by_unprojected = common::rows(
+    let by_unprojected = common::rows::rows(
         &mut conn,
         "MATCH (a:P) WITH a.name AS n ORDER BY a.age RETURN n",
     );
@@ -208,8 +208,8 @@ fn unwind_with_unlimited_order_by_drops_dead_columns_before_buffering() {
     // budget, holding all 10_000 raw rows before projection would exceed the
     // budget, whereas streaming the projection before buffering into ORDER BY
     // holds only 10_000 integers and succeeds comfortably.
-    let mut conn = common::workspace_capped(16 << 20);
-    let rows = common::rows(
+    let mut conn = common::fixtures::workspace_capped(16 << 20);
+    let rows = common::rows::rows(
         &mut conn,
         "UNWIND range(1, 10000) AS i \
          WITH i, range(1, 512) AS big \
@@ -232,18 +232,18 @@ fn collect_operators(node: &PlanNode, out: &mut Vec<String>) {
 
 #[test]
 fn profile_fixed_length_named_path_matches_unnamed_operator_shape() {
-    let mut conn = common::connection();
-    common::run(
+    let mut conn = common::fixtures::connection();
+    common::rows::run(
         &mut conn,
         "UNWIND range(1, 20) AS i \
          CREATE (a:A {id: i})-[:R]->(b:B {id: i})",
     );
 
-    let unnamed = common::run(
+    let unnamed = common::rows::run(
         &mut conn,
         "PROFILE MATCH (a:A)-[:R]->(b:B) RETURN count(*) AS c, min(1) AS m",
     );
-    let named = common::run(
+    let named = common::rows::run(
         &mut conn,
         "PROFILE MATCH p = (a:A)-[:R]->(b:B) RETURN count(*) AS c, min(length(p)) AS m",
     );
@@ -261,10 +261,10 @@ fn profile_fixed_length_named_path_matches_unnamed_operator_shape() {
 
 #[test]
 fn aoc_chain_query_exact_answer_and_bounded_memory() {
-    let mut conn = common::workspace_capped(16 << 20);
+    let mut conn = common::fixtures::workspace_capped(16 << 20);
     seed_chain(&mut conn, 50);
 
-    let count_rows = common::rows(
+    let count_rows = common::rows::rows(
         &mut conn,
         "UNWIND range(1, 50) AS x \
          MATCH p = (a:N {id: x})-[:E*1..10]->(b:N) \
@@ -276,7 +276,7 @@ fn aoc_chain_query_exact_answer_and_bounded_memory() {
     assert_eq!(count_rows, vec![vec![Value::Int(445)]]);
 
     // Differential check against a reference query that materializes `p`.
-    let actual = common::rows(
+    let actual = common::rows::rows(
         &mut conn,
         "UNWIND range(1, 15) AS x \
          MATCH p = (a:N {id: x})-[:E*1..10]->(b:N) \
@@ -284,7 +284,7 @@ fn aoc_chain_query_exact_answer_and_bounded_memory() {
          ORDER BY aid, bid, len \
          RETURN aid, bid, len",
     );
-    let expected = common::rows(
+    let expected = common::rows::rows(
         &mut conn,
         "UNWIND range(1, 15) AS x \
          MATCH p = (a:N {id: x})-[:E*1..10]->(b:N) \
@@ -298,10 +298,10 @@ fn aoc_chain_query_exact_answer_and_bounded_memory() {
 
 #[test]
 fn collect_subquery_map_projection_shorthand_preserves_path() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     seed_chain(&mut conn, 2);
 
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut conn,
         "MATCH p = (a:N)-[:E]->(b:N) \
          RETURN length(p) AS len, COLLECT { RETURN a { p } } AS maps",
@@ -317,16 +317,16 @@ fn collect_subquery_map_projection_shorthand_preserves_path() {
 
 #[test]
 fn zero_hop_named_path_match_and_optional_miss() {
-    let mut conn = common::connection();
-    common::run(&mut conn, "CREATE (:N {id: 1})");
+    let mut conn = common::fixtures::connection();
+    common::rows::run(&mut conn, "CREATE (:N {id: 1})");
 
-    let hit = common::rows(
+    let hit = common::rows::rows(
         &mut conn,
         "MATCH p = (a:N) RETURN a.id, length(p), size(nodes(p))",
     );
     assert_eq!(hit, vec![vec![Value::Int(1), Value::Int(0), Value::Int(1)]]);
 
-    let miss = common::rows(
+    let miss = common::rows::rows(
         &mut conn,
         "OPTIONAL MATCH p = (a:Missing) RETURN length(p), size(nodes(p))",
     );
@@ -335,19 +335,19 @@ fn zero_hop_named_path_match_and_optional_miss() {
 
 #[test]
 fn multi_hop_pivot_plus_varlen_reports_total_hops() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     seed_chain(&mut conn, 6);
     // Index on :N(id) encourages pivoting on `b:N {id: 2}` (index 1 > 0)
     // before walking the trailing var-length hop.
-    common::run(&mut conn, "CREATE INDEX n_id FOR (n:N) ON (n.id)");
+    common::rows::run(&mut conn, "CREATE INDEX n_id FOR (n:N) ON (n.id)");
 
-    let actual = common::rows(
+    let actual = common::rows::rows(
         &mut conn,
         "MATCH p = (a:N)-[:E]->(b:N {id: 2})-[:E*1..3]->(c:N) \
          RETURN a.id, b.id, c.id, length(p), size(nodes(p)) \
          ORDER BY length(p)",
     );
-    let expected = common::rows(
+    let expected = common::rows::rows(
         &mut conn,
         "MATCH p = (a:N)-[:E]->(b:N {id: 2})-[:E*1..3]->(c:N) \
          WHERE p IS NOT NULL \
@@ -385,8 +385,8 @@ fn multi_hop_pivot_plus_varlen_reports_total_hops() {
 
 #[test]
 fn unwind_with_distinct_unlimited_order_by_streams_and_deduplicates() {
-    let mut conn = common::connection();
-    let rows = common::rows(
+    let mut conn = common::fixtures::connection();
+    let rows = common::rows::rows(
         &mut conn,
         "UNWIND [3, 1, 2, 1, 3, 2] AS x \
          WITH DISTINCT x AS v ORDER BY v DESC \

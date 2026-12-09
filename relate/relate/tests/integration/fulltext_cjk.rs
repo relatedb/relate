@@ -6,10 +6,10 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::fulltext::fulltext_agree;
 use common::fulltext::sorted_names;
-use common::run;
+use common::rows::run;
 
 /// The issue-74 store: five CJK texts, indexed once with the default
 /// analyzer (`ft`) and once with `fulltext.analyzer: 'cjk'` (`fk`).

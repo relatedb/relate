@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one};
 
 /// The reported shapes plus the neighborhood: both kinds' extended and
 /// compact forms, the case rules, and the offset-carrying spellings —

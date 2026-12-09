@@ -6,7 +6,7 @@ use crate::common;
 
 use relate::{Error, Value};
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn show_where_with_an_unknown_name_fails() {

@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, params};
+use common::fixtures::connection;
+use common::values::params;
 
 fn columns(q: &str) -> Vec<String> {
     connection().query(q).unwrap().header.columns

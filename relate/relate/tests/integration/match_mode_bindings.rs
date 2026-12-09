@@ -5,7 +5,8 @@
 
 use crate::common;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 #[test]
 fn the_bindings_spellings_run_their_twins_pool() {

@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, first_column_strings};
+use common::fixtures::connection;
+use common::rows::first_column_strings;
 
 /// Two FULLTEXT indexes over the corpus's shape: node bios and relationship
 /// notes, with the small graph the acceptance scenarios search.

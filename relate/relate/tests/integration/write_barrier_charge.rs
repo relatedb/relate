@@ -44,8 +44,8 @@ fn statement(tail: &str) -> String {
 }
 
 fn capped_db(limit: u64) -> relate::Connection {
-    let mut connection = common::workspace_capped(limit);
-    common::run(&mut connection, "CREATE (:Row {id: 1})");
+    let mut connection = common::fixtures::workspace_capped(limit);
+    common::rows::run(&mut connection, "CREATE (:Row {id: 1})");
     connection
 }
 
@@ -55,7 +55,7 @@ fn capped_db(limit: u64) -> relate::Connection {
 /// (the answer is the streamed barrier's, not a lucky small-pool path).
 fn answers_its_first_row_under(limit: u64) {
     let mut c = capped_db(limit);
-    let answered = common::row(&mut c, &statement("LIMIT 1"));
+    let answered = common::rows::row(&mut c, &statement("LIMIT 1"));
     assert_eq!(answered[1], Value::Int(1), "the page answers its first row");
 }
 
@@ -78,9 +78,9 @@ fn the_same_set_answers_under_a_larger_pool() {
 fn the_same_write_refuses_when_a_consumer_collects() {
     let collecting = statement("ORDER BY i");
     let mut c = capped_db(BUDGET);
-    common::refused_workspace_limit(&mut c, &collecting);
+    common::rows::refused_workspace_limit(&mut c, &collecting);
     let mut roomy = capped_db(COLLECTING_ROOMY);
-    common::run(&mut roomy, &collecting);
+    common::rows::run(&mut roomy, &collecting);
 }
 
 /// The page stops the rows, never the writes: a `SET` under a `LIMIT 1`
@@ -89,11 +89,12 @@ fn the_same_write_refuses_when_a_consumer_collects() {
 #[test]
 fn a_page_stops_the_rows_not_the_writes() {
     let mut c = capped_db(ROOMY);
-    common::run(
+    common::rows::run(
         &mut c,
         "MATCH (m:Row) UNWIND range(1, 2500) AS i SET m.last = i RETURN i LIMIT 1",
     );
-    let last = common::first_column(&common::run(&mut c, "MATCH (m:Row) RETURN m.last"));
+    let last =
+        common::rows::first_column(&common::rows::run(&mut c, "MATCH (m:Row) RETURN m.last"));
     assert_eq!(last, vec![Value::Int(2500)], "every batch's write ran");
 }
 
@@ -109,14 +110,14 @@ fn a_page_stops_the_rows_not_the_writes() {
 fn a_read_after_a_streamed_write_sees_the_whole_clause() {
     // No seeded row: this pin touches only `:A`, so it opens its own
     // connections rather than the file's `:Row` fixture.
-    let mut c = common::workspace_capped(ROOMY);
-    let match_read = common::first_column(&common::run(
+    let mut c = common::fixtures::workspace_capped(ROOMY);
+    let match_read = common::rows::first_column(&common::rows::run(
         &mut c,
         "UNWIND range(1, 10) AS i CREATE (:A) WITH i MATCH (a:A) RETURN count(a) AS c",
     ));
     assert_eq!(match_read, vec![Value::Int(100)], "the MATCH drained first");
-    let mut call_read = common::workspace_capped(ROOMY);
-    let call_count = common::first_column(&common::run(
+    let mut call_read = common::fixtures::workspace_capped(ROOMY);
+    let call_count = common::rows::first_column(&common::rows::run(
         &mut call_read,
         "UNWIND range(1, 10) AS i CREATE (:A {i: i}) WITH i \
          CALL { MATCH (a:A) RETURN count(a) AS c } RETURN sum(c) AS c",
@@ -126,8 +127,8 @@ fn a_read_after_a_streamed_write_sees_the_whole_clause() {
         vec![Value::Int(100)],
         "the CALL body drained first"
     );
-    let mut subquery_read = common::workspace_capped(ROOMY);
-    let subquery_count = common::first_column(&common::run(
+    let mut subquery_read = common::fixtures::workspace_capped(ROOMY);
+    let subquery_count = common::rows::first_column(&common::rows::run(
         &mut subquery_read,
         "UNWIND range(1, 10) AS i CREATE (:A) \
          WITH i, COUNT { MATCH (a:A) } AS c RETURN sum(c) AS c",
@@ -146,23 +147,23 @@ fn a_read_after_a_streamed_write_sees_the_whole_clause() {
 /// node), which a per-batch split broke with DeleteConnectedNode.
 #[test]
 fn a_deletes_rels_before_nodes_spans_the_whole_clause() {
-    let mut c = common::workspace_capped(ROOMY);
+    let mut c = common::fixtures::workspace_capped(ROOMY);
     // The corpus scenario's own three-statement setup, verbatim in shape.
     for setup in [
         "CREATE (:MainNode {id: 'c', version: 0})",
         "UNWIND range(1, 128) AS x CREATE (:TestNode {id: x})",
         "MATCH (c:MainNode {id: 'c'}), (t:TestNode) CREATE (c)-[:TestRelation]->(t)",
     ] {
-        common::run(&mut c, setup);
+        common::rows::run(&mut c, setup);
     }
-    let answered = common::first_column(&common::run(
+    let answered = common::rows::first_column(&common::rows::run(
         &mut c,
         "MATCH (n) WHERE n.version = 0 SET n.version = n.version + 1          WITH n, n.id AS nodeId MATCH (n)-[r0]-() MATCH (n)-[r1]-()          DELETE r0, n RETURN DISTINCT nodeId AS id",
     ));
     assert_eq!(answered, vec![Value::String("c".into())]);
-    let nodes = common::first_column(&common::run(&mut c, "MATCH (n) RETURN count(n)"));
+    let nodes = common::rows::first_column(&common::rows::run(&mut c, "MATCH (n) RETURN count(n)"));
     assert_eq!(nodes, vec![Value::Int(128)], "the TestNodes survive");
-    let rels = common::first_column(&common::run(
+    let rels = common::rows::first_column(&common::rows::run(
         &mut c,
         "MATCH ()-[r:TestRelation]->() RETURN count(r)",
     ));

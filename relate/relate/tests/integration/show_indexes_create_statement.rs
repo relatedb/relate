@@ -4,7 +4,8 @@
 
 use crate::common;
 
-use common::{connection, string};
+use common::fixtures::connection;
+use common::values::string;
 
 #[test]
 fn lookup_index_create_statement_renders_the_each_form() {

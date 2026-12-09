@@ -11,7 +11,9 @@
 
 use crate::common;
 
-use common::{connection, err_text, map};
+use common::fixtures::connection;
+use common::rows::err_text;
+use common::values::map;
 use relate::Value;
 
 /// The issue's exact query plans, and executing it returns one row

@@ -10,7 +10,9 @@
 
 use crate::common;
 
-use common::{connection, first_column, first_column_strings, int, list, map, row, rows, run};
+use common::fixtures::connection;
+use common::rows::{first_column, first_column_strings, row, rows, run};
+use common::values::{int, list, map};
 use relate::Value;
 
 fn float(value: f64) -> Value {

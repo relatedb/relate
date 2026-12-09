@@ -13,7 +13,7 @@ use relate::Value;
 /// controls that already did.
 #[test]
 fn a_statically_scalar_unwind_for_target_is_refused_at_compile_time() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     for query in [
         "MATCH (n:Person) WHERE false UNWIND [1] AS t SET t.x = 1",
         "MATCH (n:Person) WHERE false FOR t IN [1] SET t.x = 1",
@@ -25,7 +25,7 @@ fn a_statically_scalar_unwind_for_target_is_refused_at_compile_time() {
         "MATCH (n:Person) WHERE false WITH 1 AS t SET t.x = 1",
         "MATCH (n:Person) WHERE false LET t = 'a' SET t.x = 1",
     ] {
-        let text = common::err_text(conn.execute(query));
+        let text = common::rows::err_text(conn.execute(query));
         assert!(
             text.contains("InvalidArgumentType: property access on a non-map value"),
             "{query}: {text}"
@@ -38,7 +38,7 @@ fn a_statically_scalar_unwind_for_target_is_refused_at_compile_time() {
 /// an empty input, never answered at all).
 #[test]
 fn undecided_element_types_keep_their_runtime_behavior() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     for query in [
         "MATCH (n:Person) WHERE false WITH null AS t SET t.x = 1",
         "MATCH (n:Person) WHERE false UNWIND [null] AS t SET t.x = 1",
@@ -54,12 +54,12 @@ fn undecided_element_types_keep_their_runtime_behavior() {
     // row exactly as before.
     conn.query_with_params(
         "MATCH (n:Person) WHERE false UNWIND $p AS t SET t.x = 1",
-        common::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
+        common::values::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
     )
     .unwrap_or_else(|error| panic!("parameter source: {error}"));
-    let text = common::err_text(conn.query_with_params(
+    let text = common::rows::err_text(conn.query_with_params(
         "UNWIND $p AS t SET t.x = 1",
-        common::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
+        common::values::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
     ));
     assert!(text.contains("SET expected property"), "{text}");
     // A null target row skips the item (REL8-2596): no error, no write.
@@ -72,8 +72,8 @@ fn undecided_element_types_keep_their_runtime_behavior() {
 /// unchanged).
 #[test]
 fn a_map_element_target_is_admitted_statically() {
-    let mut conn = common::connection();
-    let text = common::err_text(conn.execute("UNWIND [{a: 1}] AS t SET t.x = 1 RETURN t"));
+    let mut conn = common::fixtures::connection();
+    let text = common::rows::err_text(conn.execute("UNWIND [{a: 1}] AS t SET t.x = 1 RETURN t"));
     assert!(text.contains("SET expected property"), "{text}");
 }
 
@@ -82,9 +82,9 @@ fn a_map_element_target_is_admitted_statically() {
 /// property-access rule only, never the pattern reuse conflict.
 #[test]
 fn a_scalar_element_reused_in_a_pattern_stays_a_runtime_gate() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     conn.execute("CREATE (a:A)-[:R]->(b:B)").unwrap();
-    let text = common::err_text(
+    let text = common::rows::err_text(
         conn.execute("UNWIND [1] AS m MATCH (a:A), (m)-[:R]->(b:B) RETURN count(*)"),
     );
     assert!(text.contains("Expected to be NODE"), "{text}");
@@ -101,21 +101,21 @@ fn a_scalar_element_reused_in_a_pattern_stays_a_runtime_gate() {
 /// proves the rejection faced a real hit, not a fresh template.
 #[test]
 fn a_template_hit_rederives_the_unwind_element_binding() {
-    let mut conn = common::connection();
-    let first = common::run(&mut conn, "UNWIND [{a: 1}] AS t RETURN t.x AS v");
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(&mut conn, "UNWIND [{a: 1}] AS t RETURN t.x AS v");
     assert_eq!(
         first.plan_cache(),
         relate::PlanCacheOutcome::Miss,
         "the admitted shape compiles and caches"
     );
-    let text = common::err_text(conn.execute("UNWIND [1] AS t RETURN t.x AS v"));
+    let text = common::rows::err_text(conn.execute("UNWIND [1] AS t RETURN t.x AS v"));
     assert!(
         text.contains("InvalidArgumentType: property access on a non-map value"),
         "the template hit must be vetoed into a rejecting recompile: {text}"
     );
     // The admitted shape still hits its template afterwards: the
     // rejection never cached a poisoned plan.
-    let sibling = common::run(&mut conn, "UNWIND [{a: 2}] AS t RETURN t.x AS v");
+    let sibling = common::rows::run(&mut conn, "UNWIND [{a: 2}] AS t RETURN t.x AS v");
     assert_eq!(
         sibling.plan_cache(),
         relate::PlanCacheOutcome::HitTemplate,
@@ -124,10 +124,10 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
 
     // The veto covers every position that rejects the pinned kind, not
     // only property reads: a rejected-kinds builtin call too.
-    let mut conn = common::connection();
-    let first = common::run(&mut conn, "UNWIND [{a: 1}] AS t RETURN properties(t) AS v");
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(&mut conn, "UNWIND [{a: 1}] AS t RETURN properties(t) AS v");
     assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::err_text(conn.execute("UNWIND [1] AS t RETURN properties(t) AS v"));
+    let text = common::rows::err_text(conn.execute("UNWIND [1] AS t RETURN properties(t) AS v"));
     assert!(
         text.contains("properties() needs a node, relationship, or map"),
         "the rejected-kinds call must recompile too: {text}"
@@ -135,13 +135,13 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
 
     // And the binding propagates through a WITH/LET pass-through: the
     // veto must see the projected alias, not only the UNWIND alias.
-    let mut conn = common::connection();
-    let first = common::run(
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(
         &mut conn,
         "UNWIND [{a: 1}] AS t WITH t AS u RETURN u.x AS v",
     );
     assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::err_text(conn.execute("UNWIND [1] AS t WITH t AS u RETURN u.x AS v"));
+    let text = common::rows::err_text(conn.execute("UNWIND [1] AS t WITH t AS u RETURN u.x AS v"));
     assert!(
         text.contains("InvalidArgumentType: property access on a non-map value"),
         "the projected alias must veto the hit too: {text}"
@@ -149,14 +149,15 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
 
     // And the var-length rel reuse gate: a list element admits, a map
     // element rejects — the hit must not serve the rejected shape.
-    let mut conn = common::connection();
-    let first = common::run(
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(
         &mut conn,
         "UNWIND [[1]] AS r MATCH p = ()-[r*1..2]->() RETURN p",
     );
     assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text =
-        common::err_text(conn.execute("UNWIND [{a: 1}] AS r MATCH p = ()-[r*1..2]->() RETURN p"));
+    let text = common::rows::err_text(
+        conn.execute("UNWIND [{a: 1}] AS r MATCH p = ()-[r*1..2]->() RETURN p"),
+    );
     assert!(
         text.contains("GroupVariableReuse"),
         "the var-length reuse must recompile too: {text}"
@@ -165,13 +166,13 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
     // A name re-bound by a later clause reads its LIVE binding (the last
     // one), never the stale earlier entry: `u` is map-typed at the UNWIND
     // but element-typed after the WITH.
-    let mut conn = common::connection();
-    let first = common::run(
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(
         &mut conn,
         "UNWIND [{a: 1}] AS u UNWIND [{b: 2}] AS t WITH t AS u RETURN u.x AS v",
     );
     assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::err_text(
+    let text = common::rows::err_text(
         conn.execute("UNWIND [{a: 1}] AS u UNWIND [1] AS t WITH t AS u RETURN u.x AS v"),
     );
     assert!(
@@ -182,13 +183,13 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
     // A WITH item reads the INCOMING scope, never an earlier item of the
     // same clause: `u` is element-typed after `x AS t` rebinds the name
     // the second item reads.
-    let mut conn = common::connection();
-    let first = common::run(
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(
         &mut conn,
         "UNWIND [{a: 1}] AS x UNWIND [{b: 2}] AS t WITH x AS t, t AS u RETURN u.x AS v",
     );
     assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::err_text(
+    let text = common::rows::err_text(
         conn.execute("UNWIND [{a: 1}] AS x UNWIND [1] AS t WITH x AS t, t AS u RETURN u.x AS v"),
     );
     assert!(

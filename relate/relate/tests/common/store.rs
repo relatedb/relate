@@ -1,7 +1,7 @@
 //! WAL segment readers, the WAL frame encoder, and the crash-seeded store
 //! fixtures, plus the deterministic test-store open policy.
 
-use super::run;
+use super::rows::run;
 
 /// `(segment name, magic)` of every complete WAL segment under `dir`,
 /// sorted by name — the last entry is the active segment (a rotate in

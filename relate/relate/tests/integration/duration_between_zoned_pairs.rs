@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 #[test]
 fn zoned_datetime_pairs_decompose_on_the_starts_local_timeline() {

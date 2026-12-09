@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use common::plan::{find_node, plan, tree_metric};
 use relate::Value;
 

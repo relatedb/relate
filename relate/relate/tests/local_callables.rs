@@ -18,7 +18,7 @@ use relate::Value;
 /// opens and keep every test in this crate behind the gate.
 fn gated_connection() -> relate::Connection {
     std::env::set_var("RELATE_PREVIEW", "local-callables");
-    common::connection()
+    common::fixtures::connection()
 }
 
 /// The cast fixture: the film "Harbour Lights" with Ines, Jules, Kai

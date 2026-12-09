@@ -11,7 +11,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 #[test]
 fn double_sign_and_fourth_dash_date_fields_error() {

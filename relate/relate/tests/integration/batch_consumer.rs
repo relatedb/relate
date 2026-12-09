@@ -45,7 +45,7 @@ fn collect(
 /// input-proportional is ever held.
 #[test]
 fn a_streaming_terminal_answers_two_million_rows_under_a_small_pool() {
-    let mut c = common::workspace_capped(BUDGET);
+    let mut c = common::fixtures::workspace_capped(BUDGET);
     let mut columns = Vec::new();
     let mut seen = 0usize;
     let mut batches = 0usize;
@@ -79,8 +79,8 @@ fn a_streaming_terminal_answers_two_million_rows_under_a_small_pool() {
 /// `ORDER BY`, an aggregation and a `USE`-routed statement.
 #[test]
 fn the_materialized_shapes_answer_what_query_answers() {
-    let mut c = common::connection();
-    common::run(
+    let mut c = common::fixtures::connection();
+    common::rows::run(
         &mut c,
         "UNWIND range(1, 100) AS i CREATE (:N {i: i, m: i % 7})",
     );
@@ -93,7 +93,7 @@ fn the_materialized_shapes_answer_what_query_answers() {
         "USE neo4j MATCH (n:N) RETURN n.i AS i",
     ];
     for statement in statements {
-        let expected = common::run(&mut c, statement);
+        let expected = common::rows::run(&mut c, statement);
         let (columns, rows, summary) = collect(&mut c, statement);
         assert_eq!(columns, expected.header.columns, "{statement}");
         assert_eq!(rows, expected.rows, "{statement}");
@@ -107,7 +107,7 @@ fn the_materialized_shapes_answer_what_query_answers() {
 /// nothing further, and the connection stays usable.
 #[test]
 fn a_stop_answer_ends_the_walk_and_cancels_the_statement() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     let mut delivered = 0usize;
     let error = c
         .query_streaming(
@@ -125,7 +125,7 @@ fn a_stop_answer_ends_the_walk_and_cancels_the_statement() {
         .expect_err("a stopped consumer cancels the statement");
     assert_eq!(error.to_string(), "query cancelled");
     assert!(delivered <= 1024, "the walk ended at the first batch");
-    let after = common::run(&mut c, "RETURN 1 AS one");
+    let after = common::rows::run(&mut c, "RETURN 1 AS one");
     assert_eq!(after.rows, vec![vec![Value::Int(1)]]);
 }
 
@@ -134,7 +134,7 @@ fn a_stop_answer_ends_the_walk_and_cancels_the_statement() {
 /// effects and plan land exactly as `query`'s.
 #[test]
 fn writes_explain_and_catalog_commands_replay_through_the_consumer() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
 
     // A write with a RETURN: the rows replay after the run; the write
     // applied exactly as `query`'s.
@@ -143,19 +143,19 @@ fn writes_explain_and_catalog_commands_replay_through_the_consumer() {
     assert_eq!(rows, vec![vec![Value::Int(1)]]);
     assert_eq!(summary.stats.nodes_created, 1);
     assert!(summary.bookmark.is_some(), "the write committed");
-    let stored = common::run(&mut c, "MATCH (w:W) RETURN w.i AS i");
+    let stored = common::rows::run(&mut c, "MATCH (w:W) RETURN w.i AS i");
     assert_eq!(stored.rows, vec![vec![Value::Int(1)]]);
 
     // EXPLAIN produces no rows and carries the plan, as `query`'s does.
-    let expected = common::run(&mut c, "EXPLAIN MATCH (n:W) RETURN n");
+    let expected = common::rows::run(&mut c, "EXPLAIN MATCH (n:W) RETURN n");
     let (columns, rows, summary) = collect(&mut c, "EXPLAIN MATCH (n:W) RETURN n");
     assert_eq!(columns, expected.header.columns);
     assert!(rows.is_empty());
     assert!(summary.plan.is_some());
 
     // A catalog command: same rows as `query`.
-    common::run(&mut c, "CREATE INDEX w_i FOR (w:W) ON (w.i)");
-    let expected = common::run(&mut c, "SHOW INDEXES");
+    common::rows::run(&mut c, "CREATE INDEX w_i FOR (w:W) ON (w.i)");
+    let expected = common::rows::run(&mut c, "SHOW INDEXES");
     let (columns, rows, _) = collect(&mut c, "SHOW INDEXES");
     assert_eq!(columns, expected.header.columns);
     assert_eq!(rows, expected.rows);
@@ -166,7 +166,7 @@ fn writes_explain_and_catalog_commands_replay_through_the_consumer() {
 /// result — shared payloads are small in memory and exponential once walked.
 #[test]
 fn a_streamed_cell_over_the_expansion_cap_is_refused_before_delivery() {
-    let mut c = common::workspace_capped(BUDGET);
+    let mut c = common::fixtures::workspace_capped(BUDGET);
     let mut batches = 0usize;
     let err = c
         .query_streaming(

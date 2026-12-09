@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use relate::Value;
 
 fn seeded() -> relate::Connection {

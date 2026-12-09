@@ -81,19 +81,19 @@ fn seed_shape_b(conn: &mut relate::Connection) {
 /// the next two ids around a ring of `people` — seed_shape_b's 500-node
 /// ring and the WCOJ test's 20-node cycle are one argument apart.
 fn seed_person_ring(conn: &mut relate::Connection, people: i64) {
-    common::run_with_params(
+    common::rows::run_with_params(
         conn,
         "MATCH (p:Person) \
          UNWIND [1, 2] AS offset \
          MATCH (q:Person {id: (p.id + offset) % $people}) \
          CREATE (p)-[:KNOWS]->(q)",
-        common::params(&[("people", common::int(people))]),
+        common::values::params(&[("people", common::values::int(people))]),
     );
 }
 
 #[test]
 fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
-    let mut conn_a = common::connection();
+    let mut conn_a = common::fixtures::connection();
     seed_shape_a(&mut conn_a);
 
     let clause_where =
@@ -125,7 +125,7 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
     }
 
     // Flipped cardinalities (Shape B): tiny anchored Person + 500 unselective Interests.
-    let mut conn_b = common::connection();
+    let mut conn_b = common::fixtures::connection();
     seed_shape_b(&mut conn_b);
     let q_b = "EXPLAIN MATCH (p:Person {name: 'Alice'})-[:KNOWS*1..2]->(f:Person)-[:HAS_INTEREST]->(i:Interest) \
                RETURN p, i";
@@ -140,7 +140,7 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
 
 #[test]
 fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
-    let mut conn_a = common::connection();
+    let mut conn_a = common::fixtures::connection();
     seed_shape_a(&mut conn_a);
 
     let q_a = "EXPLAIN MATCH (p:Person) WITH p \
@@ -154,7 +154,7 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
         match_details(tree_a)
     );
 
-    let mut conn_b = common::connection();
+    let mut conn_b = common::fixtures::connection();
     seed_shape_b(&mut conn_b);
     let q_b = "EXPLAIN MATCH (p:Person) WITH p LIMIT 2 \
                MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
@@ -175,8 +175,8 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
 
 #[test]
 fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
-    let mut conn = common::connection();
-    common::run(
+    let mut conn = common::fixtures::connection();
+    common::rows::run(
         &mut conn,
         "UNWIND range(0, 19) AS id CREATE (:Person {id: id, name: 'p_' + toString(id)})",
     );
@@ -210,7 +210,7 @@ fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
         (
             "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) \
              WHERE a.name = $who RETURN a, b, c",
-            common::params(&[("who", common::string("p_0"))]),
+            common::values::params(&[("who", common::values::string("p_0"))]),
         ),
         (
             "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person) \
@@ -226,7 +226,7 @@ fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
             BTreeMap::new(),
         ),
     ] {
-        let res = common::run_with_params(&mut conn, q, params);
+        let res = common::rows::run_with_params(&mut conn, q, params);
         let tree = common::plan::plan(&res);
         assert!(
             has_strategy(tree, "WcojIntersect"),

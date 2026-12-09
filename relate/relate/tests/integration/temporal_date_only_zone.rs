@@ -15,7 +15,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// Every zone spelling beside a date-only body answers the datetime
 /// kind's cannot-parse text: the designator either case, the dashed and

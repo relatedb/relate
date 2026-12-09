@@ -16,7 +16,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The reported shape plus the neighborhood sharing the civil walk:
 /// the ten-digit years on both signs, the value-overflow and padded

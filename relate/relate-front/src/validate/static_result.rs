@@ -1,9 +1,14 @@
 //! The derived result type of an expression the boolean-position policy
 //! reads beyond its literal rule: a builtin call's declared return
 //! ([`relate_core::static_call_return`]) or argument-decided return
-//! (`head()`/`last()`'s element, `coalesce()`'s union), an aggregating
-//! call's kind-decided return ([`aggregate_return`]), a subscript over a
-//! uniformly typed list (its element, or for a slice the list), the arithmetic
+//! (`head()`/`last()`'s element, `tail()`'s element-decorated list,
+//! `coalesce()`'s union), an aggregating call's kind-decided return
+//! ([`aggregate_return`]), a subscript over a uniformly typed list (its
+//! element, or for a slice the list) or over a map literal's
+//! constant-key entry (either read spelling), a map literal's per-entry
+//! kinds, a list comprehension's element, a property read on an entity
+//! (the property domain — whose `collect()` return lists the reference's
+//! twenty-five candidate kinds, ADR-0803), the arithmetic
 //! operators' result domain over operands of decided or unknown type, and
 //! a scope binding's carried type ([`derived_type_in`]'s environment).
 //! Live Neo4j 2026.10.2 types all of these during semantic analysis, so
@@ -17,8 +22,9 @@
 //! DateTime, Boolean} ([`TypeMember`]): an operand of unknown type (a
 //! null literal, a property read, a caller parameter) stands for every
 //! member, and an arithmetic result is the union of every member pair's
-//! result — relate-core's one operator table for the numeric pairs, this
-//! module's pair rows for the rest. The subtraction rows are total over
+//! result — relate-core's one operator table for the numeric pairs, the
+//! [`operand`] sibling's pair rows for the rest. The subtraction rows
+//! are total over
 //! the temporal family (probed 2026.10.2): a duration minus a duration,
 //! and an instant minus a duration, are the only temporal pairs, so
 //! `n.x - n.y` answers the eight-kind union `Float, Integer, Duration,
@@ -36,35 +42,25 @@
 //! only ever handed names the catalogue may list — whatever position the
 //! call sits in.
 //!
-//! An arithmetic operand whose type is decided and admits no valid pair
-//! is its own rejection — the reference's operand error
-//! ([`arithmetic_operand_mismatch`]: `WHERE 'a' * 2` is `Type mismatch:
-//! expected Float, Integer or Duration but was String`), which the
-//! boolean-position policy surfaces ahead of its own mismatch sentence.
-//! The rule's shape is the reference's own asymmetry (probed 2026.10.2):
-//! the left operand is judged against the operator's full operand
-//! signature, the right against the left's resolved domain — `date() - 2`
-//! names `Duration` (the right an instant admits), `size('a') -
-//! duration('P1D')` names `Float or Integer` (the right a number
-//! admits), while `'a' - 2` names the eight-kind left signature. `+`
-//! and the unary signs carry no operand rule here: `+` also concatenates
-//! and appends (its decided-operand mismatch keeps the runtime's
-//! answer), and the unary-minus temporal rule is
-//! [`super::static_literal::reject_temporal_operand`]'s.
+//! The operand-level arithmetic rules — one operand's resolved type,
+//! the operators' result domains over operand pairs, and the mismatch
+//! sentences a decided operand that admits no valid pair raises — live
+//! in the [`operand`] sibling.
 
 use std::num::NonZeroU16;
 
-use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind};
-use relate_error::{EngineError, ErrorKind};
-use relate_names::SmallName;
-use relate_parser::{Expr, ExprKind, LiteralValue};
-
 use crate::agg::{aggregate_kind, misshapen_aggregate, AggregateKind};
 use crate::ast::tree::unparen;
+use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind, Value};
+use relate_names::SmallName;
+use relate_parser::{Expr, ExprKind, SubscriptExpr};
 
 use super::static_literal::{
-    is_negate_operator, is_unary_plus_operator, static_literal_type, ArithmeticOp, BOOLEAN_OR_NULL,
+    is_negate_operator, is_unary_plus_operator, static_literal_type, static_value, ArithmeticOp,
+    BOOLEAN_OR_NULL,
 };
+
+pub(super) mod operand;
 
 /// One member of the type lattice the boolean-position policy unions
 /// over — the scalar kinds the reference's semantic analysis names in a
@@ -181,7 +177,9 @@ const NUMBER_OR_DURATION: TypeUnion =
 /// Integer, `sum`/`avg` the temporal-numbers union, `collect` a list of
 /// its argument's decided kind (`collect(1)` is `List<Integer>`, an
 /// undecided or null argument the element-less `List<T>` — live
-/// 2026.10.1, ADR-0789), `stDev`/`stDevP`/`percentileCont` a Float,
+/// 2026.10.1, ADR-0789 — and a property read's argument the
+/// twenty-five-candidate listing, ADR-0803), `stDev`/`stDevP`/
+/// `percentileCont` a Float,
 /// `percentileDisc` the numeric union — and `min`/`max` undecided: the
 /// reference answers `min(x) OR true` per row, never rejecting, so the
 /// model declines and the runtime keeps its answer. The kinds derive
@@ -193,10 +191,20 @@ fn aggregate_return(kind: AggregateKind, args: &[Expr], env: TypeEnv<'_>) -> Opt
         AggregateKind::Sum | AggregateKind::Avg => Some(DerivedType::Union(NUMBER_OR_DURATION)),
         AggregateKind::Collect => {
             let element = match args {
-                [arg] => derived_type_in(arg, env).and_then(kind_of),
+                [arg] => derived_type_in(arg, env),
                 _ => None,
             };
-            Some(DerivedType::Kind(StaticArgKind::collect_of(element)))
+            match element {
+                // A property-domain argument lists the candidates — the
+                // direct read and an alias carrying it alike (live
+                // 2026.10.2); an expression built from property reads
+                // keeps `List<T>`, the reference's own expression
+                // inference being ADR-0803's recorded residual.
+                Some(DerivedType::PropertyDomain) => Some(DerivedType::PropertyDomainCandidates),
+                element => Some(DerivedType::Kind(StaticArgKind::collect_of(
+                    element.and_then(kind_of),
+                ))),
+            }
         }
         AggregateKind::StDev | AggregateKind::StDevP | AggregateKind::PercentileCont => {
             Some(DerivedType::Kind(StaticArgKind::Float))
@@ -276,13 +284,19 @@ impl TypeUnion {
         NonZeroU16::new(bits).map(Self)
     }
 
+    /// The one member a single-member union is, `None` for a
+    /// multi-member union — the derivation every single-member reader
+    /// ([`Self::literal_kind`], the kind projection over a derived
+    /// type) consults, so the membership test is stated once.
+    fn single_member(self) -> Option<TypeMember> {
+        let member = self.members().next()?;
+        (self == member.domain()).then_some(member)
+    }
+
     /// The decided literal kind of a single-member union, `None` for a
     /// union or a member with no literal kind (every temporal).
     fn literal_kind(self) -> Option<LiteralValueKind> {
-        let member = self.members().next()?;
-        (self == member.domain())
-            .then(|| member.kind().literal_kind())
-            .flatten()
+        self.single_member()?.kind().literal_kind()
     }
 }
 
@@ -299,6 +313,38 @@ pub(super) enum DerivedType {
     /// semantic analysis (`1 / row.name` is the compile-time mismatch
     /// naming String).
     CsvRow,
+    /// A map literal's per-entry kinds: each literal key to its value
+    /// expression's derived type. It reads as a plain Map everywhere a
+    /// map reads, and a constant-key read — the `['k']` subscript or
+    /// the `.k` property spelling, on the literal itself or on an alias
+    /// carrying it — resolves to the named entry's type (live
+    /// 2026.10.2: `{k: [1]}['k'][0] * 2` types Integer through both
+    /// folds); a later duplicate key wins, as the runtime's own
+    /// construction does. A value expression whose type the model does
+    /// not decide leaves the literal the plain Map kind.
+    MapEntries(Vec<(SmallName, DerivedType)>),
+    /// A property read's type on an entity base — any value a property
+    /// can hold (ADR-0803, live 2026.10.2). An arithmetic operand
+    /// stands for every member, as a null literal or a caller parameter
+    /// does; a boolean position admits it (a property can hold a
+    /// boolean); and `collect()` over it renders the candidates
+    /// listing ([`Self::PropertyDomainCandidates`]). The scope-payload
+    /// seam carries it, so `WITH n.x AS v` flows; a read on every
+    /// other base — unknown, a scalar, a list, a path — stays
+    /// undecided, as does an expression built from property reads.
+    PropertyDomain,
+    /// The `collect()` return over a property-domain argument: the
+    /// twenty-five candidate list kinds a property's values give the
+    /// collect — the reference's own `was` spelling for the shape
+    /// (live 2026.10.2: `collect(n.x) * 2` answers `… but was
+    /// List<Boolean>, … or List<List<DateTime>>`, direct and
+    /// alias-carried alike) where an unbounded argument renders
+    /// `List<T>`. It reads as a list everywhere — the list rule's
+    /// coercion sentence in a boolean position, the element folds
+    /// declining (the element is the runtime's) — and as an arithmetic
+    /// operand it decides no pair, the operand error naming the
+    /// candidates.
+    PropertyDomainCandidates,
 }
 
 impl DerivedType {
@@ -315,7 +361,12 @@ impl DerivedType {
                 .literal_kind()
                 .is_some_and(|kind| BOOLEAN_OR_NULL.contains(&kind)),
             Self::Union(union) => union.contains(TypeMember::Boolean),
-            Self::CsvRow => false,
+            // A map — a row or a literal's entries — is never a boolean,
+            // and the collect listing is a list.
+            Self::CsvRow | Self::MapEntries(_) | Self::PropertyDomainCandidates => false,
+            // A property can hold a boolean, so the read is admitted and
+            // stays the runtime's.
+            Self::PropertyDomain => true,
         }
     }
 
@@ -329,7 +380,17 @@ impl DerivedType {
                 .literal_kind()
                 .map_or_else(|| kind.camel_name(), |literal| literal.camel_name().into()),
             Self::Union(union) => union.camel_name(),
-            Self::CsvRow => LiteralValueKind::Map.camel_name().into(),
+            // Both map shapes render the literal rule's pinned `Map`.
+            Self::CsvRow | Self::MapEntries(_) => LiteralValueKind::Map.camel_name().into(),
+            // The reference's own name for the property domain as a value
+            // type — `List<List<Any>>` in its `collect(n.x + 'a')`
+            // sentence (probed 2026.10.2); no rule here names a bare read
+            // (boolean positions admit it, arithmetic stands it for every
+            // member), so only a test renders this.
+            Self::PropertyDomain => "Any".into(),
+            // The candidates listing — the reference's mismatch sentence
+            // for a collect over a property read.
+            Self::PropertyDomainCandidates => StaticArgKind::property_domain_candidates(),
         }
     }
 
@@ -337,7 +398,13 @@ impl DerivedType {
         match self {
             Self::Kind(kind) => kind.literal_kind(),
             Self::Union(union) => union.literal_kind(),
-            Self::CsvRow => Some(LiteralValueKind::Map),
+            Self::CsvRow | Self::MapEntries(_) => Some(LiteralValueKind::Map),
+            // The property domain is no decided literal kind — `+` over a
+            // read stays the runtime's, as it was when the read declined.
+            Self::PropertyDomain => None,
+            // The collect listing is a list: `+` concatenates it as any
+            // other.
+            Self::PropertyDomainCandidates => Some(LiteralValueKind::List),
         }
     }
 }
@@ -406,6 +473,28 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         {
             Some(DerivedType::Kind(StaticArgKind::String))
         }
+        // The `.k` spelling of a map literal's constant-key read: the
+        // same entry resolution the subscript spelling reads (live
+        // 2026.10.2: `{k: 'a'}.k * 2` names String, inline and through
+        // an alias); and a property read on an entity — a pattern
+        // binding, an alias of one — derives the property domain, the
+        // type `collect()`'s candidate listing reads (ADR-0803, live
+        // 2026.10.2: `MATCH (n) RETURN collect(n.x) * 2` and the
+        // alias-carried form list the twenty-five candidates). Every
+        // other base — unknown, a scalar, a list, a path, an absent
+        // map entry — stays undecided: the runtime's and other rules'
+        // to answer.
+        ExprKind::Property(access) if access.key_expr.is_none() => {
+            match derived_type_in(&access.expr, env) {
+                Some(DerivedType::MapEntries(entries)) => access
+                    .property
+                    .with_str(|key| map_entry_type(&entries, key)),
+                Some(DerivedType::Kind(StaticArgKind::Node | StaticArgKind::Relationship)) => {
+                    Some(DerivedType::PropertyDomain)
+                }
+                _ => None,
+            }
+        }
         // A plan-cache placeholder (ADR-0503) carries its replaced
         // value's full kind — a list keeps its element decoration, as
         // the literal it stands for does; a caller's parameter falls to
@@ -414,18 +503,40 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
             Some(value) => Some(DerivedType::Kind(StaticArgKind::of_literal_value(&value))),
             None => literal_type(expr),
         },
-        // A subscript over a list of decided uniform element kind (the
-        // one fold `element_type` spells): an index reads the element, a
-        // slice the list itself — live 2026.10.1 types both whatever the
-        // index (`['a'][5] * 2` names String; ADR-0789). A map base, a
-        // heterogeneous list or an undecided one declines.
+        // A constant-key read of a map literal, the `['k']` spelling: a
+        // string-literal index naming a present entry reads that
+        // entry's derived type (live 2026.10.2); a slice, a non-literal
+        // index, an absent key and every non-literal base fall to the
+        // list fold below, which declines for maps.
         ExprKind::Subscript(sub) => {
-            let element = element_type(&sub.expr, env)?;
-            Some(DerivedType::Kind(if sub.slice {
-                StaticArgKind::List(Some(element))
-            } else {
-                *element
-            }))
+            // The base's derived type, computed ONCE: the constant-key
+            // map entry and the list-element fallback both read it, so
+            // a chained read (`x['k']['j'][0]`) costs one derivation
+            // per level, never the doubled re-derivation of its whole
+            // base subtree (live 2026.10.2; the chain is bounded by the
+            // parser's nesting cap either way).
+            let base = derived_type_in(&sub.expr, env);
+            map_key_subscript(sub, base.as_ref()).or_else(|| {
+                // A subscript over a list of decided uniform element
+                // kind (the one fold `element_type` spells): an index
+                // reads the element, a slice the list itself — live
+                // 2026.10.1 types both whatever the index
+                // (`['a'][5] * 2` names String; ADR-0789). A
+                // heterogeneous list or an undecided one declines.
+                let element =
+                    base.as_ref()
+                        .cloned()
+                        .and_then(kind_of)
+                        .and_then(|kind| match kind {
+                            StaticArgKind::List(element) => element,
+                            _ => None,
+                        })?;
+                Some(DerivedType::Kind(if sub.slice {
+                    StaticArgKind::List(Some(element))
+                } else {
+                    *element
+                }))
+            })
         }
         // A list literal's derived kind carries its uniform element
         // (the one fold `element_type` spells) — a heterogeneous or
@@ -434,10 +545,49 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         ExprKind::List(_) => Some(DerivedType::Kind(StaticArgKind::List(element_type(
             expr, env,
         )))),
+        // A map literal carries its entries' kinds: every value
+        // expression's derived type, keyed by its literal key — the
+        // scope-payload seam carries it, so an alias flows and both read
+        // spellings resolve through [`map_entry_type`]. A value
+        // expression whose type the model does not decide leaves the
+        // literal the plain Map kind (live 2026.10.2: only the
+        // all-decided literal's reads type).
+        ExprKind::Map(pairs) => match pairs
+            .iter()
+            .map(|pair| derived_type_in(&pair.value, env).map(|ty| (pair.key.clone(), ty)))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(entries) => Some(DerivedType::MapEntries(entries)),
+            None => literal_type(expr),
+        },
+        // A list comprehension's element: the bound name resolves to the
+        // iteration domain's element through the one uniform-element
+        // fold, under an environment layer that lives inside this arm —
+        // the clause-scope binder-shadow gap is untouched, and the
+        // predicate is never typed. The filter-only form's elements are
+        // the iterated elements themselves; the projection form folds
+        // the projection under the layered environment. A domain
+        // without a decided element, or a projection whose type is not
+        // one kind, declines (live 2026.10.2).
+        ExprKind::ListComprehension(lc) => {
+            let bound = element_type(&lc.list_expr, env)?;
+            let element = match &lc.map_expr {
+                None => bound,
+                Some(projection) => {
+                    let layer = |name: &SmallName| {
+                        (name == &lc.variable)
+                            .then(|| DerivedType::Kind((*bound).clone()))
+                            .or_else(|| env(name))
+                    };
+                    Box::new(kind_of(derived_type_in(projection, &layer)?)?)
+                }
+            };
+            Some(DerivedType::Kind(StaticArgKind::List(Some(element))))
+        }
         ExprKind::Unary(unary)
             if is_negate_operator(unary.op) || is_unary_plus_operator(unary.op) =>
         {
-            operand_type(&unary.expr, env)
+            operand::operand_type(&unary.expr, env)
                 .domain()?
                 .within(NUMBER)
                 .map(DerivedType::Union)
@@ -446,7 +596,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // [`ArithmeticOp`]'s, every other binary operator (the boolean
         // ones) the literal lattice's.
         ExprKind::Binary(binary) => match ArithmeticOp::of(binary.op) {
-            Some(op) => arithmetic_type(op, &binary.left, &binary.right, env),
+            Some(op) => operand::arithmetic_type(op, &binary.left, &binary.right, env),
             None => literal_type(expr),
         },
         _ => literal_type(expr),
@@ -458,15 +608,18 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
 /// types both during semantic analysis) over relate-core's name-alone
 /// table.
 fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<DerivedType> {
-    // `head()`/`last()`: the one list argument's uniform element kind —
-    // a heterogeneous list, an undecided element or a non-list argument
-    // leaves the return undecided (live answers `head([1, 'a'])` per
-    // row).
-    if relate_core::returns_list_element(name) {
+    // The one list-argument returns, through the one core classifier
+    // (`relate_core::list_return`): `ListReturn::decorate` owns the
+    // distinction — `head()`/`last()`'s uniform element (a heterogeneous
+    // list, an undecided element or a non-list argument leaves the
+    // return undecided; live answers `head([1, 'a'])` per row) and
+    // `tail()`'s element-decorated list (`tail(['a', 'b'])` is a
+    // `List<String>`, live 2026.10.2).
+    if let Some(rule) = relate_core::list_return(name) {
         let [list] = args else {
             return None;
         };
-        return element_type(list, env).map(|kind| DerivedType::Kind(*kind));
+        return element_type(list, env).map(|element| DerivedType::Kind(rule.decorate(*element)));
     }
     // `coalesce()`: the union of every argument's decided type. An
     // undecided argument, a null one (the result may be null, and null
@@ -490,8 +643,15 @@ fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<Deriv
                     }
                     union = Some(union.map_or(members, |union: TypeUnion| union.union(members)));
                 }
-                // A whole LOAD CSV row is a map, outside the lattice.
-                DerivedType::CsvRow => return None,
+                // A whole map — a LOAD CSV row or a literal's entries —
+                // is outside the lattice; so are a property read and its
+                // collect listing — the reference's own expression
+                // inference over them is ADR-0803's recorded residual,
+                // so the union stays undecided.
+                DerivedType::CsvRow
+                | DerivedType::MapEntries(_)
+                | DerivedType::PropertyDomain
+                | DerivedType::PropertyDomainCandidates => return None,
             }
         }
         return union.map(DerivedType::Union);
@@ -520,13 +680,51 @@ pub(super) fn element_type(list: &Expr, env: TypeEnv<'_>) -> Option<Box<StaticAr
     }
 }
 
-/// The decided kind of a derived type, `None` for a union (a union is
-/// not one kind).
+/// The decided kind of a derived type, `None` for a union that is not
+/// one kind — a single-member union (an arithmetic result over one
+/// decided pair, `1 * 2`) is its member's kind (live 2026.10.2:
+/// `collect(1 * 2)` is a `List<Integer>`, `[1 * 2][0]` an Integer).
 fn kind_of(ty: DerivedType) -> Option<StaticArgKind> {
     match ty {
         DerivedType::Kind(kind) => Some(kind),
-        DerivedType::Union(_) => None,
-        DerivedType::CsvRow => Some(StaticArgKind::Map),
+        DerivedType::Union(union) => Some(union.single_member()?.kind()),
+        // Both map shapes read as the engine's key-less Map kind.
+        DerivedType::CsvRow | DerivedType::MapEntries(_) => Some(StaticArgKind::Map),
+        // Neither the property domain nor its collect listing is one
+        // decided kind — the element folds decline, so their elements
+        // stay the runtime's.
+        DerivedType::PropertyDomain | DerivedType::PropertyDomainCandidates => None,
+    }
+}
+
+/// A map literal's entry types, resolved by key: the later duplicate
+/// wins, as the runtime's own map construction does (probed 2026.10.2:
+/// `{k: 1, k: 'a'}['k']` names String). `None` for an absent key.
+fn map_entry_type(entries: &[(SmallName, DerivedType)], key: &str) -> Option<DerivedType> {
+    entries
+        .iter()
+        .rev()
+        .find(|(name, _)| name.with_str(|name| name == key))
+        .map(|(_, ty)| ty.clone())
+}
+
+/// The `['k']` spelling of a map literal's constant-key read: a
+/// statically-known string key — a literal, or the plan-cache
+/// placeholder pinned to one (ADR-0503's auto-parameterization
+/// replaces the literal before validation) — naming a present entry of
+/// a map-literal base reads that entry's derived type, through the one
+/// resolution the `.k` spelling shares ([`map_entry_type`]). A slice
+/// (the AST pairs `slice: true` with `index: None`, so the index read
+/// below declines it), a non-constant key, an absent entry and every
+/// non-literal base decline — the per-row path the reference keeps too
+/// (live 2026.10.2).
+fn map_key_subscript(sub: &SubscriptExpr, base: Option<&DerivedType>) -> Option<DerivedType> {
+    let Some(Value::String(key)) = static_value(unparen(sub.index.as_ref()?)) else {
+        return None;
+    };
+    match base? {
+        DerivedType::MapEntries(entries) => map_entry_type(entries, &key),
+        _ => None,
     }
 }
 
@@ -544,248 +742,6 @@ pub(super) fn judges_arity(name: &str, count: usize) -> bool {
     relate_core::static_input_signature(name).is_none_or(|signature| signature.judges_count(count))
         && relate_core::builtin_arity(name)
             .is_none_or(|contract| contract.violation(count).is_none())
-}
-
-/// One arithmetic operand's resolved type: unknown-but-quantifiable
-/// (every member — a null literal, a property read, an unbound caller
-/// parameter), a decided union of lattice members, a decided kind
-/// outside the lattice (carried for the operand error's sentence), or
-/// undecided — an expression whose type no rule knows, which declines
-/// the arithmetic (no result type) without violating any operand
-/// signature (the reference's own split: `timestamp() - date()` still
-/// names the right operand's mismatch, `timestamp() * 2` still answers
-/// no rows, probed 2026.10.2).
-enum OperandType {
-    Any,
-    Members(TypeUnion),
-    Outside(StaticArgKind),
-    Undecided,
-}
-
-impl OperandType {
-    /// The operand's domain for a pair fold: every member for an
-    /// unknown operand, the decided union, `None` outside the lattice
-    /// (no pair applies — the operand error names the kind instead) and
-    /// for an undecided operand (the arithmetic declines).
-    fn domain(&self) -> Option<TypeUnion> {
-        match self {
-            Self::Any => Some(ANY),
-            Self::Members(members) => Some(*members),
-            Self::Outside(_) | Self::Undecided => None,
-        }
-    }
-}
-
-/// The one operand resolution every arithmetic rule reads: the null
-/// literal, a property read and an unbound caller parameter stand for
-/// every member; every other expression reads its derived type — a
-/// variable through the environment, a decided kind through the lattice
-/// (outside it, the kind itself), and an undecided expression stays
-/// undecided. A null-typed operand stands for every member too:
-/// arithmetic over it answers null, which a boolean position admits.
-fn operand_type(operand: &Expr, env: TypeEnv<'_>) -> OperandType {
-    match &unparen(operand).kind {
-        ExprKind::Literal(LiteralValue::Null) => OperandType::Any,
-        // A property read stays unconstrained unless the base's carried
-        // type decides it (a LOAD CSV row's field is a String).
-        ExprKind::Property(_) if derived_type_in(operand, env).is_none() => OperandType::Any,
-        ExprKind::Parameter(name) if relate_core::auto_literal(name).is_none() => OperandType::Any,
-        _ => match derived_type_in(unparen(operand), env) {
-            Some(DerivedType::Kind(StaticArgKind::Null)) => OperandType::Any,
-            Some(DerivedType::Kind(kind)) => {
-                TypeUnion::of_kind(&kind).map_or(OperandType::Outside(kind), OperandType::Members)
-            }
-            Some(DerivedType::Union(members)) => OperandType::Members(members),
-            // A whole row as an operand keeps the undecided answer it had
-            // before rows were typed; only its fields are decided.
-            Some(DerivedType::CsvRow) | None => OperandType::Undecided,
-        },
-    }
-}
-
-/// The result type of an arithmetic operator over two operands — one
-/// dispatch over [`ArithmeticOp`]. `+` also concatenates and appends, so
-/// only two decided scalars give it a decided result (relate-core's one
-/// operator table answers it). Every other operator quantifies over the
-/// operands' domains: the union of each member pair's result, the
-/// numeric pairs answered by the same core table and the rest by
-/// [`pair_result`]. `None` when no pair has a result — the operand
-/// error's own sentence is the caller's (from a boolean position,
-/// [`arithmetic_operand_mismatch`]).
-fn arithmetic_type(
-    op: ArithmeticOp,
-    left: &Expr,
-    right: &Expr,
-    env: TypeEnv<'_>,
-) -> Option<DerivedType> {
-    if op == ArithmeticOp::Add {
-        let left = derived_type_in(left, env)?.literal_kind()?;
-        let right = derived_type_in(right, env)?.literal_kind()?;
-        return relate_core::binary_operator_kind(op.text(), Some(left), Some(right))
-            .map(|kind| DerivedType::Kind(kind.into()));
-    }
-    let left = operand_type(left, env).domain()?;
-    let right = operand_type(right, env).domain()?;
-    left.members()
-        .flat_map(|l| right.members().map(move |r| (l, r)))
-        .filter_map(|(l, r)| pair_result(op, l, r))
-        .reduce(TypeUnion::union)
-        .map(DerivedType::Union)
-}
-
-/// One member pair's arithmetic result, total over the lattice (the
-/// probed 2026.10.2 table): the numeric pairs through relate-core's
-/// operator table; a duration scaled by a number on either side (`*`),
-/// divided by a number (`/`), or minus a duration (`-`); an instant
-/// minus a duration (`-`) is the same instant. Nothing else pairs — an
-/// instant minus an instant, a duration minus an instant, a number
-/// against a duration outside `*` and `/`, a string or a boolean against
-/// anything.
-fn pair_result(op: ArithmeticOp, left: TypeMember, right: TypeMember) -> Option<TypeUnion> {
-    use TypeMember::{Date, DateTime, Duration, Float, Integer, LocalDateTime, LocalTime, Time};
-    match (left, right) {
-        (Float | Integer, Float | Integer) => relate_core::binary_operator_kind(
-            op.text(),
-            left.kind().literal_kind(),
-            right.kind().literal_kind(),
-        )
-        .and_then(TypeUnion::of_literal),
-        // A duration scaled by a number (`*`, either side), or divided
-        // by a number (`/`, the duration on the left only) — a number
-        // divided by a duration is no pair (probed 2026.10.2:
-        // `2 / duration('P1D')` names the duration).
-        (Duration, Float | Integer)
-            if matches!(op, ArithmeticOp::Multiply | ArithmeticOp::Divide) =>
-        {
-            Some(Duration.domain())
-        }
-        (Float | Integer, Duration) if op == ArithmeticOp::Multiply => Some(Duration.domain()),
-        // A duration minus a duration.
-        (Duration, Duration) if op == ArithmeticOp::Subtract => Some(Duration.domain()),
-        // An instant minus a duration is the same instant.
-        (instant @ (Date | Time | LocalTime | LocalDateTime | DateTime), Duration)
-            if op == ArithmeticOp::Subtract =>
-        {
-            Some(instant.domain())
-        }
-        _ => None,
-    }
-}
-
-/// The operand-level arithmetic mismatch inside `expr`, if any: a
-/// decided operand that admits no valid pair under the operator, with
-/// the reference's own sentence (`Type mismatch: expected <signature>
-/// but was <kind>`) and its own asymmetry — the left operand is judged
-/// against the operator's full operand signature (an undecided right
-/// operand included), the right against the left's resolved domain. The
-/// walk recurses into an outer operator's operands, so a mismatch inside
-/// a `+` or beside a declining shape still surfaces; `+` itself and the
-/// unary signs carry no operand rule here (the module header records
-/// why). A boolean position reads the whole operand's walk; every other
-/// expression node answers its own operator through
-/// [`arithmetic_node_mismatch`].
-pub(super) fn arithmetic_operand_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let ExprKind::Binary(binary) = &unparen(expr).kind else {
-        return None;
-    };
-    arithmetic_node_mismatch(expr, env)
-        .or_else(|| arithmetic_operand_mismatch(&binary.left, env))
-        .or_else(|| arithmetic_operand_mismatch(&binary.right, env))
-}
-
-/// One arithmetic node's own operand mismatch, without descending: the
-/// left operand against the operator's full signature, then the right
-/// against the left's resolved domain. The reference types arithmetic
-/// wherever it is written (probed 2026.10.1: `WITH 'a' AS s RETURN s *
-/// 2` is the compile-time `Type mismatch: expected Float, Integer or
-/// Duration but was String`, ahead of any run-time failure such as an
-/// overflowing literal pair), so the scope-ordered pass reads this at
-/// every node.
-pub(super) fn arithmetic_node_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let ExprKind::Binary(binary) = &unparen(expr).kind else {
-        return None;
-    };
-    let op = ArithmeticOp::of(binary.op).filter(|op| *op != ArithmeticOp::Add)?;
-    let left = operand_type(&binary.left, env);
-    let right = operand_type(&binary.right, env);
-    // The left first, against the operator's full signature.
-    mismatch_of(&left, op, operand_signature(op, OperandSide::Left, ANY)).or_else(|| {
-        // Then the right, against the left's resolved domain.
-        let left_domain = left.domain().unwrap_or(ANY);
-        mismatch_of(
-            &right,
-            op,
-            operand_signature(op, OperandSide::Right, left_domain),
-        )
-    })
-}
-
-/// The operand side a signature is computed for: the left is judged
-/// against the operator's full signature, the right against the left's
-/// resolved domain — the reference's own asymmetry, named at the call
-/// sites instead of a boolean.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OperandSide {
-    Left,
-    Right,
-}
-
-/// One side's operand signature: the members that admit at least one
-/// valid pair under `op` — the left's against `other` (the caller
-/// passes [`ANY`]: the operator's full signature), the right's against
-/// the left's resolved domain. Never empty (every operator pairs some
-/// members); `^`'s signature is its two numeric members, rendered as
-/// the reference's own `Float` spelling ([`expected_spelling`]).
-fn operand_signature(op: ArithmeticOp, side: OperandSide, other: TypeUnion) -> TypeUnion {
-    let mut signature = Vec::new();
-    for member in TypeMember::ALL {
-        let pairs = other.members().any(|candidate| {
-            let (l, r) = match side {
-                OperandSide::Left => (member, candidate),
-                OperandSide::Right => (candidate, member),
-            };
-            pair_result(op, l, r).is_some()
-        });
-        if pairs {
-            signature.push(member);
-        }
-    }
-    TypeUnion::from_members(&signature)
-}
-
-/// One resolved operand against a signature: a decided kind or union
-/// with no member inside the signature is the mismatch, carrying the
-/// reference's sentence; an unknown operand never violates one.
-fn mismatch_of(
-    operand: &OperandType,
-    op: ArithmeticOp,
-    expected: TypeUnion,
-) -> Option<EngineError> {
-    let was = match operand {
-        OperandType::Any | OperandType::Undecided => return None,
-        OperandType::Members(members) if members.within(expected).is_some() => return None,
-        OperandType::Members(members) => members.camel_name(),
-        OperandType::Outside(kind) => kind.camel_name(),
-    };
-    Some(EngineError::semantic(
-        ErrorKind::InvalidArgumentType,
-        format!(
-            "Type mismatch: expected {} but was {was}",
-            expected_spelling(op, expected)
-        ),
-    ))
-}
-
-/// The signature's sentence spelling: every operator renders its member
-/// union, `^` the reference's own bare `Float` (an Integer operand
-/// pairs — `2 ^ 2` is a Float — but the reference's sentence names
-/// `Float` alone, probed 2026.10.2).
-fn expected_spelling(op: ArithmeticOp, signature: TypeUnion) -> String {
-    if op == ArithmeticOp::Power {
-        "Float".to_string()
-    } else {
-        signature.camel_name()
-    }
 }
 
 #[cfg(test)]

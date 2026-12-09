@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 use relate::{PlanCacheOutcome, Value};
 
 /// The zero duration times the infinite literal product: zero times
@@ -134,7 +135,7 @@ fn an_overflowing_integer_literal_pair_fails_when_evaluated() {
         let error = err_text(conn.query(query));
         assert!(error.contains("integer out of range"), "{query}: {error}");
     }
-    let empty = common::run(
+    let empty = common::rows::run(
         &mut conn,
         "UNWIND [] AS x RETURN x * 9223372036854775807 * 2 AS r",
     );
@@ -177,10 +178,10 @@ fn a_rewritten_product_refolds_its_negated_constant() {
     // stays where it was written, so the answer keeps the written order
     // even under a rewritten chain.
     assert_eq!(
-        common::row_with_params(
+        common::rows::row_with_params(
             &mut conn,
             "WITH 0.1 AS x RETURN toString(x * -($p) * 0.3 * 2) AS r",
-            common::params(&[("p", Value::Float(0.2))]),
+            common::values::params(&[("p", Value::Float(0.2))]),
         ),
         vec![Value::String("-0.012000000000000002".into())]
     );
@@ -255,7 +256,7 @@ fn every_plan_cache_path_regroups_alike() {
     let first_statement = "WITH 1.0E308 AS x RETURN 1.0E10 * x * 1.0E-10 AS r";
     // The reserved prefix on a caller parameter keeps the cache out: the
     // original literal text compiles.
-    let uncached = common::run_with_params(
+    let uncached = common::rows::run_with_params(
         &mut conn,
         first_statement,
         BTreeMap::from([("__AUTO_UNCACHED__".to_string(), Value::Int(0))]),
@@ -263,15 +264,15 @@ fn every_plan_cache_path_regroups_alike() {
     assert_eq!(uncached.plan_cache(), PlanCacheOutcome::Bypassed);
     assert_eq!(float(&uncached), 1.0E308);
 
-    let first = common::run(&mut conn, first_statement);
+    let first = common::rows::run(&mut conn, first_statement);
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
     assert_eq!(float(&first), 1.0E308);
-    let raw = common::run(&mut conn, first_statement);
+    let raw = common::rows::run(&mut conn, first_statement);
     assert_eq!(raw.plan_cache(), PlanCacheOutcome::HitRawFastPath);
     assert_eq!(float(&raw), 1.0E308);
 
     // 5.0E9 * 1.0E-10 is 0.5 — left to right the product overflows.
-    let template = common::run(
+    let template = common::rows::run(
         &mut conn,
         "WITH 1.0E308 AS x RETURN 5.0E9 * x * 1.0E-10 AS r",
     );
@@ -288,7 +289,7 @@ fn an_unaliased_product_keeps_its_authored_column_name() {
         ("WITH 1 AS x RETURN x * 2 * 3", "x * 2 * 3"),
         ("WITH 0.1 AS x RETURN 0.2 * x * 0.3", "0.2 * x * 0.3"),
     ] {
-        let result = common::run(&mut conn, query);
+        let result = common::rows::run(&mut conn, query);
         assert_eq!(result.header.columns, vec![column.to_string()], "{query}");
     }
 }

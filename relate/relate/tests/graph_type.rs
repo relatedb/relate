@@ -8,10 +8,11 @@ mod common;
 
 use relate::Value;
 
-use common::{
-    assert_preview_closed, assert_preview_closed_on, connection, err_text, list, map, params, rows,
-    run, scalar_one, string,
+use common::fixtures::connection;
+use common::rows::{
+    assert_preview_closed, assert_preview_closed_on, err_text, rows, run, scalar_one,
 };
+use common::values::{list, map, params, string};
 use relate_core::PreviewFeature;
 
 /// Property-declared node and edge type elements: the `=>` marker after

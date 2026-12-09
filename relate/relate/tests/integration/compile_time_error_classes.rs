@@ -11,7 +11,8 @@
 
 use crate::common;
 
-use common::{assert_ce_rejection, connection, error_class_literal, refused_literal, scalar};
+use common::fixtures::connection;
+use common::rows::{assert_ce_rejection, error_class_literal, refused_literal, scalar};
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -396,8 +397,8 @@ fn string_range_subscript_operands_are_syntax_errors() {
 fn list_null_and_row_decided_range_subscripts_stay_answers() {
     let mut conn = connection();
     for (query, expected) in [
-        ("RETURN [1, 2, 3][1..] AS c", common::ints(&[2, 3])),
-        ("RETURN [1, 2, 3][..1] AS c", common::ints(&[1])),
+        ("RETURN [1, 2, 3][1..] AS c", common::values::ints(&[2, 3])),
+        ("RETURN [1, 2, 3][..1] AS c", common::values::ints(&[1])),
         ("RETURN null[1..] AS c", relate::Value::Null),
         (
             "WITH head(['hello', 'x']) AS s RETURN s[1..] AS c",

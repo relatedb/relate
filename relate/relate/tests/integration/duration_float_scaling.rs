@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 #[test]
 fn duration_float_scaling_matches_the_reference() {

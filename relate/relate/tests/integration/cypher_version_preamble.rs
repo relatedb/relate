@@ -13,7 +13,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, params};
+use common::fixtures::connection;
+use common::rows::err_text;
+use common::values::params;
 
 /// Run `src` with `$x` bound to `null`: the null-argument cases below pass
 /// the parameter explicitly, because an absent one fails the statement with

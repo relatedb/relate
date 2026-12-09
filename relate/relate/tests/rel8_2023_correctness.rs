@@ -8,10 +8,8 @@
 
 mod common;
 
-use common::{
-    connection, first_column, first_column_bools, first_column_strings, for_each_engine, run,
-    BatchEnv,
-};
+use common::fixtures::{connection, for_each_engine, BatchEnv};
+use common::rows::{first_column, first_column_bools, first_column_strings, run};
 use relate::Value;
 
 /// The batched `DELETE` path collects the named factors' ids and forgets

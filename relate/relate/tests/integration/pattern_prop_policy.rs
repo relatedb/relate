@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, rows, scalar_one};
+use common::fixtures::connection;
+use common::rows::{rows, scalar_one};
 use relate::Value;
 
 /// The one error-expectation helper every differential assertion in this

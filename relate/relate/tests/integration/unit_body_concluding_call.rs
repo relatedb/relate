@@ -14,7 +14,8 @@
 
 use crate::common;
 
-use common::{ab_store, column_ints, column_strings, first_column_bools, rows, run};
+use common::fixtures::ab_store;
+use common::rows::{column_ints, column_strings, first_column_bools, rows, run};
 
 fn sorted_strings(c: &mut relate::Connection, statement: &str) -> Vec<String> {
     let mut strings = column_strings(c, statement);
@@ -280,11 +281,11 @@ fn expression_body_composition_rules_refuse_what_the_reference_refuses() {
             "All UNION subqueries must have the same return column names",
         ),
     ] {
-        let error = common::refused_literal(&mut c, statement);
+        let error = common::rows::refused_literal(&mut c, statement);
         assert!(error.to_string().contains(message), "{statement}: {error}");
     }
     // The literal FINISH keeps its own rejection.
-    let error = common::refused_literal(&mut c, "RETURN EXISTS { MATCH (n) FINISH } AS e");
+    let error = common::rows::refused_literal(&mut c, "RETURN EXISTS { MATCH (n) FINISH } AS e");
     assert!(
         error
             .to_string()

@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{assert_error_class, connection, run};
+use common::fixtures::connection;
+use common::rows::{assert_error_class, run};
 
 /// The one FULLTEXT statement every coexistence pair shares.
 const FULLTEXT: &str = "CREATE FULLTEXT INDEX ft FOR (n:Pt) ON EACH [n.title]";

@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn gated_function_names_are_unknown_without_their_opt_in() {

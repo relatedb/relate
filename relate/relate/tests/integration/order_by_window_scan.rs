@@ -7,10 +7,10 @@
 use crate::common;
 
 fn seeded() -> relate::Connection {
-    let mut c = common::connection();
-    common::run(&mut c, "UNWIND range(1, 40) AS i CREATE (:N {k: i})");
-    common::run(&mut c, "UNWIND range(1, 10) AS i CREATE (:M {k: i})");
-    common::run(&mut c, "MATCH (n:N) WHERE n.k % 4 = 0 DETACH DELETE n");
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "UNWIND range(1, 40) AS i CREATE (:N {k: i})");
+    common::rows::run(&mut c, "UNWIND range(1, 10) AS i CREATE (:M {k: i})");
+    common::rows::run(&mut c, "MATCH (n:N) WHERE n.k % 4 = 0 DETACH DELETE n");
     c
 }
 
@@ -26,13 +26,13 @@ const PAGES: [&str; 5] = [
 fn an_id_ordered_labeled_window_answers_what_the_sort_answers() {
     let mut c = seeded();
     for page in PAGES {
-        let fast = common::column_ints(
+        let fast = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) RETURN id(n) AS i ORDER BY id(n) {page}"),
         );
         // The oracle orders a projected column: the alias-scoped key keeps the
         // whole row path, never the keyed window.
-        let oracle = common::column_ints(
+        let oracle = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) WITH id(n) AS i ORDER BY i {page} RETURN i"),
         );
@@ -44,11 +44,11 @@ fn an_id_ordered_labeled_window_answers_what_the_sort_answers() {
 fn a_property_column_beside_an_id_key_is_the_kept_rows_property() {
     let mut c = seeded();
     for page in PAGES {
-        let fast = common::column_ints(
+        let fast = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) RETURN n.k AS k ORDER BY id(n) {page}"),
         );
-        let oracle = common::column_ints(
+        let oracle = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) WITH n.k AS k, id(n) AS i ORDER BY i {page} RETURN k"),
         );
@@ -60,11 +60,11 @@ fn a_property_column_beside_an_id_key_is_the_kept_rows_property() {
 fn a_property_key_window_answers_what_the_sort_answers() {
     let mut c = seeded();
     for page in PAGES {
-        let fast = common::column_ints(
+        let fast = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) RETURN n.k AS k ORDER BY n.k DESC {page}"),
         );
-        let oracle = common::column_ints(
+        let oracle = common::rows::column_ints(
             &mut c,
             &format!("MATCH (n:N) WITH n.k AS k ORDER BY k DESC {page} RETURN k"),
         );
@@ -80,8 +80,8 @@ fn shapes_with_more_than_one_stream_keep_the_full_scan() {
     let q = "UNWIND [1, 2] AS x MATCH (n:N) RETURN id(n) AS i ORDER BY id(n) LIMIT 6";
     let oracle = "UNWIND [1, 2] AS x MATCH (n:N) WITH id(n) AS i ORDER BY i LIMIT 6 RETURN i";
     assert_eq!(
-        common::column_ints(&mut c, q),
-        common::column_ints(&mut c, oracle)
+        common::rows::column_ints(&mut c, q),
+        common::rows::column_ints(&mut c, oracle)
     );
     // A comma join, a property map and a WHERE: not a bare node scan.
     for (q, oracle) in [
@@ -99,8 +99,8 @@ fn shapes_with_more_than_one_stream_keep_the_full_scan() {
         ),
     ] {
         assert_eq!(
-            common::column_ints(&mut c, q),
-            common::column_ints(&mut c, oracle),
+            common::rows::column_ints(&mut c, q),
+            common::rows::column_ints(&mut c, oracle),
             "{q}"
         );
     }
@@ -126,7 +126,7 @@ fn a_property_filtered_id_window_answers_what_the_sort_answers() {
     // and so must fall back to the full scan, not stop early).
     for indexed in [false, true] {
         if indexed {
-            common::run(&mut c, "CREATE INDEX n_k FOR (n:N) ON (n.k)");
+            common::rows::run(&mut c, "CREATE INDEX n_k FOR (n:N) ON (n.k)");
         }
         for filter in [
             "n.k > 10",
@@ -136,11 +136,11 @@ fn a_property_filtered_id_window_answers_what_the_sort_answers() {
             "n.k > 'x'",
         ] {
             for page in PAGES {
-                let fast = common::column_ints(
+                let fast = common::rows::column_ints(
                     &mut c,
                     &format!("MATCH (n:N) WHERE {filter} RETURN n.k AS k ORDER BY id(n) {page}"),
                 );
-                let oracle = common::column_ints(
+                let oracle = common::rows::column_ints(
                     &mut c,
                     &format!(
                         "MATCH (n:N) WHERE {filter} \
@@ -173,7 +173,7 @@ fn a_property_read_of_an_entity_deleted_earlier_still_raises() {
         "MATCH (a:N {k: 1}) DELETE a WITH a MATCH (b:M) \
          RETURN a.k AS x ORDER BY id(b) LIMIT 2",
     );
-    let error = common::err_text(result);
+    let error = common::rows::err_text(result);
     assert!(
         error.contains("DeletedEntityAccess"),
         "a property read of a deleted node must still raise: {error}"

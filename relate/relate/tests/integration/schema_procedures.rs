@@ -9,7 +9,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{assert_unknown_output_fails, connection, string, strings};
+use common::fixtures::connection;
+use common::rows::assert_unknown_output_fails;
+use common::values::{string, strings};
 
 /// Fixture covering every acceptance shape:
 /// - two single-label node kinds: `:Person` (name) and `:Movie` (title);

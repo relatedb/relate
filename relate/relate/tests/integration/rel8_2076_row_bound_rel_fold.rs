@@ -10,7 +10,9 @@
 
 use crate::common;
 
-use common::{connection, int, ints, rows, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{rows, run, scalar_one};
+use common::values::{int, ints};
 use relate::Value;
 
 /// The corpus `repro.cases` graph: `(a:A)-[:R]->(b:B)-[:R]->(:E)`, and

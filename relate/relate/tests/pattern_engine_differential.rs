@@ -18,7 +18,8 @@
 
 mod common;
 
-use common::{open_with_engine, rows, run};
+use common::fixtures::open_with_engine;
+use common::rows::{rows, run};
 
 /// The f06 sample fixture, loaded from the fraud-qpp workload's own file
 /// (one source of truth; the compile-time path follows the
@@ -132,14 +133,14 @@ fn fraud_f03_to_f06_answer_identically_on_both_legs() {
     assert_eq!(
         f06_rows,
         &vec![vec![
-            common::list(vec![
+            common::values::list(vec![
                 relate::Value::Int(1),
                 relate::Value::Int(2),
                 relate::Value::Int(3),
                 relate::Value::Int(4),
                 relate::Value::Int(1),
             ]),
-            common::list(
+            common::values::list(
                 [1000, 900, 810, 729]
                     .into_iter()
                     .map(relate::Value::Int)
@@ -151,7 +152,7 @@ fn fraud_f03_to_f06_answer_identically_on_both_legs() {
     // The needle ring, on both legs: the planted ring only — the
     // `test: false` decoy never rides (its date and decay rules pass, so
     // the per-state `test` guards are what exclude it).
-    let needle = vec![vec![common::strings(&[
+    let needle = vec![vec![common::values::strings(&[
         "needle-0", "needle-1", "needle-2", "needle-0",
     ])]];
     assert_eq!(
@@ -316,12 +317,12 @@ fn erroring_interior_guard_errors_on_both_legs() {
         frontier_engaged(common::plan::plan(&served)),
         "the forced leg serves the shape on the frontier rung"
     );
-    let nfa_class = common::error_class_literal(&mut nfa, &shape("1/0"));
+    let nfa_class = common::rows::error_class_literal(&mut nfa, &shape("1/0"));
     drop(nfa);
 
     let mut walk = open_with_engine("walk");
     run(&mut walk, seed);
-    let walk_class = common::error_class_literal(&mut walk, &shape("1/0"));
+    let walk_class = common::rows::error_class_literal(&mut walk, &shape("1/0"));
     assert_eq!(
         nfa_class, walk_class,
         "the legs raise the same error class for the erroring guard"

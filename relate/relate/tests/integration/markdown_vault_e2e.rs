@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use relate::SnapshotCodecKind;
 use relate::{Database, Value};
 
+use common::rows::row;
 use common::store::opts;
-use common::{row, string};
+use common::values::string;
 
 /// The set-but-ignored refusal assertion the two contract tests share:
 /// the error names the ignored-configuration refusal.

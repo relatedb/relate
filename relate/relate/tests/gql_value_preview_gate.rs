@@ -11,8 +11,9 @@
 
 mod common;
 
+use common::rows::{count, rows, text};
 use common::store::{preview_rows, write_store_config};
-use common::{count, int, rows, text};
+use common::values::int;
 use relate::PreviewFeature;
 
 /// The one `SHOW SETTINGS` reader of this suite: the description of the
@@ -40,9 +41,9 @@ fn without_the_opt_in_every_value_shape_fails_closed() {
         "RETURN EXISTS { VALUE x = 1 RETURN x } AS res",
         "WHEN true THEN { VALUE x = 1 RETURN x }",
     ] {
-        common::assert_preview_closed(PreviewFeature::GqlValue, query);
+        common::rows::assert_preview_closed(PreviewFeature::GqlValue, query);
     }
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     assert_eq!(
         count(
             &mut c,
@@ -57,7 +58,7 @@ fn without_the_opt_in_every_value_shape_fails_closed() {
 /// `SHOW SETTINGS` reports the row with its source named.
 #[test]
 fn the_typed_opt_in_enables_value_and_names_itself() {
-    let mut c = common::gated_connection(&[PreviewFeature::GqlValue]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::GqlValue]);
     assert_eq!(rows(&mut c, "VALUE x = 1 RETURN x"), vec![vec![int(1)]]);
     assert_eq!(
         preview_description(&mut c),
@@ -88,7 +89,7 @@ fn the_store_config_enables_value_and_names_the_file() {
     }
     let both = common::env_seam::open(
         relate_test_support::uri(dir.path()),
-        common::preview_options(&[PreviewFeature::GqlValue]),
+        common::fixtures::preview_options(&[PreviewFeature::GqlValue]),
     );
     let mut c = both.connect().unwrap();
     assert_eq!(

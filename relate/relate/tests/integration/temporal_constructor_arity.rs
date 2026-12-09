@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, scalar_one};
 
 fn arity_error(query: &str) {
     let mut conn = connection();

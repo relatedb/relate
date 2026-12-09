@@ -15,7 +15,7 @@ use relate::PreviewFeature;
 
 #[test]
 fn an_annotated_query_answers_as_the_plain_one_does() {
-    let mut c = common::gated_connection(&[PreviewFeature::CypherAnnotations]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::CypherAnnotations]);
     let plain = c.query("UNWIND [1, 2, 3] AS x RETURN x").unwrap();
     for query in [
         "@profile() UNWIND [1, 2, 3] AS x RETURN x",
@@ -29,7 +29,7 @@ fn an_annotated_query_answers_as_the_plain_one_does() {
 
 #[test]
 fn an_invalid_annotation_is_rejected() {
-    let mut c = common::gated_connection(&[PreviewFeature::CypherAnnotations]);
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::CypherAnnotations]);
     for query in [
         "@a($p) RETURN 1",
         "@a(1, 2) RETURN 1",

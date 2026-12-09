@@ -2,7 +2,7 @@
 //! fix, gh #1194): a standalone catalog call on a fresh store answers its
 //! signature column with no rows — route-agnostic header/row shape, so it
 //! lives beside (not inside) the counts-vs-walk route tests in
-//! `catalog_procedures_counts.rs`; `common::LABELS_QUERY` is the one
+//! `catalog_procedures_counts.rs`; `common::fixtures::LABELS_QUERY` is the one
 //! spelling of the yielded projection every catalog suite consults.
 
 use crate::common;
@@ -21,10 +21,10 @@ fn standalone_catalog_calls_answer_their_signature_columns_on_an_empty_store() {
         ("CALL db.labels()", "label"),
         ("CALL db.relationshipTypes()", "relationshipType"),
         ("CALL db.propertyKeys()", "propertyKey"),
-        (common::LABELS_QUERY, "label"),
+        (common::fixtures::LABELS_QUERY, "label"),
     ] {
-        let mut c = common::connection();
-        let result = common::run(&mut c, statement);
+        let mut c = common::fixtures::connection();
+        let result = common::rows::run(&mut c, statement);
         assert_eq!(result.header.columns, [column], "{statement}");
         assert!(result.rows.is_empty(), "{statement}");
     }
@@ -35,11 +35,15 @@ fn standalone_catalog_calls_answer_their_signature_columns_on_an_empty_store() {
 /// projection names, with the same rows.
 #[test]
 fn catalog_call_columns_agree_once_rows_exist() {
-    let mut c = common::connection();
-    common::run(&mut c, "CREATE (:A {p: 1})");
-    for statement in ["CALL db.labels()", common::LABELS_QUERY] {
-        let result = common::run(&mut c, statement);
+    let mut c = common::fixtures::connection();
+    common::rows::run(&mut c, "CREATE (:A {p: 1})");
+    for statement in ["CALL db.labels()", common::fixtures::LABELS_QUERY] {
+        let result = common::rows::run(&mut c, statement);
         assert_eq!(result.header.columns, ["label"], "{statement}");
-        assert_eq!(result.rows, vec![vec![common::string("A")]], "{statement}");
+        assert_eq!(
+            result.rows,
+            vec![vec![common::values::string("A")]],
+            "{statement}"
+        );
     }
 }

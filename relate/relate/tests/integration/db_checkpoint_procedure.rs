@@ -7,7 +7,8 @@ use crate::common;
 
 use relate::{AccessMode, Database, Value};
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 fn store() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();

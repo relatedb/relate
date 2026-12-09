@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use relate::{Database, Value};
 use relate_storage::SnapshotCodecKind;
 
-use common::err_text;
+use common::rows::err_text;
 use common::store::{plant_ontology_record, seed_store};
 
 /// The typed error text the depth pre-screen raises (`OntologyError`).

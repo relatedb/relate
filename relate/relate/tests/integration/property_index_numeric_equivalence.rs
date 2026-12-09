@@ -37,7 +37,7 @@ use relate::Value;
 use relate_core::VectorCoordKind;
 use relate_model::VectorCoords;
 
-use common::connection;
+use common::fixtures::connection;
 
 fn setup_with_index(c: &mut relate::Connection) {
     c.query("CREATE INDEX n_x FOR (n:N) ON (n.x)").unwrap();

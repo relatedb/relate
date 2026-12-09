@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{connection, scalar_one};
+use common::fixtures::connection;
+use common::rows::scalar_one;
 use relate::Value;
 
 /// One avg()-over-durations query assertion: the scalar answer must be
@@ -93,7 +94,7 @@ fn avg_of_durations_groups_distinct_and_skips_nulls() {
     let mut c = connection();
     // One accumulator per group: group 1 keeps the days/seconds split,
     // group 2's single value folds to a whole day.
-    let grouped: Vec<Vec<Value>> = common::rows(
+    let grouped: Vec<Vec<Value>> = common::rows::rows(
         &mut c,
         "UNWIND [[1, duration('P1D')], [1, duration('PT36H')], [2, duration('PT24H')]] AS p \
          RETURN p[0] AS g, avg(p[1]) AS a ORDER BY g",

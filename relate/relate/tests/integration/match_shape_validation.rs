@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, run, scalar_one};
 use relate::Value;
 
 fn assert_rejected(conn: &mut relate::Connection, query: &str, needle: &str) {

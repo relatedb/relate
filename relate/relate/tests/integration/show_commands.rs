@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, string};
+use common::fixtures::connection;
+use common::values::string;
 use relate::Value;
 
 /// Live Neo4j 2026.10.1 lists both default lookup indexes on a fresh
@@ -17,7 +18,7 @@ use relate::Value;
 #[test]
 fn default_lookup_indexes_are_listed() {
     let mut c = connection();
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "SHOW INDEXES \
          YIELD name, state, populationPercent, type, entityType, labelsOrTypes, \
@@ -63,7 +64,7 @@ fn default_lookup_indexes_are_listed() {
 #[test]
 fn show_lookup_indexes_projects_the_defaults() {
     let mut c = connection();
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "SHOW LOOKUP INDEXES YIELD * \
          RETURN name, createStatement, failureMessage",
@@ -86,7 +87,7 @@ fn show_lookup_indexes_projects_the_defaults() {
 
     c.query("CREATE RANGE INDEX my_index FOR (n:L) ON (n.p)")
         .unwrap();
-    let rows = common::rows(&mut c, "SHOW RANGE INDEXES YIELD name RETURN name");
+    let rows = common::rows::rows(&mut c, "SHOW RANGE INDEXES YIELD name RETURN name");
     assert_eq!(rows, vec![vec![string("my_index")]]);
 }
 
@@ -97,7 +98,7 @@ fn show_lookup_indexes_projects_the_defaults() {
 fn show_indexes_cross_joined_with_show_range_indexes_repeats_each_row() {
     let mut c = connection();
     c.query("CREATE INDEX my_index FOR (n:L) ON (n.p)").unwrap();
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "SHOW INDEXES YIELD type, entityType \
          SHOW RANGE INDEXES YIELD name AS range \
@@ -118,7 +119,7 @@ fn show_indexes_cross_joined_with_show_range_indexes_repeats_each_row() {
 #[test]
 fn function_catalog_is_name_ordered() {
     let mut c = connection();
-    let rows = common::rows(&mut c, "SHOW ALL FUNCTIONS YIELD name RETURN name");
+    let rows = common::rows::rows(&mut c, "SHOW ALL FUNCTIONS YIELD name RETURN name");
     let names: Vec<&str> = rows
         .iter()
         .map(|row| row[0].as_string().unwrap_or_else(|| panic!("{row:?}")))
@@ -145,7 +146,7 @@ fn store_constraints_render_by_property_then_kind() {
 
     // The composed form the corpus exercises: LIMIT 1 over SHOW SETTINGS
     // cross-joined with the graph-type node.
-    let rows = common::rows(
+    let rows = common::rows::rows(
         &mut c,
         "SHOW SETTINGS YIELD name AS setting LIMIT 1 \
          SHOW CURRENT GRAPH TYPE AS GRAPH YIELD nodes \

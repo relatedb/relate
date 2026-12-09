@@ -24,7 +24,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 use relate_test_support::temporal::WEEK_FORM_DATE_CONTROLS;
 
 /// The reported shape plus the neighborhood sharing the week reader:

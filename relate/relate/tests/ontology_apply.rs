@@ -11,11 +11,11 @@ mod common;
 use relate::{Database, Value};
 use relate_ontology::PINNED_SCHEMA_URI as SCHEMA_URI;
 
-use common::err_text;
 use common::ontology::{
     apply_row, report_with_message, set_doc, skip_element_and_property, skip_kind, skip_message,
     string_list, ApplyRow, MOVIES,
 };
+use common::rows::err_text;
 
 /// The one read of the current graph type's specification.
 const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
@@ -48,7 +48,7 @@ fn apply_semantics() {
     assert!(err.contains("ConstraintValidationFailed"), "{err}");
     assert!(err.contains("id_Actor_key"), "{err}");
     assert_eq!(
-        common::scalar_one(&mut conn, SHOW_SPEC),
+        common::rows::scalar_one(&mut conn, SHOW_SPEC),
         Value::String("{}".into()),
         "the failed apply changed nothing"
     );
@@ -91,7 +91,7 @@ fn apply_semantics() {
         ("Movie".to_string(), None)
     );
     assert_eq!(skip_kind(optional_labels), "NO_EQUIVALENT");
-    let graph_type = common::text(&mut conn, SHOW_SPEC);
+    let graph_type = common::rows::text(&mut conn, SHOW_SPEC);
     assert!(graph_type.contains("Actor"), "{graph_type}");
     assert!(graph_type.contains("id_Actor_key"), "{graph_type}");
     // And the derived key constraint now gates writes.
@@ -141,7 +141,7 @@ fn apply_semantics() {
     assert_eq!(dropped, 23, "the 21 movies constraints and Genre's 2");
     assert!(skipped.is_empty());
     assert_eq!(
-        common::scalar_one(&mut conn, SHOW_SPEC),
+        common::rows::scalar_one(&mut conn, SHOW_SPEC),
         Value::String("{}".into())
     );
 
@@ -153,7 +153,7 @@ fn apply_semantics() {
     assert_eq!(created, 21);
     conn.rollback().unwrap();
     assert_eq!(
-        common::scalar_one(&mut conn, SHOW_SPEC),
+        common::rows::scalar_one(&mut conn, SHOW_SPEC),
         Value::String("{}".into()),
         "rollback discards the applied graph type"
     );
@@ -161,7 +161,7 @@ fn apply_semantics() {
     apply_row(&mut conn);
     conn.commit().unwrap();
     assert!(
-        common::text(&mut conn, SHOW_SPEC).contains("Actor"),
+        common::rows::text(&mut conn, SHOW_SPEC).contains("Actor"),
         "the committed apply's graph type is current"
     );
 }
@@ -184,7 +184,7 @@ fn apply_set_semantics_drops_and_refuses_renames() {
     } = apply_row(&mut conn);
     assert_eq!(created, 21);
     assert_eq!(dropped, 1);
-    let names = string_list(&common::scalar_one(
+    let names = string_list(&common::rows::scalar_one(
         &mut conn,
         "SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names",
     ));
@@ -202,7 +202,7 @@ fn apply_set_semantics_drops_and_refuses_renames() {
     assert!(err.contains("'id_Actor_key'"), "{err}");
     assert!(err.contains("'my_actor_id_key'"), "{err}");
     assert!(err.contains("DROP CONSTRAINT `my_actor_id_key`"), "{err}");
-    let names = string_list(&common::scalar_one(
+    let names = string_list(&common::rows::scalar_one(
         &mut conn,
         "SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names",
     ));
@@ -269,7 +269,7 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
     let blob = report_with_message(&skipped, "element type Blob has no representable content");
     assert_eq!(skip_element_and_property(blob), ("Blob".to_string(), None));
     assert_eq!(skip_kind(blob), "EMPTY_ELEMENT");
-    let spec = common::text(&mut conn, SHOW_SPEC);
+    let spec = common::rows::text(&mut conn, SHOW_SPEC);
     assert!(spec.contains("`name` :: STRING"), "{spec}");
     assert!(spec.contains("`ids` :: ANY NOT NULL"), "{spec}");
 }
@@ -328,7 +328,7 @@ fn apply_rejects_main_valid_but_unconvertible_documents() {
         assert!(err.contains(needle), "{doc}: {err}");
         // The failed apply changed nothing.
         assert_eq!(
-            common::scalar_one(&mut conn, SHOW_SPEC),
+            common::rows::scalar_one(&mut conn, SHOW_SPEC),
             Value::String("{}".into()),
             "{doc}"
         );
@@ -402,7 +402,7 @@ fn apply_accepts_multi_pair_relationship_types_as_vocabulary_only() {
 
     // The type carries no endpoint rows and stays writable.
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut conn,
             "SHOW CONSTRAINTS YIELD labelsOrTypes, type WHERE labelsOrTypes = ['PART_OF'] RETURN count(*)"
         ),
@@ -493,7 +493,7 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
         ]
     );
 
-    let spec = common::text(&mut conn, SHOW_SPEC);
+    let spec = common::rows::text(&mut conn, SHOW_SPEC);
     assert!(
         spec.contains("(:`Item` =>)-[:`TAGGED` =>]->(:`Tag`)"),
         "{spec}"
@@ -543,7 +543,7 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
         "expected data violation on existing bad relationship, got: {err}"
     );
     assert_eq!(
-        common::scalar_one(&mut conn_bad, SHOW_SPEC),
+        common::rows::scalar_one(&mut conn_bad, SHOW_SPEC),
         Value::String("{}".into()),
         "the failed apply changed nothing"
     );

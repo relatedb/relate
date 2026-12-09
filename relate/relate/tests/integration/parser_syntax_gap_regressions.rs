@@ -12,7 +12,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 /// AggregationAcceptance "Aggregation in predicate expression #2" (42I24):
 /// an aggregate inside a list predicate of a projection *subclause* has no

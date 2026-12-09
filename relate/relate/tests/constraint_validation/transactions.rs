@@ -3,7 +3,8 @@
 
 use relate::Value;
 
-use crate::common::{err_text, scalar, uniqueness};
+use crate::common::rows::{err_text, scalar};
+use crate::common::values::uniqueness;
 use crate::support::{dump, setup, PERSON_EMAIL};
 
 // Duplicates that neither side has committed: two creates of one statement,

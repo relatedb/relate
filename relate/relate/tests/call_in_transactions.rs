@@ -21,7 +21,9 @@ use std::collections::BTreeSet;
 
 use relate::Value;
 
-use common::{connection, err_text, first_column, params, scalar, string};
+use common::fixtures::connection;
+use common::rows::{err_text, first_column, scalar};
+use common::values::{params, string};
 
 /// The standard importing-WITH form of a batched write: previously
 /// rejected with `VariableAlreadyBound` (LABS-264 probe).

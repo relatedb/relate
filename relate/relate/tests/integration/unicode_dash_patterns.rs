@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, count, err_text};
+use common::fixtures::connection;
+use common::rows::{count, err_text};
 
 #[test]
 fn unicode_dash_relationship_patterns_run() {

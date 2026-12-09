@@ -35,7 +35,7 @@ fn index(expansion: f64) -> String {
 }
 
 fn insert(c: &mut Connection, id: i64, v: Value) {
-    let p = common::params(&[("id", Value::Int(id)), ("v", v)]);
+    let p = common::values::params(&[("id", Value::Int(id)), ("v", v)]);
     c.query_with_params(
         &format!("CREATE (:{LABEL} {{id: $id, emb: vector($v, {DIM}, FLOAT32)}})"),
         p,
@@ -44,13 +44,13 @@ fn insert(c: &mut Connection, id: i64, v: Value) {
 }
 
 fn search(c: &mut Connection, q: Value) -> Vec<(i64, u64)> {
-    common::answer(
+    common::vector::answer(
         c,
         &format!(
             "MATCH (n:{LABEL}) SEARCH n IN (VECTOR INDEX {INDEX} FOR $q LIMIT 10) \
              SCORE AS s RETURN n.id AS id, s"
         ),
-        &common::params(&[("q", q)]),
+        &common::values::params(&[("q", q)]),
     )
 }
 
@@ -68,7 +68,7 @@ fn the_default_scan_rescores_only_the_overfetch_window() {
         .map(|row| row.into_iter().map(f64::from).collect())
         .collect();
     for (id, v) in rows.iter().enumerate() {
-        insert(&mut c, id as i64, common::floats(v));
+        insert(&mut c, id as i64, common::values::floats(v));
     }
     take_vector_companion_serves(LABEL);
     take_vector_companion_reranked_rows();
@@ -76,7 +76,7 @@ fn the_default_scan_rescores_only_the_overfetch_window() {
         .iter()
         .map(|&x| x + 0.05 * gaussian(&mut rng))
         .collect();
-    let got = search(&mut c, common::floats(&query));
+    let got = search(&mut c, common::values::floats(&query));
     assert_eq!(got.len(), 10);
     assert!(
         take_vector_companion_serves(LABEL) > 0,

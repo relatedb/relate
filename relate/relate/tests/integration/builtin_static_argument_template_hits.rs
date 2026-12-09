@@ -13,7 +13,9 @@
 use crate::common;
 
 use common::builtin_arguments::assert_compile_time_rejected;
-use common::{connection, params, refused_literal, scalar_one};
+use common::fixtures::connection;
+use common::rows::{refused_literal, scalar_one};
+use common::values::params;
 use relate::{PlanCacheOutcome, Value};
 
 /// The plan cache's literal templates never smuggle a mistyped literal
@@ -30,9 +32,9 @@ fn a_cached_template_does_not_admit_a_mistyped_literal() {
             "MATCH (n:Nope) RETURN toLower(1) AS v",
         ),
     ] {
-        common::run(&mut conn, valid);
+        common::rows::run(&mut conn, valid);
         assert_eq!(
-            common::run(&mut conn, valid).plan_cache(),
+            common::rows::run(&mut conn, valid).plan_cache(),
             PlanCacheOutcome::HitRawFastPath,
             "{valid}: the template is cached"
         );
@@ -57,7 +59,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     // A caller parameter: compiled and cached for a string, refused for
     // an integer.
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "RETURN toUpper($p) AS v",
         params(&[("p", Value::String("a".into()))]),
@@ -69,7 +71,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
         params(&[("p", Value::Int(1))]),
         "Type mismatch for parameter 'p': expected String but was Integer",
     );
-    let sibling = common::run_with_params(
+    let sibling = common::rows::run_with_params(
         &mut conn,
         "RETURN toUpper($p) AS v",
         params(&[("p", Value::String("b".into()))]),
@@ -84,7 +86,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     // A list placeholder's elements: the string element's plan caches,
     // the integer element's statement shares its template.
     let mut conn = connection();
-    let first = common::run(&mut conn, "UNWIND ['a'] AS x RETURN toUpper(x) AS v");
+    let first = common::rows::run(&mut conn, "UNWIND ['a'] AS x RETURN toUpper(x) AS v");
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
     assert_compile_time_rejected(
         &mut conn,
@@ -95,7 +97,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
 
     // A parameter projected through a WITH item.
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "WITH $p AS x RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
@@ -112,13 +114,13 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     // value-decided binding a WITH item carries, in the projection shape
     // the pin walk's RETURN arm owns.
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "RETURN $p AS x NEXT RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let repeat = common::run_with_params(
+    let repeat = common::rows::run_with_params(
         &mut conn,
         "RETURN $p AS x NEXT RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
@@ -149,13 +151,13 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
         params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "WHEN true THEN RETURN $p AS x NEXT RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let repeat = common::run_with_params(
+    let repeat = common::rows::run_with_params(
         &mut conn,
         "WHEN true THEN RETURN $p AS x NEXT RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
@@ -177,13 +179,13 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     // is cached and the p = 1 run below faces a real template hit whose
     // verdict the pin walk's RETURN arm re-derives.
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "CALL { RETURN $p AS x } RETURN toUpper(x) AS v",
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let sibling = common::run_with_params(
+    let sibling = common::rows::run_with_params(
         &mut conn,
         "CALL { RETURN $p AS x } RETURN toUpper(x) AS v",
         params(&[("p", Value::String("b".into()))]),
@@ -205,7 +207,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     // terminal RETURN's pass-through exports it (also cached now — the
     // pin walk re-derives the verdict on a hit).
     let mut conn = connection();
-    let first = common::run(
+    let first = common::rows::run(
         &mut conn,
         "CALL { UNWIND ['a'] AS t RETURN t AS x } RETURN toUpper(x) AS v",
     );
@@ -237,13 +239,13 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
         "Type mismatch: expected String but was Integer",
     );
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "MATCH (n:Nope) WITH $p AS x RETURN toUpper(x + 1) AS v",
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let repeat = common::run_with_params(
+    let repeat = common::rows::run_with_params(
         &mut conn,
         "MATCH (n:Nope) WITH $p AS x RETURN toUpper(x + 1) AS v",
         params(&[("p", Value::String("b".into()))]),
@@ -264,7 +266,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
     // The list placeholder's elements: the same fold over an UNWIND
     // alias's element kind.
     let mut conn = connection();
-    let first = common::run(
+    let first = common::rows::run(
         &mut conn,
         "UNWIND ['a'] AS x MATCH (n:Nope) RETURN toUpper(x + 1) AS v",
     );
@@ -290,7 +292,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
         "Type mismatch: expected String but was Integer",
     );
     let mut conn = connection();
-    let first = common::run(
+    let first = common::rows::run(
         &mut conn,
         "UNWIND ['a'] AS x MATCH (n:Nope) WITH x + 1 AS y, x AS z \
          RETURN toUpper(y) AS v, z AS w",
@@ -315,7 +317,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
 #[test]
 fn a_var_length_reuse_through_a_with_pass_through_keeps_its_provenance() {
     let mut conn = connection();
-    let first = common::run(
+    let first = common::rows::run(
         &mut conn,
         "UNWIND [[]] AS r WITH r AS rs MATCH p = ()-[rs*1..2]->() RETURN p",
     );
@@ -333,7 +335,7 @@ fn a_var_length_reuse_through_a_with_pass_through_keeps_its_provenance() {
     // The list-element sibling still hits its template afterwards: the
     // rejection never cached a poisoned plan, and the veto judges the
     // values, not the shape.
-    let sibling = common::run(
+    let sibling = common::rows::run(
         &mut conn,
         "UNWIND [[1]] AS r WITH r AS rs MATCH p = ()-[rs*1..2]->() RETURN p",
     );
@@ -358,7 +360,7 @@ fn a_var_length_reuse_through_a_with_pass_through_keeps_its_provenance() {
 fn assert_rebind_never_masks(conn_param: Value, label: &str) {
     let mut conn = connection();
     let bound = params(&[("p", conn_param)]);
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         "UNWIND ['a'] AS x MATCH (n:Nope) WITH toUpper(x) AS v WITH $p AS x, v RETURN v, x",
         bound.clone(),
@@ -421,13 +423,13 @@ fn assert_hit_is_vetoed_under_its_own_values(statement: &str, mismatch_sentence:
         mismatch_sentence,
     );
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         statement,
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let sibling = common::run_with_params(
+    let sibling = common::rows::run_with_params(
         &mut conn,
         statement,
         params(&[("p", Value::String("b".into()))]),
@@ -496,14 +498,14 @@ fn a_deep_operator_chain_over_a_multi_pinned_alias_folds_in_linear_time() {
         format!("UNWIND ['a'] AS x MATCH (n:Nope) WITH $p AS x RETURN toUpper({chain}) AS v")
     };
     let mut conn = connection();
-    let first = common::run_with_params(
+    let first = common::rows::run_with_params(
         &mut conn,
         &query(490),
         params(&[("p", Value::String("a".into()))]),
     );
     assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
     let started = std::time::Instant::now();
-    let sibling = common::run_with_params(
+    let sibling = common::rows::run_with_params(
         &mut conn,
         &query(490),
         params(&[("p", Value::String("b".into()))]),

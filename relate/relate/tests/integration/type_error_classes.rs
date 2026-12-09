@@ -20,7 +20,8 @@
 
 use crate::common;
 
-use common::{connection, error_class_literal};
+use common::fixtures::connection;
+use common::rows::error_class_literal;
 
 /// The planner's static predicate rejections are front-end rejections and
 /// carry Neo4j's SyntaxError class. Each row carries the exact message

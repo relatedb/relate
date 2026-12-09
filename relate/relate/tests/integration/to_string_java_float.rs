@@ -5,7 +5,9 @@
 
 use crate::common;
 
-use common::{connection, scalar_one, strings, text};
+use common::fixtures::connection;
+use common::rows::{scalar_one, text};
+use common::values::strings;
 use relate::Value;
 
 #[test]

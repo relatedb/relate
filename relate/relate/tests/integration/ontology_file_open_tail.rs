@@ -14,9 +14,10 @@
 use std::collections::BTreeMap;
 
 use crate::common;
+use common::rows::{err_text, rows, scalar_one};
 use common::store::opts as store_opts;
+use common::values::{list, string};
 use common::vault::{committed_vault, vault_note, ONTOLOGY};
-use common::{err_text, list, rows, scalar_one, string};
 use relate::{Database, OpenOptions, PreviewFeatures, SnapshotCodecKind, Value};
 
 /// The no-opt-in vault open: the shared test-store policy for the

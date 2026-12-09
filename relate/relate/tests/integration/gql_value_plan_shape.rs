@@ -10,7 +10,8 @@ use super::gql_value::{gated, people};
 use crate::common;
 
 use common::plan::{find_node, find_nodes, plan, served};
-use common::{int, rows, run, string};
+use common::rows::{rows, run};
+use common::values::{int, string};
 use relate::{PreviewFeature, Value};
 use relate_model::wire::plan_keys;
 
@@ -21,11 +22,11 @@ use relate_model::wire::plan_keys;
 #[test]
 fn an_unwind_feed_with_value_definitions_streams_into_the_page() {
     const BUDGET: u64 = 16 << 20;
-    let mut c = common::connection_with(relate::OpenOptions {
+    let mut c = common::fixtures::connection_with(relate::OpenOptions {
         concurrent_logical_workspace_limit: Some(BUDGET),
-        ..common::preview_options(&[PreviewFeature::GqlValue])
+        ..common::fixtures::preview_options(&[PreviewFeature::GqlValue])
     });
-    let windowed = common::first_column(&common::run(
+    let windowed = common::rows::first_column(&common::rows::run(
         &mut c,
         "VALUE x = 5 UNWIND range(1, 200000) AS i WITH i + x AS y \
          ORDER BY y DESC LIMIT 5 RETURN y",
@@ -40,7 +41,7 @@ fn an_unwind_feed_with_value_definitions_streams_into_the_page() {
             int(200001)
         ]
     );
-    let paged = common::first_column(&common::run(
+    let paged = common::rows::first_column(&common::rows::run(
         &mut c,
         "VALUE x = 5 UNWIND range(1, 200000) AS i WITH i + x AS y LIMIT 5 RETURN y",
     ));
@@ -106,7 +107,7 @@ fn value_bound_node_predicates_stay_batched_on_the_bytecode_paths() {
         let scan = find_node(tree, "NodeByLabelScan")
             .unwrap_or_else(|| panic!("{query}: the pattern label-scans: {tree:?}"));
         assert_eq!(
-            common::wire_arg(scan, plan_keys::BATCHED),
+            common::plan::wire_arg(scan, plan_keys::BATCHED),
             Some(Value::Bool(true)),
             "{query}: the scan/filter chain stays batched"
         );
@@ -119,10 +120,10 @@ fn value_bound_node_predicates_stay_batched_on_the_bytecode_paths() {
 fn the_value_spelling_answers_the_parameter_spelling() {
     let mut c = people();
     for (query, parameter_query) in PERTURBATIONS {
-        let parameter_rows = common::run_with_params(
+        let parameter_rows = common::rows::run_with_params(
             &mut c,
             parameter_query,
-            common::params(&[("minAge", int(30))]),
+            common::values::params(&[("minAge", int(30))]),
         )
         .rows;
         assert_eq!(
@@ -173,7 +174,7 @@ fn the_inline_value_qualifier_takes_the_literal_twins_path() {
         find_node(tree, "NodeByLabelScan").map(|scan| {
             (
                 scan.details.clone(),
-                common::wire_arg(scan, plan_keys::BATCHED),
+                common::plan::wire_arg(scan, plan_keys::BATCHED),
                 scan.metrics.as_ref().and_then(|metrics| metrics.kernel),
             )
         })

@@ -21,9 +21,9 @@ mod common;
 use relate::test_opts::assert_preview_unset;
 use relate::{Database, OpenOptions, PreviewFeatures, Value};
 
-use common::err_text;
 use common::namespace::assert_system_ontologies_hidden;
 use common::ontology::{set_doc, ONTOLOGY_DOC};
+use common::rows::err_text;
 
 /// ADR-0371's authored disabled-feature text for the `ontology` row.
 const DISABLED: &str = "semantic error: SemanticError: preview feature 'ontology' is not enabled: \
@@ -201,7 +201,7 @@ fn list_capabilities_omits_the_ontology_row() {
     let result = conn
         .query("CALL dbms.listCapabilities() YIELD name RETURN name")
         .unwrap();
-    let mut names = common::first_column_strings(&result);
+    let mut names = common::rows::first_column_strings(&result);
     names.sort();
     assert_eq!(
         names,

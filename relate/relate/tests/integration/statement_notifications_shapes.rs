@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, notifications_of_kind};
+use common::fixtures::connection;
+use common::rows::notifications_of_kind;
 use relate_model::wire::NotificationKind;
 
 /// The count of one kind in a result's notification list — the shared

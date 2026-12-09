@@ -8,14 +8,15 @@
 
 use crate::common;
 
-use common::{connection, run};
+use common::fixtures::connection;
+use common::rows::run;
 
 /// The label sets of every node, sorted, as one string per node.
 fn label_sets(c: &mut relate::Connection) -> Vec<String> {
     let result = c
         .query("MATCH (n) RETURN labels(n) AS l")
         .expect("labels query");
-    let mut sets: Vec<String> = common::first_column(&result)
+    let mut sets: Vec<String> = common::rows::first_column(&result)
         .iter()
         .map(|v| format!("{v:?}"))
         .collect();
@@ -65,6 +66,6 @@ fn a_merge_in_a_foreach_body_joins_an_outer_entity_instead_of_shadowing() {
         "MATCH (a:A {id: 1}) FOREACH (x IN [1] | MERGE (a)-[:S]->(:C))",
     );
     // Only the outer `a` (id 1) grew the relationship.
-    let owners = common::first_column(&run(&mut c, "MATCH (a:A)-[:S]->() RETURN a.id"));
+    let owners = common::rows::first_column(&run(&mut c, "MATCH (a:A)-[:S]->() RETURN a.id"));
     assert_eq!(owners, vec![relate::Value::Int(1)], "the outer a joined");
 }

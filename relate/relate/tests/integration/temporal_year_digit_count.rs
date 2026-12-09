@@ -11,7 +11,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The reported shape plus the neighborhood sharing the year-reading
 /// paths: other unsigned widths, the one-digit month and day spelling,

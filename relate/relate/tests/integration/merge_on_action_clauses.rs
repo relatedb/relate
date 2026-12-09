@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, run};
+use common::fixtures::connection;
+use common::rows::run;
 use relate::Value;
 
 /// The created node carries the properties of both repeated `ON CREATE SET`

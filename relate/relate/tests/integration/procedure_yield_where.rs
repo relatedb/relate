@@ -5,7 +5,9 @@
 
 use crate::common;
 
-use common::{connection, params, run, run_with_params};
+use common::fixtures::connection;
+use common::rows::{run, run_with_params};
+use common::values::params;
 use relate::{Error, ErrorStage, Value};
 
 fn fulltext_fixture() -> relate::Connection {

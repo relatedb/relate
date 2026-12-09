@@ -15,7 +15,8 @@
 
 use crate::common;
 
-use common::{connection, refused_literal, text};
+use common::fixtures::connection;
+use common::rows::{refused_literal, text};
 
 /// What a builtin's value carries, and so which units it takes and how its
 /// truncation renders.

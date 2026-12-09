@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 use relate::{AccessMode, Connection};
 
 /// The refused-run read's text-asserting core: runs `statement` under
@@ -92,7 +93,7 @@ fn a_read_mode_refuses_every_writing_statement_class() {
 /// gate's could-write question).
 #[test]
 fn a_registered_procedure_call_runs_in_read_mode() {
-    let db = common::database();
+    let db = common::fixtures::database();
     db.register_procedure(relate::Procedure {
         name: "custom.ping".to_string(),
         arg_names: vec![],

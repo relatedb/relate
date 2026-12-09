@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The reported shape plus the neighborhood sharing the civil date walk:
 /// other unsigned widths, a zero-padded five-digit run, and the far-year

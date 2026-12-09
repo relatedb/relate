@@ -10,7 +10,9 @@
 
 use crate::common;
 
-use common::{connection, first_column_strings, params, refused_literal, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{first_column_strings, refused_literal, run, scalar_one};
+use common::values::params;
 use relate::{ArithmeticFailure, Error, Value};
 
 #[test]

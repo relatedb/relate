@@ -9,7 +9,8 @@
 
 use crate::common;
 
-use common::{connection, scalar_one};
+use common::fixtures::connection;
+use common::rows::scalar_one;
 use relate::Value;
 
 /// One avg() query assertion: the scalar answer must be the expected

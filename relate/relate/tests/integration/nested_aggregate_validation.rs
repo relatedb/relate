@@ -13,7 +13,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{run, scalar_one};
 
 /// Every hiding spelling rejects with the compile-time
 /// `NestedAggregation`, on an empty database so the zero-row shapes are

@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn an_annotation_needs_the_opt_in() {

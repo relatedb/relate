@@ -10,7 +10,8 @@
 
 use crate::common;
 
-use common::{column_ints, connection};
+use common::fixtures::connection;
+use common::rows::column_ints;
 
 /// The calendar `…Of…` remainders — the three headline repros beside the
 /// wider magnitudes and their positive twins.

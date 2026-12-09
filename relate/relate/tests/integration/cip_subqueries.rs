@@ -2,7 +2,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, rows, run};
+use common::fixtures::connection;
+use common::rows::{err_text, rows, run};
 
 #[test]
 fn count_collect_and_exists_subqueries_are_scalar_expressions() {

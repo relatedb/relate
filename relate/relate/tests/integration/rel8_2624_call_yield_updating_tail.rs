@@ -12,7 +12,8 @@
 
 use crate::common;
 
-use common::{connection, count, rows, scalar_one};
+use common::fixtures::connection;
+use common::rows::{count, rows, scalar_one};
 use relate::Value;
 
 /// The finding's two repros: the update concludes the query, so the

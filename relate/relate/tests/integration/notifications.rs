@@ -13,8 +13,10 @@
 
 use crate::common;
 
+use common::fixtures::{connection, two_label_store};
 use common::plan::{find_node, plan};
-use common::{connection, has_notification, notifications_of_kind, params, two_label_store};
+use common::rows::{has_notification, notifications_of_kind};
+use common::values::params;
 use relate::Database;
 use relate_model::wire::NotificationKind;
 

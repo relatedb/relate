@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 #[test]
 fn invalid_unicode_hyphen_reports_decoded_character() {

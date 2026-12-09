@@ -7,10 +7,9 @@ use relate::Value;
 
 use crate::common;
 
-use common::{
-    assert_ce_rejection, assert_ce_rejection_with_params, connection, connection_in, list, params,
-    run, scalar_one, string,
-};
+use common::fixtures::{connection, connection_in};
+use common::rows::{assert_ce_rejection, assert_ce_rejection_with_params, run, scalar_one};
+use common::values::{list, params, string};
 
 /// ADR-0116 §4's whitelist admits `TERMINATE TRANSACTIONS` on `system`
 /// alongside the SHOW family and `ALTER DATABASE`, so it runs there exactly
@@ -91,7 +90,7 @@ fn show_transactions_self_row_carries_the_default_columns() {
 /// opened on `system` reports its own SHOW there.
 #[test]
 fn show_transactions_self_row_reports_the_session_namespace() {
-    let mut conn = connection_in("system");
+    let mut conn = connection_in(relate::Namespace::System);
     assert_eq!(
         scalar_one(
             &mut conn,

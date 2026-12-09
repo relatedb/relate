@@ -10,7 +10,8 @@
 
 mod common;
 
-use common::{assert_preview_closed, connection};
+use common::fixtures::connection;
+use common::rows::assert_preview_closed;
 use relate_core::PreviewFeature;
 
 #[test]

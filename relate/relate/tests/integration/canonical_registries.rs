@@ -8,7 +8,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, row, scalar_one};
+use common::fixtures::connection;
+use common::rows::{row, scalar_one};
 
 #[test]
 fn show_indexes_where_state_uses_the_default_columns() {

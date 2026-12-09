@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use relate::SnapshotCodecKind;
 use relate::{Database, Value};
 
+use common::rows::row;
 use common::store::{edit_store_json, opts, read_store_json, write_store_config};
-use common::{row, string};
+use common::values::string;
 use relate::CloneOptions;
 
 /// ADR-0804's fixture: the untrusted-drop vault the test tree's one

@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, has_notification, kinds, run};
+use common::fixtures::connection;
+use common::rows::{has_notification, kinds, run};
 use relate_model::wire::NotificationKind;
 
 /// The firing and suppression rules: the label predicate may sit in the

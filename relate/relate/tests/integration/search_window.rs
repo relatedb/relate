@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, first_column_strings};
+use common::fixtures::connection;
+use common::rows::{err_text, first_column_strings};
 
 use relate::Value;
 

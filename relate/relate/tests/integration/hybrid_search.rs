@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use common::first_column_strings as titles;
+use common::rows::first_column_strings as titles;
 use relate::Value;
 
 /// Extracts a FLOAT cell from a result row.
@@ -27,7 +27,7 @@ fn float(value: &Value) -> f64 {
 /// it, so the fixture opts in through the shared typed constructor,
 /// keeping the enabled path tested for the reopening.
 fn film_store() -> relate::Connection {
-    let mut c = common::gated_connection(&[relate::PreviewFeature::HybridSearch]);
+    let mut c = common::fixtures::gated_connection(&[relate::PreviewFeature::HybridSearch]);
     c.query(
         "CREATE FULLTEXT INDEX filmSynopsisFulltext IF NOT EXISTS \
          FOR (film:Film) ON EACH [film.synopsis]",
@@ -259,7 +259,7 @@ fn combine_nests_a_combine_source() {
 
 fn assert_non_numeric_combine_input_is_rejected(weight: &str, constant: &str, clause: &str) {
     let mut c = film_store();
-    let error = common::err_text(c.query(&format!(
+    let error = common::rows::err_text(c.query(&format!(
         "MATCH (node) \
              SEARCH node IN ( \
                COMBINE ( \
@@ -299,7 +299,7 @@ fn combine_rejects_a_non_numeric_constant() {
 #[test]
 fn combine_rejects_a_self_referencing_weight() {
     let mut c = film_store();
-    let error = common::err_text(c.query(
+    let error = common::rows::err_text(c.query(
         "MATCH (node) \
              SEARCH node IN ( \
                COMBINE ( \
@@ -325,7 +325,7 @@ fn combine_rejects_a_self_referencing_weight() {
 #[test]
 fn combine_requires_two_sources() {
     let mut c = film_store();
-    let error = common::err_text(c.query(
+    let error = common::rows::err_text(c.query(
         "MATCH (node) \
              SEARCH node IN ( \
                COMBINE ( \

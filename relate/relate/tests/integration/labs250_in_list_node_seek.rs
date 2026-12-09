@@ -37,22 +37,22 @@ fn labs250_in_list_of_nodes_is_a_candidate_producer() {
 
     // 4 ordered (u, v) pairs; b iterates the distinct listed anchors
     // (1 edge for (u,u) and (v,v), 2 for the mixed pairs) = 6 rows
-    assert_eq!(common::scalar_one(&mut conn, two), Value::Int(6));
+    assert_eq!(common::rows::scalar_one(&mut conn, two), Value::Int(6));
     // duplicate list values stay one row (IN is set membership)
-    assert_eq!(common::scalar_one(&mut conn, dup), Value::Int(1));
+    assert_eq!(common::rows::scalar_one(&mut conn, dup), Value::Int(1));
     // non-node elements contribute no candidates (the residual rechecks)
-    assert_eq!(common::scalar_one(&mut conn, mixed), Value::Int(1));
+    assert_eq!(common::rows::scalar_one(&mut conn, mixed), Value::Int(1));
     // empty list matches nothing
-    assert_eq!(common::scalar_one(&mut conn, empty), Value::Int(0));
+    assert_eq!(common::rows::scalar_one(&mut conn, empty), Value::Int(0));
     // other conjuncts still apply
-    assert_eq!(common::scalar_one(&mut conn, extra), Value::Int(1));
+    assert_eq!(common::rows::scalar_one(&mut conn, extra), Value::Int(1));
 
     // Timebound: anchored on the list, the second MATCH costs the listed
     // nodes' adjacency — ~50 ms locally, ~600 ms on a loaded shared CI
     // runner; pre-fix it enumerated 5,000 :Big nodes per anchor row, tens
     // of seconds on the same runner. 5 s separates the two in any build.
     let started = Instant::now();
-    let r = common::scalar_one(&mut conn, two);
+    let r = common::rows::scalar_one(&mut conn, two);
     let elapsed = started.elapsed();
     assert_eq!(r, Value::Int(6));
     assert!(

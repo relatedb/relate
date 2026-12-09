@@ -21,9 +21,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{
-    assert_comparison_cases, connection, err_text, scalar, unique_constrained, uniqueness,
-};
+use common::fixtures::{connection, unique_constrained};
+use common::rows::{assert_comparison_cases, err_text, scalar};
+use common::values::uniqueness;
 
 const FIRST: &str = "datetime('2025-10-26T02:30:00+02:00[Europe/Stockholm]')";
 const SECOND: &str = "datetime('2025-10-26T02:30:00+01:00[Europe/Stockholm]')";

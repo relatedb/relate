@@ -378,7 +378,7 @@ fn optional_call_of_a_void_local_procedure_raises_the_procedure_notification() {
     let void = c
         .query(&format!("EXPLAIN {defs}OPTIONAL CALL noop()"))
         .unwrap();
-    let fired = common::notifications_of_kind(&void, RedundantOptionalProcedure);
+    let fired = common::rows::notifications_of_kind(&void, RedundantOptionalProcedure);
     assert_eq!(fired.len(), 1);
     assert!(
         fired[0]
@@ -387,18 +387,21 @@ fn optional_call_of_a_void_local_procedure_raises_the_procedure_notification() {
         "unexpected description: {}",
         fired[0].description()
     );
-    assert!(!common::has_notification(&void, RedundantOptionalSubquery));
+    assert!(!common::rows::has_notification(
+        &void,
+        RedundantOptionalSubquery
+    ));
 
     let yielding = c
         .query(&format!(
             "EXPLAIN {defs}OPTIONAL CALL one() YIELD v RETURN v"
         ))
         .unwrap();
-    assert!(!common::has_notification(
+    assert!(!common::rows::has_notification(
         &yielding,
         RedundantOptionalProcedure
     ));
-    assert!(!common::has_notification(
+    assert!(!common::rows::has_notification(
         &yielding,
         RedundantOptionalSubquery
     ));
@@ -406,11 +409,11 @@ fn optional_call_of_a_void_local_procedure_raises_the_procedure_notification() {
     let written = c
         .query(&format!("EXPLAIN {defs}OPTIONAL CALL () {{ CREATE (:A) }}"))
         .unwrap();
-    assert!(common::has_notification(
+    assert!(common::rows::has_notification(
         &written,
         RedundantOptionalSubquery
     ));
-    assert!(!common::has_notification(
+    assert!(!common::rows::has_notification(
         &written,
         RedundantOptionalProcedure
     ));

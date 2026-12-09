@@ -14,7 +14,8 @@
 
 use crate::common;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 use relate::{Connection, QueryResult, Value};
 
 /// The three-path fixture: two paths share the target `y`, the third

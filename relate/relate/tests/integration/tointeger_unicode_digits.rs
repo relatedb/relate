@@ -12,7 +12,9 @@
 
 use crate::common;
 
-use common::{connection, list, rows};
+use common::fixtures::connection;
+use common::rows::rows;
+use common::values::list;
 use relate::Value;
 
 /// Digit strings of any script answer the integer their digit values

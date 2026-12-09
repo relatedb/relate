@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 #[test]
 fn offset_time_against_datetime_compares_instants_through_the_query_path() {

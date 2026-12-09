@@ -21,7 +21,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, row, rows, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, row, rows, scalar_one};
 use relate::Value;
 
 /// The background graph: a four-node `p`-equal cluster the anchor
@@ -31,7 +32,7 @@ use relate::Value;
 /// values are the oracles below.
 fn background_graph() -> relate::Connection {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE (h1:A:B {i: 21, p: 6})-[:E1 {i: 31}]->(h2:A {i: 22, p: 6})-[:E2 {i: 32}]->(h1), \
                 (h1)-[:E3 {i: 33}]->(h3:A {i: 23, p: 6})-[:E4 {i: 34}]->(h1), \
@@ -194,7 +195,7 @@ fn repeatable_elements_mode_is_honored_in_execution() {
     // relationship is traversed twice (one path); the implicit default
     // and the explicit DIFFERENT RELATIONSHIPS keep uniqueness (none).
     let mut c = connection();
-    common::run(&mut c, "CREATE (s:SL {p1: 7})-[:R]->(s)");
+    common::rows::run(&mut c, "CREATE (s:SL {p1: 7})-[:R]->(s)");
     for (q, want) in [
         (
             "MATCH REPEATABLE ELEMENTS p = (x:SL)-[:R*2..2]->(y) RETURN count(*) AS n",
@@ -220,7 +221,7 @@ fn repeatable_elements_permits_relationship_equijoins() {
     // only produce paths under REPEATABLE ELEMENTS (four traversals of
     // the two-relationship chain), never under the default match mode.
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE (a:A), (b:B), (c:C), (a)-[:T]->(b), (b)-[:T]->(c)",
     );
@@ -247,7 +248,7 @@ fn repeatable_element_singular_spelling_executes_like_the_plural() {
     // exactly {3} times under relaxed relationship uniqueness returns
     // length(p) = 3 from both spellings.
     let mut c = connection();
-    common::run(&mut c, "CYPHER 25 CREATE (m:M)-[:B]->(m)");
+    common::rows::run(&mut c, "CYPHER 25 CREATE (m:M)-[:B]->(m)");
     for q in [
         "CYPHER 25 MATCH REPEATABLE ELEMENT p = (m:M)-[:B]->{3}(m) RETURN length(p) AS len",
         "CYPHER 25 MATCH REPEATABLE ELEMENTS p = (m:M)-[:B]->{3}(m) RETURN length(p) AS len",
@@ -328,7 +329,7 @@ fn zero_lower_bound_quantified_path_patterns_match_classic_var_length() {
     // binds the trailing node too) and agree with the classic
     // `*0..n`/`*0..` var-length spelling on the same query.
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE (n1 {id: 1})-[:R]->(n2 {id: 2})-[:R]->(n3 {id: 3})",
     );

@@ -12,7 +12,8 @@
 
 use crate::common;
 
-use common::{connection, params};
+use common::fixtures::connection;
+use common::values::params;
 use relate::Value;
 use relate_core::integer_args;
 

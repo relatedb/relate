@@ -7,8 +7,9 @@
 
 use crate::common;
 
+use common::fixtures::connection;
 use common::plan::{find_node, plan};
-use common::{connection, has_notification};
+use common::rows::has_notification;
 use relate_model::wire::NotificationKind;
 
 /// A multi-pattern `MATCH` whose patterns share no join anchor: the

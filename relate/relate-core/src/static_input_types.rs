@@ -16,12 +16,12 @@
 //! only a row decides (a property read) keeps the runtime type error.
 //! Live Neo4j 2026.10.1 answers every row in these tables that way.
 //! The argument-decided returns are typed: a list's element through
-//! [`returns_list_element`] (`head([1])` is `Integer`) and the `collect`
+//! [`crate::list_return`] (`head([1])` is `Integer`) and the `collect`
 //! aggregate's decorated list through [`StaticArgKind::collect_of`].
 //! What the reference engine types but these tables deliberately do not
-//! (each an honest under-approximation, answered per row instead):
-//! the other argument-shape-dependent returns (`elementId(n)`) and
-//! union-reducing expressions (`coalesce(1, 2)`, `CASE`); and a
+//! (each an honest under-approximation, answered per row instead): the
+//! other argument-shape-dependent returns (`elementId(n)`, `reverse(n)`)
+//! and union-reducing expressions (`coalesce(1, 2)`, `CASE`); and a
 //! quantifier or comprehension's bound element (`any(x IN [1] WHERE
 //! toUpper(x))` is refused live during semantic analysis).
 
@@ -155,6 +155,23 @@ impl StaticArgKind {
         Self::List(element.filter(|kind| *kind != Self::Null).map(Box::new))
     }
 
+    /// A list kind's uniform element — `None` for every other kind and
+    /// for an element-less list — the one element extractor the
+    /// hit-veto folds' candidate reads spell, beside the one fold
+    /// ([`Self::uniform_element`]) that builds the decoration.
+    pub fn element(&self) -> Option<&Self> {
+        match self {
+            Self::List(Some(element)) => Some(element),
+            _ => None,
+        }
+    }
+
+    /// The element-decorated list this kind is — [`Self::element`]'s
+    /// inverse, the one decoration the hit-veto folds spell.
+    pub fn decorated(self) -> Self {
+        Self::List(Some(Box::new(self)))
+    }
+
     /// The literal-kind correspondence — the one statement of the
     /// six-way mapping both directions read: the literal kinds map
     /// exactly, a list maps as the plain kind (its elements are never the
@@ -230,6 +247,57 @@ impl StaticArgKind {
         }
     }
 
+    /// The property-domain candidates enumeration — the 25 list kinds a
+    /// `collect()` over a property read could answer, in the reference's
+    /// probed order and spelling (live 2026.10.2): every scalar value
+    /// kind a property can hold as `List<…>` — `Number` the reference's
+    /// own union name among them — then each kind but `Vector` nested
+    /// one more level; the reference lists no `List<Map>` and no
+    /// `List<List<Vector>>`. The one canonical spelling of the
+    /// enumeration, rendered only through
+    /// [`Self::property_domain_candidates`].
+    const PROPERTY_DOMAIN_CANDIDATES: [&str; 25] = [
+        "List<Boolean>",
+        "List<Float>",
+        "List<Integer>",
+        "List<Number>",
+        "List<Point>",
+        "List<String>",
+        "List<Duration>",
+        "List<Date>",
+        "List<Time>",
+        "List<LocalTime>",
+        "List<LocalDateTime>",
+        "List<DateTime>",
+        "List<Vector>",
+        "List<List<Boolean>>",
+        "List<List<Float>>",
+        "List<List<Integer>>",
+        "List<List<Number>>",
+        "List<List<Point>>",
+        "List<List<String>>",
+        "List<List<Duration>>",
+        "List<List<Date>>",
+        "List<List<Time>>",
+        "List<List<LocalTime>>",
+        "List<List<LocalDateTime>>",
+        "List<List<DateTime>>",
+    ];
+
+    /// The candidates enumeration as the reference's mismatch sentence
+    /// renders it: entries joined `, `, the last by ` or ` — the
+    /// rendering a `collect()` whose argument is a property read
+    /// carries, where an unbounded argument (a parameter, null —
+    /// [`Self::collect_of`]) renders the element-less `List<T>`
+    /// (probed live 2026.10.2: `collect(n.x) * 2` answers with this
+    /// listing, `collect($p)` with `List<T>`).
+    pub fn property_domain_candidates() -> String {
+        match Self::PROPERTY_DOMAIN_CANDIDATES.split_last() {
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => unreachable!("the candidates enumeration is never empty"),
+        }
+    }
+
     /// Whether `accepts` admits this kind — the one membership rule every
     /// plain slot reads: a list matches an accepted `List` row by class
     /// (the element decoration never gates a plain membership), the
@@ -273,14 +341,6 @@ pub use crate::static_input_table::{
     static_input_rejection, static_input_signature, static_input_signatures, StaticInputSignature,
 };
 
-/// Whether a call's return is its one list argument's element — the
-/// argument-decided return the reference types during semantic analysis
-/// (`head([1])` is an Integer): `head` and `last`. Lower-case names, as
-/// [`static_call_return`] reads them.
-pub fn returns_list_element(name: &str) -> bool {
-    matches!(name, "head" | "last")
-}
-
 /// The declared return type the reference engine's semantic analysis knows
 /// for a call by its name alone, whatever its arguments spell — the
 /// temporal family (constructors, clock spellings and value accessors,
@@ -288,8 +348,12 @@ pub fn returns_list_element(name: &str) -> bool {
 /// owns) plus the fixed scalar and element-decorated list returns below.
 /// `None` for every other call — including `timestamp()`, whose `INTEGER`
 /// return live does *not* know statically (`toUpper(timestamp())` is its
-/// runtime `TypeError`), and the argument-shape-dependent returns
-/// (`head`, `collect`, `elementId`, `reverse`) the module header records.
+/// runtime `TypeError`), the argument-shape-dependent returns
+/// (`collect`, `elementId`, `reverse`; `collect`'s decorated list is
+/// typed argument-decided through [`StaticArgKind::collect_of`], the
+/// header's typed half), and the one list-argument names
+/// (`head`/`last`/`tail`), whose returns the [`crate::list_return`]
+/// classifier decides from the argument.
 pub fn static_call_return(name: &str) -> Option<StaticArgKind> {
     if let Some(kind) = crate::temporal::builtin_temporal_kind(name) {
         return Some(StaticArgKind::Temporal(kind));
@@ -301,7 +365,10 @@ pub fn static_call_return(name: &str) -> Option<StaticArgKind> {
         "tofloat" => StaticArgKind::Float,
         "toboolean" => StaticArgKind::Boolean,
         "char_length" | "character_length" | "size" | "count" => StaticArgKind::Integer,
-        "labels" => StaticArgKind::List(Some(Box::new(StaticArgKind::String))),
+        // `keys()`'s return is value-independent: the reference types it
+        // `List<String>` whatever the argument spells, an unknown map
+        // included (probed 2026.10.2), so the row judges no argument.
+        "labels" | "keys" => StaticArgKind::List(Some(Box::new(StaticArgKind::String))),
         "nodes" => StaticArgKind::List(Some(Box::new(StaticArgKind::Node))),
         "relationships" => StaticArgKind::List(Some(Box::new(StaticArgKind::Relationship))),
         "point" => StaticArgKind::Point,
@@ -504,6 +571,25 @@ mod tests {
         );
     }
 
+    /// The 25-entry property-domain candidates enumeration renders the
+    /// probed sentence verbatim (live 2026.10.2: `collect(n.x) * 2`):
+    /// every entry in the probed order, joined `, ` with the final
+    /// ` or ` — no `List<Map>`, no `List<List<Vector>>`.
+    #[test]
+    fn the_property_domain_candidates_render_the_probed_sentence() {
+        assert_eq!(
+            StaticArgKind::property_domain_candidates(),
+            "List<Boolean>, List<Float>, List<Integer>, List<Number>, \
+             List<Point>, List<String>, List<Duration>, List<Date>, \
+             List<Time>, List<LocalTime>, List<LocalDateTime>, \
+             List<DateTime>, List<Vector>, List<List<Boolean>>, \
+             List<List<Float>>, List<List<Integer>>, List<List<Number>>, \
+             List<List<Point>>, List<List<String>>, List<List<Duration>>, \
+             List<List<Date>>, List<List<Time>>, List<List<LocalTime>>, \
+             List<List<LocalDateTime>> or List<List<DateTime>>"
+        );
+    }
+
     /// The declared-return table answers exactly the live-verified rows,
     /// and refuses the two recorded exclusions (`timestamp`, `reverse`).
     #[test]
@@ -522,6 +608,14 @@ mod tests {
             static_call_return("labels"),
             Some(StaticArgKind::List(Some(Box::new(StaticArgKind::String))))
         );
+        // The `keys` row: value-independent — the fixed `List<String>`
+        // return whatever the argument spells, judging no argument.
+        let keys = static_call_return("keys").expect("the keys row");
+        assert_eq!(
+            keys,
+            StaticArgKind::List(Some(Box::new(StaticArgKind::String)))
+        );
+        assert_eq!(keys.camel_name(), "List<String>");
         assert_eq!(static_call_return("point"), Some(StaticArgKind::Point));
         // The recorded exclusions: live answers these only at runtime.
         assert_eq!(static_call_return("timestamp"), None);

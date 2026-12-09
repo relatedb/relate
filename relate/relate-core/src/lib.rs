@@ -67,7 +67,7 @@ pub use error_kinds::{
     duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,
     TckErrorClass,
 };
-pub use list_returns::{builtin_returns_list, list_returning_names};
+pub use list_returns::{builtin_returns_list, list_return, list_returning_names, ListReturn};
 pub use literal::{
     binary_operator_kind, negate_float, negate_number, shape_kind, unary_operator_kind,
     DecidedShape, LiteralValueKind, TOSTRING_TYPE_ERROR_DETAIL,
@@ -97,8 +97,8 @@ pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS
 /// resolved position (ADR-0824).
 pub use relate_model::{Position, Span};
 pub use static_input_types::{
-    returns_list_element, static_call_return, static_input_rejection, static_input_signature,
-    static_input_signatures, StaticArgKind, StaticInputSignature,
+    static_call_return, static_input_rejection, static_input_signature, static_input_signatures,
+    StaticArgKind, StaticInputSignature,
 };
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};

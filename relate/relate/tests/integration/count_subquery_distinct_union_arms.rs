@@ -14,7 +14,8 @@
 
 use crate::common;
 
-use common::{ab_store, column_ints, err_text, first_column_bools, run};
+use common::fixtures::ab_store;
+use common::rows::{column_ints, err_text, first_column_bools, run};
 
 /// The ticket's three answers: the void-call arms count 2 (each arm its
 /// one unit row), the MATCH arms are refused with the conclusion-rule

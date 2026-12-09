@@ -36,8 +36,8 @@ use std::collections::HashMap;
 
 use relate::Value;
 
+use common::rows::{err_text, rows, run, scalar_one};
 use common::show_variants::{printed_spec, show_spec};
-use common::{err_text, rows, run, scalar_one};
 
 fn graph_text(value: &Value) -> String {
     match value {
@@ -711,7 +711,7 @@ fn e7_the_consolidated_type_can_be_set() {
 fn e8_the_three_variants_in_one_query() {
     let mut c = common::show_variants::show_variants_connection();
     run(&mut c, E1_SET);
-    let row = common::row(
+    let row = common::rows::row(
         &mut c,
         "SHOW CURRENT GRAPH TYPE YIELD specification AS actual \
          SHOW CURRENT GRAPH TYPE AS CONSOLIDATED YIELD specification AS consolidated \

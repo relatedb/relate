@@ -7,7 +7,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, rows, strings};
+use common::fixtures::connection;
+use common::rows::{err_text, rows};
+use common::values::strings;
 
 fn names(result: &[Vec<Value>]) -> Vec<&str> {
     result

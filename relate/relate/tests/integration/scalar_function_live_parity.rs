@@ -8,7 +8,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, row};
+use common::fixtures::connection;
+use common::rows::row;
 
 /// Java's `Math.pow` (Neo4j) answers NaN when the base's absolute value is
 /// exactly 1 and the exponent is not finite; IEEE `pow` (Rust's `powf`)

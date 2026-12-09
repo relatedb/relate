@@ -13,7 +13,9 @@
 
 use crate::common;
 
-use common::{connection, list, rows};
+use common::fixtures::connection;
+use common::rows::rows;
+use common::values::list;
 use relate::Value;
 
 /// `toInteger()`'s out-of-range string site: an exact decimal outside the

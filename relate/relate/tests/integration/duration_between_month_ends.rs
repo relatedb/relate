@@ -7,7 +7,8 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::fixtures::connection;
+use common::rows::text;
 
 #[test]
 fn month_end_between_answers_days_through_the_query_path() {

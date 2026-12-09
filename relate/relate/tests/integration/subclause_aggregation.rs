@@ -7,7 +7,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 fn rows_of(result: &relate::QueryResult) -> Vec<String> {
     result.rows.iter().map(|row| format!("{row:?}")).collect()
@@ -262,7 +263,7 @@ fn where_quantifier_over_an_aggregation_is_having() {
     assert_eq!(r.rows.len(), 1, "rows: {:?}", r.rows);
     assert_eq!(
         r.rows[0][0],
-        common::list(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+        common::values::list(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
     );
 }
 
@@ -333,7 +334,7 @@ fn call_subquery_imports_are_constants_in_aggregations() {
     let Value::Map(res) = &r.rows[0][1] else {
         panic!("res must be a map: {:?}", r.rows[0][1])
     };
-    assert_eq!(res["cnt"], common::list(vec![]));
+    assert_eq!(res["cnt"], common::values::list(vec![]));
 }
 
 // The floor the relaxation must not cross (MatchWhere1 [15]): aggregation

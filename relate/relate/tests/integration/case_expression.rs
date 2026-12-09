@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, rows};
+use common::fixtures::connection;
+use common::rows::rows;
 
 #[test]
 fn simple_case_comparison_when_operand_compares_the_case_operand() {

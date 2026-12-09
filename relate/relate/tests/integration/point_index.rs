@@ -5,7 +5,9 @@
 
 use crate::common;
 
-use common::{column_ints, connection, count, list, map, params, run};
+use common::fixtures::connection;
+use common::rows::{column_ints, count, run};
+use common::values::{list, map, params};
 use relate::{Connection, Database, Value};
 use relate_test_support::uri;
 

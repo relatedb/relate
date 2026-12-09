@@ -22,10 +22,9 @@ use crate::common;
 
 use relate::{Connection, Value};
 
-use common::{
-    connection, date_value, err_text, map, params, row, row_with_params, run, run_with_params,
-    string,
-};
+use common::fixtures::connection;
+use common::rows::{err_text, row, row_with_params, run, run_with_params};
+use common::values::{date_value, map, params, string};
 
 /// Run `query` and assert it answers exactly one row of `expected` —
 /// the query-and-assert shape every accept case in this family pins.

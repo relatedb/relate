@@ -35,7 +35,7 @@
 //! module header records.
 //!
 //! The plan-cache half of the same rule lives in the planner's hit veto
-//! (`relate-planner/src/hit_veto.rs`): a cached template's placeholders
+//! (`relate-planner/src/hit_veto/mod.rs`): a cached template's placeholders
 //! and a caller's parameters are values, so
 //! [`validate_scoped_static_arguments`] runs per original compile and the
 //! veto re-derives the verdict on a hit.

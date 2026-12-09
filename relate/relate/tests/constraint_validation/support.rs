@@ -4,7 +4,8 @@
 
 use relate::{Connection, Value};
 
-use crate::common::{connection, rows, run};
+use crate::common::fixtures::connection;
+use crate::common::rows::{rows, run};
 
 pub(crate) fn node_label(label: &str, enforced: &str) -> String {
     format!("ConstraintValidationFailed: node with label {label} must also have label {enforced}")

@@ -6,7 +6,7 @@
 //! a `crate::<sibling>` path is the merged layout's own crate-root
 //! marker, and the merge guard keeps files that carry one separate. The
 //! run and the class read are the parent module's canonical ones
-//! ([`super::refused`], [`super::assert_error_class`]); this helper adds
+//! ([`super::rows::refused`], [`super::rows::assert_error_class`]); this helper adds
 //! only the sentence assertion.
 
 use std::collections::BTreeMap;
@@ -26,10 +26,10 @@ pub(crate) fn assert_compile_time_rejected(
     params: BTreeMap<String, Value>,
     sentence: &str,
 ) {
-    let error = super::refused(conn, statement, params);
+    let error = super::rows::refused(conn, statement, params);
     assert!(
         error.to_string().contains(sentence),
         "{statement}: expected the compile-time sentence `{sentence}`, got: {error}"
     );
-    super::assert_error_class(&error, "SyntaxError", statement);
+    super::rows::assert_error_class(&error, "SyntaxError", statement);
 }

@@ -12,7 +12,7 @@ mod common;
 
 use relate::Value;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn is_empty_reads_lists_maps_and_strings() {

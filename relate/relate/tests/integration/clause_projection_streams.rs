@@ -16,13 +16,13 @@ use relate::Value;
 /// The shared per-allocation cap (only a stream that never retains its
 /// input answers under it) and the large/small inputs an order of magnitude
 /// apart, whose values live in `common` beside the capped connection.
-const LARGE: i64 = common::LARGE_INPUT;
+const LARGE: i64 = common::fixtures::LARGE_INPUT;
 const SMALL: i64 = 10_000;
 
 /// The first column of `query` over a fresh capped store.
 fn first_column(query: &str) -> Vec<Value> {
-    let mut connection = common::expression_capped(common::EXPRESSION_CAP);
-    common::first_column(&common::run(&mut connection, query))
+    let mut connection = common::fixtures::expression_capped(common::fixtures::EXPRESSION_CAP);
+    common::rows::first_column(&common::rows::run(&mut connection, query))
 }
 
 /// The pass-through `RETURN` page applies on the stream: the generator is
@@ -155,8 +155,8 @@ fn the_ordered_limit_window_keeps_its_bounded_heap() {
 /// breaker into a stream.
 #[test]
 fn an_unlimited_order_by_stays_a_state_holder() {
-    let mut connection = common::expression_capped(common::EXPRESSION_CAP);
-    common::refused_expression_cap(
+    let mut connection = common::fixtures::expression_capped(common::fixtures::EXPRESSION_CAP);
+    common::rows::refused_expression_cap(
         &mut connection,
         &format!("UNWIND range(1, {LARGE}) AS i WITH i AS v ORDER BY v RETURN v LIMIT 5"),
     );

@@ -8,7 +8,7 @@ use crate::common;
 
 use relate::{Error, Value};
 
-use common::connection;
+use common::fixtures::connection;
 
 /// The discriminating pair in every spelling: cartesian 2D beside
 /// geographic 2D.
@@ -20,9 +20,9 @@ const DETAIL_PREFIX: &str = "Collections containing point values with different 
 
 /// The one refusal assertion: the statement must fail with the
 /// `TypeError` variant whose detail starts with [`DETAIL_PREFIX`] —
-/// `common::refused_literal` runs the refusal, this states the policy.
+/// `common::rows::refused_literal` runs the refusal, this states the policy.
 fn assert_point_list_refused(conn: &mut relate::Connection, statement: &str) {
-    let err = common::refused_literal(conn, statement);
+    let err = common::rows::refused_literal(conn, statement);
     let Error::TypeError(detail) = &err else {
         panic!("{statement}: expected Error::TypeError, got {err:?}");
     };

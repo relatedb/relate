@@ -12,7 +12,7 @@ use relate::Value;
 /// The node corpus: one vector index with two additional properties, three
 /// rated people and one unrated (so `IS NULL` has a distinct answer).
 fn store() -> relate::Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE VECTOR INDEX vidx FOR (p:Person) ON p.embed WITH [p.rating, p.year]")
         .unwrap();
     c.query(
@@ -27,7 +27,7 @@ fn store() -> relate::Connection {
 
 /// The relationship-index corpus for the relationship candidate arm.
 fn relationship_store() -> relate::Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE VECTOR INDEX ridx FOR ()-[r:REL]->() ON r.vec WITH [r.name]")
         .unwrap();
     c.query(
@@ -226,7 +226,7 @@ fn cip_240_relationship_index_filters() {
 /// constructor, not a `NOT NULL`-suffixed type expression.
 #[test]
 fn vector_to_string_uses_the_value_constructor() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     let r = c
         .query("RETURN toString(vector([1, 2], 2, INTEGER8)) AS s")
         .unwrap();
@@ -253,7 +253,7 @@ fn vector_to_string_uses_the_value_constructor() {
 /// probe was 2026.10.1's post-filter split; the corpus now pins the
 /// unified rule for every shape.
 fn post_filter_store() -> relate::Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE VECTOR INDEX filmVectors FOR (f:Film) ON f.embedding")
         .unwrap();
     c.query(
@@ -290,7 +290,7 @@ fn a_plain_search_shape_restricts_candidates_before_the_window() {
 /// "MATCH constraints restrict candidates before SEARCH" rows).
 #[test]
 fn a_plain_search_shape_restricts_candidates_by_the_match_label() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.query("CREATE VECTOR INDEX mediaVectors FOR (n:Alpha|Beta) ON n.embedding")
         .unwrap();
     c.query(

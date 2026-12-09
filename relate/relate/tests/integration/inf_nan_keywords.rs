@@ -9,7 +9,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 /// Neo4j probe 1: a bare reference reads the CIP-55 literal — never an
 /// "undefined variable" error.

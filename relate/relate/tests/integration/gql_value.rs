@@ -14,13 +14,14 @@
 
 use crate::common;
 
-use common::{count, err_text, int, list, rows, run, string};
+use common::rows::{count, err_text, rows, run};
+use common::values::{int, list, string};
 use relate::{PreviewFeature, Value};
 
 /// The one gated connection this suite's tests share: the typed opt-in
 /// carrying only `gql-value`.
 pub(super) fn gated() -> relate::Connection {
-    common::gated_connection(&[PreviewFeature::GqlValue])
+    common::fixtures::gated_connection(&[PreviewFeature::GqlValue])
 }
 
 /// The people fixture: four `Person` nodes with `age` and `score`, and a
@@ -57,9 +58,9 @@ fn assert_all_rejected(c: &mut relate::Connection, expected: &str, queries: &[&s
 /// A read-only gated connection — the open shape the braced-`UNION` test
 /// needs: `VALUE` must not turn a read into a write-shaped plan.
 fn read_only() -> relate::Connection {
-    common::connection_with(relate::OpenOptions {
+    common::fixtures::connection_with(relate::OpenOptions {
         mode: relate::OpenMode::ReadOnly,
-        ..common::preview_options(&[PreviewFeature::GqlValue])
+        ..common::fixtures::preview_options(&[PreviewFeature::GqlValue])
     })
 }
 
@@ -595,8 +596,10 @@ fn value_with_ddl_is_rejected() {
 /// definition before the callable definitions is a syntax error.
 #[test]
 fn local_callables_interoperate_with_value() {
-    let mut c =
-        common::gated_connection(&[PreviewFeature::GqlValue, PreviewFeature::LocalCallables]);
+    let mut c = common::fixtures::gated_connection(&[
+        PreviewFeature::GqlValue,
+        PreviewFeature::LocalCallables,
+    ]);
     assert_eq!(
         rows(
             &mut c,

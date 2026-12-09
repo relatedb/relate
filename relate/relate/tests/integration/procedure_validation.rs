@@ -12,7 +12,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 
 #[test]
 fn next_stage_yield_of_undeclared_column_fails_validation() {

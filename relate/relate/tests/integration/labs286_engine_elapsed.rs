@@ -14,14 +14,14 @@ use relate::query_result_to_wire;
 /// construction stamp).
 #[test]
 fn query_result_carries_engine_elapsed() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     for stmt in [
         "CREATE (:P {x: 1})",
         "MATCH (n:P) RETURN n.x AS x",
         "EXPLAIN MATCH (n:P) RETURN n",
         "PROFILE MATCH (n:P) RETURN n.x AS x",
     ] {
-        let r = common::run(&mut conn, stmt);
+        let r = common::rows::run(&mut conn, stmt);
         assert!(
             r.header.elapsed > Duration::ZERO && r.header.elapsed < Duration::from_secs(60),
             "elapsed must be a measured plan+run duration, got {:?} for {stmt}",
@@ -34,8 +34,8 @@ fn query_result_carries_engine_elapsed() {
 /// `stats` and `error`.
 #[test]
 fn wire_envelope_carries_elapsed_ms() {
-    let mut conn = common::connection();
-    let r = common::run(&mut conn, "RETURN 1 AS n");
+    let mut conn = common::fixtures::connection();
+    let r = common::rows::run(&mut conn, "RETURN 1 AS n");
     let env = query_result_to_wire(&r).unwrap();
     let elapsed_ms = env["elapsed_ms"]
         .as_f64()

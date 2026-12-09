@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 
 use relate::Value;
 
-use common::{connection, list, string};
+use common::fixtures::connection;
+use common::values::{list, string};
 
 // The full 3-way UNION ALL sidebar metadata query from LABS-149: every
 // branch slices its COLLECT with the same `$itemLimit` parameter, and a

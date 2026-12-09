@@ -20,7 +20,8 @@ use crate::common;
 
 use std::collections::HashSet;
 
-use common::{connection, rows};
+use common::fixtures::connection;
+use common::rows::rows;
 use relate_test_support::rng::Rng;
 use relate_test_support::temporal::{DST_OVERLAP_FIRST, DST_OVERLAP_SECOND};
 

@@ -16,7 +16,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 use relate_test_support::temporal::{EXPANDED_YEAR_DATE_REJECTIONS, EXPANDED_YEAR_DATE_VALUES};
 
 /// The shared table's date rows: every widened spelling answers the

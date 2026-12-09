@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::connection;
+use common::fixtures::connection;
 use relate::Connection;
 
 fn fixture() -> Connection {
@@ -27,10 +27,10 @@ fn fixture() -> Connection {
     conn
 }
 
-/// The query's rows as sorted canonical strings (`common::rows` keeps the
+/// The query's rows as sorted canonical strings (`common::rows::rows` keeps the
 /// query text in a failure message).
 fn rows(conn: &mut Connection, q: &str) -> Vec<String> {
-    let mut out: Vec<String> = common::rows(conn, q)
+    let mut out: Vec<String> = common::rows::rows(conn, q)
         .iter()
         .map(|row| format!("{row:?}"))
         .collect();

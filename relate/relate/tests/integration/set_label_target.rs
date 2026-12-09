@@ -12,7 +12,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, error_class_literal, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, error_class_literal, run, scalar_one};
 use relate::Value;
 
 /// The compile-time half: every statically-known non-node label target
@@ -161,7 +162,7 @@ fn row_decided_label_targets_are_the_runtime_type_error() {
     // the shared under-rejection with the property and map forms).
     let text = err_text(conn.query_with_params(
         "UNWIND $p AS t SET t:Foo",
-        common::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
+        common::values::params(&[("p", Value::List(vec![Value::Int(1)].into()))]),
     ));
     assert!(
         text.contains("type error: Expected to find a node but found Long(1) instead"),

@@ -10,7 +10,9 @@
 
 use crate::common;
 
-use common::{connection, err_text, first_column, map, params, string};
+use common::fixtures::connection;
+use common::rows::{err_text, first_column};
+use common::values::{map, params, string};
 use relate::Value;
 
 fn edge_store() -> relate::Connection {

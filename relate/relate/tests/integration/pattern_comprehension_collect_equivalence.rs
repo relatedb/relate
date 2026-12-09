@@ -7,13 +7,14 @@
 
 use crate::common;
 
-use common::{connection, list};
+use common::fixtures::connection;
+use common::values::list;
 
 /// The shared store: a star of three `R` relationships from one `N` node,
 /// each carrying a distinct `v`, so every projection below is observable.
 fn star() -> relate::Connection {
     let mut c = connection();
-    common::run(
+    common::rows::run(
         &mut c,
         "CREATE (n:N {id: 1}) \
          CREATE (n)-[:R {v: 1}]->(:M {v: 1}), \
@@ -31,8 +32,8 @@ fn assert_same_rows(
     comp: &str,
     collect: &str,
 ) -> Vec<Vec<relate::Value>> {
-    let a = common::rows(c, comp);
-    let b = common::rows(c, collect);
+    let a = common::rows::rows(c, comp);
+    let b = common::rows::rows(c, collect);
     assert_eq!(
         a, b,
         "the comprehension and its collect subquery agree\n{comp}\n{collect}"
@@ -97,7 +98,7 @@ fn an_aggregating_consumer_matches_its_collect_subquery() {
 #[test]
 fn a_grouping_key_import_matches_its_collect_subquery() {
     let mut c = star();
-    common::run(&mut c, "CREATE (:N {id: 2})");
+    common::rows::run(&mut c, "CREATE (:N {id: 2})");
     for (comp, collect) in [
         (
             "MATCH (n:N) RETURN n.id AS id, size([(n)-[:R]->(m) | m.v]) AS c ORDER BY id",

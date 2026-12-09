@@ -59,10 +59,10 @@ pub(crate) fn lower_statement_with_options_and_policy(
 }
 
 /// One front-validation rejection as the engine's typed [`Error`]: the
-/// class the validator's [`ErrorKind`](relate_error::ErrorKind) carries is
-/// preserved for the type/argument classes (so a statically-known type
-/// mismatch surfaces as `TypeError`, matching its runtime twin), while every
-/// other kind keeps the historical `Syntax` rendering.
+/// concatenation operand mismatch alone keeps the validator's
+/// [`ErrorKind`](relate_error::ErrorKind) class (a `TypeError`, matching
+/// its runtime twin); every other kind, a statically-known type mismatch
+/// included, keeps the historical `Syntax` rendering.
 fn front_validation_error(error: relate_error::EngineError) -> Error {
     let text = error.to_string();
     // The concatenation operand mismatch is the one front check whose class

@@ -14,7 +14,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, run, string};
+use common::fixtures::connection;
+use common::rows::run;
+use common::values::string;
 
 /// A small hand-built recommendations graph: four movies, five genres,
 /// actors and directors. `Wizard of Oz, The` and `Interstellar` share the

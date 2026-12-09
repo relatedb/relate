@@ -11,8 +11,9 @@
 
 use crate::common;
 
+use common::fixtures::connection;
+use common::plan::wire_arg;
 use common::plan::{plan, rung, served};
-use common::{connection, wire_arg};
 use relate_model::wire::plan_keys;
 
 /// A six-node bidirectional ring: an unbounded quantifier's trail
@@ -119,7 +120,7 @@ fn profile_names_the_shortest_route_rung_and_not_for_a_decline() {
 /// MATCH operator, wherever it sits in the tree.
 fn pattern_engine(node: &relate::PlanNode) -> Option<relate::Value> {
     common::plan::find_map_node(node, |node| {
-        common::wire_arg(node, plan_keys::PATTERN_ENGINE)
+        common::plan::wire_arg(node, plan_keys::PATTERN_ENGINE)
     })
 }
 

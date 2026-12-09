@@ -6,7 +6,9 @@
 
 use crate::common;
 
-use common::{connection, has_notification, only_notification, params};
+use common::fixtures::connection;
+use common::rows::{has_notification, only_notification};
+use common::values::params;
 use relate::Value;
 use relate_model::wire::NotificationKind;
 

@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::{run, scalar_one};
+use common::rows::{run, scalar_one};
 use relate::Value;
 
 const CLASS: &str = "ConstraintVerificationFailed";
@@ -17,8 +17,8 @@ const CLASS: &str = "ConstraintVerificationFailed";
 /// compared against the text the engine itself produced. The store is left
 /// unchanged by the refused statement.
 fn baseline_refusal(conn: &mut relate::Connection) -> String {
-    let error = common::refused_literal(conn, "MATCH (a:A) DELETE a");
-    common::assert_error_class(&error, CLASS, "MATCH (a:A) DELETE a");
+    let error = common::rows::refused_literal(conn, "MATCH (a:A) DELETE a");
+    common::rows::assert_error_class(&error, CLASS, "MATCH (a:A) DELETE a");
     let text = error.to_string();
     assert!(
         text.contains("DeleteConnectedNode"),
@@ -43,13 +43,13 @@ fn either_delete_order_deletes_the_node_and_its_relationship() {
         ("node first", "DELETE a DELETE r"),
         ("relationship first", "DELETE r DELETE a"),
     ] {
-        let mut conn = common::connection();
+        let mut conn = common::fixtures::connection();
         let result = run(
             &mut conn,
             &format!("CREATE (a:S)-[:R]->(b:S) WITH a, b MATCH (a)-[r]->(b) {tail} RETURN 1 AS x"),
         );
         assert_eq!(
-            common::first_column(&result),
+            common::rows::first_column(&result),
             vec![Value::Int(1)],
             "{order}"
         );
@@ -65,20 +65,20 @@ fn either_delete_order_deletes_the_node_and_its_relationship() {
 
 #[test]
 fn a_node_still_related_at_the_end_fails_and_writes_nothing() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     run(&mut conn, "CREATE (a:A)-[:R1]->(b:B), (b)-[:R2]->(a)");
     let refusal = baseline_refusal(&mut conn);
     assert_eq!(counts(&mut conn), (Value::Int(2), Value::Int(2)));
     // A later clause deleting only one of the node's relationships leaves
     // it related at the end: the same refusal, nothing written.
     let query = "MATCH (a:A)-[r:R1]->() DELETE a DELETE r";
-    common::assert_ce_rejection(&mut conn, query, &refusal, CLASS);
+    common::rows::assert_ce_rejection(&mut conn, query, &refusal, CLASS);
     assert_eq!(counts(&mut conn), (Value::Int(2), Value::Int(2)), "{query}");
 }
 
 #[test]
 fn detach_delete_never_refuses() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     run(&mut conn, "CREATE (a:A)-[:R1]->(b:B), (b)-[:R2]->(a)");
     let result = run(&mut conn, "MATCH (a:A) DETACH DELETE a");
     assert_eq!(result.stats.nodes_deleted, 1);
@@ -91,7 +91,7 @@ fn detach_delete_never_refuses() {
 /// commits.
 #[test]
 fn explicit_transaction_statements_close_the_check_per_statement() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     run(&mut conn, "CREATE (:A)-[:R]->(:B)");
     conn.begin().unwrap();
     run(

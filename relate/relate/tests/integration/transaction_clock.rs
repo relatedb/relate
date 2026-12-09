@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use relate::Value;
 
-use common::{connection, scalar_one};
+use common::fixtures::connection;
+use common::rows::scalar_one;
 
 const NAP: Duration = Duration::from_millis(20);
 

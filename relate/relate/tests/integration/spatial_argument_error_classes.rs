@@ -7,7 +7,9 @@
 
 use crate::common;
 
-use common::{connection, error_class, error_class_literal, map, params};
+use common::fixtures::connection;
+use common::rows::{error_class, error_class_literal};
+use common::values::{map, params};
 use relate::Value;
 
 /// The in-map value-domain sites, one row per site: each row carries a
@@ -155,7 +157,7 @@ fn point_rejections_carry_their_own_wire_facts() {
             "42000",
         ),
     ] {
-        let info = relate::error_info(&common::refused_literal(&mut conn, statement));
+        let info = relate::error_info(&common::rows::refused_literal(&mut conn, statement));
         assert_eq!(
             info.neo4j_code, "Neo.ClientError.Statement.ArgumentError",
             "{statement}"
@@ -169,7 +171,7 @@ fn point_rejections_carry_their_own_wire_facts() {
 #[test]
 fn point_non_finite_coordinate_carries_its_gql_status() {
     let mut conn = connection();
-    let error = common::refused(
+    let error = common::rows::refused(
         &mut conn,
         "RETURN point({x: 2.3, y: $v}) AS p",
         params(&[("v", Value::Float(f64::NAN))]),

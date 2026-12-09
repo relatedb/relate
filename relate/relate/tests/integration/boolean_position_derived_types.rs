@@ -10,13 +10,34 @@
 
 use crate::common;
 
-use common::{connection, error_class_literal, refused_literal, rows};
+use common::fixtures::connection;
+use common::rows::{assert_syntax_error, error_class_literal, refused_literal, rows};
 
 /// The pinned sentence, hand-spelled once (a pin never composes its
 /// expectation from the production helper it pins).
 fn pinned(kind: &str) -> String {
     format!("Type mismatch: expected Boolean but was {kind}")
 }
+
+/// The `*`/`/` operand-signature sentence prefix, hand-spelled once
+/// the same way.
+const THREE: &str = "Type mismatch: expected Float, Integer or Duration but was";
+
+/// The property-domain candidates enumeration, hand-spelled once (a pin
+/// never composes its expectation from the production helper it pins):
+/// the reference's `was` spelling for a `collect()` over a property
+/// read (live 2026.10.2, probed 2026-12-07).
+const PROPERTY_DOMAIN_CANDIDATES: &str = "List<Boolean>, List<Float>, List<Integer>, \
+                                          List<Number>, List<Point>, List<String>, \
+                                          List<Duration>, List<Date>, List<Time>, \
+                                          List<LocalTime>, List<LocalDateTime>, \
+                                          List<DateTime>, List<Vector>, \
+                                          List<List<Boolean>>, List<List<Float>>, \
+                                          List<List<Integer>>, List<List<Number>>, \
+                                          List<List<Point>>, List<List<String>>, \
+                                          List<List<Duration>>, List<List<Date>>, \
+                                          List<List<Time>>, List<List<LocalTime>>, \
+                                          List<List<LocalDateTime>> or List<List<DateTime>>";
 
 /// The repro shapes, over a graph holding one unnamed `:Person` and no
 /// `:Movie`: every predicate rejects at compile time, naming its derived
@@ -342,13 +363,15 @@ fn arithmetic_operands_are_typed_outside_boolean_positions() {
 /// A list element and a projection item's aggregate are typed operands
 /// (ADR-0789, live 2026.10.1): a subscript over a uniformly typed list
 /// reads its element whatever the index, `collect` names its argument's
-/// kind. A plan-cache neighbour with a numeric element keeps answering
-/// on either side of the rejection; a mixed list and a caller's list
-/// parameter keep their per-row answers.
+/// kind. A `collect` over a property read lists the property domain's
+/// twenty-five candidates (ADR-0803, live 2026.10.2), direct and
+/// alias-carried, while an unknown base, a parameter and expressions
+/// over properties keep `List<T>`. A plan-cache neighbour with a
+/// numeric element keeps answering on either side of the rejection; a
+/// mixed list and a caller's list parameter keep their per-row answers.
 #[test]
 fn list_elements_and_projection_aggregates_are_typed_operands() {
     let mut conn = connection();
-    let three = "Type mismatch: expected Float, Integer or Duration but was";
     assert_eq!(
         rows(&mut conn, "RETURN [1][0] * 2 AS r"),
         [[relate::Value::Int(2)]]
@@ -360,13 +383,34 @@ fn list_elements_and_projection_aggregates_are_typed_operands() {
         ("RETURN ['a'][0..1] * 2 AS r", "List<String>"),
         ("RETURN collect(1) * 2 AS r", "List<Integer>"),
         ("UNWIND [] AS x RETURN collect(x.p) * 2 AS r", "List<T>"),
+        // The candidates listing, direct and alias-carried (probed
+        // 2026-12-07); an unknown base, a parameter and expressions
+        // over properties keep `List<T>`.
+        (
+            "MATCH (n) RETURN collect(n.x) * 2 AS r",
+            PROPERTY_DOMAIN_CANDIDATES,
+        ),
+        (
+            "MATCH (n) WITH n.x AS v RETURN collect(v) * 2 AS r",
+            PROPERTY_DOMAIN_CANDIDATES,
+        ),
+        (
+            "MATCH (n) WITH collect(n.x) AS c RETURN c * 2 AS r",
+            PROPERTY_DOMAIN_CANDIDATES,
+        ),
+        ("RETURN collect($p) * 2 AS r", "List<T>"),
+        ("MATCH (n) RETURN collect(n.x + 'a') * 2 AS r", "List<T>"),
+        (
+            "MATCH (n) RETURN collect(coalesce(n.x, 'a')) * 2 AS r",
+            "List<T>",
+        ),
     ] {
         let err = refused_literal(&mut conn, statement);
         assert!(
-            err.to_string().contains(&format!("{three} {was}")),
+            err.to_string().contains(&format!("{THREE} {was}")),
             "`{statement}`: {err}"
         );
-        assert_eq!(error_class_literal(&mut conn, statement), "SyntaxError");
+        assert_syntax_error(&err);
     }
     assert_eq!(
         rows(&mut conn, "RETURN [1][0] * 2 AS r"),
@@ -380,6 +424,17 @@ fn list_elements_and_projection_aggregates_are_typed_operands() {
         rows(&mut conn, "RETURN collect(1)[0] * 2 AS r"),
         [[relate::Value::Int(2)]]
     );
+    // The candidates listing's element is the runtime's, and `+`
+    // concatenates the listing as any list (live 2026.10.2: both answer
+    // on the empty store).
+    assert_eq!(
+        rows(&mut conn, "MATCH (n) RETURN collect(n.x)[0] * 2 AS r"),
+        [[relate::Value::Null]]
+    );
+    assert_eq!(
+        rows(&mut conn, "MATCH (n) RETURN collect(n.x) + [1] AS r"),
+        [[relate::Value::List(vec![relate::Value::Int(1)].into())]]
+    );
     let err = conn
         .query_with_params(
             "RETURN $l[0] * 2 AS r",
@@ -392,4 +447,102 @@ fn list_elements_and_projection_aggregates_are_typed_operands() {
         .unwrap_err()
         .to_string();
     assert!(!err.contains("Type mismatch"), "{err}");
+}
+
+/// A map-literal key read (both spellings, inline and alias-carried), a
+/// comprehension's element, `tail`'s element-decorated return and
+/// `keys`' declared `List<String>` are typed operands (live 2026.10.2,
+/// probed 2026-12-07): arithmetic over them is the compile-time
+/// mismatch naming the read's kind, under the SyntaxError class,
+/// whatever the row count.
+#[test]
+fn map_key_comprehension_and_tail_reads_reject_the_arithmetic_table() {
+    let mut conn = connection();
+    for (statement, was) in [
+        ("RETURN {k: 'a'}['k'] * 2 AS r", "String"),
+        ("RETURN {k: 'a'}.k * 2 AS r", "String"),
+        ("WITH {k: 'a'} AS m RETURN m['k'] * 2 AS r", "String"),
+        ("WITH {k: 'a'} AS m RETURN m.k * 2 AS r", "String"),
+        ("RETURN [x IN ['a'] | x][0] * 2 AS r", "String"),
+        ("RETURN [x IN [1] | x * 2][0] * 's' AS r", "String"),
+        ("RETURN [x IN ['a'] | x][0..1] * 2 AS r", "List<String>"),
+        ("RETURN tail(['a', 'b'])[0] * 2 AS r", "String"),
+        ("RETURN keys({a: 1})[0] * 2 AS r", "String"),
+        ("WITH {a: 1} AS m RETURN keys(m)[0] * 2 AS r", "String"),
+    ] {
+        let err = refused_literal(&mut conn, statement);
+        assert!(
+            err.to_string().contains(&format!("{THREE} {was}")),
+            "`{statement}`: {err}"
+        );
+        assert_syntax_error(&err);
+    }
+}
+
+/// The typed read in a boolean position names its kind, and the whole
+/// map literal keeps the Map kind's own sentence (live 2026.10.2:
+/// `Type mismatch: expected Boolean but was Map`, unchanged by the
+/// per-entry typing).
+#[test]
+fn a_typed_map_key_read_in_a_boolean_position_names_its_kind() {
+    let mut conn = connection();
+    for (statement, was) in [
+        ("RETURN {k: 'a'}['k'] OR true AS r", "String"),
+        ("RETURN {k: 'a'} OR true AS r", "Map"),
+    ] {
+        let err = refused_literal(&mut conn, statement);
+        assert!(err.to_string().ends_with(&pinned(was)), "{err}");
+        assert_syntax_error(&err);
+    }
+}
+
+/// Valid arithmetic over a typed read answers, and the read composes
+/// with the list fold (live 2026.10.2: both answer 2); a heterogeneous
+/// list's element stays the runtime's.
+#[test]
+fn valid_arithmetic_over_typed_map_reads_answers() {
+    let mut conn = connection();
+    assert_eq!(
+        rows(&mut conn, "RETURN {k: 1}['k'] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(&mut conn, "RETURN {k: [1]}['k'][0] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(&mut conn, "RETURN [1, 'a'][0] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+}
+
+/// The reference's per-row survivors keep their runtime answers (live
+/// 2026.10.2): a variable-key map subscript and a property-iterated
+/// comprehension answer their runtime TypeError, an absent key its
+/// null, and `tail` of a property list its row answer.
+#[test]
+fn typed_read_survivors_keep_their_row_answers() {
+    let mut conn = connection();
+    common::rows::run(&mut conn, "CREATE (:P {l: ['a']}), (:Q {l: [1, 2]})");
+    for statement in [
+        "WITH {k: 'a'} AS m, 'k' AS key RETURN m[key] * 2 AS r",
+        "MATCH (n:P {l: ['a']}) RETURN [x IN n.l | x][0] * 2 AS r",
+    ] {
+        assert_eq!(
+            error_class_literal(&mut conn, statement),
+            "TypeError",
+            "`{statement}`"
+        );
+    }
+    assert_eq!(
+        rows(&mut conn, "RETURN {k: 'a'}['absent'] * 2 AS r"),
+        [[relate::Value::Null]]
+    );
+    assert_eq!(
+        rows(
+            &mut conn,
+            "MATCH (n:Q {l: [1, 2]}) RETURN tail(n.l)[0] * 2 AS r"
+        ),
+        [[relate::Value::Int(4)]]
+    );
 }

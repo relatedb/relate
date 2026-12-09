@@ -8,7 +8,8 @@ use crate::common;
 
 use relate::{Error, Value};
 
-use common::{connection, params};
+use common::fixtures::connection;
+use common::values::params;
 
 fn bytes(b: &[u8]) -> Value {
     Value::Bytes(b.into())

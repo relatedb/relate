@@ -16,7 +16,7 @@ pub fn assert_system_ontologies_hidden(db: &Database) {
 
     // The listing: the two CE rows, in every form.
     let result = conn.query("SHOW DATABASES YIELD name RETURN name").unwrap();
-    let mut names = super::first_column_strings(&result);
+    let mut names = super::rows::first_column_strings(&result);
     names.sort();
     assert_eq!(names, ["neo4j", "system"], "the listing");
     assert_eq!(conn.query("SHOW DATABASES").unwrap().rows.len(), 2);
@@ -54,7 +54,7 @@ pub fn assert_system_ontologies_hidden(db: &Database) {
     }
 
     // The retired element-id segment names no database.
-    let err = super::err_text(
+    let err = super::rows::err_text(
         conn.query("USE graph.byElementId('4:rl-onto:n1') MATCH (n) RETURN count(n) AS c"),
     );
     assert!(
@@ -63,7 +63,8 @@ pub fn assert_system_ontologies_hidden(db: &Database) {
         )),
         "{err}"
     );
-    let err = super::err_text(conn.query("RETURN db.nameFromElementId('4:rl-onto:n1') AS name"));
+    let err =
+        super::rows::err_text(conn.query("RETURN db.nameFromElementId('4:rl-onto:n1') AS name"));
     assert!(
         err.contains(
             "EntityNotFound: Database corresponding to element id not found: 4:rl-onto:n1"
@@ -74,17 +75,17 @@ pub fn assert_system_ontologies_hidden(db: &Database) {
     // Sessions: by name (any case), typed, and `set_namespace`, which
     // leaves the session where it was.
     for name in ["system_ontologies", "System_Ontologies"] {
-        let err = super::err_text(db.connect_namespace(name));
+        let err = super::rows::err_text(db.connect_namespace(name));
         assert!(err.ends_with(&format!("Graph not found: {name}")), "{err}");
     }
-    let err = super::err_text(db.connect_typed(Namespace::SystemOntologies));
+    let err = super::rows::err_text(db.connect_typed(Namespace::SystemOntologies));
     assert!(err.ends_with("Graph not found: system_ontologies"), "{err}");
-    let err = super::err_text(conn.set_namespace("system_ontologies"));
+    let err = super::rows::err_text(conn.set_namespace("system_ontologies"));
     assert!(err.ends_with("Graph not found: system_ontologies"), "{err}");
     assert_eq!(conn.namespace(), Namespace::Neo4j);
 
     // `ALTER DATABASE`: an unknown target.
-    let err = super::err_text(
+    let err = super::rows::err_text(
         conn.query("ALTER DATABASE system_ontologies SET DEFAULT LANGUAGE CYPHER 25"),
     );
     assert!(

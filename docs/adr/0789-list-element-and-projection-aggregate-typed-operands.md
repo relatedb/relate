@@ -125,3 +125,16 @@ compile-time `Type mismatch: expected Float or Integer but was String`
 rather than a per-row failure. The row's type comes from the clause shape
 alone, never from a value, so the plan-cache consequence above does not
 apply. Any other map read by key stays per row.
+
+[ADR-0803](./0803-map-key-comprehension-tail-collect-typed-operands.md)
+narrows the residuals above again: a constant-key read of a map literal —
+the subscript and the property spelling, an alias included — is typed at
+plan time through the literal's per-entry kinds, a list comprehension's
+bound name and `tail`'s return carry the iterated list's uniform element,
+`keys` returns a declared `List<String>`, and a `collect` whose argument
+is a property read lists the property domain's twenty-five candidates
+where this ADR named `List<T>`; every other residual stands. The hit-veto
+class of decision 4 folds its base resolution through comprehensions,
+`tail` calls and map-literal key reads, so those value-decided elements
+never serve a cached hit either — no new class, because a map literal
+never extracts as one template placeholder.

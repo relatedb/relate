@@ -10,7 +10,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{assert_error_class, connection, error_class_literal, refused_literal, row, rows};
+use common::fixtures::connection;
+use common::rows::{assert_error_class, error_class_literal, refused_literal, row, rows};
 
 #[test]
 fn a_list_valued_property_coerces_to_a_predicate() {

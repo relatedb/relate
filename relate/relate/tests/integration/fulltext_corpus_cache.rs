@@ -129,7 +129,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         let warm = c
             .query_with_params(
                 &search_stmt,
-                common::params(&[("q", Value::String("uniquetoken".into()))]),
+                common::values::params(&[("q", Value::String("uniquetoken".into()))]),
             )
             .unwrap();
         assert_eq!(warm.rows.len(), 1);
@@ -141,7 +141,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         let absent_search = c
             .query_with_params(
                 &search_stmt,
-                common::params(&[("q", Value::String("zzqxv_absent".into()))]),
+                common::values::params(&[("q", Value::String("zzqxv_absent".into()))]),
             )
             .unwrap();
         assert_eq!(absent_search.rows.len(), 0);
@@ -154,7 +154,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         let rare_search = c
             .query_with_params(
                 &search_stmt,
-                common::params(&[("q", Value::String("uniquetoken".into()))]),
+                common::values::params(&[("q", Value::String("uniquetoken".into()))]),
             )
             .unwrap();
         assert_eq!(rare_search.rows.len(), 1);
@@ -198,7 +198,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         let absent_proc = c
             .query_with_params(
                 &proc_stmt,
-                common::params(&[("q", Value::String("zzqxv_absent".into()))]),
+                common::values::params(&[("q", Value::String("zzqxv_absent".into()))]),
             )
             .unwrap();
         assert_eq!(absent_proc.rows.len(), 0);
@@ -209,7 +209,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         let rare_proc = c
             .query_with_params(
                 &proc_stmt,
-                common::params(&[("q", Value::String("uniquetoken".into()))]),
+                common::values::params(&[("q", Value::String("uniquetoken".into()))]),
             )
             .unwrap();
         assert_eq!(rare_proc.rows.len(), 1);
@@ -276,9 +276,9 @@ fn node_mutations_invalidate_selectively_and_match_oracle() {
         "CALL db.index.fulltext.queryNodes('ft_node', $q) YIELD node, score RETURN node.id AS id, score";
     let multi_q =
         "CALL db.index.fulltext.queryNodes('ft_multi', $q) YIELD node, score RETURN node.id AS id, score";
-    let p_rust = common::params(&[("q", Value::String("rust".into()))]);
-    let p_search = common::params(&[("q", Value::String("search".into()))]);
-    let p_multi = common::params(&[("q", Value::String("multi".into()))]);
+    let p_rust = common::values::params(&[("q", Value::String("rust".into()))]);
+    let p_search = common::values::params(&[("q", Value::String("search".into()))]);
+    let p_multi = common::values::params(&[("q", Value::String("multi".into()))]);
 
     let check_agree = |c: &mut Connection, stmt: &str, p: &BTreeMap<String, Value>, msg: &str| {
         let got = answer(c, stmt, p);
@@ -430,7 +430,7 @@ fn relationship_mutations_invalidate_selectively_and_match_oracle() {
 
     let proc_q = "CALL db.index.fulltext.queryRelationships('ft_rel', $q) \
                   YIELD relationship, score RETURN relationship.id AS id, score";
-    let p_rust = common::params(&[("q", Value::String("rust".into()))]);
+    let p_rust = common::values::params(&[("q", Value::String("rust".into()))]);
 
     let check_agree = |c: &mut Connection, msg: &str| {
         assert_eq!(

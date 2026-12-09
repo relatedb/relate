@@ -10,7 +10,9 @@
 
 use crate::common;
 
-use common::{connection, first_column, int, ints, run};
+use common::fixtures::connection;
+use common::rows::{first_column, run};
+use common::values::{int, ints};
 
 /// The store the live-verified shadowing case runs on.
 fn shadow_store() -> relate::Connection {
@@ -28,7 +30,7 @@ fn shadow_store() -> relate::Connection {
 #[test]
 fn a_path_variable_shadows_an_outer_name_of_the_same_spelling() {
     let mut c = shadow_store();
-    let row = common::row(
+    let row = common::rows::row(
         &mut c,
         "MATCH p = (n:X)-->(b) \
          RETURN n.n AS n, [x IN nodes(p) | size([p=(x)-->(:Y) | p])] AS list",

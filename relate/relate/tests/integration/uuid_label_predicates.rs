@@ -11,7 +11,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, strings};
+use common::fixtures::connection;
+use common::values::strings;
 
 /// A UUID is a storable property type, so `IS :: ANY PROPERTY VALUE` holds
 /// for it alone and as a list element.

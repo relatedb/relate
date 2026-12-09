@@ -18,8 +18,9 @@ use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 use crate::ast::tree::unparen;
 
 use super::aggregation::AggregateOperands;
-use super::static_literal::{is_arithmetic_op, non_numeric_leaf_class, static_list_element_kinds};
-use super::static_result::{arithmetic_node_mismatch, TypeEnv};
+use super::static_literal::{non_numeric_leaf_class, static_list_element_kinds, ArithmeticOp};
+use super::static_result::operand::arithmetic_node_mismatch;
+use super::static_result::TypeEnv;
 
 /// One expression node's arithmetic operand rule, wherever the node sits
 /// ([`arithmetic_node_mismatch`]): a decided operand no valid pair admits
@@ -51,13 +52,13 @@ pub(super) fn reject_arithmetic_node(
 }
 
 /// The arithmetic operators that raise a type error for *every* non-numeric,
-/// non-null operand. `+` is deliberately excluded from the
-/// arithmetic-operator set ([`is_arithmetic_op`]): it is also string concatenation (`'a' + 1` →
+/// non-null operand. `+` is deliberately excluded
+/// ([`ArithmeticOp::is_concatenating`]): it is also string concatenation (`'a' + 1` →
 /// `'a1'`) and list append (`[1] + 2`), both valid for STRING/LIST operands,
 /// so `+` is never a *guaranteed* compile-time type error and is left for the
 /// runtime evaluator.
 fn is_failing_arithmetic_op(op: &str) -> bool {
-    op != "+" && is_arithmetic_op(op)
+    ArithmeticOp::of(op).is_some_and(|op| !op.is_concatenating())
 }
 
 /// True if `list`, ignoring wrapping parentheses, is a non-empty list *literal*
@@ -136,7 +137,8 @@ pub(super) fn expr_is_bare_var(e: &Expr, var: &SmallName) -> bool {
 /// is a different binding. Both static rules that search a body for the
 /// shape use this finder; they differ only in the operator policy they
 /// pass: the quantifier rule excludes `+` ([`is_failing_arithmetic_op`]),
-/// the `reduce`/temporal rule includes it ([`is_arithmetic_op`]).
+/// the `reduce`/temporal rule includes it
+/// ([`super::static_literal::is_arithmetic_op`]).
 pub(super) fn applies_arithmetic_to_var(expr: &Expr, var: &str, is_op: fn(&str) -> bool) -> bool {
     /// Records the `var <op> …` shape wherever the binder stack open at
     /// that point does not shadow `var`.

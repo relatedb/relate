@@ -6,7 +6,9 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, err_text, int, params, string, strings};
+use common::fixtures::connection;
+use common::rows::err_text;
+use common::values::{int, params, string, strings};
 
 #[test]
 fn pattern_comprehension_inline_node_predicate_filters() {

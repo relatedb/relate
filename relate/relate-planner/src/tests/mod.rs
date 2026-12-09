@@ -3,6 +3,7 @@
 
 mod function_args;
 mod gql_value;
+mod hit_veto_fold;
 mod next_stage_aggregation;
 mod semantic_error_corpus;
 mod set_label_target;

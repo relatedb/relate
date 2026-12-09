@@ -8,7 +8,8 @@ use relate::{Database, Namespace, Value};
 use crate::common;
 
 use common::ce_errors::{element_id_no_namespace_suffix, SYSTEM_CLAUSES_SUFFIX};
-use common::{connection, err_text};
+use common::fixtures::connection;
+use common::rows::err_text;
 
 /// CE 42NA5 text (ADR-0116 §3); CE names the attempted graph on a second
 /// line (testdata/ce-errors/neo4j-ce.json `multi_graph_*`).

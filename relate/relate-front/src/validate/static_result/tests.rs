@@ -1,6 +1,8 @@
 //! The derived-type model's pins: every sentence the reference engine reports for
 //! a boolean position's operand (probed live 2026.10.2), and the shapes the
 //! model declines — the runtime's and other rules' to answer.
+use relate_error::ErrorKind;
+
 use super::super::static_types::{parse_and_check_static_ops, static_rejection};
 use super::*;
 use crate::ast::tree::tests::return_expr_of;
@@ -78,6 +80,11 @@ fn derived_types_name_the_reference_types() {
         ("last([1.0])", "Float"),
         ("head([true])", "Boolean"),
         ("head(labels(n))", "String"),
+        // A single-member union — an arithmetic result over one decided
+        // pair — is its member's kind (live 2026.10.2: `collect(1 * 2)`
+        // is a `List<Integer>`).
+        ("[1 * 2][0]", "Integer"),
+        ("head([1 * 2])", "Integer"),
         ("coalesce(1, 2)", "Integer"),
         ("coalesce(date(), 2)", "Integer or Date"),
         ("coalesce('a', 1)", "Integer or String"),
@@ -91,6 +98,32 @@ fn derived_types_name_the_reference_types() {
         ("[[1]][0][0]", "Integer"),
         ("[1][0..1]", "List"),
         ("head([[1]])[0]", "Integer"),
+        // A map literal's constant-key read, both spellings (live
+        // 2026.10.2, probed 2026-12-07): the entry's own derived type,
+        // composing with the list fold and with nested literals.
+        ("{k: 1}['k']", "Integer"),
+        ("{k: 'a'}['k']", "String"),
+        ("{k: 'a'}.k", "String"),
+        ("{k: [1]}['k'][0]", "Integer"),
+        ("{k: {j: 'a'}}['k']['j']", "String"),
+        ("{k: size('a')}['k']", "Integer"),
+        ("{k: 1, k: 'a'}['k']", "String"),
+        ("{k: null}['k']", "Null"),
+        // A comprehension's element, both forms (live 2026.10.2): the
+        // filter-only form's elements are the iterated elements, the
+        // projection form's are the projection's own type.
+        ("[x IN ['a'] | x][0]", "String"),
+        ("[x IN [1, 2] WHERE x > 1][0]", "Integer"),
+        ("[x IN [1] | x * 2][0]", "Integer"),
+        ("[x IN [1] | 'a'][0]", "String"),
+        ("[x IN ['a'] | x][0..1]", "List"),
+        // `tail`'s element-decorated return and `keys`' declared one
+        // (live 2026.10.2): the latter value-independent — an unknown
+        // map argument types the same.
+        ("tail(['a', 'b'])[0]", "String"),
+        ("tail([1, 2])[0..1]", "List"),
+        ("keys({a: 1})[0]", "String"),
+        ("keys(m)[0]", "String"),
     ] {
         assert_eq!(name_of(expr).as_deref(), Some(expected), "`{expr}`");
     }
@@ -134,12 +167,30 @@ fn undecided_shapes_decline() {
         "head([1], [2])",
         "coalesce(1, n.x)",
         "coalesce([1], 2)",
+        // A map-literal constant-key read's declines (live 2026.10.2,
+        // probed 2026-12-07): an absent key, a non-literal index, and a
+        // value expression whose type the model does not decide.
+        "{k: 1}['absent']",
+        "{k: 1}[i]",
+        "{k: n.x}['k']",
+        "{k: 1}[$key]",
+        // A comprehension's declines: a domain without a decided
+        // element, a projection whose type is not one kind.
+        "[x IN n.list | x][0]",
+        "[x IN [1, 'a'] | x][0]",
+        "[x IN [1] | n.y][0]",
+        "[x IN [1] | coalesce(x, date())][0]",
+        "[x IN $l | x][0]",
+        // `tail`'s declines: an argument that is not a list, or whose
+        // element is undecided.
+        "tail(n.x)[0]",
+        "tail([1, 'a'])[0]",
+        "tail([])[0]",
         // A subscript over a heterogeneous, element-undecided or map
         // base declines.
         "[1, 'a'][0]",
         "n.x[0]",
         "$p[0]",
-        "{k: 1}['k']",
         "[n.x][0]",
     ] {
         assert_eq!(name_of(expr), None, "`{expr}`");
@@ -361,4 +412,86 @@ fn boolean_types_are_admitted() {
         let ty = derived_type(&return_expr_of(&format!("RETURN {expr} AS v"))).expect("decided");
         assert!(ty.may_be_boolean(), "`{expr}`");
     }
+}
+
+/// A property read on an entity base derives the property domain, and
+/// `collect()` over it — the direct read, a relationship base, an alias
+/// carrying it — the twenty-five-candidate listing verbatim (ADR-0803,
+/// live 2026.10.2); null, a caller parameter, an unknown or non-entity
+/// base, and expressions built from property reads keep the element-less
+/// list, the reference's own expression inference being the recorded
+/// residual.
+#[test]
+fn collect_over_a_property_read_lists_the_domain_candidates() {
+    let env = |name: &SmallName| {
+        name.with_str(|name| match name {
+            "n" => Some(DerivedType::Kind(StaticArgKind::Node)),
+            "r" => Some(DerivedType::Kind(StaticArgKind::Relationship)),
+            "v" => Some(DerivedType::PropertyDomain),
+            _ => None,
+        })
+    };
+    let read = |expr: &str| derived_type_in(&return_expr_of(&format!("RETURN {expr} AS v")), &env);
+    // The property-domain candidates enumeration, hand-spelled (a pin
+    // never composes its expectation from the production helper it
+    // pins): the reference's `was` spelling for a `collect()` over a
+    // property read.
+    let candidates = "List<Boolean>, List<Float>, List<Integer>, List<Number>, \
+                      List<Point>, List<String>, List<Duration>, List<Date>, \
+                      List<Time>, List<LocalTime>, List<LocalDateTime>, \
+                      List<DateTime>, List<Vector>, List<List<Boolean>>, \
+                      List<List<Float>>, List<List<Integer>>, List<List<Number>>, \
+                      List<List<Point>>, List<List<String>>, List<List<Duration>>, \
+                      List<List<Date>>, List<List<Time>>, List<List<LocalTime>>, \
+                      List<List<LocalDateTime>> or List<List<DateTime>>";
+    for expr in ["collect(n.x)", "collect(r.x)", "collect(v)"] {
+        assert_eq!(
+            read(expr).map(|ty| ty.camel_name()),
+            Some(candidates.to_string()),
+            "`{expr}`"
+        );
+    }
+    // The read itself: the reference's own name for the domain, admitted
+    // in a boolean position; its collect is a list.
+    assert_eq!(
+        read("n.x").map(|ty| ty.camel_name()),
+        Some("Any".to_string())
+    );
+    assert!(read("n.x").expect("decided").may_be_boolean());
+    assert!(!read("collect(n.x)").expect("decided").may_be_boolean());
+    // The keepers keep the element-less list.
+    for expr in [
+        "collect(null)",
+        "collect($p)",
+        "collect(x.p)",
+        "collect(n.x + 'a')",
+        "collect(coalesce(n.x, 'a'))",
+    ] {
+        assert_eq!(
+            read(expr),
+            Some(DerivedType::Kind(StaticArgKind::List(None))),
+            "`{expr}`"
+        );
+    }
+    // The read on a non-entity base stays undecided, and the listing's
+    // element is the runtime's.
+    for expr in ["x.p", "v.p", "collect(n.x)[0]", "head(collect(n.x))"] {
+        assert_eq!(read(expr), None, "`{expr}`");
+    }
+}
+
+/// A deep constant-key chain over one map literal compiles in work
+/// linear in the chain (the base derived once per level, never
+/// re-derived per fallback): forty levels answer — a rejection or a
+/// green — within the pass's ordinary budget, never the doubled
+/// per-level re-derivation that made a ~200-byte statement unbounded
+/// (security review's shape, live 2026.10.2).
+#[test]
+fn a_deep_constant_key_chain_compiles_in_linear_work() {
+    let mut statement = String::from("{k: {k: [1]}}");
+    for _ in 0..40 {
+        statement.push_str("['k']");
+    }
+    statement.push_str(" * 2");
+    let _ = derived_type(&return_expr_of(&format!("RETURN {statement} AS v")));
 }

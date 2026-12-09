@@ -46,7 +46,7 @@ fn count(conn: &mut relate::Connection, query: &str) -> relate::Value {
 fn a_group_predicate_reads_the_later_singleton_final_binding() {
     {
         let engine = "default";
-        let conn = &mut common::connection();
+        let conn = &mut common::fixtures::connection();
         conn.query(CHAIN).unwrap();
         // (predicate, rows): `u.h IS NULL` never holds once `u` is bound;
         // every trail passes `IS NOT NULL`; `a.h > u.h` leaves the one
@@ -79,7 +79,7 @@ fn a_group_predicate_reads_the_later_singleton_final_binding() {
 fn the_per_iteration_answer_survives_the_other_tails() {
     {
         let engine = "default";
-        let conn = &mut common::connection();
+        let conn = &mut common::fixtures::connection();
         conn.query(CHAIN).unwrap();
         let rows = |conn: &mut relate::Connection, tail: &str| {
             conn.query(&format!(
@@ -105,7 +105,7 @@ fn the_per_iteration_answer_survives_the_other_tails() {
 fn an_anonymous_group_still_checks_its_deferred_predicate() {
     {
         let engine = "default";
-        let conn = &mut common::connection();
+        let conn = &mut common::fixtures::connection();
         conn.query(CHAIN).unwrap();
         let q = |pred: &str| format!("MATCH (x:N)((:N)-[:R]->(:N) WHERE {pred}){{1,2}} (u:N)");
         assert_eq!(
@@ -130,7 +130,7 @@ fn an_anonymous_group_still_checks_its_deferred_predicate() {
 /// typed error — before a deferred predicate could ride an inner group.
 #[test]
 fn a_nested_quantification_is_refused_at_parse_time() {
-    let mut conn = common::connection();
+    let mut conn = common::fixtures::connection();
     let err = conn
         .query("MATCH ((a)((b)-->(c) WHERE u.h > 1)*-->(d))* (u) RETURN count(*) AS c")
         .unwrap_err();

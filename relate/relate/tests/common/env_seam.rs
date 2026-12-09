@@ -10,16 +10,16 @@ use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
 /// The one env-seam lock this test binary takes: every store open and
-/// every set_var + open window — [`super::BatchEnv`]'s forced/disabled
-/// spans, [`super::open_with_engine`]'s engine pins, every plain
-/// [`super::connection`]'s open — holds it, so one test's opens never
+/// every set_var + open window — [`super::fixtures::BatchEnv`]'s forced/disabled
+/// spans, [`super::fixtures::open_with_engine`]'s engine pins, every plain
+/// [`super::fixtures::connection`]'s open — holds it, so one test's opens never
 /// read a sibling test's half-set seam value (the three
 /// read-once-at-open knobs must not cross between the parallel tests
 /// of one binary).
 ///
 /// Reentrant by a thread-local held flag, not by a second mutex: a
-/// test may hold [`super::BatchEnv`] across an
-/// [`super::open_with_engine`] window — ADR-0666's specialized-path
+/// test may hold [`super::fixtures::BatchEnv`] across an
+/// [`super::fixtures::open_with_engine`] window — ADR-0666's specialized-path
 /// duty forces the batched seam and runs both pattern engines in one
 /// test — and re-locking a std `Mutex` on the holding thread would
 /// deadlock. The outermost window serializes against every other

@@ -8,7 +8,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, text};
+use common::fixtures::connection;
+use common::rows::{err_text, text};
 
 /// The two reported shapes — a seconds map and `duration.inSeconds`
 /// back to year one — at the reference engine's answers, beside the

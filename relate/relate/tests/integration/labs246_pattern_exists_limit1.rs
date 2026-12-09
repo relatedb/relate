@@ -21,7 +21,7 @@ fn labs246_ineligible_shapes_answer_existence_correctly() {
     )
     .unwrap();
 
-    let q = |conn: &mut relate::Connection, stmt: &str| common::scalar_one(conn, stmt);
+    let q = |conn: &mut relate::Connection, stmt: &str| common::rows::scalar_one(conn, stmt);
 
     // two hops between row-bound endpoints — the probe only plans one rel
     assert_eq!(
@@ -113,7 +113,7 @@ fn labs246_limit_does_not_leak_into_row_collecting_consumers() {
     // Pattern comprehensions collect every match (no limit): the limit-1
     // short-circuit belongs to boolean existence only.
     assert_eq!(
-        common::scalar_one(
+        common::rows::scalar_one(
             &mut conn,
             "MATCH (h:H) RETURN size([(u)-[:FOLLOWS]->(h) | u])"
         ),
@@ -143,7 +143,7 @@ fn labs246_hub_existence_does_not_collect_all_matches() {
                  WHERE (u)-[:FOLLOWS]->(:Me)<-[:FOLLOWS]-(:U) \
                  RETURN count(*)";
     let started = Instant::now();
-    let count = common::scalar_one(&mut conn, query);
+    let count = common::rows::scalar_one(&mut conn, query);
     let elapsed = started.elapsed();
     assert_eq!(count, Value::Int(20000));
     assert!(
@@ -153,7 +153,7 @@ fn labs246_hub_existence_does_not_collect_all_matches() {
 
     // The same shape with no match must walk and answer false, fast.
     let started = Instant::now();
-    let count = common::scalar_one(
+    let count = common::rows::scalar_one(
         &mut conn,
         "MATCH (u:U) WHERE (u)-[:FOLLOWS]->(:Me)<-[:BLOCKS]-(:U) RETURN count(*)",
     );

@@ -8,10 +8,10 @@
 use relate::{Connection, Value};
 
 use crate::common;
-use common::{rows, run};
+use common::rows::{rows, run};
 
 fn node_connection() -> Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     run(&mut c, "CREATE (:A {prop: 42})");
     run(
         &mut c,
@@ -21,7 +21,7 @@ fn node_connection() -> Connection {
 }
 
 fn rel_connection() -> Connection {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     run(&mut c, "CREATE ()-[:REL {prop: 42}]->()");
     run(
         &mut c,
@@ -114,7 +114,7 @@ fn an_auto_commit_violation_still_fails_at_the_statement() {
 /// Uniqueness stays a statement-time check inside an explicit transaction.
 #[test]
 fn a_uniqueness_violation_still_fails_at_the_statement_inside_a_transaction() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     run(&mut c, "CREATE CONSTRAINT FOR (a:U) REQUIRE a.k IS UNIQUE");
     run(&mut c, "CREATE (:U {k: 1})");
     c.begin().unwrap();
@@ -141,7 +141,7 @@ fn a_violator_deleted_before_the_commit_passes() {
 /// creation failure at its own statement, never deferred.
 #[test]
 fn a_constraint_created_over_violating_data_fails_immediately() {
-    let mut c = common::connection();
+    let mut c = common::fixtures::connection();
     c.begin().unwrap();
     run(&mut c, "CREATE (:A)");
     let err = c
@@ -186,7 +186,7 @@ fn count_a(c: &mut Connection) -> Value {
 /// nothing it wrote survives — and the connection is usable again.
 #[test]
 fn a_cancelled_commit_recheck_rolls_the_transaction_back() {
-    let mut c = owing_connection(common::connection(), 5_000);
+    let mut c = owing_connection(common::fixtures::connection(), 5_000);
     let token = relate::CancelToken::new();
     token.cancel();
     let error = c.commit_cancellable(&token).unwrap_err();
@@ -206,7 +206,7 @@ fn a_cancelled_commit_recheck_rolls_the_transaction_back() {
 /// an unrepaired one fails with the constraint's own error.
 #[test]
 fn an_uncancelled_token_commits_like_commit() {
-    let mut repaired = owing_connection(common::connection(), 10);
+    let mut repaired = owing_connection(common::fixtures::connection(), 10);
     run(
         &mut repaired,
         "MATCH (a:A) WHERE a.prop IS NULL SET a.prop = -1",
@@ -214,7 +214,7 @@ fn an_uncancelled_token_commits_like_commit() {
     let token = relate::CancelToken::new();
     assert!(repaired.commit_cancellable(&token).unwrap().is_some());
 
-    let mut broken = owing_connection(common::connection(), 10);
+    let mut broken = owing_connection(common::fixtures::connection(), 10);
     let error = broken
         .commit_cancellable(&relate::CancelToken::new())
         .unwrap_err();
@@ -230,7 +230,7 @@ fn an_uncancelled_token_commits_like_commit() {
 /// timeout error and rolls the transaction back.
 #[test]
 fn the_statement_deadline_bounds_the_commit_recheck() {
-    let mut c = owing_connection(common::connection(), 60_000);
+    let mut c = owing_connection(common::fixtures::connection(), 60_000);
     c.set_statement_timeout(Some(std::time::Duration::from_nanos(1)));
     let error = c.commit().unwrap_err();
     assert!(matches!(error, relate::Error::TimedOut { .. }), "{error:?}");
@@ -248,14 +248,14 @@ fn the_statement_deadline_bounds_the_commit_recheck() {
 #[test]
 fn the_commit_recheck_charges_its_id_list() {
     const N: i64 = 150_000;
-    let mut free = owing_connection(common::connection(), N);
+    let mut free = owing_connection(common::fixtures::connection(), N);
     let error = free.commit().unwrap_err();
     assert!(error.to_string().contains("requires properties"), "{error}");
 
-    let mut tight = owing_connection(common::workspace_capped(BUDGET), N);
+    let mut tight = owing_connection(common::fixtures::workspace_capped(BUDGET), N);
     let error = tight.commit().unwrap_err();
     // The budget refuses the scan before the violation is reached.
-    common::assert_retryable_workspace_refusal(&error);
+    common::rows::assert_retryable_workspace_refusal(&error);
     assert!(
         tight.in_transaction(),
         "a retryable refusal mid-scan keeps the transaction"
@@ -270,14 +270,14 @@ fn the_commit_recheck_charges_its_id_list() {
 /// to the re-check and fails on the violation.
 #[test]
 fn a_refused_recheck_reservation_leaves_the_transaction_open() {
-    let mut c = owing_connection(common::workspace_capped(16 << 10), 3);
+    let mut c = owing_connection(common::fixtures::workspace_capped(16 << 10), 3);
     // A read result keeps its ledger reserved for as long as it lives; two
     // of them leave the pool no room for the commit's own floor.
     let held: Vec<_> = (0..2)
         .map(|_| c.query("MATCH (a:A) RETURN a.prop").unwrap())
         .collect();
     let error = c.commit().unwrap_err();
-    common::assert_retryable_workspace_refusal(&error);
+    common::rows::assert_retryable_workspace_refusal(&error);
     assert!(
         c.in_transaction(),
         "a refused reservation keeps the transaction"

@@ -8,11 +8,11 @@
 
 use crate::common;
 
-use common::scalar_one;
+use common::rows::scalar_one;
 use relate::Value;
 use relate_test_support::pokec::{self, PokecShape};
 
-/// One integer scalar, through the shared extractor (`common::scalar_one`).
+/// One integer scalar, through the shared extractor (`common::rows::scalar_one`).
 fn count(conn: &mut relate::Connection, cypher: &str) -> i64 {
     match scalar_one(conn, cypher) {
         Value::Int(n) => n,

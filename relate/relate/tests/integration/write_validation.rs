@@ -4,7 +4,8 @@
 
 use crate::common;
 
-use common::{connection, err_text, error_class_literal, run, scalar_one};
+use common::fixtures::connection;
+use common::rows::{err_text, error_class_literal, run, scalar_one};
 use relate::Value;
 
 fn assert_rejected(conn: &mut relate::Connection, query: &str, needle: &str) {
