@@ -38,7 +38,7 @@ pub use junction::{
     reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
 };
 pub use reverse::{can_reverse_path, reverse_path};
-use reverse::{element_hops, has_reversible_quantified_elements, path_endpoints, reversal_safe};
+use reverse::{compact_hops, element_hops, path_endpoints, reversal_safe};
 pub use selectivity::SelectivityBucket;
 pub(crate) use strategy::plan_match_strategies;
 pub use strategy::{
@@ -46,7 +46,7 @@ pub use strategy::{
     HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
-use walk_cost::{scale_rate, score_compact_hops, score_element_hops, RelTypes, WalkPrice};
+use walk_cost::{scale_rate, score_compact_hops, score_element_hops, RelTypes, WalkCost};
 pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
@@ -305,16 +305,7 @@ fn direction_cost(
     stats: &dyn PatternStats,
 ) -> DirectionCost {
     if path.nodes.is_empty() {
-        if !has_reversible_quantified_elements(path) {
-            return DirectionCost {
-                work: RANK_BARE,
-                walked: RANK_BARE,
-                seed: RANK_BARE,
-                basis: Basis::Rank,
-                uncertainty: OrderedF64(1.0),
-            };
-        }
-        let Some((first, last)) = path_endpoints(path) else {
+        let Some(hop) = element_hops(path, reversed) else {
             return DirectionCost {
                 work: RANK_BARE,
                 walked: RANK_BARE,
@@ -323,57 +314,36 @@ fn direction_cost(
                 uncertainty: OrderedF64(1.0),
             };
         };
-        let seed = if reversed { last } else { first };
-        let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
-        let hops = element_hops(path, reversed);
-        let price = score_element_hops(estimate, || hops.into_iter(), stats);
-        return direction_cost_from_price(estimate, price);
+        let estimate = endpoint_estimate(hop.node, bound, where_conjuncts.iter().copied(), stats);
+        let cost = score_element_hops(estimate, || std::iter::once(hop), stats);
+        return direction_cost_from_walk(estimate, cost);
     }
+    let (first, last) = path_endpoints(path).expect("nodes is non-empty");
     let (seed, dest) = if reversed {
-        (
-            path.nodes.last().expect("nodes is non-empty"),
-            path.nodes.first().expect("nodes is non-empty"),
-        )
+        (last, first)
     } else {
-        (
-            path.nodes.first().expect("nodes is non-empty"),
-            path.nodes.last().expect("nodes is non-empty"),
-        )
+        (first, last)
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
     let end_bound = endpoint_bound(dest, bound);
-    let price = score_compact_hops(
+    let cost = score_compact_hops(
         estimate,
         || compact_hops(path, reversed),
         path.rels.len(),
         end_bound,
         stats,
     );
-    direction_cost_from_price(estimate, price)
+    direction_cost_from_walk(estimate, cost)
 }
 
-fn direction_cost_from_price(estimate: Estimate, price: WalkPrice) -> DirectionCost {
+fn direction_cost_from_walk(estimate: Estimate, cost: WalkCost) -> DirectionCost {
     DirectionCost {
-        work: price.work,
-        walked: price.walked,
+        work: cost.work,
+        walked: cost.walked,
         seed: seed_rows(estimate),
         basis: estimate.basis(),
-        uncertainty: price.uncertainty,
+        uncertainty: cost.uncertainty,
     }
-}
-
-/// Oriented hop iterator for a compact `PathPattern` (written or reversed).
-fn compact_hops(path: &PathPattern, reversed: bool) -> impl Iterator<Item = Hop<'_>> {
-    let mut nodes = path.nodes.iter();
-    let mut rels = path.rels.iter();
-    std::iter::from_fn(move || {
-        let (node, rel) = if reversed {
-            (nodes.next_back()?, rels.next_back()?)
-        } else {
-            (nodes.next()?, rels.next()?)
-        };
-        Some(Hop::new(node, rel, seed_on_rel_start(rel, reversed)))
-    })
 }
 
 /// Which side of `rel` a walk's seed node rides (LABS-426): the typed

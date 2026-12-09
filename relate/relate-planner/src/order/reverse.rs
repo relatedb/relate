@@ -22,18 +22,8 @@ fn is_reversible_quantified(qpp: &QuantifiedPathPattern) -> bool {
 /// `WHERE`). Multi-step mixed chains (`(a)-[:R*1..2]->(m)-[:S]->(b)`) stay
 /// on `order/junction.rs` so junction splitting and mid-node predicate
 /// pruning keep their written orientation.
-pub(super) fn has_reversible_quantified_elements(path: &PathPattern) -> bool {
-    if path.mode.is_some() || path.selector.is_some() || path.where_clause.is_some() {
-        return false;
-    }
-    matches!(
-        path.elements.as_slice(),
-        [
-            PatternElement::Node(_),
-            PatternElement::Quantified(qpp),
-            PatternElement::Node(_),
-        ] if is_reversible_quantified(qpp)
-    )
+fn has_reversible_quantified_elements(path: &PathPattern) -> bool {
+    element_hops(path, false).is_some()
 }
 
 /// The first and last node patterns of `path`, reading the compact `nodes`
@@ -189,17 +179,37 @@ pub fn reverse_path(path: &mut PathPattern) {
     }
 }
 
-/// Extract the hop for a single-quantifier `elements`-backed pattern
+/// Extract the hop for a reversible single-quantifier `elements`-backed pattern
 /// (`[Node, Quantified(qpp), Node]`) so `direction_cost` can price both
 /// orientations with the same `walk_cost` and `walk_uncertainty` model used
 /// for compact patterns.
 pub(super) fn element_hops(path: &PathPattern, reversed: bool) -> Option<Hop<'_>> {
+    if path.mode.is_some() || path.selector.is_some() || path.where_clause.is_some() {
+        return None;
+    }
     let [PatternElement::Node(first), PatternElement::Quantified(qpp), PatternElement::Node(last)] =
         path.elements.as_slice()
     else {
         return None;
     };
+    if !is_reversible_quantified(qpp) {
+        return None;
+    }
     let rel = qpp.implicit_var_length_rel()?;
     let seed = if reversed { last } else { first };
     Some(Hop::new(seed, rel, seed_on_rel_start(rel, reversed)))
+}
+
+/// Oriented hop iterator for a compact `PathPattern` (written or reversed).
+pub(super) fn compact_hops(path: &PathPattern, reversed: bool) -> impl Iterator<Item = Hop<'_>> {
+    let mut nodes = path.nodes.iter();
+    let mut rels = path.rels.iter();
+    std::iter::from_fn(move || {
+        let (node, rel) = if reversed {
+            (nodes.next_back()?, rels.next_back()?)
+        } else {
+            (nodes.next()?, rels.next()?)
+        };
+        Some(Hop::new(node, rel, seed_on_rel_start(rel, reversed)))
+    })
 }

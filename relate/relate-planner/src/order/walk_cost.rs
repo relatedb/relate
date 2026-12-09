@@ -451,8 +451,8 @@ pub fn walk_cost<'a>(
     }
 }
 
-/// Named pricing summary returned by the walk-scoring facades.
-pub(super) struct WalkPrice {
+/// Named cost summary returned by the walk-scoring facades.
+pub(super) struct WalkCost {
     pub(super) work: u128,
     pub(super) walked: u128,
     pub(super) uncertainty: OrderedF64,
@@ -483,7 +483,7 @@ fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
     hops: impl Fn() -> I,
     mode: WalkMode,
     stats: &dyn PatternStats,
-) -> WalkPrice {
+) -> WalkCost {
     let walked = walk_cost(estimate, hops(), stats);
     let work = match mode {
         WalkMode::Output => walked,
@@ -492,7 +492,7 @@ fn score_hops<'a, I: Iterator<Item = Hop<'a>>>(
             end_bound,
         } => walk_work(estimate, hops(), hop_count, end_bound, stats),
     };
-    WalkPrice {
+    WalkCost {
         work,
         walked,
         uncertainty: walk_uncertainty(hops(), stats),
@@ -504,7 +504,7 @@ pub(super) fn score_element_hops<'a, I: Iterator<Item = Hop<'a>>>(
     estimate: Estimate,
     hops: impl Fn() -> I,
     stats: &dyn PatternStats,
-) -> WalkPrice {
+) -> WalkCost {
     score_hops(estimate, hops, WalkMode::Output, stats)
 }
 
@@ -516,7 +516,7 @@ pub(super) fn score_compact_hops<'a, I: Iterator<Item = Hop<'a>>>(
     hop_count: usize,
     end_bound: bool,
     stats: &dyn PatternStats,
-) -> WalkPrice {
+) -> WalkCost {
     let mode = if hop_count >= 2 {
         WalkMode::Work {
             hop_count,
