@@ -14,7 +14,6 @@
         "id": {
           "type": "STRING",
           "key": true,
-          "name": "Identifier",
           "description": "Stable person identifier.",
           "reference": "https://example.com/ontology/Person#id"
         },
@@ -35,8 +34,7 @@
           "dimension": null,
           "must_exist": null,
           "unique": null,
-          "key": null,
-          "name": null
+          "key": null
         },
         "location": {
           "type": "POINT"
@@ -46,8 +44,7 @@
           "dimension": 3
         },
         "tags": {
-          "type": "LIST<STRING>",
-          "name": "Tags"
+          "type": "LIST<STRING>"
         },
         "": {
           "type": "STRING",
@@ -300,7 +297,6 @@
       "properties": {
         "roles": {
           "type": "LIST<STRING>",
-          "name": "Roles",
           "extensions": {
             "custom": {
               "ordered": true
@@ -487,7 +483,7 @@
           },
           "mode": "MERGE",
           "match_label": "Person",
-          "key": ["id"],
+          "identifying_properties": ["id"],
           "depends_on": "",
           "id": "people-nodes"
         },
@@ -495,17 +491,12 @@
           "type": "RELATIONSHIP",
           "relationship": "acted-in",
           "table": "people",
-          "from_node": {
-            "label": "Person",
-            "properties": {
-              "id": {
-                "column": "person_id"
-              }
-            }
-          },
-          "to_node": {
-            "label": "Movie"
-          },
+          "from_node_identifier": [
+            { "relationship_column": "person_id", "node_column": "person_id" }
+          ],
+          "to_node_identifier": [
+            { "relationship_column": "movie_id", "node_column": "movie_id" }
+          ],
           "match_label": null,
           "properties": {
             "roles": {
@@ -513,7 +504,7 @@
             }
           },
           "mode": "CREATE",
-          "key": ["roles"],
+          "identifying_properties": ["roles"],
           "depends_on": "people-nodes",
           "id": "people-relationships"
         },

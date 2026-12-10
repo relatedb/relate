@@ -116,14 +116,16 @@ fn labels_clause_fixtures() {
 
 #[test]
 fn property_clause_fixtures() {
-    // Every optional member in the 1.1.0 shape, plus the nullable forms
-    // and an empty property name (the schema sets no minimum length).
+    // Every optional member in the shape, plus the nullable forms and
+    // an empty property id (the schema sets no minimum length). The
+    // property display `name` member is gone in 2.0.0 — carried by no
+    // fixture here, refused by the closed-envelope table (ADR-0874 §2).
     let doc = parse_ontology_document(
         json_doc(
             ",\"nodes\":{\"N\":{\"label\":\"N\",\"properties\":{\
              \"p\":{\"type\":\"STRING\",\"dimension\":null,\"must_exist\":true,\
                   \"unique\":null,\"key\":null,\"one_of\":[\"a\",\"b\"],\
-                  \"name\":null,\"aliases\":[\"P\",\"p1\"],\
+                  \"aliases\":[\"P\",\"p1\"],\
                   \"reference\":\"r\",\
                   \"description\":\"d\",\"extensions\":{\"custom\":{\"x\":1}}},\
              \"\":{\"type\":\"ANY\"}}}}",
@@ -143,7 +145,8 @@ fn property_clause_fixtures() {
     assert_eq!(derived.properties, ["p"]);
     assert_eq!(p.dimension, None);
     assert_eq!(p.unique, None);
-    assert_eq!(p.name, None);
+    // The property display `name` member is gone in 2.0.0 — the model
+    // carries no field to assert (ADR-0874 §2).
     assert_eq!(p.aliases, ["P", "p1"]);
     assert_eq!(p.one_of, ["a", "b"]);
     assert!(doc.nodes["N"].properties.contains_key(""));

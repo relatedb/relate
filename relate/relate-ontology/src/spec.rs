@@ -31,14 +31,14 @@ pub(crate) const SCHEMA_BASE: &str = version::SCHEMA_BASE;
 pub(crate) const RELEASED_SPEC_VERSIONS: &[&str] = &version::GRAPH_SPEC_VERSIONS;
 
 /// The canonical URI of the latest released Ontology Graph Spec: the
-/// `$id` of the published `release-spec/v1.2.0` tag, the newest URI the
+/// `$id` of the published `release-spec/v2.0.0` tag, the newest URI the
 /// gate accepts, and the URI the canonical form re-stamps every
 /// accepted document to. A `const` cannot call
 /// [`version::latest_schema_url`], so the literal is pinned to it by
 /// [`the_pin_matches_the_crate`].
 pub const PINNED_SCHEMA_URI: &str = concat!(
     "https://neo4j.com/docs/ontology-graph-spec/",
-    "1.2.0",
+    "2.0.0",
     "/schema.json"
 );
 

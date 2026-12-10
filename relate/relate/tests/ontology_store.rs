@@ -21,7 +21,7 @@ use common::store::{magics, opts, plant_ontology_record, seed_store};
 /// A small main-shape document (the gate URI, one node entry with two
 /// properties, one relationship entry).
 const DOC: &str = concat!(
-    "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json\",",
+    "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json\",",
     "\"id\":\"twin\",\"version\":\"1\",\"name\":\"Twin\",",
     "\"nodes\":{\"Person\":{\"label\":\"Person\",\"properties\":{",
     "\"id\":{\"type\":\"STRING\",\"key\":true},",

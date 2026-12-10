@@ -33,12 +33,12 @@ mod constraint;
 mod token;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ontology_graph_spec::model::constraint::Constraint;
 use ontology_graph_spec::model::node::Node;
 use ontology_graph_spec::model::property::Property;
-use ontology_graph_spec::model::relationship::Relationship;
+use ontology_graph_spec::model::relationship::{Relationship, RelationshipTarget};
 use ontology_graph_spec::model::types::ConstraintType;
 use relate_names::SmallName;
 use relate_parser::{
@@ -46,7 +46,7 @@ use relate_parser::{
     PredefinedKind, TypeExpr,
 };
 
-use super::{resolved_name, SkipReport, SkippedProperty};
+use super::SkipReport;
 use crate::OntologyError;
 use constraint::{constraint_form, constraint_spec, ConstraintForm};
 use token::{token_mapping, TokenMapping};
@@ -108,16 +108,13 @@ enum Declaration {
 }
 
 impl Declaration {
-    /// Record the skip this answer carries, if any — building the
-    /// skipped-property witness only on a skip-carrying answer — and
-    /// answer the declaration to keep: the one entry point, so the
-    /// two skip-carrying variants cannot drift apart.
+    /// Record the skip this answer carries, if any, and answer the
+    /// declaration to keep: the one entry point, so the two
+    /// skip-carrying variants cannot drift apart.
     fn record(
         self,
         element: &str,
         id: &str,
-        property: &Property,
-        witness: &mut Option<SkippedProperty>,
         skips: &mut Vec<SkipReport>,
     ) -> Option<GraphTypePropertyType> {
         let (declaration, what) = match self {
@@ -126,11 +123,7 @@ impl Declaration {
             Self::DeclaredAndSkipped(declaration, what) => (Some(declaration), Some(what)),
         };
         if let Some(what) = what {
-            skips.push(SkipReport::unrepresentable(
-                element,
-                skipped_property_of(witness, id, property),
-                what,
-            ));
+            skips.push(SkipReport::unrepresentable(element, id, what));
         }
         declaration
     }
@@ -164,6 +157,11 @@ pub(super) struct ElementDecorations<'a> {
     /// A node entry's optional labels; a relationship entry declares
     /// none.
     optional_labels: &'a [String],
+    /// A relationship entry's two endpoint targets — the only
+    /// descriptive members a relationship entry carries beyond the
+    /// shared three, whose cardinality members report beside the other
+    /// decorations; a node entry declares none.
+    endpoints: Option<(&'a RelationshipTarget, &'a RelationshipTarget)>,
 }
 
 impl<'a> ElementDecorations<'a> {
@@ -174,6 +172,7 @@ impl<'a> ElementDecorations<'a> {
             description: carried(&entry.description),
             reference: carried(&entry.reference),
             optional_labels: &entry.labels.optional,
+            endpoints: None,
         }
     }
 
@@ -184,16 +183,20 @@ impl<'a> ElementDecorations<'a> {
             description: carried(&entry.description),
             reference: carried(&entry.reference),
             optional_labels: &[],
+            endpoints: Some((&entry.from, &entry.to)),
         }
     }
 
     /// The skip entries one element's decorations contribute, in the
     /// mapper's `"<what> on <element>"` shape: aliases (plural, the
     /// element-level spelling), a node's optional labels, description
-    /// and reference — every element-level decoration reported by the
-    /// one function, as property-less `NO_EQUIVALENT` reports — each
-    /// through its own constructor, which owns the member facet and the
-    /// message template (ADR-0826).
+    /// and reference, and a relationship entry's endpoint cardinalities
+    /// — every element-level decoration reported by the one function,
+    /// as property-less `NO_EQUIVALENT` reports — each through its own
+    /// constructor, which owns the member facet and the message
+    /// template (ADR-0826). One constructor per entry kind owns every
+    /// member of its kind, so a decoration added to one kind joins the
+    /// report by construction.
     fn skips(&self, key: &str, skips: &mut Vec<SkipReport>) {
         if !self.aliases.is_empty() {
             skips.push(SkipReport::decoration(key, "aliases"));
@@ -209,6 +212,19 @@ impl<'a> ElementDecorations<'a> {
                 skips.push(SkipReport::decoration(key, member));
             }
         }
+        // A carried cardinality member (`count`/`min_count`/`max_count`
+        // on either endpoint) is one `NO_EQUIVALENT` report on the
+        // entry's id (ADR-0826).
+        if let Some((from, to)) = self.endpoints {
+            for (end, target) in [("from", from), ("to", to)] {
+                let carried = target.count.is_some()
+                    || target.min_count.is_some()
+                    || target.max_count.is_some();
+                if carried {
+                    skips.push(SkipReport::cardinality(key, end));
+                }
+            }
+        }
     }
 }
 
@@ -221,17 +237,6 @@ impl<'a> ElementDecorations<'a> {
 /// the two policies never share a spelling.
 fn carried(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
-}
-
-/// The lazy skipped-property witness: built on the first read, shared
-/// by every later one — a property that reports no decoration skip
-/// never allocates one.
-fn skipped_property_of<'w>(
-    witness: &'w mut Option<SkippedProperty>,
-    id: &str,
-    property: &Property,
-) -> &'w SkippedProperty {
-    witness.get_or_insert_with(|| SkippedProperty::of(id, property))
 }
 
 /// The entry that owns the properties and constraints being compiled, for
@@ -285,50 +290,27 @@ impl<'a> Element<'a> {
         self.kind.mapping(self.key, detail)
     }
 
-    /// The element's property ids mapped to their resolved names — the
-    /// display `name` when the entry carries one, the id otherwise (the
-    /// one resolution rule, [`resolved_name`]). Two ids resolving to
-    /// one name would declare one graph-type property twice under
-    /// different addresses, so the first collision fails loudly.
-    fn resolved_names(&self) -> Result<HashMap<&'a str, String>, OntologyError> {
-        let mut names = HashMap::with_capacity(self.properties.len());
-        let mut seen: HashMap<&str, &str> = HashMap::with_capacity(self.properties.len());
-        for (id, property) in self.properties {
-            let name = resolved_name(id, property);
-            if seen.contains_key(name) {
-                return Err(self.mapping(format!(
-                    "has multiple properties resolving to name '{name}'."
-                )));
-            }
-            seen.insert(name, id.as_str());
-            names.insert(id.as_str(), name.to_owned());
+    /// The one guard every constraint property reference goes through:
+    /// fails loudly when the element declares no such property. Name
+    /// resolution as a concept died with the spec's property display
+    /// `name` member (2.0.0, ADR-0874 §2) — a constraint names a
+    /// property by its id, and the id either exists in the element's
+    /// map or the reference is dangling.
+    fn declared(&self, id: &str) -> Result<(), OntologyError> {
+        if self.properties.contains_key(id) {
+            Ok(())
+        } else {
+            Err(self.mapping(format!("references unknown property '{id}'.")))
         }
-        Ok(names)
-    }
-
-    /// The resolved name of one property id, failing loudly when the
-    /// element declares no such property — the one resolution every
-    /// constraint property reference goes through.
-    fn resolve<'n>(
-        &self,
-        names: &'n HashMap<&'a str, String>,
-        id: &str,
-    ) -> Result<&'n str, OntologyError> {
-        names
-            .get(id)
-            .map(String::as_str)
-            .ok_or_else(|| self.mapping(format!("references unknown property '{id}'.")))
     }
 
     /// The ids of the element's required properties — every property an
     /// `EXISTS` constraint entry lists. The decode turned the
     /// `must_exist` shorthand into exactly such an entry, so one rule
     /// covers both spellings. An `EXISTS` covering several properties
-    /// has no graph-type form, and each of its listed ids must resolve.
-    fn required_ids(
-        &self,
-        names: &HashMap<&'a str, String>,
-    ) -> Result<HashSet<&'a str>, OntologyError> {
+    /// has no graph-type form, and each of its listed ids must be
+    /// declared.
+    fn required_ids(&self) -> Result<HashSet<&'a str>, OntologyError> {
         let mut required: HashSet<&'a str> = HashSet::with_capacity(self.properties.len());
         for constraint in self.constraints.values() {
             if constraint.r#type != ConstraintType::Exists {
@@ -341,7 +323,7 @@ impl<'a> Element<'a> {
                 ));
             }
             for id in &constraint.properties {
-                self.resolve(names, id)?;
+                self.declared(id)?;
                 required.insert(id.as_str());
             }
         }
@@ -349,26 +331,21 @@ impl<'a> Element<'a> {
     }
 
     /// Compile the element — the prelude every element conversion runs,
-    /// stated once: the resolution tables, the typed declarations, and
-    /// every skip entry the element's properties and decorations
-    /// contribute (a relationship entry's endpoint cardinalities stay
-    /// at the caller — they are the entry's, not the element's). The
-    /// decisions that follow at the call sites — a node's dropped
-    /// verdict, the target its constraint definitions aim at — read the
-    /// answer.
+    /// stated once: the typed declarations and every skip entry the
+    /// element's properties and decorations contribute — a
+    /// relationship entry's endpoint cardinalities included, through
+    /// the decorations prelude. The decisions that follow at the call
+    /// sites — a node's dropped verdict, the target its constraint
+    /// definitions aim at — read the answer.
     pub(super) fn compile(
         &self,
         decorations: ElementDecorations<'_>,
         skips: &mut Vec<SkipReport>,
-    ) -> Result<CompiledElement<'a>, OntologyError> {
-        let names = self.resolved_names()?;
-        let required = self.required_ids(&names)?;
+    ) -> Result<Vec<GraphTypePropertyType>, OntologyError> {
+        let required = self.required_ids()?;
         let declarations = self.properties_and_skips(&required, skips)?;
         decorations.skips(self.key, skips);
-        Ok(CompiledElement {
-            declarations,
-            names,
-        })
+        Ok(declarations)
     }
 
     /// The element's typed property declarations plus the skips its
@@ -385,23 +362,14 @@ impl<'a> Element<'a> {
     ) -> Result<Vec<GraphTypePropertyType>, OntologyError> {
         let mut declarations = Vec::with_capacity(self.properties.len());
         for (id, property) in self.properties {
-            let name = resolved_name(id, property);
-            // The witness cell — one per property, built at most once
-            // by whichever of its skip reports needs it first (a
-            // property that reports nothing allocates nothing), read
-            // lazily by both sites through the one helper.
-            let mut witness = None;
             // The property's own decoration reports, then the one
             // declaration answer recorded in one call (the answer's
             // list is sorted, so the emission order is free).
-            self.property_skips(id, property, &mut witness, skips);
-            if let Some(declaration) = self.declaration(id, property, name, required)?.record(
-                self.key,
-                id,
-                property,
-                &mut witness,
-                skips,
-            ) {
+            self.property_skips(id, property, skips);
+            if let Some(declaration) = self
+                .declaration(id, property, required)?
+                .record(self.key, id, skips)
+            {
                 declarations.push(declaration);
             }
         }
@@ -417,7 +385,7 @@ impl<'a> Element<'a> {
     fn classified(
         &self,
         property: &Property,
-        name: &str,
+        id: &str,
         not_null: bool,
     ) -> Result<Classified, OntologyError> {
         Ok(match token_mapping(property.r#type) {
@@ -450,7 +418,7 @@ impl<'a> Element<'a> {
                 None => Classified::Unrepresentable(Cow::Borrowed("dimensionless vector property")),
                 Some(dimension) => {
                     return Err(self.mapping(format!(
-                        "property '{name}' has vector dimension {dimension}: a graph-type \
+                        "property '{id}' has vector dimension {dimension}: a graph-type \
                          vector needs a positive dimension"
                     )));
                 }
@@ -465,9 +433,11 @@ impl<'a> Element<'a> {
     /// optional; the skip words are absent exactly when the type has a
     /// graph-type form. The published model defaults an absent `type`
     /// to `ANY`, so the untyped form and an explicit `ANY` classify
-    /// alike. An empty resolved name never declares — a graph-type
-    /// property name is non-empty — but an optional unrepresentable
-    /// property still reports its skip.
+    /// alike. Each outcome constructs its own variant at its own site —
+    /// nothing is threaded to a pairing match that re-derives what the
+    /// classification already knew. An empty property id never
+    /// declares — a graph-type property name is non-empty — but an
+    /// optional unrepresentable property still reports its skip.
     ///
     /// # Errors
     ///
@@ -477,55 +447,59 @@ impl<'a> Element<'a> {
         &self,
         id: &str,
         property: &Property,
-        name: &str,
         required: &HashSet<&str>,
     ) -> Result<Declaration, OntologyError> {
         let not_null = required.contains(id);
-        // The representable/unrepresentable split first (the token
-        // table's classification, the vector dimension policy resolved
-        // at this — the one — boundary that reads the property's
-        // `dimension`): the representable class resolves a value type
-        // and falls through to the one construction below; the
-        // unrepresentable class answers its three outcomes from one
-        // table over the requirement and the name.
-        let (value_type, skipped) = match self.classified(property, name, not_null)? {
-            Classified::Unrepresentable(what) => match (not_null, name.is_empty()) {
-                // Optional: nothing to declare — the skip words alone.
-                (false, _) => return Ok(Declaration::Skipped(what)),
-                // A required property keeps its requirement as the
-                // existence alias `ANY NOT NULL` — an empty resolved
-                // name never declares, even required.
-                (true, true) => return Err(self.empty_name("property ''", "is required")),
-                (true, false) => (
+        // The representable/unrepresentable split (the token table's
+        // classification, the vector dimension policy resolved at
+        // this — the one — boundary that reads the property's
+        // `dimension`), each class constructing its own outcome.
+        match self.classified(property, id, not_null)? {
+            // Optional and unrepresentable: nothing to declare — the
+            // skip words alone, and the empty id never fails (nothing
+            // declares).
+            Classified::Unrepresentable(what) if !not_null => Ok(Declaration::Skipped(what)),
+            // A required property whose type the body cannot express
+            // keeps its requirement as the existence alias
+            // `ANY NOT NULL`, the type itself reported skipped.
+            Classified::Unrepresentable(what) => Ok(Declaration::DeclaredAndSkipped(
+                self.declaring(
+                    id,
+                    property,
                     TypeExpr::Predefined {
                         kind: PredefinedKind::Any,
                         not_null: true,
                     },
-                    Some(what),
-                ),
-            },
-            Classified::Representable(value_type) => (value_type, None),
-        };
-        // A representable classification declares — with the declared
-        // token, read from the property at the classification boundary,
-        // naming it in the empty-name refusal.
-        if name.is_empty() {
+                )?,
+                what,
+            )),
+            Classified::Representable(value_type) => Ok(Declaration::Declared(
+                self.declaring(id, property, value_type)?,
+            )),
+        }
+    }
+
+    /// The one declaring construction — the empty-name boundary and the
+    /// `GraphTypePropertyType` build both declaring paths share: the
+    /// representable class, and the required unrepresentable alias
+    /// (whose variant the caller attaches the skip words to).
+    fn declaring(
+        &self,
+        id: &str,
+        property: &Property,
+        value_type: TypeExpr,
+    ) -> Result<GraphTypePropertyType, OntologyError> {
+        if id.is_empty() {
             return Err(self.empty_name(
                 "property ''",
                 format_args!("declares type '{}'", property.r#type.as_str()),
             ));
         }
-        // The declaration is constructed once, from the resolved value
-        // type; the skip words ride the variant as their only payload.
-        let declaration = GraphTypePropertyType {
-            name: SmallName::from_name(name),
+        Ok(GraphTypePropertyType {
+            name: SmallName::from_name(id),
             value_type,
             default_value: None,
             inline_constraint: None,
-        };
-        Ok(match skipped {
-            Some(what) => Declaration::DeclaredAndSkipped(declaration, what),
-            None => Declaration::Declared(declaration),
         })
     }
 
@@ -543,25 +517,12 @@ impl<'a> Element<'a> {
     /// mapper's `"<what> on <element>.<property>"` shape (singular
     /// `alias`, the property-level spelling) — the carried-string rule
     /// read through [`carried`], the one the element decorations use.
-    /// Each is a `NO_EQUIVALENT` report on the property witness — one
-    /// constructor per entry, the member facet as its argument
-    /// (ADR-0826) — and the witness is built at most once, only when a
-    /// decoration actually reports.
-    fn property_skips(
-        &self,
-        id: &str,
-        property: &Property,
-        witness: &mut Option<SkippedProperty>,
-        skips: &mut Vec<SkipReport>,
-    ) {
-        // The witness is read lazily through the one helper — a
-        // property that reports no decoration skip never builds it.
+    /// Each is a `NO_EQUIVALENT` report — one constructor per carried
+    /// decoration, the member facet as its argument, each witness
+    /// built from the property id (ADR-0826).
+    fn property_skips(&self, id: &str, property: &Property, skips: &mut Vec<SkipReport>) {
         if !property.one_of.is_empty() {
-            skips.push(SkipReport::property_decoration(
-                self.key,
-                skipped_property_of(witness, id, property),
-                "one_of",
-            ));
+            skips.push(SkipReport::property_decoration(self.key, id, "one_of"));
         }
         for (member, value) in [
             ("pattern", property.pattern.as_str()),
@@ -569,19 +530,11 @@ impl<'a> Element<'a> {
             ("reference", property.reference.as_str()),
         ] {
             if carried(value).is_some() {
-                skips.push(SkipReport::property_decoration(
-                    self.key,
-                    skipped_property_of(witness, id, property),
-                    member,
-                ));
+                skips.push(SkipReport::property_decoration(self.key, id, member));
             }
         }
         if !property.aliases.is_empty() {
-            skips.push(SkipReport::property_decoration(
-                self.key,
-                skipped_property_of(witness, id, property),
-                "alias",
-            ));
+            skips.push(SkipReport::property_decoration(self.key, id, "alias"));
         }
     }
 
@@ -599,7 +552,6 @@ impl<'a> Element<'a> {
     /// node type.
     pub(super) fn constraint_specs(
         &self,
-        names: &HashMap<&'a str, String>,
         target: GraphTypeElementRef,
     ) -> Result<Vec<GraphTypeConstraintSpec>, OntologyError> {
         let mut out = Vec::new();
@@ -629,7 +581,7 @@ impl<'a> Element<'a> {
                     )));
                 }
                 ConstraintForm::Definition(verb) => {
-                    out.push(self.definition(id, object, names, target.clone(), verb)?);
+                    out.push(self.definition(id, object, target.clone(), verb)?);
                 }
             }
         }
@@ -638,14 +590,13 @@ impl<'a> Element<'a> {
 
     /// One `KEY`/`UNIQUE` entry's standalone definition — the
     /// [`ConstraintForm::Definition`] arm's whole sub-compilation: the
-    /// resolve loop (each listed property id resolved, an empty id and
-    /// an empty resolved name each refused), the canonical sort, and
-    /// the [`constraint_spec`] build.
+    /// reference loop (each listed property id must be declared, an
+    /// empty id refused), the canonical sort, and the
+    /// [`constraint_spec`] build.
     fn definition(
         &self,
         id: &str,
         object: &Constraint,
-        names: &HashMap<&'a str, String>,
         target: GraphTypeElementRef,
         verb: GraphTypeConstraintVerb,
     ) -> Result<GraphTypeConstraintSpec, OntologyError> {
@@ -657,24 +608,11 @@ impl<'a> Element<'a> {
                     "lists the empty property name",
                 ));
             }
-            let name = self.resolve(names, property_id)?;
-            // A KEY/UNIQUE entry over a property whose resolved name
-            // is empty — a blank display `name`, the one shape the
-            // declaration guards miss (an optional unrepresentable
-            // property declares nothing, so its empty name never
-            // fails there) — is refused here, restoring the old
-            // converter's shorthand-flag refusal (ADR-0744 §4): the
-            // entry spellings arrive expanded into one map, so both
-            // the decode-derived flag entry and the document's own
-            // object meet the same guard, never a definition over
-            // the empty name.
-            if name.is_empty() {
-                return Err(self.empty_name("property ''", "is asserted by a constraint entry"));
-            }
-            resolved.push(name.to_owned());
+            self.declared(property_id)?;
+            resolved.push(property_id.to_owned());
         }
         // A multi-property constraint body names its properties in
-        // one canonical order: sorted by resolved name.
+        // one canonical order: sorted by property id.
         resolved.sort();
         Ok(constraint_spec(
             object.name.clone(),
@@ -684,14 +622,4 @@ impl<'a> Element<'a> {
             target,
         ))
     }
-}
-
-/// One element's compiled prelude — what [`Element::compile`] answers:
-/// the typed property declarations plus the resolution tables the
-/// constraint definitions read.
-pub(super) struct CompiledElement<'a> {
-    /// The element's typed property declarations, in document order.
-    pub(super) declarations: Vec<GraphTypePropertyType>,
-    /// The element's property ids mapped to their resolved names.
-    pub(super) names: HashMap<&'a str, String>,
 }

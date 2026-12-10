@@ -1,7 +1,7 @@
 //! The vendored fixtures: the authored 1.1.0-shape example (accepted by
 //! the gate's read range, re-stamped at decode, ADR-0744 §2) and the
-//! published 1.2.0 schema it validates against (ADR-0364 §2/§6,
-//! ADR-0487 §2/§4) — on the
+//! published 2.0.0 schema it validates against (ADR-0364 §2/§6,
+//! ADR-0487 §2/§4, ADR-0874) — on the
 //! published model since ADR-0744 §4, which also re-pins the fixture's
 //! declarations the library's core validation now refuses (an empty
 //! existence-constraint property list, a negative endpoint count, a
@@ -51,7 +51,11 @@ fn vendored_example_document_validates() {
         ]
     );
     assert_eq!(person.properties["id"].r#type, Neo4jType::String);
-    assert_eq!(person.properties["id"].name.as_deref(), Some("Identifier"));
+    // The example's pre-2.0.0 shape carried property display `name`s
+    // ("Identifier" here); the member is gone in 2.0.0 — this parse
+    // path's structural gate refuses it, the codec's set path drops
+    // it — and the fixture no longer carries one (ADR-0874 §2, the
+    // closed-envelope table carries the parse path's refusal row).
     assert_eq!(person.properties["name"].one_of, ["Ada", "Grace", "Linus"]);
     // Nullable flags and dimensions are carried as `None`, not defaults.
     assert_eq!(person.properties["score"].dimension, None);
@@ -155,7 +159,7 @@ fn vendored_example_document_validates() {
 }
 
 #[test]
-fn vendored_schema_is_the_published_1_2_0_schema() {
+fn vendored_schema_is_the_published_2_0_0_schema() {
     let schema = vendored_schema();
     assert_eq!(schema["$id"], PINNED_SCHEMA_URI);
     let required: Vec<&str> = schema["required"]
@@ -188,6 +192,18 @@ fn vendored_schema_is_the_published_1_2_0_schema() {
         ("NODE", "custom", true),
         ("RELATIONSHIP", "custom", true),
         ("QUERY", "custom", true),
+        // The 2.0.0 deltas (ADR-0874): the property display `name`
+        // member is removed; mapping entries identify by properties or
+        // columns, with relationship endpoints identified by
+        // `IdentifierMapping`; every extension envelope — document,
+        // node and relationship — carries `tools`.
+        ("Property", "name", false),
+        ("NODE", "identifying_properties", true),
+        ("NODE", "identifying_columns", true),
+        ("RELATIONSHIP", "from_node_identifier", true),
+        ("GraphModelExtensions", "tools", true),
+        ("NodeExtensions", "tools", true),
+        ("RelationshipExtensions", "tools", true),
     ] {
         let properties = schema["$defs"][def]["properties"]
             .as_object()
@@ -207,6 +223,11 @@ fn vendored_schema_is_the_published_1_2_0_schema() {
     document_extensions.sort_unstable();
     assert_eq!(
         document_extensions,
-        ["custom", "data_source_mappings", "data_source_tables"]
+        [
+            "custom",
+            "data_source_mappings",
+            "data_source_tables",
+            "tools"
+        ]
     );
 }

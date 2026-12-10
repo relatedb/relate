@@ -59,7 +59,7 @@ fn the_gate_refuses_every_other_uri_spelling() {
     // version, even when the document is otherwise structurally broken
     // (the gate runs before structural validation) — the header itself
     // is deliberately incomplete.
-    let newer_uri = "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json";
+    let newer_uri = "https://neo4j.com/docs/ontology-graph-spec/9.9.9/schema.json";
     // The header is deliberately incomplete — no `id`, no `version` —
     // because the gate runs before structural validation: the refusal
     // fires on the URI alone.
@@ -90,6 +90,7 @@ fn the_gate_refuses_every_other_uri_spelling() {
         "https://neo4j.com/docs/ontology-graph-spec/1.1.1/schema.json",
         "https://neo4j.com/docs/ontology-graph-spec/1.1.0-rc.1/schema.json",
         "https://neo4j.com/docs/ontology-graph-spec/1.2.1/schema.json",
+        "https://neo4j.com/docs/ontology-graph-spec/2.0.1/schema.json",
         "https://example.com/docs/ontology-graph-spec/1.1.0/schema.json",
         glued_latest.as_str(),
     ] {

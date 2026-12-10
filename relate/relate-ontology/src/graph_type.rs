@@ -56,7 +56,7 @@
 //! - The `KEY`/`UNIQUE` constraint entries — the decode-expanded
 //!   `key`/`unique` flags beside the document's explicit objects, one
 //!   uniform compilation — become constraint definitions over the
-//!   listed properties' resolved names, composite and sorted by name
+//!   listed properties' ids, composite and sorted by id
 //!   when the list has more than one entry, keeping the entry's `name`
 //!   (the library's generated name for a flag entry, the document's
 //!   own for an explicit one). `PROPERTY_TYPE` entries fail loudly: the
@@ -89,7 +89,7 @@
 //! skipped: element `aliases`, `description`, `reference`, a node's
 //! optional labels, a relationship's endpoint cardinalities, and the
 //! property-level `one_of`, `pattern`, `description`, `reference` and
-//! `aliases`. The rest — the property, constraint and index `name`s,
+//! `aliases`. The rest — the constraint and index `name`s,
 //! every extension payload, the document metadata — is neither compiled
 //! nor reported: the stored document is the sole source of truth, and
 //! no graph is derived from it (ADR-0229 §3).
@@ -117,7 +117,6 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use ontology_graph_spec::model::property::Property;
 use ontology_graph_spec::model::GraphModel;
 use relate_names::SmallName;
 use relate_parser::{
@@ -128,37 +127,22 @@ use crate::OntologyError;
 use element::{Element, ElementDecorations, ElementKind};
 use relationships::compile_relationship_types;
 
-/// The property's resolved name — the display `name` when the entry
-/// carries one, the id otherwise. The one resolution rule, consulted
-/// by the element compiler's declaration and constraint paths and the
-/// skip reports' property witness alike (the library's generated
-/// constraint names are built from it, so they all agree).
-fn resolved_name<'a>(id: &'a str, property: &'a Property) -> &'a str {
-    property.name.as_deref().unwrap_or(id)
-}
-
 /// One skipped property, as a property-level skip carries it: the
 /// property's **id** — the wire `property` cell, what joins the report
-/// back onto the document's ids — and its resolved database **name** —
-/// the message's spelling (ADR-0826's id/name split). Built once from
-/// the document's entry, so the two cannot swap at a call site.
+/// back onto the document's ids, and since spec 2.0.0 removed the
+/// property display `name` member also the message's spelling
+/// (ADR-0826's report shape keeps its cells; the id/name split the
+/// old resolution fed them died with the member, ADR-0874 §2).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SkippedProperty {
     /// The property's id in the element's map.
     pub id: String,
-    /// The property's resolved database name — the display `name` when
-    /// the entry carries one, the id otherwise.
-    pub name: String,
 }
 
 impl SkippedProperty {
-    /// One skipped property from the document's entry, resolving its
-    /// name through the one rule ([`resolved_name`]).
-    pub fn of(id: &str, property: &Property) -> Self {
-        Self {
-            id: id.to_string(),
-            name: resolved_name(id, property).to_string(),
-        }
+    /// One skipped property from the document's entry: its id.
+    pub fn of(id: &str) -> Self {
+        Self { id: id.to_string() }
     }
 }
 
@@ -248,36 +232,24 @@ impl SkipReport {
     }
 
     /// A property-level decoration report (see
-    /// [`SkipFacet::PropertyDecoration`]). The property witness is
-    /// borrowed and copied into the report — the one place a skipped
-    /// property is cloned.
-    pub fn property_decoration(
-        element: &str,
-        property: &SkippedProperty,
-        member: &'static str,
-    ) -> Self {
+    /// [`SkipFacet::PropertyDecoration`]).
+    pub fn property_decoration(element: &str, id: &str, member: &'static str) -> Self {
         Self {
             element: element.to_string(),
             facet: SkipFacet::PropertyDecoration {
-                property: property.clone(),
+                property: SkippedProperty::of(id),
                 member,
             },
         }
     }
 
     /// An unrepresentable property type (see
-    /// [`SkipFacet::Unrepresentable`]). The property witness is
-    /// borrowed and copied into the report, as
-    /// [`Self::property_decoration`]'s is.
-    pub fn unrepresentable(
-        element: &str,
-        property: &SkippedProperty,
-        what: Cow<'static, str>,
-    ) -> Self {
+    /// [`SkipFacet::Unrepresentable`]).
+    pub fn unrepresentable(element: &str, id: &str, what: Cow<'static, str>) -> Self {
         Self {
             element: element.to_string(),
             facet: SkipFacet::Unrepresentable {
-                property: property.clone(),
+                property: SkippedProperty::of(id),
                 what,
             },
         }
@@ -341,19 +313,18 @@ impl SkipReport {
 
     /// The report's `message` cell — the human-readable report, in the
     /// reference contract's exact templates, rendered from the facet:
-    /// `"<what> on <where>"`, a property named by its resolved
-    /// database name.
+    /// `"<what> on <where>"`, a property named by its id.
     #[must_use]
     pub fn message(&self) -> String {
         match &self.facet {
             SkipFacet::Decoration { member } => format!("{member} on {}", self.element),
             SkipFacet::PropertyDecoration { property, member } => {
-                format!("{member} on {}.{}", self.element, property.name)
+                format!("{member} on {}.{}", self.element, property.id)
             }
             SkipFacet::Unrepresentable { property, what } => {
                 format!(
                     "{what} {}.{} (not representable)",
-                    self.element, property.name
+                    self.element, property.id
                 )
             }
             SkipFacet::EmptyElement => {
@@ -505,21 +476,20 @@ fn compile_node_types(
             ));
         }
         let element = Element::of_node(key, entry);
-        // The one element-compilation prelude: declarations, resolution
-        // tables and every element-level skip report (the optional
-        // labels included, ADR-0667).
-        let compiled = element.compile(ElementDecorations::of_node(entry), skipped)?;
-        // The compiled-or-dropped verdict as one value: the spec is
-        // built here when the entry has representable content, and the
-        // constraint target's `implies` is derived from it — never a
-        // bool beside its own negation. A dropped element's
-        // constraints stay as definitions on the label, aimed without
-        // implying a declared node type.
-        let spec = if compiled.declarations.is_empty() && entry.labels.implied.is_empty() {
+        // The one element-compilation prelude: declarations and every
+        // element-level skip report (the optional labels included,
+        // ADR-0667).
+        let declarations = element.compile(ElementDecorations::of_node(entry), skipped)?;
+        // The compiled-or-dropped verdict, consumed once: the spec is
+        // pushed here when the entry has representable content, and
+        // the constraint target's `implies` is derived from the same
+        // match — a dropped element's constraints stay as definitions
+        // on the label, aimed without implying a declared node type.
+        let target = if declarations.is_empty() && entry.labels.implied.is_empty() {
             skipped.push(SkipReport::empty_element(key));
-            None
+            label_ref(label, false)
         } else {
-            Some(GraphTypeNodeTypeSpec {
+            node_types.push(GraphTypeNodeTypeSpec {
                 alias: None,
                 identifying_label: SmallName::from_name(label),
                 implied_labels: entry
@@ -528,14 +498,11 @@ fn compile_node_types(
                     .iter()
                     .map(|l| SmallName::from_name(l.as_str()))
                     .collect(),
-                properties: compiled.declarations,
-            })
+                properties: declarations,
+            });
+            label_ref(label, true)
         };
-        let target = label_ref(label, spec.is_some());
-        if let Some(spec) = spec {
-            node_types.push(spec);
-        }
-        constraints.extend(element.constraint_specs(&compiled.names, target)?);
+        constraints.extend(element.constraint_specs(target)?);
     }
     Ok(node_types)
 }

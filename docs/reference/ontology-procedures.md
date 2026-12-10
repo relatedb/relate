@@ -84,9 +84,10 @@ The same opt-in adds one row to `dbms.listCapabilities()`
 (ADR-0561's listing of the engine's own capabilities):
 `ontology.supported_version`, a STRING whose value is the highest
 Ontology Graph Spec version this engine accepts — the same pin the
-procedures validate against, today `1.2.0` (raised to 1.1.0 by
+procedures validate against, today `2.0.0` (raised to 1.1.0 by
 [ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md), to 1.2.0 by
-[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md); the ceiling
+[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md), to 2.0.0 by
+[ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md); the ceiling
 of the released-version read range
 [ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)). The entry
 mirrors Neo4j's own capability of that name (ADR-0741), so ontology
@@ -122,9 +123,10 @@ storage behavior, and `apply`'s validate-first data check.
 superset; both syntaxes denote the same document and behave identically
 after parsing). The accepted shape is the published Ontology Graph Spec
 document (ADR-0364, raised to 1.1.0 by ADR-0487, to 1.2.0 by
-[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md)), accepted from
-any released version's canonical URI (today 1.0.0, 1.1.0 and 1.2.0,
-re-stamped to the latest at `set`; ADR-0744). `set` runs the
+[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md), to 2.0.0 by
+[ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md)), accepted from
+any released version's canonical URI (today 1.0.0, 1.1.0, 1.2.0 and
+2.0.0, re-stamped to the latest at `set`; ADR-0744). `set` runs the
 document through the codec before anything is committed (ADR-0667):
 a `null` or empty argument clears the stored ontology — the same clear
 `drop` pushes — and a non-empty argument is validated and stored in the
@@ -148,14 +150,14 @@ accept, and every refusal text a submission sees is the library's.
 | Node | keyed by node id; nullable `label` (shorthand for `labels.identifier`; a `label` naming a *different* label than `labels.identifier` is carried — both members survive); `labels` with nullable `identifier`, `implied`/`optional` string arrays and `extensions`; `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member since 1.1.0. |
 | Relationship | keyed by relationship id; required `type`, `from`, `to` (a type-less entry fails validation — the library's schema requires the member); `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member since 1.1.0. |
 | Endpoint (`RelationshipTarget`) | no required members; optional `node` and `label` strings; nullable `count`, `min_count`, `max_count` integers — the core validation refuses a negative count and a `count` combined with `min_count`/`max_count`. |
-| Property | keyed by property id; optional `type` from the closed `Neo4jType` enum (absent defaults to `ANY`); nullable `dimension`; nullable `must_exist`, `unique`, `key` — a set flag expands into a constraint at decode, an explicit `false` is preserved; `one_of` array of strings or `pattern`, not both; nullable `name`; `aliases` string array (descriptive); `description`, `reference`, `pattern`; `extensions`. |
+| Property | keyed by property id; optional `type` from the closed `Neo4jType` enum (absent defaults to `ANY`); nullable `dimension`; nullable `must_exist`, `unique`, `key` — a set flag expands into a constraint at decode, an explicit `false` is preserved; `one_of` array of strings or `pattern`, not both; `aliases` string array (descriptive); `description`, `reference`, `pattern`; `extensions`. No `name` member since 2.0.0 — removed, not deprecated: a property's database name is its id. A document still carrying the member is refused by the facade's direct set (the structural gate) and accepted-but-dropped by `set` (the codec's decode) — the stored form never carries one ([ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md)). |
 | Constraint | id-keyed map, one shape for node and relationship owners; required `type` (`EXISTS`, `KEY`, `PROPERTY_TYPE` or `UNIQUE`) and `properties` (string array; an `EXISTS`/`PROPERTY_TYPE` entry covers exactly one property, and every listed property must be declared on the owner); nullable `name`; `extensions`. |
-| Extensions | closed objects: node `indexes` map plus optional `display` and `custom`; relationship `indexes` map and `custom`; property, labels and constraint `custom` only; document `data_source_tables` and `data_source_mappings` maps plus `custom`; since 1.2.0 every data-source mapping entry (node, relationship, query) also carries `custom`. A `custom` payload is booleans, integers, floats, strings, lists and maps with string keys — nulls are refused. |
+| Extensions | closed objects: node `indexes` map plus optional `display` and `custom`; relationship `indexes` map and `custom`; property, labels and constraint `custom` only; document `data_source_tables` and `data_source_mappings` maps plus `custom`, and since 2.0.0 `tools` — a map of `Tool` entries (required `type`, `name`, `description`, `query`; optional `parameters`, each a `ToolParameter` with a closed `ToolParameterType` enum) declaring queries the ontology's tooling may surface, carried data the converter compiles to nothing; since 1.2.0 every data-source mapping entry (node, relationship, query) also carries `custom`; since 2.0.0 a `RELATIONSHIP` mapping entry may identify its endpoints by columns (`IdentifierMapping` entries, keyed by `relationship_column`) as an alternative to `from_node`/`to_node`, and the library's core validation checks mapping references — a mapping's node, relationship, table and column references must resolve inside the document ([ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md)). A `custom` payload is booleans, integers, floats, strings, lists and maps with string keys — nulls are refused. |
 
 A main-shaped document, abbreviated:
 
 ```yaml
-schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
 version: "1"                     # string, not an integer
 id: movies
 nodes:
@@ -243,16 +245,22 @@ The cutover is a read range over the released spec versions
 (ADR-0364 §1's exact-URI rule, raised to 1.1.0 by ADR-0487 §1, widened by
 [ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)):
 a document whose `schema` URL names any released Ontology Graph Spec
-version at its canonical base — today 1.0.0, 1.1.0 and 1.2.0, the list read
-from the library's own version facts — is accepted,
+version at its canonical base — today 1.0.0, 1.1.0, 1.2.0 and 2.0.0,
+the list read from the library's own version facts — is accepted,
 with the URL read the way the published spec library reads it
 (surrounding whitespace, trailing slashes and a missing `schema.json`
 are normalized away). An accepted older version is re-stamped: `set`
-stores it in the canonical form the equivalent 1.2.0 document produces,
+stores it in the canonical form the equivalent 2.0.0 document produces,
 so the URI a reader sees is always the latest one. An unreleased or
 unknown version — or a URL at any other base, including the retired
 draft line — fails at the gate, and resubmitting a content-conforming
-document is the migration. The shapes are not versioned: validation
+document is the migration. One removed member bites older submissions:
+the property display `name` is gone in 2.0.0 — `set` (the codec path)
+accepts such a document and drops the member, so the stored canonical
+form never carries property `name`s, while the Rust facade's direct
+`commit_ontology_set` refuses it at the structural gate
+([ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md)).
+The shapes are not versioned: validation
 always checks the latest published schema, so an older version's URI
 never revives its retired members — `set` drops a 1.0.0-only member (a
 node `name`, a constraint `label`, `tables`/`mappings`) from the stored
@@ -312,7 +320,11 @@ The enforceable/descriptive split frames the conversion (ADR-0226 §2):
 fields never do — `description`, `aliases`, `reference`,
 `labels.optional`, endpoint `count`/`min_count`/`max_count`, `one_of`,
 `pattern`, every extension, the document metadata (`version`, `name`,
-`description`) and the property, constraint and index `name` fields.
+`description`) and the constraint and index `name` fields. A property's
+display `name` is removed in 2.0.0 — its resolved name is its id — and
+the ADR-0826 skip-report shape is unchanged: the report still carries
+the property id cell and the name cell, and the two now always carry the
+same value ([ADR-0874](../adr/0874-ontology-graph-spec-2-0-0-bump.md) §2).
 Which enforceable fields map to which graph-type constructs — the type
 widening, the flag-derived constraints, the endpoint forms — and which
 parts are skipped as having no equivalent follow the revised mapping
@@ -454,7 +466,7 @@ A small ontology in YAML — one node type with a key property, in the
 published document shape:
 
 ```yaml
-schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
 id: example
 version: "1"
 nodes:

@@ -336,7 +336,7 @@ mod tests {
                 "ontology.supported_version",
             ]
         );
-        assert_eq!(rows[4]["value"], Value::String("1.2.0".into()));
+        assert_eq!(rows[4]["value"], Value::String("2.0.0".into()));
         assert!(!rows[4]["description"]
             .as_string()
             .expect("the ontology row carries a description")

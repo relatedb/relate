@@ -27,7 +27,7 @@ const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN spec
 /// canonical form of either is byte-identical).
 const DOC_YAML: &str = "\
 # leading comment, dropped with the free formatting
-schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
 id: twin
 version: \"1\"
 name: Twin

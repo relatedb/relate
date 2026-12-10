@@ -10,7 +10,7 @@ use crate::OntologyError;
 
 /// One library document, in both syntaxes — the same logical document.
 const LIBRARY_JSON: &str = r#"{
-  "schema": "https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json",
+  "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
   "version": "1",
   "id": "library",
   "name": "Library",
@@ -36,7 +36,7 @@ const LIBRARY_JSON: &str = r#"{
   }
 }"#;
 
-const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json"
+const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json"
 version: "1"
 id: library
 name: Library
@@ -74,7 +74,7 @@ relationships:
 /// names `<name>_<label>_<kind>`, the library's spellings), and nothing
 /// else.
 const LIBRARY_CANONICAL: &str = concat!(
-    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json","#,
+    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json","#,
     r#""version":"1","id":"library","name":"Library","description":"A small library model","#,
     r#""nodes":{"book":{"labels":{"identifier":"Book"},"properties":{"isbn":{"type":"STRING"}},"#,
     r#""constraints":{"key_book_isbn":{"type":"KEY","properties":["isbn"],"name":"isbn_Book_key"},"#,
@@ -231,6 +231,29 @@ fn unknown_fields_are_dropped() {
     assert!(
         canonical.contains("\"extensions\":{\"custom\":{\"note\":\"kept\"}}"),
         "{canonical}"
+    );
+}
+
+/// The codec path's answer to a removed member (ADR-0874 §2, context
+/// item 1): `db.ontology.set`'s decode drops the 2.0.0-removed property
+/// display `name` exactly as it drops any unknown member — the stored
+/// canonical form carries none — while the typed parse path's
+/// structural gate refuses it (the acceptance suite's closed-envelope
+/// row). The two depths differ by design; this pins the codec's side.
+#[test]
+fn the_codec_drops_the_removed_property_name_member() {
+    let carrying = crate::tests::document(
+        "dropped",
+        r#","nodes":{"N":{"label":"N","properties":{"p":{"type":"STRING","name":"display"}}}}"#,
+    );
+    let clean = crate::tests::document(
+        "dropped",
+        r#","nodes":{"N":{"label":"N","properties":{"p":{"type":"STRING"}}}}"#,
+    );
+    assert_eq!(
+        canonicalize_ontology_document(carrying.as_bytes()).unwrap(),
+        canonicalize_ontology_document(clean.as_bytes()).unwrap(),
+        "a removed member drops like any unknown member on the codec path"
     );
 }
 

@@ -184,14 +184,12 @@ fn compiled_payload(
     skipped: &mut Vec<SkipReport>,
 ) -> Result<PairPayload, OntologyError> {
     let element = Element::of_relationship(key, entry);
-    // The one element-compilation prelude (a relationship entry's
-    // endpoint cardinalities report beside it — they are the entry's).
-    let compiled = element.compile(ElementDecorations::of_relationship(entry), skipped)?;
-    cardinality_skips(key, "from", &entry.from, skipped);
-    cardinality_skips(key, "to", &entry.to, skipped);
+    // The one element-compilation prelude — the entry's endpoint
+    // cardinalities report through the decorations prelude it carries.
+    let properties = element.compile(ElementDecorations::of_relationship(entry), skipped)?;
     Ok(PairPayload {
-        properties: compiled.declarations,
-        constraints: element.constraint_specs(&compiled.names, label_ref(rel_type, true))?,
+        properties,
+        constraints: element.constraint_specs(label_ref(rel_type, true))?,
     })
 }
 
@@ -231,23 +229,6 @@ impl ResolvedPair<'_> {
     /// spelling, not of the endpoint.
     fn labels(&self) -> (&str, &str) {
         (self.from.label, self.to.label)
-    }
-}
-
-/// One endpoint's cardinality skip report, in the `cardinality on
-/// <relationship>.<end>` shape — an element-level `NO_EQUIVALENT`
-/// report on the entry's id (ADR-0826). The accumulator comes last,
-/// the position every skip emitter in the module shares.
-fn cardinality_skips(
-    rel_id: &str,
-    end: &'static str,
-    target: &RelationshipTarget,
-    skips: &mut Vec<SkipReport>,
-) {
-    let carried =
-        target.count.is_some() || target.min_count.is_some() || target.max_count.is_some();
-    if carried {
-        skips.push(SkipReport::cardinality(rel_id, end));
     }
 }
 

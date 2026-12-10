@@ -108,7 +108,7 @@ mod tests {
         // it. This pins the one mirrored entry (ADR-0741) — Neo4j's own
         // name for the supported spec version, gated by the feature that
         // gates the rest of the ontology surface. The value's pin
-        // ("1.2.0") is asserted where it is consumed, in the row
+        // ("2.0.0") is asserted where it is consumed, in the row
         // producer's and the facade's tests.
         assert_eq!(GATED_CAPABILITIES.len(), 1);
         let row = &GATED_CAPABILITIES[0];

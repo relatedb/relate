@@ -9,7 +9,7 @@
       "properties": {
         "id":   { "type": "STRING", "key": true },
         "name": { "type": "STRING", "must_exist": true },
-        "email": { "type": "STRING", "unique": true, "name": "e-mail" }
+        "email": { "type": "STRING", "unique": true }
       }
     },
     "Movie": {

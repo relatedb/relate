@@ -68,7 +68,10 @@ fn typed_extensions_are_accepted() {
 #[test]
 fn document_extensions_are_carried_structurally() {
     // Document `data_source_tables` / `data_source_mappings` / `custom`
-    // are carried structurally (the 1.1.0 spellings, ADR-0487 §2).
+    // / `tools` are carried structurally (the 2.0.0 mapping shape:
+    // identification by `identifying_properties` or
+    // `identifying_columns`, endpoints by `IdentifierMapping`,
+    // ADR-0874 §3).
     let doc = parse_ontology_document(
         json_doc(
             ",\"extensions\":{\
@@ -79,12 +82,15 @@ fn document_extensions_are_carried_structurally() {
              \"references\":{\"table\":\"t\",\"columns\":[\"id\"]}}}}},\
              \"data_source_mappings\":{\"m\":[{\"type\":\"NODE\",\"node\":\"N\",\"table\":\"t\",\
              \"properties\":{\"id\":{\"column\":\"id\"}},\"mode\":\"MERGE\",\
-             \"key\":[\"id\"],\"depends_on\":\"\",\"id\":\"n\"},\
+             \"identifying_properties\":[\"id\"],\"depends_on\":\"\",\"id\":\"n\"},\
              {\"type\":\"QUERY\",\"table\":\"t\",\"query\":\"RETURN 1\",\"depends_on\":\"\"},\
              {\"type\":\"RELATIONSHIP\",\"relationship\":\"R\",\"table\":\"t\",\
-              \"from_node\":{\"label\":\"N\",\"properties\":{\"id\":{\"column\":\"id\"}}},\
-              \"to_node\":{},\"properties\":{},\"mode\":\"CREATE\",\"key\":[],\
-              \"depends_on\":\"\"}]},\
+              \"from_node_identifier\":[{\"relationship_column\":\"fid\",\"node_column\":\"nid\"}],\
+              \"to_node_identifier\":[{\"relationship_column\":\"tid\",\"node_column\":\"tid\"}],\"properties\":{},\
+              \"mode\":\"CREATE\",\"depends_on\":\"\"}]},\
+             \"tools\":{\"similar\":{\"type\":\"CANONICAL_READ_QUERY\",\"name\":\"similar\",\
+              \"description\":\"similar nodes\",\"query\":\"MATCH (a) RETURN a\",\
+              \"parameters\":{\"label\":{\"type\":\"STRING\"}}}},\
              \"custom\":{\"owner\":\"relate\"}}",
         )
         .as_bytes(),
@@ -94,6 +100,7 @@ fn document_extensions_are_carried_structurally() {
     assert_eq!(extensions.data_source_tables.len(), 1);
     assert_eq!(extensions.data_source_tables["t"].columns.len(), 1);
     assert_eq!(extensions.data_source_mappings["m"].len(), 3);
+    assert_eq!(extensions.tools.len(), 1);
     assert!(extensions.custom.contains_key("owner"));
 }
 
@@ -102,18 +109,21 @@ fn data_source_mapping_entries_carry_custom() {
     // The 1.2.0 delta: every data-source mapping entry — node,
     // relationship and query — carries a `custom` map of the same
     // closed-value payload the document-level `custom` takes, and the
-    // canonical form writes it back out.
+    // canonical form writes it back out. The entries use the 2.0.0
+    // identification shape (identifying properties, identifier
+    // mappings — ADR-0874 §3).
     let doc = parse_ontology_document(
         json_doc(
             ",\"extensions\":{\
              \"data_source_mappings\":{\"m\":[{\"type\":\"NODE\",\"node\":\"N\",\"table\":\"t\",\
-             \"properties\":{},\"mode\":\"MERGE\",\"key\":[],\"depends_on\":\"\",\
+             \"properties\":{},\"mode\":\"MERGE\",\"depends_on\":\"\",\
              \"custom\":{\"owner\":\"relate\",\"nest\":{\"k\":1}}},\
              {\"type\":\"QUERY\",\"table\":\"t\",\"query\":\"RETURN 1\",\"depends_on\":\"\",\
              \"custom\":{\"q\":1}},\
              {\"type\":\"RELATIONSHIP\",\"relationship\":\"R\",\"table\":\"t\",\
-              \"from_node\":{},\"to_node\":{},\"properties\":{},\"mode\":\"CREATE\",\"key\":[],\
-              \"depends_on\":\"\",\"custom\":{\"r\":true}}]}}",
+              \"from_node_identifier\":[{\"relationship_column\":\"fid\",\"node_column\":\"fid\"}],\
+              \"to_node_identifier\":[{\"relationship_column\":\"tid\",\"node_column\":\"tid\"}],\"properties\":{},\
+              \"mode\":\"CREATE\",\"depends_on\":\"\",\"custom\":{\"r\":true}}]}}",
         )
         .as_bytes(),
     )
@@ -228,6 +238,16 @@ fn extension_envelopes_are_closed_and_typed_payloads_are_checked() {
         (
             ",\"nodes\":{\"N\":{\"label\":\"N\",\"extensions\":{\"custom\":[]}}}",
             ["at /nodes/N/extensions/custom: [] is not of type \"object\""].as_slice(),
+        ),
+        // The property display `name` member is removed in 2.0.0 —
+        // this parse path's structural gate refuses it (ADR-0874 §2,
+        // context item 1: the codec's set path instead drops it).
+        (
+            ",\"nodes\":{\"N\":{\"label\":\"N\",\"properties\":{\"p\":{\"type\":\"STRING\",\"name\":\"x\"}}}}",
+            [
+                "at /nodes/N/properties/p: Additional properties are not allowed ('name' was unexpected)",
+            ]
+            .as_slice(),
         ),
         (
             ",\"extensions\":{\"custom\":{\"null_member\":null}}",

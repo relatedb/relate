@@ -388,19 +388,3 @@ fn empty_named_properties_fail_when_declared_or_asserted() {
          representable)"
     )));
 }
-
-/// Two ids resolving to one name would declare one graph-type property
-/// twice; the collision fails loudly.
-#[test]
-fn duplicate_resolved_property_names_fail() {
-    let doc = node_doc(
-        json!({"a": {"type": "STRING"}, "b": {"type": "STRING", "name": "a"}}),
-        json!({}),
-    );
-    let err = to_graph_type_body(&doc).expect_err("a duplicate resolved name fails");
-    assert!(
-        err.to_string()
-            .contains("Ontology node 'N' has multiple properties resolving to name 'a'."),
-        "{err}"
-    );
-}
