@@ -79,7 +79,12 @@ closed_vocabulary!(
     ParseOption,
     "The `ParseOptions` field a parse-site feature switches on, one \
      variant per option. The front applies each through one total `match`.",
-    [ObfuscatedLiterals, MixedLabelSyntax, CypherAnnotations]
+    [
+        ObfuscatedLiterals,
+        MixedLabelSyntax,
+        CypherAnnotations,
+        VarlenParamBounds
+    ]
 );
 
 closed_vocabulary!(
@@ -406,6 +411,17 @@ preview_feature_registry! {
          as `ParseOptions`; mixing inside ONE label expression stays rejected).",
         "mixed-label-syntax",
         [GateSite::ParseOption(ParseOption::MixedLabelSyntax)]
+    ),
+    (
+        VarlenParamBounds,
+        "A query parameter as a variable-length relationship bound \
+         (`[:R*1..$n]`, `*$n`, `*$a..$b`, ADR-0869): a dialect extension, since \
+         Neo4j rejects every parameter-bound form. Gates at parse, threaded to the \
+         parser as `ParseOptions`; off, the parameter bound keeps its floor \
+         refusal. Each bound is resolved once per statement from the bound \
+         parameters, so the plan is the literal spelling's plan.",
+        "varlen-param-bounds",
+        [GateSite::ParseOption(ParseOption::VarlenParamBounds)]
     ),
     (
         Float16CoordinateTypes,

@@ -5,10 +5,12 @@ use crate::token::{is_clause_boundary, is_contextual_clause_keyword, Token, Toke
 use relate_model::{SourceSpan, Spanned};
 use relate_names::SmallName;
 mod comprehension_where;
+mod hop_args;
 mod side_effects;
 mod speculation;
 
 use comprehension_where::{ComprehensionWhereContext, PipeScan};
+pub use hop_args::{HopArg, HopArgs, ParsedStatement};
 use side_effects::{LabelMixFlags, LabelMixTarget, PatternSideEffectFlags};
 use speculation::{ProbeGate, Speculation};
 
@@ -105,6 +107,25 @@ pub fn parse_with_options(
 ) -> ParseResult<Statement> {
     let mut parser = Parser::new(input, "query text", options)?;
     parser.parse()
+}
+
+/// [`parse_with_options`] with the statement's bound parameters, so a
+/// variable-length hop bound written as a parameter (`*1..$n`, gated by
+/// `varlen-param-bounds`, ADR-0869) resolves to its integer while the AST is
+/// built: everything downstream sees the literal spelling's tree. The result
+/// also says whether any bound came from a parameter ([`ParsedStatement`]).
+pub fn parse_with_hop_args<'a>(
+    input: &'a str,
+    options: crate::lexer::ParseOptions,
+    hop_args: HopArgs<'a>,
+) -> ParseResult<ParsedStatement> {
+    let mut parser = Parser::new(input, "query text", options)?;
+    parser.hop_args = Some(hop_args);
+    let statement = parser.parse()?;
+    Ok(ParsedStatement {
+        statement,
+        hop_params_used: parser.hop_param_used,
+    })
 }
 
 /// Parse a bare value expression under explicit parse-affecting preview
@@ -334,6 +355,13 @@ struct Parser<'a> {
     /// entry point's options; never mutated mid-parse, so nested and
     /// speculative parses all observe one dialect.
     options: crate::lexer::ParseOptions,
+    /// The statement's bound parameters as far as a variable-length hop
+    /// bound needs them (ADR-0869): `None` outside the parameterized entry.
+    hop_args: Option<HopArgs<'a>>,
+    /// Whether any hop bound was read from a parameter, so the caller can
+    /// keep a statement whose plan depends on parameter values out of the
+    /// plan cache.
+    hop_param_used: bool,
     /// Whether token offsets are statement positions, so expression nodes
     /// carry spans (ADR-0800). `false` only for an interpolation embed's
     /// fragment, lexed apart from the statement with its escapes resolved:
@@ -478,6 +506,8 @@ impl<'a> Parser<'a> {
             speculation: Speculation::default(),
             pattern_element_depth: 0,
             options,
+            hop_args: None,
+            hop_param_used: false,
             spans: true,
         })
     }

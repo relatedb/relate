@@ -172,7 +172,9 @@ An explicit variable-length hop bound (`*1..N`, `*..N`, or the CIP-28
 group form `{1,N}`) is bounded at statement admission: a bound above the
 limit is rejected with `TraversalDepthExceeded` — a syntax error, before
 the statement is planned or run ([ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md)).
-An unbounded upper bound (`*`, `*1..`, `{1,}`) is exempt, so the limit is
+A bound written as a parameter (preview `varlen-param-bounds`, ADR-0869) is
+resolved from the bound parameters first and meets the same limit. An
+unbounded upper bound (`*`, `*1..`, `{1,}`) is exempt, so the limit is
 not a ceiling on path length: on a 3 000-node chain `MATCH (a)-[:R*]->(b)`
 walks the full 2 999 hops, and walks run to the live relationship count
 without touching the native stack

@@ -43,6 +43,10 @@ pub struct ParseOptions {
     /// [`TokenType::At`], the clause-level annotation introducer, instead of
     /// the `unexpected character: @` error token.
     pub cypher_annotations: bool,
+    /// The `varlen-param-bounds` gate (ADR-0869): a `$parameter` may stand
+    /// for a variable-length relationship bound (`*1..$n`). Off, the
+    /// parameter after `*`/`..` keeps the floor's refusal.
+    pub varlen_param_bounds: bool,
 }
 
 /// Tokenizes a Cypher query string into a list of tokens.

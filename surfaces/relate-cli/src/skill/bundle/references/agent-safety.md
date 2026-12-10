@@ -59,7 +59,9 @@ transaction. `--read-only` is the fence for that.
   bindings at the head of a statement block, ADR-0811), `simple-path-mode`
   (the GQL `SIMPLE` path mode; `WALK`/`TRAIL`/`ACYCLIC` stay ungated,
   ADR-0857), `path-construction` (the `PATH [n1, r1, n2, ...]` path
-  constructor, ADR-0637, ADR-0872), and
+  constructor, ADR-0637, ADR-0872), `varlen-param-bounds` (a parameter as a
+  variable-length bound: `[:R*1..$n]`, `*$n`, `*$lo..$hi` — an extension,
+  Neo4j rejects it; off, the parameter keeps its floor refusal, ADR-0869), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits

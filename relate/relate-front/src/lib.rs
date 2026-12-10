@@ -47,6 +47,11 @@ pub struct LoweredStatement {
     /// the entry that lowered the statement. Zero on every field only when
     /// nothing ran there — there is no second spelling of the windows.
     pub stages: ParseStages,
+    /// Whether a variable-length hop bound was read from a bound parameter
+    /// (`*1..$n`, ADR-0869): the plan then depends on parameter values, so
+    /// the plan cache must not keep it. Always `false` from an entry that
+    /// takes no parameters.
+    pub hop_params_used: bool,
 }
 
 /// The PARSE stage's always-on fine sub-split (LABS-1120): three sub-windows
@@ -140,13 +145,17 @@ fn storeless_procedure(_: &str) -> bool {
 /// (ADR-0699 precedence); storeless entries pass
 /// [`storeless_procedure`].
 fn resolve_and_lower(
-    mut stmt: relate_parser::Statement,
-    lex_parse: Duration,
+    parsed: TimedParse,
     options: validate::ValidateOptions,
     policy: StatementPolicy,
     params: &std::collections::BTreeMap<String, relate_core::Value>,
     store_has_procedure: &dyn Fn(&str) -> bool,
 ) -> Result<LoweredStatement> {
+    let TimedParse {
+        mut stmt,
+        lex_parse,
+        hop_params_used,
+    } = parsed;
     let rewrite_started = Instant::now();
     crate::validate::validate_nesting_depth(&stmt).map_err(ast::tree::walker_error)?;
     // ADR-0699: the compat-callables injection runs in this shared tail,
@@ -171,6 +180,7 @@ fn resolve_and_lower(
             rewrite,
             lower,
         },
+        hop_params_used,
     })
 }
 
@@ -179,10 +189,9 @@ fn resolve_and_lower(
 pub fn parse_and_lower_statement(src: &str) -> Result<LoweredStatement> {
     // The size-capped, timed parse — [`parse_timed`] owns the window's
     // definition and the cap's rationale.
-    let (stmt, lex_parse) = parse_timed(src, relate_parser::lexer::ParseOptions::default())?;
+    let parsed = parse_timed(src, relate_parser::lexer::ParseOptions::default(), None)?;
     resolve_and_lower(
-        stmt,
-        lex_parse,
+        parsed,
         validate::ValidateOptions::default(),
         StatementPolicy::default(),
         &std::collections::BTreeMap::new(),
@@ -269,11 +278,11 @@ pub fn parse_and_lower_statement_with_policy_and_params(
     // floor's CIP-40/CIP-14 mixing rejections lift), so it threads into
     // the parse itself as `ParseOptions` -- unlike the AST-detector gates
     // below, there is no floor AST to detect the construct in.
-    let (stmt, lex_parse) = parse_timed(src, parse_options(preview))?;
+    let parsed = parse_timed(src, parse_options(preview), Some(params))?;
     // The preview gate runs on the user's AST (ADR-0371): a gated preview
     // construct fails closed with the authored disabled-feature error
     // before anything of it lowers or plans.
-    preview_gate::require_detected_gates(&stmt, preview)?;
+    preview_gate::require_detected_gates(&parsed.stmt, preview)?;
     // The compat-callables injection then happens inside the shared
     // resolve-and-lower tail below — an injected definition is
     // engine-provided, not a user `DEFINE`, so it cannot trip the
@@ -281,13 +290,22 @@ pub fn parse_and_lower_statement_with_policy_and_params(
     // materialize against stored graph-type state fail closed in the
     // executor's graph-type layer with the same authored error.
     resolve_and_lower(
-        stmt,
-        lex_parse,
+        parsed,
         validate::ValidateOptions { preview },
         policy,
         params,
         store_has_procedure,
     )
+}
+
+/// One statement's size-capped, timed parse: the statement, the lex_parse
+/// window, and whether a variable-length hop bound was read from a bound
+/// parameter (`*1..$n`, ADR-0869 — the plan then depends on parameter
+/// values, so the plan cache must not keep it).
+struct TimedParse {
+    stmt: relate_parser::Statement,
+    lex_parse: Duration,
+    hop_params_used: bool,
 }
 
 /// The shared size-capped, timed parse every statement entry stamps:
@@ -296,14 +314,41 @@ pub fn parse_and_lower_statement_with_policy_and_params(
 /// caller reaches lowering another way), then the parse itself, closing
 /// the lex_parse window — the parse call's own window, the one meaning
 /// every entry stamps (LABS-1120) — so the window's definition has one
-/// home instead of a copy per entry. Every gate closed.
+/// home instead of a copy per entry. Every gate closed unless `options`
+/// opens one. `params` is the parameterized entry's bound values, from
+/// which the parse resolves a hop bound written as a parameter; the
+/// storeless entries pass `None`.
 fn parse_timed(
     src: &str,
     options: relate_parser::lexer::ParseOptions,
-) -> Result<(relate_parser::Statement, Duration)> {
+    params: Option<&std::collections::BTreeMap<String, relate_core::Value>>,
+) -> Result<TimedParse> {
     let parse_started = Instant::now();
-    let stmt = parse_sized_with_options(src, options)?;
-    Ok((stmt, parse_started.elapsed()))
+    let parsed = match params {
+        None => relate_parser::parser::ParsedStatement {
+            statement: parse_sized_with_options(src, options)?,
+            hop_params_used: false,
+        },
+        Some(params) => {
+            check_query_size(src)?;
+            let hop_arg = |name: &str| match params.get(name) {
+                None => relate_parser::parser::HopArg::Unbound,
+                Some(relate_core::Value::Null) => relate_parser::parser::HopArg::Null,
+                Some(relate_core::Value::Int(value)) => relate_parser::parser::HopArg::Int(*value),
+                // Every other value is named by the one canonical type-name helper.
+                Some(other) => {
+                    relate_parser::parser::HopArg::NotInteger(relate_core::bare_type_name(other))
+                }
+            };
+            relate_parser::parser::parse_with_hop_args(src, options, &hop_arg)
+                .map_err(map_parse_error)?
+        }
+    };
+    Ok(TimedParse {
+        stmt: parsed.statement,
+        lex_parse: parse_started.elapsed(),
+        hop_params_used: parsed.hop_params_used,
+    })
 }
 
 /// Normalize a statement for the plan cache (ADR-0503): the engine
@@ -321,11 +366,10 @@ pub fn normalize_statement(
     relate_parser::normalize_statement(src, parse_options(preview))
 }
 
-/// [`parse_sized`] with explicit parse-affecting options.
-fn parse_sized_with_options(
-    src: &str,
-    options: relate_parser::lexer::ParseOptions,
-) -> Result<relate_parser::Statement> {
+/// ADR-0079's query-size limit, the one check both parse entries run before
+/// parsing (the parser enforces the same cap; this keeps the error on the
+/// front-end path).
+fn check_query_size(src: &str) -> Result<()> {
     if src.len() > relate_parser::parser::MAX_QUERY_BYTES {
         return Err(Error::syntax(format!(
             "query text of {} bytes exceeds the maximum query size of {} bytes",
@@ -333,6 +377,15 @@ fn parse_sized_with_options(
             relate_parser::parser::MAX_QUERY_BYTES
         )));
     }
+    Ok(())
+}
+
+/// [`parse_sized`] with explicit parse-affecting options.
+fn parse_sized_with_options(
+    src: &str,
+    options: relate_parser::lexer::ParseOptions,
+) -> Result<relate_parser::Statement> {
+    check_query_size(src)?;
     relate_parser::parse_with_options(src, options).map_err(map_parse_error)
 }
 

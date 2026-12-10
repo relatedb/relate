@@ -521,6 +521,7 @@ impl Connection {
             parse,
             plan: plan_dur,
             stages: parsed.stages,
+            plan_depends_on_params: parsed.hop_params_used,
             effective,
             pending: PendingCache {
                 handles,
@@ -578,6 +579,9 @@ pub(super) struct ParameterizedCompile {
     /// The rewritten statement's PARSE fine sub-split (LABS-1120) — the
     /// compile's own parse, riding like the coarse durations do.
     pub(super) stages: relate_front::ParseStages,
+    /// A hop bound was read from a parameter (ADR-0869): the plan holds
+    /// that value, so it never inserts.
+    pub(super) plan_depends_on_params: bool,
     pub(super) effective: BTreeMap<String, Value>,
     pub(super) pending: PendingCache,
 }

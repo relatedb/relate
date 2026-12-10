@@ -739,42 +739,6 @@ impl<'a> Parser<'a> {
         Ok(node)
     }
 
-    /// Parses the legacy bracket-syntax variable-length hop bounds
-    /// (`*min..max`, including a bare `*`) of a relationship pattern; the
-    /// current token must be `Star`. Returns `(min, max)` -- an absent
-    /// upper bound is `None`, a bare `*` is `(1, None)`, and a single
-    /// number `*n` is the exact hop count `(n, Some(n))`. Sets
-    /// `quantifiers.legacy_bracket` for the clause-level
-    /// quantifier-mixing check.
-    fn parse_legacy_hop_bounds(
-        &mut self,
-    ) -> ParseResult<(u32, Option<u32>, Option<relate_model::Span>)> {
-        debug_assert_eq!(self.peek_type(), TokenType::Star);
-        self.side_effects.clause_local.quantifiers.legacy_bracket = true;
-        self.next_token();
-        let mut lower_span = None;
-        let lower = if self.peek_type() == TokenType::Integer {
-            let tok = self.next_token();
-            lower_span = self.token_span(&tok);
-            Some(self.parse_u32_bound(&tok, "relationship hop lower bound")?)
-        } else {
-            None
-        };
-        if self.peek_type() != TokenType::DotDot {
-            // `*` (unbounded) or `*n` (exact hop count).
-            let (min, max) = lower.map_or((1, None), |n| (n, Some(n)));
-            return Ok((min, max, lower_span));
-        }
-        self.next_token();
-        let upper = if self.peek_type() == TokenType::Integer {
-            let tok = self.next_token();
-            Some(self.parse_u32_bound(&tok, "relationship hop upper bound")?)
-        } else {
-            None
-        };
-        Ok((lower.unwrap_or(1), upper, lower_span))
-    }
-
     /// Reads a relationship pattern's two arrowheads -- the left before
     /// the optional bracket body (filled into `rel` through
     /// [`Parser::parse_rel_bracket_body`]), the right after it -- and
@@ -937,5 +901,6 @@ pub fn selector_is_selective(selector: Option<&PathSelector>) -> bool {
     )
 }
 
+mod hop_bounds;
 mod rel_bracket;
 mod subpath;

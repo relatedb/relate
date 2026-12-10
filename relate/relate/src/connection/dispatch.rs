@@ -331,6 +331,7 @@ impl Connection {
             memory,
             cache_template,
             spellings,
+            plan_depends_on_params: _,
         } = admission;
         let params = effective.as_ref().unwrap_or(budget_params);
         // LABS-1120: the admission's timing facts ride as the one carrier

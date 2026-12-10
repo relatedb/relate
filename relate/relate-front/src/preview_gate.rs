@@ -19,6 +19,7 @@ fn apply_parse_option(option: ParseOption, options: &mut ParseOptions) {
         ParseOption::ObfuscatedLiterals => options.obfuscated_literals = true,
         ParseOption::MixedLabelSyntax => options.mixed_label_syntax = true,
         ParseOption::CypherAnnotations => options.cypher_annotations = true,
+        ParseOption::VarlenParamBounds => options.varlen_param_bounds = true,
     }
 }
 
