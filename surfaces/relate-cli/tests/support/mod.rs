@@ -769,6 +769,71 @@ pub fn compiled_codecs() -> String {
         .join("|")
 }
 
+/// The rows of one help-delta fixture: its non-empty, non-comment lines
+/// — the one fixture grammar every help golden reads. Two build-derived
+/// conventions live here, nowhere else: `{codecs}` splices the build's
+/// compiled snapshot codecs ([`compiled_codecs`]), and a `#[feature NAME]`
+/// .. `#[end]` block keeps its rows only when the cargo feature `NAME` is
+/// on in this build (the help gates those rows with the same feature), so
+/// one fixture states the golden for every feature combination. Any other
+/// line opening with `#[` is a malformed directive and fails loudly.
+// Only the help-golden E2E suites read fixtures; allow until more do.
+#[allow(dead_code)]
+pub fn help_fixture_rows(text: &str) -> Vec<String> {
+    /// Where the reader is relative to a `#[feature]` block.
+    enum Block {
+        Outside,
+        On,
+        Off,
+    }
+    let mut rows = Vec::new();
+    let mut block = Block::Outside;
+    for line in text.lines() {
+        if line.trim_start().starts_with("#[") {
+            if let Some(name) = line
+                .strip_prefix("#[feature ")
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                assert!(
+                    matches!(block, Block::Outside),
+                    "nested feature block in a help fixture"
+                );
+                block = if feature_on(name) {
+                    Block::On
+                } else {
+                    Block::Off
+                };
+            } else if line == "#[end]" {
+                assert!(
+                    !matches!(block, Block::Outside),
+                    "`#[end]` outside a feature block"
+                );
+                block = Block::Outside;
+            } else {
+                panic!("malformed help fixture directive: {line:?}");
+            }
+        } else if !line.trim().is_empty() && !line.starts_with('#') && !matches!(block, Block::Off)
+        {
+            rows.push(line.replace("{codecs}", &compiled_codecs()));
+        }
+    }
+    assert!(
+        matches!(block, Block::Outside),
+        "unterminated feature block in a help fixture"
+    );
+    rows
+}
+
+/// Whether the cargo feature a help fixture block names is on in this
+/// build. `cfg!` needs the literal, so each feature a fixture may gate on
+/// is one arm; an unknown name fails loudly rather than reading as off.
+fn feature_on(name: &str) -> bool {
+    match name {
+        "vortex-store" => cfg!(feature = "vortex-store"),
+        other => panic!("help fixture names an unknown feature `{other}`"),
+    }
+}
+
 /// The `Commands:` block of a top-level help output.
 // Only the help and bundle E2E suites parse the top-level help; allow until
 // more do.

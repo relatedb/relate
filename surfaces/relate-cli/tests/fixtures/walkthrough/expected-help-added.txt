@@ -1,6 +1,9 @@
 # The rows `relate --help` must gain against the pre-feature golden
 # (pre-feature-top-level-help.txt), one line each, byte for byte;
-# `{codecs}` splices the build's compiled snapshot codecs.
+# `{codecs}` splices the build's compiled snapshot codecs. A
+# `#[feature NAME]` .. `#[end]` block holds rows the final help gains only
+# when that cargo feature is on (the block's position is the rows' position
+# in the help); the reader keeps them under `cfg!(feature = NAME)` only.
 
   import         Build a new database from CSV or Parquet files
   feedback       File a GitHub issue about CLI friction, or manage the agent grant (enable, disable)
@@ -26,6 +29,15 @@
                        TraversalDepthExceeded (trail-mode shortest-path
                        queries are exempt). This is a safety limit against
                        excessive traversal work, not a database limit.
+#[feature vortex-store]
+  --vortex-store      Attach the experimental Vortex columnar property store
+                       at open: point reads and the equality and
+                       aggregate lookups route to it, writes publish through
+                       its delta overlay; answers and the Cypher dialect are
+                       unchanged. Needs the vortex-store build feature; the
+                       same opt-in is RELATE_PREVIEW=vortex-store (then on for
+                       every open in the process).
+#[end]
   --load SOURCE        Load a store's content from a .rl path, a directory, or an
                        https URL. With :memory: (the default target) the source is
                        turned into the in-memory store: a read-only open that releases
