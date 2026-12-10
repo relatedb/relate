@@ -79,19 +79,6 @@ const WAL_TAIL: &[&str] = &[
 /// Every committed versioned set, oldest first (the shared list).
 const SETS: &[&str] = relate_test_support::GOLDEN_STORE_SETS;
 
-/// What a read-only open does with a fixture store (ADR-0136): the
-/// pre-rename directory fixtures still carry the legacy lock markers, so a
-/// read-only open refuses them until one writable open adopts the spelling
-/// (ADR-0738) — a refusal writes nothing, which the read-only pin's byte
-/// comparison still holds — while the bundles carry no markers and open.
-#[derive(Clone, Copy, Debug)]
-enum ReadOnly {
-    /// Only the Parquet bundles carry no legacy markers.
-    #[cfg(feature = "parquet")]
-    Opens,
-    Refuses,
-}
-
 /// One fixture store: a subdirectory (or file) of a versioned set. The store
 /// kind is derived from the path — a `.cl` subpath is a single-file bundle,
 /// a subdirectory a Native directory store.
@@ -102,14 +89,22 @@ struct GoldenStore {
     subpath: &'static str,
     /// Snapshot codec the store was written with.
     codec: SnapshotCodecKind,
-    /// What a read-only open does with the store.
-    read_only: ReadOnly,
 }
 
 impl GoldenStore {
     /// The committed fixture (never opened in place).
     fn fixture(&self) -> PathBuf {
         relate_test_support::golden_store(self.set, self.subpath)
+    }
+
+    /// Whether a read-only open serves the store (ADR-0136): the pre-rename
+    /// directory fixtures still carry the legacy lock markers, so a
+    /// read-only open refuses them until one writable open adopts the
+    /// spelling (ADR-0738) — a refusal writes nothing, which the read-only
+    /// pin's byte comparison still holds — while a bundle carries no
+    /// markers and opens.
+    fn opens_read_only(&self) -> bool {
+        is_bundle_path(Path::new(self.subpath))
     }
 }
 
@@ -119,27 +114,24 @@ impl GoldenStore {
 /// with the `parquet` feature.
 fn golden_stores() -> Vec<GoldenStore> {
     let layouts = [
-        ("json", SnapshotCodecKind::Json, ReadOnly::Refuses),
+        ("json", SnapshotCodecKind::Json),
         #[cfg(feature = "parquet")]
-        ("parquet", SnapshotCodecKind::Parquet, ReadOnly::Refuses),
+        ("parquet", SnapshotCodecKind::Parquet),
         #[cfg(feature = "parquet")]
-        ("graph.cl", SnapshotCodecKind::Parquet, ReadOnly::Opens),
+        ("graph.cl", SnapshotCodecKind::Parquet),
     ];
     stores_of(&layouts)
 }
 
 /// `stores` of every set, oldest set first.
-fn stores_of(stores: &[(&'static str, SnapshotCodecKind, ReadOnly)]) -> Vec<GoldenStore> {
+fn stores_of(stores: &[(&'static str, SnapshotCodecKind)]) -> Vec<GoldenStore> {
     SETS.iter()
         .flat_map(|&set| {
-            stores
-                .iter()
-                .map(move |&(subpath, codec, read_only)| GoldenStore {
-                    set,
-                    subpath,
-                    codec,
-                    read_only,
-                })
+            stores.iter().map(move |&(subpath, codec)| GoldenStore {
+                set,
+                subpath,
+                codec,
+            })
         })
         .collect()
 }
@@ -255,15 +247,15 @@ fn a_read_only_open_of_every_golden_store_leaves_its_bytes_identical() {
                 ..OpenOptions::with_mode(relate::OpenMode::ReadOnly)
             },
         );
-        match (opened, store.read_only) {
-            #[cfg(feature = "parquet")]
-            (Ok(db), ReadOnly::Opens) => {
+        match (opened, store.opens_read_only()) {
+            (Ok(db), true) => {
                 let mut conn = db.connect().unwrap();
                 conn.query("MATCH (n) RETURN count(n) AS n").unwrap();
             }
-            (Err(relate::Error::Storage(_)), ReadOnly::Refuses) => {}
-            (opened, expected) => panic!(
-                "{set}/{subpath}: expected {expected:?}, got {:?}",
+            (Err(relate::Error::Storage(_)), false) => {}
+            (opened, opens) => panic!(
+                "{set}/{subpath}: a read-only open {} serve the store, got {:?}",
+                if opens { "must" } else { "must not" },
                 opened.map(|_| ())
             ),
         }
@@ -286,11 +278,37 @@ fn run_golden(store: &GoldenStore) {
     let working = tmp.path().join(store.subpath);
     copy_fixture(&fixture, &working);
 
+    assert_legacy_markers(&working);
+    assert_fixture_wal_tail(&working);
+
+    {
+        let db = Database::open(working.to_str().unwrap()).unwrap();
+        let mut conn = db.connect().unwrap();
+        assert_contents(&mut conn);
+        db.checkpoint().unwrap();
+    }
+
+    assert_adopted_markers(&working);
+
+    // LABS-132: re-checkpointing a golden store is byte-stable.
+    assert_recheckpoint_byte_stable(&working, store);
+
+    assert_upgraded_format(&working, store, &fixture);
+
+    let db = Database::open(working.to_str().unwrap()).unwrap();
+    let mut conn = db.connect().unwrap();
+    assert_contents(&mut conn);
+}
+
+/// The frozen fixtures keep their historical bytes: a Native directory
+/// carries the pre-rename lock markers and no stray `*.tmp` file (a bundle
+/// carries no markers at all).
+fn assert_legacy_markers(working: &Path) {
     // A bundle locks the host file itself; only a Native directory carries
     // marker files. The frozen fixtures keep their historical bytes —
     // the pre-rename marker spelling and role bytes (ADR-0738); the
     // first writable open below adopts them, pinned after the open.
-    if !is_bundle_path(&working) {
+    if !is_bundle_path(working) {
         assert_eq!(
             std::fs::read(working.join(LEGACY_LOCK_MARKER)).unwrap(),
             LEGACY_ROOT_ROLE
@@ -300,11 +318,15 @@ fn run_golden(store: &GoldenStore) {
             LEGACY_WAL_ROLE
         );
         let mut tmp_files = Vec::new();
-        collect_tmp_files(&working, &mut tmp_files);
+        collect_tmp_files(working, &mut tmp_files);
         assert!(tmp_files.is_empty(), "stray *.tmp files: {tmp_files:?}");
     }
+}
 
-    let vfs = store_vfs(&working);
+/// The untouched fixture copy carries a WAL tail of every record kind the
+/// golden contents need, every segment still a pre-ADR-0735 `MDBWAL01`.
+fn assert_fixture_wal_tail(working: &Path) {
+    let vfs = store_vfs(working);
     let checkpoint_lsn = manifest_checkpoint_lsn(&*vfs);
     // The untouched fixture copy: every segment is a pre-ADR-0735 MDBWAL01.
     let scan = scan_wal(&*vfs, checkpoint_lsn, &[b"MDBWAL01"]);
@@ -341,22 +363,13 @@ fn run_golden(store: &GoldenStore) {
         .any(|kind| scan.tail_ops.contains(*kind)),
         "WAL tail is missing an index/constraint record"
     );
+}
 
-    // Release the store handle before opening the database: a bundle VFS
-    // holds the host file's exclusive lock.
-    drop(vfs);
-    {
-        let db = Database::open(working.to_str().unwrap()).unwrap();
-        let mut conn = db.connect().unwrap();
-        assert_contents(&mut conn);
-        db.checkpoint().unwrap();
-    }
-
-    // ADR-0738: the first writable open adopted the frozen fixtures'
-    // legacy markers — renamed in place, the typed roles retyped,
-    // nothing left at the legacy spelling. (Bundle fixtures carry no
-    // markers.)
-    if !is_bundle_path(&working) {
+/// ADR-0738: the first writable open adopted the frozen fixtures' legacy
+/// markers — renamed in place, the typed roles retyped, nothing left at the
+/// legacy spelling (a bundle carries none).
+fn assert_adopted_markers(working: &Path) {
+    if !is_bundle_path(working) {
         assert_eq!(std::fs::read(working.join(LOCK_MARKER)).unwrap(), ROOT_ROLE);
         assert_eq!(
             std::fs::read(working.join("wal").join(LOCK_MARKER)).unwrap(),
@@ -365,14 +378,15 @@ fn run_golden(store: &GoldenStore) {
         assert!(!working.join(LEGACY_LOCK_MARKER).exists());
         assert!(!working.join("wal").join(LEGACY_LOCK_MARKER).exists());
     }
+}
 
-    // LABS-132: re-checkpointing a golden store is byte-stable.
-    assert_recheckpoint_byte_stable(&working, store);
-
+/// The state after the first checkpoint: the wide encoding, no ontology
+/// anywhere, only the fixed namespaces, and the WAL magics the open left.
+fn assert_upgraded_format(working: &Path, store: &GoldenStore, fixture: &Path) {
     // The first checkpoint upgraded the legacy golden to the wide
     // encoding (ADR-0553) — one re-encode, then steady; the fixture's WAL
     // segment stays MDBWAL01 and new segments take the current magic.
-    let vfs = store_vfs(&working);
+    let vfs = store_vfs(working);
     let manifest = read_to_vec(&*vfs, "manifest.json").unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     // LABS-132: no ontology anywhere in a re-checkpointed golden store —
@@ -435,10 +449,6 @@ fn run_golden(store: &GoldenStore) {
     let scan = scan_wal(&*vfs, u64::MAX, &[b"MDBWAL01", MAGIC]);
     assert!(scan.segments > 0);
     drop(vfs);
-
-    let db = Database::open(working.to_str().unwrap()).unwrap();
-    let mut conn = db.connect().unwrap();
-    assert_contents(&mut conn);
 }
 
 /// The exact graph and catalog every golden store holds after recovery:

@@ -8,7 +8,7 @@
 use relate_core::{Error, Result};
 
 use super::scan::{open_append, segment_path, write_magic};
-use super::{SegmentMagic, Wal, MAGIC};
+use super::{Wal, MAGIC};
 
 impl Wal {
     /// Close the open segment so a checkpoint can dump `lsn <=` this return
@@ -56,7 +56,7 @@ impl Wal {
     pub(super) fn rotate_to_admitting_magic(&mut self, ontology_op: bool) -> Result<()> {
         self.ensure_writable()?;
         if ontology_op {
-            self.new_segment_magic = SegmentMagic::Ontology;
+            self.set_ontology_held(true);
         }
         self.close_active_segment(true)
     }

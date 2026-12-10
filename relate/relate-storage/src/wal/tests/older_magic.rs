@@ -31,3 +31,20 @@ fn the_first_append_moves_off_a_legacy_magic_segment() {
         assert_eq!(wal.replay(0).unwrap().len(), 2);
     }
 }
+
+/// The same rule holds whatever the held flag says: an ontology op onto a
+/// legacy `MDBWAL02` segment after the store layer cleared the flag still
+/// lands under `MDBWAL04` — never under `MDBWAL03`, where the scanner would
+/// read the frame as corruption (ADR-0120 §4).
+#[test]
+fn an_ontology_op_on_a_legacy_mdbwal02_segment_lands_under_mdbwal04_with_the_flag_cleared() {
+    let vfs = seed_legacy_mdbwal02(vec![ontology_set()]);
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    wal.set_ontology_held(false);
+    wal.append_commit(2, &[ontology_drop()]).unwrap();
+    assert_eq!(segment_magic(&*vfs, "wal/00000002.log"), *ONTOLOGY_MAGIC);
+    assert!(wal.ontology_held());
+    drop(wal);
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.replay(0).unwrap().len(), 2);
+}

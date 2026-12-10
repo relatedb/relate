@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use relate::test_opts::writable;
 use relate::{Database, OpenOptions, SnapshotCodecKind, Value};
 use relate_test_support::sampling::process_peak_rss_bytes;
-use relate_test_support::{uri, walk_tree};
+use relate_test_support::{copy_dir_all, uri, walk_tree};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -58,14 +58,6 @@ fn build_template(dir: &Path) {
     }
 }
 
-fn copy_store(from: &Path, to: &Path) {
-    walk_tree(from, |path, rel| {
-        let dest = to.join(rel);
-        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        std::fs::copy(path, dest).unwrap();
-    });
-}
-
 /// Query the opened store, and check its open's transient peak is positive
 /// yet below what the store holds once open.
 fn check(db: &Database) -> u64 {
@@ -98,7 +90,7 @@ fn concurrent_open_churn_keeps_peak_rss_within_twice_the_held_state() {
     let paths: Vec<PathBuf> = (0..STORES)
         .map(|i| {
             let path = root.path().join(format!("store-{i}"));
-            copy_store(&template, &path);
+            copy_dir_all(&template, &path);
             path
         })
         .collect();
