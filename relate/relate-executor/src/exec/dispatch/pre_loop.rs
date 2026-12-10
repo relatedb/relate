@@ -7,6 +7,7 @@ use crate::ctx::{ExecCtx, QueryCtx};
 use crate::row::Row;
 
 use super::super::batch_tail::{BatchTail, BATCH_ROWS};
+use super::super::feed::RowStream;
 use super::super::load_csv::load_csv_feed;
 use super::super::scope::Scope;
 use super::super::QueryResult;
@@ -37,7 +38,7 @@ pub(super) fn run_generator_batches(
     qctx: QueryCtx<'_>,
     scope: Scope<'_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    let mut feed = load_csv_feed(ctx, rows, head.generator, None)?;
+    let mut feed = load_csv_feed(ctx, RowStream::held(rows), head.generator, None)?;
     loop {
         ctx.graph.check_cancelled()?;
         let batch: Vec<Row> = feed.by_ref().take(BATCH_ROWS).collect::<Result<_>>()?;

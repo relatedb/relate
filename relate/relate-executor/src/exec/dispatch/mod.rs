@@ -465,10 +465,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     variable,
                     field_terminator: field_terminator.as_deref(),
                 };
-                park_and_defer(
-                    load_csv_feed(ctx, stream.drain()?, spec, record)?,
-                    metrics_tick,
-                )
+                park_and_defer(load_csv_feed(ctx, stream, spec, record)?, metrics_tick)
             }
             Clause::LoadCsv {
                 with_headers,
@@ -513,9 +510,10 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     // probe at this tail.
                     defer_produced(out, metrics_tick)
                 } else if call_product_parks(clauses.get(i + 1), clause) {
-                    let (feed, inherited) =
-                        call_subquery_feed_over(ctx, qctx, stream, spec, record);
-                    park_and_defer(feed, metrics_tick).inheriting(inherited)
+                    park_and_defer(
+                        call_subquery_feed_over(ctx, qctx, stream, spec, record),
+                        metrics_tick,
+                    )
                 } else {
                     RowStream::held(exec_call_subquery(ctx, qctx, stream.drain()?, spec)?)
                 }
@@ -635,14 +633,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 metrics_tick,
             )?,
             Clause::Unwind { expression, alias } => {
-                let feed = unwind_feed(
-                    ctx,
-                    &clauses[i + 1..],
-                    stream.drain()?,
-                    expression,
-                    alias,
-                    record,
-                );
+                let feed = unwind_feed(ctx, &clauses[i + 1..], stream, expression, alias, record);
                 if projection_follows(clauses.get(i + 1)) {
                     park_and_defer(feed, metrics_tick)
                 } else {
@@ -676,7 +667,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 let part_scope = current_scope(&self.working, self.base_scope);
                 match exec_call_clause(
                     ctx,
-                    stream.drain()?,
+                    stream,
                     CallSpec {
                         name,
                         source: args,

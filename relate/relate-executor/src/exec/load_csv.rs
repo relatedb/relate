@@ -30,7 +30,7 @@ use crate::eval::eval;
 use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
-use super::feed::{FeedSource, StreamedFeed};
+use super::feed::{FeedSource, RowStream, StreamedFeed};
 
 /// The read opened on one input row: the row being read for (the template
 /// the bound record column joins), its source's remaining records, and —
@@ -225,7 +225,7 @@ pub(super) fn exec_load_csv(
     rows: Vec<Row>,
     spec: LoadCsvSpec<'_>,
 ) -> Result<Vec<Row>> {
-    load_csv_feed(ctx, rows, spec, None)?.materialize()
+    load_csv_feed(ctx, RowStream::held(rows), spec, None)?.materialize()
 }
 
 /// The clause's feed over its source: the constructor both the parked
@@ -233,13 +233,13 @@ pub(super) fn exec_load_csv(
 /// construction and its terminator refusal.
 pub(super) fn load_csv_feed<'a>(
     ctx: ExecCtx<'a>,
-    rows: Vec<Row>,
+    inputs: RowStream<'a>,
     spec: LoadCsvSpec<'a>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<StreamedFeed<'a>> {
-    Ok(StreamedFeed::new(
+    Ok(StreamedFeed::over_stream(
         ctx,
-        rows,
+        inputs,
         Box::new(LoadCsvSource::new(spec)?),
         record,
     ))
@@ -262,7 +262,7 @@ mod tests {
     use super::{exec_load_csv, load_csv_feed, LoadCsvSource, LoadCsvSpec};
     use crate::csv::{local_file_url, test_root, CsvPolicy};
     use crate::ctx::ExecCtx;
-    use crate::exec::feed::FeedSource;
+    use crate::exec::feed::{FeedSource, RowStream};
     use crate::metrics::{ParkedRecord, PlanMetricsSite};
     use crate::row::Row;
     use crate::{ExecGraph, Graph};
@@ -755,7 +755,7 @@ mod tests {
         let sink = ClauseRecords(RefCell::new(Vec::new()));
         let feed = load_csv_feed(
             ExecCtx::new(&view, &params),
-            vec![Row::new()],
+            RowStream::held(vec![Row::new()]),
             LoadCsvSpec {
                 with_headers: false,
                 url: &url,

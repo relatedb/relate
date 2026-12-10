@@ -24,7 +24,7 @@ use crate::eval::{open_source, Elements};
 use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
-use super::feed::StreamedFeed;
+use super::feed::{RowStream, StreamedFeed};
 
 pub(super) enum Source {
     /// `UNWIND xs AS x`: drop the `xs` column.
@@ -274,12 +274,12 @@ impl super::feed::FeedSource for UnwindSource<'_> {
 pub(super) fn unwind_feed<'a>(
     ctx: ExecCtx<'a>,
     tail: &'a [Clause],
-    inputs: Vec<Row>,
+    inputs: RowStream<'a>,
     expression: &'a Expr,
     alias: &'a SmallName,
     record: Option<ParkedRecord<'a>>,
 ) -> StreamedFeed<'a> {
-    StreamedFeed::new(
+    StreamedFeed::over_stream(
         ctx,
         inputs,
         Box::new(UnwindSource::new(tail, expression, alias)),
@@ -337,5 +337,100 @@ mod strip_plan_tests {
         let suffix = [call(CallScope::Vars(vec!["other".into()]))];
         let plan = Source::plan(&Expr::Variable("xs".into()), &suffix);
         assert!(matches!(plan, Some(Source::Column(name)) if name == "xs"));
+    }
+}
+
+/// REL8-1374: an `UNWIND` over an upstream stream pulls its outer rows as
+/// its own rows are pulled — one row out costs one upstream row, never the
+/// whole upstream. (The workspace pool does not charge a drained stream of
+/// tiny rows, so laziness is pinned by counting the upstream's pulls.)
+#[cfg(test)]
+mod input_stream_tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    use relate_core::Value;
+    use relate_ir::Expr;
+    use relate_names::SmallName;
+
+    use super::*;
+    use crate::{ExecGraph, Graph};
+
+    const UPSTREAM_ROWS: usize = 10_000;
+
+    /// The counting upstream both tests pull from: `UPSTREAM_ROWS` rows
+    /// binding `i`, `pulled` bumped as each is produced.
+    fn counting_rows(pulled: &Cell<usize>) -> impl Iterator<Item = relate_core::Result<Row>> + '_ {
+        (0..).take(UPSTREAM_ROWS).map(move |i: i64| {
+            pulled.set(pulled.get() + 1);
+            let mut row = Row::new();
+            row.insert("i".to_owned(), Value::Int(i));
+            Ok(row)
+        })
+    }
+
+    /// The first output row of an `UNWIND [1, 2]` over `upstream`, and how
+    /// many upstream rows had been pulled to produce it.
+    fn first_output_over(pulled: &Cell<usize>, upstream: RowStream<'_>) -> (usize, Value) {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let params = BTreeMap::new();
+        let ctx = ExecCtx::new(&view, &params);
+        let expression = Expr::List(vec![Expr::Int(1), Expr::Int(2)]);
+        let alias = SmallName::from_name("j");
+        let mut feed = unwind_feed(ctx, &[], upstream, &expression, &alias, None);
+        let first = feed
+            .next()
+            .expect("a first row")
+            .expect("the unwind evaluates");
+        (
+            pulled.get(),
+            first.get("i").cloned().expect("the outer binding"),
+        )
+    }
+
+    #[test]
+    fn one_unwound_row_costs_one_upstream_row() {
+        let pulled = Cell::new(0usize);
+        let upstream = RowStream::emitting(counting_rows(&pulled));
+        let (pulled, outer) = first_output_over(&pulled, upstream);
+        assert_eq!(pulled, 1, "the unwind pulls its input lazily");
+        assert_eq!(outer, Value::Int(0));
+    }
+
+    /// The A/B control: the same feed over the same upstream drained first
+    /// (what the clause arm did before) has already pulled every row.
+    #[test]
+    fn a_drained_upstream_is_pulled_whole_first() {
+        let pulled = Cell::new(0usize);
+        let mut upstream = RowStream::emitting(counting_rows(&pulled));
+        let held = RowStream::held(
+            upstream
+                .drain()
+                .expect("the counting upstream is infallible"),
+        );
+        let (pulled, _) = first_output_over(&pulled, held);
+        assert_eq!(pulled, UPSTREAM_ROWS);
+    }
+
+    /// A consumer's early stop on the expanding stream reaches the upstream:
+    /// a completing upstream (a write barrier) runs out its remaining work,
+    /// the consumer stops the rows, not the writes.
+    #[test]
+    fn stopping_the_expanding_stream_completes_a_lazy_upstream() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let params = BTreeMap::new();
+        let ctx = ExecCtx::new(&view, &params);
+        let pulled = Cell::new(0usize);
+        let upstream = RowStream::emitting_to_completion(counting_rows(&pulled), None);
+        let expression = Expr::List(vec![Expr::Int(1)]);
+        let alias = SmallName::from_name("j");
+        let mut stream =
+            RowStream::expanding(unwind_feed(ctx, &[], upstream, &expression, &alias, None));
+        stream.next_row().expect("pulls").expect("a first row");
+        assert_eq!(pulled.get(), 1, "only the first outer row is pulled so far");
+        stream.stop().expect("the stop completes the upstream");
+        assert_eq!(pulled.get(), UPSTREAM_ROWS, "the stop ran out the upstream");
     }
 }

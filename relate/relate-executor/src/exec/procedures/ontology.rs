@@ -516,6 +516,7 @@ fn format_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::feed::RowStream;
     use relate_names::SmallName;
 
     /// The dispatch vocabulary, spelled literally once in test: each arm is
@@ -688,7 +689,7 @@ mod tests {
         // guard, not declared ones. The call succeeds with the default.
         let ran = match super::super::exec_call_clause(
             ctx,
-            vec![Row::new()],
+            RowStream::held(vec![Row::new()]),
             call,
             super::super::CallPipeline {
                 record: None,

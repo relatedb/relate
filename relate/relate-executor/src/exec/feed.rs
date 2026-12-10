@@ -70,6 +70,10 @@ enum Source<'a> {
     /// A generator clause's own spine: a produced sequence that also
     /// carries the materializing charge its collecting consumer pays.
     Generator(StreamedFeed<'a>),
+    /// A generator spine no consumer materializes — the expanding form. It
+    /// is its own variant, not a boxed iterator, so a consumer's early stop
+    /// reaches the upstream stream the spine pulls its outer rows from.
+    Expanding(StreamedFeed<'a>),
     /// Another stream transformed one bounded batch at a time — the
     /// `pass` disposition of a row-mapping clause ([`RowStream::map_batches`]).
     Mapped(MappedBatches<'a>),
@@ -252,7 +256,12 @@ impl<'a> RowStream<'a> {
         // The stats handle is derived from the feed that owns it, never
         // carried beside it — read before the feed moves into the source.
         let facts = feed.facts();
-        Self::from_source(Source::Generator(feed), facts)
+        let mut feed = feed;
+        // A feed over a live upstream carries that upstream's pending work
+        // (ADR-0859): the stream inherits it, so the next clause's boundary
+        // reads what pulling this stream still runs.
+        let inherited = feed.take_pending();
+        Self::from_source(Source::Generator(feed), facts).inheriting(inherited)
     }
 
     /// Wrap a generated sequence that no consumer materializes — the
@@ -263,7 +272,9 @@ impl<'a> RowStream<'a> {
         // as `profiled` does — the expanding twin states its whole value
         // in one construction, the unprofiled `emitting` never patched.
         let facts = feed.facts();
-        Self::from_source(Source::Produced(Box::new(feed)), facts)
+        let mut feed = feed;
+        let inherited = feed.take_pending();
+        Self::from_source(Source::Expanding(feed), facts).inheriting(inherited)
     }
 
     /// Transform this stream one bounded batch at a time (ADR-0660's
@@ -354,7 +365,7 @@ impl<'a> RowStream<'a> {
             Source::Produced(rows) | Source::Completing(rows) => {
                 counted(facts, || rows.next().transpose())
             }
-            Source::Generator(feed) => counted(facts, || feed.generate()),
+            Source::Generator(feed) | Source::Expanding(feed) => counted(facts, || feed.generate()),
             Source::Mapped(mapped) => counted(facts, || mapped.pull()),
         };
         match next {
@@ -381,15 +392,23 @@ impl<'a> RowStream<'a> {
         if self.stopped {
             return Ok(());
         }
-        // A mapped stream's input is stopped with it, so a generator below
-        // generates nothing further and reports its facts.
-        match &mut self.rows {
-            Source::Mapped(mapped) => mapped.input.stop()?,
-            // A feed over an upstream stream stops it too.
-            Source::Generator(feed) => feed.stop_inputs()?,
-            _ => {}
-        }
-        if !matches!(self.rows, Source::Completing(_)) {
+        // One exhaustive match owns the stop policy of every source: a
+        // mapped stream's input, and a feed's upstream, are stopped with it
+        // (so a generator below generates nothing further and reports its
+        // facts); a completing source runs out its remaining work below.
+        let completes = match &mut self.rows {
+            Source::Mapped(mapped) => {
+                mapped.input.stop()?;
+                false
+            }
+            Source::Generator(feed) | Source::Expanding(feed) => {
+                feed.stop_inputs()?;
+                false
+            }
+            Source::Completing(_) => true,
+            Source::Held(_) | Source::Produced(_) => false,
+        };
+        if !completes {
             self.stopped = true;
             self.report_facts();
             return Ok(());
@@ -407,6 +426,7 @@ impl<'a> RowStream<'a> {
             Source::Produced(_)
             | Source::Completing(_)
             | Source::Generator(_)
+            | Source::Expanding(_)
             | Source::Mapped(_) => &[],
         }
     }
@@ -537,6 +557,7 @@ impl<'a> RowStream<'a> {
             Source::Produced(_)
             | Source::Completing(_)
             | Source::Generator(_)
+            | Source::Expanding(_)
             | Source::Mapped(_) => Err(relate_core::Error::internal(
                 "a sink-projected feed arrived as a generated feed",
             )),

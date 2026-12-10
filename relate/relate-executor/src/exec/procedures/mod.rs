@@ -33,7 +33,7 @@ use crate::procedure_registry::ProcSignature;
 use crate::row::Row;
 
 use super::compose::ComposeSource;
-use super::feed::StreamedFeed;
+use super::feed::{RowStream, StreamedFeed};
 use super::QueryResult;
 use ontology::{exec_ontology_write_call, OntologyProc, OntologyWrite};
 
@@ -211,7 +211,7 @@ pub(crate) struct CallPipeline<'a> {
 /// fired), and answer the terminal void call's empty unit result.
 pub(crate) fn exec_call_clause<'a>(
     ctx: ExecCtx<'a>,
-    rows: Vec<Row>,
+    input: RowStream<'a>,
     call: CallSpec<'a>,
     pipeline: CallPipeline<'a>,
     scope_names: impl FnOnce() -> Result<Vec<String>>,
@@ -228,15 +228,19 @@ pub(crate) fn exec_call_clause<'a>(
         // divert — the resolution's other arms — is not a streamable row
         // producer and falls to the materializing tail.
         CallResolution::Compose(source) if pipeline.parks => {
-            return Ok(CallClauseOut::Parked(StreamedFeed::new(
+            return Ok(CallClauseOut::Parked(StreamedFeed::over_stream(
                 ctx,
-                rows,
+                input,
                 Box::new(source),
                 pipeline.record,
             )));
         }
         resolution => resolution,
     };
+    // The materializing arms hold the whole input; only the parked form
+    // above keeps the upstream stream.
+    let mut input = input;
+    let rows = input.drain()?;
     // The resolution's void fact, read as the typed arm it is — never an
     // empty-Vec sentinel (a Compose source resolving zero columns must
     // still answer its rows, not trade them for an empty unit result).

@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use relate_core::Result;
 
 use crate::ctx::{ExecCtx, QueryCtx};
-use crate::exec::feed::{FeedSource, Pending, RowStream, StreamedFeed};
+use crate::exec::feed::{FeedSource, RowStream, StreamedFeed};
 use crate::exec::QueryResult;
 use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
@@ -268,23 +268,20 @@ fn call_subquery_feed<'a>(
 /// rule, `call_product_parks`), so no body run changes what the upstream
 /// generator still has to read. The upstream's pending work (ADR-0859) did
 /// not conflict with this clause, so it keeps running as the product is
-/// pulled: it is returned beside the feed for the caller to hand to the
-/// product's stream, where the next clause's boundary reads it.
+/// pulled; the product's stream inherits it ([`RowStream::profiled`]).
 pub(crate) fn call_subquery_feed_over<'a>(
     ctx: ExecCtx<'a>,
     qctx: QueryCtx<'a>,
     upstream: RowStream<'a>,
     spec: SubquerySpec<'a>,
     record: Option<ParkedRecord<'a>>,
-) -> (StreamedFeed<'a>, Option<Box<Pending<'a>>>) {
-    let mut feed = StreamedFeed::over_stream(
+) -> StreamedFeed<'a> {
+    StreamedFeed::over_stream(
         ctx,
         upstream,
         Box::new(SubquerySource::new(spec, qctx)),
         record,
-    );
-    let inherited = feed.take_pending();
-    (feed, inherited)
+    )
 }
 
 /// The clause's materializing form: the feed spine's `materialize` for a
