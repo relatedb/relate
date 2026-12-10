@@ -625,43 +625,27 @@ fn test_use_clause_parses_as_noop() {
     }
 }
 
-/// A static catalog-name spelling names a graph; a computed expression does
-/// not (the predicate the scope-clause walk keys its variable check on).
+/// The static name a `USE` spells, in the dotted text the planner's rule
+/// renders; a computed expression spells none (the scope walk's variable
+/// check keys on that).
 #[test]
-fn test_use_clause_static_graph_name_spellings() {
-    for (target, expected) in [
-        ("neo4j", true),
-        ("composite.constituent", true),
-        ("'neo4j'", true),
-        ("(neo4j)", true),
-        ("graph.byName(g)", false),
-        ("g['k']", false),
-        ("1 + 1", false),
-    ] {
-        let stmt = parse(&format!("USE {target} RETURN 1 AS x")).unwrap();
-        let Clause::Use(uc) = &stmt.clauses[0] else {
-            panic!("expected Use clause for {target}");
-        };
-        assert_eq!(uc.is_static_graph_name(), expected, "{target}");
-    }
-}
-
-/// Only a bare name carries a graph name through `bare_graph_name`.
-#[test]
-fn test_use_clause_bare_graph_name_is_only_a_bare_name() {
+fn test_use_clause_static_graph_name_text() {
     for (target, expected) in [
         ("neo4j", Some("neo4j")),
-        ("composite.constituent", None),
-        ("'neo4j'", None),
-        ("(neo4j)", None),
+        ("composite.constituent", Some("composite.constituent")),
+        ("'neo4j'", Some("neo4j")),
+        ("(neo4j)", Some("neo4j")),
+        ("((system))", Some("system")),
+        ("(composite.g)", Some("composite.g")),
         ("graph.byName(g)", None),
+        ("g['k']", None),
+        ("1 + 1", None),
     ] {
         let stmt = parse(&format!("USE {target} RETURN 1 AS x")).unwrap();
         let Clause::Use(uc) = &stmt.clauses[0] else {
             panic!("expected Use clause for {target}");
         };
-        let name = uc.bare_graph_name().map(|name| name.to_string());
-        assert_eq!(name.as_deref(), expected, "{target}");
+        assert_eq!(uc.static_graph_name().as_deref(), expected, "{target}");
     }
 }
 

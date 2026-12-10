@@ -845,37 +845,31 @@ pub struct UseClause {
 }
 
 impl UseClause {
-    /// The graph name when the graph expression is a bare name (`USE
-    /// neo4j`) — how a parsed `USE` carries it (the parser has no separate
-    /// name variant, so the name is an [`ExprKind::Variable`]); `None` for
-    /// a dotted, string, parenthesized or computed expression. Narrower than
-    /// [`Self::is_static_graph_name`] on purpose: it answers "which graph
-    /// does a bare name select" for a consumer that only recognizes that
-    /// spelling (the front-end's `USE system` composability rule), where the
-    /// static-name test answers "does this expression read a row variable".
-    pub fn bare_graph_name(&self) -> Option<&SmallName> {
-        match &self.graph_expr.kind {
-            ExprKind::Variable(name) => Some(name),
-            _ => None,
-        }
-    }
-
-    /// Whether the graph expression is a static catalog-name spelling — a
-    /// bare name (`neo4j`), a string literal, or a dotted chain of names
-    /// (`composite.constituent`), however parenthesized — which names a graph and carries no row
-    /// variable to read (the planner's `static_graph_name` rule over the
-    /// IR, ADR-0116 §3). A computed expression (`graph.byName(x)`, a
-    /// dynamic `a[k]` key) is not one.
-    pub fn is_static_graph_name(&self) -> bool {
-        fn is_static(expr: &Expr) -> bool {
+    /// The static catalog name the graph expression spells, or `None` for a
+    /// computed one: a bare name (`neo4j`), a string literal, or a dotted
+    /// chain of names (`composite.constituent`), however parenthesized —
+    /// rendered as the dotted text. A static name names a graph and carries
+    /// no row variable to read (the planner's `static_graph_name` rule over
+    /// the IR, ADR-0116 §3); a computed expression (`graph.byName(x)`, a
+    /// dynamic `a[k]` key) is not one. The one reading of how a parsed `USE`
+    /// carries its target over the parser AST: the scope walk's variable
+    /// check and the front-end's `USE system` composability rule both ask
+    /// it, so every spelling the planner routes on (its rule, over the
+    /// lowered IR, which has no parenthesis node) is judged alike — pinned
+    /// end to end by `use_routing.rs`.
+    pub fn static_graph_name(&self) -> Option<String> {
+        fn name(expr: &Expr) -> Option<String> {
             match &expr.kind {
-                ExprKind::Variable(_) | ExprKind::Literal(LiteralValue::String(_)) => true,
-                ExprKind::Paren(inner) => is_static(inner),
-                ExprKind::Property(access) => access.key_expr.is_none() && is_static(&access.expr),
-                _ => false,
+                ExprKind::Variable(name) => Some(name.to_string()),
+                ExprKind::Literal(LiteralValue::String(text)) => Some(text.clone()),
+                ExprKind::Paren(inner) => name(inner),
+                ExprKind::Property(access) if access.key_expr.is_none() => {
+                    Some(format!("{}.{}", name(&access.expr)?, access.property))
+                }
+                _ => None,
             }
         }
-        is_static(&self.graph_expr)
+        name(&self.graph_expr)
     }
 }
 

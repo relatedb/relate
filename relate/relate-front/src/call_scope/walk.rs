@@ -294,7 +294,7 @@ fn walk_one_clause(
         // nothing here.
         Clause::Use(uc) => match &*mode {
             WalkMode::Scoped { .. } => {
-                if !uc.is_static_graph_name() {
+                if uc.static_graph_name().is_none() {
                     check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
                 }
             }

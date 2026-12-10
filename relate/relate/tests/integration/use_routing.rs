@@ -247,6 +247,44 @@ fn use_system_show_composition_rule_holds_for_any_casing() {
     }
 }
 
+/// REL8-3354: the front-end composability rule (`USE system` before
+/// `SHOW INDEXES`/`SHOW CONSTRAINTS` is `NotAllowedOnSystemDatabase`) reads
+/// the same spelling set the planner routes on, so a parenthesized or
+/// string-literal name for the system graph is judged like the bare name.
+/// A live Neo4j 2026.09.0 (probed 2026-12-10) rejects `USE system` and
+/// `USE (system)` before either command with "not allowed on a system
+/// database" and a `USE 'system'` is a parse error there; Relate keeps its
+/// string-literal spelling accepted (ADR-0116 §3's static name) and judges it
+/// as the system graph it routes to. A `neo4j` target still runs.
+#[test]
+fn every_spelling_of_the_system_graph_is_rejected_before_show_indexes_and_constraints() {
+    let mut conn = connection();
+    for spelling in [
+        "system",
+        "SYSTEM",
+        "(system)",
+        "((SYSTEM))",
+        "'system'",
+        "'System'",
+    ] {
+        for command in ["SHOW INDEXES", "SHOW CONSTRAINTS"] {
+            let cypher = format!("USE {spelling} {command}");
+            let err = err_text(conn.query(&cypher));
+            assert!(
+                err.contains("NotAllowedOnSystemDatabase"),
+                "{cypher}: {err}"
+            );
+        }
+    }
+    for spelling in ["neo4j", "(neo4j)", "'neo4j'", "((NEO4J))"] {
+        for command in ["SHOW INDEXES", "SHOW CONSTRAINTS"] {
+            let cypher = format!("USE {spelling} {command}");
+            conn.query(&cypher)
+                .unwrap_or_else(|e| panic!("{cypher}: {e}"));
+        }
+    }
+}
+
 #[test]
 fn use_nested_in_dynamic_label_expressions_is_resolved() {
     // Regression: the clause-tree walker skipped the label payloads of

@@ -148,16 +148,17 @@ pub fn validate_show_column_names(stmt: &Statement) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// True when a `USE` clause's graph expression is the bare literal name
-/// `system` (`USE system`) -- the one spelling the
+/// True when a `USE` clause's graph expression is the static name `system`
+/// in any spelling the planner routes to the system graph (`USE system`,
+/// `USE (system)`, `USE 'system'`) -- the one fact the
 /// `SHOW INDEXES`/`SHOW CONSTRAINTS`-on-`system` restriction tests.
 /// Namespace names match case-insensitively (ADR-0116 §1), so `USE SYSTEM`
 /// composes under the same rule now that `USE` routes (ADR-0116 §3).
 /// Doesn't attempt to resolve `graph.byName(...)`/parameterized forms to
 /// "system" -- those aren't part of this rule's tested surface.
 fn use_targets_system(uc: &relate_parser::UseClause) -> bool {
-    uc.bare_graph_name()
-        .is_some_and(|name| name.with_str(Namespace::parse) == Some(Namespace::System))
+    uc.static_graph_name()
+        .is_some_and(|name| Namespace::parse(&name) == Some(Namespace::System))
 }
 
 /// True for every SHOW/TERMINATE clause kind CIP-123/CIP-242/CIP-253's
