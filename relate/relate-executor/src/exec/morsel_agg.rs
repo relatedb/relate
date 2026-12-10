@@ -839,7 +839,11 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     // `morsel_pipeline_count`, which layers `chain_dp` + `BothEndDegreePlan` +
     // `HeadHopDegreePlan` (including 2-hop tail-to-head flip) + `TerminalHopCount`.
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
-    if key_specs.is_empty() && agg_specs.len() == 1 && agg_specs[0].is_pure_count() {
+    if !super::kernels::kernels_stood_down(graph.base())
+        && key_specs.is_empty()
+        && agg_specs.len() == 1
+        && agg_specs[0].is_pure_count()
+    {
         let defer_to_count_fold = if hop_count > 2 {
             true
         } else if hop_count == 2 && rows.len() == 1 && rows[0].is_empty() && !output.has_order() {
