@@ -49,6 +49,7 @@ mod literal;
 mod names;
 mod namespaces;
 mod optional_anti_join;
+mod optional_degree_count;
 mod order;
 mod path_length;
 mod pattern;

@@ -405,11 +405,11 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
     let zone_skips = profile_optional_int(args, has_metrics, plan_keys::ZONE_SKIPS).unwrap_or(0);
     let peak_working_set_bytes =
         profile_optional_int(args, has_metrics, plan_keys::PEAK_WORKING_SET_BYTES).unwrap_or(0);
-    let statement_peak_working_set_bytes = profile_optional_int(
-        args,
-        has_metrics,
-        plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES,
-    );
+    // StatementPeakWorkingSetBytes is a statement-root PROFILE metric (ADR-0871),
+    // so multi-part roots (`Union` / `UnionAll` / `Next`) carry it even when the
+    // root itself has no per-clause `metrics` (`has_metrics == false`).
+    let statement_peak_working_set_bytes =
+        optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES);
     let expand_into = decode_metric_group(
         args,
         has_metrics,

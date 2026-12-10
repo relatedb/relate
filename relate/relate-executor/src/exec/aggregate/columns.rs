@@ -22,11 +22,11 @@ use relate_core::{Error, Result, Value};
 
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use crate::workspace::buffer_growth;
 use relate_ir::{AggregateKind, Expr};
 
 use super::bill::GroupBill;
 use super::eval::FoldedGroup;
+use super::growth::{paged_buffer_growth, PagedVec};
 use super::pool::{shareable, Collecting, PoolSite, PoolState, SortedPool};
 use super::site::{Call, SiteColumn, SiteState};
 
@@ -43,7 +43,7 @@ fn parked(lenient: bool, offered: Result<()>) -> Result<Option<Error>> {
 
 struct PoolColumn<'e> {
     site: PoolSite<'e>,
-    states: Vec<PoolState>,
+    states: PagedVec<PoolState>,
 }
 
 /// Every group's accumulators.
@@ -102,7 +102,7 @@ impl<'e> AccTable<'e> {
                 .into_iter()
                 .map(|site| PoolColumn {
                     site,
-                    states: Vec::new(),
+                    states: PagedVec::new(),
                 })
                 .collect(),
             sites,
@@ -125,7 +125,7 @@ impl<'e> AccTable<'e> {
             .map(|_| size_of::<PoolState>() as u64)
             .chain(self.sites.iter().map(SiteColumn::slot_bytes))
             .filter(|stride| *stride > 0)
-            .map(|stride| buffer_growth(n, n + 1, stride))
+            .map(|stride| paged_buffer_growth(n, n + 1, stride))
             .fold(0, u64::saturating_add)
     }
 

@@ -34,9 +34,10 @@ use relate_ir::{is_agg_call, map_projection_shorthand_names, Expr, Projection};
 
 use crate::eval::is_agg_expr;
 use crate::row::{Row, RowNames};
-use crate::workspace::{buffer_growth, owned_heap, row_entry_bytes};
+use crate::workspace::{owned_heap, row_entry_bytes};
 
 use super::super::scope::is_star_item;
+use super::growth::{paged_buffer_growth, PagedVec};
 use super::key::KeyValues;
 
 /// A kept value in 24 bytes, not a 48-byte [`Value`]: the dominant seed
@@ -249,7 +250,7 @@ pub(super) struct Columns {
     /// kept slot — the dedup the classification builds as items
     /// restate keys.
     key_slots: Vec<usize>,
-    values: Vec<Kept>,
+    values: PagedVec<Kept>,
 }
 
 /// The item-kind precedence, spelled once: a `*` item, then an aggregate
@@ -422,7 +423,7 @@ impl SeedStore {
         let store = Self::Columns(Columns {
             resolved: Resolved::new(wanted),
             key_slots,
-            values: Vec::new(),
+            values: PagedVec::new(),
         });
         (store, roles)
     }
@@ -474,7 +475,7 @@ impl Columns {
             .map(|name| row.get(name).ok_or_else(lost_column))
             .collect::<Result<_>>()?;
         let stride = slot_stride(&self.key_slots, cols.len());
-        Ok(buffer_growth(
+        Ok(paged_buffer_growth(
             groups * stride,
             (groups + 1) * stride,
             size_of::<Kept>() as u64,
@@ -514,9 +515,9 @@ impl Columns {
             };
         };
         let stride = slot_stride(&self.key_slots, names.names().len());
-        let mut slots = self.values[group * stride..(group + 1) * stride]
-            .iter_mut()
-            .map(|kept| std::mem::take(kept).into_value());
+        let base = group * stride;
+        let mut slots =
+            (0..stride).map(|i| std::mem::take(&mut self.values[base + i]).into_value());
         let keys = slots.by_ref().take(self.key_slots.len()).collect();
         let columns = slots.collect();
         Taken {
@@ -618,7 +619,7 @@ mod tests {
         let mut store = SeedStore::Columns(Columns {
             resolved: Resolved::new(["a", "b"].map(String::from).into_iter().collect()),
             key_slots: vec![0],
-            values: Vec::new(),
+            values: PagedVec::new(),
         });
         let mut first = Row::new();
         first.insert("a".into(), Value::Int(1));

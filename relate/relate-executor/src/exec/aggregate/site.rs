@@ -18,6 +18,7 @@ use crate::row::Row;
 use crate::workspace::buffer_growth;
 
 use super::bill::GroupBill;
+use super::growth::PagedVec;
 use super::pool::{SampleEnding, SortedPool};
 
 /// Groups whose lenient site failed to fold: the error is parked here and
@@ -124,20 +125,20 @@ pub(super) struct RetainSlot {
 
 /// One aggregate site's state across every group.
 pub(super) enum SiteState<'e> {
-    CountStar(Vec<i64>),
+    CountStar(PagedVec<i64>),
     /// A non-retaining aggregate: constant-size state per group,
     /// independent of the number of rows offered.
     Stream {
         call: Call<'e>,
         /// The fold a new group starts from.
         template: StreamFold,
-        slots: Vec<StreamSlot>,
+        slots: PagedVec<StreamSlot>,
     },
     /// `collect` and the DISTINCT percentiles: the operands are the state,
     /// charged to the aggregation's running total as they settle.
     Retain {
         call: Call<'e>,
-        slots: Vec<RetainSlot>,
+        slots: PagedVec<RetainSlot>,
     },
     /// A plain percentile call: its operands live in the shared pool
     /// column at this index, not here. The routing in
@@ -167,7 +168,7 @@ pub(super) struct SiteColumn<'e> {
     /// operand folds only when first seen and is dropped at once. A
     /// property of the site, not of its fold shape — both the streaming
     /// and the retaining shapes keep one.
-    pub(super) seen: Option<Vec<DistinctSet>>,
+    pub(super) seen: Option<PagedVec<DistinctSet>>,
     pub(super) state: SiteState<'e>,
 }
 
@@ -177,7 +178,7 @@ pub(super) struct SiteColumn<'e> {
 /// preamble every streaming and retaining offer shares.
 pub(super) fn admitted_operand(
     failed: &Failed,
-    seen: &mut Option<Vec<DistinctSet>>,
+    seen: &mut Option<PagedVec<DistinctSet>>,
     group: usize,
     call: &Call<'_>,
     graph: &ExecGraph<'_>,
@@ -233,7 +234,7 @@ impl<'e> SiteColumn<'e> {
                 return Ok(Self::assemble(
                     expr,
                     lenient,
-                    SiteState::CountStar(Vec::new()),
+                    SiteState::CountStar(PagedVec::new()),
                     None,
                 ))
             }
@@ -279,14 +280,14 @@ impl<'e> SiteColumn<'e> {
                 SiteState::Stream {
                     call,
                     template,
-                    slots: Vec::new(),
+                    slots: PagedVec::new(),
                 },
                 dedups,
             ),
             None => (
                 SiteState::Retain {
                     call,
-                    slots: Vec::new(),
+                    slots: PagedVec::new(),
                 },
                 distinct,
             ),
@@ -295,7 +296,7 @@ impl<'e> SiteColumn<'e> {
             expr,
             lenient,
             state,
-            keeps_seen.then(Vec::new),
+            keeps_seen.then(PagedVec::new),
         ))
     }
 
@@ -307,7 +308,7 @@ impl<'e> SiteColumn<'e> {
         expr: &'e Expr,
         lenient: bool,
         state: SiteState<'e>,
-        seen: Option<Vec<DistinctSet>>,
+        seen: Option<PagedVec<DistinctSet>>,
     ) -> Self {
         Self {
             expr,
@@ -527,7 +528,7 @@ impl<'e> SiteColumn<'e> {
 
 /// The DISTINCT seen-set's half of a slot reset: a fresh set in `group`'s
 /// place, for the shapes that keep one.
-fn reset_seen(seen: &mut Option<Vec<DistinctSet>>, group: usize) {
+fn reset_seen(seen: &mut Option<PagedVec<DistinctSet>>, group: usize) {
     if let Some(seen) = seen {
         seen[group] = DistinctSet::default();
     }
@@ -537,13 +538,17 @@ fn reset_seen(seen: &mut Option<Vec<DistinctSet>>, group: usize) {
 /// template back in its place, and the held-payload cursor zeroed with the
 /// value it described. One policy for the release a parked failure
 /// performs and the resolve a finish takes, so the two cannot disagree.
-fn take_stream_slot(template: &StreamFold, slots: &mut [StreamSlot], group: usize) -> StreamFold {
+fn take_stream_slot(
+    template: &StreamFold,
+    slots: &mut PagedVec<StreamSlot>,
+    group: usize,
+) -> StreamFold {
     std::mem::replace(&mut slots[group], StreamSlot::new(template)).fold
 }
 
 /// The one retain-slot reset: group `group`'s operands taken out and the
 /// charge cursor zeroed with them.
-fn take_retain_slot(slots: &mut [RetainSlot], group: usize) -> Vec<Value> {
+fn take_retain_slot(slots: &mut PagedVec<RetainSlot>, group: usize) -> Vec<Value> {
     std::mem::take(&mut slots[group]).vals
 }
 

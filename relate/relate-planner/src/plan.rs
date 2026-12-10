@@ -429,6 +429,7 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
     // pass gates itself on `entering_rows` and on a downstream `*`.
     crate::volatile_keys::hoist_volatile_match_keys(clauses, facts.entering_rows);
     if !facts.entering_rows {
+        crate::optional_degree_count::rewrite_optional_match_count_to_subquery(clauses);
         // A `WITH`-bound pure list generator whose every read is an
         // `UNWIND` streams through the generator instead of building the
         // list (REL8-3263) — ahead of the part rewrite so the unwound

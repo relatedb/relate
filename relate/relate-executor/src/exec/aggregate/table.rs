@@ -30,7 +30,6 @@
 //! counter's 8, the entry's 40), however many other columns the input rows
 //! carry.
 
-use indexmap::map::Entry;
 use indexmap::IndexMap;
 use relate_core::Result;
 
@@ -40,12 +39,15 @@ use crate::workspace::buffer_growth;
 
 use super::bill::GroupBill;
 use super::columns::AccTable;
+use super::growth::{stepped_buffer_growth, stepped_cap, STEPPED_INDEX_THRESHOLD};
 use super::key::{KeyTuple, KeyValues};
 use super::seed::SeedStore;
 
-/// Bytes of one index entry: the key tuple, its cached hash, and the
-/// hash table's index slot.
-const INDEX_ENTRY: u64 = (size_of::<KeyTuple>() + 2 * size_of::<usize>()) as u64;
+/// Bytes of one `IndexMap` bucket (`entries` vec: key tuple + cached hash).
+const INDEX_BUCKET_BYTES: u64 = (size_of::<KeyTuple>() + size_of::<usize>()) as u64;
+
+/// Bytes of one `IndexMap` hash-table slot (`indices` table).
+const INDEX_SLOT_BYTES: u64 = size_of::<usize>() as u64;
 
 /// Every group of one aggregation.
 pub(super) struct GroupTable<'e> {
@@ -90,10 +92,29 @@ impl<'e> GroupTable<'e> {
         }
     }
 
-    /// Bytes of the index entry the next group adds.
+    /// Bytes of the index entry the next group adds: `entries` grows by
+    /// sub-linear stepped increments above 64K groups, while the hash-table
+    /// slot array remains power-of-two.
     fn entry_bytes(&self) -> u64 {
         let n = self.index.len();
-        buffer_growth(n, n + 1, INDEX_ENTRY)
+        stepped_buffer_growth(n, n + 1, INDEX_BUCKET_BYTES).saturating_add(buffer_growth(
+            n,
+            n + 1,
+            INDEX_SLOT_BYTES,
+        ))
+    }
+
+    /// Above [`STEPPED_INDEX_THRESHOLD`], reserve the next stepped entry
+    /// capacity via `reserve_exact` so `IndexMap::entries` grows in sub-linear
+    /// increments rather than doubling `2^20 -> 2^21`.
+    fn grow_index_stepped_if_full(&mut self) {
+        let n = self.index.len();
+        if n >= STEPPED_INDEX_THRESHOLD && n >= self.index.capacity() {
+            let target = stepped_cap(n + 1);
+            if let Some(additional) = target.checked_sub(n) {
+                self.index.reserve_exact(additional);
+            }
+        }
     }
 
     /// Seed the keyless group before any row arrives: one empty-keyed
@@ -148,24 +169,24 @@ impl<'e> GroupTable<'e> {
             }
             return Ok(Landing::Existing { group, as_seed });
         }
-        let entry_bytes = self.entry_bytes();
-        match self.index.entry(key) {
-            Entry::Occupied(entry) => Ok(Landing::Existing {
-                group: entry.index(),
+        if let Some(group) = self.index.get_index_of(&key) {
+            return Ok(Landing::Existing {
+                group,
                 as_seed: false,
-            }),
-            Entry::Vacant(entry) => {
-                let group = entry.index();
-                let bytes = entry_bytes
-                    .saturating_add(entry.key().heap_bytes())
-                    .saturating_add(self.seeds.landing_bytes(group, keys, row)?)
-                    .saturating_add(self.accs.landing_bytes());
-                bill.add(graph, bytes)?;
-                entry.insert(());
-                self.accs.open_group();
-                Ok(Landing::New { group })
-            }
+            });
         }
+        let group = self.index.len();
+        let entry_bytes = self.entry_bytes();
+        let bytes = entry_bytes
+            .saturating_add(key.heap_bytes())
+            .saturating_add(self.seeds.landing_bytes(group, keys, row)?)
+            .saturating_add(self.accs.landing_bytes());
+        bill.add(graph, bytes)?;
+        self.grow_index_stepped_if_full();
+        let (inserted, _) = self.index.insert_full(key, ());
+        debug_assert_eq!(inserted, group);
+        self.accs.open_group();
+        Ok(Landing::New { group })
     }
 }
 
