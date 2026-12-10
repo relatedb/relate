@@ -51,53 +51,84 @@ pub struct GraphBuilder {
     label_sets: FxHashMap<Vec<String>, u32>,
     label_list: Vec<Arc<Vec<String>>>,
     types: Interner,
-    node_idx: SpillWriter,
-    node_props: SpillWriter,
-    rel_idx: SpillWriter,
-    rel_props: SpillWriter,
-    nodes: i64,
-    rels: i64,
+    nodes: TableSpill,
+    rels: TableSpill,
+}
+
+/// One entity table's spill while rows arrive: the fixed-size index records,
+/// the property records they point at, and the counts of what the rows carry
+/// (ADR-0864).
+struct TableSpill {
+    idx: SpillWriter,
+    props: SpillWriter,
+    counts: TableCounts,
+    /// The property record being framed, and the interned key ids of the
+    /// row being written, reused across rows.
     scratch: Vec<u8>,
     key_ids: Vec<u32>,
-    node_counts: TableCounts,
-    rel_counts: TableCounts,
+}
+
+impl TableSpill {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            idx: SpillWriter::new().map_err(io)?,
+            props: SpillWriter::new().map_err(io)?,
+            counts: TableCounts::default(),
+            scratch: Vec::new(),
+            key_ids: Vec::new(),
+        })
+    }
+
+    /// The rows appended so far: `append_props` counts each one, so the
+    /// table's count has this one home.
+    fn row_count(&self) -> i64 {
+        i64::try_from(self.counts.rows()).expect("a table's row count fits an i64")
+    }
+
+    /// Append the table's index record for the row `append_props` just
+    /// counted and return the row's dense id.
+    fn push(&mut self, rec: &[u8]) -> Result<i64> {
+        self.idx.append(rec).map_err(io)?;
+        Ok(self.row_count() - 1)
+    }
+
+    /// Encode `props` (a length prefix, the count, then an interned key id and
+    /// the value per property) through `scratch` and append the record to
+    /// the table's property spill, returning its offset, or `NO_PROPS` for an empty slice. The one
+    /// home of the property-record framing for nodes and relationships.
+    fn append_props(&mut self, keys: &mut Interner, props: &[(&str, Value)]) -> Result<u64> {
+        let (scratch, key_ids) = (&mut self.scratch, &mut self.key_ids);
+        scratch.clear();
+        key_ids.clear();
+        let off = if props.is_empty() {
+            NO_PROPS
+        } else {
+            scratch.extend_from_slice(&0u32.to_le_bytes());
+            scratch.extend_from_slice(&to_u32(props.len()).to_le_bytes());
+            for (key, value) in props {
+                let id = keys.id(key);
+                key_ids.push(id);
+                scratch.extend_from_slice(&id.to_le_bytes());
+                encode(value, scratch);
+            }
+            let len = to_u32(scratch.len() - 4);
+            scratch[..4].copy_from_slice(&len.to_le_bytes());
+            self.props.append(scratch).map_err(io)?
+        };
+        // The row is observed here with its values, whether or not it has any:
+        // one fact, one place.
+        self.counts.row(
+            key_ids
+                .iter()
+                .copied()
+                .zip(props.iter().map(|(_, value)| value)),
+        );
+        Ok(off)
+    }
 }
 
 fn io(e: std::io::Error) -> Error {
     Error::storage(format!("import spill failed: {e}"))
-}
-
-/// Encode `props` (a length prefix, the count, then an interned key id and
-/// the value per property) through `scratch` and append the record to
-/// `spill`, returning its offset, or `NO_PROPS` for an empty slice. The one
-/// home of the property-record framing for nodes and relationships.
-fn append_props(
-    keys: &mut Interner,
-    scratch: &mut Vec<u8>,
-    key_ids: &mut Vec<u32>,
-    spill: &mut SpillWriter,
-    stats: &mut TableCounts,
-    props: &[(&str, Value)],
-) -> Result<u64> {
-    if props.is_empty() {
-        stats.row(&[], props);
-        return Ok(NO_PROPS);
-    }
-    scratch.clear();
-    key_ids.clear();
-    scratch.extend_from_slice(&0u32.to_le_bytes());
-    scratch.extend_from_slice(&to_u32(props.len()).to_le_bytes());
-    for (key, value) in props {
-        let id = keys.id(key);
-        key_ids.push(id);
-        scratch.extend_from_slice(&id.to_le_bytes());
-        encode(value, scratch);
-    }
-    let len = to_u32(scratch.len() - 4);
-    scratch[..4].copy_from_slice(&len.to_le_bytes());
-    // The row is observed here with its values: one fact, one place.
-    stats.row(key_ids, props);
-    spill.append(scratch).map_err(io)
 }
 
 impl GraphBuilder {
@@ -107,16 +138,8 @@ impl GraphBuilder {
             label_sets: FxHashMap::default(),
             label_list: Vec::new(),
             types: Interner::default(),
-            node_idx: SpillWriter::new().map_err(io)?,
-            node_props: SpillWriter::new().map_err(io)?,
-            rel_idx: SpillWriter::new().map_err(io)?,
-            rel_props: SpillWriter::new().map_err(io)?,
-            nodes: 0,
-            rels: 0,
-            scratch: Vec::new(),
-            key_ids: Vec::new(),
-            node_counts: TableCounts::default(),
-            rel_counts: TableCounts::default(),
+            nodes: TableSpill::new()?,
+            rels: TableSpill::new()?,
         })
     }
 
@@ -131,21 +154,11 @@ impl GraphBuilder {
                 id
             }
         };
-        let stats = &mut self.node_counts;
-        let off = append_props(
-            &mut self.keys,
-            &mut self.scratch,
-            &mut self.key_ids,
-            &mut self.node_props,
-            stats,
-            props,
-        )?;
+        let off = self.nodes.append_props(&mut self.keys, props)?;
         let mut rec = [0u8; NODE_REC];
         rec[..4].copy_from_slice(&set.to_le_bytes());
         rec[8..].copy_from_slice(&off.to_le_bytes());
-        self.node_idx.append(&rec).map_err(io)?;
-        self.nodes += 1;
-        Ok(self.nodes - 1)
+        self.nodes.push(&rec)
     }
 
     pub fn add_rel(
@@ -156,23 +169,13 @@ impl GraphBuilder {
         props: &[(&str, Value)],
     ) -> Result<RelId> {
         let ty = self.types.id(rel_type);
-        let stats = &mut self.rel_counts;
-        let off = append_props(
-            &mut self.keys,
-            &mut self.scratch,
-            &mut self.key_ids,
-            &mut self.rel_props,
-            stats,
-            props,
-        )?;
+        let off = self.rels.append_props(&mut self.keys, props)?;
         let mut rec = [0u8; REL_REC];
         rec[..8].copy_from_slice(&start.to_le_bytes());
         rec[8..16].copy_from_slice(&end.to_le_bytes());
         rec[16..20].copy_from_slice(&ty.to_le_bytes());
         rec[24..].copy_from_slice(&off.to_le_bytes());
-        self.rel_idx.append(&rec).map_err(io)?;
-        self.rels += 1;
-        Ok(self.rels - 1)
+        self.rels.push(&rec)
     }
 
     /// Seal the spill files and attach the schema entries (ADR-0724).
@@ -182,19 +185,20 @@ impl GraphBuilder {
     pub fn finish(self, indexes: Vec<IndexDef>, graph_type: Option<&str>) -> Result<ImportGraph> {
         let catalog = install_schema(graph_type, indexes)?;
         let key_rank = key_ranks(&self.keys.names);
-        let node_counts = self.node_counts.global(&self.keys.names);
-        let rel_counts = self.rel_counts.global(&self.keys.names);
+        let node_counts = self.nodes.counts.global(&self.keys.names);
+        let rel_counts = self.rels.counts.global(&self.keys.names);
+        let (nodes, rels) = (self.nodes.row_count(), self.rels.row_count());
         Ok(ImportGraph {
             keys: self.keys.names,
             key_rank,
             label_list: self.label_list,
             types: self.types.names,
-            node_idx: self.node_idx.finish().map_err(io)?,
-            node_props: self.node_props.finish().map_err(io)?,
-            rel_idx: self.rel_idx.finish().map_err(io)?,
-            rel_props: self.rel_props.finish().map_err(io)?,
-            nodes: self.nodes,
-            rels: self.rels,
+            node_idx: self.nodes.idx.finish().map_err(io)?,
+            node_props: self.nodes.props.finish().map_err(io)?,
+            rel_idx: self.rels.idx.finish().map_err(io)?,
+            rel_props: self.rels.props.finish().map_err(io)?,
+            nodes,
+            rels,
             node_counts,
             rel_counts,
             catalog,

@@ -24,9 +24,14 @@ use super::*;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::codec::parquet::{file_ceiling, DecodedBudget};
+use crate::codec::parquet::{file_ceiling, ColumnType, DecodedBudget};
 use columns::{decide_kind_columns, read_footers, sample_parts};
-use unit::{Footers, Inputs, UnitWriter};
+use unit::{Inputs, UnitWriter};
+
+/// The column sets of the previous parts whose footers the checkpoint
+/// already read, by part path: the decision and every unit read a part's
+/// columns from here, so a footer is opened once per checkpoint.
+pub(super) type Footers = std::collections::HashMap<String, Vec<(String, ColumnType)>>;
 
 /// Rewrite one kind's previous `parts`, in any order, around its sorted
 /// `dirty` ids: lay them out over the sorted live `all_ids` with new

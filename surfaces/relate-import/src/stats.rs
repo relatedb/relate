@@ -15,28 +15,32 @@ use rustc_hash::FxHashMap;
 pub(crate) struct TableCounts {
     rows: u64,
     keys: FxHashMap<u32, KeyCounts>,
+    /// The key ids of the row being counted, to skip an earlier occurrence.
+    seen: Vec<u32>,
 }
 
 impl TableCounts {
-    /// Count one more row carrying `props`, whose interned key ids are
-    /// `key_ids` (one per property, in order). A key named twice in one row
-    /// reads back as its last value (the decode keeps the last), so only its
-    /// last occurrence counts: the one home of last-value-wins for the
+    /// The rows counted so far.
+    pub(crate) fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    /// Count one more row whose properties are `entries`, each an interned
+    /// key id with its value, in the row's order. A key named twice in one
+    /// row reads back as its last value (the decode keeps the last), so only
+    /// its last occurrence counts: the one home of last-value-wins for the
     /// counts (ADR-0864). Each value is classified by the shared classifier;
     /// a null is absent and counts nowhere.
-    pub(crate) fn row(&mut self, key_ids: &[u32], props: &[(&str, Value)]) {
-        assert_eq!(
-            key_ids.len(),
-            props.len(),
-            "one interned key id per property"
-        );
+    pub(crate) fn row<'v>(&mut self, entries: impl DoubleEndedIterator<Item = (u32, &'v Value)>) {
         self.rows += 1;
-        for (at, (_, value)) in props.iter().enumerate() {
-            if key_ids[at + 1..].contains(&key_ids[at]) {
+        self.seen.clear();
+        for (key, value) in entries.rev() {
+            if self.seen.contains(&key) {
                 continue;
             }
+            self.seen.push(key);
             if let Some(shape) = ValueShape::of_value(value) {
-                self.keys.entry(key_ids[at]).or_default().add(shape);
+                self.keys.entry(key).or_default().add(shape);
             }
         }
     }

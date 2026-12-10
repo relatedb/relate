@@ -4,8 +4,7 @@
 //! and the decision carries the derived cap and the column count planning
 //! sizes the page envelope for.
 
-use super::unit::Footers;
-use super::{pool, span};
+use super::{pool, span, Footers};
 use crate::snapshot::native::*;
 
 use std::sync::Arc;
