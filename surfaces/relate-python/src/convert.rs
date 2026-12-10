@@ -385,6 +385,16 @@ pub(super) fn py_type_name(obj: &Bound<'_, PyAny>) -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+fn py_string_key(key: &Bound<'_, PyAny>, kind: &str) -> PyResult<String> {
+    let s = key.cast::<PyString>().map_err(|_| {
+        PyTypeError::new_err(format!(
+            "{kind} keys must be strings, got a key of type '{}'",
+            py_type_name(key)
+        ))
+    })?;
+    Ok(s.to_cow()?.into_owned())
+}
+
 /// Validate and convert the `params` argument of `execute` /
 /// `execute_arrow` (ADR-0219): it must be a dict with string keys. Errors
 /// are worded for DB-API callers (the Python layer maps `TypeError` to
@@ -400,12 +410,7 @@ pub(super) fn py_params_to_cypher(
     })?;
     let mut params = HashMap::new();
     for (key, value) in dict.iter() {
-        let k: String = key.extract().map_err(|_| {
-            PyTypeError::new_err(format!(
-                "query parameter keys must be strings, got a key of type '{}'",
-                py_type_name(&key)
-            ))
-        })?;
+        let k = py_string_key(&key, "query parameter")?;
         let v = py_to_cypher_value(&value)?;
         params.insert(k, v);
     }
@@ -640,7 +645,7 @@ fn py_to_cypher_value_at(obj: &Bound<'_, PyAny>, walk: &mut Walk) -> PyResult<Cy
         return Ok(CypherValue::Float(f.extract::<f64>()?));
     }
     if let Ok(s) = obj.cast::<PyString>() {
-        return Ok(CypherValue::Str(s.to_string()));
+        return Ok(CypherValue::Str(s.to_cow()?.into_owned()));
     }
     if let Some(temporal) = try_temporal(obj)? {
         return Ok(temporal);
@@ -679,12 +684,7 @@ fn py_to_cypher_value_at(obj: &Bound<'_, PyAny>, walk: &mut Walk) -> PyResult<Cy
         return walk.enter(obj, |walk| {
             let mut map = IndexMap::new();
             for (k, v) in dict.iter() {
-                let key: String = k.extract().map_err(|_| {
-                    PyTypeError::new_err(format!(
-                        "map keys must be strings, got a key of type '{}'",
-                        py_type_name(&k)
-                    ))
-                })?;
+                let key = py_string_key(&k, "map")?;
                 map.insert(key, py_to_cypher_value_at(&v, walk)?);
             }
             Ok(CypherValue::Map(map))

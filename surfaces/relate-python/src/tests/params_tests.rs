@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::temporal_values::date_to_py;
+use pyo3::exceptions::PyUnicodeEncodeError;
 
 #[test]
 fn test_datetime_param_naive_is_localdatetime() {
@@ -287,5 +288,43 @@ fn test_non_string_param_key_error_is_dbapi_worded() {
             err.to_string().contains("keys must be strings"),
             "unexpected message: {err}"
         );
+    });
+}
+
+#[test]
+fn test_lone_surrogate_str_param_raises_unicode_encode_error() {
+    with_py(|py| {
+        for expr in [c"'a\\udcffb'", c"'a\\ud800b'", c"'\\udc00\\ud800'"] {
+            let bad = py.eval(expr, None, None).unwrap();
+
+            let err = py_to_cypher_value(&bad).unwrap_err();
+            assert!(
+                err.is_instance_of::<PyUnicodeEncodeError>(py),
+                "value expected UnicodeEncodeError, got: {err}"
+            );
+
+            let map = PyDict::new(py);
+            map.set_item(&bad, 1).unwrap();
+            let err = py_to_cypher_value(map.as_any()).unwrap_err();
+            assert!(
+                err.is_instance_of::<PyUnicodeEncodeError>(py),
+                "map key expected UnicodeEncodeError, got: {err}"
+            );
+
+            let params = PyDict::new(py);
+            params.set_item(&bad, 1).unwrap();
+            let err = py_params_to_cypher(params.as_any()).unwrap_err();
+            assert!(
+                err.is_instance_of::<PyUnicodeEncodeError>(py),
+                "param key expected UnicodeEncodeError, got: {err}"
+            );
+
+            let list = PyList::new(py, [&bad]).unwrap();
+            let err = py_to_cypher_value(list.as_any()).unwrap_err();
+            assert!(
+                err.is_instance_of::<PyUnicodeEncodeError>(py),
+                "list item expected UnicodeEncodeError, got: {err}"
+            );
+        }
     });
 }

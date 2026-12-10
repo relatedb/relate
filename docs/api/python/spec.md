@@ -214,7 +214,9 @@ Parameter-shape errors are DB-API-worded and arrive as
 must be a dict …" and a non-string key (at any nesting level) raises "…
 keys must be strings …" naming the offending Python type. An unconvertible
 value type is also a `ProgrammingError`; an out-of-range `int` is a
-`DataError`.
+`DataError`; a `str` containing a lone surrogate (e.g. from `os.fsdecode`
+on non-UTF-8 bytes) raises `UnicodeEncodeError`, whether passed as a
+value, map key, or parameter name.
 
 Every parameter a statement references must be in `params` (`None` is a
 valid value). A missing one fails the statement before it runs — it is

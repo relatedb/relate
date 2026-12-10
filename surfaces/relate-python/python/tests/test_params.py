@@ -109,3 +109,27 @@ def test_param_errors_do_not_break_the_connection(db):
     with pytest.raises(relate.ProgrammingError):
         db.execute("RETURN 1", [1, 2])
     assert db.execute("RETURN 1 AS n").fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("bad", ["a\udcffb", "a\ud800b", "\udc00\ud800"])
+def test_lone_surrogate_str_param_raises_unicode_encode_error(db, bad):
+    with pytest.raises(UnicodeEncodeError):
+        db.execute("RETURN $p AS p", {"p": bad})
+
+    with pytest.raises(UnicodeEncodeError):
+        db.execute("CREATE (f:File {name: $p}) RETURN f.name AS p", {"p": bad})
+
+    with pytest.raises(UnicodeEncodeError):
+        db.execute("RETURN $p AS p", {"p": {bad: 1}})
+
+    with pytest.raises(UnicodeEncodeError):
+        db.execute("RETURN 1 AS p", {bad: 1})
+
+    with pytest.raises(UnicodeEncodeError):
+        db.execute("RETURN $p AS p", {"p": [bad]})
+
+    with pytest.raises(UnicodeEncodeError):
+        db.classify("RETURN $p AS p", {"p": bad})
+
+    assert db.execute("MATCH (f:File) RETURN count(f) AS n").fetchone()["n"] == 0
+    assert db.execute("RETURN 1 AS n").fetchone()["n"] == 1
