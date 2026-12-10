@@ -106,6 +106,7 @@ pub(crate) mod degree_count;
 #[cfg(test)]
 mod degree_count_tests;
 pub(crate) mod kernels;
+pub(crate) mod ladder_facts;
 pub(crate) mod match_cap;
 pub(crate) mod match_chain;
 pub(crate) mod match_clause;

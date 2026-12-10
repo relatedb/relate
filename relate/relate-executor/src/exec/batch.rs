@@ -80,31 +80,13 @@ use crate::row::{Row, RowNames};
 
 use super::candidates::node_ok;
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
+use super::match_clause::MatchClauseInputs;
 use super::parallel::BatchSource;
-use super::pattern_policies::RowFold;
 use super::pushdown::flatten_and_owned;
 use super::scope::{carry_scope_bindings, seed_is_scope_only};
 
-/// Run one scan-shaped `MATCH` clause as the batch chain, or decline it.
-///
-/// `Ok(None)` is the decline: the shape is not scan-shaped (or a test
-/// hook forced the per-row path), and the caller runs its per-row
-/// `match_clause`
-/// unchanged. `Ok(Some(rows))` is the clause's output — the same rows,
-/// order, and bindings the per-row path produces, materialized at the
-/// breaker.
-///
-/// `want` is the plain cap's `SKIP+LIMIT` (LABS-1452), `Some` only when
-/// the clause's suffix is a plain `RETURN`/`WITH … LIMIT` the cap gate
-/// proved cannot reorder or drop rows (`match_cap::plain_limit_cap`):
-/// the chain then returns the first `want` kept rows in scan order and
-/// reads no node past the chunk that produced them. `None` is the
-/// unbounded chain. The bound covers rows, scan work and the container's
-/// charge, not the candidate id list: [`node_candidates`] still collects
-/// every candidate id (an O(n) vector of ids, no rows) before the first
-/// chunk, the one cost left until the id walk streams (LABS-1431).
-/// Filter one admitted batch of candidate [`NodeId`]s through `plan` into
-/// `surviving`, enforcing cancellation and test scan-accounting in one place.
+/// Filter one non-empty admitted batch of candidate [`NodeId`]s through `plan`
+/// into `surviving`, enforcing cancellation and test scan-accounting in one place.
 fn filter_batch(
     ctx: ExecCtx<'_>,
     seed: &Row,
@@ -113,9 +95,6 @@ fn filter_batch(
     surviving: &mut Vec<NodeId>,
 ) -> Result<()> {
     surviving.clear();
-    if batch.is_empty() {
-        return Ok(());
-    }
     ctx.graph.cancel_tick()?;
     #[cfg(test)]
     batch_scanned(batch.len());
@@ -129,18 +108,24 @@ fn filter_batch(
     Ok(())
 }
 
-/// Core batch-chain runner for `try_scan_filter_batch` and
-/// `try_scan_filter_batch_to_fold`: compiles `plan`, admits candidates in
-/// `CHUNK_ROWS` batches, filters each batch, builds boundary `Row`s for the
-/// surviving ids, and hands each batch's rows to `on_rows`.
-#[allow(clippy::too_many_arguments)]
-fn run_chain_rows(
+/// Run one scan-shaped `MATCH` clause as the batch chain, or decline it.
+///
+/// `Ok(false)` is the decline: the shape is not scan-shaped (or a test
+/// hook forced the per-row path), and the caller runs its per-row
+/// `match_clause` unchanged. `Ok(true)` means the chain engaged and
+/// delivered every surviving batch's boundary `Row`s to `on_rows` in scan
+/// order.
+///
+/// `want` is the plain cap's `SKIP+LIMIT` (LABS-1452), `Some` only when
+/// the clause's suffix is a plain `RETURN`/`WITH … LIMIT` the cap gate
+/// proved cannot reorder or drop rows (`match_cap::plain_limit_cap`):
+/// the chain then emits the first `want` kept rows in scan order and
+/// reads no node past the chunk that produced them. `None` is the
+/// unbounded chain.
+pub(crate) fn try_scan_filter_batch_into(
     ctx: ExecCtx<'_>,
     rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
+    clause: MatchClauseInputs<'_>,
     want: Option<usize>,
     mut on_rows: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<bool> {
@@ -150,12 +135,15 @@ fn run_chain_rows(
     if batch_disabled() {
         return Ok(false);
     }
-    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+    let conjuncts = clause
+        .where_clause
+        .map(flatten_and_owned)
+        .unwrap_or_default();
     let Some(plan) = compile(
         rows,
-        optional,
-        match_mode,
-        patterns,
+        clause.optional,
+        clause.match_mode,
+        clause.patterns,
         &conjuncts,
         ctx.value_scope(),
     ) else {
@@ -216,58 +204,6 @@ fn run_chain_rows(
     Ok(true)
 }
 
-pub(crate) fn try_scan_filter_batch(
-    ctx: ExecCtx<'_>,
-    rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
-    want: Option<usize>,
-) -> Result<Option<Vec<Row>>> {
-    let mut out = Vec::new();
-    let engaged = run_chain_rows(
-        ctx,
-        rows,
-        optional,
-        match_mode,
-        patterns,
-        where_clause,
-        want,
-        |chunk_rows| {
-            out.extend(chunk_rows);
-            Ok(())
-        },
-    )?;
-    Ok(engaged.then_some(out))
-}
-
-/// Stream a scan-shaped `MATCH` clause directly into a downstream [`RowFold`]
-/// per [`CHUNK_ROWS`] batch, returning `Ok(true)` when engaged and delivered.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn try_scan_filter_batch_to_fold(
-    ctx: ExecCtx<'_>,
-    rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
-    want: Option<usize>,
-    fold: &dyn RowFold,
-) -> Result<bool> {
-    let graph = ctx.graph;
-    run_chain_rows(
-        ctx,
-        rows,
-        optional,
-        match_mode,
-        patterns,
-        where_clause,
-        want,
-        |chunk_rows| fold.offer_container(graph, chunk_rows),
-    )
-}
-
 /// Stream surviving [`NodeId`] batches of a scan-shaped 0-hop `path` into
 /// `on_survivors` (ADR-0468 batch chain, REL8-3252), returning `Ok(true)` when
 /// engaged. Preserves `ColumnZone` zone-skipping and `cancel_tick` accounting
@@ -305,27 +241,30 @@ pub(super) fn try_for_each_zero_hop_batch(
     let mut batch: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
     let mut surviving: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
 
+    let mut flush = |batch: &mut Vec<NodeId>| -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        filter_batch(ctx, seed, &plan, batch, &mut surviving)?;
+        batch.clear();
+        if !surviving.is_empty() {
+            on_survivors(&surviving)?;
+        }
+        Ok(())
+    };
+
     BatchSource::Serial(&stream).for_each_batch(graph, |raw| {
         for &id in raw {
             if node_ok(graph, id, plan.node, seed, params)? {
                 batch.push(id);
                 if batch.len() == CHUNK_ROWS {
-                    filter_batch(ctx, seed, &plan, &batch, &mut surviving)?;
-                    if !surviving.is_empty() {
-                        on_survivors(&surviving)?;
-                    }
-                    batch.clear();
+                    flush(&mut batch)?;
                 }
             }
         }
         Ok(())
     })?;
-    if !batch.is_empty() {
-        filter_batch(ctx, seed, &plan, &batch, &mut surviving)?;
-        if !surviving.is_empty() {
-            on_survivors(&surviving)?;
-        }
-    }
+    flush(&mut batch)?;
     Ok(true)
 }
 
@@ -338,8 +277,8 @@ struct BatchPlan<'a> {
     node: &'a NodePattern,
     /// The variable the pattern binds.
     var: String,
-    /// The distinct properties the conjuncts read, first-mention order —
-    /// one scratch column each, at slot `index`.
+    /// Distinct properties read by [`BatchPred`] (indexed 0-based by each
+    /// predicate's `slot`).
     keys: Vec<NamedToken>,
     /// The compiled `WHERE` conjuncts, in evaluation order.
     preds: Vec<BatchPred>,
@@ -504,11 +443,7 @@ fn compile_pred(
 /// The scan operator: one chunk over a batch of admitted candidates —
 /// one scratch column per predicate key, read through the store's canonical
 /// property accessor without materializing `Arc<Node>` bindings (REL8-3252).
-/// When `plan.keys` is empty, returns a zero-column chunk without allocating.
 fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Chunk {
-    if plan.keys.is_empty() {
-        return Chunk::from_columns(&[], Vec::new());
-    }
     let mut scratch: Vec<Vec<Value>> = plan
         .keys
         .iter()

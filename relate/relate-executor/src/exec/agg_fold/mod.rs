@@ -375,7 +375,7 @@ pub(crate) struct FoldedReturn {
     /// Optional operator fact for folds that executed through a specific
     /// ladder operator (e.g. `MatchOperator::BatchChain`), when no kernel
     /// rung already names the operator.
-    pub operator: Option<super::match_clause::MatchOperator>,
+    pub operator: Option<super::ladder_facts::MatchOperator>,
 }
 
 impl FoldedReturn {
@@ -389,7 +389,7 @@ impl FoldedReturn {
     }
 
     /// Record the ladder operator that executed this fold's head `MATCH`.
-    pub(crate) fn operator(self, operator: super::match_clause::MatchOperator) -> Self {
+    pub(crate) fn operator(self, operator: super::ladder_facts::MatchOperator) -> Self {
         Self {
             operator: Some(operator),
             ..self

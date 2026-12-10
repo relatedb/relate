@@ -26,11 +26,12 @@ use crate::overlay::ExecGraph;
 use crate::row::{Row, RowRung};
 use crate::UsedSet;
 
-use super::batch::{try_scan_filter_batch, try_scan_filter_batch_to_fold};
+use super::batch::try_scan_filter_batch_into;
 use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
+use super::ladder_facts::{LadderFacts, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::binds_a_null_in_any;
@@ -43,46 +44,6 @@ use super::sink::{finish_match_row, SinkProjection};
 /// is where the hub join is tried, with the loop's own pattern-0 rows as
 /// side A.
 const HUB_JOIN_BOUNDARY: usize = 1;
-
-/// Which operator took one `MATCH` clause down the ladder — the one
-/// operator-state vocabulary (LABS-1117). The two facts the dispatcher
-/// records project from this single value: [`MatchOperator::BatchChain`]
-/// is the ADR-0468 `batched` fact, and [`MatchOperator::Rung`] carries
-/// the clause's `KernelRung` (the walker included). The ladder returns
-/// it, so a nested evaluation cannot contribute or overwrite one.
-#[derive(Clone, Copy)]
-pub(crate) enum MatchOperator {
-    /// ADR-0468 (LABS-359): the batch scan/filter/project chain over
-    /// `Chunk`.
-    BatchChain,
-    /// The traversal rung that served the clause: a contracted kernel
-    /// (ADR-0473), the frontier rung (ADR-0478), the shortest-path route
-    /// (ADR-0814), or the per-row walker (every decline's home).
-    Rung(KernelRung),
-}
-
-/// The ladder's two non-row facts, one value the dispatcher carries to the
-/// PROFILE tick: the operator that served the clause, and why the frontier
-/// family did not (LABS-1437: the plan-time gate or the run-time decline).
-/// Like the operator, the decline travels in the return value, so a nested
-/// evaluation's ladder run cannot contribute or overwrite the enclosing
-/// clause's.
-#[derive(Clone, Copy)]
-pub(crate) struct LadderFacts {
-    pub(crate) operator: MatchOperator,
-    pub(crate) frontier_decline: Option<FrontierDeclineReason>,
-}
-
-impl LadderFacts {
-    /// A clause the per-row walker runs without the ladder (a `SEARCH`
-    /// `MATCH`): the walker's rung, no frontier decline.
-    pub(crate) fn walker() -> Self {
-        LadderFacts {
-            operator: MatchOperator::Rung(KernelRung::Walker),
-            frontier_decline: None,
-        }
-    }
-}
 
 /// What the operator ladder returns: the clause's rows and the
 /// [`LadderFacts`] that describe how they were produced.
@@ -100,30 +61,6 @@ pub(crate) struct MatchClauseInputs<'a> {
     pub(crate) match_mode: MatchMode,
     pub(crate) patterns: &'a [PathPattern],
     pub(crate) where_clause: Option<&'a Expr>,
-}
-
-impl MatchOperator {
-    /// Whether the operator hands the dispatch layer a finished,
-    /// **uncharged** container (ADR-0463, LABS-1077): the batch chain and
-    /// the contracted chain/hub-star kernels build the whole container
-    /// before returning, so the dispatcher charges its rows at the
-    /// landing — while the walker (`match_clause.rs`) and the frontier
-    /// rung (`frontier_run.rs`) charge every row at their own emission
-    /// points and arrive charged. The one spelling of the
-    /// charge-ownership fact, spelled exhaustively — a later rung fails
-    /// compilation here until its charge owner is decided, never
-    /// inheriting a silent default.
-    pub(crate) fn hands_dispatch_a_finished_container(&self) -> bool {
-        match self {
-            MatchOperator::BatchChain | MatchOperator::Rung(KernelRung::Chain { .. }) => true,
-            // The self-charging rungs: their emission points charge
-            // every row before it lands, so their containers arrive
-            // already charged.
-            MatchOperator::Rung(KernelRung::FrontierNfa)
-            | MatchOperator::Rung(KernelRung::ShortestRoute)
-            | MatchOperator::Rung(KernelRung::Walker) => false,
-        }
-    }
 }
 
 /// Run one `MATCH` clause the folds declined down the operator ladder:
@@ -293,7 +230,6 @@ pub(crate) fn run_match_operator_ladder(
     // it and the kernel rung passes it as the rows mode's halt — one
     // read, so the two ends cannot drift (the ordered and distinct caps
     // answer `None` and keep the walker with their semantics intact).
-    let plain_want = cap.as_ref().and_then(MatchCap::plain_want);
     // A bare node scan under an ordered window belongs to the walker: its
     // start-node loop stops once the window is full, where a finished-
     // container rung would build a row for every candidate first.
@@ -308,18 +244,24 @@ pub(crate) fn run_match_operator_ladder(
         )
     });
     let mut rung_rows = Vec::new();
+    let emit = |batch: Vec<Row>| -> Result<()> {
+        if let Some(fold) = fold {
+            fold.offer_container(ctx.graph, batch)
+        } else {
+            rung_rows.extend(batch);
+            Ok(())
+        }
+    };
     if let Some(facts) = try_chain_or_kernel_rung(
         ctx,
         &rows,
         clause,
-        plain_want,
+        cap.as_ref(),
         ordered_scan,
-        cap.is_none(),
         projection,
         suffix,
-        fold,
         frontier_decline,
-        &mut rung_rows,
+        emit,
     )? {
         return Ok(LadderRun {
             rows: rung_rows,
@@ -522,25 +464,23 @@ fn try_join_ladder(
 }
 
 /// Try the ADR-0468 scan-filter batch chain, then `kernels::try_match_kernel`
-/// (`MorselPipeline`), handing produced rows to `fold` when present or writing
-/// them into `out`.
+/// (`MorselPipeline`), delivering produced row batches to `emit`.
 #[allow(clippy::too_many_arguments)]
 fn try_chain_or_kernel_rung(
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
-    plain_want: Option<usize>,
+    cap: Option<&MatchCap<'_>>,
     ordered_scan: bool,
-    unbounded: bool,
     projection: Option<&SinkProjection<'_>>,
     suffix: &[Clause],
-    fold: Option<&dyn RowFold>,
     frontier_decline: Option<FrontierDeclineReason>,
-    out: &mut Vec<Row>,
+    mut emit: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<Option<LadderFacts>> {
+    let plain_want = cap.and_then(MatchCap::plain_want);
     let with_projection =
         projection.filter(|_| matches!(suffix.first(), Some(Clause::With { .. })));
-    if !((unbounded || plain_want.is_some())
+    if !((cap.is_none() || plain_want.is_some())
         && (projection.is_none() || with_projection.is_some())
         && !ordered_scan)
     {
@@ -550,32 +490,9 @@ fn try_chain_or_kernel_rung(
         operator,
         frontier_decline,
     };
-    if projection.is_none() {
-        if let Some(fold) = fold {
-            if try_scan_filter_batch_to_fold(
-                ctx,
-                rows,
-                clause.optional,
-                clause.match_mode,
-                clause.patterns,
-                clause.where_clause,
-                plain_want,
-                fold,
-            )? {
-                return Ok(Some(facts(MatchOperator::BatchChain)));
-            }
-        } else if let Some(batch_out) = try_scan_filter_batch(
-            ctx,
-            rows,
-            clause.optional,
-            clause.match_mode,
-            clause.patterns,
-            clause.where_clause,
-            plain_want,
-        )? {
-            *out = batch_out;
-            return Ok(Some(facts(MatchOperator::BatchChain)));
-        }
+    if projection.is_none() && try_scan_filter_batch_into(ctx, rows, clause, plain_want, &mut emit)?
+    {
+        return Ok(Some(facts(MatchOperator::BatchChain)));
     }
     let Some((kernel_out, rung)) = kernels::try_match_kernel(
         ctx,
@@ -590,11 +507,7 @@ fn try_chain_or_kernel_rung(
     else {
         return Ok(None);
     };
-    if let Some(fold) = fold {
-        fold.offer_container(ctx.graph, kernel_out)?;
-    } else {
-        *out = kernel_out;
-    }
+    emit(kernel_out)?;
     Ok(Some(facts(MatchOperator::Rung(rung))))
 }
 

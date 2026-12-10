@@ -39,10 +39,10 @@ use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
 use super::feed::RowStream;
 use super::foreach::exec_foreach;
+use super::ladder_facts::LadderFacts;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
 use super::match_chain::ClassSlots;
-use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, record_fused_clauses, ProfileTick};
 use super::project::{

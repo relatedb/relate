@@ -19,9 +19,10 @@ use crate::row::Row;
 use super::agg_fold::FoldedResult;
 use super::aggregate::Aggregation;
 use super::graph_stats::GraphStats;
+use super::ladder_facts::{LadderFacts, MatchOperator};
 use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
 use super::match_clause::{
-    charge_finished_container, run_match_operator_ladder, LadderFacts, LadderRun, MatchClauseInputs,
+    charge_finished_container, run_match_operator_ladder, LadderRun, MatchClauseInputs,
 };
 use super::match_folds::try_match_folds;
 use super::pattern_policies::{MatchReduce, ReduceSink};
@@ -217,9 +218,7 @@ pub(super) fn exec_match_arm<'a>(
                     }
                 }
                 out.skip = folded.consumed_after;
-                let operator = rung
-                    .map(super::match_clause::MatchOperator::Rung)
-                    .or(folded.operator);
+                let operator = rung.map(MatchOperator::Rung).or(folded.operator);
                 if let Some(operator) = operator {
                     out.ladder = Some(LadderFacts {
                         operator,

@@ -20,7 +20,7 @@ use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::match_clause::LadderFacts;
+use super::ladder_facts::LadderFacts;
 use super::profile_chain::{clause_record, ClauseOutputFacts};
 use super::{DeltaSnapshot, StageDelta};
 

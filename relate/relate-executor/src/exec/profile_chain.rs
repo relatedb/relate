@@ -17,7 +17,7 @@ use crate::exec::order_basis::OrderBasis;
 use crate::metrics::{BatchFacts, ClauseMetricsRecord, InTxBatches, PlanMetricsSite, WalkStart};
 use crate::overlay::ExecGraph;
 
-use super::match_clause::{LadderFacts, MatchOperator};
+use super::ladder_facts::{LadderFacts, MatchOperator};
 use super::pattern_policies::RowFold;
 use super::{DeltaSnapshot, StageDelta};
 

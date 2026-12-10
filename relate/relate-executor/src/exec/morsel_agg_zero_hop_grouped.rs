@@ -458,8 +458,7 @@ fn eval_surviving_batch(
     Ok(())
 }
 
-/// Finalize a [`PartialTable`] into a [`FoldedReturn`] and record kernel
-/// engagement in test builds.
+/// Finalize a [`PartialTable`] into a [`FoldedReturn`].
 fn finish_grouped_table(
     graph: &ExecGraph<'_>,
     output: &FoldOutput<'_>,
@@ -474,8 +473,6 @@ fn finish_grouped_table(
         table.storage.into_group_rows(),
         &mut out,
     )?;
-    #[cfg(test)]
-    super::kernels::kernel_engaged();
     Ok(finish_folded_rows(graph, output, out)?.matched(matched))
 }
 
@@ -539,13 +536,10 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         let fold_lane = |lane_ctx: ExecCtx<'_>, source: BatchSource<'_>| -> Result<PartialTable> {
             let mut table = PartialTable::new(lane_ctx.graph, &keys, &aggs)?;
             let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
-            let mut filter = scan.prepare(lane_ctx)?;
-            let mut surviving = Vec::with_capacity(BATCH_ROWS);
-            source.for_each_batch(lane_ctx.graph, |batch| {
-                filter.select_into(lane_ctx, batch, &mut surviving)?;
+            scan.for_each_surviving_batch(lane_ctx, source, |surviving| {
                 eval_surviving_batch(
                     lane_ctx,
-                    &surviving,
+                    surviving,
                     scan.var_name(),
                     &keys,
                     &aggs,
@@ -571,6 +565,8 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         }
     };
 
+    #[cfg(test)]
+    super::kernels::kernel_engaged();
     Ok(Some(finish_grouped_table(
         graph,
         output,
@@ -593,19 +589,16 @@ pub(super) fn try_fold_zero_hop_batch_grouped(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    let [seed] = rows else {
+    let Some(matched) = ZeroHopMatch::admit(rows, path) else {
         return Ok(None);
     };
-    let [node] = path.nodes.as_slice() else {
-        return Ok(None);
-    };
-    let Some((keys, aggs, ranks)) = classify_grouped_output(output, node.variable.as_ref()) else {
+    let Some((keys, aggs, ranks)) = classify_grouped_output(output, matched.shape.var_opt) else {
         return Ok(None);
     };
     let exec_ctx = ExecCtx::new(graph, params);
-    let var_name = node.variable.as_ref().map(ToString::to_string);
+    let var_name = matched.shape.var_opt.map(ToString::to_string);
     let mut table = PartialTable::new(graph, &keys, &aggs)?;
-    let mut scratch = WorkerScratch::new(&keys, &aggs, seed)?;
+    let mut scratch = WorkerScratch::new(&keys, &aggs, matched.entering)?;
     let engaged =
         super::batch::try_for_each_zero_hop_batch(exec_ctx, rows, path, conjuncts, |surviving| {
             eval_surviving_batch(
@@ -623,6 +616,6 @@ pub(super) fn try_fold_zero_hop_batch_grouped(
     }
     Ok(Some(
         finish_grouped_table(graph, output, table, &ranks)?
-            .operator(super::match_clause::MatchOperator::BatchChain),
+            .operator(super::ladder_facts::MatchOperator::BatchChain),
     ))
 }
