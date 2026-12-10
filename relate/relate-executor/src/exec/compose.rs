@@ -139,7 +139,7 @@ impl<'a> ComposeSource<'a> {
     /// production is charged to the running total before its first row is
     /// built (ADR-0463).
     pub(crate) fn compose_into(self, ctx: ExecCtx<'_>, rows: Vec<Row>) -> Result<Vec<Row>> {
-        held_rows(ctx, rows, Box::new(self), None)
+        held_rows(ctx, rows.into_iter().map(Ok), Box::new(self), None)
     }
 
     /// The resolved yield tail's effective names — the composed rows' keys

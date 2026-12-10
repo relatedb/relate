@@ -63,11 +63,11 @@ mod shared_subquery {
         let store = Graph::default();
         let graph = ExecGraph::read(&store);
         let (body, scope) = call_body(cypher);
-        let rows = vec![crate::row::Row::from([
+        let first = crate::row::Row::from([
             ("i".to_string(), Value::Int(1)),
             ("p".to_string(), Value::Int(1)),
-        ])];
-        let plan = shared_execution_plan(&graph, &body, &scope, &rows)
+        ]);
+        let plan = shared_execution_plan(&graph, &body, &scope, &first)
             .expect("the fixture's imports are all in the outer row");
         let Some(plan) = plan else {
             panic!("fixture must admit the fast path: {cypher}");
@@ -653,4 +653,26 @@ fn call_export_and_concluding_columns_derive_pre_call_scope() {
             "{cypher}"
         );
     }
+}
+
+/// A streamed naked input checks each row against the first row's schema as
+/// it opens (`SharedBody::admits`): a row with the same keys shares the
+/// first row's body result, a row with an extra or missing key does not.
+#[test]
+fn the_streamed_schema_check_admits_only_rows_of_the_first_rows_keys() {
+    use super::shared::same_schema;
+    use crate::row::Row;
+
+    let row = |keys: &[&str]| {
+        let mut row = Row::new();
+        for key in keys {
+            row.insert((*key).to_owned(), Value::Int(1));
+        }
+        row
+    };
+    let first = row(&["i", "j"]);
+    assert!(same_schema(&first, &row(&["j", "i"])));
+    assert!(!same_schema(&first, &row(&["i"])));
+    assert!(!same_schema(&first, &row(&["i", "k"])));
+    assert!(!same_schema(&first, &row(&["i", "j", "k"])));
 }

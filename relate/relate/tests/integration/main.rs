@@ -40,6 +40,7 @@ mod call_in_transactions_batch_pass;
 mod call_in_transactions_deleted_reads;
 mod call_in_transactions_profile;
 mod call_star_scope;
+mod call_subquery_input_streams;
 mod cancellation;
 mod canonical_registries;
 mod case_expression;

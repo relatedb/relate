@@ -49,44 +49,33 @@ impl SharedExecution {
     }
 }
 
-/// Builds the shared-execution plan for one CALL clause execution, or
-/// `None` when the fast path cannot apply: empty input (nothing to share
-/// over — the per-row loop is behavior-identical there), `Wildcard` scope
-/// (per-row key sets may differ), or a naked body over heterogeneous outer
-/// schemas (a pass-through name missing from some outer row would gain a
-/// null export per row that the shared merge's exclusion would instead
-/// keep absent). The seed comes from the same per-row derivations
+/// Builds the shared-execution plan for one CALL clause execution from its
+/// first outer row, or `None` when the fast path cannot apply: `Wildcard`
+/// scope (per-row key sets may differ) or a UNION body under the naked form
+/// (its arms can import different sets, which one shared execution cannot
+/// express). The seed comes from the same per-row derivations
 /// (`import_seed` / [`super::naked_import_row`]) as the per-row path, so a
-/// missing import is its internal error here too.
+/// missing import is its internal error here too. The decision needs only
+/// the first row: the naked form's requirement that every outer row share
+/// its schema is checked row by row as the rows open ([`same_schema`]), so
+/// a streamed input is never scanned ahead.
 pub(super) fn shared_execution_plan(
     graph: &ExecGraph<'_>,
     query: &relate_ir::Query,
     scope: &relate_ir::CallScope,
-    rows: &[Row],
+    first: &Row,
 ) -> Result<Option<SharedExecution>> {
-    let Some(first) = rows.first() else {
-        return Ok(None);
-    };
     Ok(match scope {
         relate_ir::CallScope::Vars(vars) if !vars.is_empty() => Some(SharedExecution {
             seed: import_seed(vars, first)?,
         }),
         relate_ir::CallScope::None => {
-            // Row keys are unique (a map), so key-set equality is
-            // length-plus-containment — no per-row set allocation.
-            if rows
-                .iter()
-                .any(|row| row.len() != first.len() || row.keys().any(|k| !first.contains_key(k)))
-            {
-                return Ok(None);
-            }
             // The naked scope seeds the body from its arms' leading
             // importing `WITH` names, exactly like the per-row path
             // (`call_subquery_row`) — the one derivation
             // ([`super::naked_import_row`]). A single-arm body needs no
             // per-arm restriction (its imports *are* the seed); a UNION
-            // body's arms can import different sets, which one shared
-            // execution cannot express, so it runs per row instead.
+            // body's arms can import different sets, so it runs per row.
             // Eligibility first: a UNION body never shares, so its seed (an
             // allocating, fallible walk) is not built for it.
             if query.parts.len() != 1 {
@@ -97,6 +86,21 @@ pub(super) fn shared_execution_plan(
         }
         _ => None,
     })
+}
+
+/// Whether sharing one body result needs every outer row to have the first
+/// row's schema: only the naked form, whose seed derives from the rows'
+/// own keys. A pass-through name missing from some outer row would gain a
+/// null export per row that the shared merge's exclusion would instead
+/// keep absent, so such a row runs the per-row path.
+pub(super) fn needs_homogeneous_input(scope: &relate_ir::CallScope) -> bool {
+    matches!(scope, relate_ir::CallScope::None)
+}
+
+/// The outer rows' one schema test: key-set equality (row keys are unique,
+/// so length-plus-containment — no per-row set allocation).
+pub(super) fn same_schema(first: &Row, row: &Row) -> bool {
+    row.len() == first.len() && row.keys().all(|k| first.contains_key(k))
 }
 
 /// An expression is body-safe when it references no checked variable. The

@@ -383,8 +383,11 @@ impl<'a> RowStream<'a> {
         }
         // A mapped stream's input is stopped with it, so a generator below
         // generates nothing further and reports its facts.
-        if let Source::Mapped(mapped) = &mut self.rows {
-            mapped.input.stop()?;
+        match &mut self.rows {
+            Source::Mapped(mapped) => mapped.input.stop()?,
+            // A feed over an upstream stream stops it too.
+            Source::Generator(feed) => feed.stop_inputs()?,
+            _ => {}
         }
         if !matches!(self.rows, Source::Completing(_)) {
             self.stopped = true;
@@ -714,7 +717,9 @@ pub(crate) trait FeedSource {
 /// source is, and a consumer that stops early never generates the rest.
 pub(crate) struct StreamedFeed<'a> {
     ctx: ExecCtx<'a>,
-    inputs: std::vec::IntoIter<Row>,
+    /// The outer rows, a stream: a held vector (`new`) or the upstream
+    /// itself (`over_stream`). Boxed: a stream may itself be a feed.
+    inputs: Box<RowStream<'a>>,
     source: Box<dyn FeedSource + 'a>,
     /// Shared with the dispatcher so the PROFILE record of this clause can
     /// report after a consumer drained the feed. `None` when unprofiled.
@@ -731,12 +736,51 @@ impl<'a> StreamedFeed<'a> {
         source: Box<dyn FeedSource + 'a>,
         record: Option<ParkedRecord<'a>>,
     ) -> Self {
+        Self::with_inputs(ctx, RowStream::held(rows), source, record)
+    }
+
+    /// A feed over an upstream stream: the outer rows are pulled one at a
+    /// time as the consumer pulls, never drained into a vector first, so a
+    /// long upstream expansion is never held.
+    /// Only a source whose opening cannot write what the upstream reads
+    /// may take this form — the caller owns that admission (the `CALL`
+    /// product's park admission is the precedent), and the eager clause
+    /// boundary has already drained any upstream work that conflicts with
+    /// the clause (ADR-0859).
+    pub(crate) fn over_stream(
+        ctx: ExecCtx<'a>,
+        upstream: RowStream<'a>,
+        source: Box<dyn FeedSource + 'a>,
+        record: Option<ParkedRecord<'a>>,
+    ) -> Self {
+        Self::with_inputs(ctx, upstream, source, record)
+    }
+
+    fn with_inputs(
+        ctx: ExecCtx<'a>,
+        inputs: RowStream<'a>,
+        source: Box<dyn FeedSource + 'a>,
+        record: Option<ParkedRecord<'a>>,
+    ) -> Self {
         Self {
             ctx,
-            inputs: rows.into_iter(),
+            inputs: Box::new(inputs),
             source,
             facts: ParkedFacts::new(record),
         }
+    }
+
+    /// Move the upstream's pending work out (ADR-0859): the product's
+    /// stream inherits it, so a later clause's boundary sees what pulling
+    /// the product still runs. `None` for a held input.
+    pub(crate) fn take_pending(&mut self) -> Option<Box<Pending<'a>>> {
+        self.inputs.take_pending()
+    }
+
+    /// The consumer's early exit reaches the upstream: its generator
+    /// generates nothing further and reports its facts.
+    fn stop_inputs(&mut self) -> Result<()> {
+        self.inputs.stop()
     }
 
     /// The feed's own PROFILE facts, shared with [`RowStream::profiled`]
@@ -755,7 +799,7 @@ impl<'a> StreamedFeed<'a> {
             if let Some(row) = self.source.pull(self.ctx)? {
                 return Ok(Some(row));
             }
-            let Some(row) = self.inputs.next() else {
+            let Some(row) = self.inputs.next_row()? else {
                 return Ok(None);
             };
             // An `Ok(false)` row contributes nothing: the next pull on the
@@ -776,12 +820,13 @@ impl<'a> StreamedFeed<'a> {
     pub(crate) fn materialize(self) -> Result<Vec<Row>> {
         let Self {
             ctx,
-            inputs,
+            mut inputs,
             source,
             facts,
         } = self;
         timed(facts.as_deref(), || {
-            held_rows(ctx, inputs, source, facts.as_deref())
+            let rows = std::iter::from_fn(|| inputs.next_row().transpose());
+            held_rows(ctx, rows, source, facts.as_deref())
         })
     }
 }
@@ -794,13 +839,14 @@ impl<'a> StreamedFeed<'a> {
 /// consumer holds.
 pub(super) fn held_rows(
     ctx: ExecCtx<'_>,
-    inputs: impl IntoIterator<Item = Row>,
+    inputs: impl IntoIterator<Item = Result<Row>>,
     mut source: Box<dyn FeedSource + '_>,
     facts: Option<&ParkedFacts<'_>>,
 ) -> Result<Vec<Row>> {
     let mut retained = ctx.graph.retain_bytes(0)?;
     let mut rows = Vec::new();
     for row in inputs {
+        let row = row?;
         // A row that contributes nothing is skipped, never billed.
         if !source.open(ctx, row)? {
             continue;

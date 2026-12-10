@@ -21,14 +21,17 @@ use std::collections::HashSet;
 use relate_core::Result;
 
 use crate::ctx::{ExecCtx, QueryCtx};
-use crate::exec::feed::{FeedSource, StreamedFeed};
+use crate::exec::feed::{FeedSource, Pending, RowStream, StreamedFeed};
 use crate::exec::QueryResult;
 use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::super::seeded_body::CallImports;
-use super::shared::{import_invariant_body, shared_execution_plan, SharedExecution};
+use super::shared::{
+    import_invariant_body, needs_homogeneous_input, same_schema, shared_execution_plan,
+    SharedExecution,
+};
 use super::{empty_body_row, merge_body_export, row_product, scope_imports, SubquerySpec};
 
 #[cfg(test)]
@@ -78,6 +81,9 @@ pub(crate) struct SubquerySource<'a> {
 /// The one execution mode of a `CALL { … }` source: the mode carries its
 /// own facts, so a shared result cannot exist beside per-row execution.
 enum Mode {
+    /// Not yet decided: the first `open` decides from the first outer row,
+    /// so the input is never inspected ahead of the rows it opens.
+    Undecided,
     /// Run the body per outer row.
     PerRow,
     /// The shared-execution fast path (LABS-198): the plan decided at
@@ -100,9 +106,23 @@ struct SharedBody {
     /// The one body result, boxed: it dwarfs the rest. `None` until the
     /// first open computes it.
     body: Option<Box<QueryResult>>,
+    /// The first outer row, kept when the form needs homogeneous rows
+    /// ([`needs_homogeneous_input`]): the shared result is reused only for
+    /// rows of its schema, every other row runs the per-row path.
+    schema: Option<Row>,
 }
 
 impl SharedBody {
+    /// Whether the shared body result is row-equivalent for `row`: always,
+    /// when the input's schema was scanned up front; for a streamed naked
+    /// input, only a row of the first row's schema (a differing row runs
+    /// the per-row path, which is behavior-identical).
+    fn admits(&self, row: &Row) -> bool {
+        self.schema
+            .as_ref()
+            .is_none_or(|first| same_schema(first, row))
+    }
+
     /// The outer row's merged rows. The one shared body result is
     /// computed on the first call — `Option::insert` hands back the
     /// placed reference, so init-once is one expression — and every
@@ -142,34 +162,30 @@ impl SharedBody {
 }
 
 impl<'a> SubquerySource<'a> {
-    /// Decide the execution mode once (the shared plan needs the whole
-    /// input), then hand the source to the feed spine.
-    fn new(
-        graph: &ExecGraph<'_>,
-        spec: SubquerySpec<'a>,
-        rows: &[Row],
-        qctx: QueryCtx<'a>,
-    ) -> Result<Self> {
-        let mode = match shared_execution_plan(graph, spec.query, spec.scope, rows)? {
-            Some(plan) => {
-                if import_invariant_body(spec.query, &plan.check()) {
-                    let imports = scope_imports(spec.scope, &plan.seed);
-                    Mode::Shared(SharedBody {
-                        plan,
-                        imports,
-                        body: None,
-                    })
-                } else {
-                    Mode::PerRow
-                }
-            }
-            None => Mode::PerRow,
-        };
-        Ok(Self {
+    fn new(spec: SubquerySpec<'a>, qctx: QueryCtx<'a>) -> Self {
+        Self {
             spec,
             qctx,
-            mode,
+            mode: Mode::Undecided,
             staged: Vec::new().into_iter(),
+        }
+    }
+
+    /// Decide the execution mode from the first outer row: the shared fast
+    /// path when the plan applies and the body is import-invariant, the
+    /// per-row path otherwise.
+    fn decide(&self, graph: &ExecGraph<'_>, first: &Row) -> Result<Mode> {
+        let plan = shared_execution_plan(graph, self.spec.query, self.spec.scope, first)?;
+        Ok(match plan {
+            Some(plan) if import_invariant_body(self.spec.query, &plan.check()) => {
+                Mode::Shared(SharedBody {
+                    imports: scope_imports(self.spec.scope, &plan.seed),
+                    plan,
+                    body: None,
+                    schema: needs_homogeneous_input(self.spec.scope).then(|| first.clone()),
+                })
+            }
+            _ => Mode::PerRow,
         })
     }
 }
@@ -180,6 +196,9 @@ impl FeedSource for SubquerySource<'_> {
         // staged, so an empty staging keeps its one meaning (the
         // degenerate open) and never the previous row's leftovers.
         self.staged = Vec::new().into_iter();
+        if matches!(self.mode, Mode::Undecided) {
+            self.mode = self.decide(ctx.graph, &row)?;
+        }
         // Both execution paths agree on the one tail: a body that produced
         // nothing stages the `OPTIONAL CALL` null pad (or nothing, for the
         // plain form); a producing body stages its rows.
@@ -188,16 +207,7 @@ impl FeedSource for SubquerySource<'_> {
         // once and a later change to one pad cannot silently diverge
         // from the other.
         let produced: Vec<Row> = match &mut self.mode {
-            Mode::PerRow => row_product(
-                ctx.graph,
-                &row,
-                self.spec.optional,
-                self.spec.query,
-                self.spec.scope,
-                ctx.params,
-                self.qctx,
-            )?,
-            Mode::Shared(shared) => {
+            Mode::Shared(shared) if shared.admits(&row) => {
                 let produced = shared.rows_for(ctx, &row, self.spec.query, self.qctx)?;
                 if produced.is_empty() {
                     empty_body_row(ctx.graph, row, &self.spec)?
@@ -207,6 +217,17 @@ impl FeedSource for SubquerySource<'_> {
                     produced
                 }
             }
+            // The per-row mode, and the shared mode's rows whose schema
+            // differs from the first row's. (`Undecided` was decided above.)
+            Mode::Undecided | Mode::PerRow | Mode::Shared(_) => row_product(
+                ctx.graph,
+                &row,
+                self.spec.optional,
+                self.spec.query,
+                self.spec.scope,
+                ctx.params,
+                self.qctx,
+            )?,
         };
         self.staged = produced.into_iter();
         Ok(!self.staged.as_slice().is_empty())
@@ -230,15 +251,40 @@ impl FeedSource for SubquerySource<'_> {
 /// a time), or hold it charged otherwise (`StreamedFeed::materialize`,
 /// ADR-0463). The `IN TRANSACTIONS` form never takes this path — it owns
 /// its own batching and commits, and stays materializing.
-pub(crate) fn call_subquery_feed<'a>(
+fn call_subquery_feed<'a>(
     ctx: ExecCtx<'a>,
     qctx: QueryCtx<'a>,
     rows: Vec<Row>,
     spec: SubquerySpec<'a>,
     record: Option<ParkedRecord<'a>>,
-) -> Result<StreamedFeed<'a>> {
-    let source = SubquerySource::new(ctx.graph, spec, &rows, qctx)?;
-    Ok(StreamedFeed::new(ctx, rows, Box::new(source), record))
+) -> StreamedFeed<'a> {
+    StreamedFeed::new(ctx, rows, Box::new(SubquerySource::new(spec, qctx)), record)
+}
+
+/// The parked form over the upstream stream itself: the outer rows are
+/// pulled one at a time as the consumer pulls, never drained first, so
+/// peak memory is independent of the outer row count (ADR-0555). Admission
+/// is the caller's: the body must not write (the parked product's own
+/// rule, `call_product_parks`), so no body run changes what the upstream
+/// generator still has to read. The upstream's pending work (ADR-0859) did
+/// not conflict with this clause, so it keeps running as the product is
+/// pulled: it is returned beside the feed for the caller to hand to the
+/// product's stream, where the next clause's boundary reads it.
+pub(crate) fn call_subquery_feed_over<'a>(
+    ctx: ExecCtx<'a>,
+    qctx: QueryCtx<'a>,
+    upstream: RowStream<'a>,
+    spec: SubquerySpec<'a>,
+    record: Option<ParkedRecord<'a>>,
+) -> (StreamedFeed<'a>, Option<Box<Pending<'a>>>) {
+    let mut feed = StreamedFeed::over_stream(
+        ctx,
+        upstream,
+        Box::new(SubquerySource::new(spec, qctx)),
+        record,
+    );
+    let inherited = feed.take_pending();
+    (feed, inherited)
 }
 
 /// The clause's materializing form: the feed spine's `materialize` for a
@@ -250,5 +296,5 @@ pub(crate) fn exec_call_subquery<'a>(
     rows: Vec<Row>,
     spec: SubquerySpec<'a>,
 ) -> Result<Vec<Row>> {
-    call_subquery_feed(ctx, qctx, rows, spec, None)?.materialize()
+    call_subquery_feed(ctx, qctx, rows, spec, None).materialize()
 }

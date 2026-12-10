@@ -28,7 +28,7 @@ use zero_row::ZeroRowSkipPlan;
 use super::aggregate::Aggregation;
 use super::batch_tail::generator_seeded_tail;
 use super::call::{
-    call_subquery_feed, exec_call_in_transactions, exec_call_subquery, exec_conditional,
+    call_subquery_feed_over, exec_call_in_transactions, exec_call_subquery, exec_conditional,
     SubquerySpec,
 };
 use super::catalog::{catalog_result, execute_catalog};
@@ -513,10 +513,9 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     // probe at this tail.
                     defer_produced(out, metrics_tick)
                 } else if call_product_parks(clauses.get(i + 1), clause) {
-                    park_and_defer(
-                        call_subquery_feed(ctx, qctx, stream.drain()?, spec, record)?,
-                        metrics_tick,
-                    )
+                    let (feed, inherited) =
+                        call_subquery_feed_over(ctx, qctx, stream, spec, record);
+                    park_and_defer(feed, metrics_tick).inheriting(inherited)
                 } else {
                     RowStream::held(exec_call_subquery(ctx, qctx, stream.drain()?, spec)?)
                 }

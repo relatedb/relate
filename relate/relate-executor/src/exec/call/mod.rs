@@ -27,7 +27,7 @@ use super::seeded_body::CallImports;
 use body_entry::execute_query_scoped;
 
 pub(in crate::exec) use conditional::exec_conditional;
-pub(crate) use feed::{call_subquery_feed, exec_call_subquery};
+pub(crate) use feed::{call_subquery_feed_over, exec_call_subquery};
 pub(crate) use in_transactions::exec_call_in_transactions;
 #[cfg(test)]
 pub(crate) use in_transactions::transaction_error_message;
