@@ -422,6 +422,40 @@ pub(super) fn union_arms_budget(part_count: usize, graph_work: u64) -> ParallelB
     }
 }
 
+/// Rough work units one exact-vector-scan candidate costs beyond its
+/// coordinate multiplies: the enumerated property read, its coordinate parse,
+/// and the window admission (ADR-0879).
+const VECTOR_CANDIDATE_WORK_UNITS: u64 = 8;
+
+/// Estimated retained bytes one worker's exact-scan window holds per retained
+/// candidate: a `limit`-sized heap entry beside the row it returns (ADR-0879,
+/// the scalar `Ranked` heap and its `(id, score)` output pair).
+const VECTOR_WINDOW_BYTES_PER_ENTRY: u64 = 32;
+
+/// Budget for the exact vector scan's morsels over the index population
+/// (ADR-0879): one work unit per coordinate multiplied plus a fixed
+/// per-candidate read, chunked in morsels sized by [`ParallelBudget::decide`].
+/// The per-worker retained-bytes estimate is the `limit`-sized top-k window
+/// one worker holds, floored at the ledger's charge quantum so an empty charge
+/// never escapes reservation.
+pub(super) fn vector_scan_budget(n_ids: usize, dim: usize, limit: usize) -> (ParallelBudget, u64) {
+    let n_ids = u64::try_from(n_ids).unwrap_or(u64::MAX);
+    let per_candidate = u64::try_from(dim)
+        .unwrap_or(u64::MAX)
+        .saturating_add(VECTOR_CANDIDATE_WORK_UNITS);
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    (
+        ParallelBudget {
+            est_work_units: n_ids.saturating_mul(per_candidate),
+            min_chunk: 64,
+            max_chunk: BATCH_ROWS,
+        },
+        limit
+            .saturating_mul(VECTOR_WINDOW_BYTES_PER_ENTRY)
+            .max(relate_core::tokens::CHARGE_QUANTUM_BYTES),
+    )
+}
+
 /// Budget for multi-seed GPM / frontier VLP count walks: each seed performs a
 /// multi-hop traversal, with fine chunks (`min_chunk = 4`, `max_chunk = 256`)
 /// to rebalance skewed reply/reachability trees across workers.

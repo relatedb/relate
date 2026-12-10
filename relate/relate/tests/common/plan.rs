@@ -33,6 +33,14 @@ pub fn metrics(node: &relate::PlanNode) -> Option<&relate::ClauseMetrics> {
     node.metrics.as_ref()
 }
 
+/// One PROFILE operator's peak working set: the loud reader for a node the
+/// caller already knows a PROFILE statement stamped [`metrics`] on.
+pub fn operator_peak_working_set(node: &relate::PlanNode) -> u64 {
+    metrics(node)
+        .expect("a PROFILE operator stamps clause metrics")
+        .peak_working_set_bytes
+}
+
 /// Which children a descent visits: every child, or only the executed
 /// children [`relate::PlanNode::executed_children`] admits.
 #[derive(Clone, Copy)]

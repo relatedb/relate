@@ -23,7 +23,7 @@ const CANCEL_CHARGE_ROWS: usize = 1024;
 
 /// Charge the engine's cancellation window when `row` starts a new chunk: the
 /// one spelling of the stage-1 and exact-rerank loops' cancellation policy.
-fn charge_cancel_ticks(graph: &ExecGraph<'_>, row: usize) -> Result<()> {
+pub(super) fn charge_cancel_ticks(graph: &ExecGraph<'_>, row: usize) -> Result<()> {
     if row.is_multiple_of(CANCEL_CHARGE_ROWS) {
         graph.cancel_ticks_n(CANCEL_CHARGE_ROWS)?;
     }

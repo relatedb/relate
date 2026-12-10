@@ -677,3 +677,6 @@ impl<'a> ReadView<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod top_window_tests;

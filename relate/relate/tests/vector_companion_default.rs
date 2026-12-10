@@ -53,7 +53,9 @@ fn assert_exact_paths(
     common::vector::populate(&mut c, label);
 
     take_vector_companion_serves(label);
-    let result = c.query(&common::vector::plain_search(label, true)).unwrap();
+    let result = c
+        .query(&common::vector::plain_profile_search(label))
+        .unwrap();
     assert_eq!(
         common::plan::vector_scans(&result),
         common::vector::value_scan(),
@@ -77,7 +79,7 @@ fn a_binary_index_is_companion_served_by_default_and_returns_exact_scores() {
 
     take_vector_companion_serves(DEFAULT_LABEL);
     let result = c
-        .query(&common::vector::plain_search(DEFAULT_LABEL, true))
+        .query(&common::vector::plain_profile_search(DEFAULT_LABEL))
         .unwrap();
     assert_eq!(
         common::plan::vector_scans(&result),
@@ -97,10 +99,10 @@ fn a_binary_index_is_companion_served_by_default_and_returns_exact_scores() {
     // Every returned score is the exact scan's score for that id: the same
     // statement inside a transaction with an unrelated uncommitted write
     // declines the companion and runs the exact sweep.
-    let companion_rows = rows(&mut c, &common::vector::plain_search(DEFAULT_LABEL, false));
+    let companion_rows = rows(&mut c, &common::vector::plain_search(DEFAULT_LABEL));
     let exact = common::vector::declined_answer(
         &mut c,
-        &common::vector::plain_search(DEFAULT_LABEL, false),
+        &common::vector::plain_search(DEFAULT_LABEL),
         &BTreeMap::new(),
     );
     assert_eq!(companion_rows.len(), 5);

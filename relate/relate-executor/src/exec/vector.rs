@@ -14,13 +14,12 @@ use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
 use crate::exec::candidates::{
-    enumerated_node_prop, index_population, node_population_ids, ranked_candidates,
-    resolve_search_index, TopWindow,
+    node_population_ids, ranked_candidates, resolve_search_index, TopWindow,
 };
 use crate::exec::count_vector_scan;
 use crate::exec::ddl_options::index_config;
 use crate::exec::search_filters::{
-    entity_filters_pass, prepare_search_filters, search_filter_passes, PreparedSearchFilter,
+    entity_filters_pass, prepare_search_filters, PreparedSearchFilter,
 };
 use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
@@ -33,9 +32,20 @@ use crate::vector_similarity::{value_coords, CandidateCoords, PreparedQuery};
 
 // The exact-rerank policy (the rerank width and the `Reranker`) lives in its
 // own child module so the scan orchestration here stays one concern.
+mod exact_pool;
+#[cfg(test)]
+mod exact_scan_tests;
 mod rerank;
 
 use rerank::Reranker;
+
+// The exact-scan seam's reader: the counter lives in the child module beside
+// the one pool drive that bumps it (line 74's rerank re-export is the same
+// shape), keeping the crate's one public path
+// (`relate_executor::take_vector_parallel_scans`).
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use exact_pool::take_vector_parallel_scans;
 
 // The exact-rerank seam's reader: the counter lives in the child module beside
 // the one rescore that bumps it, and this re-export keeps the crate's one
@@ -219,7 +229,7 @@ pub(crate) fn scan_candidates(
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<Vec<(Value, f64)>> {
-    let ExecCtx { graph, .. } = ctx;
+    let graph = ctx.graph;
     let kind = scan.detail.entity_kind();
     // ADR-0424: the binary companion answers when it can serve this view
     // exactly; otherwise the exact `Value` sweep runs unchanged. The serving
@@ -235,7 +245,7 @@ pub(crate) fn scan_candidates(
             },
         ),
         None => (
-            value_window(graph, scan, limit, filters)?,
+            value_window(ctx, scan, limit, filters)?,
             VectorScanCounters {
                 value_scan: 1,
                 ..VectorScanCounters::default()
@@ -257,11 +267,12 @@ pub(crate) fn scan_candidates(
 /// node's other properties only for a row the window would keep.
 /// Relationship indexes sweep the population's records.
 fn value_window(
-    graph: &ExecGraph<'_>,
+    ctx: ExecCtx<'_>,
     scan: &VectorScan<'_>,
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<TopWindow> {
+    let graph = ctx.graph;
     let VectorScan {
         detail,
         property,
@@ -269,35 +280,21 @@ fn value_window(
         query: prepared,
         ..
     } = scan;
-    // The one per-candidate scan body: coordinate parse and score of the
-    // indexed property the arm fetched; the arms differ only in how they
-    // fetch it and in how the filter gate reads the row.
-    let score_of =
-        |value: Option<&Value>| -> Option<f64> { value_coords(value?)?.score(*metric, prepared) };
-    let mut top = TopWindow::vector_window(limit);
-    if detail.relationship {
-        // Relationship carriers: the base has no per-type postings, so the
-        // population is the sweep and each record's properties are in hand.
-        for (id, properties) in index_population(graph, detail) {
-            if let Some(score) = score_of(properties.get(property)) {
-                top.push_if_passes(score, id, || {
-                    search_filter_passes(graph, id, &properties, filters)
-                })?;
-            }
-        }
-    } else {
-        // Node indexes (ADR-0706 decision 3): one single-key read per id,
-        // never the per-candidate full-map rebuild; the node's other
-        // properties are read only when a filter must see a row the window
-        // would keep.
-        for id in node_population_ids(graph, detail) {
-            let value = enumerated_node_prop(graph, id, property);
-            if let Some(score) = score_of(value.as_ref()) {
-                top.push_if_passes(score, id, || node_filters_pass(graph, id, filters))?;
-            }
+    match detail.entity_kind() {
+        EntityKind::Relationship => exact_pool::relationship_window(
+            graph, detail, property, *metric, prepared, limit, filters,
+        ),
+        EntityKind::Node => {
+            // Node indexes (ADR-0706 decision 3): one single-key read per id,
+            // never the per-candidate full-map rebuild; the node's other
+            // properties are read only when a filter must see a row the
+            // window would keep. The population is enumerated once and handed
+            // to the one exact-scan body, which the pool or the serial
+            // fallback drives (ADR-0879).
+            let ids = node_population_ids(graph, detail);
+            exact_pool::node_window(ctx, &ids, scan, limit, filters)
         }
     }
-    Ok(top)
 }
 
 /// The filter gate of an enumerated node: `true` with no filters (no
@@ -418,92 +415,6 @@ mod vector_rabitq_sweep_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::candidates::ranked_better_cmp;
-
-    /// Deterministic LCG: fixed corpus across runs and platforms.
-    fn lcg(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        *state >> 11
-    }
-
-    /// Brute-force reference for the CIP-225 window: full sort by
-    /// `ranked_better_cmp`, drop `offset`, keep `limit`.
-    fn reference_window(rows: &[(i64, f64)], offset: usize, limit: usize) -> Vec<(i64, f64)> {
-        let mut sorted = rows.to_vec();
-        sorted.sort_by(|(left_id, left_score), (right_id, right_score)| {
-            ranked_better_cmp(*right_score, *right_id, *left_score, *left_id)
-        });
-        sorted.drain(..offset.min(sorted.len()));
-        sorted.truncate(limit);
-        sorted
-    }
-
-    /// ADR-0256: the bounded `TopWindow` collector produces exactly the rows
-    /// the full-collect `reference_window` oracle produces — score
-    /// descending, element id ascending on ties — across window sizes,
-    /// offsets, ties, and NaN-scored windows.
-    #[test]
-    fn top_window_matches_full_sort_reference() {
-        // One window-sweep spelling for every corpus below (stellar
-        // round 3, std-2): push all rows, then assert the bounded
-        // collector equals the full-sort oracle across the six window
-        // shapes. NaN != NaN under `==`, so the assertion compares
-        // score bit patterns — identical to `==` for the finite corpus.
-        let sweep = |rows: &[(i64, f64)], label: &str| {
-            let as_bits = |window: Vec<(i64, f64)>| -> Vec<(i64, u64)> {
-                window
-                    .into_iter()
-                    .map(|(id, score)| (id, score.to_bits()))
-                    .collect()
-            };
-            for &(offset, limit) in &[(0usize, 10usize), (0, 1), (5, 7), (3, 0), (0, 500), (17, 3)]
-            {
-                let mut top = TopWindow::new(offset, limit);
-                for &(id, score) in rows {
-                    top.push(score, id);
-                }
-                assert_eq!(
-                    as_bits(top.into_sorted_rows()),
-                    as_bits(reference_window(rows, offset, limit)),
-                    "{label} n={} offset={offset} limit={limit}",
-                    rows.len()
-                );
-            }
-        };
-        let mut state = 0x5eed_cafe_f00d_bee5u64;
-        for trial in 0..50 {
-            let n = 1 + (lcg(&mut state) % 200) as usize;
-            // Repeated scores force the element-id tiebreak. Non-finite
-            // scores are reachable in a real scan (stellar round 3,
-            // std-5): a nonzero query whose coordinate squares underflow
-            // (e.g. `[1e-320, 0.0]`) hoists a zero norm and the cosine
-            // divides by it to NaN — the all-zero guard up front does
-            // not cover it. NaN ties every finite score in
-            // `ranked_better_cmp`, so a mixed finite/NaN corpus has no
-            // transitive order (no consistent full-sort oracle); the
-            // all-NaN corpus below pins the tie path where the
-            // comparator is the pure element-id order.
-            let rows: Vec<(i64, f64)> = (0..n as i64)
-                .map(|id| {
-                    let score = match lcg(&mut state) % 10 {
-                        1 => 0.5,
-                        2 => 1.0,
-                        _ => (lcg(&mut state) % 1000) as f64 / 997.0,
-                    };
-                    (id, score)
-                })
-                .collect();
-            sweep(&rows, &format!("trial={trial}"));
-            // The NaN-scored corpus: every row NaN, so the score tie
-            // (`partial_cmp` → `Equal`) leaves the element-id tiebreak
-            // as the whole order — one total order the heap and the
-            // full-sort oracle share.
-            let nan_rows: Vec<(i64, f64)> = (0..n as i64).map(|id| (id, f64::NAN)).collect();
-            sweep(&nan_rows, "all-NaN");
-        }
-    }
 
     /// The companion's O(population) loops poll the statement's cancellation
     /// token (ADR-0111, the resource-consumption guard): a cancelled search

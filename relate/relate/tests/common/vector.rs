@@ -26,15 +26,22 @@ const FIXTURE_EXPRS: [&str; FIXTURE_DIM] = [
 ];
 
 /// The one `CREATE VECTOR INDEX idx_{label}` DDL the vector-path fixtures
-/// build: [`FIXTURE_DIM`] dimensions, cosine, `WITH [n.grp]`, and an optional
-/// quantization type (absent keeps the DDL default, BINARY).
+/// build at [`FIXTURE_DIM`].
 pub fn index_ddl(label: &str, quantization: Option<&str>) -> String {
+    index_ddl_for(label, FIXTURE_DIM, quantization)
+}
+
+/// [`index_ddl`] at an explicit dimension: cosine, `WITH [n.grp]`, and an
+/// optional quantization type (absent keeps the DDL default, BINARY). The one
+/// DDL spelling every vector fixture — the fixed-width path suites and the
+/// dimension-parameterized scan suites — builds.
+pub fn index_ddl_for(label: &str, dim: usize, quantization: Option<&str>) -> String {
     let quantization = quantization
         .map(|q| format!(", `vector.quantization.type`: '{q}'"))
         .unwrap_or_default();
     format!(
         "CREATE VECTOR INDEX idx_{label} FOR (n:{label}) ON (n.emb) WITH [n.grp] \
-         OPTIONS {{indexConfig: {{`vector.dimensions`: {FIXTURE_DIM}, \
+         OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, \
          `vector.similarity_function`: 'cosine'{quantization}}}}}"
     )
 }
@@ -43,28 +50,85 @@ pub fn index_ddl(label: &str, quantization: Option<&str>) -> String {
 /// FLOAT32 vectors and a two-valued `grp`, the corpus every path fixture
 /// searches.
 pub fn populate(c: &mut relate::Connection, label: &str) {
-    let coords = FIXTURE_EXPRS.join(", ");
+    insert_carriers(c, label, &FIXTURE_EXPRS.join(", "), FIXTURE_DIM, 20);
+}
+
+/// A `count`-carrier population at an explicit dimension: one coordinate
+/// expression per dimension (an odd multiplier and offset per column, so the
+/// columns differ and exact ties stay dense), a two-valued `grp`, and an `id`
+/// equal to the row's index. The one population builder the
+/// dimension-parameterized scan suites use.
+pub fn populate_dim(c: &mut relate::Connection, label: &str, dim: usize, count: usize) {
+    let coords: Vec<String> = (0..dim)
+        .map(|k| format!("toFloat((i * {} + {}) % 17) / 16.0", 2 * k + 1, k))
+        .collect();
+    insert_carriers(c, label, &coords.join(", "), dim, count);
+}
+
+/// The one population `CREATE`: `count` `:L` carriers shaped as `id`, `grp`
+/// and `emb` from the caller's joined coordinate expressions. A zero count is
+/// unrepresentable in one `UNWIND` range, so it fails loudly instead of
+/// fabricating one carrier.
+fn insert_carriers(
+    c: &mut relate::Connection,
+    label: &str,
+    coords: &str,
+    dim: usize,
+    count: usize,
+) {
+    assert!(
+        count > 0,
+        "a vector fixture population needs at least one carrier"
+    );
     c.query(&format!(
-        "UNWIND range(0, 19) AS i CREATE (:{label} {{id: i, grp: i % 2, \
-         emb: vector([{coords}], {FIXTURE_DIM}, FLOAT32)}})"
+        "UNWIND range(0, {}) AS i CREATE (:{label} {{id: i, grp: i % 2, \
+         emb: vector([{coords}], {dim}, FLOAT32)}})",
+        count - 1
     ))
     .unwrap();
 }
 
 /// The one SEARCH statement skeleton: `operand` is the query vector or its
-/// `$param` binding, `filter` the optional post-`FOR` predicate.
-fn search_statement(label: &str, operand: &str, filter: &str, profile: bool) -> String {
+/// `$param` binding, `filter` the optional post-`FOR` predicate, `limit` the
+/// window. The PROFILE decision is the named constructors' (`profile_statement`
+/// on `search_with`), never this signature's.
+fn search_statement(label: &str, operand: &str, filter: &str, limit: usize) -> String {
     format!(
-        "{}MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
-         FOR {operand}{filter} LIMIT 5) SCORE AS s RETURN n.id AS id, s",
-        if profile { "PROFILE " } else { "" }
+        "MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
+         FOR {operand}{filter} LIMIT {limit}) SCORE AS s RETURN n.id AS id, s"
     )
 }
 
-/// The one search over `idx_{label}`: the shared [`COORDS`] query, `LIMIT 5`,
-/// and the `PROFILE` prefix when `profile` is set.
-pub fn plain_search(label: &str, profile: bool) -> String {
-    search_statement(label, &format!("{COORDS:?}"), "", profile)
+/// `statement` with the `PROFILE` prefix: the one spelling of the profiling
+/// mode at the call site that wants it.
+fn profile_statement(statement: String) -> String {
+    format!("PROFILE {statement}")
+}
+
+/// One plain (unprofiled) search over `idx_{label}` at an explicit limit.
+pub fn search_with(label: &str, operand: &str, filter: &str, limit: usize) -> String {
+    search_statement(label, operand, filter, limit)
+}
+
+/// [`search_with`] with the `PROFILE` prefix.
+pub fn profile_search_with(label: &str, operand: &str, filter: &str, limit: usize) -> String {
+    profile_statement(search_statement(label, operand, filter, limit))
+}
+
+/// The one search over `idx_{label}` at the fixture's `LIMIT 5`.
+fn search_statement_at_five(label: &str, operand: &str, filter: &str) -> String {
+    search_statement(label, operand, filter, 5)
+}
+
+/// The one search over `idx_{label}`: the shared [`COORDS`] query at
+/// `LIMIT 5`, unprofiled.
+pub fn plain_search(label: &str) -> String {
+    search_statement_at_five(label, &format!("{COORDS:?}"), "")
+}
+
+/// [`plain_search`] with the `PROFILE` prefix.
+pub fn plain_profile_search(label: &str) -> String {
+    profile_statement(plain_search(label))
 }
 
 /// The three spellings of one vector search over `idx_{label}` — plain, a
@@ -73,9 +137,9 @@ pub fn plain_search(label: &str, profile: bool) -> String {
 pub fn search_perturbations(label: &str) -> ([String; 3], Value) {
     let coords = format!("{COORDS:?}");
     let spellings = [
-        plain_search(label, true),
-        search_statement(label, "$q", "", true),
-        search_statement(label, &coords, " WHERE n.grp = 1", true),
+        profile_search_with(label, &coords, "", 5),
+        profile_search_with(label, "$q", "", 5),
+        profile_search_with(label, &coords, " WHERE n.grp = 1", 5),
     ];
     let q = super::values::floats(&COORDS);
     (spellings, q)

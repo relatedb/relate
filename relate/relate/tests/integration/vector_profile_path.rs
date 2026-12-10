@@ -23,7 +23,7 @@ fn store(label: &str, quantization: Option<&str>) -> Connection {
 }
 
 fn search(label: &str) -> String {
-    common::vector::plain_search(label, true)
+    common::vector::plain_profile_search(label)
 }
 
 /// A `NONE`-quantized index has no companion to engage, so the exact `Value`

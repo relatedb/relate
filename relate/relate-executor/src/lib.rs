@@ -170,6 +170,12 @@ pub use graph::take_vector_companion_serves;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use exec::vector::take_vector_companion_reranked_rows;
+// The exact vector scan's parallel-engagement count (ADR-0879), read by the
+// facade's and executor's tests to prove a large population takes the morsel
+// pool instead of the serial per-id loop.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exec::vector::take_vector_parallel_scans;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.
