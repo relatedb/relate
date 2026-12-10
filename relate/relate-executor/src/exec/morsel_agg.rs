@@ -552,7 +552,11 @@ impl MorselSink for AggregateSink<'_> {
     }
 }
 
-fn extract_bound_nodes(chain: &Chain<'_>, row: &Row, nslots: usize) -> Option<Vec<Option<NodeId>>> {
+pub(super) fn extract_bound_nodes(
+    chain: &Chain<'_>,
+    row: &Row,
+    nslots: usize,
+) -> Option<Vec<Option<NodeId>>> {
     let mut bound_nodes = vec![None; nslots];
     let mut row_mismatch = false;
     if let Some(var) = chain.start.pattern.variable.as_ref() {
@@ -693,7 +697,25 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             graph, rows, &path, &conjuncts, &output, params,
         );
     }
-    let Some(chain) = matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope) else {
+    let mut driving_split = None;
+    let chain = if let Some(chain) =
+        matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope)
+    {
+        chain
+    } else if let Some(split) =
+        super::morsel_agg_driving::split_driving_start_eqs(&path, &conjuncts, ctx.value_scope, rows)
+    {
+        driving_split = Some(split);
+        let split_ref = driving_split.as_ref().expect("set immediately above");
+        let Some(chain) = matcher::compile_chain_in_scope(
+            &split_ref.stripped_path,
+            &split_ref.stripped_conjuncts,
+            ctx.value_scope,
+        ) else {
+            return Ok(None);
+        };
+        chain
+    } else {
         return Ok(None);
     };
     // If an entering row from a prior clause already binds a HopExists target
@@ -749,7 +771,17 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
 
-    if let [row] = rows {
+    if let Some(split) = driving_split.as_ref() {
+        let (starts, _charge) = super::morsel_agg_driving::resolve_driving_starts(
+            graph,
+            &path.nodes[0],
+            &conjuncts,
+            &split.driving_eqs,
+            rows,
+            params,
+        )?;
+        super::morsel_agg_driving::run_bound_starts(exec_ctx, &chain, starts, nslots, &mut sink)?;
+    } else if let [row] = rows {
         if let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) {
             let compiled_slice = std::slice::from_ref(&path);
             let residual = Residual {
@@ -806,6 +838,10 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 }
             }
         }
+    } else if let Some((starts, _charge)) =
+        super::morsel_agg_driving::collect_slot0_bound_starts(&chain, rows, nslots)?
+    {
+        super::morsel_agg_driving::run_bound_starts(exec_ctx, &chain, starts, nslots, &mut sink)?;
     } else {
         let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
         for row in rows {
