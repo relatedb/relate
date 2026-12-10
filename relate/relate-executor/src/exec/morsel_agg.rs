@@ -149,8 +149,18 @@ impl GroupChargeCadence {
 }
 
 #[inline]
-fn count_to_i64(count: u64) -> Result<i64> {
-    i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))
+fn checked_count(count: u128) -> Result<(u64, i64)> {
+    let overflow = || relate_core::Error::semantic("count overflow");
+    let tally = u64::try_from(count).map_err(|_| overflow())?;
+    let delta = i64::try_from(tally).map_err(|_| overflow())?;
+    Ok((tally, delta))
+}
+
+/// Target slot for [`AggregateSink::land_count`], keeping ungrouped and
+/// single-node landings explicit without inventing a sentinel `NodeId`.
+enum CountTarget {
+    Ungrouped,
+    Node(NodeId),
 }
 
 /// Record `count` folded bindings: the test counter and a sink's own
@@ -281,9 +291,12 @@ impl<'a> AggregateSink<'a> {
         self.bound_nodes = bound;
     }
 
-    /// Return the property tokens when every group key is a [`KeySpec::NodeProp`],
-    /// or `None` if any key is a node or relationship stub.
+    /// Return the property tokens when this sink is `SingleNode` grouped solely
+    /// by one or more [`KeySpec::NodeProp`] keys, or `None` otherwise.
     pub(super) fn node_prop_keys(&self) -> Option<Vec<&relate_names::NamedToken>> {
+        if !matches!(self.storage, SinkStorage::SingleNode { .. }) || self.key_specs.is_empty() {
+            return None;
+        }
         self.key_specs
             .iter()
             .map(|k| match k {
@@ -293,16 +306,18 @@ impl<'a> AggregateSink<'a> {
             .collect()
     }
 
-    /// Land `count` into `node`'s count accumulators without updating
+    /// Land `delta` into `target`'s count accumulators without updating
     /// `self.bindings` (used when the caller records the total matched
     /// bindings once separately).
-    fn land_node_count(&mut self, node: NodeId, count: u64) -> Result<()> {
-        let delta = count_to_i64(count)?;
-        let accs = match &mut self.storage {
-            SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
-            SinkStorage::SingleNode {
-                groups, node_order, ..
-            } => land_single_node(
+    fn land_count(&mut self, target: CountTarget, delta: i64) -> Result<()> {
+        let accs = match (&mut self.storage, target) {
+            (SinkStorage::Ungrouped { accs }, CountTarget::Ungrouped) => accs.as_mut_slice(),
+            (
+                SinkStorage::SingleNode {
+                    groups, node_order, ..
+                },
+                CountTarget::Node(node),
+            ) => land_single_node(
                 self.graph,
                 &self.agg_specs,
                 groups,
@@ -310,9 +325,7 @@ impl<'a> AggregateSink<'a> {
                 &mut self.group_retained,
                 node,
             )?,
-            SinkStorage::General { .. } => {
-                unreachable!("land_node_count only called on Ungrouped or SingleNode storage")
-            }
+            _ => unreachable!("land_count target must match Ungrouped or SingleNode storage"),
         };
         for acc in accs {
             acc.add_count(delta)?;
@@ -330,7 +343,8 @@ impl<'a> AggregateSink<'a> {
         bindings: u64,
     ) -> Result<()> {
         for (node, count) in counts {
-            self.land_node_count(node, count)?;
+            let (_, delta) = checked_count(u128::from(count))?;
+            self.land_count(CountTarget::Node(node), delta)?;
         }
         note_bindings(&mut self.bindings, bindings);
         match &mut self.storage {
@@ -343,22 +357,28 @@ impl<'a> AggregateSink<'a> {
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
-        let bindings =
-            u64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
+        let (bindings, delta) = checked_count(count)?;
         note_bindings(&mut self.bindings, bindings);
-        self.land_node_count(node, bindings)
+        let target = match &self.storage {
+            SinkStorage::Ungrouped { .. } => CountTarget::Ungrouped,
+            SinkStorage::SingleNode { .. } => CountTarget::Node(node),
+            SinkStorage::General { .. } => {
+                unreachable!("record_node_count only called on Ungrouped or SingleNode storage")
+            }
+        };
+        self.land_count(target, delta)
     }
 
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
-        note_bindings(&mut self.bindings, count);
+        let (bindings, delta) = checked_count(u128::from(count))?;
+        note_bindings(&mut self.bindings, bindings);
         match &mut self.storage {
-            SinkStorage::Ungrouped { .. } => self.land_node_count(0, count),
+            SinkStorage::Ungrouped { .. } => self.land_count(CountTarget::Ungrouped, delta),
             SinkStorage::SingleNode { slot, .. } => {
                 let node = chunk.nodes[*slot][r];
-                self.land_node_count(node, count)
+                self.land_count(CountTarget::Node(node), delta)
             }
             SinkStorage::General { groups } => {
-                let delta = count_to_i64(count)?;
                 let accs = land_general(
                     self.graph,
                     &self.key_specs,

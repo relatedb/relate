@@ -233,3 +233,58 @@ pub(super) fn finish_single_node(
     }
     Ok(())
 }
+
+/// Group `(NodeId, deg)` pairs by batched node-property keys into a charged
+/// ordered [`IndexMap`] storing `(rep_node, total_deg)` (avoiding `Vec<Value>`
+/// / `Vec<AggAccum>` / `Row` allocations for non-winning groups) and invoke
+/// `on_group(rep_node, total_deg)` for each distinct group before releasing the
+/// temporary map charge.
+pub(super) fn for_each_grouped_node_degree(
+    graph: &ExecGraph<'_>,
+    props: &[&NamedToken],
+    all_pairs: &[(NodeId, u64)],
+    mut on_group: impl FnMut(NodeId, u64),
+) -> Result<()> {
+    let k_len = props.len();
+    let mut prop_bufs: Vec<Vec<Option<Value>>> =
+        (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
+    let mut id_buf = Vec::with_capacity(BATCH_ROWS);
+    let mut groups: IndexMap<Vec<GroupKey>, (NodeId, u64)> = IndexMap::new();
+    let mut retained = graph.retain_bytes(0)?;
+    let mut group_charge = WorkspaceCharge::retain_with(|| retained.total())?;
+    let seat = SeatShape::of::<(NodeId, u64)>(1);
+    let mut cadence = GroupChargeCadence::default();
+
+    for chunk in all_pairs.chunks(BATCH_ROWS) {
+        graph.cancel_tick()?;
+        id_buf.clear();
+        id_buf.extend(chunk.iter().map(|&(id, _)| id));
+        for (prop, buf) in props.iter().zip(&mut prop_bufs) {
+            graph.node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()]);
+        }
+        for (i, &(node_id, deg)) in chunk.iter().enumerate() {
+            let mut key = Vec::with_capacity(k_len);
+            for buf in &mut prop_bufs {
+                let v = buf[i].take().unwrap_or(Value::Null);
+                key.push(GroupKey::new(&v));
+            }
+            let map_slots = groups.len();
+            match groups.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().1 = entry.get().1.saturating_add(deg);
+                }
+                Entry::Vacant(entry) => {
+                    retained.add_group_landing(graph, map_slots, entry.key(), 0, seat)?;
+                    entry.insert((node_id, deg));
+                }
+            }
+            cadence.tick(&retained, &mut group_charge)?;
+        }
+    }
+    cadence.flush(&retained, &mut group_charge)?;
+
+    for (_, (rep_node, total_deg)) in groups {
+        on_group(rep_node, total_deg);
+    }
+    Ok(())
+}
