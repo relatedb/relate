@@ -36,6 +36,29 @@ pub(crate) fn checkpoint_at_with_bytes(
     target_bytes: u64,
     ontology: Option<&str>,
 ) -> Result<crate::version::PublishedMarker> {
+    checkpoint_at_with_rewrite(
+        target,
+        graph,
+        checkpoint_lsn,
+        snapshot_ts,
+        target_bytes,
+        ontology,
+        Rewrite::Coalesce,
+    )
+}
+
+/// [`checkpoint_at_with_bytes`] under a chosen rewrite policy: an
+/// incremental checkpoint rewrites only the parts a dirty id seeds.
+#[cfg(test)]
+pub(crate) fn checkpoint_at_with_rewrite(
+    target: &StoreTarget,
+    graph: &dyn relate_engine_api::CheckpointDirtyMarks,
+    checkpoint_lsn: u64,
+    snapshot_ts: u64,
+    target_bytes: u64,
+    ontology: Option<&str>,
+    rewrite: Rewrite,
+) -> Result<crate::version::PublishedMarker> {
     // ADR-0804: the Parquet writer's cut carries the session's
     // admission set like every cut — this codec's dump ignores it.
     let cut = CheckpointCut::take(
@@ -43,7 +66,7 @@ pub(crate) fn checkpoint_at_with_bytes(
         checkpoint_lsn,
         snapshot_ts,
         ontology,
-        Rewrite::Coalesce,
+        rewrite,
         Vec::new(),
     )?;
     cut.dump_with_marks(|| write_generation(target, &cut, target_bytes))

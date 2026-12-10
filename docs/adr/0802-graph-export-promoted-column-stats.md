@@ -92,3 +92,12 @@ change.
 - **Merge both passes into one streamed pass.** The schema must precede the
   writer and the writer must precede the rows, so one pass would hold the
   file's rows in memory, the cache alternative again.
+
+## Later references
+
+- [ADR-0864](./0864-checkpoint-promotion-from-global-key-counts.md) replaces
+  the per-range `promoted_column_stats` hook with the kind's global property
+  counts (`GraphExport::global_property_counts`): the writer decides a kind's
+  promoted columns once from them, and the importer sums its counts into the
+  same answer. The hook, its `PromotedStats` types and the importer's
+  per-bucket accumulators are gone.

@@ -3,6 +3,7 @@ mod coalesce;
 mod copy_source;
 mod cover;
 mod harness;
+mod kind_columns;
 mod legacy_dupes;
 mod load_range;
 mod manifest;

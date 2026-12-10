@@ -35,9 +35,9 @@ pub(crate) use encode::{take_encoded_rows, with_wide_shard_writer};
 pub(crate) use fixtures::{write_bare_table, write_int_label_table, write_rel_table, write_table};
 #[cfg(test)]
 pub(crate) use wide::VectorColumn;
-pub(crate) use wide::{ColumnType, MAX_PROMOTED_COLUMNS};
-
-use std::ops::Range;
+pub(crate) use wide::{
+    count_rows, decide_columns, merge_columns, ColumnType, MAX_PROMOTED_COLUMNS,
+};
 
 use relate_core::{Error, Result};
 
@@ -281,32 +281,6 @@ fn encode_ids(
 /// naming the shard.
 pub(super) fn source_error(path: &str, error: Error) -> Error {
     storage_context(error, format_args!("previous Parquet shard {path}"))
-}
-
-/// One new part's promoted columns (ADR-0534): the unit's `carried`
-/// columns plus the keys the rows it encodes — `ids`, its dirty and new
-/// ids — promote and the carried set does not already hold.
-pub(crate) fn part_columns(
-    kind: Kind,
-    graph: &dyn relate_engine_api::GraphExport,
-    ts: u64,
-    ids: &[i64],
-    carried: &[(String, ColumnType)],
-    hint: Option<Range<i64>>,
-) -> Vec<(String, ColumnType)> {
-    // ADR-0802: a graph that already holds the statistics of the file's id
-    // range answers them, and the rows are not decoded for the schema. The
-    // caller passes a range only when `ids` is every row of it.
-    let stats = hint.and_then(|range| graph.promoted_column_stats(kind.entity(), range));
-    let derived = stats
-        .map(wide::columns_from_graph_stats)
-        .unwrap_or_else(|| {
-            wide::derive_columns(ids, |id| match kind {
-                Kind::Node => graph.node_at(id, ts).map(|n| n.properties),
-                Kind::Rel => graph.rel_at(id, ts).map(|r| r.properties),
-            })
-        });
-    wide::merge_columns(carried, derived)
 }
 
 #[cfg(test)]

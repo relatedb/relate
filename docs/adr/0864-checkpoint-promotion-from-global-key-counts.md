@@ -157,3 +157,21 @@ Three further facts shape the decision:
 - **Partition parts by label.** Makes the column cap per label and removes the
   mixed-part problem, but changes the part layout and pruning; a separate
   direction recorded by [ADR-0534](./0534-wide-column-parquet-shards.md).
+
+## Later references
+
+- Decision 5 reads the previous decision "from the previous parts' schemas
+  (the manifest already carries them)". The manifest records a part's id
+  range, rows and bytes, not its columns, and an incremental checkpoint reads
+  no clean shard (ADR-0183). The writer therefore unions the column sets of
+  the footers a checkpoint already reads (the kept parts of the units it
+  rewrites) and, for a coalescing checkpoint, which reads clean shards anyway,
+  those of a bounded sample of the kind's previous parts (the first, the
+  middle and the last by id). Parts written under a kind-level decision share
+  their columns, so this stands for the store. A key those footers promote
+  with two types counts as not promoted. The columns a unit copies rows from
+  stay mandatory carried columns, as before.
+- The column cap stays [`MAX_PROMOTED_COLUMNS`] (32) in the change that makes
+  the writer read the counters; the derived cap (Decision 7) is a separate
+  change, since it moves the file planner's row bound and the reader's
+  ceiling.

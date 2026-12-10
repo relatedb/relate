@@ -156,16 +156,9 @@ impl VectorColumn {
         usize::from(self.dim.get())
     }
 
-    /// Classify a `Value::Vector` for column promotion. Returns `None` for
-    /// empty vectors (`dim == 0`) or dimensions outside [`VECTOR_DIMENSION_RANGE`],
-    /// which stay in the residual column.
-    pub(super) fn of_vector(coord: VectorCoordKind, coords: &VectorCoords) -> Option<Self> {
-        coords.invariant_violation(coord).ok()?;
-        let element = ElementKind::from_shape(coord, coords.family())?;
-        Self::from_parts(coord, element, coords.len())
-    }
-
-    #[cfg(test)]
+    /// The promoted column for vectors of `coord`, `family` and `dim`
+    /// coordinates: `None` for an empty or over-wide dimension, which stays
+    /// in the residual column.
     pub(crate) fn new(coord: VectorCoordKind, family: VectorFamily, dim: usize) -> Option<Self> {
         let element = ElementKind::from_shape(coord, family)?;
         Self::from_parts(coord, element, dim)

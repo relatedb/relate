@@ -1,6 +1,7 @@
 use super::*;
 use relate_core::Node;
-use relate_engine_api::KeyStat;
+use relate_core::VectorCoordKind;
+use relate_model::VectorCoords;
 
 fn props(pairs: &[(&str, Value)]) -> Arc<PropertyMap> {
     let mut map = PropertyMap::new();
@@ -42,82 +43,112 @@ fn below_half_stays_residual() {
     );
 }
 
+/// A kind of ten rows where `key` is an integer on `present` of them.
+fn counts_of(key: &str, present: u64, value: Value) -> GlobalCounts {
+    let mut counts = GlobalCounts::default();
+    for row in 0..10 {
+        let pairs: Vec<(&str, Value)> = if row < present {
+            vec![(key, value.clone())]
+        } else {
+            Vec::new()
+        };
+        counts.observe_row(props(&pairs).iter());
+    }
+    counts
+}
+
+fn names(columns: &[(String, ColumnType)]) -> Vec<&str> {
+    columns.iter().map(|(key, _)| key.as_str()).collect()
+}
+
 #[test]
-fn a_graphs_statistics_choose_the_columns_a_row_walk_does() {
-    // ADR-0802: the two routes share `columns_from_stats`, so statistics
-    // that equal the walk's counts give the walk's columns.
+fn a_promoted_key_stays_down_to_a_quarter_of_the_rows() {
+    // 3 of 10 rows: under the promotion share, over the demotion share.
+    let counts = counts_of("k", 3, Value::Int(1));
+    assert!(
+        decide_columns(&counts, &[]).is_empty(),
+        "a new key needs half"
+    );
+    let previous = [("k".to_string(), ColumnType::Int)];
+    assert_eq!(
+        decide_columns(&counts, &previous),
+        vec![("k".to_string(), ColumnType::Int)],
+        "a key the store already promotes keeps its column at a quarter"
+    );
+    // 2 of 10 rows is under the demotion share: the column goes.
+    let sparse = counts_of("k", 2, Value::Int(1));
+    assert!(decide_columns(&sparse, &previous).is_empty());
+    // The same key promoted earlier as another type is a new key.
+    let other_type = [("k".to_string(), ColumnType::Str)];
+    assert!(decide_columns(&counts, &other_type).is_empty());
+}
+
+#[test]
+fn previously_promoted_keys_come_first_then_the_most_present() {
+    let mut counts = GlobalCounts::default();
+    for row in 0..8u64 {
+        let mut pairs: Vec<(&str, Value)> = vec![("common", Value::Int(1))];
+        if row < 7 {
+            pairs.push(("often", Value::Int(1)));
+        }
+        if row < 3 {
+            pairs.push(("old", Value::Int(1)));
+        }
+        counts.observe_row(props(&pairs).iter());
+    }
+    let previous = [("old".to_string(), ColumnType::Int)];
+    // `old` is at 3 of 8 (over a quarter): kept, and listed first; then
+    // `common` (8) before `often` (7).
+    assert_eq!(
+        names(&decide_columns(&counts, &previous)),
+        vec!["old", "common", "often"]
+    );
+    // With no previous parts `old` (3 of 8) misses the half share.
+    assert_eq!(
+        names(&decide_columns(&counts, &[])),
+        vec!["common", "often"]
+    );
+}
+
+#[test]
+fn a_vector_key_promotes_by_kind_family_and_dimension() {
+    let vector = |dim: usize| Value::Vector {
+        coord: VectorCoordKind::Float32,
+        coords: VectorCoords::F32(vec![0.5f32; dim].into()),
+    };
+    let counts = counts_of("emb", 10, vector(4));
+    let columns = decide_columns(&counts, &[]);
+    assert!(matches!(columns.as_slice(), [(key, ColumnType::Vector(_))] if key == "emb"));
+    // Two dimensions under one key are two shapes: mixed, residual.
+    let mut mixed = counts_of("emb", 10, vector(4));
+    mixed.observe_row(props(&[("emb", vector(8))]).iter());
+    assert!(decide_columns(&mixed, &[]).is_empty());
+    // A dimension no column can hold stays residual.
+    assert!(decide_columns(&counts_of("emb", 10, vector(0)), &[]).is_empty());
+}
+
+#[test]
+fn counts_from_a_walk_and_merged_chunks_decide_alike() {
     let rows: Vec<Arc<PropertyMap>> = (0..10)
         .map(|i| {
             let mut pairs: Vec<(&str, Value)> = vec![("all", Value::Int(i))];
             if i < 2 {
                 pairs.push(("rare", Value::Bool(true)));
             }
-            pairs.push((
-                "mixed",
-                if i % 2 == 0 {
-                    Value::Int(1)
-                } else {
-                    Value::Float(1.0)
-                },
-            ));
             pairs.push(("listy", Value::List(Arc::new(vec![Value::Int(1)]))));
             props(&pairs)
         })
         .collect();
-    let walked = derive_columns(&ids(10), |id| Some(Arc::clone(&rows[id as usize])));
-    let mut stats = PromotedStats {
-        rows: 10,
-        keys: BTreeMap::new(),
-    };
-    stats.keys.insert(
-        "all".into(),
-        KeyStat {
-            present: 10,
-            shape: KeyShape::Flat(FlatShape::Int),
-        },
-    );
-    stats.keys.insert(
-        "rare".into(),
-        KeyStat {
-            present: 2,
-            shape: KeyShape::Flat(FlatShape::Bool),
-        },
-    );
-    for key in ["mixed", "listy"] {
-        stats.keys.insert(
-            key.into(),
-            KeyStat {
-                present: 10,
-                shape: KeyShape::Mixed,
-            },
-        );
-    }
+    let whole = count_rows(&ids(10), |id| Some(Arc::clone(&rows[id as usize])));
+    let mut merged = count_rows(&ids(10)[..4], |id| Some(Arc::clone(&rows[id as usize])));
+    merged.merge(&count_rows(&ids(10)[4..], |id| {
+        Some(Arc::clone(&rows[id as usize]))
+    }));
+    assert_eq!(merged, whole);
     assert_eq!(
-        columns_from_stats(stats, |shape| Some(ColumnType::from_shape(shape))),
-        walked
+        decide_columns(&whole, &[]),
+        vec![("all".to_string(), ColumnType::Int)]
     );
-    assert_eq!(walked, vec![("all".to_string(), ColumnType::Int)]);
-}
-
-#[test]
-fn the_scalar_shapes_agree_between_the_writer_and_a_graphs_statistics() {
-    // ADR-0802: a graph classifies scalars with `FlatShape::of_value`, the
-    // writer with `ColumnType::of_value`; for every value they must agree
-    // (a vector is the writer's alone), or a hint would differ from the walk.
-    for value in [
-        Value::Bool(true),
-        Value::Int(1),
-        Value::Float(1.5),
-        Value::String("s".into()),
-        Value::Null,
-        Value::List(Arc::new(vec![Value::Int(1)])),
-    ] {
-        assert_eq!(
-            ColumnType::of_value(&value),
-            FlatShape::of_value(&value).map(ColumnType::from_shape),
-            "{value:?}"
-        );
-    }
 }
 
 #[test]

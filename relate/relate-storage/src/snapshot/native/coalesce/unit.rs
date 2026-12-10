@@ -9,10 +9,15 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::codec::parquet::{
-    encode_wide_rows, file_ceiling, part_columns, preflight, previous_shard_columns,
+    encode_wide_rows, file_ceiling, merge_columns, preflight, previous_shard_columns,
     with_part_shard_writer_to, ColumnType, ShardCursor, ShardError, ShardWriter, VfsChunkReader,
     MAX_PROMOTED_COLUMNS,
 };
+
+/// The column sets of the previous parts whose footers the checkpoint
+/// already read, by part path: a unit reads a kept part's columns from here
+/// when it can, so a footer is opened once per checkpoint.
+pub(super) type Footers = std::collections::HashMap<String, Vec<(String, ColumnType)>>;
 
 /// The index in `kept` of the part whose previous shard holds clean `id`
 /// and the unit copies, or `None` to encode it: `id` is dirty, lies in a
@@ -45,6 +50,9 @@ pub(super) struct Inputs<'u> {
     /// The columns the kept parts' previous shards carry (ADR-0534): a
     /// copied row's values live only through them.
     carried: Vec<(String, ColumnType)>,
+    /// The kind's promoted columns, decided once for the whole checkpoint
+    /// from its global property counts (ADR-0864), most deserving first.
+    decided: Option<Arc<[(String, ColumnType)]>>,
 }
 
 /// Writes one rewrite unit's planned files (Decision 3), each copying clean
@@ -80,14 +88,22 @@ impl<'u> Inputs<'u> {
         kind: Kind,
         kept: &[&'u ShardPart],
         dirty: &'u [i64],
+        footers: &mut Footers,
     ) -> Result<Self> {
-        let carried = Self::carried_columns(ctx, kind, kept)?;
+        let carried = Self::carried_columns(ctx, kind, kept, footers)?;
         Ok(Self {
             kind,
             kept: carried.copied,
             dirty,
             carried: carried.columns,
+            decided: None,
         })
+    }
+
+    /// Hand the unit the kind's decided columns, once every unit's inputs
+    /// are read (the decision's hysteresis reads the footers they did).
+    pub(super) fn decide(&mut self, decided: Arc<[(String, ColumnType)]>) {
+        self.decided = Some(decided);
     }
 
     /// The unit's carried columns and its kept parts, each marked for
@@ -102,14 +118,26 @@ impl<'u> Inputs<'u> {
         ctx: &ShardWrite<'_>,
         kind: Kind,
         kept: &[&'p ShardPart],
+        footers: &mut Footers,
     ) -> Result<Carried<'p>> {
         let mut carried = std::collections::BTreeMap::new();
         let mut copied = Vec::with_capacity(kept.len());
         for part in kept {
             // A kept part's rows are re-read, not re-derived (ADR-0534),
             // so its columns carry forward unchanged.
-            let columns =
-                previous_shard_columns(Arc::clone(&ctx.target.vfs), &part.path, kind, span(part))?;
+            let columns = match footers.get(&part.path) {
+                Some(read) => read.clone(),
+                None => {
+                    let read = previous_shard_columns(
+                        Arc::clone(&ctx.target.vfs),
+                        &part.path,
+                        kind,
+                        span(part),
+                    )?;
+                    footers.insert(part.path.clone(), read.clone());
+                    read
+                }
+            };
             let disagrees = columns
                 .iter()
                 .any(|(key, ty)| carried.get(key).is_some_and(|held| *held != *ty));
@@ -204,7 +232,13 @@ impl<'i, 'u, 'a> UnitWriter<'i, 'u, 'a> {
             kept,
             dirty,
             carried,
+            decided,
         } = self.inputs;
+        let decided = decided.as_ref().ok_or_else(|| {
+            ShardError::Fatal(Error::internal(
+                "a shard file was written before its kind's columns were decided",
+            ))
+        })?;
         let kind = *kind;
         // ADR-0534: the rows the file encodes are its dirty and new ids
         // plus the rows of a kept part the unit re-encodes; `source` is
@@ -213,18 +247,12 @@ impl<'i, 'u, 'a> UnitWriter<'i, 'u, 'a> {
             .chunk_by(|a, b| source(kept, dirty, *a) == source(kept, dirty, *b))
             .map(|run| (run, source(kept, dirty, run[0])))
             .collect();
-        // The part carries the unit's carried columns plus its encoded
-        // rows' promoted keys — the wide schema with no promoted columns
-        // when none promote (ADR-0534).
-        let encoded: Vec<i64> = runs
-            .iter()
-            .filter(|(_, part)| part.is_none())
-            .flat_map(|(run, _)| run.iter().copied())
-            .collect();
-        // ADR-0802: a file that encodes every row of its range may take
-        // the graph's own statistics for the range.
-        let hint = (encoded.len() == ids.len()).then(|| file.clone());
-        let columns = part_columns(kind, graph, ts, &encoded, carried, hint);
+        // The part carries the unit's carried columns plus the kind's
+        // decided columns — the wide schema with no promoted columns when
+        // none promote (ADR-0534, ADR-0864). Every part of the kind takes
+        // the same decision, so the schema never depends on which id range
+        // a file covers.
+        let columns = merge_columns(carried, decided.to_vec());
         let vfs = Arc::clone(&self.ctx.target.vfs);
         let (inputs, open) = (self.inputs, &mut self.open);
         publish_candidate(self.ctx, kind, file, &columns, cap, |writer| {

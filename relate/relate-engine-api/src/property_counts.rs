@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use relate_core::Value;
 use relate_model::{VectorCoordKind, VectorFamily};
 
-use crate::promoted::{counts_toward_stats, FlatShape, KeyShape, KeyStat, PromotedStats};
+use crate::promoted::{counts_toward_stats, FlatShape, KeyShape};
 
 /// What a non-null property value looks like to the promoted-column choice:
 /// the four scalar column shapes, a vector with its own element family and
@@ -164,8 +164,7 @@ impl KeyCounts {
 
     /// The key's shape over its rows: one flat column shape, or mixed — two
     /// shapes, or a value with no column shape. The same answer the
-    /// writer's row walk reaches by folding the rows one at a time
-    /// ([`KeyShape::after`]).
+    /// writer's row walk reaches by folding the rows one at a time.
     pub fn shape(&self) -> KeyShape<ValueShape> {
         match self.shapes.as_slice() {
             [(shape, _)] if *shape != ValueShape::Other => KeyShape::Flat(*shape),
@@ -193,6 +192,18 @@ pub struct GlobalCounts {
 }
 
 impl GlobalCounts {
+    /// Fold another row set's counts in, by summing: a walk split over
+    /// chunks of ids merges its partial counts through this.
+    pub fn merge(&mut self, other: &GlobalCounts) {
+        self.rows = self
+            .rows
+            .checked_add(other.rows)
+            .expect("count overflow: a merged row count past u64 is a broken store");
+        for (key, counts) in &other.keys {
+            self.keys.entry(key.clone()).or_default().merge(counts);
+        }
+    }
+
     /// Fold one row's `props` in: the row, and each non-null value under its
     /// key. This is the walk a graph without counters runs over every row of
     /// a kind, and the reference the engine's counters are tested against.
@@ -210,27 +221,6 @@ impl GlobalCounts {
                     self.keys.insert(key.clone(), counts);
                 }
             }
-        }
-    }
-
-    /// The counts as the inputs of the promoted-column choice, one
-    /// [`KeyStat`] per key.
-    pub fn to_promoted_stats(&self) -> PromotedStats<ValueShape> {
-        PromotedStats {
-            rows: self.rows,
-            keys: self
-                .keys
-                .iter()
-                .map(|(key, counts)| {
-                    (
-                        key.clone(),
-                        KeyStat {
-                            present: counts.non_null(),
-                            shape: counts.shape(),
-                        },
-                    )
-                })
-                .collect(),
         }
     }
 }
@@ -306,6 +296,26 @@ mod tests {
         assert!(!counts.remove(ValueShape::Str), "nothing left to remove");
         assert!(counts.remove(ValueShape::Int));
         assert!(counts.is_empty());
+    }
+
+    #[test]
+    fn merged_partial_walks_equal_one_walk() {
+        let rows = [
+            row(&[("a", Value::Int(1)), ("b", Value::Null)]),
+            row(&[("a", string_value("x"))]),
+            row(&[("b", Value::Int(3))]),
+        ];
+        let mut whole = GlobalCounts::default();
+        rows.iter().for_each(|r| whole.observe_row(r.iter()));
+        let (mut left, mut right) = (GlobalCounts::default(), GlobalCounts::default());
+        left.observe_row(rows[0].iter());
+        rows[1..].iter().for_each(|r| right.observe_row(r.iter()));
+        left.merge(&right);
+        assert_eq!(left, whole);
+    }
+
+    fn string_value(text: &str) -> Value {
+        Value::String(text.into())
     }
 
     #[test]

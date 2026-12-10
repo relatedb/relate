@@ -28,7 +28,7 @@ pub use engines::{
 };
 pub use export::{CheckpointDirty, CheckpointDirtyMarks, GraphExport, GraphImport, SnapshotGraph};
 pub use graph_type::{canonical_default_clause, DefaultValue, GraphTypeSpec};
-pub use promoted::{counts_toward_stats, FlatShape, KeyShape, KeyStat, PromotedStats};
+pub use promoted::{counts_toward_stats, FlatShape, KeyShape};
 pub use property_counts::{GlobalCounts, KeyCounts, ValueShape};
 pub use query::{QueryEngine, ReadRequest, StatementContext};
 pub use redo::{

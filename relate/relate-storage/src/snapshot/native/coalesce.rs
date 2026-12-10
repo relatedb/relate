@@ -19,9 +19,13 @@ use super::layout::{lay_out, Slot};
 use super::*;
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::codec::parquet::{file_ceiling, DecodedBudget};
-use unit::{Inputs, UnitWriter};
+use crate::codec::parquet::{
+    count_rows, decide_columns, file_ceiling, previous_shard_columns, ColumnType, DecodedBudget,
+};
+use relate_engine_api::GlobalCounts;
+use unit::{Footers, Inputs, UnitWriter};
 
 /// Rewrite one kind's previous `parts`, in any order, around its sorted
 /// `dirty` ids: lay them out over the sorted live `all_ids` with new
@@ -35,13 +39,24 @@ pub(super) fn rewrite(
     dirty: &[i64],
     w: i64,
 ) -> Result<(Vec<ShardPart>, Vec<String>)> {
+    // ADR-0864: a coalescing checkpoint reads clean shards anyway, so it
+    // also samples a few previous parts' footers for the columns the store
+    // promoted; an incremental one reads none beyond the parts it rewrites.
+    // The sample is taken before the layout consumes the parts.
+    let sample = if ctx.rewrite.absorbs() {
+        sample_parts(&parts)
+    } else {
+        Vec::new()
+    };
     // Decision 1: from here on the slots are disjoint.
     let (slots, mut retired) = lay_out(parts, all_ids, w);
     let steps = plan_units(ctx, kind, &slots, all_ids, dirty)?;
     // Each unit's inputs are read once and shared by its file tasks; the
     // files of every unit are one flat task list (ADR-0844). The paths of
     // the kept parts a unit rewrites are retired with it: on a failure the
-    // whole rewrite is dropped, so none is retired.
+    // whole rewrite is dropped, so none is retired. Every footer read on
+    // the way is kept, for the hysteresis below.
+    let mut footers = Footers::new();
     let mut inputs = Vec::new();
     let mut tasks = Vec::new();
     for step in &steps {
@@ -52,11 +67,19 @@ pub(super) fn rewrite(
                 .collect();
             retired.extend(kept.iter().map(|part| part.path.clone()));
             let unit_index = inputs.len();
-            inputs.push(Inputs::new(ctx, kind, &kept, dirty)?);
+            inputs.push(Inputs::new(ctx, kind, &kept, dirty, &mut footers)?);
             tasks.extend(unit.files.iter().map(|file| FileTask {
                 unit: unit_index,
                 file,
             }));
+        }
+    }
+    // The kind's promoted columns are decided once, and only when a file is
+    // written: a checkpoint that keeps every part never reads the counts.
+    if !tasks.is_empty() {
+        let decided = decide_kind_columns(ctx, kind, &sample, &mut footers, all_ids)?;
+        for input in &mut inputs {
+            input.decide(Arc::clone(&decided));
         }
     }
     let mut written = write_files(ctx, &tasks, &inputs, all_ids)?.into_iter();
@@ -73,6 +96,116 @@ pub(super) fn rewrite(
         }
     }
     Ok((out, retired))
+}
+
+/// How many previous parts a coalescing checkpoint samples for the store's
+/// previous column set: the first, the middle and the last by id. The
+/// manifest carries no column sets, so the hysteresis reads footers; an
+/// incremental checkpoint reads none beyond its rewritten parts' (ADR-0183),
+/// a coalescing one a bounded sample, never every part. Parts written under a
+/// kind-level decision (ADR-0864) share their columns, bar the ones a part
+/// carried over, so a sample stands for the store.
+const PREVIOUS_SAMPLE: usize = 3;
+
+/// The previous parts a coalescing checkpoint samples (see
+/// [`PREVIOUS_SAMPLE`]), by id.
+fn sample_parts(parts: &[ShardPart]) -> Vec<ShardPart> {
+    let mut order: Vec<&ShardPart> = parts.iter().collect();
+    order.sort_by_key(|part| part.id_lo);
+    let mut picks: Vec<usize> = Vec::new();
+    if !order.is_empty() {
+        let last = order.len() - 1;
+        for at in [0, last / 2, last].into_iter().take(PREVIOUS_SAMPLE) {
+            if !picks.contains(&at) {
+                picks.push(at);
+            }
+        }
+    }
+    picks.into_iter().map(|at| order[at].clone()).collect()
+}
+
+/// The kind's promoted columns (ADR-0864): the counts decided against the
+/// store's previous column set — the union of the footers read so far, topped
+/// up with the `sample`'s.
+fn decide_kind_columns(
+    ctx: &ShardWrite<'_>,
+    kind: Kind,
+    sample: &[ShardPart],
+    footers: &mut Footers,
+    all_ids: &[i64],
+) -> Result<Arc<[(String, ColumnType)]>> {
+    for part in sample {
+        if !footers.contains_key(&part.path) {
+            let columns =
+                previous_shard_columns(Arc::clone(&ctx.target.vfs), &part.path, kind, span(part))?;
+            footers.insert(part.path.clone(), columns);
+        }
+    }
+    let counts = kind_counts(ctx, kind, all_ids);
+    Ok(decide_columns(&counts, &previous_union(footers)).into())
+}
+
+/// The columns the footers read so far promote (ADR-0864): their union. A
+/// key two of them promote with different types is promoted by none (its
+/// type is not settled), so it needs the full promotion share again.
+fn previous_union(footers: &Footers) -> Vec<(String, ColumnType)> {
+    let mut union: std::collections::BTreeMap<String, Option<ColumnType>> = Default::default();
+    for columns in footers.values() {
+        for (key, ty) in columns {
+            union
+                .entry(key.clone())
+                .and_modify(|held| {
+                    if *held != Some(*ty) {
+                        *held = None;
+                    }
+                })
+                .or_insert(Some(*ty));
+        }
+    }
+    union
+        .into_iter()
+        .filter_map(|(key, ty)| Some((key, ty?)))
+        .collect()
+}
+
+/// Live ids one walk chunk covers: large enough that a chunk's fold
+/// dwarfs claiming it, small enough that the pool stays busy.
+const COUNT_CHUNK: usize = 16 * 1024;
+
+/// The kind's global property counts (ADR-0864): the graph's own when it
+/// keeps them (the cut serves the counts it froze), otherwise one fold over
+/// every live row, split over the checkpoint's pool — the same counts, so
+/// the stored schema never depends on which route ran.
+fn kind_counts(ctx: &ShardWrite<'_>, kind: Kind, all_ids: &[i64]) -> GlobalCounts {
+    match ctx.graph.global_property_counts(kind.entity()) {
+        Some(counts) => counts,
+        None => walk_counts(ctx.graph, ctx.ts, kind, all_ids),
+    }
+}
+
+/// The walk route: one fold over the live rows `all_ids` names, in chunks
+/// on the checkpoint's pool, merged by summing.
+pub(super) fn walk_counts(
+    graph: &dyn relate_engine_api::GraphExport,
+    ts: u64,
+    kind: Kind,
+    all_ids: &[i64],
+) -> GlobalCounts {
+    let chunks: Vec<&[i64]> = all_ids.chunks(COUNT_CHUNK).collect();
+    let parts = pool::map_ordered(chunks.len(), |chunk| {
+        Ok::<_, std::convert::Infallible>(count_rows(chunks[chunk], |id| match kind {
+            Kind::Node => graph.node_at(id, ts).map(|node| node.properties),
+            Kind::Rel => graph.rel_at(id, ts).map(|rel| rel.properties),
+        }))
+    });
+    let mut total = GlobalCounts::default();
+    for part in parts.into_iter().flatten() {
+        match part {
+            Ok(counts) => total.merge(&counts),
+            Err(never) => match never {},
+        }
+    }
+    total
 }
 
 /// One planned file and the unit (an index into the units' inputs) it

@@ -1,9 +1,11 @@
-//! Wide-column shard schema derivation (ADR-0534). A part's promoted
-//! columns come from its newly encoded rows: a key present on at least
-//! [`promotes`]'s share of them, with one consistent flat type, becomes a
-//! column; every other key stays in the residual tagged-JSON column.
-//! Columns carried by a previous part the unit copies rows from are added
-//! by the copy path, not here — copied rows are re-read, never re-derived.
+//! Wide-column shard schema decision (ADR-0534, ADR-0864). A kind's promoted
+//! columns come from its global property counts: a key present on at least
+//! [`PROMOTE_UP`] of the kind's rows (or, when the store's previous parts
+//! already promoted it, [`PROMOTE_DOWN`] of them), with one consistent flat
+//! type, becomes a column; every other key stays in the residual tagged-JSON
+//! column. Columns carried by a previous part the unit copies rows from are
+//! added by the copy path, not here — copied rows are re-read, never
+//! re-derived.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use arrow::array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use relate_core::{Error, PropertyMap, Result, Value};
-use relate_engine_api::{FlatShape, KeyShape, PromotedStats};
+use relate_engine_api::{GlobalCounts, KeyShape, ValueShape};
 
 use crate::snapshot::Kind;
 
@@ -43,85 +45,120 @@ pub(crate) enum ColumnType {
 }
 
 impl ColumnType {
-    /// The one `Value`-to-column mapping. `None` = no promoted column shape:
-    /// either an unpromoted complex value (list, map, temporal, …), an empty
-    /// or over-wide vector, or `Null`, which callers treat as absent rather
-    /// than residual.
-    fn of_value(value: &Value) -> Option<Self> {
-        match value {
-            Value::Bool(_) => Some(Self::Bool),
-            Value::Int(_) => Some(Self::Int),
-            Value::Float(_) => Some(Self::Float),
-            Value::String(_) => Some(Self::Str),
-            Value::Vector { coord, coords } => {
-                VectorColumn::of_vector(*coord, coords).map(Self::Vector)
-            }
-            _ => None,
-        }
-    }
-
-    /// The column a graph's scalar statistics shape names (ADR-0802).
-    fn from_shape(shape: FlatShape) -> Self {
+    /// The column a counted value shape names (ADR-0864): the scalar shapes
+    /// directly, a vector shape when its kind, family and dimension make a
+    /// column; `None` for the residual shape.
+    pub(crate) fn of_shape(shape: ValueShape) -> Option<Self> {
         match shape {
-            FlatShape::Bool => Self::Bool,
-            FlatShape::Int => Self::Int,
-            FlatShape::Float => Self::Float,
-            FlatShape::Str => Self::Str,
+            ValueShape::Bool => Some(Self::Bool),
+            ValueShape::Int => Some(Self::Int),
+            ValueShape::Float => Some(Self::Float),
+            ValueShape::Str => Some(Self::Str),
+            ValueShape::Vector { coord, family, dim } => {
+                VectorColumn::new(coord, family, dim).map(Self::Vector)
+            }
+            ValueShape::Other => None,
         }
     }
 }
 
-/// Whether `present` out of `rows` meets the promotion share — at least
-/// half (ADR-0534). The one spelling of the threshold.
-fn promotes(present: u64, rows: u64) -> bool {
-    rows > 0 && present * 2 >= rows
+/// The share of a kind's rows a key must be present on to be promoted
+/// (ADR-0534, ADR-0864): at least one half.
+const PROMOTE_UP: (u64, u64) = (1, 2);
+
+/// The share a key the store's previous parts already promoted must stay
+/// above to keep its column (ADR-0864): at least one quarter. Below
+/// [`PROMOTE_UP`], so a key near the boundary does not flip with each
+/// checkpoint.
+const PROMOTE_DOWN: (u64, u64) = (1, 4);
+
+/// Whether `present` out of `rows` meets `share` — the one spelling of the
+/// threshold test.
+fn meets(present: u64, rows: u64, (num, den): (u64, u64)) -> bool {
+    rows > 0 && u128::from(present) * u128::from(den) >= u128::from(rows) * u128::from(num)
 }
 
-/// The promoted `(key, type)` columns of the rows `props_of` yields, in
-/// key order (a deterministic schema). `props_of` returns each visible
-/// row's properties by id; an id with no visible row is skipped and does
-/// not count toward the denominator.
-pub(super) fn derive_columns(
+/// The promoted `(key, type)` columns a kind's `counts` choose, most
+/// deserving first (ADR-0864): a key `previous` parts already promoted with
+/// the same type stays while it meets [`PROMOTE_DOWN`], any other key needs
+/// [`PROMOTE_UP`]; previously promoted keys come first, then the highest
+/// presence, ties by key — so the writer's column cap and vector budget cut
+/// the tail, never a stable column. A key over [`MAX_PROMOTED_KEY_BYTES`], a
+/// mixed key and a key with a residual value stay out.
+pub(crate) fn decide_columns(
+    counts: &GlobalCounts,
+    previous: &[(String, ColumnType)],
+) -> Vec<(String, ColumnType)> {
+    let mut chosen: Vec<Chosen<'_>> = Vec::new();
+    for (key, key_counts) in &counts.keys {
+        if key.len() > MAX_PROMOTED_KEY_BYTES {
+            continue;
+        }
+        let KeyShape::Flat(shape) = key_counts.shape() else {
+            continue;
+        };
+        let Some(ty) = ColumnType::of_shape(shape) else {
+            continue;
+        };
+        let present = key_counts.non_null();
+        let kept = previous
+            .iter()
+            .any(|(held, held_ty)| held == key && *held_ty == ty);
+        let share = if kept { PROMOTE_DOWN } else { PROMOTE_UP };
+        if meets(present, counts.rows, share) {
+            chosen.push(Chosen {
+                kept,
+                present,
+                key,
+                ty,
+            });
+        }
+    }
+    // Kept first, then most present, then key order (`keys` is sorted and
+    // the sort is stable).
+    chosen.sort_by(|a, b| b.kept.cmp(&a.kept).then(b.present.cmp(&a.present)));
+    chosen
+        .into_iter()
+        .map(|chosen| (chosen.key.clone(), chosen.ty))
+        .collect()
+}
+
+/// One key [`decide_columns`] promotes, with what its order reads.
+struct Chosen<'k> {
+    /// The store's previous parts already promote it with this type.
+    kept: bool,
+    /// The rows holding a value of it.
+    present: u64,
+    key: &'k String,
+    ty: ColumnType,
+}
+
+/// The counts of the rows `props_of` yields by one fold over them — the
+/// walk route (ADR-0864) for a graph that keeps no counters. `props_of`
+/// returns each visible row's properties by id; an id with no visible row is
+/// skipped and does not count toward the denominator.
+pub(crate) fn count_rows(
     ids: &[i64],
     mut props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
-) -> Vec<(String, ColumnType)> {
-    let mut stats: PromotedStats<ColumnType> = PromotedStats::default();
+) -> GlobalCounts {
+    let mut counts = GlobalCounts::default();
     for &id in ids {
         if let Some(props) = props_of(id) {
-            stats.observe_row(props.iter(), ColumnType::of_value);
+            counts.observe_row(props.iter());
         }
     }
-    columns_from_stats(stats, Some)
+    counts
 }
 
-/// The promoted columns a graph's own (scalar) statistics choose (ADR-0802),
-/// through the same reduction as the writer's walk.
-pub(super) fn columns_from_graph_stats(stats: PromotedStats) -> Vec<(String, ColumnType)> {
-    columns_from_stats(stats, |shape| Some(ColumnType::from_shape(shape)))
-}
-
-/// The promoted `(key, type)` columns the statistics choose, in key order:
-/// the one reduction both the row walk ([`derive_columns`]) and a graph's
-/// own statistics (ADR-0802) go through, so the two cannot disagree.
-pub(super) fn columns_from_stats<S: Copy>(
-    stats: PromotedStats<S>,
-    column: impl Fn(S) -> Option<ColumnType>,
+/// The promoted columns of the rows `props_of` yields, in key order, as a
+/// fresh store (no previous parts, no carried columns) writes them: the walk
+/// route end to end, through the column cap and vector budget.
+#[cfg(test)]
+pub(super) fn derive_columns(
+    ids: &[i64],
+    props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
 ) -> Vec<(String, ColumnType)> {
-    let rows = stats.rows;
-    let mut promoted = PromotedColumns::new();
-    for (key, stat) in stats.keys {
-        // A key over the byte bound stays in the residual column: its name
-        // would repeat through the file's metadata
-        // ([`MAX_PROMOTED_KEY_BYTES`]).
-        if let KeyShape::Flat(shape) = stat.shape {
-            if promotes(stat.present, rows) && key.len() <= MAX_PROMOTED_KEY_BYTES {
-                if let Some(ty) = column(shape) {
-                    promoted.try_insert(key, ty);
-                }
-            }
-        }
-    }
-    promoted.into_vec()
+    merge_columns(&[], decide_columns(&count_rows(ids, props_of), &[]))
 }
 
 /// Prefix every promoted column name carries, so a property key can never
@@ -169,13 +206,6 @@ struct PromotedColumns {
 }
 
 impl PromotedColumns {
-    fn new() -> Self {
-        Self {
-            columns: BTreeMap::new(),
-            vector_row_bytes: 0,
-        }
-    }
-
     fn from_carried(carried: &[(String, ColumnType)]) -> Self {
         assert!(
             carried.len() <= MAX_PROMOTED_COLUMNS,
@@ -210,12 +240,12 @@ impl PromotedColumns {
 }
 
 /// One part's columns: the previous parts' carried columns — a copied row
-/// keeps its values only through them — plus the keys the part's encoded
-/// rows promote and the carried set does not already hold, at most
-/// [`MAX_PROMOTED_COLUMNS`] together, in key order. A carried key meeting
-/// new values of another type keeps its column: those values take the
-/// residual column per row, the copied rows keep theirs.
-pub(super) fn merge_columns(
+/// keeps its values only through them — plus the kind's decided columns
+/// ([`decide_columns`], most deserving first) the carried set does not
+/// already hold, at most [`MAX_PROMOTED_COLUMNS`] together. A carried key
+/// meeting new values of another type keeps its column: those values take
+/// the residual column per row, the copied rows keep theirs.
+pub(crate) fn merge_columns(
     carried: &[(String, ColumnType)],
     derived: Vec<(String, ColumnType)>,
 ) -> Vec<(String, ColumnType)> {
@@ -223,7 +253,7 @@ pub(super) fn merge_columns(
     // their columns. They are all kept — the caller never merges a
     // carried set over the column cap, the invariant MAX_PROMOTED_COLUMNS
     // exists to keep enforceable (ADR-0086) — and derived keys fill what is
-    // left within the column and vector row budget, in key order.
+    // left within the column and vector row budget, in the order given.
     let mut promoted = PromotedColumns::from_carried(carried);
     for (key, ty) in derived {
         promoted.try_insert(key, ty);

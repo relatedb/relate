@@ -35,10 +35,10 @@ pub(crate) use load::load_with_checkpoint_lsn;
 pub(crate) use shard_name::ShardName;
 pub(crate) use write::checkpoint_at;
 #[cfg(test)]
-pub(crate) use write::checkpoint_at_with_bytes;
-#[cfg(test)]
 use write::ewma_density;
 use write::ShardWrite;
+#[cfg(test)]
+pub(crate) use write::{checkpoint_at_with_bytes, checkpoint_at_with_rewrite};
 
 /// Per-kind manifest/graph pairing: the four choices `rewrite_kind` and
 /// the manifest recheck must keep consistent, stated once here.
