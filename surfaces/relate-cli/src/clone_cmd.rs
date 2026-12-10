@@ -7,6 +7,11 @@ use std::path::PathBuf;
 use crate::parse_error::{ParseError, DEST_FORMAT_FLAG};
 use relate::{CloneOptions, Database, MarkdownBodyProperties};
 
+/// `clone`'s value flags, each spelled once for its match arm, its
+/// missing-value message and its invalid-value message.
+const WAL_DIR_FLAG: &str = "--wal-dir";
+const MARKDOWN_BODY_FLAG: &str = "--markdown-body-properties";
+
 /// Parsed `clone` command: the two positionals plus the engine's own
 /// [`CloneOptions`] — no field-for-field mirror of it here.
 #[derive(Debug, Clone)]
@@ -27,8 +32,8 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--wal-dir" => {
-                let path = crate::parse_error::flag_value(&mut args, "--wal-dir", "a path")?;
+            WAL_DIR_FLAG => {
+                let path = crate::parse_error::flag_value(&mut args, WAL_DIR_FLAG, "a path")?;
                 wal_dir = Some(PathBuf::from(path));
             }
             DEST_FORMAT_FLAG => {
@@ -48,10 +53,10 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                         .map_err(|e| format!("invalid {DEST_FORMAT_FLAG}: {e}"))?,
                 );
             }
-            "--markdown-body-properties" => {
+            MARKDOWN_BODY_FLAG => {
                 let value = crate::parse_error::flag_value(
                     &mut args,
-                    "--markdown-body-properties",
+                    MARKDOWN_BODY_FLAG,
                     "a value (property list, or Label=property list; entries separated by ';')",
                 )?;
                 // The same value parser the query command's flag uses
@@ -59,7 +64,7 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                 // destination is created.
                 markdown_body_properties = Some(
                     MarkdownBodyProperties::parse(value)
-                        .map_err(|e| format!("invalid --markdown-body-properties: {e}"))?,
+                        .map_err(|e| format!("invalid {MARKDOWN_BODY_FLAG}: {e}"))?,
                 );
             }
             other if other.starts_with('-') => {

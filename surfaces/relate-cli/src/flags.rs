@@ -215,11 +215,6 @@ impl Flags {
     /// the state lives so the parse loop passes one value and a new rider
     /// adds a line here, not a call-site field.
     fn rider_sightings(&self) -> Vec<Rider> {
-        // A pending `--version` is a no-side-effect exit this parse owns:
-        // no rider conflict may precede it, so it sights none.
-        if self.show_version {
-            return Vec::new();
-        }
         Rider::WALK
             .into_iter()
             .filter(|rider| match rider {
@@ -786,12 +781,19 @@ pub(crate) fn parse(args: &[String]) -> Flags {
                     // REL8-2959: the rider facts ride the call so the
                     // conflict runs inside, between the no-side-effect
                     // exits and the sub-parser (its doc owns the
-                    // ordering).
+                    // ordering). A pending `--version` is a no-side-effect
+                    // exit this parse owns: no rider conflict may precede
+                    // it, so the call carries no riders.
+                    let riders = if state.show_version {
+                        Vec::new()
+                    } else {
+                        state.rider_sightings()
+                    };
                     state.lifecycle = Some(lifecycle::parse_lifecycle_command(
                         word,
                         &args[i + 1..],
                         state.namespace,
-                        &state.rider_sightings(),
+                        &riders,
                     ));
                     break;
                 }
