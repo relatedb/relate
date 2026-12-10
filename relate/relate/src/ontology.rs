@@ -15,6 +15,7 @@ use relate_executor::{OntologyOp, RedoOp};
 use relate_storage::Wal;
 
 use crate::commit::try_wal_commit;
+use crate::commit_timing::CommitTiming;
 use crate::{Database, Error, Result, Shared};
 
 /// The database every stored ontology belongs to (ADR-0121 §2).
@@ -141,7 +142,14 @@ impl Database {
         // commit pipeline itself runs under that write-side publication
         // boundary.
         let snapshot_ts = shared.commit_ts()?;
-        try_wal_commit(shared, snapshot_ts, txn_id, vec![op], 0, 0)?;
+        try_wal_commit(
+            shared,
+            snapshot_ts,
+            txn_id,
+            vec![op],
+            CommitTiming::default(),
+            None,
+        )?;
         Ok(())
     }
 }

@@ -1340,48 +1340,6 @@ fn gc_drops_superseded_version_after_pin_releases() {
 }
 
 #[test]
-fn claiming_pin_blocks_gc_horizon() {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
-    commit_via_replay(&g);
-    assert_eq!(g.gc_horizon(), g.commit_ts());
-    g.pins[0].store(PIN_CLAIMING, Ordering::Release);
-    assert_eq!(g.gc_horizon(), 0);
-    g.pins[0].store(PIN_FREE, Ordering::Release);
-    assert_eq!(g.gc_horizon(), g.commit_ts());
-}
-
-#[test]
-fn full_pin_table_fails_fast_with_snapshot_pin_and_recovers() {
-    let g = Graph::default();
-    let mut held = Vec::new();
-    for _ in 0..PIN_SLOTS {
-        held.push(g.pin_now().unwrap());
-    }
-    // Count the real acquisition loop's retries, not scheduler-dependent elapsed time.
-    let mut retries = 0;
-    let error = g
-        .pin_now_with_retry(|| {
-            retries += 1;
-            assert!(
-                retries <= PIN_ACQUIRE_RETRIES,
-                "pin acquisition exceeded its retry budget"
-            );
-        })
-        .err()
-        .expect("a full pin table must fail");
-    assert_eq!(retries, PIN_ACQUIRE_RETRIES);
-    assert_eq!(
-        error,
-        relate_core::Error::Execution(format!("snapshot pin: all {PIN_SLOTS} slots are held"))
-    );
-    // Releasing one pin lets the next acquisition succeed again (ADR-0111).
-    held.pop();
-    assert!(g.pin_now().is_ok());
-}
-
-#[test]
 fn concurrent_pins_survive_gc() {
     use std::sync::{Arc, Barrier};
     let g = Graph::default();

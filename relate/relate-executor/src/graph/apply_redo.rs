@@ -3,29 +3,57 @@ use crate::redo::PullKind;
 
 impl Graph {
     pub fn apply_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
-        self.apply_redo_inner(ops, commit_ts, false)
+        self.validate_redo_applicability(&ops, commit_ts)?;
+        self.apply_redo_inner(ops, commit_ts, None)
+    }
+
+    /// Apply preflighted `ops` at `commit_ts` and, when `pin` is `Some`,
+    /// advance that snapshot pin to `commit_ts` right after publication and
+    /// before commit-time relationship and label reclamation.
+    ///
+    /// Internal commit-pipeline seam: the caller must already have validated
+    /// the group with [`Graph::validate_redo_group_applicability`] under the
+    /// WAL mutex and publication boundary, and any caller passing `Some(pin)`
+    /// (`CALL … IN TRANSACTIONS`) must rebase its `WriteScratch::snapshot_ts`
+    /// to `commit_ts` before any further read.
+    #[doc(hidden)]
+    pub fn apply_redo_preflighted(
+        &self,
+        ops: Vec<RedoOp>,
+        commit_ts: u64,
+        pin: Option<PinHandle>,
+    ) -> Result<()> {
+        // Group ops were already validated before WAL append under the WAL
+        // mutex and publication lock; re-check only that `commit_ts` still
+        // advances and that the pin handle is live.
+        redo_preflight::check_commit_ts_advances(commit_ts, self.commit_ts())?;
+        if let Some(pin) = pin {
+            self.validate_pin_advance(pin)?;
+        }
+        self.apply_redo_inner(ops, commit_ts, pin)
     }
 
     /// Replay historical WAL under the old admission policy, preserving unknown
     /// enforcement as legacy rather than inventing a typed checkpoint image.
     #[doc(hidden)]
     pub fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
-        self.apply_redo_inner(ops, commit_ts, true)
+        self.validate_legacy_redo(&ops, commit_ts)?;
+        let legacy_created = ops
+            .iter()
+            .any(|op| matches!(op, RedoOp::CreateConstraint { .. }));
+        self.apply_redo_inner(ops, commit_ts, None)?;
+        if legacy_created {
+            self.mark_legacy_unenforced();
+        }
+        Ok(())
     }
 
-    pub(super) fn apply_redo_inner(
+    fn apply_redo_inner(
         &self,
         ops: Vec<RedoOp>,
         commit_ts: u64,
-        legacy_replay: bool,
+        advance_pin: Option<PinHandle>,
     ) -> Result<()> {
-        self.validate_redo_group(std::iter::once((ops.as_slice(), commit_ts)), !legacy_replay)?;
-        let legacy_created = if legacy_replay {
-            ops.iter()
-                .any(|op| matches!(op, RedoOp::CreateConstraint { .. }))
-        } else {
-            false
-        };
         self.in_write.store(true, Ordering::Release);
         self.write_ts.store(commit_ts, Ordering::Release);
         self.record_redo.store(false, Ordering::Release);
@@ -254,6 +282,10 @@ impl Graph {
         }
         self.end_write(commit_ts);
         self.record_redo.store(true, Ordering::Release);
+        // Defer any pin-advance error until after both reclaim passes finish so
+        // commit-time deletes and label suspects are still drained before
+        // surfacing the failure (ADR-0595, ADR-0850).
+        let pin_result = advance_pin.map_or(Ok(()), |pin| self.pin_slots.advance(pin, commit_ts));
         // ADR-0850: reclaim this commit's relationship deletes no pinned
         // snapshot can still see — after the window's end published the
         // commit ts, so the horizon reads it.
@@ -264,9 +296,6 @@ impl Graph {
         // can race the removal. An empty candidate set is one horizon
         // read.
         self.drain_label_suspects();
-        if legacy_created {
-            self.mark_legacy_unenforced();
-        }
-        Ok(())
+        pin_result
     }
 }

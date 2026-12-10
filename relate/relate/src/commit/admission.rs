@@ -9,22 +9,21 @@ use std::sync::Arc;
 use relate_executor::{Graph, RedoOp, SlotPosition};
 use web_time::Instant;
 
-use super::{Accepted, Admitted, CommitSlot, Waiters};
+use super::records::{Accepted, Admitted, CommitSlot, Waiters};
 use crate::shared::capacity::Reserved;
 use crate::{Error, Result, Shared};
 use relate_executor::ConstraintAdmission;
 
-/// Admit every slot of `batch` in order, returning the accepted ones with
-/// their batch index (the index travels with the accepted record, so the
-/// completion list derives from this one source instead of a parallel
-/// vector). A refused slot is rejected through `waiters` and leaves no
-/// reservation behind; the rest of the group still commits.
+/// Admit every slot of `batch` in order, recording each admitted slot's
+/// assigned commit timestamp on `waiters` and returning the admitted records.
+/// A refused slot is rejected through `waiters` and leaves no reservation
+/// behind; the rest of the group still commits.
 pub(super) fn admit_group(
     shared: &Arc<Shared>,
     batch: Vec<CommitSlot>,
     waiters: &mut Waiters,
     batch_start: Instant,
-) -> Vec<(usize, Admitted)> {
+) -> Vec<Admitted> {
     let mut walk = AdmissionWalk {
         accepted: Vec::new(),
         reserved: Reserved {
@@ -37,7 +36,10 @@ pub(super) fn admit_group(
     for (index, slot) in batch.into_iter().enumerate() {
         let position = SlotPosition::of(index, batch_len);
         match admit_slot(shared, &mut walk, slot, position, batch_start) {
-            Ok(admitted) => walk.accepted.push((index, admitted)),
+            Ok(admitted) => {
+                waiters.accept(index, admitted.record.commit_ts);
+                walk.accepted.push(admitted);
+            }
             Err(e) => waiters.reject(index, e),
         }
     }
@@ -52,7 +54,7 @@ pub(super) fn admit_group(
 /// any stage leaves no reservation, no phantom growth rung, and no overlay
 /// hold behind.
 struct AdmissionWalk<'a> {
-    accepted: Vec<(usize, Admitted)>,
+    accepted: Vec<Admitted>,
     /// The bytes and dense spans the accepted slots reserved. Each slot's
     /// estimate seeds from these spans instead of the committed spans, which
     /// cannot advance mid-group, so a growth rung is charged to the first slot
@@ -99,14 +101,11 @@ fn admit_slot(
         .write_set_conflicts(slot.snapshot_ts, &slot.ops)
         || accepted
             .iter()
-            .any(|(_, a)| Graph::redo_conflicts_with_later(&slot.ops, &a.record.ops));
+            .any(|a| Graph::redo_conflicts_with_later(&slot.ops, &a.record.ops));
     if conflict {
         return Err(Error::conflict());
     }
-    let earlier: Vec<&[RedoOp]> = accepted
-        .iter()
-        .map(|(_, a)| a.record.ops.as_slice())
-        .collect();
+    let earlier: Vec<&[RedoOp]> = accepted.iter().map(|a| a.record.ops.as_slice()).collect();
     let mut earlier_ops = earlier.iter().copied();
     let (pending, constraint_growth) =
         constraint_admission.check_with_earlier(&slot.ops, &mut earlier_ops, position)?;
@@ -116,21 +115,21 @@ fn admit_slot(
     // a slot rejected here leaves no reserved bytes behind.
     let commit_ts = accepted
         .last()
-        .map_or_else(|| shared.graph.commit_ts(), |(_, a)| a.record.commit_ts)
+        .map_or_else(|| shared.graph.commit_ts(), |a| a.record.commit_ts)
         .checked_add(1)
         .map(|next| next.max(slot.txn_id))
         .ok_or_else(|| Error::storage("commit timestamp overflow"))?;
     *reserved =
         shared.admit_redo_capacity_with(&slot.ops, *reserved, constraint_growth, &earlier)?;
     constraint_admission.accept(pending);
+    let mut timing = slot.timing;
+    timing.wal_lock_ns = wal_lock_ns;
     Ok(Admitted {
         record: Accepted {
             ops: slot.ops,
             commit_ts,
-            encode_write_ns: 0,
-            wal_lock_ns,
-            parse_plan_ns: slot.parse_plan_ns,
-            execute_ns: slot.execute_ns,
+            timing,
+            pin: slot.pin,
         },
         encoded: slot.encoded,
     })

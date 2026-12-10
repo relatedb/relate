@@ -129,8 +129,8 @@ pub use frontier_decline::{FrontierDecline, FrontierDeclineReason, FrontierRunDe
 pub use function_registry::builtin_function_deprecation;
 pub use graph::constraint_keys::admission::{ConstraintAdmission, SlotPosition};
 pub use graph::{
-    AppliedTokenChanges, CheckpointTheater, ContainsCount, DatabaseEntry, Graph, Procedure,
-    QueryStats, SchemaSnapshot, SnapshotPin,
+    AppliedTokenChanges, CheckpointTheater, ContainsCount, DatabaseEntry, DetachedPin, Graph,
+    PinHandle, Procedure, QueryStats, SchemaSnapshot, SnapshotPin,
 };
 // The experimental property-store seam (ADR-0665): a columnar store installed
 // with `Graph::attach_prop_store` implements this trait. Doc-hidden — an

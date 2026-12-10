@@ -20,6 +20,7 @@ use relate_storage::PayloadTally;
 
 use super::is_retryable_refusal;
 use crate::commit::try_wal_commit;
+use crate::commit_timing::CommitTiming;
 use crate::gate::MixClass;
 use crate::{CancelToken, Connection, Value};
 
@@ -96,7 +97,7 @@ pub(crate) struct OpenTxn {
     /// `None` while the transaction is still committable.
     failure: RefCell<Option<Error>>,
     /// The snapshot pin `Drop` releases after joining the worker.
-    pub(super) pin_slot: usize,
+    pub(super) pin: relate_executor::DetachedPin,
     /// The store's ontology document captured at `BEGIN` (ADR-0121 §3):
     /// the document is store-level state, not graph-snapshot state, so the
     /// transaction's consistent read of it is pinned here — the committed
@@ -377,7 +378,7 @@ impl Connection {
         }
         let pin = self.inner.graph.pin_now()?;
         let snapshot_ts = pin.ts();
-        let pin_slot = pin.detach();
+        let pin = pin.detach();
         let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
         let mut scratch = WriteScratch::new(
             snapshot_ts,
@@ -394,7 +395,7 @@ impl Connection {
             txn_id,
             scratch: RefCell::new(scratch),
             failure: RefCell::new(None),
-            pin_slot,
+            pin,
             ontology_document: self.inner.ontology.get(),
             metadata: TxMetadata::default(),
             mix_class: Cell::new(MixClass::None),
@@ -615,9 +616,9 @@ impl Connection {
         let txn = self.txn.take().expect("checked present above");
         let snapshot_ts = txn.scratch.borrow().snapshot_ts();
         let txn_id = txn.txn_id;
-        let pin_slot = txn.pin_slot;
+        let pin = txn.pin;
         let ops = txn.scratch.into_inner().take_redo();
-        self.inner.graph.unpin_slot(pin_slot);
+        self.inner.graph.release_pin(pin);
         scan?;
         Ok((!ops.is_empty()).then_some(PreparedRedo {
             snapshot_ts,
@@ -664,14 +665,17 @@ impl Connection {
     /// borrow cannot cross to the worker (`&mut` can — the type is
     /// `Send`).
     pub(super) fn flush_commit(&mut self, redo: PreparedRedo) -> Result<String> {
-        // The assigned commit timestamp is only needed by the per-batch
-        // sink; a whole-transaction commit rebases nothing. The two
-        // zeros are the per-phase PROFILE timings (`parse_plan_ns`,
-        // `execute_ns`) a whole-transaction commit never attributes —
-        // named at the batch-commit call site in `commit.rs`. ADR-0502
-        // §7: the timestamp is the commit's bookmark, threaded out
-        // instead of dropped.
-        let commit_ts = try_wal_commit(&self.inner, redo.snapshot_ts, redo.txn_id, redo.ops, 0, 0)?;
+        // The assigned commit timestamp is the commit's bookmark (ADR-0502
+        // §7), threaded out instead of dropped. `CommitTiming::default()`
+        // attributes no PROFILE phases and `None` advances no pin.
+        let commit_ts = try_wal_commit(
+            &self.inner,
+            redo.snapshot_ts,
+            redo.txn_id,
+            redo.ops,
+            CommitTiming::default(),
+            None,
+        )?;
         Ok(crate::commit::bookmark_string(commit_ts))
     }
 
@@ -686,7 +690,7 @@ impl Connection {
         let Some(txn) = self.txn.take() else {
             return Err(Error::semantic("no transaction"));
         };
-        self.inner.graph.unpin_slot(txn.pin_slot);
+        self.inner.graph.release_pin(txn.pin);
         Ok(())
     }
 

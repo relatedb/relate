@@ -257,7 +257,7 @@ impl Drop for Connection {
             self.query_worker.take();
         }
         if let Some(txn) = self.txn.take() {
-            self.inner.graph.unpin_slot(txn.pin_slot);
+            self.inner.graph.release_pin(txn.pin);
         }
     }
 }

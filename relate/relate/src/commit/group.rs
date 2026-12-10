@@ -1,0 +1,231 @@
+//! Group-commit queue, `try_wal_commit`, ADR-0210 per-batch commit sink, and
+//! flush orchestration (ADR-0019), sitting over `commit/records.rs`,
+//! `commit/admission.rs`, and `commit/preflight.rs`.
+
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+use relate_executor::{PinHandle, RedoOp};
+use web_time::Instant;
+
+use super::admission;
+use super::preflight::commit_preflighted;
+use super::records::{encode_for_append, fail_waiters, CommitSlot, CommitWaiter, Waiters};
+use crate::checkpoint::{begin_commit_publication, lock_wal_checked};
+use crate::commit_timing::{CommitTiming, CommitTimingBuf, TimingSink};
+use crate::{Error, Result, Shared};
+
+/// RAII owner of group-commit leadership: `shared` is `Some` while leadership
+/// is held and cleared on normal exit or inside `release_and_fail`; `Drop`
+/// handles only lock-error or unwind exits so `has_leader` can never stay
+/// stuck and leadership is never released twice.
+struct LeaderGuard<'a> {
+    shared: Option<&'a Arc<Shared>>,
+}
+
+impl<'a> LeaderGuard<'a> {
+    fn drain(shared: &'a Arc<Shared>) -> Result<()> {
+        let mut guard = Self {
+            shared: Some(shared),
+        };
+        loop {
+            let batch = {
+                let mut gc = shared.group.lock()?;
+                let batch = std::mem::take(&mut gc.queue);
+                if batch.is_empty() {
+                    gc.has_leader = false;
+                    guard.shared = None;
+                    return Ok(());
+                }
+                batch
+            };
+            if let Err(e) = flush_group(shared, batch) {
+                guard.release_and_fail(&e);
+                // Every slot in `batch` and in the residual queue already
+                // received its outcome on its waiter; return `Ok(())` so the
+                // leader reads its own slot's outcome from `waiter.wait()?`.
+                return Ok(());
+            }
+        }
+    }
+
+    fn release_and_fail(&mut self, error: &Error) {
+        let Some(shared) = self.shared.take() else {
+            return;
+        };
+        let rest = {
+            let mut gc = shared.group.lock().unwrap_or_else(PoisonError::into_inner);
+            gc.has_leader = false;
+            std::mem::take(&mut gc.queue)
+        };
+        fail_waiters(rest.into_iter().map(|slot| slot.waiter), error);
+    }
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        self.release_and_fail(&Error::internal(
+            "commit leader dropped without flushing queue",
+        ));
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GroupCommit {
+    queue: Vec<CommitSlot>,
+    has_leader: bool,
+}
+
+impl GroupCommit {
+    /// No leader flushing a batch and nothing waiting to join one —
+    /// the drain target [`Database::demote`] (ADR-0440) polls for once
+    /// `ensure_writable` has refused every new admission, so this can
+    /// only become true and stay true.
+    pub(crate) fn is_quiescent(&self) -> bool {
+        !self.has_leader && self.queue.is_empty()
+    }
+
+    fn commit(shared: &Arc<Shared>, slot: CommitSlot) -> Result<()> {
+        let is_leader = {
+            let mut gc = shared.group.lock()?;
+            shared.check_healthy()?;
+            // Authoritative admission. `ensure_writable` above can pass, then
+            // `demote` can set `draining` and observe an empty queue, before this
+            // slot is pushed. Re-checking under the group lock means the write
+            // either joins the queue the drain waits on or is refused retryably.
+            crate::ensure_writable(shared)?;
+            gc.queue.push(slot);
+            !std::mem::replace(&mut gc.has_leader, true)
+        };
+        if is_leader {
+            LeaderGuard::drain(shared)?;
+        }
+        Ok(())
+    }
+}
+
+/// WAL append is the serialize point. Independent waiters share one fsync
+/// (ADR-0019). Conflict is returned to the client (ADR-0017). On success
+/// returns the commit timestamp this record was assigned at admission —
+/// the value the per-batch sink (`GroupBatchCommit`) must rebase onto,
+/// not a re-read of the live commit clock.
+pub(crate) fn try_wal_commit(
+    shared: &Arc<Shared>,
+    snapshot_ts: u64,
+    txn_id: u64,
+    ops: Vec<RedoOp>,
+    timing: CommitTiming,
+    pin: Option<PinHandle>,
+) -> Result<u64> {
+    shared.check_healthy()?;
+    crate::ensure_writable(shared)?;
+    let (encoded, _wal_workspace) = encode_for_append(shared, &ops)?;
+    let waiter = CommitWaiter::new();
+    let slot = CommitSlot {
+        snapshot_ts,
+        txn_id,
+        ops,
+        encoded,
+        timing,
+        pin,
+        enqueued: Instant::now(),
+        waiter: Arc::clone(&waiter),
+    };
+    GroupCommit::commit(shared, slot)?;
+    let ts = waiter.wait()?;
+    shared.check_healthy()?;
+    Ok(ts)
+}
+
+/// ADR-0210 per-batch commit sink for `CALL { … } IN TRANSACTIONS`: each
+/// batch's redo ops go through the same group-commit pipeline as a whole
+/// statement (`try_wal_commit`), so every batch is WAL-logged and applied
+/// before the next one starts. `snapshot_ts` is the batch's base — the
+/// previous batch's commit (or the statement's start for the first).
+pub(super) struct GroupBatchCommit {
+    shared: Arc<Shared>,
+    pin: PinHandle,
+    /// The last committed batch's own commit timestamp (ADR-0502 §7), or
+    /// `None` while no batch has committed — the statement's commit
+    /// sequence when its final redo is empty, recorded here rather than
+    /// re-derived from the scratch's rebase. The sink is single-threaded
+    /// inside one statement.
+    last_commit_ts: Cell<Option<u64>>,
+}
+
+impl relate_executor::BatchCommit for GroupBatchCommit {
+    fn commit_batch(&self, ops: Vec<RedoOp>, snapshot_ts: u64) -> Result<u64> {
+        let txn_id = self.shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
+        // The batch's own assigned commit timestamp, handed back by the
+        // commit pipeline — never `graph.commit_ts()` re-read after the
+        // publication guard is released: a concurrent writer's commit
+        // landing in between would rebase the scratch past a foreign
+        // commit, letting later batches observe another transaction's
+        // mid-statement writes.
+        let commit_ts = try_wal_commit(
+            &self.shared,
+            snapshot_ts,
+            txn_id,
+            ops,
+            CommitTiming::default(),
+            Some(self.pin),
+        )?;
+        self.last_commit_ts.set(Some(commit_ts));
+        Ok(commit_ts)
+    }
+}
+
+impl GroupBatchCommit {
+    /// A sink over `shared` with no batch committed yet — the one
+    /// construction, so the tracker always starts unset.
+    pub(super) fn new(shared: Arc<Shared>, pin: PinHandle) -> Self {
+        Self {
+            shared,
+            pin,
+            last_commit_ts: Cell::new(None),
+        }
+    }
+
+    /// The last batch's commit timestamp, `None` when no batch committed
+    /// through this sink (ADR-0502 §7).
+    pub(super) fn last_commit_ts(&self) -> Option<u64> {
+        self.last_commit_ts.get()
+    }
+}
+
+pub(super) fn flush_group(shared: &Arc<Shared>, batch: Vec<CommitSlot>) -> Result<()> {
+    let mut waiters = Waiters::new(&batch);
+    // Acquire the publication and WAL guards and run the commit core inside
+    // one closure, so the guards release exactly when the group's outcome is
+    // known; the single terminal `match` is the only place that completes or
+    // fails every waiter.
+    let result = (|| -> Result<CommitTimingBuf> {
+        // The commit path's one publication acquire: the closed-segment
+        // budget's back-pressure gate runs inside it, before any guard.
+        let publication = begin_commit_publication(shared)?;
+        let wal = lock_wal_checked(shared)?;
+        let batch_start = Instant::now();
+        let records = admission::admit_group(shared, batch, &mut waiters, batch_start);
+        let timing = TimingSink::new(shared.timing_on.load(Ordering::Relaxed), records.len());
+        commit_preflighted(shared, wal, records, publication, timing)
+            .map(|committed| committed.timing)
+    })();
+    match result {
+        Ok(delta) => {
+            if !delta.is_empty() {
+                shared
+                    .timing
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .absorb(delta);
+            }
+            waiters.complete_ok();
+            Ok(())
+        }
+        Err(e) => {
+            waiters.fail_all(&e);
+            Err(e)
+        }
+    }
+}

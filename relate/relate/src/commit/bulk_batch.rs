@@ -1,9 +1,7 @@
-//! Batched write commits (ADR-0209, ADR-0210): the ADR-0210 per-batch
-//! commit sink for `CALL { … } IN TRANSACTIONS`, and the ADR-0209
-//! decide-then-execute bulk plan (`BulkBatchPlan::prepare` probes,
-//! `run` commits batch-by-batch through the group-commit pipeline).
+//! Batched bulk writes (ADR-0209): the decide-then-execute bulk plan
+//! (`BulkBatchPlan::prepare` probes, `run` commits batch-by-batch through the
+//! group-commit pipeline).
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -16,55 +14,8 @@ use relate_planner::LogicalPlan;
 use web_time::Instant;
 
 use super::{acquire_guarded_pin, run_on_scratch, try_wal_commit, with_pinned_graph};
-use crate::commit_timing::elapsed_nanos;
+use crate::commit_timing::{elapsed_nanos, CommitTiming};
 use crate::{CancelToken, Error, Result, Shared, Value};
-
-/// ADR-0210 per-batch commit sink for `CALL { … } IN TRANSACTIONS`: each
-/// batch's redo ops go through the same group-commit pipeline as a whole
-/// statement (`try_wal_commit`), so every batch is WAL-logged and applied
-/// before the next one starts. `snapshot_ts` is the batch's base — the
-/// previous batch's commit (or the statement's start for the first).
-pub(super) struct GroupBatchCommit {
-    pub(super) shared: Arc<Shared>,
-    /// The last committed batch's own commit timestamp (ADR-0502 §7), or
-    /// `None` while no batch has committed — the statement's commit
-    /// sequence when its final redo is empty, recorded here rather than
-    /// re-derived from the scratch's rebase. The sink is single-threaded
-    /// inside one statement.
-    last_commit_ts: Cell<Option<u64>>,
-}
-
-impl relate_executor::BatchCommit for GroupBatchCommit {
-    fn commit_batch(&self, ops: Vec<RedoOp>, snapshot_ts: u64) -> Result<u64> {
-        let txn_id = self.shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
-        // The batch's own assigned commit timestamp, handed back by the
-        // commit pipeline — never `graph.commit_ts()` re-read after the
-        // publication guard is released: a concurrent writer's commit
-        // landing in between would rebase the scratch past a foreign
-        // commit, letting later batches observe another transaction's
-        // mid-statement writes.
-        let commit_ts = try_wal_commit(&self.shared, snapshot_ts, txn_id, ops, 0, 0)?;
-        self.last_commit_ts.set(Some(commit_ts));
-        Ok(commit_ts)
-    }
-}
-
-impl GroupBatchCommit {
-    /// A sink over `shared` with no batch committed yet — the one
-    /// construction, so the tracker always starts unset.
-    pub(super) fn new(shared: Arc<Shared>) -> Self {
-        Self {
-            shared,
-            last_commit_ts: Cell::new(None),
-        }
-    }
-
-    /// The last batch's commit timestamp, `None` when no batch committed
-    /// through this sink (ADR-0502 §7).
-    pub(super) fn last_commit_ts(&self) -> Option<u64> {
-        self.last_commit_ts.get()
-    }
-}
 
 /// A decided batched bulk write (ADR-0209): the plan's bulk shape plus the
 /// snapshotted target id space. `prepare` owns the whole probe —
@@ -128,8 +79,8 @@ impl BulkBatchPlan {
         // change iff any batch committed redo (`sequence` below is `Some`).
         let mut cursor = BulkCursor::default();
         // One-shot: the first *committed* batch carries the statement's
-        // parse/plan time; later batches take None and record 0.
-        let mut parse_plan_ns = Some(parse_plan_ns);
+        // parse/plan time; later batches attribute 0.
+        let mut unattributed_parse_ns = Some(parse_plan_ns);
         // The statement's commit sequence (ADR-0502 §7): the last
         // committed batch's timestamp — the position every batch's writes
         // are durable at.
@@ -169,8 +120,8 @@ impl BulkBatchPlan {
                     snapshot_ts,
                     txn_id,
                     ops,
-                    parse_plan_ns.take().unwrap_or(0),
-                    execute_ns,
+                    CommitTiming::new(unattributed_parse_ns.take().unwrap_or(0), execute_ns),
+                    None,
                 )?);
             }
             // Keep the batch's measured write workspace admitted until its

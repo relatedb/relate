@@ -169,7 +169,7 @@ impl<'a> ExecGraph<'a> {
     pub(crate) fn sees_exact_base_stats(&self) -> bool {
         self.has_no_pending_writes()
             && !self.base.in_write_window()
-            && self.pinned_ts == self.base.commit_ts()
+            && self.snapshot_ts() == self.base.commit_ts()
     }
 
     /// Consistency-windowed proof that `typed_adj_len` is exact and endpoint-label

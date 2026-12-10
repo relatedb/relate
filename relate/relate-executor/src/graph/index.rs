@@ -85,14 +85,11 @@ pub(super) struct Indexes {
     pub(super) star_label_id: u32,
     /// Interned id of the empty-string bucket for label-less nodes.
     pub(super) empty_label_id: u32,
-    /// Label-posting reclamation candidates (ADR-0595): the dying
-    /// postings the removal sites appended through
-    /// [`Graph::suspect_postings`] — a tombstone, a label drop, or a
-    /// first label leaving the empty bucket — held once each, drained at the same
-    /// apply's tail — the single-writer moment — which removes those no
-    /// snapshot at or after the horizon can see and requeues the rest
-    /// while a pin still can. Bounded by one apply's removals.
-    pub(super) label_suspects: CoreMap<u32, HashSet<NodeId>>,
+    /// Label-posting reclamation candidates (ADR-0595, `graph/label_reclaim.rs`):
+    /// `pending` holds the current apply's removals; `deferred` holds up to
+    /// `MAX_DEFERRED_SUSPECTS` pinned candidates keyed by unlock `xmax`,
+    /// falling back to checkpoint GC above the cap.
+    pub(super) label_suspects: Mutex<super::label_reclaim::LabelSuspects>,
     /// Per-key value statistics, lazy per label (`graph/key_stats`).
     pub(super) key_stats: super::key_stats::KeyStatsState,
     /// Committed [`crate::memory::IndexCharge`]. Rebuilt when `index_details`
@@ -102,19 +99,6 @@ pub(super) struct Indexes {
     /// Uncharged cross-statement query caches (vector companion, fulltext
     /// corpus).
     pub(super) caches: IndexCaches,
-}
-
-/// One label-posting reclamation candidate's fate at a drain
-/// (ADR-0595): see [`Graph::label_posting_fate`].
-#[derive(Debug)]
-enum PostingFate {
-    /// The live version carries the label — the posting is current.
-    Live,
-    /// A carrying version's interval ends past the horizon — a pinned
-    /// snapshot still sees it; requeue for the next drain.
-    Pinned,
-    /// No snapshot at or after the horizon can see the label — reclaim.
-    Dead,
 }
 
 impl Indexes {
@@ -128,7 +112,7 @@ impl Indexes {
             point_pairs: CoreMap::default(),
             star_label_id: interner.intern("*"),
             empty_label_id: interner.intern(""),
-            label_suspects: CoreMap::default(),
+            label_suspects: Mutex::new(super::label_reclaim::LabelSuspects::default()),
             key_stats: super::key_stats::KeyStatsState::default(),
             charge_cache: Mutex::new(Arc::new(crate::memory::IndexCharge::default())),
             caches: IndexCaches::default(),
@@ -143,7 +127,7 @@ impl Indexes {
     /// pending candidate remains actionable.
     fn clear(&self) {
         self.label_index.clear();
-        self.label_suspects.clear();
+        self.label_suspects.lock().unwrap().clear();
         self.prop_pairs.clear();
         self.rel_prop_pairs.clear();
         self.gram_pairs.clear();
@@ -182,7 +166,7 @@ impl Graph {
     /// `collect_index_keys`' string keys) states the same rule a second
     /// time on the name side — changing the bucket rule means changing
     /// both.
-    fn label_buckets<'a>(&'a self, labels: &'a [u32]) -> &'a [u32] {
+    pub(super) fn label_buckets<'a>(&'a self, labels: &'a [u32]) -> &'a [u32] {
         if labels.is_empty() {
             std::slice::from_ref(&self.indexes.empty_label_id)
         } else {
@@ -213,99 +197,10 @@ impl Graph {
     pub(super) fn suspect_postings(&self, id: NodeId, dying: &[u32]) {
         self.key_stats_note_write(dying);
         self.vector_companion_note_write(dying, id, self.read_ts());
-        for &lid in self.label_buckets(dying) {
-            self.indexes
-                .label_suspects
-                .entry(lid)
-                .or_default()
-                .insert(id);
-        }
-    }
-
-    /// Drain the reclamation candidates at the apply point (ADR-0595):
-    /// each candidate's posting fate decides it — a live carrier drops
-    /// from the list (a later delete re-suspects it), one whose posting
-    /// is bounded past the snapshot horizon is requeued for the next
-    /// drain (a pin still sees it), and one no snapshot at or after the
-    /// horizon can see leaves the label's posting set. The candidate set
-    /// holds each id once, so a pin cannot multiply the drain's
-    /// per-apply work. Lock order: the `label_suspects` guard is dropped
-    /// (the `remove` returns the set) before any `nodes` guard is taken
-    /// for the fate checks, and removals under the `label_index` write
-    /// guard come last — `index_add`'s order, never reversed. The
-    /// single-writer apply is what makes the check-then-remove
-    /// race-free against a posting insert.
-    pub(super) fn drain_label_suspects(&self) {
-        let horizon = self.gc_horizon();
-        let lids: Vec<u32> = self
-            .indexes
-            .label_suspects
-            .iter()
-            .map(|e| *e.key())
-            .collect();
-        for lid in lids {
-            let Some((_, ids)) = self.indexes.label_suspects.remove(&lid) else {
-                continue;
-            };
-            let (mut dead, mut pinned) = (Vec::new(), Vec::new());
-            for id in ids {
-                match self.label_posting_fate(id, lid, horizon) {
-                    PostingFate::Live => {}
-                    PostingFate::Pinned => pinned.push(id),
-                    PostingFate::Dead => dead.push(id),
-                }
-            }
-            if !pinned.is_empty() {
-                self.indexes
-                    .label_suspects
-                    .entry(lid)
-                    .or_default()
-                    .extend(pinned);
-            }
-            if dead.is_empty() {
-                continue;
-            }
-            if let Some(mut set) = self.indexes.label_index.get_mut(&lid) {
-                for id in dead {
-                    set.remove(&id);
-                }
-            }
-        }
-    }
-
-    /// One reclamation candidate's fate (ADR-0595): whether any version
-    /// of `id` posting into bucket `lid` is visible at or after the
-    /// horizon. The posting rule is [`label_buckets`'s](Self::label_buckets)
-    /// — bucket membership, with the empty-label bucket for a label-less
-    /// record — so the empty bucket's candidates answer like any other's.
-    /// The **canonical** live version (`Chain::live`, the newest
-    /// `xmax == 0` one) decides [`PostingFate::Live`]; a shadowed
-    /// open-ended version (a replayed re-create leaves one) is skipped.
-    /// It is not unreachable — a snapshot pinned in `[xmin, newer.xmin)`
-    /// reads it — but no removal site can suspect a label only a
-    /// shadowed version carries, because they all read the newest live
-    /// version's labels. A bounded posting interval the
-    /// checkpoint GC's own `dead_at` predicate keeps at the horizon is
-    /// [`PostingFate::Pinned`] (a pinned snapshot still sees it); nothing
-    /// reachable is [`PostingFate::Dead`]. A ts probe
-    /// (`node_carries_label_at`) is the wrong shape here: a version
-    /// created after the horizon is invisible to it while its live
-    /// interval is wide open.
-    fn label_posting_fate(&self, id: NodeId, lid: u32, horizon: u64) -> PostingFate {
-        let Some(vers) = self.nodes.get(&id) else {
-            return PostingFate::Dead;
-        };
-        let posts = |live: &LiveNode| self.label_buckets(&live.labels).contains(&lid);
-        if vers.live().is_some_and(|v| posts(v.live)) {
-            return PostingFate::Live;
-        }
-        let pinned = vers
-            .iter()
-            .any(|v| v.xmax != 0 && !v.dead_at(horizon) && posts(v.live));
-        if pinned {
-            PostingFate::Pinned
-        } else {
-            PostingFate::Dead
+        let buckets = self.label_buckets(dying);
+        let mut suspects = self.indexes.label_suspects.lock().unwrap();
+        for &lid in buckets {
+            suspects.insert(lid, id);
         }
     }
 

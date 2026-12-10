@@ -123,8 +123,10 @@ fn applicability_preflight_completes_all_waiters_in_batch() {
 
     // Every waiter's result slot must be filled (no hang on `wait()`).
     for (i, w) in waiters.iter().enumerate() {
-        let filled = w.result.lock().unwrap().is_some();
-        assert!(filled, "waiter {i} was not completed — would hang");
+        assert!(
+            w.is_completed(),
+            "waiter {i} was not completed — would hang"
+        );
     }
 }
 
@@ -146,7 +148,15 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
     // The ops are encoded once at admission, so the payload cap refuses an
     // oversized commit before it joins the queue: nothing reaches the WAL
     // and the commit before it stays durable.
-    try_wal_commit(&shared, 0, 1, vec![node_op(0)], 0, 0).unwrap();
+    try_wal_commit(
+        &shared,
+        0,
+        1,
+        vec![node_op(0)],
+        CommitTiming::default(),
+        None,
+    )
+    .unwrap();
     let wal_file = path.join("wal/00000001.log");
     let before = std::fs::read(&wal_file).unwrap();
     let big = RedoOp::CreateNode {
@@ -157,7 +167,8 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
             Value::String("x".repeat(1 << 20).into()),
         )])),
     };
-    let error = try_wal_commit(&shared, 0, 2, vec![big], 0, 0).unwrap_err();
+    let error =
+        try_wal_commit(&shared, 0, 2, vec![big], CommitTiming::default(), None).unwrap_err();
     // ADR-0494: the refusal is the capacity family's WalPayload kind, its
     // communicative line naming the WAL record and the cap (both figures
     // in MiB).
@@ -281,7 +292,8 @@ fn batch_commit_returns_its_own_assigned_commit_ts() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(dir.path().to_str().unwrap()).unwrap();
     let shared = db.shared();
-    let sink = GroupBatchCommit::new(Arc::clone(&shared));
+    let pin = shared.graph.pin_now().unwrap();
+    let sink = GroupBatchCommit::new(Arc::clone(&shared), pin.handle());
     let ts1 = sink.commit_batch(vec![node_op(0)], 0).unwrap();
     assert_eq!(ts1, shared.graph.commit_ts());
     // A foreign commit in between must not leak into the next batch's
@@ -485,4 +497,82 @@ fn group_charges_an_adjacency_rung_once_not_once_per_mate() {
         "the mate must not place inside a refused slot's phantom adjacency rung"
     );
     assert_eq!(count(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 2);
+}
+
+#[test]
+fn call_in_transactions_reclaims_removed_labels_and_deletes_between_batches() {
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query("UNWIND range(1, 200) AS i CREATE (:S:Open {i: i})")
+        .unwrap();
+    assert_eq!(db.shared().graph.label_count("Open"), 200);
+
+    let res = conn
+        .query(
+            "UNWIND range(1, 20) AS round CALL (round) { \
+               CALL (round) { WITH round WHERE round = 1 MATCH (s:S) REMOVE s:Open } \
+               CALL (round) { WITH round WHERE round > 1 MATCH (s:Open) WHERE s.i > 0 RETURN count(s) AS open_c } \
+               CALL (round) { WITH round WHERE round > 1 CREATE (:T) } \
+             } IN TRANSACTIONS OF 1 ROW \
+             WITH count(*) AS rounds MATCH (t:T) RETURN rounds, count(t) AS t",
+        )
+        .unwrap();
+    assert_eq!(res.rows.len(), 1);
+    assert_eq!(res.rows[0][0], Value::Int(20));
+    assert_eq!(res.rows[0][1], Value::Int(19));
+    assert_eq!(db.shared().graph.label_count("Open"), 0);
+
+    assert_eq!(db.shared().graph.label_count("S"), 200);
+    let del = conn
+        .query(
+            "UNWIND range(1, 10) AS round CALL (round) { \
+               CALL (round) { WITH round WHERE round = 1 MATCH (s:S) DELETE s } \
+               CALL (round) { WITH round WHERE round > 1 MATCH (s:S) WHERE s.i > 0 RETURN count(s) AS s_c } \
+             } IN TRANSACTIONS OF 1 ROW \
+             RETURN count(*) AS rounds",
+        )
+        .unwrap();
+    assert_eq!(del.rows[0][0], Value::Int(10));
+    assert_eq!(db.shared().graph.label_count("S"), 0);
+}
+
+#[test]
+fn call_in_transactions_respects_concurrent_explicit_txn_pin() {
+    let db = Database::open(":memory:").unwrap();
+    let mut writer = db.connect().unwrap();
+    writer
+        .query("UNWIND range(1, 50) AS i CREATE (:S:Open {i: i})")
+        .unwrap();
+
+    let mut reader = db.connect().unwrap();
+    reader.begin().unwrap();
+    assert_eq!(
+        reader
+            .query("MATCH (s:Open) RETURN count(s) AS c")
+            .unwrap()
+            .rows[0][0],
+        Value::Int(50)
+    );
+
+    writer
+        .query(
+            "UNWIND range(1, 10) AS round CALL (round) { \
+               CALL (round) { WITH round WHERE round = 1 MATCH (s:S) REMOVE s:Open } \
+               CALL (round) { WITH round WHERE round > 1 CREATE (:T) } \
+             } IN TRANSACTIONS OF 1 ROW",
+        )
+        .unwrap();
+
+    assert_eq!(
+        reader
+            .query("MATCH (s:Open) WHERE s.i > 0 RETURN count(s) AS c")
+            .unwrap()
+            .rows[0][0],
+        Value::Int(50)
+    );
+    assert_eq!(db.shared().graph.label_count("Open"), 50);
+
+    reader.rollback().unwrap();
+    writer.query("CREATE (:After)").unwrap();
+    assert_eq!(db.shared().graph.label_count("Open"), 0);
 }

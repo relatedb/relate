@@ -79,6 +79,7 @@ pub(crate) use key_stats::{
 };
 mod label_mutation;
 mod label_probe;
+mod label_reclaim;
 mod pair_postings;
 mod pin;
 mod prop_read;
@@ -88,12 +89,7 @@ pub use prop_store::{PropFold, PropStore, PublishedRow};
 mod query_stats;
 #[cfg(feature = "vortex-store")]
 mod vortex_store;
-pub use pin::SnapshotPin;
-#[cfg(test)]
-use pin::PIN_ACQUIRE_RETRIES;
-#[cfg(test)]
-use pin::PIN_CLAIMING;
-use pin::{PIN_FREE, PIN_SLOTS};
+pub use pin::{DetachedPin, PinHandle, SnapshotPin};
 #[cfg(feature = "vortex-store")]
 pub use vortex_store::{attach_vortex_store, VortexStore};
 mod range_seek;
@@ -456,9 +452,8 @@ pub struct Graph {
     dirty_nodes: Mutex<HashSet<NodeId>>,
     dirty_rels: Mutex<HashSet<RelId>>,
 
-    /// In-flight snapshot pins (ADR-0038). Each slot is free / claiming / ts+1.
-    pins: Box<[AtomicU64]>,
-    pin_cursor: AtomicU64,
+    /// In-flight snapshot pins (ADR-0038); slot encoding and lifecycle live in [`pin::PinSlots`].
+    pin_slots: pin::PinSlots,
     /// Live graph + index logical bytes (ADR-0042).
     used_bytes: AtomicU64,
 }
@@ -503,8 +498,7 @@ impl Default for Graph {
             dirty_nodes: Mutex::new(HashSet::new()),
 
             dirty_rels: Mutex::new(HashSet::new()),
-            pins: (0..PIN_SLOTS).map(|_| AtomicU64::new(PIN_FREE)).collect(),
-            pin_cursor: AtomicU64::new(0),
+            pin_slots: pin::PinSlots::default(),
             used_bytes: AtomicU64::new(0),
         }
     }
