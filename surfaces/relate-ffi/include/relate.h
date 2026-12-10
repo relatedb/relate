@@ -139,7 +139,7 @@ typedef enum relate_status {
 } relate_status;
 
 /*
- * Open a database: ":memory:", a Native directory, or a file://… / *.cl
+ * Open a database: ":memory:", a Native directory, or a file://… / *.rl
  * URI. On RELATE_ERROR, *out is NULL and *error_json (unless the
  * out-param itself is NULL) carries the ADR-0502 §2 shape; free it with
  * relate_free_string().

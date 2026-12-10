@@ -172,9 +172,8 @@ SHOULD) come from the shared pre-body pipeline
 `relate_http::http::read_admitted_request` (its `browser_guard` gate),
 identical to the Query API surface, and apply to every state-changing
 method — this transport answers only `POST`, but the guard is the shared
-policy, not a per-route check (ADR-0455). A `POST` without
-`Content-Type: application/json` is `415` (the content-type rule is
-POST-specific), and a state-changing request with a non-loopback `Origin`
+policy, not a per-route check (ADR-0455). A `POST` carrying a browser-"simple" content type (`text/plain`, the form types, or none at all) is `415` (the content-type rule is
+POST-specific; any other type passes the guard, as on the Query API surface), and a state-changing request with a non-loopback `Origin`
 (only `http(s)://localhost[:port]`, `127.0.0.1[:port]`, `[::1][:port]`
 pass — ADR-0266's loopback set) is `403`. Both run before auth and before
 the body read. (`GET`, `HEAD`, `OPTIONS` and `TRACE` are RFC 9110 safe

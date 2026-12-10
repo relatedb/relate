@@ -22,8 +22,9 @@ API is `https://demo.neo4jlabs.com:7473` (database `companies`), reached
 from its TLS Bolt connection URI `neo4j+s://demo.neo4jlabs.com:7687`.
 
 The command talks HTTP Query API v2, upserts the subgraph (source-scoped
-union on remote `elementId`; overlapping pulls reuse existing local
-elements), then carries the source schema (ADR-0201): `SHOW CONSTRAINTS` /
+union on remote `elementId`, scoped to one pull: statements in one
+`--query` list reuse each other's elements, and the destination must be an
+**empty** database — a second pull into a non-empty one is refused, ADR-0158), then carries the source schema (ADR-0201): `SHOW CONSTRAINTS` /
 `SHOW INDEXES` rows are replayed as standalone `CREATE … IF NOT EXISTS`
 statements (uniqueness / existence / key / property-type constraints and
 RANGE / TEXT / POINT indexes; constraint-backing, offline, LOOKUP, FULLTEXT

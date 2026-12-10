@@ -105,7 +105,9 @@ rather than a database limit. Trail-or-stricter shortest-path selectors
 and `shortestPath()` / `allShortestPaths()` expressions are exempt. Raise
 the limit with `--max-traversal-depth N` (1 through 10000) or
 `RELATE_MAX_TRAVERSAL_DEPTH`; an unbounded upper bound (`*`, `*1..`)
-is exempt because a classic walk already stops at 32 hops. See
+is exempt: a classic walk is not capped at a hop count, it runs to the
+live relationship count (see
+[Limitations](../limitations.md#traversal-depth)). See
 [ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md),
 [ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md),
 and [Limitations](../limitations.md#traversal-depth).
@@ -560,52 +562,58 @@ DROP CONSTRAINT name IF EXISTS;
 
 Show the query execution plan without running the query. Nothing is
 executed — writes, procedures, and `LOAD CSV` are only planned. The result
-is a single `plan` column with one row per plan line (the clause pipeline;
-`UNION` parts and `NEXT` stages are labelled):
+is the plan tree as an operator table (`Operator`, `Id`, `Details`) under a
+`Query:` / `Plan:` header, and the machine modes carry the structured plan
+(`relate.plan/v1`); see [EXPLAIN and PROFILE output](../api/cli/spec.md#explain-and-profile-output-adr-0344adr-0345):
 
 ```cypher
-EXPLAIN MATCH (p:Person)-[:KNOWS]->(f) RETURN p.name, f.name;
+EXPLAIN MATCH (n) RETURN n;
 ```
 
 ```text
-+---------------------------------------------------------------+
-| plan                                                          |
-+---------------------------------------------------------------+
-| "Query: MATCH (p:Person)-[:KNOWS]->(f) RETURN p.name, f.name" |
-| "Plan:"                                                       |
-| "1. MATCH (1 patterns)"                                       |
-| "2. RETURN (2 items)"                                         |
-+---------------------------------------------------------------+
+Query: MATCH (n) RETURN n
+Plan:
++------------------+----+-------------------------------+
+| Operator         | Id | Details                       |
++------------------+----+-------------------------------+
+| + ProduceResults | 0  | 1 item(s)                     |
++------------------+----+-------------------------------+
+| | + AllNodesScan | 1  | (n), strategy: MorselPipeline |
++------------------+----+-------------------------------+
 ```
 
 ### PROFILE
 
-Execute the query and show profiling statistics (execution time, rows returned, etc.).
-The result is the query's own rows plus four profiling columns:
-`_profile_plan` (the plan rendered on one line), `_profile_time`
-(wall-clock execution time), `_profile_rows` (rows returned), and
-`_profile_mutations` (a summary of graph changes, `none` for a read):
+Execute the query and show profiling statistics. The query's own rows
+print first, then the same operator table with measured columns (`Rows`,
+`Time (ms)`, `Total (ms)`, `Db Hits`, `Memory (Bytes)`,
+`Expression Built (Bytes)`); there are no extra columns on the query's
+rows:
 
 ```cypher
-PROFILE MATCH (p:Person) RETURN p.name;
+PROFILE UNWIND [1, 2] AS x RETURN x;
 ```
-
-With two `Person` nodes present (`Alice`, `Bob`):
 
 ```text
-+---------+-----------------------------------------------------------------------------------------------+---------------+---------------+--------------------+
-| p.name  | _profile_plan                                                                                 | _profile_time | _profile_rows | _profile_mutations |
-+---------+-----------------------------------------------------------------------------------------------+---------------+---------------+--------------------+
-| "Alice" | "Query: MATCH (p:Person) RETURN p.name | Plan: | 1. MATCH (1 patterns) | 2. RETURN (1 items)" | "0.146ms"     | 2             | "none"             |
-| "Bob"   | "Query: MATCH (p:Person) RETURN p.name | Plan: | 1. MATCH (1 patterns) | 2. RETURN (1 items)" | "0.146ms"     | 2             | "none"             |
-+---------+-----------------------------------------------------------------------------------------------+---------------+---------------+--------------------+
++---+
+| x |
++---+
+| 1 |
+| 2 |
++---+
+Query: UNWIND [1,2] AS x RETURN x
+Plan:
++------------------+----+-----------+------+-----------+------------+---------+----------------+--------------------------+
+| Operator         | Id | Details   | Rows | Time (ms) | Total (ms) | Db Hits | Memory (Bytes) | Expression Built (Bytes) |
++------------------+----+-----------+------+-----------+------------+---------+----------------+--------------------------+
+| + ProduceResults | 0  | 1 item(s) | 2    | 0.029     | 0.040      | 0       | 50             | 120                      |
++------------------+----+-----------+------+-----------+------------+---------+----------------+--------------------------+
+| | + Unwind       | 1  | AS x      | 2    | 0.011     | 0.011      | 0       | 25             | 0                        |
++------------------+----+-----------+------+-----------+------------+---------+----------------+--------------------------+
 ```
 
-When the query returns no rows (for example a write-only statement such as
-`PROFILE CREATE (:Person {name: 'Alice'})`), the result still carries one
-row with the four profiling columns — `_profile_mutations` then reports
-what the statement changed (e.g. `created 1 node(s), set 1 properties,
-added 1 labels`).
+A write-only statement such as `PROFILE CREATE (:Person {name: 'Alice'})`
+returns no rows, so only the plan table prints.
 
 ## Expressions
 
@@ -1065,9 +1073,10 @@ As a `MATCH` pattern, `shortestPath` returns one row for each connected
 (start, end) pair and `allShortestPaths` one row per shortest path; a
 pair with no path gives no row. In the expression form above, each
 input row gets one value (`null` when unreachable). A classic (non-shortest)
-`MATCH` walk caps an unbounded `[*]` at 32 hops; the
-`MATCH p = shortestPath(...)` route explores without a hop cap (bounded by
-the relationship count). The expression form stops at 32 hops.
+`MATCH` walk has no hop cap on an unbounded `[*]` (on a 40-node chain it
+reaches 39 hops), and the `MATCH p = shortestPath(...)` route explores
+without a hop cap too (both bounded by the relationship count). Only the
+expression form stops at 32 hops.
 
 ```cypher
 MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Dave'})
@@ -1286,7 +1295,7 @@ MATCH (n) CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 100 ROWS;
 CALL { MATCH (n:Row) RETURN n } IN TRANSACTIONS;
 ```
 
-`ON ERROR RETRY`, `IN n CONCURRENT TRANSACTIONS` (adapted to sequential batching in the embedded engine), and per-batch rollback are supported. Each batch commits independently (ADR-0210): a committed batch stays committed and durable even when a later batch fails under `ON ERROR FAIL`, and live memory during the statement is bounded by the batch size rather than the total write volume. This independent-commit behavior applies to auto-commit statements; inside an explicit transaction the batches accumulate in the statement's overlay and commit with the enclosing transaction (ADR-0210 Consequences).
+`ON ERROR RETRY` parses but does not retry yet: a failed batch is handled as under its `THEN` fallback (`FAIL` when none is given), never re-run, and the `FOR` duration is unused. `IN n CONCURRENT TRANSACTIONS` (adapted to sequential batching in the embedded engine), and per-batch rollback are supported. Each batch commits independently (ADR-0210): a committed batch stays committed and durable even when a later batch fails under `ON ERROR FAIL`, and live memory during the statement is bounded by the batch size rather than the total write volume. This independent-commit behavior applies to auto-commit statements; inside an explicit transaction the batches accumulate in the statement's overlay and commit with the enclosing transaction (ADR-0210 Consequences).
 
 Within a batch, each execution of the body observes the writes of the earlier executions of the same batch — and nothing of the later ones — matching Neo4j's nested loop at every batch size (ADR-0748). A body whose graph reads and writes sit in different clauses — in either order — runs one execution per row; reads and writes inside one same clause are coincident when the read is the clause's own pattern matching (a lone `MERGE` upsert keeps the batch pass), while a graph-reading expression inside a write clause (a pattern comprehension, an `EXISTS`/`COUNT`/`COLLECT` subquery) is never coincident — the batch evaluates the clause's expressions for every row before its writes land — so it runs per row. A body carrying a procedure call runs per row. `EXPLAIN` names which path a body takes on the `CallSubquery` operator (`batch pass` / `per-row`).
 

@@ -181,7 +181,7 @@ package to version, no lockfile to pin, and nothing to publish.
 1. **Read the envelope.** One line on stdin, before anything else: a compact
    JSON object keyed by the manifest's flag names, each resolved to its
    declared default or to the value given on the command line. A declared
-   positional rides under its own name (`{"dir": "."}`). Nothing else
+   positional rides under the exact name the manifest declares (`{"DIR": "."}` for `"positional": {"name": "DIR"}`). Nothing else
    arrives — no argv, no `--database` value, no store path.
 2. **Speak JSON-RPC 2.0 over the same two pipes.** The child writes one
    request per line on stdout and reads the host's answers on stdin; ids
