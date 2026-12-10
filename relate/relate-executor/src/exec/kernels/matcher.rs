@@ -337,6 +337,9 @@ pub(crate) fn build_unrolled_path(
     src_rels: &[RelPattern],
     copies: &[u32],
 ) -> Option<PathPattern> {
+    if src_nodes.len() != src_rels.len() + 1 || src_rels.len() != copies.len() {
+        return None;
+    }
     let total = copies
         .iter()
         .fold(0usize, |sum, &c| sum.saturating_add(c as usize));

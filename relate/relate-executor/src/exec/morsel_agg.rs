@@ -854,19 +854,20 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     } else {
         super::morsel_agg_driving::split_driving_start_eqs(&path, &conjuncts, ctx.value_scope, rows)
     };
-    let chain = match direct_chain {
-        Some(chain) => chain,
-        None => {
+    let chain = match (direct_chain, driving_split.as_ref()) {
+        (Some(chain), _) => chain,
+        (None, Some(split)) => {
             let Some(chain) = super::morsel_agg_driving::compile_chain_or_split(
                 &path,
                 &conjuncts,
-                driving_split.as_ref(),
+                Some(split),
                 ctx.value_scope,
             ) else {
                 return Ok(None);
             };
             chain
         }
+        (None, None) => return Ok(None),
     };
     // Cyclic `k >= 3` chains (e.g. triangles `(a)-[:R]->(b)-[:R]->(c)-[:R]->(a)`)
     // belong to WCOJ Leapfrog Triejoin (`WcojIntersect`), not `morsel_agg`.

@@ -16,7 +16,6 @@ use crate::ctx::ExecCtx;
 
 use super::agg_fold::{FoldOutput, FoldedReturn, Rank};
 use super::kernels::matcher::{self, Chain, MAX_UNROLL_HOPS};
-use super::kernels::scan_stream;
 use super::match_folds::FoldCtx;
 use super::morsel_agg::{classify_output_specs, finish_aggregate_sink, AggregateSink, SinkStorage};
 use super::morsel_agg_driving::{
@@ -25,8 +24,7 @@ use super::morsel_agg_driving::{
 };
 use super::morsel_agg_parallel::{into_partial, merge_partial_sink};
 use super::morsel_agg_types::{AggSpec, KeySpec};
-use super::parallel_budget;
-use super::pushdown::{flatten_and_owned, match_scope, Residual};
+use super::pushdown::flatten_and_owned;
 
 /// Maximum upper bound `max` admitted for bounded var-length unrolling into
 /// fixed-length `morsel_agg` arms (REL8-3275).
@@ -87,7 +85,7 @@ fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Ex
                     return None;
                 }
                 let max = q.max?;
-                if max < q.min || max > MAX_VARLEN_UNROLL_MAX {
+                if max <= q.min || max > MAX_VARLEN_UNROLL_MAX {
                     return None;
                 }
                 let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
@@ -133,8 +131,33 @@ fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Ex
     Some((arms, hoisted_where))
 }
 
+/// Metadata-only selectivity estimate for an outer endpoint: minimum label
+/// cardinality (or total node count when unlabelled), discounted when the
+/// endpoint carries a selective filter. Performs zero store reads and stamps
+/// no PROFILE counters.
+fn endpoint_selectivity(
+    graph: &crate::overlay::ExecGraph<'_>,
+    target: &super::kernels::program::NodeTarget<'_>,
+) -> u64 {
+    let base = target
+        .pattern
+        .labels
+        .iter()
+        .map(|(label, _)| label.with_str(|s| graph.label_count(s)))
+        .min()
+        .unwrap_or_else(|| graph.base().live_node_count() as u64);
+    let has_filter = target.pattern.properties.is_some()
+        || !matches!(target.prog, super::kernels::program::Prog::Bare)
+        || target.bytecode.is_some();
+    if has_filter {
+        (base / 10).max(1)
+    } else {
+        base
+    }
+}
+
 /// If `ctx` is a standalone `MATCH` (no bound entering variables) and the tail
-/// endpoint has a strictly smaller estimated candidate stream than the head
+/// endpoint has a strictly smaller metadata selectivity estimate than the head
 /// endpoint, reverse every unrolled arm in place via `relate_planner::reverse_path`
 /// so traversal drives from the selective end.
 fn orient_arms_by_selectivity(arms: &mut [PathPattern], conjuncts: &[Expr], ctx: &FoldCtx<'_>) {
@@ -156,20 +179,8 @@ fn orient_arms_by_selectivity(arms: &mut [PathPattern], conjuncts: &[Expr], ctx:
     if last_hop.expand_into.is_some() {
         return;
     }
-    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
-    let sample_slice = std::slice::from_ref(sample);
-    let residual = Residual {
-        conjuncts,
-        scope: &match_scope(ctx.graph, entering, sample_slice),
-    };
-    let (Ok(start_stream), Ok(end_stream)) = (
-        scan_stream(exec_ctx, &fwd.start, &residual),
-        scan_stream(exec_ctx, &last_hop.target, &residual),
-    ) else {
-        return;
-    };
-    let est_start = parallel_budget::stream_estimated_len(&start_stream, ctx.graph);
-    let est_end = parallel_budget::stream_estimated_len(&end_stream, ctx.graph);
+    let est_start = endpoint_selectivity(ctx.graph, &fwd.start);
+    let est_end = endpoint_selectivity(ctx.graph, &last_hop.target);
     if est_end < est_start {
         for arm in arms.iter_mut() {
             relate_planner::reverse_path(arm);
@@ -203,6 +214,9 @@ fn compile_arm<'a>(
         Some(chain) => chain,
         None => compile_chain_or_split(path, conjuncts, driving_split.as_ref(), ctx.value_scope)?,
     };
+    if chain.hops.len() >= 3 && chain.hops.iter().any(|h| h.expand_into.is_some()) {
+        return None;
+    }
     if has_bound_hop_exists(&chain, ctx.rows) {
         return None;
     }
