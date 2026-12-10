@@ -19,6 +19,7 @@ use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
+use crate::eval::function::unwrap_case_fold_expr;
 use crate::eval::string::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
@@ -98,6 +99,12 @@ impl Operand<'_> {
             Self::Bound(_) => None,
         }
     }
+
+    /// A property load answers `Null` for a missing property and never raises;
+    /// a bound expression (`1 / $z`, etc.) can raise when evaluated.
+    fn may_raise(&self) -> bool {
+        matches!(self, Self::Bound(_))
+    }
 }
 
 /// One comparison operand: the node's own property (optionally wrapped in
@@ -107,7 +114,7 @@ fn operand<'e>(var: &SmallName, expr: &'e Expr, scope: ValueScope<'_>) -> Option
     if let Some((v, key)) = var_prop_named(expr) {
         return (v == var).then_some(Operand::Prop { key, fold: None });
     }
-    if let Some((fold, inner)) = CaseFold::unwrap_expr(expr) {
+    if let Some((fold, inner)) = unwrap_case_fold_expr(expr) {
         if let Some((v, key)) = var_prop_named(inner) {
             if v == var {
                 return Some(Operand::Prop {
@@ -351,7 +358,7 @@ impl NodeBytecode {
         lhs: Operand<'_>,
         rhs: Operand<'_>,
     ) -> Option<()> {
-        let need_left_check = sides.left().is_some() && matches!(rhs, Operand::Bound(_));
+        let need_left_check = sides.left().is_some() && rhs.may_raise();
         self.emit_raw_operand(lhs)?;
         if need_left_check {
             self.push_op(Op::CheckString)?;
@@ -370,9 +377,6 @@ impl NodeBytecode {
             }
         }
         match (lhs, rhs) {
-            (Operand::Prop { key: k, fold: None }, Operand::Bound(b)) => {
-                self.emit_prop_cmp(k, op, b)
-            }
             (Operand::Bound(b), Operand::Prop { key: k, fold: None }) => {
                 let oriented_op = flip_cmp(op)?;
                 self.emit_prop_cmp(k, oriented_op, b)

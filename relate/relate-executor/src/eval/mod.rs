@@ -280,39 +280,39 @@ pub(crate) fn retain_map(
     Value::checked_map(out)
 }
 
+fn call_parts(expr: &Expr) -> Option<(&relate_names::FunctionName, bool, &[Expr])> {
+    match expr {
+        Expr::Function {
+            name,
+            distinct,
+            args,
+        } => Some((name, *distinct, args)),
+        _ => None,
+    }
+}
+
 /// The one call-shape test: `expr` is a call to `name` (case-insensitive)
 /// with exactly `arity` arguments, returning them. Every statement-shape
 /// recognizer (the seek shapes, the id-conversion reader, the label-set
 /// group keys of ADR-0589) consults it instead of re-spelling the
 /// name/arity conjunction.
 pub(crate) fn named_call<'a>(expr: &'a Expr, name: &str, arity: usize) -> Option<&'a [Expr]> {
-    match expr {
-        Expr::Function {
-            name: actual, args, ..
-        } if actual.with_str(|text| text.eq_ignore_ascii_case(name)) && args.len() == arity => {
-            Some(args)
-        }
-        _ => None,
-    }
+    let (actual, _, args) = call_parts(expr)?;
+    (actual.with_str(|text| text.eq_ignore_ascii_case(name)) && args.len() == arity).then_some(args)
 }
 
 /// Sibling of [`named_call`] for family recognizers that consult the builtin
 /// registry by name: matches a non-distinct single-argument `Expr::Function`
 /// and returns its function name beside its one argument expression.
 pub(crate) fn unary_plain_call(expr: &Expr) -> Option<(&relate_names::FunctionName, &Expr)> {
-    match expr {
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } => {
-            let [arg] = args.as_slice() else {
-                return None;
-            };
-            Some((name, arg))
-        }
-        _ => None,
+    let (name, distinct, args) = call_parts(expr)?;
+    if distinct {
+        return None;
     }
+    let [arg] = args else {
+        return None;
+    };
+    Some((name, arg))
 }
 
 /// The row-independent leaves — the literals, folded run-time values and `$param` — evaluated

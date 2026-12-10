@@ -17,6 +17,7 @@ use crate::row::Row;
 
 use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
 use super::entity_access::reject_deleted_access;
+use super::function::unwrap_case_fold_expr;
 use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
 use super::string::{char_range, cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
@@ -75,7 +76,13 @@ pub(crate) fn eval_binary(
     right: &Expr,
 ) -> Result<Value> {
     if let Some(cmp_op) = CaseFoldCmpOp::from_binary(op) {
-        if let Some((sides, l_expr, r_expr)) = FoldedSides::between_exprs(left, right) {
+        let l_unwrapped = unwrap_case_fold_expr(left);
+        let r_unwrapped = unwrap_case_fold_expr(right);
+        if let Some(sides) =
+            FoldedSides::from_folds(l_unwrapped.map(|(f, _)| f), r_unwrapped.map(|(f, _)| f))
+        {
+            let l_expr = l_unwrapped.map_or(left, |(_, inner)| inner);
+            let r_expr = r_unwrapped.map_or(right, |(_, inner)| inner);
             let l = eval(graph, row, l_expr, params)?;
             if sides.left().is_some() {
                 CaseFold::validate_arg(&l)?;

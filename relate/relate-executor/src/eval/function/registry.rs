@@ -18,12 +18,21 @@ use crate::eval::string::CaseFold;
 
 /// Whether `name` is registered as one of the case-folding builtins
 /// (`lower`/`toLower` or `upper`/`toUpper`), read directly from the one
-/// builtin registry table.
+/// builtin registry table using the canonical zero-alloc [`super::lowercase_name`].
 pub(crate) fn case_fold_for(name: &str) -> Option<CaseFold> {
-    match lookup_builtin(&name.to_ascii_lowercase())?.implementation {
+    let lower = super::lowercase_name(name);
+    match lookup_builtin(&lower)?.implementation {
         BuiltinImplementation::Applied(Applied::CaseFold(fold)) => Some(fold),
         _ => None,
     }
+}
+
+/// If `expr` is a 1-arg non-distinct `toLower`/`lower`/`toUpper`/`upper`
+/// call (consulted via the one builtin registry), return `(fold, inner_arg)`.
+pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {
+    let (name, arg) = crate::eval::unary_plain_call(expr)?;
+    let fold = name.with_str(case_fold_for)?;
+    Some((fold, arg))
 }
 
 /// Whether a builtin samples the clock or entropy on each call, so two
@@ -354,15 +363,6 @@ pub(super) fn arity_rejection(name: &str, requirement: &str, got: usize) -> Stri
 /// The row constructor: every registration states its argument contract
 /// (LABS-667) — no defaulting, so a builtin cannot reach the table without
 /// the arity decision being made where its implementation is registered.
-pub(super) const fn case_fold_row(name: &'static str, fold: CaseFold) -> BuiltinRow {
-    BuiltinRow {
-        name,
-        implementation: BuiltinImplementation::Applied(Applied::CaseFold(fold)),
-        nondeterministic: false,
-        arity: ARITY_AT_LEAST_ONE,
-    }
-}
-
 const fn row(
     name: &'static str,
     implementation: Builtin,
@@ -374,6 +374,17 @@ const fn row(
         implementation: BuiltinImplementation::Applied(Applied::Plain(implementation)),
         nondeterministic,
         arity,
+    }
+}
+
+/// Row constructor for a `toLower`/`lower`/`toUpper`/`upper` spelling: the row
+/// carries its [`CaseFold`] direction, mirroring [`between_row`].
+const fn case_fold_row(name: &'static str, fold: CaseFold) -> BuiltinRow {
+    BuiltinRow {
+        name,
+        implementation: BuiltinImplementation::Applied(Applied::CaseFold(fold)),
+        nondeterministic: false,
+        arity: ARITY_AT_LEAST_ONE,
     }
 }
 

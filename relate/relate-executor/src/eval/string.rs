@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use relate_core::{Error, ErrorKind, Result, Value};
-use relate_ir::{BinaryOp, Expr};
+use relate_ir::BinaryOp;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::overlay::ExecGraph;
@@ -64,14 +65,6 @@ pub(crate) enum CaseFold {
 }
 
 impl CaseFold {
-    /// If `expr` is a 1-arg non-distinct `toLower`/`lower`/`toUpper`/`upper`
-    /// call (consulted via the one builtin registry), return `(fold, inner_arg)`.
-    pub(crate) fn unwrap_expr(expr: &Expr) -> Option<(Self, &Expr)> {
-        let (name, arg) = super::unary_plain_call(expr)?;
-        let fold = name.with_str(super::function::case_fold_for)?;
-        Some((fold, arg))
-    }
-
     /// Whether `b` is an ASCII byte that can never appear in the output of
     /// this case fold (uppercase ASCII for `Lower`, lowercase ASCII for `Upper`).
     #[inline]
@@ -99,25 +92,32 @@ impl CaseFold {
         }
     }
 
+    /// Narrow an owned `Value` to the admitted input domain of `toLower`/`toUpper`
+    /// (`Some(text)` or `None` for `Null`), returning `TypeError` for any other kind.
+    #[inline]
+    fn admit_arg(v: Value) -> Result<Option<Arc<str>>> {
+        match v {
+            Value::String(s) => Ok(Some(s)),
+            Value::Null => Ok(None),
+            _ => Err(Error::ty("expected string")),
+        }
+    }
+
     /// Apply this case fold to `v`, reusing the `Arc<str>` without
     /// allocation when `v` is already ASCII in the target case.
     pub(crate) fn eval_value(self, graph: &ExecGraph<'_>, v: Value) -> Result<Value> {
-        Self::validate_arg(&v)?;
-        match v {
-            Value::String(s) => {
-                charge_unicode_expansion(graph, &s)?;
-                if s.is_ascii() && !s.bytes().any(|b| self.forbids_ascii_byte(b)) {
-                    return Ok(Value::String(s));
-                }
-                let out = match self {
-                    Self::Lower => s.to_lowercase(),
-                    Self::Upper => s.to_uppercase(),
-                };
-                Ok(Value::String(out.into()))
-            }
-            Value::Null => Ok(Value::Null),
-            _ => unreachable!("validate_arg admits only String and Null"),
+        let Some(s) = Self::admit_arg(v)? else {
+            return Ok(Value::Null);
+        };
+        charge_unicode_expansion(graph, &s)?;
+        if s.is_ascii() && !s.bytes().any(|b| self.forbids_ascii_byte(b)) {
+            return Ok(Value::String(s));
         }
+        let out = match self {
+            Self::Lower => s.to_lowercase(),
+            Self::Upper => s.to_uppercase(),
+        };
+        Ok(Value::String(out.into()))
     }
 }
 
@@ -178,20 +178,6 @@ impl FoldedSides {
         }
     }
 
-    /// Recognize case-folded comparison operands from `(left, right)` expressions,
-    /// returning `(sides, unfolded_left, unfolded_right)` when eligible.
-    pub(crate) fn between_exprs<'e>(
-        left: &'e Expr,
-        right: &'e Expr,
-    ) -> Option<(Self, &'e Expr, &'e Expr)> {
-        let l_unwrapped = CaseFold::unwrap_expr(left);
-        let r_unwrapped = CaseFold::unwrap_expr(right);
-        let sides = Self::from_folds(l_unwrapped.map(|(f, _)| f), r_unwrapped.map(|(f, _)| f))?;
-        let l_expr = l_unwrapped.map_or(left, |(_, inner)| inner);
-        let r_expr = r_unwrapped.map_or(right, |(_, inner)| inner);
-        Some((sides, l_expr, r_expr))
-    }
-
     #[inline]
     pub(crate) fn left(self) -> Option<CaseFold> {
         match self {
@@ -208,6 +194,12 @@ impl FoldedSides {
         }
     }
 }
+
+/// Upper bound on `haystack.len() * needle.len()` for the zero-alloc naive
+/// `windows()` substring scan in `CaseFoldCmpOp::Contains`. Larger pairs fall
+/// back to the materialized path, which charges `charge_unicode_expansion` and
+/// runs stdlib's linear-time Two-Way `str::contains` (preventing quadratic DoS).
+const CONTAINS_ZERO_ALLOC_WORK_LIMIT: usize = 4096;
 
 /// Compare two ASCII byte slices under `op` using the caller-provided byte
 /// equality predicate (`same`). Owns every length guard and slice walk once.
@@ -228,7 +220,8 @@ fn cmp_bytes_with(op: CaseFoldCmpOp, a: &[u8], b: &[u8], same: impl Fn(&u8, &u8)
 
 /// Evaluate a binary comparison where one or both operands are logically
 /// wrapped in [`CaseFold`], avoiding per-row string allocation when both
-/// operands are ASCII strings.
+/// operands are ASCII strings (and within [`CONTAINS_ZERO_ALLOC_WORK_LIMIT`]
+/// for `CONTAINS`).
 pub(crate) fn cmp_case_folded(
     graph: &ExecGraph<'_>,
     op: CaseFoldCmpOp,
@@ -244,17 +237,15 @@ pub(crate) fn cmp_case_folded(
     }
 
     if let (Value::String(a), Value::String(b)) = (&lhs, &rhs) {
-        if a.is_ascii() && b.is_ascii() {
+        let within_work_limit = !matches!(op, CaseFoldCmpOp::Contains)
+            || a.len().saturating_mul(b.len()) <= CONTAINS_ZERO_ALLOC_WORK_LIMIT;
+        if a.is_ascii() && b.is_ascii() && within_work_limit {
             let ab = a.as_bytes();
             let bb = b.as_bytes();
             let matched = match sides {
                 FoldedSides::Both(_) => cmp_bytes_with(op, ab, bb, u8::eq_ignore_ascii_case),
                 FoldedSides::Left(fold) => {
-                    if bb.iter().any(|&byte| fold.forbids_ascii_byte(byte)) {
-                        matches!(op, CaseFoldCmpOp::Neq)
-                    } else {
-                        cmp_bytes_with(op, ab, bb, u8::eq_ignore_ascii_case)
-                    }
+                    cmp_bytes_with(op, ab, bb, |&x, &y| fold.fold_ascii_byte(x) == y)
                 }
                 FoldedSides::Right(fold) => {
                     cmp_bytes_with(op, ab, bb, |&x, &y| x == fold.fold_ascii_byte(y))

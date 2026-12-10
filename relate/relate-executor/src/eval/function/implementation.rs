@@ -48,8 +48,9 @@ pub(super) enum BuiltinImplementation {
 /// registration: the plain form for every name, and the row shapes that
 /// carry their own data — the clock-access spelling names its kind and
 /// mode, the truncate spelling its kind, the `duration.between`/
-/// `duration.in*` family its [`BetweenUnit`] — so no implementation
-/// re-derives it from the call name.
+/// `duration.in*` family its [`BetweenUnit`], and the case-fold family
+/// (`toLower`/`lower`/`toUpper`/`upper`) its [`CaseFold`] direction — so no
+/// implementation re-derives it from the call name.
 #[derive(Clone, Copy)]
 pub(super) enum Applied {
     Plain(Builtin),
