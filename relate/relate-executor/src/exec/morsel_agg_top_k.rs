@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
+use relate_names::NamedToken;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
@@ -15,7 +16,7 @@ use crate::group_key::GroupKey;
 use crate::overlay::SeatShape;
 
 use super::agg_fold::SingleOrderTopK;
-use super::degree_count::{DegreeAggTarget, ProvenHop};
+use super::degree_count::ProvenHop;
 use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
 use super::morsel_agg::{AggregateSink, GroupChargeCadence};
@@ -61,12 +62,13 @@ impl DegreeTopKState {
 /// `sink` with only the top-`top_k.window` winning groups.
 fn land_pairs_into_grouped_top_k(
     ctx: ExecCtx<'_>,
+    props: &[NamedToken],
     all_pairs: &[(NodeId, u64)],
     total_bindings: u64,
     top_k: SingleOrderTopK,
     sink: &mut AggregateSink<'_>,
 ) -> Result<()> {
-    let k_len = sink.key_specs.len();
+    let k_len = props.len();
     let mut prop_bufs: Vec<Vec<Option<Value>>> =
         (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
     let mut id_buf = Vec::with_capacity(BATCH_ROWS);
@@ -81,11 +83,9 @@ fn land_pairs_into_grouped_top_k(
         ctx.graph.cancel_tick()?;
         id_buf.clear();
         id_buf.extend(chunk.iter().map(|&(id, _)| id));
-        for (k_idx, spec) in sink.key_specs.iter().enumerate() {
-            if let KeySpec::NodeProp(_, prop) = spec {
-                ctx.graph
-                    .node_prop_batch(&id_buf, prop, &mut prop_bufs[k_idx][..chunk.len()]);
-            }
+        for (prop, buf) in props.iter().zip(&mut prop_bufs) {
+            ctx.graph
+                .node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()]);
         }
         for (i, &(node_id, deg)) in chunk.iter().enumerate() {
             let mut key = Vec::with_capacity(k_len);
@@ -113,12 +113,7 @@ fn land_pairs_into_grouped_top_k(
         top.offer(total_deg, rep_node);
     }
     drop(group_charge);
-    for (deg, node) in top.into_sorted_entries() {
-        sink.record_node_count(node, u128::from(deg))?;
-    }
-    sink.bindings = total_bindings;
-    sink.mark_single_node_unique();
-    Ok(())
+    sink.finish_scored_top_k(top.into_sorted_entries(), total_bindings)
 }
 
 /// Unconstrained `OneHop` top-k shortcut: collects `(NodeId, deg)` in parallel
@@ -132,13 +127,17 @@ fn try_run_one_hop_degree_top_k_unconstrained(
     top_k: SingleOrderTopK,
     sink: &mut AggregateSink<'_>,
 ) -> Result<bool> {
-    if !sink
+    let Some(props): Option<Vec<NamedToken>> = sink
         .key_specs
         .iter()
-        .all(|k| matches!(k, KeySpec::NodeProp(_, _)))
-    {
+        .map(|k| match k {
+            KeySpec::NodeProp(_, prop) => Some(prop.clone()),
+            _ => None,
+        })
+        .collect()
+    else {
         return Ok(false);
-    }
+    };
     let stream = scan_stream(ctx, anchor_target, residual)?;
     if stream.is_empty() {
         return Ok(proven.is_still_valid(ctx.graph));
@@ -148,8 +147,8 @@ fn try_run_one_hop_degree_top_k_unconstrained(
         n_anchors,
         std::mem::size_of::<(NodeId, u64)>() as u64,
     );
-    let prop_buf_bytes = crate::workspace::value_buffer_bytes(BATCH_ROWS)
-        .saturating_mul(sink.key_specs.len() as u64);
+    let prop_buf_bytes =
+        crate::workspace::value_buffer_bytes(BATCH_ROWS).saturating_mul(props.len() as u64);
     let Some(_buf_charge) =
         WorkspaceCharge::try_retain_with(|| pairs_bytes.saturating_add(prop_buf_bytes))
     else {
@@ -225,7 +224,7 @@ fn try_run_one_hop_degree_top_k_unconstrained(
         return Ok(false);
     }
 
-    land_pairs_into_grouped_top_k(ctx, &all_pairs, total_bindings, top_k, sink)?;
+    land_pairs_into_grouped_top_k(ctx, &props, &all_pairs, total_bindings, top_k, sink)?;
     Ok(true)
 }
 
@@ -324,10 +323,6 @@ pub(super) fn try_run_one_hop_degree_top_k(
     if combined.declined || !proven.is_still_valid(ctx.graph) {
         return Ok(false);
     }
-    for (deg, node) in combined.top.into_sorted_entries() {
-        sink.record_node_count(node, u128::from(deg))?;
-    }
-    sink.bindings = combined.bindings;
-    sink.mark_single_node_unique();
+    sink.finish_scored_top_k(combined.top.into_sorted_entries(), combined.bindings)?;
     Ok(true)
 }

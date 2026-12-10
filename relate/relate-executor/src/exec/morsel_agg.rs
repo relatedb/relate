@@ -276,13 +276,27 @@ impl<'a> AggregateSink<'a> {
         self.bound_nodes = bound;
     }
 
-    pub(super) fn mark_single_node_unique(&mut self) {
+    /// Populate a `SingleNode` sink with the final top-k `(count, NodeId)`
+    /// winners from a bounded degree-scan shortcut, record the total matched
+    /// `bindings`, and mark the surviving representative nodes as already
+    /// grouped so `finish_single_node` emits them directly without post-merge.
+    pub(super) fn finish_scored_top_k(
+        &mut self,
+        entries: Vec<(u64, NodeId)>,
+        bindings: u64,
+    ) -> Result<()> {
+        debug_assert!(matches!(self.storage, SinkStorage::SingleNode { .. }));
+        for (deg, node) in entries {
+            self.record_node_count(node, u128::from(deg))?;
+        }
+        self.bindings = bindings;
         match &mut self.storage {
             SinkStorage::SingleNode {
                 needs_post_merge, ..
             } => *needs_post_merge = false,
-            _ => unreachable!("mark_single_node_unique only called on SingleNode sinks"),
+            _ => unreachable!("finish_scored_top_k only called on SingleNode sinks"),
         }
+        Ok(())
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {

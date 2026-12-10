@@ -224,9 +224,10 @@ pub(super) fn finish_single_node(
                         SeatShape::of::<AggAccum>(agg_specs_len),
                     )?;
                     entry.insert((key_vals, accs));
+                    cadence.tick(retained, group_charge)?;
                 }
             }
-            cadence.tick(retained, group_charge)
+            Ok(())
         })?;
         cadence.flush(retained, group_charge)?;
         push_finished_group_rows(output_items, ranks, merged.into_values(), rows)?;
