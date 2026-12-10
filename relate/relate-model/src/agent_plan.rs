@@ -65,8 +65,11 @@ pub fn plan_document(
     // It also counts the notifications that joined a node.
     let root_wire = plan_node_wire(tree);
     let statement_peak_working_set_bytes = root_wire.statement_peak_working_set_bytes;
-    let mut joined = 0;
-    let (root, profiled) = node_json(&root_wire, &totals, &warnings_by_operator, &mut joined);
+    let NodeProjection {
+        json: root,
+        profiled,
+        joined,
+    } = node_json(&root_wire, &totals, &warnings_by_operator);
     // Every operator-scoped notification belongs to a node of the walked
     // tree; a stamp that matches no node (or matches two) is a
     // wire-contract break that fails loudly, never a warning silently
@@ -103,36 +106,43 @@ fn operator_warnings(notifications: &[Notification]) -> crate::IndexMap<usize, V
     by_operator
 }
 
+/// What one walk of a node's subtree reports: the node's document, whether
+/// the subtree carries runtime metrics (the fact `profiled` is derived
+/// from) and how many notifications joined a node of the subtree.
+struct NodeProjection {
+    json: Value,
+    profiled: bool,
+    joined: usize,
+}
+
 /// One operator node's document: the display facts, the estimate, the
 /// runtime metrics when the tree is profiled, the typed warnings, and the
 /// children — each read from the validated typed view, never a raw match.
 /// One node's document plus whether its subtree carries runtime metrics
-/// (the fact `profiled` is derived from, reported by the same walk).
+/// (the fact `profiled` is derived from, reported by the same walk) and the
+/// count of notifications that joined a node of its subtree.
 fn node_json(
     node: &PlanNodeWire<'_>,
     totals: &crate::IndexMap<i64, i64>,
     warnings_by_operator: &crate::IndexMap<usize, Vec<&Notification>>,
-    joined: &mut usize,
-) -> (Value, bool) {
+) -> NodeProjection {
     // The children walk first: each child reports whether its subtree
     // carries runtime metrics (the fact `profiled` derives from), by the
     // same single walk.
     let mut profiled = node.metrics.is_some();
-    let children: Vec<Value> = node
-        .children
-        .iter()
-        .map(|child| {
-            let (child_json, child_profiled) =
-                node_json(&plan_node_wire(child), totals, warnings_by_operator, joined);
-            profiled |= child_profiled;
-            child_json
-        })
-        .collect();
+    let mut joined = 0;
+    let mut children = Vec::with_capacity(node.children.len());
+    for child in node.children {
+        let walked = node_json(&plan_node_wire(child), totals, warnings_by_operator);
+        profiled |= walked.profiled;
+        joined += walked.joined;
+        children.push(walked.json);
+    }
     // LABS-448: the arm's iteration count — the input clause's rows (the
     // child operator's `Rows`, the number the table shows one cell up),
     // named here for consumers that do not walk children. `None` when the
     // node has no input child (the statement's seed row).
-    let loops = node.input_rows().counted();
+    let loops = node.input_rows();
     let mut out = Map::new();
     out.insert("operator".to_string(), json!(node.operator_type));
     out.insert("details".to_string(), json!(node.details));
@@ -171,10 +181,7 @@ fn node_json(
     // `null` on every node of the statement's own pipeline (the same one
     // absence spelling as `fused_into`), so a consumer can tell a body
     // operator from the pipeline's data-flow child.
-    out.insert(
-        "body_of".to_string(),
-        node.body_of.map_or(Value::Null, |parent| json!(parent)),
-    );
+    out.insert("body_of".to_string(), json!(node.body_of));
     out.insert("children".to_string(), Value::Array(children));
     // The operator's warnings: the remedy-bearing notifications raised for
     // it (ADR-0363), looked up by the operator id the engine stamps — the
@@ -191,7 +198,7 @@ fn node_json(
         .get(&operator_id)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    *joined += warnings.len();
+    joined += warnings.len();
     out.insert(
         "warnings".to_string(),
         Value::Array(
@@ -201,7 +208,11 @@ fn node_json(
                 .collect(),
         ),
     );
-    (Value::Object(out), profiled)
+    NodeProjection {
+        json: Value::Object(out),
+        profiled,
+        joined,
+    }
 }
 
 /// The fused-child pair of a node's document: the parent operator's id and

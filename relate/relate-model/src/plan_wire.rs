@@ -717,49 +717,23 @@ pub fn profiled_facts(
     }
 }
 
-/// What a node's input is, as [`PlanNodeWire::input_rows`] reads it: a
-/// node with no input child is not a node whose input rows went uncounted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputRows {
-    /// The node has no input child: the statement's one seed row.
-    NoInput,
-    /// The input child ran but its rows were not counted (ADR-0866).
-    Unmeasured,
-    /// The input child's counted rows.
-    Counted(u64),
-}
-
-impl InputRows {
-    /// The counted rows, `None` for either absent case — what a column or
-    /// field that shows only a number reads.
-    pub fn counted(self) -> Option<u64> {
-        match self {
-            InputRows::Counted(rows) => Some(rows),
-            InputRows::NoInput | InputRows::Unmeasured => None,
-        }
-    }
-}
-
 impl<'a> PlanNodeWire<'a> {
     /// The node's input-row count (LABS-343's structural fact): the first
     /// child's produced rows — the bottom-up nesting puts each earlier
-    /// clause under the one it feeds. [`InputRows::NoInput`] when the node
-    /// has no input child (the statement's one seed row),
-    /// [`InputRows::Unmeasured`] when the input child's rows were not
-    /// counted (ADR-0866: absent means unmeasured). The one spelling, read
-    /// by the plan walk and the flag fold alike.
-    pub fn input_rows(&self) -> InputRows {
+    /// clause under the one it feeds. `None` for both absent cases: the
+    /// node has no input child (the statement's one seed row), or the
+    /// input child's rows were not counted (ADR-0866: absent means
+    /// unmeasured; an unexecuted `EXPLAIN` child included). The one
+    /// spelling, read by the plan walk and the flag fold alike.
+    pub fn input_rows(&self) -> Option<u64> {
         // The data-flow child is the first executed child
         // ([`Self::is_executed_child`]): a `CALL { … } IN TRANSACTIONS`
         // as the clause with no preceding clause carries only a body
         // child, whose rows are not this operator's input.
-        match self.executed_children().next() {
-            None => InputRows::NoInput,
-            Some(child) => child
-                .metrics
-                .and_then(|m| m.rows.map(metric_u64))
-                .map_or(InputRows::Unmeasured, InputRows::Counted),
-        }
+        self.executed_children()
+            .next()
+            .and_then(|child| child.metrics)
+            .and_then(|m| m.rows.map(metric_u64))
     }
 
     /// Whether this node is an executed child of its parent — the one

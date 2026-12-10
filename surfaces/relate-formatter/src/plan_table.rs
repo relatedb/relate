@@ -726,8 +726,10 @@ pub(crate) struct PlanRow {
     /// the four metric fields together; a half-present set fails loudly
     /// at the wire accessor, never here.
     pub(crate) metrics: Option<relate_model::wire::PlanProfiledFacts>,
-    /// The input clause's produced rows — this operator's input, `None`
-    /// when the node has no input child (the statement's seed row).
+    /// The input clause's produced rows — this operator's input. `None`
+    /// for both absent cases: no input child (the statement's seed row) and
+    /// an input child whose rows were not counted (ADR-0866, including an
+    /// unexecuted `EXPLAIN` child).
     pub(crate) input_rows: Option<u64>,
     /// Whether this node is the tree's root.
     pub(crate) is_root: bool,
@@ -758,7 +760,7 @@ impl PlanWalk {
         let node = relate_model::wire::plan_node_wire(plan);
         // The one input-rows derivation (LABS-449): the typed view's own
         // method, never a second walk-local spelling.
-        let input_rows = node.input_rows().counted();
+        let input_rows = node.input_rows();
         // The row is built as a local (LABS-449): the fold reads its
         // bundle before it is pushed, never a push-then-read-back.
         let row = PlanRow {
