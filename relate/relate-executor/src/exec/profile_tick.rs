@@ -167,7 +167,9 @@ impl ProfileTick<'_> {
 /// Record zero-work PROFILE entries for clauses `first..=last` that were
 /// folded or fused into the head clause's execution (the head clause itself
 /// carries the elapsed time, store reads, phase times, and ladder facts via
-/// its `ProfileTick`). Each swallowed clause reports `rows`, and only the
+/// its `ProfileTick`). Each swallowed clause reports `rows` — `None` when
+/// the engine did not count them, which PROFILE renders as an empty Rows
+/// (ADR-0866), never a fabricated zero — and only the
 /// terminal clause `last` carries `terminal_memory_bytes` so retained output
 /// memory is attributed once to the operator whose output enters the rest of
 /// the pipeline.

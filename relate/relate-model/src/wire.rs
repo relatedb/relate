@@ -768,7 +768,7 @@ pub use plan_metrics_wire::{
 };
 pub use plan_wire::{
     metric_i64, metric_u64, plan_node_wire, plan_subtree_totals, profiled_facts, time_ns_ms,
-    PlanNodeWire, CYPHER_VERSION, NEO4J_PLANNER_IMPL, PLAN_UNAVAILABLE,
+    InputRows, PlanNodeWire, CYPHER_VERSION, NEO4J_PLANNER_IMPL, PLAN_UNAVAILABLE,
 };
 
 // The typed plan-warning vocabulary (LABS-461: one warning type) — its

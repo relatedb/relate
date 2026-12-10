@@ -385,9 +385,10 @@ are stamped at the end of execution):
   preamble removed), and `root` is the operator tree — each node
   `{operator, details, identifiers, estimated_rows, estimate_provenance,
   actual, children, warnings}`. `actual` is `None` on an `EXPLAIN` tree and otherwise
-  `{rows (`None` when the engine did not count the operator's rows, ADR-0866), time_ms, total_time_ms, db_hits, memory_bytes, expression_built_bytes,
+  `{rows, time_ms, total_time_ms, db_hits, memory_bytes, expression_built_bytes,
   hops, neighbor_walks, node_reads, seek_ms, walk_ms, loops, batched,
-  zone_skips, start}` — plus `memo` only when a memo was probed on the
+  zone_skips, start}` — `rows` is `None` when the engine did not count the
+  operator's rows (ADR-0866) and `0` when it counted none — plus `memo` only when a memo was probed on the
   operator (ADR-0654; see below), and `in_tx` only when the operator is a
   `CALL { … } IN TRANSACTIONS` whose arm ran batches (REL8-2047:
   `{batches, committed, rolled_back, peak_input_rows_bytes,

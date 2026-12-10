@@ -132,7 +132,7 @@ fn node_json(
     // child operator's `Rows`, the number the table shows one cell up),
     // named here for consumers that do not walk children. `None` when the
     // node has no input child (the statement's seed row).
-    let loops = node.input_rows();
+    let loops = node.input_rows().counted();
     let mut out = Map::new();
     out.insert("operator".to_string(), json!(node.operator_type));
     out.insert("details".to_string(), json!(node.details));

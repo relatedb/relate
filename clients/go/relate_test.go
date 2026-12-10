@@ -488,34 +488,6 @@ func TestPlanDocument(t *testing.T) {
 	if scan.Actual.Start == nil || scan.Actual.Start.Reason == "" {
 		t.Fatalf("the walk names its start: %#v", scan.Actual.Start)
 	}
-	if scan.Actual.Rows == nil {
-		t.Fatal("a counted operator reports its rows")
-	}
-
-	// An existence probe stops at the first match and cannot count the rows
-	// it matched: the operator's Rows is nil, not the folded row (ADR-0866).
-	if _, err := conn.Query("CREATE (:Q)-[:R]->(:Q)"); err != nil {
-		t.Fatal(err)
-	}
-	probed, err := conn.Query("PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var uncounted func(n relate.PlanNode) bool
-	uncounted = func(n relate.PlanNode) bool {
-		if n.Actual != nil && n.Actual.Rows == nil {
-			return true
-		}
-		for _, child := range n.Children {
-			if uncounted(child) {
-				return true
-			}
-		}
-		return false
-	}
-	if !uncounted(probed.Plan.Root) {
-		t.Fatalf("an uncounted operator leaves Rows nil: %#v", probed.Plan.Root)
-	}
 
 	// The cartesian MATCH's warning carries its remedy, joined per operator.
 	warned, err := conn.Query("EXPLAIN MATCH (a:Person), (b:City) RETURN a, b")
@@ -541,6 +513,75 @@ func TestPlanDocument(t *testing.T) {
 	if plain.Plan != nil {
 		t.Fatalf("a plain run carries no plan: got %#v", plain.Plan)
 	}
+}
+
+// TestPlanActualRowsCounted pins the present case of an operator's Rows: a
+// scan the engine counted reports a pointer to its rows (ADR-0866).
+func TestPlanActualRowsCounted(t *testing.T) {
+	conn := openConn(t)
+	if _, err := conn.Query("CREATE (:Person), (:Person)"); err != nil {
+		t.Fatal(err)
+	}
+	profiled, err := conn.Query("PROFILE MATCH (p:Person) RETURN p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := findNode(profiled.Plan.Root, "NodeByLabelScan")
+	if scan == nil || scan.Actual == nil || scan.Actual.Rows == nil {
+		t.Fatalf("a counted operator reports its rows: %#v", profiled.Plan.Root)
+	}
+	if *scan.Actual.Rows != 2 {
+		t.Fatalf("the scan counted two nodes: got %d", *scan.Actual.Rows)
+	}
+}
+
+// TestPlanActualRowsZero pins the zero case: a scan that counted no rows
+// reports a present Rows of zero, never nil (ADR-0866: absent means the
+// engine did not count).
+func TestPlanActualRowsZero(t *testing.T) {
+	conn := openConn(t)
+	profiled, err := conn.Query("PROFILE MATCH (p:Nobody) RETURN p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := findNode(profiled.Plan.Root, "NodeByLabelScan")
+	if scan == nil || scan.Actual == nil || scan.Actual.Rows == nil {
+		t.Fatalf("a scan that counted zero rows still reports Rows: %#v", profiled.Plan.Root)
+	}
+	if *scan.Actual.Rows != 0 {
+		t.Fatalf("the scan counted no nodes: got %d", *scan.Actual.Rows)
+	}
+}
+
+// TestPlanActualRowsAbsentWhenUncounted pins the absent case: an existence
+// probe stops at the first match and cannot count the rows it matched, so
+// the operator's Rows is nil, not the folded row (ADR-0866).
+func TestPlanActualRowsAbsentWhenUncounted(t *testing.T) {
+	conn := openConn(t)
+	if _, err := conn.Query("CREATE (:Q)-[:R]->(:Q)"); err != nil {
+		t.Fatal(err)
+	}
+	probed, err := conn.Query("PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasUncountedOperator(probed.Plan.Root) {
+		t.Fatalf("an uncounted operator leaves Rows nil: %#v", probed.Plan.Root)
+	}
+}
+
+// hasUncountedOperator reports whether any profiled operator in the tree
+// carries metrics with no Rows.
+func hasUncountedOperator(node relate.PlanNode) bool {
+	if node.Actual != nil && node.Actual.Rows == nil {
+		return true
+	}
+	for _, child := range node.Children {
+		if hasUncountedOperator(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // findNode returns the first operator with the given name, pre-order.

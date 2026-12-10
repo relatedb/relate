@@ -39,18 +39,26 @@ pub const BODY_OF: &str = "BodyOf";
 /// parent's. The fused-child parser rejects these together with
 /// [`METRIC_BLOCK_KEYS`] at one site — never a hand-listed subset there.
 pub const FUSED_CHILD_NEVER: [&str; 3] = [HOPS, NEIGHBOR_WALKS, WALK_TIME_NS];
-/// The PROFILE metric block's five scalar keys (ADR-0344 phase 2) — one
-/// table for the accessor's scalar read, the fused-child parser's
-/// rejection set and the fixtures, so a sixth scalar metric extends one
-/// list instead of every hand-listed copy.
-pub const METRIC_BLOCK_KEYS: [&str; 5] =
-    [ROWS, TIME_NS, DB_HITS, MEMORY_BYTES, EXPRESSION_BUILT_BYTES];
 /// The block's keys every profiled operator carries: all of
 /// [`METRIC_BLOCK_KEYS`] but [`ROWS`], which is absent when the engine did
-/// not count the operator's rows (ADR-0866); `metric_block_keys_are_rows_and_the_required_keys`
-/// pins it to the table above.
+/// not count the operator's rows (ADR-0866). The one list the block is
+/// derived from.
 pub const METRIC_BLOCK_REQUIRED: [&str; 4] =
     [TIME_NS, DB_HITS, MEMORY_BYTES, EXPRESSION_BUILT_BYTES];
+/// The PROFILE metric block's five scalar keys (ADR-0344 phase 2): [`ROWS`]
+/// then [`METRIC_BLOCK_REQUIRED`], derived from it — one table for the
+/// accessor's scalar read, the fused-child parser's rejection set and the
+/// fixtures, so a sixth scalar metric extends one list instead of every
+/// hand-listed copy.
+pub const METRIC_BLOCK_KEYS: [&str; 5] = {
+    let mut keys = [ROWS; 5];
+    let mut at = 0;
+    while at < METRIC_BLOCK_REQUIRED.len() {
+        keys[at + 1] = METRIC_BLOCK_REQUIRED[at];
+        at += 1;
+    }
+    keys
+};
 /// PROFILE metrics (ADR-0344 phase 2).
 pub const ROWS: &str = "Rows";
 pub const TIME_NS: &str = "TimeNs";
@@ -345,10 +353,10 @@ pub const MEMORY: &str = "Memory";
 mod tests {
     use super::*;
 
-    /// The required keys are the block's keys but `Rows` (ADR-0866): a key
-    /// added to one table and not the other fails here.
+    /// The block is `Rows` then the required keys, derived from one list
+    /// (ADR-0866: `Rows` alone may be absent on a profiled operator).
     #[test]
-    fn metric_block_keys_are_rows_and_the_required_keys() {
+    fn metric_block_keys_are_rows_then_the_required_keys() {
         let mut expected = vec![ROWS];
         expected.extend(METRIC_BLOCK_REQUIRED);
         assert_eq!(METRIC_BLOCK_KEYS.to_vec(), expected);

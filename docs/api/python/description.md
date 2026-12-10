@@ -34,7 +34,9 @@ graph/spatial/list/map/duration names and `ANY` report `None`). And it
 carries `notifications` (ADR-0363): the plan-time query-notification list,
 empty on a plain run and populated by `EXPLAIN`/`PROFILE`, in the
 engine-native shape (`code`, `gql_status`, `severity`, `category`, `title`,
-`description`, `remedy`, plus `operator_id` on operator-scoped kinds).
+`description`, `remedy`, plus `operator_id` on operator-scoped kinds). On a
+`PROFILE` plan, an operator's `actual["rows"]` is `None` when the engine did
+not count its rows (ADR-0866) and `0` when it counted none.
 
 Result rows are `relate.Record`s — `dict`s with driver-style conveniences
 (attribute access, `.data()`, `.keys()` in column order) — and cursors carry

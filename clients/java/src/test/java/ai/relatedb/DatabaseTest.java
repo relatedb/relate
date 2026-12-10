@@ -1,10 +1,11 @@
 package ai.relatedb;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import static ai.relatedb.PlanTreeAssertions.hasUncountedOperator;
+import static ai.relatedb.PlanTreeAssertions.planWarnings;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class DatabaseTest {
@@ -272,13 +273,6 @@ public class DatabaseTest {
                 "an existence probe cannot count the rows it matched: Rows is null (ADR-0866)");
     }
 
-    private static boolean hasUncountedOperator(PlanNode node) {
-        if (node.actual != null && node.actual.rows == null) {
-            return true;
-        }
-        return node.children.stream().anyMatch(DatabaseTest::hasUncountedOperator);
-    }
-
     @Test
     void planActualDecodesEveryWireKey() throws Exception {
         PlanActual a = Json.PLAN.readValue("{\"rows\":1,\"time_ms\":1.5,\"total_time_ms\":2.5,"
@@ -376,13 +370,5 @@ public class DatabaseTest {
             }
         }
         throw new AssertionError("no RelateException in the cause chain", t);
-    }
-
-    private static List<Notification> planWarnings(PlanNode node) {
-        List<Notification> out = new ArrayList<>(node.warnings);
-        for (PlanNode child : node.children) {
-            out.addAll(planWarnings(child));
-        }
-        return out;
     }
 }

@@ -123,7 +123,7 @@ fn profile_counts_the_rows_the_stream_took() {
     );
     let held_head = record_for(&held, 0);
     assert!(
-        held_head.rows > Some(0) && held_head.memory_bytes > 0,
+        held_head.rows.is_some_and(|rows| rows > 0) && held_head.memory_bytes > 0,
         "the capped control holds its rows"
     );
     let folded_head = record_for(&folded, 0);

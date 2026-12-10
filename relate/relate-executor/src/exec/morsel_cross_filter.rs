@@ -788,9 +788,14 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
 
-        // Row-returning variant proves direct `Chain { hops: 1 }` engagement too
-        // (`LIMIT` triggers `capped_fits_chain` even on a tiny test graph).
+    /// Row-returning variant proves direct `Chain { hops: 1 }` engagement too
+    /// (`LIMIT` triggers `capped_fits_chain` even on a tiny test graph).
+    #[test]
+    fn hop_exists_with_limit_engages_the_one_hop_chain() {
+        let g = build_pokec_q40_graph();
+        let g_walk = walk_only(build_pokec_q40_graph());
         let q_rows = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
                       WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = 25 AND g.gender = 0 } \
                       RETURN f.ID LIMIT 50";
@@ -806,8 +811,14 @@ mod tests {
             "expected Chain {{ hops: 1 }} on `{q_rows}`, got {:?}",
             prof_rows.iter().map(|r| r.kernel).collect::<Vec<_>>()
         );
+    }
 
-        // Parameterized predicate variant
+    /// A `$param` predicate inside the `EXISTS` prices and answers like the
+    /// literal one.
+    #[test]
+    fn hop_exists_parameterized_predicate_matches_walker() {
+        let g = build_pokec_q40_graph();
+        let g_walk = walk_only(build_pokec_q40_graph());
         let q_param = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
                        WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = $age AND g.gender = $gender } \
                        RETURN count(f) AS friends";
@@ -820,8 +831,15 @@ mod tests {
         let got_p = try_exec_cypher_params(&g, q_param, &params).unwrap();
         let walk_p = try_exec_cypher_params(&g_walk, q_param, &params).unwrap();
         assert!(same_rows(&got_p, &walk_p));
+    }
 
-        // Correlated predicate referencing outer variable `u` must decline cleanly and match walker.
+    /// A correlated predicate and a pre-bound target variable decline
+    /// cleanly and match the walker.
+    #[test]
+    fn hop_exists_declines_cleanly_for_correlated_and_prebound_targets() {
+        let g = build_pokec_q40_graph();
+        let g_walk = walk_only(build_pokec_q40_graph());
+        // Correlated predicate referencing outer variable `u`.
         let q_corr = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
                       WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age < u.age } \
                       RETURN count(f) AS friends";
@@ -830,7 +848,7 @@ mod tests {
             &exec_cypher(&g_walk, q_corr)
         ));
 
-        // Pre-bound target variable from a prior MATCH clause must decline cleanly and match walker.
+        // Pre-bound target variable from a prior MATCH clause.
         let q_prior = "MATCH (g:User {age: 25}) \
                        MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
                        WHERE EXISTS { MATCH (f)-[:KNOWS]->(g) } \

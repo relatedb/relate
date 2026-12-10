@@ -737,7 +737,7 @@ impl PlanWalk {
         let node = relate_model::wire::plan_node_wire(plan);
         // The one input-rows derivation (LABS-449): the typed view's own
         // method, never a second walk-local spelling.
-        let input_rows = node.input_rows();
+        let input_rows = node.input_rows().counted();
         // The row is built as a local (LABS-449): the fold reads its
         // bundle before it is pushed, never a push-then-read-back.
         let row = PlanRow {
