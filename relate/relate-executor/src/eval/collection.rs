@@ -57,7 +57,7 @@ pub(crate) fn collection_flatten(graph: &ExecGraph<'_>, vals: &[Value]) -> Resul
     let depth = depth.max(0);
     let mut count = 0usize;
     walk(items, depth, 0, &mut |_| count += 1)?;
-    graph.charge_value_buffer(count)?;
+    graph.charge_exact_value_buffer(count)?;
     let mut out = Vec::with_capacity(count);
     walk(items, depth, 0, &mut |item| out.push(item.clone()))?;
     Value::checked_list(out)

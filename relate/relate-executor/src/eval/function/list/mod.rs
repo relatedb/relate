@@ -315,7 +315,7 @@ pub(super) fn bi_range(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Res
     // billion-element `range` is refused before a slot is reserved.
     let xs = if plan.size > 0 {
         let len = plan.len()?;
-        graph.charge_value_buffer(len)?;
+        graph.charge_exact_value_buffer(len)?;
         let mut xs = Vec::with_capacity(len);
         for value in plan.values() {
             graph.cancel_tick()?;

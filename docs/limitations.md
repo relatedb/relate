@@ -229,8 +229,8 @@ by surface: Python raises `DataError` for the expression cap,
 `ProgrammingError` for the traversal cap and `OperationalError` for the
 nested-evaluation budget (Bolt and HTTP report the traversal cap as a syntax
 error, 42N06). The expression cap is checked per value: a `range(1, N)` list
-is refused above about 4.2 million elements (2²² = 4 194 304 elements are
-accepted, one more is refused at the default), while `UNWIND range(1, 9000000)`
+is refused above about 5.6 million elements (5 592 404 elements are
+accepted, one more is refused at the default: a list slot is 48 bytes), while `UNWIND range(1, 9000000)`
 streams and is not. Raising the cap does not make the value cheaper: it is
 still held in memory.
 

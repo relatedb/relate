@@ -320,7 +320,7 @@ cross-surface table, the defaults and what each limit counts.
 import os
 os.environ["RELATE_EXPRESSION_MEMORY_LIMIT"] = "1gb"   # before connect()
 conn = relate.connect(":memory:")
-conn.execute("RETURN size(range(1, 5000000)) AS n")    # refused at the 256 MiB default
+conn.execute("RETURN size(range(1, 6000000)) AS n")    # refused at the 256 MiB default
 ```
 
 

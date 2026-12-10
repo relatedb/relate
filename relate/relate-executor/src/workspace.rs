@@ -46,11 +46,19 @@ pub(crate) fn buffer_bytes(len: usize, stride: u64) -> u64 {
 /// than wrapping the byte figure to a small value and letting
 /// `Vec::with_capacity` abort the process.
 pub(crate) fn buffer_bytes_saturating(len: usize, stride: u64) -> u64 {
-    if len == 0 {
+    slots_bytes_saturating(crate::memory::reserved_len_saturating(len), stride)
+}
+
+/// Header plus `slots` slots of `stride` bytes, saturating; no slots, no
+/// buffer. The one spelling of the header-plus-product arithmetic: the
+/// reserved-capacity figure ([`buffer_bytes_saturating`]) and the exact
+/// figure ([`exact_value_buffer_bytes`]) differ only in the slot count
+/// they pass.
+fn slots_bytes_saturating(slots: u64, stride: u64) -> u64 {
+    if slots == 0 {
         return 0;
     }
-    let reserved = crate::memory::reserved_len_saturating(len);
-    VEC_HEADER.saturating_add(reserved.saturating_mul(stride))
+    VEC_HEADER.saturating_add(slots.saturating_mul(stride))
 }
 
 /// The slot-buffer figure of one `Vec<Value>`: the one spelling beside
@@ -58,6 +66,17 @@ pub(crate) fn buffer_bytes_saturating(len: usize, stride: u64) -> u64 {
 /// compose several buffer figures into one combined charge.
 pub(crate) fn value_buffer_bytes(len: usize) -> u64 {
     buffer_bytes_saturating(len, size_of::<Value>() as u64)
+}
+
+/// The slot-buffer figure of a `Vec<Value>` allocated with exactly
+/// `len` slots (`Vec::with_capacity(len)`, never grown): header plus
+/// `len` slots, with no [`reserved_len`] rounding. [`value_buffer_bytes`]
+/// models a buffer that grows by `push`; billing a never-grown buffer at
+/// its next power of two overstates it by up to 2x and refuses a list
+/// that fits the cap (ADR-0463: `range` charges its exact buffer).
+/// Saturating, like [`buffer_bytes_saturating`].
+pub(crate) fn exact_value_buffer_bytes(len: usize) -> u64 {
+    slots_bytes_saturating(len as u64, size_of::<Value>() as u64)
 }
 
 /// One materialized row's landing figure: the payload heap the row solely

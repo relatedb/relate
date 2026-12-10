@@ -573,6 +573,58 @@ fn adr0463_extreme_range_length_is_a_typed_refusal_not_an_overflow() {
     }
 }
 
+/// The exact-buffer contract shared by the exact-capacity sites: with the
+/// cap set to the exact buffer of `FITS` slots (below its rounded figure),
+/// `fits` — a statement whose largest built value is `FITS` slots — passes,
+/// and `over` — the same statement one slot larger — is the typed refusal
+/// charging exactly `FITS + 1` slots.
+fn assert_exact_buffer_charge(fits: &str, over: &str) {
+    const FITS: usize = 5000;
+    let mut g = Graph::default();
+    let cap = crate::workspace::exact_value_buffer_bytes(FITS);
+    // The rounded figure would exceed the cap: this is the case the fix
+    // admits.
+    assert!(crate::workspace::value_buffer_bytes(FITS) > cap);
+    g.configure_expression_memory_limit(Some(cap));
+    let fits = try_exec_cypher(&g, fits).expect("exact fit passes");
+    assert_eq!(fits.rows.len(), 1);
+    let error = try_exec_cypher(&g, over)
+        .err()
+        .expect("one element past the exact fit is refused");
+    assert!(
+        matches!(
+            error,
+            Error::Capacity { used, limit, kind: relate_core::CapacityKind::Expression }
+                if used == crate::workspace::exact_value_buffer_bytes(FITS + 1) && limit == cap
+        ),
+        "{error}"
+    );
+}
+
+/// REL8-2696: `range` allocates exactly its element count, so it is billed
+/// exactly — a list whose exact buffer fits the cap passes even when its
+/// length's next power of two would not, and the first element past the
+/// exact fit is the refusal.
+#[test]
+fn adr0463_range_is_charged_its_exact_buffer_not_the_next_power_of_two() {
+    assert_exact_buffer_charge(
+        "RETURN size(range(1, 5000)) AS v",
+        "RETURN size(range(1, 5001)) AS v",
+    );
+}
+
+/// REL8-2696: `coll.flatten` counts its output, then allocates exactly that
+/// count, so it is billed exactly like `range`. The inputs are bound by
+/// `WITH` (a nested list literal is charged as one built value of its own),
+/// so the flattened output is the largest buffer the statement builds.
+#[test]
+fn adr0463_coll_flatten_is_charged_its_exact_buffer_not_the_next_power_of_two() {
+    assert_exact_buffer_charge(
+        "WITH range(1, 2500) AS a, range(1, 2500) AS b RETURN size(coll.flatten([a, b])) AS v",
+        "WITH range(1, 2500) AS a, range(1, 2501) AS b RETURN size(coll.flatten([a, b])) AS v",
+    );
+}
+
 #[test]
 fn adr0463_range_is_refused_before_an_over_budget_allocation() {
     let g = Graph::default();
@@ -581,8 +633,7 @@ fn adr0463_range_is_refused_before_an_over_budget_allocation() {
     let error = try_exec_cypher(&g, "RETURN range(1, 1000000000) AS v")
         .err()
         .expect("an over-budget range must be refused");
-    let attempted =
-        crate::workspace::buffer_bytes(1_000_000_000, std::mem::size_of::<Value>() as u64);
+    let attempted = crate::workspace::exact_value_buffer_bytes(1_000_000_000);
     assert!(
         matches!(
             error,

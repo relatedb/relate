@@ -9,7 +9,7 @@ import os
 
 import relate
 
-ELEMENTS = 1 << 22  # the most one range() builds under the 256 MiB default
+ELEMENTS = 5_592_404  # the most one range() builds under the 256 MiB default
 QUERY = f"RETURN size(range(1, {ELEMENTS + 1})) AS n"
 
 

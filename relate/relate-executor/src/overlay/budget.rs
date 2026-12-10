@@ -305,6 +305,15 @@ impl<'a> ExecGraph<'a> {
         self.charge_expression(crate::workspace::value_buffer_bytes(len))
     }
 
+    /// Charge one `Vec<Value>` allocated with exactly `len` slots and
+    /// never grown ([`crate::workspace::exact_value_buffer_bytes`]): the
+    /// twin of [`Self::charge_value_buffer`] for `Vec::with_capacity(len)`
+    /// callers, so the charge equals the allocation.
+    #[inline]
+    pub(crate) fn charge_exact_value_buffer(&self, len: usize) -> Result<()> {
+        self.charge_expression(crate::workspace::exact_value_buffer_bytes(len))
+    }
+
     /// Start a retaining container of `slots` value slots: charge the slot
     /// buffer (derived once) and hold its running retained total.
     pub(crate) fn retain_slots(&self, slots: usize) -> Result<RetainedTotal> {

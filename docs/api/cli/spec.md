@@ -2184,8 +2184,10 @@ usage (ADR-0463): the total size of the values the operator's clause built
 dropped as the statement runs, so peak live memory is lower — and it is
 never an enforcement total. The enforcement itself is per allocation: one
 built value over the `--expression-memory-limit` cap (default 256 MiB) is
-refused. It is reported separately from `Memory (Bytes)` so a reader can
-tell a row-materializing operator from one that built values.
+refused; a list slot is 48 bytes, so `range` and `coll.flatten` (which
+allocate exactly their element count) fit up to about 5.59 million elements
+under the default cap. It is reported separately from `Memory (Bytes)` so a
+reader can tell a row-materializing operator from one that built values.
 `Memo` (ADR-0654) reports the expression memos (ADR-0640) the operator's
 stage ran, as `hits/probes` — `90/100` is ninety answers served from a memo
 table out of a hundred lookups — suffixed `*` when any of the operator's
