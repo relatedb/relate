@@ -452,8 +452,11 @@ Process, not code shape:
   **Every deferral ticket has a hotspot umbrella as its Linear parent**
   (`parentId`), never a stand-alone filing. The **umbrella** ticket
   (Agent Backlog, `relate` project, one Area and the `code-health` Theme
-  label, a `Files:` section and the merged fix brief) covers one area
-  (crate or hotspot). Filing a deferral: find the open umbrella whose
+  label, a `Files:` section and the merged fix brief) covers one crate
+  or sub-crate area, never a span of crates; a structural change that
+  crosses crates is owned by the umbrella of the crate that homes the
+  new thing, and the consuming crates' umbrellas carry a note and a
+  later slice, not a copy of the plan. Filing a deferral: find the open umbrella whose
   `Files:` cover the finding's files and file the ticket as its
   sub-issue; none open → create the umbrella first, then the sub-issue.
   Sub-issues wait for the umbrella's planning pass (next rule), which
