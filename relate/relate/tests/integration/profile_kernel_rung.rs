@@ -169,3 +169,61 @@ fn a_search_match_reports_the_walker() {
         Some(relate::Value::String("walker".into())),
     );
 }
+
+/// REL8-1441: the single-`MATCH` fan spelling of all-pairs shortest-path
+/// (`MATCH path = shortestPath((p:Prompt)-[*1..k]-(n)) WHERE n <> p`) runs on
+/// `KernelRung::ShortestRoute` with one source read per `:Prompt` node (not
+/// `|Prompt| * |V|` pair reads) and agrees with the two-`MATCH` pair spelling.
+#[test]
+fn profile_fan_shortest_path_uses_shortest_route_per_source() {
+    let mut conn = connection();
+    conn.query(
+        "CREATE (p1:Prompt {id: 1}), (p2:Prompt {id: 2}), \
+                (a:Node {id: 3}), (b:Node {id: 4}), (c:Node {id: 5}) \
+         CREATE (p1)-[:R]->(a)-[:R]->(b)-[:R]->(c), (p2)-[:R]->(b)",
+    )
+    .unwrap();
+
+    let fan_rows = conn
+        .query(
+            "MATCH path = shortestPath((p:Prompt)-[*1..3]-(n)) \
+             WHERE n <> p \
+             RETURN p.id AS src, n.id AS dst, length(path) AS hops \
+             ORDER BY src, dst",
+        )
+        .unwrap();
+    let pair_rows = conn
+        .query(
+            "MATCH (p:Prompt), (n) \
+             WHERE n <> p \
+             MATCH path = shortestPath((p)-[*1..3]-(n)) \
+             RETURN p.id AS src, n.id AS dst, length(path) AS hops \
+             ORDER BY src, dst",
+        )
+        .unwrap();
+    assert_eq!(fan_rows.rows, pair_rows.rows);
+    assert_eq!(fan_rows.rows.len(), 8);
+
+    let profiled = conn
+        .query(
+            "PROFILE MATCH path = shortestPath((p:Prompt)-[*1..3]-(n)) \
+             WHERE n <> p \
+             RETURN path",
+        )
+        .unwrap();
+    let node = served(plan(&profiled)).expect("fan shortestPath records its serving rung");
+    assert_eq!(
+        rung(node),
+        Some(relate::KernelRung::ShortestRoute),
+        "fan spelling must stay on ShortestRoute"
+    );
+    assert_eq!(
+        wire_arg(node, "KernelRung"),
+        Some(relate::Value::String("shortest-route".into())),
+    );
+    let reads = node.metrics.as_ref().expect("operator metrics").reads;
+    assert_eq!(
+        reads.node_reads, 2,
+        "fan route reads only the 2 :Prompt sources, not |Prompt| * |V| pairs"
+    );
+}

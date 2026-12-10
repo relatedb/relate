@@ -59,3 +59,65 @@ fn an_origin_satisfying_the_end_predicate_keeps_the_rejection() {
         "the satisfying-origin pair still rejects, got {err}"
     );
 }
+
+/// REL8-2750: under ISO GQL / Cypher 25 semantics, a clause-level `WHERE`
+/// outside `SHORTEST 1` filters *after* selection (returning empty when the
+/// shortest path fails the predicate), while a `WHERE` inside the parenthesized
+/// path pattern pre-filters candidate paths and agrees with `min(length(p))`.
+#[test]
+fn shortest_1_outer_where_is_post_selection_and_inner_where_matches_min_length() {
+    let mut c = connection();
+    common::rows::run(
+        &mut c,
+        "CREATE (n0:N {id:0})-[:NEXT {w:1}]->(n1:N {id:1})-[:NEXT {w:1}]->\
+                (n2:N {id:2})-[:NEXT {w:1}]->(n3:N {id:3})-[:NEXT {w:1}]->\
+                (n4:N {id:4})-[:NEXT {w:1}]->(n5:N {id:5})-[:NEXT {w:1}]->(n0)",
+    );
+
+    // Post-selection: shortest path from 0 to 4 has length 4, so outer WHERE
+    // `length(p) > 6` rejects it and returns no rows.
+    let post = c
+        .query(
+            "MATCH REPEATABLE ELEMENTS p = SHORTEST 1 (s:N {id:0})-[:NEXT]->{1,100}(e:N {id:4}) \
+             WHERE length(p) > 6 RETURN length(p) AS len",
+        )
+        .expect("outer WHERE SHORTEST 1");
+    assert!(
+        post.rows.is_empty(),
+        "post-selection WHERE rejects the length-4 shortest path, got {:?}",
+        post.rows
+    );
+
+    // Pre-selection: inner WHERE inside parenthesized path pattern filters
+    // candidate paths before SHORTEST 1 picks the shortest, matching min(length(p)).
+    let pre_len = scalar(
+        &mut c,
+        "MATCH REPEATABLE ELEMENTS p = SHORTEST 1 \
+           ((s:N {id:0})-[r:NEXT]->{1,100}(e:N {id:4}) WHERE size(r) > 6) \
+         RETURN length(p)",
+    );
+    let min_len = scalar(
+        &mut c,
+        "MATCH REPEATABLE ELEMENTS p = (s:N {id:0})-[:NEXT]->{1,100}(e:N {id:4}) \
+         WHERE length(p) > 6 RETURN min(length(p))",
+    );
+    assert_eq!(pre_len, Value::Int(10));
+    assert_eq!(pre_len, min_len);
+
+    // Same parity for a property-accumulating `reduce(...)` pre-filter (length 16).
+    let pre_reduce = scalar(
+        &mut c,
+        "MATCH REPEATABLE ELEMENTS p = SHORTEST 1 \
+           ((s:N {id:0})-[r:NEXT]->{1,100}(e:N {id:4}) \
+            WHERE reduce(acc = 0, rel IN r | acc + rel.w) >= 16) \
+         RETURN length(p)",
+    );
+    let min_reduce = scalar(
+        &mut c,
+        "MATCH REPEATABLE ELEMENTS p = (s:N {id:0})-[r:NEXT]->{1,100}(e:N {id:4}) \
+         WHERE reduce(acc = 0, rel IN r | acc + rel.w) >= 16 \
+         RETURN min(length(p))",
+    );
+    assert_eq!(pre_reduce, Value::Int(16));
+    assert_eq!(pre_reduce, min_reduce);
+}
