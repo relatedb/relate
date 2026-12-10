@@ -24,7 +24,7 @@ use crate::Result;
 use super::arith::{civil_epoch_days, civil_from_days, days_in_month, Ymd};
 use super::construct::date_from_week;
 use super::field::first_month_of_quarter;
-use super::field_rules::check_day_of_week_value;
+use super::field_rules::check_day_of_week_text;
 use super::parse::{
     admissible_year, chrono_year_max, chrono_year_min, parse_dashed_calendar, FieldGrammar,
     YearRule,
@@ -297,10 +297,10 @@ fn strict_year_i32(field: &str) -> Option<i32> {
 /// the day, as the reference engine reads it: an invalid week declines
 /// to the kind's unparseable text whatever the day, and a day digit
 /// outside 1..=7 on a valid week is the reference engine's
-/// invalid-argument rejection ([`check_day_of_week_value`], the map
-/// constructors' range check) — never a weekday `weekday_from_i`'s
-/// total map would wrap (`2026W010` is no Sunday) and never
-/// unparseable text.
+/// `DayOfWeek` range rejection ([`check_day_of_week_text`], the map
+/// constructors' range check on the text family's class) — never
+/// a weekday `weekday_from_i`'s total map would wrap (`2026W010` is no
+/// Sunday) and never unparseable text.
 fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Result<Option<NaiveDate>> {
     if !(1..=2).contains(&week_part.len()) || !week_part.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(None);
@@ -322,7 +322,7 @@ fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Result<
     let Some(date) = date_from_week(year, week, weekday_from_i(day)).ok() else {
         return Ok(None);
     };
-    check_day_of_week_value(day)?;
+    check_day_of_week_text(day)?;
     Ok(Some(date))
 }
 

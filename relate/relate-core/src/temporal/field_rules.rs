@@ -448,8 +448,8 @@ fn check_time_fields(m: &Fields, sources: &Sources<'_>) -> Result<()> {
 
 /// Neo4j's day-of-week range is 1..=7; the weekday selector otherwise maps
 /// modulo seven and would silently accept 0 and negatives. The one range
-/// check, shared by the map constructors and the week-date string reader
-/// ([`check_day_of_week_value`]).
+/// check, shared by the map constructors ([`check_day_of_week_value`])
+/// and the week-date string reader ([`check_day_of_week_text`]).
 fn check_day_of_week(m: &Fields) -> Result<()> {
     for key in DAY_OF_WEEK_KEYS {
         if let Some(Value::Int(day)) = m.get(key) {
@@ -460,14 +460,29 @@ fn check_day_of_week(m: &Fields) -> Result<()> {
 }
 
 /// The one day-of-week value check: 1..=7 or the reference engine's
-/// `Invalid value for DayOfWeek` argument rejection.
-pub(super) fn check_day_of_week_value(day: i64) -> Result<()> {
+/// `Invalid value for DayOfWeek` argument rejection, an `ArgumentError`
+/// for the map constructors.
+fn check_day_of_week_value(day: i64) -> Result<()> {
+    day_of_week_in_range(day).map_err(Error::argument_error)
+}
+
+/// The week-date string reader's day-of-week check: the same range and
+/// text as [`check_day_of_week_value`], on the temporal text family's
+/// parse-fault class ([`Error::ty`], as every unparseable temporal
+/// text in `rejection.rs`) — a literal's compile-time construction
+/// re-classes it to the reference engine's `SyntaxError`, a per-row
+/// value keeps the runtime class.
+pub(super) fn check_day_of_week_text(day: i64) -> Result<()> {
+    day_of_week_in_range(day).map_err(Error::ty)
+}
+
+fn day_of_week_in_range(day: i64) -> std::result::Result<(), String> {
     if (1..=7).contains(&day) {
         return Ok(());
     }
-    Err(Error::argument_error(format!(
+    Err(format!(
         "Invalid value for DayOfWeek (valid values 1 - 7): {day}"
-    )))
+    ))
 }
 
 /// Every key must be one the kind consumes. Non-`datetime` kinds do not

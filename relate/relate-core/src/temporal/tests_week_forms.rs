@@ -294,9 +294,10 @@ fn a_signed_compact_week_date_spelling_is_unparseable() {
 }
 
 /// The week-date forms' day of week is 1..=7: a day outside it on a valid
-/// week is the map constructors' `DayOfWeek` rejection (the reference
-/// engine's invalid argument) in every spelling and kind, where the
-/// weekday selector used to wrap it (`2026W010` read as Sunday).
+/// week is the map constructors' `DayOfWeek` rejection, on the text
+/// family's parse-fault class (a literal re-classes to `SyntaxError` at
+/// compile time), in every spelling and kind, where the weekday
+/// selector used to wrap it (`2026W010` read as Sunday).
 #[test]
 fn a_week_date_day_of_week_outside_one_to_seven_is_rejected() {
     for (kind, text, day) in [
@@ -317,7 +318,7 @@ fn a_week_date_day_of_week_outside_one_to_seven_is_rejected() {
         let err = parse_iso(kind, text).unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("semantic error: Invalid value for DayOfWeek (valid values 1 - 7): {day}"),
+            format!("type error: Invalid value for DayOfWeek (valid values 1 - 7): {day}"),
             "{kind}('{text}')"
         );
     }
