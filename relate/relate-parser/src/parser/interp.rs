@@ -147,34 +147,10 @@ fn push_interp_unicode_escape(
     chars: &[char],
     i: usize,
 ) -> Result<usize, String> {
-    if i + crate::lexer::UNICODE_ESCAPE_SPAN > chars.len() {
-        return Err("invalid unicode escape sequence".into());
-    }
-    let invalid = || {
-        Err(format!(
-            "invalid unicode escape sequence: \\u{}",
-            chars[i + 2..i + crate::lexer::UNICODE_ESCAPE_SPAN]
-                .iter()
-                .collect::<String>()
-        ))
-    };
-    let Some((cp, span)) = crate::lexer::unicode_escape_window(&chars[i..]) else {
-        return invalid();
-    };
-    if let Some(pair) = interp_surrogate_pair(cp, chars, i) {
-        text.push(pair.0);
-        return Ok(pair.1);
-    }
-    // A lone surrogate is U+FFFD, same as in a plain string literal.
-    text.push(crate::lexer::unicode_escape_scalar(cp));
-    Ok(span)
-}
-
-/// Decode a high-surrogate escape at `chars[i..]` (the `\`) together with an
-/// immediately following low-surrogate escape, returning the combined
-/// supplementary code point and the 12 chars the pair occupies.
-fn interp_surrogate_pair(cp: u32, chars: &[char], i: usize) -> Option<(char, usize)> {
-    let (lo, span) =
-        crate::lexer::unicode_escape_window(chars.get(i + crate::lexer::UNICODE_ESCAPE_SPAN..)?)?;
-    crate::lexer::unicode_surrogate_pair(cp, lo).map(|ch| (ch, 2 * span))
+    crate::lexer::decode_unicode_escape_chars(&chars[i..])
+        .map(|(ch, span)| {
+            text.push(ch);
+            span
+        })
+        .map_err(|error| error.detail())
 }

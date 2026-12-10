@@ -26,20 +26,6 @@ fn unicode_escape_hex4(window: [char; 4]) -> Option<u32> {
     Some(value)
 }
 
-/// The code point the `\uXXXX` window at the start of `chars` names —
-/// backslash, `u`, four ASCII hex digits — with the char span that
-/// window occupies, or `None` when the window is not well-formed. The
-/// `&[char]` twin of the byte window [`unicode_escape_value`] reads, so
-/// the interpolation pattern's escapes see the same one window — prefix,
-/// length, and span included — the lexer's do.
-pub(crate) fn unicode_escape_window(chars: &[char]) -> Option<(u32, usize)> {
-    let Some((&['\\', 'u', a, b, c, d], _)) = chars.split_first_chunk::<UNICODE_ESCAPE_SPAN>()
-    else {
-        return None;
-    };
-    unicode_escape_hex4([a, b, c, d]).map(|value| (value, UNICODE_ESCAPE_SPAN))
-}
-
 /// The supplementary code point a UTF-16 surrogate pair names — both
 /// range classifications and the combine formula in the one place the
 /// string-literal and interpolation paths share. `None` when either half
@@ -64,6 +50,108 @@ pub(crate) fn unicode_escape_scalar(cp: u32) -> char {
     char::from_u32(cp).expect("a non-surrogate four-hex-digit window is a scalar value")
 }
 
+/// A malformed `\uXXXX` window: too short, or non-hex digits (the
+/// window's text, built at the classification site — the byte path's
+/// byte-escaped read names the bytes a mid-character cut found; the
+/// char path's own chars).
+pub(crate) enum UnicodeWindowError {
+    /// The window ends before the escape completes.
+    Short,
+    /// The window's four digits are not hex; their text rides along, so
+    /// no caller re-slices.
+    Malformed(String),
+}
+
+impl UnicodeWindowError {
+    /// The one message both reject sites share, argument-free.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self::Short => SHORT_MESSAGE.to_string(),
+            Self::Malformed(digits) => malformed_message(digits),
+        }
+    }
+}
+
+/// The Short answer's one text.
+const SHORT_MESSAGE: &str = "invalid unicode escape sequence";
+
+/// The Malformed answer's one text, the window's digits named.
+fn malformed_message(digits: &str) -> String {
+    format!("{SHORT_MESSAGE}: \\u{digits}")
+}
+
+/// The interpolation path's entry: the char window read directly (no
+/// byte mapping), the shared pair/scalar finish.
+pub(crate) fn decode_unicode_escape_chars(
+    chars: &[char],
+) -> Result<(char, usize), UnicodeWindowError> {
+    let cp = unicode_escape_window(chars)?;
+    Ok(unicode_escape_finish(
+        cp,
+        unicode_escape_window(&chars[UNICODE_ESCAPE_SPAN..]).ok(),
+    ))
+}
+
+/// The pair/scalar finish both decoders share: an adjacent
+/// high-then-low pair combines (the second escape is consumed with the
+/// first), a lone surrogate is U+FFFD (the reference server's read). A
+/// malformed or absent second window is no pair — the first escape
+/// stands alone.
+fn unicode_escape_finish(cp: u32, next: Option<u32>) -> (char, usize) {
+    if let Some(ch) = next.and_then(|lo| unicode_surrogate_pair(cp, lo)) {
+        return (ch, 2 * UNICODE_ESCAPE_SPAN);
+    }
+    (unicode_escape_scalar(cp), UNICODE_ESCAPE_SPAN)
+}
+
+/// The code point the `\uXXXX` window at the start of `chars` names,
+/// classified where it is read: `Err(Short)` ends before the escape
+/// completes, `Err(Malformed)` holds non-hex digits (the window's own
+/// text). The interpolation path's reader.
+fn unicode_escape_window(chars: &[char]) -> Result<u32, UnicodeWindowError> {
+    // One classification both readers share: not-an-escape or short is
+    // Short (the decoders' callers see `\u` first; the pair lookahead
+    // discards its `Err`); Malformed is only ever non-hex digits.
+    let Some((&['\\', 'u', a, b, c, d], _)) = chars.split_first_chunk::<UNICODE_ESCAPE_SPAN>()
+    else {
+        return Err(UnicodeWindowError::Short);
+    };
+    unicode_escape_hex4([a, b, c, d]).ok_or_else(|| {
+        UnicodeWindowError::Malformed(chars[2..UNICODE_ESCAPE_SPAN].iter().collect())
+    })
+}
+
+/// Decode the `\uXXXX` escape at the window's start: the character to
+/// push — an adjacent high-then-low surrogate pair combined, a lone
+/// surrogate as U+FFFD (the reference server's read) — and the escape's
+/// full span (6, or 12 for a pair). The byte-window decoder; the
+/// interpolation path reads [`decode_unicode_escape_chars`], the char
+/// twin over the same finish.
+pub(crate) fn decode_unicode_escape(bytes: &[u8]) -> Result<(char, usize), UnicodeWindowError> {
+    let cp = unicode_escape_window_bytes(bytes)?;
+    Ok(unicode_escape_finish(
+        cp,
+        unicode_escape_window_bytes(&bytes[UNICODE_ESCAPE_SPAN..]).ok(),
+    ))
+}
+
+/// The window reader on bytes, the typed classification where it is
+/// known (REL8-3257): `Err(Short)` ends before the escape completes,
+/// `Err(Malformed)` holds non-hex digits (the byte-escaped read, so the
+/// report names the bytes a mid-character cut found).
+fn unicode_escape_window_bytes(bytes: &[u8]) -> Result<u32, UnicodeWindowError> {
+    // A prefix-less or short window reads Short: the decoders' callers
+    // reach the reader only having seen `\u` (the error text is theirs
+    // to render), and the pair lookahead's `Err` is discarded — a
+    // non-escape second window is no pair.
+    let Some((&[b'\\', b'u', a, b, c, d], _)) = bytes.split_first_chunk::<UNICODE_ESCAPE_SPAN>()
+    else {
+        return Err(UnicodeWindowError::Short);
+    };
+    unicode_escape_hex4([a, b, c, d].map(char::from))
+        .ok_or_else(|| UnicodeWindowError::Malformed(unicode_window_text(&[a, b, c, d])))
+}
+
 /// The one-character escapes the Cypher string grammar decodes — the
 /// plain-string lexer ([`Lexer::push_escape`]) and the interpolated-literal
 /// resolver (`parser::interp`) both read this table, so an escape letter is
@@ -83,34 +171,17 @@ pub(crate) fn decode_escape_char(c: char) -> Option<char> {
     })
 }
 
-/// The code point named by the `\uXXXX` window starting at `bytes`'
-/// cursor — backslash, `u`, four ASCII hex digits — or `None` when the
-/// window is not well-formed. The one window decoder for every form the
-/// escape takes in this crate: string literals (which combine surrogate
-/// pairs and report malformed windows), source-level escapes (ADR-0619,
-/// which reject a lone surrogate), and the interpolation pattern's
-/// `&[char]` segments (through [`unicode_escape_window`]). Classification
-/// stays the caller's; this only reads the window.
+/// The code point a complete `\uXXXX` byte window names, or `None` when
+/// it is not well-formed — the source-level escape path's view
+/// (ADR-0619, which rejects a lone surrogate) of the one window reader,
+/// the Short/Malformed classification dropped. String literals and the
+/// interpolation pattern read [`decode_unicode_escape`] /
+/// [`decode_unicode_escape_chars`] instead.
 pub(crate) fn unicode_escape_value(bytes: &[u8]) -> Option<u32> {
-    let Some((&[b'\\', b'u', a, b, c, d], _)) = bytes.split_first_chunk::<UNICODE_ESCAPE_SPAN>()
-    else {
-        return None;
-    };
-    unicode_escape_hex4([a, b, c, d].map(char::from))
+    unicode_escape_window_bytes(bytes).ok()
 }
 
 impl<'a> Lexer<'a> {
-    /// If `hi` is a high surrogate and the four hex digits at the cursor are
-    /// immediately followed by `\uXXXX` naming a low surrogate, return the
-    /// combined supplementary code point and the byte count of that second
-    /// escape. `None` leaves the lone surrogate to the caller, which reads
-    /// it as U+FFFD ([`unicode_escape_scalar`]). Ported to the UTF-16 escape
-    /// form Neo4j's Java strings use.
-    fn surrogate_pair_codepoint(&self, hi: u32) -> Option<(char, usize)> {
-        let lo = unicode_escape_value(self.input.get(self.pos + 4..)?)?;
-        unicode_surrogate_pair(hi, lo).map(|ch| (ch, UNICODE_ESCAPE_SPAN))
-    }
-
     /// Read a quoted string literal. The token literal is the *decoded*
     /// text: the input slice between the quotes while the body has no `\`
     /// (the common case, borrowed per ADR-0505), switching to an owned
@@ -199,46 +270,21 @@ impl<'a> Lexer<'a> {
     /// (ADR-0865). `self.pos` sits on the first hex digit: the window decoder
     /// reads the escape from its backslash, two bytes back.
     fn push_unicode_escape(&mut self, s: &mut String, line: usize, col: usize) -> Result<(), ()> {
-        if self.pos + 4 > self.input.len() {
-            self.emit_error_detail(
-                "invalid unicode escape sequence",
-                line,
-                col,
-                "InvalidUnicodeLiteral",
-            );
-            return Err(());
-        }
-        let hex = &self.input[self.pos..self.pos + 4];
-        let reject = |lexer: &mut Self| {
-            lexer.emit_error_detail(
-                format!(
-                    "invalid unicode escape sequence: \\u{}",
-                    unicode_window_text(hex)
-                ),
-                line,
-                col,
-                "InvalidUnicodeLiteral",
-            );
-        };
-        let cp = match unicode_escape_value(&self.input[self.pos - 2..]) {
-            Some(cp) => cp,
-            None => {
-                reject(self);
-                return Err(());
+        // The pair's span is counted from the backslash, so the advance
+        // is the span less the two bytes already consumed (`\u`).
+        let window = &self.input[self.pos - 2..];
+        match decode_unicode_escape(window) {
+            Ok((ch, span)) => {
+                s.push(ch);
+                self.advance_by(span - 2);
+                Ok(())
             }
-        };
-        // The surrogate pair (if any) is decided first: its second escape
-        // is consumed with the first, in one advance.
-        if let Some((ch, pair_span)) = self.surrogate_pair_codepoint(cp) {
-            s.push(ch);
-            self.advance_by(4 + pair_span);
-            return Ok(());
+            // One reject site; the error carries its own digit text.
+            Err(error) => {
+                self.emit_error_detail(error.detail(), line, col, "InvalidUnicodeLiteral");
+                Err(())
+            }
         }
-        // A lone surrogate (U+D800..=U+DFFF) is U+FFFD, as the reference
-        // server reads it; the four-digit window cannot name more.
-        s.push(unicode_escape_scalar(cp));
-        self.advance_by(4);
-        Ok(())
     }
 
     /// Read a backtick-quoted name and return its decoded literal — the

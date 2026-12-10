@@ -13,10 +13,7 @@ mod string;
 // `\uXXXX` window reader (ADR-0619's consolidation) and the string
 // grammar's one-character escape table, so those names — not the whole
 // `string` module — cross the sibling module boundary.
-pub(crate) use string::{
-    decode_escape_char, unicode_escape_scalar, unicode_escape_window, unicode_surrogate_pair,
-    UNICODE_ESCAPE_SPAN,
-};
+pub(crate) use string::{decode_escape_char, decode_unicode_escape_chars};
 
 /// Parse-affecting preview options: the ADR-0371 preview gates that widen
 /// what the parser accepts (the lexer's token stream and the parser's own
