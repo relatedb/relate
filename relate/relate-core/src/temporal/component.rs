@@ -15,7 +15,7 @@ use crate::{Error, Result, Value};
 use super::arith::Ymd;
 use super::civil_epoch_days;
 use super::field::{quarter_of_month, quarter_start_month};
-use super::zone::{add_offset, zone_kind, ZoneSpec};
+use super::zone::{add_offset, zone_region};
 use super::{
     format_zone_offset, lookup, split_seconds, Temporal, DAYS_PER_WEEK, MINUTES_PER_HOUR,
     MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_MICRO, NANOS_PER_MILLI, SECONDS_PER_HOUR,
@@ -314,12 +314,7 @@ fn timezone_part(t: &Temporal) -> Option<String> {
     // `GMT`/`UTC` prefixed spelling keeps its own text (Neo4j-verified:
     // `timezone: 'GMT'` answers `GMT` while `.offset` answers `Z`); a
     // value with no named zone renders its offset.
-    Some(match named_zone.map(zone_kind) {
-        Some(ZoneSpec::Iana(name)) | Some(ZoneSpec::Prefixed(name)) => name.into(),
-        Some(ZoneSpec::Utc) | Some(ZoneSpec::Fixed(_)) | Some(ZoneSpec::Other(_)) | None => {
-            format_zone_offset(offset)
-        }
-    })
+    Some(zone_region(named_zone).map_or_else(|| format_zone_offset(offset), String::from))
 }
 
 /// The one reader: the component's value for `t`, or `None` when the value's

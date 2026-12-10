@@ -8,7 +8,7 @@ use crate::Result;
 
 use super::super::format::{MONTH_NAMES, WEEKDAY_NAMES};
 use super::super::range_err;
-use super::super::zone::{is_zone_designator_byte, parse_offset, zone_from_short_name};
+use super::super::zone::{is_zone_designator_byte, parse_offset, tz_of, zone_from_short_name};
 use super::token::{FieldKind, Token};
 use super::{as_u32, nanos_from_fraction, read_literal, read_number, Digits};
 
@@ -275,7 +275,9 @@ fn read_zone_id(input: &str, pos: &mut usize, fields: &mut Fields) -> bool {
 /// (a shape mismatch) otherwise. The one zone-id acceptance rule for `VV`
 /// and `z`.
 fn accept_zone(name: &str, fields: &mut Fields) -> bool {
-    let Ok(zone) = name.parse::<Tz>() else {
+    // The one zone lookup ([`tz_of`]): the short ids the reference engine
+    // refuses as regions (`EST`) are no zone id here either.
+    let Some(zone) = tz_of(name) else {
         return false;
     };
     fields.zone = Some(zone);

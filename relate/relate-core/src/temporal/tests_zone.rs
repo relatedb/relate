@@ -120,9 +120,11 @@ fn zone_region_classifies_the_named_zone_ids() {
     for named in ["UTC", "GMT", "GMT+03:00", "UTC-05:30"] {
         assert_eq!(zone_region(Some(named)), Some(named), "{named}");
     }
-    // Offset-only spellings stay offset-only, and the database's
-    // single-word names are not transport regions (ADR-0325).
-    for offset_only in [None, Some("Z"), Some("+01:00"), Some("Iran")] {
+    // The database's single-word names are named zones too (ADR-0856),
+    // pinned beside the rest of the class in `tests_zone_class.rs`.
+    assert_eq!(zone_region(Some("Iran")), Some("Iran"));
+    // Offset-only spellings stay offset-only.
+    for offset_only in [None, Some("Z"), Some("+01:00")] {
         assert_eq!(zone_region(offset_only), None, "{offset_only:?}");
     }
 }

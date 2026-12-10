@@ -459,7 +459,9 @@ fn datetime_zone_id_to_value<'a, 'p>(
         .checked_sub_signed(ChronoDur::seconds(i64::from(offset)))
         .ok_or_else(|| f.out_of_range(0, seconds))?;
     // The resolver proved the named set, so the canonicalizer answers.
-    let zone = canonical_zone_id(zone_id).expect("the resolver proved a named zone");
+    let zone = canonical_zone_id(zone_id)
+        .map_err(|e| zone_resolution_error(path, zone_id, wall, e))?
+        .expect("the resolver proved a named zone");
     Ok(Value::Temporal(Temporal::DateTime {
         utc,
         offset,
@@ -504,7 +506,9 @@ fn datetime_zone_id_utc_to_value<'a, 'p>(
     let offset = zone_offset_at_utc(zone_id, utc)
         .map_err(|e| zone_resolution_error(path, zone_id, utc, e))?;
     // The resolver proved the named set, so the canonicalizer answers.
-    let zone = canonical_zone_id(zone_id).expect("the resolver proved a named zone");
+    let zone = canonical_zone_id(zone_id)
+        .map_err(|e| zone_resolution_error(path, zone_id, utc, e))?
+        .expect("the resolver proved a named zone");
     Ok(Value::Temporal(Temporal::DateTime {
         utc,
         offset,

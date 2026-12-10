@@ -684,6 +684,26 @@ fn ffi_params_malformed_temporal_puts_are_defined_refusals() {
                 e,
             )
         });
+        // A `GMT`/`UTC`-prefixed spelling with a malformed tail is
+        // offset-only everywhere (`zone_region` and `canonical_zone_id`
+        // agree), so it is no zone id here.
+        let malformed_prefixed = c("GMT+x");
+        refused("not a named zone id", |e| {
+            relate_params_put_datetime(
+                p,
+                c("dt").as_ptr(),
+                2024,
+                1,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                malformed_prefixed.as_ptr(),
+                e,
+            )
+        });
         // 2024-03-31 02:30 never occurs in Stockholm (spring forward).
         refused("DST gap", |e| {
             relate_params_put_datetime(

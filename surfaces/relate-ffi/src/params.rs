@@ -543,7 +543,11 @@ pub unsafe extern "C" fn relate_params_put_datetime(
             // proved the named set, so the canonicalizer answers — so a
             // mixed-case argument renders and travels as the id a peer
             // decodes.
-            let zone = zone.map(|z| canonical_zone_id(&z).expect("the gate proved a named zone"));
+            let zone = zone.map(|z| {
+                canonical_zone_id(&z)
+                    .expect("the gate proved a valid zone")
+                    .expect("the gate proved a named zone")
+            });
             value(CypherValue::DateTime(instant, zone))
         })
     }

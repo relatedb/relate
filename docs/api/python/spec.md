@@ -172,7 +172,7 @@ type whenever that type carries it losslessly:
 | `DURATION` | `relate.Duration`, always (see above) |
 
 Otherwise — sub-microsecond nanoseconds (stdlib temporals hold whole
-microseconds), or a named zone id, an IANA region or a `UTC`/`GMT`-prefixed
+microseconds), or a named zone id, a tz-database region (`Europe/Berlin`, or a single-word name such as `Japan`) or a `UTC`/`GMT`-prefixed
 zone such as `UTC` (stdlib `datetime` holds a fixed offset only) — the
 value arrives as `relate.Temporal`:
 

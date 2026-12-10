@@ -10,7 +10,7 @@
 use std::os::raw::c_char;
 
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
-use relate_core::temporal::{zone_region, ZoneError, MAX_OFFSET_SECONDS};
+use relate_core::temporal::{canonical_zone_id, ZoneError, MAX_OFFSET_SECONDS};
 use relate_model::value::VectorCoordKind;
 
 use super::MAX_PARAM_NAME_BYTES;
@@ -77,7 +77,10 @@ pub(super) unsafe fn zone_arg(zone: *const c_char) -> Result<Option<String>, Str
     // SAFETY: `zone` is non-null and NUL-terminated per the contract;
     // the bounded read refuses an over-cap zone before copying it.
     let zone = unsafe { read_cstr_bounded(zone, MAX_PARAM_NAME_BYTES, "zone name") }?;
-    if zone_region(Some(&zone)).is_none() {
+    // A spelling that names no zone is the unknown-zone refusal; a valid
+    // offset-only one is not a zone id (ADR-0856).
+    let named = canonical_zone_id(&zone).map_err(|e| zone_refusal(&zone, e))?;
+    if named.is_none() {
         return Err(format!(
             "zone '{zone}' is not a named zone id; pass an offset-only zone as offset_seconds"
         ));

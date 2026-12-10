@@ -480,6 +480,17 @@ fn unknown_timezone_is_rejected() {
         err,
         "invalid parameter structure for $p: unknown timezone 'Mars/Olympus'"
     );
+    // A `GMT`/`UTC`-prefixed spelling with a malformed tail is no zone
+    // either: the resolver refuses it before any id is read.
+    let err = decode(
+        0x66,
+        vec![Pack::Int(0), Pack::Int(0), Pack::String("GMT+x".into())],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "invalid parameter structure for $p: unknown timezone 'GMT+x'"
+    );
     // "Z" and fixed-offset spellings are not IANA zones (ADR-0177 item 4).
     let err = decode(
         0x66,

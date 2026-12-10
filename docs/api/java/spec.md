@@ -139,7 +139,7 @@ Bindable Java types: `null`, `Boolean`, `Byte`/`Short`/`Integer`/`Long`
 (all bind as INTEGER), `Float`/`Double`, `String` (UTF-8, interior
 `\u0000` survives), `java.time.LocalDate`, `LocalTime`, `OffsetTime`,
 `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime` (keeps its zone id —
-an IANA region or a `UTC`/`GMT`-prefixed zone; a `ZoneOffset`-zoned one
+a tz-database region (`Europe/Berlin`, or a single-word name such as `Japan`) or a `UTC`/`GMT`-prefixed zone; a `ZoneOffset`-zoned one
 crosses as the offset form), `DurationValue` and
 `java.time.Duration` (zero months/days), `Point`, `VectorValue`, `List`
 (appends in order) and `Map` (named entries, nested to any depth). A Java

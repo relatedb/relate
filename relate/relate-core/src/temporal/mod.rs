@@ -73,6 +73,8 @@ mod tests_whitespace_edges;
 mod tests_year_width;
 #[cfg(test)]
 mod tests_zone;
+#[cfg(test)]
+mod tests_zone_class;
 mod truncate;
 mod wall;
 mod zone;

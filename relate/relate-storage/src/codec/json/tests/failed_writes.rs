@@ -376,7 +376,7 @@ fn fixed_offset_datetime(instant: &str, offset: i32) -> Value {
     Value::Temporal(Temporal::DateTime {
         utc,
         offset,
-        zone: Some("Fixed/Offset".into()),
+        zone: None,
     })
 }
 

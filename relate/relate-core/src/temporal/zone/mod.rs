@@ -31,7 +31,10 @@ use super::{map_temporal, Temporal};
 /// in `mod.rs` and the resolution side here cannot drift apart.
 #[derive(Clone, Copy)]
 pub(super) enum ZoneSpec<'a> {
-    /// An IANA name (`Europe/Stockholm`).
+    /// A tz-database region name — `Europe/Stockholm`, or one of the
+    /// database's single-word names (`Japan`, `CET`, `Iran`): a *named*
+    /// zone with a calendar, the reference engine's `ZoneId.of` set
+    /// (ADR-0856). Membership is the one lookup [`tz_of`] answers.
     Iana(&'a str),
     /// `Z` / `z`: UTC.
     Utc,
@@ -46,9 +49,27 @@ pub(super) enum ZoneSpec<'a> {
     /// [`ZoneSpec::Fixed`] so a consumer reads the classification instead
     /// of re-probing the leading sign.
     Prefixed(&'a str),
-    /// Any other string. The formatting path falls back to the stored
-    /// numeric offset for it.
-    Other(&'a str),
+    /// A spelling that names no zone: not in the tz database, or one of
+    /// the short ids the reference engine keeps out of its region set
+    /// (`EST`, `MST`, `HST`, [`NON_REGION_SHORT_IDS`]). No named-zone
+    /// view answers it, and every seam that must name a zone refuses it
+    /// with the typed unknown-zone error.
+    Invalid(&'a str),
+}
+
+/// The short ids the tz database lists but the reference engine's
+/// `ZoneId.of` refuses as regions (`cannot process EST`): never a named
+/// zone, whatever the database says (ADR-0856).
+const NON_REGION_SHORT_IDS: [&str; 3] = ["EST", "MST", "HST"];
+
+/// The tz-database zone a region spelling names — the one lookup every
+/// resolver reads, so the short ids the reference engine refuses
+/// ([`NON_REGION_SHORT_IDS`]) are refused everywhere at once.
+pub(in crate::temporal) fn tz_of(zone: &str) -> Option<Tz> {
+    if NON_REGION_SHORT_IDS.contains(&zone) {
+        return None;
+    }
+    zone.parse().ok()
 }
 
 /// The zone specs that complete through a written offset — never a zone
@@ -73,32 +94,33 @@ impl<'a> ZoneSpec<'a> {
             ZoneSpec::Utc => Some(WrittenZone::Utc),
             ZoneSpec::Fixed(_) => Some(WrittenZone::Fixed),
             ZoneSpec::Prefixed(_) => Some(WrittenZone::Prefixed),
-            ZoneSpec::Iana(_) | ZoneSpec::Other(_) => None,
+            ZoneSpec::Iana(_) | ZoneSpec::Invalid(_) => None,
         }
     }
 
     /// The tz-database name this spec denotes — the spelling a consumer
     /// re-resolves against a zone calendar (`Europe/Stockholm`, and the
-    /// database's single-word names like `Iran`). The exact complement of
-    /// [`Self::written`]: every offset-completable spelling answers
-    /// `None`.
+    /// database's single-word names like `Iran`). Every
+    /// offset-completable spelling and every invalid one answers `None`.
+    /// The named-zone set [`Self::zone_id`] extends with the
+    /// `GMT`/`UTC`-prefixed family, which has no calendar.
     pub(super) fn tz_name(self) -> Option<&'a str> {
         match self {
-            ZoneSpec::Iana(name) | ZoneSpec::Other(name) => Some(name),
+            ZoneSpec::Iana(name) => Some(name),
             _ => None,
         }
     }
 
     /// The named-zone id this spelling carries — the value's zone identity,
     /// the id the ISO rendering brackets and Bolt transports as the
-    /// DateTimeZoneId `tz_id`: an IANA region, or a `GMT`/`UTC`-prefixed
-    /// fixed-offset zone (the reference engine's `ZoneId.of("UTC")`
-    /// family — a region id there, never a `ZoneOffset`), which the
-    /// construction seams keep in their canonical spelling
-    /// ([`prefixed_zone_id`]). The offset-only spellings — no zone, `Z`,
-    /// a numeric offset — answer `None`, and so does the database's
-    /// single-word set (`Iran`), which the transport rule (ADR-0325)
-    /// keeps offset-only.
+    /// DateTimeZoneId `tz_id`: an IANA region, a single-word tz-database
+    /// name (`Japan`, ADR-0856 — the transport set is the resolution set
+    /// [`Self::tz_name`]), or a `GMT`/`UTC`-prefixed fixed-offset zone
+    /// (the reference engine's `ZoneId.of("UTC")` family — a region id
+    /// there, never a `ZoneOffset`), which the construction seams keep in
+    /// their canonical spelling ([`prefixed_zone_id`]). The offset-only
+    /// spellings — no zone, `Z`, a numeric offset — answer `None`, and so
+    /// does an invalid spelling (it is no zone id at all).
     pub(super) fn zone_id(self) -> Option<&'a str> {
         match self {
             ZoneSpec::Iana(name) => Some(name),
@@ -121,8 +143,18 @@ fn is_prefixed_fixed_offset(z: &str) -> bool {
 }
 
 pub(super) fn zone_kind(z: &str) -> ZoneSpec<'_> {
+    // A region name — slashed or single-word — is a zone only when the
+    // tz database lists it ([`tz_of`]); anything else is the invalid
+    // spelling, so no consumer ever sees a "named" zone it cannot resolve.
+    let region = || {
+        if tz_of(z).is_some() {
+            ZoneSpec::Iana(z)
+        } else {
+            ZoneSpec::Invalid(z)
+        }
+    };
     if z.contains('/') {
-        ZoneSpec::Iana(z)
+        region()
     } else if is_zone_designator(z) {
         ZoneSpec::Utc
     } else if z.starts_with('+') || z.starts_with('-') {
@@ -130,7 +162,7 @@ pub(super) fn zone_kind(z: &str) -> ZoneSpec<'_> {
     } else if is_prefixed_fixed_offset(z) {
         ZoneSpec::Prefixed(z)
     } else {
-        ZoneSpec::Other(z)
+        region()
     }
 }
 
@@ -234,14 +266,14 @@ fn zone_rules(zone: &str) -> std::result::Result<ZoneRules, ZoneError> {
             .map_err(|_| ZoneError::UnknownZone),
         // The tz-database names — IANA regions and the single-word
         // spellings — resolve through their calendar.
-        ZoneSpec::Iana(_) | ZoneSpec::Other(_) => zone
-            .parse::<Tz>()
+        ZoneSpec::Iana(_) => tz_of(zone)
             .map(ZoneRules::Calendar)
-            .map_err(|_| ZoneError::UnknownZone),
-        // `Z` and a numeric offset are not zone ids: a wire `tz_id` names
-        // a zone (ADR-0177 item 4), and the offset-only spellings travel
-        // as the DateTime structure's own offset field.
-        ZoneSpec::Utc | ZoneSpec::Fixed(_) => Err(ZoneError::UnknownZone),
+            .ok_or(ZoneError::UnknownZone),
+        // A spelling that names no zone (ADR-0856), and `Z` or a numeric
+        // offset, which are not zone ids either: a wire `tz_id` names a
+        // zone (ADR-0177 item 4), and the offset-only spellings travel as
+        // the DateTime structure's own offset field.
+        ZoneSpec::Invalid(_) | ZoneSpec::Utc | ZoneSpec::Fixed(_) => Err(ZoneError::UnknownZone),
     }
 }
 
@@ -338,7 +370,7 @@ fn offset_at_utc(tz: Tz, utc: NaiveDateTime) -> i32 {
 /// [`zone_offset_at_utc`]). An unknown zone name is the only error; a gap
 /// carries the offsets on either side so a caller can shift forward.
 fn wall_clock(zone: &str, local: NaiveDateTime) -> Result<WallClock> {
-    let tz: Tz = zone.parse().map_err(|_| unknown_zone_err(zone))?;
+    let tz = tz_of(zone).ok_or_else(|| unknown_zone_err(zone))?;
     Ok(match resolve_local(tz, local) {
         LocalResolution::Unique(dt) => WallClock::Unique {
             offset: dt.offset().fix().local_minus_utc(),
@@ -454,26 +486,35 @@ pub fn zone_offset_at_utc(zone: &str, utc: NaiveDateTime) -> std::result::Result
 /// renders a named zone id back: `…Z[UTC]`, `…+01:00[Europe/Stockholm]`)
 /// and the `=` zone identity ([`ZoneId`]) — on the same [`zone_kind`] rule
 /// every consumer reads — [`ZoneSpec::zone_id`]'s Option-reading, the
-/// transport set, which unlike the resolution set ([`ZoneSpec::tz_name`])
-/// excludes the database's single-word names.
+/// transport set, whose tz-database part is the resolution set
+/// ([`ZoneSpec::tz_name`], single-word names included, ADR-0856).
 pub fn zone_region(zone: Option<&str>) -> Option<&str> {
     zone.map(zone_kind).and_then(ZoneSpec::zone_id)
 }
 
 /// The canonical named-zone id a zone spelling names — the
 /// `GMT`/`UTC`-prefixed family in its canonical spelling
-/// ([`prefixed_zone_id`]), a tz-database name verbatim — or `None` for an
-/// offset-only spelling. The decode-side seams — Bolt's DateTimeZoneId
+/// ([`prefixed_zone_id`]), a tz-database name verbatim — `Ok(None)` for an
+/// offset-only spelling, and the typed unknown-zone error for a spelling
+/// that names no zone (ADR-0856: never `Some`, never a silent `None`);
+/// it agrees with [`zone_region`] on every spelling a value can carry.
+/// The decode-side seams — Bolt's DateTimeZoneId
 /// `tz_id`, the FFI zone argument — store this id, so one zone keeps one
 /// identity whatever casing the wire carried: a value built from a
 /// mixed-case spelling renders, compares and re-encodes as the canonical
 /// id, the form the reference engine's `ZoneId.of` decodes.
-pub fn canonical_zone_id(zone: &str) -> Option<String> {
-    match zone_kind(zone) {
-        ZoneSpec::Iana(_) | ZoneSpec::Other(_) => Some(zone.to_string()),
-        ZoneSpec::Prefixed(spelling) => Some(prefixed_zone_id(spelling)),
-        ZoneSpec::Utc | ZoneSpec::Fixed(_) => None,
+pub fn canonical_zone_id(zone: &str) -> std::result::Result<Option<String>, ZoneError> {
+    let spec = zone_kind(zone);
+    if let ZoneSpec::Invalid(_) = spec {
+        return Err(ZoneError::UnknownZone);
     }
+    // The named-zone set is [`ZoneSpec::zone_id`]'s alone — a malformed
+    // `GMT`/`UTC`-prefixed tail is offset-only here exactly as it is for
+    // [`zone_region`] and the `.timezone` accessor.
+    Ok(spec.zone_id().map(|id| match spec {
+        ZoneSpec::Prefixed(_) => prefixed_zone_id(id),
+        _ => id.to_string(),
+    }))
 }
 
 /// The canonical spelling of a **stored** zone id — the prefixed family
@@ -616,10 +657,11 @@ impl ResolvedZone {
 /// itself never shifts one.
 fn resolved_zone(spec: ZoneSpec<'_>, at: IanaAt) -> Result<ResolvedZone> {
     Ok(match spec {
-        ZoneSpec::Iana(name) | ZoneSpec::Other(name) => ResolvedZone {
+        ZoneSpec::Iana(name) => ResolvedZone {
             offset: iana_offset_at(name, at)?,
             zone: Some(String::from(name)),
         },
+        ZoneSpec::Invalid(name) => return Err(unknown_zone_err(name)),
         ZoneSpec::Utc => ResolvedZone::utc(),
         // A numeric spelling keeps its text as the stored zone: the
         // identity, the ISO suffix and the wire classify it offset-only
@@ -746,18 +788,12 @@ pub(super) fn apply_timezone(
     }
 }
 
-/// Resolve an inherited [`SourceZone`] at the local wall clock: an IANA
-/// zone resolves with [`resolve_wall_forward`] (a gap shifts the clock, and
-/// a `datetime` source's offset disambiguates an overlap); anything else
-/// keeps the stored offset. Returns the possibly shifted wall clock and its
-/// offset.
-///
-/// The wall-clock re-resolution is deliberately IANA-only — the
-/// construction-inheritance rule, unchanged by the zoned-arithmetic fix:
-/// an inherited single-word database name (`Iran`) keeps the source's
-/// stored offset instead of re-resolving its calendar ([`ZoneSpec::tz_name`]
-/// is the arithmetic's wider set). Aligning construction inheritance with
-/// the arithmetic's calendar set is its own change, not this one's.
+/// Resolve an inherited [`SourceZone`] at the local wall clock: a
+/// tz-database zone ([`ZoneSpec::tz_name`]'s set, the single-word names
+/// included, ADR-0856) resolves with [`resolve_wall_forward`] (a gap
+/// shifts the clock, and a `datetime` source's offset disambiguates an
+/// overlap); anything else keeps the stored offset. Returns the possibly
+/// shifted wall clock and its offset.
 fn source_wall(source: &SourceZone, local: NaiveDateTime) -> Result<(NaiveDateTime, i32)> {
     match source.zone.zone.as_deref().map(zone_kind) {
         Some(ZoneSpec::Iana(name)) => resolve_wall_forward(name, local, source.overlap),
@@ -771,7 +807,7 @@ fn source_wall(source: &SourceZone, local: NaiveDateTime) -> Result<(NaiveDateTi
 ///
 /// Only an IANA region has a wall clock to shift or an overlap to
 /// disambiguate; every other spelling answers through the one
-/// [`resolved_zone`] seam, so `ZoneSpec::Other` means the same thing here as
+/// [`resolved_zone`] seam, so `ZoneSpec::Iana` means the same thing here as
 /// it does in [`offset_for_zone`] (a tz-database name, not a numeric
 /// offset).
 pub(super) fn offset_from_map_local(

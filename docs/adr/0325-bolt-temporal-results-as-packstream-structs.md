@@ -145,3 +145,12 @@ Bolt 4.4 PackStream structures, at any nesting depth, never as strings:
   reasoning applied to the family: the id would be lost exactly where the
   reference engine sends it. The database's single-word names (`Iran`)
   stay offset-only on the wire, as decision 1 already records.
+
+## Later references
+
+- [ADR-0856](./0856-tz-database-single-word-names-are-named-zones.md)
+  makes the tz database's single-word names (`Iran`, `Japan`, `CET`)
+  named zones: they bracket their id, travel as DateTimeZoneId and key
+  the zone identity, so decision 1's offset-only statement for that set
+  and the 2026-12-03 note's closing sentence no longer hold.
+

@@ -154,7 +154,8 @@ fn a_short_zone_name_resolves_on_every_map_form() {
             &mut c,
             "RETURN toString(datetime({year: 2020, month: 1, day: 1, timezone: 'CET'})) AS x"
         ),
-        "2020-01-01T00:00:00+01:00"
+        // A named zone keeps its id (ADR-0856): `CET` brackets like any region.
+        "2020-01-01T00:00:00+01:00[CET]"
     );
 }
 
