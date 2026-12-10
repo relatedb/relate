@@ -242,14 +242,12 @@ fn body_properties_flow_through_the_public_api() {
 fn a_hand_written_section_for_an_empty_body_property_names_the_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault");
-    let uri = vault.to_str().unwrap();
+    let uri = relate_test_support::uri(&vault);
     let configured = relate::OpenOptions {
-        checkpoint_interval: Some(std::time::Duration::ZERO),
-        snapshot_codec: Some(SnapshotCodecKind::Markdown),
         markdown_body_properties: Some(
             relate::MarkdownBodyProperties::parse("summary,extra").unwrap(),
         ),
-        ..relate::OpenOptions::default()
+        ..opts(SnapshotCodecKind::Markdown)
     };
     {
         let db = Database::open_with(uri, configured).unwrap();
