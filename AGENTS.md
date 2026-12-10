@@ -709,6 +709,38 @@ Process, not code shape:
   same arguments) or fall back to an external channel (PR comment via
   `gh`). Direct invokes of ToolSearch-deferred tools can silently drop
   in routed sessions (claude-code#103057)
+- **Shared `CARGO_TARGET_DIR` & `xtask`**: `testing/xtask/src/main.rs`
+  bakes `CARGO_MANIFEST_DIR` at compile time — after removing a worktree
+  that shared `CARGO_TARGET_DIR`, run `cargo clean -p xtask` before
+  `cargo xtask check-boundaries`. Never build a foreign checkout against
+  a feature worktree's shared `CARGO_TARGET_DIR` (artifact mtimes poison
+  incremental rebuilds)
+
+## Surface and client gotchas
+
+- **Go vendored header**: `clients/go/include/relate.h` is a byte-equal
+  vendored copy of `surfaces/relate-ffi/include/relate.h`, enforced by
+  `clients/go/header_test.go`; update both in the same change
+- **Swift XCFramework**: `clients/swift` links a prebuilt XCFramework
+  (`Package.swift`, built by `scripts/build-xcframework.sh`); new C ABI
+  `relate_*` symbols need an XCFramework rebuild before Swift can wrap
+  them
+- **.NET `[LibraryImport]` byte buffers**: `[LibraryImport]`
+  (`clients/dotnet/src/Relate.Net/Interop/NativeMethods.cs`) marshals
+  `ReadOnlySpan<byte>` as a bare pointer and drops a paired length
+  parameter, segfaulting at call time — declare C ABI `(ptr, len)` pairs
+  as `byte*` + `nuint` with manual `fixed` pinning and
+  `len == 0 ? null : p`
+- **.NET xUnit `[InlineData]` + lone surrogates**: ECMA-335 attribute
+  blobs serialize string arguments as UTF-8, silently replacing lone
+  surrogates with U+FFFD and deduping rows — pass lone-surrogate test
+  data via method-body literals or `[MemberData]`/`TheoryData`
+- **WASM `JsString` boundary**: `wasm-bindgen` encodes `&str`/`String`
+  arguments via `TextEncoder` (replacing lone surrogates with U+FFFD)
+  before Rust runs; validate raw JS strings in
+  `surfaces/relate-wasm/src/bindings.rs` with `js_sys::JsString` +
+  `is_valid_utf16()` (and thread new engine `OpenOptions` fields through
+  `surfaces/relate-wasm/src/open_options.rs`)
 
 ## The cookbook
 
