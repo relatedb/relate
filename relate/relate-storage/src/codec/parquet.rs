@@ -104,6 +104,14 @@ const PAGES_PER_LEAF: u64 = 2;
 /// files this long, a smaller kind (one file) for all its rows.
 const FILE_ROWS_FLOOR: usize = 250_000;
 
+/// The page budget split between a file's two factors (ADR-0086): a file of
+/// `factor` row groups carries at most this many leaf columns, and a file of
+/// `factor` leaf columns at most this many row groups — one product bound,
+/// so one helper divides it.
+fn within_page_budget(factor: u64) -> u64 {
+    MAX_PAGES / (PAGES_PER_LEAF * factor)
+}
+
 impl Kind {
     /// The most rows of this kind one file with `columns` promoted columns
     /// holds within ADR-0086's `MAX_PAGES` (ADR-0183, Page envelope): row
@@ -118,8 +126,7 @@ impl Kind {
         if let Some(rows) = TEST_PAGE_ENVELOPE_ROWS.get() {
             return rows;
         }
-        let leaves = self.leaf_columns() + columns as u64;
-        let groups = MAX_PAGES / (PAGES_PER_LEAF * leaves);
+        let groups = within_page_budget(self.leaf_columns() + columns as u64);
         (groups as usize * ROW_GROUP_CAP).min(MAX_ROWS as usize / ROW_GROUP_CAP * ROW_GROUP_CAP)
     }
 
@@ -134,7 +141,7 @@ impl Kind {
         let groups = rows
             .div_ceil(ROW_GROUP_CAP)
             .clamp(1, FILE_ROWS_FLOOR / ROW_GROUP_CAP);
-        let leaves = MAX_PAGES / (PAGES_PER_LEAF * groups as u64);
+        let leaves = within_page_budget(groups as u64);
         (leaves.saturating_sub(self.leaf_columns()) as usize).clamp(MIN_COLUMN_CAP, COLUMN_CEILING)
     }
 

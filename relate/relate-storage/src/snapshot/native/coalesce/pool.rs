@@ -88,9 +88,23 @@ pub(super) fn map_ordered<T: Send, E: Send>(
         .collect()
 }
 
+/// [`map_ordered`] for work that cannot fail: every result, in index order.
+/// No task fails, so none is skipped.
+pub(super) fn map_all<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    map_ordered(count, |index| {
+        Ok::<_, std::convert::Infallible>(work(index))
+    })
+    .into_iter()
+    .map(|slot| {
+        slot.expect("only a failure stops the pool, and no task fails")
+            .unwrap_or_else(|never| match never {})
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{map_ordered, with_pool_width};
+    use super::{map_all, map_ordered, with_pool_width};
 
     #[test]
     fn results_come_back_in_index_order() {
@@ -112,5 +126,11 @@ mod tests {
         assert_eq!(first, 7);
         // Every task below the failure ran.
         assert!(out[..7].iter().all(|r| matches!(r, Some(Ok(_)))));
+    }
+
+    #[test]
+    fn an_infallible_map_returns_every_result_in_order() {
+        let out = with_pool_width(4, || map_all(50, |i| i * 2));
+        assert_eq!(out, (0..50).map(|i| i * 2).collect::<Vec<_>>());
     }
 }

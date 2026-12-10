@@ -52,7 +52,7 @@ pub(super) struct Inputs<'u> {
     carried: Vec<(String, ColumnType)>,
     /// The kind's promoted columns, decided once for the whole checkpoint
     /// from its global property counts (ADR-0864), most deserving first.
-    decided: Arc<super::Decision>,
+    decided: Arc<super::columns::Decision>,
 }
 
 /// Writes one rewrite unit's planned files (Decision 3), each copying clean
@@ -89,7 +89,7 @@ impl<'u> Inputs<'u> {
         kept: &[&'u ShardPart],
         dirty: &'u [i64],
         footers: &mut Footers,
-        decided: Arc<super::Decision>,
+        decided: Arc<super::columns::Decision>,
     ) -> Result<Self> {
         let carried = Self::carried_columns(ctx, kind, kept, footers)?;
         Ok(Self {

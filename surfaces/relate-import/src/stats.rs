@@ -18,16 +18,26 @@ pub(crate) struct TableCounts {
 }
 
 impl TableCounts {
-    /// Count one more row.
-    pub(crate) fn row(&mut self) {
+    /// Count one more row carrying `props`, whose interned key ids are
+    /// `key_ids` (one per property, in order). A key named twice in one row
+    /// reads back as its last value (the decode keeps the last), so only its
+    /// last occurrence counts: the one home of last-value-wins for the
+    /// counts (ADR-0864). Each value is classified by the shared classifier;
+    /// a null is absent and counts nowhere.
+    pub(crate) fn row(&mut self, key_ids: &[u32], props: &[(&str, Value)]) {
+        assert_eq!(
+            key_ids.len(),
+            props.len(),
+            "one interned key id per property"
+        );
         self.rows += 1;
-    }
-
-    /// Count `value` of key `key` under the shared classifier; a null is
-    /// absent and counts nowhere.
-    pub(crate) fn value(&mut self, key: u32, value: &Value) {
-        if let Some(shape) = ValueShape::of_value(value) {
-            self.keys.entry(key).or_default().add(shape);
+        for (at, (_, value)) in props.iter().enumerate() {
+            if key_ids[at + 1..].contains(&key_ids[at]) {
+                continue;
+            }
+            if let Some(shape) = ValueShape::of_value(value) {
+                self.keys.entry(key_ids[at]).or_default().add(shape);
+            }
         }
     }
 

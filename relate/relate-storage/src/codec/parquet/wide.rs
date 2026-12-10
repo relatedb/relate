@@ -91,7 +91,7 @@ pub(crate) fn decide_columns(
 ) -> Vec<(String, ColumnType)> {
     let mut chosen: Vec<Chosen<'_>> = Vec::new();
     for (key, key_counts) in &counts.keys {
-        if key.len() > MAX_PROMOTED_KEY_BYTES {
+        if !promotable_key(key) {
             continue;
         }
         let KeyShape::Flat(shape) = key_counts.shape() else {
@@ -193,6 +193,13 @@ pub(crate) const COLUMN_CEILING: usize = 512;
 /// over the bound stay in the residual column, and a part claiming one
 /// is refused on read.
 pub(crate) const MAX_PROMOTED_KEY_BYTES: usize = 64 * 1024;
+
+/// Whether `key` may name a promoted column at all: the one spelling of the
+/// [`MAX_PROMOTED_KEY_BYTES`] bound, read by the writer's decision and the
+/// reader's field check alike.
+fn promotable_key(key: &str) -> bool {
+    key.len() <= MAX_PROMOTED_KEY_BYTES
+}
 
 /// The most bytes the names of one part's promoted columns carry together
 /// (ADR-0864). The names repeat in the schema and in every row group's column
@@ -330,7 +337,7 @@ impl ColumnType {
 /// Helper extracting a promoted column's property key and type from an Arrow `Field`.
 fn promoted_field(field: &Field) -> Option<(&str, ColumnType)> {
     let key = field.name().strip_prefix(COLUMN_PREFIX)?;
-    if key.len() > MAX_PROMOTED_KEY_BYTES {
+    if !promotable_key(key) {
         return None;
     }
     let ty = ColumnType::of_field(field)?;

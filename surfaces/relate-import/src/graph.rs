@@ -79,9 +79,8 @@ fn append_props(
     stats: &mut TableCounts,
     props: &[(&str, Value)],
 ) -> Result<u64> {
-    // The row is observed here with its values: one fact, one place.
-    stats.row();
     if props.is_empty() {
+        stats.row(&[], props);
         return Ok(NO_PROPS);
     }
     scratch.clear();
@@ -96,13 +95,8 @@ fn append_props(
     }
     let len = to_u32(scratch.len() - 4);
     scratch[..4].copy_from_slice(&len.to_le_bytes());
-    // A key named twice in one row reads back as its last value (the decode
-    // keeps the last), so only its last occurrence counts (ADR-0864).
-    for (at, (_, value)) in props.iter().enumerate() {
-        if !key_ids[at + 1..].contains(&key_ids[at]) {
-            stats.value(key_ids[at], value);
-        }
-    }
+    // The row is observed here with its values: one fact, one place.
+    stats.row(key_ids, props);
     spill.append(scratch).map_err(io)
 }
 
@@ -188,6 +182,8 @@ impl GraphBuilder {
     pub fn finish(self, indexes: Vec<IndexDef>, graph_type: Option<&str>) -> Result<ImportGraph> {
         let catalog = install_schema(graph_type, indexes)?;
         let key_rank = key_ranks(&self.keys.names);
+        let node_counts = self.node_counts.global(&self.keys.names);
+        let rel_counts = self.rel_counts.global(&self.keys.names);
         Ok(ImportGraph {
             keys: self.keys.names,
             key_rank,
@@ -199,8 +195,8 @@ impl GraphBuilder {
             rel_props: self.rel_props.finish().map_err(io)?,
             nodes: self.nodes,
             rels: self.rels,
-            node_counts: self.node_counts,
-            rel_counts: self.rel_counts,
+            node_counts,
+            rel_counts,
             catalog,
             fault: Mutex::new(None),
         })
@@ -219,8 +215,9 @@ pub struct ImportGraph {
     rel_props: SpillReader,
     nodes: i64,
     rels: i64,
-    node_counts: TableCounts,
-    rel_counts: TableCounts,
+    /// The tables' counts under their key names, converted once at finish.
+    node_counts: GlobalCounts,
+    rel_counts: GlobalCounts,
     catalog: Graph,
     /// The first spill read or decode failure: the export trait answers
     /// `Option`, so a failure is latched here and the publish step fails the
@@ -404,8 +401,8 @@ impl GraphExport for ImportGraph {
     }
     fn global_property_counts(&self, kind: EntityKind) -> Option<GlobalCounts> {
         Some(match kind {
-            EntityKind::Node => self.node_counts.global(&self.keys),
-            EntityKind::Relationship => self.rel_counts.global(&self.keys),
+            EntityKind::Node => self.node_counts.clone(),
+            EntityKind::Relationship => self.rel_counts.clone(),
         })
     }
 }
