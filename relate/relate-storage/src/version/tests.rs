@@ -154,34 +154,25 @@ fn segment_magic_is_the_one_typed_vocabulary() {
     assert_eq!(M::ALL.map(M::holds_ontology), [false, true, false, true]);
     // Written by this binary: only the two ADR-0735 write magics.
     assert_eq!(M::ALL.map(M::is_written), [false, false, true, true]);
-    assert_eq!(M::for_new_segment(false), M::Current);
-    assert_eq!(M::for_new_segment(true), M::Ontology);
+    // The admission rule: a write magic admits any record, an ontology
+    // op needs an ontology-holding one, an older binary's admits nothing.
+    assert_eq!(
+        M::ALL.map(|magic| (magic.admits(false), magic.admits(true))),
+        [(false, false), (false, false), (true, false), (true, true)]
+    );
     // The public byte constants are the variants' own bytes.
     assert_eq!(wal::CURRENT_MAGIC, M::Current.bytes());
     assert_eq!(wal::ONTOLOGY_MAGIC, M::Ontology.bytes());
 }
 
 #[test]
-fn wal_magic_classification() {
-    assert_eq!(wal::classify(wal::CURRENT_MAGIC), Classification::Current);
-    assert!(wal::is_readable(wal::CURRENT_MAGIC));
-    // ADR-0120 §4: the ontology magic (segments written while the store
-    // holds an ontology) is the second write magic.
-    assert_eq!(
-        wal::classify(wal::ONTOLOGY_MAGIC),
-        Classification::Legacy(*wal::ONTOLOGY_MAGIC)
-    );
-    assert!(wal::is_readable(wal::ONTOLOGY_MAGIC));
-    // The pre-ADR-0735 magics stay readable; they are never written.
-    for old in [b"MDBWAL01", b"MDBWAL02"] {
-        assert_eq!(wal::classify(old), Classification::Legacy(*old));
-        assert!(wal::is_readable(old));
+fn wal_magic_readability_is_the_typed_decode() {
+    // Every typed magic is readable (the current pair, and the pre-ADR-0735
+    // pair that is never written); `MDBWAL05` is the still-future magic
+    // that fails closed.
+    for magic in wal::SegmentMagic::ALL {
+        assert!(wal::is_readable(magic.bytes()));
     }
-    // `MDBWAL05` is the still-future magic that fails closed.
-    assert_eq!(
-        wal::classify(b"MDBWAL05"),
-        Classification::Unreadable(*b"MDBWAL05")
-    );
     assert!(!wal::is_readable(b"MDBWAL05"));
 }
 

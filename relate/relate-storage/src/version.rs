@@ -372,8 +372,6 @@ impl PublishedMarker {
 /// segment by magic; `MDBWAL01`/`MDBWAL02` segments stay readable and
 /// keep their records, which decode in either vector spelling.
 pub(crate) mod wal {
-    use super::Classification;
-
     /// Every WAL segment magic this binary reads, as one typed value —
     /// the single vocabulary behind the scanner's readable gate, the
     /// ontology-op corruption guard, the open-time held default and the
@@ -405,14 +403,37 @@ pub(crate) mod wal {
             SegmentMagic::Ontology,
         ];
 
+        /// Everything the registry states about this magic, in one
+        /// exhaustive match: a fifth magic is one new row here, and a
+        /// missing fact is a compile error, not a drifted predicate.
+        const fn facts(self) -> MagicFacts {
+            match self {
+                SegmentMagic::Plain => MagicFacts {
+                    bytes: b"MDBWAL01",
+                    written: false,
+                    holds_ontology: false,
+                },
+                SegmentMagic::PrePackedOntology => MagicFacts {
+                    bytes: b"MDBWAL02",
+                    written: false,
+                    holds_ontology: true,
+                },
+                SegmentMagic::Current => MagicFacts {
+                    bytes: b"MDBWAL03",
+                    written: true,
+                    holds_ontology: false,
+                },
+                SegmentMagic::Ontology => MagicFacts {
+                    bytes: b"MDBWAL04",
+                    written: true,
+                    holds_ontology: true,
+                },
+            }
+        }
+
         /// The eight bytes that head a segment under this magic.
         pub(crate) const fn bytes(self) -> &'static [u8; 8] {
-            match self {
-                SegmentMagic::Plain => b"MDBWAL01",
-                SegmentMagic::PrePackedOntology => b"MDBWAL02",
-                SegmentMagic::Current => b"MDBWAL03",
-                SegmentMagic::Ontology => b"MDBWAL04",
-            }
+            self.facts().bytes
         }
 
         /// The magic a decoded segment header names, `None` for a header
@@ -426,10 +447,7 @@ pub(crate) mod wal {
         /// rule consults, so the pre-ADR-0735 ontology magic keeps its
         /// meaning beside the current one.
         pub(crate) fn holds_ontology(self) -> bool {
-            matches!(
-                self,
-                SegmentMagic::PrePackedOntology | SegmentMagic::Ontology
-            )
+            self.facts().holds_ontology
         }
 
         /// Whether this binary writes segments under this magic. Any
@@ -437,18 +455,34 @@ pub(crate) mod wal {
         /// reads it: a record appended under it reaches that build
         /// (ADR-0854 §2).
         pub(crate) fn is_written(self) -> bool {
-            matches!(self, SegmentMagic::Current | SegmentMagic::Ontology)
+            self.facts().written
         }
 
-        /// The magic a fresh segment takes: `MDBWAL04` while the store
-        /// holds an ontology, `MDBWAL03` otherwise (ADR-0120 §4).
-        pub(crate) fn for_new_segment(ontology_held: bool) -> SegmentMagic {
-            if ontology_held {
-                SegmentMagic::Ontology
-            } else {
-                SegmentMagic::Current
-            }
+        /// The write magic a fresh segment takes for the store's ontology
+        /// state (ADR-0120 §4): the write magic whose ontology fact matches
+        /// `ontology_held` — the inverse of [`SegmentMagic::holds_ontology`]
+        /// over the magics this binary writes.
+        pub(crate) fn written_for(ontology_held: bool) -> SegmentMagic {
+            Self::ALL
+                .into_iter()
+                .find(|magic| magic.is_written() && magic.holds_ontology() == ontology_held)
+                .expect("the registry writes one magic per ontology state")
         }
+
+        /// Whether a record may be appended under this magic: it is a
+        /// write magic, and an ontology op additionally needs an
+        /// ontology-holding one (ADR-0120 §4, ADR-0854 §2). The one
+        /// admission rule the append handle's rotate-before-append asks.
+        pub(crate) fn admits(self, ontology_op: bool) -> bool {
+            self.is_written() && (!ontology_op || self.holds_ontology())
+        }
+    }
+
+    /// The facts [`SegmentMagic::facts`] states per magic.
+    struct MagicFacts {
+        bytes: &'static [u8; 8],
+        written: bool,
+        holds_ontology: bool,
     }
 
     /// The ontology magic's bytes. `pub` (not `pub(crate)`) because the
@@ -463,26 +497,14 @@ pub(crate) mod wal {
     /// constant.
     pub const CURRENT_MAGIC: &[u8; 8] = SegmentMagic::Current.bytes();
 
-    /// Classify a decoded segment magic (ADR-0127 Decision 2). `MDBWAL03`
-    /// and `MDBWAL04` are this binary's write magics — the choice is
-    /// per-segment ontology state, not format age — so the non-default
-    /// `MDBWAL04` classifies `Legacy` only in the registry's "not the
-    /// default write marker" sense. `MDBWAL01` and `MDBWAL02` are the same
-    /// pair before ADR-0735: readable, never written; no WAL migration
-    /// exists.
-    pub(crate) fn classify(magic: &[u8; 8]) -> Classification<[u8; 8]> {
-        match SegmentMagic::decode(magic) {
-            Some(SegmentMagic::Current) => Classification::Current,
-            Some(_) => Classification::Legacy(*magic),
-            None => Classification::Unreadable(*magic),
-        }
-    }
-
-    /// Whether a segment magic is readable. The single predicate behind
-    /// both the WAL scanner and the native-ownership admission, so they
-    /// cannot disagree about what a WAL segment is (ADR-0127 Decision 5).
+    /// Whether a segment magic is readable — the native-ownership
+    /// admission's predicate (ADR-0127 Decision 5), and the same
+    /// [`SegmentMagic::decode`] gate the WAL scanner reads its header
+    /// through, so they cannot disagree about what a WAL segment is.
+    /// Which readable magics this binary also writes is
+    /// [`SegmentMagic::is_written`]'s.
     pub(crate) fn is_readable(magic: &[u8; 8]) -> bool {
-        !matches!(classify(magic), Classification::Unreadable(_))
+        SegmentMagic::decode(magic).is_some()
     }
 }
 

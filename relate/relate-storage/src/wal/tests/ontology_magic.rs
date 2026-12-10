@@ -174,15 +174,56 @@ fn a_legacy_mdbwal02_segment_keeps_its_ontology_meaning() {
     .unwrap();
     let vfs = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
-    write_magic(&*vfs, "wal/00000001.log", b"MDBWAL02", true).unwrap();
+    write_magic(
+        &*vfs,
+        "wal/00000001.log",
+        SegmentMagic::PrePackedOntology.bytes(),
+        true,
+    )
+    .unwrap();
     write_frame(&*vfs, "wal/00000001.log", &payload);
     let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
     assert!(wal.ontology_held());
     assert_eq!(wal.replay(0).unwrap()[0].ops, vec![ontology_set()]);
     wal.append_commit(2, &[ontology_drop()]).unwrap();
-    assert_eq!(segment_magic(&*vfs, "wal/00000001.log"), *b"MDBWAL02");
+    assert_eq!(
+        segment_magic(&*vfs, "wal/00000001.log"),
+        *SegmentMagic::PrePackedOntology.bytes()
+    );
     assert_eq!(segment_magic(&*vfs, "wal/00000002.log"), *ONTOLOGY_MAGIC);
     assert!(wal.ontology_held());
+    assert_eq!(wal.replay(0).unwrap().len(), 2);
+}
+
+/// The one admission rule holds whatever the held flag says: an ontology op
+/// onto a legacy `MDBWAL02` segment after the store layer cleared the flag
+/// still lands under `MDBWAL04` — never under `MDBWAL03`, where the scanner
+/// would read the frame as corruption (ADR-0120 §4).
+#[test]
+fn an_ontology_op_on_a_legacy_mdbwal02_segment_lands_under_mdbwal04_with_the_flag_cleared() {
+    let payload = serde_json::to_vec(&WalRecord {
+        lsn: 1,
+        commit_ts: 1,
+        ops: vec![ontology_set()],
+    })
+    .unwrap();
+    let vfs = Arc::new(MemoryVfs::new());
+    vfs.create_dir_all("wal").unwrap();
+    write_magic(
+        &*vfs,
+        "wal/00000001.log",
+        SegmentMagic::PrePackedOntology.bytes(),
+        true,
+    )
+    .unwrap();
+    write_frame(&*vfs, "wal/00000001.log", &payload);
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    wal.set_ontology_held(false);
+    wal.append_commit(2, &[ontology_drop()]).unwrap();
+    assert_eq!(segment_magic(&*vfs, "wal/00000002.log"), *ONTOLOGY_MAGIC);
+    assert!(wal.ontology_held());
+    drop(wal);
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
     assert_eq!(wal.replay(0).unwrap().len(), 2);
 }
 

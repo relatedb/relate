@@ -11,6 +11,7 @@ use relate_engine_api::RedoOp;
 use crate::vfs::{MemoryVfs, Vfs, VfsFile, VfsOpen};
 
 pub(crate) use crate::version::wal::SegmentMagic;
+
 /// WAL segment identity header. Shared with native ownership admission so a
 /// segment is recognized by one byte string (ADR-0090). The marker lives in
 /// the store-version registry (ADR-0127); re-exported for existing sites.
@@ -177,13 +178,14 @@ pub struct Wal {
     /// Opened for a read-only database (ADR-0136). Append, rotate, recycle,
     /// and torn-tail trim are refused.
     read_only: bool,
-    /// Whether the store currently holds an ontology, committed or still
-    /// pending in this WAL (ADR-0120 §4). Segments created while set start
-    /// with `MDBWAL04`; otherwise `MDBWAL03`. The store layer owns this
-    /// state and drives it through [`Wal::set_ontology_held`]; the WAL
-    /// itself sets it when it rotates for an ontology op, and defaults it
-    /// from the active segment's magic at open.
-    ontology_held: bool,
+    /// The write magic a fresh segment takes (ADR-0120 §4): `MDBWAL04`
+    /// while the store holds an ontology, committed or still pending in
+    /// this WAL, `MDBWAL03` otherwise — always one of the two write magics.
+    /// The store layer owns the ontology state and drives it through
+    /// [`Wal::set_ontology_held`]; the WAL itself switches to `MDBWAL04`
+    /// when it rotates for an ontology op, and defaults it from the active
+    /// segment's magic at open.
+    new_segment_magic: SegmentMagic,
     /// Identity magic of the active segment. An ontology op may only be
     /// appended to an `MDBWAL04` segment (ADR-0120 §4); appending one while
     /// this is `MDBWAL03` rotates to a fresh `MDBWAL04` segment first.
@@ -365,12 +367,12 @@ impl Wal {
         if !tip.admits_lsn(lsn) || !tip.admits_commit_ts(commit_ts) {
             return Err(Error::storage("stale WAL preflight proof"));
         }
-        // One rotation at most: an ontology op's rotation lands on a write
-        // magic, which is also what the older-magic rule requires.
-        if encoded.ontology_op() && !self.active_magic.holds_ontology() {
-            self.rotate_for_ontology_op()?;
-        } else if !self.active_magic.is_written() {
-            self.rotate_off_legacy_magic()?;
+        // One rule, one rotation: a record is never appended under a
+        // magic that does not admit it (an older binary's, or `MDBWAL03`
+        // for an ontology op).
+        let ontology_op = encoded.ontology_op();
+        if !self.active_magic.admits(ontology_op) {
+            self.rotate_to_admitting_magic(ontology_op)?;
         }
         let t0 = Instant::now();
         // The encoding time measured at admission folds into
@@ -691,12 +693,12 @@ impl Wal {
     /// ontology op, and defaults it from the active segment's magic at
     /// open.
     pub fn set_ontology_held(&mut self, held: bool) {
-        self.ontology_held = held;
+        self.new_segment_magic = SegmentMagic::written_for(held);
     }
 
     /// Whether this WAL currently creates `MDBWAL04` segments (ADR-0120 §4).
     pub fn ontology_held(&self) -> bool {
-        self.ontology_held
+        self.new_segment_magic.holds_ontology()
     }
 
     /// LSN and `commit_ts` of the latest **closed** segment (`:memory:`: the
