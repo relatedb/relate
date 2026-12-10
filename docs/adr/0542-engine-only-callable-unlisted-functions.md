@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 07e17f5a9c9169de7172dc5790d999b6e353209c
 name: 0542-engine-only-callable-unlisted-functions
-status: proposed
+status: accepted
 tags:
   - functions
   - procedures

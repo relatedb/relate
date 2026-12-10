@@ -5,7 +5,7 @@ claim: 2904697b22ef6e4ecc601ca49f273a4c1f81556c
 date: 2026-11-21
 deciders: the maintainers
 name: 0646-checkpoint-nothing-to-publish-writes-nothing
-status: proposed
+status: accepted
 tags:
   - storage
 title: "A checkpoint with nothing to publish writes nothing: persist-on-drop and close paths skip the dump over a clean WAL and a published snapshot"

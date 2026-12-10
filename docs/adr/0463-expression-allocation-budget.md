@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 0bcfafbf52360ba687499fa22de021d8c6cb3ab2
 name: 0463-expression-allocation-budget
-status: proposed
+status: accepted
 tags:
   - memory
   - security
