@@ -66,6 +66,25 @@ fn derived_non_boolean_predicates_reject_on_a_zero_row_match() {
         ("MATCH (n:Movie) WHERE toString(1) RETURN n", "String"),
         ("MATCH (n:Movie) WHERE toFloat(1) RETURN n", "Float"),
         ("MATCH (n:Movie) WHERE randomUUID() RETURN n", "String"),
+        // The string-returning builtins: live types each `String`
+        // statically whatever the argument spells (probed 2026.09), so the
+        // zero-row match rejects exactly like `toString`.
+        ("MATCH (n:Movie) WHERE toUpper(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE toLower(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE upper(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE lower(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE trim(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE ltrim(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE rtrim(n.x) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE btrim(n.x) RETURN n", "String"),
+        (
+            "MATCH (n:Movie) WHERE replace(n.x, 'a', 'b') RETURN n",
+            "String",
+        ),
+        ("MATCH (n:Movie) WHERE substring(n.x, 1) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE left(n.x, 1) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE right(n.x, 1) RETURN n", "String"),
+        ("MATCH (n:Movie) WHERE normalize(n.x) RETURN n", "String"),
         ("MATCH (n:Movie) WHERE char_length('a') RETURN n", "Integer"),
         ("MATCH (n:Movie) WHERE 1 + 1 RETURN n", "Integer"),
         ("MATCH (n:Movie) WHERE 'x' + 1 RETURN n", "String"),
@@ -204,6 +223,11 @@ fn boolean_positions_surface_the_arithmetic_operand_error() {
     for (statement, kind) in [
         (
             "MATCH (n:Movie) WHERE 'a' * 2 RETURN n",
+            "Type mismatch: expected Float, Integer or Duration but was String",
+        ),
+        // A string-returning builtin is a decided `String` operand.
+        (
+            "MATCH (n:Movie) WHERE toUpper(n.x) * 2 RETURN n",
             "Type mismatch: expected Float, Integer or Duration but was String",
         ),
         (

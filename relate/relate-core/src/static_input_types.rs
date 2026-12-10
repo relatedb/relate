@@ -360,7 +360,15 @@ pub fn static_call_return(name: &str) -> Option<StaticArgKind> {
     }
     Some(match name {
         "e" | "pi" | "rand" => StaticArgKind::Float,
-        "randomuuid" | "tostring" => StaticArgKind::String,
+        // The string-returning builtins: live types each `String` by name
+        // alone, whatever the argument spells (probed 2026.09), so
+        // `WHERE toUpper(n.x)` rejects at compile time like `toString`.
+        // `valueType`/`toStringOrNull` stay undeclared: a declared return
+        // would answer a malformed call's type mismatch before its arity
+        // error, which the live engine reports first.
+        "randomuuid" | "tostring" | "toupper" | "tolower" | "upper" | "lower" | "trim"
+        | "ltrim" | "rtrim" | "btrim" | "replace" | "substring" | "left" | "right"
+        | "normalize" => StaticArgKind::String,
         "tointeger" => StaticArgKind::Integer,
         "tofloat" => StaticArgKind::Float,
         "toboolean" => StaticArgKind::Boolean,
@@ -621,7 +629,28 @@ mod tests {
         assert_eq!(static_call_return("timestamp"), None);
         assert_eq!(static_call_return("reverse"), None);
         assert_eq!(static_call_return("head"), None);
-        assert_eq!(static_call_return("toUpper"), None);
+        // The string-returning builtins answer `String` by lower-cased name.
+        for name in [
+            "toupper",
+            "tolower",
+            "upper",
+            "lower",
+            "trim",
+            "ltrim",
+            "rtrim",
+            "btrim",
+            "replace",
+            "substring",
+            "left",
+            "right",
+            "normalize",
+        ] {
+            assert_eq!(
+                static_call_return(name),
+                Some(StaticArgKind::String),
+                "{name}"
+            );
+        }
     }
 
     /// A parameter value's kind: the element decoration is dropped (live
