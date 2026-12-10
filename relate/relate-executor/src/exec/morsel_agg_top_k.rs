@@ -205,8 +205,7 @@ pub(super) fn try_run_one_hop_degree_top_k(
     }
     let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
     let budget = parallel_budget::star_budget(n_anchors, 1);
-    let per_worker =
-        ScoredTopK::<NodeId>::window_bytes(top_k.window).saturating_add(CHARGE_QUANTUM_BYTES);
+    let per_worker = ScoredTopK::<NodeId>::window_bytes(top_k.window).max(CHARGE_QUANTUM_BYTES);
     let run_batch = |worker_ctx: ExecCtx<'_>,
                      batch: &[NodeId],
                      filter: &mut PreparedNodeFilter<'_>,

@@ -269,52 +269,53 @@ impl TopKOrder {
     }
 }
 
-/// Entry in a [`ScoredTopK`] heap: `Ord` is a total order over `(rank_key, seq)`
-/// with better entries sorting smaller so the `BinaryHeap` root is the worst
-/// retained entry (the same min-rank convention as [`TopKEntry`]).
+/// Entry in a [`ScoredTopK`] heap: `Ord` is a deterministic total order over
+/// `(rank_key, payload)` with better entries sorting smaller so the
+/// `BinaryHeap` root is the worst retained entry (the same min-rank convention
+/// as [`TopKEntry`]) and parallel `merge_from` is independent of worker
+/// partitioning.
 struct ScoredEntry<T> {
     rank_key: u64,
     score: u64,
-    seq: u64,
     payload: T,
 }
 
-impl<T> PartialEq for ScoredEntry<T> {
+impl<T: Ord> PartialEq for ScoredEntry<T> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == CmpOrdering::Equal
     }
 }
 
-impl<T> Eq for ScoredEntry<T> {}
+impl<T: Ord> Eq for ScoredEntry<T> {}
 
-impl<T> PartialOrd for ScoredEntry<T> {
+impl<T: Ord> PartialOrd for ScoredEntry<T> {
     fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
         Some(self.cmp(other))
     }
 }
 
-impl<T> Ord for ScoredEntry<T> {
+impl<T: Ord> Ord for ScoredEntry<T> {
     fn cmp(&self, other: &Self) -> CmpOrdering {
-        (self.rank_key, self.seq).cmp(&(other.rank_key, other.seq))
+        self.rank_key
+            .cmp(&other.rank_key)
+            .then_with(|| self.payload.cmp(&other.payload))
     }
 }
 
 /// Bounded `O(N log k)` top-k heap over `(u64, T)` pairs — the lightweight
 /// sibling of [`TopKWindow`] for per-worker degree scans that select winning
 /// `NodeId`s before materializing `Row`s.
-pub(crate) struct ScoredTopK<T> {
+pub(crate) struct ScoredTopK<T: Ord> {
     keep: std::num::NonZeroUsize,
     order: TopKOrder,
-    next_seq: u64,
     heap: BinaryHeap<ScoredEntry<T>>,
 }
 
-impl<T> ScoredTopK<T> {
+impl<T: Ord> ScoredTopK<T> {
     pub(crate) fn new(keep: std::num::NonZeroUsize, order: TopKOrder) -> Self {
         Self {
             keep,
             order,
-            next_seq: 0,
             heap: BinaryHeap::with_capacity(keep.get()),
         }
     }
@@ -329,12 +330,9 @@ impl<T> ScoredTopK<T> {
 
     #[inline]
     pub(crate) fn offer(&mut self, score: u64, payload: T) {
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
         let cand = ScoredEntry {
             rank_key: self.order.rank_key(score),
             score,
-            seq,
             payload,
         };
         if self.heap.len() < self.keep.get() {

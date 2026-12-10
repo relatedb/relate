@@ -1,5 +1,5 @@
-//! `SinkStorage::SingleNode` group landing and finish helpers for
-//! [`super::morsel_agg`].
+//! `SinkStorage::SingleNode` group landing, charged property-key grouping, and
+//! finish helpers for [`super::morsel_agg`].
 
 use std::collections::hash_map::Entry as HashEntry;
 

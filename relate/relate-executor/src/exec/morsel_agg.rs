@@ -156,11 +156,12 @@ fn checked_count(count: u128) -> Result<(u64, i64)> {
     Ok((tally, delta))
 }
 
-/// Target slot for [`AggregateSink::land_count`], keeping ungrouped and
-/// single-node landings explicit without inventing a sentinel `NodeId`.
-enum CountTarget {
-    Ungrouped,
-    Node(NodeId),
+#[inline]
+fn add_count_to_accs(accs: &mut [AggAccum], delta: i64) -> Result<()> {
+    for acc in accs {
+        acc.add_count(delta)?;
+    }
+    Ok(())
 }
 
 /// Record `count` folded bindings: the test counter and a sink's own
@@ -292,45 +293,20 @@ impl<'a> AggregateSink<'a> {
     }
 
     /// Return the property tokens when this sink is `SingleNode` grouped solely
-    /// by one or more [`KeySpec::NodeProp`] keys, or `None` otherwise.
+    /// by [`KeySpec::NodeProp`] keys on its grouping slot (`new()` guarantees
+    /// `SingleNode` sinks always have non-empty `key_specs`), or `None`
+    /// otherwise.
     pub(super) fn node_prop_keys(&self) -> Option<Vec<&relate_names::NamedToken>> {
-        if !matches!(self.storage, SinkStorage::SingleNode { .. }) || self.key_specs.is_empty() {
+        let SinkStorage::SingleNode { slot, .. } = self.storage else {
             return None;
-        }
+        };
         self.key_specs
             .iter()
             .map(|k| match k {
-                KeySpec::NodeProp(_, prop) => Some(prop),
+                KeySpec::NodeProp(s, prop) if *s == slot => Some(prop),
                 _ => None,
             })
             .collect()
-    }
-
-    /// Land `delta` into `target`'s count accumulators without updating
-    /// `self.bindings` (used when the caller records the total matched
-    /// bindings once separately).
-    fn land_count(&mut self, target: CountTarget, delta: i64) -> Result<()> {
-        let accs = match (&mut self.storage, target) {
-            (SinkStorage::Ungrouped { accs }, CountTarget::Ungrouped) => accs.as_mut_slice(),
-            (
-                SinkStorage::SingleNode {
-                    groups, node_order, ..
-                },
-                CountTarget::Node(node),
-            ) => land_single_node(
-                self.graph,
-                &self.agg_specs,
-                groups,
-                node_order,
-                &mut self.group_retained,
-                node,
-            )?,
-            _ => unreachable!("land_count target must match Ungrouped or SingleNode storage"),
-        };
-        for acc in accs {
-            acc.add_count(delta)?;
-        }
-        self.sync_group_charge()
     }
 
     /// Populate a `SingleNode` sink from pre-aggregated `(NodeId, count)` pairs,
@@ -342,59 +318,89 @@ impl<'a> AggregateSink<'a> {
         counts: impl IntoIterator<Item = (NodeId, u64)>,
         bindings: u64,
     ) -> Result<()> {
-        for (node, count) in counts {
-            let (_, delta) = checked_count(u128::from(count))?;
-            self.land_count(CountTarget::Node(node), delta)?;
-        }
-        note_bindings(&mut self.bindings, bindings);
         match &mut self.storage {
             SinkStorage::SingleNode {
-                needs_post_merge, ..
-            } => *needs_post_merge = false,
-            _ => unreachable!("finish_precounted_single_node only called on SingleNode sinks"),
+                needs_post_merge,
+                groups,
+                node_order,
+                ..
+            } => {
+                for (node, count) in counts {
+                    let (_, delta) = checked_count(u128::from(count))?;
+                    let accs = land_single_node(
+                        self.graph,
+                        &self.agg_specs,
+                        groups,
+                        node_order,
+                        &mut self.group_retained,
+                        node,
+                    )?;
+                    add_count_to_accs(accs, delta)?;
+                }
+                *needs_post_merge = false;
+            }
+            SinkStorage::Ungrouped { .. } | SinkStorage::General { .. } => {
+                unreachable!("finish_precounted_single_node only called on SingleNode sinks")
+            }
         }
-        Ok(())
+        note_bindings(&mut self.bindings, bindings);
+        self.sync_group_charge()
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
         let (bindings, delta) = checked_count(count)?;
         note_bindings(&mut self.bindings, bindings);
-        let target = match &self.storage {
-            SinkStorage::Ungrouped { .. } => CountTarget::Ungrouped,
-            SinkStorage::SingleNode { .. } => CountTarget::Node(node),
+        let accs = match &mut self.storage {
+            SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
+            SinkStorage::SingleNode {
+                groups, node_order, ..
+            } => land_single_node(
+                self.graph,
+                &self.agg_specs,
+                groups,
+                node_order,
+                &mut self.group_retained,
+                node,
+            )?,
             SinkStorage::General { .. } => {
                 unreachable!("record_node_count only called on Ungrouped or SingleNode storage")
             }
         };
-        self.land_count(target, delta)
+        add_count_to_accs(accs, delta)?;
+        self.sync_group_charge()
     }
 
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
         let (bindings, delta) = checked_count(u128::from(count))?;
         note_bindings(&mut self.bindings, bindings);
-        match &mut self.storage {
-            SinkStorage::Ungrouped { .. } => self.land_count(CountTarget::Ungrouped, delta),
-            SinkStorage::SingleNode { slot, .. } => {
-                let node = chunk.nodes[*slot][r];
-                self.land_count(CountTarget::Node(node), delta)
-            }
-            SinkStorage::General { groups } => {
-                let accs = land_general(
-                    self.graph,
-                    &self.key_specs,
-                    &self.agg_specs,
-                    &self.scratch_keys,
-                    groups,
-                    &mut self.group_retained,
-                    chunk,
-                    r,
-                )?;
-                for acc in accs {
-                    acc.add_count(delta)?;
-                }
-                self.sync_group_charge()
-            }
-        }
+        let accs = match &mut self.storage {
+            SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
+            SinkStorage::SingleNode {
+                slot,
+                groups,
+                node_order,
+                ..
+            } => land_single_node(
+                self.graph,
+                &self.agg_specs,
+                groups,
+                node_order,
+                &mut self.group_retained,
+                chunk.nodes[*slot][r],
+            )?,
+            SinkStorage::General { groups } => land_general(
+                self.graph,
+                &self.key_specs,
+                &self.agg_specs,
+                &self.scratch_keys,
+                groups,
+                &mut self.group_retained,
+                chunk,
+                r,
+            )?,
+        };
+        add_count_to_accs(accs, delta)?;
+        self.sync_group_charge()
     }
 
     fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
