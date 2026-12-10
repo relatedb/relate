@@ -116,3 +116,7 @@ reached as `--read-only` / `--read-only=snapshot` (bare form unchanged,
 the frozen-snapshot behavior this ADR defines is exactly the default).
 Nothing else in this decision changes; the internal `OpenMode::ReadOnly`
 name stays.
+
+## Later references
+
+- [ADR-0884](./0884-read-only-open-admits-a-store-with-no-wal-segment.md) narrows §2: a read-only open admits a checkpointed store whose WAL holds no segment, as an empty log.

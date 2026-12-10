@@ -277,16 +277,16 @@ fn caller_supplied_vfs_opens_unbootstrapped_markdown_readonly_without_mutations(
 }
 
 #[test]
-fn caller_supplied_vfs_bootstrapped_markdown_without_wal_fails_closed() {
-    // A caller VFS holding a published markdown sidecar manifest without a WAL
-    // is a bootstrapped store with a missing WAL — never an unbootstrapped
-    // vault — so it must fail closed per ADR-0136 rather than attaching an
-    // empty virtual WAL.
+fn caller_supplied_vfs_bootstrapped_markdown_without_wal_opens_as_an_empty_log() {
+    // A caller VFS holding a published markdown sidecar manifest and nothing
+    // under its WAL prefix (`wal`; the sidecar's native `.relate/wal` is not
+    // what a caller-supplied VFS reads) is a bootstrapped store with no WAL
+    // segment — never an unbootstrapped vault — so it opens as an empty log at
+    // the checkpoint (ADR-0884) rather than attaching an empty virtual WAL.
+    // A VFS lists a missing directory as empty, so the two are one case here.
     let dir = tempfile::tempdir().unwrap();
     let vault = seed_markdown_wikilink_vault(dir.path());
     drop(open_markdown(&vault).unwrap());
-    std::fs::remove_dir_all(vault.join(super::WAL_DIR)).unwrap();
-
     let durable_vfs: Arc<dyn Vfs> = Arc::new(crate::NativeVfs::new(vault));
     let target = StoreTarget::from_vfs_with_codec_opening(
         Arc::clone(&durable_vfs),
@@ -296,14 +296,10 @@ fn caller_supplied_vfs_bootstrapped_markdown_without_wal_fails_closed() {
     )
     .unwrap();
     assert!(!target.wal_is_memory());
-    let err = open_store_readonly::<relate_executor::Graph>(&target)
-        .err()
-        .expect("bootstrapped durable markdown VFS without WAL must fail closed");
-    assert!(
-        err.to_string()
-            .contains("read-only open requires an existing WAL"),
-        "{err}"
-    );
+    // A bootstrapped vault has a published manifest, so a missing WAL is an
+    // empty log at the checkpoint (ADR-0884), not an unbootstrapped store.
+    open_store_readonly::<relate_executor::Graph>(&target)
+        .expect("bootstrapped durable markdown VFS without WAL opens as an empty log");
 
     // Likewise, a VFS holding WAL segments under `.relate/wal` (native layout)
     // is not unbootstrapped and must not silently attach an empty virtual WAL.

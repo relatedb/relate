@@ -134,3 +134,38 @@ fn poll_follow_rejects_a_mismatching_short_highest_segment() {
         "unexpected error: {err}"
     );
 }
+
+/// A WAL directory with no segment (a store copied without its empty
+/// trailing segment) opens read-only as an empty log, creates nothing, polls
+/// idle, and picks up the first segment a writer creates later.
+#[test]
+fn readonly_open_without_any_segment_is_an_empty_log() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Wal::open_readonly(
+        Arc::new(NativeVfs::new(dir.path())),
+        "",
+        5,
+        Error::WAL_PAYLOAD_CAP_BYTES,
+    )
+    .is_err());
+    let mut follower = Wal::open_readonly_checkpointed(
+        Arc::new(NativeVfs::new(dir.path())),
+        "",
+        5,
+        Error::WAL_PAYLOAD_CAP_BYTES,
+    )
+    .unwrap();
+    assert_eq!(follower.lsn, 5);
+    assert!(matches!(follower.poll_follow(5).unwrap(), WalCatchUp::Idle));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let mut writer = Wal::open(Arc::new(NativeVfs::new(dir.path())), "", 5).unwrap();
+    writer
+        .append_commit(6, &[RedoOp::DeleteNode { id: 9 }])
+        .unwrap();
+    writer.sync().unwrap();
+    match follower.poll_follow(5).unwrap() {
+        WalCatchUp::Records { records, .. } => assert_eq!(records.len(), 1),
+        other => panic!("expected the writer's record, got {other:?}"),
+    }
+}

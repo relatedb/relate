@@ -340,7 +340,13 @@ fn open_store_readonly_once<G: SnapshotGraph>(
         exclusions,
     } = load_snapshot_with_schema_guard::<G>(target, admission)?;
     let (wal_vfs, wal_prefix) = target.wal_vfs();
-    let wal = Wal::open_readonly(wal_vfs, wal_prefix, checkpoint_lsn, payload_cap)?;
+    // A read-only open creates nothing, so a WAL with no segment opens as an
+    // empty log only past a published checkpoint (ADR-0884).
+    let wal = if crate::has_published_snapshot(target)? {
+        Wal::open_readonly_checkpointed(wal_vfs, wal_prefix, checkpoint_lsn, payload_cap)?
+    } else {
+        Wal::open_readonly(wal_vfs, wal_prefix, checkpoint_lsn, payload_cap)?
+    };
     // The read-only open tail: the one call with no deferred action —
     // for the markdown codec that is exactly the dirty-WAL guard
     // (`markdown::finish_open` runs its guard before any deferred

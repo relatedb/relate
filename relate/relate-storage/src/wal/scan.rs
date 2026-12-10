@@ -481,8 +481,10 @@ pub(super) enum FollowOutcome {
 /// The read-only follower's segment walk, in the module that owns every
 /// other segment policy (the header's "shared by writable recovery and
 /// read-only follow"). The walk owns every verdict about the cursor's
-/// position: a gone segment, a shrunk one, a hole in the LSNs, and an empty
-/// segment inventory are all `Gap` here, never preconditions on the caller.
+/// position: a gone segment, a shrunk one and a hole in the LSNs are `Gap`
+/// here, and an empty segment inventory is `Gap` unless the cursor rests at
+/// the checkpoint, where it is an empty log and idle (ADR-0884) — never
+/// preconditions on the caller.
 /// The cursor is the follower's whole position — the walk seeds its
 /// expectations from it. Three steps: the shrink verdict, the segment walk,
 /// the idle anchor.
@@ -491,9 +493,17 @@ pub(super) fn follow_walk(
     prefix: &str,
     ids: &[u32],
     cursor: WalCursor,
+    checkpoint_lsn: u64,
 ) -> Result<FollowOutcome> {
     let (Some(&first_id), Some(&active_id)) = (ids.first(), ids.last()) else {
-        return Ok(FollowOutcome::Gap);
+        // An empty inventory is an empty log (idle) only for a follower
+        // resting exactly at the checkpoint (ADR-0884); anywhere else the
+        // segments it needed are gone.
+        return Ok(if cursor.lsn == checkpoint_lsn {
+            FollowOutcome::Idle { next: cursor }
+        } else {
+            FollowOutcome::Gap
+        });
     };
     let cursor_live = ids.contains(&cursor.seg_id);
     if cursor_live && follow_cursor_shrank(vfs, prefix, active_id, cursor)? {

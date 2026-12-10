@@ -104,18 +104,51 @@ impl Wal {
     /// Scan an existing WAL without creating segments or trimming a torn tail
     /// (ADR-0136) at `payload_cap` (the store's resolved value, ADR-0650; an
     /// ad-hoc open passes [`Error::WAL_PAYLOAD_CAP_BYTES`]). Incomplete
-    /// frames at the end of the active segment are ignored. A missing WAL
-    /// is an error.
+    /// frames at the end of the active segment are ignored. A WAL with no
+    /// segment is an error; [`open_readonly_checkpointed`](Self::open_readonly_checkpointed)
+    /// admits it for a store with a published checkpoint.
     pub fn open_readonly(
         vfs: Arc<dyn Vfs>,
         prefix: &str,
         checkpoint_lsn: u64,
         payload_cap: u64,
     ) -> Result<Self> {
+        Self::open_readonly_policy(vfs, prefix, checkpoint_lsn, payload_cap, false)
+    }
+
+    /// [`open_readonly`](Self::open_readonly) for a store with a published
+    /// checkpoint (ADR-0884): a WAL with no segment is an empty log at the
+    /// checkpoint instead of an error.
+    pub fn open_readonly_checkpointed(
+        vfs: Arc<dyn Vfs>,
+        prefix: &str,
+        checkpoint_lsn: u64,
+        payload_cap: u64,
+    ) -> Result<Self> {
+        Self::open_readonly_policy(vfs, prefix, checkpoint_lsn, payload_cap, true)
+    }
+
+    /// The one read-only open: `checkpointed` is the single policy input,
+    /// decided from the one segment listing below.
+    fn open_readonly_policy(
+        vfs: Arc<dyn Vfs>,
+        prefix: &str,
+        checkpoint_lsn: u64,
+        payload_cap: u64,
+        checkpointed: bool,
+    ) -> Result<Self> {
         check_payload_cap(payload_cap, "WAL payload cap")?;
         let ids = list_segment_ids(&*vfs, prefix)?;
         if ids.is_empty() {
-            return Err(Error::storage("read-only open requires an existing WAL"));
+            if !checkpointed {
+                return Err(Error::storage("read-only open requires an existing WAL"));
+            }
+            return Ok(Self::open_readonly_segmentless(
+                vfs,
+                prefix,
+                checkpoint_lsn,
+                payload_cap,
+            ));
         }
         let current_id = *ids.last().unwrap();
         let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, false)?;
@@ -143,6 +176,50 @@ impl Wal {
             true,
             payload_cap,
         ))
+    }
+
+    /// The read-only handle over a WAL directory that holds no segment: an
+    /// empty log at the checkpoint, creating nothing. A store copied or
+    /// restored without its empty trailing segment is such a WAL; nothing
+    /// follows the checkpoint, so there is nothing to replay. The handle
+    /// holds an inert in-memory file because a read-only handle never
+    /// writes; a writable open of the same directory creates the first
+    /// segment itself, and a follow poll sees it once it exists.
+    fn open_readonly_segmentless(
+        vfs: Arc<dyn Vfs>,
+        prefix: &str,
+        checkpoint_lsn: u64,
+        payload_cap: u64,
+    ) -> Self {
+        let inert = MemoryVfs::new()
+            .open("inert", VfsOpen::create_truncate())
+            .expect("invariant: a fresh MemoryVfs opens a file");
+        // An empty scan at the checkpoint, through the one construction.
+        let scan = SegmentScan {
+            closed: Vec::new(),
+            lsn: checkpoint_lsn,
+            last_commit_ts: 0,
+            current_bytes: 0,
+            current_commits: 0,
+            cursor: None,
+            trims: Vec::new(),
+            trimmed_active: false,
+            current_magic: SegmentMagic::written_for(false),
+        };
+        Self::from_scan(
+            scan,
+            FileWal {
+                vfs,
+                prefix: prefix.to_string(),
+                seg_id: 0,
+                file: inert,
+                closed: Vec::new(),
+                page_hint: None,
+                follow_cursor: None,
+            },
+            true,
+            payload_cap,
+        )
     }
 
     /// Seed a fresh in-memory WAL VFS with its empty first segment via the one

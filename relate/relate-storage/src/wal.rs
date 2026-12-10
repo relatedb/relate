@@ -642,7 +642,13 @@ impl Wal {
         }
         // The segment walk lives in `scan.rs`; this handle owns the cursor
         // state and the catch-up bookkeeping.
-        match follow_walk(&*self.inner.vfs, &self.inner.prefix, &ids, cursor)? {
+        match follow_walk(
+            &*self.inner.vfs,
+            &self.inner.prefix,
+            &ids,
+            cursor,
+            checkpoint_lsn,
+        )? {
             FollowOutcome::Records { records, next } => Ok(WalCatchUp::Records {
                 records,
                 cursor: next,

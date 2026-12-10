@@ -220,9 +220,55 @@ fn caller_supplied_memory_vfs_opens_classic_codec_readonly_without_wal() {
     );
 }
 
+/// A fully checkpointed store whose WAL has no segment (copied or restored
+/// without the empty trailing one) opens read-only with its checkpointed
+/// graph and creates nothing; a writable open recreates the segment.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn caller_supplied_durable_vfs_refuses_classic_codec_readonly_without_wal() {
+fn checkpointed_store_without_a_wal_segment_opens_readonly_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::new(dir.path().to_path_buf()));
+    let target = StoreTarget::from_vfs_with_codec_opening(
+        Arc::clone(&vfs),
+        SnapshotCodecKind::Json,
+        OpenMode::OpenOrCreate,
+        None,
+    )
+    .unwrap();
+    let (vfs_wal, prefix) = target.wal_vfs();
+    let mut wal = Wal::open(Arc::clone(&vfs_wal), prefix, 0).unwrap();
+    let graph = Graph::default();
+    wal.append_commit(1, &[node(0)]).unwrap();
+    graph.apply_redo(vec![node(0)], 1).unwrap();
+    checkpoint_with_lsn(&target, &graph, wal.lsn, None).unwrap();
+    drop(wal);
+    for name in vfs_wal.list_dir(prefix).unwrap() {
+        if name.ends_with(".log") {
+            std::fs::remove_file(dir.path().join(prefix).join(&name)).unwrap();
+        }
+    }
+    let before = wal_dir_state(&*vfs_wal, prefix);
+
+    let ro = StoreTarget::from_vfs_with_codec_opening(
+        Arc::clone(&vfs),
+        SnapshotCodecKind::Json,
+        OpenMode::ReadOnly,
+        None,
+    )
+    .unwrap();
+    let (graph, _wal) =
+        open_store_readonly::<Graph>(&ro).expect("a checkpointed store opens read-only");
+    assert_eq!(graph.live_node_count(), 1);
+    assert_eq!(
+        wal_dir_state(&*vfs_wal, prefix),
+        before,
+        "read-only open created a file"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn caller_supplied_durable_vfs_refuses_classic_codec_readonly_without_checkpoint_or_wal() {
     let dir = tempfile::tempdir().unwrap();
     let vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::new(dir.path().to_path_buf()));
     let target = StoreTarget::from_vfs_with_codec_opening(
@@ -236,7 +282,9 @@ fn caller_supplied_durable_vfs_refuses_classic_codec_readonly_without_wal() {
 
     let err = open_store_readonly::<relate_executor::Graph>(&target)
         .err()
-        .expect("durable classic VFS without WAL must still fail closed per ADR-0136");
+        .expect(
+            "durable classic VFS with neither checkpoint nor WAL still fails closed (ADR-0884 §2)",
+        );
     assert!(
         err.to_string()
             .contains("read-only open requires an existing WAL"),
