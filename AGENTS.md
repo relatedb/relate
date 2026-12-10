@@ -456,18 +456,34 @@ Process, not code shape:
   (crate or hotspot). Filing a deferral: find the open umbrella whose
   `Files:` cover the finding's files and file the ticket as its
   sub-issue; none open → create the umbrella first, then the sub-issue.
-  A new deferral never opens a second umbrella over files an open one
+  Sub-issues wait for the umbrella's planning pass (next rule), which
+  closes them. A new deferral never opens a second umbrella over files an open one
   covers. A Linear issue has one parent: a ticket that already has one is
   flagged, never re-parented silently
-- **Hotspot umbrellas are ranked and closed by evidence.** Rank by change
+- **The umbrella consolidates its inputs; planning drains the review
+  backlog, waiting never does.** Deferral tickets, review findings and
+  ranking data are *inputs*, not a work queue: they are never worked one
+  by one and never pile up as open tickets. Rank umbrellas by change
   frequency × complexity (indentation depth, with its trend), weighted by
   fix-commit count and open deferral count per file or crate; skip an
-  area whose files open PRs touch. The refactor PR carries the umbrella's
-  id; its own deferred findings are NOT ticketed (they fold into the next
-  ranking). On merge, verify each child's `file:line` premise is gone from
-  `main` before moving it to Done together with the umbrella; a child the
-  PR did not cover is detached (`parentId` cleared), stays in Agent
-  Backlog, and says what was left
+  area whose files open PRs touch. Planning an umbrella is one pass by a
+  strong-tier (Opus-class) planner, read-only against `main`: it
+  re-evaluates every input against the tree (HOLDS / STALE / NIT /
+  DEFECT, each with `file:line` evidence), clusters the HOLDS findings
+  into 2–4 structural problems (a concept modelled twice, parallel state,
+  a layering inversion, an oversized module mixing policies), and writes
+  the plan into the umbrella's description: per problem the one design
+  change that removes it, the findings it subsumes, the PR slices in
+  order, and what is skipped and why. Then every input ticket is closed
+  as consolidated into the umbrella (a comment naming it); STALE and NIT
+  inputs are skipped without comment or follow-up. A DEFECT is never
+  buried in the plan: it keeps its own ticket and its own fix. Executors
+  work only from the plan, one slice per PR carrying the umbrella's id; a
+  slice's own deferred findings are NOT ticketed (they fold into the next
+  ranking). The umbrella closes when its last slice has merged and each
+  slice's structural premise is verified gone from `main`. Only
+  conceptual, architecture, design and code-rot work is planned this way;
+  a style nit is never worth a slice
 - **Clean up after yourself at merge time.** Every workspace a PR used —
   worktree (`git worktree remove` + branch delete, local + remote),
   scratch clones and experiment dirs, gbuild trees/nodes and the
