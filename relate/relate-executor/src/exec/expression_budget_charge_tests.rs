@@ -15,8 +15,12 @@ use crate::graph::Graph;
 /// `Vec::with_capacity` abort (release) or arithmetic panic (debug).
 #[test]
 fn adr0463_extreme_range_length_is_a_typed_refusal_not_an_overflow() {
+    /// Far past any cap, and past the ~2^58 slots where the byte formula
+    /// wraps; its reservation (the next power of two, 2^60) is the second
+    /// length the pin tries, so the pair states one fact.
+    const EXTREME_LEN: u64 = 1_000_000_000_000_000_000;
     let g = Graph::default();
-    for n in [1_000_000_000_000_000_000_u64, 1_152_921_504_606_846_976_u64] {
+    for n in [EXTREME_LEN, EXTREME_LEN.next_power_of_two()] {
         let query = format!("RETURN range(1, {n}) AS v");
         let error = try_exec_cypher(&g, &query)
             .err()
@@ -91,30 +95,18 @@ fn adr0463_coll_flatten_is_charged_its_exact_buffer_not_the_next_power_of_two() 
 const OVER_BUDGET_LEN: usize = 1_000_000_000;
 
 /// ADR-0463: `range()` knows its exact element count before it allocates,
-/// so an enormous result is refused up front with the expression-budget
-/// capacity error (the display names the attempt and the budget).
+/// so an enormous result is refused up front with the typed
+/// expression-budget capacity error, charging exactly that count's buffer.
 #[test]
 fn adr0463_range_is_refused_before_an_over_budget_allocation() {
     let g = Graph::default();
     // Assert the typed refusal, not its rendered message: the budget is a
-    // constant, and the message rendering has its own pin.
+    // constant, and the message rendering has its own pin
+    // (`overlay::budget_tests::the_expression_refusal_is_plain_user_language`).
     let error = try_exec_cypher(&g, &format!("RETURN range(1, {OVER_BUDGET_LEN}) AS v"))
         .err()
         .expect("an over-budget range must be refused");
     let attempted = crate::workspace::exact_value_buffer_bytes(OVER_BUDGET_LEN);
     let used = assert_expression_cap(&error, crate::memory::EXPRESSION_BUDGET_BYTES);
     assert_eq!(used, attempted, "{error}");
-    // The refusal is the plain-language, three-part user message: what,
-    // that it is a protection, and how to raise it; GB/MB units, no jargon.
-    let message = error.to_string();
-    for fragment in [
-        "tried to build a single value of",
-        "not a database limit",
-        "--expression-memory-limit",
-    ] {
-        assert!(
-            message.contains(fragment),
-            "{fragment:?} missing: {message}"
-        );
-    }
 }
