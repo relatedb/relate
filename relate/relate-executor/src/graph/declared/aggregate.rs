@@ -17,31 +17,6 @@ use super::order::{order_key, Extremum, OrderKey};
 use crate::graph::*;
 
 impl Graph {
-    /// `id`'s value of `kid` at `ts`, when its visible version carries label
-    /// `lid` and `still_keyed` holds for it (the value still hashes to the
-    /// key it is posted under — postings are a superset of the truth): the
-    /// one liveness check both aggregate reads make per posted id.
-    pub(super) fn labeled_prop_at(
-        &self,
-        id: NodeId,
-        (lid, kid): (u32, u32),
-        ts: u64,
-        still_keyed: impl FnOnce(&Value) -> bool,
-    ) -> Option<Value> {
-        if !self.node_carries_label_at(id, lid, ts) {
-            return None;
-        }
-        self.node_prop_id_at(id, ts, kid).filter(still_keyed)
-    }
-
-    /// Whether `(lid, kid)` has a declared range index; when it does its
-    /// dirty postings are drained, so the caller reads current postings.
-    /// The answer is [`Graph::drain_pair`]'s own presence check — no
-    /// second `contains_key` beside it.
-    pub(super) fn drain_range_pair(&self, lid: u32, kid: u32) -> bool {
-        self.drain_pair(&self.indexes.range_pairs, lid, kid)
-    }
-
     /// The smallest or largest value of `(label, key)` at `ts`, read from
     /// the range index's end keys: a key whose every posted id is dead,
     /// unlabeled or overwritten at `ts` steps to its neighbor. `Some(Null)`
@@ -55,14 +30,8 @@ impl Graph {
         extremum: Extremum,
         ts: u64,
     ) -> Option<Value> {
-        let pair = self.string_pair_id(label, key)?;
-        if !self.drain_range_pair(pair.0, pair.1) {
-            return None;
-        }
+        let pair = self.ordered_posted_pair(label, key)?;
         let pairs = &self.indexes.range_pairs;
-        if !pairs.get(&pair)?.answers_extremum() {
-            return None;
-        }
         let mut at: Option<OrderKey> = None;
         loop {
             // The guard is held for the step only, never across node

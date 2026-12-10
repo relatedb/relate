@@ -208,7 +208,7 @@ impl RowFold for CountingFold<'_> {
         self.inner.window_basis()
     }
 
-    fn order_saturated(&self, basis: &OrderBasis) -> bool {
-        self.inner.order_saturated(basis)
+    fn order_saturated(&self) -> bool {
+        self.inner.order_saturated()
     }
 }

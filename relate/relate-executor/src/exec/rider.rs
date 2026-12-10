@@ -40,13 +40,13 @@ pub(crate) trait BindingSink {
     fn offer(&mut self, graph: &ExecGraph<'_>, row: Row, used: &UsedRels) -> Result<()>;
     fn halted(&self) -> bool;
 
-    /// Whether the clause's fold is a full window whose first key is the
-    /// `basis` the candidate stream arrives in: a start-node loop over that
-    /// stream can stop, since no later candidate enters the window (an id
-    /// basis at once, a property basis at a bucket boundary — the caller
-    /// asks only there). The default, a sink with no such fold, never stops
-    /// the loop.
-    fn order_saturated(&self, _basis: &OrderBasis) -> bool {
+    /// Whether the clause's fold is a full window: a start-node loop over
+    /// the stream [`Self::window_basis`] named can stop, since no later
+    /// candidate enters it (an id basis at once, a property basis at a
+    /// bucket boundary — the caller asks only there). Meaningful only once
+    /// `window_basis` answered `Some`; the default, a sink with no such
+    /// fold, never stops the loop.
+    fn order_saturated(&self) -> bool {
         false
     }
 
@@ -118,8 +118,8 @@ impl BindingSink for CollectSink<'_, '_, '_, '_> {
         self.cap.as_ref().is_some_and(|cap| cap.full())
     }
 
-    fn order_saturated(&self, basis: &OrderBasis) -> bool {
-        self.tail.order_saturated(basis)
+    fn order_saturated(&self) -> bool {
+        self.tail.order_saturated()
     }
 
     fn window_basis(&self) -> Option<OrderBasis> {
@@ -332,10 +332,10 @@ impl BindingSink for PathSink<'_, '_, '_, '_> {
         }
     }
 
-    fn order_saturated(&self, basis: &OrderBasis) -> bool {
+    fn order_saturated(&self) -> bool {
         match self {
             PathSink::Probe(_) | PathSink::Stream { .. } => false,
-            PathSink::Collect(sink) => sink.order_saturated(basis),
+            PathSink::Collect(sink) => sink.order_saturated(),
         }
     }
 

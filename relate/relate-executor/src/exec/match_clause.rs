@@ -606,8 +606,8 @@ impl RowFold for TrackedFold<'_> {
         self.inner.window_basis()
     }
 
-    fn order_saturated(&self, basis: &OrderBasis) -> bool {
-        self.inner.order_saturated(basis)
+    fn order_saturated(&self) -> bool {
+        self.inner.order_saturated()
     }
 }
 
@@ -635,21 +635,21 @@ pub(crate) fn match_clause(
             &owned_conjuncts
         }
     };
-    let sink_filters =
-        super::match_cap::sink_filters_clause(projection, cap.as_deref(), where_clause);
     let tracked = fold.map(|inner| TrackedFold {
         inner,
         emitted: Cell::new(false),
     });
     let active_fold: Option<&dyn RowFold> = tracked.as_ref().map(|t| t as &dyn RowFold);
 
-    let reduce = (sink_filters || active_fold.is_some()).then_some(MatchReduce {
-        sink: ReduceSink::select(projection, active_fold),
+    let reduce = build_match_reduce(
+        params,
         patterns,
         where_clause,
-        params,
-        single_input: rows.len() == 1,
-    });
+        rows.len(),
+        cap.as_deref(),
+        projection,
+        active_fold,
+    );
     let owned_resolved;
     let resolved: &ResolvedPatterns<'_> = match cache {
         Some(c) => &c.resolved,

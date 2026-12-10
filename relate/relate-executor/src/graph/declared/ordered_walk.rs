@@ -40,6 +40,21 @@ pub(crate) enum WalkStep {
 }
 
 impl Graph {
+    /// `(label, key)`'s declared range index pair when it can answer in key
+    /// order (see the module doc) — the whole eligibility question of an
+    /// [`OrderedPostedWalk`], so a caller that only asks it builds no walk.
+    pub(crate) fn ordered_posted_pair(&self, label: &str, key: &str) -> Option<(u32, u32)> {
+        let pair = self.string_pair_id(label, key)?;
+        if !self.drain_range_pair(pair.0, pair.1) {
+            return None;
+        }
+        self.indexes
+            .range_pairs
+            .get(&pair)?
+            .answers_extremum()
+            .then_some(pair)
+    }
+
     /// A walk over `(label, key)`'s declared range index in ascending (or
     /// `Max`-first) key order at `ts`. `None` when the store has no such
     /// index or it cannot answer in key order (see the module doc); never
@@ -51,13 +66,7 @@ impl Graph {
         direction: Extremum,
         ts: u64,
     ) -> Option<OrderedPostedWalk> {
-        let pair = self.string_pair_id(label, key)?;
-        if !self.drain_range_pair(pair.0, pair.1) {
-            return None;
-        }
-        if !self.indexes.range_pairs.get(&pair)?.answers_extremum() {
-            return None;
-        }
+        let pair = self.ordered_posted_pair(label, key)?;
         Some(OrderedPostedWalk {
             pair,
             ts,

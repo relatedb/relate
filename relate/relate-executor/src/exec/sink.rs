@@ -71,13 +71,13 @@ impl<'a> SinkProjection<'a> {
         // The sink declines a `*` item and any repeated resolved name, so the
         // filtered name list aligns with `items` index for index and the
         // output schema opens with the items' columns in that order.
-        let mut names = projection_names(items);
+        let item_names = projection_names(items);
+        let mut names = item_names.clone();
         debug_assert_eq!(names.len(), items.len());
         let order = OrderKeys::new(graph, order_items, items, false);
         for index in 0..order.len() {
             names.push(order.name(index).to_string());
         }
-        let item_names = projection_names(items);
         let item_name_set: HashSet<String> = item_names.iter().cloned().collect();
         let keys_read_projected_only = order.all_keys_within(&item_name_set);
         let item_row_names = RowNames::new(&item_names);

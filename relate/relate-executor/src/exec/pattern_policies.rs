@@ -488,9 +488,11 @@ pub(crate) struct MatchReduce<'a> {
     pub patterns: &'a [PathPattern],
     pub where_clause: Option<&'a Expr>,
     pub params: &'a BTreeMap<String, Value>,
-    /// The clause walks one input row, so its one pattern's start-node scan
-    /// is the clause's whole stream — the fact that lets an id-ordered
-    /// window stop that scan ([`MatchTail::order_saturated`]).
+    /// The clause walks exactly one input row, so its one pattern's
+    /// start-node scan is the clause's whole stream — the fact that lets an
+    /// ordered window stop that scan ([`MatchTail::window_basis`]). The
+    /// pattern-shape half of the question is answered there from
+    /// `patterns` and `where_clause`.
     pub single_input: bool,
 }
 
@@ -510,11 +512,12 @@ pub(crate) trait RowFold {
         None
     }
 
-    /// Whether this consumer is a full window ordered by `basis`, so that no
-    /// row offered later from a stream arriving in that order can enter it. The walk's start-node loop reads it to stop
-    /// scanning ([`BindingSink::order_saturated`]); the default, a
-    /// consumer with no such window, never stops it.
-    fn order_saturated(&self, _basis: &OrderBasis) -> bool {
+    /// Whether this consumer is a full window, so that no row offered later
+    /// from a stream arriving in [`Self::window_basis`]'s order can enter
+    /// it. The walk's start-node loop reads it to stop scanning
+    /// ([`BindingSink::order_saturated`]); the default, a consumer with no
+    /// such window, never stops it.
+    fn order_saturated(&self) -> bool {
         false
     }
 
@@ -628,17 +631,12 @@ impl MatchTail<'_> {
         }
     }
 
-    /// Whether the clause's fold is a window ordered by `basis` that is
-    /// full — the walk may stop enumerating candidates. The window's
-    /// fullness is asked first (a comparison per candidate); the static
-    /// shape test ([`is_bare_node_scan_of`], a walk over the pattern and
-    /// `WHERE`) runs only once the window is full, which is when the scan
-    /// stops.
-    pub(crate) fn order_saturated(&self, basis: &OrderBasis) -> bool {
-        self.single_input_fold().is_some_and(|(reduce, fold)| {
-            fold.order_saturated(basis)
-                && is_bare_node_scan_of(reduce.patterns, reduce.where_clause, basis.var())
-        })
+    /// Whether the clause's fold is a full window — the walk may stop
+    /// enumerating candidates. The static shape test ([`Self::window_basis`])
+    /// was decided once, before the walk began; this asks only fullness.
+    pub(crate) fn order_saturated(&self) -> bool {
+        self.single_input_fold()
+            .is_some_and(|(_, fold)| fold.order_saturated())
     }
 
     /// The order of the clause's top-k window, when its start-node scan may

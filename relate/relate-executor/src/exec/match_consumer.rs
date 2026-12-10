@@ -105,11 +105,8 @@ impl RowFold for BoundedSink<'_> {
         }
     }
 
-    fn order_saturated(&self, basis: &OrderBasis) -> bool {
-        self.projection.basis() == Some(basis) && {
-            let container = self.container.borrow();
-            container.is_window() && container.window_is_full()
-        }
+    fn order_saturated(&self) -> bool {
+        self.container.borrow().window_is_full()
     }
 
     fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {

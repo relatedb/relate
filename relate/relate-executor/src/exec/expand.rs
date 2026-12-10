@@ -26,8 +26,7 @@ use relate_ir::{Direction, NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
 use crate::exec::order_basis::OrderBasis;
-use crate::exec::ordered_source::ordered_arm;
-use crate::graph::WalkStep;
+use crate::exec::ordered_source::{ordered_arm, StartSource};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     bind_path_length, bind_pattern_node, node_candidates_for_want, rel_list_binding, Binding,
@@ -347,25 +346,46 @@ pub(crate) fn match_node(
     } = *pm;
     let np = &path.nodes[idx];
     let start_scan = idx == 0 && path.rels.is_empty();
-    // The ordered index arm (ADR-0853): a property-ordered window over this
-    // clause's one start-node scan reads the range index in key order and
-    // stops at a bucket boundary once full.
-    let ordered = (start_scan && forced.is_none())
+    // The start-node window question, decided once (ADR-0853): a clause that
+    // is one start-node scan under a top-k window names the order it may
+    // stop in. A property basis reads the range index in key order when one
+    // serves it; otherwise the candidate funnel runs as always.
+    let window = (start_scan && forced.is_none())
         .then(|| sink.window_basis())
-        .flatten()
-        .and_then(|basis| {
-            ordered_arm(graph, np, &row, residual.conjuncts, &basis).map(|walk| (walk, basis))
-        });
-    let candidates = match forced {
-        _ if ordered.is_some() => Vec::new(),
-        Some(id) => match forced_candidate(np, probe, id) {
-            Some(ids) => ids,
+        .flatten();
+    let walk = window
+        .as_ref()
+        .and_then(|basis| ordered_arm(graph, np, &row, residual.conjuncts, basis));
+    let mut source = match (walk, forced) {
+        (Some(walk), _) => StartSource::Walk(walk),
+        (None, Some(id)) => match forced_candidate(np, probe, id) {
+            Some(ids) => StartSource::Ids(ids),
             None => return Ok(()),
         },
-        None => {
+        (None, None) => {
             let plain_want = start_scan.then(|| sink.plain_want()).flatten();
-            node_candidates_for_want(graph, np, &row, params, residual.conjuncts, plain_want)?
+            StartSource::Ids(node_candidates_for_want(
+                graph,
+                np,
+                &row,
+                params,
+                residual.conjuncts,
+                plain_want,
+            )?)
         }
+    };
+    // When a full window ends the loop: a walk at each bucket boundary
+    // (`window` is its property basis); an id-ordered window on every
+    // candidate of a scan whose ids ascend strictly (checked, never assumed
+    // — an index seek or a bound start need not), since no later id enters
+    // the window. `window_basis` already proved the basis variable is this
+    // node's own.
+    let stop_at_bucket = matches!(source, StartSource::Walk(_));
+    let stop_at_candidate = match (&source, &window) {
+        (StartSource::Ids(ids), Some(OrderBasis::Id(_))) => {
+            ids.windows(2).all(|pair| pair[0] < pair[1])
+        }
+        _ => false,
     };
     // The residual's ready conjuncts, derived once for the whole candidate
     // loop (every candidate binds the same names before the residual
@@ -437,51 +457,17 @@ pub(crate) fn match_node(
         }
         Ok(sink.halted())
     };
-    if let Some((mut walk, basis)) = ordered {
-        // Bucket by bucket, each copied out under the index's guard and
-        // released before any node read; a full window ends the walk at the
-        // bucket boundary, where every later key is strictly worse.
-        loop {
-            let bucket = match graph.base().next_ordered_bucket_at(&mut walk) {
-                WalkStep::Bucket(bucket) => bucket,
-                WalkStep::Exhausted => break,
-                WalkStep::Gone => {
-                    return Err(relate_core::Error::internal(
-                        "the range index an ordered walk was reading no longer exists",
-                    ))
-                }
-            };
-            crate::ctx::count_node_reads(bucket.len() as u64);
-            for id in bucket {
-                if visit(id, sink)? {
-                    return Ok(());
-                }
+    while let Some(chunk) = source.next_chunk(graph)? {
+        for id in chunk {
+            if stop_at_candidate && sink.order_saturated() {
+                return Ok(());
             }
-            if sink.order_saturated(&basis) {
-                break;
+            if visit(id, sink)? {
+                return Ok(());
             }
         }
-        return Ok(());
-    }
-    // An id-ordered window stops a whole-clause node scan once it is full:
-    // the candidates ascend strictly (checked, never assumed — an index seek
-    // or a bound start need not), so no later id enters the window.
-    let id_basis = np
-        .variable
-        .as_ref()
-        .filter(|_| {
-            start_scan && forced.is_none() && candidates.windows(2).all(|pair| pair[0] < pair[1])
-        })
-        .map(|var| OrderBasis::Id(var.clone()));
-    for id in candidates {
-        if id_basis
-            .as_ref()
-            .is_some_and(|basis| sink.order_saturated(basis))
-        {
+        if stop_at_bucket && sink.order_saturated() {
             break;
-        }
-        if visit(id, sink)? {
-            return Ok(());
         }
     }
     Ok(())
