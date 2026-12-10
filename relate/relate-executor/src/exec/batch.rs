@@ -108,6 +108,34 @@ fn filter_batch(
     Ok(())
 }
 
+/// Bounded-output tracker for the batch chain's plain `SKIP+LIMIT` cap.
+struct Want {
+    cap: Option<usize>,
+    emitted: usize,
+}
+
+impl Want {
+    fn new(cap: Option<usize>) -> Self {
+        Self { cap, emitted: 0 }
+    }
+
+    fn remaining(&self) -> Option<usize> {
+        self.cap.map(|w| w.saturating_sub(self.emitted))
+    }
+
+    fn met(&self) -> bool {
+        self.cap.is_some_and(|w| self.emitted >= w)
+    }
+
+    fn take(&mut self, available: usize) -> usize {
+        let n = self
+            .remaining()
+            .map_or(available, |left| available.min(left));
+        self.emitted += n;
+        n
+    }
+}
+
 /// Run one scan-shaped `MATCH` clause as the batch chain, or decline it.
 ///
 /// `Ok(false)` is the decline: the shape is not scan-shaped (or a test
@@ -168,12 +196,12 @@ pub(super) fn try_scan_filter_batch_into(
     let want = if pushdown_disabled() { None } else { want };
     let candidates = node_candidates_for_want(graph, plan.node, seed, params, &conjuncts, want)?;
     let mut candidates = candidates.into_iter();
-    let mut emitted: usize = 0;
+    let mut want = Want::new(want);
     let mut batch: Vec<NodeId> = Vec::new();
     let mut surviving: Vec<NodeId> = Vec::new();
     let row_names = RowNames::new(std::slice::from_ref(&plan.var));
-    while want.is_none_or(|w| emitted < w) {
-        let size = plan.batch_size(want.map(|w| w - emitted));
+    while !want.met() {
+        let size = plan.batch_size(want.remaining());
         batch.clear();
         while batch.len() < size {
             let Some(id) = candidates.next() else { break };
@@ -185,9 +213,7 @@ pub(super) fn try_scan_filter_batch_into(
             break;
         }
         filter_batch(ctx, seed, &plan, &batch, &mut surviving)?;
-        let take = want.map_or(surviving.len(), |w| {
-            surviving.len().min(w.saturating_sub(emitted))
-        });
+        let take = want.take(surviving.len());
         let mut chunk_rows: Vec<Row> = Vec::with_capacity(take);
         for &id in &surviving[..take] {
             chunk_rows.push(Row::from_names(&row_names, vec![bind_node_stub(graph, id)]));
@@ -196,7 +222,6 @@ pub(super) fn try_scan_filter_batch_into(
         // carry's own row loop a no-op, so a branch around it changes no
         // answer — and would invite a fourth copy of the policy.
         carry_scope_bindings(&mut chunk_rows, seed);
-        emitted += chunk_rows.len();
         if !chunk_rows.is_empty() {
             on_rows(chunk_rows)?;
         }
@@ -208,6 +233,7 @@ pub(super) fn try_scan_filter_batch_into(
 /// batches into a consumer without materializing `Row`s or `Arc<Node>`s
 /// (ADR-0468 batch chain, REL8-3252).
 pub(super) struct ZeroHopBatchPlan<'a> {
+    ctx: ExecCtx<'a>,
     plan: BatchPlan<'a>,
     seed: &'a Row,
     conjuncts: &'a [Expr],
@@ -216,7 +242,7 @@ pub(super) struct ZeroHopBatchPlan<'a> {
 /// Admit a scan-shaped 0-hop `path` for ADR-0468's batch scan/filter chain.
 /// Callers allocate downstream state only after this returns `Some`.
 pub(super) fn prepare_zero_hop_batch<'a>(
-    ctx: ExecCtx<'_>,
+    ctx: ExecCtx<'a>,
     rows: &'a [Row],
     path: &'a PathPattern,
     conjuncts: &'a [Expr],
@@ -237,6 +263,7 @@ pub(super) fn prepare_zero_hop_batch<'a>(
         return None;
     };
     Some(ZeroHopBatchPlan {
+        ctx,
         plan,
         seed,
         conjuncts,
@@ -246,16 +273,12 @@ pub(super) fn prepare_zero_hop_batch<'a>(
 impl ZeroHopBatchPlan<'_> {
     /// Stream surviving [`NodeId`] batches into `on_survivors`, preserving
     /// `ColumnZone` zone-skipping and `cancel_tick` accounting.
-    pub(super) fn run(
-        self,
-        ctx: ExecCtx<'_>,
-        mut on_survivors: impl FnMut(&[NodeId]) -> Result<()>,
-    ) -> Result<()> {
+    pub(super) fn run(self, mut on_survivors: impl FnMut(&[NodeId]) -> Result<()>) -> Result<()> {
         #[cfg(test)]
         batch_engaged();
         super::record_walk_start(WalkStart::seed_side_forward());
 
-        let ExecCtx { graph, params, .. } = ctx;
+        let ExecCtx { graph, params, .. } = self.ctx;
         let stream =
             node_candidate_stream(graph, self.plan.node, self.seed, params, self.conjuncts)?;
         let mut batch: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
@@ -265,7 +288,7 @@ impl ZeroHopBatchPlan<'_> {
             if batch.is_empty() {
                 return Ok(());
             }
-            filter_batch(ctx, self.seed, &self.plan, batch, &mut surviving)?;
+            filter_batch(self.ctx, self.seed, &self.plan, batch, &mut surviving)?;
             batch.clear();
             if !surviving.is_empty() {
                 on_survivors(&surviving)?;

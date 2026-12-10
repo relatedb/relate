@@ -59,6 +59,11 @@ pub(super) fn finish_zero_hop_count(
     Ok(finish_folded_rows(graph, output, vec![row])?.matched(count))
 }
 
+/// Owned variable name string when a 0-hop node is named.
+fn var_name(var_opt: Option<&SmallName>) -> Option<String> {
+    var_opt.map(ToString::to_string)
+}
+
 /// Admitted single-node 0-hop pattern shape (no selector, no path `WHERE`,
 /// relationship-free, unbound or anonymous node).
 pub(super) struct ZeroHopShape<'a> {
@@ -81,7 +86,7 @@ impl<'a> ZeroHopShape<'a> {
 
     /// Owned variable name string when this 0-hop node is named.
     pub(super) fn var_name(&self) -> Option<String> {
-        self.var_opt.map(ToString::to_string)
+        var_name(self.var_opt)
     }
 }
 
@@ -193,7 +198,7 @@ impl<'a> ZeroHopScan<'a> {
         let compiled_target = try_compile_zero_hop_target(np, conjuncts, var, entering);
         Self {
             np,
-            var_name: ZeroHopShape { np, var_opt: var }.var_name(),
+            var_name: var_name(var),
             entering,
             conjuncts,
             compiled_target,

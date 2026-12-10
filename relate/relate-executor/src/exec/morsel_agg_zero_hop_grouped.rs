@@ -576,7 +576,8 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
 }
 
 /// Serial / write-overlay 0-hop grouped fold driven by ADR-0468's batch
-/// scan/filter chain (`super::batch::try_for_each_zero_hop_batch`, REL8-3252).
+/// scan/filter chain (`prepare_zero_hop_batch` + `ZeroHopBatchPlan::run`,
+/// REL8-3252).
 ///
 /// Serves WASM `-O2`, native serial (`RELATE_QUERY_THREADS=1`), small graphs
 /// below the parallel budget, and uncommitted write overlays while preserving
@@ -603,7 +604,7 @@ pub(super) fn try_fold_zero_hop_batch_grouped(
     let var_name = matched.shape.var_name();
     let mut table = PartialTable::new(graph, &keys, &aggs)?;
     let mut scratch = WorkerScratch::new(&keys, &aggs, matched.entering)?;
-    batch_plan.run(exec_ctx, |surviving| {
+    batch_plan.run(|surviving| {
         eval_surviving_batch(
             exec_ctx,
             surviving,
