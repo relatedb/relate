@@ -280,6 +280,9 @@ fn a_nested_use_of_another_graph_is_42na5_when_the_outer_statement_has_none() {
     for cypher in [
         "CALL { USE system SHOW DATABASES YIELD name RETURN name } RETURN name",
         "CALL { USE system RETURN 1 AS x } RETURN x",
+        "CALL () { USE system RETURN 1 AS x } RETURN x",
+        "CALL () { USE system SHOW DATABASES YIELD name RETURN name } RETURN name",
+        "MATCH (n) CALL () { USE system RETURN 2 AS x } RETURN x",
         "MATCH (n) CALL { USE system RETURN 2 AS x } RETURN x",
         "CALL db.labels() YIELD label CALL { USE system SHOW DATABASES YIELD name RETURN DISTINCT name } RETURN name",
     ] {
@@ -309,4 +312,39 @@ fn a_system_session_answers_its_clause_whitelist_before_a_nested_use() {
 
     let err = err_text(conn.query("CALL { USE neo4j RETURN 1 AS x } RETURN x"));
     assert!(err.contains("unsupported clauses were used: CALL"), "{err}");
+}
+
+/// The scope-clause `CALL () { USE <graph> ... }` spelling accepts the same
+/// bare graph name the naked `CALL { USE <graph> ... }` spelling does
+/// (REL8-1223; a live server accepts both) and routes, and fails, the
+/// same way: an unknown graph is the same error under either spelling.
+#[test]
+fn a_scoped_call_body_accepts_a_bare_use_graph_name_like_the_naked_form() {
+    let mut conn = connection();
+
+    for cypher in [
+        "CALL { USE neo4j RETURN 1 AS x } RETURN x",
+        "CALL () { USE neo4j RETURN 1 AS x } RETURN x",
+        "WITH 1 AS a CALL (a) { USE neo4j RETURN a AS x } RETURN x",
+        "USE neo4j CALL () { USE neo4j RETURN 1 AS x } RETURN x",
+    ] {
+        let result = conn
+            .query(cypher)
+            .unwrap_or_else(|e| panic!("{cypher}: {e}"));
+        assert_eq!(result.rows[0][0], Value::Int(1), "{cypher}");
+    }
+
+    let naked = err_text(conn.query("CALL { USE nosuchdb RETURN 1 AS x } RETURN x"));
+    let scoped = err_text(conn.query("CALL () { USE nosuchdb RETURN 1 AS x } RETURN x"));
+    assert_eq!(
+        scoped, naked,
+        "an unknown graph reads the same in both spellings"
+    );
+    // A dotted static name is a graph name under both spellings too.
+    let naked = err_text(conn.query("CALL { USE neo4j.x RETURN 1 AS x } RETURN x"));
+    let scoped = err_text(conn.query("CALL () { USE neo4j.x RETURN 1 AS x } RETURN x"));
+    assert_eq!(
+        scoped, naked,
+        "a dotted graph name reads the same in both spellings"
+    );
 }

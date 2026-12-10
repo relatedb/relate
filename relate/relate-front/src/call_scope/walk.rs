@@ -283,14 +283,20 @@ fn walk_one_clause(
                 WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
             }
         }
-        // A `USE` graph expression resolves against the *body's*
-        // names only in the strict walk — at top level the
-        // namespace resolution owns it (a bare database name is a
-        // 42N00 question, never a variable-definedness one), so the
-        // lenient policy binds nothing and checks nothing here.
+        // A static `USE` name (`neo4j`, `composite.constituent`) names a
+        // graph, never a variable: the namespace resolution owns the name
+        // (a database name is a 42N00 question, never a variable-
+        // definedness one — ADR-0116 §3, and a live server accepts the
+        // name under both `CALL { }` and `CALL () { }`), so no walk reads
+        // it as a variable read. A *computed* graph expression
+        // (`graph.byName(x)`) reads the body's names in the strict walk
+        // only; at top level the lenient policy binds nothing and checks
+        // nothing here.
         Clause::Use(uc) => match &*mode {
             WalkMode::Scoped { .. } => {
-                check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
+                if !uc.is_static_graph_name() {
+                    check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
+                }
             }
             WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
         },

@@ -625,6 +625,27 @@ fn test_use_clause_parses_as_noop() {
     }
 }
 
+/// A static catalog-name spelling names a graph; a computed expression does
+/// not (the predicate the scope-clause walk keys its variable check on).
+#[test]
+fn test_use_clause_static_graph_name_spellings() {
+    for (target, expected) in [
+        ("neo4j", true),
+        ("composite.constituent", true),
+        ("'neo4j'", true),
+        ("(neo4j)", true),
+        ("graph.byName(g)", false),
+        ("g['k']", false),
+        ("1 + 1", false),
+    ] {
+        let stmt = parse(&format!("USE {target} RETURN 1 AS x")).unwrap();
+        let Clause::Use(uc) = &stmt.clauses[0] else {
+            panic!("expected Use clause for {target}");
+        };
+        assert_eq!(uc.is_static_graph_name(), expected, "{target}");
+    }
+}
+
 #[test]
 fn test_let_clause_desugars_to_with_star() {
     let stmt = parse("LET x = 1 + 1 RETURN x").unwrap();

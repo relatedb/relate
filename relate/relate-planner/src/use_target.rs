@@ -235,6 +235,7 @@ mod tests {
     fn nested_only_marks_a_statement_whose_every_use_sits_in_a_subquery() {
         assert!(nested_only("CALL { USE neo4j RETURN 1 AS x } RETURN x"));
         assert!(nested_only("CALL { USE system RETURN 1 AS x } RETURN x"));
+        assert!(nested_only("CALL () { USE system RETURN 1 AS x } RETURN x"));
         assert!(nested_only(
             "MATCH (n) CALL { USE neo4j RETURN 1 AS x } RETURN x"
         ));

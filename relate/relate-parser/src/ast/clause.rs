@@ -844,6 +844,26 @@ pub struct UseClause {
     pub graph_expr: Expr,
 }
 
+impl UseClause {
+    /// Whether the graph expression is a static catalog-name spelling — a
+    /// bare name (`neo4j`), a string literal, or a dotted chain of names
+    /// (`composite.constituent`), however parenthesized — which names a graph and carries no row
+    /// variable to read (the planner's `static_graph_name` rule over the
+    /// IR, ADR-0116 §3). A computed expression (`graph.byName(x)`, a
+    /// dynamic `a[k]` key) is not one.
+    pub fn is_static_graph_name(&self) -> bool {
+        fn is_static(expr: &Expr) -> bool {
+            match &expr.kind {
+                ExprKind::Variable(_) | ExprKind::Literal(LiteralValue::String(_)) => true,
+                ExprKind::Paren(inner) => is_static(inner),
+                ExprKind::Property(access) => access.key_expr.is_none() && is_static(&access.expr),
+                _ => false,
+            }
+        }
+        is_static(&self.graph_expr)
+    }
+}
+
 /// CALL db.procedure() YIELD ... clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallProcedureClause {
