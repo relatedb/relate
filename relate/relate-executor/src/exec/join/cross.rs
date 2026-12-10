@@ -440,7 +440,7 @@ pub(crate) fn try_cross_clause_hash_join(
         PathFilters::Gpm { .. } => return Ok(None),
     };
 
-    let mut probe = FarProbe::prepare(ctx.graph, &pat, &empty_row, ctx.params, &residual);
+    let mut probe = FarProbe::prepare(ctx.graph, &pat, &empty_row, ctx.params, &residual)?;
     probe.install_semi_mask(primary_var.clone(), Rc::clone(&semi_mask));
 
     let seek = match rel_filters.first() {

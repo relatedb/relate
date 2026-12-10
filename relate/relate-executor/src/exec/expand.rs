@@ -164,7 +164,7 @@ pub(crate) fn match_resolved_path(
     // candidate enumeration, so it fires even when the graph holds no
     // candidate for the other endpoint.
     check_prebound_entities(path, &row)?;
-    let probe = FarProbe::prepare(graph, path, &row, params, residual);
+    let probe = FarProbe::prepare(graph, path, &row, params, residual)?;
     if probe.blocks_path() {
         return Ok(());
     }

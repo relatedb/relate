@@ -396,7 +396,7 @@ pub(crate) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         PathFilters::Gpm { .. } => return Ok(None),
     };
 
-    let mut probe = FarProbe::prepare(ctx.graph, &patterns[1], row, ctx.params, residual);
+    let mut probe = FarProbe::prepare(ctx.graph, &patterns[1], row, ctx.params, residual)?;
     probe.install_semi_mask((*primary_var).clone(), Rc::clone(&semi_mask));
 
     let seek = match rel_filters.first() {

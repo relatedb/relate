@@ -410,3 +410,97 @@ fn equality_row_estimate_counts_the_bucket() {
     );
     assert_eq!(g.pattern_equality_rows("B", "loose", &Value::Int(1)), None);
 }
+
+/// The probe's far-node property-map arm is lenient on shape alone: a
+/// malformed map means no property seeks, but a cancelled statement and a
+/// blown expression budget are statement-level failures that must reach the
+/// caller, not degrade the plan into a seekless one. Each test prepares the
+/// probe directly over `MATCH (a:A)-[:R]->(b:B {code: <expr>})` — `b` is the
+/// far node whose map the probe evaluates.
+mod far_probe_errors {
+    use super::super::far_probe::FarProbe;
+    use super::super::pushdown::Residual;
+    use super::*;
+    use crate::overlay::ExecGraph;
+    use crate::row::Row;
+    use relate_core::{CancelToken, Error, Result};
+
+    fn prepare(graph: &ExecGraph<'_>, cypher: &str) -> Result<FarProbe> {
+        let patterns = crate::exec::test_support::patterns(cypher);
+        FarProbe::prepare(
+            graph,
+            &patterns[0],
+            &Row::new(),
+            &BTreeMap::new(),
+            &Residual::empty(),
+        )
+    }
+
+    /// A map whose evaluation walks a comprehension long enough to cross
+    /// the statement's cancellation sampling window.
+    const SLOW_MAP: &str =
+        "MATCH (a:A)-[:R]->(b:B {code: size([x IN range(1, 5000) | x])}) RETURN b";
+
+    #[test]
+    fn a_cancelled_statement_aborts_the_probe_instead_of_dropping_its_seeks() {
+        let g = Graph::default();
+        let token = CancelToken::new();
+        token.cancel();
+        let view = ExecGraph::read(&g).with_cancel(Some(&token));
+        let outcome = prepare(&view, SLOW_MAP);
+        assert!(
+            matches!(outcome, Err(Error::Cancelled)),
+            "{:?}",
+            outcome.err()
+        );
+    }
+
+    #[test]
+    fn an_expression_capped_map_fails_with_the_capacity_error() {
+        let mut g = Graph::default();
+        g.configure_expression_memory_limit(Some(1024));
+        let view = ExecGraph::read(&g);
+        let outcome = prepare(&view, SLOW_MAP);
+        assert!(
+            matches!(outcome, Err(Error::Capacity { .. })),
+            "{:?}",
+            outcome.err()
+        );
+    }
+
+    #[test]
+    fn only_statement_level_failures_end_the_statement() {
+        use super::super::far_probe::ends_the_statement;
+        for fatal in [
+            Error::cancelled(),
+            Error::capacity_expression(2, 1),
+            Error::resource_limit("workspace", 1, true),
+        ] {
+            assert!(ends_the_statement(&fatal), "{fatal:?}");
+        }
+        for shape in [
+            Error::ty("pattern properties must be a map"),
+            Error::Semantic("x".into()),
+            Error::Conflict,
+        ] {
+            assert!(!ends_the_statement(&shape), "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_map_stays_lenient_and_yields_no_property_seeks() {
+        let g = Graph::default();
+        let view = ExecGraph::read(&g);
+        // A non-map value and a non-storable entry are shape errors: the
+        // probe prepares without a seek for that node (the funnel raises the
+        // typed error when it evaluates the same map).
+        for malformed in [
+            "MATCH (a:A)-[:R]->(b:B {code: 1 + 'x' + [1]}) RETURN b",
+            "MATCH (a:A)-[:R]->(b:B {code: {nested: 1}}) RETURN b",
+        ] {
+            let probe =
+                prepare(&view, malformed).expect("a shape error is not the probe's to raise");
+            assert!(!probe.blocks_path(), "{malformed}");
+        }
+    }
+}

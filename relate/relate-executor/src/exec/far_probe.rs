@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use relate_core::{NodeId, Value};
+use relate_core::{Error, NodeId, Result, Value};
 use relate_ir::{NodePattern, PathPattern};
 use relate_names::SmallName;
 
@@ -13,6 +13,7 @@ use crate::overlay::{intersect_ids, ExecGraph};
 use crate::pattern_walk::PatternMapRole;
 use crate::row::Row;
 
+use super::call::in_transactions::is_statement_fatal;
 use super::pushdown::Residual;
 use super::semi_mask::SemiMask;
 use crate::pattern_walk::{leaf_seek, pattern_props, Seek, ServedIds};
@@ -87,7 +88,7 @@ impl FarProbe {
         row: &Row,
         params: &BTreeMap<String, Value>,
         residual: &Residual<'_>,
-    ) -> Self {
+    ) -> Result<Self> {
         let mut nodes = HashMap::new();
         let overlay_dirty = graph.overlay_changes_node_membership();
         for node in path.nodes.iter().skip(1) {
@@ -100,7 +101,7 @@ impl FarProbe {
             // Text render, once: the prefilter's tables and the servability
             // check are String-keyed.
             let labels: Vec<String> = node.label_names().map(|label| label.to_string()).collect();
-            let seeks = far_node_seeks(graph, node, &labels, var, row, params, residual);
+            let seeks = far_node_seeks(graph, node, &labels, var, row, params, residual)?;
             if seeks.is_empty() {
                 continue;
             }
@@ -114,11 +115,11 @@ impl FarProbe {
                 },
             );
         }
-        Self {
+        Ok(Self {
             nodes,
             filtering: Cell::new(false),
             semi_mask: None,
-        }
+        })
     }
 
     /// Install a SemiMask SIP filter on a shared join variable.
@@ -288,6 +289,19 @@ fn equality_upper_bound(graph: &ExecGraph<'_>, labels: &[String], seek: &Seek) -
         .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
 }
 
+/// Whether `error` fails the whole statement rather than judging one
+/// property map's shape: what already ends a statement for every nested
+/// policy ([`is_statement_fatal`] — a cancellation, a statement deadline
+/// included, and the nested-evaluation budget refusal), plus the expression
+/// and processing budget refusals, which no map shape explains either.
+pub(super) fn ends_the_statement(error: &Error) -> bool {
+    is_statement_fatal(error)
+        || matches!(
+            error.unlocated(),
+            Error::Capacity { .. } | Error::ResourceLimit { .. }
+        )
+}
+
 fn far_node_seeks(
     graph: &ExecGraph<'_>,
     node: &NodePattern,
@@ -296,30 +310,40 @@ fn far_node_seeks(
     row: &Row,
     params: &BTreeMap<String, Value>,
     residual: &Residual<'_>,
-) -> Vec<Seek> {
+) -> Result<Vec<Seek>> {
     let mut seeks = Vec::new();
     // The label criterion the property-map arm reads is the seek
     // family's own ([`Seek::labels_key_population`]): the retained
     // labels key the population the map's lookups serve. The probe is
     // lenient by design: a malformed property map just means no
     // property seeks (the main funnel's typed error policy lives in
-    // pattern_props itself). The property-map seeks skip
-    // `Seek::servable` deliberately: they mirror the funnel's
+    // pattern_props itself). The same evaluation can also fail the whole
+    // statement ([`ends_the_statement`]: cancellation — a statement
+    // deadline included, the connection maps it to a timeout — or a
+    // blown budget), which is no verdict on the map and propagates
+    // instead of degrading the plan into a seekless one; every other
+    // error stays "no seeks" here and is raised by the funnel when it
+    // evaluates the same map. The property-map seeks
+    // skip `Seek::servable` deliberately: they mirror the funnel's
     // property-map lookup (`scan_ids`' label/property arm), which
     // ADR-0493's crossover never gates — the crossover prices a
     // WHERE window against the label scan it replaces, and the
     // pattern map is that scan's own lookup.
     if Seek::labels_key_population(labels) {
-        if let Ok(properties) = pattern_props(
+        match pattern_props(
             graph,
             row,
             node.properties.as_ref(),
             PatternMapRole::Match,
             params,
         ) {
-            for (key, value) in properties {
-                seeks.push(Seek::Range(key, crate::graph::RangeSeek::eq(value)));
+            Ok(properties) => {
+                for (key, value) in properties {
+                    seeks.push(Seek::Range(key, crate::graph::RangeSeek::eq(value)));
+                }
             }
+            Err(error) if ends_the_statement(&error) => return Err(error),
+            Err(_) => {}
         }
     }
     for conjunct in residual.conjuncts {
@@ -331,5 +355,5 @@ fn far_node_seeks(
         }
         seeks.push(seek);
     }
-    seeks
+    Ok(seeks)
 }

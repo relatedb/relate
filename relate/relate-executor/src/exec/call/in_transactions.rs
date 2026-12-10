@@ -572,7 +572,7 @@ pub(crate) fn transaction_error_message(error: &Error) -> String {
 /// `ON ERROR` policy absorbs it: a cancellation, or the nested-evaluation
 /// budget refusal read through the one canonical typed scan of an
 /// `Execution` payload's class.
-fn is_statement_fatal(error: &Error) -> bool {
+pub(crate) fn is_statement_fatal(error: &Error) -> bool {
     match error.unlocated() {
         Error::Cancelled => true,
         Error::Execution(payload) => relate_error::nested_error_class(payload)

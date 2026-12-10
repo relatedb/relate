@@ -94,8 +94,8 @@ impl PatternMapRole {
 /// binding arm (bound as a lazy thunk, `|| pattern_props(…)`, so the
 /// map is evaluated at most once and only where needed), CREATE/MERGE
 /// materialization (create_or_bind_node, create_rel), and the far
-/// probe's property seeks (lenient by design — a malformed map just
-/// means no seeks).
+/// probe's property seeks (lenient on shape alone — a malformed map just
+/// means no seeks; `Cancelled` and `Capacity` still propagate).
 pub(crate) fn pattern_props(
     graph: &ExecGraph<'_>,
     row: &Row,
