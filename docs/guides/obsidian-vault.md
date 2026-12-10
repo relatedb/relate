@@ -202,6 +202,33 @@ longer in the list become part of the first property's text.
   your edits. An engine-side journal recovers its own crashed
   checkpoints automatically.
 
+## Try it: the Odyssey example vault
+
+The repository ships a small vault to experiment on: 27 files of
+`Character`, `Creature`, `Event` and `Place` notes in
+[`relate/relate-storage/tests/fixtures/odyssey-vault/`](../../relate/relate-storage/tests/fixtures/odyssey-vault/README.md).
+Open it read-only, so nothing in the folder changes:
+
+```console
+$ relate -d relate/relate-storage/tests/fixtures/odyssey-vault --read-only \
+    "MATCH (a)-[r]->(b) RETURN labels(a)[0] AS from, type(r) AS rel, labels(b)[0] AS to, count(*) AS n ORDER BY n DESC LIMIT 3"
+```
+
+```text
++-------------+---------------+------------+---+
+| from        | rel           | to         | n |
++-------------+---------------+------------+---+
+| "Character" | "RULES"       | "Place"    | 4 |
+| "Character" | "ENCOUNTERED" | "Creature" | 4 |
+| "Character" | "RESIDES_IN"  | "Place"    | 3 |
++-------------+---------------+------------+---+
+```
+
+Copy the folder and open the copy writable with `--snapshot-format markdown`
+to see the sidecar, the views and the file edits a write produces. The
+[demo notebook](../../examples/python/obsidian_vault_demo.ipynb) runs the
+same vault from Python.
+
 ## Serving the vault to Neo4j tools
 
 `serve` exposes the vault over Bolt (and HTTP/MCP), so Neo4j Browser,
