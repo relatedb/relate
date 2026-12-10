@@ -3,9 +3,10 @@
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Node, NodeId, RelId, Relationship, Result};
 use relate_engine_api::{
-    CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport, GraphImport, RedoOp,
+    CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GlobalCounts, GraphExport,
+    GraphImport, RedoOp,
 };
-use relate_model::Constraint;
+use relate_model::{Constraint, EntityKind};
 
 use super::Graph;
 
@@ -39,6 +40,9 @@ impl GraphExport for Graph {
     }
     fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship> {
         Graph::rel_at(self, id, ts)
+    }
+    fn global_property_counts(&self, kind: EntityKind) -> Option<GlobalCounts> {
+        Some(Graph::property_counts(self, kind))
     }
     fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>> {
         Graph::node_checkpoint_bytes(self, id, ts)

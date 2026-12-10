@@ -144,6 +144,8 @@ impl Graph {
         // An aborted write never reaches the attached store's feed.
         self.attached_store.clear();
         self.rebuild_adj();
+        // ADR-0864: the aborted window's ops moved the property counts too.
+        self.rebuild_property_counts();
         self.rebuild_indexes();
         self.write_epoch.fetch_add(1, Ordering::Release);
         self.close_window();

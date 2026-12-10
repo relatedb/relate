@@ -478,7 +478,7 @@ impl<T> IdVec<T> {
     pub(super) fn install_batch(
         &self,
         rows: Vec<(i64, T)>,
-        admit: impl Fn(Option<&T>) -> Result<()>,
+        mut admit: impl FnMut(Option<&T>) -> Result<()>,
     ) -> Result<()> {
         let mut store = self.slots.write().expect("id store lock");
         for (id, _) in &rows {

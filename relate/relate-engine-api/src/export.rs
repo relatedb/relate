@@ -10,6 +10,7 @@ use relate_model::{Constraint, EntityKind};
 
 use crate::catalog_image::CheckpointTheater;
 use crate::promoted::PromotedStats;
+use crate::property_counts::GlobalCounts;
 use crate::redo::RedoOp;
 
 pub trait GraphExport: Sync {
@@ -42,6 +43,16 @@ pub trait GraphExport: Sync {
     /// statistics per bucket and the range cuts one — answers `None`, as
     /// the default does, and the writer walks the rows.
     fn promoted_column_stats(&self, _kind: EntityKind, _ids: Range<i64>) -> Option<PromotedStats> {
+        None
+    }
+    /// The exact property counts of every live row of `kind` (ADR-0864),
+    /// when the graph keeps them: the row count and, per key, the rows
+    /// holding a non-null value of each value shape. The answer must equal
+    /// what [`GlobalCounts::observe_row`] over every live row would count,
+    /// so a graph that does not keep counters answers `None`, as the
+    /// default does, and the writer walks the rows. A checkpoint's cut
+    /// answers the counts it froze with its own rows.
+    fn global_property_counts(&self, _kind: EntityKind) -> Option<GlobalCounts> {
         None
     }
 }

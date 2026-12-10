@@ -2,8 +2,10 @@
 //! being loaded, and the payload sizes and dirty ids a checkpoint reads.
 
 use relate_engine_api::CheckpointDirty;
+use relate_model::EntityKind;
 
 use super::id_vec::IdVec;
+use super::property_counts::KindCounts;
 use super::*;
 use crate::store::NameCache;
 
@@ -19,17 +21,52 @@ const RESTORED_XMIN: u64 = 1;
 /// store's lock and land slower than the serial load. The slice's rows are
 /// admitted whole before the first write: a slice with a committed write in
 /// it refuses without restoring a single row.
-fn restore_slice<Live>(map: &IdVec<Chain<Live>>, rows: Vec<(i64, Live)>) -> Result<()> {
+///
+/// `replaced` sees each earlier row a slot held, before it is replaced
+/// (ADR-0864's counts take its values out again) — once per id, however many
+/// rows of that id the slice holds.
+fn restore_slice<Live>(
+    map: &IdVec<Chain<Live>>,
+    rows: Vec<(i64, Live)>,
+    mut replaced: impl FnMut(&Live),
+) -> Result<()> {
+    // `install_batch` admits one row at a time in slice order, each against
+    // the slot as it stood before the batch: the id of the row being
+    // admitted is the next one in this list.
+    let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();
+    let mut admitting = ids.iter();
+    let mut reported = HashSet::new();
     let rows = rows
         .into_iter()
         .map(|(id, live)| (id, Chain::inline(RESTORED_XMIN, live)))
         .collect();
     map.install_batch(rows, |previous| match previous {
-        None | Some(Chain::Inline { .. }) => Ok(()),
+        None => {
+            admitting.next();
+            Ok(())
+        }
+        Some(Chain::Inline { live, .. }) => {
+            let id = admitting.next().expect("one id per admitted row");
+            if reported.insert(*id) {
+                replaced(live);
+            }
+            Ok(())
+        }
         Some(Chain::Spilled(_)) => Err(relate_core::Error::storage(
             "checkpoint restore into a graph with committed writes",
         )),
     })
+}
+
+/// The rows of a slice that survive it: an id held twice in one slice keeps
+/// its later row (the same rule `restore_slice` installs by), so only that
+/// row is counted.
+fn surviving_rows<Live>(rows: &[(i64, Live)]) -> impl Iterator<Item = &Live> {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .rev()
+        .filter(move |(id, _)| seen.insert(*id))
+        .map(|(_, live)| live)
 }
 
 /// Checkpoint payload of `id`'s version visible at `ts`, measured by
@@ -148,8 +185,15 @@ impl Graph {
                 );
                 (node.id, live)
             })
-            .collect();
-        restore_slice(&self.nodes, rows)
+            .collect::<Vec<_>>();
+        // ADR-0864: the slice's rows are counted as they install, less the
+        // earlier rows they replace; the counts merge once the slice is in.
+        let mut part = KindCounts::default();
+        surviving_rows(&rows).for_each(|live| part.note_node(live));
+        let mut replaced = KindCounts::default();
+        restore_slice(&self.nodes, rows, |old| replaced.note_node(old))?;
+        self.counts_loaded(EntityKind::Node, &part, &replaced);
+        Ok(())
     }
 
     /// Relationship sibling of [`Self::load_checkpoint_nodes`]: it
@@ -184,8 +228,13 @@ impl Graph {
                 );
                 (rel.id, live)
             })
-            .collect();
-        restore_slice(&self.rels, rows)
+            .collect::<Vec<_>>();
+        let mut part = KindCounts::default();
+        surviving_rows(&rows).for_each(|live| part.note_rel(live));
+        let mut replaced = KindCounts::default();
+        restore_slice(&self.rels, rows, |old| replaced.note_rel(old))?;
+        self.counts_loaded(EntityKind::Relationship, &part, &replaced);
+        Ok(())
     }
 
     /// End a checkpoint load, after its last row: close the restore phase

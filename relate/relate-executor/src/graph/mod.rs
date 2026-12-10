@@ -83,6 +83,7 @@ mod pair_postings;
 mod pin;
 mod prop_read;
 mod prop_store;
+mod property_counts;
 pub use prop_store::{PropFold, PropStore, PublishedRow};
 mod query_stats;
 #[cfg(feature = "vortex-store")]
@@ -394,6 +395,10 @@ pub struct Graph {
     /// sibling lock. Per-field semantics, charges, and the bump/rebuild
     /// discipline live with the type in `graph/count_state.rs`.
     count_stats: Mutex<CountStats>,
+    /// ADR-0864: the exact per-key property counts of both kinds, moved at
+    /// the sites that install, change or remove a live row's properties
+    /// (`graph/property_counts.rs`).
+    property_counts: Mutex<property_counts::PropertyCounts>,
     /// LABS-351: per-(label, rel-type) out-degree histogram, log2-bucketed
     /// (bucket k counts nodes of the label whose out-degree on the rel type
     /// is 2^k..2^(k+1)-1). The mean degree (`rel_type_rows / label_rows`)
@@ -481,6 +486,7 @@ impl Default for Graph {
             sealed_out: SealedArena::default(),
             sealed_in: SealedArena::default(),
             count_stats: Mutex::new(CountStats::default()),
+            property_counts: Mutex::new(property_counts::PropertyCounts::default()),
             degree_histograms: Mutex::new(degree_stats::DegreeHistograms::default()),
             two_hop_stats: Mutex::new(two_hop_stats::TwoHopTable::default()),
             constraint_keys: Mutex::new(ConstraintKeyIndex::default()),

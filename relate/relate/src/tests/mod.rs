@@ -21,6 +21,7 @@ mod plan_cache_value_buckets;
 mod point;
 mod preview;
 mod processing_limits;
+mod property_counts;
 mod queries;
 mod read_admission;
 mod resize;

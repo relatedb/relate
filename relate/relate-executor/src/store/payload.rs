@@ -3,6 +3,7 @@
 //! counter, split out of `store.rs` the way `compact_props` split before it.
 //! The parent keeps the interner, the name cache and the live records.
 
+use relate_engine_api::ValueShape;
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -199,6 +200,17 @@ impl TripleField {
         }
     }
 
+    /// The shape every value of this field has regardless of the row, when
+    /// it has one: an id is a string and a timestamp an integer by
+    /// construction; the amount is whatever value the row carries.
+    const fn fixed_shape(self) -> Option<ValueShape> {
+        match self {
+            TripleField::Amount => None,
+            TripleField::Id => Some(ValueShape::Str),
+            TripleField::Ts => Some(ValueShape::Int),
+        }
+    }
+
     /// The field `key` names.
     fn of(key: &str) -> Option<TripleField> {
         TripleField::ALL
@@ -215,6 +227,16 @@ pub(crate) const TRIPLE_KEYS: [&str; 3] = [
     TripleField::Id.key(),
     TripleField::Ts.key(),
 ];
+
+/// The counted shapes of a `Triple` payload's three fields, in
+/// [`TRIPLE_KEYS`] order: each field's fixed shape, the amount's from its
+/// value (`None`: a null amount counts as absent).
+pub(crate) fn triple_shapes(amount: &Value) -> [Option<ValueShape>; 3] {
+    TripleField::ALL.map(|field| match field {
+        TripleField::Amount => ValueShape::of_value(amount),
+        other => other.fixed_shape(),
+    })
+}
 
 /// The three fixed properties as a map — the one conversion `to_map` and
 /// both promotes share.

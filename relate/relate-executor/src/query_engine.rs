@@ -155,6 +155,12 @@ impl GraphExport for InMemoryQueryEngine {
     fn rel_at(&self, id: relate_core::RelId, ts: u64) -> Option<relate_core::Relationship> {
         Graph::rel_at(&self.graph, id, ts)
     }
+    fn global_property_counts(
+        &self,
+        kind: relate_model::EntityKind,
+    ) -> Option<relate_engine_api::GlobalCounts> {
+        Some(Graph::property_counts(&self.graph, kind))
+    }
     fn node_checkpoint_bytes(&self, id: relate_core::NodeId, ts: u64) -> Result<Option<u64>> {
         Graph::node_checkpoint_bytes(&self.graph, id, ts)
     }

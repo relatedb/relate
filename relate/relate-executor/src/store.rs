@@ -73,7 +73,9 @@ mod rel_types;
 pub(crate) use self::interner::take_get_id_calls;
 pub(crate) use self::interner::Interner;
 
-pub(crate) use self::payload::{PayloadForm, PayloadKeyIds, RelPayload};
+pub(crate) use self::payload::{
+    triple_shapes, Payload, PayloadForm, PayloadKeyIds, RelPayload, TRIPLE_KEYS,
+};
 pub(crate) use self::rel_types::RelTypes;
 
 use self::compact_props::add_bytes;

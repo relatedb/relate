@@ -9,6 +9,8 @@
 use std::ops::ControlFlow;
 
 use super::id_vec::IdVec;
+use relate_engine_api::ValueShape;
+
 use super::*;
 use crate::adjacency::Supersede;
 
@@ -69,12 +71,15 @@ impl Graph {
         });
         self.finish_node_edit(edit, id, Some(&live));
         let before_shape = self.node_chain_shape(id);
+        // ADR-0864: the row and its property values enter the key counts,
+        // replacing a still-live row of the same id (a replayed re-create).
+        let recreated = before_shape != crate::memory::ChainShape::Absent;
+        self.node_row_installed(id, &live, recreated);
         // The id already owns a version slot only on a replayed re-create
         // (hops retained from its earlier incarnation can exist only then):
         // the label ids are taken for that path alone, so a fresh id pays
         // neither a clone, an adjacency walk nor the histogram lock.
-        let retained_labels =
-            (before_shape != crate::memory::ChainShape::Absent).then(|| live.labels.to_vec());
+        let retained_labels = recreated.then(|| live.labels.to_vec());
         let before_array = self.nodes.array_bytes();
         install(&self.nodes, id, xmin, live);
         // A node id re-created over a deleted rel's retained out-adjacency
@@ -194,7 +199,10 @@ impl Graph {
         let edit = self.tracked_rel_edit(id, |scope| scope.touches_rel(live.type_id, &key_ids));
         self.finish_rel_edit(edit, id, Some(&live));
         let before_shape = self.rel_chain_shape(id);
-        let reused_rel_id = self.rels.get(&id).is_some();
+        let reused_rel_id = before_shape != crate::memory::ChainShape::Absent;
+        // ADR-0864: the row and its property values enter the key counts,
+        // replacing a still-live row of the same id (a replayed re-create).
+        self.rel_row_installed(id, &live, reused_rel_id);
         let before_array = self.rels.array_bytes();
         let live_type_id = live.type_id;
         install(&self.rels, id, xmin, live);
@@ -285,6 +293,12 @@ impl Graph {
             Some(self.interner.intern(key))
         };
         self.note_changed_tokens(key_id.into_iter().chain(n.labels.iter().copied()));
+        // ADR-0864: the key's shape on the row before the edit; the edit's
+        // own shape follows it into the counts once the edit is applied.
+        let shape_before = key_id
+            .and_then(|kid| n.props.get(kid))
+            .and_then(ValueShape::of_value);
+        let shape_after = ValueShape::of_value(&value);
         let (op, props_set) = if value.is_null() {
             if let Some(kid) = key_id {
                 n.props.remove(kid);
@@ -299,6 +313,9 @@ impl Graph {
         // moves into the version chain, never re-read it from the map.
         self.finish_node_edit(keys, id, Some(&n));
         self.put_node(id, n);
+        if let Some(kid) = key_id {
+            self.node_prop_changed(kid, shape_before, shape_after);
+        }
         self.bump_stats(|s| s.properties_set += props_set);
         self.push_redo(op);
         self.mark_node_dirty(id);
@@ -332,6 +349,8 @@ impl Graph {
         let end = r.end;
         let type_id = r.type_id;
         let xmax = self.tombstone_ts();
+        // ADR-0864: what the payload's counts looked like before the edit.
+        let counted_before = self.rel_edit_before(&r.payload, key);
         // ADR-0687's property-edit rule: the key the edit touched beside the
         // rel type. A set interns its key; a removal resolves the id without
         // minting and reports it only when the interner holds an id for a
@@ -362,6 +381,7 @@ impl Graph {
             )
         };
         self.note_changed_tokens(key_id.into_iter().chain(std::iter::once(type_id)));
+        self.rel_payload_edited(counted_before, &r.payload, key);
         let new_ts = r.payload.ts(&self.interner);
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain, never re-read it from the map.
@@ -446,6 +466,8 @@ impl Graph {
             // answers from them), so a delete leaves its (start-label, type,
             // end-label) triples — the mirror of the create-path bump.
             self.bump_rel_stats(start, type_id, end, CountDelta::Remove);
+            // ADR-0864: the row and its property values leave the counts.
+            self.rel_row_removed(&live.payload);
             (start, end, type_id)
         };
         let (start, end, type_id) = deleted;
@@ -517,6 +539,8 @@ impl Graph {
                 // the count state does not. The node-liveness seam's
                 // one call.
                 self.bump_node_population_stats(&live.labels, CountDelta::Remove);
+                // ADR-0864: the row and its property values leave the counts.
+                self.node_row_removed(live);
                 let keys = live.props.iter().map(|(kid, _)| kid).collect();
                 dying = Some((live.labels.clone(), keys));
             }

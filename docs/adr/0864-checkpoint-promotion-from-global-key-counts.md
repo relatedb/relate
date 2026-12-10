@@ -4,7 +4,7 @@ area: engine
 claim: b66afcc308f41d3671d467245f9171a2bce7545b
 date: 2026-12-10
 name: 0864-checkpoint-promotion-from-global-key-counts
-status: proposed
+status: accepted
 tags:
   - checkpoint
   - parquet
@@ -51,26 +51,29 @@ Three further facts shape the decision:
 ## Decision
 
 1. **Global counts per entity kind.** The engine graph keeps, for nodes and for
-   relationships separately, the row count and, per property key, the count of
-   rows with a non-null value and a type state (no value seen, one flat type,
-   or mixed). The counters are exact and label-less. They are separate from the
-   planner's per-key statistics, which are lazy, sketched, budgeted and
-   node-only.
+   relationships separately, the row count and, per property key, how many
+   rows carry a non-null value of each value shape: the four scalar column
+   shapes, a vector per element family and dimension, and one residual shape
+   for every value with no column shape. The counters are exact and
+   label-less. They are separate from the planner's per-key statistics, which
+   are lazy, sketched, budgeted and node-only. One classifier, in the engine
+   API, serves the counters and the writer's walk.
 2. **Maintained where properties change.** The counters are updated at every
    site that installs, changes or removes a property value or a row: create,
    set, remove, delete, store load and WAL replay. Load installs every row into
    the graph, so the counters are rebuilt on open with no extra scan and are
    never persisted.
-3. **Transactional.** The counters are part of the commit. A transaction's
-   counter deltas are buffered with its writes, applied when it commits
-   atomically with the publication of its versions, and discarded on rollback
-   or conflict. They count the visible committed row of each id, never a
-   superseded version or an uncommitted write. The checkpoint cut copies the
-   counter set at the cut, under the same ordering that fixes which commits the
-   cut includes, so the writer sees counts that match the rows it encodes while
-   later commits proceed (one small counter per key and kind: the copy is
-   O(keys)). Replay applies each recovered commit's deltas the way a live commit
-   does.
+3. **Transactional.** The counters move only where a commit's ops are applied
+   to the graph: a transaction's writes live in a private overlay until
+   commit, so a rolled-back or conflicting transaction never reaches them.
+   They count the visible committed row of each id, never a superseded
+   version or an uncommitted write. A write window that fails after its first
+   op is undone by the abort, which recounts from the rows it left. The
+   checkpoint cut copies the counter set with the rest of its image, under
+   the publication boundary that fixes which commits the cut includes, so the
+   writer sees counts that match the rows it encodes while later commits
+   proceed (one small counter per key and kind: the copy is O(keys)). Replay
+   applies each recovered commit through the same sites a live commit does.
 4. **The writer reads them.** A new defaulted `GraphExport` method returns the
    global counts of a kind. When a graph answers, every part of that kind takes
    its promoted columns from them and no row is decoded for the schema. A graph
@@ -85,9 +88,12 @@ Three further facts shape the decision:
    schemas. The starting values are `T_up` = one half (today's share) and
    `T_down` = one quarter; a measurement-led retune of either is a later
    change, and `promotes` stays the one spelling of the rule.
-6. **Type state is conservative.** A key whose rows carry more than one flat
-   type is mixed and stays residual. Removing a value cannot un-mix a key, so a
-   mixed key stays mixed until the next open recomputes the counts.
+6. **Shape state is exact.** A key whose rows carry more than one shape, or a
+   value with no column shape, is mixed and stays residual. Because the
+   counters hold a count per shape, removing the last odd value makes the
+   key flat again, exactly as a walk over the remaining rows would find it:
+   the counters and the walk never disagree, which keeps the stored schema
+   independent of the route.
 7. **The column cap is derived, not fixed.** For a kind the cap is
    `min(ceiling, floor(page_ceiling / (2 × groups)) - leaf_columns)`, where
    `groups` is the smaller of the kind's row groups and the row groups of the
@@ -120,13 +126,17 @@ Three further facts shape the decision:
   ([ADR-0802](./0802-graph-export-promoted-column-stats.md)) are summed to the
   same global counts; their equality test against the walk becomes a test
   against the global rule.
-- A counter that drifts from a row walk is a defect. Verification before the
-  ADR is accepted: a test compares the counters with a walk over the same rows
-  after mixed workloads (create, set, remove, delete, replay, reload); a
-  rolled-back or conflicting transaction leaves them unchanged; a checkpoint
-  taken during concurrent commits matches a walk at its cut; a measurement
-  writes the same part with 0, 8, 32 and 128 all-null promoted columns and
-  records bytes and write time, to confirm that a null column is close to free.
+- A counter that drifts from a row walk is a defect. Verification, in the
+  change that adds the counters: a test compares the counters with a walk
+  over the same rows after mixed workloads (create, set, remove, delete,
+  replay, reload, an aborted write window, an id loaded twice); a rolled-back
+  or conflicting transaction leaves them unchanged; the cut's frozen counts
+  equal a walk over the rows the cut serves while later commits land. In the
+  change that makes the writer read them: a measurement writes the same part
+  with 0, 8, 32 and 128 all-null promoted columns and records bytes and
+  write time, to confirm that a null column is close to free, and the
+  checkpoint time of the `pokec:medium` fixture is compared with the rkyv
+  codec's.
 
 ## Alternatives considered
 

@@ -11,7 +11,10 @@
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Node, NodeId, RelId, Relationship, Result};
-use relate_engine_api::{CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport};
+use relate_engine_api::{
+    CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GlobalCounts, GraphExport,
+};
+use relate_model::EntityKind;
 
 /// How far a checkpoint rewrites beyond the slots a dirty id seeds. Named
 /// here with the cut's dump, not in the sharded writer: the image tail that
@@ -44,6 +47,12 @@ struct CheckpointImage {
     graph_type: Option<String>,
     catalog_ddl: Vec<String>,
     dirty: CheckpointDirty,
+    /// The graph's exact property counts of both kinds at the cut
+    /// (ADR-0864), taken under the same publication boundary as the rest of
+    /// the image so they match the rows the dump encodes; `None` for a
+    /// graph that keeps none.
+    node_counts: Option<GlobalCounts>,
+    rel_counts: Option<GlobalCounts>,
 }
 
 impl CheckpointImage {
@@ -64,6 +73,8 @@ impl CheckpointImage {
         let theater = export.checkpoint_theater_for_write()?;
         let graph_type = export.graph_type_spec()?;
         let catalog_ddl = export.catalog_ddl();
+        let node_counts = export.global_property_counts(EntityKind::Node);
+        let rel_counts = export.global_property_counts(EntityKind::Relationship);
         let dirty = graph.take_checkpoint_dirty();
         Ok(Self {
             next_node_id,
@@ -74,6 +85,8 @@ impl CheckpointImage {
             graph_type,
             catalog_ddl,
             dirty,
+            node_counts,
+            rel_counts,
         })
     }
 }
@@ -275,6 +288,14 @@ impl GraphExport for CheckpointCut<'_> {
     fn catalog_ddl(&self) -> Vec<String> {
         self.image.catalog_ddl.clone()
     }
+    /// The counts frozen with the image, never a re-read of the live graph:
+    /// a commit that lands while the dump runs cannot change them.
+    fn global_property_counts(&self, kind: EntityKind) -> Option<GlobalCounts> {
+        match kind {
+            EntityKind::Node => self.image.node_counts.clone(),
+            EntityKind::Relationship => self.image.rel_counts.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -407,5 +428,88 @@ mod tests {
             1,
             "an unwinding dump must restore the dirty marks, not drop them"
         );
+    }
+
+    /// ADR-0864: the cut freezes the graph's property counts with its rows.
+    /// A commit that lands after the cut changes the live counts and not the
+    /// frozen ones, which equal a walk over the rows the cut itself serves.
+    #[test]
+    fn a_cut_freezes_the_property_counts_with_its_rows() {
+        use std::collections::BTreeMap;
+
+        use relate_core::Value;
+        use relate_engine_api::GlobalCounts;
+        use relate_executor::Graph;
+        use relate_model::EntityKind;
+
+        let props = |pairs: &[(&str, Value)]| -> BTreeMap<String, Value> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect()
+        };
+        let graph = Graph::default();
+        graph.begin_write().unwrap();
+        let a = graph
+            .create_node(
+                vec![],
+                props(&[("age", Value::Int(1)), ("n", Value::String("a".into()))]),
+            )
+            .unwrap();
+        let b = graph
+            .create_node(vec![], props(&[("age", Value::Int(2))]))
+            .unwrap();
+        graph
+            .create_rel(a, b, "T".into(), props(&[("w", Value::Float(1.0))]))
+            .unwrap();
+        graph.commit_write();
+        let ts = graph.commit_ts();
+
+        let cut = CheckpointCut::take(&graph, 1, ts, None, Rewrite::Coalesce, Vec::new())
+            .expect("the cut freezes");
+        let frozen_nodes = cut.global_property_counts(EntityKind::Node).unwrap();
+        let frozen_rels = cut
+            .global_property_counts(EntityKind::Relationship)
+            .unwrap();
+
+        // Commits after the cut: a delete, a type change, a create.
+        graph.begin_write().unwrap();
+        graph.delete_node(b, true).unwrap();
+        graph.set_property_node(a, "age", Value::String("old".into()));
+        graph
+            .create_node(vec![], props(&[("late", Value::Int(9))]))
+            .unwrap();
+        graph.commit_write();
+
+        assert_eq!(
+            cut.global_property_counts(EntityKind::Node).unwrap(),
+            frozen_nodes
+        );
+        assert_eq!(
+            cut.global_property_counts(EntityKind::Relationship)
+                .unwrap(),
+            frozen_rels
+        );
+        assert_ne!(
+            GraphExport::global_property_counts(&graph, EntityKind::Node).unwrap(),
+            frozen_nodes,
+            "the live counts moved on"
+        );
+
+        // The frozen counts are the counts of the rows the cut serves.
+        let mut walked = GlobalCounts::default();
+        for id in cut.all_node_ids_at(ts) {
+            if let Some(node) = cut.node_at(id, ts) {
+                walked.observe_row(node.properties.iter());
+            }
+        }
+        assert_eq!(walked, frozen_nodes);
+        let mut walked = GlobalCounts::default();
+        for id in cut.all_rel_ids_at(ts) {
+            if let Some(rel) = cut.rel_at(id, ts) {
+                walked.observe_row(rel.properties.iter());
+            }
+        }
+        assert_eq!(walked, frozen_rels);
     }
 }
