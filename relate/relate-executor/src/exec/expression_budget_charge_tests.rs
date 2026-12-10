@@ -9,18 +9,28 @@ use super::test_support::{assert_expression_cap, try_exec_cypher};
 use crate::graph::Graph;
 
 /// ADR-0463 regression (round 2): an extreme range length must not wrap the
-/// byte formula to a small charge. `reserved_len(len) * size_of::<Value>()`
-/// overflows u64 above ~2^58 slots; saturating arithmetic turns that into
-/// the typed capacity refusal instead of a wrapped pass followed by a
+/// byte formula to a small charge. `range` is billed its exact buffer
+/// ([`crate::workspace::exact_value_buffer_bytes`]: header plus
+/// `len * size_of::<Value>()`), a product that wraps u64 above
+/// `u64::MAX / size_of::<Value>()` slots; saturating arithmetic turns that
+/// into the typed capacity refusal instead of a wrapped pass followed by a
 /// `Vec::with_capacity` abort (release) or arithmetic panic (debug).
 #[test]
 fn adr0463_extreme_range_length_is_a_typed_refusal_not_an_overflow() {
-    /// Far past any cap, and past the ~2^58 slots where the byte formula
-    /// wraps; its reservation (the next power of two, 2^60) is the second
-    /// length the pin tries, so the pair states one fact.
-    const EXTREME_LEN: u64 = 1_000_000_000_000_000_000;
+    /// The smallest length whose exact byte figure would wrap u64 without
+    /// saturating — the boundary the formula has (`usize` on the
+    /// `exact_value_buffer_bytes` argument, so the pin holds on any width).
+    const WRAP_LEN: usize = usize::MAX / std::mem::size_of::<relate_core::Value>() + 1;
+    /// Twice the boundary: far past it, and still a valid `range` bound.
+    const FAR_LEN: usize = WRAP_LEN * 2;
+    // The pair stays on the boundary: the first length is where the figure
+    // saturates, so a change of the slot size moves the pin with it.
+    assert_eq!(
+        crate::workspace::exact_value_buffer_bytes(WRAP_LEN),
+        u64::MAX
+    );
     let g = Graph::default();
-    for n in [EXTREME_LEN, EXTREME_LEN.next_power_of_two()] {
+    for n in [WRAP_LEN, FAR_LEN] {
         let query = format!("RETURN range(1, {n}) AS v");
         let error = try_exec_cypher(&g, &query)
             .err()
