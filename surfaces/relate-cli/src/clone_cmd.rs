@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::parse_error::ParseError;
+use crate::parse_error::{ParseError, DEST_FORMAT_FLAG};
 use relate::{CloneOptions, Database, MarkdownBodyProperties, SnapshotCodecKind};
 
 /// Parsed `clone` command: the two positionals plus the engine's own
@@ -31,10 +31,10 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                 let path = crate::parse_error::flag_value(&mut args, "--wal-dir", "a path")?;
                 wal_dir = Some(PathBuf::from(path));
             }
-            "--to-snapshot-format" => {
+            DEST_FORMAT_FLAG => {
                 let value = crate::parse_error::flag_value(
                     &mut args,
-                    "--to-snapshot-format",
+                    DEST_FORMAT_FLAG,
                     &format!("a value ({})", crate::help::compiled_codecs(" or ")),
                 )?;
                 // The same value parser the query command's
@@ -45,7 +45,7 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                 to_snapshot_format = Some(
                     value
                         .parse::<SnapshotCodecKind>()
-                        .map_err(|e| format!("invalid --to-snapshot-format: {e}"))?,
+                        .map_err(|e| format!("invalid {DEST_FORMAT_FLAG}: {e}"))?,
                 );
             }
             "--markdown-body-properties" => {

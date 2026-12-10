@@ -6,18 +6,14 @@
 
 use crate::support;
 
-use support::{run_cli, seed_database, CliRunOptions as Opts};
+use support::{run_cli, seed_database, tempdir, CliRunOptions as Opts};
 
-/// REL8-1207: a pre-verb `--snapshot-format` configures the statement
-/// session's open of an empty store, so every lifecycle verb that refuses
-/// riders refuses it too — `clone` used to exit 0 and keep the source
-/// codec. The scaffold: the flag and `extra` before the verb, `tail` after
-/// it, pinned to exit 2 and the refusal message, at parse (no connection,
-/// no destination).
-fn refused_format_rider(extra: &[&str], tail: &[&str], message: &str) {
-    let home = tempfile::tempdir().expect("tempdir");
-    let mut args = vec!["--snapshot-format", "json"];
-    args.extend_from_slice(extra);
+/// The suite's one scaffold: the riders `before` the verb and the verb's
+/// own `tail`, pinned to exit 2 and the refusal message, at parse (no
+/// connection, no destination, nothing on stdout).
+fn refused_rider(before: &[&str], tail: &[&str], message: &str) {
+    let home = tempdir();
+    let mut args = before.to_vec();
     args.extend_from_slice(tail);
     let (status, stdout, stderr) = run_cli(Opts::new(&args).in_home(home.path()));
     assert_eq!(status.code(), Some(2), "{args:?}: {stderr}");
@@ -28,11 +24,21 @@ fn refused_format_rider(extra: &[&str], tail: &[&str], message: &str) {
     );
 }
 
+/// REL8-1207: a pre-verb `--snapshot-format` configures the statement
+/// session's open of an empty store, so every lifecycle verb that refuses
+/// riders refuses it too — `clone` used to exit 0 and keep the source
+/// codec. [`refused_rider`] with that flag riding before the verb.
+fn refused_format_rider(extra: &[&str], tail: &[&str], message: &str) {
+    let mut before = vec!["--snapshot-format", "json"];
+    before.extend_from_slice(extra);
+    refused_rider(&before, tail, message);
+}
+
 /// The ticket's own repro: the clone destination is not created and the
 /// refusal names the verb's own spelling of the destination codec.
 #[test]
 fn test_a_preverb_snapshot_format_before_clone_is_a_redirect_not_a_dropped_flag() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = tempdir();
     let src = home.path().join("a");
     seed_database(home.path(), &src, &[], "CREATE (:A)");
     let dest = home.path().join("b");
@@ -117,7 +123,7 @@ fn test_the_access_fence_answers_before_a_preverb_snapshot_format() {
 /// the lifecycle verbs', not the flag's.
 #[test]
 fn test_the_snapshot_format_flag_still_takes_effect_on_a_statement_session() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = tempdir();
     let db = home.path().join("db");
     let (status, _stdout, stderr) = run_cli(
         Opts::new(&[
@@ -141,21 +147,9 @@ fn test_the_snapshot_format_flag_still_takes_effect_on_a_statement_session() {
 #[cfg(feature = "push")]
 #[test]
 fn test_a_preverb_read_only_before_push_is_a_usage_error() {
-    let home = tempfile::tempdir().expect("tempdir");
-    let (status, _stdout, stderr) = run_cli(
-        Opts::new(&[
-            "--read-only",
-            "push",
-            "-d",
-            "./a",
-            "--to",
-            "bolt://127.0.0.1:1",
-        ])
-        .in_home(home.path()),
-    );
-    assert_eq!(status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("push cannot be combined with a query or an access flag (--read-only)"),
-        "{stderr}"
+    refused_rider(
+        &["--read-only"],
+        &["push", "-d", "./a", "--to", "bolt://127.0.0.1:1"],
+        "push cannot be combined with a query or an access flag (--read-only)",
     );
 }

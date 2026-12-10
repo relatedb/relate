@@ -2,6 +2,7 @@
 //! the file-size budget; per-command page tests live beside their page).
 
 use super::*;
+use crate::parse_error::Rider;
 
 #[test]
 fn each_options_entry_renders_whole_and_in_table_order() {
@@ -449,55 +450,41 @@ fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
         // The row's own flag vocabulary decides which riders it can
         // home — both store spellings count (`-d` beside
         // `--database`, ADR-0200).
-        let takes_store =
-            spec.flags.contains(&"-d") || spec.flags.contains(&crate::parse_error::STORE_FLAG);
-        let takes_access = spec.flags.contains(&crate::parse_error::ACCESS_FLAG);
-        // The snapshot-format rider (REL8-1207): a row homes it exactly
-        // when its own grammar names a codec after the verb — `serve`
-        // takes the shared spelling, `clone` its destination-side one.
-        let format_flag = [crate::parse_error::FORMAT_FLAG, "--to-snapshot-format"]
-            .into_iter()
-            .find(|flag| spec.flags.contains(flag));
         match spec.riders {
             RiderPolicy::Accepted => assert!(
                 !refuses(spec.topic),
                 "{}: the stance must be Accepted",
                 spec.word
             ),
-            RiderPolicy::Refused {
-                access_home,
-                store_home,
-                format_home,
-            } => {
+            RiderPolicy::Refused { .. } => {
                 assert!(
                     refuses(spec.topic),
                     "{}: the stance must be Refused",
                     spec.word
                 );
-                assert_eq!(
-                    store_home.is_some(),
-                    takes_store,
-                    "{}: the store home must follow the grammar's own store flag",
-                    spec.word
-                );
-                assert_eq!(
-                    access_home.is_some(),
-                    takes_access,
-                    "{}: the access home must follow the grammar's own access flag",
-                    spec.word
-                );
-                assert_eq!(
-                    format_home.is_some(),
-                    format_flag.is_some(),
-                    "{}: the format home must follow the grammar's own codec flag",
-                    spec.word
-                );
-                if let (Some(example), Some(flag)) = (format_home, format_flag) {
-                    assert!(
-                        example.contains(flag),
-                        "{}: the format home {example:?} must show the flag {flag}",
+                // A row homes a rider exactly when its own grammar takes
+                // that rider after the verb (the spellings the typed
+                // vocabulary names per rider), and the home example shows
+                // the spelling the grammar takes.
+                for rider in Rider::WALK {
+                    let grammar_flag = rider
+                        .post_verb_flags()
+                        .iter()
+                        .find(|flag| spec.flags.contains(flag));
+                    let home = spec.riders.home(rider);
+                    assert_eq!(
+                        home.is_some(),
+                        grammar_flag.is_some(),
+                        "{}: the {rider:?} home must follow the grammar's own flag",
                         spec.word
                     );
+                    if let (Some(example), Some(flag)) = (home, grammar_flag) {
+                        assert!(
+                            example.contains(flag),
+                            "{}: the {rider:?} home {example:?} must show the flag {flag}",
+                            spec.word
+                        );
+                    }
                 }
             }
         }

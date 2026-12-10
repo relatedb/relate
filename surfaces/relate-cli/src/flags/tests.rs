@@ -1,9 +1,10 @@
 //! Flag-parser tests (moved out of flags.rs, the skill_cmd/serve_cmd
 //! dir-module pattern, to keep both under the repo's 1k-line file budget).
 
-use super::lifecycle::{help_or, rider_conflict, RiderSightings as Sightings, COMMAND_WORDS};
+use super::lifecycle::{help_or, rider_conflict, COMMAND_WORDS};
 use super::*;
 use crate::help::RiderPolicy;
+use crate::parse_error::Rider;
 
 fn clone_command() -> LifecycleCommand {
     LifecycleCommand::Clone {
@@ -36,42 +37,21 @@ fn a_refusing_command_conflicts_with_a_query_or_any_access_flag() {
     // fence, not a suggestion to drop.
     let conflict = "clone cannot be combined with a query or an access flag (--read-only)";
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Clone.spec(),
-            Sightings {
-                query: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Query]),
         Some(conflict.to_string())
     );
     // The refusal keys on the sighting's supplied-ness, not the
     // freshness value (ADR-0480) — the sightings fact carries no mode.
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Clone.spec(),
-            Sightings {
-                access: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Access]),
         Some(conflict.to_string())
     );
     // A clean combination conflicts with nothing — the store slot
     // included: clone's row homes no store flag, so the sighting stays
     // its positional grammar's own business (the documented exception).
+    assert_eq!(rider_conflict(HelpTopic::Clone.spec(), &[]), None);
     assert_eq!(
-        rider_conflict(HelpTopic::Clone.spec(), Sightings::default()),
-        None
-    );
-    assert_eq!(
-        rider_conflict(
-            HelpTopic::Clone.spec(),
-            Sightings {
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Store]),
         None
     );
     // The walk continues past a storeless store sighting: a query
@@ -79,14 +59,7 @@ fn a_refusing_command_conflicts_with_a_query_or_any_access_flag() {
     // exception must not swallow the query step (REL8-2959's ordered
     // walk).
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Clone.spec(),
-            Sightings {
-                query: true,
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Query, Rider::Store]),
         Some(conflict.to_string())
     );
 }
@@ -97,13 +70,7 @@ fn info_conflicts_with_a_preverb_access_flag() {
     // `--read-only info --database X`, the second new case of the
     // generalized check, at the evaluation level.
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Info.spec(),
-            Sightings {
-                access: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Info.spec(), &[Rider::Access]),
         Some("info cannot be combined with a query or an access flag (--read-only)".to_string())
     );
     // REL8-2959's store rider through the same row: info's own grammar
@@ -111,13 +78,7 @@ fn info_conflicts_with_a_preverb_access_flag() {
     // redirects there — it used to be silently dropped, and info then
     // demanded the flag again ("info requires --database").
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Info.spec(),
-            Sightings {
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Info.spec(), &[Rider::Store]),
         Some(
             "info takes --database after the verb, not before it \
              (relate info --database PATH)"
@@ -129,21 +90,11 @@ fn info_conflicts_with_a_preverb_access_flag() {
     // so its refusal fires first and the store redirect never
     // swallows it.
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Info.spec(),
-            Sightings {
-                access: true,
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Info.spec(), &[Rider::Access, Rider::Store]),
         Some("info cannot be combined with a query or an access flag (--read-only)".to_string())
     );
     // A clean combination conflicts with nothing.
-    assert_eq!(
-        rider_conflict(HelpTopic::Info.spec(), Sightings::default()),
-        None
-    );
+    assert_eq!(rider_conflict(HelpTopic::Info.spec(), &[]), None);
 }
 
 #[cfg(feature = "serve")]
@@ -159,18 +110,11 @@ fn serve_rejects_a_preverb_access_flag_naming_the_postverb_spelling() {
     // The precedence is structural, not call order: a query beside the
     // pre-verb flag still gets serve's own message (and a no-flag serve
     // with a query falls through to the shared conflict, pinned below).
-    for query in [false, true] {
+    for riders in [&[Rider::Access][..], &[Rider::Access, Rider::Query][..]] {
         assert_eq!(
-            rider_conflict(
-                HelpTopic::Serve.spec(),
-                Sightings {
-                    query,
-                    access: true,
-                    ..Default::default()
-                }
-            ),
+            rider_conflict(HelpTopic::Serve.spec(), riders),
             Some(redirect.clone()),
-            "query={query}"
+            "{riders:?}"
         );
     }
     // REL8-2959's store rider, the same redirect shape: a pre-verb
@@ -181,44 +125,22 @@ fn serve_rejects_a_preverb_access_flag_naming_the_postverb_spelling() {
               (relate serve --database PATH)"
         .to_string();
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Serve.spec(),
-            Sightings {
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Serve.spec(), &[Rider::Store]),
         Some(store_redirect)
     );
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Serve.spec(),
-            Sightings {
-                access: true,
-                store: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Serve.spec(), &[Rider::Access, Rider::Store]),
         Some(redirect.clone()),
         "the access redirect outranks the store redirect structurally"
     );
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Serve.spec(),
-            Sightings {
-                query: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Serve.spec(), &[Rider::Query]),
         Some("serve cannot be combined with a query or an access flag (--read-only)".to_string())
     );
     // A clean serve conflicts with nothing; every other command's
     // pre-verb access flags stay the shared conflict's business (pinned
     // above, for clone and info).
-    assert_eq!(
-        rider_conflict(HelpTopic::Serve.spec(), Sightings::default()),
-        None
-    );
+    assert_eq!(rider_conflict(HelpTopic::Serve.spec(), &[]), None);
 }
 
 /// REL8-2959's ordering pin, the `--version` half: a pending version
@@ -674,10 +596,7 @@ fn a_preverb_snapshot_format_is_refused_or_redirected_by_the_row() {
     // REL8-1207: the statement session consumes `--snapshot-format`; a
     // refusing row must not run as if it had. A row with its own
     // post-verb spelling names it, the rest state the refusal.
-    let format = Sightings {
-        format: true,
-        ..Default::default()
-    };
+    let format = &[Rider::Format];
     assert_eq!(
         rider_conflict(HelpTopic::Clone.spec(), format),
         Some(
@@ -699,25 +618,13 @@ fn a_preverb_snapshot_format_is_refused_or_redirected_by_the_row() {
     assert_eq!(
         rider_conflict(
             HelpTopic::Clone.spec(),
-            Sightings {
-                access: true,
-                format: true,
-                query: true,
-                ..Default::default()
-            }
+            &[Rider::Access, Rider::Format, Rider::Query]
         ),
         Some("clone cannot be combined with a query or an access flag (--read-only)".to_string())
     );
     #[cfg(feature = "info")]
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Info.spec(),
-            Sightings {
-                store: true,
-                format: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Info.spec(), &[Rider::Store, Rider::Format]),
         Some(
             "info takes --database after the verb, not before it \
              (relate info --database PATH)"
@@ -725,14 +632,7 @@ fn a_preverb_snapshot_format_is_refused_or_redirected_by_the_row() {
         )
     );
     assert_eq!(
-        rider_conflict(
-            HelpTopic::Clone.spec(),
-            Sightings {
-                format: true,
-                query: true,
-                ..Default::default()
-            }
-        ),
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Format, Rider::Query]),
         rider_conflict(HelpTopic::Clone.spec(), format),
         "the format flag answers before the query"
     );

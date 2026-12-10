@@ -6,7 +6,7 @@ use crate::help::{HelpScope, HelpTopic};
 // conflict (and the pull/push `--namespace` refusals); every other exit
 // goes through `command_usage_error`, which needs no `HelpScope` of its
 // own.
-use crate::parse_error::ParseError;
+use crate::parse_error::{ParseError, Rider};
 
 use super::command_usage_error;
 use super::usage_error;
@@ -132,26 +132,6 @@ pub(crate) enum LifecycleCommand {
     /// A command word whose feature is compiled out of this build (ADR-0104).
     /// The word is the static [`COMMAND_WORDS`] member the user typed.
     NotIncluded { command: &'static str },
-}
-
-/// The riders a lifecycle command line carried before its verb —
-/// supplied-ness only (the values belong to their own resolutions): the
-/// one input `rider_conflict` reads — called by
-/// `parse_lifecycle_command`, between the help pre-scan and the
-/// sub-parser — named so a call site or test cannot swap two facts
-/// compilably (REL8-2959).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct RiderSightings {
-    /// A query rode the line (`-c` or a positional statement).
-    pub query: bool,
-    /// The access flag (`--read-only`, ADR-0480's one spelling).
-    pub access: bool,
-    /// The store flag (`-d`/`--database`).
-    pub store: bool,
-    /// The snapshot-format flag (`--snapshot-format`): consumed by the
-    /// statement session and `--load`, silently dropped by every
-    /// lifecycle verb before REL8-1207.
-    pub format: bool,
 }
 
 impl LifecycleCommand {
@@ -297,34 +277,32 @@ impl LifecycleCommand {
 /// [`parse_lifecycle_command`] calls it once, between the no-effect
 /// exits and the sub-parser, and the end-to-end exit-2 pins are the
 /// e2e suite's.
-pub(super) fn rider_conflict(
-    spec: &crate::help::CommandSpec,
-    riders: RiderSightings,
-) -> Option<String> {
-    let crate::help::RiderPolicy::Refused {
-        access_home,
-        store_home,
-        format_home,
-    } = spec.riders
-    else {
+pub(super) fn rider_conflict(spec: &crate::help::CommandSpec, riders: &[Rider]) -> Option<String> {
+    if !matches!(spec.riders, crate::help::RiderPolicy::Refused { .. }) {
         return None;
-    };
-    if riders.access {
-        return Some(match access_home {
-            Some(example) => redirect(spec.word, crate::parse_error::ACCESS_FLAG, example),
-            None => shared_refusal(spec.word),
-        });
     }
-    if let Some(example) = store_home.filter(|_| riders.store) {
-        return Some(redirect(spec.word, crate::parse_error::STORE_FLAG, example));
+    Rider::WALK
+        .into_iter()
+        .filter(|rider| riders.contains(rider))
+        .find_map(|rider| rider_answer(rider, spec.word, spec.riders.home(rider)))
+}
+
+/// One rider's answer on a refusing row — the message shapes of the
+/// walk, stated per rider in one place: the access fence redirects to
+/// its home or takes the shared refusal; the store flag redirects to its
+/// home and otherwise passes (a storeless row's grammar owns the store,
+/// REL8-2969, so the walk continues); the snapshot format names its home
+/// or states the refusal; the query is always the shared refusal.
+fn rider_answer(rider: Rider, word: &str, home: Option<&str>) -> Option<String> {
+    match rider {
+        Rider::Access => Some(match home {
+            Some(example) => redirect(word, crate::parse_error::ACCESS_FLAG, example),
+            None => shared_refusal(word),
+        }),
+        Rider::Store => home.map(|example| redirect(word, crate::parse_error::STORE_FLAG, example)),
+        Rider::Format => Some(format_refusal(word, home)),
+        Rider::Query => Some(shared_refusal(word)),
     }
-    // A store sighting on a storeless row is that grammar's own
-    // business — the walk continues, so the format and query steps still
-    // answer.
-    if riders.format {
-        return Some(format_refusal(spec.word, format_home));
-    }
-    riders.query.then(|| shared_refusal(spec.word))
 }
 
 /// The snapshot-format refusal (REL8-1207): the flag configures the
@@ -369,7 +347,7 @@ pub(super) fn parse_lifecycle_command(
     word: &'static str,
     rest: &[String],
     namespace: Option<relate::Namespace>,
-    riders: RiderSightings,
+    riders: &[Rider],
     version_exit: bool,
 ) -> LifecycleCommand {
     // Only the pull and push arms consume `namespace`; discard it

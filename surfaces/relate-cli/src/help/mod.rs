@@ -18,6 +18,8 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use crate::parse_error::Rider;
+
 pub(crate) use options::query_flags;
 pub(crate) use options::query_scoped;
 pub(crate) use options::session_flags;
@@ -127,21 +129,31 @@ pub(crate) enum RiderPolicy {
     /// `agent-context`) homes nothing and leaves a store sighting to
     /// its own grammar.
     Refused {
-        /// The access flag's post-verb example (`relate serve
-        /// --read-only …`); `None` when the grammar takes no access
-        /// flag — `serve` is the one row that states one.
-        access_home: Option<&'static str>,
-        /// The store flag's post-verb example (`relate serve
-        /// --database PATH`); `None` when the grammar takes no store
-        /// flag after the verb.
-        store_home: Option<&'static str>,
-        /// The snapshot-format flag's post-verb example, naming the
-        /// verb's own spelling (`relate serve --snapshot-format F …`,
-        /// `relate clone --to-snapshot-format F SOURCE DEST`); `None`
-        /// when the verb has none and the pre-verb flag is refused
-        /// outright (REL8-1207).
-        format_home: Option<&'static str>,
+        /// The post-verb example each rider a verb's own grammar takes
+        /// after the verb is redirected to, keyed by the rider (the
+        /// flag's canonical spelling comes from the slot, parse_error's
+        /// one vocabulary fact — never stated per row): `serve` homes the
+        /// access, store and snapshot-format flags, `clone` the snapshot
+        /// format under its own spelling (`--to-snapshot-format`), the
+        /// store-taking verbs the store flag. A rider with no home is
+        /// refused outright (the store flag on a storeless row is its
+        /// grammar's own business, REL8-2969). The row-table test checks
+        /// each home against the flag the verb's grammar really takes.
+        homes: &'static [(Rider, &'static str)],
     },
+}
+
+impl RiderPolicy {
+    /// The post-verb example the row homes `rider` at, when it does.
+    pub(crate) fn home(self, rider: Rider) -> Option<&'static str> {
+        match self {
+            RiderPolicy::Accepted => None,
+            RiderPolicy::Refused { homes } => homes
+                .iter()
+                .find(|(homed, _)| *homed == rider)
+                .map(|(_, example)| *example),
+        }
+    }
 }
 
 /// One compiled-in lifecycle command (ADR-0069): everything the help pages,
@@ -216,11 +228,9 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         usage: clone::CLONE_USAGE.into(),
         blurb: "Copy a database into a new store and exit",
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: None,
-            format_home: Some("relate clone --to-snapshot-format F SOURCE DEST"),
+            homes: &[(Rider::Format, "relate clone --to-snapshot-format F SOURCE DEST")],
         },
-        flags: Cow::Borrowed(&["--wal-dir", "--to-snapshot-format", "--markdown-body-properties"]),
+        flags: Cow::Borrowed(&["--wal-dir", crate::parse_error::DEST_FORMAT_FLAG, "--markdown-body-properties"]),
         examples: &[(
             "Copy a database into a new store",
             "relate clone ./mydata ./backup",
@@ -238,9 +248,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // verb, so a pre-verb sighting redirects there — it used to be
         // silently dropped and the verb then demanded the flag again.
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: Some("relate info --database PATH"),
-            format_home: None,
+            homes: &[(Rider::Store, "relate info --database PATH")],
         },
         flags: Cow::Borrowed(&["--database", "--json"]),
         examples: &[(
@@ -262,9 +270,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // is the verb's own post-verb `--database`, so a pre-verb
         // sighting redirects there instead of being dropped.
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: Some("relate pull --from FILE --query Q --database PATH"),
-            format_home: None,
+            homes: &[(Rider::Store, "relate pull --from FILE --query Q --database PATH")],
         },
         flags: Cow::Borrowed(&[
             "--from",
@@ -289,9 +295,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // REL8-2959: same as info — the verb's own `--database` is the
         // post-verb home a pre-verb sighting redirects to.
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: Some("relate import --database PATH --nodes TAG=FILE"),
-            format_home: None,
+            homes: &[(Rider::Store, "relate import --database PATH --nodes TAG=FILE")],
         },
         flags: Cow::Borrowed(&[
             "-d",
@@ -322,9 +326,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // REL8-2959: pull's mirror — the access flag and a query refuse,
         // the store flag redirects to the verb's own post-verb home.
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: Some("relate push --to CREDS --database PATH"),
-            format_home: None,
+            homes: &[(Rider::Store, "relate push --to CREDS --database PATH")],
         },
         flags: Cow::Borrowed(&[
             "-d",
@@ -445,9 +447,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // so a pre-verb store sighting redirects and an access flag or a
         // query refuses — neither drops.
         riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: Some("relate run <name> --database PATH"),
-            format_home: None,
+            homes: &[(Rider::Store, "relate run <name> --database PATH")],
         },
         // The verb's own flag vocabulary: the store flag every action's
         // grammar shares. The actions' own flags are manifest data —
@@ -471,9 +471,11 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         // a pre-verb sighting of either redirects there; a query refuses
         // (ADR-0306 §6's original refusal).
         riders: RiderPolicy::Refused {
-            access_home: Some("relate serve --read-only …"),
-            store_home: Some("relate serve --database PATH"),
-            format_home: Some("relate serve --database PATH --snapshot-format F"),
+            homes: &[
+                (Rider::Access, "relate serve --read-only …"),
+                (Rider::Store, "relate serve --database PATH"),
+                (Rider::Format, "relate serve --database PATH --snapshot-format F"),
+            ],
         },
         flags: serve::serve_flags().into(),
         examples: serve::EXAMPLES,
@@ -486,11 +488,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: agent_context::AGENT_CONTEXT_USAGE.into(),
         blurb: "Print the compact agent briefing (commands, flags, exit codes)",
-        riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: None,
-            format_home: None,
-        },
+        riders: RiderPolicy::Refused { homes: &[] },
         flags: Cow::Borrowed(&[]),
         examples: &[(
             "Show one command's flags and examples",
@@ -505,11 +503,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: extension::extension_usage().into(),
         blurb: "Scaffold, install, check, list, or remove command extensions",
-        riders: RiderPolicy::Refused {
-            access_home: None,
-            store_home: None,
-            format_home: None,
-        },
+        riders: RiderPolicy::Refused { homes: &[] },
         flags: extension::extension_flags().into(),
         examples: extension::examples(),
         help: extension::extension_help,

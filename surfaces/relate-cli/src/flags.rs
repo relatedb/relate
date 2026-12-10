@@ -10,7 +10,7 @@ use relate_formatter::Mode;
 
 use crate::help::{HelpScope, HelpTopic};
 use crate::params;
-use crate::parse_error::{is_access_sighting, parse_access_sighting, set_access_once};
+use crate::parse_error::{is_access_sighting, parse_access_sighting, set_access_once, Rider};
 use crate::print_error;
 
 mod lifecycle;
@@ -69,8 +69,8 @@ pub(crate) const DEFAULT_DB_TARGET: &str = ":memory:";
 pub(crate) struct Flags {
     /// `-d`/`--database`'s target (ADR-0200): the store a query run
     /// opens, or a lifecycle verb's pre-verb store sighting — the
-    /// supplied-ness is the one fact `rider_conflict` reads (a row with
-    /// a `store_home` redirects the sighting to the verb's own
+    /// supplied-ness is the one fact `rider_conflict` reads (a row that
+    /// homes the store rider redirects the sighting to the verb's own
     /// post-verb spelling, REL8-2959). `None` when the flag
     /// was not given; [`DEFAULT_DB_TARGET`] is the query path's default,
     /// resolved once at the store resolution, never parked here — a bare
@@ -210,6 +210,22 @@ impl Default for Flags {
 }
 
 impl Flags {
+    /// The riders this parse state carries for a lifecycle verb's
+    /// conflict check (REL8-2959): each one's supplied-ness, read where
+    /// the state lives so the parse loop passes one value and a new rider
+    /// adds a line here, not a call-site field.
+    fn rider_sightings(&self) -> Vec<Rider> {
+        Rider::WALK
+            .into_iter()
+            .filter(|rider| match rider {
+                Rider::Access => self.access.is_some(),
+                Rider::Store => self.db_path.is_some(),
+                Rider::Format => self.snapshot_format.is_some(),
+                Rider::Query => self.query.is_some(),
+            })
+            .collect()
+    }
+
     /// The store target's one absent→default resolution (REL8-2959):
     /// `--database`'s slot when given, [`DEFAULT_DB_TARGET`] when not —
     /// the single spelling every in-crate consumer reads ([`Self::open_mode`]'s
@@ -770,12 +786,7 @@ pub(crate) fn parse(args: &[String]) -> Flags {
                         word,
                         &args[i + 1..],
                         state.namespace,
-                        lifecycle::RiderSightings {
-                            query: state.query.is_some(),
-                            access: state.access.is_some(),
-                            store: state.db_path.is_some(),
-                            format: state.snapshot_format.is_some(),
-                        },
+                        &state.rider_sightings(),
                         state.show_version,
                     ));
                     break;

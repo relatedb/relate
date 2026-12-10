@@ -165,6 +165,49 @@ pub(crate) const STORE_FLAG: &str = "--database";
 /// --to-snapshot-format`) homes it as an example on its row.
 pub(crate) const FORMAT_FLAG: &str = "--snapshot-format";
 
+/// `clone`'s own spelling of the codec flag — the destination side, since
+/// the verb's source codec is never chosen (ADR-0163). The second half of
+/// the snapshot-format vocabulary: the rider table homes a pre-verb
+/// [`FORMAT_FLAG`] on `clone` through it.
+pub(crate) const DEST_FORMAT_FLAG: &str = "--to-snapshot-format";
+
+/// The riders a command line can carry before a lifecycle verb (ADR-0306
+/// §6, REL8-2959, REL8-1207) — one typed vocabulary behind the sightings,
+/// the descriptor rows' homes, the conflict walk and the row-table test,
+/// so a new rider is one variant here and its row data, never a parallel
+/// bool, `Option` and branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rider {
+    /// The access flag ([`ACCESS_FLAG`]).
+    Access,
+    /// The store flag (`-d`/`--database`, [`STORE_FLAG`]).
+    Store,
+    /// The snapshot-format flag ([`FORMAT_FLAG`]).
+    Format,
+    /// A query (`-c` or a positional statement).
+    Query,
+}
+
+impl Rider {
+    /// The conflict walk's order: the access fence first (never swallowed
+    /// by another rider's redirect), then the store flag, the snapshot
+    /// format, and the query.
+    pub(crate) const WALK: [Rider; 4] = [Rider::Access, Rider::Store, Rider::Format, Rider::Query];
+
+    /// The spellings a verb's own grammar takes this rider under after
+    /// the verb — what a row's flag list is checked against to home it;
+    /// empty for the query, which no grammar takes after a verb.
+    #[cfg(test)]
+    pub(crate) fn post_verb_flags(self) -> &'static [&'static str] {
+        match self {
+            Rider::Access => &[ACCESS_FLAG],
+            Rider::Store => &["-d", STORE_FLAG],
+            Rider::Format => &[FORMAT_FLAG, DEST_FORMAT_FLAG],
+            Rider::Query => &[],
+        }
+    }
+}
+
 /// The `--preview` value's description (ADR-0719) — the one spelling the
 /// query session's and `serve`'s missing-value messages both name.
 pub(crate) const PREVIEW_HINT: &str = "a comma-separated list of preview feature names";
