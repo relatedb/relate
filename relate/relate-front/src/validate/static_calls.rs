@@ -22,7 +22,8 @@
 //! SyntaxError class.
 
 use relate_core::{
-    builtin_arity, map_entity_mismatch_detail, LiteralValueKind, PreviewFeatures, Value,
+    builtin_arity, is_valid_path_construct_arity, map_entity_mismatch_detail, LiteralValueKind,
+    PreviewFeatures, Value, PATH_CONSTRUCT_ARITY,
 };
 use relate_error::{EngineError, ErrorKind};
 use relate_model::HasSpan;
@@ -145,8 +146,17 @@ fn check_static_call(e: &Expr, preview: PreviewFeatures) -> Result<(), EngineErr
         ExprKind::FunctionCall(fc) => check_static_function_call(fc),
         ExprKind::Quantifier(q) => require_list_operand(&q.list, "quantifier needs a list"),
         ExprKind::AllReduce(r) => check_all_reduce(r, preview),
+        ExprKind::PathConstruct(elements) => check_path_construct_arity(elements),
         _ => Ok(()),
     }
+}
+
+/// `PATH [n1, r1, n2, ...]` requires an odd number of at least three elements;
+/// the caller attaches the expression span via `at_node`.
+fn check_path_construct_arity(elements: &[Expr]) -> Result<(), EngineError> {
+    is_valid_path_construct_arity(elements.len())
+        .then_some(())
+        .ok_or_else(|| EngineError::semantic(ErrorKind::SyntaxError, PATH_CONSTRUCT_ARITY))
 }
 
 fn check_static_function_call(fc: &FunctionCallExpr) -> Result<(), EngineError> {

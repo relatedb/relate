@@ -93,3 +93,9 @@ Assumptions for the maintainers to rule on:
   the other ADR-0719 preview sources) resolves again, with mismatched
   boundary nodes reporting GQLSTATUS `22G0Z` (`ArgumentFault::MalformedPath`).
   `path-construction` stays hidden.
+- [ADR-0872](./0872-path-construction-preview.md) reopens `path-construction` as a
+  listed preview row and revises assumptions 1 and 5: `PATH [ ... ]` requires an
+  odd count of at least three elements (`PATH [n]` is always a subscript),
+  `ParseOption::PathConstruction` is removed, and null or disconnected elements
+  raise a malformed-path error (`ArgumentFault::MalformedPath`, GQLSTATUS `22G0Z`)
+  rather than returning `null`.

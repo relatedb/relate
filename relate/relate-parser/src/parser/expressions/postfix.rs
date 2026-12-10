@@ -227,24 +227,11 @@ impl<'a> Parser<'a> {
         (pos, false)
     }
 
-    /// With `PATH [ first` consumed, whether the bracket opens the path
-    /// constructor rather than a subscript. A comma can never follow a
-    /// subscript index, so `PATH [a, r, b]` is the constructor. A
-    /// one-element `PATH [x]` is the constructor only under
-    /// `path-construction` and when `path` is bound nowhere in the statement
-    /// (the subscript reading could only have been an undefined variable).
-    fn path_constructor_follows(&self) -> bool {
-        match self.peek_type() {
-            TokenType::Comma => true,
-            TokenType::RightBracket => {
-                self.options.path_construction && self.path_ident_never_bound()
-            }
-            _ => false,
-        }
-    }
-
     /// The element list of a path constructor whose `first` element is
-    /// parsed, through the closing `]` (ADR-0637).
+    /// parsed (and whose next token is `,`), through the closing `]`
+    /// (ADR-0637, ADR-0872). A comma can never follow a subscript index, so
+    /// `PATH [a, r, b]` is unambiguously the constructor while `PATH [x]`
+    /// stays a subscript on the variable `PATH`.
     fn parse_path_constructor_rest(&mut self, first: Expr) -> ParseResult<Vec<Expr>> {
         let mut elements = vec![first];
         while self.peek_type() == TokenType::Comma {
@@ -281,8 +268,7 @@ impl<'a> Parser<'a> {
                             PostfixBase::NsPath(path) => Some(std::mem::take(path)),
                         };
                         if let Some(mut func_name) = path {
-                            func_name.push('.');
-                            prop_name.with_str(|seg| func_name.push_str(seg));
+                            append_ns_segment(&mut func_name, &prop_name);
                             self.next_token(); // consume (
                             let args = self.parse_arg_list()?;
                             base = PostfixBase::Built(
@@ -327,15 +313,13 @@ impl<'a> Parser<'a> {
                                 match &mut base {
                                     PostfixBase::Built(_, ns) => {
                                         if let Some(mut path) = ns.take() {
-                                            path.push('.');
-                                            prop_name.with_str(|seg| path.push_str(seg));
+                                            append_ns_segment(&mut path, &prop_name);
                                             base = PostfixBase::NsPath(path);
                                             continue;
                                         }
                                     }
                                     PostfixBase::NsPath(path) => {
-                                        path.push('.');
-                                        prop_name.with_str(|seg| path.push_str(seg));
+                                        append_ns_segment(path, &prop_name);
                                         continue;
                                     }
                                 }
@@ -348,8 +332,7 @@ impl<'a> Parser<'a> {
                     base = match base {
                         PostfixBase::Built(expr, mut ns) => {
                             if let Some(ns_str) = ns.as_mut() {
-                                ns_str.push('.');
-                                prop_name.with_str(|seg| ns_str.push_str(seg));
+                                append_ns_segment(ns_str, &prop_name);
                             }
                             PostfixBase::Built(
                                 self.node(
@@ -385,11 +368,7 @@ impl<'a> Parser<'a> {
                             "a call-bound dot-chain only continues at '.' or '('",
                         ));
                     };
-                    // The constructor's `[` directly follows a bare `PATH`
-                    // variable: `x.PATH [`, `(PATH) [` and a second bracket
-                    // all fail one of the two tests.
-                    let is_path_open = matches!(&expr.kind, ExprKind::Variable(_))
-                        && self.is_path_opener_at(self.pos - 1);
+                    let bracket_pos = self.pos;
                     let bracket_at = self.start_offset();
                     self.next_token(); // consume [
                                        // Check for [..to]
@@ -413,7 +392,9 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     let first = self.parse_expression()?;
-                    if is_path_open && self.path_constructor_follows() {
+                    if self.peek_type() == TokenType::Comma
+                        && self.is_bare_path_before_bracket(&expr, bracket_pos)
+                    {
                         let elements = self.parse_path_constructor_rest(first)?;
                         base = PostfixBase::Built(
                             self.node(ExprKind::PathConstruct(elements), start),
@@ -526,4 +507,23 @@ impl<'a> Parser<'a> {
             }
         }
     }
+
+    /// Whether `[` at `bracket_pos` directly follows a bare, unescaped `PATH`
+    /// variable — the opener condition for `PATH [e1, e2, ...]` (ADR-0872).
+    /// `x.PATH [`, `(PATH) [`, `` `PATH` [ ``, and a chained `[` all fail one
+    /// of the checks. Called only after a comma so ordinary subscripts pay no
+    /// token lookup.
+    fn is_bare_path_before_bracket(&self, expr: &Expr, bracket_pos: usize) -> bool {
+        matches!(&expr.kind, ExprKind::Variable(_))
+            && bracket_pos
+                .checked_sub(1)
+                .and_then(|i| self.tokens.get(i))
+                .is_some_and(|tok| tok.is_bare_ident("PATH"))
+    }
+}
+
+/// Append one `.segment` to a dotted namespace / function-call path.
+fn append_ns_segment(path: &mut String, segment: &SmallName) {
+    path.push('.');
+    segment.with_str(|seg| path.push_str(seg));
 }

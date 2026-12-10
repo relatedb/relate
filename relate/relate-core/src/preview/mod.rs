@@ -79,12 +79,7 @@ closed_vocabulary!(
     ParseOption,
     "The `ParseOptions` field a parse-site feature switches on, one \
      variant per option. The front applies each through one total `match`.",
-    [
-        ObfuscatedLiterals,
-        MixedLabelSyntax,
-        CypherAnnotations,
-        PathConstruction
-    ]
+    [ObfuscatedLiterals, MixedLabelSyntax, CypherAnnotations]
 );
 
 closed_vocabulary!(
@@ -492,14 +487,11 @@ preview_feature_registry! {
     ),
     (
         PathConstruction,
-        "The `PATH [n1, r1, n2, ...]` path constructor: builds a path value from an \
-         alternating node, relationship, ... list. Detected at the parse point (the \
-         `PATH` word before `[`). Hidden (ADR-0756): the scope name resolves \
-         through no preview source, and the construct fails closed with the \
-         row's own sentence.",
+        "The `PATH [n1, r1, n2, ...]` path constructor (ADR-0637, ADR-0872): \
+         builds a path value from an alternating node, relationship, ..., node \
+         list of at least three elements. Detected on the parsed AST.",
         "path-construction",
-        [GateSite::ParseOption(ParseOption::PathConstruction), GateSite::AstDetector(DetectorKind::PathConstruction)],
-        hidden("the `PATH [ ... ]` path constructor is not supported"),
+        [GateSite::AstDetector(DetectorKind::PathConstruction)]
     ),
     (
         PathConcatenation,

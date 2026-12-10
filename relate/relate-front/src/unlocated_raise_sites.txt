@@ -34,6 +34,7 @@ validate/set_map_source.rs::non_map_source | constructor: every caller locates t
 validate/show.rs::not_allowed_on_system_database | constructor: every caller locates the error (`at_node` or `.located`)
 validate/static_arithmetic.rs::check_quantifier_arithmetic | constructor: every caller locates the error (`at_node` or `.located`) (the call)
 validate/static_calls.rs::check_builtin_arity | constructor: every caller locates the error (`at_node` or `.located`) (the call)
+validate/static_calls.rs::check_path_construct_arity | constructor: every caller locates the error (`at_node` or `.located`) (the expression)
 validate/static_calls.rs::check_path_selector | constructor: every caller locates the error (`at_node` or `.located`)
 validate/static_literal.rs::reject_static_type | constructor: every caller locates the error (`at_node` or `.located`)
 validate/structure/expression_body.rs::validate_expression_body | constructor: every caller locates the error (`at_node` or `.located`) (the body's last clause)

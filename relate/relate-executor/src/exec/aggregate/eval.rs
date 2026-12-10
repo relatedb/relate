@@ -282,16 +282,34 @@ pub(crate) fn agg_eval<'e>(
         | Expr::AllReduce { .. }
         | Expr::Unary { .. }
         | Expr::Property { .. }
+        | Expr::DynamicProperty { .. }
+        | Expr::LabelPredicate { .. }
         | Expr::IsType { .. }
         | Expr::IsNormalized { .. }
         | Expr::ChronoCompare { .. }
         | Expr::Subscript { .. }
         | Expr::Slice { .. }
-        | Expr::MapProjection { .. } => agg_eval_compound(graph, scope, expr, params),
-        // The row-independent leaves resolve without a seed, so an empty
-        // group keeps the literal's result (ADR-0503); every other leaf
-        // asks the seed row, and there is none for an empty group.
-        _ => match row_independent_leaf(expr, params) {
+        | Expr::MapProjection { .. }
+        | Expr::PathConstruct { .. } => agg_eval_compound(graph, scope, expr, params),
+        // Exhaustive leaf arm: row-independent leaves resolve without a seed,
+        // so an empty group keeps the literal's result (ADR-0503); every other
+        // leaf asks the seed row, and there is none for an empty group. No
+        // `_ =>` wildcard so a new `Expr` variant forces explicit placement.
+        Expr::RuntimeValue(_)
+        | Expr::Null
+        | Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::String(_)
+        | Expr::Parameter(_)
+        | Expr::Variable(_)
+        | Expr::Star
+        | Expr::DistanceMetric(_)
+        | Expr::PatternPred { .. }
+        | Expr::ShortestPath { .. }
+        | Expr::ExistsSubquery { .. }
+        | Expr::CountSubquery { .. }
+        | Expr::CollectSubquery { .. } => match row_independent_leaf(expr, params) {
             Some(leaf) => leaf,
             None => match scope.seed() {
                 Some(row) => eval(graph, row, expr, params),

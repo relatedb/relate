@@ -1622,33 +1622,35 @@ error (42N48) with no catalogue row.
 
 ### Path construction and concatenation
 
-Build a path from parts with `PATH [ ... ]`, and join two paths with `||`
-(ADR-0637). `path-concatenation` is preview-gated
-(`RELATE_PREVIEW=path-concatenation`, `--preview path-concatenation`,
-`OpenOptions.preview`, or `relate.yaml`): while on, `p1 || p2` joins two
-paths that share a boundary node; while off, `||` on paths keeps the
-existing `||` operand type error (`||` on strings and lists is never
-gated). `path-construction` (`PATH [ ... ]`) remains hidden in this build
-with no opt-in (ADR-0756), failing closed with a plain not-supported error:
+Build a path value from alternating node and relationship expressions with
+`PATH [n1, r1, n2, ...]` behind the `path-construction` preview gate
+(`RELATE_PREVIEW=path-construction`, `--preview path-construction`,
+`OpenOptions.preview`, or `relate.yaml`; ADR-0637, ADR-0872), and join two
+paths with `||` behind `path-concatenation`
+(`RELATE_PREVIEW=path-concatenation`, ADR-0637). Without `path-construction`,
+a statement using `PATH [ ... ]` fails closed with the authored preview error;
+without `path-concatenation`, `||` on paths keeps the existing `||` operand
+type error (`||` on strings and lists is never gated).
 
 ```cypher
 MATCH (a:Person)-[r:KNOWS]->(b:Person)
 RETURN PATH [a, r, b] AS p;
 
-MATCH p1 = (a:Person)-[:KNOWS]->(b), p2 = (b)-[:LIKES]->(c)
+MATCH p1 = (a:Person)-[:KNOWS]->(b:Person),
+      p2 = (b)-[:WORKS_AT]->(c:Company)
 RETURN p1 || p2 AS joined;
 ```
 
-The list alternates node, relationship, node, ... and starts and ends with a
-node; anything else, or a relationship that does not connect its neighbours,
-is an error. A one-element `PATH [n]` builds a zero-length path, provided the
-statement uses the word `path` (any case) nowhere else, not even as a label
-or property name, and the constructor is not inside an interpolated-string
-embed; otherwise it stays a subscript. A relationship matches in
-either stored direction and keeps it. A null element or list gives `null`.
-`p1 || p2` requires the last node of `p1` to be the first node of `p2` (same
-node id), shared once in the result; otherwise it is an error. A null operand
-gives `null`; a non-path operand is an invalid argument type error.
+The constructor list requires an odd number of at least three elements
+alternating node, relationship, ..., node: even element counts fail with a
+syntax error, `PATH []` is a syntax error, and a one-element `PATH [x]` always
+parses as a subscript on the variable `PATH`. A relationship matches in either
+stored direction and retains its stored direction; cycles and repeated
+relationships are accepted. Any `null` element or a relationship that does not
+connect its neighbouring nodes raises a malformed-path error (`22G0Z`), and a
+non-node or non-relationship element raises a type mismatch. Path concatenation
+joins two paths at their shared boundary node (raising a malformed-path error
+`22G0Z` when boundaries do not match) and propagates `null`.
 
 ### Scope note
 

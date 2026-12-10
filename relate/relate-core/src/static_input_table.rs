@@ -1,19 +1,21 @@
 //! The statically-typed argument signature table: the row model
 //! (`StaticInputSignature`, `StaticInputSlot`, `ListAdmission`), the
-//! slot constants and the rows themselves, beside the one decision
-//! reader ([`static_input_rejection`]) — a private sibling of
-//! [`crate::static_input_types`] (the kind vocabulary the rows judge),
-//! which re-exports this module's public surface through its one public
-//! path. Every row is live-verified (Neo4j 2026.10.1): a row joins on
-//! probe evidence, never by derivation from the catalogue's declared
-//! parameter types (`reverse`, declared `STRING | LIST<ANY>`, answers
-//! only at runtime).
+//! slot constants and the rows themselves, beside its two decision
+//! readers — builtin-signature positions ([`static_input_rejection`]) and
+//! `PATH [ ... ]` element positions ([`static_path_element_rejection`],
+//! ADR-0872) — a private sibling of [`crate::static_input_types`] (the
+//! kind vocabulary the rows judge), which re-exports this module's public
+//! surface through its one public path. Every builtin row is live-verified
+//! (Neo4j 2026.10.1): a row joins on probe evidence, never by derivation
+//! from the catalogue's declared parameter types (`reverse`, declared
+//! `STRING | LIST<ANY>`, answers only at runtime).
 
 use super::static_input_types::StaticArgKind;
 
 /// How a statically-known LIST argument is judged against a slot —
 /// private beside the table that constructs it: the row type is the
-/// table's own vocabulary, read only by [`static_input_rejection`], and
+/// table's own vocabulary, read only through [`slot_rejection`] by
+/// [`static_input_rejection`] and [`static_path_element_rejection`], and
 /// never parts the module's public surface (the one-public-path rule).
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum ListAdmission {
@@ -267,31 +269,19 @@ const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
         name: "labels",
         min_args: 1,
         max_args: 1,
-        slots: &[StaticInputSlot {
-            accepts: &[StaticArgKind::Node, StaticArgKind::Null],
-            expected: "Node",
-            lists: ListAdmission::Plain,
-        }],
+        slots: &[NODE_SLOT],
     },
     StaticInputSignature {
         name: "startnode",
         min_args: 1,
         max_args: 1,
-        slots: &[StaticInputSlot {
-            accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
-            expected: "Relationship",
-            lists: ListAdmission::Plain,
-        }],
+        slots: &[RELATIONSHIP_SLOT],
     },
     StaticInputSignature {
         name: "endnode",
         min_args: 1,
         max_args: 1,
-        slots: &[StaticInputSlot {
-            accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
-            expected: "Relationship",
-            lists: ListAdmission::Plain,
-        }],
+        slots: &[RELATIONSHIP_SLOT],
     },
     StaticInputSignature {
         name: "nodes",
@@ -387,6 +377,18 @@ const LIST_SLOT: StaticInputSlot = StaticInputSlot {
     lists: ListAdmission::Plain,
 };
 
+const NODE_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::Node, StaticArgKind::Null],
+    expected: crate::path_construct::path_element_expected_name(0),
+    lists: ListAdmission::Plain,
+};
+
+const RELATIONSHIP_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
+    expected: crate::path_construct::path_element_expected_name(1),
+    lists: ListAdmission::Plain,
+};
+
 /// The statically-typed argument signature a call name carries, or `None`.
 /// Names arrive lower-cased (the [`crate::builtin_returns_list`]
 /// convention).
@@ -411,29 +413,39 @@ pub fn static_input_rejection(
     kind: &StaticArgKind,
 ) -> Option<&'static str> {
     let slot = signature.slots.get(position)?;
+    slot_rejection(slot, kind)
+}
+
+/// The compile-time rejection decision for one element position of
+/// `PATH [n1, r1, n2, ...]` (ADR-0872): even positions use [`NODE_SLOT`],
+/// odd positions use [`RELATIONSHIP_SLOT`], sharing [`slot_rejection`] with
+/// builtin signatures so `Null` and `MapLikeParam` admission live in one
+/// place.
+pub fn static_path_element_rejection(
+    position: usize,
+    kind: &StaticArgKind,
+) -> Option<&'static str> {
+    let slot = if crate::path_construct::path_element_is_node(position) {
+        &NODE_SLOT
+    } else {
+        &RELATIONSHIP_SLOT
+    };
+    slot_rejection(slot, kind)
+}
+
+fn slot_rejection(slot: &StaticInputSlot, kind: &StaticArgKind) -> Option<&'static str> {
     let rejected = match kind {
-        StaticArgKind::List(Some(elements)) => match &slot.lists {
-            // The element rule: uniformly the admitted element kind
-            // passes, uniformly another kind refuses, and the sentence
-            // names the actual element (`split('a', [1])` was
-            // `List<Integer>`); a uniform NULL defers — null propagates,
-            // the runtime answers (live 2026.10.1: `split('a', [null])`
-            // is null and `split('', [null])` is `['']`, the empty-input
-            // branch firing before the separator list is decoded).
-            ListAdmission::ElementsOf(of) => match elements.as_ref() {
-                kind if kind == of => false,
-                StaticArgKind::Null => return None,
-                _ => true,
-            },
+        StaticArgKind::List(elements) => match &slot.lists {
+            ListAdmission::Plain => !kind.admitted_by(slot.accepts),
             // The deliberate hole: a list answers only per row.
-            ListAdmission::Defer => return None,
-            ListAdmission::Plain => !kind.admitted_by(slot.accepts),
-        },
-        StaticArgKind::List(None) => match &slot.lists {
-            // Unknown elements: a plain membership slot judges the list
-            // kind itself, a conditional or deferred policy does not.
-            ListAdmission::Plain => !kind.admitted_by(slot.accepts),
-            ListAdmission::ElementsOf(_) | ListAdmission::Defer => return None,
+            ListAdmission::Defer => false,
+            // The element rule: uniformly the admitted element kind or NULL
+            // passes/defers (live 2026.10.1: `split('a', [null])` is null);
+            // unknown/heterogeneous elements (`None`) defer; any other uniform
+            // element kind refuses (`split('a', [1])` is `List<Integer>`).
+            ListAdmission::ElementsOf(of) => elements
+                .as_deref()
+                .is_some_and(|el| el != of && !matches!(el, StaticArgKind::Null)),
         },
         other => !other.admitted_by(slot.accepts),
     };

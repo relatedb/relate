@@ -249,31 +249,26 @@ impl<'a> Parser<'a> {
         form
     }
 
-    /// Expects the current token to be a case-insensitive identifier keyword
-    /// -- one that is not a reserved word in the lexer, e.g. `NORMALIZED`,
-    /// or a word of the multi-word DDL/SHOW forms (`CURRENT GRAPH TYPE`,
-    /// `DEFAULT DATABASE`, `CURRENT USER`) where only one spelling is valid
-    /// at this position. `keyword` is written uppercase, as the error shows
-    /// it.
+    /// Expects the current token to be an unescaped case-insensitive identifier
+    /// keyword (per [`Token::is_bare_ident`]) — one that is not a reserved word
+    /// in the lexer, e.g. `NORMALIZED`, or a word of the multi-word DDL/SHOW
+    /// forms (`CURRENT GRAPH TYPE`, `DEFAULT DATABASE`, `CURRENT USER`) where
+    /// only one spelling is valid at this position. `keyword` is written
+    /// uppercase, as the error shows it.
     pub(super) fn expect_keyword_ident(&mut self, keyword: &str) -> ParseResult<()> {
-        let tok = self.peek().clone();
-        if tok.ty == TokenType::Identifier && tok.literal.eq_ignore_ascii_case(keyword) {
-            self.next_token();
-            Ok(())
-        } else {
-            Err(self.error_at_token(&tok, format!("expected {}, got {:?}", keyword, tok.literal)))
-        }
+        self.expect_kind_word(TokenType::Identifier, keyword, None, keyword)
     }
 
     /// The consume-and-validate gate for a command's kind word: the next
-    /// token must be the `singular` keyword token itself, or an identifier
-    /// spelled `singular_ident` or `plural` (CIP-68's singular/plural KIND
-    /// acceptance). Serves the SHOW family's kind word (`FUNCTION(S)`,
-    /// `INDEX(ES)`, `CONSTRAINT(S)`, ...) and TERMINATE's `TRANSACTION(S)`.
-    /// Pass `TokenType::Identifier` as `singular` when the word has no
-    /// reserved token of its own (`FUNCTION(S)`, `DEFINED`) -- the
-    /// identifier-spelling check is then the whole gate. Anything else gets
-    /// an `expected <expected>, got <literal>` error.
+    /// token must be the `singular` keyword token itself, or an unescaped
+    /// identifier (per [`Token::is_bare_ident`]) spelled `singular_ident` or
+    /// `plural` (CIP-68's singular/plural KIND acceptance). Serves the SHOW
+    /// family's kind word (`FUNCTION(S)`, `INDEX(ES)`, `CONSTRAINT(S)`, ...)
+    /// and TERMINATE's `TRANSACTION(S)`. Pass `TokenType::Identifier` as
+    /// `singular` when the word has no reserved token of its own
+    /// (`FUNCTION(S)`, `DEFINED`) — the identifier-spelling check is then the
+    /// whole gate. Anything else gets an `expected <expected>, got <literal>`
+    /// error.
     pub(super) fn expect_kind_word(
         &mut self,
         singular: TokenType,
@@ -281,17 +276,16 @@ impl<'a> Parser<'a> {
         plural: Option<&str>,
         expected: &str,
     ) -> ParseResult<()> {
-        let tok = self.next_token();
+        let tok = self.peek().clone();
         let is_singular_token = singular != TokenType::Identifier && tok.ty == singular;
-        let is_ident_spelling = tok.ty == TokenType::Identifier
-            && (tok.literal.eq_ignore_ascii_case(singular_ident)
-                || plural.is_some_and(|p| tok.literal.eq_ignore_ascii_case(p)));
-        if !(is_singular_token || is_ident_spelling) {
-            return Err(
-                self.error_at_token(&tok, format!("expected {expected}, got {:?}", tok.literal))
-            );
+        let is_ident_spelling =
+            tok.is_bare_ident(singular_ident) || plural.is_some_and(|p| tok.is_bare_ident(p));
+        if is_singular_token || is_ident_spelling {
+            self.next_token();
+            Ok(())
+        } else {
+            Err(self.error_at_token(&tok, format!("expected {expected}, got {:?}", tok.literal)))
         }
-        Ok(())
     }
 
     pub(super) fn parse_primary(&mut self) -> ParseResult<Expr> {

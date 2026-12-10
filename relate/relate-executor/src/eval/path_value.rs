@@ -1,44 +1,59 @@
 //! `PATH [n1, r1, n2, ...]` construction and `p1 || p2` concatenation.
 
-use relate_core::{ArgumentFault, Error, Path, Result, Value};
+use relate_core::{
+    is_valid_path_construct_arity, path_element_expected_name, path_element_is_node,
+    value_type_name, ArgumentFault, Error, Path, Result, Value, PATH_CONSTRUCT_ARITY,
+};
 
 use crate::overlay::ExecGraph;
 
-/// The one rejection for an element list that does not alternate node,
-/// relationship, ..., node.
-const ALTERNATING_LIST: &str =
-    "PATH [ ... ] requires an alternating node, relationship, ..., node list";
-
-/// Builds a path from evaluated constructor elements. Any null element
-/// yields null; the list must alternate node, relationship, ... starting
-/// and ending with a node, and each relationship must join its neighbours
-/// in either stored direction.
+/// Builds a path from evaluated constructor elements (ADR-0872). The list must
+/// have odd length >= 3 alternating node, relationship, ..., node; any null
+/// element or relationship not incident to its neighbouring nodes raises a
+/// malformed-path error (`22G0Z`), and a non-node/non-relationship value raises
+/// a type mismatch.
 pub(super) fn construct(graph: &ExecGraph<'_>, elements: Vec<Value>) -> Result<Value> {
-    if elements.iter().any(|v| matches!(v, Value::Null)) {
-        return Ok(Value::Null);
-    }
-    if elements.len().is_multiple_of(2) {
-        return Err(Error::invalid_argument_type(ALTERNATING_LIST));
+    if !is_valid_path_construct_arity(elements.len()) {
+        return Err(Error::syntax(PATH_CONSTRUCT_ARITY));
     }
     // ADR-0463: charge the element vectors before building them.
     graph.charge_value_buffer(elements.len() / 2 + 1)?;
     graph.charge_value_buffer(elements.len() / 2)?;
     let mut path = Path {
-        nodes: Vec::new(),
-        rels: Vec::new(),
+        nodes: Vec::with_capacity(elements.len() / 2 + 1),
+        rels: Vec::with_capacity(elements.len() / 2),
     };
     for (i, element) in elements.into_iter().enumerate() {
-        match (i % 2, element) {
-            (0, Value::Node(n)) => path.nodes.push((*n).clone()),
-            (1, Value::Relationship(r)) => path.rels.push((*r).clone()),
-            _ => return Err(Error::invalid_argument_type(ALTERNATING_LIST)),
+        match (path_element_is_node(i), element) {
+            (_, Value::Null) => {
+                return Err(Error::argument_value_fault(
+                    ArgumentFault::MalformedPath,
+                    "malformed path: PATH [ ... ] cannot contain null elements",
+                ));
+            }
+            (true, Value::Node(n)) => path.nodes.push((*n).clone()),
+            (false, Value::Relationship(r)) => path.rels.push((*r).clone()),
+            (_, other) => {
+                return Err(Error::invalid_argument_type_expected(
+                    path_element_expected_name(i),
+                    &value_type_name(&other),
+                ));
+            }
         }
     }
-    for (rel, pair) in path.rels.iter().zip(path.nodes.windows(2)) {
+    for (hop, (rel, pair)) in path.rels.iter().zip(path.nodes.windows(2)).enumerate() {
         let (a, b) = (pair[0].id, pair[1].id);
         if !((rel.start == a && rel.end == b) || (rel.start == b && rel.end == a)) {
-            return Err(Error::invalid_argument_type(
-                "PATH [ ... ] relationship does not connect its neighbouring nodes",
+            let (left_pos, right_pos) = if rel.start != a && rel.end != a {
+                (2 * hop, 2 * hop + 1)
+            } else {
+                (2 * hop + 1, 2 * hop + 2)
+            };
+            return Err(Error::argument_value_fault(
+                ArgumentFault::MalformedPath,
+                format!(
+                    "malformed path: elements at positions {left_pos} and {right_pos} are not connected"
+                ),
             ));
         }
     }
@@ -146,20 +161,51 @@ mod tests {
 
     #[test]
     fn path_construct_builds_and_validates() {
-        let p = path_of(construct(vec![node(1)]).unwrap());
-        assert_eq!((p.nodes.len(), p.rels.len()), (1, 0));
         // Either stored direction is accepted.
         let p = path_of(construct(vec![node(1), rel(9, 2, 1), node(2)]).unwrap());
         assert_eq!((p.nodes.len(), p.rels.len()), (2, 1));
-        assert_eq!(
-            construct(vec![node(1), Value::Null, node(2)]).unwrap(),
-            Value::Null
+        // Repeated relationship / there-and-back is accepted.
+        let p = path_of(
+            construct(vec![node(1), rel(9, 1, 2), node(2), rel(9, 1, 2), node(1)]).unwrap(),
         );
+        assert_eq!((p.nodes.len(), p.rels.len()), (3, 2));
+        // Null elements raise malformed path (ArgumentFault::MalformedPath), never Null.
+        let null_err = construct(vec![node(1), Value::Null, node(2)]).unwrap_err();
+        assert!(
+            matches!(
+                null_err,
+                Error::ArgumentValue {
+                    fault: ArgumentFault::MalformedPath,
+                    ..
+                }
+            ),
+            "{null_err}"
+        );
+        // Non-connecting relationship reports the 0-based positions without leaking IDs.
+        let disc_err =
+            construct(vec![node(1), rel(9, 1, 2), node(2), rel(8, 3, 4), node(3)]).unwrap_err();
+        assert!(
+            matches!(
+                disc_err,
+                Error::ArgumentValue {
+                    fault: ArgumentFault::MalformedPath,
+                    ..
+                }
+            ) && disc_err.to_string().contains("positions 2 and 3"),
+            "{disc_err}"
+        );
+        // Too-short and even-length inputs raise Syntax with the shared arity sentence.
+        for bad in [vec![], vec![node(1)], vec![node(1), rel(9, 1, 2)]] {
+            let err = construct(bad).unwrap_err();
+            assert!(
+                matches!(&err, Error::Syntax(msg) if msg == relate_core::PATH_CONSTRUCT_ARITY),
+                "{err}"
+            );
+        }
+        // Wrong-element-type inputs raise InvalidArgumentType.
         for bad in [
-            vec![],
-            vec![node(1), rel(9, 1, 2)],
             vec![node(1), node(2), node(3)],
-            vec![node(1), rel(9, 1, 3), node(2)],
+            vec![Value::Int(1), rel(9, 1, 2), node(2)],
         ] {
             assert!(matches!(construct(bad), Err(Error::InvalidArgumentType(_))));
         }

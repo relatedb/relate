@@ -224,12 +224,12 @@ impl StaticArgKind {
             return literal.camel_name().into();
         }
         match self {
-            Self::Node => "Node".into(),
-            Self::Relationship => "Relationship".into(),
-            Self::Path => "Path".into(),
-            Self::Point => "Point".into(),
-            Self::Vector => "Vector".into(),
-            Self::Uuid => "UUID".into(),
+            Self::Node => crate::typename::NODE_CAMEL_NAME.into(),
+            Self::Relationship => crate::typename::RELATIONSHIP_CAMEL_NAME.into(),
+            Self::Path => crate::typename::PATH_CAMEL_NAME.into(),
+            Self::Point => crate::typename::POINT_CAMEL_NAME.into(),
+            Self::Vector => crate::typename::VECTOR_CAMEL_NAME.into(),
+            Self::Uuid => crate::typename::UUID_CAMEL_NAME.into(),
             Self::Temporal(kind) => kind.camel_name().into(),
             Self::MapLikeParam => "Map, Node or Relationship".into(),
             // The literal kinds answered above — the list in the first
@@ -338,7 +338,8 @@ impl From<LiteralValueKind> for StaticArgKind {
 // its public surface re-exports through this module — the table's one
 // public path.
 pub use crate::static_input_table::{
-    static_input_rejection, static_input_signature, static_input_signatures, StaticInputSignature,
+    static_input_rejection, static_input_signature, static_input_signatures,
+    static_path_element_rejection, StaticInputSignature,
 };
 
 /// The declared return type the reference engine's semantic analysis knows
@@ -577,6 +578,21 @@ mod tests {
                 properties: crate::PropertyMap::share(std::collections::BTreeMap::new()),
             }))
         );
+        // Pin the rendered spellings for the runtime-only kinds and path
+        // slots; agreement with `camel_value_name` is structural via the
+        // shared constants in `typename`.
+        for (kind, expected) in [
+            (StaticArgKind::Node, "Node"),
+            (StaticArgKind::Relationship, "Relationship"),
+            (StaticArgKind::Path, "Path"),
+            (StaticArgKind::Point, "Point"),
+            (StaticArgKind::Vector, "Vector"),
+            (StaticArgKind::Uuid, "UUID"),
+        ] {
+            assert_eq!(kind.camel_name(), expected, "{kind:?}");
+        }
+        assert_eq!(crate::path_element_expected_name(0), "Node");
+        assert_eq!(crate::path_element_expected_name(1), "Relationship");
     }
 
     /// The 25-entry property-domain candidates enumeration renders the

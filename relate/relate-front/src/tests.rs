@@ -327,10 +327,8 @@ fn path_construction_gate_fails_closed_without_the_opt_in() {
 
 #[test]
 fn path_construction_gate_admits_the_opt_in() {
-    // ADR-0756: the scope name resolves through no source, so the enabled
-    // set is the registry's own fixture constructor.
-    let enabled = relate_core::PreviewFeatures::none()
-        .with_feature(relate_core::PreviewFeature::PathConstruction);
+    let enabled = relate_core::PreviewFeatures::parse("path-construction")
+        .expect("path-construction is a listed preview feature");
     let lowered = parse_and_lower_statement_with_preview(PATH_CONSTRUCT_QUERY, enabled)
         .expect("the gated entry lowers a path constructor under the opt-in");
     let Clause::Return { items, .. } = &lowered.query.parts[0].clauses[1] else {

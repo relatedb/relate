@@ -574,9 +574,19 @@ pub struct Token<'a> {
     /// malformed number/unicode literal reports its specific TCK detail rather
     /// than the generic `UnexpectedSyntax`. `None` for every non-error token.
     pub detail: Option<&'static str>,
+    /// Whether this token was authored backtick-quoted (e.g. `` `PATH` ``).
+    /// Set by the lexer in its backtick arm so contextual unescaped-keyword
+    /// checks read a token fact instead of peeking back into source bytes.
+    pub(crate) quoted: bool,
 }
 
 impl<'a> Token<'a> {
+    /// Whether this token is an unescaped (`!quoted`) identifier matching
+    /// `word` ASCII case-insensitively.
+    pub(crate) fn is_bare_ident(&self, word: &str) -> bool {
+        self.ty == TokenType::Identifier && !self.quoted && self.literal.eq_ignore_ascii_case(word)
+    }
+
     /// The `$(expr)` dynamic-opener sentinel: a Parameter token with the
     /// empty literal — the reserved encoding the lexer emits for the `(`
     /// glued to the `$`, the parser expands
@@ -604,7 +614,14 @@ impl<'a> Token<'a> {
             offset: 0,
             end: 0,
             detail: None,
+            quoted: false,
         }
+    }
+
+    /// Mark this token as authored backtick-quoted.
+    pub(crate) fn with_quoted(mut self) -> Self {
+        self.quoted = true;
+        self
     }
 
     /// The token with its source byte range set (the lexer's one place that
@@ -624,13 +641,8 @@ impl<'a> Token<'a> {
         detail: &'static str,
     ) -> Self {
         Token {
-            ty: TokenType::Error,
-            literal: literal.into(),
-            line,
-            col,
-            offset: 0,
-            end: 0,
             detail: Some(detail),
+            ..Self::new(TokenType::Error, literal, line, col)
         }
     }
 }

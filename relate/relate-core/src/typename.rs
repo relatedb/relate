@@ -74,12 +74,23 @@ pub fn bare_type_name(value: &Value) -> String {
     value_type_name(value).replace(NOT_NULL_SUFFIX, "")
 }
 
+/// The CamelCase sentence spellings for the non-literal, non-temporal
+/// value kinds, shared by [`camel_value_name`], `StaticArgKind::camel_name`,
+/// and `PATH [ ... ]` element typing so the layers cannot diverge.
+/// (`UUID` is the one all-caps spelling, matching live's `UUID NOT NULL`.)
+pub(crate) const NODE_CAMEL_NAME: &str = "Node";
+pub(crate) const RELATIONSHIP_CAMEL_NAME: &str = "Relationship";
+pub(crate) const PATH_CAMEL_NAME: &str = "Path";
+pub(crate) const POINT_CAMEL_NAME: &str = "Point";
+pub(crate) const UUID_CAMEL_NAME: &str = "UUID";
+pub(crate) const VECTOR_CAMEL_NAME: &str = "Vector";
+
 /// The CamelCase type name live's `Type mismatch: … but was <Type>`
 /// sentences render for any value — [`LiteralValueKind::camel_name`]'s one
-/// table for every kind a literal can spell, the runtime-only kinds stated
-/// once below. The static argument checks read the literal half through the
-/// kind; the runtime rejections read this table, so the two layers'
-/// sentences can never diverge.
+/// table for every kind a literal can spell, and the shared `*_CAMEL_NAME`
+/// constants above for the runtime-only kinds. Both static argument checks
+/// and runtime rejections read those homes, so the two layers' sentences can
+/// never diverge.
 ///
 /// The match is deliberately one exhaustive `Value` match with no wildcard —
 /// the same shape [`value_type_name`] holds for the UPPER wire vocabulary —
@@ -89,9 +100,9 @@ pub fn bare_type_name(value: &Value) -> String {
 /// would let a future runtime-only variant reach this table un-named (a
 /// panic at first use instead of the compile error the no-wildcard match
 /// raises). The names themselves have one home each — the literal kinds'
-/// `spellings` table, the temporals' `TemporalKind::camel_name` — so only
-/// the variant routing is restated, and both spellings are
-/// compiler-forced on a new variant.
+/// `spellings` table, the temporals' `TemporalKind::camel_name`, and the
+/// `*_CAMEL_NAME` constants above — so only the variant routing is restated,
+/// and both spellings are compiler-forced on a new variant.
 pub fn camel_value_name(value: &Value) -> &'static str {
     match value {
         Value::Null => LiteralValueKind::Null.camel_name(),
@@ -108,13 +119,13 @@ pub fn camel_value_name(value: &Value) -> &'static str {
         // UUID the all-caps spelling live's `valueType` pins for the
         // kind (`UUID NOT NULL`) — the one name in this table that is
         // not CamelCase.
-        Value::Node(_) => "Node",
-        Value::Relationship(_) => "Relationship",
-        Value::Path(_) => "Path",
+        Value::Node(_) => NODE_CAMEL_NAME,
+        Value::Relationship(_) => RELATIONSHIP_CAMEL_NAME,
+        Value::Path(_) => PATH_CAMEL_NAME,
         Value::Temporal(temporal) => temporal.kind().camel_name(),
-        Value::Point(_) => "Point",
-        Value::Uuid(_) => "UUID",
-        Value::Vector { .. } => "Vector",
+        Value::Point(_) => POINT_CAMEL_NAME,
+        Value::Uuid(_) => UUID_CAMEL_NAME,
+        Value::Vector { .. } => VECTOR_CAMEL_NAME,
         // A byte array has no sentence name of its own: Cypher types it
         // as a list of integers (ADR-0327), so the mismatch sentence
         // names the list kind.

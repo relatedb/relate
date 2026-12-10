@@ -35,6 +35,7 @@ mod load_pool;
 mod memory_limit;
 mod namespace;
 mod output_safety;
+mod path_construct;
 mod presence_bits;
 mod preview;
 mod query_threads;
@@ -92,6 +93,10 @@ pub use namespace::{
     GRAPH_SELECTOR_FUNCTION_NAMES,
 };
 pub use output_safety::{escape_unsafe_output, is_unsafe_output_char, quote_message};
+pub use path_construct::{
+    is_valid_path_construct_arity, path_element_expected_name, path_element_is_node,
+    PATH_CONSTRUCT_ARITY,
+};
 pub use presence_bits::PresenceBits;
 pub use preview::{
     preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature,
@@ -104,7 +109,7 @@ pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS
 pub use relate_model::{Position, Span};
 pub use static_input_types::{
     static_call_return, static_input_rejection, static_input_signature, static_input_signatures,
-    StaticArgKind, StaticInputSignature,
+    static_path_element_rejection, StaticArgKind, StaticInputSignature,
 };
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};

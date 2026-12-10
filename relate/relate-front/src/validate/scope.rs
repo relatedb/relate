@@ -346,6 +346,7 @@ pub(crate) fn expr_var_type(
         // Known scalar types: literals, list literals, map literals.
         // These definitely can't be nodes or relationships.
         ExprKind::Literal(_) | ExprKind::List(_) | ExprKind::Map(_) => Some(VarType::Scalar),
+        ExprKind::PathConstruct(_) => Some(VarType::Path),
         // The literal a plan-cache placeholder replaced. Null still
         // constrains nothing.
         ExprKind::Parameter(name) => match relate_core::auto_literal(name) {

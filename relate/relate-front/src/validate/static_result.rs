@@ -545,6 +545,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         ExprKind::List(_) => Some(DerivedType::Kind(StaticArgKind::List(element_type(
             expr, env,
         )))),
+        ExprKind::PathConstruct(_) => Some(DerivedType::Kind(StaticArgKind::Path)),
         // A map literal carries its entries' kinds: every value
         // expression's derived type, keyed by its literal key — the
         // scope-payload seam carries it, so an alias flows and both read
