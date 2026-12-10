@@ -18,6 +18,7 @@ REFERENCES:
   - "[[adr/0593-system-ontologies-visibility-preview-gate]]"
   - "[[adr/0719-store-committed-config-file]]"
   - "[[adr/0756-hidden-preview-rows]]"
+  - "[[adr/0873-graduate-gql-stddev-spellings]]"
 ---
 
 # ADR-0371: Preview Cypher feature gating via CYPHERLITE_PREVIEW
@@ -170,3 +171,7 @@ removes; the presence of a committed ontology file implies nothing.
   renders listed rows only) and its gate stays closed with the row's own
   authored text. The registry, the carriers and the fail-closed
   semantics are unchanged for listed rows.
+- [ADR-0873](./0873-graduate-gql-stddev-spellings.md) graduates the
+  hidden `gql-stddev-aliases` name-gate row: `stddev_samp`/`stddev_pop`
+  are default dialect, and the name-gate class is down to the `coll-zip`
+  and `coll-has` rows.

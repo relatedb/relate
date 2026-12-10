@@ -130,6 +130,12 @@ impl FunctionMeta {
         }
     }
 
+    /// An alias row: `self` under another display spelling, every other
+    /// cell shared, so an alias cannot drift from the row it aliases.
+    pub(crate) const fn renamed(self, name: &'static str) -> Self {
+        Self { name, ..self }
+    }
+
     /// Whether the row is an aggregate: its own CIP-84 category *is* the
     /// `aggregating` catalog column, so a row cannot report one without the
     /// other.

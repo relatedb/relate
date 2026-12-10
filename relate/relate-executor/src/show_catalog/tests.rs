@@ -229,7 +229,7 @@ fn every_function_catalog_row_carries_full_metadata() {
 /// category and with the engine's aggregate vocabulary, so a registry row
 /// cannot claim a classification the aggregation machinery does not fold
 /// (or miss one it does). The aggregate rows are the aggregate catalogue,
-/// gated aliases included.
+/// every alias spelling included.
 #[test]
 fn the_aggregating_cell_is_the_rows_own_aggregate_category() {
     let mut every_gate = Graph::default();

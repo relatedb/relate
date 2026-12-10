@@ -8,7 +8,7 @@
 //! (and vice versa). Unknown calls are rejected by the planner on the
 //! lowered IR (`UnknownFunction`).
 //!
-//! Six registry names are additionally gated behind an ADR-0371 preview
+//! Four registry names are additionally gated behind an ADR-0371 preview
 //! feature ([`PREVIEW_FUNCTIONS`], ADR-0497): they stay in the registry so
 //! an admitted call binds, but [`validate_function_admission`] rejects them
 //! — as ordinary unknown functions — unless the store enabled their flag,
@@ -99,9 +99,7 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
     "collect_list",
     "stdev_samp",
     "stdev_pop",
-    // CIP-245's GQL spellings: the canonical advertised pair is
-    // `stdev_samp`/`stdev_pop` (the corpus catalogue's rows), so these two
-    // are preview-gated (`gql-stddev-aliases`, ADR-0497).
+    // The GQL spellings of the two standard-deviation aggregates.
     "stddev_samp",
     "stddev_pop",
     "percentile_cont",
@@ -314,14 +312,6 @@ const PREVIEW_FUNCTIONS: &[PreviewFunction] = &[
         feature: PreviewFeature::CollectionHas,
         name: "coll.hasnoneof",
     },
-    PreviewFunction {
-        feature: PreviewFeature::GqlStddevAliases,
-        name: "stddev_samp",
-    },
-    PreviewFunction {
-        feature: PreviewFeature::GqlStddevAliases,
-        name: "stddev_pop",
-    },
 ];
 
 /// The gated name's row, if `name` is preview-gated (case-insensitive, like
@@ -369,7 +359,7 @@ pub(crate) fn contains_closed_gated_call(expr: &Expr, preview: PreviewFeatures) 
 /// statement tree whose name is preview-gated is rejected with the ordinary
 /// [`UnknownFunction`](ErrorKind::UnknownFunction) rejection unless `preview`
 /// enables its feature. The statement's parsed spellings are what the gate
-/// reads, so the lowering's name rewrites (`stddev_samp` ->
+/// reads, so the lowering's name rewrites (`stdev_samp` ->
 /// `stDev`, `trim(LEADING ...)` -> `trim_leading`) cannot smuggle a gated
 /// name past it; the aggregate alias table therefore needs no gate of its
 /// own.
@@ -555,15 +545,17 @@ mod tests {
                 gated.name
             );
         }
-        // The gated set is exactly the three features' six names: a
+        // The gated set is exactly the two features' four names: a
         // registry row added or dropped without the matching table change
         // fails here.
-        assert_eq!(PREVIEW_FUNCTIONS.len(), 6);
+        assert_eq!(PREVIEW_FUNCTIONS.len(), 4);
         let derived: Vec<&str> = gated_function_names().collect();
         let table: Vec<&str> = PREVIEW_FUNCTIONS.iter().map(|gated| gated.name).collect();
         assert_eq!(derived, table, "the accessor must expose every gated name");
         assert_eq!(function_preview_feature("coll.sort"), None);
         assert_eq!(function_preview_feature("stdev_samp"), None);
+        assert_eq!(function_preview_feature("stddev_samp"), None);
+        assert_eq!(function_preview_feature("stddev_pop"), None);
         assert_eq!(function_preview_feature("db.labels"), None);
         // A default-dialect name is registry surface and passes the name
         // gate under any preview set: the gate only ever withholds gated
@@ -589,21 +581,26 @@ mod tests {
             ("RETURN coll.hasAnyOf([1], [1])", true, true),
             ("RETURN coll.hasAllOf([1], [1])", true, true),
             ("RETURN coll.hasNoneOf([1], [2])", true, true),
-            ("RETURN stddev_samp(1.0)", true, true),
-            ("RETURN stddev_pop(1.0)", true, true),
             (
                 "CALL { RETURN coll.zip([1], [2]) AS z } RETURN z",
                 true,
                 true,
             ),
             (
-                "RETURN EXISTS { RETURN stddev_samp(1.0) AS s } AS e",
+                "RETURN EXISTS { RETURN coll.zip([1], [2]) AS z } AS e",
                 true,
                 true,
             ),
-            // Not gated at all: `coll.sort` is CIP-222 default surface in
-            // every dialect.
+            // Not gated at all: `coll.sort` and the GQL standard-deviation
+            // spellings are default surface in every dialect.
             ("RETURN coll.sort([2, 1])", true, false),
+            ("RETURN stddev_samp(1.0)", true, false),
+            ("RETURN stddev_pop(1.0)", true, false),
+            (
+                "RETURN EXISTS { RETURN stddev_samp(1.0) AS s } AS e",
+                true,
+                false,
+            ),
         ];
         for (query, admitted_when_enabled, rejected_when_disabled) in cases {
             let stmt = relate_parser::parse(query).expect("the statement parses");

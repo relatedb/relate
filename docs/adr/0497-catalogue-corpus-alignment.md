@@ -20,6 +20,7 @@ REFERENCES:
   - "[[adr/0557-drop-server-only-procedures]]"
   - "[[adr/0609-analyzer-catalogue-executes-from-analyzer-table]]"
   - "[[adr/0756-hidden-preview-rows]]"
+  - "[[adr/0873-graduate-gql-stddev-spellings]]"
 ---
 
 # ADR-0497: Align the built-in function and procedure catalogues with the Cypher-25 corpus
@@ -1035,3 +1036,9 @@ rows of §3: their scope names resolve through no preview carrier, so the
 gated names are not togglable — reachable only through the typed fixture
 constructor the enabled-path suites use. The name-admission table and
 its ordinary unknown-function disabled form are unchanged.
+
+[ADR-0873](./0873-graduate-gql-stddev-spellings.md) reverses §5.1:
+`stddev_samp`/`stddev_pop` graduate into the default dialect, callable
+and `SHOW FUNCTIONS`-listed with no opt-in, and the `gql-stddev-aliases`
+row and its name-admission entries are deleted. The name-gate class and
+the `coll.*` rows are unchanged.

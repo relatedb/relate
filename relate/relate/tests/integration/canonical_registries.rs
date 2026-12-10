@@ -9,7 +9,7 @@ use crate::common;
 use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::{row, scalar_one};
+use common::rows::{row, rows, run, scalar_one};
 
 #[test]
 fn show_indexes_where_state_uses_the_default_columns() {
@@ -137,6 +137,70 @@ fn aggregate_aliases_execute_and_keep_authored_column_names() {
         .query("UNWIND [1.0, 2.0, 3.0] AS x RETURN stdev_samp(x) AS s")
         .unwrap();
     assert!(matches!(r.rows[0][0], Value::Float(_)));
+}
+
+/// The GQL standard-deviation spellings are default surface (ADR-0873):
+/// callable with no preview opt-in, equal to the aggregates they alias
+/// under every set quantifier, unaliased columns keep the authored text,
+/// and `SHOW FUNCTIONS` lists both as aggregates.
+#[test]
+fn gql_stddev_spellings_are_default_surface() {
+    let mut c = connection();
+    let r = run(
+        &mut c,
+        "UNWIND [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] AS x \
+         RETURN stddev_pop(x), stddev_samp(x), \
+         stddev_pop(x) = stDevP(x) AS pop_eq, stddev_samp(x) = stDev(x) AS samp_eq, \
+         stddev_pop(DISTINCT x) = stDevP(DISTINCT x) AS pop_distinct, \
+         stddev_samp(DISTINCT x) = stDev(DISTINCT x) AS samp_distinct, \
+         stddev_pop(ALL x) = stddev_pop(x) AS pop_all, \
+         stddev_samp(ALL x) = stddev_samp(x) AS samp_all, \
+         STDDEV_POP(x) = stddev_pop(x) AS case_insensitive",
+    );
+    // Unaliased columns keep the authored spelling.
+    assert_eq!(r.header.columns[..2], ["stddev_pop(x)", "stddev_samp(x)"]);
+    let [values] = r.rows.as_slice() else {
+        panic!("one aggregate row expected, got {:?}", r.rows);
+    };
+    let [pop, samp, checks @ ..] = values.as_slice() else {
+        panic!("the projection lost its value columns: {values:?}");
+    };
+    assert_eq!(*pop, Value::Float(2.0));
+    assert!(
+        matches!(samp, Value::Float(s) if (s - 2.138089935299395).abs() < 1e-12),
+        "stddev_samp = {samp:?}"
+    );
+    // One named column per property, so a red run names what broke.
+    let named: Vec<(&str, &Value)> = r.header.columns[2..]
+        .iter()
+        .map(String::as_str)
+        .zip(checks)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("pop_eq", &Value::Bool(true)),
+            ("samp_eq", &Value::Bool(true)),
+            ("pop_distinct", &Value::Bool(true)),
+            ("samp_distinct", &Value::Bool(true)),
+            ("pop_all", &Value::Bool(true)),
+            ("samp_all", &Value::Bool(true)),
+            ("case_insensitive", &Value::Bool(true)),
+        ]
+    );
+
+    let listed = rows(
+        &mut c,
+        "SHOW FUNCTIONS YIELD name, aggregating \
+         WHERE name STARTS WITH 'stddev_' RETURN name, aggregating",
+    );
+    assert_eq!(
+        listed,
+        [
+            vec![Value::String("stddev_pop".into()), Value::Bool(true)],
+            vec![Value::String("stddev_samp".into()), Value::Bool(true)],
+        ]
+    );
 }
 
 /// The catalogue's mixed-case display spellings are callable in their own

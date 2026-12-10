@@ -459,7 +459,7 @@ Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment)
 ### Aggregation
 
 - set-quantifiers on aggregates: `count(DISTINCT x)`, `count(ALL x)`, and the same for `sum`/`avg`/`collect`/`stDev`/`percentileCont`/`percentileDisc`
-- GQL aggregate name aliases (e.g. `collect_list`, `percentile_cont`, `stdev_samp`); the `stddev_samp`/`stddev_pop` spellings are not part of the dialect in this build (hidden with their scope, ADR-0497 §4 / ADR-0756) — the engine advertises and dispatches the canonical `stdev_samp`/`stdev_pop` rows only, and the GQL spellings answer as the ordinary unknown-function error
+- GQL aggregate name aliases (e.g. `collect_list`, `percentile_cont`, `stdev_samp`), including the GQL standard-deviation spellings `stddev_samp` (= `stDev`) and `stddev_pop` (= `stDevP`) (ADR-0873); every spelling takes the `DISTINCT`/`ALL` set quantifiers and is listed by `SHOW FUNCTIONS`
 
 ## Unlisted functions
 

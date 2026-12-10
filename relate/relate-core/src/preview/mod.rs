@@ -16,7 +16,7 @@
 //! `ontology.supported_version`. (b) ADR-0497: a
 //! *name admission* gate — a function name an approved CIP adds that no
 //! reference release ships, or one the corpus records as unreachable
-//! (`coll-zip`, `coll-has`, `gql-stddev-aliases`). A name
+//! (`coll-zip`, `coll-has`). A name
 //! gate hides a name; it never widens grammar, and its disabled form is the
 //! registry's ordinary unknown-function rejection rather than the authored
 //! error below: a name that must not exist cannot be named in an error
@@ -474,18 +474,6 @@ preview_feature_registry! {
         "cypher-annotations",
         [GateSite::ParseOption(ParseOption::CypherAnnotations)],
         hidden("clause-level `@name(params)` annotations are not supported"),
-    ),
-    (
-        GqlStddevAliases,
-        "The `stddev_samp`/`stddev_pop` aggregate spellings, admitted at \
-         name admission (ADR-0497; the canonical advertised pair is \
-         `stdev_samp`/`stdev_pop`). Hidden (ADR-0756): the scope name \
-         resolves through no preview source, so the spellings are never \
-         callable or listed — their disabled form is the ordinary \
-         unknown-function rejection, which advertises nothing.",
-        "gql-stddev-aliases",
-        [GateSite::NameAdmission],
-        hidden("the `stddev_samp`/`stddev_pop` function spellings are not available"),
     ),
     (
         GraphTypeShowVariants,

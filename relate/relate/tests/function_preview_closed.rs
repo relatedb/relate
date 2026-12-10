@@ -20,11 +20,9 @@ fn gated_function_names_are_unknown_without_their_opt_in() {
         "RETURN coll.hasAnyOf([1], [1]) AS x",
         "RETURN coll.hasAllOf([1], [1]) AS x",
         "RETURN coll.hasNoneOf([1], [2]) AS x",
-        "RETURN stddev_samp(1.0) AS x",
-        "RETURN stddev_pop(1.0) AS x",
         // Nested positions cannot hide a gated call.
         "CALL { RETURN coll.zip([1], [2]) AS x } RETURN x",
-        "RETURN EXISTS { RETURN stddev_samp(1.0) AS x } AS e",
+        "RETURN EXISTS { RETURN coll.hasAnyOf([1], [1]) AS x } AS e",
         // A boolean position cannot surface a gated name either, from
         // any nesting: the direct form, a typed wrapper's argument, a
         // list-returning wrapper, an arithmetic operand, a
