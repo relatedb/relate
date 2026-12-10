@@ -1,6 +1,8 @@
 use relate_model::{HasSpan, SourceSpan, Spanned};
 use relate_names::SmallName;
 
+mod catalog_params;
+pub use catalog_params::catalog_parameter_names;
 mod clause;
 pub use clause::*;
 mod expr;

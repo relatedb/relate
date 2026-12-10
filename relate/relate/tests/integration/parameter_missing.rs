@@ -114,6 +114,38 @@ fn catalog_command_parameters_are_checked_when_they_run() {
     }
 }
 
+/// REL8-1843: the catalog/admin family's parameters ride the ADR-0308
+/// predicate too: the admission gate refuses them before dispatch, and
+/// EXPLAIN carries the 01N60 notice (the IR walk reads the retained
+/// parser clause as a leaf; the parser-side walk is the answer).
+#[test]
+fn catalog_command_parameters_refuse_at_the_gate_and_warn_under_explain() {
+    let conn = &mut connection();
+    for query in [
+        "SHOW DATABASES YIELD name WHERE name = $p",
+        "SHOW SETTINGS $p",
+        "TERMINATE TRANSACTIONS $p",
+    ] {
+        // The gate refuses before the executor's runtime check.
+        assert_eq!(conn.query(query).unwrap_err(), missing(&["p"]), "{query}");
+        // EXPLAIN carries the notice.
+        // EXPLAIN is exempt from the refusal (ADR-0308 decision 1: the
+        // check runs after the EXPLAIN early return) — it plans without
+        // values and carries the notice. The unwrap pins the exemption.
+        let notifications = conn
+            .query(&format!("EXPLAIN {query}"))
+            .unwrap()
+            .notifications()
+            .iter()
+            .map(|n| n.code().to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            notifications.iter().any(|c| c.contains("ParameterMissing")),
+            "{query}: {notifications:?}"
+        );
+    }
+}
+
 #[test]
 fn a_missing_parameter_fails_the_open_transaction() {
     let mut conn = connection();

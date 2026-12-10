@@ -312,3 +312,60 @@ pub enum Direction {
 }
 
 // -- Expression nodes --
+
+/// A pattern path's expression slots, in source order (REL8-1843): each
+/// element's property-map values, `$param` map form and element
+/// predicate (CIP-17/18), then the path's own trailing WHERE; a
+/// quantified group's body recurses (its own elements + WHERE). The one
+/// walk the catalog-parameter module and any pattern-payload reader
+/// share.
+pub(crate) fn pattern_exprs<'a>(path: &'a PatternPath, exprs: &mut Vec<&'a Expr>) {
+    element_slots(&path.elements, path.where_expr.as_ref(), exprs);
+}
+
+/// One element list's slots, then the trailing WHERE.
+fn element_slots<'a>(
+    elements: &'a [PatternElement],
+    where_expr: Option<&'a Expr>,
+    exprs: &mut Vec<&'a Expr>,
+) {
+    for element in elements {
+        match element {
+            PatternElement::Node(node) => {
+                let node = &node.node;
+                property_slots(
+                    &node.properties,
+                    node.properties_param.as_ref(),
+                    node.where_expr.as_ref(),
+                    exprs,
+                );
+            }
+            PatternElement::Relationship(rel) => {
+                let rel = &rel.node;
+                property_slots(
+                    &rel.properties,
+                    rel.properties_param.as_ref(),
+                    rel.where_expr.as_ref(),
+                    exprs,
+                );
+            }
+            PatternElement::Quantified(group) => {
+                element_slots(&group.node.elements, group.node.where_expr.as_ref(), exprs);
+            }
+        }
+    }
+    exprs.extend(where_expr);
+}
+
+/// One element's slots: the property-map values, the `$param` whole-map
+/// form, the element predicate.
+fn property_slots<'a>(
+    properties: &'a [(SmallName, Expr)],
+    properties_param: Option<&'a Expr>,
+    where_expr: Option<&'a Expr>,
+    exprs: &mut Vec<&'a Expr>,
+) {
+    exprs.extend(properties.iter().map(|(_, e)| e));
+    exprs.extend(properties_param);
+    exprs.extend(where_expr);
+}

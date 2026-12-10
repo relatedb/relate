@@ -128,6 +128,15 @@ pub struct GraphTypeBody {
     pub drop_constraint_names: Vec<SmallName>,
 }
 
+impl GraphTypeBody {
+    /// The body's `OPTIONS` forms, one per constraint spec — the catalog
+    /// parameter walk reads them from both the `CREATE GRAPH TYPE` and
+    /// the `ALTER CURRENT GRAPH TYPE ADD { … }` arms (REL8-1843).
+    pub(crate) fn constraint_options(&self) -> Vec<&OptionsForm> {
+        self.constraints.iter().map(|spec| &spec.options).collect()
+    }
+}
+
 /// `'(' [alias] (':'|IS) <identifying label> ('=>'|IMPLIES) [(':'|IS)
 /// <implied label> ('&' <implied label>)*] ['{' <property types> '}'] ')'`
 /// (`<node type specification>`).
