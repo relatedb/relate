@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::codec::parquet::{
     encode_wide_rows, file_ceiling, merge_columns, preflight, previous_shard_columns,
     with_part_shard_writer_to, ColumnType, ShardCursor, ShardError, ShardWriter, VfsChunkReader,
-    MAX_PROMOTED_COLUMNS,
+    COLUMN_CEILING, MAX_PROMOTED_KEY_TOTAL_BYTES,
 };
 
 /// The column sets of the previous parts whose footers the checkpoint
@@ -52,7 +52,7 @@ pub(super) struct Inputs<'u> {
     carried: Vec<(String, ColumnType)>,
     /// The kind's promoted columns, decided once for the whole checkpoint
     /// from its global property counts (ADR-0864), most deserving first.
-    decided: Option<Arc<[(String, ColumnType)]>>,
+    decided: Arc<super::Decision>,
 }
 
 /// Writes one rewrite unit's planned files (Decision 3), each copying clean
@@ -89,6 +89,7 @@ impl<'u> Inputs<'u> {
         kept: &[&'u ShardPart],
         dirty: &'u [i64],
         footers: &mut Footers,
+        decided: Arc<super::Decision>,
     ) -> Result<Self> {
         let carried = Self::carried_columns(ctx, kind, kept, footers)?;
         Ok(Self {
@@ -96,22 +97,17 @@ impl<'u> Inputs<'u> {
             kept: carried.copied,
             dirty,
             carried: carried.columns,
-            decided: None,
+            decided,
         })
-    }
-
-    /// Hand the unit the kind's decided columns, once every unit's inputs
-    /// are read (the decision's hysteresis reads the footers they did).
-    pub(super) fn decide(&mut self, decided: Arc<[(String, ColumnType)]>) {
-        self.decided = Some(decided);
     }
 
     /// The unit's carried columns and its kept parts, each marked for
     /// copy or re-encode (ADR-0534): the checkpoint reads every kept
     /// part's schema from its file and merges them; a part whose column
     /// disagrees with the unit's is re-encoded, its rows reground from
-    /// the live graph, and a union wider than the column cap re-encodes
-    /// every part, the columns then coming from the encoded rows alone.
+    /// the live graph, and a union wider than the column ceiling or heavier
+    /// than the key-name budget re-encodes every part, the columns then
+    /// coming from the decided columns alone.
     /// Every part is wide since ADR-0553, so every kept part carries a
     /// footer to read.
     fn carried_columns<'p>(
@@ -147,7 +143,11 @@ impl<'u> Inputs<'u> {
             }
         }
         let columns: Vec<(String, ColumnType)> = carried.into_iter().collect();
-        if columns.len() > MAX_PROMOTED_COLUMNS {
+        // A union over the column ceiling, or whose names together pass the
+        // key-name budget (ADR-0864), is not carried: the unit re-encodes
+        // every part from the decided columns.
+        let key_bytes: usize = columns.iter().map(|(key, _)| key.len()).sum();
+        if columns.len() > COLUMN_CEILING || key_bytes > MAX_PROMOTED_KEY_TOTAL_BYTES {
             return Ok(Carried {
                 columns: Vec::new(),
                 copied: Vec::new(),
@@ -234,11 +234,6 @@ impl<'i, 'u, 'a> UnitWriter<'i, 'u, 'a> {
             carried,
             decided,
         } = self.inputs;
-        let decided = decided.as_ref().ok_or_else(|| {
-            ShardError::Fatal(Error::internal(
-                "a shard file was written before its kind's columns were decided",
-            ))
-        })?;
         let kind = *kind;
         // ADR-0534: the rows the file encodes are its dirty and new ids
         // plus the rows of a kept part the unit re-encodes; `source` is
@@ -252,7 +247,7 @@ impl<'i, 'u, 'a> UnitWriter<'i, 'u, 'a> {
         // none promote (ADR-0534, ADR-0864). Every part of the kind takes
         // the same decision, so the schema never depends on which id range
         // a file covers.
-        let columns = merge_columns(carried, decided.to_vec());
+        let columns = merge_columns(carried, decided.columns.clone(), decided.cap);
         let vfs = Arc::clone(&self.ctx.target.vfs);
         let (inputs, open) = (self.inputs, &mut self.open);
         publish_candidate(self.ctx, kind, file, &columns, cap, |writer| {
@@ -382,4 +377,64 @@ fn copy<W: std::io::Write + Send + crate::codec::parquet::OutputLimit>(
     let cursor = cursor.take(run, writer)?;
     *open = Some(OpenShard { part, cursor });
     Ok(run.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::parquet::MAX_PROMOTED_KEY_BYTES;
+    use crate::memory_store;
+    use relate_executor::Graph;
+
+    fn part(path: &str, lo: i64) -> ShardPart {
+        ShardPart {
+            path: path.to_owned(),
+            id_lo: lo,
+            id_hi: lo + 1,
+            rows: 1,
+            bytes: 1,
+        }
+    }
+
+    /// `count` distinct promoted columns whose names are `len` bytes each.
+    fn columns(tag: &str, count: usize, len: usize) -> Vec<(String, ColumnType)> {
+        (0..count)
+            .map(|i| {
+                (
+                    format!("{tag}{i:03}{}", "k".repeat(len - 4 - tag.len())),
+                    ColumnType::Int,
+                )
+            })
+            .collect()
+    }
+
+    /// The carried columns are mandatory for the rows a unit copies, but their
+    /// names repeat in every footer: two kept parts that are each within the
+    /// total key-name budget can still carry more than it between them, which
+    /// a one-row file's footer cannot take (ADR-0086). Such a union is
+    /// re-encoded from the decided columns, like a union over the ceiling.
+    #[test]
+    fn a_carried_union_over_the_key_budget_is_re_encoded() {
+        let store = memory_store();
+        let graph = Graph::default();
+        let mut owned = Vec::new();
+        let ctx = ShardWrite::new(&store, &graph, 1, 1 << 20, Rewrite::Incremental, &mut owned);
+        let (a, b) = (part("a", 0), part("b", 1));
+        // 20 columns of the largest name size per part: 1.3 MiB each, 2.6 MiB
+        // together against the 2 MiB budget, 40 columns against the ceiling.
+        let mut footers = Footers::new();
+        footers.insert("a".into(), columns("a", 20, MAX_PROMOTED_KEY_BYTES));
+        footers.insert("b".into(), columns("b", 20, MAX_PROMOTED_KEY_BYTES));
+        let kept = [&a, &b];
+        let carried = Inputs::carried_columns(&ctx, Kind::Node, &kept, &mut footers).unwrap();
+        assert!(carried.columns.is_empty() && carried.copied.is_empty());
+
+        // Within the budget the same shape is carried whole.
+        let mut footers = Footers::new();
+        footers.insert("a".into(), columns("a", 10, MAX_PROMOTED_KEY_BYTES));
+        footers.insert("b".into(), columns("b", 10, MAX_PROMOTED_KEY_BYTES));
+        let carried = Inputs::carried_columns(&ctx, Kind::Node, &kept, &mut footers).unwrap();
+        assert_eq!(carried.columns.len(), 20);
+        assert_eq!(carried.copied.len(), 2);
+    }
 }

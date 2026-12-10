@@ -406,14 +406,14 @@ fn merge_columns_keeps_carried_keys_and_fills_with_derived() {
         ("z".to_string(), ColumnType::Str),
     ];
     assert_eq!(
-        merge_columns(&carried, derived),
+        merge_columns(&carried, derived, MIN_COLUMN_CAP),
         vec![
             ("a".to_string(), ColumnType::Bool),
             ("z".to_string(), ColumnType::Int),
         ]
     );
     assert_eq!(
-        merge_columns(&[], vec![]),
+        merge_columns(&[], vec![], MIN_COLUMN_CAP),
         Vec::<(String, ColumnType)>::new()
     );
 }
@@ -422,20 +422,24 @@ fn merge_columns_keeps_carried_keys_and_fills_with_derived() {
 fn merge_columns_never_drops_a_carried_key_at_the_cap() {
     // A carried set at the cap leaves no room; a carried set below it
     // fills with derived keys in key order, carried keys always kept.
-    let full: Vec<(String, ColumnType)> = (0..MAX_PROMOTED_COLUMNS)
+    let full: Vec<(String, ColumnType)> = (0..MIN_COLUMN_CAP)
         .map(|i| (format!("c{i:02}"), ColumnType::Int))
         .collect();
     assert_eq!(
-        merge_columns(&full, vec![("new".to_string(), ColumnType::Bool)]),
+        merge_columns(
+            &full,
+            vec![("new".to_string(), ColumnType::Bool)],
+            MIN_COLUMN_CAP
+        ),
         full,
         "a derived key beyond the cap stays residual"
     );
     let carried = vec![("z".to_string(), ColumnType::Int)];
-    let derived: Vec<(String, ColumnType)> = (0..MAX_PROMOTED_COLUMNS)
+    let derived: Vec<(String, ColumnType)> = (0..MIN_COLUMN_CAP)
         .map(|i| (format!("d{i:02}"), ColumnType::Bool))
         .collect();
-    let merged = merge_columns(&carried, derived);
-    assert_eq!(merged.len(), MAX_PROMOTED_COLUMNS);
+    let merged = merge_columns(&carried, derived, MIN_COLUMN_CAP);
+    assert_eq!(merged.len(), MIN_COLUMN_CAP);
     assert!(
         merged.contains(&("z".to_string(), ColumnType::Int)),
         "the carried key survives the cap"
@@ -568,9 +572,8 @@ fn recover_columns_rejects_every_off_shape() {
     // it is malformed, never a wider one to admit.
     let over_cap = {
         let mut fields = reserved();
-        fields.extend(
-            (0..=MAX_PROMOTED_COLUMNS).map(|i| field(&format!("p_{i}"), DataType::Int64, true)),
-        );
+        fields
+            .extend((0..=COLUMN_CEILING).map(|i| field(&format!("p_{i}"), DataType::Int64, true)));
         fields.push(field("properties", DataType::Utf8, true));
         Arc::new(Schema::new(fields))
     };
@@ -641,4 +644,47 @@ fn a_wide_part_round_trips_preflight_rules_and_copy() {
         matches!(refused, Err(super::super::encode::ShardError::Fatal(_))),
         "a source-only column must be refused"
     );
+}
+
+/// The names of a part's promoted columns repeat in its schema and in every
+/// row group's column metadata, so their total bytes bound a one-row file's
+/// footer, which cannot be halved (ADR-0086). The cap alone is not enough
+/// once it can reach 512 columns: 512 keys of 64 KiB would be 32 MiB of
+/// names against the reader's 16 MiB metadata bound. New promotions stop at
+/// the old worst case (32 keys of the largest size), whatever the cap allows.
+#[test]
+fn the_promoted_key_bytes_are_bounded_whatever_the_cap() {
+    let key_len = 32 * 1024;
+    let derived: Vec<(String, ColumnType)> = (0..300)
+        .map(|i| {
+            (
+                format!("{i:04}{}", "k".repeat(key_len - 4)),
+                ColumnType::Int,
+            )
+        })
+        .collect();
+    let merged = merge_columns(&[], derived, COLUMN_CEILING);
+    let bytes: usize = merged.iter().map(|(key, _)| key.len()).sum();
+    assert!(
+        bytes <= MAX_PROMOTED_KEY_TOTAL_BYTES,
+        "{} columns carry {bytes} bytes of names",
+        merged.len()
+    );
+    assert_eq!(merged.len(), MAX_PROMOTED_KEY_TOTAL_BYTES / key_len);
+    // Carried columns are never dropped for the budget: a store written
+    // under the old cap keeps every column it has.
+    let carried: Vec<(String, ColumnType)> = (0..32)
+        .map(|i| {
+            (
+                format!("c{i:03}{}", "k".repeat(MAX_PROMOTED_KEY_BYTES - 4)),
+                ColumnType::Int,
+            )
+        })
+        .collect();
+    let kept = merge_columns(
+        &carried,
+        vec![("new".into(), ColumnType::Int)],
+        COLUMN_CEILING,
+    );
+    assert_eq!(kept.len(), 32, "the budget is spent: no new promotion");
 }

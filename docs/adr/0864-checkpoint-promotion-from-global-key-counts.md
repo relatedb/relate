@@ -175,3 +175,24 @@ Three further facts shape the decision:
   the writer read the counters; the derived cap (Decision 7) is a separate
   change, since it moves the file planner's row bound and the reader's
   ceiling.
+- The derived cap (Decision 7) is implemented as `Kind::column_cap`: the
+  number of columns that keeps a file of the smaller of the kind's rows and
+  250,000 rows (244 row groups) within the page envelope, between the old 32
+  and 512 — about 131 columns for nodes and 129 for relationships at and
+  past the floor, 512 for a kind under about 63,000 rows. The file planner
+  sizes a file's row bound from the columns the checkpoint decided
+  (`Kind::page_envelope_rows(columns)`, also clamped to the reader's row
+  bound), and the reader accepts a part of up to 512 promoted columns; a part
+  of 33 to 512 columns is refused by a binary that still holds the old bound
+  of 32. A carried column past the cap stays (the cap limits new promotions).
+- The null-column measurement the ADR asked for does not confirm that a null
+  column is close to free. The same 100,000-node part (three real columns)
+  written with 0, 8, 32 and 128 extra promoted columns no row carries is
+  2,168,695, 2,262,356 (1.04x), 2,543,615 (1.17x) and 3,670,822 (1.69x) bytes,
+  and takes 38.9, 49.8, 78.9 and 201.4 ms to write: about 12 KB and 1.3 ms
+  per null column per 100,000 rows, the per-row-group page headers and
+  statistics of an all-null column chunk. A key promoted at half or a quarter
+  of the kind's rows is rarely all-null in a file, so the cost lands where a
+  key is skewed across id ranges (a file whose range lacks it); the rule
+  bounds the number of such columns by the cap, not their cost.
+

@@ -158,7 +158,11 @@ pub(super) fn derive_columns(
     ids: &[i64],
     props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
 ) -> Vec<(String, ColumnType)> {
-    merge_columns(&[], decide_columns(&count_rows(ids, props_of), &[]))
+    merge_columns(
+        &[],
+        decide_columns(&count_rows(ids, props_of), &[]),
+        MIN_COLUMN_CAP,
+    )
 }
 
 /// Prefix every promoted column name carries, so a property key can never
@@ -167,11 +171,19 @@ pub(super) fn derive_columns(
 /// representable (ADR-0534).
 pub(super) const COLUMN_PREFIX: &str = "p_";
 
-/// The most promoted columns one part carries (ADR-0534). A part's leaf
-/// columns are its kind's reserved leaves plus at most this many plus the
-/// residual, which keeps the ADR-0086 page envelope a bounded, plannable
-/// row count; keys beyond the cap stay residual.
-pub(crate) const MAX_PROMOTED_COLUMNS: usize = 32;
+/// The fewest new promoted columns a part may take (ADR-0534): the cap the
+/// writer always had, now the floor of the derived cap
+/// ([`Kind::column_cap`](crate::snapshot::Kind)).
+pub(crate) const MIN_COLUMN_CAP: usize = 32;
+
+/// The most promoted columns any part carries (ADR-0864): the derived cap's
+/// ceiling and the reader's bound. A part's leaf columns are its kind's
+/// reserved leaves plus its promoted columns plus the residual, which keeps
+/// the ADR-0086 page envelope a bounded, plannable row count; keys beyond
+/// the cap stay residual. A part written under the old fixed cap of 32 is
+/// within it, and a part over 32 columns is refused by a reader that still
+/// holds the old bound.
+pub(crate) const COLUMN_CEILING: usize = 512;
 
 /// The most bytes a promoted column's key carries (ADR-0534). A key's
 /// bytes become the column's name and repeat in every row group's
@@ -181,6 +193,14 @@ pub(crate) const MAX_PROMOTED_COLUMNS: usize = 32;
 /// over the bound stay in the residual column, and a part claiming one
 /// is refused on read.
 pub(crate) const MAX_PROMOTED_KEY_BYTES: usize = 64 * 1024;
+
+/// The most bytes the names of one part's promoted columns carry together
+/// (ADR-0864). The names repeat in the schema and in every row group's column
+/// metadata, so with the column cap up to 512 the per-key bound alone no
+/// longer keeps a one-row file's footer — which cannot be halved — inside the
+/// metadata bound. The total is the old worst case, 32 keys of the largest
+/// size: new promotions stop at it, carried columns are never dropped for it.
+pub(crate) const MAX_PROMOTED_KEY_TOTAL_BYTES: usize = 32 * MAX_PROMOTED_KEY_BYTES;
 
 /// The decoded in-memory bytes of `ty` on each row (0 for non-vector columns).
 fn vector_row_bytes(ty: ColumnType) -> u64 {
@@ -198,27 +218,39 @@ pub(crate) fn sum_vector_row_bytes(columns: &[(String, ColumnType)]) -> u64 {
         .fold(0u64, |acc, b| acc.saturating_add(b))
 }
 
-/// Accumulator bounding newly promoted columns to [`MAX_PROMOTED_COLUMNS`] and
-/// newly promoted vector bytes to [`MAX_PROMOTED_VECTOR_ROW_BYTES`] (ADR-0086, ADR-0534).
+/// Accumulator bounding newly promoted columns to the part's `cap` and
+/// newly promoted vector bytes to [`MAX_PROMOTED_VECTOR_ROW_BYTES`] (ADR-0086,
+/// ADR-0534, ADR-0864). Carried columns are mandatory and exempt from the
+/// cap, which limits new promotions only: a store that grew past the size a
+/// cap was derived for never drops a column.
 struct PromotedColumns {
     columns: BTreeMap<String, ColumnType>,
     vector_row_bytes: u64,
+    /// The bytes of the column names held so far, against
+    /// [`MAX_PROMOTED_KEY_TOTAL_BYTES`].
+    key_bytes: usize,
+    cap: usize,
 }
 
 impl PromotedColumns {
-    fn from_carried(carried: &[(String, ColumnType)]) -> Self {
+    fn from_carried(carried: &[(String, ColumnType)], cap: usize) -> Self {
         assert!(
-            carried.len() <= MAX_PROMOTED_COLUMNS,
-            "a carried column set over the cap breaks the page envelope's row bound"
+            carried.len() <= COLUMN_CEILING,
+            "a carried column set over the ceiling breaks the page envelope's row bound"
         );
         Self {
             columns: carried.iter().cloned().collect(),
             vector_row_bytes: sum_vector_row_bytes(carried),
+            key_bytes: carried.iter().map(|(key, _)| key.len()).sum(),
+            cap,
         }
     }
 
     fn try_insert(&mut self, key: String, ty: ColumnType) {
-        if self.columns.len() >= MAX_PROMOTED_COLUMNS || self.columns.contains_key(&key) {
+        if self.columns.len() >= self.cap || self.columns.contains_key(&key) {
+            return;
+        }
+        if self.key_bytes + key.len() > MAX_PROMOTED_KEY_TOTAL_BYTES {
             return;
         }
         if let ColumnType::Vector(v) = ty {
@@ -231,6 +263,7 @@ impl PromotedColumns {
             };
             self.vector_row_bytes = next;
         }
+        self.key_bytes += key.len();
         self.columns.insert(key, ty);
     }
 
@@ -242,19 +275,20 @@ impl PromotedColumns {
 /// One part's columns: the previous parts' carried columns — a copied row
 /// keeps its values only through them — plus the kind's decided columns
 /// ([`decide_columns`], most deserving first) the carried set does not
-/// already hold, at most [`MAX_PROMOTED_COLUMNS`] together. A carried key
-/// meeting new values of another type keeps its column: those values take
-/// the residual column per row, the copied rows keep theirs.
+/// already hold, at most `cap` together (carried columns beyond it stay). A
+/// carried key meeting new values of another type keeps its column: those
+/// values take the residual column per row, the copied rows keep theirs.
 pub(crate) fn merge_columns(
     carried: &[(String, ColumnType)],
     derived: Vec<(String, ColumnType)>,
+    cap: usize,
 ) -> Vec<(String, ColumnType)> {
     // Carried keys are mandatory: a copied row's values live only in
     // their columns. They are all kept — the caller never merges a
-    // carried set over the column cap, the invariant MAX_PROMOTED_COLUMNS
+    // carried set over the column ceiling, the invariant COLUMN_CEILING
     // exists to keep enforceable (ADR-0086) — and derived keys fill what is
     // left within the column and vector row budget, in the order given.
-    let mut promoted = PromotedColumns::from_carried(carried);
+    let mut promoted = PromotedColumns::from_carried(carried, cap);
     for (key, ty) in derived {
         promoted.try_insert(key, ty);
     }
@@ -368,10 +402,10 @@ pub(super) fn recover_columns(kind: Kind, schema: &Schema) -> Option<Vec<(String
         return None;
     }
     // The writer's bounds, held on read too (ADR-0086): a part declaring
-    // columns over MAX_PROMOTED_COLUMNS or keys over MAX_PROMOTED_KEY_BYTES
+    // columns over COLUMN_CEILING or keys over MAX_PROMOTED_KEY_BYTES
     // is malformed (never a valid shard to admit), bounding decoded child
     // allocations ahead of Arrow's page and batch readers.
-    if middle.len() > MAX_PROMOTED_COLUMNS {
+    if middle.len() > COLUMN_CEILING {
         return None;
     }
     let mut columns: Vec<(String, ColumnType)> = Vec::with_capacity(middle.len());

@@ -197,3 +197,38 @@ fn the_walk_route_counts_what_the_counters_count() {
         walked
     );
 }
+
+/// ADR-0864: a small kind derives a cap far over the old fixed 32, so a
+/// store whose every node carries 100 keys promotes all 100 as columns (the
+/// old cap left 68 in the residual), and the file round-trips.
+#[test]
+fn a_small_store_promotes_more_than_the_old_fixed_cap() {
+    let store = memory_store();
+    let graph = Graph::default();
+    graph.begin_write().unwrap();
+    for id in 0..400i64 {
+        let mut props = BTreeMap::new();
+        for key in 0..100 {
+            props.insert(format!("k{key:03}"), Value::Int(id + key));
+        }
+        graph.create_node(vec!["Wide".into()], props).unwrap();
+    }
+    let ts = apply_commit(&graph);
+    checkpoint_at(&store, &graph, 0, ts, 10 << 20).unwrap();
+    let parts = manifest(&store).node_parts;
+    let columns = column_names(&store, &parts[0]);
+    assert_eq!(
+        columns.len(),
+        100,
+        "every dense key is a column: {columns:?}"
+    );
+    assert_reopens_as(&store, &graph);
+}
+
+/// The same keys on a store past the file-rows floor take the derived cap
+/// (about 130), still over 32, never the whole 512.
+#[test]
+fn a_large_kinds_cap_is_the_derived_one() {
+    let cap = Kind::Node.column_cap(300_000);
+    assert!(cap > 32 && cap < 512, "{cap}");
+}

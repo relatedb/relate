@@ -35,8 +35,11 @@ pub(crate) use encode::{take_encoded_rows, with_wide_shard_writer};
 pub(crate) use fixtures::{write_bare_table, write_int_label_table, write_rel_table, write_table};
 #[cfg(test)]
 pub(crate) use wide::VectorColumn;
+#[cfg(test)]
+pub(crate) use wide::MAX_PROMOTED_KEY_BYTES;
 pub(crate) use wide::{
-    count_rows, decide_columns, merge_columns, ColumnType, MAX_PROMOTED_COLUMNS,
+    count_rows, decide_columns, merge_columns, ColumnType, COLUMN_CEILING,
+    MAX_PROMOTED_KEY_TOTAL_BYTES, MIN_COLUMN_CAP,
 };
 
 use relate_core::{Error, Result};
@@ -96,23 +99,43 @@ const _: () = assert!(ROW_GROUP_CAP <= DECODE_BATCH_ROWS);
 /// page: a dictionary page and a data page.
 const PAGES_PER_LEAF: u64 = 2;
 
+/// The rows of a kind below which a file is not worth sizing a column cap
+/// for (ADR-0864): a kind with at least this many rows derives its cap for
+/// files this long, a smaller kind (one file) for all its rows.
+const FILE_ROWS_FLOOR: usize = 250_000;
+
 impl Kind {
-    /// The most rows of this kind one file holds within ADR-0086's
-    /// `MAX_PAGES` (ADR-0183, Page envelope): row groups of `ROW_GROUP_CAP`
-    /// rows, each writing `PAGES_PER_LEAF` pages per leaf column. Every
-    /// written part is wide (ADR-0553): the leaf count adds at most
-    /// [`MAX_PROMOTED_COLUMNS`] promoted columns and the residual
-    /// (ADR-0534) — 958,464 node rows and 906,240 relationship rows at
-    /// the cap (ADR-0563). A file holds fewer when its part promotes
-    /// fewer columns or a large value spills into more pages.
-    pub(crate) fn page_envelope_rows(self) -> usize {
+    /// The most rows of this kind one file with `columns` promoted columns
+    /// holds within ADR-0086's `MAX_PAGES` (ADR-0183, Page envelope): row
+    /// groups of `ROW_GROUP_CAP` rows, each writing `PAGES_PER_LEAF` pages
+    /// per leaf column, and within the reader's `MAX_ROWS`. Every written
+    /// part is wide (ADR-0553): the leaf count adds the promoted columns and
+    /// the residual (ADR-0534) — 958,464 node rows and 906,240 relationship
+    /// rows at 32 columns (ADR-0563). A file holds fewer when a large value
+    /// spills into more pages.
+    pub(crate) fn page_envelope_rows(self, columns: usize) -> usize {
         #[cfg(test)]
         if let Some(rows) = TEST_PAGE_ENVELOPE_ROWS.get() {
             return rows;
         }
-        let leaves = self.leaf_columns() + MAX_PROMOTED_COLUMNS as u64;
+        let leaves = self.leaf_columns() + columns as u64;
         let groups = MAX_PAGES / (PAGES_PER_LEAF * leaves);
-        groups as usize * ROW_GROUP_CAP
+        (groups as usize * ROW_GROUP_CAP).min(MAX_ROWS as usize / ROW_GROUP_CAP * ROW_GROUP_CAP)
+    }
+
+    /// The most promoted columns a part of a kind with `rows` live rows may
+    /// take as new promotions (ADR-0864): as many as keep a file of the
+    /// smaller of the kind's rows and [`FILE_ROWS_FLOOR`] rows within the
+    /// page envelope, between [`MIN_COLUMN_CAP`] and [`COLUMN_CEILING`]. A
+    /// small kind, which fits one file, may promote far more keys than a
+    /// large one: about 131 columns for nodes at the floor, 512 for a kind
+    /// under ~63k rows.
+    pub(crate) fn column_cap(self, rows: usize) -> usize {
+        let groups = rows
+            .div_ceil(ROW_GROUP_CAP)
+            .clamp(1, FILE_ROWS_FLOOR / ROW_GROUP_CAP);
+        let leaves = MAX_PAGES / (PAGES_PER_LEAF * groups as u64);
+        (leaves.saturating_sub(self.leaf_columns()) as usize).clamp(MIN_COLUMN_CAP, COLUMN_CEILING)
     }
 
     /// The row noun errors name: `node` or `relationship`.

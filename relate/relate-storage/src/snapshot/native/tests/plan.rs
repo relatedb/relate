@@ -10,7 +10,9 @@ use super::super::layout::Slot;
 use super::super::*;
 use super::harness::checkpoint_at;
 use super::harness::*;
-use crate::codec::parquet::{decoded_preflight, take_encoded_rows, take_measured_rows};
+use crate::codec::parquet::{
+    decoded_preflight, take_encoded_rows, take_measured_rows, MIN_COLUMN_CAP,
+};
 use crate::memory_store;
 use relate_core::Value;
 use relate_executor::Graph;
@@ -38,7 +40,7 @@ fn plan(rewrite: Rewrite, kind: Kind, target: u64, slots: &[Slot], ids: Ids<'_>)
     let graph = Graph::default();
     let mut owned = Vec::new();
     let ctx = ShardWrite::new(&store, &graph, 1, target, rewrite, &mut owned);
-    let steps = plan_units(&ctx, kind, slots, ids.all, ids.dirty).unwrap();
+    let steps = plan_units(&ctx, kind, slots, ids.all, ids.dirty, MIN_COLUMN_CAP).unwrap();
     steps
         .into_iter()
         .map(|step| match step {
@@ -77,7 +79,7 @@ fn kept_files_over_one_file_together_stay_apart() {
         // Two halves of the kind's page-envelope rows fill it — the cap
         // read from the kind itself, never restated; one row more passes
         // it. Every part is wide (ADR-0553), so the cap is the wide one.
-        let cap = kind.page_envelope_rows() as u64;
+        let cap = kind.page_envelope_rows(MIN_COLUMN_CAP) as u64;
         for (rows, joins) in [(cap / 2, true), (cap / 2 + 1, false)] {
             for dirty in [0, mid] {
                 let planned = plan(

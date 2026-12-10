@@ -19,7 +19,9 @@ use super::super::super::{
     decode_batch_rows, load_nodes, with_test_envelope, Origin, ShardCursor, ShardRules, MAX_FILE,
     MAX_PAGE, MAX_ROW_BYTES,
 };
-use super::super::{derive_columns, merge_columns, node_wide_batch, wide_schema, ColumnType};
+use super::super::{
+    derive_columns, merge_columns, node_wide_batch, wide_schema, ColumnType, MIN_COLUMN_CAP,
+};
 use super::{VectorBuilder, VectorColumn};
 use crate::snapshot::Kind;
 
@@ -188,7 +190,7 @@ fn derive_and_merge_columns_cap_at_vector_row_budget_and_overflow_survives_resid
         ("v2".to_string(), ColumnType::Vector(spec)),
     ];
     let derived = vec![("v3".to_string(), ColumnType::Vector(spec))];
-    let merged = merge_columns(&carried, derived);
+    let merged = merge_columns(&carried, derived, MIN_COLUMN_CAP);
     assert_eq!(merged, carried);
 
     // 3. Write nodes and ensure overflow v3 survives losslessly through residual JSON
@@ -243,7 +245,7 @@ fn merge_columns_preserves_carried_v1_6_0_columns_over_budget_without_panicking(
         ("v4".to_string(), ColumnType::Vector(spec)),
         ("scalar".to_string(), ColumnType::Int),
     ];
-    let merged = merge_columns(&carried, derived);
+    let merged = merge_columns(&carried, derived, MIN_COLUMN_CAP);
     // Preserves all 3 carried columns, adds scalar column, adds no further vector column
     assert_eq!(
         merged,

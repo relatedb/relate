@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::codec::parquet::{
     count_rows, decide_columns, file_ceiling, previous_shard_columns, ColumnType, DecodedBudget,
+    COLUMN_CEILING,
 };
 use relate_engine_api::GlobalCounts;
 use unit::{Footers, Inputs, UnitWriter};
@@ -50,13 +51,35 @@ pub(super) fn rewrite(
     };
     // Decision 1: from here on the slots are disjoint.
     let (slots, mut retired) = lay_out(parts, all_ids, w);
-    let steps = plan_units(ctx, kind, &slots, all_ids, dirty)?;
+    // Every footer read on the way is kept: the hysteresis reads them and
+    // the units' carried columns reuse them.
+    let mut footers = Footers::new();
+    // The kind's promoted columns are decided once, before planning — the
+    // page envelope a file is cut for depends on how many columns it
+    // carries (ADR-0864) — and only when some slot is rewritten: a
+    // checkpoint that keeps every part never reads the counts. The parts
+    // about to be rewritten are read anyway, so their footers inform the
+    // hysteresis at no cost.
+    let rewrites = slots.iter().any(|slot| clean(slot, dirty).is_none());
+    if !rewrites {
+        // Every slot is a clean kept part (decision 4): all are reused
+        // verbatim, in id order, and nothing is decided or read.
+        let kept = slots.iter().filter_map(Slot::kept).cloned().collect();
+        return Ok((kept, retired));
+    }
+    let rewritten: Vec<&ShardPart> = slots
+        .iter()
+        .filter(|slot| clean(slot, dirty).is_none())
+        .filter_map(Slot::kept)
+        .collect();
+    read_footers(ctx, kind, rewritten, &mut footers)?;
+    let sample: Vec<&ShardPart> = sample.iter().collect();
+    let decision = decide_kind_columns(ctx, kind, &sample, &mut footers, all_ids)?;
+    let steps = plan_units(ctx, kind, &slots, all_ids, dirty, decision.planning_columns)?;
     // Each unit's inputs are read once and shared by its file tasks; the
     // files of every unit are one flat task list (ADR-0844). The paths of
     // the kept parts a unit rewrites are retired with it: on a failure the
-    // whole rewrite is dropped, so none is retired. Every footer read on
-    // the way is kept, for the hysteresis below.
-    let mut footers = Footers::new();
+    // whole rewrite is dropped, so none is retired.
     let mut inputs = Vec::new();
     let mut tasks = Vec::new();
     for step in &steps {
@@ -67,19 +90,18 @@ pub(super) fn rewrite(
                 .collect();
             retired.extend(kept.iter().map(|part| part.path.clone()));
             let unit_index = inputs.len();
-            inputs.push(Inputs::new(ctx, kind, &kept, dirty, &mut footers)?);
+            inputs.push(Inputs::new(
+                ctx,
+                kind,
+                &kept,
+                dirty,
+                &mut footers,
+                Arc::clone(&decision),
+            )?);
             tasks.extend(unit.files.iter().map(|file| FileTask {
                 unit: unit_index,
                 file,
             }));
-        }
-    }
-    // The kind's promoted columns are decided once, and only when a file is
-    // written: a checkpoint that keeps every part never reads the counts.
-    if !tasks.is_empty() {
-        let decided = decide_kind_columns(ctx, kind, &sample, &mut footers, all_ids)?;
-        for input in &mut inputs {
-            input.decide(Arc::clone(&decided));
         }
     }
     let mut written = write_files(ctx, &tasks, &inputs, all_ids)?.into_iter();
@@ -124,25 +146,63 @@ fn sample_parts(parts: &[ShardPart]) -> Vec<ShardPart> {
     picks.into_iter().map(|at| order[at].clone()).collect()
 }
 
-/// The kind's promoted columns (ADR-0864): the counts decided against the
-/// store's previous column set — the union of the footers read so far, topped
-/// up with the `sample`'s.
-fn decide_kind_columns(
+/// Read the footers of `parts` not already in `footers` (ADR-0864): each
+/// previous part's columns are read once per checkpoint, whoever asks.
+fn read_footers<'p>(
     ctx: &ShardWrite<'_>,
     kind: Kind,
-    sample: &[ShardPart],
+    parts: impl IntoIterator<Item = &'p ShardPart>,
     footers: &mut Footers,
-    all_ids: &[i64],
-) -> Result<Arc<[(String, ColumnType)]>> {
-    for part in sample {
+) -> Result<()> {
+    for part in parts {
         if !footers.contains_key(&part.path) {
             let columns =
                 previous_shard_columns(Arc::clone(&ctx.target.vfs), &part.path, kind, span(part))?;
             footers.insert(part.path.clone(), columns);
         }
     }
+    Ok(())
+}
+
+/// What a checkpoint decided for one kind (ADR-0864): its promoted columns,
+/// most deserving first; the cap on how many a file may take as new
+/// promotions, derived from the kind's size; and how many columns planning
+/// should size the page envelope for.
+pub(super) struct Decision {
+    pub(super) columns: Vec<(String, ColumnType)>,
+    pub(super) cap: usize,
+    planning_columns: usize,
+}
+
+/// The kind's promoted columns (ADR-0864): the counts decided against the
+/// store's previous column set — the union of the footers read so far, topped
+/// up with the `sample`'s.
+fn decide_kind_columns(
+    ctx: &ShardWrite<'_>,
+    kind: Kind,
+    sample: &[&ShardPart],
+    footers: &mut Footers,
+    all_ids: &[i64],
+) -> Result<Arc<Decision>> {
+    read_footers(ctx, kind, sample.iter().copied(), footers)?;
     let counts = kind_counts(ctx, kind, all_ids);
-    Ok(decide_columns(&counts, &previous_union(footers)).into())
+    let previous = previous_union(footers);
+    let columns = decide_columns(&counts, &previous);
+    let cap = kind.column_cap(all_ids.len());
+    // A file carries what it newly promotes (at most the cap) and what it
+    // carries over from the parts it copies: size the envelope for the
+    // larger of the decision and the previous columns. A unit that carries
+    // more than that misses its envelope and is halved (ADR-0183).
+    let planning_columns = columns
+        .len()
+        .min(cap)
+        .max(previous.len())
+        .min(COLUMN_CEILING);
+    Ok(Arc::new(Decision {
+        columns,
+        cap,
+        planning_columns,
+    }))
 }
 
 /// The columns the footers read so far promote (ADR-0864): their union. A
@@ -331,13 +391,14 @@ pub(super) fn plan_units<'s>(
     slots: &'s [Slot],
     all_ids: &[i64],
     dirty: &[i64],
+    columns: usize,
 ) -> Result<Vec<Step<'s>>> {
     let live = |range: &Range<i64>| ids_in(all_ids, range);
     // The id width of the union of `slots[lo..hi]`.
     let width = |lo: usize, hi: usize| slots[hi - 1].span().end - slots[lo].span().start;
     // One file's page envelope rows and byte cap.
     let max = Published {
-        rows: kind.page_envelope_rows() as u64,
+        rows: kind.page_envelope_rows(columns) as u64,
         bytes: ctx.file_cap(),
     };
     let mut steps = Vec::new();
@@ -350,7 +411,7 @@ pub(super) fn plan_units<'s>(
             continue;
         }
         let ids = live(&slot.span());
-        let (cuts, mut budget) = cut_seed(ctx, kind, ids)?;
+        let (cuts, mut budget) = cut_seed(ctx, kind, ids, columns)?;
         let (mut lo, mut hi) = (seed, seed + 1);
         if ctx.rewrite.absorbs() && cuts.is_empty() && budget.within() {
             // Decision 2: the merged range spans at most `MAX_WINDOW` ids,
@@ -410,8 +471,9 @@ fn cut_seed<'g>(
     ctx: &ShardWrite<'g>,
     kind: Kind,
     ids: &[i64],
+    columns: usize,
 ) -> Result<(Vec<i64>, DecodedBudget<'g>)> {
-    let mut budget = DecodedBudget::new(ctx.graph, ctx.ts, kind, ctx.target_bytes);
+    let mut budget = DecodedBudget::new(ctx.graph, ctx.ts, kind, ctx.target_bytes, columns);
     let cuts = budget.cut(ids)?;
     Ok((cuts, budget))
 }

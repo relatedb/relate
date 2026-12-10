@@ -1,7 +1,7 @@
 use super::super::*;
 use super::harness::checkpoint_at;
 use super::harness::*;
-use crate::codec::parquet::{with_test_file_ceiling, with_test_page_envelope_rows};
+use crate::codec::parquet::{with_test_file_ceiling, with_test_page_envelope_rows, MIN_COLUMN_CAP};
 use crate::{memory_store, open_store, Wal};
 use relate_executor::Graph;
 
@@ -181,7 +181,7 @@ fn a_seed_over_the_page_envelope_rows_is_cut_into_full_files() {
         let ts = apply_commit(&graph);
         checkpoint_at(&store, &graph, 0, ts, MAX_FILE).unwrap();
         let parts = manifest(&store).node_parts;
-        let cap = Kind::Node.page_envelope_rows();
+        let cap = Kind::Node.page_envelope_rows(MIN_COLUMN_CAP);
         assert_eq!(parts.len(), 120_000usize.div_ceil(cap), "{parts:?}");
         assert!(
             parts[..parts.len() - 1]
