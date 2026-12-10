@@ -100,6 +100,7 @@ from pr_classify_io import (  # noqa: E402 — the transport layer
     classify,
     collect_adrs,
     ensure_labels,
+    fetch_changed_files,
     fetch_patch,
     fetch_pr,
     set_labels,
@@ -386,8 +387,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     repo = args.repo if args.repo is not None else resolve_repo(error=ClassifyError)
-    pr = fetch_pr(repo, args.pr)
-    patch = fetch_patch(repo, args.pr)
+    entries = fetch_changed_files(repo, args.pr)
+    pr = fetch_pr(repo, args.pr, entries)
+    patch = fetch_patch(repo, pr, entries)
     if not patch.strip():
         print(f"PR #{args.pr}: no diff yet — nothing to classify")
         return 0

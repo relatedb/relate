@@ -110,22 +110,96 @@ def normalize_pr(payload: Any) -> Pr:
     )
 
 
-def fetch_pr(repo: str, number: int) -> Pr:
-    """Fetch and normalize the PR facts via the shared gh policy."""
-    return normalize_pr(
-        gh_json(
-            [
-                "gh", "pr", "view", str(number), "--repo", repo, "--json",
-                "number,title,body,isDraft,headRefOid,files",
-            ],
-            error=ClassifyError,
-        )
+# GitHub's diff endpoint (`gh pr diff`) refuses a PR of more than this many
+# files with HTTP 406; the paginated list-files endpoint serves up to 3000.
+DIFF_ENDPOINT_FILE_CAP = 300
+
+
+def fetch_changed_files(repo: str, number: int) -> list[Any]:
+    """Every changed file through the paginated list-files API — the one
+    read with no 300-file cap. The raw entries (`filename`, `status`,
+    `additions`, `deletions`, optional `patch`, `previous_filename`)."""
+    pages = gh_json(
+        [
+            "gh", "api", "--paginate", "--slurp",
+            f"repos/{repo}/pulls/{number}/files?per_page=100",
+        ],
+        error=ClassifyError,
     )
+    if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+        raise ClassifyError("pull request files payload is not a JSON array of page arrays")
+    return [entry for page in pages for entry in page]
 
 
-def fetch_patch(repo: str, number: int) -> str:
+def file_stats(entries: list[Any]) -> list[dict[str, Any]]:
+    """The `files` payload `normalize_pr` reads, from list-files entries."""
+    return [
+        {
+            "path": field(e, "filename", str, error=ClassifyError),
+            "additions": field(e, "additions", int, error=ClassifyError),
+            "deletions": field(e, "deletions", int, error=ClassifyError),
+        }
+        for e in entries
+    ]
+
+
+def fetch_pr(repo: str, number: int, entries: list[Any]) -> Pr:
+    """Fetch and normalize the PR facts via the shared gh policy. The
+    changed files are the list-files `entries` the caller read once (not
+    `gh pr view --json files`), so a PR past the diff endpoint's cap
+    still classifies."""
+    payload = gh_json(
+        [
+            "gh", "pr", "view", str(number), "--repo", repo, "--json",
+            "number,title,body,isDraft,headRefOid",
+        ],
+        error=ClassifyError,
+    )
+    if not isinstance(payload, dict):
+        raise ClassifyError("pull request payload is not a JSON object")
+    payload["files"] = file_stats(entries)
+    return normalize_pr(payload)
+
+
+def patch_from_files(entries: list[Any]) -> str:
+    """The unified patch rebuilt from list-files entries, in the
+    `diff --git` shape `split_sections` cuts: one header per file (with
+    the rename and new/deleted markers the diff layer reads) then the
+    entry's own `patch` hunks. A file GitHub serves no patch for (binary,
+    too large) keeps its header alone."""
+    out: list[str] = []
+    for entry in entries:
+        path = field(entry, "filename", str, error=ClassifyError)
+        status = field(entry, "status", str, error=ClassifyError)
+        prev = field(entry, "previous_filename", str, error=ClassifyError, optional=True)
+        patch = field(entry, "patch", str, error=ClassifyError, optional=True)
+        if status == "renamed" and not prev:
+            raise ClassifyError(f"renamed PR file missing 'previous_filename': {path!r}")
+        old = prev or path
+        out.append(f"diff --git a/{old} b/{path}\n")
+        if status == "removed":
+            out.append("deleted file mode 100644\n")
+        elif status == "added":
+            out.append("new file mode 100644\n")
+        elif prev:
+            out.append(f"rename from {prev}\nrename to {path}\n")
+        if patch:
+            old_side = "/dev/null" if status == "added" else f"a/{old}"
+            new_side = "/dev/null" if status == "removed" else f"b/{path}"
+            out.append(f"--- {old_side}\n+++ {new_side}\n{patch}")
+            if not patch.endswith("\n"):
+                out.append("\n")
+    return "".join(out)
+
+
+def fetch_patch(repo: str, pr: Pr, entries: list[Any]) -> str:
+    """The PR's patch: `gh pr diff` while the PR fits the diff endpoint,
+    rebuilt from the list-files `entries` already read beyond its file
+    cap."""
+    if len(entries) > DIFF_ENDPOINT_FILE_CAP:
+        return patch_from_files(entries)
     return run_gh(
-        ["gh", "pr", "diff", str(number), "--repo", repo], error=ClassifyError
+        ["gh", "pr", "diff", str(pr.number), "--repo", repo], error=ClassifyError
     )
 
 

@@ -661,13 +661,14 @@ test-opencode-review-post:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_opencode_review_post.py
 
 ## test-pr-classify: Unit-test the PR classifier — the pure policy, the
-##   diff cut, the state-document layer, and the pinned contract, one
+##   diff cut, the state-document layer, the large-PR transport, and the pinned contract, one
 ##   test module per source module (scripts/pr_classify*.py)
 test-pr-classify:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_diff.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_state.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_contract.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_io.py
 
 ## test-pr-review-map: Unit-test the PR architecture review map — workspace
 ##   graph parsing, auto-zoom module edges, Mermaid rendering, and sticky
