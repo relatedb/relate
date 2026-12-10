@@ -8,7 +8,6 @@ use indexmap::IndexMap;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
-use relate_names::NamedToken;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
@@ -22,7 +21,6 @@ use super::kernels::scan_stream;
 use super::morsel_agg::{AggregateSink, GroupChargeCadence};
 use super::morsel_agg_parallel::{for_each_admitted_anchor_degree, AnchorBatchOutcome};
 use super::morsel_agg_single_node::KeyUniqueness;
-use super::morsel_agg_types::KeySpec;
 use super::morsel_node_filter::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
@@ -56,64 +54,80 @@ impl DegreeTopKState {
     }
 }
 
+fn finish_top_k_into_sink(
+    sink: &mut AggregateSink<'_>,
+    top: ScoredTopK<NodeId>,
+    bindings: u64,
+) -> Result<()> {
+    sink.finish_precounted_single_node(
+        top.into_sorted_entries()
+            .into_iter()
+            .map(|(deg, node)| (node, deg)),
+        bindings,
+    )
+}
+
 /// Merge `(NodeId, deg)` pairs by `Vec<GroupKey>` into a charged ordered
 /// [`IndexMap`] storing `(rep_node, total_deg)` (zero `Vec<Value>` /
 /// `Vec<AggAccum>` / `Row` allocations for non-winning groups) and populate
 /// `sink` with only the top-`top_k.window` winning groups.
 fn land_pairs_into_grouped_top_k(
     ctx: ExecCtx<'_>,
-    props: &[NamedToken],
     all_pairs: &[(NodeId, u64)],
     total_bindings: u64,
     top_k: SingleOrderTopK,
     sink: &mut AggregateSink<'_>,
 ) -> Result<()> {
-    let k_len = props.len();
-    let mut prop_bufs: Vec<Vec<Option<Value>>> =
-        (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
-    let mut id_buf = Vec::with_capacity(BATCH_ROWS);
-    let mut groups: IndexMap<Vec<GroupKey>, (NodeId, u64)> =
-        IndexMap::with_capacity(all_pairs.len());
-    let mut retained = ctx.graph.retain_bytes(0)?;
-    let mut group_charge = WorkspaceCharge::retain_with(|| retained.total())?;
-    let seat = SeatShape::of::<(NodeId, u64)>(1);
-    let mut cadence = GroupChargeCadence::default();
-
-    for chunk in all_pairs.chunks(BATCH_ROWS) {
-        ctx.graph.cancel_tick()?;
-        id_buf.clear();
-        id_buf.extend(chunk.iter().map(|&(id, _)| id));
-        for (prop, buf) in props.iter().zip(&mut prop_bufs) {
-            ctx.graph
-                .node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()]);
-        }
-        for (i, &(node_id, deg)) in chunk.iter().enumerate() {
-            let mut key = Vec::with_capacity(k_len);
-            for buf in &mut prop_bufs {
-                let v = buf[i].take().unwrap_or(Value::Null);
-                key.push(GroupKey::new(&v));
-            }
-            let map_slots = groups.len();
-            match groups.entry(key) {
-                Entry::Occupied(mut entry) => {
-                    entry.get_mut().1 = entry.get().1.saturating_add(deg);
-                }
-                Entry::Vacant(entry) => {
-                    retained.add_group_landing(ctx.graph, map_slots, entry.key(), 0, seat)?;
-                    entry.insert((node_id, deg));
-                    cadence.tick(&retained, &mut group_charge)?;
-                }
-            }
-        }
-    }
-    cadence.flush(&retained, &mut group_charge)?;
-
     let mut top = ScoredTopK::new(top_k.window, top_k.order);
-    for (_, (rep_node, total_deg)) in groups {
-        top.offer(total_deg, rep_node);
+    {
+        let props = sink
+            .node_prop_keys()
+            .expect("land_pairs_into_grouped_top_k requires all-NodeProp keys");
+        let k_len = props.len();
+        let mut prop_bufs: Vec<Vec<Option<Value>>> =
+            (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
+        let mut id_buf = Vec::with_capacity(BATCH_ROWS);
+        let mut groups: IndexMap<Vec<GroupKey>, (NodeId, u64)> =
+            IndexMap::with_capacity(all_pairs.len());
+        let mut retained = ctx.graph.retain_bytes(0)?;
+        let mut group_charge = WorkspaceCharge::retain_with(|| retained.total())?;
+        let seat = SeatShape::of::<(NodeId, u64)>(1);
+        let mut cadence = GroupChargeCadence::default();
+
+        for chunk in all_pairs.chunks(BATCH_ROWS) {
+            ctx.graph.cancel_tick()?;
+            id_buf.clear();
+            id_buf.extend(chunk.iter().map(|&(id, _)| id));
+            for (prop, buf) in props.iter().zip(&mut prop_bufs) {
+                ctx.graph
+                    .node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()]);
+            }
+            for (i, &(node_id, deg)) in chunk.iter().enumerate() {
+                let mut key = Vec::with_capacity(k_len);
+                for buf in &mut prop_bufs {
+                    let v = buf[i].take().unwrap_or(Value::Null);
+                    key.push(GroupKey::new(&v));
+                }
+                let map_slots = groups.len();
+                match groups.entry(key) {
+                    Entry::Occupied(mut entry) => {
+                        entry.get_mut().1 = entry.get().1.saturating_add(deg);
+                    }
+                    Entry::Vacant(entry) => {
+                        retained.add_group_landing(ctx.graph, map_slots, entry.key(), 0, seat)?;
+                        entry.insert((node_id, deg));
+                    }
+                }
+                cadence.tick(&retained, &mut group_charge)?;
+            }
+        }
+        cadence.flush(&retained, &mut group_charge)?;
+
+        for (_, (rep_node, total_deg)) in groups {
+            top.offer(total_deg, rep_node);
+        }
     }
-    drop(group_charge);
-    sink.finish_scored_top_k(top.into_sorted_entries(), total_bindings)
+    finish_top_k_into_sink(sink, top, total_bindings)
 }
 
 /// Unconstrained `OneHop` top-k shortcut: collects `(NodeId, deg)` in parallel
@@ -127,15 +141,7 @@ fn try_run_one_hop_degree_top_k_unconstrained(
     top_k: SingleOrderTopK,
     sink: &mut AggregateSink<'_>,
 ) -> Result<bool> {
-    let Some(props): Option<Vec<NamedToken>> = sink
-        .key_specs
-        .iter()
-        .map(|k| match k {
-            KeySpec::NodeProp(_, prop) => Some(prop.clone()),
-            _ => None,
-        })
-        .collect()
-    else {
+    let Some(k_len) = sink.node_prop_keys().map(|keys| keys.len()) else {
         return Ok(false);
     };
     let stream = scan_stream(ctx, anchor_target, residual)?;
@@ -148,7 +154,7 @@ fn try_run_one_hop_degree_top_k_unconstrained(
         std::mem::size_of::<(NodeId, u64)>() as u64,
     );
     let prop_buf_bytes =
-        crate::workspace::value_buffer_bytes(BATCH_ROWS).saturating_mul(props.len() as u64);
+        crate::workspace::value_buffer_bytes(BATCH_ROWS).saturating_mul(k_len as u64);
     let Some(_buf_charge) =
         WorkspaceCharge::try_retain_with(|| pairs_bytes.saturating_add(prop_buf_bytes))
     else {
@@ -224,7 +230,7 @@ fn try_run_one_hop_degree_top_k_unconstrained(
         return Ok(false);
     }
 
-    land_pairs_into_grouped_top_k(ctx, &props, &all_pairs, total_bindings, top_k, sink)?;
+    land_pairs_into_grouped_top_k(ctx, &all_pairs, total_bindings, top_k, sink)?;
     Ok(true)
 }
 
@@ -323,6 +329,6 @@ pub(super) fn try_run_one_hop_degree_top_k(
     if combined.declined || !proven.is_still_valid(ctx.graph) {
         return Ok(false);
     }
-    sink.finish_scored_top_k(combined.top.into_sorted_entries(), combined.bindings)?;
+    finish_top_k_into_sink(sink, combined.top, combined.bindings)?;
     Ok(true)
 }

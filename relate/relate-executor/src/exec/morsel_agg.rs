@@ -115,7 +115,7 @@ pub(super) fn sync_group_charge(
     Ok(())
 }
 
-/// Amortizes [`sync_group_charge`] across `BATCH_ROWS` group landings during
+/// Amortizes [`sync_group_charge`] across `BATCH_ROWS` group updates during
 /// bulk group-map construction, with a mandatory [`Self::flush`] at the end.
 #[derive(Default)]
 pub(super) struct GroupChargeCadence {
@@ -276,34 +276,22 @@ impl<'a> AggregateSink<'a> {
         self.bound_nodes = bound;
     }
 
-    /// Populate a `SingleNode` sink with the final top-k `(count, NodeId)`
-    /// winners from a bounded degree-scan shortcut, record the total matched
-    /// `bindings`, and mark the surviving representative nodes as already
-    /// grouped so `finish_single_node` emits them directly without post-merge.
-    pub(super) fn finish_scored_top_k(
-        &mut self,
-        entries: Vec<(u64, NodeId)>,
-        bindings: u64,
-    ) -> Result<()> {
-        debug_assert!(matches!(self.storage, SinkStorage::SingleNode { .. }));
-        for (deg, node) in entries {
-            self.record_node_count(node, u128::from(deg))?;
-        }
-        self.bindings = bindings;
-        match &mut self.storage {
-            SinkStorage::SingleNode {
-                needs_post_merge, ..
-            } => *needs_post_merge = false,
-            _ => unreachable!("finish_scored_top_k only called on SingleNode sinks"),
-        }
-        Ok(())
+    /// Return the property tokens when every group key is a [`KeySpec::NodeProp`],
+    /// or `None` if any key is a node or relationship stub.
+    pub(super) fn node_prop_keys(&self) -> Option<Vec<&relate_names::NamedToken>> {
+        self.key_specs
+            .iter()
+            .map(|k| match k {
+                KeySpec::NodeProp(_, prop) => Some(prop),
+                _ => None,
+            })
+            .collect()
     }
 
-    fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
-        let overflow = || relate_core::Error::semantic("count overflow");
-        let bindings = u64::try_from(count).map_err(|_| overflow())?;
-        let delta = i64::try_from(bindings).map_err(|_| overflow())?;
-        note_bindings(&mut self.bindings, bindings);
+    /// Land `delta` into `node`'s count accumulators without updating
+    /// `self.bindings` (used when the caller records the total matched
+    /// bindings once separately).
+    fn land_node_count(&mut self, node: NodeId, delta: i64) -> Result<()> {
         let accs = match &mut self.storage {
             SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
             SinkStorage::SingleNode {
@@ -317,13 +305,46 @@ impl<'a> AggregateSink<'a> {
                 node,
             )?,
             SinkStorage::General { .. } => {
-                unreachable!("record_node_count only called on Ungrouped or SingleNode storage")
+                unreachable!("land_node_count only called on Ungrouped or SingleNode storage")
             }
         };
         for acc in accs {
             acc.add_count(delta)?;
         }
         self.sync_group_charge()
+    }
+
+    /// Populate a `SingleNode` sink from pre-aggregated `(NodeId, count)` pairs,
+    /// record the total matched `bindings` once via [`note_bindings`], and mark
+    /// the surviving representative nodes as already grouped so
+    /// `finish_single_node` emits them directly without post-merge.
+    pub(super) fn finish_precounted_single_node(
+        &mut self,
+        counts: impl IntoIterator<Item = (NodeId, u64)>,
+        bindings: u64,
+    ) -> Result<()> {
+        debug_assert!(matches!(self.storage, SinkStorage::SingleNode { .. }));
+        let overflow = || relate_core::Error::semantic("count overflow");
+        for (node, count) in counts {
+            let delta = i64::try_from(count).map_err(|_| overflow())?;
+            self.land_node_count(node, delta)?;
+        }
+        note_bindings(&mut self.bindings, bindings);
+        match &mut self.storage {
+            SinkStorage::SingleNode {
+                needs_post_merge, ..
+            } => *needs_post_merge = false,
+            _ => unreachable!("finish_precounted_single_node only called on SingleNode sinks"),
+        }
+        Ok(())
+    }
+
+    fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
+        let overflow = || relate_core::Error::semantic("count overflow");
+        let bindings = u64::try_from(count).map_err(|_| overflow())?;
+        let delta = i64::try_from(bindings).map_err(|_| overflow())?;
+        note_bindings(&mut self.bindings, bindings);
+        self.land_node_count(node, delta)
     }
 
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
