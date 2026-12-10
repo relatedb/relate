@@ -2662,6 +2662,11 @@ when an agent harness is detected and stdout is not a terminal**, and unlimited
 otherwise, so terminals, interactive shells and scripts outside a harness see no
 change. An explicit value is honored everywhere, including on a terminal.
 
+The cap belongs to the query run (and `relate import`'s rejected-row list). It
+is not a store or engine limit: the served surfaces take no `--max-rows`, and
+the [MCP server](../mcp/spec.md) returns every row a statement produces, with
+no cap and no `rowCap` marker, so bound a statement there with `LIMIT`.
+
 An agent harness is detected by a non-empty value of any of the
 cross-harness generic markers `AI_AGENT`, `AGENT`, the harness variables
 `CLAUDECODE`, `CLAUDE_CODE`, `COPILOT_AGENT`, `COPILOT_CLI`,
