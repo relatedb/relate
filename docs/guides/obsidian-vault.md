@@ -234,4 +234,18 @@ deleted — the store is bidirectional by design. That includes notes at
 the vault root, which load under `:Vault`: in a vault that is also a
 git repository, a `README.md` at the root is a `:Vault` node, and a
 label-less delete such as `MATCH (n) DETACH DELETE n` removes it. Keep
-repository files out of the vault root, or scope deletes by label.
+repository files out of the vault root, scope deletes by label, or
+declare them in the vault's `relate.yaml` so the walk never admits them
+([ADR-0804](../adr/0804-markdown-exclude-vault-walk.md)):
+
+```yaml
+version: 1
+markdown:
+  exclude:
+    - README.md
+    - PLAN.md
+```
+
+An excluded file is never loaded, so it is never a node and no delete
+can remove it; `SHOW SETTINGS` reports the resolved list as
+`relate.markdown.exclude`.
