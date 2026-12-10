@@ -183,31 +183,11 @@ struct FoldOrderKey<'a> {
 /// Upper bound on `SKIP + LIMIT` for bounded top-k degree-scan shortcuts.
 const MAX_TOP_K_WINDOW: usize = 4096;
 
-/// Sort polarity for a single-column top-k window (`ASC` vs `DESC`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TopKOrder {
-    Asc,
-    Desc,
-}
-
-impl TopKOrder {
-    /// Order two `u64` scores so the better-ranking score compares `Less`
-    /// (matching [`crate::exec::top_k`]'s min-rank convention where the heap
-    /// root is the worst retained entry).
-    #[inline]
-    pub(crate) fn cmp_score(self, a: u64, b: u64) -> std::cmp::Ordering {
-        match self {
-            Self::Asc => a.cmp(&b),
-            Self::Desc => b.cmp(&a),
-        }
-    }
-}
-
 /// Single-column top-k window request (`ORDER BY <item> ASC|DESC [SKIP s] LIMIT l`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SingleOrderTopK {
     pub(crate) item: usize,
-    pub(crate) order: TopKOrder,
+    pub(crate) order: super::top_k::TopKOrder,
     pub(crate) window: std::num::NonZeroUsize,
 }
 
@@ -248,9 +228,9 @@ impl FoldOutput<'_> {
             return Ok(None);
         };
         let order = if order_key.key.ascending {
-            TopKOrder::Asc
+            super::top_k::TopKOrder::Asc
         } else {
-            TopKOrder::Desc
+            super::top_k::TopKOrder::Desc
         };
         Ok(Some(SingleOrderTopK {
             item,

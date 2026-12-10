@@ -774,6 +774,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     let top_k_done = if driving_split.is_none()
         && rows.len() == 1
         && rows[0].is_empty()
+        && matches!(sink.storage, SinkStorage::SingleNode { .. })
         && sink.agg_specs.iter().all(AggSpec::is_pure_count)
     {
         if let Some(top_k) = output.single_order_item_top_k(graph)? {

@@ -12,18 +12,21 @@ use crate::overlay::ExecGraph;
 use super::super::kernels::matcher::Chain;
 use super::{intersect_type_ids, ProvenHop, TerminalHopCount};
 
-/// Result of proving that `hops[0]` of a `k >= 2` chain can be folded into an
-/// `O(1)` degree weight on slot 1, paired with the overlapping type IDs between
-/// `hops[0]` and `hops[1..]` (`Vec::is_empty()` means completely disjoint).
-struct HeadHopProof {
-    head: ProvenHop,
-    tail_overlap: Vec<u32>,
+/// Typed overlap between `hops[0]`'s relationship types and `hops[1..]`:
+/// `Shared` always holds a non-empty sorted vector.
+enum TailOverlap {
+    Disjoint,
+    Shared(Vec<u32>),
 }
 
-fn prove_head_hop(ctx: ExecCtx<'_>, chain: &Chain<'_>, min_hops: usize) -> Option<HeadHopProof> {
-    if chain.hops.len() < min_hops {
-        return None;
-    }
+/// Result of proving that `hops[0]` of a chain can be folded into an `O(1)`
+/// degree weight on slot 1, paired with its typed [`TailOverlap`].
+struct HeadHopProof {
+    head: ProvenHop,
+    overlap: TailOverlap,
+}
+
+fn prove_head_hop(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<HeadHopProof> {
     if chain.hops[0].expand_into.is_some()
         || chain.hops[1..].iter().any(|h| h.expand_into == Some(0))
         || chain.cross_filters.iter().any(|f| f.slots().contains(&0))
@@ -36,18 +39,23 @@ fn prove_head_hop(ctx: ExecCtx<'_>, chain: &Chain<'_>, min_hops: usize) -> Optio
         chain.hops[0].traverse.flip(),
         &chain.start,
     )?;
-    let mut tail_overlap = Vec::new();
+    let mut shared = Vec::new();
     for hop in &chain.hops[1..] {
         let other = ctx.graph.rel_types_of(hop.rel);
         let ids: Vec<u32> = other.ids()?.collect();
         for tid in intersect_type_ids(&head.type_ids, &ids) {
-            if !tail_overlap.contains(&tid) {
-                tail_overlap.push(tid);
+            if !shared.contains(&tid) {
+                shared.push(tid);
             }
         }
     }
-    tail_overlap.sort_unstable();
-    Some(HeadHopProof { head, tail_overlap })
+    shared.sort_unstable();
+    let overlap = if shared.is_empty() {
+        TailOverlap::Disjoint
+    } else {
+        TailOverlap::Shared(shared)
+    };
+    Some(HeadHopProof { head, overlap })
 }
 
 /// Both-end degree-count plan for `k >= 3` chains: folds `hops[0]` into an
@@ -63,9 +71,12 @@ impl BothEndDegreePlan {
     /// Prove that both `hops[0]` and `hops[k - 1]` can be folded into `O(1)`
     /// degrees while `hops[1..(k - 1)]` run in `MorselPipeline`.
     pub(crate) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
+        if chain.hops.len() < 3 {
+            return None;
+        }
         let terminal = TerminalHopCount::prove(ctx, chain)?;
-        let HeadHopProof { head, tail_overlap } = prove_head_hop(ctx, chain, 3)?;
-        if head.write_epoch != terminal.write_epoch() || !tail_overlap.is_empty() {
+        let HeadHopProof { head, overlap } = prove_head_hop(ctx, chain)?;
+        if head.write_epoch != terminal.write_epoch() || !matches!(overlap, TailOverlap::Disjoint) {
             return None;
         }
         Some(Self { head, terminal })
@@ -96,26 +107,25 @@ pub(crate) struct HeadHopDegreePlan {
 
 impl HeadHopDegreePlan {
     pub(crate) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
-        let HeadHopProof { head, tail_overlap } = prove_head_hop(ctx, chain, 2)?;
-        if tail_overlap.is_empty() {
-            return Some(Self {
-                head,
-                self_loop_overlap: None,
-            });
+        if chain.hops.len() < 2 {
+            return None;
         }
-        // For 2-hop same-directed chains (`(a)-[r1]->(b)-[r2]->(c)` or both
-        // incoming), `r1` and `r2` can collide only on a self-loop `b == c`.
-        if chain.hops.len() == 2
-            && chain.hops[0].traverse == chain.hops[1].traverse
-            && !matches!(chain.hops[0].traverse, Direction::Both)
-        {
-            let self_loop_overlap = head.has_self_loops.then_some(tail_overlap);
-            return Some(Self {
-                head,
-                self_loop_overlap,
-            });
-        }
-        None
+        let HeadHopProof { head, overlap } = prove_head_hop(ctx, chain)?;
+        let self_loop_overlap = match overlap {
+            TailOverlap::Disjoint => None,
+            TailOverlap::Shared(shared)
+                if chain.hops.len() == 2
+                    && chain.hops[0].traverse == chain.hops[1].traverse
+                    && !matches!(chain.hops[0].traverse, Direction::Both) =>
+            {
+                head.has_self_loops.then_some(shared)
+            }
+            TailOverlap::Shared(_) => return None,
+        };
+        Some(Self {
+            head,
+            self_loop_overlap,
+        })
     }
 
     #[inline]

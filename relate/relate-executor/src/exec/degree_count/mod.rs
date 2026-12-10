@@ -4,11 +4,13 @@
 //! Invoked directly inside `morsel_agg`, `morsel_pipeline`, and
 //! `kernels/chain_tally` — no separate top-level executor rung.
 
+mod head_hop;
 #[cfg(test)]
 mod label_or_tests;
 mod star;
 #[cfg(test)]
 mod star_tests;
+pub(crate) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
@@ -496,9 +498,6 @@ impl TerminalHopCount {
         self.proven.is_still_valid(graph)
     }
 }
-
-mod head_hop;
-pub(crate) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
 
 /// Grouping mode of a `morsel_agg` sink, used to select which degree-count
 /// path can populate it directly (ADR-0739).

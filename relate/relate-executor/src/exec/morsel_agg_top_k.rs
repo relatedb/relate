@@ -10,7 +10,7 @@ use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
+use crate::eval::bytecode::BATCH_ROWS;
 use crate::group_key::GroupKey;
 use crate::overlay::SeatShape;
 
@@ -19,6 +19,7 @@ use super::degree_count::{DegreeAggTarget, ProvenHop};
 use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
 use super::morsel_agg::{sync_group_charge, AggregateSink};
+use super::morsel_agg_parallel::for_each_admitted_anchor_degree;
 use super::morsel_agg_single_node::KeyUniqueness;
 use super::morsel_agg_types::KeySpec;
 use super::morsel_node_filter::PreparedNodeFilter;
@@ -27,38 +28,6 @@ use super::parallel_budget;
 use super::pushdown::Residual;
 use super::top_k::ScoredTopK;
 use super::WalkTallies;
-
-/// Filter one morsel of 1-hop anchors through `filter`, optionally verify an
-/// invariant on `(batch, &mask)`, and invoke `on_degree(anchor, deg)` for every
-/// surviving anchor with `deg > 0` under a single `AdjReadGuards` acquisition.
-pub(super) fn for_each_admitted_anchor_degree(
-    ctx: ExecCtx<'_>,
-    batch: &[NodeId],
-    filter: &mut PreparedNodeFilter<'_>,
-    proven: &ProvenHop,
-    tallies: &WalkTallies,
-    mut pre_check: impl FnMut(&[NodeId], &SelectionMask) -> ControlFlow<()>,
-    mut on_degree: impl FnMut(NodeId, u64),
-) -> Result<ControlFlow<()>> {
-    ctx.graph.cancel_tick()?;
-    let mut mask = SelectionMask::all_set(batch.len());
-    filter.filter_batch(ctx, batch, &mut mask)?;
-    if mask.count_ones(batch.len()) == 0 {
-        return Ok(ControlFlow::Continue(()));
-    }
-    if pre_check(batch, &mask).is_break() {
-        return Ok(ControlFlow::Break(()));
-    }
-    let guards = ctx.graph.base().adj_read_guards();
-    for idx in mask.iter_set(batch.len()) {
-        let anchor = batch[idx];
-        let deg = proven.degree_with_guards(&guards, anchor, tallies);
-        if deg > 0 {
-            on_degree(anchor, deg);
-        }
-    }
-    Ok(ControlFlow::Continue(()))
-}
 
 /// Per-worker bounded top-k state over `(degree, NodeId)` pairs.
 struct DegreeTopKState {
@@ -77,51 +46,18 @@ impl DegreeTopKState {
     }
 
     fn merge_from(&mut self, other: Self) {
-        if other.declined {
+        if self.declined || other.declined {
             self.declined = true;
             return;
         }
         self.bindings = self.bindings.saturating_add(other.bindings);
-        if !self.declined {
-            self.top.merge_from(other.top);
-        }
-    }
-}
-
-/// Inline group key avoiding per-group `Vec<GroupKey>` heap allocations for
-/// 1- and 2-column `SingleNode` property groupings.
-#[derive(PartialEq, Eq, Hash)]
-enum CompactGroupKey {
-    One(GroupKey),
-    Two(GroupKey, GroupKey),
-    Many(Vec<GroupKey>),
-}
-
-impl CompactGroupKey {
-    fn from_extracted(mut keys: Vec<GroupKey>) -> Self {
-        match keys.len() {
-            1 => Self::One(keys.pop().expect("len == 1")),
-            2 => {
-                let k1 = keys.pop().expect("len == 2");
-                let k0 = keys.pop().expect("len == 2");
-                Self::Two(k0, k1)
-            }
-            _ => Self::Many(keys),
-        }
-    }
-
-    fn as_charge_slice(&self) -> &[GroupKey] {
-        match self {
-            Self::One(k0) => std::slice::from_ref(k0),
-            Self::Two(k0, _) => std::slice::from_ref(k0),
-            Self::Many(ks) => ks.as_slice(),
-        }
+        self.top.merge_from(other.top);
     }
 }
 
 /// Unconstrained `OneHop` top-k shortcut: collects `(NodeId, deg)` in parallel
 /// without allocating per-node `Vec<AggAccum>` hash buckets, merges by
-/// [`CompactGroupKey`] into a charged ordered [`IndexMap`] storing
+/// `Vec<GroupKey>` into a charged ordered [`IndexMap`] storing
 /// `(rep_node, total_deg)` (zero `Vec<Value>` / `Vec<AggAccum>` / `Row`
 /// allocations for non-winning groups), and selects only the top-`window`
 /// groups into `sink`.
@@ -176,12 +112,13 @@ fn try_run_one_hop_degree_top_k_unconstrained(
                     &mut filter,
                     proven,
                     &tallies,
-                    |_, _| ControlFlow::Continue(()),
+                    None,
                     |anchor, deg| {
                         bindings = bindings.saturating_add(deg);
                         out.push((anchor, deg));
                     },
-                )
+                )?;
+                Ok(ControlFlow::Continue(()))
             })?;
             Ok((out, bindings))
         },
@@ -208,12 +145,13 @@ fn try_run_one_hop_degree_top_k_unconstrained(
                 &mut filter,
                 proven,
                 &tallies,
-                |_, _| ControlFlow::Continue(()),
+                None,
                 |anchor, deg| {
                     bindings = bindings.saturating_add(deg);
                     out.push((anchor, deg));
                 },
-            )
+            )?;
+            Ok(ControlFlow::Continue(()))
         })?;
         (out, bindings)
     };
@@ -226,7 +164,7 @@ fn try_run_one_hop_degree_top_k_unconstrained(
     let mut prop_bufs: Vec<Vec<Option<Value>>> =
         (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
     let mut id_buf = Vec::with_capacity(BATCH_ROWS);
-    let mut groups: IndexMap<CompactGroupKey, (NodeId, u64)> =
+    let mut groups: IndexMap<Vec<GroupKey>, (NodeId, u64)> =
         IndexMap::with_capacity(all_pairs.len());
     let mut retained = ctx.graph.retain_bytes(0)?;
     let mut group_charge = WorkspaceCharge::retain_with(|| retained.total())?;
@@ -244,25 +182,18 @@ fn try_run_one_hop_degree_top_k_unconstrained(
             }
         }
         for (i, &(node_id, deg)) in chunk.iter().enumerate() {
-            let mut extracted = Vec::with_capacity(k_len);
+            let mut key = Vec::with_capacity(k_len);
             for buf in &mut prop_bufs {
                 let v = buf[i].take().unwrap_or(Value::Null);
-                extracted.push(GroupKey::new(&v));
+                key.push(GroupKey::new(&v));
             }
-            let key = CompactGroupKey::from_extracted(extracted);
             let map_slots = groups.len();
             match groups.entry(key) {
                 Entry::Occupied(mut entry) => {
                     entry.get_mut().1 = entry.get().1.saturating_add(deg);
                 }
                 Entry::Vacant(entry) => {
-                    retained.add_group_landing(
-                        ctx.graph,
-                        map_slots,
-                        entry.key().as_charge_slice(),
-                        0,
-                        seat,
-                    )?;
+                    retained.add_group_landing(ctx.graph, map_slots, entry.key(), 0, seat)?;
                     entry.insert((node_id, deg));
                     since_sync += 1;
                     if since_sync >= BATCH_ROWS {
@@ -288,8 +219,8 @@ fn try_run_one_hop_degree_top_k_unconstrained(
     Ok(true)
 }
 
-/// Bounded top-k shortcut for `MorselAggDegreePlan::OneHop` with
-/// `ORDER BY count(*) ASC|DESC [SKIP s] LIMIT l`.
+/// Bounded top-k shortcut for `MorselAggDegreePlan::OneHop` on a `SingleNode`
+/// grouped sink with `ORDER BY count(*) ASC|DESC [SKIP s] LIMIT l`.
 /// Returns `Ok(true)` when answered directly into `sink` (with at most
 /// `top_k.window` surviving nodes), or `Ok(false)` to fall back to the full
 /// `MorselAggDegreePlan::OneHop` path.
@@ -316,37 +247,36 @@ pub(super) fn try_run_one_hop_degree_top_k(
     if stream.is_empty() {
         return Ok(proven.is_still_valid(ctx.graph));
     }
+    let require_non_null = match uniqueness {
+        KeyUniqueness::IfNonNull(prop) => Some(prop),
+        KeyUniqueness::Always | KeyUniqueness::None => None,
+    };
     let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
     let budget = parallel_budget::star_budget(n_anchors, 1);
-    let per_worker = crate::workspace::buffer_bytes_saturating(
-        top_k.window.get().saturating_add(1),
-        std::mem::size_of::<(u64, NodeId)>() as u64,
-    );
+    let per_worker = ScoredTopK::<NodeId>::window_bytes(top_k.window);
     let run_batch = |worker_ctx: ExecCtx<'_>,
                      batch: &[NodeId],
                      filter: &mut PreparedNodeFilter<'_>,
                      tallies: &WalkTallies,
-                     acc: &mut DegreeTopKState| {
-        for_each_admitted_anchor_degree(
+                     acc: &mut DegreeTopKState|
+     -> Result<ControlFlow<()>> {
+        let admitted = for_each_admitted_anchor_degree(
             worker_ctx,
             batch,
             filter,
             proven,
             tallies,
-            |b, mask| {
-                if let KeyUniqueness::IfNonNull(prop) = uniqueness {
-                    if !worker_ctx.graph.all_masked_prop_non_null(b, mask, prop) {
-                        acc.declined = true;
-                        return ControlFlow::Break(());
-                    }
-                }
-                ControlFlow::Continue(())
-            },
+            require_non_null,
             |anchor, deg| {
                 acc.bindings = acc.bindings.saturating_add(deg);
                 acc.top.offer(deg, anchor);
             },
-        )
+        )?;
+        if !admitted {
+            acc.declined = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
     };
 
     let combined = if let Some(merged) = parallel::run_stream_parallel(

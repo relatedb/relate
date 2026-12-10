@@ -250,19 +250,38 @@ fn entry_bytes(row: &Row, key_columns: usize) -> u64 {
         + std::mem::size_of::<TopKEntry<'_, '_>>() as u64
 }
 
-/// Entry in a [`ScoredTopK`] heap: `Ord` ranks better scores smaller so the
-/// `BinaryHeap` root is the worst retained entry (the same min-rank convention
-/// as [`TopKEntry`]).
+/// Sort polarity for a single-column top-k window (`ASC` vs `DESC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopKOrder {
+    Asc,
+    Desc,
+}
+
+impl TopKOrder {
+    /// Map a `u64` score into a total ascending rank key where better-ranking
+    /// scores compare smaller (matching [`TopKWindow`]'s min-rank convention).
+    #[inline]
+    fn rank_key(self, score: u64) -> u64 {
+        match self {
+            Self::Asc => score,
+            Self::Desc => u64::MAX - score,
+        }
+    }
+}
+
+/// Entry in a [`ScoredTopK`] heap: `Ord` is a total order over `(rank_key, seq)`
+/// with better entries sorting smaller so the `BinaryHeap` root is the worst
+/// retained entry (the same min-rank convention as [`TopKEntry`]).
 struct ScoredEntry<T> {
+    rank_key: u64,
     score: u64,
     seq: u64,
-    order: super::agg_fold::TopKOrder,
     payload: T,
 }
 
 impl<T> PartialEq for ScoredEntry<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == CmpOrdering::Equal
+        (self.rank_key, self.seq) == (other.rank_key, other.seq)
     }
 }
 
@@ -276,9 +295,7 @@ impl<T> PartialOrd for ScoredEntry<T> {
 
 impl<T> Ord for ScoredEntry<T> {
     fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.order
-            .cmp_score(self.score, other.score)
-            .then_with(|| self.seq.cmp(&other.seq))
+        (self.rank_key, self.seq).cmp(&(other.rank_key, other.seq))
     }
 }
 
@@ -287,19 +304,27 @@ impl<T> Ord for ScoredEntry<T> {
 /// `NodeId`s before materializing `Row`s.
 pub(crate) struct ScoredTopK<T> {
     keep: std::num::NonZeroUsize,
-    order: super::agg_fold::TopKOrder,
+    order: TopKOrder,
     next_seq: u64,
     heap: BinaryHeap<ScoredEntry<T>>,
 }
 
 impl<T> ScoredTopK<T> {
-    pub(crate) fn new(keep: std::num::NonZeroUsize, order: super::agg_fold::TopKOrder) -> Self {
+    pub(crate) fn new(keep: std::num::NonZeroUsize, order: TopKOrder) -> Self {
         Self {
             keep,
             order,
             next_seq: 0,
-            heap: BinaryHeap::with_capacity(keep.get().saturating_add(1)),
+            heap: BinaryHeap::with_capacity(keep.get()),
         }
+    }
+
+    /// Memory budget for one worker's heap retaining up to `keep` entries.
+    pub(crate) fn window_bytes(keep: std::num::NonZeroUsize) -> u64 {
+        crate::workspace::buffer_bytes_saturating(
+            keep.get(),
+            std::mem::size_of::<ScoredEntry<T>>() as u64,
+        )
     }
 
     #[inline]
@@ -307,14 +332,15 @@ impl<T> ScoredTopK<T> {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         let cand = ScoredEntry {
+            rank_key: self.order.rank_key(score),
             score,
             seq,
-            order: self.order,
             payload,
         };
         if self.heap.len() < self.keep.get() {
             self.heap.push(cand);
-        } else if let Some(mut worst) = self.heap.peek_mut() {
+        } else {
+            let mut worst = self.heap.peek_mut().expect("a full window");
             if cand < *worst {
                 *worst = cand;
             }

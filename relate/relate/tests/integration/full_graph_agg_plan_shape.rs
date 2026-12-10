@@ -78,6 +78,19 @@ fn build_social_graph() -> Connection {
     c
 }
 
+fn assert_matches(
+    c: &mut Connection,
+    query: &str,
+    params: &BTreeMap<String, Value>,
+    expected: &[Vec<Value>],
+) {
+    assert_eq!(
+        run_with_params(c, query, params.clone()).rows,
+        expected,
+        "mismatch on `{query}`"
+    );
+}
+
 fn assert_off_walker(c: &mut Connection, query: &str, params: &BTreeMap<String, Value>) {
     let profiled = format!("PROFILE {query}");
     let res = run_with_params(c, &profiled, params.clone());
@@ -85,10 +98,10 @@ fn assert_off_walker(c: &mut Connection, query: &str, params: &BTreeMap<String, 
     let expand = find_node(tree, "Expand").unwrap_or_else(|| {
         panic!("expected Expand operator in PROFILE for `{query}`, got: {tree:#?}")
     });
+    let found_rung = rung(expand);
     assert!(
-        rung(expand).is_none(),
-        "query `{query}` fell back to kernel `{:?}` instead of morsel fold; plan: {tree:#?}",
-        rung(expand)
+        found_rung.is_none(),
+        "query `{query}` fell back to kernel `{found_rung:?}` instead of morsel fold; plan: {tree:#?}"
     );
 }
 
@@ -118,13 +131,18 @@ fn shape_a_one_hop_top_k_degree_scan_and_perturbations() {
     assert_eq!(expected[2][2], Value::Int(3)); // p4 has 3 followers
 
     for q in [base, reversed, inline_where, clause_where] {
-        assert_eq!(
-            run_with_params(&mut c, q, empty.clone()).rows,
-            expected,
-            "mismatch on `{q}`"
-        );
+        assert_matches(&mut c, q, &empty, &expected);
         assert_off_walker(&mut c, q, &empty);
     }
+
+    // Regression: ungrouped 1-hop count with ORDER BY + LIMIT must not enter
+    // the SingleNode top-k path or panic.
+    let ungrouped_top_k = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
+                           RETURN count(*) AS total ORDER BY total DESC LIMIT 3";
+    assert_eq!(
+        run_with_params(&mut c, ungrouped_top_k, empty.clone()).rows,
+        vec![vec![Value::Int(21)]]
+    );
 
     // Soundness check: when two nodes share NULL on the UNIQUE property,
     // top-k must decline and post-merge their counts together.
@@ -169,11 +187,7 @@ fn shape_b_three_hop_grouped_avg_and_perturbations() {
     assert_eq!(expected.len(), 3); // San Francisco, Los Angeles, Austin
 
     for q in [base, literal, inline, reversed] {
-        assert_eq!(
-            run_with_params(&mut c, q, params.clone()).rows,
-            expected,
-            "mismatch on `{q}`"
-        );
+        assert_matches(&mut c, q, &params, &expected);
         assert_off_walker(&mut c, q, &params);
     }
 }
@@ -209,11 +223,7 @@ fn shape_c_three_hop_range_filter_grouped_count_and_perturbations() {
     assert_eq!(expected[1][1], Value::Int(2)); // p9(33), p10(38)
 
     for q in [base, literal, mirrored, reversed] {
-        assert_eq!(
-            run_with_params(&mut c, q, params.clone()).rows,
-            expected,
-            "mismatch on `{q}`"
-        );
+        assert_matches(&mut c, q, &params, &expected);
         assert_off_walker(&mut c, q, &params);
     }
 }
@@ -247,11 +257,7 @@ fn shape_d_two_hop_head_hop_degree_batched_filter_and_perturbations() {
                     RETURN count(*) AS numPaths";
 
     for q in [base, literal, inline, mirrored, reversed] {
-        assert_eq!(
-            run_with_params(&mut c, q, params.clone()).rows,
-            oracle,
-            "mismatch against oracle on `{q}`"
-        );
+        assert_matches(&mut c, q, &params, &oracle);
         assert_off_walker(&mut c, q, &params);
     }
 }

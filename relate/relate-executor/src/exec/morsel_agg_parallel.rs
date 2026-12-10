@@ -130,6 +130,42 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
     Ok(())
 }
 
+/// Filter one bounded morsel of 1-hop anchors through `filter`, optionally
+/// verify that every admitted anchor carries `require_non_null` as non-null,
+/// and invoke `on_degree(anchor, deg)` for each survivor with `deg > 0` under
+/// a single per-morsel `AdjReadGuards` acquisition. Returns `Ok(false)` when
+/// `require_non_null` fails on this batch (declining the shortcut cleanly).
+pub(super) fn for_each_admitted_anchor_degree(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    filter: &mut PreparedNodeFilter<'_>,
+    proven: &ProvenHop,
+    tallies: &WalkTallies,
+    require_non_null: Option<&relate_names::NamedToken>,
+    mut on_degree: impl FnMut(NodeId, u64),
+) -> Result<bool> {
+    ctx.graph.cancel_tick()?;
+    let mut mask = SelectionMask::all_set(batch.len());
+    filter.filter_batch(ctx, batch, &mut mask)?;
+    if mask.count_ones(batch.len()) == 0 {
+        return Ok(true);
+    }
+    if let Some(prop) = require_non_null {
+        if !ctx.graph.all_masked_prop_non_null(batch, &mask, prop) {
+            return Ok(false);
+        }
+    }
+    let guards = ctx.graph.base().adj_read_guards();
+    for idx in mask.iter_set(batch.len()) {
+        let anchor = batch[idx];
+        let deg = proven.degree_with_guards(&guards, anchor, tallies);
+        if deg > 0 {
+            on_degree(anchor, deg);
+        }
+    }
+    Ok(true)
+}
+
 /// Filter one bounded morsel of 1-hop anchors and record their `O(1)` degrees
 /// under a single per-morsel `AdjReadGuards` acquisition.
 fn eval_one_hop_degree_batch(
@@ -142,22 +178,14 @@ fn eval_one_hop_degree_batch(
     sink: &mut AggregateSink<'_>,
 ) -> Result<ControlFlow<()>> {
     let mut count = 0usize;
-    let flow = super::morsel_agg_top_k::for_each_admitted_anchor_degree(
-        ctx,
-        batch,
-        filter,
-        proven,
-        tallies,
-        |_, _| ControlFlow::Continue(()),
-        |anchor, deg| {
-            deg_buf[count] = (anchor, deg);
-            count += 1;
-        },
-    )?;
+    for_each_admitted_anchor_degree(ctx, batch, filter, proven, tallies, None, |anchor, deg| {
+        deg_buf[count] = (anchor, deg);
+        count += 1;
+    })?;
     for &(anchor, deg) in &deg_buf[..count] {
         sink.record_node_count(anchor, u128::from(deg))?;
     }
-    Ok(flow)
+    Ok(ControlFlow::Continue(()))
 }
 
 /// Filter one bounded morsel of 2-hop middle nodes and record their degree
