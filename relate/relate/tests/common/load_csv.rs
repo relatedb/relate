@@ -16,6 +16,16 @@ pub fn options(root: &Path, limit: Option<u64>) -> OpenOptions {
     }
 }
 
+/// Writes `bytes` as `name` in a fresh `LOAD CSV` root and opens a store
+/// over it (through the one seam-held open path); the returned directory
+/// keeps the root alive for the store's lifetime.
+pub fn store_with(name: &str, bytes: &[u8]) -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(name), bytes).unwrap();
+    let db = super::env_seam::open(":memory:", options(dir.path(), None));
+    (dir, db)
+}
+
 /// `LOAD CSV FROM $src AS row RETURN row` over `source`.
 pub fn csv(db: &Database, source: &str) -> Result<Vec<Vec<Value>>, Error> {
     let mut conn = db.connect().unwrap();

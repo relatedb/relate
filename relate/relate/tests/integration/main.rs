@@ -155,6 +155,7 @@ mod labs832_phase_envelope;
 mod legacy_store_untouched;
 mod load_csv;
 mod load_csv_bom;
+mod load_csv_in_transactions;
 mod load_csv_remote;
 mod located_position;
 mod map_literal_string_key;
