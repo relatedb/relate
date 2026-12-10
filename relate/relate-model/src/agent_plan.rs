@@ -264,11 +264,8 @@ fn actual_json(metrics: &PlanMetricsWire, subtree_ns: i64, loops: Option<u64>) -
         "expression_built_bytes".to_string(),
         json!(metrics.expression_built_bytes),
     );
-    if metrics.peak_working_set_bytes > 0 {
-        out.insert(
-            "peak_working_set_bytes".to_string(),
-            json!(metrics.peak_working_set_bytes),
-        );
+    if let Some(peak) = metrics.nonzero_peak_working_set_bytes() {
+        out.insert("peak_working_set_bytes".to_string(), json!(peak));
     }
     out.insert("hops".to_string(), json!(metrics.reads.hops));
     out.insert(

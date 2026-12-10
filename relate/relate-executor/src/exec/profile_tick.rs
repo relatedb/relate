@@ -168,7 +168,7 @@ impl ProfileTick<'_> {
             ClauseOutputFacts {
                 rows,
                 memory_bytes,
-                peak_working_set_bytes,
+                peak_working_set_bytes: Some(peak_working_set_bytes),
             },
             super::take_walk_start(),
             ladder,
@@ -205,7 +205,7 @@ pub(super) fn record_fused_clauses(
             ClauseOutputFacts {
                 rows,
                 memory_bytes,
-                peak_working_set_bytes: 0,
+                peak_working_set_bytes: None,
             },
             None,
             None,
@@ -351,7 +351,7 @@ fn record_streamed_clause(record: &ParkedRecord<'_>, stats: &StreamedStats) {
         ClauseOutputFacts {
             rows: Some(stats.rows.get()),
             memory_bytes: stats.row_bytes.get(),
-            peak_working_set_bytes: 0,
+            peak_working_set_bytes: None,
         },
         None,
         None,

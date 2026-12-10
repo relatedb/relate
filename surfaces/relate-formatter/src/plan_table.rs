@@ -674,7 +674,7 @@ impl PlanColumnFlags {
                 rels: metrics.metrics.reads.hops > 0,
                 degree: metrics.metrics.reads.neighbor_walks > 0,
                 memo: metrics.metrics.memo.is_some(),
-                peak_working_set: metrics.metrics.peak_working_set_bytes > 0,
+                peak_working_set: metrics.metrics.nonzero_peak_working_set_bytes().is_some(),
             };
             // The kinds fold into the group the first metrics-carrying
             // node opened — a kind cannot exist without the metric set

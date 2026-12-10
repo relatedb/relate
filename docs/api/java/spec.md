@@ -492,7 +492,8 @@ See `examples/Classify.java`.
 
 `Result.getPlan()` returns the statement's `relate.plan/v1` document as
 typed values — the top-level `ai.relatedb` classes `PlanDocument`
-(`schema`, `profiled`, `statement`, `root`),
+(`schema`, `profiled`, `statement`, `statementPeakWorkingSetBytes` — `Long`,
+`null` when zero or `EXPLAIN`, ADR-0871 — `root`),
 `PlanNode` (`operator`, `details`, `identifiers`, `estimatedRows`, `actual`,
 `children`, `warnings` — the operator's remedy-bearing notifications,
 ADR-0363, joined by operator id), `PlanActual` (the PROFILE metrics; `rows` is a `Long`, `null` when the engine did not count the operator's rows, ADR-0866) and
@@ -501,7 +502,8 @@ ADR-0363, joined by operator id), `PlanActual` (the PROFILE metrics; `rows` is a
 is a public-field struct the lenient plan mapper binds (unknown keys
 tolerated, LABS-836); `PlanActual` models every key of the wire `actual` object:
 `rows`, `timeMs`, `totalTimeMs`, `dbHits`, `seekMs`, `walkMs`, `loops`
-(`Long`, null at the root), `memoryBytes`, `expressionBuiltBytes`, `hops`,
+(`Long`, null at the root), `memoryBytes`, `expressionBuiltBytes`,
+`peakWorkingSetBytes` (`Long`, null when zero, ADR-0871), `hops`,
 `neighborWalks`, `nodeReads`, `batched`, `zoneSkips`, `frontier`
 (`PlanFrontier`: `edgeVisits`, `levels`, `endpoints`, `cells`, `memoHits`,
 `memoMisses`, `representativeProofs`, `searchProven`, `searchDisproven`,

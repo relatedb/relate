@@ -407,8 +407,18 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             plan_keys::PEAK_WORKING_SET_BYTES
         ),
     };
-    let statement_peak_working_set_bytes =
-        optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES);
+    let statement_peak_working_set_bytes = match (
+        has_metrics,
+        optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES),
+    ) {
+        (_, None) => None,
+        (true, Some(bytes)) => Some(bytes),
+        (has_metrics, other) => panic!(
+            "plan wire {} is a non-negative integer, only on a PROFILE \
+             node (ADR-0871), got metrics={has_metrics} value={other:?}",
+            plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES
+        ),
+    };
     let expand_into = decode_metric_group(
         args,
         has_metrics,

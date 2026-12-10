@@ -191,7 +191,7 @@ impl TokenLedger {
 
     /// Exact unrounded high-water mark of `current_bytes` across the statement
     /// (ADR-0871).
-    pub fn peak_working_set_bytes(&self) -> u64 {
+    fn peak_working_set_bytes(&self) -> u64 {
         self.lock_state().peak_bytes
     }
 
@@ -478,32 +478,43 @@ pub fn workspace_accounting() -> bool {
 }
 
 /// Owning handle for one clause-scoped working-set peak window on the active
-/// ledger (ADR-0871). Call [`Self::finish`] to close the window and read its
-/// high-water mark above entry baseline in logical bytes; dropping without
-/// calling `finish` (for example on error or unwind) closes the window cleanly.
-/// No-op when no ledger is installed.
+/// ledger (ADR-0871). Thread-affine (`!Send`, `!Sync`): must be closed on the
+/// thread whose active ledger opened it. Call [`Self::finish`] to close the
+/// window and read its high-water mark above entry baseline in logical bytes;
+/// dropping without calling `finish` (for example on error or unwind) closes
+/// the window cleanly. No-op when no ledger is installed.
+#[must_use = "hold the handle or call finish; dropping it discards the window's peak"]
 pub struct WorkingSetScope {
     id: Option<u64>,
+    _thread_affine: std::marker::PhantomData<*const ()>,
 }
 
 impl WorkingSetScope {
-    fn close_id(id: u64) -> u64 {
+    /// Close `id` on the active ledger. Returns `None` when no ledger is
+    /// installed, `Some(Some(delta))` when the frame was found and popped, and
+    /// `Some(None)` when a ledger is installed but the frame is missing.
+    fn close_id(id: u64) -> Option<Option<u64>> {
         with_ledger(|ledger| {
             let mut state = ledger.lock_state();
-            let pos = state.clause_scopes.iter().rposition(|s| s.id == id);
-            debug_assert!(
-                pos.is_some(),
-                "unbalanced WorkingSetScope close for id {id}"
-            );
-            pos.map_or(0, |idx| state.clause_scopes.remove(idx).peak_delta)
+            state
+                .clause_scopes
+                .iter()
+                .rposition(|s| s.id == id)
+                .map(|idx| state.clause_scopes.remove(idx).peak_delta)
         })
-        .unwrap_or(0)
     }
 
     /// Close this window and return its peak working-set delta above entry
     /// baseline in logical bytes.
     pub fn finish(mut self) -> u64 {
-        self.id.take().map_or(0, Self::close_id)
+        let Some(id) = self.id.take() else {
+            return 0;
+        };
+        match Self::close_id(id) {
+            None => 0,
+            Some(Some(delta)) => delta,
+            Some(None) => panic!("unbalanced WorkingSetScope::finish for id {id}"),
+        }
     }
 }
 
@@ -531,7 +542,10 @@ pub fn enter_working_set_scope() -> WorkingSetScope {
         });
         id
     });
-    WorkingSetScope { id }
+    WorkingSetScope {
+        id,
+        _thread_affine: std::marker::PhantomData,
+    }
 }
 
 /// Read the active ledger's exact unrounded statement-wide peak working-set

@@ -262,9 +262,11 @@ alive:
   missing one is an ABI contract violation, never a zero value in its
   place.
 - `Result.Plan` — the statement's structured plan (LABS-418, ADR-0381) as typed
-  values: `*PlanDocument` (`Schema`, `Profiled`, `Statement`, `Root`), `PlanNode`
+  values: `*PlanDocument` (`Schema`, `Profiled`, `Statement`,
+  `StatementPeakWorkingSetBytes` — `*int64`, `nil` when zero or `EXPLAIN`,
+  ADR-0871 — `Root`), `PlanNode`
   (`Operator`, `Details`, `Identifiers`, `EstimatedRows`, `EstimateProvenance`, `Actual`, `Children`,
-  `Warnings`), `PlanActual` (the PROFILE metrics; `Rows` is a `*int64`, `nil` when the engine did not count the operator's rows, ADR-0866) and `PlanStart`; `nil` on a plain
+  `Warnings`), `PlanActual` (the PROFILE metrics; `Rows` is a `*int64`, `nil` when the engine did not count the operator's rows, ADR-0866; `PeakWorkingSetBytes` is a `*int64`, `nil` when zero, ADR-0871) and `PlanStart`; `nil` on a plain
   run. Each node's `Warnings` carry the operator's remedy-bearing notifications
   (ADR-0363), joined by operator id.
 - `Result.Notifications` — the statement's query notifications (ADR-0363) in

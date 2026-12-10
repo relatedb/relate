@@ -223,6 +223,15 @@ impl PlanTree {
         self
     }
 
+    /// Stamp the statement-wide peak working set (ADR-0871) on the root node
+    /// when nonzero (`0` remains `None` so it is omitted on the wire).
+    pub(crate) fn with_statement_peak(mut self, peak_bytes: u64) -> Self {
+        if peak_bytes > 0 {
+            self.root.statement_peak_working_set_bytes = Some(peak_bytes);
+        }
+        self
+    }
+
     /// The operator-scoped notifications staged on `operator_id` — empty
     /// when the node derived none.
     pub(crate) fn staged(&self, operator_id: usize) -> &[Notification] {

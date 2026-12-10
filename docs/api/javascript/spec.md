@@ -43,7 +43,10 @@ const result = conn.query("RETURN 1 AS n");
 // result.namespace: "neo4j" | "system"
 // result.bookmark: string | null      "relate:<n>" after an auto-commit
 //                                     write, null when it committed nothing
-// result.plan: PlanDocument | null   the relate.plan/v1 document
+// result.plan: PlanDocument | null   the relate.plan/v1 document (optional
+//                                     statement_peak_working_set_bytes on root
+//                                     and peak_working_set_bytes on actual,
+//                                     present on PROFILE when nonzero, ADR-0871)
 // result.notifications: Notification[]  [] on a plain run; the plan-time
 //                                     list on EXPLAIN (ADR-0363)
 // result.consume().elapsedMs: number (engine-reported milliseconds, ADR-0221)

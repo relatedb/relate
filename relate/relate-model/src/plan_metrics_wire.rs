@@ -195,6 +195,15 @@ pub struct PlanMetricsWire {
     pub vector_scan: PlanVectorScanWire,
 }
 
+impl PlanMetricsWire {
+    /// Per-operator peak working-set bytes when nonzero (ADR-0871): the one
+    /// presence rule shared by the `relate.plan/v1` document and the CLI plan
+    /// table so neither re-derives `> 0`.
+    pub fn nonzero_peak_working_set_bytes(&self) -> Option<i64> {
+        (self.peak_working_set_bytes > 0).then_some(self.peak_working_set_bytes)
+    }
+}
+
 /// The composable HashJoin and SemiMasker SIP counters a PROFILE node reports:
 /// the build rows, probe rows examined, and semi-mask rejected candidates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

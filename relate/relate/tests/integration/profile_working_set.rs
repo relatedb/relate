@@ -7,23 +7,31 @@
 use crate::common;
 
 use common::fixtures::{connection, workspace_capped};
-use common::plan::plan;
+use common::plan::{find_nodes_where, plan};
 use relate::{query_result_to_wire, PlanNode, Value};
-use relate_model::wire::plan_keys;
+use relate_model::wire::{metric_i64, plan_keys};
 
-fn collect_operator_peaks(node: &PlanNode, out: &mut Vec<(String, u64)>) {
-    if let Some(m) = &node.metrics {
-        out.push((node.operator.clone(), m.peak_working_set_bytes));
-    }
-    for child in &node.children {
-        collect_operator_peaks(child, out);
-    }
+fn operator_peaks(root: &PlanNode) -> Vec<(String, u64)> {
+    find_nodes_where(root, |n| n.metrics.is_some())
+        .into_iter()
+        .map(|n| {
+            (
+                n.operator.clone(),
+                n.metrics
+                    .as_ref()
+                    .expect("predicate filtered to Some(metrics)")
+                    .peak_working_set_bytes,
+            )
+        })
+        .collect()
 }
 
 fn max_operator_peak(node: &PlanNode) -> u64 {
-    let mut peaks = Vec::new();
-    collect_operator_peaks(node, &mut peaks);
-    peaks.into_iter().map(|(_, p)| p).max().unwrap_or(0)
+    operator_peaks(node)
+        .into_iter()
+        .map(|(_, p)| p)
+        .max()
+        .unwrap_or(0)
 }
 
 #[test]
@@ -92,9 +100,10 @@ fn profile_without_admission_pool_reports_operator_and_statement_peaks() {
     let Value::Map(args) = map.get("args").expect("args") else {
         panic!("args is a map");
     };
+    let expected_i64 = metric_i64(u128::from(stmt_peak));
     assert_eq!(
         args.get(plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES),
-        Some(&Value::Int(stmt_peak as i64)),
+        Some(&Value::Int(expected_i64)),
         "root args carry exact StatementPeakWorkingSetBytes"
     );
 
@@ -102,7 +111,7 @@ fn profile_without_admission_pool_reports_operator_and_statement_peaks() {
     assert_eq!(
         doc.get("statement_peak_working_set_bytes")
             .and_then(|v| v.as_i64()),
-        Some(stmt_peak as i64),
+        Some(expected_i64),
         "agent_plan carries statement_peak_working_set_bytes"
     );
 }
@@ -135,7 +144,7 @@ fn profile_with_admission_pool_reports_working_set_alongside_receipt() {
     );
     assert_eq!(
         args.get(plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES),
-        Some(&Value::Int(stmt_peak as i64))
+        Some(&Value::Int(metric_i64(u128::from(stmt_peak))))
     );
 }
 
@@ -153,10 +162,10 @@ fn breaker_working_set_scales_while_streamed_window_stays_bounded() {
         .expect("large streamed PROFILE");
     let small_stream_peak = plan(&small_stream)
         .statement_peak_working_set_bytes
-        .unwrap_or(0);
+        .expect("streamed PROFILE reports statement_peak_working_set_bytes");
     let large_stream_peak = plan(&large_stream)
         .statement_peak_working_set_bytes
-        .unwrap_or(0);
+        .expect("streamed PROFILE reports statement_peak_working_set_bytes");
     assert!(
         large_stream_peak <= small_stream_peak.saturating_add(4096),
         "streamed top-k peak should stay bounded: N=2000 -> {small_stream_peak} B, N=20000 -> {large_stream_peak} B"
@@ -171,10 +180,10 @@ fn breaker_working_set_scales_while_streamed_window_stays_bounded() {
         .expect("large sort PROFILE");
     let small_sort_peak = plan(&small_sort)
         .statement_peak_working_set_bytes
-        .unwrap_or(0);
+        .expect("sort PROFILE reports statement_peak_working_set_bytes");
     let large_sort_peak = plan(&large_sort)
         .statement_peak_working_set_bytes
-        .unwrap_or(0);
+        .expect("sort PROFILE reports statement_peak_working_set_bytes");
     assert!(
         large_sort_peak > small_sort_peak.saturating_mul(5),
         "unlimited sort peak should scale with input count: N=200 -> {small_sort_peak} B, N=4000 -> {large_sort_peak} B"
@@ -191,8 +200,7 @@ fn downstream_operator_reports_delta_above_upstream_baseline() {
         .query("PROFILE UNWIND range(1, 2000) AS i WITH i AS v ORDER BY v DESC RETURN v LIMIT 5")
         .expect("PROFILE succeeds");
     let root = plan(&result);
-    let mut peaks = Vec::new();
-    collect_operator_peaks(root, &mut peaks);
+    let peaks = operator_peaks(root);
 
     let max_peak = peaks.iter().map(|(_, p)| *p).max().unwrap_or(0);
     assert!(
