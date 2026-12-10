@@ -14,6 +14,12 @@ import java.util.Map;
  * both — {@link Database} and {@link Connection} are
  * {@link AutoCloseable}, so try-with-resources works; without
  * {@code close()} a file store cannot be reopened in the same JVM.
+ *
+ * <p>Every String a caller types into this client crosses through one
+ * strict UTF-8 policy: a lone surrogate, an interior NUL or a null
+ * refuses with {@link IllegalArgumentException} before any native call
+ * — a parameter string value still binds its interior NULs whole, and
+ * a null clone destination keeps the engine's own documented refusal.
  */
 public class Database implements AutoCloseable {
 
@@ -26,8 +32,7 @@ public class Database implements AutoCloseable {
     public static Database open(String uri) {
         PointerByReference out = new PointerByReference();
         PointerByReference err = new PointerByReference();
-        NativeLib.check(NativeLib.lib().relate_database_open(uri, out, err),
-                "relate_database_open", err);
+        NativeLib.check(NativeLib.open(uri, out, err), "relate_database_open", err);
         return new Database(out.getValue());
     }
 
@@ -35,8 +40,7 @@ public class Database implements AutoCloseable {
     public static Database openReadOnly(String uri) {
         PointerByReference out = new PointerByReference();
         PointerByReference err = new PointerByReference();
-        NativeLib.check(NativeLib.lib().relate_database_open_read_only(uri, out, err),
-                "relate_database_open_read_only", err);
+        NativeLib.check(NativeLib.openReadOnly(uri, out, err), "relate_database_open_read_only", err);
         return new Database(out.getValue());
     }
 
@@ -77,8 +81,11 @@ public class Database implements AutoCloseable {
      */
     public static void cloneFromBytes(byte[] bundle, String dest) {
         long len = bundleLength(bundle);
+        // A null dest is the documented engine-owned refusal of the
+        // clone contract — everything else crosses strictly.
+        String checked = dest == null ? null : NativeLib.crossing(dest, "clone destination");
         PointerByReference err = new PointerByReference();
-        NativeLib.check(NativeLib.lib().relate_database_clone_from_bytes(bundle, len, dest, err),
+        NativeLib.check(NativeLib.lib().relate_database_clone_from_bytes(bundle, len, checked, err),
                 "relate_database_clone_from_bytes", err);
     }
 
@@ -88,9 +95,9 @@ public class Database implements AutoCloseable {
     }
 
     public Connection connect() {
-        // Canonical entry point (ADR-0220): a null name selects the default
-        // "neo4j" namespace; JNA marshals a null String as NULL.
-        return connect(null);
+        // Canonical entry point (ADR-0220): the documented default
+        // namespace, spelled here — the crossing layer refuses null.
+        return connect("neo4j");
     }
 
     /**
@@ -106,7 +113,7 @@ public class Database implements AutoCloseable {
         ensureOpen();
         PointerByReference out = new PointerByReference();
         PointerByReference err = new PointerByReference();
-        NativeLib.check(NativeLib.lib().relate_connect_namespace(handle, namespace, out, err),
+        NativeLib.check(NativeLib.connectNamespace(handle, namespace, out, err),
                 "relate_connect_namespace", err);
         return new Connection(out.getValue());
     }
@@ -173,10 +180,12 @@ public class Database implements AutoCloseable {
          * months/days), {@link Point}, {@link VectorValue}. A
          * Java type outside that set throws
          * {@link IllegalArgumentException} naming it — never a silent
-         * coercion.
+         * coercion. A {@code String} carrying a lone surrogate — a value,
+         * a name, a nested map key, or the query text — refuses the same
+         * way, before anything crosses.
          */
         public synchronized Result query(String cypher, Map<String, ?> params) {
-            return call(NativeLib.lib()::relate_query_params, "relate_query_params", cypher, params);
+            return call(NativeLib::queryParams, "relate_query_params", cypher, params);
         }
 
         /** Classify a statement with no parameters; see {@link #classify(String, Map)}. */
@@ -197,7 +206,7 @@ public class Database implements AutoCloseable {
          * caller's own statement, caret at the caller's own column.
          */
         public synchronized Result classify(String cypher, Map<String, ?> params) {
-            return call(NativeLib.lib()::relate_classify_params, "relate_classify_params", cypher, params);
+            return call(NativeLib::classifyParams, "relate_classify_params", cypher, params);
         }
 
         /**
@@ -236,7 +245,7 @@ public class Database implements AutoCloseable {
         public synchronized void setNamespace(String namespace) {
             ensureOpen();
             PointerByReference err = new PointerByReference();
-            NativeLib.check(NativeLib.lib().relate_conn_set_namespace(handle, namespace, err),
+            NativeLib.check(NativeLib.setNamespace(handle, namespace, err),
                     "relate_conn_set_namespace", err);
         }
 

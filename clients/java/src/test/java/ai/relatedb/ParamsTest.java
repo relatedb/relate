@@ -20,75 +20,66 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ParamsTest {
 
-    /** One-entry parameter map that tolerates a null value (Map.of does not). */
-    private static Map<String, Object> params(Object value) {
-        Map<String, Object> map = new java.util.HashMap<>();
-        map.put("v", value);
-        return map;
-    }
-
-    private static Object scalar(String cypher, Object value) {
-        Database db = Database.open(":memory:");
-        Database.Result r = db.connect().query(cypher, params(value));
-        assertEquals(1, r.rows().size(), cypher);
-        return r.rows().get(0).get(0);
-    }
-
     @Test
     void scalarsBind() {
-        assertNull(scalar("RETURN $v", null));
-        assertEquals(Boolean.TRUE, scalar("RETURN $v", true));
-        assertEquals(9007199254740993L, scalar("RETURN $v", 9007199254740993L),
+        assertNull(ParamFixtures.scalar("RETURN $v", null));
+        assertEquals(Boolean.TRUE, ParamFixtures.scalar("RETURN $v", true));
+        assertEquals(9007199254740993L, ParamFixtures.scalar("RETURN $v", 9007199254740993L),
                 "the full int64 range binds losslessly");
         // every integral Java type binds as INT and hydrates back as Long
-        assertEquals(1L, scalar("RETURN $v", 1));
-        assertEquals(1.5, scalar("RETURN $v", 1.5));
-        assertEquals("Ada", scalar("RETURN $v", "Ada"));
+        assertEquals(1L, ParamFixtures.scalar("RETURN $v", 1));
+        assertEquals(1.5, ParamFixtures.scalar("RETURN $v", 1.5));
+        assertEquals("Ada", ParamFixtures.scalar("RETURN $v", "Ada"));
     }
 
     @Test
     void stringWithInteriorNulBindsWhole() {
-        String bound = (String) scalar("RETURN $v", "a\u0000b");
+        String bound = (String) ParamFixtures.scalar("RETURN $v", "a\u0000b");
         assertEquals("a\u0000b", bound, "the byte-array bind carries the interior NUL");
         assertEquals(3, bound.length());
     }
 
     @Test
     void temporalsBindAsTheirNaturalTypes() {
-        assertEquals(LocalDate.of(1815, 12, 10), scalar("RETURN $v", LocalDate.of(1815, 12, 10)));
-        assertEquals(LocalTime.of(9, 30, 0), scalar("RETURN $v", LocalTime.of(9, 30, 0)));
+        assertEquals(LocalDate.of(1815, 12, 10),
+                ParamFixtures.scalar("RETURN $v", LocalDate.of(1815, 12, 10)));
+        assertEquals(LocalTime.of(9, 30, 0),
+                ParamFixtures.scalar("RETURN $v", LocalTime.of(9, 30, 0)));
         assertEquals(OffsetTime.of(9, 30, 0, 0, ZoneOffset.ofHours(1)),
-                scalar("RETURN $v", OffsetTime.of(9, 30, 0, 0, ZoneOffset.ofHours(1))));
+                ParamFixtures.scalar("RETURN $v", OffsetTime.of(9, 30, 0, 0, ZoneOffset.ofHours(1))));
         assertEquals(LocalDateTime.of(2026, 1, 2, 3, 4, 5),
-                scalar("RETURN $v", LocalDateTime.of(2026, 1, 2, 3, 4, 5)));
+                ParamFixtures.scalar("RETURN $v", LocalDateTime.of(2026, 1, 2, 3, 4, 5)));
         assertEquals(OffsetDateTime.of(2026, 11, 4, 9, 30, 0, 0, ZoneOffset.ofHours(1)),
-                scalar("RETURN $v", OffsetDateTime.of(2026, 11, 4, 9, 30, 0, 0, ZoneOffset.ofHours(1))));
+                ParamFixtures.scalar("RETURN $v",
+                        OffsetDateTime.of(2026, 11, 4, 9, 30, 0, 0, ZoneOffset.ofHours(1))));
     }
 
     @Test
     void zonedDateTimeKeepsItsZone() {
         ZonedDateTime in = ZonedDateTime.of(2026, 11, 4, 9, 30, 0, 0, ZoneId.of("Europe/Berlin"));
-        assertEquals(in, scalar("RETURN $v", in), "a zoned datetime round-trips with its zone id");
+        assertEquals(in, ParamFixtures.scalar("RETURN $v", in),
+                "a zoned datetime round-trips with its zone id");
     }
 
     @Test
     void durationsBind() {
         DurationValue in = new DurationValue(14, 0, 36 * 3600, 0);
-        assertEquals(in, scalar("RETURN $v", in));
+        assertEquals(in, ParamFixtures.scalar("RETURN $v", in));
         // java.time.Duration binds as a zero-months, zero-days duration
-        assertEquals(new DurationValue(0, 0, 90, 0), scalar("RETURN $v", java.time.Duration.ofSeconds(90)));
+        assertEquals(new DurationValue(0, 0, 90, 0),
+                ParamFixtures.scalar("RETURN $v", java.time.Duration.ofSeconds(90)));
     }
 
     @Test
     void pointsAndVectorsBind() {
         assertEquals(new Point(4979, 12.5, 55.6, 30.5),
-                scalar("RETURN $v", new Point(4979, 12.5, 55.6, 30.5)));
+                ParamFixtures.scalar("RETURN $v", new Point(4979, 12.5, 55.6, 30.5)));
         assertEquals(new Point(7203, 1.0, 2.0, null),
-                scalar("RETURN $v", new Point(7203, 1.0, 2.0, null)));
+                ParamFixtures.scalar("RETURN $v", new Point(7203, 1.0, 2.0, null)));
         assertEquals(new VectorValue("FLOAT32", List.of(0.25, -1.0)),
-                scalar("RETURN $v", new VectorValue("FLOAT32", List.of(0.25, -1.0))));
+                ParamFixtures.scalar("RETURN $v", new VectorValue("FLOAT32", List.of(0.25, -1.0))));
         assertEquals(new VectorValue("INTEGER8", List.of(1L, 2L, 3L)),
-                scalar("RETURN $v", new VectorValue("INTEGER8", List.of(1L, 2L, 3L))));
+                ParamFixtures.scalar("RETURN $v", new VectorValue("INTEGER8", List.of(1L, 2L, 3L))));
     }
 
     @Test
@@ -145,17 +136,22 @@ public class ParamsTest {
 
     @Test
     void nullKeyAndNullCoordinateAreTypedRefusalsNotNpe() {
-        Map<Object, Object> nullKey = new java.util.HashMap<>();
-        nullKey.put(null, 1);
         IllegalArgumentException key = assertThrows(IllegalArgumentException.class,
-                () -> scalar("RETURN $v", nullKey));
+                () -> ParamFixtures.scalar("RETURN $v", ParamFixtures.named(null, 1)));
         assertTrue(key.getMessage().contains("is null"), key::getMessage);
+
+        // The root map refuses a null key the same way a nested map does
+        // — client-side, before anything crosses.
+        IllegalArgumentException rootKey = assertThrows(IllegalArgumentException.class,
+                () -> Database.open(":memory:").connect().query("RETURN 1 AS n",
+                        ParamFixtures.named(null, 1)));
+        assertTrue(rootKey.getMessage().contains("is null"), rootKey::getMessage);
 
         List<Object> coordinates = new java.util.ArrayList<>();
         coordinates.add(1L);
         coordinates.add(null);
         IllegalArgumentException coordinate = assertThrows(IllegalArgumentException.class,
-                () -> scalar("RETURN $v", new VectorValue("INTEGER8", coordinates)));
+                () -> ParamFixtures.scalar("RETURN $v", new VectorValue("INTEGER8", coordinates)));
         assertTrue(coordinate.getMessage().contains("is null"), coordinate::getMessage);
     }
 }

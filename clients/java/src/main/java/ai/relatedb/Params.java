@@ -3,7 +3,6 @@ package ai.relatedb;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.PointerByReference;
 
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -13,6 +12,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The typed params builder (ADR-0502 §4) as a Java-map bridge: one
@@ -41,7 +41,8 @@ final class Params {
         PointerByReference err = new PointerByReference();
         try {
             for (Map.Entry<String, ?> entry : params.entrySet()) {
-                put(root, entry.getKey(), entry.getValue(), err);
+                String name = paramKey("parameter", entry.getKey());
+                put(root, name, entry.getValue(), err);
             }
         } catch (RuntimeException e) {
             NativeLib.lib().relate_params_free(root);
@@ -50,7 +51,7 @@ final class Params {
         return root;
     }
 
-    /** Bind one named entry of a map container (the root or a nested map). */
+    /** Bind one entry of a map container (the root or a nested map). */
     private static void put(Pointer builder, String name, Object value, PointerByReference err) {
         if (value == null) {
             NativeLib.check(NativeLib.lib().relate_params_put_null(builder, name, err),
@@ -66,7 +67,7 @@ final class Params {
             NativeLib.check(NativeLib.lib().relate_params_put_float(builder, name,
                     ((Number) value).doubleValue(), err), "relate_params_put_float", err);
         } else if (value instanceof String s) {
-            byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = Utf8.utf8Bytes(s, valueSubject(name));
             NativeLib.check(NativeLib.lib().relate_params_put_string(builder, name, bytes,
                     bytes.length, err), "relate_params_put_string", err);
         } else if (value instanceof LocalDate d) {
@@ -117,8 +118,8 @@ final class Params {
         } else if (value instanceof Map<?, ?> map) {
             putMap(builder, name, map, err);
         } else {
-            throw new IllegalArgumentException("cannot bind parameter \"" + name
-                    + "\": unsupported Java type " + value.getClass().getName());
+            throw new IllegalArgumentException("cannot bind " + entryLabel(name)
+                    + ": unsupported Java type " + value.getClass().getName());
         }
     }
 
@@ -180,6 +181,59 @@ final class Params {
                 + ", expected " + dtype.boxType().getSimpleName());
     }
 
+    /**
+     * The one key rule the root parameter map and every nested map
+     * share: a non-null String, encodable as UTF-8. {@code where} names
+     * the container — "parameter" at the root, "nested map parameter
+     * \"m\"" below it — so both levels refuse the same shape
+     * identically, client-side, before anything crosses. The offending
+     * key echoes through the one bounded, sanitized display form.
+     */
+    private static String paramKey(String where, Object key) {
+        if (!(key instanceof String name)) {
+            throw new IllegalArgumentException("cannot bind " + where + ": key "
+                    + echoedKey(key) + " is " + describe(key) + ", expected String");
+        }
+        Utf8.validateCString(name, "cannot bind " + where + ": key " + Json.quoted(name));
+        return name;
+    }
+
+    /**
+     * The one display form of an offending key: the bounded, sanitized
+     * quoted echo for any value, {@link Json#quoted}'s own unquoted
+     * {@code null} for a null (a NULL key, distinct from the literal
+     * string "null").
+     */
+    private static String echoedKey(Object key) {
+        return Json.quoted(Objects.toString(key, null));
+    }
+
+    /**
+     * The one entry-name vocabulary both refusal labels draw from: the
+     * named form's noun phrase with the bounded, quoted name when
+     * there is one, the other noun phrase when the name is null (the
+     * ABI's own list-element spelling).
+     */
+    private static String nameLabel(String name, String named, String unnamed) {
+        return name == null ? unnamed : named + " " + Json.quoted(name);
+    }
+
+    /** The entry a refusal names: a parameter, or a list's element. */
+    private static String entryLabel(String name) {
+        return nameLabel(name, "parameter", "list element");
+    }
+
+    /** The container a nested-map key refusal names: a named nested
+     *  map parameter, or a list's map element. */
+    private static String containerLabel(String name) {
+        return nameLabel(name, "nested map parameter", "list element map");
+    }
+
+    /** The refusal subject for a string value, derived from the entry's name. */
+    private static String valueSubject(String name) {
+        return "cannot bind " + entryLabel(name) + ": the string value";
+    }
+
     /** A refused value's type for a refusal message; null-safe, so the
      *  refusal itself never becomes a NullPointerException. */
     private static String describe(Object value) {
@@ -204,11 +258,7 @@ final class Params {
         NativeLib.check(NativeLib.lib().relate_params_put_map(builder, name, child, err),
                 "relate_params_put_map", err);
         for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (!(entry.getKey() instanceof String key)) {
-                throw new IllegalArgumentException("cannot bind nested map parameter \""
-                        + name + "\": key " + entry.getKey() + " is "
-                        + describe(entry.getKey()) + ", expected String");
-            }
+            String key = paramKey(containerLabel(name), entry.getKey());
             put(child.getValue(), key, entry.getValue(), err);
         }
     }

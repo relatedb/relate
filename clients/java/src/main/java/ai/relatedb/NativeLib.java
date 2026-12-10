@@ -1,6 +1,7 @@
 package ai.relatedb;
 
 import com.sun.jna.Library;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.ByteByReference;
 import com.sun.jna.ptr.DoubleByReference;
@@ -9,8 +10,10 @@ import com.sun.jna.ptr.LongByReference;
 import com.sun.jna.ptr.PointerByReference;
 
 /**
- * The one JNA binding of the typed C ABI v2 (ADR-0502) and the one error
- * channel helper every call site shares. Every handle (database,
+ * The one JNA binding of the typed C ABI v2 (ADR-0502), the one error
+ * channel helper every call site shares, and the one String-crossing
+ * layer every caller-typed argument guards through ({@link Utf8}).
+ * Every handle (database,
  * connection, result, value, params builder) is an opaque {@link Pointer};
  * {@code char **} out-params are {@link PointerByReference}, read and freed
  * by {@link #takeError(String, PointerByReference)} on failure.
@@ -148,9 +151,15 @@ final class NativeLib {
     static synchronized CLib lib() {
         if (lib == null) {
             String path = NativeLoader.libraryPath();
+            // One crossing charset: JNA marshals String arguments with
+            // the jna.encoding default, which a host can steer away
+            // from UTF-8 — pin this library's marshaling so the strict
+            // validation and the marshaling are the same encoder (the
+            // ABI itself is UTF-8, ADR-0502).
             CLib loaded;
             try {
-                loaded = com.sun.jna.Native.load(path, CLib.class);
+                loaded = Native.load(path, CLib.class, java.util.Map.of(
+                        Library.OPTION_STRING_ENCODING, "UTF-8"));
             } catch (UnsatisfiedLinkError e) {
                 // A v1 library resolves no v2 symbol (it carries no
                 // relate_abi_version at all); JNA reports the first
@@ -173,6 +182,61 @@ final class NativeLib {
         if (status != 0) {
             throw takeError(what, errorJson);
         }
+    }
+
+    /**
+     * The String crossings of the statement and lifecycle entries: each
+     * names its argument once and guards it through the one crossing
+     * policy below — the same one-home shape the error channel has.
+     * Params putter names arrive pre-validated from {@code Params}' one
+     * key check, and zone ids / vector dtypes are the validated
+     * vocabularies of {@code java.time} and {@code VectorDtype}. The
+     * clone destination guards at {@code Database.cloneFromBytes}, the
+     * API that documents its null spelling.
+     */
+    static int open(String uri, PointerByReference out, PointerByReference err) {
+        return lib().relate_database_open(crossing(uri, "store uri"), out, err);
+    }
+
+    static int openReadOnly(String uri, PointerByReference out, PointerByReference err) {
+        return lib().relate_database_open_read_only(crossing(uri, "store uri"), out, err);
+    }
+
+    static int connectNamespace(Pointer db, String namespace, PointerByReference out,
+                                PointerByReference err) {
+        return lib().relate_connect_namespace(db, crossing(namespace, "namespace name"),
+                out, err);
+    }
+
+    static int setNamespace(Pointer conn, String namespace, PointerByReference err) {
+        return lib().relate_conn_set_namespace(conn, crossing(namespace, "namespace name"), err);
+    }
+
+    static int queryParams(Pointer conn, String cypher, Pointer params, PointerByReference out,
+                           PointerByReference err) {
+        return lib().relate_query_params(conn, crossing(cypher, "query text"), params, out, err);
+    }
+
+    static int classifyParams(Pointer conn, String cypher, Pointer params,
+                              PointerByReference out, PointerByReference err) {
+        return lib().relate_classify_params(conn, crossing(cypher, "query text"), params, out,
+                err);
+    }
+
+    /**
+     * The one caller-String crossing policy: the text must be non-null,
+     * carry no interior NUL (the ABI would read only the bytes before
+     * one — a silent truncation) and encode as UTF-8. Every caller
+     * String crosses through here except the clone destination:
+     * {@code Database.cloneFromBytes} owns that one, spelling its
+     * documented engine-owned null refusal at its own call site.
+     */
+    static String crossing(String value, String subject) {
+        if (value == null) {
+            throw new IllegalArgumentException(subject + " must not be null");
+        }
+        Utf8.validateCString(value, subject);
+        return value;
     }
 
     /**

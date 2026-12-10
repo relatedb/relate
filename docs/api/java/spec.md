@@ -146,7 +146,23 @@ crosses as the offset form), `DurationValue` and
 type outside the set throws `IllegalArgumentException` naming the type —
 never a silent coercion. A putter refusal (an out-of-range component, an
 unknown zone, a coordinate the dtype cannot hold) crosses the ABI's error
-channel as a typed `RelateException` with stage `internal`. See
+channel as a typed `RelateException` with stage `internal`. A `String`
+containing a lone surrogate — a lone low or high half, or a reversed
+pair — throws `IllegalArgumentException` (cause
+`CharacterCodingException`) before anything crosses, whether it is a
+parameter value, a list element, a parameter name, a nested map key, or
+the query text itself; the strict UTF-8 encoding refuses what the
+platform's replacement encoder would silently rewrite to `?`. The same
+refusal guards every other String a caller types in — the store uri,
+the clone destination, the namespace name — and JNA's marshaling
+charset is pinned to UTF-8 at load, so a string that passes crosses
+losslessly. An interior `\u0000` in any of those NUL-terminated
+strings (everything except parameter *values*, which keep binding
+interior NULs whole through the byte-array putter) refuses the same
+way: the ABI would read only the bytes before it. A null in any
+caller-typed crossing — parameter name, query text, store uri,
+namespace name — refuses the same way, client-side; a null clone
+destination keeps the engine's own documented refusal. See
 `examples/Parameters.java`.
 
 ## Errors (ADR-0502 §2)
