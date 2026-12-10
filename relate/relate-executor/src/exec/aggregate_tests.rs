@@ -2,8 +2,9 @@
 //! implementation file).
 
 use super::aggregate::desugar_star_keys_over;
+use super::kernels::with_kernels_disabled;
 use super::test_support::{
-    agg_eval_rows, agg_fn, duration, group_with_vals, group_with_xs, percentile_fn,
+    agg_eval_rows, agg_fn, duration, exec_cypher, group_with_vals, group_with_xs, percentile_fn,
 };
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
@@ -587,5 +588,65 @@ fn the_having_predicate_converts_lists_and_rejects_non_booleans() {
             .rows
             .len();
         assert_eq!(rows, expected, "{cypher}");
+    }
+}
+
+/// A keyless aggregation has one group, seeded before any row arrives, and
+/// every row lands in it without a key lookup. The general (eager) group
+/// table is forced — kernels down — over 5,000 rows: every aggregate folds
+/// all of them, in the one output row.
+#[test]
+fn a_keyless_aggregation_lands_every_row_in_its_one_group() {
+    let builder = crate::exec::test_support::Builder::new();
+    for i in 0..5_000_i64 {
+        builder.prop_node(&format!("p{i}"), &["P"], &[("v", Value::Int(i))]);
+    }
+    let g = builder.done();
+    let r = with_kernels_disabled(|| {
+        exec_cypher(
+            &g,
+            "MATCH (n:P) RETURN size(collect(n.v)) AS c, max(n.v) AS m, sum(n.v) AS s, count(*) AS k",
+        )
+    });
+    assert_eq!(
+        r.rows.len(),
+        1,
+        "a keyless aggregation emits exactly one row"
+    );
+    assert_eq!(r.rows[0][0], Value::Int(5_000));
+    assert_eq!(r.rows[0][1], Value::Int(4_999));
+    assert_eq!(r.rows[0][2], Value::Int(5_000 * 4_999 / 2));
+    assert_eq!(r.rows[0][3], Value::Int(5_000));
+}
+
+/// The keyless group over an empty input is the phantom group (ADR-0453):
+/// one row of zero-state aggregates, and the first row to land after it is
+/// the seed. Both ends of the keyless fast landing: an empty input emits
+/// the seeded group untouched, an importing subquery with no match emits
+/// one zero row per imported row.
+#[test]
+fn a_keyless_aggregation_over_no_rows_emits_its_phantom_group() {
+    let builder = crate::exec::test_support::Builder::new();
+    builder.node("a", &["A"]);
+    let g = builder.done();
+    let empty = with_kernels_disabled(|| {
+        exec_cypher(
+            &g,
+            "MATCH (n:Nope) RETURN size(collect(n)) AS c, max(n.v) AS m",
+        )
+    });
+    assert_eq!(empty.rows.len(), 1);
+    assert_eq!(empty.rows[0][0], Value::Int(0));
+    assert_eq!(empty.rows[0][1], Value::Null);
+    let imported = with_kernels_disabled(|| {
+        exec_cypher(
+            &g,
+            "UNWIND [1, 2, 3] AS x CALL { WITH x MATCH (n:Nope) RETURN size(collect(n)) AS c } RETURN x, c",
+        )
+    });
+    assert_eq!(imported.rows.len(), 3);
+    for (i, row) in imported.rows.iter().enumerate() {
+        assert_eq!(row[0], Value::Int(i as i64 + 1));
+        assert_eq!(row[1], Value::Int(0));
     }
 }

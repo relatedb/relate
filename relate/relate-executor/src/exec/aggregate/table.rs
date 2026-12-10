@@ -52,10 +52,23 @@ pub(super) struct GroupTable<'e> {
     pub(super) index: IndexMap<KeyTuple, ()>,
     pub(super) seeds: SeedStore,
     pub(super) accs: AccTable<'e>,
-    /// The keyless group seeded before any row arrives (the ADR-0453
-    /// phantom group of an empty input) has no seed until its first row
-    /// lands as one. Only that group is ever seedless.
-    phantom: bool,
+    /// How rows find their group: `new` starts the table keyed and
+    /// [`GroupTable::open_keyless`] switches an aggregation with no grouping
+    /// key to its one group, before the first landing.
+    grouping: Grouping,
+}
+
+/// The grouping mode of one aggregation, written once by `new` or
+/// [`GroupTable::open_keyless`].
+enum Grouping {
+    /// Rows are grouped by their key through the index.
+    Keyed,
+    /// No grouping key: one group, at the index `open_keyless` inserted it,
+    /// so a landing needs no key lookup. The group is opened before any row
+    /// arrives (the ADR-0453 phantom group of an empty input); its seed is
+    /// the first row's kept columns, taken when that row lands
+    /// (`seed_pending` until then).
+    Keyless { group: usize, seed_pending: bool },
 }
 
 /// How an offered row's key met the table.
@@ -73,7 +86,7 @@ impl<'e> GroupTable<'e> {
             index: IndexMap::new(),
             seeds,
             accs,
-            phantom: false,
+            grouping: Grouping::Keyed,
         }
     }
 
@@ -93,8 +106,11 @@ impl<'e> GroupTable<'e> {
     ) -> Result<()> {
         bill.add(graph, self.entry_bytes() + self.accs.landing_bytes())?;
         self.accs.open_group();
-        self.index.insert(KeyTuple::Many(Box::new([])), ());
-        self.phantom = true;
+        let (group, _) = self.index.insert_full(KeyTuple::keyless(), ());
+        self.grouping = Grouping::Keyless {
+            group,
+            seed_pending: true,
+        };
         Ok(())
     }
 
@@ -110,20 +126,34 @@ impl<'e> GroupTable<'e> {
         keys: &KeyValues,
         row: &Row,
     ) -> Result<Landing> {
+        if let Grouping::Keyless {
+            group,
+            seed_pending,
+        } = &mut self.grouping
+        {
+            // One group: hashing the empty key per row finds nothing the
+            // table does not already know. A row joining it adds nothing
+            // but the seed of the group's first row.
+            debug_assert!(
+                key.is_keyless(),
+                "a keyless table is offered only the keyless key"
+            );
+            let group = *group;
+            let as_seed = *seed_pending;
+            if as_seed {
+                bill.add(graph, self.seeds.landing_bytes(group, keys, row)?)?;
+                // Cleared where it is owned: a failed bill above leaves it
+                // pending, a landed seed never bills again.
+                *seed_pending = false;
+            }
+            return Ok(Landing::Existing { group, as_seed });
+        }
         let entry_bytes = self.entry_bytes();
         match self.index.entry(key) {
-            Entry::Occupied(entry) => {
-                let group = entry.index();
-                let as_seed = self.phantom;
-                if as_seed {
-                    bill.add(graph, self.seeds.landing_bytes(0, keys, row)?)?;
-                    // The seed this landing bills is the one the caller now
-                    // lands: the flag clears where it is owned, so a missed
-                    // clear cannot bill every later row's seed again.
-                    self.phantom = false;
-                }
-                Ok(Landing::Existing { group, as_seed })
-            }
+            Entry::Occupied(entry) => Ok(Landing::Existing {
+                group: entry.index(),
+                as_seed: false,
+            }),
             Entry::Vacant(entry) => {
                 let group = entry.index();
                 let bytes = entry_bytes
@@ -136,5 +166,75 @@ impl<'e> GroupTable<'e> {
                 Ok(Landing::New { group })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relate_core::Value;
+
+    use crate::exec::test_support::group_with_vals;
+    use crate::graph::Graph;
+    use crate::overlay::ExecGraph;
+    use crate::row::Row;
+
+    use super::*;
+
+    fn offered_row(value: i64) -> Row {
+        group_with_vals(&[Value::Int(value)]).remove(0)
+    }
+
+    /// The keyless group is seeded by its first row only: that landing is the
+    /// seed and bills it; every later row joins the same group, is not a seed
+    /// and bills nothing. A seed flag that never cleared would bill every row's
+    /// seed again and land each as one.
+    #[test]
+    fn a_keyless_table_seeds_its_group_with_the_first_row_only() {
+        let g = Graph::default();
+        let graph = ExecGraph::read(&g);
+        let mut bill = GroupBill::open(&graph).unwrap();
+        let mut table = GroupTable::new(SeedStore::Whole(Vec::new()), AccTable::new(Vec::new()));
+        table.open_keyless(&graph, &mut bill).unwrap();
+        let empty_key = KeyTuple::keyless;
+
+        let first = offered_row(1);
+        let before_first = bill.total();
+        let landing = table
+            .land(
+                &graph,
+                &mut bill,
+                empty_key(),
+                &KeyValues::Many(Vec::new()),
+                &first,
+            )
+            .unwrap();
+        assert!(matches!(
+            landing,
+            Landing::Existing {
+                group: 0,
+                as_seed: true
+            }
+        ));
+        assert!(bill.total() > before_first, "the first row bills its seed");
+
+        let second = offered_row(2);
+        let before_second = bill.total();
+        let landing = table
+            .land(
+                &graph,
+                &mut bill,
+                empty_key(),
+                &KeyValues::Many(Vec::new()),
+                &second,
+            )
+            .unwrap();
+        assert!(matches!(
+            landing,
+            Landing::Existing {
+                group: 0,
+                as_seed: false
+            }
+        ));
+        assert_eq!(bill.total(), before_second, "a later row bills nothing");
     }
 }

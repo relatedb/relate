@@ -85,6 +85,18 @@ pub(super) enum KeyTuple {
 }
 
 impl KeyTuple {
+    /// The one key of a keyless aggregation: the arity-0 tuple its group is
+    /// inserted under and every row is offered, whose empty slice allocates
+    /// nothing.
+    pub(super) fn keyless() -> Self {
+        Self::Many(Box::new([]))
+    }
+
+    /// Whether this is [`Self::keyless`].
+    pub(super) fn is_keyless(&self) -> bool {
+        matches!(self, Self::Many(parts) if parts.is_empty())
+    }
+
     /// The key of one input row, with the values it was built from:
     /// `value(i)` is the `i`th grouping value.
     pub(super) fn of(

@@ -612,3 +612,23 @@ fn an_aggregating_group_under_the_cap_completes() {
     assert_eq!(result.rows.len(), 1);
     assert_eq!(result.rows[0][0], Value::Int(48_000));
 }
+
+/// The keyless landing bills nothing per row beyond the seed: a streaming
+/// keyless aggregate over 20,000 rows passes a 4 KiB cap that 20,000 new
+/// groups (the per-row cost of a table keyed per row) would cross by orders
+/// of magnitude.
+#[test]
+fn a_keyless_landing_bills_no_group_per_row() {
+    let builder = crate::exec::test_support::Builder::new();
+    for i in 0..20_000_i64 {
+        builder.prop_node(&format!("p{i}"), &["P"], &[("v", Value::Int(i))]);
+    }
+    let mut g = builder.done();
+    g.configure_expression_memory_limit(Some(4 * 1_024));
+    let r = with_kernels_disabled(|| {
+        try_exec_cypher(&g, "MATCH (n:P) RETURN max(n.v) AS m, sum(n.v) AS s")
+    })
+    .expect("a keyless group lands its rows in one group, billing no group per row");
+    assert_eq!(r.rows.len(), 1);
+    assert_eq!(r.rows[0][0], Value::Int(19_999));
+}
