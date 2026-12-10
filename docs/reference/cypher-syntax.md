@@ -48,6 +48,16 @@ forms; the inline element predicate (`(WHERE 1 = 1)`); and `IS NOT`
 negation (`n IS Not`, ADR-0169). Non-ASCII names are always re-emitted
 backtick-quoted by the formatter.
 
+`INF`, `INFINITY` and `NAN` (any case) are float literals in every
+expression position, even when a variable of that name is in scope — the
+same as Neo4j. `UNWIND [1] AS inf RETURN inf` returns `Infinity`, and
+`MATCH (inf:X) RETURN inf.id` fails with a type error because `inf` is a
+float. Binding the name is legal and silent; backticks select the variable:
+`` UNWIND [1] AS `inf` RETURN `inf` `` returns `1`. A property or map key
+named `inf` after a dot or inside a map literal is unaffected, and
+`DELETE inf` is rejected with a message that names the backtick form
+([ADR-0280](../adr/0280-inf-nan-variable-semantics.md)).
+
 ## Reading clauses
 
 ### MATCH
