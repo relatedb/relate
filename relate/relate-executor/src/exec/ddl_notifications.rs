@@ -32,10 +32,8 @@ use relate_names::SmallName;
 use relate_parser::{OptionsForm, SchemaName};
 
 use crate::exec::catalog_schema::{constraint_create_gate, constraint_def};
-use crate::exec::ddl::{
-    default_index_name, drop_target_exists, index_conflict_gate, ExistingRule, Gate, IndexFacts,
-    SchemaTarget,
-};
+use crate::exec::ddl::{default_index_name, drop_target_exists, SchemaTarget};
+use crate::exec::schema_conflict::{index_conflict_gate, ExistingRule, Gate, IndexFacts};
 use crate::graph_type::standalone_verb;
 use crate::overlay::ExecGraph;
 use crate::redo::{IndexDetailSpec, IndexFacts as IndexRowFacts, IndexKindSpec};

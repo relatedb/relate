@@ -76,6 +76,7 @@ mod expr_safety;
 #[cfg(test)]
 mod expression_budget_charge_tests;
 pub(crate) mod implicit_keys;
+pub(crate) mod schema_conflict;
 
 pub(crate) mod far_probe;
 pub(crate) mod feed;

@@ -3,7 +3,7 @@
 
 use relate_error::error_info;
 
-use super::ddl::IndexFacts;
+use super::schema_conflict::IndexFacts;
 use super::test_support::{exec_autocommit, exec_cypher};
 use crate::graph::Graph;
 

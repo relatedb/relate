@@ -14,12 +14,13 @@ use crate::redo::RedoOp;
 use crate::row::Row;
 
 use super::catalog::schema_name_value;
-use super::ddl::{
-    blocked_create, blocked_create_class, index_conflict_gate, push_index_detail, skip_existing,
-    Collision, ExistingRule, Gate, Holder, IndexFacts,
-};
+use super::ddl::push_index_detail;
 use super::ddl_options::{index_label, resolve_index_options, validate_constraint_options};
 use super::default_lookup::{effective_index_rules, index_rule_named};
+use super::schema_conflict::{
+    blocked_create, index_conflict_gate, serving_pair_index_error, skip_existing, Collision,
+    ExistingRule, Gate, Holder, IndexFacts,
+};
 
 pub(crate) fn catalog_create_index(
     graph: &ExecGraph<'_>,
@@ -202,11 +203,7 @@ pub(crate) fn constraint_create_gate(
         .iter()
         .find(|existing| existing.name == def.name)
     {
-        let collision = if existing.schema_equivalent(def) {
-            Collision::SameNameEquivalent
-        } else {
-            Collision::SameNameOther
-        };
+        let collision = Collision::same_name(existing.schema_equivalent(def));
         return skip_existing(
             c.if_not_exists,
             blocked_create(collision, Holder::Constraint),
@@ -263,22 +260,7 @@ pub(crate) fn constraint_create_gate(
     if let Some(index_name) =
         serving_pair_range_conflict(&captured.show.data.index_details, backed, def)
     {
-        let collision = if index_name == def.name {
-            Collision::SameNameOther
-        } else {
-            Collision::OtherNameEquivalent
-        };
-        let class = blocked_create_class(collision, Holder::Index);
-        let schema_text = if def.relationship {
-            format!("()-[:{} {{{}}}]-()", def.label, def.properties.join(", "))
-        } else {
-            format!("(:{} {{{}}})", def.label, def.properties.join(", "))
-        };
-        return Err(Error::semantic(format!(
-            "{}: there already exists an index {schema_text}. A constraint cannot \
-             be created until the index has been dropped.",
-            class.as_str()
-        )));
+        return Err(serving_pair_index_error(def, index_name));
     }
     let indexes = effective_index_rules(&captured);
     if index_rule_named(&indexes, &def.name).is_some() {

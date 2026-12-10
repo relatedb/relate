@@ -95,19 +95,35 @@ const CELLS: &[(&str, &str, bool, &str)] = &[
     ("unique", "unique", true, "ConstraintAlreadyExists"),
 ];
 
+/// The GQLSTATUS the reference gives each class (ADR-0878's table).
+fn gql_status(class: &str) -> &'static str {
+    match class {
+        "EquivalentSchemaRuleAlreadyExists" | "IndexAlreadyExists" => "22N70",
+        "IndexWithNameAlreadyExists" => "22N71",
+        "ConstraintAlreadyExists" => "22N65",
+        "ConstraintWithNameAlreadyExists" => "22N67",
+        other => panic!("class {other} has no recorded status"),
+    }
+}
+
 #[test]
 fn a_blocked_create_reports_the_reference_class_in_every_measured_cell() {
     for &(existing, create, other_name, class) in CELLS {
         let mut conn = connection();
         conn.query(&statement(existing, "x")).unwrap();
         let blocked = statement(create, if other_name { "y" } else { "x" });
-        let error = conn
+        let failure = conn
             .query(&blocked)
-            .expect_err(&format!("{existing} then {blocked} must be refused"))
-            .to_string();
+            .expect_err(&format!("{existing} then {blocked} must be refused"));
+        let error = failure.to_string();
         assert!(
             error.starts_with(&format!("semantic error: {class}")),
             "{existing} then {blocked}: expected {class}, got {error}"
+        );
+        assert_eq!(
+            relate::error_info(&failure).gql_status,
+            gql_status(class),
+            "{existing} then {blocked}"
         );
     }
 }
