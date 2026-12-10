@@ -260,6 +260,7 @@ pub(crate) enum TopKOrder {
 impl TopKOrder {
     /// Map a `u64` score into a total ascending rank key where better-ranking
     /// scores compare smaller (matching [`TopKWindow`]'s min-rank convention).
+    /// This mapping is its own inverse: `rank_key(rank_key(score)) == score`.
     #[inline]
     fn rank_key(self, score: u64) -> u64 {
         match self {
@@ -269,37 +270,15 @@ impl TopKOrder {
     }
 }
 
-/// Entry in a [`ScoredTopK`] heap: `Ord` is a deterministic total order over
-/// `(rank_key, payload)` with better entries sorting smaller so the
+/// Entry in a [`ScoredTopK`] heap: derived `Ord` is a deterministic total order
+/// over `(rank_key, payload)` with better entries sorting smaller so the
 /// `BinaryHeap` root is the worst retained entry (the same min-rank convention
 /// as [`TopKEntry`]) and parallel `merge_from` is independent of worker
 /// partitioning.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct ScoredEntry<T> {
     rank_key: u64,
-    score: u64,
     payload: T,
-}
-
-impl<T: Ord> PartialEq for ScoredEntry<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == CmpOrdering::Equal
-    }
-}
-
-impl<T: Ord> Eq for ScoredEntry<T> {}
-
-impl<T: Ord> PartialOrd for ScoredEntry<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T: Ord> Ord for ScoredEntry<T> {
-    fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.rank_key
-            .cmp(&other.rank_key)
-            .then_with(|| self.payload.cmp(&other.payload))
-    }
 }
 
 /// Bounded `O(N log k)` top-k heap over `(u64, T)` pairs — the lightweight
@@ -332,7 +311,6 @@ impl<T: Ord> ScoredTopK<T> {
     pub(crate) fn offer(&mut self, score: u64, payload: T) {
         let cand = ScoredEntry {
             rank_key: self.order.rank_key(score),
-            score,
             payload,
         };
         if self.heap.len() < self.keep.get() {
@@ -346,16 +324,19 @@ impl<T: Ord> ScoredTopK<T> {
     }
 
     pub(crate) fn merge_from(&mut self, other: Self) {
+        debug_assert_eq!(self.order, other.order);
+        let order = self.order;
         for entry in other.heap {
-            self.offer(entry.score, entry.payload);
+            self.offer(order.rank_key(entry.rank_key), entry.payload);
         }
     }
 
     pub(crate) fn into_sorted_entries(self) -> Vec<(u64, T)> {
+        let order = self.order;
         self.heap
             .into_sorted_vec()
             .into_iter()
-            .map(|e| (e.score, e.payload))
+            .map(|e| (order.rank_key(e.rank_key), e.payload))
             .collect()
     }
 }
