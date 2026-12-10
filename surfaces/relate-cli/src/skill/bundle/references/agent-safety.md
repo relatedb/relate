@@ -47,6 +47,9 @@ transaction. `--read-only` is the fence for that.
   `local-callables` (`DEFINE PROCEDURE`/`DEFINE FUNCTION`),
   `mixed-label-syntax` (colon-conjunction, GQL label symbols and
   `IS` may mix within a clause's label expressions — ADR-0456),
+  `chronological-comparisons` (Cypher 25's `IS [NOT] BEFORE | AFTER |
+  SAME INSTANT | SAME REPRESENTATION` temporal comparisons — ADR-0467,
+  reopened per ADR-0756),
   `coll-zip` (the `coll.zip` function, ADR-0497's name gate — while
   off the name is the ordinary unknown-function rejection with no
   `SHOW FUNCTIONS` row), `path-concatenation` (`p1 || p2` path

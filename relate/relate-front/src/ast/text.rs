@@ -38,6 +38,14 @@ fn name_text(name: &SmallName) -> String {
     name.with_str(escaped_name)
 }
 
+fn not_prefix(negated: bool) -> &'static str {
+    if negated {
+        "NOT "
+    } else {
+        ""
+    }
+}
+
 /// The term's structural spelling, `None` when any part of it is a shape
 /// the renderer does not model.
 fn render_expr(expr: &Expr) -> Option<String> {
@@ -63,6 +71,13 @@ fn render_expr(expr: &Expr) -> Option<String> {
             comparison.op,
             render_expr(&comparison.right)?
         ),
+        ExprKind::ChronologicalCompare(cc) => format!(
+            "{} IS {}{} {}",
+            render_expr(&cc.left)?,
+            not_prefix(cc.negated),
+            cc.op.as_str(),
+            render_expr(&cc.right)?
+        ),
         ExprKind::StringMatch(match_expr) => format!(
             "{} {} {}",
             render_expr(&match_expr.left)?,
@@ -77,7 +92,7 @@ fn render_expr(expr: &Expr) -> Option<String> {
         ExprKind::IsNull(is_null) => format!(
             "{} IS {}NULL",
             render_expr(&is_null.expr)?,
-            if is_null.negated { "NOT " } else { "" }
+            not_prefix(is_null.negated)
         ),
         ExprKind::Unary(unary) => format!("{} {}", unary.op, render_expr(&unary.expr)?),
         ExprKind::Paren(inner) => format!("({})", render_expr(inner)?),

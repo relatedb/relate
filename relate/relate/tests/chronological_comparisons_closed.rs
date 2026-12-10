@@ -24,6 +24,11 @@ fn every_operator_needs_the_opt_in() {
     ] {
         assert_preview_closed(PreviewFeature::ChronologicalComparisons, query);
     }
+    let msg = relate_core::preview_feature_disabled_text(PreviewFeature::ChronologicalComparisons);
+    assert!(
+        msg.contains("RELATE_PREVIEW=chronological-comparisons"),
+        "expected the reopened opt-in text, got {msg:?}"
+    );
 }
 
 #[test]

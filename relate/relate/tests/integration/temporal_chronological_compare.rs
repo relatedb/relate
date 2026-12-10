@@ -11,79 +11,91 @@ use relate::Value;
 use common::rows::{row, scalar_one};
 
 /// The four operators live behind the ADR-0371 `chronological-comparisons`
-/// preview gate, hidden (ADR-0756): no preview source can name it, so this
-/// suite opts in through the shared typed fixture, once per connection —
-/// safe to share this binary's process.
+/// preview gate (reopened per ADR-0756); this suite opts in through the
+/// shared typed fixture, once per connection — safe to share this binary's
+/// process.
 fn gated_connection() -> relate::Connection {
     common::fixtures::gated_connection(&[relate::PreviewFeature::ChronologicalComparisons])
 }
 
-/// The operator matrix: one query per row of the zoned-datetime and
-/// zoned-time Examples tables, asserting all four operator answers.
+/// Assert the four positive chronological comparison answers (`[sameInstant,
+/// sameRepresentation, before, after]`) for one pair of Cypher expressions.
+fn assert_operator_row(c: &mut relate::Connection, a: &str, b: &str, want: [bool; 4]) {
+    let q = format!(
+        "WITH {a} AS a, {b} AS b \
+         RETURN a IS SAME INSTANT b AS sameInstant, \
+                a IS SAME REPRESENTATION b AS sameRepresentation, \
+                a IS BEFORE b AS before, \
+                a IS AFTER b AS after"
+    );
+    let vals = row(c, &q);
+    assert_eq!(vals, want.map(Value::Bool).to_vec(), "{a} vs {b}");
+}
+
+/// The operator matrix: one query per row of the zoned-datetime examples,
+/// asserting all four operator answers.
 #[test]
 fn zoned_datetime_operator_matrix() {
     let mut c = gated_connection();
-    for (a, b, si, sr, bef, aft) in [
-        // (a, b, same instant, same representation, before, after)
+    for (a, b, want) in [
+        // (a, b, [same instant, same representation, before, after])
         (
             "datetime('2020-01-01T12:00+01:00')",
             "datetime('2020-01-01T11:00Z')",
-            true,
-            false,
-            false,
-            false,
+            [true, false, false, false],
         ),
         (
             "datetime('2020-01-01T12:00+01:00')",
             "datetime('2020-01-01T12:00[Europe/Stockholm]')",
-            true,
-            false,
-            false,
-            false,
+            [true, false, false, false],
+        ),
+        (
+            "datetime('2020-01-01T12:00[Europe/Berlin]')",
+            "datetime('2020-01-01T12:00[Europe/Stockholm]')",
+            [true, false, false, false],
+        ),
+        (
+            "datetime('2020-01-01T12:00[Europe/Kiev]')",
+            "datetime('2020-01-01T12:00[Europe/Kyiv]')",
+            [true, false, false, false],
         ),
         (
             "datetime('2020-10-25T02:30+02:00[Europe/Stockholm]')",
             "datetime('2020-10-25T02:30+01:00[Europe/Stockholm]')",
-            false,
-            true,
-            true,
-            false,
+            [false, true, true, false],
+        ),
+        (
+            "datetime('2000-01-01T00:30+01:00')",
+            "datetime('1999-12-31T23:30Z')",
+            [true, false, false, false],
         ),
         (
             "datetime('2020-01-01T12:00Z')",
             "datetime('2020-01-01T12:00+00:00')",
-            true,
-            true,
-            false,
-            false,
+            [true, true, false, false],
+        ),
+        (
+            "datetime('2020-01-01T12:00:00.000000001Z')",
+            "datetime('2020-01-01T12:00Z')",
+            [false, false, false, true],
         ),
         (
             "datetime('1969-12-31T23:59:59Z')",
             "datetime('1970-01-01T00:59:59+01:00')",
-            true,
-            false,
-            false,
-            false,
+            [true, false, false, false],
+        ),
+        (
+            "datetime('+999999999-12-31T23:59:59.999999999Z')",
+            "datetime('+999999998-12-31T23:59:59.999999999Z')",
+            [false, false, false, true],
+        ),
+        (
+            "datetime('2020-03-29T02:30[Europe/Stockholm]')",
+            "datetime('2020-03-29T03:30+02:00[Europe/Stockholm]')",
+            [true, true, false, false],
         ),
     ] {
-        let q = format!(
-            "WITH {a} AS a, {b} AS b \
-             RETURN a IS SAME INSTANT b AS sameInstant, \
-                    a IS SAME REPRESENTATION b AS sameRepresentation, \
-                    a IS BEFORE b AS before, \
-                    a IS AFTER b AS after"
-        );
-        let vals = row(&mut c, &q);
-        assert_eq!(
-            vals,
-            vec![
-                Value::Bool(si),
-                Value::Bool(sr),
-                Value::Bool(bef),
-                Value::Bool(aft)
-            ],
-            "{a} vs {b}"
-        );
+        assert_operator_row(&mut c, a, b, want);
     }
 }
 
@@ -91,66 +103,49 @@ fn zoned_datetime_operator_matrix() {
 #[test]
 fn zoned_time_instant_ordering() {
     let mut c = gated_connection();
-    for (a, b, si, sr, bef, aft) in [
+    for (a, b, want) in [
         (
             "time('02:30+02:00')",
             "time('00:30Z')",
-            true,
-            false,
-            false,
-            false,
+            [true, false, false, false],
         ),
         (
             "time('00:30+02:00')",
             "time('22:30Z')",
-            false,
-            false,
-            true,
-            false,
+            [false, false, true, false],
+        ),
+        (
+            "time('00:30-01:00')",
+            "time('01:30Z')",
+            [true, false, false, false],
         ),
         (
             "time('23:30-02:00')",
             "time('01:30Z')",
-            false,
-            false,
-            false,
-            true,
+            [false, false, false, true],
         ),
         (
             "time('12:00Z')",
             "time('12:00+00:00')",
-            true,
-            true,
-            false,
-            false,
+            [true, true, false, false],
+        ),
+        (
+            "time('12:00:00.000000001Z')",
+            "time('12:00Z')",
+            [false, false, false, true],
+        ),
+        (
+            "time('12:00+18:00')",
+            "time('12:00-18:00')",
+            [false, false, true, false],
         ),
         (
             "time('12:00+02:00')",
             "time('12:00+01:00')",
-            false,
-            false,
-            true,
-            false,
+            [false, false, true, false],
         ),
     ] {
-        let q = format!(
-            "WITH {a} AS a, {b} AS b \
-             RETURN a IS SAME INSTANT b AS sameInstant, \
-                    a IS SAME REPRESENTATION b AS sameRepresentation, \
-                    a IS BEFORE b AS before, \
-                    a IS AFTER b AS after"
-        );
-        let vals = row(&mut c, &q);
-        assert_eq!(
-            vals,
-            vec![
-                Value::Bool(si),
-                Value::Bool(sr),
-                Value::Bool(bef),
-                Value::Bool(aft)
-            ],
-            "{a} vs {b}"
-        );
+        assert_operator_row(&mut c, a, b, want);
     }
 }
 
@@ -158,39 +153,17 @@ fn zoned_time_instant_ordering() {
 #[test]
 fn non_zoned_temporals_reduce_to_ordinary_comparison() {
     let mut c = gated_connection();
-    let vals = row(
+    assert_operator_row(
         &mut c,
-        "WITH date('2020-01-01') AS a, date('2020-01-02') AS b \
-         RETURN a IS SAME INSTANT b AS sameInstant, \
-                a IS SAME REPRESENTATION b AS sameRepresentation, \
-                a IS BEFORE b AS before, \
-                a IS AFTER b AS after",
+        "date('2020-01-01')",
+        "date('2020-01-02')",
+        [false, false, true, false],
     );
-    assert_eq!(
-        vals,
-        vec![
-            Value::Bool(false),
-            Value::Bool(false),
-            Value::Bool(true),
-            Value::Bool(false)
-        ]
-    );
-    let vals = row(
+    assert_operator_row(
         &mut c,
-        "WITH localdatetime('2020-01-01T10:00') AS a, localdatetime('2020-01-01T10:00') AS b \
-         RETURN a IS SAME INSTANT b AS sameInstant, \
-                a IS SAME REPRESENTATION b AS sameRepresentation, \
-                a IS BEFORE b AS before, \
-                a IS AFTER b AS after",
-    );
-    assert_eq!(
-        vals,
-        vec![
-            Value::Bool(true),
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Bool(false)
-        ]
+        "localdatetime('2020-01-01T10:00')",
+        "localdatetime('2020-01-01T10:00')",
+        [true, true, false, false],
     );
 }
 
@@ -209,8 +182,8 @@ fn null_operands_stay_null() {
     assert_eq!(vals, vec![Value::Null; 5]);
 }
 
-/// Non-temporal and mixed-kind operands: ordering null, SAME false —
-/// and the NOT forms flip exactly the false ones.
+/// Non-temporal, duration, and mixed-kind operands: ordering null, SAME
+/// false — and the NOT forms flip exactly the false ones.
 #[test]
 fn non_temporal_and_mixed_operands() {
     let mut c = gated_connection();
@@ -219,9 +192,20 @@ fn non_temporal_and_mixed_operands() {
         "RETURN 1 IS BEFORE 2 AS beforeNonTemporal, \
                 'x' IS AFTER time('12:00Z') AS afterNonTemporal, \
                 time('12:00Z') IS SAME INSTANT 'x' AS sameInstantNonTemporal, \
+                duration('PT1H') IS SAME REPRESENTATION date('2020-01-01') AS sameRepNonTemporal, \
+                duration('PT1H') IS SAME REPRESENTATION duration('PT1H') AS sameRepDuration, \
+                duration('PT1H') IS SAME INSTANT duration('PT1H') AS sameInstantDuration, \
+                duration('PT1H') IS NOT SAME REPRESENTATION duration('PT1H') AS notSameRepDuration, \
+                duration('PT1H') IS BEFORE duration('PT2H') AS beforeDuration, \
+                duration('PT1H') IS NOT BEFORE duration('PT2H') AS notBeforeDuration, \
                 date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixed, \
+                time('12:00Z') IS SAME INSTANT localtime('12:00') AS sameInstantMixed, \
+                datetime('2020-01-01T00:00Z') IS SAME REPRESENTATION date('2020-01-01') AS sameRepMixed, \
                 1 IS NOT SAME REPRESENTATION 1 AS notSameRepNonTemporal, \
-                1 IS NOT BEFORE 2 AS notBeforeNonTemporal",
+                1 IS NOT BEFORE 2 AS notBeforeNonTemporal, \
+                1 IS SAME REPRESENTATION 1 AS sameRepNonTemporalEqual, \
+                1 IS SAME INSTANT 1 AS sameInstantNonTemporalEqual, \
+                'a' IS SAME REPRESENTATION 'a' AS sameRepStringEqual",
     );
     assert_eq!(
         vals,
@@ -229,9 +213,20 @@ fn non_temporal_and_mixed_operands() {
             Value::Null,
             Value::Null,
             Value::Bool(false),
-            Value::Null,
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(false),
             Value::Bool(true),
             Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Null,
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(false),
         ]
     );
 }
@@ -328,5 +323,129 @@ fn underscore_digit_separators() {
     assert_eq!(
         scalar_one(&mut c, "RETURN 1_000.000_1 AS l"),
         Value::Float(1000.0001)
+    );
+}
+
+/// Runtime type mismatches on node properties match literal semantics.
+#[test]
+fn runtime_property_type_mismatches() {
+    for (value, expr, want) in [
+        (
+            "'not a temporal'",
+            "n.v IS BEFORE date('2020-01-01')",
+            Value::Null,
+        ),
+        (
+            "'not a temporal'",
+            "date('2020-01-01') IS BEFORE n.v",
+            Value::Null,
+        ),
+        (
+            "'not a temporal'",
+            "n.v IS SAME INSTANT date('2020-01-01')",
+            Value::Bool(false),
+        ),
+        (
+            "'not a temporal'",
+            "date('2020-01-01') IS SAME REPRESENTATION n.v",
+            Value::Bool(false),
+        ),
+        (
+            "date('2020-01-01')",
+            "n.v IS BEFORE datetime('2020-01-01T00:00Z')",
+            Value::Null,
+        ),
+        (
+            "date('2020-01-01')",
+            "datetime('2020-01-01T00:00Z') IS BEFORE n.v",
+            Value::Null,
+        ),
+        (
+            "date('2020-01-01')",
+            "n.v IS SAME INSTANT datetime('2020-01-01T00:00Z')",
+            Value::Bool(false),
+        ),
+        (
+            "date('2020-01-01')",
+            "datetime('2020-01-01T00:00Z') IS SAME REPRESENTATION n.v",
+            Value::Bool(false),
+        ),
+    ] {
+        let mut c = gated_connection();
+        common::rows::run(&mut c, &format!("CREATE (:L {{v: {value}}})"));
+        assert_eq!(
+            scalar_one(&mut c, &format!("MATCH (n:L) RETURN {expr} AS result")),
+            want,
+            "{value} -> {expr}"
+        );
+    }
+}
+
+/// `NOT` binds less tightly than chronological comparisons, and parenthesized
+/// comparisons compose cleanly with `AND`.
+#[test]
+fn not_binding_and_parenthesized_chaining() {
+    let mut c = gated_connection();
+    assert_eq!(
+        scalar_one(
+            &mut c,
+            "RETURN NOT date('2020-01-01') IS BEFORE date('2020-01-02') AND \
+                    date('2020-01-01') IS SAME INSTANT date('2020-01-02') AS result"
+        ),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        scalar_one(
+            &mut c,
+            "RETURN (datetime('2026-10-05T09:00:00Z') IS BEFORE datetime('2026-10-05T12:00:00+02:00')) \
+                    AND (datetime('2026-10-05T12:00:00+02:00') IS BEFORE datetime('2026-10-05T11:00:00Z')) AS chained"
+        ),
+        Value::Bool(true)
+    );
+    // Arithmetic binds tighter than chronological comparisons; unparenthesized
+    // chronological chaining is a syntax error.
+    assert_eq!(
+        scalar_one(
+            &mut c,
+            "RETURN datetime('2020-01-01T12:00Z') IS BEFORE datetime('2020-01-01T12:00Z') + duration('PT1H') AS r"
+        ),
+        Value::Bool(true)
+    );
+    common::rows::assert_syntax_error(&common::rows::refused_literal(
+        &mut c,
+        "RETURN date('2020-01-01') IS BEFORE date('2020-01-02') IS BEFORE date('2020-01-03')",
+    ));
+}
+
+/// Chronological comparisons work inside grouping keys, aggregates, and ORDER BY.
+#[test]
+fn aggregation_and_order_by_with_chronological_comparisons() {
+    let mut c = gated_connection();
+    common::rows::run(
+        &mut c,
+        "CREATE (:Event {at: datetime('2020-01-01T10:00Z')}),
+                (:Event {at: datetime('2020-01-01T12:00+01:00')}),
+                (:Event {at: datetime('2020-01-01T11:00Z')})",
+    );
+    assert_eq!(
+        common::rows::rows(
+            &mut c,
+            "MATCH (n:Event) \
+             RETURN n.at IS BEFORE datetime('2020-01-01T11:00Z') AS early, count(*) AS c \
+             ORDER BY early",
+        ),
+        vec![
+            vec![Value::Bool(false), Value::Int(2)],
+            vec![Value::Bool(true), Value::Int(1)],
+        ]
+    );
+
+    assert_eq!(
+        scalar_one(
+            &mut c,
+            "MATCH (n:Event) \
+             RETURN min(n.at) IS BEFORE max(n.at) AS spanned"
+        ),
+        Value::Bool(true)
     );
 }

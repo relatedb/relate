@@ -73,31 +73,7 @@ fn is_direct_aggregation(expr: &Expr) -> bool {
     }
 }
 
-/// The child-descent vocabulary the aggregation walks in this module agree
-/// on (F-4-1): Binary/Comparison operands, Unary/Paren inner expressions,
-/// Property *values*, and StringInterp embeds — expressed as a
-/// [`walk_expr_with`] edge filter mirroring `contains_aggregation`, not a
-/// second hand-rolled recursion. Function-call arguments are *not* part of
-/// the vocabulary: the checks that ride this filter (non-constant
-/// arguments, single-input arity) treat a non-aggregating call's arguments
-/// as opaque and consume an aggregating call's arguments through their own
-/// per-argument predicate instead of walking them. The nested-aggregation
-/// rule ([`nesting`]) is the one policy that cannot ride this filter: it
-/// must visit the aggregating calls a scalar wrapper hides
-/// (`size(collect(sum(x)))`), so it walks the full reach instead.
-fn agg_enter_child(parent: &Expr, child: &Expr) -> bool {
-    match &parent.kind {
-        ExprKind::Binary(_) | ExprKind::Comparison(_) | ExprKind::Unary(_) | ExprKind::Paren(_) => {
-            true
-        }
-        // A dynamic property key (`n[<expr>]`) is not descended into; the
-        // static value side always is.
-        ExprKind::Property(p) => std::ptr::eq(child, &p.expr),
-        // The walker only offers the Interp embeds as children.
-        ExprKind::StringInterp(_) => true,
-        _ => false,
-    }
-}
+use crate::agg::agg_transparent_enter_child as agg_enter_child;
 
 /// The one per-aggregation-call guard scaffold (F-4-5/F-4-6/F-4-8): at an
 /// aggregating function call (a node of the shared walker's visit, the

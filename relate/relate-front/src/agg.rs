@@ -173,20 +173,48 @@ fn is_aggregation_node(node: &Expr) -> bool {
         || matches!(&node.kind, ExprKind::FunctionCall(fc) if fc.name.with_str(is_aggregate_name))
 }
 
-/// The historical child-descent filter: the reach the aggregation predicates
-/// have always had (see [`Reach::Historical`]).
-fn historical_enter_child(parent: &Expr, child: &Expr) -> bool {
+/// The two operand sides of an aggregation-transparent infix expression
+/// (`Binary`, `Comparison`, `ChronologicalCompare`) — the single vocabulary
+/// shared by [`agg_transparent_enter_child`] and ORDER BY mixed-side validation.
+pub(crate) fn infix_sides(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match &expr.kind {
+        ExprKind::Binary(b) => Some((&b.left, &b.right)),
+        ExprKind::Comparison(c) => Some((&c.left, &c.right)),
+        ExprKind::ChronologicalCompare(c) => Some((&c.left, &c.right)),
+        _ => None,
+    }
+}
+
+/// The shared aggregation-transparent child-descent vocabulary: infix
+/// operands ([`infix_sides`]), Unary/Paren inner expressions, Property
+/// *values* (dynamic property keys excluded via
+/// [`crate::ast::collect::lexical_identity_excluded`]), and StringInterp
+/// embeds. Function-call arguments and subscript indices/bounds are *not*
+/// part of this vocabulary; callers that also descend into calls and
+/// subscript bases use [`historical_enter_child`].
+pub(crate) fn agg_transparent_enter_child(parent: &Expr, child: &Expr) -> bool {
+    if infix_sides(parent).is_some() {
+        return true;
+    }
     match &parent.kind {
-        ExprKind::Property(p) => std::ptr::eq(child, &p.expr),
-        ExprKind::Subscript(s) => std::ptr::eq(child, &s.expr),
-        ExprKind::FunctionCall(_)
-        | ExprKind::Binary(_)
-        | ExprKind::Unary(_)
-        | ExprKind::Paren(_)
-        | ExprKind::Comparison(_) => true,
-        // CIP-261: embeds are full expressions and must be walked.
+        ExprKind::Unary(_) | ExprKind::Paren(_) => true,
+        // A dynamic property key (`n[<expr>]`) is excluded by the crate's
+        // canonical lexical-identity predicate; the value side stays visible.
+        ExprKind::Property(_) => !crate::ast::collect::lexical_identity_excluded(parent, child),
+        // String-interpolation embeds are full expressions and must be walked.
         ExprKind::StringInterp(_) => true,
         _ => false,
+    }
+}
+
+/// The historical child-descent filter: the reach the aggregation predicates
+/// have always had (see [`Reach::Historical`]), extending
+/// [`agg_transparent_enter_child`] with function calls and subscript bases.
+pub(crate) fn historical_enter_child(parent: &Expr, child: &Expr) -> bool {
+    match &parent.kind {
+        ExprKind::FunctionCall(_) => true,
+        ExprKind::Subscript(s) => std::ptr::eq(child, &s.expr),
+        _ => agg_transparent_enter_child(parent, child),
     }
 }
 

@@ -1,17 +1,15 @@
 //! The `chronological-comparisons` preview gate, ENABLED side (ADR-0371):
 //! with the feature enabled the four Cypher 25 chronological operators
 //! run, in the binary predicate and the simple-CASE `WHEN IS …` spellings
-//! alike. The scope is hidden (ADR-0756): no preview source can name it,
-//! so this suite opts in through the shared typed fixture, once per
-//! connection — sharing this binary's process is safe (the closed side
-//! stays its own binary, `chronological_comparisons_closed.rs`).
+//! alike. Reopened per ADR-0756 (one row edit, no gate rewrite), so the
+//! opt-in name resolves through every preview source — pinned below. The
+//! closed side stays its own binary, `chronological_comparisons_closed.rs`.
 
 use crate::common;
 
-use relate::Value;
+use relate::{OpenOptions, PreviewFeature, PreviewFeatures, Value};
 
 use common::rows::first_column_bools;
-use relate::PreviewFeature;
 
 #[test]
 fn the_four_operators_evaluate_under_the_opt_in() {
@@ -73,4 +71,25 @@ fn an_ordinary_comparison_needs_no_opt_in() {
     let mut c = common::fixtures::connection();
     let result = c.query("RETURN 1 < 2 AS r").unwrap();
     assert_eq!(first_column_bools(&result), vec![true]);
+}
+
+/// The reopening's name-resolved half (ADR-0756): `chronological-comparisons`
+/// resolves through the shared `PreviewFeatures::parse` grammar (ADR-0719)
+/// and surfaces in `SHOW SETTINGS`.
+#[test]
+fn the_opt_in_name_enables_chronological_comparisons_and_reports_in_show_settings() {
+    let mut c = common::fixtures::connection_with(OpenOptions {
+        preview: PreviewFeatures::parse("chronological-comparisons").unwrap(),
+        ..Default::default()
+    });
+    let result = c
+        .query("RETURN datetime('2020-01-01T12:00+01:00') IS SAME INSTANT datetime('2020-01-01T11:00Z') AS r")
+        .unwrap();
+    assert_eq!(first_column_bools(&result), vec![true]);
+
+    let settings = common::rows::column_strings(
+        &mut c,
+        "SHOW SETTINGS YIELD name WHERE name = 'relate.preview.chronological-comparisons' RETURN name",
+    );
+    assert_eq!(settings, ["relate.preview.chronological-comparisons"]);
 }

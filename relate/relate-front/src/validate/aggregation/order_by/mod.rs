@@ -13,8 +13,10 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, ExprKind};
 
 use super::{is_direct_aggregation, is_projected_item, projection_parts, ProjectionParts};
-use crate::agg::{contains_aggregation, projection_aggregates};
-use crate::ast::collect::interp_embeds;
+use crate::agg::{
+    contains_aggregation, historical_enter_child, infix_sides, projection_aggregates,
+};
+use crate::ast::tree::{walk_expr_with, SubqueryDescent};
 
 mod projection;
 pub(super) use self::projection::check_projection_subclauses;
@@ -78,76 +80,35 @@ pub fn validate_order_by_aggregation(clauses: &[Clause]) -> Result<(), EngineErr
     Ok(())
 }
 
-/// Recursively check an ORDER BY expression that contains aggregation:
-/// every aggregation sub-expression is valid (it recomputes over the
-/// group, ADR-0453); every non-aggregate part must be simple.
+/// Check an ORDER BY expression that contains aggregation: every
+/// aggregation sub-expression is valid (it recomputes over the group,
+/// ADR-0453); every non-aggregate side of a mixed Binary, Comparison, or
+/// ChronologicalCompare must be simple.
 ///
-/// Entry invariant: `contains_aggregation(expr)`. Every call site — the
-/// top-level guard in `validate_order_by_aggregation` and the per-side /
-/// per-arg dispatch below — only reaches this function with an expression
-/// that contains aggregation.
+/// Rides the shared self-capping walker over [`historical_enter_child`],
+/// pruning at direct aggregation calls (whose arguments are the aggregation's
+/// own inputs) and descending only into children that contain aggregation.
 fn check_ob_agg_sub_exprs(
     expr: &Expr,
     items: &[relate_parser::ReturnItem],
 ) -> Result<(), EngineError> {
     debug_assert!(contains_aggregation(expr));
-
-    // A direct aggregation call recomputes over the group: valid wherever
-    // it appears (its arguments are the aggregation's own inputs).
-    if is_direct_aggregation(expr) {
-        return Ok(());
-    }
-
-    match &expr.kind {
-        ExprKind::Binary(b) => check_ob_agg_mixed_sides(&b.left, &b.right, items),
-        ExprKind::Comparison(c) => check_ob_agg_mixed_sides(&c.left, &c.right, items),
-        ExprKind::Unary(u) => check_ob_agg_sub_exprs(&u.expr, items),
-        ExprKind::Paren(inner) => check_ob_agg_sub_exprs(inner, items),
-        // Match contains_aggregation's base-only reach, excluding keys/indices/bounds.
-        ExprKind::Property(p) => check_ob_agg_sub_exprs(&p.expr, items),
-        ExprKind::Subscript(s) => check_ob_agg_sub_exprs(&s.expr, items),
-        ExprKind::FunctionCall(fc) => {
-            // An aggregation function was already answered above; a
-            // non-aggregating call's aggregating arguments recompute over
-            // the group like any other aggregation sub-expression.
-            for arg in &fc.args {
-                if contains_aggregation(arg) {
-                    check_ob_agg_sub_exprs(arg, items)?;
+    let mut visit = |node: &Expr| {
+        if let Some((left, right)) = infix_sides(node) {
+            for side in [left, right] {
+                if !contains_aggregation(side) {
+                    validate_ob_non_agg_part(side, items)?;
                 }
             }
-            Ok(())
         }
-        ExprKind::StringInterp(parts) => {
-            for e in interp_embeds(parts) {
-                if contains_aggregation(e) {
-                    check_ob_agg_sub_exprs(e, items)?;
-                }
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Two-sided dispatch shared by the Binary and Comparison arms: recurse
-/// into an aggregating side, validate a non-aggregating one. The planner's
-/// IR lowers comparisons to the same `ExprKind::Binary` node and checks them
-/// identically, so the front end does too (stellar F-3-3 — the missing
-/// Comparison arm let a mixed comparison escape the mixed-side validation
-/// its Binary equivalent gets).
-fn check_ob_agg_mixed_sides(
-    left: &Expr,
-    right: &Expr,
-    items: &[relate_parser::ReturnItem],
-) -> Result<(), EngineError> {
-    for side in [left, right] {
-        if contains_aggregation(side) {
-            check_ob_agg_sub_exprs(side, items)?;
-        } else {
-            validate_ob_non_agg_part(side, items)?;
-        }
-    }
-    Ok(())
+        Ok(())
+    };
+    let enter_child = |parent: &Expr, child: &Expr| {
+        !is_direct_aggregation(parent)
+            && historical_enter_child(parent, child)
+            && contains_aggregation(child)
+    };
+    walk_expr_with(expr, &mut visit, enter_child, SubqueryDescent::Opaque)
 }
 
 /// Validate that a non-aggregate part of an ORDER BY expression in an aggregation context

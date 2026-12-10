@@ -428,13 +428,9 @@ preview_feature_registry! {
         ChronologicalComparisons,
         "Cypher 25's four chronological comparison operators \
          (`a IS [NOT] BEFORE | AFTER | SAME INSTANT | SAME REPRESENTATION b`), mirroring \
-         Neo4j's own toggle. Detected on the \
-         parsed AST. Hidden (ADR-0756): the scope name resolves through no \
-         preview source, and the construct fails closed with the row's own \
-         sentence.",
+         Neo4j's own toggle. Detected on the parsed AST.",
         "chronological-comparisons",
-        [GateSite::AstDetector(DetectorKind::Chronological)],
-        hidden("the chronological comparison operators (`IS [NOT] BEFORE`, `AFTER`, `SAME INSTANT`, `SAME REPRESENTATION`) are not supported"),
+        [GateSite::AstDetector(DetectorKind::Chronological)]
     ),
     (
         CollectionZip,

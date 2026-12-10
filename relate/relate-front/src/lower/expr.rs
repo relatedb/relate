@@ -251,12 +251,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         },
         cl::ExprKind::ChronologicalCompare(c) => mdb::Expr::ChronoCompare {
             left: Box::new(lower_expr(&c.left)?),
-            op: match c.op {
-                cl::ChronologicalOp::Before => mdb::ChronoOp::Before,
-                cl::ChronologicalOp::After => mdb::ChronoOp::After,
-                cl::ChronologicalOp::SameInstant => mdb::ChronoOp::SameInstant,
-                cl::ChronologicalOp::SameRepresentation => mdb::ChronoOp::SameRepresentation,
-            },
+            op: c.op,
             right: Box::new(lower_expr(&c.right)?),
             negated: c.negated,
         },

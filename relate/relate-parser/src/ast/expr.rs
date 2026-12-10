@@ -436,6 +436,19 @@ pub enum ChronologicalOp {
     SameRepresentation,
 }
 
+impl ChronologicalOp {
+    /// The operator's Cypher token spelling — the single spelling table
+    /// shared by AST rendering and IR expression text.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChronologicalOp::Before => "BEFORE",
+            ChronologicalOp::After => "AFTER",
+            ChronologicalOp::SameInstant => "SAME INSTANT",
+            ChronologicalOp::SameRepresentation => "SAME REPRESENTATION",
+        }
+    }
+}
+
 /// `a IS [NOT] <chronological operator> b` (Cypher 25). `SameInstant`
 /// compares UTC instants, `SameRepresentation` the local clock plus zone
 /// identity (the `=` relation), and `Before`/`After` the instant ordering;

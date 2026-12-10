@@ -17,7 +17,7 @@
 //!   function calls render as source, while any other shape degrades to CE's
 //!   `<dynamic>` stand-in.
 
-use relate_ir::{ChronoOp, Expr, LabelExpr, MapProjectionItem, QuantifierKind, TypeExpr};
+use relate_ir::{Expr, LabelExpr, MapProjectionItem, QuantifierKind, TypeExpr};
 use relate_model::identifier::parameter_reference;
 use relate_names::FunctionName;
 
@@ -122,7 +122,7 @@ pub fn expr_text(expr: &Expr) -> String {
             "{} IS {}{} {}",
             expr_text(left),
             not_prefix(*negated),
-            chrono_op_text(*op),
+            op.as_str(),
             expr_text(right)
         ),
         // The once-evaluated simple-CASE operand has no spelling of its own
@@ -273,15 +273,6 @@ fn not_prefix(negated: bool) -> &'static str {
         "NOT "
     } else {
         ""
-    }
-}
-
-fn chrono_op_text(op: ChronoOp) -> &'static str {
-    match op {
-        ChronoOp::Before => "BEFORE",
-        ChronoOp::After => "AFTER",
-        ChronoOp::SameInstant => "SAME INSTANT",
-        ChronoOp::SameRepresentation => "SAME REPRESENTATION",
     }
 }
 
@@ -442,7 +433,7 @@ mod tests {
 
         let chrono = Expr::ChronoCompare {
             left: Box::new(var("a")),
-            op: ChronoOp::SameRepresentation,
+            op: relate_ir::ChronoOp::SameRepresentation,
             right: Box::new(var("b")),
             negated: true,
         };

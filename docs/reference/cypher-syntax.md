@@ -142,20 +142,25 @@ RETURN p.name;
 | `<=` | Less than or equal |
 | `>=` | Greater than or equal |
 
-#### Chronological comparisons (not supported)
+#### Chronological comparisons (preview)
 
-Cypher 25's four temporal comparison operators (mirroring Neo4j's own
-toggle) are registered but not supported in this build: a statement
-using one fails closed with a plain not-supported error before anything
-of it plans, and there is no opt-in (ADR-0756). They are recorded here
-for the day they return:
+Cypher 25's four temporal comparison operators sit behind the
+`RELATE_PREVIEW=chronological-comparisons` preview gate (ADR-0371, ADR-0467,
+reopened per ADR-0756); without it a statement using one fails closed with the
+authored preview error before anything of it plans:
 
 | Operator | Meaning |
 |----------|---------|
 | `IS [NOT] BEFORE` | left instant strictly precedes the right |
 | `IS [NOT] AFTER` | left instant strictly follows the right |
 | `IS [NOT] SAME INSTANT` | both denote the same UTC instant |
-| `IS [NOT] SAME REPRESENTATION` | equal under `=` (local clock plus zone identity) |
+| `IS [NOT] SAME REPRESENTATION` | same temporal instant type and equal under `=` (local clock plus zone identity) |
+
+All four operators compare same-family temporal instants (`DATE`, `LOCAL TIME`,
+`ZONED TIME`, `LOCAL DATETIME`, `ZONED DATETIME`). Mixed families,
+non-temporals, and `DURATION` values return `null` for `BEFORE`/`AFTER` and
+`false` for `SAME INSTANT`/`SAME REPRESENTATION` (`true` when negated with
+`NOT`).
 
 ```cypher
 RETURN datetime('2020-01-01T12:00+01:00') IS SAME INSTANT datetime('2020-01-01T11:00Z');

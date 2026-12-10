@@ -147,3 +147,11 @@ off form is decided.
   its scope name resolves through no preview source, and a chronological
   operator fails closed with the row's own authored sentence instead of
   the opt-in error. The gate and the detector stay for a later reopening.
+- `chronological-comparisons` reopened per [ADR-0756](./0756-hidden-preview-rows.md)
+  (one row edit, no gate rewrite): `RELATE_PREVIEW=chronological-comparisons`
+  (and the other [ADR-0719](./0719-store-committed-config-file.md) preview
+  sources) resolves again, with `Duration` excluded from all four chronological
+  comparison operators (`null` for `BEFORE`/`AFTER`, `false` for
+  `SAME INSTANT`/`SAME REPRESENTATION`, inverted by `NOT`), `USING INDEX` hints
+  accepted for plain/range indexes, and aggregation/`ORDER BY` traversal plus
+  structural text rendering wired for `ChronologicalCompare`.

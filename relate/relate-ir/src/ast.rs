@@ -692,13 +692,10 @@ pub fn var_prop_owned(expr: &Expr) -> Option<(String, String)> {
 
 /// The four Cypher 25 chronological comparison operators, the one
 /// vocabulary shared by the lowering and the executor's evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChronoOp {
-    Before,
-    After,
-    SameInstant,
-    SameRepresentation,
-}
+/// Chronological comparison operator — the parser's [`relate_parser::ChronologicalOp`]
+/// re-exported as the single IR vocabulary so lowering and text rendering never
+/// mirror a second enum.
+pub use relate_parser::ChronologicalOp as ChronoOp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {

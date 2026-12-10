@@ -273,6 +273,7 @@ mod string_index_lazy;
 mod string_interpolation;
 mod subclause_aggregation;
 mod temporal_chronological_compare;
+mod temporal_chronological_index;
 mod temporal_constructor_arity;
 mod temporal_date_field_grammar;
 mod temporal_date_only_zone;

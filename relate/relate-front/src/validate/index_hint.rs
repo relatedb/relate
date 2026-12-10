@@ -13,7 +13,9 @@
 //! contains a compatible predicate on `<var>.<prop>` for every hinted
 //! property (a composite hint `(a, b)` needs both keys, each from the
 //! inline map, an element `WHERE` or the clause `WHERE`) — an
-//! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
+//! equality/range comparison, a chronological comparison
+//! (`IS [NOT] BEFORE | AFTER | SAME INSTANT | SAME REPRESENTATION`, served
+//! from a RANGE index), an `IN`, a string predicate, `IS NOT NULL`
 //! (served from a RANGE index, so not under a `TEXT INDEX` or `POINT INDEX`
 //! hint), a `point.withinBBox(<var>.<prop>, …)` bounding box, or a bounded
 //! `point.distance(<var>.<prop>, …) < d` / `<= d` radius check (the point
@@ -616,11 +618,12 @@ fn is_id_call(e: &Expr) -> bool {
 }
 
 /// What an index of one [`IndexHintKind`] can serve: the single capability
-/// table governing `IS NOT NULL`, spatial seeks (`point.withinBBox` and
-/// bounded `point.distance`), and string-only restriction.
+/// table governing RANGE-served predicates (`IS NOT NULL` and chronological
+/// comparisons), spatial seeks (`point.withinBBox` and bounded
+/// `point.distance`), and string-only restriction.
 #[derive(Clone, Copy)]
 struct HintCapabilities {
-    is_not_null: bool,
+    range_seek: bool,
     point_seek: bool,
     only_strings: bool,
 }
@@ -628,22 +631,22 @@ struct HintCapabilities {
 fn capabilities(kind: IndexHintKind) -> HintCapabilities {
     match kind {
         IndexHintKind::Index | IndexHintKind::IndexSeek => HintCapabilities {
-            is_not_null: true,
+            range_seek: true,
             point_seek: true,
             only_strings: false,
         },
         IndexHintKind::RangeIndex => HintCapabilities {
-            is_not_null: true,
+            range_seek: true,
             point_seek: false,
             only_strings: false,
         },
         IndexHintKind::TextIndex => HintCapabilities {
-            is_not_null: false,
+            range_seek: false,
             point_seek: false,
             only_strings: true,
         },
         IndexHintKind::PointIndex => HintCapabilities {
-            is_not_null: false,
+            range_seek: false,
             point_seek: true,
             only_strings: false,
         },
@@ -669,6 +672,18 @@ fn admissible(operand: Operand<'_>, caps: HintCapabilities) -> bool {
     !is_id_call(expr) && (!caps.only_strings || !known_non_string)
 }
 
+/// Whether a two-sided scalar comparison pairs the hinted property with an
+/// admissible scalar operand in either operand order.
+fn direct_scalar_seek(
+    left: &Expr,
+    right: &Expr,
+    caps: HintCapabilities,
+    target: &impl Fn(&Expr) -> bool,
+) -> bool {
+    (target(left) && admissible(Operand::Scalar(right), caps))
+        || (target(right) && admissible(Operand::Scalar(left), caps))
+}
+
 /// Whether the WHERE clause contains a compatible index predicate on the
 /// hinted `<variable>.<property>` an index of `caps` can serve.
 fn where_has_index_predicate(
@@ -687,6 +702,9 @@ fn where_has_index_predicate(
         |parent, _| descends_in_where(parent, WhereDescent::Servable),
         |node| match &node.kind {
             ExprKind::Comparison(cmp) => comparison_serves_index(cmp, caps, &target),
+            ExprKind::ChronologicalCompare(cc) => {
+                caps.range_seek && direct_scalar_seek(&cc.left, &cc.right, caps, &target)
+            }
             ExprKind::In(in_expr) => {
                 target(&in_expr.expr) && admissible(Operand::List(&in_expr.list), caps)
             }
@@ -694,7 +712,7 @@ fn where_has_index_predicate(
             // A RANGE index serves `IS NOT NULL` (live 2026.10.1); a TEXT
             // or POINT index hint does not, and `IS NULL` / `NOT x IS NULL`
             // stay unfulfillable under every kind.
-            ExprKind::IsNull(n) => n.negated && caps.is_not_null && target(&n.expr),
+            ExprKind::IsNull(n) => n.negated && caps.range_seek && target(&n.expr),
             // A bounding-box predicate over the hinted property is a
             // point index seek; its corners may be any expression, and its
             // arity (3) matches the executor's spatial seek recognizer.
@@ -727,9 +745,7 @@ fn comparison_serves_index(
         ">" | ">=" => Some((&cmp.right, &cmp.left)),
         _ => return false,
     };
-    let direct_seek = (target(&cmp.left) && admissible(Operand::Scalar(&cmp.right), caps))
-        || (target(&cmp.right) && admissible(Operand::Scalar(&cmp.left), caps));
-    direct_seek
+    direct_scalar_seek(&cmp.left, &cmp.right, caps, target)
         || (caps.point_seek
             && distance_sides.is_some_and(|(call_side, bound_side)| {
                 admissible(Operand::Scalar(bound_side), caps)
