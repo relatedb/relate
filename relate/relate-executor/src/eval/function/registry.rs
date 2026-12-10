@@ -18,9 +18,9 @@ use super::{
 use crate::eval::case_fold::CaseFold;
 
 /// Whether `name` is registered as one of the case-folding builtins
-/// (`lower`/`toLower` or `upper`/`toUpper`), looked up via [`lookup_builtin`].
+/// (`lower`/`toLower` or `upper`/`toUpper`), looked up via [`super::builtin_index::lookup_builtin`].
 fn case_fold_for(name: &str) -> Option<CaseFold> {
-    match lookup_builtin(name)?.implementation {
+    match super::builtin_index::lookup_builtin(name)?.implementation {
         BuiltinImplementation::Applied(Applied::CaseFold(fold)) => Some(fold),
         _ => None,
     }
@@ -49,7 +49,7 @@ pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {
 /// as "no fast path", never as an error.
 pub(crate) fn is_nondeterministic(name: &str) -> bool {
     relate_core::is_statement_volatile(name)
-        || lookup_builtin(name)
+        || super::builtin_index::lookup_builtin(name)
             .is_some_and(|row| row.nondeterministic || row.implementation.samples_clock())
 }
 
@@ -462,7 +462,7 @@ pub(super) const fn entity_form_row(name: &'static str, form: Form, arity: Arity
 /// classification site the eager clause boundary's footprint reads
 /// (ADR-0859), case-insensitive like [`is_nondeterministic`].
 pub(crate) fn reads_entity_state(name: &str) -> bool {
-    lookup_builtin(&name.to_ascii_lowercase()).is_some_and(|row| row.reads_entity)
+    super::builtin_index::lookup_builtin(name).is_some_and(|row| row.reads_entity)
 }
 
 /// Row constructor for a `<kind>.truncate` spelling: the row carries the
@@ -910,17 +910,4 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
         );
         rows
     })
-}
-
-/// Case-insensitive lookup over the sorted [`builtins`] table without
-/// allocating a lowercased `String`.
-pub(super) fn lookup_builtin(name: &str) -> Option<&'static BuiltinRow> {
-    let table = builtins();
-    table
-        .binary_search_by(|row| {
-            relate_names::FunctionName::folded_bytes(row.name)
-                .cmp(relate_names::FunctionName::folded_bytes(name))
-        })
-        .ok()
-        .map(|i| &table[i])
 }

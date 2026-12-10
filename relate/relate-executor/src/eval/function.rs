@@ -21,6 +21,7 @@ mod implementation;
 mod list;
 mod load_csv;
 pub(crate) use list::{RangePlan, RangeValues};
+mod builtin_index;
 mod math;
 mod property;
 mod registry;
@@ -30,8 +31,9 @@ mod string;
 mod temporal;
 mod vector;
 
+use builtin_index::lookup_builtin;
 use implementation::{BuiltinImplementation, Form};
-use registry::{arity_rejection, lookup_builtin, BuiltinRow};
+use registry::{arity_rejection, BuiltinRow};
 pub(crate) use registry::{is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr};
 
 /// The one resolution of a call against the builtin table, shared by both
@@ -271,6 +273,33 @@ mod tests {
     use super::string::bi_string_interp;
     use super::*;
     use crate::graph::Graph;
+
+    #[test]
+    fn the_builtin_index_finds_every_row_under_any_casing_and_nothing_else() {
+        for row in builtins() {
+            let upper = row.name.to_ascii_uppercase();
+            let mixed: String = row
+                .name
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for spelling in [row.name, upper.as_str(), mixed.as_str()] {
+                let found = lookup_builtin(spelling)
+                    .unwrap_or_else(|| panic!("{spelling} resolves to its row"));
+                assert!(std::ptr::eq(found, row), "{spelling}");
+            }
+        }
+        for miss in ["", "nope", "id ", " id", "toupperx", &"a".repeat(200)] {
+            assert!(lookup_builtin(miss).is_none(), "{miss:?}");
+        }
+    }
 
     fn registered(arity: Arity) -> Vec<&'static str> {
         builtins()
