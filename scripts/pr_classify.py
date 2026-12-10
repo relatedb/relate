@@ -387,9 +387,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     repo = args.repo if args.repo is not None else resolve_repo(error=ClassifyError)
-    entries = fetch_changed_files(repo, args.pr)
-    pr = fetch_pr(repo, args.pr, entries)
-    patch = fetch_patch(repo, pr, entries)
+    files = fetch_changed_files(repo, args.pr)
+    pr = fetch_pr(repo, args.pr, files)
+    patch = fetch_patch(repo, pr, files)
     if not patch.strip():
         print(f"PR #{args.pr}: no diff yet — nothing to classify")
         return 0

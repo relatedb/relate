@@ -30,8 +30,10 @@ if _LIB_DIR not in sys.path:
 
 from adr_lib import is_adr_path  # noqa: E402 — the one ADR-path policy (scripts/adr_lib.py)
 from gh import (  # noqa: E402 — the one gh policy (scripts/lib/gh.py)
+    FILE_STATUSES,
     decode_json,
     field,
+    flatten_pages,
     gh_json,
     run_gh,
 )
@@ -43,7 +45,12 @@ from pr_classify_contract import (  # noqa: E402 — the pinned model contract
     QUESTIONS,
     label_name,
 )
-from pr_classify_diff import ClassifyError, Section  # noqa: E402 — the lowest layer: the typed error and the diff shapes
+from pr_classify_diff import (  # noqa: E402 — the lowest layer: the typed error, the diff shapes and grammar
+    ChangedFile,
+    ClassifyError,
+    Section,
+    emit_patch,
+)
 
 REQUEST_TIMEOUT_S = 290  # the endpoint caps a request at 5 minutes
 
@@ -86,10 +93,9 @@ class AdrFetch(NamedTuple):
 
 
 def normalize_pr(payload: Any) -> Pr:
-    """Pure payload→Pr conversion: strict fields via the shared gh field
-    policy — no fabricated defaults, a bool never passes as an int, and
-    an explicit null title/body becomes the empty string. Records are
-    built with keyword arguments so field order is never load-bearing."""
+    """Pure payload→Pr conversion for a payload that carries its own
+    `files` array (path/additions/deletions): the files are decoded here,
+    the rest by `build_pr`."""
     files = [
         FileStat(
             path=field(f, "path", str, error=ClassifyError),
@@ -98,6 +104,15 @@ def normalize_pr(payload: Any) -> Pr:
         )
         for f in field(payload, "files", list, error=ClassifyError)
     ]
+    return build_pr(payload, files)
+
+
+def build_pr(payload: Any, files: list[FileStat]) -> Pr:
+    """The PR record from the `gh pr view` facts and already-typed files:
+    strict fields via the shared gh field policy — no fabricated defaults,
+    a bool never passes as an int, and an explicit null title/body becomes
+    the empty string. Built with keyword arguments so field order is never
+    load-bearing."""
     title = field(payload, "title", str, error=ClassifyError, optional=True)
     body = field(payload, "body", str, error=ClassifyError, optional=True)
     return Pr(
@@ -115,10 +130,35 @@ def normalize_pr(payload: Any) -> Pr:
 DIFF_ENDPOINT_FILE_CAP = 300
 
 
-def fetch_changed_files(repo: str, number: int) -> list[Any]:
+def decode_changed_files(entries: list[Any]) -> list[ChangedFile]:
+    """Decode raw list-files entries (`filename`, `status`, `additions`,
+    `deletions`, optional `patch`, `previous_filename`) once, strictly: a
+    status outside gh's vocabulary is refused, never read as a default."""
+    files = []
+    for entry in entries:
+        status = field(entry, "status", str, error=ClassifyError)
+        if status not in FILE_STATUSES:
+            raise ClassifyError(f"unrecognized PR file status: {status!r}")
+        path = field(entry, "filename", str, error=ClassifyError)
+        previous = field(entry, "previous_filename", str, error=ClassifyError, optional=True)
+        if status == "renamed" and not previous:
+            raise ClassifyError(f"renamed PR file missing 'previous_filename': {path!r}")
+        files.append(
+            ChangedFile(
+                path=path,
+                additions=field(entry, "additions", int, error=ClassifyError),
+                deletions=field(entry, "deletions", int, error=ClassifyError),
+                status=status,
+                previous_path=previous,
+                patch=field(entry, "patch", str, error=ClassifyError, optional=True),
+            )
+        )
+    return files
+
+
+def fetch_changed_files(repo: str, number: int) -> list[ChangedFile]:
     """Every changed file through the paginated list-files API — the one
-    read with no 300-file cap. The raw entries (`filename`, `status`,
-    `additions`, `deletions`, optional `patch`, `previous_filename`)."""
+    read with no 300-file cap — decoded once into typed records."""
     pages = gh_json(
         [
             "gh", "api", "--paginate", "--slurp",
@@ -126,27 +166,15 @@ def fetch_changed_files(repo: str, number: int) -> list[Any]:
         ],
         error=ClassifyError,
     )
-    if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
-        raise ClassifyError("pull request files payload is not a JSON array of page arrays")
-    return [entry for page in pages for entry in page]
+    return decode_changed_files(
+        flatten_pages(pages, "pull request files", error=ClassifyError)
+    )
 
 
-def file_stats(entries: list[Any]) -> list[dict[str, Any]]:
-    """The `files` payload `normalize_pr` reads, from list-files entries."""
-    return [
-        {
-            "path": field(e, "filename", str, error=ClassifyError),
-            "additions": field(e, "additions", int, error=ClassifyError),
-            "deletions": field(e, "deletions", int, error=ClassifyError),
-        }
-        for e in entries
-    ]
-
-
-def fetch_pr(repo: str, number: int, entries: list[Any]) -> Pr:
+def fetch_pr(repo: str, number: int, files: list[ChangedFile]) -> Pr:
     """Fetch and normalize the PR facts via the shared gh policy. The
-    changed files are the list-files `entries` the caller read once (not
-    `gh pr view --json files`), so a PR past the diff endpoint's cap
+    changed files are the decoded list-files records the caller read once
+    (not `gh pr view --json files`), so a PR past the diff endpoint's cap
     still classifies."""
     payload = gh_json(
         [
@@ -157,47 +185,22 @@ def fetch_pr(repo: str, number: int, entries: list[Any]) -> Pr:
     )
     if not isinstance(payload, dict):
         raise ClassifyError("pull request payload is not a JSON object")
-    payload["files"] = file_stats(entries)
-    return normalize_pr(payload)
+    stats = [FileStat(f.path, f.additions, f.deletions) for f in files]
+    return build_pr(payload, stats)
 
 
 def patch_from_files(entries: list[Any]) -> str:
-    """The unified patch rebuilt from list-files entries, in the
-    `diff --git` shape `split_sections` cuts: one header per file (with
-    the rename and new/deleted markers the diff layer reads) then the
-    entry's own `patch` hunks. A file GitHub serves no patch for (binary,
-    too large) keeps its header alone."""
-    out: list[str] = []
-    for entry in entries:
-        path = field(entry, "filename", str, error=ClassifyError)
-        status = field(entry, "status", str, error=ClassifyError)
-        prev = field(entry, "previous_filename", str, error=ClassifyError, optional=True)
-        patch = field(entry, "patch", str, error=ClassifyError, optional=True)
-        if status == "renamed" and not prev:
-            raise ClassifyError(f"renamed PR file missing 'previous_filename': {path!r}")
-        old = prev or path
-        out.append(f"diff --git a/{old} b/{path}\n")
-        if status == "removed":
-            out.append("deleted file mode 100644\n")
-        elif status == "added":
-            out.append("new file mode 100644\n")
-        elif prev:
-            out.append(f"rename from {prev}\nrename to {path}\n")
-        if patch:
-            old_side = "/dev/null" if status == "added" else f"a/{old}"
-            new_side = "/dev/null" if status == "removed" else f"b/{path}"
-            out.append(f"--- {old_side}\n+++ {new_side}\n{patch}")
-            if not patch.endswith("\n"):
-                out.append("\n")
-    return "".join(out)
+    """The patch rebuilt from raw list-files entries: decode, then the
+    diff layer's one writer."""
+    return emit_patch(decode_changed_files(entries))
 
 
-def fetch_patch(repo: str, pr: Pr, entries: list[Any]) -> str:
+def fetch_patch(repo: str, pr: Pr, files: list[ChangedFile]) -> str:
     """The PR's patch: `gh pr diff` while the PR fits the diff endpoint,
-    rebuilt from the list-files `entries` already read beyond its file
-    cap."""
-    if len(entries) > DIFF_ENDPOINT_FILE_CAP:
-        return patch_from_files(entries)
+    rebuilt from the decoded list-files records already read beyond its
+    file cap."""
+    if len(files) > DIFF_ENDPOINT_FILE_CAP:
+        return emit_patch(files)
     return run_gh(
         ["gh", "pr", "diff", str(pr.number), "--repo", repo], error=ClassifyError
     )

@@ -52,6 +52,21 @@ def gh_json(args: list[str], *, error: type[E], timeout: int = GH_TIMEOUT_S) -> 
     return decode_json(run_gh(args, error=error, timeout=timeout), error=error)
 
 
+def flatten_pages(payload: Any, what: str, *, error: type[E]) -> list[Any]:
+    """Flatten a `gh api --paginate --slurp` payload — a JSON array of page
+    arrays — into its entries; anything else is the caller's typed refusal.
+    The one page-shape check behind every slurped read."""
+    if not isinstance(payload, list) or not all(isinstance(page, list) for page in payload):
+        raise error(f"{what} payload is not a JSON array of page arrays")
+    return [item for page in payload for item in page]
+
+
+# The statuses GitHub's list-files endpoint reports for a changed file —
+# the one vocabulary every consumer decodes against, so an unknown status
+# is refused at each edge instead of read as a default.
+FILE_STATUSES = frozenset({"added", "modified", "changed", "copied", "removed", "renamed"})
+
+
 def resolve_repo(*, error: type[E]) -> str:
     """The checkout's OWNER/NAME (GH_REPO under Actions resolves the same)."""
     out = run_gh(

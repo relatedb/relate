@@ -121,6 +121,28 @@ class LargePrTests(unittest.TestCase):
             with self.assertRaises(IO.ClassifyError):
                 IO.fetch_changed_files("o/r", 7)
 
+    def test_an_unknown_file_status_is_refused_at_the_edge(self):
+        with self.assertRaises(IO.ClassifyError):
+            IO.decode_changed_files([entry(1, "teleported")])
+
+    def test_entries_decode_once_into_typed_records(self):
+        (file,) = IO.decode_changed_files(
+            [entry(1, "renamed", previous_filename="src/old.rs")]
+        )
+        self.assertEqual(
+            file,
+            DIFF.ChangedFile(
+                "src/f1.rs", 1, 1, "renamed", "src/old.rs", "@@ -1 +1 @@\n-a\n+b"
+            ),
+        )
+
+    def test_the_writer_round_trips_through_the_reader(self):
+        files = IO.decode_changed_files([entry(1), entry(2, "added")])
+        self.assertEqual(
+            [s.path for s in DIFF.split_sections(DIFF.emit_patch(files))],
+            ["src/f1.rs", "src/f2.rs"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

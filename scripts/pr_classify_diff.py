@@ -1,5 +1,9 @@
 """The classifier's diff layer — the family's lowest layer.
 
+The unified-diff grammar has one home: the reader (`split_sections`) and
+the writer (`emit_patch`, which rebuilds a patch from list-files entries)
+sit side by side over the one `DIFF_HEADER`.
+
 The patch is cut into per-file `Section`s here, parsed at cut time, and
 the family's typed error (`ClassifyError`) lives here so every layer
 imports it downward. Nothing else: the budget and state assembly live in
@@ -37,6 +41,44 @@ class Section(NamedTuple):
     path: str
     text: str
     deleted: bool
+
+
+class ChangedFile(NamedTuple):
+    """One list-files entry, decoded once at the transport edge: the new
+    path, the ± counts, GitHub's status, the rename source and the entry's
+    own hunks (None when GitHub serves no patch — binary, too large)."""
+
+    path: str
+    additions: int
+    deletions: int
+    status: str
+    previous_path: str | None
+    patch: str | None
+
+
+def emit_patch(files: list[ChangedFile]) -> str:
+    """The unified patch rebuilt from decoded entries, in the
+    `diff --git` shape `split_sections` cuts: one header per file (with
+    the rename and new/deleted markers the reader looks for) then the
+    entry's own hunks. A file GitHub serves no patch for keeps its header
+    alone."""
+    out: list[str] = []
+    for file in files:
+        old = file.previous_path or file.path
+        out.append(f"{DIFF_HEADER}a/{old} b/{file.path}\n")
+        if file.status == "removed":
+            out.append("deleted file mode 100644\n")
+        elif file.status == "added":
+            out.append("new file mode 100644\n")
+        elif file.previous_path:
+            out.append(f"rename from {file.previous_path}\nrename to {file.path}\n")
+        if file.patch:
+            old_side = "/dev/null" if file.status == "added" else f"a/{old}"
+            new_side = "/dev/null" if file.status == "removed" else f"b/{file.path}"
+            out.append(f"--- {old_side}\n+++ {new_side}\n{file.patch}")
+            if not file.patch.endswith("\n"):
+                out.append("\n")
+    return "".join(out)
 
 
 def _header_path(chunk: str) -> str:

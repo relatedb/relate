@@ -635,5 +635,14 @@ class CliAndTransportTests(unittest.TestCase):
                         self.assertIn(token, args)
 
 
+class FileStatusVocabularyTests(unittest.TestCase):
+    def test_the_review_map_decodes_exactly_the_shared_status_vocabulary(self) -> None:
+        # One vocabulary (scripts/lib/gh.py FILE_STATUSES): the classifier
+        # refuses outside it, and the review map's table must cover it.
+        from lib.gh import FILE_STATUSES
+
+        self.assertEqual(set(cli.GITHUB_FILE_STATUS), set(FILE_STATUSES))
+
+
 if __name__ == "__main__":
     unittest.main()

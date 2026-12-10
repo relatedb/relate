@@ -28,7 +28,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from lib.gh import field, gh_json, resolve_repo as gh_resolve_repo, run_gh  # noqa: E402
+from lib.gh import field, flatten_pages, gh_json, resolve_repo as gh_resolve_repo, run_gh  # noqa: E402
 from pr_review_map_graph import build_review_map  # noqa: E402
 from pr_review_map_model import ChangeKind, PrFile, ReviewMapError, ZoomLevel  # noqa: E402
 from pr_review_map_render import MARKER, render_review_map  # noqa: E402
@@ -59,13 +59,6 @@ def resolve_repo() -> str:
     return validate_repo(gh_resolve_repo(error=ReviewMapError))
 
 
-def _flatten_pages(payload: Any, *, what: str) -> list[Any]:
-    """Flatten a `gh api --paginate --slurp` JSON array of page arrays."""
-    if not isinstance(payload, list) or not all(isinstance(page, list) for page in payload):
-        raise ReviewMapError(f"{what} payload is not a JSON array of page arrays")
-    return [item for page in payload for item in page]
-
-
 def fetch_pr_files(repo: str, pr: int) -> list[PrFile]:
     payload = gh_json(
         ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100"],
@@ -76,7 +69,7 @@ def fetch_pr_files(repo: str, pr: int) -> list[PrFile]:
 
 def normalize_pr_files(payload: Any) -> list[PrFile]:
     """Validate `--slurp` pages from `/pulls/{pr}/files` into typed `PrFile` records."""
-    entries = _flatten_pages(payload, what="pull request files")
+    entries = flatten_pages(payload, "pull request files", error=ReviewMapError)
     files: list[PrFile] = []
     for entry in entries:
         raw_status = field(entry, "status", str, error=ReviewMapError)
@@ -113,7 +106,7 @@ def find_bot_comment_id(payload: Any) -> int | None:
     Author filtering prevents another user's comment containing `MARKER`
     from ever being edited or deleted by the workflow.
     """
-    comments = _flatten_pages(payload, what="issue comments")
+    comments = flatten_pages(payload, "issue comments", error=ReviewMapError)
     matched_id: int | None = None
     for comment in comments:
         user = field(comment, "user", dict, error=ReviewMapError)
