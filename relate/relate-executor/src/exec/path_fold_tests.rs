@@ -301,9 +301,8 @@ fn variable_length_and_relationship_sum_stay_materialized() {
     g.commit_write();
 
     let _ = take_path_fold_bindings();
-    // Unbounded var-length stays materialized.
-    let unbounded = exec_cypher(&g, "MATCH (a:A)-[:R*1..]->(b:B) RETURN count(*) AS n");
-    assert_eq!(unbounded.rows, vec![vec![Value::Int(2)]]);
+    let varied = exec_cypher(&g, "MATCH (a:A)-[:R*1..2]->(b:B) RETURN count(*) AS n");
+    assert_eq!(varied.rows, vec![vec![Value::Int(2)]]);
     assert_eq!(take_path_fold_bindings(), 0);
 
     let summed = exec_cypher(
@@ -312,24 +311,6 @@ fn variable_length_and_relationship_sum_stay_materialized() {
     );
     assert_eq!(summed.rows, vec![vec![Value::Int(10)]]);
     assert_eq!(take_path_fold_bindings(), 0);
-}
-
-#[test]
-fn bounded_var_length_folds_into_morsel_agg_arms() {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    let a = g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
-    let mid = g.create_node(vec!["Mid".into()], BTreeMap::new()).unwrap();
-    let b = g.create_node(vec!["B".into()], BTreeMap::new()).unwrap();
-    g.create_rel(a, b, "R".into(), BTreeMap::new()).unwrap();
-    g.create_rel(a, mid, "R".into(), BTreeMap::new()).unwrap();
-    g.create_rel(mid, b, "R".into(), BTreeMap::new()).unwrap();
-    g.commit_write();
-
-    let _ = take_path_fold_bindings();
-    let bounded = exec_cypher(&g, "MATCH (a:A)-[:R*1..2]->(b:B) RETURN count(*) AS n");
-    assert_eq!(bounded.rows, vec![vec![Value::Int(2)]]);
-    assert_eq!(take_path_fold_bindings(), 2);
 }
 
 #[test]

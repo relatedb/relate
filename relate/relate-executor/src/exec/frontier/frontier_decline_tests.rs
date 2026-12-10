@@ -47,12 +47,11 @@ fn profile_names_the_plan_time_decline() {
             FrontierDecline::FullEnumeration
         ))
     );
-    // The path multiset (above bounded var-length unroll max so the frontier
-    // path-count gate is exercised directly).
+    // The path multiset.
     assert_eq!(
         reason(
             &tri.graph,
-            "MATCH (a:File)-[:T*1..5]-(b:File) RETURN count(*) AS c"
+            "MATCH (a:File)-[:T*1..3]-(b:File) RETURN count(*) AS c"
         )
         .1,
         Some(FrontierDeclineReason::Plan(FrontierDecline::PathCount))

@@ -276,6 +276,20 @@ pub(super) fn try_fold_bounded_varlen(
     if ctx.match_mode != MatchMode::DifferentRelationships {
         return Ok(None);
     }
+    // Standalone MATCH only: declining empty entering rows keeps
+    // `match_folds::fold_would_take` from breaking multi-MATCH streaming, and
+    // declining non-empty entering rows keeps correlated multi-clause MATCHes
+    // on the streaming/join ladder.
+    let [entering] = ctx.rows else {
+        return Ok(None);
+    };
+    if !entering.is_empty() {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if super::join::HASH_JOIN_FORCED.with(std::cell::Cell::get) {
+        return Ok(None);
+    }
     let [pattern] = ctx.patterns else {
         return Ok(None);
     };
@@ -297,20 +311,24 @@ pub(super) fn try_fold_bounded_varlen(
 
     // Multi-arm merging uses `AggAccum::merge_from`, which supports only
     // parallel-mergeable accumulators (non-DISTINCT count/sum/avg/min/max).
-    if compiled.len() > 1
-        && !compiled[0]
+    // When every aggregate is multiplicity-insensitive (`min`/`max`), defer to
+    // `FrontierNfa` reachability (O(V + E)) rather than unrolling paths.
+    if !compiled[0]
+        .agg_specs
+        .iter()
+        .all(AggSpec::is_parallel_mergeable)
+        || compiled[0]
             .agg_specs
             .iter()
-            .all(AggSpec::is_parallel_mergeable)
+            .all(|a| matches!(a, AggSpec::MinNodeProp { .. } | AggSpec::MaxNodeProp { .. }))
     {
         return Ok(None);
     }
 
-    // Exact `*k` (`min == max`) ungrouped pure-count chains belong to
-    // `morsel_pipeline_count` (`chain_dp`, `BothEndDegreePlan`,
-    // `HeadHopDegreePlan`, and `chain_count` engagement contracts).
-    if compiled.len() == 1
-        && compiled[0].key_specs.is_empty()
+    // Ungrouped single pure-count chains stay on the GPM / walker count path
+    // (avoiding redundant prefix-edge walks on tiny graphs and preserving
+    // `FrontierDecline::PathCount` and recursive-walk tally contracts).
+    if compiled[0].key_specs.is_empty()
         && compiled[0].agg_specs.len() == 1
         && compiled[0].agg_specs[0].is_pure_count()
     {
@@ -326,23 +344,6 @@ pub(super) fn try_fold_bounded_varlen(
     ) else {
         return Ok(None);
     };
-
-    if ctx.rows.is_empty() {
-        let empty_sink = AggregateSink::new(
-            ctx.graph,
-            &first_chain,
-            ctx.params,
-            first_arm.key_specs.clone(),
-            first_arm.agg_specs.clone(),
-            first_arm.nslots,
-        )?;
-        return Ok(Some(finish_aggregate_sink(
-            ctx.graph,
-            output,
-            &first_arm.ranks,
-            empty_sink,
-        )?));
-    }
 
     let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let Some(mut acc_sink) = run_arm(exec_ctx, first_arm, &first_chain, &conjuncts, ctx)? else {

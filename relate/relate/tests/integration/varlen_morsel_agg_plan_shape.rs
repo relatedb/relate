@@ -195,12 +195,12 @@ fn bounded_varlen_ranges_prefix_and_cyclic_match_walker_on_multigraph() {
             "MATCH (p:Person)-[:FOLLOWS*2..3]->(t:Person) \
              RETURN count(*) AS cnt, sum(t.age) AS totalAge",
         ),
-        // *1..4 ungrouped count
+        // *1..4 grouped count
         (
             "MATCH (p:Person {id: 1})-[r:FOLLOWS*1..4]->(t:Person) \
-             RETURN count(t) AS cnt",
+             RETURN t.country AS c, count(t) AS cnt ORDER BY c",
             "MATCH (p:Person {id: 1})-[:FOLLOWS*1..4]->(t:Person) \
-             RETURN count(t) AS cnt",
+             RETURN t.country AS c, count(t) AS cnt ORDER BY c",
         ),
         // Prefix fixed hop + bounded varlen (total max = 3 <= 6)
         (

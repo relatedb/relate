@@ -271,7 +271,7 @@ fn profile_names_the_plan_time_decline_on_a_walker_served_run() {
             "full-enumeration",
         ),
         (
-            "PROFILE MATCH (a:File)-[:TOUCHES*1..5]-(b:File) RETURN count(*) AS c",
+            "PROFILE MATCH (a:File)-[:TOUCHES*1..2]-(b:File) RETURN count(*) AS c",
             "path-count",
         ),
     ] {
