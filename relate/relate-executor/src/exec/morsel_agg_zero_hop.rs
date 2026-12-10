@@ -10,6 +10,10 @@
 //! 3. Parallel grouped / multi-aggregate (`try_fold_zero_hop_parallel_grouped`):
 //!    answers 0-hop grouped and non-count ungrouped aggregates over read-only
 //!    MVCC snapshots with `NodeBytecode` batching and coordinator merge.
+//! 4. Serial / overlay batch-chain grouped fold (`try_fold_zero_hop_batch_grouped`):
+//!    answers 0-hop grouped and ungrouped aggregates on WASM, serial runs
+//!    (`RELATE_QUERY_THREADS=1`), small graphs, and uncommitted write overlays
+//!    by streaming ADR-0468 scan/filter survivor batches into `PartialTable`.
 
 use std::collections::BTreeMap;
 
@@ -29,8 +33,18 @@ use super::morsel_zero_hop_kit::{
 use super::parallel::{self, BatchSource};
 use super::shortcut_common::{is_node_count, is_pattern_count, node_has_no_inline_predicates};
 
-/// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
-/// parallel ungrouped pure-count, then parallel grouped / multi-aggregate.
+type ZeroHopLane = fn(
+    &ExecGraph<'_>,
+    &[Row],
+    &PathPattern,
+    &[Expr],
+    &FoldOutput<'_>,
+    &BTreeMap<String, Value>,
+) -> Result<Option<FoldedReturn>>;
+
+/// Try to fold a 0-hop aggregate `MATCH` through the four ordered lanes:
+/// range-indexed count, parallel ungrouped pure-count, parallel grouped /
+/// multi-aggregate, and the serial / write-overlay batch-chain lane.
 pub(super) fn try_fold_zero_hop(
     graph: &ExecGraph<'_>,
     rows: &[Row],
@@ -39,28 +53,18 @@ pub(super) fn try_fold_zero_hop(
     output: &FoldOutput<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<FoldedReturn>> {
-    if let Some(folded) =
-        try_fold_zero_hop_range_count(graph, rows, path, conjuncts, output, params)?
-    {
-        return Ok(Some(folded));
+    const LANES: &[ZeroHopLane] = &[
+        try_fold_zero_hop_range_count,
+        try_fold_zero_hop_parallel_count,
+        super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped,
+        super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_batch_grouped,
+    ];
+    for lane in LANES {
+        if let Some(folded) = lane(graph, rows, path, conjuncts, output, params)? {
+            return Ok(Some(folded));
+        }
     }
-    if let Some(folded) =
-        try_fold_zero_hop_parallel_count(graph, rows, path, conjuncts, output, params)?
-    {
-        return Ok(Some(folded));
-    }
-    if let Some(folded) = super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped(
-        graph, rows, path, conjuncts, output, params,
-    )? {
-        return Ok(Some(folded));
-    }
-    super::batch::try_fold_scan_filter_batch(
-        ExecCtx::new(graph, params),
-        rows,
-        path,
-        conjuncts,
-        output,
-    )
+    Ok(None)
 }
 
 /// Try to fold a 0-hop ungrouped pure-count `MATCH` (`count(*)` / `count(var)`)

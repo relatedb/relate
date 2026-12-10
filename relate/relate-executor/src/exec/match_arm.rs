@@ -217,14 +217,12 @@ pub(super) fn exec_match_arm<'a>(
                     }
                 }
                 out.skip = folded.consumed_after;
-                if let Some(rung) = rung {
+                let operator = rung
+                    .map(super::match_clause::MatchOperator::Rung)
+                    .or(folded.operator);
+                if let Some(operator) = operator {
                     out.ladder = Some(LadderFacts {
-                        operator: super::match_clause::MatchOperator::Rung(rung),
-                        frontier_decline: None,
-                    });
-                } else if folded.batched {
-                    out.ladder = Some(LadderFacts {
-                        operator: super::match_clause::MatchOperator::BatchChain,
+                        operator,
                         frontier_decline: None,
                     });
                 }

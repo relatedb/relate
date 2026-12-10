@@ -85,14 +85,19 @@ fn id_and_prop_aggregates_keep_scan_plan_shape_across_perturbations() {
     let mut params = BTreeMap::new();
     params.insert("lo".to_string(), Value::Int(50));
 
+    let assert_scan = |res: &relate::QueryResult, what: &str, expected: &[Vec<Value>]| {
+        assert_eq!(res.rows, expected, "{what} answer parity");
+        assert!(
+            find_node(plan(res), "NodeByLabelScan").is_some(),
+            "{what} keeps NodeByLabelScan"
+        );
+    };
+
     let baseline = conn
         .query("PROFILE MATCH (n:Item) WHERE n.p > 50 AND NOT n.q = 0 RETURN count(n.p) AS c, max(id(n)) AS m")
         .expect("baseline filtered agg");
     let expected = baseline.rows.clone();
-    assert!(
-        find_node(plan(&baseline), "NodeByLabelScan").is_some(),
-        "baseline uses NodeByLabelScan"
-    );
+    assert_scan(&baseline, "baseline", &expected);
 
     let with_param = conn
         .query_with_params(
@@ -100,28 +105,20 @@ fn id_and_prop_aggregates_keep_scan_plan_shape_across_perturbations() {
             params,
         )
         .expect("param filtered agg");
-    assert_eq!(with_param.rows, expected);
-    assert!(
-        find_node(plan(&with_param), "NodeByLabelScan").is_some(),
-        "$param perturbation keeps NodeByLabelScan"
-    );
+    assert_scan(&with_param, "$param perturbation", &expected);
 
     let inline_where = conn
         .query("PROFILE MATCH (n:Item WHERE n.p > 50 AND NOT n.q = 0) RETURN count(n.p) AS c, max(id(n)) AS m")
         .expect("inline WHERE filtered agg");
-    assert_eq!(inline_where.rows, expected);
-    assert!(
-        find_node(plan(&inline_where), "NodeByLabelScan").is_some(),
-        "inline WHERE perturbation keeps NodeByLabelScan"
-    );
+    assert_scan(&inline_where, "inline WHERE perturbation", &expected);
 
     let or_pred = conn
         .query("PROFILE MATCH (n:Item) WHERE n.p <= 10 OR n.p > 190 RETURN count(n.p) AS c, max(id(n)) AS m")
         .expect("OR predicate filtered agg");
-    assert_eq!(or_pred.rows, vec![vec![Value::Int(20), Value::Int(199)]]);
-    assert!(
-        find_node(plan(&or_pred), "NodeByLabelScan").is_some(),
-        "OR predicate perturbation keeps NodeByLabelScan"
+    assert_scan(
+        &or_pred,
+        "OR predicate perturbation",
+        &[vec![Value::Int(20), Value::Int(199)]],
     );
 }
 

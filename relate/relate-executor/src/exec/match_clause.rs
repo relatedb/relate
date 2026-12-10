@@ -26,7 +26,7 @@ use crate::overlay::ExecGraph;
 use crate::row::{Row, RowRung};
 use crate::UsedSet;
 
-use super::batch::try_scan_filter_batch;
+use super::batch::{try_scan_filter_batch, try_scan_filter_batch_to_fold};
 use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
@@ -307,78 +307,23 @@ pub(crate) fn run_match_operator_ladder(
             fold,
         )
     });
-    let with_projection =
-        projection.filter(|_| matches!(suffix.first(), Some(Clause::With { .. })));
-    let kernel_eligible = (cap.is_none() || plain_want.is_some())
-        && (projection.is_none() || with_projection.is_some())
-        && !ordered_scan;
-    let chain_eligible = kernel_eligible && projection.is_none();
-    // The scan-filter batch chain keeps `projection.is_none()`, while
-    // `try_match_kernel` (`MorselPipeline`) also accepts a direct-variable
-    // `WITH` `SinkProjection` (`WITH p, i` / `WITH p, s`) so `MATCH ... WHERE
-    // ... WITH ... MATCH` join build sides compile their single-variable
-    // conjuncts into `NodeBytecode` instead of falling back to the per-row
-    // walker (REL8-3264).
-    let finished = if kernel_eligible {
-        let batch_rows = if chain_eligible {
-            try_scan_filter_batch(
-                ctx,
-                &rows,
-                optional,
-                match_mode,
-                patterns,
-                where_clause,
-                plain_want,
-                fold,
-            )?
-        } else {
-            None
-        };
-        match batch_rows {
-            Some(rows) => {
-                if fold.is_some() {
-                    return Ok(LadderRun {
-                        rows: Vec::new(),
-                        facts: LadderFacts {
-                            operator: MatchOperator::BatchChain,
-                            frontier_decline,
-                        },
-                    });
-                }
-                Some((rows, MatchOperator::BatchChain))
-            }
-            None => kernels::try_match_kernel(
-                ctx,
-                &rows,
-                optional,
-                match_mode,
-                patterns,
-                where_clause,
-                plain_want,
-                with_projection,
-            )?
-            .map(|(rows, rung)| (rows, MatchOperator::Rung(rung))),
-        }
-    } else {
-        None
-    };
-    if let Some((rows, operator)) = finished {
-        let Some(fold) = fold else {
-            return Ok(LadderRun {
-                rows,
-                facts: LadderFacts {
-                    operator,
-                    frontier_decline,
-                },
-            });
-        };
-        fold.offer_container(ctx.graph, rows)?;
+    let mut rung_rows = Vec::new();
+    if let Some(facts) = try_chain_or_kernel_rung(
+        ctx,
+        &rows,
+        clause,
+        plain_want,
+        ordered_scan,
+        cap.is_none(),
+        projection,
+        suffix,
+        fold,
+        frontier_decline,
+        &mut rung_rows,
+    )? {
         return Ok(LadderRun {
-            rows: Vec::new(),
-            facts: LadderFacts {
-                operator,
-                frontier_decline,
-            },
+            rows: rung_rows,
+            facts,
         });
     }
     let reduce = build_match_reduce(
@@ -574,6 +519,83 @@ fn try_join_ladder(
         }
     }
     Ok(None)
+}
+
+/// Try the ADR-0468 scan-filter batch chain, then `kernels::try_match_kernel`
+/// (`MorselPipeline`), handing produced rows to `fold` when present or writing
+/// them into `out`.
+#[allow(clippy::too_many_arguments)]
+fn try_chain_or_kernel_rung(
+    ctx: ExecCtx<'_>,
+    rows: &[Row],
+    clause: MatchClauseInputs<'_>,
+    plain_want: Option<usize>,
+    ordered_scan: bool,
+    unbounded: bool,
+    projection: Option<&SinkProjection<'_>>,
+    suffix: &[Clause],
+    fold: Option<&dyn RowFold>,
+    frontier_decline: Option<FrontierDeclineReason>,
+    out: &mut Vec<Row>,
+) -> Result<Option<LadderFacts>> {
+    let with_projection =
+        projection.filter(|_| matches!(suffix.first(), Some(Clause::With { .. })));
+    if !((unbounded || plain_want.is_some())
+        && (projection.is_none() || with_projection.is_some())
+        && !ordered_scan)
+    {
+        return Ok(None);
+    }
+    let facts = |operator| LadderFacts {
+        operator,
+        frontier_decline,
+    };
+    if projection.is_none() {
+        if let Some(fold) = fold {
+            if try_scan_filter_batch_to_fold(
+                ctx,
+                rows,
+                clause.optional,
+                clause.match_mode,
+                clause.patterns,
+                clause.where_clause,
+                plain_want,
+                fold,
+            )? {
+                return Ok(Some(facts(MatchOperator::BatchChain)));
+            }
+        } else if let Some(batch_out) = try_scan_filter_batch(
+            ctx,
+            rows,
+            clause.optional,
+            clause.match_mode,
+            clause.patterns,
+            clause.where_clause,
+            plain_want,
+        )? {
+            *out = batch_out;
+            return Ok(Some(facts(MatchOperator::BatchChain)));
+        }
+    }
+    let Some((kernel_out, rung)) = kernels::try_match_kernel(
+        ctx,
+        rows,
+        clause.optional,
+        clause.match_mode,
+        clause.patterns,
+        clause.where_clause,
+        plain_want,
+        with_projection,
+    )?
+    else {
+        return Ok(None);
+    };
+    if let Some(fold) = fold {
+        fold.offer_container(ctx.graph, kernel_out)?;
+    } else {
+        *out = kernel_out;
+    }
+    Ok(Some(facts(MatchOperator::Rung(rung))))
 }
 
 /// The dispatch layer's finished-container charge (ADR-0463, LABS-781):

@@ -11,12 +11,11 @@
 //!
 //! Scope of this layer: the types, the conversion, and the batch-size
 //! constant, plus the operator-serving constructions ([`Column::from_values`],
-//! [`Chunk::from_columns`]) and selections ([`Chunk::retain_rows`],
-//! [`Chunk::select_columns`]) the scan/filter/project chain
-//! (`exec/batch.rs`, ADR-0468's scan-filter-batch-operators node) reads —
-//! and, since LABS-645 (ADR-0468 layer 2), each column's derived zone
-//! metadata ([`ColumnZone`]): null-presence and the typed kinds'
-//! min/max, folded at construction by the one [`zone_of`] spelling.
+//! [`Chunk::from_columns`]) the scan/filter chain (`exec/batch.rs`, ADR-0468's
+//! scan-filter-batch-operators node) reads — and, since LABS-645 (ADR-0468
+//! layer 2), each column's derived zone metadata ([`ColumnZone`]): null-presence
+//! and the typed kinds' min/max, folded at construction by the one [`zone_of`]
+//! spelling.
 //!
 //! Two facts of the layer sit ahead of their first engine consumer, each
 //! marked where it is declared: [`Column::data`] and the `Row`-side

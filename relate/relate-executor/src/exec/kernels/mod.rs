@@ -175,7 +175,7 @@ pub(crate) fn count_fold_tail_consuming(
         rows: vec![out],
         consumed_after,
         matched_rows: Some(matched),
-        batched: false,
+        operator: None,
     })
 }
 

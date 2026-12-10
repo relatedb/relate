@@ -300,7 +300,7 @@ pub(crate) fn finish_folded_rows(
             let rows = filter_rows_where_clause(graph, output.params, where_clause, paged)?;
             Ok(FoldedReturn {
                 matched_rows: None,
-                batched: false,
+                operator: None,
                 rows,
                 result: FoldedResult::IntermediateWith,
                 consumed_after: 1,
@@ -372,9 +372,10 @@ pub(crate) struct FoldedReturn {
     /// matched row, so the field starts `None` (unmeasured, ADR-0866) and a
     /// fold that counted them says so with [`FoldedReturn::matched`].
     pub matched_rows: Option<u64>,
-    /// Whether the head `MATCH` ran ADR-0468's batch scan/filter chain
-    /// (`MatchOperator::BatchChain`), so PROFILE records `batched: true`.
-    pub batched: bool,
+    /// Optional operator fact for folds that executed through a specific
+    /// ladder operator (e.g. `MatchOperator::BatchChain`), when no kernel
+    /// rung already names the operator.
+    pub operator: Option<super::match_clause::MatchOperator>,
 }
 
 impl FoldedReturn {
@@ -387,9 +388,12 @@ impl FoldedReturn {
         }
     }
 
-    /// Mark that this fold ran the batch scan/filter chain (ADR-0468).
-    pub(crate) fn batched(self, batched: bool) -> Self {
-        Self { batched, ..self }
+    /// Record the ladder operator that executed this fold's head `MATCH`.
+    pub(crate) fn operator(self, operator: super::match_clause::MatchOperator) -> Self {
+        Self {
+            operator: Some(operator),
+            ..self
+        }
     }
 }
 
@@ -397,7 +401,7 @@ fn folded_return(graph: &ExecGraph<'_>, rows: Vec<Row>, items: &[Projection]) ->
     FoldedReturn {
         result: FoldedResult::Returned(result_from_projected(graph, rows.clone(), items)),
         matched_rows: None,
-        batched: false,
+        operator: None,
         rows,
         consumed_after: 1,
     }
