@@ -405,9 +405,10 @@ pub(super) fn part_tree(
         // `EstimationMiss` (typed node warnings): derived beside the
         // metrics through the one derivation helper — the same 10x
         // policy the ratio cell's warning marker reads.
-        if let Some(miss) =
-            warning::estimation_miss_warning(node.estimated_rows(), node.metrics.map(|m| m.rows))
-        {
+        if let Some(miss) = warning::estimation_miss_warning(
+            node.estimated_rows(),
+            node.metrics.and_then(|m| m.rows),
+        ) {
             node.warnings.push(miss);
         }
         // The input child's estimate, held while it is still the value it

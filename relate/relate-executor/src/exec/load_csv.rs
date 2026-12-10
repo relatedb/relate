@@ -770,7 +770,11 @@ mod tests {
         facts.report();
         let records = sink.0.take();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].rows, 3, "the collecting drain notes every row");
+        assert_eq!(
+            records[0].rows,
+            Some(3),
+            "the collecting drain notes every row"
+        );
     }
 
     /// LABS-1845: a streamed `LOAD CSV` reports its own clause facts after
@@ -796,7 +800,8 @@ mod tests {
         let load = &records[0];
         assert_eq!(load.clause, 0);
         assert_eq!(
-            load.rows, 3,
+            load.rows,
+            Some(3),
             "the parked feed's facts report after the drain"
         );
         assert_eq!(load.expression_built_bytes, 0, "no list was built");

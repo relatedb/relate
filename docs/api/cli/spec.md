@@ -2223,6 +2223,10 @@ exist: the engine is in-memory (ADR-0344). On `PROFILE` trees that carry
 estimates, an `Est/Actual` column renders the estimated-vs-actual ratio
 per operator (`25.0x`), flagged with `!` when the estimate overshoots the
 actual rows by 10x or more; an operator without both facts renders `-`.
+An operator whose rows the engine did not count (a fold with no tally, such as
+the multi-source reachability fold or the existence probe, ADR-0866) renders
+`-` in its `Rows` cell and carries no ratio and no `EstimationMiss`; its time,
+reads and memory stay measured.
 An operator whose input clause produced no rows and that produced none
 itself (never executed) renders `(never executed)` in its metric cells —
 never zeros; the tree's root always renders its actual numbers.

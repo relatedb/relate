@@ -47,6 +47,7 @@ fn clause_rows(conn: &mut relate::Connection, query: &str, operator: &str) -> u6
     common::plan::metrics(node)
         .unwrap_or_else(|| panic!("the {operator}'s metrics"))
         .rows
+        .unwrap_or_else(|| panic!("the {operator} counted its rows"))
 }
 
 #[test]
@@ -64,7 +65,7 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         .unwrap();
     let tree = plan(&result);
     let stage1 = tree.metrics.expect("stage 1 root metrics");
-    assert_eq!(stage1.rows, 2, "stage 1 produced the two UNWIND rows");
+    assert_eq!(stage1.rows, Some(2), "stage 1 produced the two UNWIND rows");
     assert!(stage1.time_ns > 0, "{stage1:?}");
     let next = tree
         .children
@@ -72,7 +73,11 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         .find(|c| c.operator == "Next")
         .expect("the Next stage link");
     let stage2 = next.children[0].metrics.expect("stage 2 root metrics");
-    assert_eq!(stage2.rows, 1, "stage 2 produced the single count row");
+    assert_eq!(
+        stage2.rows,
+        Some(1),
+        "stage 2 produced the single count row"
+    );
     assert!(stage2.time_ns > 0, "{stage2:?}");
 }
 
@@ -153,7 +158,7 @@ fn a_node_scan_reports_its_store_reads() {
         .find(|c| c.operator == "NodeByLabelScan" || c.operator == "AllNodesScan")
         .expect("the scan operator");
     let metrics = scan.metrics.expect("the scan's metrics");
-    assert_eq!(metrics.rows, 2, "{metrics:?}");
+    assert_eq!(metrics.rows, Some(2), "{metrics:?}");
     assert!(
         metrics.db_hits >= 2,
         "one store read per candidate examined: {metrics:?}"
@@ -190,7 +195,11 @@ fn profile_metrics_carry_db_hits_and_memory_bytes() {
     let expand = &tree.children[0];
     assert_eq!(expand.operator, "Expand");
     let expand_metrics = expand.metrics.expect("the expand operator's metrics");
-    assert_eq!(expand_metrics.rows, 1, "the traversal produced one row");
+    assert_eq!(
+        expand_metrics.rows,
+        Some(1),
+        "the traversal produced one row"
+    );
     assert!(
         expand_metrics.db_hits > 0,
         "the traversal walked relationships: {expand_metrics:?}"
@@ -199,7 +208,7 @@ fn profile_metrics_carry_db_hits_and_memory_bytes() {
     // one binding `b.name`, an ADR-0042 string ('Bob': 16 + 3) beside the
     // key's own string bytes ('b.name': 16 + 6) — the deterministic sum.
     let root = tree.metrics.expect("the projection's metrics");
-    assert_eq!(root.rows, 1);
+    assert_eq!(root.rows, Some(1));
     assert_eq!(root.memory_bytes, 16 + 6 + 16 + 3, "{root:?}");
     // The projection touches no store — an honestly counted zero.
     assert_eq!(root.db_hits, 0, "{root:?}");
@@ -238,10 +247,10 @@ fn profile_marks_a_starved_operator_with_zero_metrics() {
     let starved = &tree.children[0].children[0];
     assert_eq!(starved.operator, "NodeByLabelScan");
     let metrics = starved.metrics.expect("the starved MATCH's metrics");
-    assert_eq!(metrics.rows, 0, "{metrics:?}");
+    assert_eq!(metrics.rows, Some(0), "{metrics:?}");
     // The root always executes — the projection that produced the answer.
     let root = tree.metrics.expect("the projection's metrics");
-    assert_eq!(root.rows, 0, "{root:?}");
+    assert_eq!(root.rows, Some(0), "{root:?}");
     assert!(root.time_ns > 0, "the root executed: {root:?}");
 }
 
@@ -265,7 +274,7 @@ fn profile_flags_a_ten_x_estimate_skew_with_the_typed_warning() {
     let scan = common::plan::find_node(tree, "NodeByLabelScan").expect("the scan");
     assert_eq!(scan.estimated_rows(), Some(25), "{tree:?}");
     let scan_metrics = scan.metrics.expect("the scan's metrics");
-    assert_eq!(scan_metrics.rows, 1, "{scan_metrics:?}");
+    assert_eq!(scan_metrics.rows, Some(1), "{scan_metrics:?}");
     assert_eq!(
         scan.warnings,
         [relate::PlanWarning::EstimationMiss],

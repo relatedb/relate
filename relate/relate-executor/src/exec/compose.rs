@@ -367,7 +367,8 @@ mod tests {
         let call = &records[0];
         assert_eq!(call.clause, 0);
         assert_eq!(
-            call.rows, 2,
+            call.rows,
+            Some(2),
             "the parked feed's facts report after the drain"
         );
         assert_eq!(records[1].clause, 1);

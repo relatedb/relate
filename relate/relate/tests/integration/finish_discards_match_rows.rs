@@ -142,7 +142,7 @@ fn profile_reports_the_rows_and_retains_nothing() {
         let finish_rows = metrics(finish)
             .unwrap_or_else(|| panic!("{q}: the FINISH node carries metrics"))
             .rows;
-        assert_eq!(finish_rows, 0, "{q}");
+        assert_eq!(finish_rows, Some(0), "{q}");
         let retaining = find_executed_nodes_where(tree, |node| {
             metrics(node).is_some_and(|m| m.memory_bytes > 0)
         });
@@ -151,7 +151,7 @@ fn profile_reports_the_rows_and_retains_nothing() {
             "{q}: no operator retains the discarded rows: {retaining:#?}"
         );
         let reporting = find_executed_nodes_where(tree, |node| {
-            metrics(node).is_some_and(|m| m.rows == produced)
+            metrics(node).is_some_and(|m| m.rows == Some(produced))
         });
         assert!(
             !reporting.is_empty(),

@@ -62,6 +62,8 @@ artifact, not the plain `ai.relatedb:relate` jar, on Android.
 
 ## Gotchas
 
+- **PROFILE `PlanActual.rows` is a `Long`:** `null` when the engine did not count the operator's rows (a fold with no tally, ADR-0866).
+
 - **Metadata vocabularies are closed enums** — a `getQueryType()` /
   `getNamespace()` / `Notification` severity and category value outside the documented set throws
   `RelateException` (`ABI contract violated: ...`), like the Go client. The

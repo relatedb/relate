@@ -365,11 +365,8 @@ impl<'a> ReturnPlan<'a> {
             }
             _ => Vec::new(),
         };
-        let folded = finish_folded_rows(graph, &self.output, rows)?;
-        Ok(match &self.kind {
-            PlanKind::Aggregate { .. } => folded.matched(0),
-            PlanKind::Plain { .. } => folded,
-        })
+        // No path matched.
+        Ok(finish_folded_rows(graph, &self.output, rows)?.matched(0))
     }
 }
 
@@ -733,10 +730,14 @@ impl FoldState {
             ..
         } = self
         {
-            return Ok(Some(finish_already_paged(graph, &plan.output, rows)));
+            // A plain return's rows are the matched rows (or their page).
+            let matched = rows.len() as u64;
+            return Ok(Some(
+                finish_already_paged(graph, &plan.output, rows).matched(matched),
+            ));
         }
         // An aggregate's rows are not the matched rows, so it carries the
-        // tally of the paths it took; a plain return's rows are (or page) them.
+        // tally of the paths it took; a plain return's rows are them.
         let (rows, matched) = match (self, &plan.kind) {
             (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { ranks, .. }) => {
                 let mut vals = Vec::with_capacity(accs.len());
@@ -747,7 +748,7 @@ impl FoldState {
                     vals.push(v);
                 }
                 let row = project_ranked_row(plan.output.items, ranks, &[], |i| vals[i].clone());
-                (vec![row], Some(matched))
+                (vec![row], matched)
             }
             (
                 FoldState::Grouped {
@@ -771,18 +772,18 @@ impl FoldState {
                         |i| vals[i].clone(),
                     ));
                 }
-                (out, Some(matched))
+                (out, matched)
             }
-            (FoldState::Plain { rows, .. }, PlanKind::Plain { .. }) => (rows, None),
+            (FoldState::Plain { rows, .. }, PlanKind::Plain { .. }) => {
+                let matched = rows.len() as u128;
+                (rows, matched)
+            }
             _ => unreachable!("FoldState variant matches PlanKind"),
         };
-        let folded = finish_folded_rows(graph, &plan.output, rows)?;
-        Ok(Some(match matched {
-            Some(paths) => {
-                folded.matched(u64::try_from(paths).map_err(|_| Error::semantic("count overflow"))?)
-            }
-            None => folded,
-        }))
+        let matched = u64::try_from(matched).map_err(|_| Error::semantic("count overflow"))?;
+        Ok(Some(
+            finish_folded_rows(graph, &plan.output, rows)?.matched(matched),
+        ))
     }
 }
 

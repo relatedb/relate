@@ -227,7 +227,9 @@ fn profile_confirms_zero_db_hits_and_zero_rows_on_short_circuited_path_queries()
         let res = run_with_params(&mut c, &format!("PROFILE {q}"), zero_param.clone());
         let tree = plan(&res);
         let nonzero = find_executed_nodes_where(tree, |node| {
-            metrics(node).is_some_and(|m| m.db_hits > 0 || m.rows > 0 || m.memory_bytes > 0)
+            metrics(node).is_some_and(|m| {
+                m.db_hits > 0 || m.rows.is_some_and(|rows| rows > 0) || m.memory_bytes > 0
+            })
         });
         assert!(
             nonzero.is_empty(),
@@ -251,10 +253,11 @@ fn profile_confirms_zero_db_hits_and_zero_rows_on_short_circuited_path_queries()
         "expected zero db_hits across entire plan: {nonzero_hits:#?}"
     );
     let agg = find_executed_node(tree, "EagerAggregation").expect("EagerAggregation node");
-    assert_eq!(metrics(agg).unwrap().rows, 1);
+    assert_eq!(metrics(agg).unwrap().rows, Some(1));
     let non_agg_rows = find_executed_nodes_where(tree, |node| {
         node.operator != "EagerAggregation"
-            && metrics(node).is_some_and(|m| m.rows > 0 || m.memory_bytes > 0)
+            && metrics(node)
+                .is_some_and(|m| m.rows.is_some_and(|rows| rows > 0) || m.memory_bytes > 0)
     });
     assert!(
         non_agg_rows.is_empty(),

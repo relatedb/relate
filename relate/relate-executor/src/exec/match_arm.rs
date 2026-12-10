@@ -152,7 +152,7 @@ pub(super) fn exec_match_arm<'a>(
             ) = consumer.finish(graph)?;
             out.skip = consumed;
             out.streamed = Some(StreamedClause {
-                rows: offered,
+                rows: Some(offered),
                 downstream: observed.unwrap_or_default(),
             });
             match kind {
@@ -230,7 +230,7 @@ pub(super) fn exec_match_arm<'a>(
                     // The MATCH itself streamed what the fold counted, when
                     // the fold knows it (#1580), not the folded row count.
                     out.streamed = Some(StreamedClause {
-                        rows: folded.matched_rows.unwrap_or(row_count),
+                        rows: folded.matched_rows,
                         downstream: StageDelta::default(),
                     });
                     if let Some(site) = profile {
@@ -238,7 +238,7 @@ pub(super) fn exec_match_arm<'a>(
                             site,
                             i + 1,
                             i + folded.consumed_after,
-                            row_count,
+                            Some(row_count),
                             rows_logical_bytes(&rows),
                         );
                     }
@@ -425,7 +425,7 @@ fn finish_match_landing<'a>(
         ) = consumer.finish(graph)?;
         out.skip = skip_base + consumed;
         out.streamed = Some(StreamedClause {
-            rows: offered,
+            rows: Some(offered),
             // No chain evidence — a directly fed fold — is the
             // default delta: nothing to subtract.
             downstream: observed.unwrap_or_default(),
@@ -556,7 +556,7 @@ fn try_fused_wcoj_arm<'a>(
         None => {
             let row_count = out_rows.len() as u64;
             out.streamed = Some(StreamedClause {
-                rows: row_count,
+                rows: Some(row_count),
                 downstream: StageDelta::default(),
             });
             let mem = if profile.is_some() {
@@ -564,7 +564,7 @@ fn try_fused_wcoj_arm<'a>(
             } else {
                 0
             };
-            (row_count, mem)
+            (Some(row_count), mem)
         }
     };
     if let Some(site) = profile {

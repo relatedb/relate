@@ -128,7 +128,9 @@ type PlanNode struct {
 
 // PlanActual is one operator's PROFILE metrics; nil on an EXPLAIN tree.
 type PlanActual struct {
-	Rows          int64      `json:"rows"`
+	// Rows is nil when the engine did not count the operator's rows (a fold
+	// with no tally, ADR-0866): never a fabricated number.
+	Rows          *int64     `json:"rows"`
 	TimeMs        float64    `json:"time_ms"`
 	DbHits        int64      `json:"db_hits"`
 	MemoryBytes   int64      `json:"memory_bytes"`

@@ -27,7 +27,7 @@ engine example cannot call the formatter, so it passes the plain lines a
 consumer would hand it.
 
 On a `PROFILE` run the stamped tree (`QueryResult::plan_root()`) carries the
-per-operator metrics (`ClauseMetrics { rows, time_ns, db_hits,
+per-operator metrics (`ClauseMetrics { rows (an `Option<u64>`, `None` when the engine did not count the operator's rows, ADR-0866), time_ns, db_hits,
 memory_bytes, expression_built_bytes, reads, start, phases, batched,
 zone_skips, memo }` — `reads` breaks `db_hits` into hops / neighbor walks /
 node reads, `start` names the walk's element, direction and reason class

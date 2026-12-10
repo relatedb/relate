@@ -166,7 +166,11 @@ fn a_streamed_search_match_reports_the_walker_and_its_reads() {
     // Three driving rows × the four-entry window: one node-store read
     // per candidate the walk examined, and one row emitted per candidate.
     assert_eq!(record.reads.node_reads, 12, "{:?}", record.reads);
-    assert_eq!(record.rows, 12, "the rows the clause emitted into the fold");
+    assert_eq!(
+        record.rows,
+        Some(12),
+        "the rows the clause emitted into the fold"
+    );
     assert_eq!(record.memory_bytes, 0, "a streamed clause holds nothing");
 }
 

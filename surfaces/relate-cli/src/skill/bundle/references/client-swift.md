@@ -76,6 +76,8 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
 
 ## Gotchas
 
+- **PROFILE `PlanActual.rows` is an `Int64?`:** `nil` when the engine did not count the operator's rows (a fold with no tally, ADR-0866).
+
 - **`queryType` / `namespace` and notification `severity` / `category` are
   closed enums** — a value outside the vocabulary throws
   `RelateError.decoding` (`ABI contract violated: ...`). The offending value

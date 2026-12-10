@@ -661,8 +661,9 @@ pub struct ClauseMetricsRecord {
     pub stage: usize,
     pub part: usize,
     pub clause: usize,
-    /// Rows the operator produced.
-    pub rows: u64,
+    /// Rows the operator produced; `None` when the engine did not count
+    /// them (a fold that cannot know its matched rows, ADR-0866).
+    pub rows: Option<u64>,
     /// Row-materialization bytes: the summed logical size
     /// (`Value::logical_bytes`, ADR-0042, plus each key's string bytes)
     /// of the rows the operator produced. Stateful operators'

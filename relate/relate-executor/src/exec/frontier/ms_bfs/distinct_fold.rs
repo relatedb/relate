@@ -370,6 +370,7 @@ fn build_return(
         result: FoldedResult::Returned(QueryResult::intermediate(cols, vec![vals], graph.stats())),
         rows: vec![out_row],
         consumed_after: plan.consumed_after,
+        // Reachability bitmasks never count the walks that reach a node.
         matched_rows: None,
     })
 }

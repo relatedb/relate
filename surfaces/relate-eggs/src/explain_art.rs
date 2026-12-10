@@ -26,7 +26,8 @@ const MAX_ROWS: usize = 24;
 #[derive(Debug, Clone)]
 struct Frame {
     label: String,
-    rows: u64,
+    /// `None`: the engine did not count this operator's rows.
+    rows: Option<u64>,
     db_hits: u64,
     time_ns: u128,
     children: Vec<Frame>,
@@ -39,7 +40,7 @@ impl Frame {
     fn from_plan(node: &relate::PlanNode) -> Frame {
         let (rows, db_hits, time_ns) = node
             .metrics
-            .map_or((0, 0, 0), |m| (m.rows, m.db_hits, m.time_ns));
+            .map_or((None, 0, 0), |m| (m.rows, m.db_hits, m.time_ns));
         Frame {
             label: node.operator.clone(),
             rows,
@@ -86,7 +87,8 @@ impl Metric {
         match self {
             Metric::Time => f.time_ns,
             Metric::DbHits => u128::from(f.db_hits),
-            Metric::Rows => u128::from(f.rows),
+            // An uncounted operator weighs nothing in the rows chart.
+            Metric::Rows => u128::from(f.rows.unwrap_or_default()),
             Metric::Leaves => f.leaves(),
         }
     }
@@ -181,7 +183,8 @@ fn place(
 /// `Operator 5 rows 1.2ms`, control and non-ASCII characters replaced so a
 /// label can never move the cursor or widen a cell.
 fn label_of(f: &Frame, metric: Metric) -> String {
-    let mut s = format!("{} {} rows", f.label, f.rows);
+    let rows = f.rows.map_or_else(|| "-".to_owned(), |r| r.to_string());
+    let mut s = format!("{} {rows} rows", f.label);
     if metric == Metric::Time {
         s.push(' ');
         s.push_str(&fmt_ns(f.time_ns, false));
@@ -353,7 +356,7 @@ mod tests {
     fn f(label: &str, time_ns: u128, children: Vec<Frame>) -> Frame {
         Frame {
             label: label.into(),
-            rows: 3,
+            rows: Some(3),
             db_hits: 0,
             time_ns,
             children,
@@ -421,7 +424,7 @@ mod tests {
         assert_eq!(Metric::pick(&p), Metric::Rows);
         p.db_hits = 4;
         assert_eq!(Metric::pick(&p), Metric::DbHits);
-        p.rows = 0;
+        p.rows = Some(0);
         p.db_hits = 0;
         assert_eq!(Metric::pick(&p), Metric::Leaves);
         assert_eq!(Metric::pick(&plan()), Metric::Time);

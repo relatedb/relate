@@ -220,6 +220,22 @@ fn quantified_varlen_distinct_fold_shapes_a_and_b_parity() {
         "expected frontier edge_visits > 0, got {:?}",
         rec.frontier
     );
+
+    // The fold counts distinct endpoints from bitmasks and never the walks
+    // that reach them, so the `MATCH`'s rows are unmeasured (ADR-0866), in
+    // both shapes — not the one folded row reported as a count.
+    for query in [
+        "MATCH (a:S)-[:R*1..3]->(b:T) WITH DISTINCT a, b RETURN count(*) AS c",
+        "MATCH (a:S)-[:R*1..3]->(b:T) RETURN count(DISTINCT b) AS dt",
+    ] {
+        let records = profiled(&g, query);
+        let rec = served(&records);
+        assert_eq!(rec.kernel, Some(KernelRung::FrontierNfa), "{query}");
+        assert_eq!(
+            rec.rows, None,
+            "the reachability fold leaves the MATCH's rows empty: {query}"
+        );
+    }
 }
 
 #[test]

@@ -43,6 +43,8 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
 
 ## Gotchas
 
+- **PROFILE `Actual.Rows` is a `*int64`:** `nil` when the engine did not count the operator's rows (a fold with no tally, ADR-0866) — check for `nil` before dereferencing.
+
 - **Metadata vocabularies are closed** — a `QueryType`, `Namespace`, notification
   `Severity` or `Category` (or error stage) outside the documented set is an
   `ABI contract violated: ...` error, like the Java and Swift clients. The

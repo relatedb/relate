@@ -227,7 +227,7 @@ fn profile_fixture() -> PlanFixture {
             Vec::new(),
         )
         .with_metrics(Some(relate::ClauseMetrics {
-            rows: 1,
+            rows: Some(1),
             db_hits: 3,
             memory_bytes: 25,
             expression_built_bytes: 7,

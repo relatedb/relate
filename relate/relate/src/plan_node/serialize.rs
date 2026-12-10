@@ -429,7 +429,7 @@ mod tests {
     /// The metrics fixture the batch-facts round trip's two arms share.
     fn zeroed_metrics() -> ClauseMetrics {
         ClauseMetrics {
-            rows: 9,
+            rows: Some(9),
             time_ns: 1,
             ..Default::default()
         }

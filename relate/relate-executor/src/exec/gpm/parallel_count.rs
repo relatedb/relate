@@ -258,10 +258,10 @@ mod tests {
             });
             assert_eq!(
                 record_for(&records, 0).rows,
-                597,
+                Some(597),
                 "the MATCH reports the walks it counted: {query}"
             );
-            assert_eq!(record_for(&records, 1).rows, 1, "{query}");
+            assert_eq!(record_for(&records, 1).rows, Some(1), "{query}");
         }
     }
 }

@@ -130,7 +130,8 @@ impl EstimateProvenance {
 /// convention.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlanMetricsWire {
-    pub rows: i64,
+    /// `None` when the engine did not count the operator's rows (ADR-0866).
+    pub rows: Option<i64>,
     pub time_ns: i64,
     pub db_hits: i64,
     pub memory_bytes: i64,

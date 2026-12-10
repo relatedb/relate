@@ -777,7 +777,7 @@ mod tests {
             };
             assert!(
                 prof.len() == 2
-                    && matches!(head, Some(h) if h.rows == counted && h.memory_bytes == 0)
+                    && matches!(head, Some(h) if h.rows == Some(counted) && h.memory_bytes == 0)
                     && matches!(ret, Some(r) if r.time_ns == 0 && r.reads.total() == 0)
                     && !prof
                         .iter()

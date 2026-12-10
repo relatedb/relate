@@ -87,7 +87,8 @@ fn put_group_values<const N: usize>(
 /// emission helper per riding group beside this fn, so base_args
 /// reads as base fields + row estimate + peak workspace + metrics.
 pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
-    put_metric(args, plan_keys::ROWS, u128::from(metrics.rows));
+    // An uncounted `Rows` (ADR-0866) is absent, never a fabricated number.
+    put_optional_metric(args, plan_keys::ROWS, metrics.rows.map(u128::from));
     put_metric(args, plan_keys::TIME_NS, metrics.time_ns);
     put_metric(args, plan_keys::DB_HITS, u128::from(metrics.db_hits));
     // ADR-0463: the expression allocation charged by the operator's

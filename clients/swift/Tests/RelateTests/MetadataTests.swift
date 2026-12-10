@@ -235,4 +235,17 @@ private enum HostileDecodable: String, Decodable {
         let p = try #require(try conn.query("PROFILE MATCH (n) RETURN n").plan)
         #expect(p.profiled && p.root.actual != nil)
     }
+
+    @Test func profileLeavesTheRowsOfAnUncountedOperatorNil() throws {
+        _ = try conn.query("CREATE (:Q)-[:R]->(:Q)")
+        let probe = try #require(
+            try conn.query("PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any").plan)
+        func uncounted(_ node: PlanNode) -> Bool {
+            if let actual = node.actual, actual.rows == nil { return true }
+            return node.children.contains(where: uncounted)
+        }
+        // An existence probe stops at the first match, so the rows it matched
+        // are unknown: nil, never the folded row (ADR-0866).
+        #expect(uncounted(probe.root))
+    }
 }

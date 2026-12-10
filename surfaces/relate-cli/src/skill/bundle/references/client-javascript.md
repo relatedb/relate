@@ -74,6 +74,8 @@ shared (acyclic) reference binds at each place it appears.
 
 ## Gotchas
 
+- **PROFILE `actual.rows` can be `null`:** the engine did not count the operator's rows (a fold with no tally, ADR-0866).
+
 - **`{ readOnly: true }` beside a writer needs a directory store** — a `.rl`
   bundle admits one process at a time, so the read-only open throws
   `RelateError` (`kind: "StorageError"`, message `storage locked: <path>`)

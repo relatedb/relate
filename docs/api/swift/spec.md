@@ -195,7 +195,7 @@ keeps no zone id — the ABI's contract); `DateTime` adds `offsetSeconds` and
 (`PT36H` stays 36 hours, not 1½ days). `Vector` is
 `case floats(dtype:values:)` / `case ints(dtype:values:)` with the eight
 canonical dtype names (`INTEGER8`…`FLOAT`) as a closed `DType` enum.
-`QueryStats`, `QueryNotification`, `PlanDocument`, `PlanNode`, `PlanActual` and
+`QueryStats`, `QueryNotification`, `PlanDocument`, `PlanNode`, `PlanActual` (`rows` is an `Int64?`, `nil` when the engine did not count the operator's rows, ADR-0866) and
 `PlanStart` carry the same fields as the Go client's types, in camelCase.
 
 ## Value decoding

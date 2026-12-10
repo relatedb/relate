@@ -1659,7 +1659,7 @@ The plan representation is the `PlanNode` tree:
   element and for a multi-pattern clause; `provenance`
   (`EstimateProvenance`: `measured`, `sampled`, `statistic`, `defaulted`) names the
   ladder level, held with the rows as one fact; `metrics`
-  (`Option<ClauseMetrics { rows, db_hits, memory_bytes, expression_built_bytes,
+  (`Option<ClauseMetrics { rows (an `Option<u64>`: `None` when the engine did not count the operator's rows, ADR-0866), db_hits, memory_bytes, expression_built_bytes,
   time_ns, reads, start, phases, batched, zone_skips, frontier, frontier_decline,
   memo, memo_kinds, intx }>` — `reads` is the
   `StoreReads` kind mix behind `db_hits` (hops / neighbor walks / node

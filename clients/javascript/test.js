@@ -776,6 +776,17 @@ assert.strictEqual(scan.actual.rows, 1);
 assert.strictEqual(scan.actual.node_reads, 1, "one store read per candidate");
 assert.strictEqual(scan.actual.start.reason, "index-0");
 
+// An existence probe stops at the first match and cannot count the rows it
+// matched: the operator's `actual.rows` is null, not the folded row (ADR-0866).
+planConn.query("CREATE (:Q)-[:R]->(:Q)");
+const probeProfiled = planConn.query(
+  "PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any"
+).plan;
+assert.ok(
+  planWalk(probeProfiled.root).some((n) => n.actual && n.actual.rows === null),
+  "an uncounted operator reports rows: null"
+);
+
 // A warning carries the action, joined by operator id.
 const planWarned = planConn.query("EXPLAIN MATCH (a:Person), (c:City) RETURN a, c").plan;
 const warnings = planWalk(planWarned.root).flatMap((n) => n.warnings);

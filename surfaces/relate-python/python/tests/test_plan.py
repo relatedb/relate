@@ -52,6 +52,20 @@ def test_profile_carries_metrics_and_the_walk_start(native_db):
     assert actual["start"]["backward"] is False
 
 
+def test_profile_leaves_the_rows_of_an_uncounted_operator_none(native_db):
+    """An existence probe stops at the first match, so the rows its ``MATCH``
+    matched are unknown: ``actual["rows"]`` is ``None``, never the folded row
+    (ADR-0866)."""
+    native_db.execute("CREATE (:Q)-[:R]->(:Q)")
+    doc = native_db.execute(
+        "PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any"
+    ).plan
+    assert any(
+        n["actual"] is not None and n["actual"]["rows"] is None
+        for n in _walk(doc["root"])
+    )
+
+
 def _vector_store(db, label="Doc", quantization=None):
     """A small FLOAT32 vector index the caller quantizes as it needs: absent
     (the DDL's BINARY default) cites the companion, ``NONE`` the exact value

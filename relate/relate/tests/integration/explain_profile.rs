@@ -275,7 +275,11 @@ fn profile_returns_data_plus_statistics() {
     // The per-operator metrics: rows produced and elapsed time, > 0 for
     // an operator that did work.
     let metrics = scan.metrics.expect("the scan operator's metrics");
-    assert_eq!(metrics.rows, 2, "the scan produced the two Person rows");
+    assert_eq!(
+        metrics.rows,
+        Some(2),
+        "the scan produced the two Person rows"
+    );
     assert!(metrics.time_ns > 0, "{metrics:?}");
 }
 
@@ -308,7 +312,7 @@ fn profile_read_reports_no_mutations() {
     assert_eq!(result.header.columns, ["n"]);
     let tree = plan(&result);
     let metrics = tree.metrics.expect("the projection operator's metrics");
-    assert_eq!(metrics.rows, 1);
+    assert_eq!(metrics.rows, Some(1));
     assert_eq!(result.stats.nodes_created, 0);
 }
 
@@ -328,7 +332,7 @@ fn profile_conditional_reports_the_memory_of_its_output_rows() {
     assert_eq!(result.rows.len(), 2, "the WHEN projects both driving rows");
     let conditional = find_node(plan(&result), "Conditional").expect("the WHEN operator");
     let metrics = conditional.metrics.expect("the WHEN operator's metrics");
-    assert_eq!(metrics.rows, 2);
+    assert_eq!(metrics.rows, Some(2));
     assert!(
         metrics.memory_bytes >= 2 * value.len() as u64,
         "the tick reads the clause's output rows, not nulled slots: {metrics:?}"
@@ -871,7 +875,7 @@ fn fused_breakdown_children_carry_only_measured_metrics() {
         );
         if prefix == "PROFILE" {
             let parent_metrics = parent.metrics.expect("PROFILE stamps the clause");
-            assert!(parent_metrics.rows > 0, "{tree:?}");
+            assert!(parent_metrics.rows > Some(0), "{tree:?}");
             let seek_metrics = step_metrics(seek).expect("the seek step's pair");
             assert!(seek_metrics.node_reads >= 1, "{tree:?}");
             assert!(

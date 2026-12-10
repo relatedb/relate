@@ -249,10 +249,10 @@ pub(crate) fn finish_folded_rows(
         FoldKind::With { where_clause } => {
             let rows = filter_rows_where_clause(graph, output.params, where_clause, paged)?;
             Ok(FoldedReturn {
+                matched_rows: None,
                 rows,
                 result: FoldedResult::IntermediateWith,
                 consumed_after: 1,
-                matched_rows: None,
             })
         }
     }
@@ -316,15 +316,16 @@ pub(crate) struct FoldedReturn {
     pub result: FoldedResult,
     /// Clauses after the current MATCH that the fold consumed, including RETURN/WITH.
     pub consumed_after: usize,
-    /// How many rows the head MATCH matched, when the fold knows it without
-    /// materializing them (a count fold's tally); the MATCH clause's PROFILE
-    /// `Rows` is that number. `None`: the folded row count stands in.
+    /// The rows the head `MATCH` matched, which the `MATCH` clause's
+    /// PROFILE `Rows` reports. A folded row is a group or a count, not a
+    /// matched row, so the field starts `None` (unmeasured, ADR-0866) and a
+    /// fold that counted them says so with [`FoldedReturn::matched`].
     pub matched_rows: Option<u64>,
 }
 
 impl FoldedReturn {
     /// This fold with the rows its head `MATCH` matched recorded (the one
-    /// spelling every fold that knows its tally uses).
+    /// spelling every fold that counted them uses).
     pub(crate) fn matched(self, rows: u64) -> Self {
         Self {
             matched_rows: Some(rows),
@@ -336,9 +337,9 @@ impl FoldedReturn {
 fn folded_return(graph: &ExecGraph<'_>, rows: Vec<Row>, items: &[Projection]) -> FoldedReturn {
     FoldedReturn {
         result: FoldedResult::Returned(result_from_projected(graph, rows.clone(), items)),
+        matched_rows: None,
         rows,
         consumed_after: 1,
-        matched_rows: None,
     }
 }
 

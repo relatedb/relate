@@ -71,6 +71,8 @@ exact sweep; `companion: 1` is the binary companion, ADR-0424);
 
 ## Gotchas
 
+- **PROFILE `actual["rows"]` can be `None`:** the engine did not count the operator's rows (a fold with no tally, ADR-0866).
+
 - **Errors carry the engine's classification** — every `relate.Error`
   (and the native `RelateNativeError`) has `neo4j_code`, `gql_status`,
   `stage` (`compile`/`runtime`/`internal`) and `retryable`, from the

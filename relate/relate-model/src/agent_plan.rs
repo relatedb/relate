@@ -547,6 +547,22 @@ mod tests {
         }
     }
 
+    /// ADR-0866: an operator whose rows the engine did not count carries its
+    /// other metrics and a `null` `rows`, never a fabricated number.
+    #[test]
+    fn actual_rows_is_null_when_the_engine_did_not_count_them() {
+        let mut scan = plan_wire_node("NodeByLabelScan", 1, Some(3_000_000), vec![]);
+        crate::wire::plan_test_fixtures::args_mut(&mut scan)
+            .shift_remove(crate::wire::plan_keys::ROWS);
+        let root = plan_wire_node("ProduceResults", 0, Some(10_000_000), vec![scan]);
+        let doc = plan_document(&root, Some("MATCH (n) RETURN n"), &[]);
+        let counted = &doc["root"]["actual"];
+        assert_eq!(counted["rows"], 1, "a counted operator keeps its rows");
+        let uncounted = &doc["root"]["children"][0]["actual"];
+        assert!(uncounted["rows"].is_null(), "{uncounted}");
+        assert_eq!(uncounted["time_ms"], 3.0, "its other metrics stay measured");
+    }
+
     #[test]
     fn actual_carries_the_subtree_total() {
         let scan = plan_wire_node("NodeByLabelScan", 1, Some(3_000_000), vec![]);

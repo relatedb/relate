@@ -205,7 +205,11 @@ fn profile_counters_prove_the_frontier_engagement() {
         record.reads.neighbor_walks >= record.frontier.edge_visits,
         "the edge visits ride the standard neighbor-walk read kind"
     );
-    assert_eq!(record.rows, 8, "the distinct-endpoint answer: every node");
+    assert_eq!(
+        record.rows,
+        Some(8),
+        "the distinct-endpoint answer: every node"
+    );
 }
 
 /// (a, multi-row half) A clause whose driving table carries more than one

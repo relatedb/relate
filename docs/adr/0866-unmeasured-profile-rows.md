@@ -4,7 +4,7 @@ area: engine
 claim: bffa5afe7eb2423a9c8909187c30a70b3f03e3f4
 date: 2026-12-10
 name: 0866-unmeasured-profile-rows
-status: proposed
+status: accepted
 tags:
   - observability
   - profile

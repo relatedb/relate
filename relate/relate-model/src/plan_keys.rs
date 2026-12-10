@@ -45,6 +45,12 @@ pub const FUSED_CHILD_NEVER: [&str; 3] = [HOPS, NEIGHBOR_WALKS, WALK_TIME_NS];
 /// list instead of every hand-listed copy.
 pub const METRIC_BLOCK_KEYS: [&str; 5] =
     [ROWS, TIME_NS, DB_HITS, MEMORY_BYTES, EXPRESSION_BUILT_BYTES];
+/// The block's keys every profiled operator carries: all of
+/// [`METRIC_BLOCK_KEYS`] but [`ROWS`], which is absent when the engine did
+/// not count the operator's rows (ADR-0866); `metric_block_keys_are_rows_and_the_required_keys`
+/// pins it to the table above.
+pub const METRIC_BLOCK_REQUIRED: [&str; 4] =
+    [TIME_NS, DB_HITS, MEMORY_BYTES, EXPRESSION_BUILT_BYTES];
 /// PROFILE metrics (ADR-0344 phase 2).
 pub const ROWS: &str = "Rows";
 pub const TIME_NS: &str = "TimeNs";
@@ -334,3 +340,17 @@ pub const VERSION: &str = "version";
 /// See [`PLANNER_IMPL`]: Neo4j's `Memory` arg — the root mirrors this
 /// engine's row-materialization bytes under it (ADR-0357).
 pub const MEMORY: &str = "Memory";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The required keys are the block's keys but `Rows` (ADR-0866): a key
+    /// added to one table and not the other fails here.
+    #[test]
+    fn metric_block_keys_are_rows_and_the_required_keys() {
+        let mut expected = vec![ROWS];
+        expected.extend(METRIC_BLOCK_REQUIRED);
+        assert_eq!(METRIC_BLOCK_KEYS.to_vec(), expected);
+    }
+}

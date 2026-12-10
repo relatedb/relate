@@ -264,7 +264,7 @@ alive:
 - `Result.Plan` — the statement's structured plan (LABS-418, ADR-0381) as typed
   values: `*PlanDocument` (`Schema`, `Profiled`, `Statement`, `Root`), `PlanNode`
   (`Operator`, `Details`, `Identifiers`, `EstimatedRows`, `EstimateProvenance`, `Actual`, `Children`,
-  `Warnings`), `PlanActual` (the PROFILE metrics) and `PlanStart`; `nil` on a plain
+  `Warnings`), `PlanActual` (the PROFILE metrics; `Rows` is a `*int64`, `nil` when the engine did not count the operator's rows, ADR-0866) and `PlanStart`; `nil` on a plain
   run. Each node's `Warnings` carry the operator's remedy-bearing notifications
   (ADR-0363), joined by operator id.
 - `Result.Notifications` — the statement's query notifications (ADR-0363) in

@@ -123,7 +123,7 @@ fn profile_counts_the_rows_the_stream_took() {
     );
     let held_head = record_for(&held, 0);
     assert!(
-        held_head.rows > 0 && held_head.memory_bytes > 0,
+        held_head.rows > Some(0) && held_head.memory_bytes > 0,
         "the capped control holds its rows"
     );
     let folded_head = record_for(&folded, 0);
@@ -508,8 +508,8 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
         // The MATCH reports the bindings it matched — what the folded count
         // tallied — not the one aggregated row the fold emits (#1580).
         assert_eq!(
-            i64::try_from(head.rows),
-            Ok(expected),
+            head.rows.and_then(|rows| i64::try_from(rows).ok()),
+            Some(expected),
             "the folded MATCH reports its matched bindings for {written}"
         );
         assert_eq!(
@@ -523,7 +523,7 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
         let ret = record_for(&records, 1);
         assert_eq!(
             (ret.rows, ret.time_ns, ret.reads.total()),
-            (1, 0, 0),
+            (Some(1), 0, 0),
             "folded RETURN reports its row count with zero double-counted time/db_hits for {written}"
         );
         let got = exec_cypher(&g, &written);

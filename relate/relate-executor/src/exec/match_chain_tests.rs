@@ -225,8 +225,8 @@ fn profiled_rows_terminal_reports_its_retained_bytes() {
     );
     let terminal = record_for(&records, 1);
     assert!(
-        terminal.rows > 0 && terminal.memory_bytes > 0,
-        "the terminal stage emits and retains: rows {}, bytes {}",
+        terminal.rows > Some(0) && terminal.memory_bytes > 0,
+        "the terminal stage emits and retains: rows {:?}, bytes {}",
         terminal.rows,
         terminal.memory_bytes
     );

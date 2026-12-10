@@ -99,7 +99,7 @@ fn main() -> Result<()> {
     assert!(profiled_tree.is_profiled());
     let scan = &profiled_tree.children[0];
     let scan_metrics = scan.metrics.expect("the scan operator's metrics");
-    assert_eq!(scan_metrics.rows, 1, "{scan_metrics:?}");
+    assert_eq!(scan_metrics.rows, Some(1), "{scan_metrics:?}");
     assert!(scan_metrics.time_ns > 0, "{scan_metrics:?}");
     // LABS-375: a node scan counts one store read per candidate it
     // examined, so an indexed-label scan reports its reads (never 0).

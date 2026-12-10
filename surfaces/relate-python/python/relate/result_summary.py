@@ -112,7 +112,7 @@ class ResultSummary:
         ``statement`` and ``root``, each node carrying ``operator``,
         ``details``, ``identifiers``, ``estimated_rows``,
         ``estimate_provenance`` (``measured``, ``sampled``, ``statistic`` or ``defaulted``;
-        ``None`` exactly when ``estimated_rows`` is), ``actual``
+        ``None`` exactly when ``estimated_rows`` is), ``actual`` (``rows`` is ``None`` when the engine did not count the operator's rows, ADR-0866)
         (PROFILE metrics, including the read-kind mix and the walk's
         ``start``), ``children`` and ``warnings`` (the engine's
         remedy-bearing notifications for that operator, ADR-0363). ``None``

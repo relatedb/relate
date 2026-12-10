@@ -218,7 +218,8 @@ public struct PlanNode: Sendable, Hashable, Decodable {
 }
 
 public struct PlanActual: Sendable, Hashable, Decodable {
-    public let rows: Int64
+    /// `nil` when the engine did not count the operator's rows (ADR-0866).
+    public let rows: Int64?
     public let timeMs: Double
     public let dbHits: Int64
     public let memoryBytes: Int64

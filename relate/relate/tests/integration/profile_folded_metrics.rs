@@ -26,15 +26,16 @@ fn assert_every_executed_operator_has_metrics(tree: &PlanNode) {
 }
 
 /// Assert the retained-row memory invariant: non-empty outputs charge bytes,
-/// empty outputs retain nothing.
+/// empty outputs retain nothing. An uncounted operator (`None`, ADR-0866)
+/// makes no claim either way, so it is not judged here.
 fn assert_retained_memory(m: &ClauseMetrics, label: &str) {
-    if m.rows > 0 {
-        assert!(
+    match m.rows {
+        Some(0) => assert_eq!(m.memory_bytes, 0, "{label}: {m:?}"),
+        Some(_) => assert!(
             m.memory_bytes > 0,
             "retained output rows carry memory bytes: {label}: {m:?}"
-        );
-    } else {
-        assert_eq!(m.memory_bytes, 0, "{label}: {m:?}");
+        ),
+        None => {}
     }
 }
 
@@ -123,7 +124,7 @@ fn profile_folded_with_aggregation_records_every_operator_metrics() {
 
         let agg = find_executed_node(tree, "EagerAggregation").expect("EagerAggregation operator");
         let agg_m = metrics(agg).expect("EagerAggregation metrics");
-        assert_eq!(agg_m.rows, expected_len as u64, "{query}: {agg_m:?}");
+        assert_eq!(agg_m.rows, Some(expected_len as u64), "{query}: {agg_m:?}");
         assert_eq!(
             agg_m.db_hits, 0,
             "folded aggregation must not double-count db_hits: {query}"
@@ -188,7 +189,11 @@ fn profile_folded_root_return_aggregation_records_every_operator_metrics() {
         let tree = plan(&profiled);
 
         let root_m = metrics(tree).expect("root EagerAggregation metrics");
-        assert_eq!(root_m.rows, expected_len as u64, "{query}: {root_m:?}");
+        assert_eq!(
+            root_m.rows,
+            Some(expected_len as u64),
+            "{query}: {root_m:?}"
+        );
         assert_eq!(root_m.db_hits, 0, "{query}: {root_m:?}");
         assert_retained_memory(root_m, query);
     }
@@ -299,12 +304,12 @@ fn assert_folded_rows(profiled: &QueryResult, matched: u64, aggregated: u64, lab
     let (agg, head) = folded_nodes(plan(profiled));
     assert_eq!(
         metrics(head).expect("head metrics").rows,
-        matched,
+        Some(matched),
         "the MATCH reports the rows it matched, not the folded rows: {label}"
     );
     assert_eq!(
         metrics(agg).expect("aggregation metrics").rows,
-        aggregated,
+        Some(aggregated),
         "the aggregation reports its output rows: {label}"
     );
     assert!(
@@ -527,5 +532,53 @@ fn profile_variable_length_and_shortest_folds_record_the_matched_rows() {
         let profiled =
             profiled_matches_plain(&mut conn, query, &BTreeMap::new(), aggregated as usize);
         assert_folded_rows(&profiled, matched, aggregated, &format!("{label}: {query}"));
+    }
+}
+
+/// The boolean existence probe stops at the first match, so it has no count
+/// of the rows its `MATCH` matched: the operator's `Rows` is left empty
+/// (ADR-0866) rather than reporting the folded row (1) as a count, and a right
+/// estimate is not judged against it: no `EstimationMiss`, no ratio. The
+/// operator still reports its time and reads. (The multi-source reachability
+/// fold, the other fold with no tally, is pinned beside its own tests in
+/// `ms_bfs_distinct_tests.rs`: it does not engage on this fixture's graph.)
+#[test]
+fn profile_folds_without_a_tally_leave_the_match_rows_empty() {
+    let mut conn = connection();
+    conn.query("UNWIND range(1, 200) AS i CREATE (:P {id: i})")
+        .unwrap();
+    conn.query("MATCH (a:P), (b:P) WHERE b.id = a.id + 1 CREATE (a)-[:F]->(b)")
+        .unwrap();
+    let cases = [
+        (
+            "MATCH (a:P)-[:F]->(b:P) RETURN count(DISTINCT b) > 0 AS any",
+            "boolean existence probe",
+            Value::Bool(true),
+        ),
+        (
+            "MATCH (a:P)-[:F*1..2]->(b:P) RETURN count(DISTINCT b) > 0 AS any",
+            "boolean existence probe, variable length",
+            Value::Bool(true),
+        ),
+    ];
+    for (query, label, answer) in cases {
+        let profiled = profiled_matches_plain(&mut conn, query, &BTreeMap::new(), 1);
+        assert_eq!(profiled.rows, vec![vec![answer]], "{label}: {query}");
+        let (agg, head) = folded_nodes(plan(&profiled));
+        let head_metrics = metrics(head).expect("the operator still carries its metrics");
+        assert_eq!(
+            head_metrics.rows, None,
+            "the uncounted MATCH leaves Rows empty, not the folded row: {label}: {query}"
+        );
+        assert!(
+            common::plan::wire_arg(head, "Rows").is_none(),
+            "an uncounted Rows is absent from the plan args: {label}"
+        );
+        assert_eq!(metrics(agg).expect("aggregation metrics").rows, Some(1));
+        assert!(
+            !has_notification(&profiled, NotificationKind::EstimationMiss),
+            "no estimation judgement without a measurement: {label}: {:?}",
+            profiled.notifications()
+        );
     }
 }

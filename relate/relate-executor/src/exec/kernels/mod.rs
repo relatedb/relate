@@ -143,11 +143,7 @@ pub(crate) fn count_fold_tail(
     count: u128,
     item: &Projection,
 ) -> Option<FoldedReturn> {
-    // One trailing clause consumed: the head `MATCH` matched exactly the
-    // counted walks, which PROFILE reports as its rows (#1580). A count past
-    // `u64` is past `i64` too, which the tail declines.
-    let matched = u64::try_from(count).ok()?;
-    count_fold_tail_consuming(graph, count, item, 1).map(|folded| folded.matched(matched))
+    count_fold_tail_consuming(graph, count, item, 1)
 }
 
 /// [`count_fold_tail`] with an explicit count of trailing clauses consumed
@@ -159,6 +155,10 @@ pub(crate) fn count_fold_tail_consuming(
     item: &Projection,
     consumed_after: usize,
 ) -> Option<FoldedReturn> {
+    // The counted walks are the rows the head `MATCH` matched, which PROFILE
+    // reports (#1580). A count past `u64` is past `i64` too, which the tail
+    // declines.
+    let matched = u64::try_from(count).ok()?;
     let Ok(count) = i64::try_from(count) else {
         return None;
     };
@@ -174,7 +174,7 @@ pub(crate) fn count_fold_tail_consuming(
         )),
         rows: vec![out],
         consumed_after,
-        matched_rows: None,
+        matched_rows: Some(matched),
     })
 }
 

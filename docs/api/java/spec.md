@@ -479,7 +479,7 @@ typed values — the top-level `ai.relatedb` classes `PlanDocument`
 (`schema`, `profiled`, `statement`, `root`),
 `PlanNode` (`operator`, `details`, `identifiers`, `estimatedRows`, `actual`,
 `children`, `warnings` — the operator's remedy-bearing notifications,
-ADR-0363, joined by operator id), `PlanActual` (the PROFILE metrics) and
+ADR-0363, joined by operator id), `PlanActual` (the PROFILE metrics; `rows` is a `Long`, `null` when the engine did not count the operator's rows, ADR-0866) and
 `PlanStart` — or `null` on a plain run. Read from
 `relate_result_plan_json` while the result is alive. The plan family
 is a public-field struct the lenient plan mapper binds (unknown keys

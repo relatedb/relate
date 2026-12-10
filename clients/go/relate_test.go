@@ -488,6 +488,34 @@ func TestPlanDocument(t *testing.T) {
 	if scan.Actual.Start == nil || scan.Actual.Start.Reason == "" {
 		t.Fatalf("the walk names its start: %#v", scan.Actual.Start)
 	}
+	if scan.Actual.Rows == nil {
+		t.Fatal("a counted operator reports its rows")
+	}
+
+	// An existence probe stops at the first match and cannot count the rows
+	// it matched: the operator's Rows is nil, not the folded row (ADR-0866).
+	if _, err := conn.Query("CREATE (:Q)-[:R]->(:Q)"); err != nil {
+		t.Fatal(err)
+	}
+	probed, err := conn.Query("PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uncounted func(n relate.PlanNode) bool
+	uncounted = func(n relate.PlanNode) bool {
+		if n.Actual != nil && n.Actual.Rows == nil {
+			return true
+		}
+		for _, child := range n.Children {
+			if uncounted(child) {
+				return true
+			}
+		}
+		return false
+	}
+	if !uncounted(probed.Plan.Root) {
+		t.Fatalf("an uncounted operator leaves Rows nil: %#v", probed.Plan.Root)
+	}
 
 	// The cartesian MATCH's warning carries its remedy, joined per operator.
 	warned, err := conn.Query("EXPLAIN MATCH (a:Person), (b:City) RETURN a, b")

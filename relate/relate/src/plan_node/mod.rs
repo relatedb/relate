@@ -241,8 +241,10 @@ impl PlanTree {
 /// node the plan tree builds from the same clause.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClauseMetrics {
-    /// Rows the operator produced (the rows flowing out of the clause).
-    pub rows: u64,
+    /// Rows the operator produced (the rows flowing out of the clause);
+    /// `None` when the engine did not count them, which `PROFILE` leaves
+    /// empty (ADR-0866).
+    pub rows: Option<u64>,
     /// Store accesses the clause's arm performed: the delta of the
     /// executor's three graph-access counters (hop expansions, neighbor
     /// walks and node-store reads) across the clause — the engine's

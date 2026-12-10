@@ -151,7 +151,8 @@ fn plan_evidence(out: &QueryResult) -> String {
                 "{} [kernel={} rows={} db_hits={} hops={} walks={} node_reads={}]",
                 node.operator,
                 m.kernel.map_or("-", |k| k.as_str()),
-                m.rows,
+                m.rows
+                    .map_or_else(|| "-".to_string(), |rows| rows.to_string()),
                 m.db_hits,
                 m.reads.hops,
                 m.reads.neighbor_walks,

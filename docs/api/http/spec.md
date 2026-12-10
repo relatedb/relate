@@ -718,7 +718,7 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   ADR-0357)
   when the statement was `EXPLAIN` / `PROFILE`, in the Neo4j Query API v2
   node shape (LABS-376, verified against Neo4j 5.26's own response): the
-  node's metrics ride as FIELDS — `dbHits`, `records`, `time` (ms),
+  node's metrics ride as FIELDS — `dbHits`, `records` (omitted when the engine did not count the operator's rows, ADR-0866), `time` (ms),
   `hasPageCacheStats` (always `false`; the engine is in-memory),
   `pageCacheHits` / `pageCacheMisses` (always 0) and `pageCacheHitRatio`
   (0.0) — the args map is named **`arguments`** (never the Bolt wire's

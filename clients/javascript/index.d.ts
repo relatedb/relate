@@ -113,7 +113,8 @@ export type PlanStartReason = "bound-pivot" | "cheapest" | "seek-anchored" | "in
 
 /** One operator's PROFILE metrics (`null` on an EXPLAIN tree). */
 export interface PlanActual {
-  rows: number;
+  /** `null` when the engine did not count the operator's rows (ADR-0866). */
+  rows: number | null;
   time_ms: number;
   db_hits: number;
   memory_bytes: number;

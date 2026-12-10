@@ -371,7 +371,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
         self.folded = None;
         frame.metrics_tick = None;
         if let Some(site) = self.profile {
-            record_fused_clauses(site, frame.index, target - 1, 0, 0);
+            record_fused_clauses(site, frame.index, target - 1, Some(0), 0);
         }
         frame.skip = target - frame.index - 1;
         Ok(RowStream::empty())

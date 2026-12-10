@@ -244,7 +244,7 @@ mod tests {
         let seek = index_seek(&patterns, Some(&where_age), &stats).expect("the start seeks");
         let breakdown = breakdown(&patterns[0], &seek, &stats).expect("a hop chain breaks down");
         let metrics = ClauseMetrics {
-            rows: 9,
+            rows: Some(9),
             db_hits: 9,
             memory_bytes: 9,
             expression_built_bytes: 9,

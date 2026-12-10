@@ -255,7 +255,12 @@ impl PlanColumn {
             Self::EstimatedRows => estimated
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| PLAN_UNAVAILABLE.to_string()),
-            Self::Rows => metric_cell(row, |f| f.metrics.rows.to_string()),
+            // An uncounted `Rows` (ADR-0866) is the unavailable cell, never a number.
+            Self::Rows => metric_cell(row, |f| {
+                f.metrics
+                    .rows
+                    .map_or_else(|| PLAN_UNAVAILABLE.to_string(), |rows| rows.to_string())
+            }),
             Self::TimeMs => metric_cell(row, |f| metric_time_ms(f.metrics.time_ns)),
             // The cumulative cell: the bundle carries the total with the
             // metrics, so the cell reads a plain field — a fallback
@@ -271,9 +276,10 @@ impl PlanColumn {
             }
             Self::Memo => metric_cell(row, |f| memo_cell(f.metrics.memo)),
             Self::Ratio => match (metrics.as_ref(), *estimated) {
-                (Some(f), Some(estimated)) => {
-                    ratio_cell(metric_u64(estimated), metric_u64(f.metrics.rows))
-                }
+                (Some(f), Some(estimated)) => f
+                    .metrics
+                    .rows
+                    .and_then(|rows| ratio_cell(metric_u64(estimated), metric_u64(rows))),
                 _ => None,
             }
             .unwrap_or_else(|| PLAN_UNAVAILABLE.to_string()),
@@ -538,7 +544,9 @@ pub(crate) fn never_executed(rows_out: u64, input_rows: Option<u64>, is_root: bo
 /// so the policy is applied in exactly one place, never a re-wrapped
 /// Option beside the match that opened it.
 fn never_executed_metrics(m: &PlanMetricsWire, input_rows: Option<u64>, is_root: bool) -> bool {
-    never_executed(metric_u64(m.rows), input_rows, is_root)
+    // An operator whose rows were not counted ran: it is never "never executed".
+    m.rows
+        .is_some_and(|rows| never_executed(metric_u64(rows), input_rows, is_root))
 }
 /// The one estimated-vs-actual ratio cell policy (ADR-0344 metric
 /// fields): the ratio renders as `{n.n}x` on nodes carrying both an

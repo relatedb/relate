@@ -10,7 +10,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * (the seed row has no input child; no rung served the walk).
  */
 public class PlanActual {
-    public long rows;
+    /** Rows the operator produced; {@code null} when the engine did not count them (ADR-0866). */
+    public Long rows;
     @JsonProperty("time_ms")
     public double timeMs;
     /** The operator's own time plus every descendant's. */

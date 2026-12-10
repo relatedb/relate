@@ -466,12 +466,12 @@ fn parallel_grouped_zero_hop_fold_reports_the_matched_rows() {
         });
         assert_eq!(
             record_for(&records, 0).rows,
-            matched,
+            Some(matched),
             "the MATCH reports the rows it matched: {query}"
         );
         assert_eq!(
             record_for(&records, 1).rows,
-            aggregated,
+            Some(aggregated),
             "the folded RETURN reports its output rows: {query}"
         );
     }

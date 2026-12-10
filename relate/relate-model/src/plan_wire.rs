@@ -218,11 +218,20 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             }
         }
     }
-    // The metric block's five scalar keys ride the module's one all-or-none
-    // group policy ([`plan_keys::METRIC_BLOCK_KEYS`]); their presence *is*
-    // the metric-set fact. A fused child's parser already rejected them.
-    let scalars = metric_group_ints(args, plan_keys::METRIC_BLOCK_KEYS);
+    // The metric block's required scalar keys ride the module's one
+    // all-or-none group policy ([`plan_keys::METRIC_BLOCK_REQUIRED`]); their
+    // presence *is* the metric-set fact. `Rows` rides the block but is
+    // absent when the engine did not count the operator's rows (ADR-0866),
+    // and is never present without the rest. A fused child's parser already
+    // rejected them.
+    let scalars = metric_group_ints(args, plan_keys::METRIC_BLOCK_REQUIRED);
     let has_metrics = scalars.is_some();
+    let rows = optional_int(args, plan_keys::ROWS);
+    assert!(
+        has_metrics || rows.is_none(),
+        "plan wire {} rides the PROFILE metric block, got it without the block (ADR-0866)",
+        plan_keys::ROWS
+    );
     // LABS-448: the phase times ride the metric set with the kinds,
     // through the one group policy.
     let phases = if fused.is_some() {
@@ -499,28 +508,29 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
     );
     // The scalar group already enforced all-or-none and non-negative; the
     // wire form has one shape here, derived from the group read above.
-    let metrics = scalars.map(
-        |[rows, time_ns, db_hits, memory_bytes, expression_built_bytes]| PlanMetricsWire {
-            rows,
-            time_ns,
-            db_hits,
-            memory_bytes,
-            expression_built_bytes,
-            reads,
-            phases,
-            start,
-            kernel,
-            batched,
-            zone_skips,
-            frontier,
-            frontier_decline,
-            memo,
-            intx,
-            expand_into,
-            hash_join,
-            vector_scan,
-        },
-    );
+    let metrics =
+        scalars.map(
+            |[time_ns, db_hits, memory_bytes, expression_built_bytes]| PlanMetricsWire {
+                rows,
+                time_ns,
+                db_hits,
+                memory_bytes,
+                expression_built_bytes,
+                reads,
+                phases,
+                start,
+                kernel,
+                batched,
+                zone_skips,
+                frontier,
+                frontier_decline,
+                memo,
+                intx,
+                expand_into,
+                hash_join,
+                vector_scan,
+            },
+        );
     let children = match node.get(plan_keys::CHILDREN) {
         None => &[],
         Some(CypherValue::List(children)) => children.as_slice(),
@@ -698,7 +708,7 @@ impl<'a> PlanNodeWire<'a> {
         // child, whose rows are not this operator's input.
         self.executed_children()
             .next()
-            .and_then(|child| child.metrics.map(|m| metric_u64(m.rows)))
+            .and_then(|child| child.metrics.and_then(|m| m.rows.map(metric_u64)))
     }
 
     /// Whether this node is an executed child of its parent — the one
@@ -728,6 +738,30 @@ impl<'a> PlanNodeWire<'a> {
 mod tests {
     use super::*;
     use crate::wire::plan_test_fixtures::{args_mut, plan_seek_wire_node, plan_wire_node};
+
+    /// ADR-0866: `Rows` is absent when the engine did not count the
+    /// operator's rows; the rest of the block still decodes and `rows` is
+    /// `None`, never a fabricated zero.
+    #[test]
+    fn an_uncounted_rows_decodes_to_none() {
+        let mut node = plan_wire_node("Match", 0, Some(1), vec![]);
+        args_mut(&mut node).shift_remove(plan_keys::ROWS);
+        let metrics = plan_node_wire(&node).metrics.expect("a PROFILE node");
+        assert_eq!(metrics.rows, None);
+        assert_eq!(metrics.time_ns, 1);
+        let counted = plan_wire_node("Match", 1, Some(1), vec![]);
+        assert_eq!(plan_node_wire(&counted).metrics.unwrap().rows, Some(1));
+    }
+
+    /// `Rows` rides the PROFILE metric block: present without it (an
+    /// EXPLAIN node) is the wire-contract break every other metric keeps loud.
+    #[test]
+    #[should_panic(expected = "rides the PROFILE metric block")]
+    fn rows_without_the_metric_block_fails_the_parse() {
+        let mut node = plan_wire_node("Match", 0, None, vec![]);
+        args_mut(&mut node).insert(plan_keys::ROWS.to_string(), CypherValue::Int(1));
+        let _ = plan_node_wire(&node);
+    }
 
     /// LABS-1117: a chain rung without its hop count is the same
     /// half-state the start trio rejects — the strict parse fails loudly

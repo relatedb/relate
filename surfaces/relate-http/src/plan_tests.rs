@@ -286,6 +286,43 @@ fn explain_carries_query_plan_and_profile_carries_profiled_query_plan() {
     assert!(plain_body.get("profiledQueryPlan").is_none());
 }
 
+/// An operator whose rows the engine did not count (ADR-0866) carries no
+/// `records` field in the Neo4j-shaped node — absence is the fact, never a
+/// fabricated 0 — while its time and `dbHits` stay measured; a counted
+/// operator keeps its `records`.
+#[test]
+fn an_uncounted_operator_carries_no_records_field() {
+    let db = db();
+    let run = |statement: &str| {
+        let body = json!({ "statement": statement }).to_string();
+        let reply = dispatch(&db, &post("neo4j", &body), OPEN, &txs());
+        assert_eq!(reply.status, 200, "{statement}");
+        body_json(&reply)
+    };
+    run("CREATE (:Q)-[:R]->(:Q)");
+    let body = run("PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any");
+    let mut nodes = vec![&body["profiledQueryPlan"]];
+    let (mut uncounted, mut counted) = (0, 0);
+    while let Some(node) = nodes.pop() {
+        assert!(
+            node["time"].is_number(),
+            "every profiled node is timed: {node:?}"
+        );
+        if node.get("records").is_some() {
+            counted += 1;
+        } else {
+            uncounted += 1;
+            assert!(
+                node["dbHits"].is_number(),
+                "its reads stay measured: {node:?}"
+            );
+        }
+        nodes.extend(node["children"].as_array().into_iter().flatten());
+    }
+    assert!(uncounted >= 1, "the probe's MATCH has no records: {body}");
+    assert!(counted >= 1, "the projection keeps its records: {body}");
+}
+
 #[test]
 fn query_plan_field_projects_the_plain_json_node() {
     let db = db();

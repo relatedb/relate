@@ -21,7 +21,7 @@ fn facts() -> PlanRow {
         estimated: Some(25),
         metrics: Some(PlanProfiledFacts {
             metrics: PlanMetricsWire {
-                rows: 1,
+                rows: Some(1),
                 time_ns: 1_000,
                 db_hits: 51,
                 memory_bytes: 40,
@@ -131,6 +131,48 @@ fn header_and_cells_walk_the_same_descriptor_list() {
         );
     }
 }
+/// An operator whose rows the engine did not count (ADR-0866) renders the
+/// unavailable `-` in its `Rows` and `Est/Actual` cells — never a number and
+/// never a ratio — and is not marked never-executed even when its input
+/// clause produced no rows: it ran, it just did not count.
+#[test]
+fn an_uncounted_rows_renders_the_unavailable_cell_and_no_ratio() {
+    let flags = PlanColumnFlags {
+        estimate: true,
+        metrics: Some(MetricKinds::default()),
+        executed: true,
+        warnings: false,
+    };
+    let headers = plan_columns(flags);
+    let cell = |row: &PlanRow, header: &str| {
+        let at = headers
+            .iter()
+            .position(|h| *h == header)
+            .unwrap_or_else(|| panic!("a {header} column in {headers:?}"));
+        plan_row_cells(row, flags)[at].clone()
+    };
+    let mut uncounted = facts();
+    uncounted.is_root = false;
+    uncounted.input_rows = Some(0);
+    uncounted
+        .metrics
+        .as_mut()
+        .expect("a profiled row")
+        .metrics
+        .rows = None;
+    assert_eq!(cell(&uncounted, "Rows"), "-");
+    assert_eq!(cell(&uncounted, "Est/Actual"), "-");
+    assert_ne!(
+        cell(&uncounted, "Time (ms)"),
+        "(never executed)",
+        "an uncounted operator ran"
+    );
+    // The counted row keeps its number and its ratio.
+    let counted = facts();
+    assert_eq!(cell(&counted, "Rows"), "1");
+    assert_eq!(cell(&counted, "Est/Actual"), "25.0x !");
+}
+
 /// The `Memo` cell (ADR-0654 §5): `hits/probes`, `*` when any memo of the
 /// operator gave up, empty where the operator has no group; and the column
 /// renders only when some operator carries the group.

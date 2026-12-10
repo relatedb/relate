@@ -19,7 +19,7 @@ fn profiled(
 ) -> relate::PlanNode {
     relate::PlanNode::new(operator, details.to_string(), identifiers, children).with_metrics(Some(
         relate::ClauseMetrics {
-            rows,
+            rows: Some(rows),
             db_hits,
             memory_bytes: 60,
             time_ns: time_us * 1_000,

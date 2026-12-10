@@ -411,7 +411,7 @@ fn table_mode_renders_profile_metric_columns() {
             "+ ProduceResults",
             "0",
             "1 item(s)",
-            &metrics.rows.to_string(),
+            &metrics.rows.expect("counted rows").to_string(),
             &time_ms,
             &time_ms,
             &metrics.db_hits.to_string(),

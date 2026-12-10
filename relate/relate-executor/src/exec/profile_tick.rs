@@ -73,7 +73,8 @@ pub(super) struct ProfileTick<'a> {
 /// the default delta: nothing to subtract.
 #[derive(Clone, Copy, Default)]
 pub(super) struct StreamedClause {
-    pub(super) rows: u64,
+    /// `None`: the clause's fold could not count the rows it matched.
+    pub(super) rows: Option<u64>,
     pub(super) downstream: StageDelta,
 }
 
@@ -148,7 +149,7 @@ impl ProfileTick<'_> {
                 own = own.minus(downstream);
                 (rows, 0)
             }
-            None => (held_rows.len() as u64, rows_logical_bytes(held_rows)),
+            None => (Some(held_rows.len() as u64), rows_logical_bytes(held_rows)),
         };
         own.time_ns = own.time_ns.saturating_sub(self.excluded_ns);
         self.site.sink.record_clause(clause_record(
@@ -174,7 +175,7 @@ pub(super) fn record_fused_clauses(
     site: PlanMetricsSite<'_>,
     first: usize,
     last: usize,
-    rows: u64,
+    rows: Option<u64>,
     terminal_memory_bytes: u64,
 ) {
     for clause in first..=last {
@@ -330,7 +331,7 @@ fn record_streamed_clause(record: &ParkedRecord<'_>, stats: &StreamedStats) {
             time_ns: stats.time_ns.get(),
             ..StageDelta::default()
         },
-        stats.rows.get(),
+        Some(stats.rows.get()),
         stats.row_bytes.get(),
         None,
         None,

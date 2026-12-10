@@ -262,6 +262,24 @@ public class DatabaseTest {
     }
 
     @Test
+    void profileLeavesTheRowsOfAnUncountedOperatorNull() {
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        conn.query("CREATE (:Q)-[:R]->(:Q)");
+        PlanDocument plan = conn.query(
+                "PROFILE MATCH (a:Q)-[:R]->(b:Q) RETURN count(DISTINCT b) > 0 AS any").getPlan();
+        assertTrue(hasUncountedOperator(plan.root),
+                "an existence probe cannot count the rows it matched: Rows is null (ADR-0866)");
+    }
+
+    private static boolean hasUncountedOperator(PlanNode node) {
+        if (node.actual != null && node.actual.rows == null) {
+            return true;
+        }
+        return node.children.stream().anyMatch(DatabaseTest::hasUncountedOperator);
+    }
+
+    @Test
     void planActualDecodesEveryWireKey() throws Exception {
         PlanActual a = Json.PLAN.readValue("{\"rows\":1,\"time_ms\":1.5,\"total_time_ms\":2.5,"
                 + "\"db_hits\":3,\"seek_ms\":0.5,\"walk_ms\":0.25,\"loops\":null,"
