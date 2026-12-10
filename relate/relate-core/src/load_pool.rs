@@ -538,33 +538,41 @@ mod tests {
         assert_eq!(current_load_threads().get(), 1);
     }
 
+    /// Each scope's two leases are held at once (a `Barrier(2)`), so the
+    /// scope's peak is the sum. The scopes run one after the other: the
+    /// pool has a fixed set of worker slots shared by every scope, so two
+    /// scopes that each rendezvous their tasks at a barrier can deadlock —
+    /// scope A's task on worker 0 and scope B's on worker 1 each wait for a
+    /// partner queued behind the other's blocked task. Isolation is the
+    /// other tracker staying untouched while one scope's leases are live on
+    /// the shared workers.
     #[test]
     fn load_pool_tracker_peaks_are_isolated_per_scope() {
         let _pool = pool_tests_shared();
         let trackers: Vec<Arc<OpenTransientTracker>> = (0..2).map(|_| Arc::default()).collect();
-        thread::scope(|s| {
-            for (tracker, bytes) in trackers.iter().zip([100_u64, 7]) {
-                s.spawn(move || {
-                    let barrier = Barrier::new(2);
-                    scope_with(2, tracker, || {
-                        run_load_tasks(
-                            (0..2)
-                                .map(|_| {
-                                    let barrier = &barrier;
-                                    move || {
-                                        let _lease = record_transient_lease(bytes);
-                                        barrier.wait();
-                                    }
-                                })
-                                .collect(),
-                        )
-                    });
-                });
-            }
-        });
+        let run_scope = |tracker: &Arc<OpenTransientTracker>, bytes: u64| {
+            let barrier = Barrier::new(2);
+            scope_with(2, tracker, || {
+                run_load_tasks(
+                    (0..2)
+                        .map(|_| {
+                            let barrier = &barrier;
+                            move || {
+                                let _lease = record_transient_lease(bytes);
+                                barrier.wait();
+                            }
+                        })
+                        .collect(),
+                )
+            });
+        };
+        run_scope(&trackers[0], 100);
+        assert_eq!(trackers[1].peak_bytes(), 0);
+        assert_eq!(trackers[1].current.load(Ordering::Relaxed), 0);
+        run_scope(&trackers[1], 7);
+        assert_eq!(trackers[0].current.load(Ordering::Relaxed), 0);
         assert_eq!(trackers[0].peak_bytes(), 200);
         assert_eq!(trackers[1].peak_bytes(), 14);
-        assert_eq!(trackers[0].current.load(Ordering::Relaxed), 0);
         drop(record_transient_lease(5)); // outside a scope: inert
     }
 }
