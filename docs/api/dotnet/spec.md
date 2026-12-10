@@ -129,9 +129,13 @@ requires preserved properties; trimmed/NativeAOT applications are not validated.
 | IEnumerable / byte array, dictionary / object | LIST, MAP |
 
 Locations, Cypher text, namespaces, parameter/map keys and zone IDs are C strings
-and reject embedded NUL with `ArgumentException`. Length-delimited string
-parameter values preserve embedded NUL and UTF-8. Always bind user values as
-parameters instead of concatenating Cypher.
+and reject embedded NUL and lone UTF-16 surrogates with `ArgumentException`.
+Length-delimited string parameter values preserve embedded NUL and UTF-8; a lone
+surrogate (low, high or a reversed pair) in a value, list element, map key or
+parameter name is rejected with `ArgumentException` naming the offending
+parameter path rather than silently stored as U+FFFD, and valid surrogate pairs
+round-trip unchanged. Always bind user values as parameters instead of
+concatenating Cypher.
 
 ## Results and value types
 

@@ -32,6 +32,9 @@ Console.WriteLine(answer.Scalar<long>()); // 42
   `Namespace` and `QueryType` describe the statement, not the session default.
 - Bind values as parameters. Embedded NUL is rejected in C-string inputs,
   including query text and parameter keys, but preserved in string values.
+  Lone UTF-16 surrogates are rejected everywhere with `ArgumentException`
+  naming the offending argument, instead of silently sent as U+FFFD; valid
+  surrogate pairs round-trip.
 - Async schedules synchronous native work. Cancellation stops queued calls,
   not a statement already executing. BCL temporals have 100 ns precision and
   years 1–9999; durations retain their original components.

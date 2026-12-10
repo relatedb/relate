@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Relate.Net.Interop;
@@ -39,13 +38,34 @@ internal static unsafe class Native
         return version;
     }
 
-    /// <summary>Rejects truncation at the C string boundary; string values use byte lengths.</summary>
+    /// <summary>The one UTF-8 every outbound string crosses through: no BOM, and unencodable
+    /// input (a lone surrogate) throws instead of silently becoming U+FFFD.</summary>
+    internal static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>Rejects truncation and silent U+FFFD replacement at the C string boundary; string values use byte lengths.</summary>
     internal static void ValidateCString(string value, string parameterName)
     {
         ArgumentNullException.ThrowIfNull(value, parameterName);
         if (value.Contains('\0'))
         {
             throw new ArgumentException("Embedded NUL is not allowed in a C-string argument.", parameterName);
+        }
+        _ = StrictByteCount(value, parameterName);
+    }
+
+    /// <summary>The one lone-surrogate rejection for every outbound string — C-string or byte-length —
+    /// naming the offending argument instead of silently sending U+FFFD; returns the exact UTF-8 byte count.</summary>
+    internal static int StrictByteCount(string value, string parameterName)
+    {
+        try
+        {
+            return StrictUtf8.GetByteCount(value);
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new ArgumentException(
+                "A lone UTF-16 surrogate cannot be encoded as UTF-8; the argument was rejected instead of being replaced with U+FFFD.",
+                parameterName, ex);
         }
     }
 
@@ -56,16 +76,23 @@ internal static unsafe class Native
         ? (int)count
         : throw new RelateException("The native library returned an invalid collection length.");
 
-    /// <summary>Reads a NUL-terminated UTF-8 string owned by relate (do not free).</summary>
-    internal static string? PtrToString(nint p) => p == 0 ? null : Marshal.PtrToStringUTF8(p);
+    /// <summary>Reads a NUL-terminated UTF-8 string owned by relate (do not free); invalid bytes are a native contract violation and fail loudly.</summary>
+    internal static string? PtrToString(nint p) => p == 0 ? null : DecodeNulTerminated(p);
 
-    /// <summary>Reads a UTF-8 string of a known byte length owned by relate (do not free).</summary>
+    /// <summary>Reads a UTF-8 string of a known byte length owned by relate (do not free); invalid bytes are a native contract violation and fail loudly.</summary>
     internal static string PtrToString(nint p, nuint len)
     {
         if (len == 0) return string.Empty;
         if (p == 0) throw new RelateException("The native library returned a missing string buffer.");
         if (len > int.MaxValue) throw new RelateException("The native library returned an invalid string length.");
-        return Encoding.UTF8.GetString((byte*)p, (int)len);
+        try
+        {
+            return StrictUtf8.GetString((byte*)p, (int)len);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new RelateException("The native library returned an invalid UTF-8 string.", ex);
+        }
     }
 
     /// <summary>Reads and frees a caller-owned string (<c>relate_free_string</c>).</summary>
@@ -78,12 +105,26 @@ internal static unsafe class Native
 
         try
         {
-            return Marshal.PtrToStringUTF8(p);
+            return DecodeNulTerminated(p);
         }
         finally
         {
             NativeMethods.relate_free_string(p);
         }
+    }
+
+    /// <summary>The one NUL-terminated decode: measures the byte length, then reads through the
+    /// shared length-delimited policy.</summary>
+    private static string DecodeNulTerminated(nint p)
+    {
+        byte* start = (byte*)p;
+        byte* end = start;
+        while (*end != 0)
+        {
+            end++;
+        }
+
+        return PtrToString((nint)start, (nuint)(end - start));
     }
 
     /// <summary>

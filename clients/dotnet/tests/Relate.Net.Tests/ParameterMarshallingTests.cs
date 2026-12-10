@@ -54,7 +54,7 @@ public class ParameterMarshallingTests
         Assert.Equal(1.5, t.RoundTrip(1.5f));
         Assert.Equal(Math.PI, t.RoundTrip(Math.PI));
         Assert.Equal(12.25, t.RoundTrip(12.25m));
-        Assert.True(double.IsNaN((double)t.RoundTrip(double.NaN)!));
+        Assert.True(double.IsNaN(Assert.IsType<double>(t.RoundTrip(double.NaN))));
         Assert.Equal(double.PositiveInfinity, t.RoundTrip(double.PositiveInfinity));
         Assert.Equal(double.NegativeInfinity, t.RoundTrip(double.NegativeInfinity));
     }
@@ -64,6 +64,7 @@ public class ParameterMarshallingTests
     [InlineData("hello")]
     [InlineData("Æblegrød på dansk – ünïcødé ✓ 漢字 🚀")]
     [InlineData("embedded\0nul")]
+    [InlineData("a\ud83d\ude00b")]
     public void Strings_RoundTripExactly(string value)
     {
         using var t = new TestDb();
@@ -76,6 +77,48 @@ public class ParameterMarshallingTests
         using var t = new TestDb();
         string value = new('x', 100_000);
         Assert.Equal(value, t.RoundTrip(value));
+    }
+
+    [Fact]
+    public void LoneSurrogateStringValues_AreRejectedNotReplacedWithUPlusFFFD()
+    {
+        using var t = new TestDb();
+        var ex = Assert.Throws<ArgumentException>(() => t.RoundTrip("a\udcffb"));
+        Assert.Equal("v", ex.ParamName);
+        Assert.Throws<ArgumentException>(() => t.RoundTrip("a\ud800b"));
+        Assert.Throws<ArgumentException>(() => t.RoundTrip("\udc00\ud800"));
+    }
+
+    [Fact]
+    public void LoneSurrogatesInListElements_AreRejectedNotReplacedWithUPlusFFFD()
+    {
+        using var t = new TestDb();
+        var ex = Assert.Throws<ArgumentException>(() => t.RoundTrip(new object[] { "ok", "a\udcffb" }));
+        Assert.Equal("v[1]", ex.ParamName);
+        Assert.Throws<ArgumentException>(() => t.RoundTrip(new List<object> { "a\ud800b" }));
+    }
+
+    [Fact]
+    public void LoneSurrogateMapKeysAndParameterNames_AreRejectedNotReplacedWithUPlusFFFD()
+    {
+        using var t = new TestDb();
+        var nested = Assert.Throws<ArgumentException>(() =>
+            t.RoundTrip(new Dictionary<string, object?> { ["outer"] = new Dictionary<string, object?> { ["in\udcffner"] = 1 } }));
+        Assert.Equal("v.outer.in\udcffner", nested.ParamName);
+        var root = Assert.Throws<ArgumentException>(() =>
+            t.Connection.Query("RETURN $v", new Dictionary<string, object?> { ["v\ud800"] = 42 }));
+        Assert.Equal("v\ud800", root.ParamName);
+    }
+
+    [Fact]
+    public void ValidSurrogatePairs_RoundTripInMapKeys()
+    {
+        using var t = new TestDb();
+
+        var map = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
+            t.RoundTrip(new Dictionary<string, object?> { ["key\ud83d\ude00"] = "\ud83d\ude00" }));
+
+        Assert.Equal("\ud83d\ude00", map["key\ud83d\ude00"]);
     }
 
     [Fact]
@@ -148,7 +191,19 @@ public class ParameterMarshallingTests
     public void DictionaryWithNonStringKeys_IsRejected()
     {
         using var t = new TestDb();
-        Assert.Throws<ArgumentException>(() => t.RoundTrip(new Hashtable { [1] = "x" }));
+        var ex = Assert.Throws<ArgumentException>(() => t.RoundTrip(new Hashtable { [1] = "x" }));
+        Assert.Equal("v", ex.ParamName);
+    }
+
+    [Fact]
+    public void NullMapKeys_AreRejectedWithTheParameterPath()
+    {
+        using var t = new TestDb();
+        Assert.Throws<ArgumentException>(() =>
+            t.Connection.Query("RETURN 1", new List<KeyValuePair<string, object?>> { new(null!, 1) }));
+        var ex = Assert.Throws<ArgumentException>(() =>
+            t.RoundTrip(new Dictionary<string, object?> { ["outer"] = new List<KeyValuePair<string, object?>> { new(null!, 1) } }));
+        Assert.Equal("v.outer", ex.ParamName);
     }
 
     [Fact]
