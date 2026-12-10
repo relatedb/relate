@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::plan::{find_node, plan, served};
+use common::plan::{find_node, metrics, plan, served};
 use common::rows::{rows, run};
 use common::values::int;
 use relate::{ClauseMetrics, Connection, QueryResult};
@@ -32,7 +32,7 @@ fn profile_expand_metrics<'a>(res: &'a QueryResult, label: &str) -> &'a ClauseMe
     let tree = plan(res);
     let expand = find_node(tree, "Expand")
         .unwrap_or_else(|| panic!("{label}: expected Expand operator: {tree:?}"));
-    let metrics = expand.metrics.as_ref().expect("Expand metrics");
+    let metrics = metrics(expand).expect("Expand metrics");
     assert!(
         metrics.kernel.is_none(),
         "{label}: Expand must not decline to walker: {expand:?}"

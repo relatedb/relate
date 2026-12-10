@@ -20,7 +20,7 @@ use relate_names::{NamedToken, SmallName};
 use crate::ctx::ExecCtx;
 use crate::eval::{eval, ValueScope};
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{node_candidates, CandidateStream};
+use crate::pattern_walk::node_candidates;
 use crate::props::props_all_match;
 use crate::row::Row;
 use crate::workspace::buffer_bytes_saturating;
@@ -177,6 +177,8 @@ pub(super) fn split_driving_start_eqs(
 /// Resolve start-node `NodeId`s for every driving row using the canonical
 /// candidate funnel (`node_candidates`, picking any matching index seek) and
 /// verify the split driving-row property equalities via [`props_all_match`].
+/// Returns `Ok(None)` without latching a capacity error if the batch buffer
+/// exceeds the workspace pool so the fold can decline cleanly to the walker.
 fn resolve_driving_starts(
     graph: &ExecGraph<'_>,
     original_start: &NodePattern,
@@ -205,22 +207,22 @@ fn resolve_driving_starts(
                 starts.push(nid);
             }
         }
-        charge.resize_with(|| buffer_bytes_saturating(starts.len(), size_of::<NodeId>() as u64))?;
+        let needed = buffer_bytes_saturating(starts.len(), size_of::<NodeId>() as u64);
+        if needed > charge.bytes() {
+            let Some(next_charge) = WorkspaceCharge::try_retain_with(|| needed) else {
+                return Ok(None);
+            };
+            charge = next_charge;
+        }
     }
 
-    Ok((!starts.is_empty()).then_some(StartSource::Batched {
-        stream: CandidateStream::Ids(starts),
-        _charge: charge,
-    }))
+    Ok(Some(StartSource::batched(starts, charge)))
 }
 
 /// If every valid driving row binds ONLY `slot 0` (the start node) and the
 /// optional batch reservation fits the workspace pool without latching a
 /// capacity error, collect all bound start `NodeId`s into a [`StartSource::Batched`].
-fn try_collect_slot0_bound_starts(
-    chain: &Chain<'_>,
-    rows: &[Row],
-) -> Option<Option<StartSource<'static>>> {
+fn try_collect_slot0_bound_starts(chain: &Chain<'_>, rows: &[Row]) -> Option<StartSource<'static>> {
     let charge = WorkspaceCharge::try_retain_with(|| {
         buffer_bytes_saturating(rows.len(), size_of::<NodeId>() as u64)
     })?;
@@ -235,14 +237,13 @@ fn try_collect_slot0_bound_starts(
         }
         starts.push(start_id);
     }
-    Some((!starts.is_empty()).then_some(StartSource::Batched {
-        stream: CandidateStream::Ids(starts),
-        _charge: charge,
-    }))
+    Some(StartSource::batched(starts, charge))
 }
 
 /// Drive `rows` into `sink` using the highest-leverage start source:
 /// 1. Split driving-row start equalities (`UNWIND ... AS id MATCH (u {id: id})-...`)
+///    — returns `Ok(None)` if the optional start batch exceeds the workspace pool
+///    so the caller declines cleanly to the walker.
 /// 2. Single entering row
 /// 3. Multi-row slot-0-bound batch (`WITH u MATCH (u)-...`)
 /// 4. Per-row fallback for multi-slot bindings or tight memory pools.
@@ -255,19 +256,20 @@ pub(super) fn run_driving_rows<'a>(
     driving_split: Option<&DrivingStartSplit>,
     rows: &[Row],
     mut sink: AggregateSink<'a>,
-) -> Result<AggregateSink<'a>> {
+) -> Result<Option<AggregateSink<'a>>> {
     if let Some(split) = driving_split {
-        return match resolve_driving_starts(
+        let Some(source) = resolve_driving_starts(
             exec_ctx.graph,
             &path.nodes[0],
             conjuncts,
             &split.driving_eqs,
             rows,
             exec_ctx.params,
-        )? {
-            Some(source) => run_starts_ladder(exec_ctx, chain, source, sink),
-            None => Ok(sink),
+        )?
+        else {
+            return Ok(None);
         };
+        return Ok(Some(run_starts_ladder(exec_ctx, chain, source, sink)?));
     }
 
     if let [row] = rows {
@@ -281,16 +283,13 @@ pub(super) fn run_driving_rows<'a>(
                 },
                 bound_nodes: &bound_nodes,
             };
-            return run_starts_ladder(exec_ctx, chain, source, sink);
+            return Ok(Some(run_starts_ladder(exec_ctx, chain, source, sink)?));
         }
-        return Ok(sink);
+        return Ok(Some(sink));
     }
 
-    if let Some(maybe_source) = try_collect_slot0_bound_starts(chain, rows) {
-        return match maybe_source {
-            Some(source) => run_starts_ladder(exec_ctx, chain, source, sink),
-            None => Ok(sink),
-        };
+    if let Some(source) = try_collect_slot0_bound_starts(chain, rows) {
+        return Ok(Some(run_starts_ladder(exec_ctx, chain, source, sink)?));
     }
 
     let mut runner = PipelineRunner::new(exec_ctx, chain)?;
@@ -315,5 +314,5 @@ pub(super) fn run_driving_rows<'a>(
         sink.set_bound_nodes(bound_nodes);
         runner.execute(&starts, &chain.start, &mut sink)?;
     }
-    Ok(sink)
+    Ok(Some(sink))
 }

@@ -765,7 +765,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
-    let sink = super::morsel_agg_driving::run_driving_rows(
+    let Some(sink) = super::morsel_agg_driving::run_driving_rows(
         exec_ctx,
         &chain,
         &path,
@@ -773,7 +773,10 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         driving_split.as_ref(),
         rows,
         sink,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
 
     let AggregateSink {
         storage,

@@ -227,18 +227,6 @@ fn open_anchor_stream(
     }
 }
 
-/// Open the anchor stream a proved [`MorselAggDegreePlan`] scans.
-fn open_degree_plan_stream<'a>(
-    ctx: ExecCtx<'_>,
-    chain: &'a Chain<'a>,
-    residual: &Residual<'_>,
-    bound_nodes: &[Option<NodeId>],
-    plan: &MorselAggDegreePlan<'a>,
-) -> Result<CandidateStream> {
-    let (slot, target) = plan.anchor(chain);
-    open_anchor_stream(ctx, bound_nodes, slot, target, residual)
-}
-
 /// Start source for the unified `morsel_agg` execution ladder: either a
 /// pre-resolved batch of slot-0 start `NodeId`s (carrying its own workspace
 /// reservation) or a single entering row with its residual pushdown and
@@ -254,6 +242,15 @@ pub(super) enum StartSource<'a> {
     },
 }
 
+impl StartSource<'static> {
+    pub(super) fn batched(starts: Vec<NodeId>, charge: WorkspaceCharge) -> Self {
+        Self::Batched {
+            stream: CandidateStream::Ids(starts),
+            _charge: charge,
+        }
+    }
+}
+
 /// Unified `morsel_agg` execution ladder shared by single-row and batched
 /// driving-table clauses: prove [`MorselAggDegreePlan`] → run degree plan
 /// (resetting via `into_specs_and_drop` on concurrent-write invalidation) →
@@ -264,6 +261,11 @@ pub(super) fn run_starts_ladder<'a>(
     source: StartSource<'_>,
     mut sink: AggregateSink<'a>,
 ) -> Result<AggregateSink<'a>> {
+    if let StartSource::Batched { stream, .. } = &source {
+        if stream.is_empty() {
+            return Ok(sink);
+        }
+    }
     let nslots = chain.hops.len() + 1;
     let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable)
         && parallel::can_run_parallel(exec_ctx.graph);
@@ -297,8 +299,8 @@ pub(super) fn run_starts_ladder<'a>(
                 residual,
                 bound_nodes,
             } => {
-                owned_stream =
-                    open_degree_plan_stream(exec_ctx, chain, residual, bound_nodes, &plan)?;
+                let (slot, target) = plan.anchor(chain);
+                owned_stream = open_anchor_stream(exec_ctx, bound_nodes, slot, target, residual)?;
                 &owned_stream
             }
         };
@@ -366,17 +368,18 @@ fn run_morsel_agg_degree_plan_on_stream(
     let key_specs = sink.key_specs.clone();
     let agg_specs = sink.agg_specs.clone();
     let scratch_bytes = sink.scratch_bytes;
+    let can_parallel_anchor = can_parallel && bound_nodes[plan.anchor(chain).0].is_none();
 
     match plan {
         MorselAggDegreePlan::OneHop {
-            anchor_slot,
             anchor_target,
             proven,
+            ..
         } => {
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
             let n_anchors = parallel_budget::stream_estimated_len(stream, ctx.graph);
             let budget = parallel_budget::star_budget(n_anchors, 1);
-            let ran = if can_parallel && bound_nodes[anchor_slot].is_none() {
+            let ran = if can_parallel_anchor {
                 parallel::run_stream_parallel(
                     ctx,
                     stream,
@@ -439,7 +442,7 @@ fn run_morsel_agg_degree_plan_on_stream(
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
             let n_middles = parallel_budget::stream_estimated_len(stream, ctx.graph);
             let budget = parallel_budget::star_budget(n_middles, 2);
-            let ran = if can_parallel && bound_nodes[1].is_none() {
+            let ran = if can_parallel_anchor {
                 parallel::run_stream_parallel(
                     ctx,
                     stream,
@@ -515,7 +518,7 @@ fn run_morsel_agg_degree_plan_on_stream(
                 &chain.hops[..prefix_len],
                 PipelineEnds::TerminalFolded,
             );
-            let ran = if can_parallel && bound_nodes[0].is_none() {
+            let ran = if can_parallel_anchor {
                 parallel::run_stream_parallel(
                     ctx,
                     stream,
