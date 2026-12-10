@@ -76,19 +76,20 @@ use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::node_candidates_for_want;
-use crate::row::Row;
+use crate::pattern_walk::{bind_node_stub, node_candidate_stream, node_candidates_for_want};
+use crate::row::{Row, RowNames};
 
+use super::agg_fold::{FoldOutput, FoldedReturn};
 use super::candidates::node_ok;
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
+use super::morsel_agg_zero_hop_grouped::{
+    classify_grouped_output, eval_surviving_batch, finish_grouped_table, PartialTable,
+    WorkerScratch,
+};
+use super::parallel::BatchSource;
+use super::pattern_policies::RowFold;
 use super::pushdown::flatten_and_owned;
 use super::scope::{carry_scope_bindings, seed_is_scope_only};
-
-/// The chunk's binding slot: column 0 carries the scan variable's node
-/// binding, the predicate property columns follow. The breaker's
-/// projection keeps exactly this slot — the clause's output is the seed
-/// row's bindings (empty, by the gate) plus the pattern's binding.
-const VAR_SLOT: usize = 0;
 
 /// Run one scan-shaped `MATCH` clause as the batch chain, or decline it.
 ///
@@ -108,6 +109,7 @@ const VAR_SLOT: usize = 0;
 /// charge, not the candidate id list: [`node_candidates`] still collects
 /// every candidate id (an O(n) vector of ids, no rows) before the first
 /// chunk, the one cost left until the id walk streams (LABS-1431).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn try_scan_filter_batch(
     ctx: ExecCtx<'_>,
     rows: &[Row],
@@ -116,6 +118,7 @@ pub(crate) fn try_scan_filter_batch(
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     want: Option<usize>,
+    fold: Option<&dyn RowFold>,
 ) -> Result<Option<Vec<Row>>> {
     // LABS-359 test hook: force the decline so a differential test can
     // pin the per-row path's answer on a shape the chain would take.
@@ -158,9 +161,11 @@ pub(crate) fn try_scan_filter_batch(
     // scan, so a bounded run admits (and reads) only the batches it needs.
     let mut candidates = candidates.into_iter();
     let mut out: Vec<Row> = Vec::new();
+    let mut emitted: usize = 0;
     let mut batch: Vec<NodeId> = Vec::new();
-    while want.is_none_or(|w| out.len() < w) {
-        let size = plan.batch_size(want.map(|w| w - out.len()));
+    let row_names = RowNames::new(std::slice::from_ref(&plan.var));
+    while want.is_none_or(|w| emitted < w) {
+        let size = plan.batch_size(want.map(|w| w - emitted));
         batch.clear();
         while batch.len() < size {
             let Some(id) = candidates.next() else { break };
@@ -175,21 +180,122 @@ pub(crate) fn try_scan_filter_batch(
         #[cfg(test)]
         batch_scanned(batch.len());
         let chunk = scan_chunk(graph, &plan, &batch);
-        let survivors = filter_chunk(ctx, seed, &plan, &chunk, &batch)?;
-        let kept = chunk.retain_rows(&survivors);
-        let bound = kept.select_columns(&[VAR_SLOT]);
-        let mut chunk_rows = bound.to_rows();
+        let survivors = filter_chunk(ctx, seed, &plan, chunk.as_ref(), &batch)?;
+        let take = want.map_or(survivors.len(), |w| {
+            survivors.len().min(w.saturating_sub(emitted))
+        });
+        let mut chunk_rows: Vec<Row> = Vec::with_capacity(take);
+        for &idx in &survivors[..take] {
+            chunk_rows.push(Row::from_names(
+                &row_names,
+                vec![bind_node_stub(graph, batch[idx])],
+            ));
+        }
         // The one carry spelling, unguarded: an empty seed row makes the
         // carry's own row loop a no-op, so a branch around it changes no
         // answer — and would invite a fourth copy of the policy.
         carry_scope_bindings(&mut chunk_rows, seed);
-        out.extend(chunk_rows);
+        emitted += chunk_rows.len();
+        if let Some(fold) = fold {
+            if !chunk_rows.is_empty() {
+                fold.offer_container(graph, chunk_rows)?;
+            }
+        } else {
+            out.extend(chunk_rows);
+        }
     }
-    if let Some(w) = want {
-        out.truncate(w);
-    }
-    Row::share_schemas(&mut out);
     Ok(Some(out))
+}
+
+/// Fold a scan-shaped 0-hop `MATCH (n[:Label]) [WHERE ...]` directly into a
+/// downstream aggregate projection in bounded [`CHUNK_ROWS`] batches without
+/// materializing `Arc<Node>`, `Row`, or `Chunk::to_rows()` (REL8-3252).
+///
+/// Serves WASM `-O2`, native serial (`RELATE_QUERY_THREADS=1`), small/medium
+/// graphs below the parallel budget, and uncommitted write overlays while
+/// preserving ADR-0468's `BatchChain` (`batched: true`) and `ColumnZone`
+/// zone-skipping (`zone_skips`).
+pub(super) fn try_fold_scan_filter_batch(
+    ctx: ExecCtx<'_>,
+    rows: &[Row],
+    path: &PathPattern,
+    conjuncts: &[Expr],
+    output: &FoldOutput<'_>,
+) -> Result<Option<FoldedReturn>> {
+    #[cfg(test)]
+    if batch_disabled() {
+        return Ok(None);
+    }
+    let Some(plan) = compile(
+        rows,
+        false,
+        MatchMode::DifferentRelationships,
+        std::slice::from_ref(path),
+        conjuncts,
+        ctx.value_scope(),
+    ) else {
+        return Ok(None);
+    };
+    let [seed] = rows else {
+        return Ok(None);
+    };
+    let Some((keys, aggs, ranks)) =
+        classify_grouped_output(output, path.nodes[0].variable.as_ref())
+    else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    batch_engaged();
+    super::record_walk_start(WalkStart::seed_side_forward());
+
+    let ExecCtx { graph, params, .. } = ctx;
+    let stream = node_candidate_stream(graph, plan.node, seed, params, conjuncts)?;
+    let has_keys = !keys.is_empty();
+    let mut table = PartialTable::new(graph, has_keys, &aggs)?;
+    let mut scratch = WorkerScratch::new(&keys, &aggs, seed)?;
+    let mut batch: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
+
+    let flush_batch = |batch: &mut Vec<NodeId>,
+                       scratch: &mut WorkerScratch,
+                       table: &mut PartialTable|
+     -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        graph.cancel_tick()?;
+        #[cfg(test)]
+        batch_scanned(batch.len());
+        scratch.surviving.clear();
+        if plan.preds.is_empty() {
+            scratch.surviving.extend_from_slice(batch);
+        } else {
+            let chunk = scan_chunk(graph, &plan, batch);
+            let survivors = filter_chunk(ctx, seed, &plan, chunk.as_ref(), batch)?;
+            for idx in survivors {
+                scratch.surviving.push(batch[idx]);
+            }
+        }
+        eval_surviving_batch(ctx, Some(&plan.var), &keys, &aggs, scratch, table)?;
+        batch.clear();
+        Ok(())
+    };
+
+    BatchSource::Serial(&stream).for_each_batch(graph, |raw| {
+        for &id in raw {
+            if node_ok(graph, id, plan.node, seed, params)? {
+                batch.push(id);
+                if batch.len() == CHUNK_ROWS {
+                    flush_batch(&mut batch, &mut scratch, &mut table)?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    flush_batch(&mut batch, &mut scratch, &mut table)?;
+
+    Ok(Some(
+        finish_grouped_table(graph, output, table, &ranks)?.batched(true),
+    ))
 }
 
 /// The compiled engagement: the scan's subject, the binding column's
@@ -320,10 +426,11 @@ fn compile_pred(
     fn slot_of(key: NamedToken, keys: &mut Vec<NamedToken>) -> usize {
         // Compare by written name: one token per name within a plan.
         match keys.iter().position(|(name, _)| *name == key.0) {
-            Some(index) => 1 + index,
+            Some(index) => index,
             None => {
+                let index = keys.len();
                 keys.push(key);
-                keys.len()
+                index
             }
         }
     }
@@ -364,31 +471,26 @@ fn compile_pred(
 }
 
 /// The scan operator: one chunk over a batch of admitted candidates —
-/// the node binding at [`VAR_SLOT`], one scratch column per key, each
-/// read through the store's canonical property accessor (the same
-/// `node_prop` read the per-row `eval` of `<var>.<key>` makes).
-fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Chunk {
-    let mut binding: Vec<Value> = Vec::with_capacity(batch.len());
+/// one scratch column per predicate key, read through the store's canonical
+/// property accessor without materializing `Arc<Node>` bindings (REL8-3252).
+/// Returns `None` when the plan reads no predicate properties.
+fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Option<Chunk> {
+    if plan.keys.is_empty() {
+        return None;
+    }
     let mut scratch: Vec<Vec<Value>> = plan
         .keys
         .iter()
         .map(|_| Vec::with_capacity(batch.len()))
         .collect();
     for &id in batch {
-        binding.push(crate::pattern_walk::bind_node_stub(graph, id));
         for (key, column) in plan.keys.iter().zip(&mut scratch) {
             column.push(graph.node_prop_resolved(id, key).unwrap_or(Value::Null));
         }
     }
-    let mut names: Vec<String> = Vec::with_capacity(1 + plan.keys.len());
-    names.push(plan.var.clone());
-    names.extend(plan.keys.iter().map(|(name, _)| name.to_string()));
-    let mut columns: Vec<Column> = Vec::with_capacity(names.len());
-    columns.push(Column::from_values(&binding));
-    for column in &scratch {
-        columns.push(Column::from_values(column));
-    }
-    Chunk::from_columns(&names, columns)
+    let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
+    let columns: Vec<Column> = scratch.iter().map(|c| Column::from_values(c)).collect();
+    Some(Chunk::from_columns(&names, columns))
 }
 
 /// The filter operator: the chunk's surviving rows, as a selection
@@ -399,18 +501,21 @@ fn filter_chunk(
     ctx: ExecCtx<'_>,
     seed: &Row,
     plan: &BatchPlan<'_>,
-    chunk: &Chunk,
+    chunk: Option<&Chunk>,
     batch: &[NodeId],
 ) -> Result<Vec<usize>> {
     let ExecCtx { graph, params, .. } = ctx;
-    let mut survivors: Vec<usize> = (0..chunk.len()).collect();
+    let mut survivors: Vec<usize> = (0..batch.len()).collect();
     for pred in &plan.preds {
         if survivors.is_empty() {
             break;
         }
         match pred {
             BatchPred::Null { slot, is_null } => {
-                survivors = apply_null(chunk.column(*slot), *is_null, survivors);
+                let col = chunk
+                    .expect("BatchPred::Null compiled its key into plan.keys")
+                    .column(*slot);
+                survivors = apply_null(col, *is_null, survivors);
             }
             BatchPred::Cmp { slot, op, bound } => {
                 let bound_value = eval(graph, seed, bound, params)?;
@@ -421,13 +526,10 @@ fn filter_chunk(
                     survivors.clear();
                     continue;
                 }
-                survivors = apply_cmp(
-                    graph.cancel_token(),
-                    chunk.column(*slot),
-                    *op,
-                    &bound_value,
-                    survivors,
-                )?;
+                let col = chunk
+                    .expect("BatchPred::Cmp compiled its key into plan.keys")
+                    .column(*slot);
+                survivors = apply_cmp(graph.cancel_token(), col, *op, &bound_value, survivors)?;
             }
             BatchPred::Bytecode(code) => {
                 survivors = apply_bytecode(ctx, code, batch, survivors)?;

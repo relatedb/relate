@@ -222,6 +222,11 @@ pub(super) fn exec_match_arm<'a>(
                         operator: super::match_clause::MatchOperator::Rung(rung),
                         frontier_decline: None,
                     });
+                } else if folded.batched {
+                    out.ladder = Some(LadderFacts {
+                        operator: super::match_clause::MatchOperator::BatchChain,
+                        frontier_decline: None,
+                    });
                 }
                 if folded.consumed_after > 0 {
                     let row_count = rows.len() as u64;

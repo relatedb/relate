@@ -49,8 +49,17 @@ pub(super) fn try_fold_zero_hop(
     {
         return Ok(Some(folded));
     }
-    super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped(
+    if let Some(folded) = super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped(
         graph, rows, path, conjuncts, output, params,
+    )? {
+        return Ok(Some(folded));
+    }
+    super::batch::try_fold_scan_filter_batch(
+        ExecCtx::new(graph, params),
+        rows,
+        path,
+        conjuncts,
+        output,
     )
 }
 

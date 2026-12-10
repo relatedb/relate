@@ -329,12 +329,24 @@ pub(crate) fn run_match_operator_ladder(
                 patterns,
                 where_clause,
                 plain_want,
+                fold,
             )?
         } else {
             None
         };
         match batch_rows {
-            Some(rows) => Some((rows, MatchOperator::BatchChain)),
+            Some(rows) => {
+                if fold.is_some() {
+                    return Ok(LadderRun {
+                        rows: Vec::new(),
+                        facts: LadderFacts {
+                            operator: MatchOperator::BatchChain,
+                            frontier_decline,
+                        },
+                    });
+                }
+                Some((rows, MatchOperator::BatchChain))
+            }
             None => kernels::try_match_kernel(
                 ctx,
                 &rows,

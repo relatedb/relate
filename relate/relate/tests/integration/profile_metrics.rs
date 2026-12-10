@@ -72,13 +72,23 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         .iter()
         .find(|c| c.operator == "Next")
         .expect("the Next stage link");
-    let stage2 = next.children[0].metrics.expect("stage 2 root metrics");
+    let stage2_node = &next.children[0];
+    let stage2 = stage2_node.metrics.expect("stage 2 root metrics");
     assert_eq!(
         stage2.rows,
         Some(1),
         "stage 2 produced the single count row"
     );
-    assert!(stage2.time_ns > 0, "{stage2:?}");
+    // Stage 2's `MATCH (p:P) RETURN count(p)` may fold into its scan child,
+    // placing the elapsed time on the scan while the fused EagerAggregation
+    // reports 0 own time.
+    let stage2_total_ns = stage2.time_ns
+        + stage2_node
+            .children
+            .iter()
+            .filter_map(|c| c.metrics.map(|m| m.time_ns))
+            .sum::<u128>();
+    assert!(stage2_total_ns > 0, "{stage2_node:?}");
 }
 
 /// An `UNWIND` whose follower is not a projection emits its rows as the

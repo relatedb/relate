@@ -372,6 +372,7 @@ fn build_return(
         consumed_after: plan.consumed_after,
         // Reachability bitmasks never count the walks that reach a node.
         matched_rows: None,
+        batched: false,
     })
 }
 

@@ -242,6 +242,7 @@ impl Column {
     /// compaction half): each buffer keeps `keep`'s entries in its order,
     /// and the null bitmap moves with them. The zone is re-derived over
     /// the kept rows by the same construction every column takes.
+    #[cfg(test)]
     pub(crate) fn retain_rows(&self, keep: &[usize]) -> Column {
         let mut nulls = NullBitmap::new(keep.len());
         let data = match &self.data {
@@ -603,6 +604,7 @@ impl Chunk {
     }
 
     /// Rows in the chunk.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.rows
     }
@@ -640,37 +642,12 @@ impl Chunk {
 
     /// The chunk restricted to the kept rows (the filter operator's
     /// compaction): every column keeps `keep`'s entries, in its order.
+    #[cfg(test)]
     pub(crate) fn retain_rows(&self, keep: &[usize]) -> Self {
         Self {
             names: self.names.clone(),
             columns: self.columns.iter().map(|c| c.retain_rows(keep)).collect(),
             rows: keep.len(),
-        }
-    }
-
-    /// The chunk restricted to the named-by-position columns, consumed —
-    /// the projection at the pipeline breaker: the scratch columns a
-    /// filter read stay behind, and no buffer is copied to drop them.
-    /// Panics if a slot is out of range or repeated: a chunk has exactly
-    /// one column per name, and a consumed column cannot be selected twice.
-    pub(crate) fn select_columns(self, slots: &[usize]) -> Self {
-        let names: Vec<String> = slots
-            .iter()
-            .map(|&slot| self.names.names()[slot].clone())
-            .collect();
-        let mut by_slot: Vec<Option<Column>> = self.columns.into_iter().map(Some).collect();
-        let columns = slots
-            .iter()
-            .map(|&slot| {
-                by_slot[slot]
-                    .take()
-                    .expect("select_columns slots are in range and distinct")
-            })
-            .collect();
-        Self {
-            names: RowNames::new(&names),
-            columns,
-            rows: self.rows,
         }
     }
 }

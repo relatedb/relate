@@ -246,6 +246,7 @@ mod round_precision;
 mod run_script;
 mod scalar_function_arity;
 mod scalar_function_live_parity;
+mod scan_agg_working_set;
 mod schema_procedures;
 mod sealed_adjacency_reopen;
 mod search_complex_patterns;

@@ -514,6 +514,7 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
         consumed_after: 1,
         // The probe stops at the first match: the matched rows are unknown.
         matched_rows: None,
+        batched: false,
     }))
 }
 
