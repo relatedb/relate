@@ -311,6 +311,7 @@ mod unwind_source_memory_bounds;
 mod use_routing;
 mod user_alias_double_underscore;
 mod uuid_label_predicates;
+mod varlen_morsel_agg_plan_shape;
 mod vector_companion;
 mod vector_profile_path;
 mod vector_quantization_type;

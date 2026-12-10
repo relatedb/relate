@@ -686,6 +686,81 @@ fn any_rel_bound(patterns: &[PathPattern], rows: &[Row]) -> bool {
         .any(|rel| rows.iter().any(|row| rel_variable_row_bound(rel, row)))
 }
 
+/// Classify `output_items` into `(key_specs, agg_specs, ranks)` against `chain`.
+pub(super) fn classify_output_specs(
+    chain: &Chain<'_>,
+    output_items: &[relate_ir::Projection],
+) -> Option<(Vec<KeySpec>, Vec<AggSpec>, Vec<Rank>)> {
+    let mut key_specs = Vec::new();
+    let mut agg_specs = Vec::new();
+    let mut ranks = Vec::with_capacity(output_items.len());
+    for item in output_items {
+        if crate::eval::is_agg_expr(&item.expr) {
+            let spec = classify_agg(chain, &item.expr)?;
+            ranks.push(Rank::Agg(agg_specs.len()));
+            agg_specs.push(spec);
+        } else {
+            let spec = classify_key(chain, &item.expr)?;
+            ranks.push(Rank::Key(key_specs.len()));
+            key_specs.push(spec);
+        }
+    }
+    Some((key_specs, agg_specs, ranks))
+}
+
+/// Finalize a populated (or empty-input) [`AggregateSink`] into a [`FoldedReturn`].
+pub(super) fn finish_aggregate_sink(
+    graph: &ExecGraph<'_>,
+    output: &super::agg_fold::FoldOutput<'_>,
+    ranks: &[Rank],
+    sink: AggregateSink<'_>,
+) -> Result<FoldedReturn> {
+    let AggregateSink {
+        storage,
+        mut group_retained,
+        mut group_charge,
+        key_specs,
+        agg_specs,
+        bindings,
+        ..
+    } = sink;
+
+    let out: Vec<Row> = match storage {
+        SinkStorage::Ungrouped { accs } => {
+            vec![finish_accum_row(output.items, ranks, &[], accs)?]
+        }
+        SinkStorage::SingleNode {
+            needs_post_merge,
+            groups,
+            node_order,
+            ..
+        } => {
+            let mut rows = Vec::new();
+            finish_single_node(
+                graph,
+                output.items,
+                ranks,
+                &key_specs,
+                agg_specs.len(),
+                needs_post_merge,
+                groups,
+                node_order,
+                &mut group_retained,
+                &mut group_charge,
+                &mut rows,
+            )?;
+            rows
+        }
+        SinkStorage::General { groups } => {
+            let mut rows = Vec::new();
+            push_finished_group_rows(output.items, ranks, groups.into_values(), &mut rows)?;
+            rows
+        }
+    };
+
+    Ok(finish_folded_rows(graph, output, out)?.matched(bindings))
+}
+
 /// Composable morsel aggregate fold entry point.
 pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
     let (graph, rows, params) = (ctx.graph, ctx.rows, ctx.params);
@@ -719,7 +794,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 .iter()
                 .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)))
     }) {
-        return super::gpm::try_fold_gpm_parallel_count(
+        if let Some(folded) = super::gpm::try_fold_gpm_parallel_count(
             graph,
             rows,
             patterns,
@@ -727,7 +802,10 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             ctx.match_mode,
             &output,
             params,
-        );
+        )? {
+            return Ok(Some(folded));
+        }
+        return super::morsel_agg_varlen::try_fold_bounded_varlen(ctx, &output);
     }
 
     if patterns.len() == 2
@@ -776,19 +854,19 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     } else {
         super::morsel_agg_driving::split_driving_start_eqs(&path, &conjuncts, ctx.value_scope, rows)
     };
-    let chain = match (direct_chain, driving_split.as_ref()) {
-        (Some(chain), _) => chain,
-        (None, Some(split)) => {
-            let Some(chain) = matcher::compile_chain_in_scope(
-                &split.stripped_path,
-                &split.stripped_conjuncts,
+    let chain = match direct_chain {
+        Some(chain) => chain,
+        None => {
+            let Some(chain) = super::morsel_agg_driving::compile_chain_or_split(
+                &path,
+                &conjuncts,
+                driving_split.as_ref(),
                 ctx.value_scope,
             ) else {
                 return Ok(None);
             };
             chain
         }
-        (None, None) => return Ok(None),
     };
     // Cyclic `k >= 3` chains (e.g. triangles `(a)-[:R]->(b)-[:R]->(c)-[:R]->(a)`)
     // belong to WCOJ Leapfrog Triejoin (`WcojIntersect`), not `morsel_agg`.
@@ -796,43 +874,13 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    // If an entering row from a prior clause already binds a HopExists target
-    // variable, that target is correlated rather than fresh — decline cleanly.
-    if let Some(row) = rows.first() {
-        if chain.cross_filters.iter().any(|f| {
-            matches!(
-                f,
-                matcher::CrossSlotFilter::HopExists { target, .. }
-                    if target
-                        .pattern
-                        .variable
-                        .as_ref()
-                        .is_some_and(|v| v.with_str(|s| row.contains_key(s)))
-            )
-        }) {
-            return Ok(None);
-        }
+    if super::morsel_agg_driving::has_bound_hop_exists(&chain, rows) {
+        return Ok(None);
     }
 
-    let mut key_specs = Vec::new();
-    let mut agg_specs = Vec::new();
-    let mut ranks = Vec::with_capacity(output.items.len());
-
-    for item in output.items {
-        if crate::eval::is_agg_expr(&item.expr) {
-            let Some(spec) = classify_agg(&chain, &item.expr) else {
-                return Ok(None);
-            };
-            ranks.push(Rank::Agg(agg_specs.len()));
-            agg_specs.push(spec);
-        } else {
-            let Some(spec) = classify_key(&chain, &item.expr) else {
-                return Ok(None);
-            };
-            ranks.push(Rank::Key(key_specs.len()));
-            key_specs.push(spec);
-        }
-    }
+    let Some((key_specs, agg_specs, ranks)) = classify_output_specs(&chain, output.items) else {
+        return Ok(None);
+    };
 
     // Merged comma patterns only take Count aggregates; non-count aggregates
     // stay on the hub-join / pivot matcher.
@@ -871,13 +919,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     let mut sink = AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)?;
 
     if rows.is_empty() {
-        let out = match sink.storage {
-            SinkStorage::Ungrouped { accs, .. } => {
-                vec![finish_accum_row(output.items, &ranks, &[], accs)?]
-            }
-            SinkStorage::SingleNode { .. } | SinkStorage::General { .. } => Vec::new(),
-        };
-        return Ok(Some(finish_folded_rows(graph, &output, out)?.matched(0)));
+        return Ok(Some(finish_aggregate_sink(graph, &output, &ranks, sink)?));
     }
 
     let top_k_done = if driving_split.is_none()
@@ -947,50 +989,5 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         sink
     };
 
-    let AggregateSink {
-        storage,
-        mut group_retained,
-        mut group_charge,
-        key_specs,
-        agg_specs,
-        bindings,
-        ..
-    } = sink;
-
-    let out: Vec<Row> = match storage {
-        SinkStorage::Ungrouped { accs } => {
-            vec![finish_accum_row(output.items, &ranks, &[], accs)?]
-        }
-        SinkStorage::SingleNode {
-            needs_post_merge,
-            groups,
-            node_order,
-            ..
-        } => {
-            let mut rows = Vec::new();
-            finish_single_node(
-                graph,
-                output.items,
-                &ranks,
-                &key_specs,
-                agg_specs.len(),
-                needs_post_merge,
-                groups,
-                node_order,
-                &mut group_retained,
-                &mut group_charge,
-                &mut rows,
-            )?;
-            rows
-        }
-        SinkStorage::General { groups } => {
-            let mut rows = Vec::new();
-            push_finished_group_rows(output.items, &ranks, groups.into_values(), &mut rows)?;
-            rows
-        }
-    };
-
-    Ok(Some(
-        finish_folded_rows(graph, &output, out)?.matched(bindings),
-    ))
+    Ok(Some(finish_aggregate_sink(graph, &output, &ranks, sink)?))
 }

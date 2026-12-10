@@ -1,0 +1,363 @@
+//! Bounded var-length / 1-hop quantified unrolling into fixed-length
+//! `morsel_agg` arms (REL8-3275).
+//!
+//! Unrolls a single anonymous bounded var-length relationship (`*min..max`,
+//! `->{min,max}`, or `(()-[:T]->()){min,max}` with `1 <= min <= max <= 4` and
+//! total max hops `<= MAX_UNROLL_HOPS`) into `min..=max` fixed-length
+//! `PathPattern` arms. Each arm runs through the existing parallel
+//! `MorselPipeline` + `NodeBytecode` + `AggregateSink` ladder, and partial
+//! sinks are merged sequentially via [`super::morsel_agg_parallel::merge_partial_sink`]
+//! (releasing each arm's `WorkspaceCharge` before the next arm starts).
+
+use relate_core::Result;
+use relate_ir::{Expr, MatchMode, NodePattern, PathMode, PathPattern, PatternElement};
+
+use crate::ctx::ExecCtx;
+
+use super::agg_fold::{FoldOutput, FoldedReturn, Rank};
+use super::kernels::matcher::{self, Chain, MAX_UNROLL_HOPS};
+use super::kernels::scan_stream;
+use super::match_folds::FoldCtx;
+use super::morsel_agg::{classify_output_specs, finish_aggregate_sink, AggregateSink, SinkStorage};
+use super::morsel_agg_driving::{
+    compile_chain_or_split, has_bound_hop_exists, run_driving_rows, split_driving_start_eqs,
+    DrivingStartSplit,
+};
+use super::morsel_agg_parallel::{into_partial, merge_partial_sink};
+use super::morsel_agg_types::{AggSpec, KeySpec};
+use super::parallel_budget;
+use super::pushdown::{flatten_and_owned, match_scope, Residual};
+
+/// Maximum upper bound `max` admitted for bounded var-length unrolling into
+/// fixed-length `morsel_agg` arms (REL8-3275).
+const MAX_VARLEN_UNROLL_MAX: u32 = 4;
+
+/// Unroll a single anonymous bounded var-length / 1-hop quantified step
+/// (`*min..max`, `->{min,max}`, or `(()-[:T]->()){min,max}` with
+/// `1 <= min <= max <= 4` and total max hops `<= MAX_UNROLL_HOPS`) into
+/// `min..=max` fixed-length [`PathPattern`] arms plus any hoisted named-node
+/// inline `WHERE` conjuncts.
+///
+/// Operates directly over `path.elements` (the canonical representation
+/// produced by `relate-front::quantify_var_length`), so legacy `*min..max`,
+/// postfix `->{min,max}`, and equivalent 1-hop QPP spellings share one path.
+fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Expr>)> {
+    if path.has_path_name()
+        || path.selector.is_some()
+        || path.is_shortest_path_function
+        || path.where_clause.is_some()
+        || !matches!(path.mode, None | Some(PathMode::Trail))
+    {
+        return None;
+    }
+
+    let mut it = path.elements.iter();
+    let PatternElement::Node(first) = it.next()? else {
+        return None;
+    };
+    let mut hoisted_where = Vec::new();
+    let strip_inline = |node: &NodePattern, hoisted: &mut Vec<Expr>| -> Option<NodePattern> {
+        let mut copy = node.clone();
+        if let Some(inline_where) = copy.where_clause.take() {
+            copy.variable.as_ref()?;
+            hoisted.extend(flatten_and_owned(&inline_where));
+        }
+        Some(copy)
+    };
+
+    let mut src_nodes = vec![strip_inline(first, &mut hoisted_where)?];
+    let mut src_rels = Vec::new();
+    let mut bounded: Option<(usize, u32, u32)> = None;
+    let anon = NodePattern::anonymous();
+
+    while let Some(hop) = it.next() {
+        match hop {
+            PatternElement::Relationship(rel) => {
+                if rel.var_length || !matcher::rel_plain(rel) {
+                    return None;
+                }
+                src_rels.push(rel.clone());
+            }
+            PatternElement::Quantified(q) => {
+                if bounded.is_some()
+                    || q.subpath_variable.is_some()
+                    || q.where_clause.is_some()
+                    || q.min == 0
+                {
+                    return None;
+                }
+                let max = q.max?;
+                if max < q.min || max > MAX_VARLEN_UNROLL_MAX {
+                    return None;
+                }
+                let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
+                    q.elements.as_slice()
+                else {
+                    return None;
+                };
+                let mut single_rel = rel.clone();
+                single_rel.quantified = false;
+                if *lhs != anon
+                    || *rhs != anon
+                    || single_rel.var_length
+                    || single_rel.variable.is_some()
+                    || !matcher::rel_plain(&single_rel)
+                {
+                    return None;
+                }
+                bounded = Some((src_rels.len(), q.min, max));
+                src_rels.push(single_rel);
+            }
+            PatternElement::Node(_) => return None,
+        }
+        let PatternElement::Node(next) = it.next()? else {
+            return None;
+        };
+        src_nodes.push(strip_inline(next, &mut hoisted_where)?);
+    }
+
+    let (bounded_idx, min, max) = bounded?;
+    let fixed_hops = src_rels.len() - 1;
+    if fixed_hops.saturating_add(max as usize) > MAX_UNROLL_HOPS {
+        return None;
+    }
+
+    let mut copies = vec![1u32; src_rels.len()];
+    let mut arms = Vec::with_capacity((max - min + 1) as usize);
+    for k in min..=max {
+        copies[bounded_idx] = k;
+        arms.push(matcher::build_unrolled_path(
+            path, &src_nodes, &src_rels, &copies,
+        )?);
+    }
+    Some((arms, hoisted_where))
+}
+
+/// If `ctx` is a standalone `MATCH` (no bound entering variables) and the tail
+/// endpoint has a strictly smaller estimated candidate stream than the head
+/// endpoint, reverse every unrolled arm in place via `relate_planner::reverse_path`
+/// so traversal drives from the selective end.
+fn orient_arms_by_selectivity(arms: &mut [PathPattern], conjuncts: &[Expr], ctx: &FoldCtx<'_>) {
+    let [entering] = ctx.rows else {
+        return;
+    };
+    if !entering.is_empty() {
+        return;
+    }
+    let Some(sample) = arms.first() else {
+        return;
+    };
+    let Some(fwd) = matcher::compile_chain_in_scope(sample, conjuncts, ctx.value_scope) else {
+        return;
+    };
+    let Some(last_hop) = fwd.hops.last() else {
+        return;
+    };
+    if last_hop.expand_into.is_some() {
+        return;
+    }
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
+    let sample_slice = std::slice::from_ref(sample);
+    let residual = Residual {
+        conjuncts,
+        scope: &match_scope(ctx.graph, entering, sample_slice),
+    };
+    let (Ok(start_stream), Ok(end_stream)) = (
+        scan_stream(exec_ctx, &fwd.start, &residual),
+        scan_stream(exec_ctx, &last_hop.target, &residual),
+    ) else {
+        return;
+    };
+    let est_start = parallel_budget::stream_estimated_len(&start_stream, ctx.graph);
+    let est_end = parallel_budget::stream_estimated_len(&end_stream, ctx.graph);
+    if est_end < est_start {
+        for arm in arms.iter_mut() {
+            relate_planner::reverse_path(arm);
+        }
+    }
+}
+
+/// Compiled per-length arm ready to execute into an [`AggregateSink`].
+struct CompiledArm<'a> {
+    path: &'a PathPattern,
+    driving_split: Option<DrivingStartSplit>,
+    key_specs: Vec<KeySpec>,
+    agg_specs: Vec<AggSpec>,
+    ranks: Vec<Rank>,
+    nslots: usize,
+}
+
+fn compile_arm<'a>(
+    path: &'a PathPattern,
+    conjuncts: &[Expr],
+    ctx: &FoldCtx<'_>,
+    output: &FoldOutput<'_>,
+) -> Option<CompiledArm<'a>> {
+    let direct_chain = matcher::compile_chain_in_scope(path, conjuncts, ctx.value_scope);
+    let driving_split = if direct_chain.is_some() {
+        None
+    } else {
+        split_driving_start_eqs(path, conjuncts, ctx.value_scope, ctx.rows)
+    };
+    let chain = match direct_chain {
+        Some(chain) => chain,
+        None => compile_chain_or_split(path, conjuncts, driving_split.as_ref(), ctx.value_scope)?,
+    };
+    if has_bound_hop_exists(&chain, ctx.rows) {
+        return None;
+    }
+    let (key_specs, agg_specs, ranks) = classify_output_specs(&chain, output.items)?;
+    let nslots = chain.hops.len() + 1;
+    Some(CompiledArm {
+        path,
+        driving_split,
+        key_specs,
+        agg_specs,
+        ranks,
+        nslots,
+    })
+}
+
+fn run_arm<'a>(
+    exec_ctx: ExecCtx<'a>,
+    arm: &'a CompiledArm<'a>,
+    chain: &'a Chain<'a>,
+    conjuncts: &[Expr],
+    ctx: &'a FoldCtx<'a>,
+) -> Result<Option<AggregateSink<'a>>> {
+    let sink = AggregateSink::new(
+        ctx.graph,
+        chain,
+        ctx.params,
+        arm.key_specs.clone(),
+        arm.agg_specs.clone(),
+        arm.nslots,
+    )?;
+    run_driving_rows(
+        exec_ctx,
+        chain,
+        arm.path,
+        conjuncts,
+        arm.driving_split.as_ref(),
+        ctx.rows,
+        sink,
+    )
+}
+
+fn storage_kind(storage: &SinkStorage) -> u8 {
+    match storage {
+        SinkStorage::Ungrouped { .. } => 0,
+        SinkStorage::SingleNode { .. } => 1,
+        SinkStorage::General { .. } => 2,
+    }
+}
+
+/// Fold a single-pattern bounded var-length / 1-hop QPP `MATCH` + aggregate
+/// under `DifferentRelationships` by unrolling it into fixed-length
+/// `morsel_agg` arms and merging their partial sinks.
+pub(super) fn try_fold_bounded_varlen(
+    ctx: &FoldCtx<'_>,
+    output: &FoldOutput<'_>,
+) -> Result<Option<FoldedReturn>> {
+    if ctx.match_mode != MatchMode::DifferentRelationships {
+        return Ok(None);
+    }
+    let [pattern] = ctx.patterns else {
+        return Ok(None);
+    };
+    let Some((mut arms, hoisted_where)) = unroll_bounded_varlen(pattern) else {
+        return Ok(None);
+    };
+    let mut conjuncts = ctx.where_clause.map(flatten_and_owned).unwrap_or_default();
+    conjuncts.extend(hoisted_where);
+    orient_arms_by_selectivity(&mut arms, &conjuncts, ctx);
+
+    // Validate and classify every arm up front before running any work.
+    let mut compiled = Vec::with_capacity(arms.len());
+    for arm_path in &arms {
+        let Some(arm) = compile_arm(arm_path, &conjuncts, ctx, output) else {
+            return Ok(None);
+        };
+        compiled.push(arm);
+    }
+
+    // Multi-arm merging uses `AggAccum::merge_from`, which supports only
+    // parallel-mergeable accumulators (non-DISTINCT count/sum/avg/min/max).
+    if compiled.len() > 1
+        && !compiled[0]
+            .agg_specs
+            .iter()
+            .all(AggSpec::is_parallel_mergeable)
+    {
+        return Ok(None);
+    }
+
+    // Exact `*k` (`min == max`) ungrouped pure-count chains belong to
+    // `morsel_pipeline_count` (`chain_dp`, `BothEndDegreePlan`,
+    // `HeadHopDegreePlan`, and `chain_count` engagement contracts).
+    if compiled.len() == 1
+        && compiled[0].key_specs.is_empty()
+        && compiled[0].agg_specs.len() == 1
+        && compiled[0].agg_specs[0].is_pure_count()
+    {
+        return Ok(None);
+    }
+
+    let first_arm = &compiled[0];
+    let Some(first_chain) = compile_chain_or_split(
+        first_arm.path,
+        &conjuncts,
+        first_arm.driving_split.as_ref(),
+        ctx.value_scope,
+    ) else {
+        return Ok(None);
+    };
+
+    if ctx.rows.is_empty() {
+        let empty_sink = AggregateSink::new(
+            ctx.graph,
+            &first_chain,
+            ctx.params,
+            first_arm.key_specs.clone(),
+            first_arm.agg_specs.clone(),
+            first_arm.nslots,
+        )?;
+        return Ok(Some(finish_aggregate_sink(
+            ctx.graph,
+            output,
+            &first_arm.ranks,
+            empty_sink,
+        )?));
+    }
+
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
+    let Some(mut acc_sink) = run_arm(exec_ctx, first_arm, &first_chain, &conjuncts, ctx)? else {
+        return Ok(None);
+    };
+    let acc_kind = storage_kind(&acc_sink.storage);
+
+    for arm in &compiled[1..] {
+        let Some(chain) = compile_chain_or_split(
+            arm.path,
+            &conjuncts,
+            arm.driving_split.as_ref(),
+            ctx.value_scope,
+        ) else {
+            return Ok(None);
+        };
+        let Some(arm_sink) = run_arm(exec_ctx, arm, &chain, &conjuncts, ctx)? else {
+            return Ok(None);
+        };
+        if storage_kind(&arm_sink.storage) != acc_kind {
+            return Ok(None);
+        }
+        merge_partial_sink(&mut acc_sink, into_partial(arm_sink))?;
+    }
+
+    Ok(Some(finish_aggregate_sink(
+        ctx.graph,
+        output,
+        &first_arm.ranks,
+        acc_sink,
+    )?))
+}

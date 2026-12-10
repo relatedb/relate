@@ -32,6 +32,41 @@ use super::morsel_agg_parallel::{run_starts_ladder, StartSource};
 use super::morsel_pipeline::PipelineRunner;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
+/// Compile `path` directly or from a pre-split [`DrivingStartSplit`].
+pub(super) fn compile_chain_or_split<'a>(
+    path: &'a PathPattern,
+    conjuncts: &'a [Expr],
+    driving_split: Option<&'a DrivingStartSplit>,
+    value_scope: ValueScope<'a>,
+) -> Option<Chain<'a>> {
+    match driving_split {
+        None => super::kernels::matcher::compile_chain_in_scope(path, conjuncts, value_scope),
+        Some(split) => super::kernels::matcher::compile_chain_in_scope(
+            &split.stripped_path,
+            &split.stripped_conjuncts,
+            value_scope,
+        ),
+    }
+}
+
+/// Returns true when an entering row from a prior clause already binds a
+/// `HopExists` target variable (correlated rather than fresh).
+pub(super) fn has_bound_hop_exists(chain: &Chain<'_>, rows: &[Row]) -> bool {
+    rows.first().is_some_and(|row| {
+        chain.cross_filters.iter().any(|f| {
+            matches!(
+                f,
+                super::kernels::matcher::CrossSlotFilter::HopExists { target, .. }
+                    if target
+                        .pattern
+                        .variable
+                        .as_ref()
+                        .is_some_and(|v| v.with_str(|s| row.contains_key(s)))
+            )
+        })
+    })
+}
+
 /// A pattern whose start node carries driving-row-dependent equality
 /// predicates (e.g. `{ID: id}` or `WHERE u.ID = id`), split so the remaining
 /// chain compiles once against `ValueScope` while each driving row resolves its

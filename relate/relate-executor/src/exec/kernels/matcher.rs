@@ -327,6 +327,54 @@ pub(crate) fn chain_spelling(patterns: &[PathPattern]) -> Cow<'_, [PathPattern]>
     })
 }
 
+/// Build a compact fixed-hop [`PathPattern`] by repeating each relationship in
+/// `src_rels` `copies[i]` times (with anonymous interior nodes) and validating
+/// it through [`plain_pattern`]. Shared by [`unroll_fixed`] and bounded
+/// var-length unrolling (`morsel_agg_varlen`).
+pub(crate) fn build_unrolled_path(
+    template: &PathPattern,
+    src_nodes: &[NodePattern],
+    src_rels: &[RelPattern],
+    copies: &[u32],
+) -> Option<PathPattern> {
+    let total = copies
+        .iter()
+        .fold(0usize, |sum, &c| sum.saturating_add(c as usize));
+    if !(1..=MAX_UNROLL_HOPS).contains(&total) {
+        return None;
+    }
+    let mut nodes = vec![src_nodes[0].clone()];
+    let mut rels = Vec::with_capacity(total);
+    for ((rel, next), &count) in src_rels.iter().zip(&src_nodes[1..]).zip(copies) {
+        // `count - 1` anonymous hops, then the written end node — the
+        // unrolled chain's real shape, no loop index special-casing the
+        // last copy (callers guarantee `count >= 1`).
+        let mut single = rel.clone();
+        single.var_length = false;
+        single.quantified = false;
+        single.min_hops = 1;
+        single.max_hops = Some(1);
+        for _ in 0..count - 1 {
+            rels.push(single.clone());
+            nodes.push(NodePattern::anonymous());
+        }
+        rels.push(single);
+        nodes.push(next.clone());
+    }
+    let mut elements = vec![PatternElement::Node(nodes[0].clone())];
+    for (rel, node) in rels.iter().zip(&nodes[1..]) {
+        elements.push(PatternElement::Relationship(rel.clone()));
+        elements.push(PatternElement::Node(node.clone()));
+    }
+    let unrolled = PathPattern {
+        elements,
+        nodes,
+        rels,
+        ..template.clone()
+    };
+    plain_pattern(&unrolled).is_some().then_some(unrolled)
+}
+
 /// The pattern with every exact `*k` relationship spelled out as `k`
 /// anonymous single hops (`(a)-[:R*3]->(b)` becomes
 /// `(a)-[:R]->()-[:R]->()-[:R]->(b)`), or `None` when no relationship is
@@ -354,45 +402,7 @@ pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
     // `*4` does not) must land in the chain's own range — one gate
     // before any allocation.
     let copies: Vec<u32> = path.rels.iter().map(fixed_copies).collect::<Option<_>>()?;
-    let total = copies
-        .iter()
-        .fold(0usize, |sum, &c| sum.saturating_add(c as usize));
-    if !(1..=MAX_UNROLL_HOPS).contains(&total) {
-        return None;
-    }
-    let mut nodes = vec![path.nodes[0].clone()];
-    let mut rels = Vec::new();
-    for ((rel, next), &count) in path.rels.iter().zip(&path.nodes[1..]).zip(&copies) {
-        // `count - 1` anonymous hops, then the written end node — the
-        // unrolled chain's real shape, no loop index special-casing the
-        // last copy (`fixed_copies` guarantees `count >= 1`).
-        let mut single = rel.clone();
-        single.var_length = false;
-        single.min_hops = 1;
-        single.max_hops = Some(1);
-        for _ in 0..count - 1 {
-            rels.push(single.clone());
-            nodes.push(NodePattern::anonymous());
-        }
-        rels.push(single);
-        nodes.push(next.clone());
-    }
-    // The built pattern is closed with the same shape proof the compile
-    // applies, so "unrolled implies chain-shaped" holds at the return,
-    // never by the downstream compile's grace (no behaviour change:
-    // `compile` already applies exactly this proof to this pattern).
-    let mut elements = vec![PatternElement::Node(nodes[0].clone())];
-    for (rel, node) in rels.iter().zip(&nodes[1..]) {
-        elements.push(PatternElement::Relationship(rel.clone()));
-        elements.push(PatternElement::Node(node.clone()));
-    }
-    let unrolled = PathPattern {
-        elements,
-        nodes,
-        rels,
-        ..path.clone()
-    };
-    plain_pattern(&unrolled).is_some().then_some(unrolled)
+    build_unrolled_path(path, &path.nodes, &path.rels, &copies)
 }
 
 /// One rel's fixed-hop count when the spelling unrolls exactly: `k` for a

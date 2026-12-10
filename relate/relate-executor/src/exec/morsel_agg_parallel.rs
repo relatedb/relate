@@ -34,13 +34,13 @@ use super::WalkTallies;
 
 /// Owned worker-local aggregate state returned across `std::thread::scope` and
 /// merged sequentially on the coordinator thread.
-struct PartialSink {
+pub(super) struct PartialSink {
     storage: SinkStorage,
     _group_charge: WorkspaceCharge,
     bindings: u64,
 }
 
-fn into_partial(sink: AggregateSink<'_>) -> PartialSink {
+pub(super) fn into_partial(sink: AggregateSink<'_>) -> PartialSink {
     PartialSink {
         storage: sink.storage,
         _group_charge: sink.group_charge,
@@ -48,7 +48,10 @@ fn into_partial(sink: AggregateSink<'_>) -> PartialSink {
     }
 }
 
-fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) -> Result<()> {
+pub(super) fn merge_partial_sink(
+    dst_sink: &mut AggregateSink<'_>,
+    partial: PartialSink,
+) -> Result<()> {
     let PartialSink {
         storage: src_storage,
         _group_charge,

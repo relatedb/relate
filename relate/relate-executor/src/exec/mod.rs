@@ -119,6 +119,7 @@ mod morsel_agg_parallel_tests;
 mod morsel_agg_single_node;
 mod morsel_agg_top_k;
 mod morsel_agg_types;
+mod morsel_agg_varlen;
 mod morsel_agg_zero_hop;
 mod morsel_agg_zero_hop_cartesian;
 mod morsel_agg_zero_hop_grouped;
