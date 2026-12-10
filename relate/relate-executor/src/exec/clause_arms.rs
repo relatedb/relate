@@ -468,12 +468,11 @@ mod tests {
     /// the same scalar and null sources.
     #[test]
     fn a_streamed_unwind_matches_the_materialized_source() {
-        use crate::exec::test_support::{exec_cypher, try_exec_cypher};
+        use crate::exec::test_support::{error_of, exec_cypher, same_rows, try_exec_cypher};
         let g = Graph::default();
         let same = |streamed: &str, listed: &str| {
-            assert_eq!(
-                exec_cypher(&g, streamed).rows,
-                exec_cypher(&g, listed).rows,
+            assert!(
+                same_rows(&exec_cypher(&g, streamed), &exec_cypher(&g, listed)),
                 "{streamed}"
             );
         };
@@ -502,11 +501,17 @@ mod tests {
             "UNWIND [7] AS i RETURN count(*) AS n, sum(i) AS s",
         );
         assert!(try_exec_cypher(&g, "UNWIND range(1, 3, 0) AS i RETURN count(*)").is_err());
-        assert!(try_exec_cypher(
+        // A range running away from its end bound is empty before any size
+        // arithmetic (ADR-0886), the saturated bound included.
+        same(
+            "UNWIND range(1, -9223372036854775808) AS i RETURN count(*) AS n",
+            "UNWIND [] AS i RETURN count(*) AS n",
+        );
+        let overflow = error_of(try_exec_cypher(
             &g,
-            "UNWIND range(1, -9223372036854775808) AS i RETURN count(*)"
-        )
-        .is_err());
+            "UNWIND range(-9223372036854775808, 9223372036854775807) AS i RETURN count(*)",
+        ));
+        assert!(overflow.contains("integer out of range"), "{overflow}");
     }
 
     /// A retaining aggregate keeps its refusal: `collect` over the same

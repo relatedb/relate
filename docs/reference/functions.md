@@ -256,10 +256,14 @@ truncate toward zero, NaN converts to `0`, and ±Infinity and out-of-range
 values saturate (`range(head([1.5, 'x']), 5)` → `[1,2,3,4,5]`,
 `range(head([0.0/0.0, 'x']), 5)` → `[0,1,2,3,4,5]`). A zero step — a NaN
 step included — raises `NumberOutOfRange: range() step cannot be 0`
-(`range(1, 5, head([0.0/0.0, 'x']))` → error), and a size computation
-that overflows the INTEGER range raises `integer out of range`
-(`range(1, head([-1.0/0.0, 'x']))` → error, while
-`range(5, 1, head([-1.0/0.0, 'x']))` → `[5]`). A float *literal* is
+(`range(1, 5, head([0.0/0.0, 'x']))` → error). A range whose step runs
+away from its end bound is empty before any size is computed, a
+saturated bound included
+([ADR-0886](../adr/0886-range-empty-direction-before-size.md);
+`range(1, head([-1.0/0.0, 'x']))` → `[]`,
+`range(5, 1, head([-1.0/0.0, 'x']))` → `[5]`), and a non-empty range whose
+size overflows the INTEGER range raises `integer out of range`
+(`range(head([-1.0/0.0, 'x']), 5)` → error). A float *literal* is
 rejected before execution (`range(1.5, 5)` → error
 `InvalidArgumentType: range() start`).
 

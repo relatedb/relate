@@ -14,8 +14,9 @@
 //!   oversized bound reads as past-the-end). An INTEGER slice
 //!   bound is a long instead: it clamps across the whole i64 range (the
 //!   harness's ListSlicing pins Integer.MAX_VALUE+1 through Long.MAX/MIN).
-//!   A `range()` zero step raises NumberOutOfRange and a size overflow
-//!   raises `integer out of range`.
+//!   A `range()` zero step raises NumberOutOfRange, a range running away
+//!   from its end bound is empty, and a non-empty range whose size
+//!   overflows raises `integer out of range`.
 //! - `SKIP` / `LIMIT` and the list index reject every runtime float
 //!   (including 1.0, NaN, ±Infinity) with InvalidArgumentType.
 //! - A non-INTEGER *literal* at the `range()` / `substring()` / `left()` /
@@ -160,10 +161,12 @@ fn adr0175_other_sites_probe_rows() {
             "RETURN range(1, 5, head([1.0/0.0, 'x'])) AS v",
             Expect::V(ints(&[1])),
         ),
-        // A size computation overflowing i64 is the arithmetic-overflow error.
+        // A range running away from its end bound is empty before any size
+        // arithmetic, a saturated bound included (ADR-0886, superseding
+        // ADR-0175's size-first row: this one used to error).
         (
             "RETURN range(1, head([-1.0/0.0, 'x'])) AS v",
-            Expect::Err("type error: integer out of range"),
+            Expect::V(ints(&[])),
         ),
         (
             "RETURN range(5, 1, head([-1.0/0.0, 'x'])) AS v",
@@ -465,6 +468,73 @@ fn adr0175_other_sites_probe_rows() {
     ];
     // The table must cover every other-sites row of ADR-0175's probe table.
     assert_eq!(rows.len(), 83, "one row per ADR-0175 other-sites probe row");
+    for (query, expect) in &rows {
+        check(&g, query, expect);
+    }
+}
+
+/// ADR-0886: the direction-empty rule runs on the bounds before any size
+/// arithmetic; only a non-empty range computes (and can overflow) its size.
+#[test]
+fn range_direction_empty_before_size_overflow() {
+    let g = Graph::default();
+    let rows: Vec<(&'static str, Expect)> = vec![
+        (
+            "RETURN range(1, -9223372036854775808) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(-9223372036854775808, 1, -1) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(9223372036854775807, -9223372036854775808) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(-9223372036854775808, 9223372036854775807, -1) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(0, 9223372036854775807, -9223372036854775808) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(1, 5, head([-1.0/0.0, 'x'])) AS v",
+            Expect::V(ints(&[])),
+        ),
+        (
+            "RETURN range(head([-1.0/0.0, 'x']), -9223372036854775807) AS v",
+            Expect::V(ints(&[i64::MIN, i64::MIN + 1])),
+        ),
+        ("RETURN range(0, 0) AS v", Expect::V(ints(&[0]))),
+        (
+            "RETURN range(0, 9223372036854775807, 9223372036854775807) AS v",
+            Expect::V(ints(&[0, i64::MAX])),
+        ),
+        (
+            "RETURN range(0, -9223372036854775808, -9223372036854775808) AS v",
+            Expect::V(ints(&[0, i64::MIN])),
+        ),
+        // A non-empty range whose size computation leaves i64 is the
+        // arithmetic-overflow error.
+        (
+            "RETURN range(head([-1.0/0.0, 'x']), 5) AS v",
+            Expect::Err("type error: integer out of range"),
+        ),
+        (
+            "RETURN range(-9223372036854775808, 9223372036854775807) AS v",
+            Expect::Err("type error: integer out of range"),
+        ),
+        (
+            "RETURN range(-9223372036854775808, 0, 9223372036854775807) AS v",
+            Expect::Err("type error: integer out of range"),
+        ),
+        (
+            "RETURN range(9223372036854775807, -9223372036854775808, -9223372036854775808) AS v",
+            Expect::Err("type error: integer out of range"),
+        ),
+    ];
     for (query, expect) in &rows {
         check(&g, query, expect);
     }

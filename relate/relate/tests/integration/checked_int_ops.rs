@@ -14,7 +14,8 @@
 //! overflowing operator (live Neo4j 2026.10.1 raises 22003), while
 //! `i64::MIN % -1` keeps its exact 0 result (in
 //! `in_range_integer_arithmetic_still_works` below). range()'s size
-//! computation still errors on i64 overflow, but a range whose size is
+//! computation still errors on i64 overflow for a non-empty range (a range
+//! running away from its end bound is empty first, ADR-0886), but a range whose size is
 //! representable no longer errors just because the *last* step would leave
 //! i64 (Neo4j returns it: e.g. `range(i64::MAX, i64::MAX)` is
 //! `[i64::MAX]`).
@@ -45,8 +46,9 @@ const OVERFLOW_QUERIES: &[&str] = &[
     r#"RETURN (-9223372036854775807 - 1) + (-9223372036854775807 - 1)"#,
     r#"RETURN 9223372036854775807 + 1"#,
     r#"RETURN 9223372036854775807 + 9223372036854775807"#,
-    // range() size overflow (ADR-0175): `end - start` or `diff/step + 1`
-    // leaves i64 — Neo4j raises 22N28 from its subtractExact/addExact.
+    // range() size overflow of a non-empty range: `end - start` or
+    // `diff/step + 1` leaves i64 — Neo4j raises 22003 (cause 22N28) from its
+    // subtractExact/addExact.
     r#"RETURN range(-9223372036854775807 - 1, 9223372036854775807)"#,
     r#"RETURN range(0, 9223372036854775807)"#,
     // Division is checked like the other operators since ADR-0569 (live
@@ -217,5 +219,54 @@ fn division_and_modulo_by_zero_still_error() {
     let mut conn = db.connect().unwrap();
     for query in ["RETURN 1 / 0", "RETURN 1 % 0"] {
         assert!(conn.query(query).is_err(), "{query} must fail");
+    }
+}
+
+/// ADR-0886: a range whose step runs away from its end bound is empty
+/// before any size arithmetic, whatever the bounds — a saturated bound
+/// included — through both readers of the plan (`range()` as a value and
+/// `UNWIND range()` walked row by row). A non-empty range with an
+/// unrepresentable size still errors.
+#[test]
+fn a_range_running_away_from_its_end_is_empty_not_an_overflow() {
+    let mut conn = common::fixtures::connection();
+    let min = "(-9223372036854775807 - 1)";
+    let max = "9223372036854775807";
+    let empty = [
+        format!("range(1, {min})"),
+        format!("range({min}, 1, -1)"),
+        format!("range({max}, {min})"),
+        format!("range({min}, {max}, -1)"),
+        format!("range(0, {max}, {min})"),
+        "range(1, head([-1.0/0.0, 'x']))".to_string(),
+        "range(head([1.0/0.0, 'x']), 5)".to_string(),
+        "range(1, 5, head([-1.0/0.0, 'x']))".to_string(),
+    ];
+    for expr in &empty {
+        let value = common::rows::run(&mut conn, &format!("RETURN {expr} AS v"));
+        assert_eq!(
+            common::rows::first_column(&value),
+            vec![Value::List(Vec::new().into())],
+            "{expr} must be empty"
+        );
+        let counted = common::rows::column_ints(
+            &mut conn,
+            &format!("UNWIND {expr} AS x RETURN count(x) AS c"),
+        );
+        assert_eq!(counted, vec![0], "UNWIND {expr} must walk no rows");
+    }
+    let overflowing = [
+        format!("range({min}, {max})"),
+        format!("range({min}, 0, {max})"),
+        "range(head([-1.0/0.0, 'x']), 5)".to_string(),
+    ];
+    for expr in &overflowing {
+        for query in [
+            format!("RETURN {expr} AS v"),
+            format!("UNWIND {expr} AS x RETURN count(x) AS c"),
+        ] {
+            let err = common::rows::assert_rejected(&mut conn, &query, "integer out of range");
+            common::rows::assert_error_class(&err, "TypeError", &query);
+        }
     }
 }

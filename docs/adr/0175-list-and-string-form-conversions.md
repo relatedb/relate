@@ -5,7 +5,7 @@ date: 2026-10-06
 deciders: CypherLite maintainers
 name: 0175-list-and-string-form-conversions
 status: superseded
-status_note: by [ADR-0559](./0559-runtime-argument-value-error-variant.md) and [ADR-0569](./0569-integer-division-overflow-checked.md)
+status_note: by [ADR-0559](./0559-runtime-argument-value-error-variant.md), [ADR-0569](./0569-integer-division-overflow-checked.md) and, for `range()`'s size computation, [ADR-0886](./0886-range-empty-direction-before-size.md)
 tags:
   - conformance
   - functions
@@ -17,6 +17,7 @@ REFERENCES:
   - "[[adr/0559-runtime-argument-value-error-variant]]"
   - "[[adr/0565-argument-and-procedure-error-classes]]"
   - "[[adr/0569-integer-division-overflow-checked]]"
+  - "[[adr/0886-range-empty-direction-before-size]]"
 SUPERSEDES:
   - "[[adr/0168-non-finite-and-out-of-range-conversions]]"
 ---
@@ -894,3 +895,8 @@ supersede [ADR-0168](./0168-non-finite-and-out-of-range-conversions.md)'s delibe
   `NumberOutOfRange`. The static float-literal rejection, the
   `substring()` / `left()` / `right()` and list-index rejections, and the
   INTEGER long-clamp keep this ADR's rule.
+- [ADR-0886](./0886-range-empty-direction-before-size.md) supersedes the `range()` size-computation rule above: the
+  reference's 2026.11.0 release decides a direction-empty range from the
+  bounds before any size arithmetic, so `range(1, -Infinity)` answers `[]`
+  instead of raising `integer out of range`; a non-empty range whose size
+  leaves 64-bit integers keeps the error.

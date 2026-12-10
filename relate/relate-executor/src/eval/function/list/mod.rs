@@ -287,23 +287,26 @@ pub(crate) fn range_plan(vals: &[Value]) -> Result<RangePlan> {
             "range() step cannot be 0",
         ));
     }
-    // ADR-0175: a size computation overflowing i64 is the
-    // arithmetic-overflow error (Neo4j 22N28, IntegralRangeListValue's
-    // subtractExact/divideExact/addExact) — `range(1, -Infinity)`
-    // errors because `end - start` overflows once -Infinity has
-    // saturated to i64::MIN, while `range(5, 1, -Infinity)` is `[5]`.
-    // A direction-inconsistent range (the end unreachable from the
-    // start at this step sign) is empty (TCK List11 [2]/[3]).
-    let diff = end
+    // A range whose step runs away from the end bound is empty, decided
+    // on the bounds alone before any size arithmetic, so a saturated
+    // bound never faults an empty range: `range(1, -Infinity)` and
+    // `range(MIN, 1, -1)` are `[]`. Only a non-empty range computes its
+    // size, and a size past i64 is the arithmetic-overflow error
+    // (`integer out of range`): `range(MIN, MAX)` errors while
+    // `range(5, 1, -Infinity)` is `[5]` (TCK List11 [2]/[3] keep the
+    // direction rule).
+    if (start > end && step > 0) || (start < end && step < 0) {
+        return Ok(RangePlan {
+            start,
+            step,
+            size: 0,
+        });
+    }
+    let size = end
         .checked_sub(start)
+        .and_then(|diff| diff.checked_div(step))
+        .and_then(|q| q.checked_add(1))
         .ok_or_else(|| Error::ty("integer out of range"))?;
-    let size = if (diff > 0 && step < 0) || (diff < 0 && step > 0) {
-        0
-    } else {
-        diff.checked_div(step)
-            .and_then(|q| q.checked_add(1))
-            .ok_or_else(|| Error::ty("integer out of range"))?
-    };
     Ok(RangePlan { start, step, size })
 }
 
