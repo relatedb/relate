@@ -404,7 +404,7 @@ fn mismatched_path_boundaries_report_gqlstatus_22g0z_without_leaking_properties(
 }
 
 #[test]
-fn single_node_chaining_list_extraction_and_plus_rejection() {
+fn single_node_chaining_and_list_extraction() {
     let mut conn = common::fixtures::gated_connection(&[PreviewFeature::PathConcatenation]);
     run(
         &mut conn,
@@ -443,11 +443,9 @@ fn single_node_chaining_list_extraction_and_plus_rejection() {
     );
     assert_eq!(path_shape(&from_list), (3, 2));
 
-    // Addition of two paths is still a type error.
-    let err = conn
-        .query("MATCH p1 = (:A)-[:R]->(b:B), p2 = (b)-[:S]->(:C) RETURN p1 + p2 AS p")
-        .expect_err("path + path must fail");
-    assert_eq!(relate_error::error_info(&err).gql_status, "22G03");
+    // Addition of two paths is the reference's compile-time operand
+    // sentence — pinned in plus_operand_types.rs (REL8-2891 item 4),
+    // the `+` rule's one home.
 }
 
 #[test]

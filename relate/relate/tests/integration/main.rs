@@ -201,6 +201,7 @@ mod pattern_prop_policy;
 mod percentile_argument_empty_input;
 mod pipelined_write_batch;
 mod plan_cache_subscript_literals;
+mod plus_operand_types;
 mod point_distance_parity;
 mod point_index;
 mod point_index_plan;

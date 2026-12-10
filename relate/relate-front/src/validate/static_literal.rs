@@ -498,11 +498,11 @@ impl ArithmeticOp {
         }
     }
 
-    /// Whether the operator also concatenates and appends, and so
-    /// carries no strict arithmetic policy: `+` alone. Its
-    /// decided-operand mismatch keeps the runtime's answer, and only
-    /// two decided scalars give its result a type — the one row every
-    /// strict-arithmetic reader consults.
+    /// Whether the operator also concatenates and appends: `+` alone.
+    /// Only two decided scalars give its result a type (the
+    /// strict-arithmetic readers' row); its operand mismatch is the
+    /// `+` rule in `static_result::operand` (REL8-2891 item 4), not the
+    /// pairwise signature the other operators read.
     pub(super) fn is_concatenating(self) -> bool {
         self == Self::Add
     }

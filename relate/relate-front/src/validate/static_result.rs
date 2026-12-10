@@ -165,7 +165,8 @@ pub(super) struct TypeUnion(NonZeroU16);
 const ANY: TypeUnion = TypeUnion::from_members(&TypeMember::ALL);
 
 /// The numeric half: the domain unary `-`/`+` answer in.
-const NUMBER: TypeUnion = TypeUnion::from_members(&[TypeMember::Float, TypeMember::Integer]);
+pub(super) const NUMBER: TypeUnion =
+    TypeUnion::from_members(&[TypeMember::Float, TypeMember::Integer]);
 
 /// The temporal-numbers union: the domain `sum()`/`avg()` answer in (the
 /// reference's own spelling: `Float, Integer or Duration`).

@@ -18,20 +18,21 @@
 //! names `Duration` (the right an instant admits), `size('a') -
 //! duration('P1D')` names `Float or Integer` (the right a number
 //! admits), while `'a' - 2` names the eight-kind left signature. `+`
-//! and the unary signs carry no operand rule here: `+` also concatenates
-//! and appends ([`ArithmeticOp::is_concatenating`], the model's one
-//! row — its decided-operand mismatch keeps the runtime's answer), and
-//! the unary-minus temporal rule is
+//! carries its own right-operand rule ([`add_node_mismatch`], REL8-2891
+//! item 4: the concatenating/append operator judges only its right
+//! operand, only when the left is decided, against the left-domain set
+//! the reference's sentences name), and the unary-minus temporal rule is
 //! [`super::super::static_literal::reject_temporal_operand`]'s.
 
 use relate_core::StaticArgKind;
 use relate_error::{EngineError, ErrorKind};
+use relate_model::Span;
 use relate_parser::{BinaryExpr, Expr, ExprKind};
 
 use crate::ast::tree::unparen;
 
 use super::super::static_literal::ArithmeticOp;
-use super::{derived_type_in, DerivedType, TypeEnv, TypeMember, TypeUnion, ANY};
+use super::{derived_type_in, DerivedType, TypeEnv, TypeMember, TypeUnion, ANY, NUMBER};
 
 /// One arithmetic operand's resolved type: unknown-but-quantifiable
 /// (every member — a null literal, a property read, an unbound caller
@@ -228,10 +229,15 @@ pub(in crate::validate) fn arithmetic_node_mismatch(
 /// The one node rule both readers share — the operand walk's root and
 /// every recursed node — so the binary shape is matched once per node:
 /// the left first, against the operator's full signature, then the
-/// right against the left's resolved domain. The concatenating
-/// operator carries no rule ([`ArithmeticOp::is_concatenating`]).
+/// right against the left's resolved domain. `+` reads its own rule
+/// ([`add_node_mismatch`]); the unary signs carry none.
 fn node_mismatch(binary: &BinaryExpr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let op = ArithmeticOp::of(binary.op).filter(|op| !op.is_concatenating())?;
+    // One resolution; `+` (the lexicon's concatenating row) reads its own
+    // rule, the unary signs are not arithmetic here.
+    let op = ArithmeticOp::of(binary.op)?;
+    if op.is_concatenating() {
+        return add_node_mismatch(binary, env);
+    }
     let left = operand_type(&binary.left, env);
     let right = operand_type(&binary.right, env);
     // The left first, against the operator's full signature.
@@ -251,6 +257,180 @@ fn node_mismatch(binary: &BinaryExpr, env: TypeEnv<'_>) -> Option<EngineError> {
             operand_signature(op, OperandSide::Right, left_domain),
         )
     })
+}
+
+/// `+`'s rows, keyed by the left domain: the right-operand members that
+/// pass (a String or List on either side was rescued earlier; `None` =
+/// no member passes) and the reference's spelling (probed 2026.10.2,
+/// 2026-12-10).
+const ADD_NUMERIC: (TypeUnion, Option<TypeUnion>, &str) =
+    (NUMBER, Some(NUMBER), "Float, Integer, String or List<T>");
+const ADD_DURATION: (TypeUnion, Option<TypeUnion>, &str) = (
+    TypeMember::Duration.domain(),
+    Some(TypeUnion::from_members(&[
+        TypeMember::Duration,
+        TypeMember::Date,
+        TypeMember::Time,
+        TypeMember::LocalTime,
+        TypeMember::LocalDateTime,
+        TypeMember::DateTime,
+    ])),
+    "String, Duration, Date, Time, LocalTime, LocalDateTime, DateTime or List<T>",
+);
+const ADD_INSTANT: (TypeUnion, Option<TypeUnion>, &str) = (
+    TypeUnion::from_members(&[
+        TypeMember::Date,
+        TypeMember::Time,
+        TypeMember::LocalTime,
+        TypeMember::LocalDateTime,
+        TypeMember::DateTime,
+    ]),
+    Some(TypeMember::Duration.domain()),
+    "String, Duration or List<T>",
+);
+/// The fallback row: a decided left outside those families (a Boolean,
+/// a point) judges the right against the wide set — the reference's own
+/// asymmetry (probed: `true + 1`, `point(...) + 1`).
+const ADD_WIDE: (Option<TypeUnion>, &str) = (None, "String or List<T>");
+/// An entity left (a node, relationship or path) concatenates nothing
+/// and appends nothing — only a List right (the prepend) passes
+/// (probed 2026-12-10: `n + 'a'` and `p + p` answer it).
+const ADD_ENTITY: (Option<TypeUnion>, &str) = (None, "List<T>");
+/// A String left stringifies its right — the reference's own full set:
+/// every scalar, a point, a vector, a list; never an entity, never a
+/// map (probed 2026-12-10: `'a' + n` answers it).
+const ADD_STRING_LEFT: &str = "Boolean, Float, Integer, Point, String, Duration, Date, Time, LocalTime, LocalDateTime, DateTime, Vector or List<T>";
+
+/// `+`'s own operand rule (REL8-2891 item 4; probed against live
+/// Enterprise 2026.10.2, 2026-12-10): the concatenating operator judges
+/// only its RIGHT operand, and only when the left is decided — a String
+/// or List right always rescues (string concat / list prepend), a String
+/// or List left pairs with anything, and the expected set follows the
+/// left's domain ([`ADD_NUMERIC`]/[`ADD_DURATION`]/[`ADD_INSTANT`]/
+/// [`ADD_WIDE`], the reference's four sentences). An undecided left
+/// (`n.x + true`), a multi-member union left (`coalesce`, rare) and an
+/// undecided right carry no rule — the reference declines those
+/// statically too (probed 2026-12-10).
+/// Wherever written, like every other operator: `RETURN true + 1` and
+/// `WHERE true + 1` answer the same sentence.
+fn add_node_mismatch(binary: &BinaryExpr, env: TypeEnv<'_>) -> Option<EngineError> {
+    let left = operand_type(&binary.left, env);
+    let right = operand_type(&binary.right, env);
+    let entity = |operand: &OperandType| {
+        matches!(
+            operand,
+            OperandType::Outside(
+                StaticArgKind::Node | StaticArgKind::Relationship | StaticArgKind::Path
+            )
+        )
+    };
+    // An entity left concatenates nothing: only a List right (the
+    // prepend) passes (probed 2026-12-10: `n + 'a'`, `p + p`).
+    if entity(&left) {
+        return match &right {
+            OperandType::Outside(StaticArgKind::List(_))
+            | OperandType::Any
+            | OperandType::Undecided
+            | OperandType::PropertyDomainCandidates => None,
+            _ => Some(mismatch(
+                binary.right.span,
+                ADD_ENTITY.1,
+                &was_name(&right)?,
+            )),
+        };
+    }
+    // A List right (the prepend) always rescues; a String right rescues
+    // a non-entity left (string concat stringifies it). A String, List
+    // or Map left pairs with anything scalar-shaped — the map merge is
+    // Relate's CIP extension (live 2026.10.2 rejects it, `expected
+    // List<T> but was Map`; the CIP corpus pins the merge) — but a
+    // String left never stringifies an entity or a map (probed:
+    // `'a' + n` answers the full set). The candidates enumeration is a
+    // list of the property's domain (ADR-0803).
+    if matches!(
+        right,
+        OperandType::Outside(StaticArgKind::List(_))
+            | OperandType::PropertyDomainCandidates
+            | OperandType::Any
+            | OperandType::Undecided
+    ) || matches!(&right, OperandType::Members(m) if m.contains(TypeMember::String))
+    {
+        return None;
+    }
+    match &left {
+        OperandType::Outside(StaticArgKind::List(_)) | OperandType::PropertyDomainCandidates => {
+            return None;
+        }
+        OperandType::Outside(StaticArgKind::Map) => return None,
+        // A String left stringifies its right — the full scalar set
+        // (Boolean included: 'a' + true answers, probed 2026-12-10);
+        // an entity or map right is the reference's own longest
+        // sentence.
+        OperandType::Outside(StaticArgKind::String) => {
+            if entity(&right) || matches!(right, OperandType::Outside(StaticArgKind::Map)) {
+                return Some(mismatch(
+                    binary.right.span,
+                    ADD_STRING_LEFT,
+                    &was_name(&right)?,
+                ));
+            }
+            return None;
+        }
+        OperandType::Members(m) if m.contains(TypeMember::String) => {
+            if entity(&right) || matches!(right, OperandType::Outside(StaticArgKind::Map)) {
+                return Some(mismatch(
+                    binary.right.span,
+                    ADD_STRING_LEFT,
+                    &was_name(&right)?,
+                ));
+            }
+            return None;
+        }
+        OperandType::Any | OperandType::Undecided => return None,
+        _ => {}
+    }
+    // An undecided left carries no rule (probed: `n.x + true` and
+    // `WITH 1 AS x WHERE x + 1` answer the outer boolean sentence).
+    let OperandType::Members(members) = left else {
+        return match left {
+            OperandType::Outside(_) => add_right_mismatch(&binary.right, &right, ADD_WIDE),
+            _ => None,
+        };
+    };
+    // Only a single-member left picks a row: a multi-member union is
+    // one the reference declines statically (probed 2026-12-10:
+    // `coalesce(duration('P1D'), 1) + 1` is live's runtime
+    // `Cannot add Duration and Long`, no compile-time sentence), so the
+    // union keeps the runtime answer here too.
+    let member = members.single_member()?;
+    let (passing, spelling) = [ADD_NUMERIC, ADD_DURATION, ADD_INSTANT]
+        .into_iter()
+        .find(|(key, _, _)| key.contains(member))
+        .map_or(ADD_WIDE, |(_, passing, spelling)| (passing, spelling));
+    add_right_mismatch(&binary.right, &right, (passing, spelling))
+}
+
+/// The right operand against a `+` row: its decided kind outside the
+/// passing members is the mismatch, the reference's sentence located at
+/// the right; an undecided right never violates.
+fn add_right_mismatch(
+    at: &Expr,
+    right: &OperandType,
+    (passing, spelling): (Option<TypeUnion>, &str),
+) -> Option<EngineError> {
+    let was = match right {
+        OperandType::Any | OperandType::Undecided | OperandType::PropertyDomainCandidates => {
+            return None;
+        }
+        OperandType::Members(members) => {
+            if passing.is_some_and(|set| members.within(set).is_some()) {
+                return None;
+            }
+            members.camel_name()
+        }
+        OperandType::Outside(kind) => kind.camel_name(),
+    };
+    Some(mismatch(at.span, spelling, &was))
 }
 
 /// The operand side a signature is computed for: the left is judged
@@ -295,26 +475,40 @@ fn mismatch_of(
     op: ArithmeticOp,
     expected: TypeUnion,
 ) -> Option<EngineError> {
-    let was = match operand {
+    if let OperandType::Members(members) = operand {
+        if members.within(expected).is_some() {
+            return None;
+        }
+    }
+    Some(mismatch(
+        at.span,
+        &expected_spelling(op, expected),
+        &was_name(operand)?,
+    ))
+}
+
+/// The operand's `was` name, `None` for the operands that never violate
+/// a signature — the one projection both mismatch rules read.
+fn was_name(operand: &OperandType) -> Option<String> {
+    Some(match operand {
         OperandType::Any | OperandType::Undecided => return None,
-        OperandType::Members(members) if members.within(expected).is_some() => return None,
         OperandType::Members(members) => members.camel_name(),
         OperandType::Outside(kind) => kind.camel_name(),
         // The one rendering of the candidates enumeration beside the
         // kinds' own names — the collect listing's own sentence
         // (ADR-0803).
         OperandType::PropertyDomainCandidates => StaticArgKind::property_domain_candidates(),
-    };
-    Some(
-        EngineError::semantic(
-            ErrorKind::InvalidArgumentType,
-            format!(
-                "Type mismatch: expected {} but was {was}",
-                expected_spelling(op, expected)
-            ),
-        )
-        .located(at.span),
+    })
+}
+
+/// The one operand-mismatch constructor both rules author through: the
+/// reference's sentence, its kind, its span.
+fn mismatch(at: Option<Span>, expected: &str, was: &str) -> EngineError {
+    EngineError::semantic(
+        ErrorKind::InvalidArgumentType,
+        format!("Type mismatch: expected {expected} but was {was}"),
     )
+    .located(at)
 }
 
 /// The signature's sentence spelling: every operator renders its member
