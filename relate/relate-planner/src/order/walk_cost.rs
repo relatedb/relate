@@ -96,6 +96,7 @@ pub fn apply_degree(
         Hop::new(start, rel, seed_is_start),
         stats,
         HopRows::Seeds,
+        1,
     )
 }
 
@@ -116,11 +117,18 @@ pub fn apply_path_degree(
         Hop::new(start, rel, seed_is_start),
         stats,
         HopRows::Paths,
+        1,
     )
 }
 
-fn scale_degree(rows: u128, hop: Hop<'_>, stats: &dyn PatternStats, hop_rows: HopRows) -> u128 {
-    priced_degree(rows, hop, stats, hop_rows).unwrap_or(rows)
+fn scale_degree(
+    rows: u128,
+    hop: Hop<'_>,
+    stats: &dyn PatternStats,
+    hop_rows: HopRows,
+    scale: u128,
+) -> u128 {
+    priced_degree(rows, hop, stats, hop_rows, scale).unwrap_or(rows)
 }
 
 /// One hop's fanout bound for a kernel's cost gate (LABS-991).
@@ -150,6 +158,7 @@ pub fn apply_hop_bound(
             rel_type,
             stats,
             HopRows::Seeds,
+            1,
         )
     }) {
         return priced;
@@ -186,12 +195,13 @@ fn priced_degree(
     hop: Hop<'_>,
     stats: &dyn PatternStats,
     hop_rows: HopRows,
+    scale: u128,
 ) -> Option<u128> {
     if hop.rel.types.is_empty() {
         return None;
     }
     hop.rel.types.iter().try_fold(0_u128, |acc, rel_type| {
-        priced_degree_for_type(rows, hop, rel_type, stats, hop_rows)
+        priced_degree_for_type(rows, hop, rel_type, stats, hop_rows, scale)
             .map(|priced| acc.saturating_add(priced))
     })
 }
@@ -202,19 +212,18 @@ fn priced_degree_for_type(
     rel_type: &NamedToken,
     stats: &dyn PatternStats,
     hop_rows: HopRows,
+    scale: u128,
 ) -> Option<u128> {
-    // REL8-2353: prefer exact direction-aware degree stats when available
-    // (`rate = edges / label_rows` with zero-degree nodes in the denominator).
+    // REL8-2353 / REL8-2254: prefer exact direction-aware degree stats when
+    // available (`rate = edges / label_rows` with zero-degree nodes in the
+    // denominator), clamped into `[lower_bound, upper_bound]`.
     let dir = TraversalDir::from_hop(hop.rel, hop.seed_is_start);
     if let Some(dstats) = directional_stats_for_labels(&hop.node.labels, rel_type, dir, stats) {
         if dstats.label_rows == 0 || dstats.edges == 0 {
             return Some(0);
         }
-        return Some(scale_rate(
-            rows,
-            dstats.rate(),
-            (hop_rows == HopRows::Seeds).then_some(dstats.edges),
-        ));
+        let est = scale_rate(rows, dstats.rate(), None);
+        return Some(dstats.clamp_estimate(rows, est, hop_rows == HopRows::Seeds, scale));
     }
     // LABS-426 (the mean-to-tail flip): fallback for stats sources that carry
     // an out-degree histogram tail without `DirectionalDegreeStats`.
@@ -296,7 +305,7 @@ fn default_unbounded_hops(min_hops: u32) -> u32 {
 /// or unbounded `*0..` / `*1..`), compounding [`HopRows::Seeds`] on the first
 /// hop and unclamped [`HopRows::Paths`] on subsequent hops so filtered vs
 /// unfiltered seed ratios are preserved across multi-hop walks.
-fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128 {
+fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats, scale: u128) -> u128 {
     let max_h = hop
         .rel
         .max_hops
@@ -307,7 +316,7 @@ fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128
         return output;
     }
     let mut total = if min_h == 0 { output } else { 0 };
-    let mut frontier = scale_degree(output, hop, stats, HopRows::Seeds);
+    let mut frontier = scale_degree(output, hop, stats, HopRows::Seeds, scale);
     if min_h <= 1 {
         total = total.saturating_add(frontier);
     }
@@ -315,7 +324,7 @@ fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats) -> u128
         if frontier == 0 {
             break;
         }
-        frontier = scale_degree(frontier, hop, stats, HopRows::Paths);
+        frontier = scale_degree(frontier, hop, stats, HopRows::Paths, scale);
         if h >= min_h {
             total = total.saturating_add(frontier);
         }
@@ -330,14 +339,15 @@ struct WorkHops {
 }
 
 /// Single hop-scaling core shared by [`walk_cost`] (final output cardinality,
-/// `work == None`) and [`walk_work`] (cumulative intermediate work for
-/// orientation choice, `work == Some(_)`).
+/// `work == None`, `scale == 1`) and [`walk_work`] (cumulative intermediate
+/// work for orientation choice, `work == Some(_)`, `scale == WORK_SCALE`).
 fn walk_hops<'a>(
     rows: u128,
     hops: impl Iterator<Item = Hop<'a>>,
     work: Option<WorkHops>,
     stats: &dyn PatternStats,
 ) -> (u128, u128) {
+    let scale = if work.is_some() { WORK_SCALE } else { 1 };
     let mut output = rows;
     let mut total_work = rows;
     let mut prev: Option<(&RelPattern, TraversalDir)> = None;
@@ -350,7 +360,7 @@ fn walk_hops<'a>(
             break;
         }
         if hop.rel.var_length {
-            output = step_var_length(output, hop, stats);
+            output = step_var_length(output, hop, stats, scale);
             total_work = total_work.saturating_add(output);
             prev = None;
             continue;
@@ -367,13 +377,18 @@ fn walk_hops<'a>(
                 cur_dir,
                 stats,
             )?;
-            Some(scale_rate(output, cond, None))
+            let est = scale_rate(output, cond, None);
+            let clamped = directional_stats_for_labels(&hop.node.labels, t2, cur_dir, stats)
+                .map_or(est, |dstats| {
+                    dstats.clamp_estimate(output, est, false, scale)
+                });
+            Some(clamped)
         });
         output = two_hop_scaled.unwrap_or_else(|| {
             if prev.is_some() {
-                scale_degree(output, hop, stats, HopRows::Paths)
+                scale_degree(output, hop, stats, HopRows::Paths, scale)
             } else {
-                priced_degree(output, hop, stats, HopRows::Seeds)
+                priced_degree(output, hop, stats, HopRows::Seeds, scale)
                     .or_else(|| work.and_then(|_| unlabeled_seed_rel_span(output, hop, stats)))
                     .unwrap_or(output)
             }

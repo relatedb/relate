@@ -129,13 +129,85 @@ impl DirectionalDegreeStats {
     }
 
     /// Size-biased (second-moment) expected degree `∑ d^2 / edges` when
-    /// landing on a node via a random edge. Returns `0.0` when `edges == 0`.
+    /// landing on a node via a random edge, clamped by `max_degree` so
+    /// high-water `sum_sq` drift after deletes can never exceed the true
+    /// per-node upper bound. Returns `0.0` when `edges == 0`.
     pub fn size_biased_degree(&self) -> f64 {
         if self.edges == 0 {
             0.0
         } else {
-            self.sum_sq as f64 / self.edges as f64
+            let raw = self.sum_sq as f64 / self.edges as f64;
+            if self.max_degree > 0 {
+                raw.min(self.max_degree as f64)
+            } else {
+                raw
+            }
         }
+    }
+
+    /// Guaranteed degree-product upper bound (`LpBound` `L_∞` norm) on the
+    /// number of edges leaving a frontier of `frontier` rows (scaled by
+    /// `scale`, where `scale == 1` for raw row counts and `scale == WORK_SCALE`
+    /// for fixed-point work pricing).
+    ///
+    /// Every row in `frontier` has at most `max_degree` incident edges; when
+    /// `distinct_seeds` is true, the sum across distinct nodes also cannot
+    /// exceed `edges * scale`.
+    pub fn upper_bound(&self, frontier: u128, distinct_seeds: bool, scale: u128) -> u128 {
+        if self.edges == 0 || self.label_rows == 0 || frontier == 0 || scale == 0 {
+            return 0;
+        }
+        let edge_cap = u128::from(self.edges).saturating_mul(scale);
+        if self.max_degree > 0 {
+            let deg_cap = frontier.saturating_mul(u128::from(self.max_degree));
+            if distinct_seeds {
+                deg_cap.min(edge_cap)
+            } else {
+                deg_cap
+            }
+        } else if distinct_seeds {
+            edge_cap
+        } else {
+            u128::MAX
+        }
+    }
+
+    /// Pigeonhole lower bound on the number of edges leaving `frontier`
+    /// distinct seed nodes (scaled by `scale`) out of `label_rows * scale`:
+    /// the remaining `(label_rows * scale - frontier)` nodes can hold at most
+    /// `excluded * max_degree` edges, so `frontier` must emit at least
+    /// `edges * scale - excluded * max_degree`. Returns `0` for non-distinct
+    /// path frontiers or when `max_degree == 0`.
+    pub fn lower_bound(&self, frontier: u128, distinct_seeds: bool, scale: u128) -> u128 {
+        if !distinct_seeds
+            || self.max_degree == 0
+            || self.edges == 0
+            || self.label_rows == 0
+            || frontier == 0
+            || scale == 0
+        {
+            return 0;
+        }
+        let pop = u128::from(self.label_rows).saturating_mul(scale);
+        let excluded = pop.saturating_sub(frontier);
+        let max_outside = excluded.saturating_mul(u128::from(self.max_degree));
+        u128::from(self.edges)
+            .saturating_mul(scale)
+            .saturating_sub(max_outside)
+    }
+
+    /// Clamp a hop cardinality `estimate` into `[lower_bound, upper_bound]`
+    /// for `frontier` rows scaled by `scale`.
+    pub fn clamp_estimate(
+        &self,
+        frontier: u128,
+        estimate: u128,
+        distinct_seeds: bool,
+        scale: u128,
+    ) -> u128 {
+        let hi = self.upper_bound(frontier, distinct_seeds, scale);
+        let lo = self.lower_bound(frontier, distinct_seeds, scale).min(hi);
+        estimate.clamp(lo, hi)
     }
 }
 

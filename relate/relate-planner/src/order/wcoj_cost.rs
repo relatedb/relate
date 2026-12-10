@@ -219,6 +219,11 @@ fn conditional_hub_fanout(
         }
         let prev_type = &prev_rel.types[0];
 
+        let max_deg = (!from_labels.is_empty())
+            .then(|| directional_stats_for_labels(from_labels, cur_type, cur_dir, ctx.stats))
+            .flatten()
+            .filter(|d| d.max_degree > 0)
+            .map(|d| d.max_degree as f64);
         let cond = conditional_two_hop_fanout(
             from_labels,
             prev_type,
@@ -234,7 +239,8 @@ fn conditional_hub_fanout(
             } else {
                 None
             }
-        });
+        })
+        .map(|rate| max_deg.map_or(rate, |cap| rate.min(cap)));
 
         if let Some(rate) = cond.filter(|r| r.is_finite() && *r >= 0.0) {
             best_cond = Some(best_cond.map_or(rate, |prev| prev.max(rate)));

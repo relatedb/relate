@@ -608,3 +608,106 @@ fn lsqb_q12_bound_cycle_prefers_low_fanout_first_hop_over_bound_expand_into_tail
         "reversed LSQB q12 should flip to start from low-fanout Forum_hasModerator_Person"
     );
 }
+
+/// REL8-2254: `DirectionalDegreeStats` upper/lower bounds and scale-invariant
+/// clamping (`LpBound` `L_∞` upper bound + pigeonhole lower bound).
+#[test]
+fn degree_stats_upper_lower_and_size_biased_clamps() {
+    // 100 nodes, 90 edges, max_degree = 1 (e.g. Person-[:LIVES_IN]->City).
+    let stats = DirectionalDegreeStats {
+        edges: 90,
+        label_rows: 100,
+        max_degree: 1,
+        tail: 1,
+        sum_sq: 90,
+    };
+    // Distinct frontier of 80 nodes: remaining 20 nodes hold at most 20*1=20
+    // edges, so the frontier must emit at least 90 - 20 = 70 and at most 80.
+    assert_eq!(stats.lower_bound(80, true, 1), 70);
+    assert_eq!(stats.upper_bound(80, true, 1), 80);
+    assert_eq!(stats.clamp_estimate(80, 10, true, 1), 70);
+    assert_eq!(stats.clamp_estimate(80, 500, true, 1), 80);
+    assert_eq!(stats.clamp_estimate(80, 75, true, 1), 75);
+
+    // Scale-invariant under fixed-point WORK_SCALE = 1_000.
+    assert_eq!(stats.lower_bound(80_000, true, 1_000), 70_000);
+    assert_eq!(stats.upper_bound(80_000, true, 1_000), 80_000);
+    assert_eq!(stats.clamp_estimate(80_000, 10_000, true, 1_000), 70_000);
+    assert_eq!(stats.clamp_estimate(80_000, 500_000, true, 1_000), 80_000);
+
+    // Full-label distinct frontier pins exact edge count: lo == hi == 90.
+    assert_eq!(stats.lower_bound(100, true, 1), 90);
+    assert_eq!(stats.upper_bound(100, true, 1), 90);
+
+    // Non-distinct path frontier: no pigeonhole lower bound, degree-product cap only.
+    assert_eq!(stats.lower_bound(80, false, 1), 0);
+    assert_eq!(stats.upper_bound(80, false, 1), 80);
+
+    // Post-delete high-water `sum_sq` drift: 10 remaining edges, max_degree = 5,
+    // stale high-water sum_sq = 50_000 -> raw sum_sq/edges = 5_000, clamped to 5.0.
+    let drifted = DirectionalDegreeStats {
+        edges: 10,
+        label_rows: 100,
+        max_degree: 5,
+        tail: 4,
+        sum_sq: 50_000,
+    };
+    assert_eq!(drifted.size_biased_degree(), 5.0);
+}
+
+/// REL8-2254: `walk_cost` clamps a drifted/stale `two_hop_count` by the
+/// guaranteed degree-product upper bound `frontier * max_degree`.
+#[test]
+fn walk_cost_clamps_two_hop_fanout_to_degree_product_upper_bound() {
+    let stats = DirectionalStubStats::new()
+        .label("A", 1_000)
+        .label("M", 1_000)
+        .label("B", 1_000)
+        .dir(
+            "A",
+            "R1",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 1_000,
+                label_rows: 1_000,
+                max_degree: 2,
+                tail: 2,
+                sum_sq: 1_000,
+            },
+        )
+        .dir(
+            "M",
+            "R1",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 1_000,
+                label_rows: 1_000,
+                max_degree: 2,
+                tail: 2,
+                sum_sq: 1_000,
+            },
+        )
+        .dir(
+            "M",
+            "R2",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 2_000,
+                label_rows: 1_000,
+                max_degree: 3,
+                tail: 2,
+                sum_sq: 4_000,
+            },
+        )
+        // Inflated two-hop count: 50_000 / 1_000 = 50 per hop, exceeding max_degree = 3.
+        .two_hop(TwoHopShape::InOut, Some("M"), "R1", "R2", 50_000);
+
+    let path = parse_path("MATCH (a:A)-[:R1]->(m:M)-[:R2]->(b:B) RETURN b");
+    let hops = path
+        .nodes
+        .iter()
+        .zip(path.rels.iter())
+        .map(|(n, r)| Hop::new(n, r, seed_on_rel_start(r, false)));
+    // Hop 1 yields 1_000 rows; hop 2 has max_degree = 3, so output cannot exceed 3_000.
+    assert_eq!(walk_cost(Estimate::Measured(1_000), hops, &stats), 3_000);
+}

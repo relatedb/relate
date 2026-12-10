@@ -698,3 +698,88 @@ fn wcoj_uses_directional_rate_with_zero_degree_denominator() {
         "directional_degree_stats rate() must avoid expanding DENSE first, got: {names:?}"
     );
 }
+
+/// REL8-2254: post-delete high-water `sum_sq` drift on a low-degree hub
+/// (`max_degree = 2`, stale `sum_sq = 10_000_000`) must be clamped to
+/// `max_degree` so WCOJ still expands the true low-degree leg before a denser
+/// leg (`max_degree = 50`).
+#[test]
+fn wcoj_clamps_post_delete_high_water_sum_sq_to_max_degree() {
+    let query =
+        "MATCH (a:A)-[:SPARSE]->(b:B), (a)-[:SPARSE]->(c:C), (b)-[:DENSE]->(c) RETURN a, b, c";
+    let stats = DirectedStubStats::new()
+        .label("A", 1_000)
+        .label("B", 1_000)
+        .label("C", 1_000)
+        .rel("SPARSE", 1_000)
+        .rel("DENSE", 50_000)
+        .dir(
+            "A",
+            "SPARSE",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 1_000,
+                label_rows: 1_000,
+                max_degree: 2,
+                tail: 2,
+                // Stale high-water sum_sq after hub deletion: raw sum_sq / edges = 10_000,
+                // which would falsely out-cost DENSE (50) without the max_degree clamp.
+                sum_sq: 10_000_000,
+            },
+        )
+        .dir(
+            "B",
+            "SPARSE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 1_000,
+                label_rows: 1_000,
+                max_degree: 2,
+                tail: 2,
+                sum_sq: 2_000,
+            },
+        )
+        .dir(
+            "C",
+            "SPARSE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 1_000,
+                label_rows: 1_000,
+                max_degree: 2,
+                tail: 2,
+                sum_sq: 2_000,
+            },
+        )
+        .dir(
+            "B",
+            "DENSE",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 50_000,
+                label_rows: 1_000,
+                max_degree: 50,
+                tail: 32,
+                sum_sq: 2_500_000,
+            },
+        )
+        .dir(
+            "C",
+            "DENSE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 50_000,
+                label_rows: 1_000,
+                max_degree: 50,
+                tail: 32,
+                sum_sq: 2_500_000,
+            },
+        );
+
+    let plan = plan_wcoj_for_query(query, &stats);
+    let names = vertex_names(&plan);
+    assert_eq!(
+        names[0], "a",
+        "clamped SPARSE (max_degree=2) must still start from a before DENSE (50), got: {names:?}"
+    );
+}
