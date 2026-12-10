@@ -149,7 +149,7 @@ impl SingleQuery {
 /// first-seen order — the one spelling of order-preserving name dedup,
 /// shared by the IR's naked-import collector, the executor's star-column
 /// and pre-call scope collectors, and the planner's name folds.
-pub fn push_unique(dst: &mut Vec<String>, name: String) {
+pub fn push_unique<T: PartialEq>(dst: &mut Vec<T>, name: T) {
     if !dst.contains(&name) {
         dst.push(name);
     }

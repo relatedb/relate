@@ -128,6 +128,23 @@ pub struct GraphTypeBody {
     pub drop_constraint_names: Vec<SmallName>,
 }
 
+impl GraphTypeBody {
+    /// The body's `OPTIONS` forms, one per constraint spec — the catalog
+    /// parameter walk reads them from both the `CREATE GRAPH TYPE` and
+    /// the `ALTER CURRENT GRAPH TYPE ADD { … }` arms (REL8-1843).
+    /// `pub`: relate-front's options-key check reads it beside the
+    /// catalog parameter walk (REL8-1843).
+    pub fn constraint_options(&self) -> Vec<&OptionsForm> {
+        self.constraints.iter().map(|spec| &spec.options).collect()
+    }
+}
+
+// The body's `DEFAULT ON COMMIT` value expressions (CIP-262) stay OUT
+// of the catalog parameter walk: the shape rule (a literal or an
+// allowed type constructor, never a parameter) owns the slot, and the
+// admission gate pre-empting it would answer ParameterMissing where the
+// shape rejection is the answer (REL8-1843, the graph_type_trio pin).
+
 /// `'(' [alias] (':'|IS) <identifying label> ('=>'|IMPLIES) [(':'|IS)
 /// <implied label> ('&' <implied label>)*] ['{' <property types> '}'] ')'`
 /// (`<node type specification>`).

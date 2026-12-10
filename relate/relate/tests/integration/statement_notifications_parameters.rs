@@ -7,7 +7,7 @@
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{has_notification, only_notification};
+use common::rows::{has_notification, only_notification, run};
 use common::values::params;
 use relate::Value;
 use relate_model::wire::NotificationKind;
@@ -94,4 +94,24 @@ fn a_quoted_parameter_name_renders_through_the_canonical_spelling() {
         only_notification(&explained, NotificationKind::ParameterMissing).description(),
         "The undefined parameter(s) $`a``b` prevent plan reuse."
     );
+}
+
+/// REL8-1843: the catalog/admin family's parameters carry the 01N60
+/// notice under EXPLAIN too — EXPLAIN is exempt from the refusal
+/// (ADR-0308 decision 1: the check runs after the EXPLAIN early return);
+/// the unwrap pins the exemption.
+#[test]
+fn explain_warns_for_a_catalog_clause_parameter() {
+    let mut conn = connection();
+    for query in [
+        "SHOW DATABASES YIELD name WHERE name = $p",
+        "SHOW SETTINGS $p",
+        "TERMINATE TRANSACTIONS $p",
+    ] {
+        let explained = run(&mut conn, &format!("EXPLAIN {query}"));
+        assert!(
+            has_notification(&explained, NotificationKind::ParameterMissing),
+            "{query}"
+        );
+    }
 }

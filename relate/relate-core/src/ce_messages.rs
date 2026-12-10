@@ -357,6 +357,28 @@ pub fn namespace_change_in_transaction() -> Error {
     ))
 }
 
+/// The one admitted `OPTIONS` key's spelling.
+pub const KEY_INDEX_CONFIG: &str = "indexConfig";
+
+/// The admitted `OPTIONS` keys, one allowlist the front end's
+/// compile-time key check and the executor's resolution read (REL8-1843:
+/// live 2026.10.1 rejects a non-admitted key at compile time; the check
+/// precedes any value evaluation, so an absent parameter in a value slot
+/// cannot pre-empt it).
+pub const ADMITTED_OPTION_KEYS: &[&str] = &[KEY_INDEX_CONFIG];
+
+/// Live's rejection text for a non-admitted `OPTIONS` key: name the key
+/// and the admitted spelling(s), rendered from [`ADMITTED_OPTION_KEYS`]
+/// so the text and the allowlist cannot drift.
+pub fn rejected_option_key_message(key: &str) -> String {
+    let expected = ADMITTED_OPTION_KEYS
+        .iter()
+        .map(|admitted| format!("'{admitted}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Invalid input '{key}' for 'OPTIONS'. Expected {expected}.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

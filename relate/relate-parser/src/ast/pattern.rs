@@ -291,6 +291,28 @@ impl LabelExpr {
     /// CREATE/MERGE's static "exactly one relationship type" check to defer
     /// to runtime resolution when the count can't be known until the
     /// dynamic expression is evaluated.
+    /// The label tree's dynamic payloads, in source order (the tree's own
+    /// fold shape: [`Self::contains_dynamic`]). The pattern slot walk and
+    /// the catalog parameter walk read it (REL8-1843).
+    pub(crate) fn dynamic_exprs(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        self.each_dynamic(&mut |e| out.push(e));
+        out
+    }
+
+    fn each_dynamic<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
+        match self {
+            LabelExpr::Label(_) | LabelExpr::Wildcard => {}
+            LabelExpr::Dynamic(d) => f(&d.expr),
+            LabelExpr::Not(inner) => inner.each_dynamic(f),
+            LabelExpr::And(items) | LabelExpr::Or(items) => {
+                for item in items {
+                    item.each_dynamic(f);
+                }
+            }
+        }
+    }
+
     pub fn contains_dynamic(&self) -> bool {
         match self {
             LabelExpr::Label(_) | LabelExpr::Wildcard => false,
@@ -312,3 +334,67 @@ pub enum Direction {
 }
 
 // -- Expression nodes --
+
+/// A pattern path's expression slots, in source order (REL8-1843): each
+/// element's property-map values, `$param` map form and element
+/// predicate (CIP-17/18), then the path's own trailing WHERE; a
+/// quantified group's body recurses (its own elements + WHERE). The one
+/// walk the catalog-parameter module and any pattern-payload reader
+/// share.
+pub(crate) fn pattern_exprs<'a>(path: &'a PatternPath, exprs: &mut Vec<&'a Expr>) {
+    element_slots(&path.elements, path.where_expr.as_ref(), exprs);
+}
+
+/// One element list's slots, then the trailing WHERE.
+fn element_slots<'a>(
+    elements: &'a [PatternElement],
+    where_expr: Option<&'a Expr>,
+    exprs: &mut Vec<&'a Expr>,
+) {
+    for element in elements {
+        match element {
+            PatternElement::Node(node) => {
+                let node = &node.node;
+                property_slots(
+                    node.label_expr.as_ref().map(|l| &l.node),
+                    &node.properties,
+                    node.properties_param.as_ref(),
+                    node.where_expr.as_ref(),
+                    exprs,
+                );
+            }
+            PatternElement::Relationship(rel) => {
+                let rel = &rel.node;
+                property_slots(
+                    rel.type_expr.as_ref().map(|l| &l.node),
+                    &rel.properties,
+                    rel.properties_param.as_ref(),
+                    rel.where_expr.as_ref(),
+                    exprs,
+                );
+            }
+            PatternElement::Quantified(group) => {
+                element_slots(&group.node.elements, group.node.where_expr.as_ref(), exprs);
+            }
+        }
+    }
+    exprs.extend(where_expr);
+}
+
+/// One element's slots: the label/type expression's dynamic payload
+/// (CIP-249/156/221), the property-map values, the `$param` whole-map
+/// form, the element predicate.
+fn property_slots<'a>(
+    label_expr: Option<&'a LabelExpr>,
+    properties: &'a [(SmallName, Expr)],
+    properties_param: Option<&'a Expr>,
+    where_expr: Option<&'a Expr>,
+    exprs: &mut Vec<&'a Expr>,
+) {
+    if let Some(label) = label_expr {
+        exprs.extend(label.dynamic_exprs());
+    }
+    exprs.extend(properties.iter().map(|(_, e)| e));
+    exprs.extend(properties_param);
+    exprs.extend(where_expr);
+}

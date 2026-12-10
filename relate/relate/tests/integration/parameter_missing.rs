@@ -105,6 +105,11 @@ fn catalog_command_parameters_are_checked_when_they_run() {
         // ADR-0337: the constraint OPTIONS map propagates the lowering/eval
         // errors instead of swallowing them into InvalidOptionsMap.
         "CREATE CONSTRAINT c FOR (n:L) REQUIRE n.x IS UNIQUE OPTIONS {indexConfig: $p}",
+        // REL8-1843: the catalog/admin family's parameters ride the
+        // ADR-0308 predicate too — the admission gate refuses before
+        // dispatch (the runtime check below stays as the backstop).
+        "SHOW DATABASES YIELD name WHERE name = $p",
+        "TERMINATE TRANSACTIONS $p",
     ] {
         assert_eq!(
             connection().query(query).unwrap_err(),

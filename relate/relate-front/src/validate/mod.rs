@@ -94,6 +94,7 @@ mod functions;
 mod graph_type_gate;
 mod index_hint;
 mod match_shape;
+mod options_keys;
 mod page_bounds;
 mod pattern;
 mod preview_detectors;
@@ -633,6 +634,7 @@ fn validate_statement_node(
 ) -> Result<(), EngineError> {
     let clauses = stmt.clauses();
     validate_show_output_uniqueness(clauses)?;
+    options_keys::validate_options_keys(clauses)?;
     validate_param_property_shorthand(clauses)?;
     // 42I58 (Cypher 25): a CREATE clause may not reference an entity it
     // creates from a property definition in the same clause. This battery

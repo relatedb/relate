@@ -30,7 +30,7 @@ use crate::row::Row;
 /// The one outer `OPTIONS` key every index kind admits and records; the
 /// inner per-kind schema lives in [`create_config`] and the vector
 /// feature module, the stored read in `exec::vector::stored_config`.
-pub(crate) const KEY_INDEX_CONFIG: &str = "indexConfig";
+pub(crate) use relate_core::ce_messages::KEY_INDEX_CONFIG;
 
 /// The one non-MAP `indexConfig` rejection: every index kind's config slot
 /// rejects a non-map the same way, so the sentence is shared rather than
@@ -81,7 +81,7 @@ pub(crate) fn index_config_or<'a>(
 /// slot must not change the class); a whole-map parameter carrying a foreign
 /// key is the argument validator's rejection after resolution — the same
 /// allowlist, the class differing by provenance.
-pub(crate) const ADMITTED_OPTION_KEYS: &[&str] = &[KEY_INDEX_CONFIG];
+pub(crate) use relate_core::ce_messages::ADMITTED_OPTION_KEYS;
 
 /// Live's rejection text for a non-admitted `OPTIONS` key: name the key and
 /// the admitted spelling(s), rendered from [`ADMITTED_OPTION_KEYS`] so the
@@ -92,14 +92,7 @@ pub(crate) const ADMITTED_OPTION_KEYS: &[&str] = &[KEY_INDEX_CONFIG];
 /// argument validator's `ArgumentError` — matching live 2026.10.1's driver
 /// codes; the GQL status (22N04) rides inside live's message, which is why
 /// this text names no code of its own.
-pub(crate) fn rejected_option_key_message(key: &str) -> String {
-    let expected = ADMITTED_OPTION_KEYS
-        .iter()
-        .map(|admitted| format!("'{admitted}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("Invalid input '{key}' for 'OPTIONS'. Expected {expected}.")
-}
+pub(crate) use relate_core::ce_messages::rejected_option_key_message;
 
 /// The literal-spelling rejection the schema DDL resolvers share: the front
 /// end's syntax class carrying the pinned text.

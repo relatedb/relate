@@ -3,7 +3,7 @@ type: adr
 area: cypher
 claim: db7790e1780b44e27c13ebd8416efe7c3573861a
 name: 0308-absent-parameter-fails-before-execution
-status: proposed
+status: accepted
 tags:
   - conformance
   - errors
