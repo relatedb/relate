@@ -429,6 +429,8 @@ jobs:
         run: node --test surfaces/relate-wasm/tests/envelope.test.mjs
       - name: WASM cross-thread cancel against the bundle (ADR-0870)
         run: node --test surfaces/relate-wasm/tests/cancel_signal.test.mjs
+      - name: WASM batched-call budget window (ADR-0845)
+        run: node --test surfaces/relate-wasm/tests/batch-budget.test.mjs
 
   # The full multi-OS sweep (ADR-0251 §2/§6): the continuous ci.yml lanes
   # run the OS-dependent delta (storage filesystem depth plus one-query
