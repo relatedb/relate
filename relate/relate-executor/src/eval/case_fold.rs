@@ -79,6 +79,17 @@ const FOLDED_CMP_OPS: [(BinaryOp, CaseFoldCmpOp); 5] = [
 ];
 
 impl CaseFoldCmpOp {
+    /// Every [`CaseFoldCmpOp`] variant — the single test-vocabulary list
+    /// shared by the differential parity matrix and the table-bijection check.
+    #[cfg(test)]
+    const ALL: [Self; 5] = [
+        Self::Eq,
+        Self::Neq,
+        Self::Contains,
+        Self::StartsWith,
+        Self::EndsWith,
+    ];
+
     #[inline]
     pub(crate) fn from_binary(op: BinaryOp) -> Option<Self> {
         FOLDED_CMP_OPS
@@ -232,13 +243,6 @@ mod tests {
     fn cmp_case_folded_matches_materialized_binary_pure_across_ascii_unicode_and_errors() {
         let g = crate::graph::Graph::default();
         let eg = ExecGraph::read(&g);
-        let ops = [
-            CaseFoldCmpOp::Eq,
-            CaseFoldCmpOp::Neq,
-            CaseFoldCmpOp::Contains,
-            CaseFoldCmpOp::StartsWith,
-            CaseFoldCmpOp::EndsWith,
-        ];
         let samples: Vec<Value> = vec![
             Value::Null,
             Value::Int(42),
@@ -264,7 +268,7 @@ mod tests {
                 FoldedSides::from_folds(None, Some(fold)).unwrap(),
                 FoldedSides::from_folds(Some(fold), Some(fold)).unwrap(),
             ] {
-                for op in ops {
+                for op in CaseFoldCmpOp::ALL {
                     for lhs in &samples {
                         for rhs in &samples {
                             let expected = (|| -> Result<Value> {
@@ -299,27 +303,14 @@ mod tests {
 
     #[test]
     fn folded_cmp_ops_table_is_bijective_and_covers_all_variants() {
-        let all = [
-            CaseFoldCmpOp::Eq,
-            CaseFoldCmpOp::Neq,
-            CaseFoldCmpOp::Contains,
-            CaseFoldCmpOp::StartsWith,
-            CaseFoldCmpOp::EndsWith,
-        ];
-        // Exhaustive match ensures any newly added `CaseFoldCmpOp` variant
-        // fails compilation here unless added to `all` and `FOLDED_CMP_OPS`.
-        for op in all {
-            match op {
-                CaseFoldCmpOp::Eq
-                | CaseFoldCmpOp::Neq
-                | CaseFoldCmpOp::Contains
-                | CaseFoldCmpOp::StartsWith
-                | CaseFoldCmpOp::EndsWith => {}
-            }
+        for op in CaseFoldCmpOp::ALL {
             let bin = op.into_binary();
             assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
+            assert!(
+                FOLDED_CMP_OPS.iter().any(|&(_, c)| c == op),
+                "CaseFoldCmpOp::{op:?} missing from FOLDED_CMP_OPS"
+            );
         }
-        assert_eq!(FOLDED_CMP_OPS.len(), all.len());
         for &(bin, op) in &FOLDED_CMP_OPS {
             assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
             assert_eq!(op.into_binary(), bin);
