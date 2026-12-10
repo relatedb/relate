@@ -69,8 +69,8 @@ by the `RELATE_PLAN_SAMPLE_BUDGET` environment variable:
    exact `O(1)` `typed_adj_len` at each hop, and samples random neighbor hops
    until the lookup budget is exhausted. The orientation with strictly lower
    sampled work wins; ties fall through to the static cost tuple.
-5. **Fallback parity:** `pivot::select_start_plan` also consults
-   `sample_walk_work` when `budget > 0` for non-pipelined fixed-length chains.
+   The probe runs once at plan time inside `order::choose_orientation`
+   (never per input row during execution).
 
 ## Consequences
 

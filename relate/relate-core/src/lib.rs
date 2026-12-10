@@ -102,7 +102,6 @@ pub use path_construct::{
 };
 pub use plan_sample::{
     plan_sample_budget_override, resolve_plan_sample_budget, with_plan_sample_budget,
-    MAX_PLAN_SAMPLE_BUDGET, MIN_PLAN_SAMPLE_BUDGET, PLAN_SAMPLE_BUDGET_ENV,
 };
 pub use presence_bits::PresenceBits;
 pub use preview::{

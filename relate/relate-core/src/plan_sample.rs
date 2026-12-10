@@ -1,21 +1,17 @@
 //! Opt-in budgeted plan-time walk sampling configuration (`RELATE_PLAN_SAMPLE_BUDGET`).
 //!
 //! Disabled by default (`0`). When opted in with a positive lookup budget,
-//! clamped to [`MIN_PLAN_SAMPLE_BUDGET`]..=[`MAX_PLAN_SAMPLE_BUDGET`]
+//! clamped to `MIN_PLAN_SAMPLE_BUDGET..=MAX_PLAN_SAMPLE_BUDGET`
 //! (`10^3`..=`10^5` index/adjacency lookups) so high-uncertainty patterns can
 //! run deterministic fixed-seed walk probes without unbounded plan-time work.
 
 use std::cell::Cell;
 
-/// Environment variable selecting the opt-in plan-time walk-sampling lookup
-/// budget. Unset or `0` disables sampling.
-pub const PLAN_SAMPLE_BUDGET_ENV: &str = "RELATE_PLAN_SAMPLE_BUDGET";
+use crate::env_value::present_env_value;
 
-/// Minimum non-zero lookup budget when opt-in sampling is enabled.
-pub const MIN_PLAN_SAMPLE_BUDGET: usize = 1_000;
-
-/// Maximum lookup budget when opt-in sampling is enabled.
-pub const MAX_PLAN_SAMPLE_BUDGET: usize = 100_000;
+const PLAN_SAMPLE_BUDGET_ENV: &str = "RELATE_PLAN_SAMPLE_BUDGET";
+const MIN_PLAN_SAMPLE_BUDGET: usize = 1_000;
+const MAX_PLAN_SAMPLE_BUDGET: usize = 100_000;
 
 thread_local! {
     static OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -30,12 +26,16 @@ fn clamp_budget(n: usize) -> usize {
 }
 
 /// Resolve the active plan-time walk-sampling lookup budget (`0` = disabled).
+///
+/// Unset, blank, `0`, or unparseable values disable sampling (`0`) per ADR-0889.
 pub fn resolve_plan_sample_budget() -> usize {
     if let Some(n) = OVERRIDE.with(Cell::get) {
         return clamp_budget(n);
     }
-    std::env::var_os(PLAN_SAMPLE_BUDGET_ENV)
-        .and_then(|raw| raw.to_str().and_then(|s| s.trim().parse::<usize>().ok()))
+    present_env_value(std::env::var(PLAN_SAMPLE_BUDGET_ENV))
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
         .map_or(0, clamp_budget)
 }
 
