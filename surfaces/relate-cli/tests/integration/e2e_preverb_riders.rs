@@ -4,24 +4,30 @@
 //! parse, never silently dropped. Split from `e2e_flags.rs` to keep the
 //! flag-parsing suite well under the repo's 1k-line budget.
 
+use std::path::Path;
+
 use crate::support;
 
 use support::{run_cli, seed_database, tempdir, CliRunOptions as Opts};
 
 /// The suite's one scaffold: the riders `before` the verb and the verb's
-/// own `tail`, pinned to exit 2 and the refusal message, at parse (no
-/// connection, no destination, nothing on stdout).
-fn refused_rider(before: &[&str], tail: &[&str], message: &str) {
-    let home = tempdir();
+/// own `tail`, run in `home`, pinned to exit 2 and the refusal message, at
+/// parse (no connection, no destination, nothing on stdout).
+fn refused_rider_in(home: &Path, before: &[&str], tail: &[&str], message: &str) {
     let mut args = before.to_vec();
     args.extend_from_slice(tail);
-    let (status, stdout, stderr) = run_cli(Opts::new(&args).in_home(home.path()));
+    let (status, stdout, stderr) = run_cli(Opts::new(&args).in_home(home));
     assert_eq!(status.code(), Some(2), "{args:?}: {stderr}");
     assert!(stdout.is_empty(), "{args:?}: nothing on stdout: {stdout}");
     assert!(
         stderr.contains(message),
         "{args:?}: expected {message:?}, got: {stderr}"
     );
+}
+
+/// [`refused_rider_in`] in a fresh, empty home.
+fn refused_rider(before: &[&str], tail: &[&str], message: &str) {
+    refused_rider_in(tempdir().path(), before, tail, message);
 }
 
 /// REL8-1207: a pre-verb `--snapshot-format` configures the statement
@@ -42,23 +48,12 @@ fn test_a_preverb_snapshot_format_before_clone_is_a_redirect_not_a_dropped_flag(
     let src = home.path().join("a");
     seed_database(home.path(), &src, &[], "CREATE (:A)");
     let dest = home.path().join("b");
-    let (status, _stdout, stderr) = run_cli(
-        Opts::new(&[
-            "--snapshot-format",
-            "json",
-            "clone",
-            src.to_str().unwrap(),
-            dest.to_str().unwrap(),
-        ])
-        .in_home(home.path()),
-    );
-    assert_eq!(status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains(
-            "clone does not take --snapshot-format before the verb \
-             (try: relate clone --to-snapshot-format F SOURCE DEST)"
-        ),
-        "{stderr}"
+    refused_rider_in(
+        home.path(),
+        &["--snapshot-format", "json"],
+        &["clone", src.to_str().unwrap(), dest.to_str().unwrap()],
+        "clone does not take --snapshot-format before the verb \
+         (try: relate clone --to-snapshot-format F SOURCE DEST)",
     );
     assert!(!dest.exists(), "the refusal fires before the destination");
 }

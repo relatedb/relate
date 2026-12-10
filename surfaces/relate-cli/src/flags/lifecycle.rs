@@ -284,24 +284,46 @@ pub(super) fn rider_conflict(spec: &crate::help::CommandSpec, riders: &[Rider]) 
     Rider::WALK
         .into_iter()
         .filter(|rider| riders.contains(rider))
-        .find_map(|rider| rider_answer(rider, spec.word, spec.riders.home(rider)))
+        .find_map(
+            |rider| match rider_answer(rider, spec.word, spec.riders.home(rider)) {
+                RiderAnswer::Refuse(message) => Some(message),
+                RiderAnswer::Pass => None,
+            },
+        )
+}
+
+/// What one sighted rider does on a refusing row: refuse with its message,
+/// or pass so the walk moves on to the next rider.
+enum RiderAnswer {
+    /// The usage error the walk stops at.
+    Refuse(String),
+    /// The row leaves this rider to its own grammar — the one documented
+    /// exception (REL8-2969): a store flag sighted on a row that homes no
+    /// store flag (a storeless verb: `clone`, `extension`,
+    /// `agent-context`), whose own grammar owns the store.
+    Pass,
 }
 
 /// One rider's answer on a refusing row — the message shapes of the
 /// walk, stated per rider in one place: the access fence redirects to
 /// its home or takes the shared refusal; the store flag redirects to its
-/// home and otherwise passes (a storeless row's grammar owns the store,
-/// REL8-2969, so the walk continues); the snapshot format names its home
-/// or states the refusal; the query is always the shared refusal.
-fn rider_answer(rider: Rider, word: &str, home: Option<&str>) -> Option<String> {
+/// home and otherwise [`RiderAnswer::Pass`]es (the walk continues); the
+/// snapshot format names its home or states the refusal; the query is
+/// always the shared refusal.
+fn rider_answer(rider: Rider, word: &str, home: Option<&str>) -> RiderAnswer {
     match rider {
-        Rider::Access => Some(match home {
+        Rider::Access => RiderAnswer::Refuse(match home {
             Some(example) => redirect(word, crate::parse_error::ACCESS_FLAG, example),
             None => shared_refusal(word),
         }),
-        Rider::Store => home.map(|example| redirect(word, crate::parse_error::STORE_FLAG, example)),
-        Rider::Format => Some(format_refusal(word, home)),
-        Rider::Query => Some(shared_refusal(word)),
+        Rider::Store => match home {
+            Some(example) => {
+                RiderAnswer::Refuse(redirect(word, crate::parse_error::STORE_FLAG, example))
+            }
+            None => RiderAnswer::Pass,
+        },
+        Rider::Format => RiderAnswer::Refuse(format_refusal(word, home)),
+        Rider::Query => RiderAnswer::Refuse(shared_refusal(word)),
     }
 }
 
@@ -338,9 +360,8 @@ fn shared_refusal(word: &str) -> String {
 /// Parse a lifecycle command: `word` is the static [`COMMAND_WORDS`] member
 /// the caller matched at the parse site, `rest` the arguments after it,
 /// `riders` the riders the same line carried before the verb (the one
-/// input [`rider_conflict`] reads), and `version_exit` whether the
-/// caller's `--version` no-side-effect exit is pending — an exit the
-/// caller owns, so no conflict may precede it. A word whose feature is
+/// input [`rider_conflict`] reads; empty while the caller's `--version`
+/// no-side-effect exit is pending, so no conflict precedes it). A word whose feature is
 /// not compiled in becomes [`LifecycleCommand::NotIncluded`] without
 /// looking at its arguments.
 pub(super) fn parse_lifecycle_command(
@@ -348,7 +369,6 @@ pub(super) fn parse_lifecycle_command(
     rest: &[String],
     namespace: Option<relate::Namespace>,
     riders: &[Rider],
-    version_exit: bool,
 ) -> LifecycleCommand {
     // Only the pull and push arms consume `namespace`; discard it
     // explicitly in builds without either feature so the signature reads
@@ -370,7 +390,7 @@ pub(super) fn parse_lifecycle_command(
     // comes through the one word→descriptor resolution (`find_command`);
     // a word whose feature is compiled out has none, and its
     // `NotIncluded` path answers no conflict.
-    if !wants_help(rest) && !version_exit {
+    if !wants_help(rest) {
         if let Some(spec) = crate::help::find_command(word) {
             if let Some(msg) = rider_conflict(spec, riders) {
                 usage_error(HelpScope::Command(spec.topic), &msg, None);

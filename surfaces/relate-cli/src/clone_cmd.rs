@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::parse_error::{ParseError, DEST_FORMAT_FLAG};
-use relate::{CloneOptions, Database, MarkdownBodyProperties, SnapshotCodecKind};
+use relate::{CloneOptions, Database, MarkdownBodyProperties};
 
 /// Parsed `clone` command: the two positionals plus the engine's own
 /// [`CloneOptions`] — no field-for-field mirror of it here.
@@ -37,14 +37,14 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                     DEST_FORMAT_FLAG,
                     &format!("a value ({})", crate::help::compiled_codecs(" or ")),
                 )?;
-                // The same value parser the query command's
-                // `--snapshot-format` uses (flags.rs): an uncompiled codec
-                // parses here and fails closed in the engine, before the
-                // destination is created (ADR-0163 §3). A repeated flag is
-                // last-wins, like every other CLI value flag.
+                // The one `--snapshot-format` value parser the query
+                // command and `serve` use (flags/snapshot_format.rs): an
+                // uncompiled codec parses here and fails closed in the
+                // engine, before the destination is created (ADR-0163 §3).
+                // A repeated flag is last-wins, like every other CLI value
+                // flag.
                 to_snapshot_format = Some(
-                    value
-                        .parse::<SnapshotCodecKind>()
+                    crate::flags::parse_snapshot_format(value)
                         .map_err(|e| format!("invalid {DEST_FORMAT_FLAG}: {e}"))?,
                 );
             }
@@ -101,6 +101,7 @@ pub fn run(cmd: CloneCmd) -> i32 {
 mod tests {
     use super::*;
     use crate::args;
+    use relate::SnapshotCodecKind;
 
     #[test]
     fn parse_to_snapshot_format_accepts_each_known_codec() {
@@ -130,7 +131,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.starts_with("invalid --to-snapshot-format:"), "{err}");
-        assert!(err.contains("unknown snapshot codec 'xml'"), "{err}");
+        assert!(err.contains("unknown snapshot format 'xml'"), "{err}");
     }
 
     #[test]

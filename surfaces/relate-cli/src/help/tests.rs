@@ -467,21 +467,28 @@ fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
                 // vocabulary names per rider), and the home example shows
                 // the spelling the grammar takes.
                 for rider in Rider::WALK {
-                    let grammar_flag = rider
+                    let grammar_flags: Vec<&str> = rider
                         .post_verb_flags()
                         .iter()
-                        .find(|flag| spec.flags.contains(flag));
+                        .copied()
+                        .filter(|flag| spec.flags.contains(flag))
+                        .collect();
                     let home = spec.riders.home(rider);
                     assert_eq!(
                         home.is_some(),
-                        grammar_flag.is_some(),
+                        !grammar_flags.is_empty(),
                         "{}: the {rider:?} home must follow the grammar's own flag",
                         spec.word
                     );
-                    if let (Some(example), Some(flag)) = (home, grammar_flag) {
+                    // The example shows a spelling the grammar takes, as a
+                    // whole token — `-d` is a substring of `--database`,
+                    // so a substring check would pass for the wrong flag.
+                    if let Some(example) = home {
                         assert!(
-                            example.contains(flag),
-                            "{}: the {rider:?} home {example:?} must show the flag {flag}",
+                            example
+                                .split_whitespace()
+                                .any(|token| grammar_flags.contains(&token)),
+                            "{}: the {rider:?} home {example:?} must show one of {grammar_flags:?}",
                             spec.word
                         );
                     }
