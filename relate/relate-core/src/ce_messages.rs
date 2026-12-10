@@ -149,14 +149,36 @@ pub fn clauses_not_allowed_on_system_database(clauses: &str) -> Error {
 /// database") pins GQLSTATUS 42001 in the syntax class; the typed kind
 /// carries the `NotAllowedOnSystemDatabase` composition token.
 pub fn graph_type_composed_on_system_database() -> Error {
+    not_allowed_on_system_database(
+        "SHOW CURRENT GRAPH TYPE describes a graph and cannot be composed with \
+         other commands on the system database",
+    )
+}
+
+/// The one plan-gate construction of the `NotAllowedOnSystemDatabase`
+/// composition rejection: a syntax error of the `InvalidClauseComposition`
+/// kind carrying [`not_allowed_on_system_database_text`].
+fn not_allowed_on_system_database(reason: &str) -> Error {
     Error::syntax(format!(
         "{}: {}",
         ErrorKind::InvalidClauseComposition.as_str(),
-        not_allowed_on_system_database_text(
-            "SHOW CURRENT GRAPH TYPE describes a graph and cannot be composed with \
-             other commands on the system database"
-        )
+        not_allowed_on_system_database_text(reason)
     ))
+}
+
+/// Why the per-database schema catalogs (`SHOW INDEXES`/`SHOW CONSTRAINTS`)
+/// are refused on the `system` database: the one reason text, shared by the
+/// front end's `USE system` rule and the plan gate's `system`-session rule.
+pub const SCHEMA_CATALOG_ON_SYSTEM_REASON: &str = "SHOW INDEXES and SHOW CONSTRAINTS are \
+     per-database catalogs and are not available on the system database";
+
+/// `SHOW INDEXES`/`SHOW CONSTRAINTS` on a `system`-routed statement whose
+/// routing is the session rather than a `USE` clause (a live Neo4j rejects
+/// them there too, "not allowed on a system database"): the same
+/// `NotAllowedOnSystemDatabase` composition rejection the front end raises
+/// for `USE system`, one class and text for both routings.
+pub fn schema_catalog_on_system_database() -> Error {
+    not_allowed_on_system_database(SCHEMA_CATALOG_ON_SYSTEM_REASON)
 }
 
 /// The `NotAllowedOnSystemDatabase: {reason}` composition-family text — the

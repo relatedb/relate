@@ -8,7 +8,7 @@ use relate::{Database, Namespace, Value};
 use crate::common;
 
 use common::ce_errors::{element_id_no_namespace_suffix, SYSTEM_CLAUSES_SUFFIX};
-use common::fixtures::connection;
+use common::fixtures::{connection, connection_in};
 use common::rows::err_text;
 
 /// CE 42NA5 text (ADR-0116 §3); CE names the attempted graph on a second
@@ -385,4 +385,62 @@ fn a_scoped_call_body_accepts_a_bare_use_graph_name_like_the_naked_form() {
         scoped, naked,
         "a dotted graph name reads the same in both spellings"
     );
+}
+
+/// The reason text after the `NotAllowedOnSystemDatabase` token, without a
+/// trailing ` (line N, column M)` position suffix.
+fn reason_tail(text: &str) -> &str {
+    let (_, tail) = text
+        .rsplit_once("NotAllowedOnSystemDatabase")
+        .unwrap_or_else(|| panic!("no NotAllowedOnSystemDatabase token: {text}"));
+    tail.split_once(" (line").map_or(tail, |(reason, _)| reason)
+}
+
+/// REL8-3366: the per-database schema catalogs are as unavailable on a session
+/// already on `system` as under a `USE system` clause. A live Neo4j 2026.09.0
+/// (probed 2026-12-10, session database `system`) rejects a bare `SHOW
+/// INDEXES`, `SHOW CONSTRAINTS` and `SHOW VECTOR INDEXES` ("not allowed on a
+/// system database") while `SHOW DATABASES`/`FUNCTIONS`/`PROCEDURES`/
+/// `SETTINGS`/`CURRENT USER` run; Relate gives the same verdict under both
+/// routings, with the one text its `USE system` rule uses. The user
+/// database is untouched.
+#[test]
+fn schema_catalogs_are_rejected_on_a_system_session_like_under_use_system() {
+    let mut system = connection_in(Namespace::System);
+    let mut user = connection();
+
+    for command in [
+        "SHOW INDEXES",
+        "SHOW CONSTRAINTS",
+        "SHOW INDEXES YIELD name RETURN name",
+        "SHOW CONSTRAINTS YIELD name RETURN name",
+        "SHOW VECTOR INDEXES",
+    ] {
+        let session = err_text(system.query(command));
+        assert!(
+            session.contains("NotAllowedOnSystemDatabase"),
+            "{command}: {session}"
+        );
+        let routed = err_text(user.query(&format!("USE system {command}")));
+        assert!(
+            routed.contains("NotAllowedOnSystemDatabase"),
+            "USE system {command}: {routed}"
+        );
+        assert_eq!(reason_tail(&session), reason_tail(&routed), "{command}");
+        // The same statement on the user database runs.
+        user.query(command)
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+    }
+
+    for command in [
+        "SHOW DATABASES",
+        "SHOW FUNCTIONS YIELD name RETURN count(name) AS c",
+        "SHOW PROCEDURES YIELD name RETURN count(name) AS c",
+        "SHOW SETTINGS YIELD name RETURN count(name) AS c",
+        "SHOW CURRENT USER",
+    ] {
+        system
+            .query(command)
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+    }
 }

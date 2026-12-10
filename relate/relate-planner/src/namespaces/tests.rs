@@ -323,10 +323,29 @@ fn composed_system_offence_flags_a_call_beside_a_schema_catalog() {
     for cypher in [
         "CALL db.labels() YIELD label SHOW PROCEDURES YIELD name RETURN label, name",
         "CALL db.labels() YIELD label RETURN label",
-        "SHOW CONSTRAINTS YIELD name RETURN name",
     ] {
         assert_eq!(composed_system_offence(&plan_of(cypher)), None, "{cypher}");
     }
+}
+
+/// A schema catalog on its own is the `system`-session offence (the front
+/// end rejects it under `USE system` before the plan exists): both
+/// catalogs, bare or yielding, are `SchemaCatalog`; a catalog the `system`
+/// database owns stays composable.
+#[test]
+fn composed_system_offence_flags_a_lone_schema_catalog() {
+    for cypher in [
+        "SHOW INDEXES",
+        "SHOW CONSTRAINTS YIELD name RETURN name",
+        "SHOW INDEXES YIELD name RETURN name",
+    ] {
+        assert_eq!(
+            composed_system_offence(&plan_of(cypher)),
+            Some(SystemComposition::SchemaCatalog),
+            "{cypher}"
+        );
+    }
+    assert_eq!(composed_system_offence(&plan_of("SHOW PROCEDURES")), None);
 }
 
 /// `SHOW CURRENT GRAPH TYPE` runs on `system` only alone: beside another

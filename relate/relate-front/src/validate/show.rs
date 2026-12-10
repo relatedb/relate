@@ -228,23 +228,19 @@ fn not_allowed_on_system_database(reason: &str) -> EngineError {
 /// Placed before the composability gate so the rejection outranks the
 /// gate's yield-mode errors.
 fn validate_system_database_commands(clauses: &[Clause]) -> Result<(), EngineError> {
-    if show_targets_system(clauses)
-        && clauses
-            .iter()
-            .any(crate::show_columns::is_graph_schema_catalog)
-    {
-        return Err(not_allowed_on_system_database(
-            "SHOW INDEXES and SHOW CONSTRAINTS are per-database catalogs and are \
-             not available on the system database",
-        )
-        .located(
-            clauses
-                .iter()
-                .find(|clause| crate::show_columns::is_graph_schema_catalog(clause))
-                .and_then(|clause| clause.span()),
-        ));
+    if !show_targets_system(clauses) {
+        return Ok(());
     }
-    Ok(())
+    match clauses
+        .iter()
+        .find(|clause| crate::show_columns::is_graph_schema_catalog(clause))
+    {
+        Some(catalog) => Err(not_allowed_on_system_database(
+            relate_core::ce_messages::SCHEMA_CATALOG_ON_SYSTEM_REASON,
+        )
+        .located(catalog.span())),
+        None => Ok(()),
+    }
 }
 
 /// The typed yield mode of a SHOW/TERMINATE clause, uniformly across every

@@ -559,6 +559,9 @@ impl Connection {
                 SystemComposition::GraphTypeNotAlone => {
                     ce_messages::graph_type_composed_on_system_database()
                 }
+                SystemComposition::SchemaCatalog => {
+                    ce_messages::schema_catalog_on_system_database()
+                }
             })
             .or_else(|| {
                 unsupported_system_clause_names(logical)

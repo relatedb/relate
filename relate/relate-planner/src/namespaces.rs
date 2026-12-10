@@ -473,6 +473,12 @@ pub enum SystemComposition {
     /// `NotAllowedOnSystemDatabase` clause composition (42001, the syntax
     /// class the live corpus pins).
     GraphTypeNotAlone,
+    /// `SHOW INDEXES`/`SHOW CONSTRAINTS` on `system`: per-database catalogs,
+    /// rejected outright, as the front end rejects them under `USE system`
+    /// (the same `NotAllowedOnSystemDatabase` class and text) and a live
+    /// Neo4j rejects them on a `system` session. Reached here for the
+    /// session routing, which the front end cannot see.
+    SchemaCatalog,
 }
 
 /// The offence one `system` query part is rejected for, by explicit rule
@@ -483,9 +489,10 @@ pub enum SystemComposition {
 /// `CALL` beside a per-database schema catalog (`SHOW INDEXES`/`SHOW
 /// CONSTRAINTS`: the `system` database has no graph to list, and CE's
 /// planner splits the call from the schema command with the same 42NA9
-/// family), the offender being the catalog command. A part that composes no
-/// SHOW has no offence. The SHOW-only schema-catalog composition is the
-/// front end's own rule and never reaches here.
+/// family), the offender being the catalog command; last, a schema catalog
+/// on its own (the front end rejects it under a `USE system` clause before
+/// the plan exists, so this is the `system`-session routing). A part that
+/// composes no SHOW has no offence.
 fn part_offence(clauses: &[Clause]) -> Option<SystemComposition> {
     if !clauses.iter().any(is_system_show) {
         return None;
@@ -508,10 +515,14 @@ fn part_offence(clauses: &[Clause]) -> Option<SystemComposition> {
         .or_else(|| {
             clauses
                 .iter()
-                .any(is_call)
-                .then(|| clauses.iter().find(|clause| is_graph_schema_show(clause)))
-                .flatten()
-                .map(clauses_not_allowed)
+                .find(|clause| is_graph_schema_show(clause))
+                .map(|catalog| {
+                    if clauses.iter().any(is_call) {
+                        clauses_not_allowed(catalog)
+                    } else {
+                        SystemComposition::SchemaCatalog
+                    }
+                })
         })
 }
 
