@@ -320,6 +320,72 @@ fn half_width_kernel_matches_the_reader_path_on_edge_patterns() {
     }
 }
 
+/// The x86-64 build ships the SSE2 bulk twin (ADR-0842's shape is portable
+/// source; SSE2 is in the x86-64 baseline the release build pins, so the twin
+/// needs no runtime probe). The twin exists because the release recipe's thin
+/// LTO leaves the portable loop scalar, and its thirty-two live `f32` lanes
+/// (dot and norm) exceed x86-64's sixteen XMM registers, half of them spilling
+/// to the stack on every lane update. It must score **bit-identically** to the
+/// portable kernel — the same sixteen lanes, the same per-lane order, the same
+/// 64-coordinate flush, the same f64 tail — not merely within the ADR-0842
+/// bound, so the host's score cannot drift. The comparison covers the
+/// differential tests' shapes: both packed families, both metrics, aligned and
+/// tail-carrying lengths.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn sse2_bulk_kernel_matches_the_portable_kernel_bit_for_bit() {
+    use super::scan;
+    let dims = [
+        1, 2, 7, 15, 16, 17, 31, 32, 47, 63, 64, 65, 127, 128, 384, 1024, 1025,
+    ];
+    let mut state = 0x0842_5e24_0842_5e24_u64;
+    let widen = widen::capability();
+    for &d in &dims {
+        for trial in 0..40 {
+            let scale = [1e-3, 1.0, 1e3][trial % 3];
+            let query: Vec<f64> = (0..d).map(|_| lcg(&mut state) * scale).collect();
+            // The narrowed query the bulk path scores with.
+            let q32: Vec<f32> = query.iter().map(|&x| x as f32).collect();
+            let row: Vec<f32> = (0..d).map(|_| (lcg(&mut state) * scale) as f32).collect();
+            let bits: Vec<u16> = (0..d)
+                .map(|_| finite_pattern(Half::F16, &mut state))
+                .collect();
+
+            let (pd, pn) = scan::cosine_accum(&q32, &row, |b: &[f32; 16]| *b, |c| c);
+            let (sd, sn) = scan::sse2::cosine_f32(&q32, &row);
+            assert_eq!(
+                (pd.to_bits(), pn.to_bits()),
+                (sd.to_bits(), sn.to_bits()),
+                "f32 cosine d={d} trial={trial}"
+            );
+            assert_eq!(
+                scan::euclid_accum(&q32, &row, |b: &[f32; 16]| *b, |c| c).to_bits(),
+                scan::sse2::euclid_f32(&q32, &row).to_bits(),
+                "f32 euclid d={d} trial={trial}"
+            );
+
+            // Both FLOAT16 widen tiers: the host's block conversion (when it
+            // has one) and the exact scalar decode.
+            for tier in [widen, None] {
+                let (pd, pn) =
+                    scan::cosine_accum(&q32, &bits, scan::f16_load(tier), f16_bits_to_f32);
+                let (sd, sn) = scan::sse2::cosine_f16(&q32, &bits, tier);
+                assert_eq!(
+                    (pd.to_bits(), pn.to_bits()),
+                    (sd.to_bits(), sn.to_bits()),
+                    "f16 cosine d={d} trial={trial}"
+                );
+                assert_eq!(
+                    scan::euclid_accum(&q32, &bits, scan::f16_load(tier), f16_bits_to_f32)
+                        .to_bits(),
+                    scan::sse2::euclid_f16(&q32, &bits, tier).to_bits(),
+                    "f16 euclid d={d} trial={trial}"
+                );
+            }
+        }
+    }
+}
+
 #[path = "timing.rs"]
 mod timing;
 

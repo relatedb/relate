@@ -4,6 +4,18 @@
 //! reduction in f64. The user-visible score still goes through the f32
 //! rounding chain; the exact rerank keeps the f64 kernel (ADR-0801).
 //!
+//! The portable kernels accumulate into sixteen independent `f32` lanes. On
+//! x86-64 that shape does not fit the register file: the release build pins
+//! `target-cpu=x86-64` (SSE2), the architectural file has sixteen XMM
+//! registers, and the release recipe's thin LTO leaves these loops scalar, so
+//! thirty-two live lanes (dot and norm) put half the accumulators on the
+//! stack and every lane update becomes a load/store round trip. The x86-64
+//! build therefore runs the [`sse2`] twin: the same sixteen lanes in four
+//! 128-bit accumulators per metric, the same per-lane order and the same
+//! 64-coordinate flush, bit-identical scores, without the spill traffic.
+//! SSE2 is part of the x86-64 baseline the build is pinned to, so the twin
+//! runs on every x86-64 host without a runtime probe or a raised target CPU.
+//!
 //! The bulk path is one [`PackedLanes`] source per packed width feeding the
 //! shared [`score_packed`] shell, so the length guard, the zero-query skip and
 //! the metric dispatch stay in one place. Only the accumulation differs from
@@ -138,6 +150,9 @@ impl ScanQuery {
 
     /// The raw f32-row cosine (zero-candidate skip applied).
     fn cosine_f32(&self, query: &PreparedQuery<'_>, row: &[f32]) -> Option<f64> {
+        #[cfg(target_arch = "x86_64")]
+        let (dot, norm_sq) = sse2::cosine_f32(&self.f32.coords, row);
+        #[cfg(not(target_arch = "x86_64"))]
         let (dot, norm_sq) = cosine_accum(&self.f32.coords, row, |b: &[f32; 16]| *b, |c| c);
         finish_cosine(dot, norm_sq, self.f32.norm, || {
             exact_cosine(query.coords(), query.norm, row, |c: f32| c)
@@ -146,6 +161,9 @@ impl ScanQuery {
 
     /// The raw f32-row squared euclidean distance.
     fn euclid_f32(&self, query: &PreparedQuery<'_>, row: &[f32]) -> f64 {
+        #[cfg(target_arch = "x86_64")]
+        let d = sse2::euclid_f32(&self.f32.coords, row);
+        #[cfg(not(target_arch = "x86_64"))]
         let d = euclid_accum(&self.f32.coords, row, |b: &[f32; 16]| *b, |c| c);
         finish_euclid(d, || exact_euclid(query.coords(), row, |c: f32| c))
     }
@@ -166,6 +184,9 @@ impl ScanQuery {
                 exact_cosine(query.coords(), query.norm, row, f16_bits_to_f32)
             });
         }
+        #[cfg(target_arch = "x86_64")]
+        let (dot, norm_sq) = sse2::cosine_f16(&self.f32.coords, row, widen);
+        #[cfg(not(target_arch = "x86_64"))]
         let (dot, norm_sq) = cosine_accum(&self.f32.coords, row, f16_load(widen), f16_bits_to_f32);
         finish_cosine(dot, norm_sq, self.f32.norm, || {
             exact_cosine(query.coords(), query.norm, row, f16_bits_to_f32)
@@ -179,6 +200,9 @@ impl ScanQuery {
         row: &[u16],
         widen: Option<widen::F16Widen>,
     ) -> f64 {
+        #[cfg(target_arch = "x86_64")]
+        let d = sse2::euclid_f16(&self.f32.coords, row, widen);
+        #[cfg(not(target_arch = "x86_64"))]
         let d = euclid_accum(&self.f32.coords, row, f16_load(widen), f16_bits_to_f32);
         finish_euclid(d, || exact_euclid(query.coords(), row, f16_bits_to_f32))
     }
@@ -308,7 +332,9 @@ impl PackedLanes for F16ScanRow<'_> {
 }
 
 /// A block loader: 16 raw coordinates to 16 `f32` values.
-fn f16_load(widen: Option<widen::F16Widen>) -> impl Fn(&[u16; 16]) -> [f32; 16] {
+pub(in crate::vector_similarity) fn f16_load(
+    widen: Option<widen::F16Widen>,
+) -> impl Fn(&[u16; 16]) -> [f32; 16] {
     move |rc| {
         let lo = widen::block8_with(widen, rc[0..8].try_into().expect("16 splits into two 8s"));
         let hi = widen::block8_with(widen, rc[8..16].try_into().expect("16 splits into two 8s"));
@@ -319,8 +345,11 @@ fn f16_load(widen: Option<widen::F16Widen>) -> impl Fn(&[u16; 16]) -> [f32; 16] 
     }
 }
 
-// ---------------- the two f32-accumulation kernels ----------------
-fn cosine_accum<T: Copy>(
+// ---------------- the portable f32-accumulation kernels ----------------
+// Test-only on x86-64: the differential test scores the same rows through
+// these and through the SSE2 twin and requires identical bits.
+#[cfg(any(test, not(target_arch = "x86_64")))]
+pub(super) fn cosine_accum<T: Copy>(
     q: &[f32],
     row: &[T],
     load16: impl Fn(&[T; 16]) -> [f32; 16],
@@ -358,7 +387,8 @@ fn cosine_accum<T: Copy>(
     (dot64, norm64)
 }
 
-fn euclid_accum<T: Copy>(
+#[cfg(any(test, not(target_arch = "x86_64")))]
+pub(super) fn euclid_accum<T: Copy>(
     q: &[f32],
     row: &[T],
     load16: impl Fn(&[T; 16]) -> [f32; 16],
@@ -388,4 +418,289 @@ fn euclid_accum<T: Copy>(
         sum64 += d * d;
     }
     sum64
+}
+
+/// The x86-64 SSE2 bulk twin of the portable kernels. SSE2 is part of the
+/// x86-64 baseline (the release build pins `target-cpu=x86-64`), so these
+/// kernels compile for every x86-64 host and need no runtime probe; no
+/// above-baseline instruction is emitted (the CI ISA gate executes them
+/// under `qemu64`).
+///
+/// The twin keeps the portable kernels' arithmetic exactly: sixteen lanes,
+/// four 128-bit accumulators per metric, lane `4k + j` of the row's block `b`
+/// added to accumulator `k`, component `j`, in block order — the same
+/// per-lane sequence the portable source spells. The 64-coordinate flush
+/// stores the lanes back to a `[f32; 16]` and runs the same
+/// `iter().map(f64::from).sum()` reduction (the twin's local [`flush_f64`]),
+/// so the closing f64 accumulation order matches. The coordinate tail after
+/// the last full block is the same f64 per-coordinate path. Hence the scores are
+/// bit-identical to the portable kernels; the differential test enforces it.
+///
+/// Register use is the point: eight XMM accumulators plus one block of the
+/// query and one of the row fit the sixteen-register file, so the hot loop
+/// holds no accumulator in memory. The portable f32 form needs thirty-two
+/// live lanes and spills half of them (ADR-0842's shape assumed a wider
+/// register file than baseline x86-64 has).
+#[cfg(target_arch = "x86_64")]
+pub(super) mod sse2 {
+    use std::arch::x86_64::*;
+
+    use super::super::widen;
+    use super::{f16_bits_to_f32, f16_load, BLOCKS_16};
+
+    /// The twin's own spelling of the portable kernel's closing reduction and
+    /// coordinate tail. They are kept beside the twin (not shared) so the
+    /// portable kernels stay byte-identical to their pre-twin source and keep
+    /// their own codegen on aarch64; the differential test holds the twin's
+    /// scores to the portable kernel's bit for bit, which is what makes the
+    /// duplicate safe.
+    #[inline(always)]
+    fn flush_f64(lanes: &[f32; 16]) -> f64 {
+        lanes.iter().map(|&x| f64::from(x)).sum::<f64>()
+    }
+
+    #[inline(always)]
+    fn cosine_tail<T: Copy>(
+        q: &[f32],
+        row: &[T],
+        start: usize,
+        decode1: impl Fn(T) -> f32,
+        dot64: &mut f64,
+        norm64: &mut f64,
+    ) {
+        for (&qv, &c) in q[start..].iter().zip(&row[start..]) {
+            let cv = f64::from(decode1(c));
+            *dot64 += f64::from(qv) * cv;
+            *norm64 += cv * cv;
+        }
+    }
+
+    #[inline(always)]
+    fn euclid_tail<T: Copy>(
+        q: &[f32],
+        row: &[T],
+        start: usize,
+        decode1: impl Fn(T) -> f32,
+        sum64: &mut f64,
+    ) {
+        for (&qv, &c) in q[start..].iter().zip(&row[start..]) {
+            let d = f64::from(qv) - f64::from(decode1(c));
+            *sum64 += d * d;
+        }
+    }
+
+    /// One block source: a pointer to sixteen initialized `f32` values in
+    /// block `b`. The pointer must stay valid for the sixteen values to be
+    /// read immediately after the call returns.
+    ///
+    /// # Safety
+    /// Each returned pointer must point at sixteen readable `f32` values for
+    /// the caller's use right after the call. The query holds the blocks:
+    /// `nblocks * 16 <= q.len()`.
+    unsafe fn cosine_blocks(
+        q: &[f32],
+        nblocks: usize,
+        mut block: impl FnMut(usize) -> *const f32,
+    ) -> (f64, f64) {
+        debug_assert!(nblocks * 16 <= q.len());
+        let zero = _mm_setzero_ps();
+        let (mut d0, mut d1, mut d2, mut d3) = (zero, zero, zero, zero);
+        let (mut n0, mut n1, mut n2, mut n3) = (zero, zero, zero, zero);
+        let (mut dot64, mut norm64) = (0.0f64, 0.0f64);
+        let mut b = 0;
+        while b < nblocks {
+            // One flush period: accumulate its blocks, then flush.
+            let end = (b + BLOCKS_16).min(nblocks);
+            while b < end {
+                // The block-source contract gives sixteen readable values;
+                // `b < nblocks` keeps the query block in bounds.
+                let c = block(b);
+                let qp = q.as_ptr().add(b * 16);
+                // SAFETY: SSE2 is baseline on x86-64, and both blocks hold
+                // sixteen `f32` (the loaders below derive them from slices).
+                unsafe {
+                    let c0 = _mm_loadu_ps(c);
+                    let c1 = _mm_loadu_ps(c.add(4));
+                    let c2 = _mm_loadu_ps(c.add(8));
+                    let c3 = _mm_loadu_ps(c.add(12));
+                    d0 = _mm_add_ps(d0, _mm_mul_ps(_mm_loadu_ps(qp), c0));
+                    d1 = _mm_add_ps(d1, _mm_mul_ps(_mm_loadu_ps(qp.add(4)), c1));
+                    d2 = _mm_add_ps(d2, _mm_mul_ps(_mm_loadu_ps(qp.add(8)), c2));
+                    d3 = _mm_add_ps(d3, _mm_mul_ps(_mm_loadu_ps(qp.add(12)), c3));
+                    n0 = _mm_add_ps(n0, _mm_mul_ps(c0, c0));
+                    n1 = _mm_add_ps(n1, _mm_mul_ps(c1, c1));
+                    n2 = _mm_add_ps(n2, _mm_mul_ps(c2, c2));
+                    n3 = _mm_add_ps(n3, _mm_mul_ps(c3, c3));
+                }
+                b += 1;
+            }
+            // The portable kernels' flush spelling, reproduced here so the
+            // twin's reduction order matches theirs exactly.
+            let mut d = [0.0f32; 16];
+            let mut n = [0.0f32; 16];
+            // SAFETY: the stores write four in-bounds lanes each into the
+            // sixteen-element arrays.
+            unsafe {
+                _mm_storeu_ps(d.as_mut_ptr(), d0);
+                _mm_storeu_ps(d.as_mut_ptr().add(4), d1);
+                _mm_storeu_ps(d.as_mut_ptr().add(8), d2);
+                _mm_storeu_ps(d.as_mut_ptr().add(12), d3);
+                _mm_storeu_ps(n.as_mut_ptr(), n0);
+                _mm_storeu_ps(n.as_mut_ptr().add(4), n1);
+                _mm_storeu_ps(n.as_mut_ptr().add(8), n2);
+                _mm_storeu_ps(n.as_mut_ptr().add(12), n3);
+            }
+            dot64 += flush_f64(&d);
+            norm64 += flush_f64(&n);
+            d0 = zero;
+            d1 = zero;
+            d2 = zero;
+            d3 = zero;
+            n0 = zero;
+            n1 = zero;
+            n2 = zero;
+            n3 = zero;
+        }
+        (dot64, norm64)
+    }
+
+    /// [`cosine_blocks`] over the squared euclidean distance.
+    ///
+    /// # Safety
+    /// The same block-source contract as [`cosine_blocks`], and
+    /// `nblocks * 16 <= q.len()`.
+    unsafe fn euclid_blocks(
+        q: &[f32],
+        nblocks: usize,
+        mut block: impl FnMut(usize) -> *const f32,
+    ) -> f64 {
+        debug_assert!(nblocks * 16 <= q.len());
+        let zero = _mm_setzero_ps();
+        let (mut s0, mut s1, mut s2, mut s3) = (zero, zero, zero, zero);
+        let mut sum64 = 0.0f64;
+        let mut b = 0;
+        while b < nblocks {
+            let end = (b + BLOCKS_16).min(nblocks);
+            while b < end {
+                // The block-source contract gives sixteen readable values;
+                // `b < nblocks` keeps the query block in bounds.
+                let c = block(b);
+                let qp = q.as_ptr().add(b * 16);
+                // SAFETY: SSE2 is baseline on x86-64, and both blocks hold
+                // sixteen `f32` (the loaders below derive them from slices).
+                unsafe {
+                    let d0 = _mm_sub_ps(_mm_loadu_ps(qp), _mm_loadu_ps(c));
+                    let d1 = _mm_sub_ps(_mm_loadu_ps(qp.add(4)), _mm_loadu_ps(c.add(4)));
+                    let d2 = _mm_sub_ps(_mm_loadu_ps(qp.add(8)), _mm_loadu_ps(c.add(8)));
+                    let d3 = _mm_sub_ps(_mm_loadu_ps(qp.add(12)), _mm_loadu_ps(c.add(12)));
+                    s0 = _mm_add_ps(s0, _mm_mul_ps(d0, d0));
+                    s1 = _mm_add_ps(s1, _mm_mul_ps(d1, d1));
+                    s2 = _mm_add_ps(s2, _mm_mul_ps(d2, d2));
+                    s3 = _mm_add_ps(s3, _mm_mul_ps(d3, d3));
+                }
+                b += 1;
+            }
+            let mut s = [0.0f32; 16];
+            // SAFETY: the stores write four in-bounds lanes each into the
+            // sixteen-element array.
+            unsafe {
+                _mm_storeu_ps(s.as_mut_ptr(), s0);
+                _mm_storeu_ps(s.as_mut_ptr().add(4), s1);
+                _mm_storeu_ps(s.as_mut_ptr().add(8), s2);
+                _mm_storeu_ps(s.as_mut_ptr().add(12), s3);
+            }
+            sum64 += flush_f64(&s);
+            s0 = zero;
+            s1 = zero;
+            s2 = zero;
+            s3 = zero;
+        }
+        sum64
+    }
+
+    /// The full-block count both lengths support.
+    fn nblocks(q: &[f32], len: usize) -> usize {
+        (q.len() / 16).min(len / 16)
+    }
+
+    /// The f32-row cosine in f32 accumulation.
+    pub(in crate::vector_similarity) fn cosine_f32(q: &[f32], row: &[f32]) -> (f64, f64) {
+        let blocks = nblocks(q, row.len());
+        // SAFETY: each block pointer addresses `row[b*16..b*16 + 16]`, in
+        // bounds because `b < blocks <= row.len() / 16`.
+        let (mut dot64, mut norm64) =
+            unsafe { cosine_blocks(q, blocks, |b| row.as_ptr().add(b * 16)) };
+        cosine_tail(q, row, blocks * 16, |c| c, &mut dot64, &mut norm64);
+        (dot64, norm64)
+    }
+
+    /// The FLOAT16-row cosine in f32 accumulation, widened through the same
+    /// block loader the portable kernel uses.
+    pub(in crate::vector_similarity) fn cosine_f16(
+        q: &[f32],
+        row: &[u16],
+        widen: Option<widen::F16Widen>,
+    ) -> (f64, f64) {
+        let blocks = nblocks(q, row.len());
+        let load = f16_load(widen);
+        let mut buf = [0.0f32; 16];
+        // SAFETY: each block pointer addresses `buf`, refilled with the
+        // sixteen widened coordinates of `row[b*16..b*16 + 16]`; that block
+        // is in bounds because `b < blocks <= row.len() / 16`, and `buf`
+        // outlives the immediately following reads.
+        let (mut dot64, mut norm64) = unsafe {
+            cosine_blocks(q, blocks, |b| {
+                let rc: &[u16; 16] = row[b * 16..b * 16 + 16]
+                    .try_into()
+                    .expect("block index is within the row");
+                buf = load(rc);
+                buf.as_ptr()
+            })
+        };
+        cosine_tail(
+            q,
+            row,
+            blocks * 16,
+            f16_bits_to_f32,
+            &mut dot64,
+            &mut norm64,
+        );
+        (dot64, norm64)
+    }
+
+    /// The f32-row squared euclidean distance in f32 accumulation.
+    pub(in crate::vector_similarity) fn euclid_f32(q: &[f32], row: &[f32]) -> f64 {
+        let blocks = nblocks(q, row.len());
+        // SAFETY: each block pointer addresses `row[b*16..b*16 + 16]`, in
+        // bounds because `b < blocks <= row.len() / 16`.
+        let mut sum64 = unsafe { euclid_blocks(q, blocks, |b| row.as_ptr().add(b * 16)) };
+        euclid_tail(q, row, blocks * 16, |c| c, &mut sum64);
+        sum64
+    }
+
+    /// The FLOAT16-row squared euclidean distance in f32 accumulation.
+    pub(in crate::vector_similarity) fn euclid_f16(
+        q: &[f32],
+        row: &[u16],
+        widen: Option<widen::F16Widen>,
+    ) -> f64 {
+        let blocks = nblocks(q, row.len());
+        let load = f16_load(widen);
+        let mut buf = [0.0f32; 16];
+        // SAFETY: each block pointer addresses `buf`, refilled with the
+        // sixteen widened coordinates of `row[b*16..b*16 + 16]`; that block
+        // is in bounds because `b < blocks <= row.len() / 16`, and `buf`
+        // outlives the immediately following reads.
+        let mut sum64 = unsafe {
+            euclid_blocks(q, blocks, |b| {
+                let rc: &[u16; 16] = row[b * 16..b * 16 + 16]
+                    .try_into()
+                    .expect("block index is within the row");
+                buf = load(rc);
+                buf.as_ptr()
+            })
+        };
+        euclid_tail(q, row, blocks * 16, f16_bits_to_f32, &mut sum64);
+        sum64
+    }
 }
