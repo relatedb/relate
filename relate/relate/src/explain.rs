@@ -141,9 +141,15 @@ pub(crate) fn profile_result(
     // metrics rides the result beside the statement's own rows — the
     // deprecated `_profile_*` columns are gone (ADR-0345's sanctioned
     // removal), their information strictly exceeded by the tree.
-    let tree = plan_node::profiled_tree(plan, Some(&metrics.collected()), stats)
+    let mut tree = plan_node::profiled_tree(plan, Some(&metrics.collected()), stats)
         .with_statement_echo(statement_echo)
         .with_statement_memos(metrics.statement_memos());
+    // ADR-0871: stamp the statement-wide peak working set from the active
+    // ledger (admission or tracking-only) while the ledger guard is installed.
+    let stmt_peak = relate_core::tokens::current_statement_peak_working_set_bytes();
+    if stmt_peak > 0 {
+        tree.root.statement_peak_working_set_bytes = Some(stmt_peak);
+    }
     // ADR-0363: the list derives from the same profiled tree, so the
     // PROFILE-only `EstimationMiss` (stamped beside the metrics) rides it;
     // the caller settled the statement-scoped half from the same plan.

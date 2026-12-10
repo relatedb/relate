@@ -22,19 +22,24 @@ use super::pattern_policies::RowFold;
 use super::{DeltaSnapshot, StageDelta};
 
 /// One clause's record — the one spelling every record site shares
+/// Per-site output facts bundled so `clause_record` takes named fields
+/// instead of adjacent `u64` positionals.
+pub(crate) struct ClauseOutputFacts {
+    pub(crate) rows: Option<u64>,
+    pub(crate) memory_bytes: u64,
+    pub(crate) peak_working_set_bytes: u64,
+}
+
 /// (`ProfileTick::record` for a clause arm, `StageStats::report` for a
 /// consumed stage, the parked generator's record in `profile_tick.rs`):
 /// the family delta's own figures, the per-site rows, memory, start and
 /// time, and the ladder's facts projected once, here. The sites differ
 /// only in those.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn clause_record(
     site: &PlanMetricsSite<'_>,
     clause: usize,
     own: StageDelta,
-    rows: Option<u64>,
-    memory_bytes: u64,
-    peak_working_set_bytes: u64,
+    output: ClauseOutputFacts,
     start: Option<WalkStart>,
     ladder: Option<LadderFacts>,
 ) -> ClauseMetricsRecord {
@@ -55,13 +60,13 @@ pub(crate) fn clause_record(
         stage: site.stage,
         part: site.part,
         clause,
-        rows,
-        memory_bytes,
+        rows: output.rows,
+        memory_bytes: output.memory_bytes,
         // `own.time_ns` is the record's time: the per-site adjustments
         // (the tick's excluded producer time) applied before it arrives.
         time_ns: own.time_ns,
         expression_built_bytes: own.expression_built.get(),
-        peak_working_set_bytes,
+        peak_working_set_bytes: output.peak_working_set_bytes,
         reads: own.reads,
         phases: own.phases,
         start,
@@ -103,19 +108,6 @@ pub(crate) struct StageStats {
     start: OnceCell<WalkStart>,
     /// High-water working-set delta across this stage's windows (ADR-0871).
     peak_working_set_bytes: Cell<u64>,
-}
-
-/// Drop guard ensuring every `enter_working_set_scope` in [`StageStats::window`]
-/// pops even on unwind, recording the window's peak into `peak`.
-struct StageWorkingSetGuard<'a>(&'a Cell<u64>);
-
-impl Drop for StageWorkingSetGuard<'_> {
-    fn drop(&mut self) {
-        let delta = relate_core::tokens::exit_working_set_scope();
-        if delta > self.0.get() {
-            self.0.set(delta);
-        }
-    }
 }
 
 impl StageStats {
@@ -161,10 +153,12 @@ impl StageStats {
     ) -> Result<T> {
         let _swap = super::WalkStartSwap::take();
         let start = DeltaSnapshot::now(graph);
-        relate_core::tokens::enter_working_set_scope();
-        let _ws = StageWorkingSetGuard(&self.peak_working_set_bytes);
+        let ws = relate_core::tokens::enter_working_set_scope();
         let out = work();
-        drop(_ws);
+        let delta = ws.finish();
+        if delta > self.peak_working_set_bytes.get() {
+            self.peak_working_set_bytes.set(delta);
+        }
         let mut totals = self.totals.get();
         totals.accumulate(DeltaSnapshot::now(graph).since(start));
         self.totals.set(totals);
@@ -191,9 +185,11 @@ impl StageStats {
             site,
             clause,
             own,
-            Some(self.rows_out.get()),
-            memory_bytes,
-            self.peak_working_set_bytes.get(),
+            ClauseOutputFacts {
+                rows: Some(self.rows_out.get()),
+                memory_bytes,
+                peak_working_set_bytes: self.peak_working_set_bytes.get(),
+            },
             self.start.get().copied(),
             self.facts.get().copied(),
         ));

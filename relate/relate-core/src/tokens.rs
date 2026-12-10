@@ -107,8 +107,10 @@ impl PeakPool for UnboundedPool {
 /// One active clause's working-set peak frame (ADR-0871): tracks the high-water
 /// mark of `current_bytes` above `entry_bytes` while the clause executes, so an
 /// upstream breaker's live output is not attributed to a downstream streamed
-/// operator.
+/// operator. Keyed by monotonic `id` so scoped parallel workers sharing one
+/// ledger can never close another thread's frame.
 struct ClausePeakScope {
+    id: u64,
     entry_bytes: u64,
     peak_delta: u64,
 }
@@ -130,6 +132,8 @@ struct LedgerState {
     /// The processing-memory calibration hook pauses at most once per
     /// statement. It is inert unless RELATE_PEAK_HOLD_MS is set.
     peak_hold_done: bool,
+    /// Monotonic id allocator for [`ClausePeakScope`] frames.
+    next_scope_id: u64,
     /// Active profiled-clause scopes (empty when PROFILE is off).
     clause_scopes: Vec<ClausePeakScope>,
 }
@@ -173,6 +177,7 @@ impl TokenLedger {
                 held: reserved,
                 sticky: None,
                 peak_hold_done: false,
+                next_scope_id: 0,
                 clause_scopes: Vec::new(),
             }),
         }
@@ -472,31 +477,61 @@ pub fn workspace_accounting() -> bool {
     ACTIVE.with(|slot| !slot.get().is_null())
 }
 
+/// Owning handle for one clause-scoped working-set peak window on the active
+/// ledger (ADR-0871). Call [`Self::finish`] to close the window and read its
+/// high-water mark above entry baseline in logical bytes; dropping without
+/// calling `finish` (for example on error or unwind) closes the window cleanly.
+/// No-op when no ledger is installed.
+pub struct WorkingSetScope {
+    id: Option<u64>,
+}
+
+impl WorkingSetScope {
+    fn close_id(id: u64) -> u64 {
+        with_ledger(|ledger| {
+            let mut state = ledger.lock_state();
+            let pos = state.clause_scopes.iter().rposition(|s| s.id == id);
+            debug_assert!(
+                pos.is_some(),
+                "unbalanced WorkingSetScope close for id {id}"
+            );
+            pos.map_or(0, |idx| state.clause_scopes.remove(idx).peak_delta)
+        })
+        .unwrap_or(0)
+    }
+
+    /// Close this window and return its peak working-set delta above entry
+    /// baseline in logical bytes.
+    pub fn finish(mut self) -> u64 {
+        self.id.take().map_or(0, Self::close_id)
+    }
+}
+
+impl Drop for WorkingSetScope {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let _ = Self::close_id(id);
+        }
+    }
+}
+
 /// Begin a clause-scoped working-set peak window on the active ledger
-/// (ADR-0871). No-op when no ledger is installed.
-pub fn enter_working_set_scope() {
-    let _ = with_ledger(|ledger| {
+/// (ADR-0871). Returns an owning [`WorkingSetScope`] handle; no-op when no
+/// ledger is installed.
+pub fn enter_working_set_scope() -> WorkingSetScope {
+    let id = with_ledger(|ledger| {
         let mut state = ledger.lock_state();
+        state.next_scope_id = state.next_scope_id.wrapping_add(1);
+        let id = state.next_scope_id;
         let entry_bytes = state.current_bytes;
         state.clause_scopes.push(ClausePeakScope {
+            id,
             entry_bytes,
             peak_delta: 0,
         });
+        id
     });
-}
-
-/// End the most recent clause-scoped working-set peak window on the active
-/// ledger and return its high-water mark above entry baseline in logical bytes
-/// (ADR-0871). Returns `0` when no ledger or scope is active.
-pub fn exit_working_set_scope() -> u64 {
-    with_ledger(|ledger| {
-        let mut state = ledger.lock_state();
-        state
-            .clause_scopes
-            .pop()
-            .map_or(0, |scope| scope.peak_delta)
-    })
-    .unwrap_or(0)
+    WorkingSetScope { id }
 }
 
 /// Read the active ledger's exact unrounded statement-wide peak working-set

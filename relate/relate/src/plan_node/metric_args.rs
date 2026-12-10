@@ -103,6 +103,12 @@ pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMe
         plan_keys::EXPRESSION_BUILT_BYTES,
         u128::from(metrics.expression_built_bytes),
     );
+    // ADR-0871: per-operator peak working-set bytes, emitted only when nonzero.
+    put_optional_metric(
+        args,
+        plan_keys::PEAK_WORKING_SET_BYTES,
+        (metrics.peak_working_set_bytes > 0).then(|| u128::from(metrics.peak_working_set_bytes)),
+    );
     put_read_kinds_and_phases(args, metrics);
     put_start(args, metrics.start);
     put_kernel(args, metrics.kernel);
@@ -175,13 +181,6 @@ fn put_batch_chain(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) 
     }
     if metrics.zone_skips > 0 {
         put_metric(args, plan_keys::ZONE_SKIPS, u128::from(metrics.zone_skips));
-    }
-    if metrics.peak_working_set_bytes > 0 {
-        put_metric(
-            args,
-            plan_keys::PEAK_WORKING_SET_BYTES,
-            u128::from(metrics.peak_working_set_bytes),
-        );
     }
 }
 

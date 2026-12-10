@@ -650,6 +650,16 @@ pub(crate) struct MetricKinds {
     pub(crate) peak_working_set: bool,
 }
 
+impl MetricKinds {
+    fn merge(&mut self, other: Self) {
+        self.nodes |= other.nodes;
+        self.rels |= other.rels;
+        self.degree |= other.degree;
+        self.memo |= other.memo;
+        self.peak_working_set |= other.peak_working_set;
+    }
+}
+
 impl PlanColumnFlags {
     /// Fold one walked node's bundle into the flags (LABS-449): the walk
     /// calls this per node as it collects — the one derivation over the
@@ -671,13 +681,10 @@ impl PlanColumnFlags {
             // that carries it.
             self.metrics = Some(match self.metrics {
                 None => kinds,
-                Some(k) => MetricKinds {
-                    nodes: k.nodes || kinds.nodes,
-                    rels: k.rels || kinds.rels,
-                    degree: k.degree || kinds.degree,
-                    memo: k.memo || kinds.memo,
-                    peak_working_set: k.peak_working_set || kinds.peak_working_set,
-                },
+                Some(mut k) => {
+                    k.merge(kinds);
+                    k
+                }
             });
             self.executed |= never_executed_metrics(&metrics.metrics, row.input_rows, row.is_root);
         }
