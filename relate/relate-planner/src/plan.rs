@@ -70,6 +70,18 @@ pub struct LogicalPlan {
 }
 
 impl LogicalPlan {
+    /// Whether every `USE` clause of the statement is nested (inside a
+    /// `CALL` subquery, a `WHEN` branch, an expression subquery, …) and
+    /// none heads a part of the statement itself (ADR-0116 §3). The outer
+    /// statement then targets the session namespace, so a nested
+    /// [`Self::use_target`] that differs from it is a second graph in one
+    /// query (42NA5); the facade compares it with the session namespace,
+    /// the planner being session-agnostic. Derived from the plan, never
+    /// stored beside `use_target`.
+    pub fn use_is_nested_only(&self) -> bool {
+        self.use_target.is_some() && !crate::use_target::has_part_level_use(self)
+    }
+
     /// Whether this plan is one flat part with no `NEXT` stage and no
     /// `VALUE` definitions — no `UNION` arms, no stage chain, no
     /// scope-constant prelude. The planner-side mirror of

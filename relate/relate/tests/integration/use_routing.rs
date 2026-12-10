@@ -266,3 +266,47 @@ fn use_nested_in_dynamic_label_expressions_is_resolved() {
         assert!(err.ends_with("Graph not found: foo"), "{cypher}: {err}");
     }
 }
+
+/// ADR-0116 §3 (REL8-3326): a statement with no `USE` of its own targets the
+/// session namespace, so a `USE` nested in a `CALL` subquery that names
+/// another graph is a second graph in one query — 42NA5 naming it, as live
+/// does — rather than routing the whole statement there. A nested `USE` of
+/// the session's own graph still runs, and an unknown graph is still the
+/// not-found error first.
+#[test]
+fn a_nested_use_of_another_graph_is_42na5_when_the_outer_statement_has_none() {
+    let mut conn = connection();
+
+    for cypher in [
+        "CALL { USE system SHOW DATABASES YIELD name RETURN name } RETURN name",
+        "CALL { USE system RETURN 1 AS x } RETURN x",
+        "MATCH (n) CALL { USE system RETURN 2 AS x } RETURN x",
+        "CALL db.labels() YIELD label CALL { USE system SHOW DATABASES YIELD name RETURN DISTINCT name } RETURN name",
+    ] {
+        let err = err_text(conn.query(cypher));
+        assert!(
+            err.ends_with(&format!("{MULTIPLE_GRAPHS_PREFIX}system")),
+            "{cypher}: {err}"
+        );
+    }
+
+    let result = conn
+        .query("CALL { USE neo4j RETURN 1 AS x } RETURN x")
+        .unwrap();
+    assert_eq!(result.rows[0][0], Value::Int(1));
+
+    let err = err_text(conn.query("CALL { USE nosuchdb RETURN 1 AS x } RETURN x"));
+    assert!(err.ends_with("Graph not found: nosuchdb"), "{err}");
+}
+
+/// A `system` session's own clause whitelist judges the outer statement
+/// before the nested second graph, as live does: a `CALL` subquery is not a
+/// system clause, so the session's 42N17 answers, not 42NA5.
+#[test]
+fn a_system_session_answers_its_clause_whitelist_before_a_nested_use() {
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect_namespace("system").unwrap();
+
+    let err = err_text(conn.query("CALL { USE neo4j RETURN 1 AS x } RETURN x"));
+    assert!(err.contains("unsupported clauses were used: CALL"), "{err}");
+}

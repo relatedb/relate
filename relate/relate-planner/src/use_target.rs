@@ -187,6 +187,17 @@ pub(crate) fn graph_selector_args(expr: &Expr) -> Option<&[Expr]> {
     }
 }
 
+/// Whether a `USE` clause sits among the top-level clauses of a part of the
+/// statement itself — a UNION arm or a `NEXT` stage, the canonical
+/// [`LogicalPlan::parts`] flatten — as opposed to only inside nested
+/// constructs ([`crate::walk_plan_clauses`] finds those too). A part-level
+/// `USE` routes the statement; with none, the statement's own clauses run on
+/// the session namespace (ADR-0116 §3).
+pub(crate) fn has_part_level_use(plan: &LogicalPlan) -> bool {
+    plan.parts()
+        .any(|part| part.clauses.iter().any(|c| matches!(c, Clause::Use { .. })))
+}
+
 /// Every `USE` clause's graph expression, in statement order.
 /// [`crate::walk_plan_clauses`] descends into UNION arms, CALL subqueries,
 /// WHEN branches, FOREACH bodies, expression subqueries and NEXT stages,
@@ -209,6 +220,31 @@ mod tests {
     fn resolve(cypher: &str) -> Result<Option<Namespace>> {
         let plan = crate::plan(relate_front::parse_cypher(cypher).unwrap(), &mut |_| false)?;
         Ok(plan.use_target.map(Namespace::from))
+    }
+
+    fn nested_only(cypher: &str) -> bool {
+        crate::plan(relate_front::parse_cypher(cypher).unwrap(), &mut |_| false)
+            .unwrap()
+            .use_is_nested_only()
+    }
+
+    /// ADR-0116 §3: only a statement whose every `USE` is nested leaves its
+    /// own clauses on the session namespace; a part-level `USE` (the head of
+    /// the statement, of a UNION arm or of a NEXT stage) routes it.
+    #[test]
+    fn nested_only_marks_a_statement_whose_every_use_sits_in_a_subquery() {
+        assert!(nested_only("CALL { USE neo4j RETURN 1 AS x } RETURN x"));
+        assert!(nested_only("CALL { USE system RETURN 1 AS x } RETURN x"));
+        assert!(nested_only(
+            "MATCH (n) CALL { USE neo4j RETURN 1 AS x } RETURN x"
+        ));
+        assert!(!nested_only("USE neo4j RETURN 1 AS x"));
+        assert!(!nested_only(
+            "USE neo4j CALL { USE neo4j RETURN 1 AS x } RETURN x"
+        ));
+        assert!(!nested_only("RETURN 2 AS x UNION USE neo4j RETURN 1 AS x"));
+        assert!(!nested_only("RETURN 1 AS x NEXT USE neo4j RETURN x AS y"));
+        assert!(!nested_only("RETURN 1 AS x"));
     }
 
     #[test]

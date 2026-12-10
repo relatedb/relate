@@ -269,7 +269,10 @@ impl Connection {
         passes(self.admin_use_gate_error(logical))?;
         // ADR-0116 §4: the gates are plan-based (CE raises 42N17/42N18 at
         // semantic-check time), so they apply to EXPLAIN too.
-        passes(self.namespace_gate_error(logical, namespace))?;
+        passes(
+            self.nested_use_gate_error(logical)
+                .or_else(|| self.namespace_gate_error(logical, namespace)),
+        )?;
         // ADR-0121/ADR-0227: the ontology-procedure gates run after the §4
         // namespace gates; the ontology target text fires on `system`.
         passes(self.ontology_gate_error(logical, namespace, &call_names))?;
@@ -507,6 +510,28 @@ impl Connection {
             return None;
         }
         Some(ce_messages::use_clause_with_administration_command())
+    }
+
+    /// ADR-0116 §3: a statement whose every `USE` is nested runs its own
+    /// clauses on the session namespace, so a nested target that differs
+    /// from it is a second graph in one query (42NA5, naming the nested
+    /// target). A `system` session's own clause whitelist judges the outer
+    /// statement first, as live does (`CALL` is not a system clause); a
+    /// `neo4j` session has no whitelist, and its composed-SHOW rule must
+    /// not read the nested statement's SHOW as the outer's.
+    fn nested_use_gate_error(&self, logical: &LogicalPlan) -> Option<Error> {
+        if !logical.use_is_nested_only() {
+            return None;
+        }
+        let nested = logical
+            .use_target
+            .filter(|target| *target != self.namespace)?;
+        if self.namespace == ListedNamespace::System {
+            if let Some(whitelist) = self.namespace_gate_error(logical, self.namespace) {
+                return Some(whitelist);
+            }
+        }
+        Some(ce_messages::multiple_graphs(nested.namespace().as_str()))
     }
 
     /// ADR-0116 §4 namespace gates: on a `system` session only SHOW
