@@ -117,9 +117,9 @@ def plan_smoke(driver):
         root = explained.plan
         assert root["operatorType"] == "ProduceResults", root
         args = root["args"]
-        assert "Cypher 5" in args["string-representation"], args
+        assert "Cypher 25" in args["string-representation"], args
         assert "Planner relate" in args["string-representation"], args
-        assert args["version"] == "5", args
+        assert args["version"] == "25", args
         assert args["planner"] == "relate", args
         assert args["runtime"] == "relate", args
         assert args["planner-version"], args

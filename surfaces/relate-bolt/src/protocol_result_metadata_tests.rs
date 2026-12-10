@@ -83,12 +83,12 @@ fn assert_plan_summary_contract(plan: &Pack, cypher: &str, root: &str, profiled:
         .and_then(Pack::as_str)
         .unwrap_or_else(|| panic!("{cypher} root carries string-representation"));
     assert!(
-        representation.starts_with("Cypher 5\n\nPlanner relate\n\nRuntime relate\n"),
+        representation.starts_with("Cypher 25\n\nPlanner relate\n\nRuntime relate\n"),
         "the representation carries Neo4j's header block: {representation:?}"
     );
     assert!(representation.contains(root), "{representation:?}");
     for (arg, expected) in [
-        ("version", "5"),
+        ("version", "25"),
         ("planner", "relate"),
         ("planner-impl", "relate"),
         ("runtime", "relate"),

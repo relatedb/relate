@@ -104,6 +104,7 @@ mod empty_grouping_constants;
 mod equality_postings_serve_labs1731;
 mod existence_constraint_commit_deferred;
 mod explain_fused_breakdown;
+mod explain_language_version;
 mod explain_profile;
 mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;

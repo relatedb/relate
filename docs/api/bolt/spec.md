@@ -186,7 +186,7 @@ tree only, never rendered text), headed by the
 named honestly as `relate`, never Neo4j's `COST`/`SLOTTED`) and
 showing the same boxed operator table (`+---+` grid) the CLI's table mode
 prints — plus
-`version` (the Cypher language version, `5`), `planner`/`planner-impl`/
+`version` (the Cypher language version the statement ran under, `25` — the one language the engine runs; `CYPHER 5` is refused, ADR-0882), `planner`/`planner-impl`/
 `planner-version`, `runtime`/`runtime-impl`/`runtime-version`, and `Memory`
 (the root's row-materialization bytes, mirrored under Neo4j's arg name).
 The engine's own wire form stays underneath; the one decoration

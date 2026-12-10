@@ -1885,7 +1885,7 @@ The plan representation is the `PlanNode` tree:
   decorated with the root args Neo4j's plan carries —
   `string-representation` (headed by the `Cypher`/`Planner`/`Runtime`
   lines tooling parses, then the caller's rendered plan text), `version`
-  (the Cypher language version, `5`), the
+  (the Cypher language version the statement ran under, `25`, ADR-0882), the
   `planner`/`planner-impl`/`planner-version` and
   `runtime`/`runtime-impl`/`runtime-version` identity args (named honestly
   `relate`, never Neo4j's `COST`/`SLOTTED`) and `Memory` (the root's

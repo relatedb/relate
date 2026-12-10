@@ -297,15 +297,28 @@ pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value 
     group(&doc["root"]).expect("a served operator names its vector-scan group")
 }
 
-/// One wire arg of the given plan node, spelled once for the plan-metric
-/// suites that read serialized args: the node's serialized `args` map
-/// entry, cloned out — `None` when the producer emitted no such key.
-pub fn wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
-    let relate::Value::Map(map) = node.to_value() else {
-        panic!("to_value is a map");
+/// One root arg out of a plan's wire value map, the one unpack both wire
+/// accessors share: the `args` map entry, cloned out — `None` when absent.
+fn root_arg(wire: relate::Value, key: &str) -> Option<relate::Value> {
+    let relate::Value::Map(map) = wire else {
+        panic!("the plan wire value is a map");
     };
     let Some(relate::Value::Map(args)) = map.get(relate_model::wire::plan_keys::ARGS) else {
         panic!("args is a map");
     };
     args.get(key).cloned()
+}
+
+/// One wire arg of the given plan node, spelled once for the plan-metric
+/// suites that read serialized args: the node's serialized `args` map
+/// entry, cloned out — `None` when the producer emitted no such key.
+pub fn wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
+    root_arg(node.to_value(), key)
+}
+
+/// One root arg of the plan's Neo4j-shaped wire value (`to_neo4j_value`,
+/// the shape Bolt serves, carrying `version` and `string-representation`
+/// that the `to_value` shape omits), cloned out — `None` when absent.
+pub fn neo4j_wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
+    root_arg(node.to_neo4j_value("Query\nPlan:"), key)
 }

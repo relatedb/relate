@@ -70,7 +70,7 @@ fn main() -> Result<()> {
     let Some(relate::Value::String(representation)) = args.get("string-representation") else {
         panic!("the root args carry string-representation");
     };
-    assert!(representation.starts_with("Cypher 5\n\nPlanner relate\n\nRuntime relate\n"));
+    assert!(representation.starts_with("Cypher 25\n\nPlanner relate\n\nRuntime relate\n"));
     assert!(representation.ends_with("Query: RETURN 1\nPlan:\nProduceResults"));
     assert_eq!(
         args.get("planner-impl"),

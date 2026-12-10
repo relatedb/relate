@@ -110,11 +110,12 @@ impl PlanNodeWire<'_> {
 /// claim a planner this engine does not run.
 pub const NEO4J_PLANNER_IMPL: &str = "relate";
 
-/// The Cypher language version the plan's `version` arg reports (ADR-0357):
-/// this engine's front-end is openCypher 5-compatible (ADR-0046), so the
-/// Neo4j-shaped `version` arg says `5` — the language version, not a
-/// product version.
-pub const CYPHER_VERSION: &str = "5";
+/// The Cypher language version the plan's `version` arg and the
+/// representation header report (ADR-0882): the language the statement ran
+/// under. The engine runs one — Cypher 25 (ADR-0002) — and refuses a
+/// `CYPHER 5` preamble, so the one constant is the whole truth; the
+/// language version, not a product version.
+pub const CYPHER_VERSION: &str = "25";
 
 /// One optional PROFILE-only integer metric key, decoded: absent → `None`,
 /// present on a PROFILE node → `Some(value)`, present on a non-PROFILE node →
