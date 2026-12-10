@@ -308,11 +308,7 @@ impl<T: Ord> ScoredTopK<T> {
     }
 
     #[inline]
-    pub(crate) fn offer(&mut self, score: u64, payload: T) {
-        let cand = ScoredEntry {
-            rank_key: self.order.rank_key(score),
-            payload,
-        };
+    fn admit(&mut self, cand: ScoredEntry<T>) {
         if self.heap.len() < self.keep.get() {
             self.heap.push(cand);
         } else {
@@ -323,11 +319,18 @@ impl<T: Ord> ScoredTopK<T> {
         }
     }
 
+    #[inline]
+    pub(crate) fn offer(&mut self, score: u64, payload: T) {
+        self.admit(ScoredEntry {
+            rank_key: self.order.rank_key(score),
+            payload,
+        });
+    }
+
     pub(crate) fn merge_from(&mut self, other: Self) {
         debug_assert_eq!(self.order, other.order);
-        let order = self.order;
         for entry in other.heap {
-            self.offer(order.rank_key(entry.rank_key), entry.payload);
+            self.admit(entry);
         }
     }
 
