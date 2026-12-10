@@ -25,7 +25,7 @@ use crate::row::Row;
 use super::agg_fold::{
     finish_folded_rows, fold_agg_projection, note_path_bindings, FoldedReturn, Rank,
 };
-use super::degree_count::{AggGroupMode, DegreeAggTarget};
+use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
 use super::match_folds::FoldCtx;
 use super::morsel_agg_single_node::{
@@ -787,9 +787,9 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 }) = MorselAggDegreePlan::prove(exec_ctx, &chain, &sink, &bound_slots)
                 {
                     let compiled_slice = std::slice::from_ref(&path);
-                    let residual = Residual {
+                    let residual = super::pushdown::Residual {
                         conjuncts: &conjuncts,
-                        scope: &match_scope(graph, &rows[0], compiled_slice),
+                        scope: &super::pushdown::match_scope(graph, &rows[0], compiled_slice),
                     };
                     let uniqueness = super::morsel_agg_single_node::single_node_key_uniqueness(
                         graph,
@@ -799,7 +799,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                     );
                     let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable)
                         && super::parallel::can_run_parallel(graph);
-                    super::morsel_agg_parallel::try_run_one_hop_degree_top_k(
+                    super::morsel_agg_top_k::try_run_one_hop_degree_top_k(
                         exec_ctx,
                         anchor_target,
                         &proven,
