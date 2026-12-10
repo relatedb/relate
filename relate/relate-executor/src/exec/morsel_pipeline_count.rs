@@ -141,8 +141,23 @@ fn morsel_both_end_count(
 /// subtracting 1 on any 2-hop same-directed self-loop (`b == c`) whose rel type
 /// overlaps the folded head hop (`DifferentRelationships`).
 struct WeightedCountSink<'a> {
+    /// Non-empty sorted type IDs overlapping the folded head hop, when a 2-hop
+    /// same-directed self-loop can reuse the head hop's edge.
     self_loop_overlap: Option<&'a [u32]>,
     tally: u128,
+}
+
+impl<'a> WeightedCountSink<'a> {
+    fn new(self_loop_overlap: Option<&'a [u32]>) -> Self {
+        debug_assert!(
+            self_loop_overlap.is_none_or(|ov| !ov.is_empty()),
+            "HeadHopDegreePlan guarantees self_loop_overlap is non-empty when Some"
+        );
+        Self {
+            self_loop_overlap,
+            tally: 0,
+        }
+    }
 }
 
 impl MorselSink for WeightedCountSink<'_> {
@@ -163,7 +178,7 @@ impl MorselSink for WeightedCountSink<'_> {
                         .graph
                         .base()
                         .rel_identity_at(rels[r], ts)
-                        .is_some_and(|(_, _, tid)| overlap.is_empty() || overlap.contains(&tid))
+                        .is_some_and(|(_, _, tid)| overlap.contains(&tid))
                 {
                     w = w.saturating_sub(1);
                 }
@@ -212,10 +227,7 @@ fn morsel_head_hop_count(
         |worker_ctx, source| {
             let mut runner = PipelineRunner::new_window(worker_ctx, chain, 1, tail_len, true)?;
             let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.hops[0].target)?;
-            let mut sink = WeightedCountSink {
-                self_loop_overlap: overlap,
-                tally: 0,
-            };
+            let mut sink = WeightedCountSink::new(overlap);
             source.for_each_batch(worker_ctx.graph, |batch| {
                 worker_ctx.graph.cancel_tick()?;
                 runner.execute_batch(batch, &mut start_filter, Some(&head_weight), &mut sink)?;
@@ -229,10 +241,7 @@ fn morsel_head_hop_count(
     }
 
     let mut runner = PipelineRunner::new_window(ctx, chain, 1, tail_len, true)?;
-    let mut sink = WeightedCountSink {
-        self_loop_overlap: overlap,
-        tally: 0,
-    };
+    let mut sink = WeightedCountSink::new(overlap);
     runner.execute_stream(
         slot1_starts,
         &chain.hops[0].target,
@@ -352,7 +361,7 @@ fn flip_acyclic_chain(chain: Chain<'_>) -> Chain<'_> {
     nodes.push(chain.start);
     let mut rels = Vec::with_capacity(k);
     for hop in chain.hops {
-        rels.push((hop.rel, hop.traverse, hop.seed_on_start));
+        rels.push((hop.rel, hop.traverse));
         nodes.push(hop.target);
     }
     nodes.reverse();
@@ -361,14 +370,14 @@ fn flip_acyclic_chain(chain: Chain<'_>) -> Chain<'_> {
     let new_start = node_iter.next().expect("chain has start node");
     let mut prev_pattern = new_start.pattern;
     let mut new_hops = Vec::with_capacity(k);
-    for ((rel, traverse, seed_on_start), target) in rels.into_iter().zip(node_iter) {
+    for ((rel, traverse), target) in rels.into_iter().zip(node_iter) {
         let next_pattern = target.pattern;
         new_hops.push(super::kernels::matcher::Hop {
             rel,
             traverse: traverse.flip(),
             target,
             seed: prev_pattern,
-            seed_on_start: !seed_on_start,
+            seed_on_start: relate_planner::seed_on_rel_start(rel, true),
             expand_into: None,
         });
         prev_pattern = next_pattern;

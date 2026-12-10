@@ -141,28 +141,23 @@ fn eval_one_hop_degree_batch(
     deg_buf: &mut [(NodeId, u64); BATCH_ROWS],
     sink: &mut AggregateSink<'_>,
 ) -> Result<ControlFlow<()>> {
-    ctx.graph.cancel_tick()?;
-    let mut mask = SelectionMask::all_set(batch.len());
-    filter.filter_batch(ctx, batch, &mut mask)?;
-    if mask.count_ones(batch.len()) == 0 {
-        return Ok(ControlFlow::Continue(()));
-    }
     let mut count = 0usize;
-    {
-        let guards = ctx.graph.base().adj_read_guards();
-        for idx in mask.iter_set(batch.len()) {
-            let anchor = batch[idx];
-            let deg = proven.degree_with_guards(&guards, anchor, tallies);
-            if deg > 0 {
-                deg_buf[count] = (anchor, deg);
-                count += 1;
-            }
-        }
-    }
+    let flow = super::morsel_agg_top_k::for_each_admitted_anchor_degree(
+        ctx,
+        batch,
+        filter,
+        proven,
+        tallies,
+        |_, _| ControlFlow::Continue(()),
+        |anchor, deg| {
+            deg_buf[count] = (anchor, deg);
+            count += 1;
+        },
+    )?;
     for &(anchor, deg) in &deg_buf[..count] {
         sink.record_node_count(anchor, u128::from(deg))?;
     }
-    Ok(ControlFlow::Continue(()))
+    Ok(flow)
 }
 
 /// Filter one bounded morsel of 2-hop middle nodes and record their degree

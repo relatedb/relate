@@ -244,11 +244,11 @@ impl<'a> AggregateSink<'a> {
     }
 
     pub(super) fn mark_single_node_unique(&mut self) {
-        if let SinkStorage::SingleNode {
-            needs_post_merge, ..
-        } = &mut self.storage
-        {
-            *needs_post_merge = false;
+        match &mut self.storage {
+            SinkStorage::SingleNode {
+                needs_post_merge, ..
+            } => *needs_post_merge = false,
+            _ => unreachable!("mark_single_node_unique only called on SingleNode sinks"),
         }
     }
 
@@ -776,8 +776,8 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         && rows[0].is_empty()
         && sink.agg_specs.iter().all(AggSpec::is_pure_count)
     {
-        if let Some((order_item_idx, descending, window)) = output.single_order_item_top_k(graph)? {
-            if matches!(ranks.get(order_item_idx), Some(Rank::Agg(idx)) if sink.agg_specs[*idx].is_pure_count())
+        if let Some(top_k) = output.single_order_item_top_k(graph)? {
+            if matches!(ranks.get(top_k.item), Some(Rank::Agg(idx)) if sink.agg_specs[*idx].is_pure_count())
             {
                 let bound_slots = vec![false; nslots];
                 if let Some(MorselAggDegreePlan::OneHop {
@@ -797,17 +797,13 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                         &anchor_target.pattern.labels,
                         &sink.key_specs,
                     );
-                    let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable)
-                        && super::parallel::can_run_parallel(graph);
                     super::morsel_agg_top_k::try_run_one_hop_degree_top_k(
                         exec_ctx,
                         anchor_target,
                         &proven,
                         &residual,
                         &uniqueness,
-                        descending,
-                        window,
-                        can_parallel,
+                        top_k,
                         &mut sink,
                     )?
                 } else {

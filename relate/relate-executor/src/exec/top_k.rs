@@ -249,3 +249,89 @@ fn entry_bytes(row: &Row, key_columns: usize) -> u64 {
         + crate::workspace::value_buffer_bytes(key_columns)
         + std::mem::size_of::<TopKEntry<'_, '_>>() as u64
 }
+
+/// Entry in a [`ScoredTopK`] heap: `Ord` ranks better scores smaller so the
+/// `BinaryHeap` root is the worst retained entry (the same min-rank convention
+/// as [`TopKEntry`]).
+struct ScoredEntry<T> {
+    score: u64,
+    seq: u64,
+    order: super::agg_fold::TopKOrder,
+    payload: T,
+}
+
+impl<T> PartialEq for ScoredEntry<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == CmpOrdering::Equal
+    }
+}
+
+impl<T> Eq for ScoredEntry<T> {}
+
+impl<T> PartialOrd for ScoredEntry<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for ScoredEntry<T> {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        self.order
+            .cmp_score(self.score, other.score)
+            .then_with(|| self.seq.cmp(&other.seq))
+    }
+}
+
+/// Bounded `O(N log k)` top-k heap over `(u64, T)` pairs — the lightweight
+/// sibling of [`TopKWindow`] for per-worker degree scans that select winning
+/// `NodeId`s before materializing `Row`s.
+pub(crate) struct ScoredTopK<T> {
+    keep: std::num::NonZeroUsize,
+    order: super::agg_fold::TopKOrder,
+    next_seq: u64,
+    heap: BinaryHeap<ScoredEntry<T>>,
+}
+
+impl<T> ScoredTopK<T> {
+    pub(crate) fn new(keep: std::num::NonZeroUsize, order: super::agg_fold::TopKOrder) -> Self {
+        Self {
+            keep,
+            order,
+            next_seq: 0,
+            heap: BinaryHeap::with_capacity(keep.get().saturating_add(1)),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn offer(&mut self, score: u64, payload: T) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let cand = ScoredEntry {
+            score,
+            seq,
+            order: self.order,
+            payload,
+        };
+        if self.heap.len() < self.keep.get() {
+            self.heap.push(cand);
+        } else if let Some(mut worst) = self.heap.peek_mut() {
+            if cand < *worst {
+                *worst = cand;
+            }
+        }
+    }
+
+    pub(crate) fn merge_from(&mut self, other: Self) {
+        for entry in other.heap {
+            self.offer(entry.score, entry.payload);
+        }
+    }
+
+    pub(crate) fn into_sorted_entries(self) -> Vec<(u64, T)> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|e| (e.score, e.payload))
+            .collect()
+    }
+}

@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-use common::plan::{find_node, metrics, plan};
-use common::rows::run;
+use common::plan::{find_node, plan, rung};
+use common::rows::{run, run_with_params};
 use relate::{Connection, Value};
 
 fn build_social_graph() -> Connection {
@@ -78,26 +78,17 @@ fn build_social_graph() -> Connection {
     c
 }
 
-fn exec_rows(c: &mut Connection, query: &str, params: &BTreeMap<String, Value>) -> Vec<Vec<Value>> {
-    c.query_with_params(query, params.clone())
-        .unwrap_or_else(|e| panic!("query `{query}` failed: {e}"))
-        .rows
-}
-
 fn assert_off_walker(c: &mut Connection, query: &str, params: &BTreeMap<String, Value>) {
     let profiled = format!("PROFILE {query}");
-    let res = c
-        .query_with_params(&profiled, params.clone())
-        .unwrap_or_else(|e| panic!("PROFILE `{query}` failed: {e}"));
+    let res = run_with_params(c, &profiled, params.clone());
     let tree = plan(&res);
     let expand = find_node(tree, "Expand").unwrap_or_else(|| {
         panic!("expected Expand operator in PROFILE for `{query}`, got: {tree:#?}")
     });
-    let m = metrics(expand).expect("Expand must carry PROFILE metrics");
     assert!(
-        m.kernel.is_none(),
+        rung(expand).is_none(),
         "query `{query}` fell back to kernel `{:?}` instead of morsel fold; plan: {tree:#?}",
-        m.kernel
+        rung(expand)
     );
 }
 
@@ -120,14 +111,18 @@ fn shape_a_one_hop_top_k_degree_scan_and_perturbations() {
                         RETURN person.personID AS personID, person.name AS name, count(*) AS numFollowers \
                         ORDER BY numFollowers DESC LIMIT 3";
 
-    let expected = exec_rows(&mut c, base, &empty);
+    let expected = run_with_params(&mut c, base, empty.clone()).rows;
     assert_eq!(expected.len(), 3);
     assert_eq!(expected[0][2], Value::Int(5)); // p2 has 5 followers
     assert_eq!(expected[1][2], Value::Int(4)); // p3 has 4 followers
     assert_eq!(expected[2][2], Value::Int(3)); // p4 has 3 followers
 
     for q in [base, reversed, inline_where, clause_where] {
-        assert_eq!(exec_rows(&mut c, q, &empty), expected, "mismatch on `{q}`");
+        assert_eq!(
+            run_with_params(&mut c, q, empty.clone()).rows,
+            expected,
+            "mismatch on `{q}`"
+        );
         assert_off_walker(&mut c, q, &empty);
     }
 
@@ -139,7 +134,7 @@ fn shape_a_one_hop_top_k_degree_scan_and_perturbations() {
          WITH u1, u2 MATCH (p:Person) WHERE p.personID IN [1, 2, 3, 4] \
          CREATE (p)-[:FOLLOWS]->(u1), (p)-[:FOLLOWS]->(u2)",
     );
-    let with_nulls = exec_rows(&mut c, base, &empty);
+    let with_nulls = run_with_params(&mut c, base, empty).rows;
     assert_eq!(with_nulls[0][0], Value::Null);
     assert_eq!(with_nulls[0][1], Value::String("Anon".into()));
     assert_eq!(with_nulls[0][2], Value::Int(8));
@@ -170,11 +165,15 @@ fn shape_b_three_hop_grouped_avg_and_perturbations() {
                     RETURN c.city AS city, avg(p.age) AS averageAge \
                     ORDER BY averageAge LIMIT 5";
 
-    let expected = exec_rows(&mut c, base, &params);
+    let expected = run_with_params(&mut c, base, params.clone()).rows;
     assert_eq!(expected.len(), 3); // San Francisco, Los Angeles, Austin
 
     for q in [base, literal, inline, reversed] {
-        assert_eq!(exec_rows(&mut c, q, &params), expected, "mismatch on `{q}`");
+        assert_eq!(
+            run_with_params(&mut c, q, params.clone()).rows,
+            expected,
+            "mismatch on `{q}`"
+        );
         assert_off_walker(&mut c, q, &params);
     }
 }
@@ -202,7 +201,7 @@ fn shape_c_three_hop_range_filter_grouped_count_and_perturbations() {
                     RETURN country.country AS countries, count(*) AS personCounts \
                     ORDER BY personCounts DESC LIMIT 3";
 
-    let expected = exec_rows(&mut c, base, &params);
+    let expected = run_with_params(&mut c, base, params.clone()).rows;
     assert_eq!(expected.len(), 2);
     assert_eq!(expected[0][0], Value::String("United States".into()));
     assert_eq!(expected[0][1], Value::Int(4)); // p2(30), p3(35), p4(40), p7(32)
@@ -210,7 +209,11 @@ fn shape_c_three_hop_range_filter_grouped_count_and_perturbations() {
     assert_eq!(expected[1][1], Value::Int(2)); // p9(33), p10(38)
 
     for q in [base, literal, mirrored, reversed] {
-        assert_eq!(exec_rows(&mut c, q, &params), expected, "mismatch on `{q}`");
+        assert_eq!(
+            run_with_params(&mut c, q, params.clone()).rows,
+            expected,
+            "mismatch on `{q}`"
+        );
         assert_off_walker(&mut c, q, &params);
     }
 }
@@ -226,7 +229,7 @@ fn shape_d_two_hop_head_hop_degree_batched_filter_and_perturbations() {
     let oracle_q = "MATCH path = (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) \
                     WHERE b.age < $age_1 AND c.age > $age_2 \
                     RETURN count(path) AS numPaths";
-    let oracle = exec_rows(&mut c, oracle_q, &params);
+    let oracle = run_with_params(&mut c, oracle_q, params.clone()).rows;
 
     let base = "MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) \
                 WHERE b.age < $age_1 AND c.age > $age_2 \
@@ -245,7 +248,7 @@ fn shape_d_two_hop_head_hop_degree_batched_filter_and_perturbations() {
 
     for q in [base, literal, inline, mirrored, reversed] {
         assert_eq!(
-            exec_rows(&mut c, q, &params),
+            run_with_params(&mut c, q, params.clone()).rows,
             oracle,
             "mismatch against oracle on `{q}`"
         );

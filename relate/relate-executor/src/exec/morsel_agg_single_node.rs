@@ -64,7 +64,8 @@ pub(super) fn single_node_key_uniqueness(
             _ => None,
         })
     };
-    let mut single_unique: Option<(String, NamedToken)> = None;
+    let mut single_unique: Option<NamedToken> = None;
+    let mut exists_props: Vec<String> = Vec::new();
     for c in &constraints {
         if c.relationship
             || c.properties.is_empty()
@@ -77,29 +78,26 @@ pub(super) fn single_node_key_uniqueness(
         let Ok(ct) = c.kind.parse::<ConstraintType>() else {
             continue;
         };
-        if !c.properties.iter().all(|p| prop_token(p).is_some()) {
+        if ct.enforces_property_presence() && c.properties.len() == 1 {
+            exists_props.push(c.properties[0].clone());
+        }
+        if !ct.enforces_uniqueness() || !c.properties.iter().all(|p| prop_token(p).is_some()) {
             continue;
         }
-        if ct == ConstraintType::Key {
+        if ct.enforces_property_presence() {
             return KeyUniqueness::Always;
         }
-        if ct == ConstraintType::Unique && c.properties.len() == 1 && single_unique.is_none() {
-            if let Some(tok) = prop_token(&c.properties[0]) {
-                single_unique = Some((c.label.clone(), tok));
-            }
+        if c.properties.len() == 1 && single_unique.is_none() {
+            single_unique = prop_token(&c.properties[0]);
         }
     }
-    let Some((label, tok)) = single_unique else {
+    let Some(tok) = single_unique else {
         return KeyUniqueness::None;
     };
-    let has_exists = constraints.iter().any(|c| {
-        !c.relationship
-            && c.label == label
-            && c.properties.len() == 1
-            && tok.0.with_str(|t| t == c.properties[0])
-            && c.kind.parse::<ConstraintType>().ok() == Some(ConstraintType::Exists)
-    });
-    if has_exists {
+    if exists_props
+        .iter()
+        .any(|p| tok.0.with_str(|t| t == p.as_str()))
+    {
         KeyUniqueness::Always
     } else {
         KeyUniqueness::IfNonNull(tok)

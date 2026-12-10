@@ -180,6 +180,37 @@ struct FoldOrderKey<'a> {
     source: String,
 }
 
+/// Upper bound on `SKIP + LIMIT` for bounded top-k degree-scan shortcuts.
+const MAX_TOP_K_WINDOW: usize = 4096;
+
+/// Sort polarity for a single-column top-k window (`ASC` vs `DESC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopKOrder {
+    Asc,
+    Desc,
+}
+
+impl TopKOrder {
+    /// Order two `u64` scores so the better-ranking score compares `Less`
+    /// (matching [`crate::exec::top_k`]'s min-rank convention where the heap
+    /// root is the worst retained entry).
+    #[inline]
+    pub(crate) fn cmp_score(self, a: u64, b: u64) -> std::cmp::Ordering {
+        match self {
+            Self::Asc => a.cmp(&b),
+            Self::Desc => b.cmp(&a),
+        }
+    }
+}
+
+/// Single-column top-k window request (`ORDER BY <item> ASC|DESC [SKIP s] LIMIT l`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SingleOrderTopK {
+    pub(crate) item: usize,
+    pub(crate) order: TopKOrder,
+    pub(crate) window: std::num::NonZeroUsize,
+}
+
 impl FoldOutput<'_> {
     pub(crate) fn has_order(&self) -> bool {
         !self.order.is_empty()
@@ -190,12 +221,11 @@ impl FoldOutput<'_> {
     }
 
     /// Single-column top-k window (`ORDER BY <item> ASC|DESC [SKIP s] LIMIT l`)
-    /// with no trailing `WITH WHERE` filter. Returns `(item_index, descending,
-    /// window)` when `0 < window <= 4096`.
+    /// with no trailing `WITH WHERE` filter and window `<= MAX_TOP_K_WINDOW`.
     pub(crate) fn single_order_item_top_k(
         &self,
         graph: &ExecGraph<'_>,
-    ) -> Result<Option<(usize, bool, usize)>> {
+    ) -> Result<Option<SingleOrderTopK>> {
         if self.order.len() != 1
             || !matches!(
                 self.kind,
@@ -205,15 +235,11 @@ impl FoldOutput<'_> {
             return Ok(None);
         }
         let bounds = self.page_bounds(graph)?;
-        let Some(window) = bounds
-            .window()
-            .map(std::num::NonZeroUsize::get)
-            .filter(|&w| w <= 4096)
-        else {
+        let Some(window) = bounds.window().filter(|w| w.get() <= MAX_TOP_K_WINDOW) else {
             return Ok(None);
         };
         let order_key = &self.order[0];
-        let Some(item_idx) = self
+        let Some(item) = self
             .items
             .iter()
             .enumerate()
@@ -221,7 +247,16 @@ impl FoldOutput<'_> {
         else {
             return Ok(None);
         };
-        Ok(Some((item_idx, !order_key.key.ascending, window)))
+        let order = if order_key.key.ascending {
+            TopKOrder::Asc
+        } else {
+            TopKOrder::Desc
+        };
+        Ok(Some(SingleOrderTopK {
+            item,
+            order,
+            window,
+        }))
     }
 }
 
