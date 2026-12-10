@@ -1,5 +1,5 @@
-//! String function helpers (character ranges, trim family, arg extraction,
-//! normalization check).
+//! String function helpers: character ranges, trim family, arg extraction,
+//! normalization check, and zero-allocation ASCII case-folding comparisons.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -64,31 +64,11 @@ pub(crate) enum CaseFold {
 }
 
 impl CaseFold {
-    pub(crate) fn from_fn_name(name: &str) -> Option<Self> {
-        if name.eq_ignore_ascii_case("tolower") || name.eq_ignore_ascii_case("lower") {
-            Some(Self::Lower)
-        } else if name.eq_ignore_ascii_case("toupper") || name.eq_ignore_ascii_case("upper") {
-            Some(Self::Upper)
-        } else {
-            None
-        }
-    }
-
     /// If `expr` is a 1-arg non-distinct `toLower`/`lower`/`toUpper`/`upper`
-    /// call, return `(fold, inner_arg)`.
+    /// call (consulted via the one builtin registry), return `(fold, inner_arg)`.
     pub(crate) fn unwrap_expr(expr: &Expr) -> Option<(Self, &Expr)> {
-        let Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } = expr
-        else {
-            return None;
-        };
-        let [arg] = args.as_slice() else {
-            return None;
-        };
-        let fold = name.with_str(Self::from_fn_name)?;
+        let (name, arg) = super::unary_plain_call(expr)?;
+        let fold = name.with_str(super::function::case_fold_for)?;
         Some((fold, arg))
     }
 
@@ -122,6 +102,7 @@ impl CaseFold {
     /// Apply this case fold to `v`, reusing the `Arc<str>` without
     /// allocation when `v` is already ASCII in the target case.
     pub(crate) fn eval_value(self, graph: &ExecGraph<'_>, v: Value) -> Result<Value> {
+        Self::validate_arg(&v)?;
         match v {
             Value::String(s) => {
                 charge_unicode_expansion(graph, &s)?;
@@ -135,7 +116,43 @@ impl CaseFold {
                 Ok(Value::String(out.into()))
             }
             Value::Null => Ok(Value::Null),
-            _ => Err(Error::ty("expected string")),
+            _ => unreachable!("validate_arg admits only String and Null"),
+        }
+    }
+}
+
+/// Binary operators that can evaluate ASCII case-folded string comparisons
+/// without allocating a folded copy of either operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaseFoldCmpOp {
+    Eq,
+    Neq,
+    Contains,
+    StartsWith,
+    EndsWith,
+}
+
+impl CaseFoldCmpOp {
+    #[inline]
+    pub(crate) fn from_binary(op: BinaryOp) -> Option<Self> {
+        Some(match op {
+            BinaryOp::Eq => Self::Eq,
+            BinaryOp::Neq => Self::Neq,
+            BinaryOp::Contains => Self::Contains,
+            BinaryOp::StartsWith => Self::StartsWith,
+            BinaryOp::EndsWith => Self::EndsWith,
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    fn into_binary(self) -> BinaryOp {
+        match self {
+            Self::Eq => BinaryOp::Eq,
+            Self::Neq => BinaryOp::Neq,
+            Self::Contains => BinaryOp::Contains,
+            Self::StartsWith => BinaryOp::StartsWith,
+            Self::EndsWith => BinaryOp::EndsWith,
         }
     }
 }
@@ -148,54 +165,82 @@ pub(crate) enum FoldedSides {
     Both(CaseFold),
 }
 
-/// Binary operators that can evaluate ASCII case-folded string comparisons
-/// without allocating a folded copy of either operand.
-#[inline]
-pub(crate) fn is_case_fold_cmp_op(op: BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Eq
-            | BinaryOp::Neq
-            | BinaryOp::Contains
-            | BinaryOp::StartsWith
-            | BinaryOp::EndsWith
-    )
-}
-
-/// Compare two ASCII slices case-insensitively under `op` (must satisfy
-/// [`is_case_fold_cmp_op`]).
-#[inline]
-fn ascii_ci_cmp(op: BinaryOp, a: &[u8], b: &[u8]) -> bool {
-    match op {
-        BinaryOp::Eq => a.eq_ignore_ascii_case(b),
-        BinaryOp::Neq => !a.eq_ignore_ascii_case(b),
-        BinaryOp::StartsWith => a.len() >= b.len() && a[..b.len()].eq_ignore_ascii_case(b),
-        BinaryOp::EndsWith => a.len() >= b.len() && a[a.len() - b.len()..].eq_ignore_ascii_case(b),
-        BinaryOp::Contains => {
-            b.is_empty()
-                || (a.len() >= b.len() && a.windows(b.len()).any(|w| w.eq_ignore_ascii_case(b)))
+impl FoldedSides {
+    /// Construct from optional left/right case-fold wrappers; mismatched
+    /// folds (`toLower` vs `toUpper`) return `None`.
+    #[inline]
+    pub(crate) fn from_folds(left: Option<CaseFold>, right: Option<CaseFold>) -> Option<Self> {
+        match (left, right) {
+            (Some(lf), Some(rf)) if lf == rf => Some(Self::Both(lf)),
+            (Some(lf), None) => Some(Self::Left(lf)),
+            (None, Some(rf)) => Some(Self::Right(rf)),
+            _ => None,
         }
-        _ => unreachable!("is_case_fold_cmp_op guards callers"),
+    }
+
+    /// Recognize case-folded comparison operands from `(left, right)` expressions,
+    /// returning `(sides, unfolded_left, unfolded_right)` when eligible.
+    pub(crate) fn between_exprs<'e>(
+        left: &'e Expr,
+        right: &'e Expr,
+    ) -> Option<(Self, &'e Expr, &'e Expr)> {
+        let l_unwrapped = CaseFold::unwrap_expr(left);
+        let r_unwrapped = CaseFold::unwrap_expr(right);
+        let sides = Self::from_folds(l_unwrapped.map(|(f, _)| f), r_unwrapped.map(|(f, _)| f))?;
+        let l_expr = l_unwrapped.map_or(left, |(_, inner)| inner);
+        let r_expr = r_unwrapped.map_or(right, |(_, inner)| inner);
+        Some((sides, l_expr, r_expr))
+    }
+
+    #[inline]
+    pub(crate) fn left(self) -> Option<CaseFold> {
+        match self {
+            Self::Left(f) | Self::Both(f) => Some(f),
+            Self::Right(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn right(self) -> Option<CaseFold> {
+        match self {
+            Self::Right(f) | Self::Both(f) => Some(f),
+            Self::Left(_) => None,
+        }
     }
 }
 
-/// Evaluate a binary comparison (`op` satisfies [`is_case_fold_cmp_op`])
-/// where one or both operands are logically wrapped in [`CaseFold`],
-/// avoiding per-row string allocation when both operands are ASCII strings.
+/// Compare two ASCII byte slices under `op` using the caller-provided byte
+/// equality predicate (`same`). Owns every length guard and slice walk once.
+#[inline]
+fn cmp_bytes_with(op: CaseFoldCmpOp, a: &[u8], b: &[u8], same: impl Fn(&u8, &u8) -> bool) -> bool {
+    let slice_eq =
+        |x: &[u8], y: &[u8]| x.len() == y.len() && x.iter().zip(y).all(|(l, r)| same(l, r));
+    match op {
+        CaseFoldCmpOp::Eq => slice_eq(a, b),
+        CaseFoldCmpOp::Neq => !slice_eq(a, b),
+        CaseFoldCmpOp::StartsWith => a.len() >= b.len() && slice_eq(&a[..b.len()], b),
+        CaseFoldCmpOp::EndsWith => a.len() >= b.len() && slice_eq(&a[a.len() - b.len()..], b),
+        CaseFoldCmpOp::Contains => {
+            b.is_empty() || (a.len() >= b.len() && a.windows(b.len()).any(|w| slice_eq(w, b)))
+        }
+    }
+}
+
+/// Evaluate a binary comparison where one or both operands are logically
+/// wrapped in [`CaseFold`], avoiding per-row string allocation when both
+/// operands are ASCII strings.
 pub(crate) fn cmp_case_folded(
     graph: &ExecGraph<'_>,
-    op: BinaryOp,
+    op: CaseFoldCmpOp,
     sides: FoldedSides,
     lhs: Value,
     rhs: Value,
 ) -> Result<Value> {
-    match sides {
-        FoldedSides::Left(_) => CaseFold::validate_arg(&lhs)?,
-        FoldedSides::Right(_) => CaseFold::validate_arg(&rhs)?,
-        FoldedSides::Both(_) => {
-            CaseFold::validate_arg(&lhs)?;
-            CaseFold::validate_arg(&rhs)?;
-        }
+    if sides.left().is_some() {
+        CaseFold::validate_arg(&lhs)?;
+    }
+    if sides.right().is_some() {
+        CaseFold::validate_arg(&rhs)?;
     }
 
     if let (Value::String(a), Value::String(b)) = (&lhs, &rhs) {
@@ -203,58 +248,31 @@ pub(crate) fn cmp_case_folded(
             let ab = a.as_bytes();
             let bb = b.as_bytes();
             let matched = match sides {
-                FoldedSides::Both(_) => ascii_ci_cmp(op, ab, bb),
+                FoldedSides::Both(_) => cmp_bytes_with(op, ab, bb, u8::eq_ignore_ascii_case),
                 FoldedSides::Left(fold) => {
                     if bb.iter().any(|&byte| fold.forbids_ascii_byte(byte)) {
-                        matches!(op, BinaryOp::Neq)
+                        matches!(op, CaseFoldCmpOp::Neq)
                     } else {
-                        ascii_ci_cmp(op, ab, bb)
+                        cmp_bytes_with(op, ab, bb, u8::eq_ignore_ascii_case)
                     }
                 }
-                FoldedSides::Right(fold) => match op {
-                    BinaryOp::Eq | BinaryOp::Neq => {
-                        if ab.iter().any(|&byte| fold.forbids_ascii_byte(byte)) {
-                            matches!(op, BinaryOp::Neq)
-                        } else {
-                            ascii_ci_cmp(op, ab, bb)
-                        }
-                    }
-                    BinaryOp::StartsWith => {
-                        ab.len() >= bb.len()
-                            && ab[..bb.len()]
-                                .iter()
-                                .zip(bb)
-                                .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
-                    }
-                    BinaryOp::EndsWith => {
-                        ab.len() >= bb.len()
-                            && ab[ab.len() - bb.len()..]
-                                .iter()
-                                .zip(bb)
-                                .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
-                    }
-                    BinaryOp::Contains => {
-                        bb.is_empty()
-                            || (ab.len() >= bb.len()
-                                && ab.windows(bb.len()).any(|w| {
-                                    w.iter()
-                                        .zip(bb)
-                                        .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
-                                }))
-                    }
-                    _ => unreachable!("is_case_fold_cmp_op guards callers"),
-                },
+                FoldedSides::Right(fold) => {
+                    cmp_bytes_with(op, ab, bb, |&x, &y| x == fold.fold_ascii_byte(y))
+                }
             };
             return Ok(Value::Bool(matched));
         }
     }
 
-    let (l, r) = match sides {
-        FoldedSides::Left(fold) => (fold.eval_value(graph, lhs)?, rhs),
-        FoldedSides::Right(fold) => (lhs, fold.eval_value(graph, rhs)?),
-        FoldedSides::Both(fold) => (fold.eval_value(graph, lhs)?, fold.eval_value(graph, rhs)?),
+    let l = match sides.left() {
+        Some(fold) => fold.eval_value(graph, lhs)?,
+        None => lhs,
     };
-    super::binary_pure(graph.cancel_token(), op, l, r)
+    let r = match sides.right() {
+        Some(fold) => fold.eval_value(graph, rhs)?,
+        None => rhs,
+    };
+    super::binary_pure(graph.cancel_token(), op.into_binary(), l, r)
 }
 
 #[derive(Clone, Copy)]
@@ -492,11 +510,11 @@ mod tests {
         let g = crate::graph::Graph::default();
         let eg = ExecGraph::read(&g);
         let ops = [
-            BinaryOp::Eq,
-            BinaryOp::Neq,
-            BinaryOp::Contains,
-            BinaryOp::StartsWith,
-            BinaryOp::EndsWith,
+            CaseFoldCmpOp::Eq,
+            CaseFoldCmpOp::Neq,
+            CaseFoldCmpOp::Contains,
+            CaseFoldCmpOp::StartsWith,
+            CaseFoldCmpOp::EndsWith,
         ];
         let samples: Vec<Value> = vec![
             Value::Null,
@@ -539,7 +557,7 @@ mod tests {
                                     }
                                     FoldedSides::Left(_) => rhs.clone(),
                                 };
-                                super::super::binary_pure(None, op, l, r)
+                                super::super::binary_pure(None, op.into_binary(), l, r)
                             })();
                             let actual = cmp_case_folded(&eg, op, sides, lhs.clone(), rhs.clone());
                             assert_eq!(

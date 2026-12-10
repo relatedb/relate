@@ -19,7 +19,7 @@ use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
-use crate::eval::string::{cmp_case_folded, is_case_fold_cmp_op, CaseFold, FoldedSides};
+use crate::eval::string::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
 use crate::eval::{predicate_value_holds, unary};
@@ -50,7 +50,10 @@ enum Op {
     /// Pop `v` and push `fold.eval_value(ctx.graph, v)?`.
     CaseFold(CaseFold),
     /// Pop `(lhs, rhs)` and push `cmp_case_folded(ctx.graph, op, sides, lhs, rhs)?`.
-    CaseFoldCmp { op: BinaryOp, sides: FoldedSides },
+    CaseFoldCmp {
+        op: CaseFoldCmpOp,
+        sides: FoldedSides,
+    },
     /// `AND`/`OR` short-circuit: when the left operand on top of the stack
     /// decides the result (false for `AND`, true for `OR` — never null),
     /// replace it with that boolean and jump to the instruction at the
@@ -81,9 +84,20 @@ pub(crate) struct PreparedBytecode<'a> {
 }
 
 enum Operand<'e> {
-    Prop(NamedToken),
-    CaseFoldProp(NamedToken, CaseFold),
+    Prop {
+        key: NamedToken,
+        fold: Option<CaseFold>,
+    },
     Bound(&'e Expr),
+}
+
+impl Operand<'_> {
+    fn fold(&self) -> Option<CaseFold> {
+        match self {
+            Self::Prop { fold, .. } => *fold,
+            Self::Bound(_) => None,
+        }
+    }
 }
 
 /// One comparison operand: the node's own property (optionally wrapped in
@@ -91,25 +105,21 @@ enum Operand<'e> {
 /// — invariant, and not a VALUE binding of the node's own variable).
 fn operand<'e>(var: &SmallName, expr: &'e Expr, scope: ValueScope<'_>) -> Option<Operand<'e>> {
     if let Some((v, key)) = var_prop_named(expr) {
-        if v == var {
-            Some(Operand::Prop(key))
-        } else {
-            None
-        }
-    } else if let Some((fold, inner)) = CaseFold::unwrap_expr(expr) {
+        return (v == var).then_some(Operand::Prop { key, fold: None });
+    }
+    if let Some((fold, inner)) = CaseFold::unwrap_expr(expr) {
         if let Some((v, key)) = var_prop_named(inner) {
             if v == var {
-                return Some(Operand::CaseFoldProp(key, fold));
+                return Some(Operand::Prop {
+                    key,
+                    fold: Some(fold),
+                });
             }
         }
-        scope
-            .admits_bound(expr, var)
-            .then_some(Operand::Bound(expr))
-    } else if scope.admits_bound(expr, var) {
-        Some(Operand::Bound(expr))
-    } else {
-        None
     }
+    scope
+        .admits_bound(expr, var)
+        .then_some(Operand::Bound(expr))
 }
 
 /// The once-evaluated stage parts [`PreparedBytecode`] is assembled
@@ -312,20 +322,65 @@ impl NodeBytecode {
         self.push_op(Op::Binary(op))
     }
 
-    fn emit_operand(&mut self, opd: Operand<'_>) -> Option<()> {
+    fn emit_raw_operand(&mut self, opd: Operand<'_>) -> Option<()> {
         match opd {
-            Operand::Prop(key) => {
+            Operand::Prop { key, .. } => {
                 let k = self.intern_key(key)?;
                 self.push_op(Op::LoadProp(k))
-            }
-            Operand::CaseFoldProp(key, fold) => {
-                let k = self.intern_key(key)?;
-                self.push_op(Op::LoadProp(k))?;
-                self.push_op(Op::CaseFold(fold))
             }
             Operand::Bound(expr) => {
                 let c = self.push_const(expr.clone())?;
                 self.push_op(Op::LoadConst(c))
+            }
+        }
+    }
+
+    fn emit_operand(&mut self, opd: Operand<'_>) -> Option<()> {
+        let fold = opd.fold();
+        self.emit_raw_operand(opd)?;
+        if let Some(fold) = fold {
+            self.push_op(Op::CaseFold(fold))?;
+        }
+        Some(())
+    }
+
+    fn emit_folded_cmp(
+        &mut self,
+        op: CaseFoldCmpOp,
+        sides: FoldedSides,
+        lhs: Operand<'_>,
+        rhs: Operand<'_>,
+    ) -> Option<()> {
+        let need_left_check = sides.left().is_some() && matches!(rhs, Operand::Bound(_));
+        self.emit_raw_operand(lhs)?;
+        if need_left_check {
+            self.push_op(Op::CheckString)?;
+        }
+        self.emit_raw_operand(rhs)?;
+        self.push_op(Op::CaseFoldCmp { op, sides })
+    }
+
+    fn emit_cmp(&mut self, op: BinaryOp, lhs: Operand<'_>, rhs: Operand<'_>) -> Option<()> {
+        if matches!((&lhs, &rhs), (Operand::Bound(_), Operand::Bound(_))) {
+            return None;
+        }
+        if let Some(cmp_op) = CaseFoldCmpOp::from_binary(op) {
+            if let Some(sides) = FoldedSides::from_folds(lhs.fold(), rhs.fold()) {
+                return self.emit_folded_cmp(cmp_op, sides, lhs, rhs);
+            }
+        }
+        match (lhs, rhs) {
+            (Operand::Prop { key: k, fold: None }, Operand::Bound(b)) => {
+                self.emit_prop_cmp(k, op, b)
+            }
+            (Operand::Bound(b), Operand::Prop { key: k, fold: None }) => {
+                let oriented_op = flip_cmp(op)?;
+                self.emit_prop_cmp(k, oriented_op, b)
+            }
+            (lhs, rhs) => {
+                self.emit_operand(lhs)?;
+                self.emit_operand(rhs)?;
+                self.push_op(Op::Binary(op))
             }
         }
     }
@@ -359,111 +414,21 @@ impl NodeBytecode {
             Expr::Unary {
                 op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull),
                 expr: inner,
-            } => {
-                if let Some((v, key)) = var_prop_named(inner) {
-                    if v != var {
-                        return None;
-                    }
+            } => match operand(var, inner, scope)? {
+                Operand::Prop { key, fold } => {
                     let k = self.intern_key(key)?;
                     self.push_op(Op::LoadProp(k))?;
-                    self.push_op(Op::Unary(*op))
-                } else if let Some((_, arg)) = CaseFold::unwrap_expr(inner) {
-                    let (v, key) = var_prop_named(arg)?;
-                    if v != var {
-                        return None;
+                    if fold.is_some() {
+                        self.push_op(Op::CheckString)?;
                     }
-                    let k = self.intern_key(key)?;
-                    self.push_op(Op::LoadProp(k))?;
-                    self.push_op(Op::CheckString)?;
                     self.push_op(Op::Unary(*op))
-                } else {
-                    None
                 }
-            }
+                Operand::Bound(_) => None,
+            },
             Expr::Binary { op, left, right } if is_pred_op(*op) => {
                 let lhs = operand(var, left, scope)?;
                 let rhs = operand(var, right, scope)?;
-                match (lhs, rhs) {
-                    (Operand::Bound(_), Operand::Bound(_)) => None,
-                    (Operand::Prop(lk), Operand::Prop(rk)) => {
-                        let lk_idx = self.intern_key(lk)?;
-                        let rk_idx = self.intern_key(rk)?;
-                        self.push_op(Op::LoadProp(lk_idx))?;
-                        self.push_op(Op::LoadProp(rk_idx))?;
-                        self.push_op(Op::Binary(*op))
-                    }
-                    (Operand::Prop(k), Operand::Bound(b)) => self.emit_prop_cmp(k, *op, b),
-                    (Operand::Bound(b), Operand::Prop(k)) => {
-                        let oriented_op = flip_cmp(*op)?;
-                        self.emit_prop_cmp(k, oriented_op, b)
-                    }
-                    (Operand::CaseFoldProp(lk, lf), Operand::CaseFoldProp(rk, rf))
-                        if is_case_fold_cmp_op(*op) && lf == rf =>
-                    {
-                        let lk_idx = self.intern_key(lk)?;
-                        let rk_idx = self.intern_key(rk)?;
-                        self.push_op(Op::LoadProp(lk_idx))?;
-                        self.push_op(Op::LoadProp(rk_idx))?;
-                        self.push_op(Op::CaseFoldCmp {
-                            op: *op,
-                            sides: FoldedSides::Both(lf),
-                        })
-                    }
-                    (Operand::CaseFoldProp(lk, lf), Operand::Prop(rk))
-                        if is_case_fold_cmp_op(*op) =>
-                    {
-                        let lk_idx = self.intern_key(lk)?;
-                        let rk_idx = self.intern_key(rk)?;
-                        self.push_op(Op::LoadProp(lk_idx))?;
-                        self.push_op(Op::LoadProp(rk_idx))?;
-                        self.push_op(Op::CaseFoldCmp {
-                            op: *op,
-                            sides: FoldedSides::Left(lf),
-                        })
-                    }
-                    (Operand::Prop(lk), Operand::CaseFoldProp(rk, rf))
-                        if is_case_fold_cmp_op(*op) =>
-                    {
-                        let lk_idx = self.intern_key(lk)?;
-                        let rk_idx = self.intern_key(rk)?;
-                        self.push_op(Op::LoadProp(lk_idx))?;
-                        self.push_op(Op::LoadProp(rk_idx))?;
-                        self.push_op(Op::CaseFoldCmp {
-                            op: *op,
-                            sides: FoldedSides::Right(rf),
-                        })
-                    }
-                    (Operand::CaseFoldProp(k, fold), Operand::Bound(b))
-                        if is_case_fold_cmp_op(*op) =>
-                    {
-                        let k_idx = self.intern_key(k)?;
-                        let c_idx = self.push_const(b.clone())?;
-                        self.push_op(Op::LoadProp(k_idx))?;
-                        self.push_op(Op::CheckString)?;
-                        self.push_op(Op::LoadConst(c_idx))?;
-                        self.push_op(Op::CaseFoldCmp {
-                            op: *op,
-                            sides: FoldedSides::Left(fold),
-                        })
-                    }
-                    (Operand::Bound(b), Operand::CaseFoldProp(k, fold))
-                        if is_case_fold_cmp_op(*op) =>
-                    {
-                        let c_idx = self.push_const(b.clone())?;
-                        let k_idx = self.intern_key(k)?;
-                        self.push_op(Op::LoadConst(c_idx))?;
-                        self.push_op(Op::LoadProp(k_idx))?;
-                        self.push_op(Op::CaseFoldCmp {
-                            op: *op,
-                            sides: FoldedSides::Right(fold),
-                        })
-                    }
-                    (lhs, rhs) => {
-                        self.emit_operand(lhs)?;
-                        self.emit_operand(rhs)?;
-                        self.push_op(Op::Binary(*op))
-                    }
-                }
+                self.emit_cmp(*op, lhs, rhs)
             }
             _ => None,
         }

@@ -296,6 +296,25 @@ pub(crate) fn named_call<'a>(expr: &'a Expr, name: &str, arity: usize) -> Option
     }
 }
 
+/// Sibling of [`named_call`] for family recognizers that consult the builtin
+/// registry by name: matches a non-distinct single-argument `Expr::Function`
+/// and returns its function name beside its one argument expression.
+pub(crate) fn unary_plain_call(expr: &Expr) -> Option<(&relate_names::FunctionName, &Expr)> {
+    match expr {
+        Expr::Function {
+            name,
+            distinct: false,
+            args,
+        } => {
+            let [arg] = args.as_slice() else {
+                return None;
+            };
+            Some((name, arg))
+        }
+        _ => None,
+    }
+}
+
 /// The row-independent leaves — the literals, folded run-time values and `$param` — evaluated
 /// without a row: the one mapping scalar [`eval`] and the aggregate
 /// evaluator share, so a new row-independent variant lands here once.

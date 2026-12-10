@@ -14,6 +14,17 @@ use super::implementation::{Applied, Builtin, BuiltinImplementation, Form};
 use super::{
     bar, convert, entity, list, load_csv, math, property, scalar, spatial, string, temporal, vector,
 };
+use crate::eval::string::CaseFold;
+
+/// Whether `name` is registered as one of the case-folding builtins
+/// (`lower`/`toLower` or `upper`/`toUpper`), read directly from the one
+/// builtin registry table.
+pub(crate) fn case_fold_for(name: &str) -> Option<CaseFold> {
+    match lookup_builtin(&name.to_ascii_lowercase())?.implementation {
+        BuiltinImplementation::Applied(Applied::CaseFold(fold)) => Some(fold),
+        _ => None,
+    }
+}
 
 /// Whether a builtin samples the clock or entropy on each call, so two
 /// evaluations in one statement can return different values. This is the
@@ -343,7 +354,16 @@ pub(super) fn arity_rejection(name: &str, requirement: &str, got: usize) -> Stri
 /// The row constructor: every registration states its argument contract
 /// (LABS-667) — no defaulting, so a builtin cannot reach the table without
 /// the arity decision being made where its implementation is registered.
-pub(super) const fn row(
+pub(super) const fn case_fold_row(name: &'static str, fold: CaseFold) -> BuiltinRow {
+    BuiltinRow {
+        name,
+        implementation: BuiltinImplementation::Applied(Applied::CaseFold(fold)),
+        nondeterministic: false,
+        arity: ARITY_AT_LEAST_ONE,
+    }
+}
+
+const fn row(
     name: &'static str,
     implementation: Builtin,
     nondeterministic: bool,
@@ -590,7 +610,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     truncate_row("localtime.truncate", ClockKind::LocalTime),
     row("log", math::bi_ln, false, ARITY_AT_LEAST_ONE),
     row("log10", math::bi_log10, false, ARITY_AT_LEAST_ONE),
-    row("lower", string::bi_lower, false, ARITY_AT_LEAST_ONE),
+    case_fold_row("lower", CaseFold::Lower),
     row("ltrim", string::bi_ltrim, false, ARITY_AT_LEAST_ONE),
     row("nodes", entity::bi_nodes, false, ARITY_AT_LEAST_ONE),
     row("normalize", string::bi_normalize, false, ARITY_AT_LEAST_ONE),
@@ -725,7 +745,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         false,
         ARITY_AT_LEAST_ONE,
     ),
-    row("tolower", string::bi_lower, false, ARITY_AT_LEAST_ONE),
+    case_fold_row("tolower", CaseFold::Lower),
     row("tostring", convert::bi_tostring, false, ARITY_EXACTLY_ONE),
     row(
         "tostringlist",
@@ -739,7 +759,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         false,
         ARITY_EXACTLY_ONE,
     ),
-    row("toupper", string::bi_upper, false, ARITY_AT_LEAST_ONE),
+    case_fold_row("toupper", CaseFold::Upper),
     row("trim", string::bi_trim, false, ARITY_AT_LEAST_ONE),
     row(
         "trim_leading",
@@ -755,7 +775,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         ARITY_AT_LEAST_ONE,
     ),
     row("type", entity::bi_type, false, ARITY_AT_LEAST_ONE),
-    row("upper", string::bi_upper, false, ARITY_AT_LEAST_ONE),
+    case_fold_row("upper", CaseFold::Upper),
     row("uuid", entity::bi_uuid, false, ARITY_AT_MOST_TWO),
     row(
         "uuid.leastsignificantbits",

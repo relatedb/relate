@@ -19,7 +19,7 @@ use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
 use super::entity_access::reject_deleted_access;
 use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
-use super::string::{char_range, cmp_case_folded, is_case_fold_cmp_op, CaseFold, FoldedSides};
+use super::string::{char_range, cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use super::{bool_operand, eval, predicate_value_holds, short_circuit};
 
 /// `key` is the property name beside its plan-resolved token;
@@ -62,9 +62,10 @@ pub(crate) fn prop(graph: &ExecGraph<'_>, v: &Value, key: &NamedToken) -> Result
     })
 }
 
-/// Evaluate a binary operator over its operand expressions: the
-/// absorbing-constant fold, then the left operand, the `AND`/`OR`
-/// short-circuit, and only then the right operand.
+/// Evaluate a binary operator over its operand expressions: zero-allocation
+/// ASCII case-fold comparison pre-emption (preserving left-to-right type-error
+/// precedence), then the absorbing-constant fold, the left operand, the
+/// `AND`/`OR` short-circuit, and finally the right operand.
 pub(crate) fn eval_binary(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -73,25 +74,14 @@ pub(crate) fn eval_binary(
     left: &Expr,
     right: &Expr,
 ) -> Result<Value> {
-    if is_case_fold_cmp_op(op) {
-        let folded = match (CaseFold::unwrap_expr(left), CaseFold::unwrap_expr(right)) {
-            (Some((lf, l_inner)), Some((rf, r_inner))) if lf == rf => {
-                Some((FoldedSides::Both(lf), l_inner, r_inner))
-            }
-            (Some((lf, l_inner)), None) => Some((FoldedSides::Left(lf), l_inner, right)),
-            (None, Some((rf, r_inner))) => Some((FoldedSides::Right(rf), left, r_inner)),
-            _ => None,
-        };
-        if let Some((sides, l_expr, r_expr)) = folded {
+    if let Some(cmp_op) = CaseFoldCmpOp::from_binary(op) {
+        if let Some((sides, l_expr, r_expr)) = FoldedSides::between_exprs(left, right) {
             let l = eval(graph, row, l_expr, params)?;
-            // Preserve left-to-right error precedence: if the left operand is
-            // case-folded and invalid (e.g. `toLower(123) = (1 / 0)`), fail
-            // before evaluating the right operand.
-            if matches!(sides, FoldedSides::Left(_) | FoldedSides::Both(_)) {
+            if sides.left().is_some() {
                 CaseFold::validate_arg(&l)?;
             }
             let r = eval(graph, row, r_expr, params)?;
-            return cmp_case_folded(graph, op, sides, l, r);
+            return cmp_case_folded(graph, cmp_op, sides, l, r);
         }
     }
     with_absorbing_fold(

@@ -13,8 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::overlay::ExecGraph;
 
 use super::super::string::{
-    char_range, charge_unicode_expansion, string_arg, trim_function, trim_spec_function, CaseFold,
-    TrimMode,
+    char_range, charge_unicode_expansion, string_arg, trim_function, trim_spec_function, TrimMode,
 };
 use super::render_scalar;
 use crate::eval::regex_cache::{with_program, Mode, UseError};
@@ -89,14 +88,6 @@ pub(super) fn bi_octet_length(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>
         Some(Value::Null) | None => Value::Null,
         _ => return Err(Error::ty("octet_length() needs a string")),
     })
-}
-
-pub(super) fn bi_lower(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    CaseFold::Lower.eval_value(graph, vals.into_iter().next().unwrap_or(Value::Null))
-}
-
-pub(super) fn bi_upper(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    CaseFold::Upper.eval_value(graph, vals.into_iter().next().unwrap_or(Value::Null))
 }
 
 pub(super) fn bi_trim(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {

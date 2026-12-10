@@ -31,8 +31,8 @@ mod temporal;
 mod vector;
 
 use implementation::{BuiltinImplementation, Form};
-pub(crate) use registry::is_row_unstable_node;
 use registry::{arity_rejection, lookup_builtin, BuiltinRow};
+pub(crate) use registry::{case_fold_for, is_row_unstable_node};
 
 /// The one resolution of a call against the builtin table, shared by both
 /// call spellings — the scalar [`function`] dispatcher and the UNWIND
