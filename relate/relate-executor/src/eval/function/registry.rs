@@ -861,21 +861,28 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
             nondeterministic: false,
             arity: ARITY_AT_MOST_ONE,
         }));
-        rows.sort_by_key(|row| row.name);
+        rows.sort_by(|a, b| builtin_name_key(a.name).cmp(builtin_name_key(b.name)));
+        debug_assert!(
+            rows.iter()
+                .all(|row| row.name.bytes().all(|b| !b.is_ascii_uppercase())),
+            "every builtin registry row name must be lowercase"
+        );
         rows
     })
 }
 
-/// Case-insensitive lookup over the sorted lowercase [`builtins`] table without
+/// Canonical ASCII-lowercased byte key shared by [`builtins`] ordering and
+/// [`lookup_builtin`] probing so table order and lookup order cannot disagree.
+fn builtin_name_key(name: &str) -> impl Iterator<Item = u8> + '_ {
+    name.bytes().map(|b| b.to_ascii_lowercase())
+}
+
+/// Case-insensitive lookup over the sorted [`builtins`] table without
 /// allocating a lowercased `String`.
 pub(super) fn lookup_builtin(name: &str) -> Option<&'static BuiltinRow> {
     let table = builtins();
     table
-        .binary_search_by(|row| {
-            row.name
-                .bytes()
-                .cmp(name.bytes().map(|b| b.to_ascii_lowercase()))
-        })
+        .binary_search_by(|row| builtin_name_key(row.name).cmp(builtin_name_key(name)))
         .ok()
         .map(|i| &table[i])
 }

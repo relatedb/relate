@@ -569,7 +569,7 @@ pub fn eval(
             };
             // ADR-0463: the normalization walk allocates a full copy that can
             // expand several-fold; charge the conservative bound first.
-            crate::eval::string::charge_unicode_expansion(graph, &s)?;
+            charge_unicode_expansion(graph, &s)?;
             let result = is_normalized(&s, form.as_deref().unwrap_or("NFC"));
             Ok(Value::Bool(result ^ *negated))
         }
@@ -612,4 +612,22 @@ pub fn eval(
             crate::exec::eval_collect_query(graph, row, params, query, origin.path_shadow())
         }
     }
+}
+
+/// The conservative byte-expansion factor for Unicode normalization
+/// (`NFC`/`NFD`/`NFKC`/`NFKD`) and case mapping (`toLower`/`toUpper`):
+/// compatibility decomposition and SpecialCasing can expand each input byte
+/// into several output bytes (combining marks, ligature and case expansions),
+/// and Unicode's data puts the worst observed expansion at about 12 output
+/// bytes per input byte. Charging `len × 12` before the allocation is the
+/// sound upper bound the ADR-0463 seam needs; the actual allocation is then
+/// checked against the cap rather than the allocator.
+pub(crate) const UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE: u64 = 12;
+
+/// Charge the conservative upper bound of a Unicode normalize/case-map
+/// allocation before it is built.
+pub(crate) fn charge_unicode_expansion(graph: &ExecGraph<'_>, input: &str) -> Result<()> {
+    graph.charge_expression(
+        (input.len() as u64).saturating_mul(UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE),
+    )
 }

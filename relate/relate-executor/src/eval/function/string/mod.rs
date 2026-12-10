@@ -12,9 +12,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::overlay::ExecGraph;
 
-use super::super::string::{
-    char_range, charge_unicode_expansion, string_arg, trim_function, trim_spec_function, TrimMode,
-};
+use super::super::charge_unicode_expansion;
+use super::super::string::{char_range, string_arg, trim_function, trim_spec_function, TrimMode};
 use super::render_scalar;
 use crate::eval::regex_cache::{with_program, Mode, UseError};
 

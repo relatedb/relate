@@ -9,7 +9,7 @@ use relate_ir::BinaryOp;
 
 use crate::overlay::ExecGraph;
 
-use super::string::charge_unicode_expansion;
+use super::charge_unicode_expansion;
 
 /// Case-folding transform (`toLower`/`lower` vs `toUpper`/`upper`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,16 +19,6 @@ pub(crate) enum CaseFold {
 }
 
 impl CaseFold {
-    /// Whether `b` is an ASCII byte that can never appear in the output of
-    /// this case fold (uppercase ASCII for `Lower`, lowercase ASCII for `Upper`).
-    #[inline]
-    fn forbids_ascii_byte(self, b: u8) -> bool {
-        match self {
-            Self::Lower => b.is_ascii_uppercase(),
-            Self::Upper => b.is_ascii_lowercase(),
-        }
-    }
-
     #[inline]
     fn fold_ascii_byte(self, b: u8) -> u8 {
         match self {
@@ -56,7 +46,7 @@ impl CaseFold {
             return Ok(Value::Null);
         };
         charge_unicode_expansion(graph, s)?;
-        if s.is_ascii() && !s.bytes().any(|b| self.forbids_ascii_byte(b)) {
+        if s.is_ascii() && !s.bytes().any(|b| self.fold_ascii_byte(b) != b) {
             return Ok(Value::String(Arc::clone(s)));
         }
         let out = match self {
@@ -78,28 +68,30 @@ pub(crate) enum CaseFoldCmpOp {
     EndsWith,
 }
 
+/// Single bijective table pairing [`BinaryOp`] and [`CaseFoldCmpOp`] so
+/// conversion in both directions cannot drift.
+const FOLDED_CMP_OPS: [(BinaryOp, CaseFoldCmpOp); 5] = [
+    (BinaryOp::Eq, CaseFoldCmpOp::Eq),
+    (BinaryOp::Neq, CaseFoldCmpOp::Neq),
+    (BinaryOp::Contains, CaseFoldCmpOp::Contains),
+    (BinaryOp::StartsWith, CaseFoldCmpOp::StartsWith),
+    (BinaryOp::EndsWith, CaseFoldCmpOp::EndsWith),
+];
+
 impl CaseFoldCmpOp {
     #[inline]
     pub(crate) fn from_binary(op: BinaryOp) -> Option<Self> {
-        Some(match op {
-            BinaryOp::Eq => Self::Eq,
-            BinaryOp::Neq => Self::Neq,
-            BinaryOp::Contains => Self::Contains,
-            BinaryOp::StartsWith => Self::StartsWith,
-            BinaryOp::EndsWith => Self::EndsWith,
-            _ => return None,
-        })
+        FOLDED_CMP_OPS
+            .iter()
+            .find_map(|&(bin, folded)| (bin == op).then_some(folded))
     }
 
     #[inline]
     fn into_binary(self) -> BinaryOp {
-        match self {
-            Self::Eq => BinaryOp::Eq,
-            Self::Neq => BinaryOp::Neq,
-            Self::Contains => BinaryOp::Contains,
-            Self::StartsWith => BinaryOp::StartsWith,
-            Self::EndsWith => BinaryOp::EndsWith,
-        }
+        FOLDED_CMP_OPS
+            .iter()
+            .find_map(|&(bin, folded)| (folded == self).then_some(bin))
+            .expect("every CaseFoldCmpOp variant is present in FOLDED_CMP_OPS")
     }
 }
 
@@ -153,7 +145,7 @@ fn cmp_bytes_with(
             if a.len().saturating_mul(b.len()) > CONTAINS_ZERO_ALLOC_WORK_LIMIT {
                 return None;
             }
-            b.is_empty() || (a.len() >= b.len() && a.windows(b.len()).any(|w| slice_eq(w, b)))
+            b.is_empty() || a.windows(b.len()).any(|w| slice_eq(w, b))
         }
     })
 }
@@ -178,15 +170,17 @@ pub(crate) fn cmp_case_folded(
         CaseFold::admit_arg(&rhs)?;
     }
 
-    if let (Value::String(a), Value::String(b)) = (&lhs, &rhs) {
-        if a.is_ascii() && b.is_ascii() {
-            if let Some(matched) = cmp_bytes_with(op, a.as_bytes(), b.as_bytes(), |&x, &y| {
+    let ascii_cmp = match (&lhs, &rhs) {
+        (Value::String(a), Value::String(b)) if a.is_ascii() && b.is_ascii() => {
+            cmp_bytes_with(op, a.as_bytes(), b.as_bytes(), |&x, &y| {
                 l_fold.map_or(x, |f| f.fold_ascii_byte(x))
                     == r_fold.map_or(y, |f| f.fold_ascii_byte(y))
-            }) {
-                return Ok(Value::Bool(matched));
-            }
+            })
         }
+        _ => None,
+    };
+    if let Some(matched) = ascii_cmp {
+        return Ok(Value::Bool(matched));
     }
 
     let l = match l_fold {
