@@ -5,33 +5,14 @@
 //! membership, so a null element acts as an unknown value exactly like
 //! `any()` / `all()` / `none()`.
 //!
-//! Both families are preview-gated at name admission (ADR-0497).
-//! `coll-zip` is a listed row — reopened per ADR-0756 (one row edit, no
-//! gate rewrite), so its opt-in name resolves through every preview
-//! source — while `coll-has` stays hidden: no preview source can name
-//! it. The fixtures opt in through the typed open option, once per
-//! connection — safe to share this binary's process (the closed side,
-//! the ordinary unknown-function rejection, stays its own binary,
-//! `function_preview_closed.rs`); the name-resolved half of the
-//! reopening is pinned below.
+//! Both families are default surface (they ship in the reference release
+//! 2026.11): no preview opt-in is needed, and `SHOW FUNCTIONS` lists them.
 
 use crate::common;
 
 use common::rows::{column_strings, err_text, scalar_one};
 use common::values::{list, string};
-use relate::{PreviewFeature, Value};
-
-/// The tree's gated-fixture name over [`common::fixtures::gated_connection`], with this suite's preview opt-ins:
-/// `coll.zip` and `coll.has*` are callable and listed only while their
-/// features are enabled (ADR-0497), and the set is built from the
-/// registry's own constructor (ADR-0756 — the enabled path stays tested
-/// for the reopening).
-fn gated_connection() -> relate::Connection {
-    common::fixtures::gated_connection(&[
-        PreviewFeature::CollectionZip,
-        PreviewFeature::CollectionHas,
-    ])
-}
+use relate::Value;
 
 fn i(n: i64) -> Value {
     Value::Int(n)
@@ -39,12 +20,12 @@ fn i(n: i64) -> Value {
 
 /// `RETURN <expr> AS result` → the single result value.
 fn eval(query: &str) -> Value {
-    let mut conn = gated_connection();
+    let mut conn = common::fixtures::connection();
     scalar_one(&mut conn, query)
 }
 
 fn eval_err(query: &str) -> String {
-    let mut conn = gated_connection();
+    let mut conn = common::fixtures::connection();
     err_text(conn.query(query).map(|_| ()))
 }
 
@@ -100,10 +81,9 @@ fn coll_zip_type_checks_every_argument_before_null_propagates() {
     assert_eq!(eval("RETURN coll.zip([], null) AS z"), Value::Null);
 }
 
-/// Once enabled, `coll.zip` is judged in a boolean position like any
-/// other list-returning builtin: the list-coercion rejection at compile
-/// time, even when no row reaches the predicate (the closed side, the
-/// ordinary unknown function, is `function_preview_closed.rs`).
+/// `coll.zip` is judged in a boolean position like any other
+/// list-returning builtin: the list-coercion rejection at compile time,
+/// even when no row reaches the predicate.
 #[test]
 fn coll_zip_in_a_boolean_position_is_the_list_coercion_rejection() {
     let error = eval_err("MATCH (n:Movie) WHERE coll.zip([1], [2]) RETURN n");
@@ -115,13 +95,11 @@ fn coll_zip_in_a_boolean_position_is_the_list_coercion_rejection() {
     );
 }
 
-/// Once enabled, a nested `coll.zip` is judged from every position too:
-/// the wrapper's own rule answers — a typed wrapper's declared return
-/// (the derived-type rule), a list-returning wrapper (the list rule) —
-/// exactly as an ungated name would be (the closed side, where every
-/// nesting defers to the admission gate, is `function_preview_closed.rs`).
+/// A nested `coll.zip` is judged from every position too: the wrapper's
+/// own rule answers — a typed wrapper's declared return (the derived-type
+/// rule), a list-returning wrapper (the list rule).
 #[test]
-fn a_nested_coll_zip_in_a_boolean_position_is_judged_once_enabled() {
+fn a_nested_coll_zip_in_a_boolean_position_is_judged_from_every_position() {
     for (query, want) in [
         (
             "MATCH (n:Movie) WHERE size(coll.zip([1], [2])) RETURN n",
@@ -455,7 +433,7 @@ fn coll_has_functions_require_two_list_arguments() {
 
 #[test]
 fn coll_zip_and_has_functions_appear_in_show_functions() {
-    let mut conn = gated_connection();
+    let mut conn = common::fixtures::connection();
     assert_eq!(
         advertised_coll_names(&mut conn),
         [
@@ -468,39 +446,180 @@ fn coll_zip_and_has_functions_appear_in_show_functions() {
     );
 }
 
-/// The reopening's name-resolved half (ADR-0756): `coll-zip`'s name
-/// resolves through the one grammar every preview carrier shares
-/// (ADR-0719), so an opt-in spelled as the name enables exactly that
-/// row — `coll.zip` callable and listed, while the still-hidden
-/// `coll-has` scope keeps answering as unknown functions.
+/// The released catalogue rows (Neo4j 2026.11.0, `SHOW FUNCTIONS`),
+/// verbatim: signature, description and argument descriptions of the four
+/// functions.
 #[test]
-fn the_coll_zip_opt_in_name_enables_exactly_coll_zip() {
-    // The typed open option carrying a name-parsed set — the same
-    // `PreviewFeatures::parse` grammar every name-resolved carrier
-    // resolves through (ADR-0719), so the flag a user spells is the
-    // flag tested here.
-    let mut conn = common::fixtures::connection_with(relate::OpenOptions {
-        preview: relate::PreviewFeatures::parse("coll-zip").unwrap(),
-        ..Default::default()
-    });
+fn the_catalogue_rows_are_the_released_ones() {
+    let mut conn = common::fixtures::connection();
+    let rows = column_strings(
+        &mut conn,
+        "SHOW FUNCTIONS YIELD name, signature, description, category, isBuiltIn \
+         WHERE name IN ['coll.zip', 'coll.hasAnyOf', 'coll.hasAllOf', 'coll.hasNoneOf'] \
+         RETURN name + ' | ' + signature + ' | ' + description + ' | ' + category + ' | ' \
+         + toString(isBuiltIn) AS row ORDER BY name",
+    );
     assert_eq!(
-        scalar_one(&mut conn, "RETURN coll.zip([1, 2], ['a', 'b']) AS result"),
-        list(vec![
-            list(vec![i(1), string("a")]),
-            list(vec![i(2), string("b")]),
-        ])
+        rows,
+        [
+            "coll.hasAllOf | coll.hasAllOf(list :: LIST<ANY>, subset :: LIST<ANY>) :: BOOLEAN | \
+             Returns true if every element of `subset` is in `list`, false if any is missing, \
+             and null if the result cannot be determined. | List | true",
+            "coll.hasAnyOf | coll.hasAnyOf(list1 :: LIST<ANY>, list2 :: LIST<ANY>) :: BOOLEAN | \
+             Returns true if any element of `list1` is also in `list2`, false if none are, \
+             and null if the result cannot be determined. | List | true",
+            "coll.hasNoneOf | coll.hasNoneOf(list1 :: LIST<ANY>, list2 :: LIST<ANY>) :: BOOLEAN | \
+             Returns true if no element of `list1` is in `list2`, false if any is, \
+             and null if the result cannot be determined. | List | true",
+            "coll.zip | coll.zip(list1 :: LIST<ANY>, list2 :: LIST<ANY> ...) :: LIST<ANY> | \
+             Returns the given lists zipped together. | List | true",
+        ]
     );
-    // The still-hidden sibling scope answers as unknown through the same
-    // set — one flag names one capability (ADR-0497).
-    let error = err_text(conn.query("RETURN coll.hasAnyOf([1], [1]) AS x"));
-    assert!(
-        error.contains("UnknownFunction"),
-        "the hidden coll-has scope must stay unknown: {error}"
-    );
-    let listed = advertised_coll_names(&mut conn);
-    assert_eq!(
-        listed,
-        ["coll.zip"],
-        "the name-resolved opt-in must list coll.zip and nothing of coll-has"
-    );
+}
+
+/// The `coll.has*Of` answers probed against Neo4j 2026.11.0, one row per
+/// query: `T` true, `F` false, `N` null. Each is the released server's own
+/// output, not a derivation.
+#[test]
+fn the_has_functions_answer_what_the_released_server_answers() {
+    let (t, f, n) = (Value::Bool(true), Value::Bool(false), Value::Null);
+    let cases: &[(&str, Value)] = &[
+        ("coll.hasAnyOf([1,2,3],[3,4])", t.clone()),
+        ("coll.hasAnyOf([1,2,3],[4,5])", f.clone()),
+        ("coll.hasAnyOf([1,2,3],[])", f.clone()),
+        ("coll.hasAnyOf([],[1])", f.clone()),
+        ("coll.hasAnyOf([],[])", f.clone()),
+        ("coll.hasAnyOf(null,[1])", n.clone()),
+        ("coll.hasAnyOf([1],null)", n.clone()),
+        ("coll.hasAnyOf(null,null)", n.clone()),
+        ("coll.hasAnyOf([1,null],[null])", n.clone()),
+        ("coll.hasAnyOf([1,2],[null])", n.clone()),
+        ("coll.hasAnyOf([1,2],[null,2])", t.clone()),
+        ("coll.hasAnyOf([1,2],[1.0])", t.clone()),
+        ("coll.hasAnyOf([1.0],[1])", t.clone()),
+        ("coll.hasAnyOf(['1'],[1])", f.clone()),
+        ("coll.hasAnyOf([1,1,1],[1,1])", t.clone()),
+        ("coll.hasAnyOf([[1,2]],[[1,2]])", t.clone()),
+        ("coll.hasAnyOf([{a:1}],[{a:1}])", t.clone()),
+        (
+            "coll.hasAnyOf([date('2020-01-01')],[date('2020-01-01')])",
+            t.clone(),
+        ),
+        ("coll.hasAnyOf([0.0/0.0],[0.0/0.0])", f.clone()),
+        ("coll.hasAnyOf([1,null],[3])", n.clone()),
+        ("coll.hasAnyOf([],[null])", f.clone()),
+        ("coll.hasAnyOf([1,2],[1,null])", t.clone()),
+        ("coll.hasAnyOf([1,2],[3,null])", n.clone()),
+        ("coll.hasAnyOf([[1,null]],[[1,null]])", n.clone()),
+        ("coll.hasAnyOf(['a','b'],['B'])", f.clone()),
+        ("coll.hasAnyOf([true],[true])", t.clone()),
+        (
+            "coll.hasAnyOf([date('2020-01-01')],[datetime('2020-01-01T00:00:00Z')])",
+            f.clone(),
+        ),
+        ("coll.hasAnyOf(range(1,100000),[100000])", t.clone()),
+        ("coll.hasAnyOf([1,2,3],range(5,100000)+[3])", t.clone()),
+        ("coll.hasAllOf([1,2,3],[1,2])", t.clone()),
+        ("coll.hasAllOf([1,2,3],[1,4])", f.clone()),
+        ("coll.hasAllOf([1,2,3],[])", t.clone()),
+        ("coll.hasAllOf([],[])", t.clone()),
+        ("coll.hasAllOf([],[1])", f.clone()),
+        ("coll.hasAllOf(null,[1])", n.clone()),
+        ("coll.hasAllOf([1],null)", n.clone()),
+        ("coll.hasAllOf(null,null)", n.clone()),
+        ("coll.hasAllOf([1,null],[null])", n.clone()),
+        ("coll.hasAllOf([1,2],[null])", n.clone()),
+        ("coll.hasAllOf([1,2],[1,null])", n.clone()),
+        ("coll.hasAllOf([1,2],[1.0,2.0])", t.clone()),
+        ("coll.hasAllOf([1,1],[1,1,1])", t.clone()),
+        ("coll.hasAllOf([[1]],[[1]])", t.clone()),
+        ("coll.hasAllOf([1,2],[3,null])", f.clone()),
+        ("coll.hasAllOf([1,2],[null,3])", f.clone()),
+        ("coll.hasAllOf([1,null],[1])", t.clone()),
+        ("coll.hasAllOf([null],[null])", n.clone()),
+        ("coll.hasAllOf(null,[])", n.clone()),
+        ("coll.hasAllOf([1,2,3],[1,1,2,2,3,3])", t.clone()),
+        ("coll.hasNoneOf([1,2,3],[4,5])", t.clone()),
+        ("coll.hasNoneOf([1,2,3],[3,4])", f.clone()),
+        ("coll.hasNoneOf([1,2,3],[])", t.clone()),
+        ("coll.hasNoneOf([],[1])", t.clone()),
+        ("coll.hasNoneOf([],[])", t.clone()),
+        ("coll.hasNoneOf(null,[1])", n.clone()),
+        ("coll.hasNoneOf([1],null)", n.clone()),
+        ("coll.hasNoneOf(null,null)", n.clone()),
+        ("coll.hasNoneOf([1,null],[null])", n.clone()),
+        ("coll.hasNoneOf([1,2],[null])", n.clone()),
+        ("coll.hasNoneOf([1,2],[null,3])", n.clone()),
+        ("coll.hasNoneOf([1,2],[1.0])", f.clone()),
+        ("coll.hasNoneOf([1,2],[null,2])", f.clone()),
+        ("coll.hasNoneOf([1,null],[2])", n.clone()),
+        ("coll.hasNoneOf([1,null],[1])", f.clone()),
+        ("coll.hasNoneOf([1,2],[3,null])", n.clone()),
+        ("coll.hasNoneOf([1,2],[1,null])", f.clone()),
+        ("coll.hasNoneOf([null],[])", t.clone()),
+        ("coll.hasNoneOf([],null)", n.clone()),
+    ];
+    for (call, expected) in cases {
+        assert_eq!(
+            &eval(&format!("RETURN {call} AS result")),
+            expected,
+            "{call}"
+        );
+    }
+}
+
+/// The `coll.zip` answers probed against Neo4j 2026.11.0.
+#[test]
+fn coll_zip_answers_what_the_released_server_answers() {
+    let n = Value::Null;
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "coll.zip([1, 2, 3], ['a', 'b'])",
+            list(vec![
+                list(vec![i(1), string("a")]),
+                list(vec![i(2), string("b")]),
+                list(vec![i(3), n.clone()]),
+            ]),
+        ),
+        (
+            "coll.zip([1], ['a', 'b', 'c'])",
+            list(vec![
+                list(vec![i(1), string("a")]),
+                list(vec![n.clone(), string("b")]),
+                list(vec![n.clone(), string("c")]),
+            ]),
+        ),
+        ("coll.zip([], [])", list(vec![])),
+        ("coll.zip([], [1])", list(vec![list(vec![n.clone(), i(1)])])),
+        ("coll.zip(null, [1])", n.clone()),
+        ("coll.zip([1], null)", n.clone()),
+        ("coll.zip(null, null)", n.clone()),
+        ("coll.zip([1, 2], null, [3])", n.clone()),
+        (
+            "coll.zip([null, 1], [2, null])",
+            list(vec![
+                list(vec![n.clone(), i(2)]),
+                list(vec![i(1), n.clone()]),
+            ]),
+        ),
+        (
+            "coll.zip([1, 2], [3], [])",
+            list(vec![
+                list(vec![i(1), i(3), n.clone()]),
+                list(vec![i(2), n.clone(), n.clone()]),
+            ]),
+        ),
+        (
+            "coll.zip([1], [2], [3], [4])",
+            list(vec![list(vec![i(1), i(2), i(3), i(4)])]),
+        ),
+        ("size(coll.zip(range(1, 1000), range(1, 1000)))", i(1000)),
+    ];
+    for (call, expected) in &cases {
+        assert_eq!(
+            &eval(&format!("RETURN {call} AS result")),
+            expected,
+            "{call}"
+        );
+    }
 }

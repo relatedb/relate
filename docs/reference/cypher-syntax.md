@@ -1632,15 +1632,9 @@ The GQL standard-deviation spellings `stddev_samp` and `stddev_pop` are
 default dialect (ADR-0873): aliases of `stDev` and `stDevP`, with the
 `DISTINCT`/`ALL` set quantifiers, and listed by `SHOW FUNCTIONS`.
 
-One further function family the engine has implemented is not part of
-the dialect in this build (ADR-0497 §4, hidden with its scope,
-ADR-0756): `coll.hasAnyOf`/`coll.hasAllOf`/`coll.hasNoneOf`. Each answers
-as the ordinary unknown-function error (42N48), and the default dialect
-lists none of them in `SHOW FUNCTIONS`. The implemented `coll.zip` is
-preview-gated instead (ADR-0497 §4's name gate):
-`RELATE_PREVIEW=coll-zip` makes it callable and `SHOW FUNCTIONS`-listed,
-and without the opt-in the name answers as the ordinary unknown-function
-error (42N48) with no catalogue row.
+The collection functions `coll.zip`, `coll.hasAnyOf`, `coll.hasAllOf` and
+`coll.hasNoneOf` are default dialect (ADR-0881): callable with no opt-in
+and listed by `SHOW FUNCTIONS`.
 
 ### Path construction and concatenation
 

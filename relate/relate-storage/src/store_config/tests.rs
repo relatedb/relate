@@ -162,8 +162,8 @@ fn a_content_free_file_declares_the_default_contract() {
 fn a_preview_item_is_one_name_never_a_comma_list() {
     // The typed list resolves item by item: a comma inside an item is
     // one unknown name, and an empty item refuses rather than vanishing.
-    assert!(refused("version: 1\npreview: ['ontology,coll-zip']\n")
-        .contains("unknown preview feature 'ontology,coll-zip'"));
+    assert!(refused("version: 1\npreview: ['ontology,gql-value']\n")
+        .contains("unknown preview feature 'ontology,gql-value'"));
     assert!(refused("version: 1\npreview: ['']\n").contains("unknown preview feature ''"));
     // The known-names list rides the refusal.
     assert!(refused("version: 1\npreview: [ontology, bogus]\n").contains("known features:"));

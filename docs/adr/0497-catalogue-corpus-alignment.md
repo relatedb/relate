@@ -21,6 +21,7 @@ REFERENCES:
   - "[[adr/0609-analyzer-catalogue-executes-from-analyzer-table]]"
   - "[[adr/0756-hidden-preview-rows]]"
   - "[[adr/0873-graduate-gql-stddev-spellings]]"
+  - "[[adr/0881-graduate-collection-functions]]"
 ---
 
 # ADR-0497: Align the built-in function and procedure catalogues with the Cypher-25 corpus
@@ -1042,3 +1043,10 @@ its ordinary unknown-function disabled form are unchanged.
 and `SHOW FUNCTIONS`-listed with no opt-in, and the `gql-stddev-aliases`
 row and its name-admission entries are deleted. The name-gate class and
 the `coll.*` rows are unchanged.
+
+[ADR-0881](./0881-graduate-collection-functions.md) reverses §3 and §5.2
+for the `coll.*` rows: `coll.zip` and the `coll.hasAnyOf`/`coll.hasAllOf`/
+`coll.hasNoneOf` family graduate into the default dialect, callable and
+`SHOW FUNCTIONS`-listed with no opt-in, and the `coll-zip` and `coll-has`
+rows and their name-admission entries are deleted. The name-gate class
+stays recorded, with an empty table.

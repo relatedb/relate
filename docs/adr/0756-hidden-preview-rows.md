@@ -13,6 +13,7 @@ REFERENCES:
   - "[[adr/0388-graph-type-trio-optional-properties-default-values-implied-labels]]"
   - "[[adr/0497-catalogue-corpus-alignment]]"
   - "[[adr/0719-store-committed-config-file]]"
+  - "[[adr/0881-graduate-collection-functions]]"
 ---
 
 # ADR-0756: Hidden preview rows — opt-in names no source can name
@@ -111,3 +112,10 @@ record that listed the hidden names would teach them.
   [ADR-0371](./0371-preview-feature-gating.md); one that reopens as a preview row drops the `hidden`
   slot — its closed form reverts to the authored opt-in error, and its
   name resolves again.
+
+## Later references
+
+[ADR-0881](./0881-graduate-collection-functions.md) graduates the hidden
+`coll-has` row with its listed sibling `coll-zip`: the collection
+functions are default dialect and both rows are deleted. The hidden state
+and its other rows are unchanged.

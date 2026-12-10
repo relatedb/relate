@@ -518,7 +518,6 @@ fn gql_value_front_rules_reject_the_invalid_shapes() {
             "NoVariablesInScope",
         ),
         ("VALUE x = ()-->() RETURN x", "pattern"),
-        ("VALUE x = coll.zip([1], [2]) RETURN x", "UnknownFunction"),
         (
             "CALL () { RETURN 1 AS a NEXT { VALUE x = ()-->() RETURN x UNION RETURN 2 AS x } } RETURN x",
             "pattern",

@@ -310,7 +310,7 @@ fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relate_core::{PreviewFeature, StaticArgKind};
+    use relate_core::StaticArgKind;
     use relate_names::SmallName;
 
     use crate::ast::tree::tests::return_expr_of;
@@ -548,57 +548,27 @@ mod tests {
         ));
     }
 
-    /// A gated name follows the resolved preview set: admitted (left to
-    /// the admission gate) while its feature is off, judged by the list
-    /// rule once enabled.
+    /// `coll.zip` is default surface: its declared list return is judged by
+    /// the list rule in a boolean position under the empty preview set, in
+    /// every position — a typed wrapper's argument, a list-returning
+    /// wrapper's, an arithmetic operand, a construction's source.
     #[test]
-    fn a_gated_name_follows_the_resolved_preview_set() {
-        let expr = "coll.zip([1], [2])";
+    fn a_shipped_collection_function_is_judged_by_the_list_rule() {
+        let none = PreviewFeatures::none();
         assert!(matches!(
-            check(expr, PreviewFeatures::none()),
-            BooleanOperandCheck::Admitted
-        ));
-        assert!(matches!(
-            check(
-                expr,
-                PreviewFeatures::none().with_feature(PreviewFeature::CollectionZip)
-            ),
+            check("coll.zip([1], [2])", none),
             BooleanOperandCheck::ListCoercion
         ));
-    }
-
-    /// The deferral is position-independent: a closed gated name nested
-    /// anywhere in the operand — a typed wrapper's argument, a
-    /// list-returning wrapper's, an arithmetic operand, a construction's
-    /// source — defers the whole policy to the admission gate, never the
-    /// wrapper's own rule; once enabled, the wrapper is judged exactly as
-    /// an ungated name would be.
-    #[test]
-    fn a_nested_gated_name_defers_the_policy_from_every_position() {
-        let off = PreviewFeatures::none();
-        let on = PreviewFeatures::none().with_feature(PreviewFeature::CollectionZip);
-        for expr in [
-            "size(coll.zip([1], [2]))",
-            "tail(coll.zip([1], [2]))",
-            "coll.zip([1], [2]) + [3]",
-            "1 + size(coll.zip([1], [2]))",
-            "[x IN coll.zip([1], [2]) | x]",
-        ] {
-            assert!(
-                matches!(check(expr, off), BooleanOperandCheck::Admitted),
-                "`{expr}` must defer to the admission gate while its feature is off"
-            );
-        }
         assert!(matches!(
-            check("size(coll.zip([1], [2]))", on),
+            check("size(coll.zip([1], [2]))", none),
             BooleanOperandCheck::NonBoolean(ty) if ty.camel_name() == "Integer"
         ));
         assert!(matches!(
-            check("tail(coll.zip([1], [2]))", on),
+            check("tail(coll.zip([1], [2]))", none),
             BooleanOperandCheck::ListCoercion
         ));
         assert!(matches!(
-            check("[x IN coll.zip([1], [2]) | x]", on),
+            check("[x IN coll.zip([1], [2]) | x]", none),
             BooleanOperandCheck::ListCoercion
         ));
     }

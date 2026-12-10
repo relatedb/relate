@@ -93,49 +93,37 @@ fn mixed_case_names(rows: &[Row]) -> Vec<&str> {
 }
 
 #[test]
-fn show_functions_hides_the_preview_gated_names_while_their_flags_are_disabled() {
-    // ADR-0497 §4: the catalogue and the admission gate read the one
-    // `function_preview_feature` table, so a disabled name is listed
-    // nowhere.
-    let disabled: Vec<String> = function_catalog_rows(Graph::default().preview())
+fn show_functions_lists_the_shipped_collection_functions_with_no_opt_in() {
+    // The reference release 2026.11 ships `coll.zip` and the `coll.has*`
+    // family: a default executor graph lists them, and the name-gate
+    // table is empty, so opening every name gate changes no row.
+    let listed: Vec<String> = function_catalog_rows(Graph::default().preview())
         .iter()
         .map(|row| name_of(row).to_ascii_lowercase())
         .collect();
-    // Derived from the one table, never hand-copied: `SHOW FUNCTIONS`
-    // renders display spellings (`coll.hasAnyOf`), so the lowercased
-    // row names are compared against the accessor's lowercase entries.
-    let gated: Vec<&str> = relate_front::validate::gated_function_names().collect();
-    for name in &gated {
+    for name in [
+        "coll.zip",
+        "coll.hasanyof",
+        "coll.hasallof",
+        "coll.hasnoneof",
+    ] {
         assert!(
-            !disabled.contains(&name.to_string()),
-            "{name} must not be listed without its opt-in"
+            listed.iter().any(|listed| listed == name),
+            "{name} must be listed with no opt-in"
         );
     }
+    assert_eq!(relate_front::validate::gated_function_names().count(), 0);
 
-    let mut enabled = Graph::default();
-    enabled.configure_preview(PreviewSources {
+    let mut every_gate = Graph::default();
+    every_gate.configure_preview(PreviewSources {
         env: relate_front::validate::every_name_gate(),
         ..PreviewSources::default()
     });
-    let listed: Vec<String> = function_catalog_rows(enabled.preview())
+    let with_every_gate: Vec<String> = function_catalog_rows(every_gate.preview())
         .iter()
         .map(|row| name_of(row).to_ascii_lowercase())
         .collect();
-    for name in &gated {
-        assert!(
-            listed.contains(&name.to_string()),
-            "{name} must be listed with its opt-in"
-        );
-    }
-    // Enabling the gates adds exactly the gated names and leaves every
-    // other row identical and in order.
-    assert_eq!(listed.len(), disabled.len() + gated.len());
-    let other_rows: Vec<String> = listed
-        .iter()
-        .filter(|name| !gated.contains(&name.as_str()))
-        .cloned()
-        .collect();
-    assert_eq!(other_rows, disabled);
+    assert_eq!(with_every_gate, listed);
 }
 
 #[test]
@@ -350,9 +338,8 @@ fn function_metadata_matches_the_recorded_corpus_rows() {
 /// The display-spelling contract (ADR-0497 §11): the catalog's mixed-case
 /// names are exactly the reference catalogue's. The reference is the
 /// Cypher-25 corpus's generated `ShowFunctions*` tables, live-verified
-/// against Neo4j 2026.10.1 (`SHOW FUNCTIONS YIELD name`): 42 default
-/// rows, plus the three preview-gated `coll.has*` rows, which render
-/// their CIP camelCase. Every other row renders its lowercase spelling,
+/// against Neo4j 2026.11.0 (`SHOW FUNCTIONS YIELD name`): 45 default
+/// rows, the three `coll.has*` rows among them. Every other row renders its lowercase spelling,
 /// so a name that loses or gains a spelling — or gains a typo'd one —
 /// fails here instead of silently rendering lowercase. That every
 /// rendered spelling is still callable in its own casing is the
@@ -360,11 +347,14 @@ fn function_metadata_matches_the_recorded_corpus_rows() {
 /// `canonical_registries::catalog_display_spellings_are_callable_in_their_own_casing`.
 #[test]
 fn the_catalog_renders_the_reference_display_spellings() {
-    /// The 42 default-surface names the reference catalogue spells in
+    /// The 45 default-surface names the reference catalogue spells in
     /// mixed case.
     const DEFAULT: &[&str] = &[
         "allReduce",
         "allShortestPaths",
+        "coll.hasAllOf",
+        "coll.hasAnyOf",
+        "coll.hasNoneOf",
         "coll.indexOf",
         "db.nameFromElementId",
         "duration.inDays",
@@ -406,24 +396,18 @@ fn the_catalog_renders_the_reference_display_spellings() {
         "uuid.mostSignificantBits",
         "valueType",
     ];
-    /// The preview-gated names, rendered in their CIP camelCase: they
-    /// join the default set exactly while their flags are on.
-    const GATED: &[&str] = &["coll.hasAllOf", "coll.hasAnyOf", "coll.hasNoneOf"];
-
     let mut default_expected = DEFAULT.to_vec();
     default_expected.sort_unstable();
     let default_rows = function_catalog_rows(Graph::default().preview());
     assert_eq!(mixed_case_names(&default_rows), default_expected);
 
-    let mut every_expected: Vec<&str> = DEFAULT.iter().chain(GATED).copied().collect();
-    every_expected.sort_unstable();
     let mut every_gate = Graph::default();
     every_gate.configure_preview(PreviewSources {
         env: relate_front::validate::every_name_gate(),
         ..PreviewSources::default()
     });
     let gated_rows = function_catalog_rows(every_gate.preview());
-    assert_eq!(mixed_case_names(&gated_rows), every_expected);
+    assert_eq!(mixed_case_names(&gated_rows), default_expected);
 
     // A row's `signature` cell starts with its own `name` cell: the only
     // hand-written signature text (`special_signature` tails, e.g.

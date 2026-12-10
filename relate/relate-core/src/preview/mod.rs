@@ -14,9 +14,9 @@
 //! external spec — the `ontology` row gates the `db.ontology.*`
 //! procedure family and the `dbms.listCapabilities` row
 //! `ontology.supported_version`. (b) ADR-0497: a
-//! *name admission* gate — a function name an approved CIP adds that no
-//! reference release ships, or one the corpus records as unreachable
-//! (`coll-zip`, `coll-has`). A name
+//! *name admission* gate — a function name an approved proposal adds that
+//! no reference release ships. The class holds no row while every approved
+//! name has shipped (the function-name table is empty). A name
 //! gate hides a name; it never widens grammar, and its disabled form is the
 //! registry's ordinary unknown-function rejection rather than the authored
 //! error below: a name that must not exist cannot be named in an error
@@ -442,29 +442,6 @@ preview_feature_registry! {
          Neo4j's own toggle. Detected on the parsed AST.",
         "chronological-comparisons",
         [GateSite::AstDetector(DetectorKind::Chronological)]
-    ),
-    (
-        CollectionZip,
-        "The `coll.zip` collection function, admitted at name admission \
-         (ADR-0497): callable and `SHOW FUNCTIONS`-listed only while this \
-         feature is enabled. A name gate hides a name, never a syntax — \
-         while disabled the name answers as the registry's ordinary \
-         unknown-function rejection, never the authored opt-in error, \
-         which would advertise a name the catalogue must not list.",
-        "coll-zip",
-        [GateSite::NameAdmission]
-    ),
-    (
-        CollectionHas,
-        "The `coll.hasAnyOf`/`coll.hasAllOf`/\
-         `coll.hasNoneOf` collection functions, admitted at name admission \
-         (ADR-0497). Hidden (ADR-0756): the scope name resolves through no \
-         preview source, so the names are never callable or listed — their \
-         disabled form is the ordinary unknown-function rejection, which \
-         advertises nothing.",
-        "coll-has",
-        [GateSite::NameAdmission],
-        hidden("the `coll.hasAnyOf`/`coll.hasAllOf`/`coll.hasNoneOf` functions are not available"),
     ),
     (
         CypherAnnotations,

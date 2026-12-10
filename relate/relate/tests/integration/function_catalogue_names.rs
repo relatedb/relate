@@ -1,91 +1,14 @@
-//! The closed side of ADR-0497's function-name admission gate: with no
-//! `RELATE_PREVIEW` opt-in, the gated names are not surface at all, and
-//! the removed/renamed-away spellings are unknown functions in every dialect
-//! (the default-dialect half of the same disposition). This binary never
-//! sets the variable (the enabled side is `labs384_coll_zip_has.rs` for
-//! `coll-zip`/`coll-has`), so it must stay in its own file.
+//! ADR-0497's catalogue alignment, end to end: the removed and
+//! renamed-away spellings are unknown functions in every dialect, the
+//! added names are listed with the corpus metadata, and the canonical
+//! spellings stay default surface.
 //!
-//! The disabled form is the registry's ordinary unknown-function rejection
-//! (42N48), not ADR-0371's authored "set RELATE_PREVIEW" error: a name
-//! that must not exist cannot be named in an error without advertising it.
+//! The name-admission gate's table is empty while every approved name has
+//! shipped, so no test here needs the process-wide preview opt-in closed.
 
-mod common;
+use crate::common;
 
 use common::fixtures::connection;
-
-#[test]
-fn gated_function_names_are_unknown_without_their_opt_in() {
-    for query in [
-        "RETURN coll.zip([1], [2]) AS x",
-        "RETURN coll.hasAnyOf([1], [1]) AS x",
-        "RETURN coll.hasAllOf([1], [1]) AS x",
-        "RETURN coll.hasNoneOf([1], [2]) AS x",
-        // Nested positions cannot hide a gated call.
-        "CALL { RETURN coll.zip([1], [2]) AS x } RETURN x",
-        "RETURN EXISTS { RETURN coll.hasAnyOf([1], [1]) AS x } AS e",
-        // A boolean position cannot surface a gated name either, from
-        // any nesting: the direct form, a typed wrapper's argument, a
-        // list-returning wrapper, an arithmetic operand, a
-        // construction's source — while the name is closed, the
-        // admission gate's unknown function is the first answer, never
-        // the boolean-position rejection the wrapper's own type would
-        // raise.
-        "MATCH (n:Movie) WHERE coll.zip([1], [2]) RETURN n",
-        "MATCH (n:Movie) WHERE size(coll.zip([1], [2])) RETURN n",
-        "MATCH (n:Movie) WHERE tail(coll.zip([1], [2])) RETURN n",
-        "MATCH (n:Movie) WHERE coll.zip([1], [2]) + [3] RETURN n",
-        "MATCH (n:Movie) WHERE 1 + size(coll.zip([1], [2])) RETURN n",
-        "MATCH (n:Movie) WHERE [x IN coll.zip([1], [2]) | x] RETURN n",
-    ] {
-        let error = connection()
-            .query(query)
-            .expect_err(&format!("`{query}` must be rejected without the opt-in"))
-            .to_string();
-        assert!(
-            error.contains("UnknownFunction"),
-            "`{query}`: the rejection must be the ordinary unknown function, got {error}"
-        );
-        assert!(
-            !error.contains("RELATE_PREVIEW"),
-            "`{query}`: the rejection must not advertise the gated name, got {error}"
-        );
-    }
-}
-
-#[test]
-fn show_functions_lists_no_gated_name_without_its_opt_in() {
-    // Derived from the one front table: hand-copied spellings go stale
-    // silently, and `SHOW FUNCTIONS` renders the display spellings
-    // (`coll.hasAnyOf`), so the comparison lowercases both sides.
-    let gated: Vec<String> = relate_front::validate::gated_function_names()
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let mut conn = connection();
-    let rows = conn.query("SHOW FUNCTIONS YIELD name RETURN name").unwrap();
-    let listed: Vec<String> = rows
-        .rows
-        .iter()
-        .map(|row| {
-            row[0]
-                .as_string()
-                .expect("every catalogue row carries a string name")
-                .to_ascii_lowercase()
-        })
-        .collect();
-    // Positive controls: the unfiltered catalogue is non-empty and lists a
-    // default-dialect name, so "no gated row" cannot pass vacuously.
-    assert!(!listed.is_empty(), "SHOW FUNCTIONS listed no rows at all");
-    assert!(
-        listed.iter().any(|name| name == "coll.sort"),
-        "the default-dialect `coll.sort` row must be listed, got {listed:?}"
-    );
-    for name in &gated {
-        assert!(
-            !listed.contains(name),
-            "a disabled gate must not list `{name}`, got {listed:?}"
-        );
-    }
-}
 
 #[test]
 fn removed_and_renamed_away_names_are_unknown_in_every_dialect() {

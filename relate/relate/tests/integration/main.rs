@@ -116,6 +116,7 @@ mod fulltext_folding;
 mod fulltext_phrases;
 mod fulltext_query_strictness;
 mod fulltext_search_semantics;
+mod function_catalogue_names;
 mod generator_batch_tail;
 mod generator_input_streams;
 mod gql_value;
