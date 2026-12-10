@@ -192,9 +192,17 @@ impl<'a> SinkProjection<'a> {
     }
 
     /// The projected items' columns: the output schema's leading
-    /// `items.len()` names, in item order — the split [`Self::new`] builds.
-    pub(crate) fn item_names(&self) -> &[String] {
-        &self.names.names()[..self.fields.items.len()]
+    /// `items.len()` names, in item order — read from `item_row_names`.
+    fn item_names(&self) -> &[String] {
+        self.item_row_names.names()
+    }
+
+    /// Projected `(item, output_name)` pairs in output column order.
+    pub(crate) fn item_pairs(&self) -> impl Iterator<Item = (&relate_ir::Projection, &str)> {
+        self.fields
+            .items
+            .iter()
+            .zip(self.item_row_names.names().iter().map(String::as_str))
     }
 }
 

@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-use common::plan::{plan, rung};
+use common::plan::{find_nodes, plan, rung};
 use common::rows::{run, run_with_params};
-use relate::{Connection, KernelRung, PlanNode, Value};
+use relate::{Connection, KernelRung, Value};
 
 fn build_social_graph() -> Connection {
     let mut c = common::fixtures::connection();
@@ -50,34 +50,27 @@ fn build_social_graph() -> Connection {
     c
 }
 
-/// Find the deepest `Expand` node in `node` (the first `MATCH` / join build
-/// side of a `MATCH ... WITH ... MATCH` plan).
-fn deepest_expand(node: &PlanNode) -> Option<&PlanNode> {
-    for child in &node.children {
-        if let Some(found) = deepest_expand(child) {
-            return Some(found);
-        }
-    }
-    (node.operator == "Expand").then_some(node)
-}
-
-fn assert_build_side_on_chain_rung(
+fn assert_case(
     c: &mut Connection,
     query: &str,
     params: &BTreeMap<String, Value>,
+    expected_rows: &[Vec<Value>],
     expected_hops: usize,
 ) {
     let result = run_with_params(c, &format!("PROFILE {query}"), params.clone());
+    assert_eq!(result.rows, expected_rows, "row mismatch for `{query}`");
     let tree = plan(&result);
-    let expand = deepest_expand(tree)
+    let expands = find_nodes(tree, "Expand");
+    let first_match = expands
+        .last()
         .unwrap_or_else(|| panic!("expected Expand operator in plan for `{query}`: {tree:#?}"));
-    let got_rung = rung(expand);
+    let got_rung = rung(first_match);
     let expected = Some(KernelRung::Chain {
         hops: expected_hops,
     });
     assert_eq!(
         got_rung, expected,
-        "query `{query}` build-side Expand fell back from `{expected:?}` to `{got_rung:?}`; plan: {tree:#?}"
+        "query `{query}` first-MATCH Expand fell back from `{expected:?}` to `{got_rung:?}`; plan: {tree:#?}"
     );
 }
 
@@ -118,8 +111,7 @@ fn with_projected_match_compiles_where_into_node_bytecode_and_perturbations() {
 
     let expected = vec![vec![Value::Int(2)]];
     for q in [base, literal, inline, reversed] {
-        assert_eq!(run_with_params(&mut c, q, params.clone()).rows, expected);
-        assert_build_side_on_chain_rung(&mut c, q, &params, 1);
+        assert_case(&mut c, q, &params, &expected, 1);
     }
 }
 
@@ -151,21 +143,53 @@ fn two_hop_with_projected_match_and_expression_projection_stay_on_chain_rung() {
         vec![Value::String("California".into()), Value::Int(1)],
         vec![Value::String("Texas".into()), Value::Int(1)],
     ];
-    for q in [base, reversed] {
-        assert_eq!(run_with_params(&mut c, q, params.clone()).rows, expected);
-        assert_build_side_on_chain_rung(&mut c, q, &params, 2);
-    }
-
-    // Inline WHERE on a 2-hop WITH-projected join build side also stays on the
-    // chain rung.
     let inline = "MATCH (p:Person WHERE p.age >= $age_lower AND p.age <= $age_upper)-[:LIVES_IN]->(:City)-[:CITY_IN]->(s:State WHERE s.country = $country) \
                   WITH p, s \
                   MATCH (p)-[:HAS_INTEREST]->(i:Interest WHERE toLower(i.interest) = toLower($interest)) \
                   RETURN s.state AS state, count(p) AS numPersons \
                   ORDER BY state";
-    assert_eq!(
-        run_with_params(&mut c, inline, params.clone()).rows,
-        expected
+    for q in [base, reversed, inline] {
+        assert_case(&mut c, q, &params, &expected, 2);
+    }
+}
+
+#[test]
+fn cross_clause_hash_join_engages_with_node_bytecode_on_both_sides() {
+    let mut c = common::fixtures::connection();
+    run(
+        &mut c,
+        "CREATE (dining:Interest {interest: 'Fine Dining'}),
+                (tennis:Interest {interest: 'Tennis'}),
+                (london:City {city: 'London', country: 'United Kingdom'}),
+                (paris:City {city: 'Paris', country: 'France'})
+         WITH dining, tennis, london, paris
+         UNWIND range(1, 200) AS k
+         CREATE (p:Person {
+             name: 'P' + toString(k),
+             gender: CASE WHEN k % 2 = 0 THEN 'Male' ELSE 'Female' END
+         })
+         WITH p,
+              CASE WHEN k <= 160 THEN dining ELSE tennis END AS intr,
+              CASE WHEN k % 4 = 0 THEN london ELSE paris END AS city
+         CREATE (p)-[:HAS_INTEREST]->(intr)
+         CREATE (p)-[:LIVES_IN]->(city)",
     );
-    assert_build_side_on_chain_rung(&mut c, inline, &params, 2);
+
+    let mut params = BTreeMap::new();
+    params.insert("interest".to_string(), Value::String("fine dining".into()));
+    params.insert("gender".to_string(), Value::String("male".into()));
+    params.insert("city".to_string(), Value::String("London".into()));
+    params.insert(
+        "country".to_string(),
+        Value::String("United Kingdom".into()),
+    );
+
+    let q = "MATCH (p:Person)-[:HAS_INTEREST]->(i:Interest) \
+             WHERE toLower(i.interest) = toLower($interest) AND toLower(p.gender) = toLower($gender) \
+             WITH p, i \
+             MATCH (p)-[:LIVES_IN]->(c:City) \
+             WHERE c.city = $city AND c.country = $country \
+             RETURN count(p) AS numPersons";
+    // k in 1..=160 with k % 2 == 0 and k % 4 == 0 => multiples of 4 in 1..=160 => 40 persons
+    assert_case(&mut c, q, &params, &[vec![Value::Int(40)]], 1);
 }

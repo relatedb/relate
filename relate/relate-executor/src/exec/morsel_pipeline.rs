@@ -867,13 +867,13 @@ pub(crate) fn direct_projection_bindings(
     let chain_bindings = named_bindings(chain);
     let mut names = Vec::with_capacity(fields.items.len());
     let mut bindings = Vec::with_capacity(fields.items.len());
-    for (item, out_name) in fields.items.iter().zip(proj.item_names()) {
+    for (item, out_name) in proj.item_pairs() {
         let relate_ir::Expr::Variable(var) = &item.expr else {
             return None;
         };
         let binding =
             var.with_str(|s| chain_bindings.iter().find(|(n, _)| n == s).map(|(_, b)| *b))?;
-        names.push(out_name.clone());
+        names.push(out_name.to_string());
         bindings.push(binding);
     }
     Some((names, bindings))
@@ -889,11 +889,12 @@ pub(crate) fn try_morsel_match(
     let mut runner = PipelineRunner::new(ctx, chain)?;
 
     match mode {
-        KernelMode::Rows { want, projection } => {
-            let (names, bindings) = match projection {
-                Some(proj) => direct_projection_bindings(chain, proj)
-                    .expect("try_match_kernel gates projection on direct_projection_bindings"),
-                None => named_bindings(chain).into_iter().unzip(),
+        KernelMode::Rows { want, output } => {
+            let (names, bindings) = match output {
+                crate::exec::kernels::RowOutput::ChainBindings => {
+                    named_bindings(chain).into_iter().unzip()
+                }
+                crate::exec::kernels::RowOutput::Projected { names, bindings } => (names, bindings),
             };
             let mut sink = SinkMode::Rows {
                 halt: want,

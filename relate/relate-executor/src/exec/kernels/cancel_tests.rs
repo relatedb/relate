@@ -102,7 +102,7 @@ fn the_chain_kernel_observes_a_cancel_inside_a_rows_adjacency() {
         &chain_fan(),
         KernelMode::Rows {
             want: None,
-            projection: None,
+            output: super::RowOutput::ChainBindings,
         },
         KernelRung::Chain { hops: 2 },
     );

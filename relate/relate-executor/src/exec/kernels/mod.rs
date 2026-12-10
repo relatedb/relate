@@ -178,6 +178,19 @@ pub(crate) fn count_fold_tail_consuming(
     })
 }
 
+/// Column layout emitted by `KernelMode::Rows`, resolved once at admission.
+pub(crate) enum RowOutput {
+    /// Emit all named bindings in pattern order (the default when no sink
+    /// projection rides the clause).
+    ChainBindings,
+    /// Emit an unordered direct-variable `WITH` projection directly from chunk
+    /// columns without building an intermediate row.
+    Projected {
+        names: Vec<String>,
+        bindings: Vec<super::morsel_pipeline::Binding>,
+    },
+}
+
 /// What a caller wants from a contracted kernel.
 pub(crate) enum KernelMode<'a> {
     /// Every complete binding, as rows — the clause's output. `want` is
@@ -197,7 +210,7 @@ pub(crate) enum KernelMode<'a> {
     /// rows land and no sink filter runs on this path.
     Rows {
         want: Option<usize>,
-        projection: Option<&'a super::sink::SinkProjection<'a>>,
+        output: RowOutput,
     },
     /// Existence: stop at the first complete binding whose counted
     /// expression is non-null. `None` counts every complete binding (an
@@ -220,13 +233,14 @@ pub(crate) enum KernelOutput {
 /// The engagement proofs beyond the matcher's: the clause is the
 /// statement's first (a single unbound seed row — bindings carried into a
 /// mid-statement clause keep the walker's per-row semantics), not
-/// `OPTIONAL` (the null-binding arm is the walker's), and no sink
-/// projection rides it (its semantics live in the per-row walker's sink,
-/// the batch chain's own gate). A **plain** limit cap rides as the rows
-/// mode's `want` — it halts the kernel's final collection (LABS-990;
-/// ADR-0524), replacing the earlier policy of dropping the cap and
-/// letting the trailing projection truncate a fully enumerated space; the
-/// ordered and distinct caps still decline (their semantics are the
+/// `OPTIONAL` (the null-binding arm is the walker's), and either no sink
+/// projection rides it or an unordered direct-variable `WITH` projection
+/// rides it (resolved once into [`RowOutput::Projected`] so `WITH p, i` /
+/// `WITH p, s` join build sides compile into `NodeBytecode`). A **plain**
+/// limit cap rides as the rows mode's `want` — it halts the kernel's final
+/// collection (LABS-990; ADR-0524), replacing the earlier policy of dropping
+/// the cap and letting the trailing projection truncate a fully enumerated
+/// space; the ordered and distinct caps still decline (their semantics are the
 /// walker's own, the ladder's gate keeps them there).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_match_kernel(
@@ -255,12 +269,18 @@ pub(crate) fn try_match_kernel(
     ) else {
         return Ok(None);
     };
-    if let Some(proj) = projection {
-        let Contract::Chain(chain) = &contract;
-        if super::morsel_pipeline::direct_projection_bindings(chain, proj).is_none() {
-            return Ok(None);
+    let (row_output, carry_scope) = match projection {
+        Some(proj) => {
+            let Contract::Chain(chain) = &contract;
+            let Some((names, bindings)) =
+                super::morsel_pipeline::direct_projection_bindings(chain, proj)
+            else {
+                return Ok(None);
+            };
+            (RowOutput::Projected { names, bindings }, false)
         }
-    }
+        None => (RowOutput::ChainBindings, true),
+    };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
     if !capped_fits_chain(&contract, cap_want) && !engages(&stats, &conjuncts, &contract, false) {
         return Ok(None);
@@ -282,16 +302,12 @@ pub(crate) fn try_match_kernel(
         &residual,
         KernelMode::Rows {
             want: cap_want,
-            projection,
+            output: row_output,
         },
     )?;
     Ok(Some(match output {
         KernelOutput::Rows(mut out) => {
-            // When no sink projection ran, re-attach VALUE scope constants onto
-            // the emitted rows; when a SinkProjection ran inside the morsel
-            // pipeline, it already projected the exact output columns (including
-            // any referenced scope constants).
-            if projection.is_none() {
+            if carry_scope {
                 super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
             }
             (out, rung)

@@ -231,13 +231,20 @@ impl BindingSink for CrossBuildSink<'_> {
     }
 }
 
+enum MorselBuildMode {
+    Multiplicity,
+    Rows {
+        row_names: RowNames,
+        bindings: Vec<Binding>,
+    },
+}
+
 struct CrossMorselBuildSink<'a, 'b> {
     build: &'b mut CrossBuildSink<'a>,
     shared_slots: Vec<usize>,
     semi_mask: Option<&'b SemiMask>,
     primary_slot: usize,
-    row_names: Option<RowNames>,
-    bindings: Vec<Binding>,
+    mode: MorselBuildMode,
 }
 
 impl MorselSink for CrossMorselBuildSink<'_, '_> {
@@ -260,22 +267,118 @@ impl MorselSink for CrossMorselBuildSink<'_, '_> {
                         .collect(),
                 )
             };
-            if self.build.multiplicity_only {
-                self.build.land_multiplicity(key)?;
-            } else {
-                let row_names = self
-                    .row_names
-                    .as_ref()
-                    .expect("row_names present when multiplicity_only is false");
-                let mut vals = Vec::with_capacity(self.bindings.len());
-                for &b in &self.bindings {
-                    vals.push(binding_value(ctx, chunk, r, b));
+            match &self.mode {
+                MorselBuildMode::Multiplicity => self.build.land_multiplicity(key)?,
+                MorselBuildMode::Rows {
+                    row_names,
+                    bindings,
+                } => {
+                    let mut vals = Vec::with_capacity(bindings.len());
+                    for &b in bindings {
+                        vals.push(binding_value(ctx, chunk, r, b));
+                    }
+                    self.build.land_row(key, Row::from_names(row_names, vals))?;
                 }
-                self.build.land_row(key, Row::from_names(row_names, vals))?;
             }
         }
         Ok(())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cross_table<'a>(
+    ctx: ExecCtx<'a>,
+    pat: &PathPattern,
+    conjuncts: &[Expr],
+    candidates: Vec<relate_core::NodeId>,
+    empty_row: &Row,
+    residual: &Residual<'_>,
+    probe: &FarProbe,
+    rel_seek: Option<relate_core::RelId>,
+    spec: &predicate_spec::WalkSpec,
+    ladder: &WalkLadder,
+    rel_filters: &[crate::pattern_walk::RelFilter],
+    shared_vars: &'a [&'a SmallName],
+    semi_mask: &SemiMask,
+    primary_at_start: bool,
+    multiplicity_only: bool,
+) -> Result<CrossBuildSink<'a>> {
+    let mut build_sink = CrossBuildSink {
+        graph: ctx.graph,
+        shared_vars,
+        multiplicity_only,
+        counts: IdMap::default(),
+        rows: IdMap::default(),
+        build_rows: 0,
+        charge: ctx.graph.retain_bytes(0)?,
+    };
+
+    let morsel_chain = if rel_seek.is_none() {
+        matcher::compile_chain_in_scope(pat, conjuncts, ctx.value_scope())
+    } else {
+        None
+    };
+
+    if let Some(chain) = morsel_chain {
+        let shared_slots: Vec<usize> = shared_vars
+            .iter()
+            .map(|&v| {
+                pat.nodes
+                    .iter()
+                    .position(|n| n.variable.as_ref() == Some(v))
+                    .expect("shared_vars are derived from pat.nodes")
+            })
+            .collect();
+        let primary_slot = shared_slots[0];
+        let mode = if multiplicity_only {
+            MorselBuildMode::Multiplicity
+        } else {
+            let (names, bindings): (Vec<_>, Vec<_>) = named_bindings(&chain).into_iter().unzip();
+            MorselBuildMode::Rows {
+                row_names: RowNames::new(&names),
+                bindings,
+            }
+        };
+        let starts = CandidateStream::Ids(candidates);
+        let mut runner = PipelineRunner::new(ctx, &chain)?;
+        let mut morsel_sink = CrossMorselBuildSink {
+            build: &mut build_sink,
+            shared_slots,
+            semi_mask: (!primary_at_start).then_some(semi_mask),
+            primary_slot,
+            mode,
+        };
+        runner.execute_stream(&starts, &chain.start, None, &mut morsel_sink)?;
+    } else {
+        let tallies = WalkTallies::default();
+        let pm = PathMatch {
+            graph: ctx.graph,
+            path: pat,
+            params: ctx.params,
+            residual,
+            probe,
+            rel_seek,
+            spec,
+            ladder,
+            tallies: &tallies,
+            rel_filters,
+        };
+
+        for cand in candidates {
+            ctx.graph.cancel_tick()?;
+            match_node(
+                &pm,
+                0,
+                empty_row.clone(),
+                UsedRels::default(),
+                Some(cand),
+                0,
+                &mut build_sink,
+            )?;
+        }
+    }
+
+    Ok(build_sink)
 }
 
 /// Attempt to engage cross-clause HashJoin across `MATCH ... WITH ... MATCH`.
@@ -415,7 +518,8 @@ pub(crate) fn try_cross_clause_hash_join(
         )?,
     };
 
-    if pat.nodes[0].variable.as_ref() == Some(primary_var) {
+    let primary_at_start = pat.nodes[0].variable.as_ref() == Some(primary_var);
+    if primary_at_start {
         candidates.retain(|&id| semi_mask.contains(id));
     }
 
@@ -425,79 +529,23 @@ pub(crate) fn try_cross_clause_hash_join(
     let multiplicity_only =
         is_multiplicity_downstream(patterns, &shared_vars, &conjuncts, projection, reduce);
 
-    let mut build_sink = CrossBuildSink {
-        graph: ctx.graph,
-        shared_vars: &shared_vars,
+    let build_sink = build_cross_table(
+        ctx,
+        &pat,
+        &conjuncts,
+        candidates,
+        &empty_row,
+        &residual,
+        &probe,
+        rel_seek,
+        &spec,
+        &ladder,
+        &rel_filters,
+        &shared_vars,
+        semi_mask.as_ref(),
+        primary_at_start,
         multiplicity_only,
-        counts: IdMap::default(),
-        rows: IdMap::default(),
-        build_rows: 0,
-        charge: ctx.graph.retain_bytes(0)?,
-    };
-
-    let morsel_plan = if rel_seek.is_none() {
-        matcher::compile_chain_in_scope(&pat, &conjuncts, ctx.value_scope()).and_then(|chain| {
-            let shared_slots: Option<Vec<usize>> = shared_vars
-                .iter()
-                .map(|&v| {
-                    pat.nodes
-                        .iter()
-                        .position(|n| n.variable.as_ref() == Some(v))
-                })
-                .collect();
-            shared_slots.map(|slots| (chain, slots))
-        })
-    } else {
-        None
-    };
-
-    if let Some((chain, shared_slots)) = morsel_plan {
-        let primary_slot = shared_slots[0];
-        let (row_names, bindings) = if multiplicity_only {
-            (None, Vec::new())
-        } else {
-            let (names, bindings): (Vec<_>, Vec<_>) = named_bindings(&chain).into_iter().unzip();
-            (Some(RowNames::new(&names)), bindings)
-        };
-        let starts = CandidateStream::Ids(candidates);
-        let mut runner = PipelineRunner::new(ctx, &chain)?;
-        let mut morsel_sink = CrossMorselBuildSink {
-            build: &mut build_sink,
-            shared_slots,
-            semi_mask: (primary_slot != 0).then_some(semi_mask.as_ref()),
-            primary_slot,
-            row_names,
-            bindings,
-        };
-        runner.execute_stream(&starts, &chain.start, None, &mut morsel_sink)?;
-    } else {
-        let tallies = WalkTallies::default();
-        let pm = PathMatch {
-            graph: ctx.graph,
-            path: &pat,
-            params: ctx.params,
-            residual: &residual,
-            probe: &probe,
-            rel_seek,
-            spec: &spec,
-            ladder: &ladder,
-            tallies: &tallies,
-            rel_filters: &rel_filters,
-        };
-
-        for cand in candidates {
-            ctx.graph.cancel_tick()?;
-            match_node(
-                &pm,
-                0,
-                empty_row.clone(),
-                UsedRels::default(),
-                Some(cand),
-                0,
-                &mut build_sink,
-            )?;
-        }
-    }
+    )?;
 
     count_hash_join(crate::metrics::HashJoinCounters {
         build_rows: build_sink.build_rows,
