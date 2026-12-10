@@ -140,7 +140,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         flags: &["--timings"],
     },
     OptionEntry {
-        headline: "  --param N=V   Bind a Cypher parameter (repeatable; V parsed as JSON scalar, bare words are strings)",
+        headline: "  --param N=V   Bind a Cypher parameter (repeatable; V parsed as JSON (scalar, array, or map), bare words are strings)",
         continuation: &[],
         flags: &["--param"],
     },
