@@ -9,6 +9,7 @@ use relate_storage::parse_uri_opening;
 
 use crate::common;
 use common::store::{preview_rows, write_store_config};
+use relate_test_support::fs_snapshot::snapshot_tree;
 use relate_test_support::{uri, walk_tree, ClearOnDrop};
 
 fn seed_source(dir: &Path) -> PathBuf {
@@ -47,11 +48,6 @@ fn files(root: &Path) -> Vec<(String, u64)> {
             std::fs::symlink_metadata(path).unwrap().len(),
         )
     })
-}
-
-/// Relative path -> content bytes for every file under `root`, sorted.
-fn tree_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
-    walk_tree(root, |path, rel| (rel.to_owned(), fs::read(path).unwrap()))
 }
 
 /// The snapshot codec an existing store records, observed on a read-only open.
@@ -484,11 +480,11 @@ fn clone_does_not_touch_the_source_either_way() {
     // the engine's byte-range locks deny reads from other handles (error
     // 33). Clone opens and drops its own read-only handle internally, so
     // the source is unlocked again once it returns.
-    let before = tree_bytes(&src);
+    let before = snapshot_tree(&src);
 
     let bundle = dir.path().join("backup.rl");
     Database::clone(uri(&src), uri(&bundle), CloneOptions::default()).unwrap();
-    assert_eq!(tree_bytes(&src), before, "clone wrote the source");
+    assert_eq!(snapshot_tree(&src), before, "clone wrote the source");
 
     let bundle_bytes = fs::read(&bundle).unwrap();
     let restored = dir.path().join("restored");
@@ -516,8 +512,8 @@ fn clone_from_a_directory_reads_an_external_wal_into_a_bundle() {
     // Read store and WAL files only while no Database handle is alive: on
     // Windows the engine's byte-range locks deny reads from other handles
     // (error 33).
-    let source_files = tree_bytes(&src);
-    let wal_files = tree_bytes(&wal);
+    let source_files = snapshot_tree(&src);
+    let wal_files = snapshot_tree(&wal);
 
     Database::clone(
         uri(&src),
@@ -529,8 +525,8 @@ fn clone_from_a_directory_reads_an_external_wal_into_a_bundle() {
     )
     .unwrap();
 
-    assert_eq!(tree_bytes(&src), source_files);
-    assert_eq!(tree_bytes(&wal), wal_files);
+    assert_eq!(snapshot_tree(&src), source_files);
+    assert_eq!(snapshot_tree(&wal), wal_files);
     let cloned = Database::open_with(uri(&bundle), read_only()).unwrap();
     assert_eq!(count(&cloned, "Seed"), 1);
 }

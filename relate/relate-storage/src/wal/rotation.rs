@@ -8,7 +8,7 @@
 use relate_core::{Error, Result};
 
 use super::scan::{open_append, segment_path, write_magic};
-use super::{Wal, MAGIC, ONTOLOGY_MAGIC};
+use super::{SegmentMagic, Wal, MAGIC};
 
 impl Wal {
     /// Close the open segment so a checkpoint can dump `lsn <=` this return
@@ -108,13 +108,9 @@ impl Wal {
             self.poisoned = true;
             Error::storage("WAL segment ID overflow")
         })?;
-        let magic: &[u8; 8] = if self.ontology_held {
-            ONTOLOGY_MAGIC
-        } else {
-            MAGIC
-        };
+        let magic = SegmentMagic::for_new_segment(self.ontology_held);
         let path = segment_path(&self.inner.prefix, next_id);
-        let next = match write_magic(&*self.inner.vfs, &path, magic, sync_magic)
+        let next = match write_magic(&*self.inner.vfs, &path, magic.bytes(), sync_magic)
             .and_then(|()| open_append(&*self.inner.vfs, &path))
         {
             Ok(next) => next,
@@ -125,7 +121,7 @@ impl Wal {
         };
         drop(std::mem::replace(&mut self.inner.file, next));
         self.inner.seg_id = next_id;
-        self.active_magic = *magic;
+        self.active_magic = magic;
         self.bytes = MAGIC.len() as u64;
         if self.inner.vfs.durable() {
             self.synced = false;

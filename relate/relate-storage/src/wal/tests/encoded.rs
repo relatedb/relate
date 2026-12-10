@@ -301,7 +301,7 @@ fn encoding_carries_validation_and_the_ontology_fact() {
     let err = encode(&[create_node(-1)]).unwrap_err();
     assert!(matches!(err, Error::Storage(_)), "{err}");
     // The ontology fact travels with the encoding: the append rotates to an
-    // MDBWAL02 segment without being handed the ops.
+    // MDBWAL04 (ontology-magic) segment without being handed the ops.
     let vfs = Arc::new(MemoryVfs::new());
     let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
     let ops = [RedoOp::OntologyDrop {
@@ -309,7 +309,7 @@ fn encoding_carries_validation_and_the_ontology_fact() {
     }];
     let proof = wal.preflight_encoded(1, 1, encode(&ops).unwrap()).unwrap();
     wal.append_preflighted(proof).unwrap();
-    assert_eq!(wal.active_magic, *ONTOLOGY_MAGIC);
+    assert_eq!(wal.active_magic, SegmentMagic::Ontology);
 }
 
 use relate_test_support::peak_pool::FixedPool;

@@ -9,12 +9,8 @@
 
 use relate::{Database, OpenOptions};
 
-/// The store's manifest `format_version`.
-fn manifest_version(dir: &std::path::Path) -> u64 {
-    let bytes = std::fs::read(dir.join("manifest.json")).unwrap();
-    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    manifest["format_version"].as_u64().unwrap()
-}
+use crate::common;
+use common::store::manifest_format_version;
 
 #[test]
 fn a_plain_open_writes_the_wide_encoding_and_the_manifest_keeps_it_wide() {
@@ -31,7 +27,7 @@ fn a_plain_open_writes_the_wide_encoding_and_the_manifest_keeps_it_wide() {
     db.checkpoint().unwrap();
     drop((conn, db));
     assert_eq!(
-        manifest_version(&dir),
+        manifest_format_version(&dir),
         9,
         "the Parquet codec publishes the wide manifest with no flag"
     );
@@ -46,5 +42,5 @@ fn a_plain_open_writes_the_wide_encoding_and_the_manifest_keeps_it_wide() {
     assert_eq!(rows.rows.len(), 2);
     db.checkpoint().unwrap();
     drop((conn, db));
-    assert_eq!(manifest_version(&dir), 9, "a wide store stays wide");
+    assert_eq!(manifest_format_version(&dir), 9, "a wide store stays wide");
 }

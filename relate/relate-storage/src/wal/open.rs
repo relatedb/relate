@@ -184,7 +184,7 @@ impl Wal {
             // ontology state: an active ontology-magic segment (`MDBWAL04`,
             // or `MDBWAL02` before ADR-0735) means the WAL holds (or held)
             // an ontology op, so keep writing ontology-magic segments.
-            ontology_held: is_ontology_magic(&scan.current_magic),
+            ontology_held: scan.current_magic.holds_ontology(),
             active_magic: scan.current_magic,
             source_released: false,
             #[cfg(test)]

@@ -6,7 +6,7 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{atomic_write_stream, virt_join, Vfs, VfsFile, VfsOpen};
 
-use super::{is_ontology_magic, FileWal, WalCursor, WalRecord, MAGIC};
+use super::{FileWal, SegmentMagic, WalCursor, WalRecord, MAGIC};
 
 /// The id of a brand-new WAL's first segment — the one name for the fact
 /// `write_empty_segment` writes, `Wal::open`'s no-segment branch pushes,
@@ -275,7 +275,7 @@ pub(super) struct SegScan {
     /// The segment's identity magic, read from its header on every scan
     /// (ADR-0120 §4 needs it per segment for the ontology-op corruption
     /// check, and `Wal` tracks the active segment's magic from it).
-    pub(super) magic: [u8; 8],
+    pub(super) magic: SegmentMagic,
 }
 
 impl SegScan {
@@ -286,7 +286,7 @@ impl SegScan {
         Self {
             hint: None,
             tail_at: None,
-            magic: *MAGIC,
+            magic: SegmentMagic::Current,
         }
     }
 }
@@ -352,11 +352,11 @@ pub(super) fn scan_seg(
     // The magic is read on every scan, also when the caller seeks past the
     // header: the ADR-0120 §4 corruption check (an ontology op in a
     // non-`MDBWAL04` segment) needs it per segment.
-    let mut magic = [0u8; 8];
-    f.read_exact(&mut magic)?;
-    if !crate::version::wal::is_readable(&magic) {
+    let mut header = [0u8; 8];
+    f.read_exact(&mut header)?;
+    let Some(magic) = SegmentMagic::decode(&header) else {
         return Err(Error::storage(format!("invalid WAL magic: {path}")));
-    }
+    };
     if start_off > 0 {
         if start_off < MAGIC.len() as u64 || start_off > file_len {
             return Err(Error::storage(format!("invalid WAL offset: {path}")));
@@ -425,7 +425,7 @@ pub(super) fn scan_seg(
         // ADR-0120 §4: an ontology op is only ever written to an ontology-
         // magic segment (`MDBWAL04`, or `MDBWAL02` before ADR-0735); decoded
         // from any other readable segment it is corruption, never replayed.
-        if !is_ontology_magic(&magic) && rec.ops.iter().any(RedoOp::is_ontology_op) {
+        if !magic.holds_ontology() && rec.ops.iter().any(RedoOp::is_ontology_op) {
             return Err(Error::storage(format!(
                 "ontology op at offset {frame_start} in {path}, a WAL segment without an ontology magic"
             )));
@@ -620,7 +620,7 @@ pub(super) struct SegmentScan {
     /// Identity magic of the active (highest) segment. Defaults to
     /// `MDBWAL03` when the active segment was too short to scan (a
     /// read-only open skips it); such a WAL never appends.
-    pub(super) current_magic: [u8; 8],
+    pub(super) current_magic: SegmentMagic,
 }
 
 /// The running recovery state every scanned segment folds into: the latest

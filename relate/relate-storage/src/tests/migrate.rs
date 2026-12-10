@@ -106,6 +106,28 @@ struct StoreBytes {
     segments: Vec<(String, Vec<u8>)>,
 }
 
+/// The two store shapes a legacy fixture takes: a Native directory and a
+/// single-file bundle (whose host file is checked byte for byte).
+#[cfg(parquet_codec)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LegacyStore {
+    Directory,
+    Bundle,
+}
+
+#[cfg(parquet_codec)]
+impl LegacyStore {
+    const BOTH: [LegacyStore; 2] = [LegacyStore::Directory, LegacyStore::Bundle];
+
+    /// The fixture's name below the test's temp directory.
+    fn name(self) -> &'static str {
+        match self {
+            LegacyStore::Directory => "native",
+            LegacyStore::Bundle => "bundle.rl",
+        }
+    }
+}
+
 /// A legacy store an older release closed cleanly — nothing above its
 /// checkpoint, the release's own WAL magic on the segment it left — has
 /// nothing to publish at a writable open: the open migrates nothing and a
@@ -118,17 +140,15 @@ struct StoreBytes {
 #[test]
 fn a_clean_legacy_store_stays_byte_identical_until_a_commit_publishes() {
     let dir = tempfile::tempdir().unwrap();
-    for uri in [dir.path().join("native"), dir.path().join("bundle.rl")] {
+    for fixture in LegacyStore::BOTH {
+        let uri = dir.path().join(fixture.name());
         let reopen = || parse_uri(uri.to_str().unwrap()).unwrap();
         let target = reopen();
         drop(legacy_monolith_checkpoint(&target, 2));
-        restamp_active_segment(&target, crate::version::wal::MIN_READABLE_MAGIC);
+        restamp_active_segment(&target, crate::version::wal::SegmentMagic::Plain.bytes());
         let before = store_bytes(&target);
         drop(target);
-        let host_before = std::fs::metadata(&uri)
-            .unwrap()
-            .is_file()
-            .then(|| std::fs::read(&uri).unwrap());
+        let host_before = (fixture == LegacyStore::Bundle).then(|| std::fs::read(&uri).unwrap());
 
         // A session that only reads: open writable, serve, close.
         let target = reopen();

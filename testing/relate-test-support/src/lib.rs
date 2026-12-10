@@ -214,6 +214,21 @@ pub fn virt_join(prefix: &str, name: &str) -> String {
 /// place.
 pub const GOLDEN_STORE_SETS: &[&str] = &["v0.8.0", "v0.16.0"];
 
+/// A committed fixture store: `subpath` below the versioned set `set` of
+/// `testdata/stores/` (a [`GOLDEN_STORE_SETS`] member, or another committed
+/// set directory such as `v1.5.0-checkpoint-only`). The one spelling of the
+/// fixture root, resolved from this crate's own manifest directory, so the
+/// engine, CLI and C ABI suites compose fixture paths through it instead of
+/// each re-deriving `CARGO_MANIFEST_DIR/../../testdata/stores`. A fixture
+/// is never opened in place: copy it first ([`copy_dir_all`] or
+/// `std::fs::copy`).
+pub fn golden_store(set: &str, subpath: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/stores")
+        .join(set)
+        .join(subpath)
+}
+
 /// Walk `root` recursively in sorted entry order, collecting `leaf(path,
 /// rel)` for every regular file or symlink: `rel` is the `/`-joined path
 /// relative to `root`. A missing `root` yields an empty vector, so a store
@@ -236,20 +251,26 @@ pub fn walk_tree<T>(
 }
 
 /// Copy the directory tree at `from` to `to` (created, with its parents):
-/// every regular file byte for byte, subdirectories recursively. The one
-/// fixture copier for suites that open a committed store *copy* — a
-/// fixture is never opened in place. Panics on any I/O error.
+/// every regular file byte for byte, subdirectories included, in the one
+/// tree walk ([`fs_snapshot::visit_tree_entries`]) every tree reader here
+/// shares — so a symlink, which a fixture store never holds, fails loudly
+/// instead of being followed. The one fixture copier for suites that open
+/// a committed store *copy*. Panics on any I/O error.
 pub fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir_all(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
+    fs_snapshot::visit_tree_entries(from, |path, rel, kind| {
+        let target = to.join(rel);
+        match kind {
+            fs_snapshot::TreeEntryKind::Dir => std::fs::create_dir_all(&target).unwrap(),
+            fs_snapshot::TreeEntryKind::File => {
+                std::fs::copy(path, &target).unwrap();
+            }
+            fs_snapshot::TreeEntryKind::Symlink => panic!(
+                "copy_dir_all: a fixture tree holds no symlinks: {}",
+                path.display()
+            ),
         }
-    }
+    });
 }
 
 /// Remove `path` with `remove`, reporting a failure on stderr under `what`'s

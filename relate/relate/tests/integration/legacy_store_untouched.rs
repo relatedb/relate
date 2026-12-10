@@ -10,40 +10,27 @@
 
 #![cfg(feature = "parquet")]
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use relate::test_opts::{count, read_only, writable};
-use relate::{Database, OpenMode, OpenOptions};
-use relate_test_support::{copy_dir_all, uri, walk_tree};
+use relate::test_opts::{count, following, writable};
+use relate::{Database, SnapshotCodecKind};
+use relate_storage::MAGIC;
+use relate_test_support::fs_snapshot::snapshot_tree;
+use relate_test_support::{copy_dir_all, golden_store, uri};
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/stores/v1.5.0-checkpoint-only")
-        .join(name)
+use crate::common;
+use common::store::{manifest_format_version, segment_magics};
+
+/// The committed store the 1.5.0 release left behind (`name` below the
+/// set).
+fn fixture(name: &str) -> std::path::PathBuf {
+    golden_store("v1.5.0-checkpoint-only", name)
 }
 
-/// Every file under a directory store, keyed by its relative path.
-fn bytes_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    walk_tree(root, |path, rel| (rel.to_owned(), fs::read(path).unwrap()))
-        .into_iter()
-        .collect()
-}
-
-fn manifest_version(root: &Path) -> u64 {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
-    manifest["format_version"].as_u64().unwrap()
-}
-
-/// The magic heading each WAL segment, by segment name.
-fn wal_magics(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    bytes_of(&root.join("wal"))
-        .into_iter()
-        .filter(|(name, _)| name.ends_with(".log"))
-        .map(|(name, bytes)| (name, bytes[..8].to_vec()))
-        .collect()
+/// The magics heading the directory store's WAL segments, by segment name.
+fn wal_magics(root: &Path) -> Vec<(String, [u8; 8])> {
+    segment_magics(root, SnapshotCodecKind::Parquet)
 }
 
 #[test]
@@ -51,14 +38,18 @@ fn a_directory_store_from_the_older_release_survives_an_open_that_commits_nothin
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("directory");
     copy_dir_all(&fixture("directory"), &store);
-    assert_eq!(manifest_version(&store), 5, "the fixture is a v5 store");
-    let before = bytes_of(&store);
+    assert_eq!(
+        manifest_format_version(&store),
+        5,
+        "the fixture is a v5 store"
+    );
+    let before = snapshot_tree(&store);
 
     let db = Database::open_with(uri(&store), writable()).unwrap();
     assert_eq!(count(&db, "Item"), 2);
     drop(db);
     assert_eq!(
-        bytes_of(&store),
+        snapshot_tree(&store),
         before,
         "a writable open that commits nothing wrote to the store"
     );
@@ -72,13 +63,13 @@ fn a_directory_store_from_the_older_release_survives_an_open_that_commits_nothin
         .unwrap();
     let magics = wal_magics(&store);
     assert!(
-        magics.values().any(|magic| magic == b"MDBWAL03"),
+        magics.iter().any(|(_, magic)| magic == MAGIC),
         "the commit moved the WAL off the older magic: {magics:?}"
     );
     db.checkpoint().unwrap();
     drop(db);
     assert_eq!(
-        manifest_version(&store),
+        manifest_format_version(&store),
         9,
         "the publishing checkpoint upgrades"
     );
@@ -125,16 +116,9 @@ fn a_promoted_follower_keeps_its_first_commit_out_of_the_older_segment() {
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("directory");
     copy_dir_all(&fixture("directory"), &store);
-    let before = bytes_of(&store);
+    let before = snapshot_tree(&store);
 
-    let db = Database::open_with(
-        uri(&store),
-        OpenOptions {
-            mode: OpenMode::Follow,
-            ..read_only()
-        },
-    )
-    .unwrap();
+    let db = Database::open_with(uri(&store), following()).unwrap();
     db.promote().unwrap();
     db.connect()
         .unwrap()
@@ -142,10 +126,10 @@ fn a_promoted_follower_keeps_its_first_commit_out_of_the_older_segment() {
         .unwrap();
     let magics = wal_magics(&store);
     assert!(
-        magics.values().any(|magic| magic == b"MDBWAL03"),
+        magics.iter().any(|(_, magic)| magic == MAGIC),
         "the promoted writer's first commit moved off the older magic: {magics:?}"
     );
-    let after = bytes_of(&store);
+    let after = snapshot_tree(&store);
     for (name, bytes) in before
         .iter()
         .filter(|(name, _)| name.starts_with("wal/") && name.ends_with(".log"))

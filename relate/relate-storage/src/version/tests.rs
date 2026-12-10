@@ -135,6 +135,32 @@ fn value_encoding_gate_hands_back_the_open_report_marker() {
     }
 }
 
+/// The typed segment magic: the four byte strings decode to their
+/// variants and no others, the ontology and written predicates are the
+/// registry's (ADR-0120 §4, ADR-0735, ADR-0854 §2), and the on-disk bytes
+/// stay `MDBWAL01`..`MDBWAL04`.
+#[test]
+fn segment_magic_is_the_one_typed_vocabulary() {
+    use wal::SegmentMagic as M;
+    assert_eq!(
+        M::ALL.map(|magic| magic.bytes()),
+        [b"MDBWAL01", b"MDBWAL02", b"MDBWAL03", b"MDBWAL04"]
+    );
+    for magic in M::ALL {
+        assert_eq!(M::decode(magic.bytes()), Some(magic));
+    }
+    assert_eq!(M::decode(b"MDBWAL05"), None);
+    // Ontology-holding: the pre-ADR-0735 magic keeps its meaning.
+    assert_eq!(M::ALL.map(M::holds_ontology), [false, true, false, true]);
+    // Written by this binary: only the two ADR-0735 write magics.
+    assert_eq!(M::ALL.map(M::is_written), [false, false, true, true]);
+    assert_eq!(M::for_new_segment(false), M::Current);
+    assert_eq!(M::for_new_segment(true), M::Ontology);
+    // The public byte constants are the variants' own bytes.
+    assert_eq!(wal::CURRENT_MAGIC, M::Current.bytes());
+    assert_eq!(wal::ONTOLOGY_MAGIC, M::Ontology.bytes());
+}
+
 #[test]
 fn wal_magic_classification() {
     assert_eq!(wal::classify(wal::CURRENT_MAGIC), Classification::Current);

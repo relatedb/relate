@@ -79,6 +79,19 @@ const WAL_TAIL: &[&str] = &[
 /// Every committed versioned set, oldest first (the shared list).
 const SETS: &[&str] = relate_test_support::GOLDEN_STORE_SETS;
 
+/// What a read-only open does with a fixture store (ADR-0136): the
+/// pre-rename directory fixtures still carry the legacy lock markers, so a
+/// read-only open refuses them until one writable open adopts the spelling
+/// (ADR-0738) — a refusal writes nothing, which the read-only pin's byte
+/// comparison still holds — while the bundles carry no markers and open.
+#[derive(Clone, Copy, Debug)]
+enum ReadOnly {
+    /// Only the Parquet bundles carry no legacy markers.
+    #[cfg(feature = "parquet")]
+    Opens,
+    Refuses,
+}
+
 /// One fixture store: a subdirectory (or file) of a versioned set. The store
 /// kind is derived from the path — a `.cl` subpath is a single-file bundle,
 /// a subdirectory a Native directory store.
@@ -89,12 +102,56 @@ struct GoldenStore {
     subpath: &'static str,
     /// Snapshot codec the store was written with.
     codec: SnapshotCodecKind,
+    /// What a read-only open does with the store.
+    read_only: ReadOnly,
 }
 
-fn stores_root(set: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/stores")
-        .join(set)
+impl GoldenStore {
+    /// The committed fixture (never opened in place).
+    fn fixture(&self) -> PathBuf {
+        relate_test_support::golden_store(self.set, self.subpath)
+    }
+}
+
+/// Every committed fixture store, each set's stores in one list — the one
+/// table the roundtrip tests and the read-only pin both derive from, so the
+/// (subpath, codec) pairing is stated once. The Parquet layouts exist only
+/// with the `parquet` feature.
+fn golden_stores() -> Vec<GoldenStore> {
+    let layouts = [
+        ("json", SnapshotCodecKind::Json, ReadOnly::Refuses),
+        #[cfg(feature = "parquet")]
+        ("parquet", SnapshotCodecKind::Parquet, ReadOnly::Refuses),
+        #[cfg(feature = "parquet")]
+        ("graph.cl", SnapshotCodecKind::Parquet, ReadOnly::Opens),
+    ];
+    stores_of(&layouts)
+}
+
+/// `stores` of every set, oldest set first.
+fn stores_of(stores: &[(&'static str, SnapshotCodecKind, ReadOnly)]) -> Vec<GoldenStore> {
+    SETS.iter()
+        .flat_map(|&set| {
+            stores
+                .iter()
+                .map(move |&(subpath, codec, read_only)| GoldenStore {
+                    set,
+                    subpath,
+                    codec,
+                    read_only,
+                })
+        })
+        .collect()
+}
+
+/// The fixture stores at `subpath`, one per set.
+fn golden_at(subpath: &'static str) -> Vec<GoldenStore> {
+    let stores: Vec<GoldenStore> = golden_stores()
+        .into_iter()
+        .filter(|store| store.subpath == subpath)
+        .collect();
+    assert!(!stores.is_empty(), "no golden store at {subpath}");
+    stores
 }
 
 /// Write one versioned set into `$RELATE_GOLDEN_STORES_OUT`. Run from
@@ -155,35 +212,23 @@ fn write_store(path: &Path, codec: Option<SnapshotCodecKind>) {
 #[cfg(feature = "parquet")]
 #[test]
 fn golden_store_parquet_directory_opens_checkpoints_and_reopens() {
-    for &set in SETS {
-        run_golden(&GoldenStore {
-            set,
-            subpath: "parquet",
-            codec: SnapshotCodecKind::Parquet,
-        });
+    for store in golden_at("parquet") {
+        run_golden(&store);
     }
 }
 
 #[test]
 fn golden_store_json_directory_opens_checkpoints_and_reopens() {
-    for &set in SETS {
-        run_golden(&GoldenStore {
-            set,
-            subpath: "json",
-            codec: SnapshotCodecKind::Json,
-        });
+    for store in golden_at("json") {
+        run_golden(&store);
     }
 }
 
 #[cfg(feature = "parquet")]
 #[test]
 fn golden_store_graph_bundle_opens_checkpoints_and_reopens() {
-    for &set in SETS {
-        run_golden(&GoldenStore {
-            set,
-            subpath: "graph.cl",
-            codec: SnapshotCodecKind::Parquet,
-        });
+    for store in golden_at("graph.cl") {
+        run_golden(&store);
     }
 }
 
@@ -197,55 +242,41 @@ fn golden_store_graph_bundle_opens_checkpoints_and_reopens() {
 /// `OpenMode::ReadOnly`, so this is the one pin they share.
 #[test]
 fn a_read_only_open_of_every_golden_store_leaves_its_bytes_identical() {
-    // Each store with whether a read-only open serves it: the pre-rename
-    // directory fixtures still carry the legacy lock markers, so a
-    // read-only open refuses them until one writable open adopts the
-    // spelling (ADR-0738) — a refusal writes nothing, which the byte
-    // comparison below still pins. The bundles carry no markers and open.
-    #[cfg(feature = "parquet")]
-    let stores = vec![
-        ("json", SnapshotCodecKind::Json, false),
-        ("parquet", SnapshotCodecKind::Parquet, false),
-        ("graph.cl", SnapshotCodecKind::Parquet, true),
-    ];
-    #[cfg(not(feature = "parquet"))]
-    let stores = vec![("json", SnapshotCodecKind::Json, false)];
-    for &set in SETS {
-        for &(subpath, codec, opens) in &stores {
-            let fixture = stores_root(set).join(subpath);
-            let tmp = tempfile::tempdir().unwrap();
-            let working = tmp.path().join(subpath);
-            copy_fixture(&fixture, &working);
-            let before = store_file_bytes(&working);
-            let opened = Database::open_with(
-                working.to_str().unwrap(),
-                OpenOptions {
-                    snapshot_codec: Some(codec),
-                    ..OpenOptions::with_mode(relate::OpenMode::ReadOnly)
-                },
-            );
-            match (opened, opens) {
-                (Ok(db), true) => {
-                    let mut conn = db.connect().unwrap();
-                    conn.query("MATCH (n) RETURN count(n) AS n").unwrap();
-                }
-                (Err(relate::Error::Storage(_)), false) => {}
-                (opened, _) => panic!(
-                    "{set}/{subpath}: expected opens={opens}, got {:?}",
-                    opened.map(|_| ())
-                ),
+    for store in golden_stores() {
+        let (set, subpath) = (store.set, store.subpath);
+        let tmp = tempfile::tempdir().unwrap();
+        let working = tmp.path().join(subpath);
+        copy_fixture(&store.fixture(), &working);
+        let before = store_file_bytes(&working);
+        let opened = Database::open_with(
+            working.to_str().unwrap(),
+            OpenOptions {
+                snapshot_codec: Some(store.codec),
+                ..OpenOptions::with_mode(relate::OpenMode::ReadOnly)
+            },
+        );
+        match (opened, store.read_only) {
+            #[cfg(feature = "parquet")]
+            (Ok(db), ReadOnly::Opens) => {
+                let mut conn = db.connect().unwrap();
+                conn.query("MATCH (n) RETURN count(n) AS n").unwrap();
             }
-            assert_eq!(
-                store_file_bytes(&working),
-                before,
-                "{set}/{subpath}: a read-only open changed the store"
-            );
+            (Err(relate::Error::Storage(_)), ReadOnly::Refuses) => {}
+            (opened, expected) => panic!(
+                "{set}/{subpath}: expected {expected:?}, got {:?}",
+                opened.map(|_| ())
+            ),
         }
+        assert_eq!(
+            store_file_bytes(&working),
+            before,
+            "{set}/{subpath}: a read-only open changed the store"
+        );
     }
 }
 
 fn run_golden(store: &GoldenStore) {
-    let fixture = stores_root(store.set).join(store.subpath);
+    let fixture = store.fixture();
     assert!(
         fixture.exists(),
         "fixture {} is missing; see testdata/stores/README.md for its generating release",

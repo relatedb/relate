@@ -50,6 +50,15 @@ pub fn magics(dir: &std::path::Path, codec: relate_storage::SnapshotCodecKind) -
         .collect()
 }
 
+/// The store's manifest `format_version`, read through the store's own VFS
+/// (a Native directory or a `.rl` bundle alike) — the one reader the
+/// format-version assertions share.
+pub fn manifest_format_version(root: &std::path::Path) -> u64 {
+    read_store_json(root, "manifest.json")["format_version"]
+        .as_u64()
+        .expect("a manifest carries a numeric format_version")
+}
+
 /// Open a store's VFS by the storage crate's own path rule: the bundle VFS
 /// for a `.rl` file, the Native VFS for a directory. A `BundleVfs` holds
 /// the host file's exclusive flock, so the handle must be dropped before

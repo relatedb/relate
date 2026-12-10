@@ -10,6 +10,7 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{MemoryVfs, Vfs, VfsFile, VfsOpen};
 
+pub(crate) use crate::version::wal::SegmentMagic;
 /// WAL segment identity header. Shared with native ownership admission so a
 /// segment is recognized by one byte string (ADR-0090). The marker lives in
 /// the store-version registry (ADR-0127); re-exported for existing sites.
@@ -20,7 +21,6 @@ pub use crate::version::wal::CURRENT_MAGIC as MAGIC;
 /// corruption check and tests.
 #[doc(hidden)]
 pub use crate::version::wal::ONTOLOGY_MAGIC;
-pub(crate) use crate::version::wal::{is_ontology_magic, is_write_magic};
 pub const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 pub const CHECKPOINT_COMMITS: u64 = 10_000;
 
@@ -187,7 +187,7 @@ pub struct Wal {
     /// Identity magic of the active segment. An ontology op may only be
     /// appended to an `MDBWAL04` segment (ADR-0120 §4); appending one while
     /// this is `MDBWAL03` rotates to a fresh `MDBWAL04` segment first.
-    active_magic: [u8; 8],
+    active_magic: SegmentMagic,
     /// The per-record WAL payload cap this handle enforces (ADR-0650): the
     /// bounded encode and the preflight read it at write admission. The
     /// replay scanner does NOT — its frame-length bound is the segment
@@ -367,9 +367,9 @@ impl Wal {
         }
         // One rotation at most: an ontology op's rotation lands on a write
         // magic, which is also what the older-magic rule requires.
-        if encoded.ontology_op() && !is_ontology_magic(&self.active_magic) {
+        if encoded.ontology_op() && !self.active_magic.holds_ontology() {
             self.rotate_for_ontology_op()?;
-        } else if !is_write_magic(&self.active_magic) {
+        } else if !self.active_magic.is_written() {
             self.rotate_off_legacy_magic()?;
         }
         let t0 = Instant::now();

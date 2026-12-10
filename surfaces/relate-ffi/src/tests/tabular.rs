@@ -247,11 +247,10 @@ fn ffi_query_on_poisoned_conn_nulls_out_param() {
 /// read-only open, a query and a close.
 #[test]
 fn ffi_read_only_open_leaves_an_older_bundle_byte_identical() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/stores");
     for set in relate_test_support::GOLDEN_STORE_SETS {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store.cl");
-        std::fs::copy(root.join(set).join("graph.cl"), &store).unwrap();
+        std::fs::copy(relate_test_support::golden_store(set, "graph.cl"), &store).unwrap();
         let before = std::fs::read(&store).unwrap();
         let uri = CString::new(store.to_str().unwrap()).unwrap();
         // SAFETY: test drives the FFI with handles, strings and out-params

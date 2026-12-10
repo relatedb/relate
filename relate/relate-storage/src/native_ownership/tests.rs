@@ -138,7 +138,10 @@ fn offline_adoption_recovers_pre_adr_snapshot_and_wal_without_lock_files() {
                 "properties": {"age": 37, "name": "Ada"}}])
     );
     // The fixture is a pre-ADR store: its segment carries the oldest magic.
-    assert_eq!(&frames[..8], crate::version::wal::MIN_READABLE_MAGIC);
+    assert_eq!(
+        &frames[..8],
+        crate::version::wal::SegmentMagic::Plain.bytes()
+    );
     let mut offset = 8;
     for (lsn, id, name, age) in [(1, 0, "Ada", 37), (2, 1, "Bob", 42)] {
         let crc = u32::from_le_bytes(frames[offset..offset + 4].try_into().unwrap());
@@ -397,33 +400,33 @@ fn reset_refuses_a_wal_aliasing_its_own_root() {
     ));
 }
 
+/// A root with one WAL segment that holds only `magic`, adopted as the
+/// native default WAL.
+fn adopt_segment_with_magic(magic: &[u8; 8]) -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("legacy");
+    let wal = root.join("wal");
+    std::fs::create_dir_all(&wal).unwrap();
+    std::fs::write(root.join("manifest.json"), b"root evidence").unwrap();
+    std::fs::write(wal.join("00000001.log"), magic).unwrap();
+    adopt_native_default_wal(&root)
+}
+
 #[test]
-fn wal_segment_magic_evidence_admits_both_readable_magics() {
+fn wal_segment_magic_evidence_admits_every_readable_magic() {
     // ADR-0120 §4 / ADR-0090: ownership admission and the WAL scanner share
     // the registry's one readable-magic classification (ADR-0127 Decision
-    // 5), so any readable segment magic is WAL evidence exactly like the
-    // current one,
-    // and a still-future magic is not.
-    for (magic, adopts) in [
-        (crate::wal::MAGIC, true),
-        (crate::version::wal::ONTOLOGY_MAGIC, true),
-        (crate::version::wal::MIN_READABLE_MAGIC, true),
-        (b"MDBWAL02", true),
-        (b"MDBWAL05", false),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("legacy");
-        let wal = root.join("wal");
-        std::fs::create_dir_all(&wal).unwrap();
-        std::fs::write(root.join("manifest.json"), b"root evidence").unwrap();
-        std::fs::write(wal.join("00000001.log"), magic).unwrap();
-        let result = adopt_native_default_wal(&root);
-        if adopts {
-            result.unwrap();
-        } else {
-            assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
-        }
+    // 5), so every readable segment magic is WAL evidence exactly like the
+    // current one.
+    for magic in crate::version::wal::SegmentMagic::ALL {
+        adopt_segment_with_magic(magic.bytes()).unwrap();
     }
+}
+
+#[test]
+fn wal_segment_magic_evidence_refuses_a_future_magic() {
+    let result = adopt_segment_with_magic(b"MDBWAL05");
+    assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
 }
 
 #[test]

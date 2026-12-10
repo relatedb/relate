@@ -221,13 +221,6 @@ fn graph_json(target: &StoreTarget) -> serde_json::Value {
     serde_json::from_slice(&crate::snapshot::get_object(target, GRAPH_JSON).unwrap()).unwrap()
 }
 
-/// Edit the durable `graph.json` in place.
-fn rewrite_graph_json(target: &StoreTarget, edit: impl FnOnce(&mut serde_json::Value)) {
-    let mut value = graph_json(target);
-    edit(&mut value);
-    crate::snapshot::put_object(target, GRAPH_JSON, &serde_json::to_vec(&value).unwrap()).unwrap();
-}
-
 /// A writable open over a content-mismatched store with nothing to
 /// publish migrates nothing and leaves `graph.json` at `encoding_before`;
 /// the first checkpoint then normalizes the marker. Returns the ontology
@@ -287,7 +280,7 @@ fn json_store(dir: &std::path::Path, name: &str, ontology: Option<&str>) -> Stor
 fn encoding_four_with_an_ontology_normalizes_to_five_at_the_first_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let target = json_store(dir.path(), "two-with-ontology", None);
-    rewrite_graph_json(&target, |v| {
+    crate::tests::rewrite_json_object(&target, GRAPH_JSON, |v| {
         v["ontology"] = serde_json::Value::from(ONTOLOGY_DOC);
     });
     // A durable-form edit without its mirror is drift the guard refuses
@@ -321,7 +314,7 @@ fn encoding_four_with_an_ontology_normalizes_to_five_at_the_first_checkpoint() {
 fn encoding_five_without_an_ontology_normalizes_to_four_at_the_first_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let target = json_store(dir.path(), "three-without-ontology", Some(ONTOLOGY_DOC));
-    rewrite_graph_json(&target, |v| {
+    crate::tests::rewrite_json_object(&target, GRAPH_JSON, |v| {
         v.as_object_mut().unwrap().remove("ontology");
     });
     // The mirror moves with the content (ADR-0481 §4): the document's

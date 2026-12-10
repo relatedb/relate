@@ -13,7 +13,7 @@
 
 use crate::support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use support::{run_cli, tempdir, CliRunOptions as Opts};
 
@@ -21,10 +21,9 @@ const COUNT: &str = "MATCH (n) RETURN count(n) AS n";
 
 /// The committed golden bundles, oldest first (`testdata/stores/README.md`).
 fn golden_bundles() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/stores");
     relate_test_support::GOLDEN_STORE_SETS
         .iter()
-        .map(|set| root.join(set).join("graph.cl"))
+        .map(|set| relate_test_support::golden_store(set, "graph.cl"))
         .collect()
 }
 
