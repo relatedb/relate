@@ -238,6 +238,24 @@ impl Placed {
     }
 }
 
+/// The occupied dense slots in `range` (clamped to the array), in id order.
+fn walk_dense<T>(store: &Store<T>, range: std::ops::Range<usize>, mut f: impl FnMut(i64, &T)) {
+    let end = range.end.min(store.dense.len());
+    for idx in range.start..end {
+        if let Some(value) = &store.dense[idx] {
+            let id = i64::try_from(idx).expect("a dense id fits i64");
+            f(id, value);
+        }
+    }
+}
+
+/// Every overflow side-map entry.
+fn walk_overflow<T>(store: &Store<T>, mut f: impl FnMut(i64, &T)) {
+    for (id, value) in &store.overflow {
+        f(*id, value);
+    }
+}
+
 impl<T> Store<T> {
     /// The value at `loc`, whichever side it is on. A dense hole reads as
     /// `None`.
@@ -449,15 +467,21 @@ impl<T> IdVec<T> {
     /// back into this store.
     pub(super) fn for_each(&self, mut f: impl FnMut(i64, &T)) {
         let store = self.slots.read().expect("id store lock");
-        for (idx, slot) in store.dense.iter().enumerate() {
-            if let Some(value) = slot {
-                let id = i64::try_from(idx).expect("a dense id fits i64");
-                f(id, value);
-            }
-        }
-        for (id, value) in &store.overflow {
-            f(*id, value);
-        }
+        walk_dense(&store, 0..store.dense.len(), &mut f);
+        walk_overflow(&store, f);
+    }
+
+    /// Walk the occupied dense slots whose index is in `range`, under one
+    /// read lock — the split-friendly half of [`IdVec::for_each`] (the
+    /// overflow side map is [`IdVec::for_each_overflow`]). Disjoint ranges
+    /// may be walked from different threads at once.
+    pub(super) fn for_each_dense(&self, range: std::ops::Range<usize>, f: impl FnMut(i64, &T)) {
+        walk_dense(&self.slots.read().expect("id store lock"), range, f);
+    }
+
+    /// Walk the overflow side map under the read lock.
+    pub(super) fn for_each_overflow(&self, f: impl FnMut(i64, &T)) {
+        walk_overflow(&self.slots.read().expect("id store lock"), f);
     }
 
     pub(super) fn entry(&self, id: i64) -> Entry<'_, T> {
@@ -787,5 +811,25 @@ mod tests {
 
         ids.collect_overflow(|v| *v % 2 == 1, &mut out);
         assert_eq!(out, vec![hi_c, hi_a]);
+    }
+
+    #[test]
+    fn dense_ranges_and_overflow_partition_the_occupied_slots() {
+        let ids = IdVec::new();
+        for id in [0, 1, 3, 4, 9] {
+            ids.insert(id, id * 10);
+        }
+        assert_eq!(ids.span(), 10);
+        let mut seen = Vec::new();
+        for range in [0..4, 4..5, 5..100] {
+            ids.for_each_dense(range, |id, v| seen.push((id, *v)));
+        }
+        seen.sort();
+        assert_eq!(seen, vec![(0, 0), (1, 10), (3, 30), (4, 40), (9, 90)]);
+        let mut all = Vec::new();
+        ids.for_each(|id, v| all.push((id, *v)));
+        all.sort();
+        assert_eq!(seen, all);
+        ids.for_each_dense(7..7, |_, _| panic!("an empty range visits nothing"));
     }
 }

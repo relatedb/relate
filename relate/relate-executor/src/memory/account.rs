@@ -11,7 +11,7 @@ use relate_core::{str_logical_bytes, Node, NodeId, RelId, Value};
 
 use crate::group_key::GroupKey;
 use crate::redo::RedoOp;
-use crate::store::{Interner, LiveNode, LiveRel, PayloadForm, RelPayload};
+use crate::store::{Interner, LiveNode, LiveRel, NameCache, PayloadForm, RelPayload};
 
 use super::{
     overflow_entry_bytes, place_in_span, vec_heap, ChainShape, ChainSpanAdvance, DenseSpans,
@@ -87,13 +87,30 @@ fn classify_prop<'a>(
 
 pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
     let labels: Vec<&str> = n.labels.iter().map(String::as_str).collect();
+    account_parts(
+        &labels,
+        n.properties.iter().map(|(k, v)| (k.as_str(), v)),
+        n.properties.len(),
+        charge,
+    )
+}
+
+/// The one classification-and-charge body every node account ends in: the
+/// property classification loop and `node_account`, over names however the
+/// caller resolved them.
+fn account_parts<'a>(
+    labels: &[&str],
+    props: impl Iterator<Item = (&'a str, &'a Value)>,
+    prop_count: usize,
+    charge: &IndexCharge,
+) -> u64 {
     let mut record_props = 0u64;
     let mut indexable = Vec::new();
     let mut strings = Vec::new();
     let mut points = Vec::new();
-    for (k, v) in &*n.properties {
+    for (key, v) in props {
         classify_prop(
-            k.as_str(),
+            key,
             v,
             &mut record_props,
             &mut indexable,
@@ -102,8 +119,8 @@ pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
         );
     }
     node_account(
-        &labels,
-        n.properties.len(),
+        labels,
+        prop_count,
         record_props,
         &indexable,
         &strings,
@@ -115,7 +132,7 @@ pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
 /// The same account computed from the compact live record (ADR-0063): the
 /// bulk-create path charges straight from parts without materializing a
 /// `Node`. Kept numerically identical to [`live_node_account`] by
-/// construction — both delegate to `node_account`.
+/// construction — both end in [`account_parts`].
 pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &IndexCharge) -> u64 {
     // Hold the interned arcs so the `&str` slices below stay valid. Cloning
     // an `Arc<str>` bumps a refcount; it does not copy the bytes.
@@ -126,27 +143,37 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
         .iter()
         .map(|(kid, v)| (interner.get(kid), v))
         .collect();
-    let mut record_props = 0u64;
-    let mut indexable = Vec::new();
-    let mut strings = Vec::new();
-    let mut points = Vec::new();
-    for (key, v) in &prop_arcs {
-        classify_prop(
-            key.as_ref(),
-            v,
-            &mut record_props,
-            &mut indexable,
-            &mut strings,
-            &mut points,
-        );
-    }
-    node_account(
+    account_parts(
         &labels,
+        prop_arcs.iter().map(|(k, v)| (k.as_ref(), *v)),
         live.props.len(),
-        record_props,
-        &indexable,
-        &strings,
-        &points,
+        charge,
+    )
+}
+
+/// [`live_node_account_live`] resolving names through a walk's own
+/// `names` cache: one interner lookup per distinct id for the whole walk,
+/// where the per-node form pays a map lookup and an `Arc` refcount bump per
+/// name per node — which makes parallel walkers fight over those shared
+/// counters (REL8-3327).
+pub(crate) fn live_node_account_named(
+    live: &LiveNode,
+    names: &mut NameCache,
+    interner: &Interner,
+    charge: &IndexCharge,
+) -> u64 {
+    for &l in &live.labels {
+        names.warm(interner, l);
+    }
+    for (kid, _) in live.props.iter() {
+        names.warm(interner, kid);
+    }
+    let names = &*names;
+    let labels: Vec<&str> = live.labels.iter().map(|&l| names.name(l)).collect();
+    account_parts(
+        &labels,
+        live.props.iter().map(|(kid, v)| (names.name(kid), v)),
+        live.props.len(),
         charge,
     )
 }

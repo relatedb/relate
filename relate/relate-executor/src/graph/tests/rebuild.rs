@@ -229,3 +229,19 @@ fn finish_restore_sharded_matches_the_single_shard_restore() {
     );
     assert_eq!(rebuild_state(&sharded), rebuild_state(&serial));
 }
+
+/// The recount sums the same bytes whether it runs inline or split across
+/// the load pool (REL8-3327): a four-way split of a small store agrees with
+/// the serial walk.
+#[test]
+fn the_parallel_recount_equals_the_serial_one() {
+    let g = Graph::default();
+    seeded(&g);
+    let serial = g.structure_bytes();
+    assert!(serial > 0);
+    let mut split = 0;
+    in_load_scope(|| {
+        split = with_workers(4, || g.structure_bytes());
+    });
+    assert_eq!(split, serial);
+}

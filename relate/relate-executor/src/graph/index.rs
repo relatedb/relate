@@ -290,13 +290,14 @@ impl Graph {
         // drop them; the next seek rebuilds from the live graph on demand.
         self.indexes.clear();
         let ts = self.commit_ts();
-        for id in self.all_node_ids_at(ts) {
-            if let Some(n) = self.node_at(id, ts) {
-                let label_ids: Vec<u32> =
-                    n.labels.iter().map(|l| self.interner.intern(l)).collect();
-                self.label_index_insert(id, &label_ids);
+        // The label index needs only the interned label ids the live row
+        // already carries: one walk over the store, no node and property map
+        // per row (the open's dominant allocation churn, REL8-3327).
+        self.nodes.for_each(|id, vers| {
+            if let Some(v) = visible_version(vers, ts) {
+                self.label_index_insert(id, &v.live.labels);
             }
-        }
+        });
         // ADR-0439: the committed constraint-key map rebuilds wholesale from
         // the live graph on open, checkpoint restore, and abort — like
         // `label_counts`, and with replay-installed duplicates carried

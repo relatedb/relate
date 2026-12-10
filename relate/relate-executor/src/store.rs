@@ -37,6 +37,9 @@ pub(crate) fn hop_other(
 #[derive(Default)]
 pub(crate) struct NameCache {
     names: HashMap<Box<str>, (u32, Arc<str>)>,
+    /// The other direction, for a walk that reads ids: id-indexed, filled
+    /// by [`NameCache::warm`].
+    by_id: Vec<Option<Arc<str>>>,
 }
 
 impl NameCache {
@@ -49,6 +52,24 @@ impl NameCache {
         let spelling = interner.get(id);
         self.names.insert(name.into(), (id, Arc::clone(&spelling)));
         (id, spelling)
+    }
+
+    /// Resolve `id`'s spelling once, so [`NameCache::name`] can read it
+    /// without the interner (and without bumping its shared refcount).
+    pub(crate) fn warm(&mut self, interner: &Interner, id: u32) {
+        let idx = id as usize;
+        if self.by_id.len() <= idx {
+            self.by_id.resize(idx + 1, None);
+        }
+        self.by_id[idx].get_or_insert_with(|| interner.get(id));
+    }
+
+    /// A warmed id's spelling.
+    pub(crate) fn name(&self, id: u32) -> &str {
+        self.by_id
+            .get(id as usize)
+            .and_then(Option::as_deref)
+            .expect("an id is warmed before it is read")
     }
 
     /// `name`'s id, interning it on first sight.

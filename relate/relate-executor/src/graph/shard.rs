@@ -14,6 +14,7 @@ use relate_core::{
     current_load_threads, record_transient_lease, run_load_tasks, NodeId, TransientLease,
 };
 
+use super::id_vec::IdVec;
 use super::rebuild::RelRow;
 
 /// Rows a shard must carry to be worth a thread. Below it the rebuild
@@ -158,6 +159,58 @@ thread_local! {
     /// sharded rebuild have to speak for all four.
     static SHARD_THREADS: std::cell::RefCell<Vec<Vec<std::thread::ThreadId>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fewest dense slots a recount task is worth: below it the split costs
+/// more than the walk.
+const MIN_SLOTS_PER_TASK: usize = 1 << 16;
+
+/// How many range tasks the recount cuts the dense span into, and the fewest
+/// slots one is worth. A test pin ([`with_workers`]) forces the count and
+/// drops the floor, so a small store splits.
+fn recount_split() -> (usize, usize) {
+    #[cfg(test)]
+    if let Some(forced) = forced_workers() {
+        return (forced, 1);
+    }
+    (current_load_threads().get() * 4, MIN_SLOTS_PER_TASK)
+}
+
+/// Sum `per` over every occupied slot of `map` — the recount phase of the
+/// rebuild (`recompute_used`, REL8-3327). The dense span is cut into range
+/// tasks on the load pool, plus one task for the overflow side map; outside
+/// a load scope the tasks run inline in slot order. Each task builds its own
+/// `state` (a name cache). Saturating addition is associative here, so the
+/// split never changes the total.
+pub(super) fn sum_slots<T: Send + Sync, S>(
+    map: &IdVec<T>,
+    state: impl Fn() -> S + Sync,
+    per: impl Fn(&mut S, &T) -> u64 + Sync,
+) -> u64 {
+    let len = map.span();
+    let (parts, floor) = recount_split();
+    let chunk = len.div_ceil(parts).max(floor);
+    let (state, per) = (&state, &per);
+    let mut tasks: Vec<Box<dyn FnOnce() -> u64 + Send + '_>> = (0..len)
+        .step_by(chunk)
+        .map(|start| {
+            Box::new(move || {
+                let (mut n, mut st) = (0u64, state());
+                map.for_each_dense(start..start + chunk, |_, v| {
+                    n = n.saturating_add(per(&mut st, v));
+                });
+                n
+            }) as Box<dyn FnOnce() -> u64 + Send + '_>
+        })
+        .collect();
+    tasks.push(Box::new(move || {
+        let (mut n, mut st) = (0u64, state());
+        map.for_each_overflow(|_, v| n = n.saturating_add(per(&mut st, v)));
+        n
+    }));
+    run_load_tasks(tasks)
+        .into_iter()
+        .fold(0u64, u64::saturating_add)
 }
 
 #[cfg(test)]

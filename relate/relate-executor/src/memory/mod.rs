@@ -21,6 +21,7 @@
 
 mod account;
 
+pub(crate) use account::live_node_account_named;
 pub use account::{
     estimate_redo_delta, live_node_account, live_node_account_live, live_rel_account_live,
     IndexCharge, RedoDelta,
