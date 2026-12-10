@@ -437,6 +437,15 @@ pub enum DropIndexTarget {
 }
 
 impl Clause {
+    /// The `UNWIND` source expression, mutable — the one seam the
+    /// hoist's apply step writes through (REL8-3263/REL8-3284).
+    pub fn unwind_source_mut(&mut self) -> Option<&mut Expr> {
+        match self {
+            Clause::Unwind { expression, .. } => Some(expression),
+            _ => None,
+        }
+    }
+
     /// A `WITH` carrying no modifiers (distinct/group-by/order/skip/limit/
     /// where) — the one statement of it; the passthrough-projection and the
     /// unwind-hoist gates both read it (REL8-3263).

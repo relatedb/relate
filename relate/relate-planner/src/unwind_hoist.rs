@@ -10,17 +10,17 @@
 //! The gates, each stated where it lives: the generator is `range(...)`
 //! with row-invariant, deterministic arguments ([`pure_generator`]);
 //! every read of the alias after the binding is a top-level
-//! `UNWIND xs AS _` (any other read keeps the list); a re-binding ends
-//! the scan (shadowing); a `WITH` whose modifiers read the alias is not a
-//! candidate; several `UNWIND`s of the alias each get the generator
-//! (range is cheap and pure). Error behaviour is unchanged: the
-//! generator's arguments evaluate through the same arg rules at the
-//! `UNWIND`'s first pull per entering row — the same row cadence the
-//! `WITH` evaluated them at.
+//! `UNWIND xs AS _` (any other read — a `*` expansion included — keeps
+//! the list, as does a nested read, and a re-binding ends the scan);
+//! several `UNWIND`s of the alias each get the generator (range is cheap
+//! and pure). Error behaviour is unchanged: the generator's arguments
+//! evaluate through the same arg rules at the `UNWIND`'s first pull per
+//! entering row — the same row cadence the `WITH` evaluated them at.
 
 use std::collections::HashSet;
 
 use relate_ir::{Clause, Expr};
+use relate_names::SmallName;
 
 /// `range(...)` with row-invariant, deterministic arguments — the only
 /// shape the hoist takes: any other list expression keeps its list.
@@ -34,154 +34,141 @@ fn pure_generator(expr: &Expr) -> bool {
     !expr.any(&mut crate::volatile_keys::is_volatile_call)
 }
 
+/// One item's hoist decision: the alias / pure-generator gates, then the
+/// tail scan. `Some(unwind slots)` is hoistable — the caller rewrites
+/// those slots and drops the item; `None` keeps it. One traversal: the
+/// decision returns the list the rewrite consumes.
+fn hoist_targets(item: &relate_ir::Projection, tail: &[Clause]) -> Option<Vec<usize>> {
+    let alias = item.alias.as_ref()?;
+    if !pure_generator(&item.expr) {
+        return None;
+    }
+    let unwinds = only_unwind_reads(alias, tail);
+    if unwinds.is_empty() {
+        return None;
+    }
+    Some(unwinds)
+}
+
 /// The reads of `alias` in `clauses` are all top-level `UNWIND xs AS _`;
 /// their indices come back. The veto and the empty case are one fact:
 /// an empty answer is not a candidate.
-fn only_unwind_reads(alias: &str, clauses: &[Clause]) -> Vec<usize> {
+fn only_unwind_reads(alias: &SmallName, clauses: &[Clause]) -> Vec<usize> {
     let mut unwinds = Vec::new();
     for (i, clause) in clauses.iter().enumerate() {
+        // One binding fact per clause, ahead of both branches: the
+        // crate's one binding-vocabulary answer.
+        let binds_alias = crate::names::clause_declared_names(clause)
+            .iter()
+            .any(|n| alias.with_str(|s| s == n));
         // The qualifying shape is checked before the walk: the walk's
-        // expr callback would flag the UNWIND's own source read.
-        if let Clause::Unwind { expression, .. } = clause {
-            if matches!(expression, Expr::Variable(name) if name.with_str(|s| s == alias)) {
-                unwinds.push(i);
-                continue;
+        // expr callback would flag the UNWIND's own source read. One
+        // decision and one exit per clause: the trailing `binds_alias`
+        // break below ends the scan for the qualifying arm too
+        // (`UNWIND xs AS xs` would qualify AND re-bind — the parser
+        // rejects it, but the rule stays whole if the grammar admits it).
+        let qualifying = matches!(clause, Clause::Unwind { expression, .. }
+            if matches!(expression, Expr::Variable(name) if name == alias));
+        if qualifying {
+            unwinds.push(i);
+        } else {
+            let blocked = std::cell::Cell::new(false);
+            relate_ir::walk_clauses_with_roles(
+                std::slice::from_ref(clause),
+                &mut |c, nested| {
+                    // A nested body reading the alias correlates on it — not a
+                    // candidate; the alias's own UNWIND clause is exempt only
+                    // at the top level.
+                    if nested {
+                        let mut reads = HashSet::new();
+                        relate_ir::clause_read_vars(c, &mut reads);
+                        if reads.iter().any(|r| alias.with_str(|s| s == r)) {
+                            blocked.set(true);
+                        }
+                    }
+                },
+                &mut |expr, _role| {
+                    match expr {
+                        Expr::Variable(name) if name == alias => blocked.set(true),
+                        // A `*` expansion reads every name in scope.
+                        Expr::Star => blocked.set(true),
+                        _ => {}
+                    }
+                },
+                // `on_binding` fires only for VALUE definitions, which a part
+                // scan never meets — the binding vocabulary is
+                // `clause_declared_names`, above.
+                &mut |_| {},
+            );
+            if blocked.get() {
+                // A read past the unwinds keeps the list — the rebinding
+                // clause's own reads see the pre-shadow value, so the
+                // read walk runs ahead of the break: the binding must
+                // stay, and the candidate is vetoed whole.
+                return Vec::new();
             }
         }
-        // A re-binding ends the scan (shadowing): projection aliases and
-        // UNWIND's own alias are the value-name binding surfaces.
-        let binds_alias = match clause {
-            Clause::With { items, .. } | Clause::Return { items, .. } => items.iter().any(|it| {
-                it.alias
-                    .as_ref()
-                    .is_some_and(|a| a.with_str(|s| s == alias))
-            }),
-            Clause::Unwind { alias: a, .. } => a.with_str(|s| s == alias),
-            _ => false,
-        };
         if binds_alias {
             // A re-binding ends the scan (shadowing): the unwinds before
             // it read the pre-shadow binding and still qualify.
             break;
         }
-        let blocked = std::cell::Cell::new(false);
-        relate_ir::walk_clauses_with_roles(
-            std::slice::from_ref(clause),
-            &mut |c, nested| {
-                // A nested body reading the alias correlates on it — not a
-                // candidate; the alias's own UNWIND clause is exempt only
-                // at the top level.
-                if nested {
-                    let mut reads = HashSet::new();
-                    relate_ir::clause_read_vars(c, &mut reads);
-                    if reads.contains(alias) {
-                        blocked.set(true);
-                    }
-                }
-            },
-            &mut |expr, _role| {
-                match expr {
-                    Expr::Variable(name) if name.with_str(|s| s == alias) => blocked.set(true),
-                    // A `*` expansion reads every name in scope.
-                    Expr::Star => blocked.set(true),
-                    _ => {}
-                }
-            },
-            &mut |binding| {
-                if binding.with_str(|s| s == alias) {
-                    blocked.set(true);
-                }
-            },
-        );
-        if blocked.get() {
-            // A read past the unwinds keeps the list: the binding must
-            // stay, so the candidate is vetoed whole.
-            return Vec::new();
-        }
     }
     unwinds
 }
 
-/// One item's hoist decision, read-only: the alias / pure-generator /
-/// only-UNWIND-reads gates. `true` is hoistable.
-fn hoistable(item: &relate_ir::Projection, tail: &[Clause]) -> bool {
-    let Some(alias) = item.alias.as_ref() else {
-        return false;
-    };
-    if !pure_generator(&item.expr) {
-        return false;
-    }
-    let alias = alias.with_str(|s| s.to_string());
-    !only_unwind_reads(&alias, tail).is_empty()
-}
-
-/// Apply the hoist: the tail's qualifying `UNWIND` sources become the
-/// generator. Runs after [`hoistable`] said so.
-fn apply_hoist(item: &relate_ir::Projection, tail: &mut [Clause]) {
-    let alias = item.alias.as_ref().expect("hoistable checked");
-    let alias = alias.with_str(|s| s.to_string());
-    for u in only_unwind_reads(&alias, tail) {
-        let Clause::Unwind { expression, .. } = &mut tail[u] else {
-            unreachable!("only_unwind_reads returns UNWIND indices");
-        };
-        *expression = item.expr.clone();
-    }
-}
-
 /// The hoist, one part's clauses: each qualifying `WITH` item's alias is
 /// inlined into its `UNWIND`s and the item dropped; a `WITH` left with no
-/// items drops with it (its modifiers read no aliases — they were scanned).
+/// items drops with it.
 pub(crate) fn hoist_unwind_generators(clauses: &mut Vec<Clause>) {
     let mut i = 0;
     while i < clauses.len() {
-        // One match, mutable: the With sits at `i`, its UNWINDs past it —
-        // the two borrows are disjoint by construction.
+        // A `WITH` with modifiers keeps its clause when its items empty
+        // out: the rewrite skips it instead (an itemless `WITH` is not a
+        // shape to synthesize). The predicate is false for non-`With`
+        // clauses, so the one check covers both.
+        if !clauses[i].with_has_no_modifiers() {
+            i += 1;
+            continue;
+        }
+        // The With sits at `i`, its UNWINDs past it — the two borrows are
+        // disjoint by construction.
         let (head, tail) = clauses.split_at_mut(i + 1);
-        let Clause::With {
-            distinct,
-            group_by,
-            order,
-            skip,
-            limit,
-            where_clause,
-            items,
-            ..
-        } = &mut head[i]
-        else {
+        let Clause::With { items, .. } = &mut head[i] else {
+            // The predicate above passed, so this is a With; the handled
+            // form stays (no panic beside a handled condition).
             i += 1;
             continue;
         };
-        // A `WITH` with modifiers keeps its clause when its items empty
-        // out: the rewrite skips it instead (an itemless `WITH` is not a
-        // shape to synthesize).
-        let bare = !(*distinct)
-            && group_by.is_none()
-            && order.is_empty()
-            && skip.is_none()
-            && limit.is_none()
-            && where_clause.is_none();
-        if !bare {
+        // One decision pass: each item's hoist targets. Dropping the
+        // clause is sound only when the `WITH` leads the part: it is a
+        // scope projection, and past position 0 its removal would
+        // re-expose the earlier-bound names it dropped. A `WITH` past
+        // position 0 whose every item would hoist is skipped whole — the
+        // scope reset must survive.
+        let leads_part = i == 0;
+        let targets: Vec<Option<Vec<usize>>> =
+            items.iter().map(|item| hoist_targets(item, tail)).collect();
+        if !leads_part && !targets.is_empty() && targets.iter().all(Option::is_some) {
             i += 1;
             continue;
         }
-        // Dropping the clause is sound only when the `WITH` leads the
-        // part: it is a scope projection, and past position 0 its removal
-        // would re-expose the earlier-bound names it dropped. A
-        // single-item `WITH` past position 0 whose item would hoist is
-        // skipped whole — the scope reset must survive.
-        if i > 0 && items.len() == 1 && hoistable(&items[0], tail) {
-            i += 1;
-            continue;
-        }
-        items.retain(|item| {
-            if hoistable(item, tail) {
-                apply_hoist(item, tail);
-                false
-            } else {
-                true
+        let mut kept = Vec::with_capacity(items.len());
+        for (item, target) in std::mem::take(items).into_iter().zip(targets) {
+            match target {
+                Some(unwinds) => {
+                    for u in unwinds {
+                        let source = tail[u]
+                            .unwind_source_mut()
+                            .expect("only_unwind_reads returns UNWIND slots");
+                        *source = item.expr.clone();
+                    }
+                }
+                None => kept.push(item),
             }
-        });
-        if items.is_empty() && i == 0 {
+        }
+        *items = kept;
+        if items.is_empty() && leads_part {
             clauses.remove(i);
         } else {
             i += 1;

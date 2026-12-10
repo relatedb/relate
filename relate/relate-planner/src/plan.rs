@@ -391,8 +391,9 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
 /// clause list passes through, in order, from the one place that owns
 /// the part loop ([`plan_stages`]): the leading constant-`WITH`
 /// propagation and elision, the length-only path rewrite, the
-/// id-order-over-node-scan drop, and the MATCH rewrites (ADR-0024). The
-/// first three are entering-row-free-part rewrites — run only when the
+/// id-order-over-node-scan drop, the `WITH`-bound list-generator hoist
+/// (REL8-3263), and the MATCH rewrites (ADR-0024). The
+/// first four are entering-row-free-part rewrites — run only when the
 /// part's stage receives no rows, the first stage's parts; a `NEXT`
 /// stage's part receives the previous stage's rows, and the elision's
 /// and the path rewrite's equivalence arguments are proven for row-free
