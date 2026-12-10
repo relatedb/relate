@@ -14,7 +14,7 @@ use relate_names::SmallName;
 use relate_planner::{evaluate_cross_clause_cost, MatchStrategy};
 
 use crate::ctx::ExecCtx;
-use crate::exec::match_clause::MatchClauseInputs;
+use crate::exec::ladder_facts::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;

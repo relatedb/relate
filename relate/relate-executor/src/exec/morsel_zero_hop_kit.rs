@@ -78,6 +78,11 @@ impl<'a> ZeroHopShape<'a> {
         let var_opt = optional_pattern_binding(np, entering)?;
         Some(Self { np, var_opt })
     }
+
+    /// Owned variable name string when this 0-hop node is named.
+    pub(super) fn var_name(&self) -> Option<String> {
+        self.var_opt.map(ToString::to_string)
+    }
 }
 
 /// An admitted [`ZeroHopShape`] paired with the single entering row threaded
@@ -188,7 +193,7 @@ impl<'a> ZeroHopScan<'a> {
         let compiled_target = try_compile_zero_hop_target(np, conjuncts, var, entering);
         Self {
             np,
-            var_name: var.map(|v| v.to_string()),
+            var_name: ZeroHopShape { np, var_opt: var }.var_name(),
             entering,
             conjuncts,
             compiled_target,

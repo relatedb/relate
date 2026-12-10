@@ -1,8 +1,21 @@
 //! Operator-ladder vocabulary shared by `match_clause`, `agg_fold`, `match_arm`,
 //! `profile_chain`, `profile_tick`, and `dispatch`.
 
+use relate_ir::{Expr, MatchMode, PathPattern};
+
 use crate::frontier_decline::FrontierDeclineReason;
 use crate::metrics::KernelRung;
+
+/// The clause inputs the operator ladder and batch chain read, bundled so
+/// signatures carry one value for the `MATCH` clause itself beside the
+/// statement context (cap, projection, suffix, fold).
+#[derive(Clone, Copy)]
+pub(crate) struct MatchClauseInputs<'a> {
+    pub(crate) optional: bool,
+    pub(crate) match_mode: MatchMode,
+    pub(crate) patterns: &'a [PathPattern],
+    pub(crate) where_clause: Option<&'a Expr>,
+}
 
 /// Which operator took one `MATCH` clause down the ladder — the one
 /// operator-state vocabulary (LABS-1117). The two facts the dispatcher

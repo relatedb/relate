@@ -70,9 +70,8 @@ use super::match_arm::hash_join_disabled;
 
 use super::aggregate::Aggregation;
 use super::classification::{ProjectionClass, ProjectionFields};
-use super::match_clause::{
-    charge_and_fold, run_match_operator_ladder, LadderRun, MatchClauseInputs,
-};
+use super::ladder_facts::MatchClauseInputs;
+use super::match_clause::{charge_and_fold, run_match_operator_ladder, LadderRun};
 use super::match_consumer::{open_sink, Sink};
 use super::match_folds::fold_would_take;
 use super::match_stage_cache::MatchStageCache;

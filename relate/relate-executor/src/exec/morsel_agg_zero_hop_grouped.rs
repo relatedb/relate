@@ -592,28 +592,28 @@ pub(super) fn try_fold_zero_hop_batch_grouped(
     let Some(matched) = ZeroHopMatch::admit(rows, path) else {
         return Ok(None);
     };
+    let exec_ctx = ExecCtx::new(graph, params);
+    let Some(batch_plan) = super::batch::prepare_zero_hop_batch(exec_ctx, rows, path, conjuncts)
+    else {
+        return Ok(None);
+    };
     let Some((keys, aggs, ranks)) = classify_grouped_output(output, matched.shape.var_opt) else {
         return Ok(None);
     };
-    let exec_ctx = ExecCtx::new(graph, params);
-    let var_name = matched.shape.var_opt.map(ToString::to_string);
+    let var_name = matched.shape.var_name();
     let mut table = PartialTable::new(graph, &keys, &aggs)?;
     let mut scratch = WorkerScratch::new(&keys, &aggs, matched.entering)?;
-    let engaged =
-        super::batch::try_for_each_zero_hop_batch(exec_ctx, rows, path, conjuncts, |surviving| {
-            eval_surviving_batch(
-                exec_ctx,
-                surviving,
-                var_name.as_deref(),
-                &keys,
-                &aggs,
-                &mut scratch,
-                &mut table,
-            )
-        })?;
-    if !engaged {
-        return Ok(None);
-    }
+    batch_plan.run(exec_ctx, |surviving| {
+        eval_surviving_batch(
+            exec_ctx,
+            surviving,
+            var_name.as_deref(),
+            &keys,
+            &aggs,
+            &mut scratch,
+            &mut table,
+        )
+    })?;
     Ok(Some(
         finish_grouped_table(graph, output, table, &ranks)?
             .operator(super::ladder_facts::MatchOperator::BatchChain),

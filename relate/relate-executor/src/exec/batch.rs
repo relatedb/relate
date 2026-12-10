@@ -80,7 +80,7 @@ use crate::row::{Row, RowNames};
 
 use super::candidates::node_ok;
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
-use super::match_clause::MatchClauseInputs;
+use super::ladder_facts::MatchClauseInputs;
 use super::parallel::BatchSource;
 use super::pushdown::flatten_and_owned;
 use super::scope::{carry_scope_bindings, seed_is_scope_only};
@@ -122,7 +122,7 @@ fn filter_batch(
 /// the chain then emits the first `want` kept rows in scan order and
 /// reads no node past the chunk that produced them. `None` is the
 /// unbounded chain.
-pub(crate) fn try_scan_filter_batch_into(
+pub(super) fn try_scan_filter_batch_into(
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
@@ -204,68 +204,89 @@ pub(crate) fn try_scan_filter_batch_into(
     Ok(true)
 }
 
-/// Stream surviving [`NodeId`] batches of a scan-shaped 0-hop `path` into
-/// `on_survivors` (ADR-0468 batch chain, REL8-3252), returning `Ok(true)` when
-/// engaged. Preserves `ColumnZone` zone-skipping and `cancel_tick` accounting
-/// without materializing `Row`s or `Arc<Node>`s.
-pub(super) fn try_for_each_zero_hop_batch(
+/// Admitted 0-hop scan/filter batch plan ready to stream surviving [`NodeId`]
+/// batches into a consumer without materializing `Row`s or `Arc<Node>`s
+/// (ADR-0468 batch chain, REL8-3252).
+pub(super) struct ZeroHopBatchPlan<'a> {
+    plan: BatchPlan<'a>,
+    seed: &'a Row,
+    conjuncts: &'a [Expr],
+}
+
+/// Admit a scan-shaped 0-hop `path` for ADR-0468's batch scan/filter chain.
+/// Callers allocate downstream state only after this returns `Some`.
+pub(super) fn prepare_zero_hop_batch<'a>(
     ctx: ExecCtx<'_>,
-    rows: &[Row],
-    path: &PathPattern,
-    conjuncts: &[Expr],
-    mut on_survivors: impl FnMut(&[NodeId]) -> Result<()>,
-) -> Result<bool> {
+    rows: &'a [Row],
+    path: &'a PathPattern,
+    conjuncts: &'a [Expr],
+) -> Option<ZeroHopBatchPlan<'a>> {
     #[cfg(test)]
     if batch_disabled() {
-        return Ok(false);
+        return None;
     }
-    let Some(plan) = compile(
+    let plan = compile(
         rows,
         false,
         MatchMode::DifferentRelationships,
         std::slice::from_ref(path),
         conjuncts,
         ctx.value_scope(),
-    ) else {
-        return Ok(false);
-    };
+    )?;
     let [seed] = rows else {
-        return Ok(false);
+        return None;
     };
-    #[cfg(test)]
-    batch_engaged();
-    super::record_walk_start(WalkStart::seed_side_forward());
+    Some(ZeroHopBatchPlan {
+        plan,
+        seed,
+        conjuncts,
+    })
+}
 
-    let ExecCtx { graph, params, .. } = ctx;
-    let stream = node_candidate_stream(graph, plan.node, seed, params, conjuncts)?;
-    let mut batch: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
-    let mut surviving: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
+impl ZeroHopBatchPlan<'_> {
+    /// Stream surviving [`NodeId`] batches into `on_survivors`, preserving
+    /// `ColumnZone` zone-skipping and `cancel_tick` accounting.
+    pub(super) fn run(
+        self,
+        ctx: ExecCtx<'_>,
+        mut on_survivors: impl FnMut(&[NodeId]) -> Result<()>,
+    ) -> Result<()> {
+        #[cfg(test)]
+        batch_engaged();
+        super::record_walk_start(WalkStart::seed_side_forward());
 
-    let mut flush = |batch: &mut Vec<NodeId>| -> Result<()> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        filter_batch(ctx, seed, &plan, batch, &mut surviving)?;
-        batch.clear();
-        if !surviving.is_empty() {
-            on_survivors(&surviving)?;
-        }
-        Ok(())
-    };
+        let ExecCtx { graph, params, .. } = ctx;
+        let stream =
+            node_candidate_stream(graph, self.plan.node, self.seed, params, self.conjuncts)?;
+        let mut batch: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
+        let mut surviving: Vec<NodeId> = Vec::with_capacity(CHUNK_ROWS);
 
-    BatchSource::Serial(&stream).for_each_batch(graph, |raw| {
-        for &id in raw {
-            if node_ok(graph, id, plan.node, seed, params)? {
-                batch.push(id);
-                if batch.len() == CHUNK_ROWS {
-                    flush(&mut batch)?;
+        let mut flush = |batch: &mut Vec<NodeId>| -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            filter_batch(ctx, self.seed, &self.plan, batch, &mut surviving)?;
+            batch.clear();
+            if !surviving.is_empty() {
+                on_survivors(&surviving)?;
+            }
+            Ok(())
+        };
+
+        BatchSource::Serial(&stream).for_each_batch(graph, |raw| {
+            for &id in raw {
+                if node_ok(graph, id, self.plan.node, self.seed, params)? {
+                    batch.push(id);
+                    if batch.len() == CHUNK_ROWS {
+                        flush(&mut batch)?;
+                    }
                 }
             }
-        }
+            Ok(())
+        })?;
+        flush(&mut batch)?;
         Ok(())
-    })?;
-    flush(&mut batch)?;
-    Ok(true)
+    }
 }
 
 /// The compiled engagement: the scan's subject, the binding variable's
@@ -301,9 +322,9 @@ impl BatchPlan<'_> {
     }
 }
 
-/// One `WHERE` conjunct in the filter operator's vocabulary. The slot is
-/// the chunk column the predicate reads — the binding column is slot 0,
-/// each key in [`BatchPlan::keys`] follows at `1 + index`.
+/// One `WHERE` conjunct in the filter operator's vocabulary. `slot` is the
+/// 0-based index into [`BatchPlan::keys`] (the scratch chunk column the
+/// predicate reads).
 enum BatchPred {
     /// `<var>.<key> <op> <bound>`: the column compared against a
     /// row-invariant bound. The bound is evaluated lazily, once per

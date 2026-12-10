@@ -25,7 +25,8 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::fulltext;
-use super::match_clause::{bind_pattern_nulls, MatchClauseInputs};
+use super::ladder_facts::MatchClauseInputs;
+use super::match_clause::bind_pattern_nulls;
 use super::pattern_policies::RowFold;
 use super::vector::{self, vector_operand};
 

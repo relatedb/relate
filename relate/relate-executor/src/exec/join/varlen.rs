@@ -19,7 +19,7 @@ use relate_planner::{
 use crate::ctx::ExecCtx;
 use crate::exec::expand::match_resolved_path;
 use crate::exec::graph_stats::{element_estimate, GraphStats};
-use crate::exec::match_clause::MatchClauseInputs;
+use crate::exec::ladder_facts::MatchClauseInputs;
 use crate::exec::one_path::{match_one_path, PathFilters};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::profiling::count_hash_join;

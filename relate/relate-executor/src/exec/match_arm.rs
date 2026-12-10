@@ -19,11 +19,9 @@ use crate::row::Row;
 use super::agg_fold::FoldedResult;
 use super::aggregate::Aggregation;
 use super::graph_stats::GraphStats;
-use super::ladder_facts::{LadderFacts, MatchOperator};
+use super::ladder_facts::{LadderFacts, MatchClauseInputs, MatchOperator};
 use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
-use super::match_clause::{
-    charge_finished_container, run_match_operator_ladder, LadderRun, MatchClauseInputs,
-};
+use super::match_clause::{charge_finished_container, run_match_operator_ladder, LadderRun};
 use super::match_folds::try_match_folds;
 use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::{record_fused_clauses, StreamedClause};

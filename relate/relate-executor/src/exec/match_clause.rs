@@ -31,7 +31,7 @@ use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
-use super::ladder_facts::{LadderFacts, MatchOperator};
+use super::ladder_facts::{LadderFacts, MatchClauseInputs, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::binds_a_null_in_any;
@@ -50,17 +50,6 @@ const HUB_JOIN_BOUNDARY: usize = 1;
 pub(crate) struct LadderRun {
     pub(crate) rows: Vec<Row>,
     pub(crate) facts: LadderFacts,
-}
-
-/// The clause inputs the operator ladder reads, bundled so the ladder's
-/// signature carries one value for the `MATCH` clause itself beside the
-/// statement context (the cap, projection, suffix and fold).
-#[derive(Clone, Copy)]
-pub(crate) struct MatchClauseInputs<'a> {
-    pub(crate) optional: bool,
-    pub(crate) match_mode: MatchMode,
-    pub(crate) patterns: &'a [PathPattern],
-    pub(crate) where_clause: Option<&'a Expr>,
 }
 
 /// Run one `MATCH` clause the folds declined down the operator ladder:

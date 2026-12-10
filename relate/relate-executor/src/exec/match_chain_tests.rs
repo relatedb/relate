@@ -16,10 +16,9 @@ use relate_core::{CapacityKind, Error, Value};
 use relate_front::parse_and_lower;
 use relate_ir::Clause;
 
+use super::ladder_facts::MatchClauseInputs;
 use super::match_chain::CHAIN_BATCH;
-use super::match_clause::{
-    charge_finished_container, run_match_operator_ladder, MatchClauseInputs,
-};
+use super::match_clause::{charge_finished_container, run_match_operator_ladder};
 use super::pattern_policies::RowFold;
 use super::scope::Scope;
 use super::test_support::{

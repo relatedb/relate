@@ -17,7 +17,7 @@ use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::count_fold_tail_consuming;
-use crate::exec::match_clause::MatchClauseInputs;
+use crate::exec::ladder_facts::MatchClauseInputs;
 use crate::exec::parallel::run_chunks_parallel;
 use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
