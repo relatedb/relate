@@ -187,17 +187,6 @@ pub(crate) fn graph_selector_args(expr: &Expr) -> Option<&[Expr]> {
     }
 }
 
-/// Whether a `USE` clause sits among the top-level clauses of a part of the
-/// statement itself — a UNION arm or a `NEXT` stage, the canonical
-/// [`LogicalPlan::parts`] flatten — as opposed to only inside nested
-/// constructs ([`crate::walk_plan_clauses`] finds those too). A part-level
-/// `USE` routes the statement; with none, the statement's own clauses run on
-/// the session namespace (ADR-0116 §3).
-pub(crate) fn has_part_level_use(plan: &LogicalPlan) -> bool {
-    plan.parts()
-        .any(|part| part.clauses.iter().any(|c| matches!(c, Clause::Use { .. })))
-}
-
 /// Every `USE` clause's graph expression, in statement order.
 /// [`crate::walk_plan_clauses`] descends into UNION arms, CALL subqueries,
 /// WHEN branches, FOREACH bodies, expression subqueries and NEXT stages,
@@ -217,15 +206,16 @@ fn use_graph_exprs(plan: &LogicalPlan) -> Vec<&Expr> {
 mod tests {
     use super::*;
 
+    fn plan_of(cypher: &str) -> Result<crate::LogicalPlan> {
+        crate::plan(relate_front::parse_cypher(cypher).unwrap(), &mut |_| false)
+    }
+
     fn resolve(cypher: &str) -> Result<Option<Namespace>> {
-        let plan = crate::plan(relate_front::parse_cypher(cypher).unwrap(), &mut |_| false)?;
-        Ok(plan.use_target.map(Namespace::from))
+        Ok(plan_of(cypher)?.use_target.map(Namespace::from))
     }
 
     fn nested_only(cypher: &str) -> bool {
-        crate::plan(relate_front::parse_cypher(cypher).unwrap(), &mut |_| false)
-            .unwrap()
-            .use_is_nested_only()
+        plan_of(cypher).unwrap().use_is_nested_only()
     }
 
     /// ADR-0116 §3: only a statement whose every `USE` is nested leaves its

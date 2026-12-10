@@ -527,11 +527,43 @@ impl Connection {
             .use_target
             .filter(|target| *target != self.namespace)?;
         if self.namespace == ListedNamespace::System {
-            if let Some(whitelist) = self.namespace_gate_error(logical, self.namespace) {
+            if let Some(whitelist) = self.system_session_gate_error(logical) {
                 return Some(whitelist);
             }
         }
         Some(ce_messages::multiple_graphs(nested.namespace().as_str()))
+    }
+
+    /// ADR-0116 §4, the `system` namespace's own verdict on a statement, in
+    /// order: a `WITH` composing a SHOW command is rejected first, with CE's
+    /// composability text (42NA9) — CE's front-end composability check
+    /// precedes its plan-level clause whitelist, and live CE reports the
+    /// combined `… WITH … MATCH …` shape with the composability text too;
+    /// then `SHOW CURRENT GRAPH TYPE` beside another command (its 42001
+    /// `NotAllowedOnSystemDatabase` composition); then a `CALL` beside a
+    /// schema catalog (42NA9 again). Only a part with none of these
+    /// offences falls through to the 42N17 whitelist. Database-administration
+    /// commands are exempt (ADR-0116 §2). The one spelling both
+    /// [`Self::namespace_gate_error`]'s `system` arm and the nested-`USE` gate
+    /// ([`Self::nested_use_gate_error`], a `system` session answers its
+    /// whitelist before a second graph) take.
+    fn system_session_gate_error(&self, logical: &LogicalPlan) -> Option<Error> {
+        if is_database_admin_command(logical) {
+            return None;
+        }
+        composed_system_offence(logical)
+            .map(|offence| match offence {
+                SystemComposition::ClausesNotAllowed(clause) => {
+                    ce_messages::clauses_not_allowed_on_system_database(clause)
+                }
+                SystemComposition::GraphTypeNotAlone => {
+                    ce_messages::graph_type_composed_on_system_database()
+                }
+            })
+            .or_else(|| {
+                unsupported_system_clause_names(logical)
+                    .map(|clauses| ce_messages::unsupported_system_clauses(&clauses))
+            })
     }
 
     /// ADR-0116 §4 namespace gates: on a `system` session only SHOW
@@ -541,40 +573,18 @@ impl Connection {
     /// plan-based — CE raises them at semantic-check time — so
     /// `plan_gate_classify` enforces this gate once, above the EXPLAIN
     /// early-return and the dispatch split; database-administration
-    /// commands are exempt (ADR-0116 §2). The exemption is
-    /// computed here from the plan (`is_database_admin_command(logical)`, a
-    /// pure function of the `LogicalPlan` the gate already takes).
+    /// commands are exempt (ADR-0116 §2). The exemption is computed from
+    /// the plan (`is_database_admin_command(logical)`, a pure function of
+    /// the `LogicalPlan` the gate already takes), once per arm.
     fn namespace_gate_error(
         &self,
         logical: &LogicalPlan,
         namespace: ListedNamespace,
     ) -> Option<Error> {
-        if is_database_admin_command(logical) {
-            return None;
-        }
         match namespace {
-            // ADR-0116 §4, in order: a `WITH` composing a SHOW command is
-            // rejected first, with CE's composability text (42NA9) — CE's
-            // front-end composability check precedes its plan-level clause
-            // whitelist, and live CE reports the combined `… WITH … MATCH
-            // …` shape with the composability text too; then
-            // `SHOW CURRENT GRAPH TYPE` beside another command (its 42001
-            // `NotAllowedOnSystemDatabase` composition); then a `CALL` beside
-            // a schema catalog (42NA9 again). Only a part with none of these
-            // offences falls through to the 42N17 whitelist.
-            ListedNamespace::System => composed_system_offence(logical)
-                .map(|offence| match offence {
-                    SystemComposition::ClausesNotAllowed(clause) => {
-                        ce_messages::clauses_not_allowed_on_system_database(clause)
-                    }
-                    SystemComposition::GraphTypeNotAlone => {
-                        ce_messages::graph_type_composed_on_system_database()
-                    }
-                })
-                .or_else(|| {
-                    unsupported_system_clause_names(logical)
-                        .map(|clauses| ce_messages::unsupported_system_clauses(&clauses))
-                }),
+            // ADR-0116 §4: the `system` namespace's own ordered verdict
+            // (it carries the §2 admin-command exemption itself).
+            ListedNamespace::System => self.system_session_gate_error(logical),
             // ADR-0590: off `system`, a composed administration command is
             // CE's 51N28 — the command belongs to the namespace this gate
             // resolved as *not* that one, whether the routing came from a
@@ -583,6 +593,7 @@ impl Connection {
             // a `system` target is answered by §4's whitelist arm.)
             ListedNamespace::Neo4j => composed_show_databases(logical)
                 .or_else(|| composed_show_current_user(logical))
+                .filter(|_| !is_database_admin_command(logical))
                 .map(ce_messages::administration_command_needs_system_database),
         }
     }

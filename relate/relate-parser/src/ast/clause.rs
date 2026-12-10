@@ -845,6 +845,21 @@ pub struct UseClause {
 }
 
 impl UseClause {
+    /// The graph name when the graph expression is a bare name (`USE
+    /// neo4j`) — how a parsed `USE` carries it (the parser has no separate
+    /// name variant, so the name is an [`ExprKind::Variable`]); `None` for
+    /// a dotted, string, parenthesized or computed expression. Narrower than
+    /// [`Self::is_static_graph_name`] on purpose: it answers "which graph
+    /// does a bare name select" for a consumer that only recognizes that
+    /// spelling (the front-end's `USE system` composability rule), where the
+    /// static-name test answers "does this expression read a row variable".
+    pub fn bare_graph_name(&self) -> Option<&SmallName> {
+        match &self.graph_expr.kind {
+            ExprKind::Variable(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Whether the graph expression is a static catalog-name spelling — a
     /// bare name (`neo4j`), a string literal, or a dotted chain of names
     /// (`composite.constituent`), however parenthesized — which names a graph and carries no row

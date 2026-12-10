@@ -24,7 +24,8 @@ pub use walk::{
     try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts, walk_query_parts,
 };
 pub(crate) use walk::{
-    plan_any_expr, plan_terminal_return_exprs, query_any_expr, walk_plan_value_defs,
+    plan_any_expr, plan_any_part_level_clause, plan_terminal_return_exprs, query_any_expr,
+    walk_plan_value_defs,
 };
 
 /// One `UNION` arm of a plan stage: the part's clause pipeline with its
@@ -79,7 +80,8 @@ impl LogicalPlan {
     /// the planner being session-agnostic. Derived from the plan, never
     /// stored beside `use_target`.
     pub fn use_is_nested_only(&self) -> bool {
-        self.use_target.is_some() && !crate::use_target::has_part_level_use(self)
+        self.use_target.is_some()
+            && !plan_any_part_level_clause(self, |clause| matches!(clause, Clause::Use { .. }))
     }
 
     /// Whether this plan is one flat part with no `NEXT` stage and no

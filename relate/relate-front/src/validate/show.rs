@@ -156,8 +156,8 @@ pub fn validate_show_column_names(stmt: &Statement) -> Result<(), EngineError> {
 /// Doesn't attempt to resolve `graph.byName(...)`/parameterized forms to
 /// "system" -- those aren't part of this rule's tested surface.
 fn use_targets_system(uc: &relate_parser::UseClause) -> bool {
-    matches!(&uc.graph_expr.kind, ExprKind::Variable(name)
-        if name.with_str(Namespace::parse) == Some(Namespace::System))
+    uc.bare_graph_name()
+        .is_some_and(|name| name.with_str(Namespace::parse) == Some(Namespace::System))
 }
 
 /// True for every SHOW/TERMINATE clause kind CIP-123/CIP-242/CIP-253's

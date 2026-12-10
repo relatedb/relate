@@ -296,10 +296,8 @@ fn show_databases_label(clause: &Clause) -> Option<&'static str> {
 /// in a `NEXT` chain.
 pub fn is_show_databases_with_next(plan: &LogicalPlan) -> bool {
     plan.next.is_some()
-        && plan.parts().any(|part| {
-            part.clauses
-                .iter()
-                .any(|clause| show_databases_label(clause).is_some())
+        && crate::plan::plan_any_part_level_clause(plan, |clause| {
+            show_databases_label(clause).is_some()
         })
 }
 

@@ -190,6 +190,19 @@ pub fn plan_any_clause(plan: &LogicalPlan, pred: &mut impl FnMut(&Clause) -> boo
     found
 }
 
+/// Whether any TOP-LEVEL clause of a part of the statement itself — a UNION
+/// arm or a `NEXT` stage, the canonical [`LogicalPlan::parts`] flatten —
+/// satisfies `pred`: the part-granular sibling of [`plan_any_clause`], which
+/// also descends into nested constructs (`CALL { … }` bodies, branches,
+/// expression subqueries). The one spelling of "this clause heads or sits in
+/// a part, not only inside something nested".
+pub(crate) fn plan_any_part_level_clause(
+    plan: &LogicalPlan,
+    pred: impl Fn(&Clause) -> bool,
+) -> bool {
+    plan.parts().any(|part| part.clauses.iter().any(&pred))
+}
+
 /// [`plan_any_clause`]' expression half — the one walk-and-accumulate
 /// boolean over plan expressions (the full-descent coverage of
 /// [`walk_plan_exprs`]), so expression classifiers stay one-line

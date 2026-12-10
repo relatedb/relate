@@ -646,6 +646,25 @@ fn test_use_clause_static_graph_name_spellings() {
     }
 }
 
+/// Only a bare name carries a graph name through `bare_graph_name`.
+#[test]
+fn test_use_clause_bare_graph_name_is_only_a_bare_name() {
+    for (target, expected) in [
+        ("neo4j", Some("neo4j")),
+        ("composite.constituent", None),
+        ("'neo4j'", None),
+        ("(neo4j)", None),
+        ("graph.byName(g)", None),
+    ] {
+        let stmt = parse(&format!("USE {target} RETURN 1 AS x")).unwrap();
+        let Clause::Use(uc) = &stmt.clauses[0] else {
+            panic!("expected Use clause for {target}");
+        };
+        let name = uc.bare_graph_name().map(|name| name.to_string());
+        assert_eq!(name.as_deref(), expected, "{target}");
+    }
+}
+
 #[test]
 fn test_let_clause_desugars_to_with_star() {
     let stmt = parse("LET x = 1 + 1 RETURN x").unwrap();
