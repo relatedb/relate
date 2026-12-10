@@ -6,12 +6,6 @@ use std::hash::{Hash, Hasher};
 
 use crate::SmallName;
 
-/// Canonical ASCII-lowercased byte sequence for a function name — the single
-/// case-folding policy shared by equality and hashing.
-fn folded_bytes(text: &str) -> impl Iterator<Item = u8> + '_ {
-    text.as_bytes().iter().map(u8::to_ascii_lowercase)
-}
-
 /// A Cypher function name: carries its authored spelling via [`SmallName`]
 /// for display, column headers, and diagnostics while defining ASCII
 /// case-insensitive [`PartialEq`], [`Eq`], and [`Hash`] — the one typed home
@@ -35,10 +29,16 @@ impl FunctionName {
         self.0.with_str(f)
     }
 
+    /// Canonical ASCII-lowercased byte sequence for a function name — the single
+    /// case-folding policy shared by equality, hashing, and registry lookup.
+    pub fn folded_bytes(text: &str) -> impl Iterator<Item = u8> + '_ {
+        text.as_bytes().iter().map(u8::to_ascii_lowercase)
+    }
+
     /// The one text-matching policy behind both `PartialEq<str>` and
     /// `PartialEq<Self>`.
     fn text_matches(&self, other: &str) -> bool {
-        self.with_str(|text| folded_bytes(text).eq(folded_bytes(other)))
+        self.with_str(|text| Self::folded_bytes(text).eq(Self::folded_bytes(other)))
     }
 }
 
@@ -53,7 +53,7 @@ impl Eq for FunctionName {}
 impl Hash for FunctionName {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.with_str(|text| {
-            for b in folded_bytes(text) {
+            for b in Self::folded_bytes(text) {
                 state.write_u8(b);
             }
             // 0xff never appears in valid UTF-8, matching str::hash's

@@ -296,4 +296,33 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn folded_cmp_ops_table_is_bijective_and_covers_all_variants() {
+        let all = [
+            CaseFoldCmpOp::Eq,
+            CaseFoldCmpOp::Neq,
+            CaseFoldCmpOp::Contains,
+            CaseFoldCmpOp::StartsWith,
+            CaseFoldCmpOp::EndsWith,
+        ];
+        // Exhaustive match ensures any newly added `CaseFoldCmpOp` variant
+        // fails compilation here unless added to `all` and `FOLDED_CMP_OPS`.
+        for op in all {
+            match op {
+                CaseFoldCmpOp::Eq
+                | CaseFoldCmpOp::Neq
+                | CaseFoldCmpOp::Contains
+                | CaseFoldCmpOp::StartsWith
+                | CaseFoldCmpOp::EndsWith => {}
+            }
+            let bin = op.into_binary();
+            assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
+        }
+        assert_eq!(FOLDED_CMP_OPS.len(), all.len());
+        for &(bin, op) in &FOLDED_CMP_OPS {
+            assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
+            assert_eq!(op.into_binary(), bin);
+        }
+    }
 }

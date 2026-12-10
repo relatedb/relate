@@ -622,7 +622,7 @@ pub fn eval(
 /// bytes per input byte. Charging `len × 12` before the allocation is the
 /// sound upper bound the ADR-0463 seam needs; the actual allocation is then
 /// checked against the cap rather than the allocator.
-pub(crate) const UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE: u64 = 12;
+const UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE: u64 = 12;
 
 /// Charge the conservative upper bound of a Unicode normalize/case-map
 /// allocation before it is built.

@@ -861,7 +861,10 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
             nondeterministic: false,
             arity: ARITY_AT_MOST_ONE,
         }));
-        rows.sort_by(|a, b| builtin_name_key(a.name).cmp(builtin_name_key(b.name)));
+        rows.sort_by(|a, b| {
+            relate_names::FunctionName::folded_bytes(a.name)
+                .cmp(relate_names::FunctionName::folded_bytes(b.name))
+        });
         debug_assert!(
             rows.iter()
                 .all(|row| row.name.bytes().all(|b| !b.is_ascii_uppercase())),
@@ -871,18 +874,15 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
     })
 }
 
-/// Canonical ASCII-lowercased byte key shared by [`builtins`] ordering and
-/// [`lookup_builtin`] probing so table order and lookup order cannot disagree.
-fn builtin_name_key(name: &str) -> impl Iterator<Item = u8> + '_ {
-    name.bytes().map(|b| b.to_ascii_lowercase())
-}
-
 /// Case-insensitive lookup over the sorted [`builtins`] table without
 /// allocating a lowercased `String`.
 pub(super) fn lookup_builtin(name: &str) -> Option<&'static BuiltinRow> {
     let table = builtins();
     table
-        .binary_search_by(|row| builtin_name_key(row.name).cmp(builtin_name_key(name)))
+        .binary_search_by(|row| {
+            relate_names::FunctionName::folded_bytes(row.name)
+                .cmp(relate_names::FunctionName::folded_bytes(name))
+        })
         .ok()
         .map(|i| &table[i])
 }
