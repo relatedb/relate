@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use relate_core::{Node, Value};
 use relate_storage::{open_store, parse_uri_with_options, SnapshotCodecKind};
 use relate_test_support::uri;
-use vault_support::{assert_idempotent_recheckpoint, copy_dir, is_node_file};
+use vault_support::{
+    assert_idempotent_recheckpoint, copy_dir, copy_dir_preserving_nested, is_node_file,
+};
 
 /// The repository root (crate → `relate/` → repo): the decision log
 /// and the committed ontology beside it.
@@ -109,4 +111,22 @@ fn the_adr_corpus_round_trips_through_the_codec() {
         ontology_bytes,
         "the committed ontology file is never rewritten"
     );
+}
+
+#[test]
+fn the_docs_tree_opens_writable_without_nested_databases() {
+    let workspace = tempfile::tempdir().unwrap();
+    let docs = repo_root().join("docs");
+    assert!(
+        docs.join("ontology.yaml").is_file(),
+        "expected repo docs/ontology.yaml at {}",
+        docs.display()
+    );
+    let vault = workspace.path().join("docs");
+    copy_dir_preserving_nested(&docs, &vault);
+    let _store = parse_uri_with_options(uri(&vault), None, Some(SnapshotCodecKind::Markdown))
+        .expect(
+            "docs/ is the repository's ADR markdown vault and must open writable without \
+             nested .rl bundles or database identity markers",
+        );
 }

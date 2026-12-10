@@ -20,7 +20,7 @@ pub(crate) use preflight::{
     sync_marker_parent, write_locked_role, write_shared_lease_role, wrong_role, RoleCheck,
 };
 pub(crate) use scan::{
-    overlap, scan_nested_databases, validate_reset_overlap, Overlap, WalExemption,
+    overlap, scan_nested_databases, validate_reset_overlap, NestedScanOp, Overlap, WalExemption,
 };
 // The direction-sensitive prefix primitive is crate-facing only for the
 // case-folded-path tests; production consumers go through `overlap`.

@@ -23,21 +23,21 @@ use crate::opfs::fake::Pool;
 use crate::opfs::OpfsVfs;
 
 /// The committed fixture bundle the doc example also opens
-/// (`docs/api/wasm/examples/open_bundle.js`): a JSON-codec `.rl`
+/// (`docs/api/wasm/examples/open_bundle.js`, staged beside it by
+/// `surfaces/relate-wasm/tests/examples.mjs`): a JSON-codec `.rl`
 /// carrying one `:Tracked` node — the wasm32 build decodes JSON, and
 /// one fixture serves the example and these pins.
-const FIXTURE: &[u8] = include_bytes!("../../../../docs/api/wasm/examples/tracked.rl");
+const FIXTURE: &[u8] = include_bytes!("../../../../testdata/bundles/tracked.rl");
 
 /// The same fixture with one un-checkpointed commit in its WAL: the
 /// bytes-open replay proof for commits made after the last checkpoint,
-/// shared with the native parity pin in `bundle_bytes.rs`.
-const FIXTURE_TAIL: &[u8] = include_bytes!("../../../../docs/api/wasm/examples/tracked-tail.rl");
+/// shared with the native parity pin in `bundle_bytes_open.rs`.
+const FIXTURE_TAIL: &[u8] = include_bytes!("../../../../testdata/bundles/tracked-tail.rl");
 
 /// A Parquet-codec bundle (the native default codec): the form a
 /// wasm32 build refuses — ADR-0105 keeps the Parquet codec off the
 /// target, so browser-bound bundles publish in the JSON format.
-const FIXTURE_PARQUET: &[u8] =
-    include_bytes!("../../../../docs/api/wasm/examples/tracked-parquet.rl");
+const FIXTURE_PARQUET: &[u8] = include_bytes!("../../../../testdata/bundles/tracked-parquet.rl");
 
 /// An in-memory handle with `options` — the one assembly every
 /// memory-backed test shares, so the handle's `options` field is the

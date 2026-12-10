@@ -219,10 +219,14 @@ fn offline_adoption_checks_ownership_evidence_and_other_nested_owners() {
     std::fs::remove_file(wal.join("graph.json")).unwrap();
     let child = wal.join("nested.rl");
     std::fs::write(&child, b"independent bundle").unwrap();
-    assert!(matches!(
-        adopt_native_default_wal(&root),
-        Err(Error::Storage(_))
-    ));
+    let adopt_err = adopt_native_default_wal(&root).unwrap_err();
+    assert!(
+        matches!(
+            adopt_err,
+            Error::Storage(ref msg) if msg.starts_with("offline adoption refuses nested .rl bundle ")
+        ),
+        "{adopt_err}"
+    );
     assert!(!root.join(LOCK_MARKER).exists());
     assert!(!wal.join(LOCK_MARKER).exists());
     assert_eq!(std::fs::read(child).unwrap(), b"independent bundle");

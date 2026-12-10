@@ -55,3 +55,31 @@ fn preflight_keeps_the_migration_wording_for_a_root_with_a_wal_child() {
         "{message}"
     );
 }
+
+#[test]
+fn open_and_reset_report_their_own_operation_on_nested_rl_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    drop(parse_uri(root.to_str().unwrap()).unwrap());
+    let nested = root.join("sub").join("fixture.rl");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, b"independent bundle").unwrap();
+
+    let open_err = parse_uri(root.to_str().unwrap()).err().unwrap();
+    assert!(
+        matches!(
+            open_err,
+            Error::Storage(ref msg) if msg.starts_with("open refuses nested .rl bundle ")
+        ),
+        "{open_err}"
+    );
+
+    let reset_err = reset_uri(root.to_str().unwrap(), None).unwrap_err();
+    assert!(
+        matches!(
+            reset_err,
+            Error::Storage(ref msg) if msg.starts_with("reset refuses nested .rl bundle ")
+        ),
+        "{reset_err}"
+    );
+}

@@ -7,8 +7,8 @@
 
 use super::super::identity::{LEGACY_ROOT_ROLE, LEGACY_WAL_ROLE, ROOT_ROLE, WAL_ROLE};
 use super::super::{
-    reject_nested, scan_nested_databases, WalExemption, LEGACY_LOCK_MARKER, LEGACY_WRITER_LEASE,
-    LOCK_MARKER, WRITER_LEASE,
+    reject_nested, scan_nested_databases, NestedScanOp, WalExemption, LEGACY_LOCK_MARKER,
+    LEGACY_WRITER_LEASE, LOCK_MARKER, WRITER_LEASE,
 };
 use super::*;
 
@@ -315,10 +315,10 @@ fn nested_scan_sees_an_unadopted_child_at_both_spellings() {
         std::fs::create_dir_all(&child).unwrap();
         std::fs::write(child.join(name), LEGACY_ROOT_ROLE).unwrap();
 
-        let err = scan_nested_databases(&parent, WalExemption::Unset)
+        let err = scan_nested_databases(&parent, WalExemption::Unset, NestedScanOp::Open)
             .expect_err("an un-adopted child stays visible to the scan");
         assert!(
-            matches!(err, Error::Storage(ref msg) if msg.contains("nested database identity")),
+            matches!(err, Error::Storage(ref msg) if msg.starts_with("open refuses nested database identity ")),
             "{err}"
         );
         std::fs::remove_dir_all(&parent).unwrap();

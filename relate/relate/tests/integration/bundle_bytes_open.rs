@@ -136,21 +136,21 @@ fn bundle_bytes_open_refuses_a_wal_dir() {
 }
 
 /// The #1382 parity pin: the committed fixture bundles the wasm surface
-/// opens — the very bytes under `docs/api/wasm/examples/` — answer the
-/// same rows on the ephemeral bytes open and on a read-only `.rl` path
-/// open, the un-checkpointed tail included.
+/// opens — the very bytes under `testdata/bundles/` —
+/// answer the same rows on the ephemeral bytes open and on a read-only
+/// `.rl` path open, the un-checkpointed tail included.
 #[test]
 fn bundle_bytes_fixture_results_match_a_read_only_path_open() {
     let dir = tempfile::tempdir().unwrap();
     let fixtures = [
         (
             "tracked.rl",
-            include_bytes!("../../../../docs/api/wasm/examples/tracked.rl") as &[u8],
+            include_bytes!("../../../../testdata/bundles/tracked.rl") as &[u8],
             (1, 0),
         ),
         (
             "tracked-tail.rl",
-            include_bytes!("../../../../docs/api/wasm/examples/tracked-tail.rl") as &[u8],
+            include_bytes!("../../../../testdata/bundles/tracked-tail.rl") as &[u8],
             (1, 1),
         ),
     ];

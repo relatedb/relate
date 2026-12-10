@@ -8,8 +8,8 @@
 use super::identity::direct_wal;
 use super::identity::{
     check_locked_role, is_same_dir, lstat_exists, overlap, preflight_role, resolve_identity_path,
-    scan_nested_databases, validate_reset_overlap, write_locked_role, DirectoryRole, Overlap,
-    RoleCheck, WalExemption,
+    scan_nested_databases, validate_reset_overlap, write_locked_role, DirectoryRole, NestedScanOp,
+    Overlap, RoleCheck, WalExemption,
 };
 use super::identity::{reject_reset_alias, reset_request_path, verify_reset_identity};
 use super::LOCK_MARKER;
@@ -208,6 +208,7 @@ fn preflight_target_roles(targets: &ResetTargets) -> Result<()> {
         scan_nested_databases(
             &targets.root_identity,
             WalExemption::VerifyByPreflight(&targets.wal_identity),
+            NestedScanOp::Reset,
         )?;
     }
     // A WAL the root does not contain is also recursively deleted. Check
@@ -217,7 +218,11 @@ fn preflight_target_roles(targets: &ResetTargets) -> Result<()> {
     if targets.wal_exists
         && overlap(&targets.root_identity, &targets.wal_identity)? != Overlap::RootContainsWal
     {
-        scan_nested_databases(&targets.wal_identity, WalExemption::Unset)?;
+        scan_nested_databases(
+            &targets.wal_identity,
+            WalExemption::Unset,
+            NestedScanOp::Reset,
+        )?;
     }
     reject_reset_alias(&targets.requested)
 }
@@ -359,6 +364,7 @@ fn lock_and_check_root(targets: &ResetTargets) -> Result<Option<LockedTarget>> {
     scan_nested_databases(
         &path,
         WalExemption::VerifyByPreflight(&targets.wal_identity),
+        NestedScanOp::Reset,
     )?;
     let new_role = check_locked_role(&path, &file, RoleCheck::reset_ordinary_root())?;
     Ok(Some(LockedTarget {
@@ -421,11 +427,11 @@ fn rescan_under_leases(
             Some(wal) => WalExemption::Owned(wal),
             None => WalExemption::VerifyByPreflight(&targets.wal_identity),
         };
-        scan_nested_databases(root, exemption)?;
+        scan_nested_databases(root, exemption, NestedScanOp::Reset)?;
     }
     if let Some(wal) = wal_path {
         if layout != Overlap::RootContainsWal {
-            scan_nested_databases(wal, WalExemption::Unset)?;
+            scan_nested_databases(wal, WalExemption::Unset, NestedScanOp::Reset)?;
         }
     }
     Ok(())

@@ -465,8 +465,9 @@ long statement, ADR-0815), `render_result.js`
 `parse_envelope.js` (exact 64-bit integers), `lone_surrogate.js`
 (a lone surrogate refused at the boundary, surrogate pairs crossing
 untouched, REL8-3302), and `open_bundle.js` (a
-fetched `.rl` bundle opened read-only, ADR-0836 — it fetches the
-committed `tracked.rl` fixture beside itself). CI runs them against
+fetched `.rl` bundle opened read-only, ADR-0836 — the runner stages
+the committed `tracked.rl` and `tracked-parquet.rl` fixtures from
+`testdata/bundles/` beside it). CI runs them against
 the release bundle (the `wasm` job):
 
 ```sh

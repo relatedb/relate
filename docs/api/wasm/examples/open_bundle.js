@@ -6,10 +6,11 @@ import init, { RelateDb } from "./relate.js";
 
 await init();
 
-// The host's own I/O: this example fetches the committed fixture bundle
-// (tracked.rl, one :Tracked node, JSON codec — the format a wasm32 build
-// decodes) from beside itself. A browser page fetches its own URL the
-// same way.
+// The host's own I/O: this example fetches a fixture bundle (tracked.rl,
+// one :Tracked node, JSON codec — the format a wasm32 build decodes)
+// served beside itself; the test runner stages the committed fixtures
+// from testdata/bundles/. A browser page fetches its own URL the same
+// way.
 const response = await fetch(new URL("./tracked.rl", import.meta.url));
 const bytes = new Uint8Array(await response.arrayBuffer());
 
