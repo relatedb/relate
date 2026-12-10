@@ -268,6 +268,15 @@ fn classify(e: &relate::Error) -> Classified {
         E::Capacity { .. } => (Fatal, ErrorFamily::Capacity),
         E::ResourceLimit { .. } => (Fatal, ErrorFamily::Resource),
         E::Storage(_) | E::DestinationExists { .. } => (Fatal, ErrorFamily::Storage),
+        // A folder codec's refusal by its kind (ADR-0837): a graph state
+        // the codec cannot express is the statement's validation failure,
+        // a folder file it cannot read the store's.
+        E::CodecRefused { error, .. } => match error.kind {
+            relate::folder_codec::CodecErrorKind::Unsupported => {
+                (Validation, ErrorFamily::Semantic)
+            }
+            relate::folder_codec::CodecErrorKind::Malformed => (Fatal, ErrorFamily::Storage),
+        },
         E::Locked(_) => (Conflict, ErrorFamily::Locked),
         E::Io(_) => (Fatal, ErrorFamily::Io),
         E::Internal(_) => (Fatal, ErrorFamily::Internal),

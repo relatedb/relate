@@ -7,20 +7,15 @@
 //! list); compiling is total over strings, so no consumer has a failure
 //! mode to fall back from — a pattern that would not validate simply
 //! matches nothing (walked paths carry no `..` or backslash bytes).
+//!
+//! The set is an open-level fact (ADR-0804: compiled once per open,
+//! whatever the codec), so it lives at the codec layer beside the open
+//! tail that carries it; the sidecar family's walks consume it.
 
-use super::manifest::VaultManifest;
-use relate_markdown as md;
+use super::paths::fold_path;
+use glob::PathGlob;
 
-/// One compiled `markdown.exclude` pattern, as its `/`-separated
-/// segments: a whole `**` segment (zero or more path segments) or one
-/// segment's wildcard text (`*` within the segment, `?` one character,
-/// every other character literal — case-sensitive, the way path bytes
-/// are).
-#[derive(Debug, PartialEq, Eq)]
-enum PatternSegment {
-    DoubleStar,
-    Chars(String),
-}
+mod glob;
 
 /// One compiled `markdown.exclude` pattern: its declared canonical
 /// spelling (the manifest's record, the frozen publication value)
@@ -31,10 +26,10 @@ enum PatternSegment {
 #[derive(Debug, PartialEq, Eq)]
 struct CompiledPattern {
     declared: String,
-    exact: Vec<PatternSegment>,
+    exact: PathGlob,
     /// The same pattern under the codec's identity fold — compiled
     /// once here, never re-folded per gate check.
-    folded: Vec<PatternSegment>,
+    folded: PathGlob,
 }
 
 /// The exclusion set — the compiled form of the store's
@@ -63,6 +58,16 @@ impl VaultExclusions {
         }
     }
 
+    /// The empty set as a shared value — what a class that declares no
+    /// exclusions answers
+    /// ([`GuardedClass::exclusions`](super::sidecar::GuardedClass::exclusions)),
+    /// and the engine-owned tree's enumeration: [`Self::none`] once,
+    /// never a per-call allocation.
+    pub(in crate::codec) const fn empty() -> &'static Self {
+        static EMPTY: VaultExclusions = VaultExclusions::none();
+        &EMPTY
+    }
+
     /// Compile the declared patterns — the canonical spellings the
     /// config reader (or the sidecar that recorded a load's resolution)
     /// produced, never a re-derived form. An empty input list is the
@@ -72,38 +77,15 @@ impl VaultExclusions {
         if patterns.is_empty() {
             return Self::none();
         }
-        let compile = |spelled: &str| -> Vec<PatternSegment> {
-            spelled
-                .split('/')
-                .map(|segment| {
-                    if segment == "**" {
-                        PatternSegment::DoubleStar
-                    } else {
-                        PatternSegment::Chars(segment.to_string())
-                    }
-                })
-                .collect()
-        };
         Self {
             patterns: patterns
                 .iter()
                 .map(|declared| CompiledPattern {
                     declared: declared.clone(),
-                    exact: compile(declared),
-                    folded: compile(&md::fold_case(declared)),
+                    exact: PathGlob::compile(declared),
+                    folded: PathGlob::compile(&fold_path(declared)),
                 })
                 .collect(),
-        }
-    }
-
-    /// The set a sidecar's manifest records (ADR-0804) — the one
-    /// resolution every walk role beyond the load itself consults:
-    /// the recorded list, or the empty set when the store has no
-    /// sidecar yet (nothing recorded, nothing excluded).
-    pub(super) fn of_manifest(manifest: Option<&VaultManifest>) -> Self {
-        match manifest {
-            Some(manifest) => Self::of(&manifest.exclude),
-            None => Self::none(),
         }
     }
 
@@ -123,7 +105,7 @@ impl VaultExclusions {
     /// some pattern matches the path or one of its ancestor
     /// directories, so a pattern naming a directory keeps its whole
     /// subtree out of the walk (ADR-0804 decision 2).
-    pub(super) fn excludes(&self, path: &str) -> bool {
+    pub(in crate::codec) fn excludes(&self, path: &str) -> bool {
         self.matches_in(|pattern| &pattern.exact, path)
     }
 
@@ -134,110 +116,35 @@ impl VaultExclusions {
     /// where the next open's walk enumerates it under the excluded
     /// spelling and drops it, the silent loss the gate exists to
     /// refuse. So the gate also tests the codec's identity fold
-    /// ([`md::fold_case`], ADR-0647) of the planned path against each
+    /// ([`fold_path`], ADR-0647) of the planned path against each
     /// pattern's folded half. Fail-closed direction: it may refuse a
     /// case-variant write a case-sensitive filesystem would have kept —
     /// never pass one any filesystem drops. The walk's
     /// [`Self::excludes`] stays byte-exact, the matching semantics
     /// ADR-0804 §2 documents.
-    pub(super) fn excludes_case_folded(&self, path: &str) -> bool {
-        self.matches_in(|pattern| &pattern.folded, &md::fold_case(path))
+    pub(in crate::codec) fn excludes_case_folded(&self, path: &str) -> bool {
+        self.matches_in(|pattern| &pattern.folded, &fold_path(path))
     }
 
     /// The one match body both spellings share, over the compiled half
     /// each caller selects (the empty compiled set excludes nothing
     /// before the path pays segmentation; the common store — no
     /// `markdown.exclude` at all — never reaches it).
-    fn matches_in(&self, compiled: fn(&CompiledPattern) -> &[PatternSegment], path: &str) -> bool {
+    fn matches_in(&self, compiled: fn(&CompiledPattern) -> &PathGlob, path: &str) -> bool {
         if self.patterns.is_empty() {
             return false;
         }
         let segments: Vec<&str> = path.split('/').collect();
-        self.patterns
-            .iter()
-            .any(|pattern| pattern_matches(compiled(pattern), &segments))
+        // The ancestor rule (ADR-0804 decision 2): the pattern matching
+        // the whole path or any prefix of it — a directory it names keeps
+        // its whole subtree out of the walk.
+        self.patterns.iter().any(|pattern| {
+            compiled(pattern)
+                .match_ends(&segments)
+                .into_iter()
+                .any(|matched| matched)
+        })
     }
-}
-
-/// The one matcher (ADR-0804 decision 2), as a forward reachability
-/// pass over the path's segments — linear in pattern segments × path
-/// segments, never the exponential split enumeration a recursive `**`
-/// backtracking would cost a deep path. `reachable[i]` is the set of
-/// path positions the pattern's consumed segments can end at: a
-/// literal segment steps a position when it matches that one path
-/// segment, a `**` segment reaches every position from the earliest
-/// live one onward (it consumes zero or more segments). The pattern
-/// exhausting itself over ANY position — the whole path or a prefix —
-/// is the ancestor rule: the path is excluded with the directory the
-/// prefix names.
-fn pattern_matches(pattern: &[PatternSegment], path: &[&str]) -> bool {
-    let n = path.len();
-    // Only position 0 is live before the first pattern segment.
-    let mut reachable = vec![false; n + 1];
-    reachable[0] = true;
-    for segment in pattern {
-        match segment {
-            PatternSegment::DoubleStar => {
-                // `**` consumes zero or more segments: every position
-                // from the earliest live one onward is reachable — the
-                // live set becomes one contiguous tail range.
-                let Some(first) = reachable.iter().position(|live| *live) else {
-                    return false;
-                };
-                for (position, live) in reachable.iter_mut().enumerate() {
-                    *live = position >= first;
-                }
-            }
-            PatternSegment::Chars(one) => {
-                let mut next = vec![false; n + 1];
-                for (position, live) in reachable.iter().enumerate() {
-                    if *live && position < n && segment_matches(one, path[position]) {
-                        next[position + 1] = true;
-                    }
-                }
-                reachable = next;
-            }
-        }
-        if !reachable.iter().any(|live| *live) {
-            return false;
-        }
-    }
-    // Pattern exhausted over any position — the whole path, or a
-    // prefix (the ancestor rule).
-    reachable.iter().any(|live| *live)
-}
-
-/// One segment's wildcard match: `*` any run within the segment, `?`
-/// exactly one character, every other character literal — the classic
-/// backtracking scan, never crossing a `/` (segments were split on it).
-fn segment_matches(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    // The last `*` seen and the text position it consumed up to — the
-    // backtrack point when a later literal fails.
-    let (mut star, mut mark) = (None, 0usize);
-    while ti < text.len() {
-        if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pattern.len() && pattern[pi] == '*' {
-            star = Some(pi);
-            mark = ti;
-            pi += 1;
-        } else if let Some(at) = star {
-            // Retry from the last `*`, letting it absorb one more char.
-            pi = at + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < pattern.len() && pattern[pi] == '*' {
-        pi += 1;
-    }
-    pi == pattern.len()
 }
 
 #[cfg(test)]
@@ -329,6 +236,13 @@ mod tests {
         let exclusions = VaultExclusions::of(&owned);
         assert!(!exclusions.excludes("Person/Ada.md"));
         assert!(!exclusions.excludes_case_folded("Person/Ada.md"));
+    }
+
+    #[test]
+    fn wildcards_match_characters_not_bytes() {
+        assert!(excludes(&["*?x"], "éx"));
+        assert!(!excludes(&["*?x"], "éy"));
+        assert!(excludes(&["caf?/**"], "café/Clip.md"));
     }
 
     #[test]

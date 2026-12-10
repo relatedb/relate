@@ -169,7 +169,7 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     let store = body_store(dir.path(), Some(config.clone()));
     crate::checkpoint(&store, &body_graph(), None).unwrap();
 
-    let recorded = read_manifest(&store).unwrap().unwrap().bodies;
+    let recorded = read_manifest(&store).unwrap().unwrap().ext.bodies;
     assert_eq!(recorded, config);
     // The lease of the first open must be dropped before a second
     // target can lease the same directory.
@@ -193,14 +193,14 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     // The config-free checkpoint re-renders the identical node bytes
     // (the idempotence contract, through the sidecar-carried config).
     let vfs = fresh.vfs();
-    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &NodeFiles::ALL)
         .vault()
         .unwrap()
         .into_iter()
         .map(|f| (f.walked.path, f.bytes))
         .collect();
     crate::checkpoint(&fresh, &loaded, None).unwrap();
-    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &NodeFiles::ALL)
         .vault()
         .unwrap()
         .into_iter()
@@ -238,7 +238,7 @@ fn an_explicit_body_property_config_replaces_the_recorded_one() {
     );
     assert_eq!(ada.properties.get("notes"), None);
     crate::checkpoint(&replacement, &loaded, None).unwrap();
-    let recorded = read_manifest(&replacement).unwrap().unwrap().bodies;
+    let recorded = read_manifest(&replacement).unwrap().unwrap().ext.bodies;
     assert_eq!(recorded, MarkdownBodyProperties::parse("summary").unwrap());
 }
 

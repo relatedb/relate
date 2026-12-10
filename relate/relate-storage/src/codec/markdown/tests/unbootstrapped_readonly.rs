@@ -285,7 +285,7 @@ fn caller_supplied_vfs_bootstrapped_markdown_without_wal_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let vault = seed_markdown_wikilink_vault(dir.path());
     drop(open_markdown(&vault).unwrap());
-    std::fs::remove_dir_all(vault.join(super::WAL_DIR)).unwrap();
+    std::fs::remove_dir_all(vault.join(crate::codec::sidecar::WAL_DIR)).unwrap();
 
     let durable_vfs: Arc<dyn Vfs> = Arc::new(crate::NativeVfs::new(vault));
     let target = StoreTarget::from_vfs_with_codec_opening(
@@ -309,7 +309,12 @@ fn caller_supplied_vfs_bootstrapped_markdown_without_wal_fails_closed() {
     // is not unbootstrapped and must not silently attach an empty virtual WAL.
     let native_wal_vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     crate::vfs::atomic_write(&*native_wal_vfs, "Person/Ada.md", b"---\nname: Ada\n---\n").unwrap();
-    crate::Wal::open(Arc::clone(&native_wal_vfs), super::WAL_DIR, 0).unwrap();
+    crate::Wal::open(
+        Arc::clone(&native_wal_vfs),
+        crate::codec::sidecar::WAL_DIR,
+        0,
+    )
+    .unwrap();
     let target = StoreTarget::from_vfs_with_codec_opening(
         Arc::clone(&native_wal_vfs),
         SnapshotCodecKind::Markdown,

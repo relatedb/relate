@@ -2,9 +2,10 @@
 //! `relate run <name>` (ADR-0429) and speak MCP stdio to a host that
 //! alone owns the store (ADR-0442, ADR-0447).
 //!
-//! The module tree lands in slices. `protocol` — the mount's wire:
-//! spawning the child over std pipes, the JSON-RPC framing, the host-side
-//! caps, and the runtime-failure exit mapping — the registry (`manifest`:
+//! The module tree lands in slices. `child` — the extension child's
+//! lifecycle: spawning it over std pipes, the request envelope, the reap
+//! and the runtime-failure exit mapping — `protocol` — the command mount's
+//! read deadline and host-side caps — the registry (`manifest`:
 //! the `extension.json` model, strict and fail-closed; `registry`: the XDG
 //! discovery walk, the load-time collision refusals, and the
 //! installed-action enumeration) — `host` — the host that parses `run
@@ -20,7 +21,9 @@
 //! install flow (`install`, its typed failure in the `install::error` leaf
 //! the channel and unpack peers import downward). The host's write layer
 //! (`write`) serves the mount's `write_cypher` and `batch_cypher` calls
-//! and nothing else.
+//! and nothing else. `codec` is the second kind (ADR-0834): the bridge
+//! that drives an installed `kind: codec` child as the engine's folder
+//! codec, and the `--snapshot-format` resolution that picks it.
 //!
 //! The tree's visibility policy: modules and items are `pub(crate)`, the
 //! CLI binary is the only consumer.
@@ -31,6 +34,10 @@
 /// gate, sharing the registry's loader, the `run` grammar's manifest
 /// checks, the mount's handshake facts and the wire kit's tool table.
 pub(crate) mod check;
+/// The extension child's lifecycle (`extensions::child`): spawn, stderr
+/// drain, reap and exit classification, whatever protocol the child speaks.
+pub(crate) mod child;
+pub(crate) mod codec;
 pub(crate) mod host;
 /// The canonical bash MCP client kit a bash package inlines (ADR-0447 §4):
 /// one reader of `docs/api/extensions/examples/mcp-client.sh`, shared by the

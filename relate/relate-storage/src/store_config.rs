@@ -7,9 +7,9 @@
 //! ([`crate::open::load_with_checkpoint_lsn`]), beside the codec's
 //! snapshot rather than inside it, so both halves reach their owners:
 //! the preview declaration travels out to the facade's resolution
-//! union, and the markdown namespace's ontology locator and exclude
-//! patterns thread into the markdown codec's committed-ontology
-//! discovery and vault walk.
+//! union, the ontology locator threads into the markdown and folder
+//! codecs' committed-ontology discovery (ADR-0837 §2), and the markdown
+//! namespace's exclude patterns into the markdown codec's vault walk.
 //!
 //! The file deserializes into one typed raw model ([`RawConfig`]) —
 //! the model's fields are the format's key vocabulary, and serde's
@@ -19,13 +19,13 @@
 //! preview name outside the one registry, a locator that escapes the
 //! root.
 //!
-//! Semantics are codec-scoped where the concept is: the `markdown:`
-//! namespace is consulted only by the markdown codec's load, and is
-//! inert on every other codec — a committed schema file is a markdown
-//! vault's concept (the vault's durable form is the files themselves;
-//! every other codec stores its ontology in its own WAL and snapshot,
-//! ADR-0120). Inert is scoped to known keys: the section's shape
-//! validates on every store, so a typo refuses on any codec, never
+//! Semantics are codec-scoped where the concept is: the ontology locator
+//! (the top-level `ontology` key, or its `markdown.ontology` alias) is
+//! consulted only by the codecs whose durable form is the files
+//! themselves — the markdown vault and the folder store — and is inert
+//! on every other codec, which stores its ontology in its own WAL and
+//! snapshot (ADR-0120). Inert is scoped to known keys: every section's
+//! shape validates on every store, so a typo refuses on any codec, never
 //! silently no-ops.
 
 use relate_core::{PreviewFeatures, STORE_CONFIG_FILE};
@@ -40,8 +40,8 @@ const FORMAT_VERSION: u64 = 1;
 
 /// The store's client contract as the file declared it (ADR-0719):
 /// the preview features the store asks its clients to admit, the
-/// markdown vault's ontology-file locator, and the vault paths the
-/// markdown codec never admits. Every preview name was validated
+/// committed ontology file's locator (ADR-0837 §2), and the vault paths
+/// the markdown codec never admits. Every preview name was validated
 /// against the one registry, and the locator and every exclude
 /// pattern canonicalized, before this value exists — the fields are
 /// private so no value can skip either step, and consumers union and
@@ -51,7 +51,7 @@ const FORMAT_VERSION: u64 = 1;
 #[derive(Debug, Default)]
 pub struct StoreConfig {
     preview: PreviewFeatures,
-    markdown_ontology: Option<String>,
+    ontology: Option<String>,
     /// The vault paths the markdown codec never admits (ADR-0804: the
     /// `markdown.exclude` key) — the file's declared contract, as
     /// canonical root-relative patterns validated whole by the one
@@ -71,13 +71,13 @@ impl StoreConfig {
         self.preview
     }
 
-    /// The markdown vault's committed-ontology locator (ADR-0719
-    /// decision 2: the `markdown.ontology` key), canonical root-relative
-    /// form — the spelling the VFS opens, so it compares equal to a
-    /// fixed spelling naming the same file. `None` when the key is
-    /// absent; consulted by no codec besides markdown.
-    pub(crate) fn markdown_ontology(&self) -> Option<&str> {
-        self.markdown_ontology.as_deref()
+    /// The committed-ontology locator (ADR-0837 §2: the top-level
+    /// `ontology` key, or its `markdown.ontology` alias), canonical
+    /// root-relative form — the spelling the VFS opens, so it compares
+    /// equal to a fixed spelling naming the same file. `None` when neither
+    /// key is present; consulted by the markdown and folder codecs only.
+    pub(crate) fn ontology(&self) -> Option<&str> {
+        self.ontology.as_deref()
     }
 
     /// The file's declared `markdown.exclude` patterns (ADR-0804) — the
@@ -115,6 +115,7 @@ struct RawConfig {
     version: u64,
     #[serde(default)]
     preview: Vec<String>,
+    ontology: Option<String>,
     #[serde(default)]
     markdown: RawMarkdown,
 }
@@ -365,13 +366,7 @@ fn config_of(document: serde_json::Value, file: &str) -> Result<StoreConfig> {
     let raw = raw_config(document, file)?;
     Ok(StoreConfig {
         preview: preview_of(&raw.preview).map_err(|e| named_file_error(file, e))?,
-        markdown_ontology: raw
-            .markdown
-            .ontology
-            .as_deref()
-            .map(|path| canonical_root_relative("markdown.ontology locator", path))
-            .transpose()
-            .map_err(|reason| named_file_error(file, reason))?,
+        ontology: ontology_locator(&raw).map_err(|reason| named_file_error(file, reason))?,
         markdown_exclude: raw
             .markdown
             .exclude
@@ -380,6 +375,30 @@ fn config_of(document: serde_json::Value, file: &str) -> Result<StoreConfig> {
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|reason| named_file_error(file, reason))?,
     })
+}
+
+/// The one locator the two spellings declare (ADR-0837 §2): the top-level
+/// `ontology` key, or its `markdown.ontology` alias; both naming different
+/// files is a refusal naming both.
+fn ontology_locator(raw: &RawConfig) -> std::result::Result<Option<String>, String> {
+    let top = raw
+        .ontology
+        .as_deref()
+        .map(|path| canonical_root_relative("ontology locator", path))
+        .transpose()?;
+    let alias = raw
+        .markdown
+        .ontology
+        .as_deref()
+        .map(|path| canonical_root_relative("markdown.ontology locator", path))
+        .transpose()?;
+    match (top, alias) {
+        (Some(top), Some(alias)) if top != alias => Err(format!(
+            "the ontology locator names '{top}' and its markdown.ontology alias names \
+             '{alias}'; a store's committed ontology is one document — keep one"
+        )),
+        (top, alias) => Ok(top.or(alias)),
+    }
 }
 
 /// The document as the raw model: deserialized with unknown keys

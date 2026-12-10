@@ -107,6 +107,12 @@ impl Tier {
     }
 }
 
+/// The tier label a package's provenance shows, `unmarked` when it carries
+/// no marker — the one spelling `extension check` and `extension list` share.
+pub(crate) fn tier_label(tier: Option<Tier>) -> &'static str {
+    tier.map_or("unmarked", Tier::as_str)
+}
+
 /// A GitHub install's resolved pin (ADR-0449): the repository, the release
 /// tag, the commit the tag resolved to, and the platform asset's SHA256 —
 /// recorded in the provenance marker and in the per-user trust store.

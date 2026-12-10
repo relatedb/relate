@@ -188,6 +188,32 @@ the same shape.
   listings only; `"requires-fresh-store": true` refuses a populated
   target before the child spawns.
 
+## Codec extensions: folders as stores
+
+A `"kind": "codec"` package (ADR-0834) is a folder codec, not a `run`
+action: `relate -d DIR --snapshot-format FORMAT` opens a folder of its
+files (those its `select` answer picks, ADR-0863) as a live writable store, and
+each checkpoint writes back only the files whose bytes changed.
+First-party codecs ship separately as installable packages. Every commit
+is encoded first (ADR-0837): an edit the codec cannot write back fails the
+statement with exit 6 (`folder codec 'F' refused: …`) and nothing reaches
+the WAL. The ontology comes from `relate.yaml`'s `ontology:` key, else the
+root `ontology.yaml` / `ontology.json` (both present refuses), and is sent only to
+a codec that asks for it (`wantsOntology`); for
+every codec, a loaded value the store's graph type refuses fails the open
+(exit 1) naming its codec key, property and constraint.
+The manifest carries `name`, `version`, `protocol: "relate-codec/1"`,
+`format` (the flag value; never a built-in codec name, unique among
+installed codecs) and `executable`. The `.relate/` sidecar records the
+format, so the folder reopens without the flag — opening it launches
+that installed codec's child; an unknown format or an uninstalled
+recorded codec is exit 2. A built-in `--snapshot-format` on a folder
+store is the codec mismatch (exit 1), never the recorded codec. The child's `initialize` must answer the
+manifest's `name` and `version`. Hidden files are offered to `select`;
+hidden directories are never walked.
+Contract:
+`docs/api/extensions/spec.md#codec-extensions`.
+
 Full contract: `docs/api/extensions/spec.md` (manifest schema, the
 Transport contract section, caps, host execution, errors); the author loop
 `docs/api/extensions/authoring.md`; the install tiers

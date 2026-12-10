@@ -28,7 +28,7 @@ auto-detects for a writable open. For **read-only or ephemeral queries**
 (`relate --load <dir>` or `relate -d <dir> --read-only`), an
 unbootstrapped vault auto-detects from `.md` files or a committed
 ontology (`ontology.yaml`, `ontology.json`, or `relate.yaml`
-`markdown.ontology`) and loads directly into memory with zero disk
+`ontology` or `markdown.ontology`) and loads directly into memory with zero disk
 mutations — no `.relate/` sidecar or lock files created
 ([ADR-0807](../adr/0807-read-only-unbootstrapped-markdown-vault-load.md)).
 The folder can be:

@@ -104,6 +104,7 @@ mod existence_constraint_commit_deferred;
 mod explain_profile;
 mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;
+mod folder_codec;
 mod foreach_create_shadow;
 mod foreach_set_collected;
 mod full_graph_agg_plan_shape;

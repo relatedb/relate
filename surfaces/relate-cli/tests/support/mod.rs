@@ -57,6 +57,25 @@ pub mod bolt;
 #[allow(dead_code)] // Each test binary compiles this module and uses a subset.
 pub mod extensions;
 
+/// The workspace-build primitive (`cargo_bin`): one crate's bin built and
+/// its executable read back from the build's messages — shared by the
+/// folder codec and importer kits, the children they install as packages.
+/// Compiled only when the extension mount is in the build — the same gate
+/// as the kits that use it.
+#[cfg(feature = "extensions")]
+#[allow(dead_code)] // Each test binary compiles this module and uses a subset.
+pub mod build;
+
+/// The folder codec e2e kit (ADR-0834, ADR-0837, ADR-0863): the `lines`
+/// fixture codec installed once and the `relate` run against a folder
+/// store — shared by `e2e_folder_codecs.rs`, `e2e_folder_codec_gate.rs`
+/// and `e2e_serve_folder_codec.rs`. Compiled only when
+/// the extension mount is in the build — the same gate as the suites
+/// that use it.
+#[cfg(feature = "extensions")]
+#[allow(dead_code)] // Each test binary compiles this module and uses a subset.
+pub mod codecs;
+
 /// The first-party importer e2e kit (ADR-0431 §11): the `fs-to-graph` and
 /// `git-to-graph` children built and installed as the packages they ship
 /// as, and the `run <name>` invocations against that root — the coverage

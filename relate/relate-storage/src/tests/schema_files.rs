@@ -91,7 +91,7 @@ use crate::schema_files::{
 fn schema_dir_sits_under_the_engine_dir() {
     assert_eq!(
         crate::schema_files::SCHEMA_DIR.strip_suffix("/schema"),
-        Some(crate::codec::markdown::ENGINE_DIR)
+        Some(crate::codec::sidecar::ENGINE_DIR)
     );
     for file in [
         GRAPH_TYPE_FILE,
@@ -203,7 +203,7 @@ fn markdown_checkpoint_writes_the_schema_text_mirror_beside_the_sidecar() {
     // inline, so the mirror is compared against exactly what the sidecar
     // carries — never a second rendering of the graph.
     let sidecar: serde_json::Value = serde_json::from_slice(
-        &snapshot::get_object(&store, crate::codec::markdown::MANIFEST).unwrap(),
+        &snapshot::get_object(&store, crate::codec::sidecar::MANIFEST).unwrap(),
     )
     .unwrap();
 
@@ -250,7 +250,7 @@ fn markdown_checkpoint_writes_the_schema_text_mirror_beside_the_sidecar() {
     assert!(!snapshot::object_exists(&store, ONTOLOGY_JSON_FILE).unwrap());
     assert!(!snapshot::object_exists(&store, ONTOLOGY_YAML_FILE).unwrap());
     let sidecar: serde_json::Value = serde_json::from_slice(
-        &snapshot::get_object(&store, crate::codec::markdown::MANIFEST).unwrap(),
+        &snapshot::get_object(&store, crate::codec::sidecar::MANIFEST).unwrap(),
     )
     .unwrap();
     assert!(sidecar.get("ontology").is_none());

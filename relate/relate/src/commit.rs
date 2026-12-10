@@ -19,8 +19,12 @@ use relate_core::tokens::WorkspaceCharge;
 
 mod admission;
 mod bulk_batch;
+mod gate;
+
+pub(crate) use gate::{AdmittedRedo, CommitGate, CommitTicket};
 
 use bulk_batch::{BulkBatchPlan, GroupBatchCommit};
+use gate::AdmittingBatch;
 
 use crate::commit_timing::{elapsed_nanos, TimingSample};
 
@@ -204,30 +208,31 @@ fn acquire_guarded_pin(
 /// its write view. Returns the scratch's final snapshot timestamp — the
 /// pin's own unless `f` rebased the scratch (ADR-0210 batch commits) —
 /// then `f`'s output, the scratch's redo, and the reservation that keeps
-/// that write workspace admitted through its WAL boundary. The caller holds
-/// the guard/pin its lock protocol requires; this step touches neither.
+/// that write workspace admitted through its WAL boundary — the redo
+/// admitted through `ticket`, the gate the caller entered before it took
+/// its pin (ADR-0837 §1). The caller holds the guard/pin its lock protocol
+/// requires; this step touches neither.
 fn run_on_scratch<T>(
     shared: &Arc<Shared>,
     snapshot_ts: u64,
     cancel: &CancelToken,
     ontology_document: Option<&str>,
+    ticket: &CommitTicket,
     f: impl FnOnce(&ExecGraph<'_>) -> Result<T>,
-) -> Result<(u64, T, Vec<RedoOp>, WorkspaceCharge)> {
+) -> Result<(u64, T, AdmittedRedo, WorkspaceCharge)> {
     let scratch = RefCell::new(WriteScratch::new(
         snapshot_ts,
         Arc::clone(&shared.next_node_id),
         Arc::clone(&shared.next_rel_id),
     ));
-    let out = {
-        let view = ExecGraph::write(&shared.graph, &scratch)
-            .with_cancel(Some(cancel))
-            .with_ontology_document(ontology_document);
-        f(&view)?
-    };
-    let mut scratch = scratch.into_inner();
-    let final_ts = scratch.snapshot_ts();
-    let (ops, workspace) = scratch.take_redo_with_workspace()?;
-    Ok((final_ts, out, ops, workspace))
+    let view = ExecGraph::write(&shared.graph, &scratch)
+        .with_cancel(Some(cancel))
+        .with_ontology_document(ontology_document);
+    let out = f(&view)?;
+    let (ops, workspace) = scratch.borrow_mut().take_redo_with_workspace()?;
+    let final_ts = scratch.borrow().snapshot_ts();
+    let redo = ticket.admit(shared, &view, final_ts, ops)?;
+    Ok((final_ts, out, redo, workspace))
 }
 
 /// The guard-and-pin ceremony every optimistic write commit starts with:
@@ -256,6 +261,10 @@ fn commit_optimistic(
     parse_plan_ns: u64,
     cancel: &CancelToken,
 ) -> Result<(ExecResult, Option<u64>)> {
+    // ADR-0837 §1: the commit gate, entered before the pin and held
+    // through the WAL append, so the state it validates is the state that
+    // lands.
+    let ticket = shared.commit_gate.enter(cancel)?;
     let txn_id = shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
     let timing = shared.timing_on.load(Ordering::Relaxed);
     // ADR-0210: a statement carrying `CALL { … } IN TRANSACTIONS` commits
@@ -275,7 +284,7 @@ fn commit_optimistic(
     // redo is empty committed through the sink alone, and its bookmark is
     // the last batch's commit timestamp.
     let sink = batched.then(|| GroupBatchCommit::new(Arc::clone(shared)));
-    let (result, commit_base_ts, ops, execute_ns, write_workspace) = {
+    let (result, commit_base_ts, redo, execute_ns, write_workspace) = {
         let (read_guard, pin) = acquire_guarded_pin(shared)?;
         // The ontology document the statement reads (ADR-0121 §3), captured
         // with the pin under the publication guard: `db.ontology.get` /
@@ -295,25 +304,32 @@ fn commit_optimistic(
         if batched {
             drop(read_guard);
         }
-        let (commit_base_ts, (result, execute_ns), ops, workspace) = run_on_scratch(
+        let (commit_base_ts, (result, execute_ns), redo, workspace) = run_on_scratch(
             shared,
             pin.ts(),
             cancel,
             ontology_document.as_deref(),
+            &ticket,
             |view| {
                 let t_exec = timing.then(Instant::now);
                 // The request's own facts ride through; the batch-commit
-                // sink is this path's one addition.
+                // sink, each batch admitted through the statement's
+                // ticket, is this path's one addition.
                 let mut request = *request;
-                request.batch_commit = sink
+                let batches = sink.as_ref().map(|sink| AdmittingBatch {
+                    sink,
+                    ticket: &ticket,
+                    view,
+                });
+                request.batch_commit = batches
                     .as_ref()
-                    .map(|s| s as &dyn relate_executor::BatchCommit);
+                    .map(|batches| batches as &dyn relate_executor::BatchCommit);
                 let result = shared.graph.execute(view, &request)?;
                 Ok((result, elapsed_nanos(t_exec)))
             },
         )?;
         drop(pin);
-        (result, commit_base_ts, ops, execute_ns, workspace)
+        (result, commit_base_ts, redo, execute_ns, workspace)
     };
     // The result remains resident after the write commits, until the
     // surface has consumed it. Reserve it before the WAL boundary: once a
@@ -326,14 +342,14 @@ fn commit_optimistic(
     // whose redo drained through the sink, or a write-shaped statement that
     // produced none) the bookmark is the last batch's commit timestamp
     // the sink recorded, or `None` when no batch committed.
-    let sequence = if ops.is_empty() {
+    let sequence = if redo.is_empty() {
         sink.as_ref().and_then(GroupBatchCommit::last_commit_ts)
     } else {
         Some(try_wal_commit(
             shared,
             commit_base_ts,
             txn_id,
-            ops,
+            redo,
             parse_plan_ns,
             execute_ns,
         )?)
@@ -347,7 +363,8 @@ fn commit_optimistic(
 }
 
 /// WAL append is the serialize point. Independent waiters share one fsync
-/// (ADR-0019). Conflict is returned to the client (ADR-0017). On success
+/// (ADR-0019). Conflict is returned to the client (ADR-0017). It takes
+/// only redo the store's commit gate admitted ([`AdmittedRedo`]). On success
 /// returns the commit timestamp this record was assigned at admission —
 /// the value the per-batch sink (`GroupBatchCommit`) must rebase onto,
 /// not a re-read of the live commit clock.
@@ -355,10 +372,11 @@ pub(super) fn try_wal_commit(
     shared: &Arc<Shared>,
     snapshot_ts: u64,
     txn_id: u64,
-    ops: Vec<RedoOp>,
+    redo: AdmittedRedo,
     parse_plan_ns: u64,
     execute_ns: u64,
 ) -> Result<u64> {
+    let ops = redo.into_ops();
     shared.check_healthy()?;
     crate::ensure_writable(shared)?;
     // The ops are JSON-encoded exactly once, here, on the caller's thread

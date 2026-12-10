@@ -17,22 +17,24 @@ use relate_markdown as md;
 use serde_json::Value as Json;
 
 use super::super::convert::props_from_cypher_json;
+use super::super::exclude::VaultExclusions;
 use super::super::model::{seal_loaded, SealTail, INSTALL_SLICE_ROWS, READ_ONLY_SNAPSHOT_REFUSED};
-use super::exclude::VaultExclusions;
-use super::journal;
-use super::manifest::{read_manifest, write_manifest, LearnedSchema, VaultManifest};
+use super::super::sidecar::{
+    recover, vault_stats, write_manifest, IdAssigner, VaultFile, VaultWalk, WalkedPath,
+};
 use super::ontology;
-use super::vault::{vault_stats, VaultFile, VaultWalk, WalkedPath};
+use super::read_manifest;
+use super::record::{LearnedSchema, VaultManifest};
+use super::vault::{root_file, stem, NodeFiles};
 use super::MarkdownBodyProperties;
 use super::VAULT_LABEL;
-use crate::codec::SnapshotCodecKind;
 use crate::snapshot::{DeferredOpenAction, LoadedSnapshot};
 use crate::StoreTarget;
 
 mod ids;
 mod label_keys;
 
-use ids::{resolve_links_and_stubs, restore_ids, IdAssignment, RelAssignment};
+use ids::{resolve_links_and_stubs, restore_ids, IdAssignment};
 use label_keys::{enforce_label_keys, enforce_stub_label_keys};
 
 /// One parsed node file plus its vault identity. The key's segments
@@ -194,10 +196,10 @@ fn infer_keys(parsed: &[ParsedFile]) -> BTreeMap<String, String> {
 /// identity relation, and join the composite vault key, never
 /// re-split.
 fn vault_identity(walked: &WalkedPath) -> Result<(String, String, String)> {
-    let (label, name) = if walked.root_file() {
-        (VAULT_LABEL.to_string(), md::compose(walked.stem()))
+    let (label, name) = if root_file(walked) {
+        (VAULT_LABEL.to_string(), md::compose(stem(walked)))
     } else {
-        let (label, name) = walked.stem().split_once('/').ok_or_else(|| {
+        let (label, name) = stem(walked).split_once('/').ok_or_else(|| {
             md::vault_error(format!(
                 "node file outside a label directory: {}",
                 walked.path
@@ -212,7 +214,7 @@ fn vault_identity(walked: &WalkedPath) -> Result<(String, String, String)> {
     // implicit root label (`vault/`, `VAULT/`) collides
     // case-insensitively with the root files' `:Vault` namespace and
     // fails closed here.
-    if !walked.root_file() && super::is_root_label(&label) {
+    if !root_file(walked) && super::is_root_label(&label) {
         return Err(md::vault_error(format!(
             "{}: label directory '{label}' collides with the reserved implicit root \
              label '{}'; rename the label or the file location",
@@ -462,7 +464,7 @@ fn restore_embeddings(
     // with the embedding added — batching would read stale properties
     // for every key after the first. The map is bounded by the
     // vector-indexed properties the store declares, not by the vault.
-    for (embedding_key, value) in &manifest.embeddings {
+    for (embedding_key, value) in &manifest.ext.embeddings {
         let Some((vault_key, property)) = embedding_key.split_once('#') else {
             return Err(md::vault_error(format!(
                 "malformed embedding key '{embedding_key}'"
@@ -524,28 +526,6 @@ struct LoadSchema {
     exclude: Vec<String>,
 }
 
-/// Resolve the vault manifest's `value_encoding` into the decode encoding
-/// and the open-report marker — this load entry's one absent-marker
-/// policy. A store without a sidecar was never written by an older engine,
-/// so its absent marker classifies as the current encoding, not legacy 1
-/// (the bootstrap skeleton carries it); a present sidecar with no marker
-/// gets the same current-encoding default — a file without the marker
-/// predates the `uuid` tag, which always stamps 4 (ADR-0747). The policy
-/// is `current_for`, the one spelling of the expected-current fact, the
-/// same one classify consults.
-fn resolve_value_encoding(
-    manifest: &VaultManifest,
-) -> Result<(u64, crate::version::SnapshotMarker)> {
-    let has_ontology = manifest.ontology.is_some();
-    // The absent default is this entry's whole policy (see the doc
-    // above); the registry's one resolve performs the pair.
-    crate::version::value_encoding::resolve(
-        manifest.value_encoding,
-        crate::version::value_encoding::current_for(has_ontology),
-        has_ontology,
-    )
-}
-
 /// Load phase 6 (ADR-0406 §2/§5): record this load's expectation —
 /// the shared fields applied once over the sidecar this load read (or
 /// the bootstrap skeleton when the store has none), then the
@@ -555,7 +535,7 @@ fn record_expectation(
     had_sidecar: bool,
     files: &[VaultFile],
     ids: IdAssignment,
-    rels: RelAssignment,
+    rels: IdAssigner,
     schema: LoadSchema,
 ) -> Option<DeferredOpenAction> {
     // Record this load's expectation (ADR-0406 §2/§5) — one step, the
@@ -583,16 +563,16 @@ fn record_expectation(
     // The allocator's final next-free id, read before the id map's
     // by-value handoff consumes the assignment below.
     let next_fresh_id = ids.next_fresh_id();
-    let next_fresh_rel_id = rels.next_rel_id();
+    let next_fresh_rel_id = rels.next_id();
     expectation.node_ids = ids.into_ids_by_key();
     expectation.rel_ids = rels.into_ids();
-    expectation.learned = schema.learned;
+    expectation.ext.learned = schema.learned;
     // The body-property configuration the sidecar records (ADR-0460) is
     // the pre-materialization form: an explicit open-time config lands
     // verbatim — the vault is self-describing from this load on — and a
     // sidecar-carried one is carried forward unchanged, byte-equal, so
     // the gate below never republishes an untouched vault.
-    expectation.bodies = schema.recorded;
+    expectation.ext.bodies = schema.recorded;
     expectation.next_node_id = next_fresh_id;
     expectation.next_rel_id = next_fresh_rel_id;
     // An unchanged vault keeps the sidecar it has: the expectation is
@@ -607,7 +587,7 @@ fn record_expectation(
         return None;
     }
     Some(DeferredOpenAction::new(move |target| {
-        write_manifest(&*target.vfs(), &expectation)
+        write_manifest(&*target.vfs(), &NodeFiles::ALL, &expectation)
     }))
 }
 
@@ -616,7 +596,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     ontology_locator: Option<&str>,
     exclusions: &VaultExclusions,
 ) -> Result<LoadedSnapshot<G>> {
-    journal::recover(target)?;
+    recover(target, &NodeFiles::ALL)?;
     let sidecar = read_manifest(target)?;
     // The sidecar is resolved exactly once, here: every phase below
     // consults the same reference — the bootstrap skeleton when the
@@ -627,10 +607,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // an older engine) leaves the marker absent on purpose: the one
     // absent policy at the gate below answers it, so the expected-current
     // fact has exactly one spelling (ADR-0747).
-    let bootstrap = VaultManifest {
-        codec: Some(SnapshotCodecKind::Markdown),
-        ..VaultManifest::default()
-    };
+    let bootstrap = super::record::bootstrap();
     let manifest = sidecar.as_ref().unwrap_or(&bootstrap);
     // The same verdict every codec gives a read-only snapshot claim
     // (model.rs's one spelling of the message): a sidecar claiming
@@ -647,7 +624,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // never read: a drop with malformed frontmatter under one cannot
     // refuse this open (ADR-0746's refusal is scoped to admitted
     // files).
-    let files = VaultWalk::new(&*target.vfs(), exclusions).vault()?;
+    let files = VaultWalk::new(&*target.vfs(), &NodeFiles::under(exclusions)).vault()?;
     // One frontmatter parse per file, shared by every pass below.
     let frontmatter: Vec<Frontmatter<'_>> = files
         .iter()
@@ -665,7 +642,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // fixed root spellings for this store.
     let vault_ontology = ontology::read_vault_ontology(&*target.vfs(), ontology_locator)?;
 
-    let (value_encoding, marker) = resolve_value_encoding(manifest)?;
+    let (value_encoding, marker) = manifest.resolve_value_encoding()?;
 
     // The learned schema regenerates with this open's evidence; the
     // phases below read and extend it. The vault-committed ontology's
@@ -674,9 +651,9 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // body-property configuration resolves exactly once, beside it,
     // through the one resolution both sides of the codec consult
     // (ADR-0460).
-    let mut learned = manifest.learned.clone();
-    let bodies = super::resolve_bodies(target, &manifest.bodies)?;
-    let recorded = super::recorded_bodies(target, &manifest.bodies);
+    let mut learned = manifest.ext.learned.clone();
+    let bodies = super::resolve_bodies(target, &manifest.ext.bodies)?;
+    let recorded = super::recorded_bodies(target, &manifest.ext.bodies);
     let mut canonical =
         parse_and_canonicalize_files(&frontmatter, &mut learned, &bodies, vault_ontology.as_ref())?;
     // The label-key rule's first stage (ADR-0806): the walked labels
@@ -721,7 +698,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
         &graph,
         SealTail {
             next_node_id: ids.next_fresh_id(),
-            next_rel_id: rels.next_rel_id(),
+            next_rel_id: rels.next_id(),
             loaded: loaded > 0,
             // The same source the guard above refused on; false here by
             // construction once the guard passed.
@@ -757,6 +734,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
         marker,
         deferred,
         committed: vault_ontology.map(|ontology| ontology.into_committed()),
+        folder_keys: None,
     })
 }
 

@@ -87,7 +87,10 @@ fn read_envelope_refuses_a_root_envelope_naming_markdown_itself() {
     crate::atomic_write(&*target.vfs(), "manifest.json", br#"{"codec":"markdown"}"#).unwrap();
     let error =
         read_envelope(&target).expect_err("a root envelope naming markdown must not read as one");
-    assert_eq!(error, root_envelope_names_markdown());
+    assert_eq!(
+        error,
+        root_envelope_names_sidecar_codec(SnapshotCodecKind::Markdown)
+    );
     crate::atomic_write(&*target.vfs(), "manifest.json", br#"{"codec":"json"}"#).unwrap();
     let envelope = read_envelope(&target)
         .expect("a classic root envelope still reads")
@@ -150,7 +153,7 @@ fn root_envelope_names_classic_separates_absence_errors_and_unrelated_manifests(
 fn a_markdown_sidecar_beside_other_evidence_is_refused() {
     // The evidence set check (one codec per directory): a markdown
     // sidecar beside `graph.json` names two codecs and fails.
-    use crate::codec::markdown::{ENGINE_DIR, MANIFEST};
+    use crate::codec::sidecar::{ENGINE_DIR, MANIFEST};
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(ENGINE_DIR)).unwrap();
     std::fs::write(dir.path().join(MANIFEST), r#"{"codec":"markdown"}"#).unwrap();
@@ -244,7 +247,7 @@ fn a_bare_rkyv_archive_refuses_an_explicit_markdown_request_at_the_guard() {
     // evidence-set coherence over a full archive beside a JSON store;
     // this is the path-level guard's own rkyv row, and it needs no
     // rkyv feature — the row probes the object's presence.)
-    use crate::codec::markdown::ENGINE_DIR;
+    use crate::codec::sidecar::ENGINE_DIR;
     use crate::codec::GRAPH_RKYV;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(GRAPH_RKYV), b"archive").unwrap();

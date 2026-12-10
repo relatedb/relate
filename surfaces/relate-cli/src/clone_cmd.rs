@@ -40,16 +40,16 @@ pub fn parse_clone_args(rest: &[String]) -> Result<CloneCmd, ParseError> {
                 let value = crate::parse_error::flag_value(
                     &mut args,
                     DEST_FORMAT_FLAG,
-                    &format!("a value ({})", crate::help::compiled_codecs(" or ")),
+                    &format!("a value ({})", crate::snapshot_codecs::codec_names(" or ")),
                 )?;
-                // The one `--snapshot-format` value parser the query
-                // command and `serve` use (flags/snapshot_format.rs): an
+                // The one built-in codec-name parser the query command
+                // and `serve` use (snapshot_codecs.rs): an
                 // uncompiled codec parses here and fails closed in the
                 // engine, before the destination is created (ADR-0163 §3).
                 // A repeated flag is last-wins, like every other CLI value
                 // flag.
                 to_snapshot_format = Some(
-                    crate::flags::parse_snapshot_format(value)
+                    crate::snapshot_codecs::parse(value)
                         .map_err(|e| format!("invalid {DEST_FORMAT_FLAG}: {e}"))?,
                 );
             }

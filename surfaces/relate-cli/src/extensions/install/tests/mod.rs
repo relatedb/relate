@@ -18,9 +18,8 @@ use super::sources::install_from_index;
 use super::*;
 use crate::extensions::manifest::Manifest;
 use crate::extensions::provenance::MARKER_FILE;
-use crate::extensions::registry::ActionRegistry;
+use crate::extensions::registry::PackageRegistry;
 use crate::extensions::source::{Approval, GithubSpec};
-use crate::telemetry::env_of;
 
 /// A well-formed command manifest for `name` with `version` — the common
 /// fixture: the host's protocol, a top-level `run.sh` executable. The
@@ -30,7 +29,7 @@ fn manifest_text(name: &str, version: &str) -> String {
     manifest_with(
         name,
         version,
-        "run.sh",
+        FIXTURE_EXECUTABLE,
         relate_wire::mcp::MCP_PROTOCOL_VERSION,
     )
 }
@@ -91,18 +90,15 @@ impl World {
     }
 
     /// The registry over this world's tree.
-    fn registry(&self) -> ActionRegistry {
-        let xdg = self.tmp.path().to_str().expect("the world's path is UTF-8");
-        ActionRegistry::load_with(&env_of(&[("XDG_CONFIG_HOME", xdg)])).unwrap()
+    fn registry(&self) -> PackageRegistry {
+        PackageRegistry::load_at(&self.extensions_dir()).unwrap()
     }
 
     /// Install a package directory (manifest + executable) under this
     /// world's extensions dir, optionally marked with `provenance`.
     fn install_fixture(&self, dir_name: &str, manifest: &str, provenance: Option<&Provenance>) {
         let dir = self.extensions_dir().join(dir_name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("extension.json"), manifest).unwrap();
-        std::fs::write(dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+        write_package(&dir, manifest);
         if let Some(provenance) = provenance {
             provenance.write(&dir).unwrap();
         }
@@ -111,10 +107,14 @@ impl World {
     /// A `--from` source package directory, outside the extensions dir
     /// (the local trust act names any directory).
     fn source_package(&self, name: &str, version: &str) -> PathBuf {
+        self.source_package_with(name, &manifest_text(name, version))
+    }
+
+    /// [`Self::source_package`] carrying `manifest` as its
+    /// `extension.json`.
+    fn source_package_with(&self, name: &str, manifest: &str) -> PathBuf {
         let dir = self.tmp.path().join("src").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("extension.json"), manifest_text(name, version)).unwrap();
-        std::fs::write(dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+        let (manifest_path, executable) = write_package(&dir, manifest);
         // The `--from` checks judge the source's write bits, so the fixture
         // pins its files' modes instead of inheriting the test runner's
         // umask (a 002 umask would otherwise make every fixture
@@ -122,16 +122,27 @@ impl World {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                dir.join("extension.json"),
-                std::fs::Permissions::from_mode(0o644),
-            )
-            .unwrap();
-            std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+            std::fs::set_permissions(manifest_path, std::fs::Permissions::from_mode(0o644))
                 .unwrap();
+            std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         dir
     }
+}
+
+/// The executable every fixture manifest names.
+const FIXTURE_EXECUTABLE: &str = "run.sh";
+
+/// One package directory at `dir`: its manifest file (the walk's own
+/// [`MANIFEST_FILE`](crate::extensions::registry::MANIFEST_FILE)) carrying
+/// `manifest`, and the [`FIXTURE_EXECUTABLE`] the fixtures' manifests
+/// name — both paths returned.
+fn write_package(dir: &Path, manifest: &str) -> (PathBuf, PathBuf) {
+    let manifest_path = dir.join(crate::extensions::registry::MANIFEST_FILE);
+    let executable = dir.join(FIXTURE_EXECUTABLE);
+    relate_test_support::write_file(&manifest_path, manifest.as_bytes());
+    std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+    (manifest_path, executable)
 }
 
 /// The one `InstallArgs` literal the fixtures build: every flow entry
@@ -154,13 +165,7 @@ fn install_with(
     route: GithubResolver<'_>,
     args: InstallArgs,
 ) -> Result<(), InstallError> {
-    install_into(
-        &world.extensions_dir(),
-        &world.trust_file(),
-        route,
-        &args,
-        &world.registry(),
-    )
+    install_into(&world.extensions_dir(), &world.trust_file(), route, &args)
 }
 
 /// `extension install <name> --from DIR` over a fixture world.

@@ -26,7 +26,7 @@ use relate_core::{Error, Node, Result, Value};
 use relate_markdown as md;
 use serde_json::Value as Json;
 
-use super::manifest::LearnedSchema;
+use super::record::LearnedSchema;
 
 /// The label-key rule's one carrier table (ADR-0806): identity —
 /// `(label fold, name fold)`, the vault's one identity relation
@@ -102,9 +102,9 @@ pub(super) fn key_property_remedy(label: &str) -> String {
     format!(
         "pin another property by declaring key: true on the :{label} node type \
          in the vault's committed ontology file ({} or {} at the vault root, or \
-         the file {}'s markdown.ontology names)",
-        super::ontology::VAULT_ONTOLOGY_YAML,
-        super::ontology::VAULT_ONTOLOGY_JSON,
+         the file {}'s ontology locator names)",
+        crate::codec::committed_ontology::ONTOLOGY_YAML,
+        crate::codec::committed_ontology::ONTOLOGY_JSON,
         relate_core::STORE_CONFIG_FILE
     )
 }

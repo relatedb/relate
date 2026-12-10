@@ -208,6 +208,14 @@ pub enum Error {
         /// The existing destination, where addressable.
         detail: Option<String>,
     },
+    /// A folder codec's refusal (ADR-0834, ADR-0837): the codec cannot read
+    /// the folder, or cannot express the graph state a commit would leave
+    /// in its files. The codec's kind travels typed.
+    #[error("folder codec '{codec}' refused: {error}")]
+    CodecRefused {
+        codec: String,
+        error: relate_model::folder_codec::CodecError,
+    },
     /// A persistent database is already owned by another independent opener.
     #[error("storage locked: {0}")]
     Locked(String),
@@ -676,88 +684,6 @@ impl Error {
         Self::Conflict
     }
 
-    /// The live graph + index refusal: the batch's refusable share,
-    /// `requested` bytes (GC-reclaimed spill excluded), on top of `used`
-    /// would cross `limit` (ADR-0817).
-    pub fn capacity(used: u64, limit: u64, requested: u64) -> Self {
-        Self::Capacity {
-            used,
-            limit,
-            kind: CapacityKind::Graph { requested },
-        }
-    }
-
-    /// The ADR-0463 expression refusal: one allocation of `bytes` exceeds
-    /// `limit`. The Display is the plain-language line the user sees — what
-    /// was built, in MB/GB, and the one action — never the internal
-    /// bytes/slots vocabulary.
-    pub fn capacity_expression(bytes: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used: bytes,
-            limit,
-            kind: CapacityKind::Expression,
-        }
-    }
-
-    /// The ADR-0494 per-record WAL payload cap refusal: the bounded
-    /// serializer stopped at `counted` bytes — a lower bound of the record
-    /// the statement tried to commit — against the `limit` the check
-    /// consulted (the store's resolved `wal_payload_limit`, defaulting to
-    /// [`Self::WAL_PAYLOAD_CAP_BYTES`], ADR-0650).
-    pub fn capacity_wal_payload(counted: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used: counted,
-            limit,
-            kind: CapacityKind::WalPayload,
-        }
-    }
-
-    /// The shortest-path endpoint refusal: the bounded candidate scan
-    /// stopped at `counted` matches (a lower bound) against the `limit` it
-    /// consulted.
-    pub fn capacity_seek_candidates(counted: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used: counted,
-            limit,
-            kind: CapacityKind::SeekCandidates,
-        }
-    }
-
-    /// The ADR-0599 per-node type refusal: one node would reach `counted`
-    /// distinct relationship types in a single direction, over the span
-    /// length's structural `limit`.
-    pub fn capacity_adjacency_types(counted: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used: counted,
-            limit,
-            kind: CapacityKind::AdjacencyTypes,
-        }
-    }
-
-    /// The ADR-0599 sealed-arena refusal: one direction's arena streams
-    /// plus the batch's growth stand at `counted`, over the entry offset's
-    /// structural `limit`.
-    pub fn capacity_sealed_arena(counted: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used: counted,
-            limit,
-            kind: CapacityKind::SealedArena,
-        }
-    }
-
-    /// The ADR-0628 plan-wire budget refusal: a plan tree nesting past
-    /// [`MAX_PLAN_WIRE_DEPTH`](crate::convert::MAX_PLAN_WIRE_DEPTH)
-    /// container levels, refused at the plan-wire crossing. `used` is the
-    /// level the crossing stopped at (a lower bound of the plan's true
-    /// depth), `limit` the budget.
-    pub fn capacity_plan_wire(used: u64, limit: u64) -> Self {
-        Self::Capacity {
-            used,
-            limit,
-            kind: CapacityKind::PlanWire,
-        }
-    }
-
     /// A processing control refused work. The display text names the
     /// control and the configured limit.
     pub fn resource_limit(name: &'static str, limit: u64, retryable: bool) -> Self {
@@ -795,6 +721,17 @@ impl Error {
 
     pub fn storage(msg: impl Into<String>) -> Self {
         Self::Storage(msg.into())
+    }
+
+    /// A folder codec's refusal, naming the codec's format.
+    pub fn codec_refused(
+        codec: impl Into<String>,
+        error: relate_model::folder_codec::CodecError,
+    ) -> Self {
+        Self::CodecRefused {
+            codec: codec.into(),
+            error,
+        }
     }
 
     pub fn io(msg: impl Into<String>) -> Self {

@@ -334,6 +334,38 @@ impl Connection {
         }
     }
 
+    /// Arm the connection's statement deadline (ADR-0692) on `token` for
+    /// the returned guard's life — the one arming a statement and a
+    /// commit's own steps share.
+    fn arm_statement_deadline(&self, token: &CancelToken) -> relate_core::deadline::Armed {
+        relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget))
+    }
+
+    /// Rewrite `error`, when it is a cancellation the statement deadline
+    /// caused, as the statement's own timeout ([`Self::deadline_cause`]).
+    fn rewrite_deadline(&self, token: &CancelToken, error: &mut crate::Error) {
+        if matches!(error, crate::Error::Cancelled) {
+            if let Some(cause) = self.deadline_cause(token) {
+                *error = cause;
+            }
+        }
+    }
+
+    /// Run `f` — a commit's own step — under `token` with the statement
+    /// deadline armed and its cancellation rewritten, exactly as a
+    /// query's is.
+    pub(super) fn under_statement_deadline<T>(
+        &self,
+        token: &CancelToken,
+        f: impl FnOnce() -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        let _deadline = self.arm_statement_deadline(token);
+        f().map_err(|mut error| {
+            self.rewrite_deadline(token, &mut error);
+            error
+        })
+    }
+
     /// [`Self::set_statement_timeout`] from a resolved
     /// [`relate_core::deadline::Limit`] (a surface's `TimeoutPolicy::resolve`
     /// answer): the one place the budget/requested split is owned.
@@ -592,20 +624,14 @@ impl Connection {
         // the fast path for a connection whose caller asserted the
         // worker's own stack budget, the worker body for every other — so
         // this shared epilogue stays mode-free.
-        let _deadline = relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget));
+        let _deadline = self.arm_statement_deadline(token);
         let mut outcome = self.dispatch_query(cypher, params, token, heartbeat, stream);
-        if let Some(cause) = self.deadline_cause(token) {
-            // The deadline's cause rewrites the cancellation, whether the
-            // statement failed outright or as a staged execution failure.
-            match &mut outcome.result {
-                Err(error @ crate::Error::Cancelled) => *error = cause,
-                Ok(Executed::Failed(failure))
-                    if matches!(failure.error, crate::Error::Cancelled) =>
-                {
-                    failure.error = cause;
-                }
-                _ => {}
-            }
+        // The deadline's cause rewrites the cancellation, whether the
+        // statement failed outright or as a staged execution failure.
+        match &mut outcome.result {
+            Err(error) => self.rewrite_deadline(token, error),
+            Ok(Executed::Failed(failure)) => self.rewrite_deadline(token, &mut failure.error),
+            _ => {}
         }
         if matches!(outcome.result, Ok(Executed::Rows(_))) {
             log_logical_bytes(&self.inner);

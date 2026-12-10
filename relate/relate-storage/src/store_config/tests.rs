@@ -29,7 +29,7 @@ fn an_absent_file_is_none_and_a_minimal_file_parses() {
         .unwrap()
         .expect("a present file parses");
     assert_eq!(config.preview(), PreviewFeatures::none());
-    assert_eq!(config.markdown_ontology(), None);
+    assert_eq!(config.ontology(), None);
     assert!(config.markdown_exclude().is_empty());
 }
 
@@ -44,7 +44,7 @@ fn the_v1_keys_parse_to_their_fields() {
         config.preview(),
         PreviewFeatures::parse("ontology").unwrap()
     );
-    assert_eq!(config.markdown_ontology(), Some("schema/onto.yaml"));
+    assert_eq!(config.ontology(), Some("schema/onto.yaml"));
     assert!(config.markdown_exclude().is_empty());
 }
 
@@ -64,7 +64,7 @@ fn the_exclude_list_parses_to_its_canonical_patterns() {
         ["inbox/**", "drafts", "a/b.md"].map(String::from)
     );
     // The other namespace keys are untouched beside it.
-    assert_eq!(config.markdown_ontology(), None);
+    assert_eq!(config.ontology(), None);
     let empty = read_vfs(&root_with("version: 1\nmarkdown:\n  exclude: []\n"))
         .unwrap()
         .expect("an empty list is the no-exclusions contract");
@@ -154,7 +154,7 @@ fn a_content_free_file_declares_the_default_contract() {
             .unwrap()
             .expect("a present file parses");
         assert_eq!(config.preview(), PreviewFeatures::none());
-        assert_eq!(config.markdown_ontology(), None);
+        assert_eq!(config.ontology(), None);
     }
 }
 
@@ -183,7 +183,7 @@ fn the_locator_canonicalizes_through_the_vfs_segment_policy() {
         )))
         .unwrap()
         .expect("a present file parses");
-        assert_eq!(config.markdown_ontology(), Some(canonical), "{declared}");
+        assert_eq!(config.ontology(), Some(canonical), "{declared}");
     }
     // Absolute, escaping, empty and backslashed paths refuse.
     for path in [
@@ -211,7 +211,34 @@ fn the_markdown_namespace_is_inert_to_the_reader() {
     let config = read_vfs(&root_with("version: 1\nmarkdown:\n  ontology: onto.yaml\n"))
         .unwrap()
         .expect("the namespace is inert, never a refusal");
-    assert_eq!(config.markdown_ontology(), Some("onto.yaml"));
+    assert_eq!(config.ontology(), Some("onto.yaml"));
+}
+
+#[test]
+fn the_top_level_locator_and_its_markdown_alias_are_one_fact() {
+    for config in [
+        "version: 1\nontology: schema/onto.yaml\n",
+        "version: 1\nmarkdown:\n  ontology: schema/onto.yaml\n",
+        "version: 1\nontology: ./schema/onto.yaml\nmarkdown:\n  ontology: schema//onto.yaml\n",
+    ] {
+        let config = read_vfs(&root_with(config))
+            .unwrap()
+            .expect("a present file parses");
+        assert_eq!(config.ontology(), Some("schema/onto.yaml"));
+    }
+    let error = refused("version: 1\nontology: a.yaml\nmarkdown:\n  ontology: b.yaml\n");
+    assert!(
+        error.contains(
+            "the ontology locator names 'a.yaml' and its markdown.ontology alias names 'b.yaml'"
+        ),
+        "{error}"
+    );
+    let error = refused("version: 1\nontology: ../up.yaml\n");
+    assert!(
+        error.contains("the ontology locator \"../up.yaml\" must be a non-empty path"),
+        "{error}"
+    );
+    assert!(refused("version: 1\nontology: 7\n").contains("invalid type"));
 }
 
 #[test]
@@ -219,7 +246,7 @@ fn an_absent_file_reads_as_the_default_contract() {
     let target = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
     let config = read(&target).unwrap();
     assert_eq!(config.preview(), PreviewFeatures::none());
-    assert_eq!(config.markdown_ontology(), None);
+    assert_eq!(config.ontology(), None);
 }
 
 #[test]

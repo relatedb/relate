@@ -69,6 +69,7 @@ impl Args {
             // RELATE_MARKDOWN_BODY_PROPERTIES (the open preflight);
             // the server Args carries no flag of its own.
             markdown_body_properties: None,
+            folder_codec: None,
             load_csv_dir: self.load_csv_dir.clone(),
             load_csv_max_bytes: self.load_csv_max_bytes,
             advertised_address,

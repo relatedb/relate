@@ -17,20 +17,21 @@ use serde_json::Value as Json;
 
 use super::super::catalog;
 use super::super::convert::props_to_cypher_json;
+use super::super::exclude::VaultExclusions;
 use super::super::model::SnapshotContents;
-use super::super::SnapshotCodecKind;
-use super::exclude::VaultExclusions;
-use super::journal;
+use super::super::sidecar::{
+    apply_journaled, guarded_census, ApplyFiles, FileStat, GuardedFiles, SidecarCodec, VaultWalk,
+};
 use super::label_keys::{extract_key_value, sanitize_key_name, Carrier, LabelKeyPlan};
-use super::manifest::{read_manifest, write_manifest, FileStat, LearnedSchema, VaultManifest};
+use super::record::{LearnedSchema, MarkdownRecord, VaultManifest};
 use super::refusals::excluded_target_refusal;
-use super::vault::{vault_matches, vault_stats, VaultWalk};
+use super::vault::{path_is_view, NodeFiles};
 use super::views;
 use super::{
     infer_key_for_checkpoint, rel_identity, vault_key, MarkdownBodyProperties, NodePlan, Placement,
     VAULT_LABEL,
 };
-use crate::vfs::{atomic_write, read_to_vec, Vfs};
+use crate::vfs::read_to_vec;
 use crate::StoreTarget;
 
 /// The checkpoint's wall clock, read once by the orchestrator — the
@@ -60,7 +61,7 @@ fn checkpoint_millis() -> Result<u64> {
 /// stat-first digest the external-write guard compares is the pass's
 /// own local — nothing after the guard reads it.
 struct VaultCensus {
-    by_path: BTreeMap<String, Vec<u8>>,
+    by_path: GuardedFiles,
     folded_paths: BTreeSet<String>,
 }
 
@@ -80,33 +81,17 @@ fn census_and_guard(
     target: &StoreTarget,
     session_exclude: &[String],
 ) -> Result<(Option<VaultManifest>, VaultCensus, VaultExclusions)> {
-    journal::recover(target)?;
-    let previous = read_manifest(target)?;
     // The session's admission set (ADR-0804): the cut carried it — the
     // set this session's graph was loaded under — never the sidecar's
     // own record, so a foreign sidecar's different set surfaces as the
     // guard's stats mismatch, never as the census's steering.
     let exclusions = VaultExclusions::of(session_exclude);
-    let existing = VaultWalk::new(&*target.vfs(), &exclusions).vault()?;
-    let stats = vault_stats(&existing);
-    let by_path: BTreeMap<String, Vec<u8>> = existing
-        .into_iter()
-        .map(|f| (f.walked.path, f.bytes))
-        .collect();
+    let (previous, by_path) = guarded_census(target, &NodeFiles::under(&exclusions))?;
     let folded_paths: BTreeSet<String> = by_path.keys().map(|path| md::fold_case(path)).collect();
     let census = VaultCensus {
         by_path,
         folded_paths,
     };
-    if let Some(previous) = &previous {
-        if !vault_matches(&stats, previous) {
-            return Err(md::vault_error(
-                "the vault changed on disk while the database was open; close the \
-                 database, let your edits in, and reopen (concurrent writers are not \
-                 merged)",
-            ));
-        }
-    }
     Ok((previous, census, exclusions))
 }
 
@@ -151,7 +136,7 @@ fn regenerate_learned(
     previous: Option<&VaultManifest>,
     contents: &SnapshotContents,
 ) -> Result<LearnedSchema> {
-    let mut learned = previous.map(|m| m.learned.clone()).unwrap_or_default();
+    let mut learned = previous.map(|m| m.ext.learned.clone()).unwrap_or_default();
     for rel in &contents.relationships {
         learned.rel_types.insert(rel.rel_type.clone());
     }
@@ -395,7 +380,7 @@ fn plan_node(
     // regenerated view would overwrite them at the same path and the
     // node would silently disappear at the next open (ADR-0406 §4 —
     // the walk skips the reserved names at every level).
-    if super::vault::path_is_view(&path) {
+    if path_is_view(&path) {
         return Err(md::vault_error(format!(
             "node {} of label {primary} would render to the reserved view file \
              '{path}'; rename its '{key_name}' value",
@@ -627,7 +612,7 @@ pub(crate) fn checkpoint_at(
     // provably see the same file set.
     let guarded_stats: BTreeMap<String, FileStat> = planned
         .iter()
-        .filter(|(path, _)| !super::vault::path_is_view(path))
+        .filter(|(path, _)| !path_is_view(path))
         .map(|(path, bytes)| (path.clone(), FileStat::of(bytes)))
         .collect();
     let changes = changes_since(previous.as_ref(), &guarded_stats);
@@ -648,7 +633,7 @@ pub(crate) fn checkpoint_at(
     // re-resolves the file as ordinary drift.
     let value_encoding = contents.write_version(ontology.is_some());
     let manifest = VaultManifest {
-        codec: Some(SnapshotCodecKind::Markdown),
+        codec: SidecarCodec::Markdown,
         checkpoint_lsn: cut.lsn(),
         commit_ts: snapshot_ts,
         value_encoding: Some(value_encoding),
@@ -658,9 +643,11 @@ pub(crate) fn checkpoint_at(
         theater: Some(theater),
         read_only: false,
         ontology: ontology.map(str::to_owned),
-        learned,
-        bodies: recorded,
-        embeddings,
+        ext: MarkdownRecord {
+            learned,
+            bodies: recorded,
+            embeddings,
+        },
         // The session's admission set (ADR-0804) — the cut carried it,
         // the census walked under it — never the previous sidecar's
         // record: a foreign sidecar's set is overwritten by the
@@ -681,10 +668,10 @@ pub(crate) fn checkpoint_at(
     apply_checkpoint(
         target,
         cut,
-        &*target.vfs(),
         &planned,
         &rendered_views,
         census.by_path,
+        &exclusions,
         manifest,
     )?;
     Ok(crate::version::PublishedMarker::ValueEncoding(
@@ -697,26 +684,26 @@ pub(crate) fn checkpoint_at(
 /// deletions, the manifest published last, then the schema text mirror
 /// the manifest reflects, then journal removal — one named phase of the
 /// checkpoint pipeline. The stale-view prune and the empty-directory
-/// prune walk under the exclusion set the manifest it is publishing
-/// records (ADR-0804): an excluded path is not engine content, never a
-/// deletion or pruning candidate.
+/// prune walk under the census's exclusion set — the one the manifest
+/// it is publishing records (ADR-0804): an excluded path is not engine
+/// content, never a deletion or pruning candidate.
 fn apply_checkpoint(
     target: &StoreTarget,
     graph: &dyn relate_engine_api::GraphExport,
-    vfs: &dyn Vfs,
-    planned: &BTreeMap<String, Vec<u8>>,
+    planned: &GuardedFiles,
     rendered_views: &[(String, String)],
-    mut existing_by_path: BTreeMap<String, Vec<u8>>,
+    mut existing_by_path: GuardedFiles,
+    exclusions: &VaultExclusions,
     manifest: VaultManifest,
 ) -> Result<()> {
-    // The set this checkpoint walked and planned under — the manifest's
-    // own recorded list, the same value the plan gate consulted.
-    let exclusions = VaultExclusions::of(&manifest.exclude);
+    let vfs = target.vfs();
+    let vfs = &*vfs;
+    // The set this checkpoint walked and planned under — the census's
+    // one compile, which the manifest records as its declared list.
+    let class = NodeFiles::under(exclusions);
     // The checkpoint's own walk context: the stale-view prune and the
     // empty-directory prune below run under it (ADR-0804).
-    let walk = VaultWalk::new(vfs, &exclusions);
-    // Copy-on-write journal of everything about to be overwritten or
-    // deleted, then the apply, then the manifest, then journal removal.
+    let walk = VaultWalk::new(vfs, &class);
     // The journal's atomicity must cover the derived views too
     // (ADR-0406 §5): the walk skips the reserved view names, so no
     // rendered view path can already sit in `existing_by_path` — every
@@ -727,75 +714,34 @@ fn apply_checkpoint(
             existing_by_path.insert(path.clone(), read_to_vec(vfs, path)?);
         }
     }
-    journal::stage(target, &existing_by_path, &manifest)?;
-    // Deletions BEFORE writes: a case-only key rename plans
-    // `Person/Ada.md` over an existing `Person/ada.md` — on a
-    // case-insensitive filesystem the two spellings are one physical
-    // file, so deleting the stale spelling after the write would
-    // unlink the node file the write just produced. Deleting first is
-    // the one order that is a rename on every filesystem, and the
-    // staged journal above restores the old bytes if a write fails
-    // after a deletion.
-    let deletable: Vec<String> = existing_by_path
-        .keys()
-        .filter(|path| !planned.contains_key(*path))
-        .cloned()
-        .collect();
-    for path in deletable {
-        vfs.remove_file(&path)
-            .map_err(|e| md::vault_error(format!("removing {path}: {e}")))?;
-    }
-    for (path, bytes) in planned {
-        // The byte-identical skip compares against the pre-deletion
-        // census: an identical file was never stale, so it is still on
-        // disk exactly as planned.
-        match existing_by_path.get(path) {
-            Some(current) if current == bytes => {}
-            _ => atomic_write(vfs, path, bytes)?,
-        }
-    }
-    // The view class is explicit: every view file on disk (the walk's
-    // own class enumeration) minus the views this checkpoint rendered
-    // is the stale set — a label directory whose nodes are all gone
-    // loses its per-label view, so the prune below can fire for a
-    // previously checkpointed label.
-    let planned_views: BTreeSet<&str> = rendered_views
-        .iter()
-        .map(|(path, _)| path.as_str())
-        .collect();
-    for view in walk.view_paths()? {
-        if !planned_views.contains(view.as_str()) {
-            vfs.remove_file(&view)
-                .map_err(|e| md::vault_error(format!("removing stale view {view}: {e}")))?;
-        }
-    }
-    walk.prune_empty_dirs()?;
-    let manifest = with_recorded_mtimes(vfs, manifest)?;
-    write_manifest(vfs, &manifest)?;
-    // The shared checkpoint tail (ADR-0481 §4/§5), through the one
-    // schema writer every codec's checkpoint shares — never a
-    // markdown-side rendering. The ontology document is read back off
-    // the manifest the apply just published (the same string the
-    // sidecar records), and the mirror sits under the hidden engine
-    // directory beside the sidecar, so the vault walk, its guard stats,
-    // and the journal's vault-file staging never see it: like the
-    // sidecar itself, it is engine-owned state rewritten wholesale at
-    // every checkpoint (byte-identical on an unchanged store, so the
-    // idempotent re-checkpoint holds). The mirror lands before the
-    // journal is cleared — the ordering the ADR's crash window records.
-    crate::schema_files::finish_checkpoint(target, graph, manifest.ontology.as_deref())?;
-    journal::clear(target)?;
-    Ok(())
-}
-
-/// Record the just-written files' real mtimes on the manifest before
-/// publication, so the next open's stat-first guard consults them
-/// instead of re-reading every byte.
-fn with_recorded_mtimes(vfs: &dyn Vfs, mut manifest: VaultManifest) -> Result<VaultManifest> {
-    for (path, stat) in manifest.files.iter_mut() {
-        stat.mtime = vfs.metadata(path)?.mtime;
-    }
-    Ok(manifest)
+    apply_journaled(
+        target,
+        &class,
+        graph,
+        ApplyFiles {
+            existing: &existing_by_path,
+            planned,
+        },
+        manifest,
+        |vfs| {
+            // The view class is explicit: every view file on disk (the
+            // walk's own class enumeration) minus the views this checkpoint
+            // rendered is the stale set — a label directory whose nodes are
+            // all gone loses its per-label view, so the prune below can fire
+            // for a previously checkpointed label.
+            let planned_views: BTreeSet<&str> = rendered_views
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect();
+            for view in walk.view_paths()? {
+                if !planned_views.contains(view.as_str()) {
+                    vfs.remove_file(&view)
+                        .map_err(|e| md::vault_error(format!("removing stale view {view}: {e}")))?;
+                }
+            }
+            walk.prune_empty_dirs()
+        },
+    )
 }
 
 /// The changelog input: which guarded files are new, gone, or changed

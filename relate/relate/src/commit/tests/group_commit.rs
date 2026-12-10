@@ -3,7 +3,6 @@
 use super::super::*;
 use super::harness::*;
 use crate::{Database, Value};
-use relate_executor::BatchCommit;
 use std::collections::BTreeMap;
 
 #[test]
@@ -146,7 +145,15 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
     // The ops are encoded once at admission, so the payload cap refuses an
     // oversized commit before it joins the queue: nothing reaches the WAL
     // and the commit before it stays durable.
-    try_wal_commit(&shared, 0, 1, vec![node_op(0)], 0, 0).unwrap();
+    try_wal_commit(
+        &shared,
+        0,
+        1,
+        AdmittedRedo::unchecked(vec![node_op(0)]),
+        0,
+        0,
+    )
+    .unwrap();
     let wal_file = path.join("wal/00000001.log");
     let before = std::fs::read(&wal_file).unwrap();
     let big = RedoOp::CreateNode {
@@ -157,7 +164,8 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
             Value::String("x".repeat(1 << 20).into()),
         )])),
     };
-    let error = try_wal_commit(&shared, 0, 2, vec![big], 0, 0).unwrap_err();
+    let error =
+        try_wal_commit(&shared, 0, 2, AdmittedRedo::unchecked(vec![big]), 0, 0).unwrap_err();
     // ADR-0494: the refusal is the capacity family's WalPayload kind, its
     // communicative line naming the WAL record and the cap (both figures
     // in MiB).
@@ -282,12 +290,16 @@ fn batch_commit_returns_its_own_assigned_commit_ts() {
     let db = Database::open(dir.path().to_str().unwrap()).unwrap();
     let shared = db.shared();
     let sink = GroupBatchCommit::new(Arc::clone(&shared));
-    let ts1 = sink.commit_batch(vec![node_op(0)], 0).unwrap();
+    let ts1 = sink
+        .commit(AdmittedRedo::unchecked(vec![node_op(0)]), 0)
+        .unwrap();
     assert_eq!(ts1, shared.graph.commit_ts());
     // A foreign commit in between must not leak into the next batch's
     // returned timestamp base: the sink returns what ITS slot was
     // assigned, whatever the clock reads afterwards.
-    let ts2 = sink.commit_batch(vec![node_op(1)], ts1).unwrap();
+    let ts2 = sink
+        .commit(AdmittedRedo::unchecked(vec![node_op(1)]), ts1)
+        .unwrap();
     assert_eq!(ts2, ts1 + 1);
     assert_eq!(ts2, shared.graph.commit_ts());
     assert_eq!(shared.graph.all_node_ids(), [0, 1]);

@@ -324,7 +324,7 @@ fn legacy_wal_label_constraint_replays_with_typed_marker_after_recycle() {
 
 #[test]
 fn direct_graph_incomplete_label_constraint_fails_before_checkpoint_writes() {
-    for codec in SnapshotCodecKind::compiled_with_root_layout() {
+    for codec in SnapshotCodecKind::compiled_snapshot_containers() {
         let store = memory_store_with_codec(codec).unwrap();
         let graph = Graph::default();
         checkpoint_with_lsn(&store, &graph, 0, None).unwrap();

@@ -300,7 +300,7 @@ fn the_locator_renames_the_committed_ontology() {
     assert!(
         refused.contains(
             "more than one source (ontology.yaml, schema/vault.yaml (declared by \
-             relate.yaml's markdown.ontology))"
+             relate.yaml))"
         ),
         "the refusal names both sources, got {refused}"
     );
@@ -315,9 +315,7 @@ fn the_locator_renames_the_committed_ontology() {
         .expect("a declared target must exist")
         .to_string();
     assert!(
-        refused.contains(
-            "the markdown.ontology locator names 'schema/vault.yaml', which does not exist"
-        ),
+        refused.contains("the ontology locator names 'schema/vault.yaml', which does not exist"),
         "the refusal names the declared target, got {refused}"
     );
 }

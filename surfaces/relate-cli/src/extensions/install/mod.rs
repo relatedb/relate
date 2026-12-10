@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 
 use relate_formatter::sanitize_error_text;
 
-use crate::extensions::manifest::Manifest;
 use crate::extensions::provenance::{Pin, Provenance, Tier};
+use crate::extensions::registry::PackageRegistry;
 use crate::extensions::source::{InstallArgs, InstallSource};
 use crate::extensions::trust::{trust_path, TrustStore};
 use crate::release_channel::api_assets::github_api_url;
@@ -118,30 +118,25 @@ pub(crate) fn run_install(args: &InstallArgs) -> Result<(), InstallError> {
             crate::config_dir::no_config_dir_text(),
         ));
     };
-    let registry = crate::extensions::registry::ActionRegistry::load()?;
     install_into(
-        &config_dir.join(crate::extensions::registry::EXTENSIONS_DIR),
+        &crate::extensions::registry::extensions_dir_in(&config_dir),
         &trust_path(&config_dir),
         &GithubRoute::from_env,
         args,
-        &registry,
     )
 }
 
 /// The install flow against an explicit extensions directory — the real
-/// entry point's core, injectable for tests (the registry over the same
-/// tree is the caller's: the real-env load here, a fixture `load_with`
-/// in the tests — the registry's own injectable-env pattern).
-/// `extensions_dir` is the XDG walk's root (ADR-0429 §6): packages live in
-/// directories directly under it, the target is
-/// `<extensions_dir>/<name>`, and the staged sibling lives beside the
-/// target (ADR-0431 §4 step 4).
+/// entry point's core, injectable for tests. `extensions_dir` is the XDG
+/// walk's root (ADR-0429 §6), resolved once by the caller: the installed
+/// set is loaded from it, packages live in directories directly under it,
+/// the target is `<extensions_dir>/<name>`, and the staged sibling lives
+/// beside the target (ADR-0431 §4 step 4).
 fn install_into(
     extensions_dir: &Path,
     trust_file: &Path,
     github_route: GithubResolver<'_>,
     args: &InstallArgs,
-    registry: &crate::extensions::registry::ActionRegistry,
 ) -> Result<(), InstallError> {
     let InstallArgs {
         name,
@@ -158,7 +153,8 @@ fn install_into(
     // environment failure, the registry's own pinned text (exit 1).
     validate_package_name(name)?;
     check_reserved_words(name)?;
-    check_target(extensions_dir, name, source.tier(), *force, registry)?;
+    let registry = PackageRegistry::load_at(extensions_dir)?;
+    check_target(extensions_dir, name, source.tier(), *force, &registry)?;
     // The recorded pins are read before any source work — and, for a
     // `--github` install, before any fetch — so a moved pin refuses on
     // local state plus the API's resolution, never after a tarball was
@@ -202,9 +198,12 @@ fn install_into(
 /// byte-identical to before the attempt and a failed trust write leaves
 /// nothing landed.
 ///
-/// The replace re-decides at land time ([`recheck_parked_install`]):
+/// The installed set and the replace re-decide at land time:
 /// `check_target`'s snapshot was taken before the fetch, so a concurrent
-/// install of the same name is invisible to it.
+/// install is invisible to it. The set the package joins is re-read and
+/// must admit it ([`PackageRegistry::admit`] — its name, and a codec's
+/// format, ADR-0834 §2), and the package a replace parks aside is the
+/// authority over the clobber ([`recheck_parked_install`]).
 fn stage_and_land(
     extensions_dir: &Path,
     github_route: GithubResolver<'_>,
@@ -235,13 +234,13 @@ fn stage_and_land(
         pin: provenance.pin,
         source: provenance.source,
     };
-    let Manifest::Command(command) = &manifest;
+    let target = package_target(extensions_dir, name);
+    PackageRegistry::load_at(extensions_dir)?.admit(&target, &manifest)?;
     provenance
         .write(staged)
         .map_err(|e| io("writing the provenance marker", staged, &e))?;
-    let target = package_target(extensions_dir, name);
     land_with_pin(trust, &provenance, &target, staged, args)?;
-    Ok((provenance, command.version.clone()))
+    Ok((provenance, manifest.version().to_string()))
 }
 
 /// The pin commits with the landing (ADR-0449 §4): it is recorded BEFORE

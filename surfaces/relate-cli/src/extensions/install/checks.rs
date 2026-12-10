@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::extensions::manifest::Manifest;
 use crate::extensions::provenance::{Provenance, Tier, MARKER_FILE};
-use crate::extensions::registry::{package_name, CollidesWith, RegistryError};
+use crate::extensions::registry::{validate, PackageRegistry, RegistryError};
 
 use super::error::InstallError;
 use super::package_target;
@@ -49,54 +49,29 @@ pub(super) fn check_reserved_words(name: &str) -> Result<(), InstallError> {
 }
 
 /// The per-manifest load refusals (ADR-0429 §6 + §8's protocol check),
-/// the same predicates the registry applies at load — an install that
-/// would fail at load fails here (ADR-0431 §4 step 5): the strict decode
-/// ran at the caller; here the escaping executable, the manifest's name,
-/// and the protocol the host speaks.
+/// the registry's own validator ([`validate`]) — an install that would
+/// fail at load fails here (ADR-0431 §4 step 5): the strict decode ran at
+/// the caller; here the load refusals (an empty executable among them:
+/// it would join to the package directory itself, so it refuses with the
+/// manifest class rather than surfacing as a staging IO error), the
+/// manifest's name, and the protocol the host speaks.
 pub(super) fn check_manifest(name: &str, manifest: &Manifest) -> Result<(), InstallError> {
-    let Manifest::Command(command) = manifest;
-    // An empty executable is not a path at all: it would join to the
-    // package directory itself (the loose-files tiers' staging and the
-    // URL join both take it as a relative path), so it refuses here with
-    // the manifest class rather than surfacing as a staging IO error.
-    if command.executable.as_os_str().is_empty() {
-        return Err(InstallError::Usage(format!(
-            "extension '{name}': the manifest's executable path is empty"
-        )));
-    }
-    // The escaping-executable rule (ADR-0429 §2): the executable resolves
-    // only inside the package directory — the extensions root's one
-    // containment predicate.
-    if crate::extensions::escapes_package_dir(&command.executable) {
-        return Err(InstallError::Usage(
-            RegistryError::EscapingExecutable {
-                package: name.to_string(),
-                executable: command.executable.display().to_string(),
-            }
-            .to_string(),
-        ));
-    }
+    validate(name, manifest).map_err(|refusal| InstallError::Usage(refusal.to_string()))?;
     // The manifest's name is the mount name; the install's positional
     // names the package — they must agree, so no package lands under a
     // name it does not claim.
-    if command.name != name {
+    if manifest.name() != name {
         return Err(InstallError::Runtime(format!(
             "the package's manifest names '{}' but the install was for '{name}'",
-            command.name
+            manifest.name()
         )));
     }
-    // The protocol check (§8): the manifest's protocol must be the MCP
-    // revision this host serves, else the fail-closed-no-negotiation
-    // refusal (ADR-0447), caught one boundary earlier — a manifest problem
+    // The protocol check (§8): the fail-closed-no-negotiation refusal
+    // (ADR-0447), caught one boundary earlier — a manifest problem
     // (exit 2).
-    let served = relate_wire::mcp::MCP_PROTOCOL_VERSION;
-    if command.protocol != served {
-        return Err(InstallError::Usage(format!(
-            "package '{name}' {} speaks protocol '{}', but this host speaks '{served}'",
-            command.version, command.protocol
-        )));
-    }
-    Ok(())
+    manifest
+        .check_protocol()
+        .map_err(|mismatch| InstallError::Usage(mismatch.to_string()))
 }
 
 /// A source file's permission bits, or 0 where the platform has none.
@@ -142,7 +117,8 @@ pub(super) fn check_source_writable(path: &Path, mode: u32) -> Result<(), Instal
 
 /// The installed-set and target checks (ADR-0431 §7, §3): a package whose
 /// name collides with an installed extension of any provenance refuses
-/// naming both sides — a first-party package can never be replaced by a
+/// naming both sides ([`PackageRegistry::admit_name`], the load's own
+/// set check) — a first-party package can never be replaced by a
 /// third-party one, or the reverse, without an explicit `remove` — and a
 /// foreign target directory (one without the provenance marker) refuses
 /// unless `--force`.
@@ -159,24 +135,14 @@ pub(super) fn check_target(
     name: &str,
     incoming: Tier,
     force: bool,
-    registry: &crate::extensions::registry::ActionRegistry,
+    registry: &PackageRegistry,
 ) -> Result<(), InstallError> {
     let target = package_target(extensions_dir, name);
-    if let Some(entry) = registry.find(name) {
-        if entry.package_dir != target {
-            // A true collision: another installed package claims the name
-            // from a different directory — the load-time refusal's text.
-            return Err(InstallError::Runtime(
-                RegistryError::Collision {
-                    name: name.to_string(),
-                    other: CollidesWith::InstalledExtension(package_name(&entry.package_dir)),
-                }
-                .to_string(),
-            ));
-        }
-        // The installed package claiming this name is the target itself:
-        // its marker decides below.
-    }
+    // A true collision: another installed package claims the name from a
+    // different directory — the load-time refusal's text. The installed
+    // package at the target itself is no collision: its marker decides
+    // below.
+    registry.admit_name(&target, name)?;
     if !target.exists() {
         return Ok(()); // fresh install
     }

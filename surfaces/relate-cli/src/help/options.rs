@@ -4,7 +4,8 @@
 
 use std::sync::OnceLock;
 
-use crate::flags::{codec_names, namespace_names};
+use crate::flags::namespace_names;
+use crate::snapshot_codecs::codec_names;
 
 /// One entry of the query-run options block: the headline line and its
 /// continuation lines, kept together so a mid-block insertion cannot
@@ -31,6 +32,18 @@ const DATABASE_TARGET_LINES: &[&str] = &[
     "                       The store to open — never a URL: a remote store is a --load",
     "                       source",
 ];
+
+/// The `--snapshot-format` entry's continuation lines: an installed codec
+/// extension's format exactly when the build carries the extension system
+/// (ADR-0834).
+#[cfg(feature = "extensions")]
+const SNAPSHOT_FORMAT_LINES: &[&str] = &[
+    "                       F may also be an installed codec extension's format: the",
+    "                       folder's files open as a live store; a folder store",
+    "                       reopens with its recorded codec without F",
+];
+#[cfg(not(feature = "extensions"))]
+const SNAPSHOT_FORMAT_LINES: &[&str] = &[];
 
 /// The `--load` entry's continuation lines (LABS-903, ADR-0500): the
 /// two-axis grammar's dispositions, plus the remote fetch story exactly
@@ -152,7 +165,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     },
     OptionEntry {
         headline: "  --snapshot-format F  Snapshot codec ({formats}); empty dir or unbootstrapped vault",
-        continuation: &[],
+        continuation: SNAPSHOT_FORMAT_LINES,
         flags: &["--snapshot-format"],
     },
     OptionEntry {

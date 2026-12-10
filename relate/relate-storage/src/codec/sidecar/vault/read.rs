@@ -1,4 +1,4 @@
-//! The vault read pass (ADR-0406 §4): the one place the walk's bytes
+//! The guarded-file read pass (ADR-0406 §4): the one place the walk's bytes
 //! are fetched. Small vaults and wasm32 read serially on the current
 //! thread; large vaults read on a few scoped workers, each owning a
 //! contiguous stripe of the sorted paths — each stripe runs the serial
@@ -11,7 +11,7 @@ use crate::vfs::{read_to_vec, Vfs};
 use relate_core::Result;
 
 /// Read every walked path, in stripes when the vault is large enough.
-pub(super) fn read_walked(vfs: &dyn Vfs, paths: &[WalkedPath]) -> Result<Vec<VaultFile>> {
+pub(in crate::codec) fn read_walked(vfs: &dyn Vfs, paths: &[WalkedPath]) -> Result<Vec<VaultFile>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = read_workers(paths.len());
@@ -127,13 +127,13 @@ fn forced_read_workers() -> Option<usize> {
 /// never leaves the thread's count forced. The override mechanics are
 /// the codec root's one [`crate::codec::with_test_override`].
 #[cfg(test)]
-pub(in crate::codec::markdown) fn with_read_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
+pub(in crate::codec) fn with_read_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
     crate::codec::with_test_override(&FORCED_READ_WORKERS, workers, f)
 }
 
 /// Take this thread's accumulated spawned-worker count, resetting it —
 /// the proof a striped read actually ran.
 #[cfg(test)]
-pub(in crate::codec::markdown) fn take_read_workers() -> usize {
+pub(in crate::codec) fn take_read_workers() -> usize {
     READ_WORKERS_RUN.with(std::cell::Cell::take)
 }

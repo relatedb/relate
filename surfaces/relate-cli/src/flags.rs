@@ -31,7 +31,7 @@ mod load_csv;
 // The --snapshot-format value: the grammar and the accepted-value list
 // (ADR-0163).
 mod snapshot_format;
-pub(crate) use snapshot_format::{codec_names, parse as parse_snapshot_format};
+pub(crate) use snapshot_format::{parse_session as parse_session_format, SnapshotFormat};
 
 // The usage-error presentation (renderer, suggestion slot, shared
 // assemblies). The private `use` serves this module's parse loop (and
@@ -94,9 +94,10 @@ pub(crate) struct Flags {
     pub show_help: bool,
     pub lifecycle: Option<LifecycleCommand>,
     pub assignments: IndexMap<String, params::Assignment>,
-    /// `--snapshot-format` (ADR-0163): a codec name. `None` defers to
+    /// `--snapshot-format` (ADR-0163): a codec name, or an installed
+    /// codec extension's format (ADR-0834). `None` defers to
     /// `RELATE_SNAPSHOT_FORMAT`, then the build default.
-    pub snapshot_format: Option<relate::SnapshotCodecKind>,
+    pub snapshot_format: Option<SnapshotFormat>,
     /// `--markdown-body-properties` (ADR-0460): the markdown vault's
     /// body-property configuration — the ordered default list plus
     /// `Label=…` per-label overrides. `None` defers to
@@ -588,9 +589,9 @@ fn apply_session_flag(
                 i,
                 arg,
                 scope,
-                &format!("a value ({})", codec_names(" or ")),
+                &format!("a value ({})", crate::snapshot_codecs::codec_names(" or ")),
             );
-            state.snapshot_format = Some(parse_value(arg, value, parse_snapshot_format));
+            state.snapshot_format = Some(parse_value(arg, value, parse_session_format));
             true
         }
         "--markdown-body-properties" => {

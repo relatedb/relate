@@ -56,7 +56,7 @@ impl VaultWalk<'_> {
                             match self.entries(&dir) {
                                 Ok(entries) => {
                                     popped.children = entries.dirs;
-                                    classify(entries.files, &mut walked);
+                                    classify(self.class, entries.files, &mut walked);
                                 }
                                 Err(error) => {
                                     keep_first_failure(&mut failed, FirstFailure { dir, error });

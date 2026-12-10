@@ -4,10 +4,13 @@
 //! stat-first guard's content-based verdict, and stable ids. The
 //! pipeline-specific suites live beside their modules:
 //! `load/tests.rs` (bootstrap, folds, edit pickup) and
-//! `journal/tests.rs` (crash recovery). The shared graph builders and
+//! `tests/journal.rs` (crash recovery). The shared graph builders and
 //! oracles live here.
 
 use super::*;
+use crate::codec::sidecar::{
+    probe_sidecar, SidecarSpelling, VaultWalk, ENGINE_DIR, LEGACY_ENGINE_DIR,
+};
 use crate::codec::SnapshotCodecKind;
 use crate::vfs::read_to_vec;
 use crate::CodecOpenConfig;
@@ -209,7 +212,7 @@ fn assert_markdown_roundtrip(store: &StoreTarget) {
     // the changelog — the first checkpoint logs the initial adds, so the
     // byte comparison runs from the second checkpoint onward.
     crate::checkpoint(store, &loaded, None).unwrap();
-    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &NodeFiles::ALL)
         .vault()
         .unwrap()
         .into_iter()
@@ -223,7 +226,7 @@ fn assert_markdown_roundtrip(store: &StoreTarget) {
         .unwrap()
         .0;
     crate::checkpoint(store, &second, None).unwrap();
-    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &NodeFiles::ALL)
         .vault()
         .unwrap()
         .into_iter()
@@ -439,12 +442,12 @@ fn a_byte_identical_rewrite_with_a_fresh_mtime_is_not_a_change() {
     )
     .unwrap();
     assert!(
-        !vault_changed_since_checkpoint(&store, &VaultExclusions::none()).unwrap(),
+        !crate::codec::sidecar::changed_since_checkpoint(&store, &NodeFiles::ALL,).unwrap(),
         "a fresh mtime over identical bytes is not a change"
     );
     // A real content change still is.
     std::fs::write(&ada, b"changed").unwrap();
-    assert!(vault_changed_since_checkpoint(&store, &VaultExclusions::none()).unwrap());
+    assert!(crate::codec::sidecar::changed_since_checkpoint(&store, &NodeFiles::ALL,).unwrap());
 }
 
 #[test]
@@ -633,6 +636,7 @@ fn node_and_relationship_ids_are_stable_across_checkpoints() {
 /// The ADR-0460 body-properties suite, split from this file's shared
 /// builders (the no-1k-line rule).
 mod bodies;
+mod journal;
 
 mod label_keys;
 
@@ -753,7 +757,7 @@ fn probe_sidecar_fails_closed_on_a_denied_stat() {
     let vfs = NativeVfs::new(dir.path());
     std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = std::fs::metadata(engine.join("manifest.json")).is_err();
-    let probed = manifest::probe_sidecar(&vfs, SidecarSpelling::Legacy);
+    let probed = probe_sidecar(&vfs, SidecarSpelling::Legacy);
     std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
     if denied {
         let err = probed.expect_err("denied stat must be an error");

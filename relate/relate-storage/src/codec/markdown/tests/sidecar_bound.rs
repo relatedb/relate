@@ -54,7 +54,7 @@ fn the_untrusted_input_class_keeps_its_own_ceiling() {
     // `snapshot::MAX_JSON_OBJECT` untouched — and the sidecar's bound
     // relates to it per target: raised on native, identical on wasm.
     let class_ceiling: u64 = crate::snapshot::MAX_JSON_OBJECT;
-    let sidecar_bound: u64 = super::super::manifest::MAX_MARKDOWN_SIDECAR;
+    let sidecar_bound: u64 = crate::codec::sidecar::MAX_SIDECAR;
     assert_eq!(
         class_ceiling,
         16 * 1024 * 1024,

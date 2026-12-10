@@ -1,10 +1,11 @@
-//! The sidecar family's layout vocabulary (ADR-0406, ADR-0623) — the
-//! module below every sibling that names the engine directory: the
-//! directory spellings and the paths derived from them, the
-//! probe-context sentence, and the legacy-repair constructors. `manifest`
-//! (the sidecar facts and readers) and `adoption` (the shape verdict and
-//! the adapters) import downward from here for this vocabulary, never
-//! from each other.
+//! The sidecar family's layout vocabulary (ADR-0406, ADR-0623,
+//! ADR-0834) — the module below every sibling that names the engine
+//! directory: the directory spellings and the paths derived from them
+//! (the journal's among them), the probe-context sentence, and the
+//! legacy-repair constructors.
+//! `manifest` (the sidecar facts and readers) and the markdown codec's
+//! `adoption` (the shape verdict and the adapters) import downward from
+//! here for this vocabulary, never from each other.
 
 use relate_core::Error;
 
@@ -42,10 +43,34 @@ pub(crate) const MANIFEST: &str = concat!(engine_dir!(), "/manifest.json");
 /// cold read consult so an un-adopted store is never mistaken for a
 /// fresh one (ADR-0623).
 pub(crate) const LEGACY_MANIFEST: &str = concat!(legacy_engine_dir!(), "/manifest.json");
-/// The default WAL directory for a markdown store (ADR-0406 §3).
+/// The default WAL directory for a sidecar store (ADR-0406 §3).
 pub(crate) const WAL_DIR: &str = concat!(engine_dir!(), "/wal");
-/// The pre-rename WAL directory for an un-adopted markdown store (ADR-0623).
+/// The pre-rename WAL directory for an un-adopted sidecar store (ADR-0623).
 pub(crate) const LEGACY_WAL_DIR: &str = concat!(legacy_engine_dir!(), "/wal");
+
+/// The copy-on-write journal directory (ADR-0406 §5): its own macro so
+/// the journal paths build from one spelling of the segment.
+macro_rules! journal_dir {
+    () => {
+        concat!(engine_dir!(), "/checkpoint-journal")
+    };
+}
+pub(in crate::codec) const JOURNAL_DIR: &str = journal_dir!();
+/// The journal's intent — the full new manifest, its commit point.
+pub(in crate::codec) const JOURNAL_INTENT: &str = concat!(journal_dir!(), "/intent.json");
+/// The pre-image of a journaled checkpoint: the paths that existed
+/// before it began. Rollback deletes only intent files absent from
+/// this set — a file that predates the checkpoint is restored, never
+/// deleted (ADR-0406 §5).
+pub(in crate::codec) const JOURNAL_PREIMAGE: &str = concat!(journal_dir!(), "/preimage.json");
+/// Where the journal stages the old bytes of every touched file, at
+/// its store-relative path — a subtree of its own, so no store file
+/// (a folder store's root `intent.json`, say) can share a path with the
+/// journal's own records. Hidden, so a journal an older engine staged
+/// at the journal root (`<journal>/<path>`, never a hidden path: the
+/// markdown walk skips hidden entries) can never hold an entry of this
+/// name, and recovery tells the two layouts apart by its presence.
+pub(in crate::codec) const JOURNAL_STAGED: &str = concat!(journal_dir!(), "/.staged");
 
 /// The sidecar's spelling (ADR-0623) — the one typed value that pairs
 /// the path probed with the engine directory the probe sentence names,
@@ -93,7 +118,7 @@ impl SidecarSpelling {
 /// The one probe-context sentence for an engine-directory probe
 /// failure — a stat the native probe could not make, or a
 /// `metadata`/`exists` call on a caller-supplied VFS that errored —
-/// shared by both adapters' probes and the markdown sidecar's readers.
+/// shared by both adapters' probes and the sidecar's readers.
 /// Built on the crate's one error-context primitive
 /// ([`crate::storage_context`]), so the adoption's probe errors share
 /// the crate's context policy instead of a second one. `err` is

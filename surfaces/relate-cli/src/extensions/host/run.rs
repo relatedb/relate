@@ -4,7 +4,8 @@
 use relate::{Database, Namespace};
 use relate_formatter::sanitize_error_text;
 
-use crate::extensions::protocol::{Caps, ProtocolError};
+use crate::extensions::child::ChildError;
+use crate::extensions::protocol::Caps;
 use crate::extensions::registry::ExtensionEntry;
 use crate::extensions::write;
 use crate::telemetry::Telemetry;
@@ -25,7 +26,7 @@ use super::ExtensionRun;
 pub(crate) enum HostError {
     /// The wire refused: the protocol's typed refusal, its own pinned
     /// text (a decode violation, a cap, a killed child, a failed exit).
-    Wire(ProtocolError),
+    Wire(ChildError),
     /// The engine failed at the write boundary — carried across intact
     /// (the `ImportError::Engine` rule, ADR-0392), so the `Error:` line
     /// renders the engine's own text, byte for byte.
@@ -48,8 +49,8 @@ pub(crate) enum HostError {
     Mcp(crate::extensions::mcp::McpError),
 }
 
-impl From<ProtocolError> for HostError {
-    fn from(error: ProtocolError) -> Self {
+impl From<ChildError> for HostError {
+    fn from(error: ChildError) -> Self {
         Self::Wire(error)
     }
 }
@@ -111,7 +112,7 @@ pub(crate) fn run_action(
         crate::print_error(format!("Error: {error}"));
         1
     }
-    let command = entry.command();
+    let command = &entry.manifest;
     // An omitted `--database` is the default in-memory target (ADR-0286),
     // resolved once here the way `run_import` resolves it — through the
     // one absent→default resolution `flags` states, never a spelling of
@@ -143,7 +144,7 @@ pub(crate) fn run_action(
     // refused an escaping path, ADR-0429 §2); existence is spawn-time —
     // `spawn_piped`'s typed refusal (ADR-0430 §5). The child inherits
     // the user's cwd: the host passes no directory of its own.
-    let exe = entry.package_dir.join(&command.executable);
+    let exe = entry.executable_path();
     // The mount's one wire (ADR-0447): the MCP stdio server drives the
     // child as its client, under the host-owned store, the fresh-store
     // check, the manifest's commit policy, the summary rendering and the

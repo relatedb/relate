@@ -135,9 +135,9 @@ pub(crate) fn open_bundle_bytes_vfs(
 /// under the lease pointing at it.
 #[cfg(not(target_arch = "wasm32"))]
 fn rebase_legacy_wal_dir(root: &Path, wal_dir: PathBuf) -> PathBuf {
-    let legacy = root.join(codec::markdown::LEGACY_ENGINE_DIR);
+    let legacy = root.join(codec::sidecar::LEGACY_ENGINE_DIR);
     match wal_dir.strip_prefix(&legacy) {
-        Ok(under) => root.join(codec::markdown::ENGINE_DIR).join(under),
+        Ok(under) => root.join(codec::sidecar::ENGINE_DIR).join(under),
         Err(_) => wal_dir,
     }
 }
@@ -229,7 +229,7 @@ pub(crate) fn open_native_uri(
     // so it hands the codec-config gate that proof directly.
     // `resolve_codec` after the lease stays authoritative for every
     // other conflict shape.
-    let hint = codec::markdown::prepare_lease(path, requested)?;
+    let hint = codec::sidecar::prepare_lease(path, requested)?;
     // The codec-specific open-time configuration installs — or is
     // refused — before the lease below materializes a WAL directory and
     // its role marker, so a refused open on a fresh path leaves nothing

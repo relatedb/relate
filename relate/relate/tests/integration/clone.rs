@@ -817,7 +817,7 @@ fn a_markdown_clone_carries_the_committed_ontology_file() {
         .expect_err("the locator names nothing")
         .to_string();
     assert!(
-        refused.contains("the markdown.ontology locator names 'missing.yaml'"),
+        refused.contains("the ontology locator names 'missing.yaml'"),
         "{refused}"
     );
     assert!(!dst.exists(), "the refused clone leaves nothing behind");

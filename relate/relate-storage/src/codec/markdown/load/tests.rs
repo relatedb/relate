@@ -6,7 +6,7 @@ use super::super::tests::{
     int, node_by_name, open_markdown, person_graph, props, signature, string,
 };
 use super::*;
-use crate::codec::markdown::manifest::FileStat;
+use crate::codec::sidecar::FileStat;
 use crate::codec::SnapshotCodecKind;
 use crate::vfs::atomic_write;
 use relate_core::Relationship;
@@ -172,11 +172,39 @@ fn a_sidecar_rel_id_at_or_above_the_recorded_next_id_is_refused() {
     for id in manifest.rel_ids.values_mut() {
         *id = seed;
     }
-    write_manifest(&*store.vfs(), &manifest).unwrap();
+    write_manifest(&*store.vfs(), &NodeFiles::ALL, &manifest).unwrap();
     let err = crate::open_store::<relate_executor::Graph>(&store)
         .err()
         .expect("a sidecar rel id at the recorded next id must not load");
     assert!(err.to_string().contains("sidecar relationship id"), "{err}");
+}
+
+/// A hand-edited sidecar that restores two node keys to one id refuses
+/// the open — never two nodes installed under one id, the later
+/// replacing the earlier.
+#[test]
+fn a_sidecar_restoring_two_keys_to_one_node_id_is_refused() {
+    let store = crate::memory_store_with_codec(SnapshotCodecKind::Markdown).unwrap();
+    crate::checkpoint(&store, &person_graph(), None).unwrap();
+    let mut manifest = read_manifest(&store).unwrap().unwrap();
+    assert!(
+        manifest.node_ids.len() >= 2,
+        "the checkpoint recorded the node ids"
+    );
+    let shared = *manifest.node_ids.values().next().unwrap();
+    for id in manifest.node_ids.values_mut() {
+        *id = shared;
+    }
+    write_manifest(&*store.vfs(), &NodeFiles::ALL, &manifest).unwrap();
+    let err = crate::open_store::<relate_executor::Graph>(&store)
+        .err()
+        .expect("two keys restored to one node id must not load");
+    assert!(
+        err.to_string()
+            .contains(&format!("sidecar node id {shared} for")),
+        "{err}"
+    );
+    assert!(err.to_string().contains("is already the id of"), "{err}");
 }
 
 #[test]
@@ -298,7 +326,7 @@ fn a_case_only_duplicate_key_loads_the_first_spelling_and_folds_the_loser() {
     );
     let manifest = read_manifest(&store).unwrap().unwrap();
     assert!(
-        manifest.learned.folded_keys.contains("Person/ada.md"),
+        manifest.ext.learned.folded_keys.contains("Person/ada.md"),
         "the fold is recorded in the learned schema"
     );
 }
@@ -361,7 +389,7 @@ fn restore_ids_refuses_a_recorded_id_colliding_with_an_earlier_fresh_id() {
     };
     let mut manifest = VaultManifest {
         next_node_id: 1,
-        ..VaultManifest::default()
+        ..super::super::record::bootstrap()
     };
     manifest.node_ids.insert("Person/B".to_string(), 1);
     let parsed = [parsed_file("Person/A"), parsed_file("Person/B")];
@@ -397,10 +425,10 @@ fn the_publication_gate_compares_every_overwritten_field() {
         m.files.insert("Person/X.md".into(), FileStat::of(b"x"));
     });
     alone(&manifest, "bodies", |m| {
-        m.bodies.default.push("summary".into());
+        m.ext.bodies.default.push("summary".into());
     });
     alone(&manifest, "learned", |m| {
-        m.learned.rel_types.insert("STALE".into());
+        m.ext.learned.rel_types.insert("STALE".into());
     });
     alone(&manifest, "node_ids", |m| {
         m.node_ids.insert("Person/X".into(), 99);

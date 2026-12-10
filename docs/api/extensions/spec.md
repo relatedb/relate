@@ -13,7 +13,12 @@ registry and the `run` mount), [ADR-0431](../../adr/0431-cli-extension-distribut
 (the `--github` commit-pin tier and its per-user trust store),
 [ADR-0442](../../adr/0442-extension-mcp-stdio-wire.md)
 (the MCP stdio mount and its five tools), [ADR-0447](../../adr/0447-extension-single-wire.md)
-(the mount speaks MCP stdio only; it supersedes ADR-0430's dual wire). The
+(the mount speaks MCP stdio only; it supersedes ADR-0430's dual wire),
+[ADR-0834](../../adr/0834-folder-codec-extensions.md) (the `codec` kind:
+folder codecs, [below](#codec-extensions)), [ADR-0837](../../adr/0837-folder-codec-commit-gate-and-ontology.md)
+(the commit-time codec gate and the ontology opt-in),
+[ADR-0863](../../adr/0863-folder-codec-file-selection-and-spec-mappings.md)
+(the codec's `select` step). The
 verb's user-facing CLI contract (synopsis, help pages, did-you-mean, exit
 codes) is [the `run` command](../cli/spec.md#run-command) in the CLI spec.
 
@@ -47,11 +52,12 @@ unknown vocabulary value, a mistyped default, or malformed JSON fails the
 load loudly, naming the offending value — no entry is skipped, nothing
 flows by default.
 
-`kind` is the extension stratum, a closed vocabulary from day one. The
-only stratum is `command`; the later strata (`callables`, `starter`,
-`engine-plugin`) arrive as new values, and a manifest naming one today is
-a refusal naming the value and the vocabulary — never a future-proofed
-install (ADR-0429 §3).
+`kind` is the extension stratum, a closed vocabulary from day one:
+`command` (below) and `codec` ([Codec extensions](#codec-extensions),
+ADR-0834). The later strata (`callables`, `starter`, `engine-plugin`)
+arrive as new values, and a manifest naming one today is a refusal naming
+the value and the vocabulary — never a future-proofed install
+(ADR-0429 §3).
 
 Command-stratum fields:
 
@@ -134,13 +140,173 @@ refusal is an exit-2 usage error (ADR-0430 §5's manifest class):
 | Manifest unreadable | `extension '<pkg>': cannot read extension.json: <io>` |
 | Manifest malformed (bad JSON, unknown kind/field, mistyped default) | `extension '<pkg>': invalid manifest: <decode detail>` |
 | Name collides with a reserved command word | `extension name '<name>' collides with the reserved command word '<word>'` |
-| Name collides with an installed extension | `extension name '<name>' collides with the already-installed extension (package '<dir>')` |
+| Name collides with an installed extension (either kind) | `extension name '<name>' collides with the already-installed extension (package '<dir>')` |
+| Codec format spells a built-in snapshot codec | `codec format '<format>' collides with the built-in snapshot codec '<codec>'` |
+| Codec format declared by another installed codec | `codec format '<format>' collides with the already-installed extension (package '<dir>')` |
 | Executable escapes the package dir | `extension '<pkg>': executable path '<path>' escapes the package directory` |
 
 Every `run` invocation resolves the registry first, and a load refusal
 fails the verb closed — exit 2 with the refusal, the `run` synopsis, and
 the help hint — help pages included, never a partial grammar or a partial
 listing.
+
+## Codec extensions
+
+A `kind: "codec"` package is a folder codec
+([ADR-0834](../../adr/0834-folder-codec-extensions.md)): it opens a folder
+of foreign files as a live writable store. It never mounts under `run`
+(`relate run <codec>` is the
+discovery error like any uninstalled action); it is selected by the
+query session's store flags:
+
+```
+relate -d DIR --snapshot-format FORMAT [STATEMENT]
+```
+
+`FORMAT` is not a built-in codec name, so it resolves to the installed
+codec whose manifest declares it. The store's sidecar records the format
+(`.relate/manifest.json`, `codec_name`) and the package version
+(`codec_version`), so the folder reopens with that codec without the flag;
+a store recorded by a codec that is no longer installed, or a `FORMAT` no
+installed codec declares, fails the open (exit 2) naming the format and,
+for the flag, the installed formats. A codec format beside `--load` is a
+usage error (exit 2): a load never creates a folder store. A built-in
+`--snapshot-format` on a folder store is that codec's request, never the
+recorded codec: the open refuses with the engine's codec mismatch (exit
+1, `snapshot codec mismatch: directory is folder, requested json`), as a
+built-in naming the wrong codec of any store does. The open resolves in
+one order — a remote `--database` target's refusal (exit 2) first, then
+the format, the codec child launching last; `serve` resolves it after its
+admission limits and binds, so a taken port refuses before a child starts.
+The engine side
+of a folder store — the guards, the journal, the key maps — is the
+[Rust spec's folder codecs](../rust/spec.md#folder-codecs-adr-0834)
+section. `serve` opens a folder store exactly as the query session does
+(the [CLI spec's `serve --snapshot-format`](../cli/spec.md)); `clone` and
+the language bindings do not open folder stores.
+
+Codec-stratum fields (all required; an unknown field fails the decode):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `kind` | `"codec"` | The stratum |
+| `name` | string | The package name; shares the command names' namespace and collision checks. The child's `initialize` must answer it |
+| `version` | string | The package's version, recorded as the store's `codec_version` |
+| `protocol` | string | `relate-codec/1`, the one revision this host speaks; another value fails the install and the open (exit 2 / 1) naming both |
+| `format` | string | The `--snapshot-format` value that selects the codec, recorded as the store's `codec_name`. Never a built-in codec name (`parquet`, `json`, `markdown`, `rkyv`, `vortex`, `folder`, any case) and unique among installed codecs — both are load and install refusals |
+| `executable` | string | The executable, relative to the package directory, as for a command |
+
+```json
+{
+  "kind": "codec",
+  "name": "lines-codec",
+  "version": "0.1.0",
+  "protocol": "relate-codec/1",
+  "format": "lines",
+  "executable": "lines-codec"
+}
+```
+
+The wire is `relate-codec/1` (ADR-0834 §5): JSON-RPC 2.0 over the child's
+stdio, one message per line, the host the client. The host keeps one
+session per store open (ADR-0837 §1): it spawns the child and runs the
+`initialize` handshake (which names the file extensions the codec reads
+by default) once, then sends every call on that session — `select` and
+`decode` at open ([file selection](#file-selection)), `encode` at every
+commit (the [commit gate](#the-ontology-opt-in)) and at every
+checkpoint. A child that exited between calls is spawned again for the
+next one; the host closes the child's input and reaps it when the store
+closes:
+
+| Bound | Value |
+| --- | --- |
+| Line cap, either direction | 256 MiB (`relate_wire::codec::MAX_CODEC_MESSAGE_BYTES`); a request encodes once under it and one past it (or one that does not encode) fails the call before it is sent, the session kept; an answer past it fails the call |
+| Call deadline | 120 s from a request to its answer; a child that does not answer in time is killed and reaped |
+| Identity | the `initialize` answer's `codec.name` and `codec.version` must equal the manifest's `name` and `version` |
+| Exit | a child that ends before answering fails the call with its stderr; one that exited between calls is respawned at the next, and the respawned child's handshake must declare the file extensions and the ontology opt-in the first one did — a different answer fails the call (`the restarted codec declared …, but the store opened with …`) |
+
+A codec refusal (JSON-RPC error `-32001` malformed, `-32002`
+unsupported) fails the call typed — the engine's codec-refused error,
+keeping the kind — and the session stays; any other failure is a
+transport failure and kills and reaps the child. A failed call fails the
+open, the commit, or the checkpoint before any file is touched. The
+child's stderr and every package- or store-authored name reach the error
+text sanitized (control characters stripped, line breaks folded), like
+every other extension failure.
+
+**Trust: a recorded codec launches on open.** A folder store's sidecar
+records its codec's format, so opening the store with no
+`--snapshot-format` launches the installed codec that declares it — a
+`relate -d DIR` run executes an installed package's child without naming
+it. The sidecar names only a format, never a path or a package: the
+lookup goes through the registry, so only a package installed on this
+machine (through `extension install`, with its trust tier) can run, and a
+format no installed codec declares is the exit-2 refusal above. Treat
+installing a codec like installing any extension: from then on, any
+directory whose sidecar names its format opens through it.
+
+First-party codecs ship separately as installable packages; a codec is
+any package whose child speaks the wire, in any language (a Rust child in this
+workspace is one `relate_wire::codec::serve` call). `extension install`,
+`list`, `remove` and `check` treat a codec like any package (the check's
+codec stages are [below](#the-check-verb)).
+
+### File selection
+
+The codec picks its files (ADR-0863). `select` takes params
+`{paths, ontology?}` and answers `{paths}`:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"select","params":{"paths":[".env","CODEOWNERS","web/package.json"]}}
+{"jsonrpc":"2.0","id":2,"result":{"paths":[".env","web/package.json"]}}
+```
+
+| Rule | Behavior |
+| --- | --- |
+| Offer | At open the host walks the folder and offers every file in one call, sorted, as `/`-separated folder-relative paths: hidden files (`.env`, `sub/.npmrc`) included; never anything under a hidden directory (`.relate/`, `.git/`), never a hidden entry that is not a plain file, never a name carrying a control character, never the store's own files (`relate.yaml`, `relate.loaded.yaml`, `ontology.yaml`, `ontology.json`, the file `ontology:` names). A visible symlink still refuses the open |
+| Answer | A subset of the offer, each path decided on its path (and the ontology) alone — the host may offer any subset. A path outside the offer fails the open (`select: the codec answered '<path>', which the host did not offer`); a codec refusal fails it typed |
+| Reads | Only the selected files are read, sent on `decode` and `encode`, and guarded: an edit to an unselected file while the store is open is not a change; a reload selects afresh |
+| Patches | A patch writes and deletes only selected files. A written path the folder does not hold yet is offered to `select` alone — at the commit gate and at checkpoint — and one the codec does not select refuses (`encode: the patch path '<path>' is not one of the codec's selected files`); a written path the load did not read but the folder now holds — created, or left unselected, after the load — refuses as a folder changed on disk (`encode: the patch writes '<path>', which the folder holds but the load did not read; …`), the file untouched; a delete of an unselected file refuses as a file the folder does not hold. A checkpoint's written files join the selection. A patch path may name a hidden file outside every hidden directory, never `.relate` or `.cypherlite` |
+| Ontology | Sent on `select` too, to a codec that asked for it ([below](#the-ontology-opt-in)) |
+
+A Rust codec served by `relate_wire::codec::serve` answers through
+`CodecHandler::select(info, paths, ontology)`; the default keeps every
+path whose file extension `info.file_extensions` declares
+(`CodecInfo::has_file_extension`; `.env` and `CODEOWNERS` have none). A
+codec in another language must answer `select`.
+
+### The ontology opt-in
+
+Two optional members extend `relate-codec/1` additively (ADR-0837 §4); a
+codec that never uses them sees the wire unchanged:
+
+| Member | Where | Meaning |
+| --- | --- | --- |
+| `wantsOntology` | `initialize` result, `codec` object | `true` asks for the store's ontology. Absent means `false`, and `false` is never written (`relate_wire::codec::CodecInfo::wants_ontology`) |
+| `ontology` | `select`, `decode` and `encode` params | The store's committed ontology document as canonical JSON (the `label` shorthand and property flags expanded, ADR-0667), sent only to a codec that asked and only when the store has one; absent otherwise (`relate_model::folder_codec::CodecOntology`) |
+
+The host locates the document through `relate.yaml`'s top-level
+`ontology:` key (or its alias `markdown.ontology`), else the root
+`ontology.yaml` / `ontology.json`, and validates it before any call. The
+document and `relate.yaml` are never handed to a codec as files and are
+never valid patch paths; an edit to either while the store is open
+refuses like any guarded file. A Rust codec served by
+`relate_wire::codec::serve` receives it as the `ontology` argument of
+`CodecHandler::select` / `decode` / `encode` (`None` when absent).
+
+A folder store validates every local commit — autocommit, explicit
+transaction, each `IN TRANSACTIONS` or bulk batch — by an `encode` of
+the post-commit state before the WAL append; the codec's refusal fails
+the commit with its kind and nothing reaches the WAL (ADR-0837 §1).
+
+At open, after `decode`, the host checks the decoded graph against the
+store's current graph type — the committed ontology's, once applied —
+with the scan `db.ontology.apply` runs, for every codec whether or not
+it asked for the ontology. The first node or relationship breaking a
+derived constraint refuses the open (exit 1) naming its codec key (a
+relationship as `(<start key>)-[:TYPE]->(<end key>)`), the property and
+its declared type, and the constraint — never a later, unrelated write
+(the [Rust spec's open check](../rust/spec.md#folder-codecs-adr-0834)).
 
 ## The mount's wire: MCP stdio
 
@@ -681,6 +847,12 @@ stage and stopping at the first failure:
 | `notifications/initialized` | the child confirms the handshake with MCP's id-less notification | 1 |
 | `tools/list` | the check serves the shared [tool table](#the-five-tools); a `tools/list` request is answered with it and a `tools/call` must name one of its tools | 1 |
 
+A codec package runs `manifest` (its `protocol` must be `relate-codec/1`),
+`executable`, and then one `initialize` stage — the `relate-codec/1`
+handshake an open runs, the child's answer naming the manifest's `name`
+and `version` —
+which prints `initialize: ok (relate-codec/1, format <format>, files <ext>, …)`.
+
 A clean run then closes with one status line about the package's recorded
 GitHub pin ([ADR-0449](../../adr/0449-github-install-trust-pins.md)):
 
@@ -861,6 +1033,16 @@ wire-driven tests are unix-gated, like the host and protocol suites).
 runnable form is the crate's unit suite
 (`cargo test -p relate-ideas`: the verbs through a recording host, the seed
 asset's parse, the manifest's agreement with the child).
+
+[examples/folder-codec.md](examples/folder-codec.md) — install the
+test-only `lines` codec, open a folder with `--snapshot-format`, edit,
+reopen by the recorded codec, and see a commit the codec cannot write
+back refused. Its runnable forms are the end-to-end suites that build and
+install the same child:
+[`e2e_folder_codecs.rs`](../../../surfaces/relate-cli/tests/integration/e2e_folder_codecs.rs),
+[`e2e_folder_codec_gate.rs`](../../../surfaces/relate-cli/tests/integration/e2e_folder_codec_gate.rs)
+and
+[`e2e_serve_folder_codec.rs`](../../../surfaces/relate-cli/tests/integration/e2e_serve_folder_codec.rs).
 
 [examples/mcp-mount.md](examples/mcp-mount.md) — the MCP stdio mount's
 line protocol: the envelope, the `initialize` handshake and its

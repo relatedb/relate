@@ -211,8 +211,7 @@ pub(super) fn install_from_dir(
     })?;
     let manifest = decode_manifest(name, &manifest_bytes)?;
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
-    let executable = source.join(&command.executable);
+    let executable = source.join(manifest.executable());
     // The accounted files are regular files — the closed contract's
     // parity (§2: regular files only), so a directly symlinked manifest
     // or executable refuses (the regular-file check), and an
@@ -260,7 +259,7 @@ pub(super) fn install_from_dir(
     stage_accounted_set(
         staged,
         &manifest_bytes,
-        &command.executable,
+        manifest.executable(),
         executable_mode,
         |dest| std::fs::copy(&executable, dest).map(|_| ()),
     )?;
@@ -367,8 +366,7 @@ pub(super) fn install_from_url_files(
     // executable escapes the package folder refuses here, before the
     // executable's bytes are ever requested.
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
-    let executable_target = executable_url(&manifest_target, &command.executable);
+    let executable_target = executable_url(&manifest_target, manifest.executable());
     let executable_bytes = fetch(&executable_target, "the executable")?;
     // Stage the accounted set through the shared step — the same two
     // files the local-directory tier copies. No member-mode field exists
@@ -377,7 +375,7 @@ pub(super) fn install_from_url_files(
     stage_accounted_set(
         staged,
         &manifest_bytes,
-        &command.executable,
+        manifest.executable(),
         0o755,
         |dest| std::fs::write(dest, &executable_bytes),
     )?;
@@ -520,13 +518,12 @@ fn unpack_and_check(name: &str, tarball: &[u8], staged: &Path) -> Result<Manifes
     })?;
     let manifest = decode_manifest(name, &manifest_bytes)?;
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
     // The member accounting (§2): exactly the files the manifest accounts
     // for — `extension.json` and the executable — nothing else, in any
     // order.
     let mut accounted = vec![
         crate::extensions::registry::MANIFEST_FILE.to_string(),
-        command.executable.display().to_string(),
+        manifest.executable().display().to_string(),
     ];
     let mut carried: Vec<String> = members;
     accounted.sort();

@@ -15,8 +15,7 @@ fn from_dir_installs_the_accounted_set_with_the_marker_and_the_loud_line() {
     let manifest: Manifest =
         serde_json::from_str(&std::fs::read_to_string(target.join("extension.json")).unwrap())
             .unwrap();
-    let Manifest::Command(command) = &manifest;
-    assert_eq!(command.version, "1.2.3");
+    assert_eq!(manifest.version(), "1.2.3");
     // The loud line (§6's shape, the local tier's source reference): the
     // version read back from what landed, the source as named.
     assert_eq!(
@@ -59,8 +58,7 @@ fn from_dir_reinstalls_the_same_tier_cleanly_on_a_version_change() {
             .unwrap(),
     )
     .unwrap();
-    let Manifest::Command(command) = &manifest;
-    assert_eq!(command.version, "2.0.0");
+    assert_eq!(manifest.version(), "2.0.0");
 }
 
 #[test]

@@ -18,25 +18,23 @@ use relate_markdown as md;
 
 use super::super::super::convert::props_from_cypher_json;
 use super::super::super::model::INSTALL_SLICE_ROWS;
+use super::super::super::sidecar::{file_name, IdAssigner, IdKind};
 use super::super::label_keys::{claim_identity, ClaimTable};
-use super::super::manifest::VaultManifest;
-use super::super::vault::file_name;
+use super::super::record::VaultManifest;
 use super::super::{rel_identity, vault_key, DEFAULT_KEY_PROPERTY};
 use super::ParsedFile;
 use relate_markdown::fold_case;
 
-/// The stable-id assignment's own state: every canonical key's id, the
-/// next fresh id — the one "next free id" fact every consumer reads —
-/// and the two link-resolution indexes (the short-form candidate index,
-/// the full-form fold index). The tables cannot desync by construction:
-/// every key insertion goes through [`IdAssignment::register`], which
-/// maintains all of them, the id map is read through
-/// [`IdAssignment::ids`], and the allocator head is read through
-/// [`IdAssignment::next_fresh_id`] — [`IdAssignment::assign_fresh`] is
-/// the one writer of both halves.
+/// The stable-id assignment's own state: the node side's
+/// [`IdAssigner`] — every canonical key's id and the one "next free
+/// id" fact every consumer reads — and the two link-resolution indexes
+/// (the short-form candidate index, the full-form fold index). The
+/// tables cannot desync by construction: every key insertion goes
+/// through [`IdAssignment::index`] from the two assignments, the
+/// id map is read through [`IdAssignment::ids`], and the allocator head
+/// is read through [`IdAssignment::next_fresh_id`].
 pub(super) struct IdAssignment {
-    ids_by_key: BTreeMap<String, i64>,
-    next_fresh_id: i64,
+    nodes: IdAssigner,
     short_links: ShortLinkIndex,
     /// fold(vault key) → the first-registered key of that fold — the
     /// full-form link pass resolves a case- or normalization-variant
@@ -48,36 +46,50 @@ pub(super) struct IdAssignment {
 
 impl IdAssignment {
     /// The id map's read view — the load's node pass resolves ids
-    /// through it; insertion is [`Self::register`]'s alone.
+    /// through it; insertion is [`Self::assign`]'s alone.
     pub(super) fn ids(&self) -> &BTreeMap<String, i64> {
-        &self.ids_by_key
+        self.nodes.ids()
     }
 
     /// The id map's by-value handoff: the load's expectation recording
     /// takes ownership of the restored ids — the sidecar's next image.
     pub(super) fn into_ids_by_key(self) -> BTreeMap<String, i64> {
-        self.ids_by_key
+        self.nodes.into_ids()
     }
 
     /// The allocator head's read view — the one "next free id" fact
     /// the load's expectation recording and the graph's id floor
-    /// read. The head advances only through [`Self::assign_fresh`].
+    /// read. The head advances only through [`Self::assign`].
     pub(super) fn next_fresh_id(&self) -> i64 {
-        self.next_fresh_id
+        self.nodes.next_id()
     }
 
-    /// The one key insertion: a key enters the id map and both link
-    /// indexes together, and each index's membership is derived from
-    /// the map insert itself — only a first insertion indexes the key,
-    /// so a re-registration can never leave a stale or duplicate group
-    /// entry and the tables cannot desync.
-    fn register(&mut self, key: &str, id: i64) {
-        if self.ids_by_key.insert(key.to_string(), id).is_none() {
-            self.short_links.insert(key);
-            self.by_fold
-                .entry(fold_case(key))
-                .or_insert_with(|| key.to_string());
-        }
+    /// The one key insertion: a key takes its restored id (or the next
+    /// fresh one) through the shared assigner and enters both link
+    /// indexes together, so the tables cannot desync.
+    fn assign(&mut self, restored: Option<i64>, key: &str) -> Result<i64> {
+        let id = self.nodes.assign(restored, key)?;
+        self.index(key);
+        Ok(id)
+    }
+
+    /// Hand a key the next fresh id (or the one it already holds) — the
+    /// stub materialization's assignment, which restores nothing and so
+    /// cannot meet the manifest invariant.
+    fn assign_fresh(&mut self, key: &str) -> i64 {
+        let id = self.nodes.assign_fresh(key);
+        self.index(key);
+        id
+    }
+
+    /// Enter an assigned key into both link indexes — idempotent (a set
+    /// insert and a first-wins fold entry), so a repeat assignment of
+    /// the same key leaves no stale or duplicate group entry.
+    fn index(&mut self, key: &str) {
+        self.short_links.insert(key);
+        self.by_fold
+            .entry(fold_case(key))
+            .or_insert_with(|| key.to_string());
     }
 
     /// The fold-keyed registration query the full-form arms ask — the
@@ -85,127 +97,17 @@ impl IdAssignment {
     /// whole keys: the canonical key and its id when a registered key
     /// folds to this one, `None` when nothing is registered under the
     /// fold (a genuinely novel name). The hit's id is the id map's by
-    /// construction — [`Self::register`] fills the fold index and the
-    /// id map together — so the caller asks one question and never a
+    /// construction — [`Self::assign`] fills the fold index and the id
+    /// map together — so the caller asks one question and never a
     /// follow-up lookup.
     fn registered_under_fold(&self, key: &str) -> Option<(String, i64)> {
         let canonical = self.by_fold.get(&fold_case(key))?;
-        let id = *self
-            .ids_by_key
-            .get(canonical)
-            .expect("register fills the id map and the fold index together");
+        let id = self
+            .nodes
+            .assigned(canonical)
+            .expect("assign fills the id map and the fold index together");
         Some((canonical.clone(), id))
     }
-
-    /// Hand out the next fresh id and register its key — the one
-    /// fresh-id path the restore and stub materialization share.
-    fn assign_fresh(&mut self, key: &str) -> i64 {
-        let id = self.next_fresh_id;
-        self.next_fresh_id += 1;
-        self.register(key, id);
-        id
-    }
-}
-
-/// The rel side's assignment state, mirroring [`IdAssignment`]: the
-/// assigned identity map (keyed by the canonical relationship
-/// identity) and the allocator head behind the one
-/// [`RelAssignment::assign`] — the validate-then-allocate contract the
-/// node side runs, over the manifest invariant's rel half
-/// ([`restored_id`]) — so the head cannot be advanced anywhere else
-/// and the carrier is never rebuilt from loose locals.
-pub(super) struct RelAssignment {
-    ids: BTreeMap<String, i64>,
-    next_rel_id: i64,
-    /// The manifest's recorded next free rel id, frozen at
-    /// construction — the bound every restored rel id is judged
-    /// against ([`restored_id`]'s invariant), an implementation detail
-    /// of the carrier, never a per-call parameter.
-    seeded_rel_id: i64,
-}
-
-impl RelAssignment {
-    /// The allocator, seeded with the manifest's recorded next free
-    /// rel id — the derivation's one home (the [`seeded_next_id`]
-    /// floor `restore_ids` applies for the node side), and the
-    /// frozen bound every restored rel id is judged against, captured
-    /// before any fresh id advances the live head.
-    fn new(recorded_next_rel_id: i64) -> Result<Self> {
-        let next_rel_id = seeded_next_id(recorded_next_rel_id, "rel")?;
-        Ok(Self {
-            ids: BTreeMap::new(),
-            next_rel_id,
-            seeded_rel_id: next_rel_id,
-        })
-    }
-
-    /// The identity map's by-value handoff — the sidecar's next image.
-    pub(super) fn into_ids(self) -> BTreeMap<String, i64> {
-        self.ids
-    }
-
-    /// The allocator's final next-free value.
-    pub(super) fn next_rel_id(&self) -> i64 {
-        self.next_rel_id
-    }
-
-    /// One relationship's id: the id this pass already assigned the
-    /// same identity — set semantics, ADR-0406 §2: two link entries
-    /// resolving to one `(start, type, end, properties)` are one edge,
-    /// and the shared id makes the install's later-row-wins rule
-    /// collapse them — else the manifest's restored one when it holds
-    /// and passes the invariant, else the next fresh id — the node
-    /// side's [`IdAssignment::assign_fresh`] contract over the rel
-    /// half.
-    fn assign(&mut self, restored: Option<i64>, identity: &str) -> Result<i64> {
-        if let Some(&assigned) = self.ids.get(identity) {
-            return Ok(assigned);
-        }
-        let id = match restored_id(restored, self.seeded_rel_id, "relationship", identity)? {
-            Some(restored) => restored,
-            None => {
-                let fresh = self.next_rel_id;
-                self.next_rel_id += 1;
-                fresh
-            }
-        };
-        self.ids.insert(identity.to_string(), id);
-        Ok(id)
-    }
-}
-
-/// The manifest invariant's one home (ADR-0406 §5): a sidecar-restored
-/// id must stay below the recorded next-free seed — a sidecar that
-/// violates it would hand a fresh row an id a restored one already owns
-/// (the later row silently replacing it), so it fails closed like
-/// every other corrupt-sidecar shape. `None` is an absent identity (a
-/// fresh id); the fresh allocation stays at the caller, where the
-/// allocators differ.
-fn restored_id(
-    restored: Option<i64>,
-    seed: i64,
-    kind: &str,
-    identity: &str,
-) -> Result<Option<i64>> {
-    match restored {
-        Some(id) if id >= seed => Err(md::vault_error(format!(
-            "sidecar {kind} id {id} for '{identity}' is not below the recorded next id {seed}"
-        ))),
-        other => Ok(other),
-    }
-}
-
-/// The recorded next-free id as the allocator's seed — the one home of
-/// the floor both sides share: an absent record (`0`) starts at `1`,
-/// and a negative one is a corrupt sidecar refused like the native
-/// codec refuses it, never silently floored.
-fn seeded_next_id(recorded: i64, kind: &str) -> Result<i64> {
-    if recorded < 0 {
-        return Err(md::vault_error(format!(
-            "sidecar next {kind} id {recorded} is negative"
-        )));
-    }
-    Ok(recorded.max(1))
 }
 
 /// Restore the stable node ids from the sidecar
@@ -214,27 +116,12 @@ fn seeded_next_id(recorded: i64, kind: &str) -> Result<i64> {
 /// them in deterministic path order.
 pub(super) fn restore_ids(parsed: &[ParsedFile], manifest: &VaultManifest) -> Result<IdAssignment> {
     let mut ids = IdAssignment {
-        ids_by_key: BTreeMap::new(),
-        next_fresh_id: seeded_next_id(manifest.next_node_id, "node")?,
+        nodes: IdAssigner::new(IdKind::Node, manifest.next_node_id)?,
         short_links: ShortLinkIndex::default(),
         by_fold: BTreeMap::new(),
     };
-    // The recorded seed, captured before any fresh id advances the live
-    // allocator head: the guard below judges restored ids against it, so a
-    // sidecar id can never collide with a fresh id handed out earlier.
-    let seeded_next_id = ids.next_fresh_id;
     for file in parsed {
-        match restored_id(
-            manifest.node_ids.get(&file.key).copied(),
-            seeded_next_id,
-            "node",
-            &file.key,
-        )? {
-            Some(restored) => ids.register(&file.key, restored),
-            None => {
-                ids.assign_fresh(&file.key);
-            }
-        }
+        ids.assign(manifest.node_ids.get(&file.key).copied(), &file.key)?;
     }
     Ok(ids)
 }
@@ -624,7 +511,7 @@ pub(super) fn resolve_links_and_stubs(
     rel_ids: &BTreeMap<String, i64>,
     next_rel_id: i64,
     value_encoding: u64,
-) -> Result<(RelAssignment, StubCarriers)> {
+) -> Result<(IdAssigner, StubCarriers)> {
     let parsed = &canonical.files;
     let keys = &canonical.keys;
     let labels = WalkedLabelIndex::of(canonical);
@@ -633,7 +520,7 @@ pub(super) fn resolve_links_and_stubs(
         identities: BTreeMap::new(),
     };
     let mut pending = PendingSlices::new();
-    let mut rels = RelAssignment::new(next_rel_id)?;
+    let mut rels = IdAssigner::new(IdKind::Relationship, next_rel_id)?;
 
     // Relationships from outgoing links; unresolved targets materialize
     // stub nodes (ADR-0406 §4). Set semantics: the crate already
@@ -673,9 +560,8 @@ pub(super) fn resolve_links_and_stubs(
                         ))
                     })?;
                 let identity = rel_identity(&file.key, rel_type, &target_key, &entry.properties);
-                // The manifest invariant's rel half rides the one home
-                // (`restored_id`), completed by the allocator's own
-                // fresh path — the node side's twin contract.
+                // The manifest invariant's rel half rides the one
+                // assigner the node side restores through.
                 let id = rels.assign(rel_ids.get(&identity).copied(), &identity)?;
                 pending.push_rel(Relationship {
                     id,
@@ -763,19 +649,5 @@ impl PendingSlices {
             self.rels.clear();
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_negative_recorded_next_id_is_refused_not_floored() {
-        let node = seeded_next_id(-3, "node").unwrap_err().to_string();
-        assert!(node.contains("next node id -3 is negative"), "{node}");
-        assert!(RelAssignment::new(-1).is_err());
-        assert_eq!(seeded_next_id(0, "node").unwrap(), 1);
-        assert_eq!(seeded_next_id(7, "rel").unwrap(), 7);
     }
 }

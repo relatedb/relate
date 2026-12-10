@@ -45,7 +45,7 @@ pub(crate) const CONFIG_DIR_NAME: &str = "relate";
 /// The real-env twin of [`config_dir_with`], called by the telemetry
 /// surfaces (`telemetry_cmd`'s runs, the handle's event walks), the
 /// feedback verbs (ADR-0588) and the registry's real-env entry
-/// (`ActionRegistry::load` in `extensions::registry`, ADR-0429 §6).
+/// (`PackageRegistry::load` in `extensions::registry`, ADR-0429 §6).
 pub(crate) fn config_dir() -> Option<PathBuf> {
     config_dir_with(&crate::env::real_env)
 }

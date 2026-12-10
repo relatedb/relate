@@ -3398,6 +3398,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "relate-codec-fixture"
+version = "1.6.1"
+dependencies = [
+ "indexmap",
+ "relate-model",
+ "relate-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "relate-codec-lab"
 version = "1.6.1"
 dependencies = [
@@ -3482,6 +3492,7 @@ name = "relate-error"
 version = "1.6.1"
 dependencies = [
  "relate-core",
+ "relate-model",
  "relate-parser",
 ]
 
@@ -3909,6 +3920,7 @@ dependencies = [
 name = "relate-wire"
 version = "1.6.1"
 dependencies = [
+ "relate-model",
  "serde",
  "serde_json",
 ]

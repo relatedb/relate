@@ -212,9 +212,10 @@ fn read_snapshot(target: &StoreTarget) -> Result<StoreSnapshot> {
     // manifest into the envelope shape. The cold projection reads the
     // legacy spelling too: a cold read never adopts, and an un-adopted
     // store still deserves its envelope.
-    if let Some(manifest) = codec::markdown::read_manifest_cold(target)? {
+    if let Some(sidecar) = codec::sidecar::read_manifest_cold(target)? {
+        let manifest = sidecar.manifest;
         return Ok(StoreSnapshot::Envelope {
-            codec: SnapshotCodecKind::Markdown,
+            codec: manifest.codec.kind(),
             checkpoint_lsn: manifest.checkpoint_lsn,
             commit_ts: manifest.commit_ts,
         });

@@ -50,6 +50,7 @@ default-members = [
     "surfaces/relate-serve",
     "testing/relate-datasets",
     "testing/relate-test-support",
+    "testing/relate-codec-fixture",
     "testing/relate-query-latency",
     "surfaces/relate-wasm",
     "extensions/relate-wire",

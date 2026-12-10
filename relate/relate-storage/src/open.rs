@@ -79,7 +79,7 @@ struct LoadedOpen<G: SnapshotGraph> {
     /// guard share the one value, never a re-compile per role; the
     /// declared spellings ride inside it for the values that record
     /// them (the migrate path's cut, the facade's frozen follow set).
-    exclusions: codec::markdown::VaultExclusions,
+    exclusions: codec::exclude::VaultExclusions,
 }
 
 /// Load the snapshot and its checkpoint LSN from one manifest read
@@ -89,9 +89,10 @@ struct LoadedOpen<G: SnapshotGraph> {
 /// when the store holds none). The store-committed config reads once
 /// at the top, codec-agnostically (ADR-0719): the whole file validates
 /// in its one reader, the locator and the exclusion list thread into
-/// the markdown arm's committed-ontology discovery and vault walk, and
-/// the parsed config returns BESIDE the codec's snapshot — a fact
-/// about the store root, never a field a codec loader fills.
+/// the markdown arm's committed-ontology discovery and vault walk (the
+/// locator into a folder arm's too), and the parsed config returns
+/// BESIDE the codec's snapshot — a fact about the store root, never a
+/// field a codec loader fills.
 fn load_with_checkpoint_lsn<G: SnapshotGraph>(
     target: &StoreTarget,
     admission: &OpenAdmission,
@@ -101,13 +102,13 @@ fn load_with_checkpoint_lsn<G: SnapshotGraph>(
     // only read that can be the one read (the locator, the preview
     // surface and the resolved contract below all share this value).
     let config = crate::store_config::read(target)?;
-    let locator = config.markdown_ontology();
+    let locator = config.ontology();
     // The open's one admission compile (ADR-0804): the admission
     // directive's resolution — a Follow session's frozen set, or the
     // config's own declared list — compiled once here so the load's
     // walk and the open tail's guard read the same value, never a
     // re-compile per role.
-    let exclusions = codec::markdown::VaultExclusions::of(&admission.effective(&config));
+    let exclusions = codec::exclude::VaultExclusions::of(&admission.effective(&config));
     let loaded = match target.codec {
         SnapshotCodecKind::Parquet => snapshot::load_with_checkpoint_lsn::<G>(target),
         SnapshotCodecKind::Json => codec::json::load_with_checkpoint_lsn::<G>(target),
@@ -116,6 +117,7 @@ fn load_with_checkpoint_lsn<G: SnapshotGraph>(
         }
         SnapshotCodecKind::Rkyv => codec::rkyv::load_with_checkpoint_lsn::<G>(target),
         SnapshotCodecKind::Vortex => codec::vortex::load_with_checkpoint_lsn::<G>(target),
+        SnapshotCodecKind::Folder => codec::folder::load_with_checkpoint_lsn::<G>(target, locator),
     }?;
     Ok(LoadedOpen {
         snapshot: loaded,
@@ -157,18 +159,10 @@ fn load_snapshot_with_schema_guard<G: SnapshotGraph>(
 /// open calls this with `None` — the guard alone, no deferred action;
 /// the writable open passes the action the load deferred. The callers
 /// build the shared tail and hand it through (never a positional
-/// re-spelling of it here); the markdown row takes the open's one
-/// admission set beside it (ADR-0804) — the same value the load's
-/// walk admitted.
-fn finish_open(
-    target: &StoreTarget,
-    tail: codec::OpenTail,
-    exclusions: &codec::markdown::VaultExclusions,
-) -> Result<()> {
-    match codec_ops(target.codec).finish_open {
-        codec::OpenTailFn::Classic(finish) => finish(target, tail),
-        codec::OpenTailFn::Markdown(finish) => finish(target, tail, exclusions),
-    }
+/// re-spelling of it here), the open's one admission set inside it
+/// (ADR-0804) — the same value the load's walk admitted.
+fn finish_open(target: &StoreTarget, tail: codec::OpenTail<'_>) -> Result<()> {
+    (codec_ops(target.codec).finish_open)(target, tail)
 }
 
 /// The codec-owned post-open sweep, through the codec's one ops table
@@ -334,6 +328,7 @@ fn open_store_readonly_once<G: SnapshotGraph>(
                 checkpoint_lsn,
                 ontology,
                 committed,
+                folder_keys,
                 ..
             },
         config,
@@ -347,8 +342,7 @@ fn open_store_readonly_once<G: SnapshotGraph>(
     // action); the classic codecs admit every replay.
     finish_open(
         target,
-        codec::OpenTail::over(&wal, checkpoint_lsn, None),
-        &exclusions,
+        codec::OpenTail::over(&wal, checkpoint_lsn, None, &exclusions),
     )?;
     let ontology = replay_after_ontology(&graph, &wal, checkpoint_lsn, ontology)?;
     Ok(ReadonlyStore {
@@ -357,6 +351,7 @@ fn open_store_readonly_once<G: SnapshotGraph>(
         ontology,
         committed,
         config,
+        folder_keys,
     })
 }
 
@@ -409,6 +404,11 @@ pub struct ReadonlyStore<G: SnapshotGraph> {
     /// not re-consult it (the dialect set is the open's own, frozen
     /// on the services bundle).
     pub config: StoreConfig,
+    /// The folder load's codec keys, handed on from its snapshot
+    /// like `committed`: an input the facade's open tail and follow
+    /// reload consume once, from this one-shot answer; `None` for every
+    /// other codec.
+    pub folder_keys: Option<crate::FolderKeys>,
 }
 
 /// [`open_store`] plus the store's current ontology document (ADR-0120)
@@ -469,6 +469,7 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
                 marker,
                 deferred,
                 committed,
+                folder_keys,
             },
         config,
         exclusions,
@@ -481,8 +482,7 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
     // over the loaded base — the load's deferred action runs.
     finish_open(
         target,
-        codec::OpenTail::over(&wal, checkpoint_lsn, deferred),
-        &exclusions,
+        codec::OpenTail::over(&wal, checkpoint_lsn, deferred, &exclusions),
     )?;
     let ontology = replay_after_ontology(&graph, &wal, checkpoint_lsn, ontology)?;
     let mut report = OpenReport {
@@ -506,6 +506,7 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
             ontology,
             committed,
             config,
+            folder_keys,
         },
         report,
     })
@@ -540,7 +541,7 @@ fn migrate_legacy_marker<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMa
     marker: version::SnapshotMarker,
     ontology: Option<&str>,
     report: &mut OpenReport,
-    exclusions: &codec::markdown::VaultExclusions,
+    exclusions: &codec::exclude::VaultExclusions,
 ) -> Result<()> {
     let version::SnapshotMarker::Legacy(legacy) = marker else {
         return Ok(());

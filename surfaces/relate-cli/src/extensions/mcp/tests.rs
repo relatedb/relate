@@ -22,8 +22,7 @@ fn command(commit: &str, fresh: bool) -> CommandManifest {
         r#"{{"kind":"command","name":"mcp-fixture","version":"0.1.0","protocol":"2025-06-18","flags":[],"commit":"{commit}","requires-fresh-store":{fresh},"executable":"run.sh"}}"#
     );
     let manifest: Manifest = serde_json::from_str(&text).unwrap();
-    let Manifest::Command(command) = manifest;
-    command
+    manifest.expect_command().clone()
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {

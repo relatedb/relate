@@ -16,6 +16,18 @@ struct ServeSurface {
     rows: &'static str,
 }
 
+/// The `--snapshot-format` row's codec-extension lines (ADR-0834), present
+/// exactly when the build resolves codec formats — the query page's
+/// `SNAPSHOT_FORMAT_LINES` precedent.
+#[cfg(feature = "extensions")]
+const SERVE_CODEC_LINES: &str = ".
+                       F may also be an installed codec extension's
+                       format: the folder's files serve as a live store;
+                       a folder store serves with its recorded codec
+                       without F";
+#[cfg(not(feature = "extensions"))]
+const SERVE_CODEC_LINES: &str = "";
+
 #[cfg(feature = "http")]
 const HTTP: ServeSurface = ServeSurface {
     usage: " [--http PORT] [--origin ORIGIN]",
@@ -324,8 +336,9 @@ fn common_segments() -> Vec<CommonSegment> {
                        Snapshot format for the served store ({f}).
                        Default: RELATE_SNAPSHOT_FORMAT (a codec name), else
                        the build default — the same grammar as the query
-                       session's flag",
-            f = crate::flags::codec_names("|"),
+                       session's flag{codecs}",
+            f = crate::snapshot_codecs::codec_names("|"),
+            codecs = SERVE_CODEC_LINES,
         ),
     });
     segments.push(CommonSegment {

@@ -1,6 +1,9 @@
 mod catalog;
+mod committed_ontology;
 mod convert;
 pub(crate) mod cut;
+pub(crate) mod exclude;
+mod paths;
 // The experimental codec follows the Parquet codec's optional-module shape
 // (see `snapshot`'s `native`/`unavailable` pair): the implementation file
 // compiles only with its feature, and a same-named stub takes its place
@@ -16,11 +19,13 @@ pub(crate) use experimental::{
     assemble_loaded, check_payload_encoding, checkpoint_identity_mismatch, publish_staged_payload,
     read_codec_manifest, StagedNames,
 };
+pub(crate) mod folder;
 pub mod json;
 mod kind;
 
 pub(crate) mod markdown;
 mod model;
+pub(crate) mod sidecar;
 #[cfg(parquet_codec)]
 pub(crate) use model::ensure_dump_shape;
 pub(crate) mod open_config;
@@ -135,23 +140,30 @@ pub(crate) struct ReplayWindow {
 }
 
 /// The codec-owned open tail's one row (the ops table's
-/// [`CodecOps::finish_open`]): the replay window and the load's
-/// deferred action — the codec-generic facts every tail consumes,
-/// named fields, never positionals. [`Self::over`] is its one
-/// constructor: both open flows build it from the same three facts.
-pub(crate) struct OpenTail {
+/// [`CodecOps::finish_open`]): the replay window, the load's deferred
+/// action, and the open's resolved admission set — the open facts every
+/// tail is handed, named fields, never positionals. The admission set
+/// is the open's own (ADR-0804: compiled once per open, whatever the
+/// codec): the markdown tail's dirty-WAL guard walks under it, the
+/// same value the load's walk admitted; a codec whose store has no
+/// exclusion contract leaves it unread. [`Self::over`] is its one
+/// constructor: both open flows build it from the same facts.
+pub(crate) struct OpenTail<'a> {
     pub(crate) window: ReplayWindow,
     pub(crate) deferred: Option<snapshot::DeferredOpenAction>,
+    pub(crate) exclusions: &'a exclude::VaultExclusions,
 }
 
-impl OpenTail {
+impl<'a> OpenTail<'a> {
     /// The tail over an opened WAL at its checkpoint LSN, carrying the
-    /// load's deferred action — the one construction both open flows
-    /// share, never a hand-assembled struct at either call site.
+    /// load's deferred action and the open's admission set — the one
+    /// construction both open flows share, never a hand-assembled
+    /// struct at either call site.
     pub(crate) fn over(
         wal: &crate::Wal,
         checkpoint_lsn: u64,
         deferred: Option<snapshot::DeferredOpenAction>,
+        exclusions: &'a exclude::VaultExclusions,
     ) -> Self {
         Self {
             window: ReplayWindow {
@@ -159,23 +171,9 @@ impl OpenTail {
                 checkpoint_lsn,
             },
             deferred,
+            exclusions,
         }
     }
-}
-
-/// The open-tail row's per-codec signature (ADR-0804): the classic
-/// codecs take the shared tail alone; the markdown codec's tail takes
-/// the session's admission set **beside** the shared tail — its own
-/// parameter on its own row, never a field on the shared carrier that
-/// four codecs would accept and discard. One enum, so the row's type
-/// itself states which codecs consume what.
-pub(crate) enum OpenTailFn {
-    /// The classic codecs' tail: the shared facts alone.
-    Classic(fn(&StoreTarget, OpenTail) -> Result<()>),
-    /// The markdown codec's tail: the session's compiled exclusion
-    /// set rides beside the shared tail (the dirty-WAL guard walks
-    /// under it — the open's one compile, never re-derived here).
-    Markdown(fn(&StoreTarget, OpenTail, &markdown::VaultExclusions) -> Result<()>),
 }
 
 /// The codec vocabulary's one behavioral surface: what the codec does at
@@ -192,10 +190,14 @@ pub(crate) enum OpenTailFn {
 /// a fn pointer in this table cannot carry it. A new codec lands in this
 /// table and in that match.
 pub(crate) struct CodecOps {
-    pub(crate) finish_open: OpenTailFn,
+    pub(crate) finish_open: fn(&StoreTarget, OpenTail<'_>) -> Result<()>,
     pub(crate) sweep_after_open: fn(&StoreTarget) -> Result<()>,
     pub(crate) dump: CheckpointDump,
     pub(crate) snapshot_data_bytes: fn(&StoreTarget) -> Result<u64>,
+    /// The checkpoint LSN the store's published image records, `None`
+    /// when it has published none — one row per layout: the classic
+    /// codecs' root envelope, the sidecar family's `.relate/` sidecar.
+    pub(crate) published_checkpoint_lsn: fn(&StoreTarget) -> Result<Option<u64>>,
     /// Whether the store has already published a checkpoint image —
     /// the presence probe the facade's no-op checkpoint skip consults
     /// (a store that has never checkpointed still needs its first
@@ -225,7 +227,7 @@ pub(crate) struct CodecOps {
 /// The classic codecs' open-tail default: no dirty-WAL window (their
 /// durable form cannot change underneath them) and no deferred action —
 /// every replay is admitted, nothing is deferred.
-fn admit_every_replay(_target: &StoreTarget, _tail: OpenTail) -> Result<()> {
+fn admit_every_replay(_target: &StoreTarget, _tail: OpenTail<'_>) -> Result<()> {
     Ok(())
 }
 
@@ -253,60 +255,91 @@ fn non_durable_vfs_only(target: &StoreTarget) -> Result<bool> {
     Ok(!target.vfs.durable())
 }
 
-/// The one codec → ops mapping: Parquet overrides the sweep (it retires
-/// objects its newest manifest orphaned, ADR-0089), markdown overrides the
-/// open tail (the dirty-WAL guard and the deferred re-baseline, ADR-0406
-/// §5), and every codec names its own writer and sizer. The loader is the
-/// generic match in `open::load_with_checkpoint_lsn`. An uncompiled codec's
-/// stub module fails closed, so neither dispatch needs a cfg arm.
+/// The root-layout codecs' shared row (Parquet, JSON, rkyv, Vortex):
+/// no dirty-WAL window (their durable form cannot change underneath
+/// them), the root envelope's LSN and presence, nothing to sweep or
+/// carry, and the virtual-WAL admission only on a non-durable VFS —
+/// every codec naming its own writer and sizer.
+fn classic_ops(
+    dump: CheckpointDump,
+    snapshot_data_bytes: fn(&StoreTarget) -> Result<u64>,
+) -> CodecOps {
+    CodecOps {
+        finish_open: admit_every_replay,
+        published_checkpoint_lsn: classic_checkpoint_lsn,
+        sweep_after_open: nothing_to_sweep,
+        dump,
+        snapshot_data_bytes,
+        has_published_snapshot: classic_manifest_present,
+        carry_committed_schema: nothing_to_carry,
+        admits_virtual_readonly_wal: non_durable_vfs_only,
+    }
+}
+
+/// The sidecar family's shared row (markdown, a folder codec): the
+/// `.relate/` sidecar's LSN and presence, nothing to sweep, and the
+/// virtual-WAL admission over both engine directories — every member
+/// naming its own open tail, writer, sizer and committed-schema carry.
+fn sidecar_ops(
+    finish_open: fn(&StoreTarget, OpenTail<'_>) -> Result<()>,
+    dump: CheckpointDump,
+    snapshot_data_bytes: fn(&StoreTarget) -> Result<u64>,
+    carry_committed_schema: fn(
+        &dyn Vfs,
+        &StoreTarget,
+        &crate::store_config::StoreConfig,
+    ) -> Result<()>,
+) -> CodecOps {
+    CodecOps {
+        finish_open,
+        published_checkpoint_lsn: sidecar::published_checkpoint_lsn,
+        sweep_after_open: nothing_to_sweep,
+        dump,
+        snapshot_data_bytes,
+        has_published_snapshot: sidecar::has_store_files,
+        carry_committed_schema,
+        admits_virtual_readonly_wal: sidecar::admits_virtual_readonly_wal,
+    }
+}
+
+/// The one codec → ops mapping, through the two layout rows: Parquet
+/// overrides the classic sweep (it retires objects its newest manifest
+/// orphaned, ADR-0089), the sidecar members supply their open tail (the
+/// dirty-WAL guard and the deferred re-baseline, ADR-0406 §5), and
+/// every codec names its own writer and sizer. The loader is the
+/// generic match in `open::load_with_checkpoint_lsn`. An uncompiled
+/// codec's stub module fails closed, so neither dispatch needs a cfg
+/// arm.
 pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
     match codec {
         SnapshotCodecKind::Parquet => CodecOps {
-            finish_open: OpenTailFn::Classic(admit_every_replay),
             sweep_after_open: snapshot::sweep_orphans,
-            dump: snapshot::checkpoint_at,
-            snapshot_data_bytes: snapshot::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
+            ..classic_ops(snapshot::checkpoint_at, snapshot::snapshot_data_bytes)
         },
-        SnapshotCodecKind::Json => CodecOps {
-            finish_open: OpenTailFn::Classic(admit_every_replay),
-            sweep_after_open: nothing_to_sweep,
-            dump: json::dump,
-            snapshot_data_bytes: json::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
-        SnapshotCodecKind::Markdown => CodecOps {
-            finish_open: OpenTailFn::Markdown(markdown::finish_open),
-            sweep_after_open: nothing_to_sweep,
-            dump: markdown::checkpoint_at,
-            snapshot_data_bytes: markdown::snapshot_data_bytes,
-            has_published_snapshot: markdown::has_store_files,
-            carry_committed_schema: markdown::carry_committed_ontology,
-            admits_virtual_readonly_wal: markdown::admits_virtual_readonly_wal,
-        },
-        SnapshotCodecKind::Rkyv => CodecOps {
-            finish_open: OpenTailFn::Classic(admit_every_replay),
-            sweep_after_open: nothing_to_sweep,
-            dump: rkyv::dump,
-            snapshot_data_bytes: rkyv::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
-        SnapshotCodecKind::Vortex => CodecOps {
-            finish_open: OpenTailFn::Classic(admit_every_replay),
-            sweep_after_open: nothing_to_sweep,
-            dump: vortex::dump,
-            snapshot_data_bytes: vortex::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
+        SnapshotCodecKind::Json => classic_ops(json::dump, json::snapshot_data_bytes),
+        SnapshotCodecKind::Rkyv => classic_ops(rkyv::dump, rkyv::snapshot_data_bytes),
+        SnapshotCodecKind::Vortex => classic_ops(vortex::dump, vortex::snapshot_data_bytes),
+        SnapshotCodecKind::Markdown => sidecar_ops(
+            markdown::finish_open,
+            markdown::checkpoint_at,
+            markdown::snapshot_data_bytes,
+            committed_ontology::carry_committed_ontology,
+        ),
+        SnapshotCodecKind::Folder => sidecar_ops(
+            folder::finish_open,
+            folder::checkpoint_at,
+            folder::snapshot_data_bytes,
+            nothing_to_carry,
+        ),
     }
+}
+
+/// The classic codecs' published-LSN row: the shared root envelope's
+/// recorded LSN. A Parquet manifest carries extra fields and a JSON
+/// manifest is only the envelope, so every classic build reports the
+/// same LSN.
+fn classic_checkpoint_lsn(target: &StoreTarget) -> Result<Option<u64>> {
+    Ok(read_envelope(target)?.map(|env| env.checkpoint_lsn))
 }
 
 /// The classic codecs' published-snapshot row: the shared root
@@ -357,18 +390,19 @@ pub(crate) fn codec_unavailable(codec: SnapshotCodecKind) -> Error {
     ))
 }
 
-/// The never-written state a root `manifest.json` naming the markdown
-/// codec is (ADR-0406 §3): the markdown store's manifest home is the
-/// `.relate/` sidecar, so a root envelope naming it — with or
-/// without a sidecar — is invalid evidence everywhere it is classified.
-/// The refusal lives in [`read_envelope`], so every envelope reader
-/// (open's codec resolution and the cold `store_info` read alike)
-/// inherits the one typed error instead of re-spelling the branch.
-pub(crate) fn root_envelope_names_markdown() -> Error {
-    Error::storage(
-        "mixed snapshot codecs: a root manifest.json names the markdown codec; the \
-         markdown store's manifest is the .relate/ sidecar",
-    )
+/// The never-written state a root `manifest.json` naming a
+/// sidecar-family codec is (ADR-0406 §3, ADR-0834): a sidecar store's
+/// manifest home is the `.relate/` sidecar, so a root envelope naming
+/// one — with or without a sidecar — is invalid evidence everywhere it
+/// is classified. The refusal lives in [`read_envelope`], so every
+/// envelope reader (open's codec resolution and the cold `store_info`
+/// read alike) inherits the one typed error instead of re-spelling the
+/// branch.
+pub(crate) fn root_envelope_names_sidecar_codec(codec: SnapshotCodecKind) -> Error {
+    Error::storage(format!(
+        "mixed snapshot codecs: a root manifest.json names the {codec} codec; the \
+         {codec} store's manifest is the .relate/ sidecar"
+    ))
 }
 
 /// Whether an I/O error proves a probed engine file cannot be present —
@@ -439,7 +473,7 @@ pub(crate) fn root_envelope_names_classic(path: &std::path::Path) -> bool {
     // state lives at the store root writes a root manifest.json, and the
     // markdown codec — the one that does not — is already refused by
     // `read_envelope`. A new codec needs no edit here.
-    probe.codec.engine_dir().is_none()
+    !probe.codec.is_sidecar_family()
 }
 
 /// One root-layout codec's path-level store evidence — the row probe
@@ -466,9 +500,8 @@ fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool 
             .iter()
             .filter(|object| **object != snapshot::MANIFEST_JSON)
             .any(|object| path.join(object).exists()),
-        // The sidecar family never carries root-layout evidence; the
-        // guard's vocabulary filter never asks this row.
-        SnapshotCodecKind::Markdown => false,
+        // The sidecar family never carries root-layout evidence.
+        SnapshotCodecKind::Markdown | SnapshotCodecKind::Folder => false,
     }
 }
 
@@ -477,16 +510,15 @@ fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool 
 /// VFS or lease exists, so an explicit markdown request cannot create
 /// WAL engine state inside a snapshot-file store before the codec
 /// resolver refuses it. The rows come from the one vocabulary: every
-/// root-layout codec (`ALL` minus the sidecar family) contributes its
-/// evidence row through [`classic_evidence_at`], and the shared root
-/// envelope carries its parse-classified probe — so no codec can be
-/// silently absent from the guard.
+/// codec's evidence row answers through [`classic_evidence_at`] (the
+/// sidecar family's row is "none"), and the shared root envelope
+/// carries its parse-classified probe — so no codec can be silently
+/// absent from the guard.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_classic_store_evidence_at(path: &std::path::Path) -> bool {
     root_envelope_names_classic(path)
         || SnapshotCodecKind::ALL
             .into_iter()
-            .filter(|kind| kind.engine_dir().is_none())
             .any(|kind| classic_evidence_at(path, kind))
 }
 
@@ -508,13 +540,13 @@ pub(crate) fn read_envelope(target: &StoreTarget) -> Result<Option<Envelope>> {
     let bytes = snapshot::get_object(target, snapshot::MANIFEST_JSON)?;
     let env: Envelope =
         serde_json::from_slice(&bytes).map_err(|e| Error::storage(e.to_string()))?;
-    // A root envelope naming the markdown codec is a never-written state
-    // (ADR-0406 §3) and invalid evidence everywhere: refused at the one
-    // typed reader, so every caller — codec resolution, the cold
-    // `store_info` read, the LSN reader — inherits the same error
-    // instead of each re-spelling the branch.
-    if env.codec == SnapshotCodecKind::Markdown {
-        return Err(root_envelope_names_markdown());
+    // A root envelope naming a sidecar-family codec is a never-written
+    // state (ADR-0406 §3, ADR-0834) and invalid evidence everywhere:
+    // refused at the one typed reader, so every caller — codec
+    // resolution, the cold `store_info` read, the LSN reader — inherits
+    // the same error instead of each re-spelling the branch.
+    if env.codec.is_sidecar_family() {
+        return Err(root_envelope_names_sidecar_codec(env.codec));
     }
     crate::manifest::reject_foreign_engine(&env.query_engine, &env.write_engine)?;
     Ok(Some(env))
@@ -536,12 +568,13 @@ pub(crate) fn resolve_codec(
     // The Vortex codec's evidence is its payload manifest, through the
     // codec's own named probe (the stub answers "no evidence" without it).
     let has_vortex = vortex::has_store_files(target)?;
-    // The markdown store's evidence is its sidecar manifest at either
-    // spelling (ADR-0406 §5, ADR-0623): the codec's side-effect-free
-    // presence probe — the classification and its refusals stay the
-    // manifest reader's, so an un-adopted legacy store counts as
-    // markdown evidence here and meets its refusal where it reads.
-    let has_markdown = markdown::has_store_files(target)?;
+    // The sidecar family's evidence is its sidecar manifest at either
+    // spelling (ADR-0406 §5, ADR-0623, ADR-0834 §2): the folder codec
+    // when the sidecar names it, markdown otherwise — the
+    // classification and its refusals stay the manifest reader's, so an
+    // un-adopted legacy store counts as markdown evidence here and meets
+    // its refusal where it reads.
+    let sidecar_codec = sidecar::sidecar_evidence(target)?;
     // A root envelope naming the markdown codec never reaches this far:
     // `read_envelope` refuses it at the one typed reader, so every
     // caller inherits that error (ADR-0406 §3 — the markdown store's
@@ -554,7 +587,7 @@ pub(crate) fn resolve_codec(
     // here, including combinations no hand-enumerated branch used to
     // spell.
     let evidenced: Vec<SnapshotCodecKind> = [
-        has_markdown.then_some(SnapshotCodecKind::Markdown),
+        sidecar_codec,
         envelope.map(|env| env.codec),
         has_json.then_some(SnapshotCodecKind::Json),
         has_parquet.then_some(SnapshotCodecKind::Parquet),

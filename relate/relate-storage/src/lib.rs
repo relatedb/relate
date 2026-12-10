@@ -34,6 +34,10 @@ pub use checkpoint::{
     init_empty_wal, published_checkpoint_lsn, snapshot_data_bytes,
 };
 pub use codec::cut::{CheckpointCut, Rewrite};
+#[cfg(not(target_arch = "wasm32"))]
+pub use codec::folder::recorded_folder_codec;
+pub use codec::folder::validate_commit as validate_folder_commit;
+pub use codec::folder::{FolderCodec, FolderKeys, FolderOpen};
 pub use codec::markdown::MarkdownBodyProperties;
 pub use codec::markdown::{recorded_body_properties, recorded_label_keys};
 pub use codec::open_config::CodecOpenConfig;
@@ -682,9 +686,9 @@ fn reset_filesystem_uri(_uri: &str, _wal_override: Option<&Path>) -> Result<()> 
 #[cfg(not(target_arch = "wasm32"))]
 fn reset_filesystem_uri(uri: &str, wal_override: Option<&Path>) -> Result<()> {
     let path = Path::new(filesystem_uri_path(uri));
-    // A markdown store's root is a hand-authorable vault; the codec
-    // refuses to reset it rather than deleting it (ADR-0406 §6).
-    codec::markdown::refuse_reset(path)?;
+    // A sidecar store's root is a folder of hand-authored files; the
+    // family refuses to reset it rather than deleting it (ADR-0406 §6).
+    codec::sidecar::refuse_reset(path)?;
     if is_bundle_path(path) {
         native_ownership::reject_reset_alias(path)?;
         match std::fs::symlink_metadata(path) {

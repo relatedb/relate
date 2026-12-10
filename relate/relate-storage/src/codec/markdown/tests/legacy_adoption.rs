@@ -8,8 +8,7 @@
 //! flat backends fail closed through the rename. Split from `tests.rs`
 //! under that file's own organizing rule.
 
-use crate::codec::markdown::layout::{LEGACY_MANIFEST, MANIFEST};
-use crate::codec::markdown::{ENGINE_DIR, LEGACY_ENGINE_DIR};
+use crate::codec::sidecar::{ENGINE_DIR, LEGACY_ENGINE_DIR, LEGACY_MANIFEST, MANIFEST};
 use crate::codec::SnapshotCodecKind;
 
 /// The legacy sidecar as a real store leaves it: the manifest the

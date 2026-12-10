@@ -11,11 +11,10 @@
 
 use relate_core::{Error, Result};
 
-use super::layout::{
-    engine_dir_probe_error, legacy_sidecar_error, LegacySidecarRepair, SidecarSpelling, ENGINE_DIR,
-    LEGACY_ENGINE_DIR,
+use super::super::sidecar::{
+    engine_dir_probe_error, legacy_sidecar_error, probe_sidecar, LegacySidecarRepair,
+    SidecarSpelling, ENGINE_DIR, LEGACY_ENGINE_DIR,
 };
-use super::manifest::probe_sidecar;
 use crate::{OpenMode, Vfs};
 
 /// One engine-directory entry's shape (ADR-0623) — the adoption's
@@ -205,11 +204,13 @@ fn adopt_legacy_engine_dir_vfs(vfs: &dyn Vfs) -> Result<()> {
 /// without the manifest (a classic store's schema mirror alone) is
 /// inert.
 fn refuse_unadopted_legacy_markdown_vfs(vfs: &dyn Vfs) -> Result<()> {
-    use super::manifest::ManifestProbe;
+    use super::super::sidecar::ManifestProbe;
     match probe_sidecar(vfs, SidecarSpelling::Legacy)? {
         ManifestProbe::Absent => Ok(()),
-        ManifestProbe::Markdown(_) | ManifestProbe::Unparseable | ManifestProbe::Other(_) => Err(
-            legacy_sidecar_error(LegacySidecarRepair::AdoptAtNextWritableOpen),
-        ),
+        ManifestProbe::Sidecar { .. } | ManifestProbe::Unparseable(_) | ManifestProbe::Other(_) => {
+            Err(legacy_sidecar_error(
+                LegacySidecarRepair::AdoptAtNextWritableOpen,
+            ))
+        }
     }
 }

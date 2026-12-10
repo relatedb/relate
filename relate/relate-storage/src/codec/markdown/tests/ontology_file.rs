@@ -390,3 +390,34 @@ fn an_explicitly_empty_index_name_refuses() {
         "the empty name refuses naming the entry: {refused}"
     );
 }
+
+/// A committed ontology file that is itself a symlink — here to a file
+/// outside the store — is refused by the one source resolution every
+/// reader shares (the load, a folder store's guarded read, the clone
+/// carry), naming the file, before a byte is read through it; the open
+/// refuses too (the markdown walk refuses the symlinked entry first).
+#[cfg(unix)]
+#[test]
+fn a_symlinked_ontology_file_refuses() {
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("ontology.yaml");
+    std::fs::write(&target, PERSON_ONTOLOGY).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let person = dir.path().join("Person");
+    std::fs::create_dir_all(&person).unwrap();
+    std::fs::write(
+        person.join("Ada.md"),
+        "---\ntype: Person\ntitle: Ada\n---\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("ontology.yaml")).unwrap();
+    let vfs = crate::vfs::NativeVfs::new(dir.path());
+    let err = crate::codec::committed_ontology::resolve_ontology_source(&vfs, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("ontology.yaml") && err.contains("symlinks refused"),
+        "{err}"
+    );
+    assert!(open(dir.path()).is_err(), "the open refuses too");
+}

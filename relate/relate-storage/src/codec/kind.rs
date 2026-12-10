@@ -23,6 +23,12 @@ pub enum SnapshotCodecKind {
     /// (ADR-0665). Installed at runtime by the experiment crate (ADR-0677);
     /// measurement only until the engine-side A/B promotes it.
     Vortex,
+    /// The snapshot is a folder of foreign files read and written by a
+    /// folder codec the open supplies (ADR-0834), with the WAL and the
+    /// engine sidecar under `.relate/`. Internal: the codec's own name
+    /// lives in the sidecar, so this kind is never parsed from a name
+    /// and is outside [`ALL`](Self::ALL).
+    Folder,
 }
 
 /// The one-row vocabulary of a codec's absence story
@@ -94,7 +100,7 @@ impl SnapshotCodecKind {
             Self::Parquet => cfg!(parquet_codec),
             Self::Rkyv => cfg!(rkyv_codec),
             Self::Vortex => super::shard_codec::installed(),
-            Self::Json | Self::Markdown => true,
+            Self::Json | Self::Markdown | Self::Folder => true,
         }
     }
 
@@ -141,7 +147,7 @@ impl SnapshotCodecKind {
                 }
             }
             Self::Rkyv => Unavailable::Feature("rkyv-codec"),
-            Self::Json | Self::Markdown => Unavailable::AlwaysCompiled,
+            Self::Json | Self::Markdown | Self::Folder => Unavailable::AlwaysCompiled,
             Self::Vortex => Unavailable::Provenance(self.vortex_provenance()),
         }
     }
@@ -157,17 +163,6 @@ impl SnapshotCodecKind {
             Unavailable::Text(text) => text.to_owned(),
             Unavailable::AlwaysCompiled => format!("{} is always compiled", self.as_str()),
         }
-    }
-
-    /// The compiled codecs whose engine state lives at the store root —
-    /// the set the layout-asserting suites iterate: the markdown codec
-    /// keeps its engine state in the `.relate/` sidecar
-    /// (ADR-0406 §5), so its stores are not root-layout.
-    pub fn compiled_with_root_layout() -> impl Iterator<Item = SnapshotCodecKind> {
-        Self::compiled()
-            .iter()
-            .copied()
-            .filter(|codec| codec.engine_dir().is_none())
     }
 
     /// Every codec compiled into the build, the new-store default first.
@@ -226,7 +221,7 @@ impl SnapshotCodecKind {
     pub const fn wal_dir(self) -> &'static str {
         match self {
             Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => "wal",
-            Self::Markdown => super::markdown::WAL_DIR,
+            Self::Markdown | Self::Folder => super::sidecar::WAL_DIR,
         }
     }
 
@@ -242,7 +237,7 @@ impl SnapshotCodecKind {
         match self {
             Self::Parquet | Self::Rkyv | Self::Vortex => crate::snapshot::MANIFEST_JSON,
             Self::Json => super::json::GRAPH_JSON,
-            Self::Markdown => super::markdown::MANIFEST,
+            Self::Markdown | Self::Folder => super::sidecar::MANIFEST,
         }
     }
 
@@ -258,7 +253,7 @@ impl SnapshotCodecKind {
             // The payload manifest names the row shards, whose set is
             // dynamic; the static root objects are these two.
             Self::Vortex => &[crate::snapshot::MANIFEST_JSON, super::GRAPH_VORTEX_META],
-            Self::Markdown => &[super::markdown::MANIFEST],
+            Self::Markdown | Self::Folder => &[super::sidecar::MANIFEST],
         }
     }
 
@@ -269,18 +264,37 @@ impl SnapshotCodecKind {
     /// [`wal_dir`](Self::wal_dir) and [`checkpoint_image`](Self::checkpoint_image):
     /// the one typed layout fact every engine-dir consumer consults.
     pub const fn engine_dir(self) -> Option<&'static str> {
-        match self {
-            Self::Markdown => Some(super::markdown::ENGINE_DIR),
-            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => None,
+        if self.is_sidecar_family() {
+            Some(super::sidecar::ENGINE_DIR)
+        } else {
+            None
         }
     }
 
-    /// Whether this codec persists the graph as a markdown vault rather
-    /// than a snapshot container — the fact a measurement or tooling loop
-    /// keys its container work on, never `engine_dir`, which names where
-    /// a codec's engine state lives.
-    pub const fn writes_vault(self) -> bool {
-        matches!(self, Self::Markdown)
+    /// Whether this codec is a member of the sidecar store family
+    /// (ADR-0406, ADR-0834): it persists the graph as a folder of user
+    /// files (a markdown vault, or a folder codec's files) with its WAL
+    /// and the engine sidecar under the hidden `.relate/`, rather than
+    /// as a snapshot container at the store root. The one exhaustive
+    /// family fact every family question derives from — the engine
+    /// directory, the envelope and LSN readers, the pre-lease routing,
+    /// the sidecar classification, and a measurement loop's container
+    /// work.
+    pub(crate) const fn is_sidecar_family(self) -> bool {
+        self.sidecar_member().is_some()
+    }
+
+    /// The sidecar-family member this codec is, or `None` for a codec
+    /// outside the family — the exhaustive table the family fact
+    /// ([`is_sidecar_family`](Self::is_sidecar_family)) reads, the
+    /// inverse of the member's own [`kind`](super::sidecar::SidecarMember::kind).
+    pub(crate) const fn sidecar_member(self) -> Option<super::sidecar::SidecarMember> {
+        use super::sidecar::SidecarMember;
+        match self {
+            Self::Markdown => Some(SidecarMember::Markdown),
+            Self::Folder => Some(SidecarMember::Folder),
+            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => None,
+        }
     }
 
     /// Whether this codec's manifest writes the wide-column part pair
@@ -292,13 +306,16 @@ impl SnapshotCodecKind {
         matches!(self, Self::Parquet)
     }
 
-    /// Every compiled codec that writes a snapshot container (a vault
-    /// writer is excluded).
+    /// Every compiled codec that writes a snapshot container — the
+    /// codecs whose engine state lives at the store root, the set the
+    /// layout-asserting suites and the measurement loops iterate: a
+    /// sidecar-family codec keeps its engine state in the `.relate/`
+    /// sidecar (ADR-0406 §5), so its stores are not root-layout.
     pub fn compiled_snapshot_containers() -> impl Iterator<Item = SnapshotCodecKind> {
         Self::compiled()
             .iter()
             .copied()
-            .filter(|kind| !kind.writes_vault())
+            .filter(|kind| !kind.is_sidecar_family())
     }
 
     pub fn as_str(self) -> &'static str {
@@ -308,6 +325,7 @@ impl SnapshotCodecKind {
             Self::Markdown => "markdown",
             Self::Rkyv => "rkyv",
             Self::Vortex => "vortex",
+            Self::Folder => "folder",
         }
     }
 

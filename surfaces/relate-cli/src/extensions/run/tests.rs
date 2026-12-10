@@ -9,26 +9,18 @@
 
 use super::*;
 use crate::extensions::testkit::{
-    extension, install_package, manifest_for, registry_with, EVERY_KIND_FLAGS,
+    empty_registry, extension, install_package, load_registry, manifest_for, registry_with,
+    EVERY_KIND_FLAGS,
 };
-
-/// The empty registry — the fresh-install state (`$XDG_CONFIG_HOME`
-/// resolving to neither base).
-fn empty_registry() -> ActionRegistry {
-    ActionRegistry::load_with(&crate::telemetry::env_of(&[])).unwrap()
-}
 
 /// Two visible extensions under one tempdir XDG, in the walk's sorted
 /// order — the multi-action listing fixture.
-fn installed_pair() -> (ActionRegistry, tempfile::TempDir) {
+fn installed_pair() -> (PackageRegistry, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     for name in ["beta", "alpha"] {
         install_package(&tmp, name, &manifest_for(name, "", ""));
     }
-    let xdg = tmp.path().to_string_lossy().into_owned();
-    let pairs = [("XDG_CONFIG_HOME", xdg.as_str())];
-    let registry = ActionRegistry::load_with(&crate::telemetry::env_of(&pairs)).unwrap();
-    (registry, tmp)
+    (load_registry(tmp.path()), tmp)
 }
 
 // ---------------------------------------------------------------------
@@ -171,7 +163,7 @@ fn an_action_scope_refusal_carries_the_actions_own_usage_hint_and_candidates() {
         error.to_string(),
         "unexpected argument to run greet: --mesage"
     );
-    let entry = extension(&registry, "greet");
+    let entry = &extension(&registry, "greet");
     assert_eq!(usage, action_usage(entry));
     assert_eq!(
         usage,
@@ -206,7 +198,7 @@ fn an_action_scope_refusal_carries_the_actions_own_usage_hint_and_candidates() {
 #[test]
 fn the_help_page_is_the_resolved_actions_own() {
     let (registry, _tmp) = registry_with("greet", EVERY_KIND_FLAGS, "");
-    let entry = extension(&registry, "greet");
+    let entry = &extension(&registry, "greet");
     assert_eq!(
         help_page("greet", &registry),
         ParsedRun::ActionHelp(action_help(entry))
@@ -252,13 +244,13 @@ fn a_manifest_fragment_cannot_forge_structure_into_the_actions_page() {
 #[test]
 fn the_listing_is_the_visible_extension_rows_in_walk_order() {
     let (registry, _tmp) = installed_pair();
-    let listed: Vec<&str> = installed_actions(&registry)
-        .map(|entry| entry.mount_name())
+    let listed: Vec<String> = installed_actions(&registry)
+        .map(|manifest| manifest.name.clone())
         .collect();
     assert_eq!(listed, ["alpha", "beta"]);
     let (hidden, _tmp) = registry_with("shy", "", r#","hidden": true"#);
-    let listed: Vec<&str> = installed_actions(&hidden)
-        .map(|entry| entry.mount_name())
+    let listed: Vec<String> = installed_actions(&hidden)
+        .map(|manifest| manifest.name.clone())
         .collect();
-    assert_eq!(listed, Vec::<&str>::new());
+    assert_eq!(listed, Vec::<String>::new());
 }

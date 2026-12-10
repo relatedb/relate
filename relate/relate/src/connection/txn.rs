@@ -12,14 +12,14 @@ use std::sync::Arc;
 
 use relate_core::{Error, Result, TransactionClock};
 use relate_executor::{
-    ExecRequest, QueryResult as ExecResult, RedoOp, SchemaSnapshot, StatementMark, TxMetadata,
+    ExecRequest, Graph, QueryResult as ExecResult, SchemaSnapshot, StatementMark, TxMetadata,
     WriteScratch,
 };
 use relate_planner::LogicalPlan;
 use relate_storage::PayloadTally;
 
 use super::is_retryable_refusal;
-use crate::commit::try_wal_commit;
+use crate::commit::{try_wal_commit, AdmittedRedo, CommitTicket};
 use crate::gate::MixClass;
 use crate::{CancelToken, Connection, Value};
 
@@ -324,6 +324,19 @@ struct BatchPreState {
     tally: PayloadTally,
 }
 
+/// A transaction's detached snapshot pin (ADR-0028), released on drop —
+/// so the commit's prepare reads linearly, every exit unpinning once.
+struct DetachedPin<'a> {
+    graph: &'a Graph,
+    slot: usize,
+}
+
+impl Drop for DetachedPin<'_> {
+    fn drop(&mut self) {
+        self.graph.unpin_slot(self.slot);
+    }
+}
+
 /// The drained redo of a prepared commit — the `Some` payload of
 /// [`Connection::prepare_commit`]'s `Option`: `None` is the no-op commit
 /// (nothing to flush, nothing that needs a wait shape); `Some` carries
@@ -334,7 +347,9 @@ struct BatchPreState {
 pub(super) struct PreparedRedo {
     snapshot_ts: u64,
     txn_id: u64,
-    ops: Vec<RedoOp>,
+    redo: AdmittedRedo,
+    /// The commit gate's ticket, held through the flush's WAL append.
+    _ticket: CommitTicket,
 }
 
 /// The open transaction plus the dispatch decisions already made from it,
@@ -488,9 +503,14 @@ impl Connection {
     /// inside an open transaction of any mode it is a no-op, since that
     /// transaction already commits once — and a batch opens only when one
     /// was armed. The whole open precondition lives here; the caller does
-    /// not re-derive either half.
+    /// not re-derive either half. A store whose commit gate admits no
+    /// batch ([`crate::commit::CommitGate::admits_write_batch`],
+    /// a folder store) never opens one: each statement commits on its own.
     pub(super) fn open_write_batch(&mut self) -> Result<()> {
-        if self.txn.is_some() || !self.write_batch_armed {
+        if self.txn.is_some()
+            || !self.write_batch_armed
+            || !self.inner.commit_gate.admits_write_batch()
+        {
             return Ok(());
         }
         self.begin_mode(TxnMode::Batch)
@@ -613,45 +633,58 @@ impl Connection {
             Recheck::Ran(scan) => scan,
         };
         let txn = self.txn.take().expect("checked present above");
-        let snapshot_ts = txn.scratch.borrow().snapshot_ts();
-        let txn_id = txn.txn_id;
-        let pin_slot = txn.pin_slot;
-        let ops = txn.scratch.into_inner().take_redo();
-        self.inner.graph.unpin_slot(pin_slot);
+        // The transaction's pin is released when the prepare ends, on
+        // every path — the folder guard below still reads its snapshot.
+        let _pin = DetachedPin {
+            graph: &self.inner.graph,
+            slot: txn.pin_slot,
+        };
         scan?;
-        Ok((!ops.is_empty()).then_some(PreparedRedo {
+        let ops = txn.scratch.borrow_mut().take_redo();
+        if ops.is_empty() {
+            return Ok(None);
+        }
+        let snapshot_ts = txn.scratch.borrow().snapshot_ts();
+        // ADR-0837 §1: the commit gate, under the commit's token and the
+        // connection's statement deadline — a commit queued behind
+        // another's turn stops with the statement's own error. The gate
+        // validates the transaction's view, its redo over its snapshot.
+        let (ticket, redo) = self.under_statement_deadline(token, || {
+            let ticket = self.inner.commit_gate.enter(token)?;
+            let view = Self::statement_view(&self.inner.graph, Some(&txn.scratch));
+            let redo = ticket.admit(&self.inner, &view, snapshot_ts, ops)?;
+            Ok((ticket, redo))
+        })?;
+        Ok(Some(PreparedRedo {
             snapshot_ts,
-            txn_id,
-            ops,
+            txn_id: txn.txn_id,
+            redo,
+            _ticket: ticket,
         }))
     }
 
     /// The commit-time property-existence re-check (ADR-0797) under the
-    /// commit's cancellation token, the connection's statement deadline
-    /// (ADR-0692) and a workspace reservation (ADR-0463). A transaction
-    /// that owes no check returns before any of them is set up. The
-    /// deadline's cause rewrites the cancellation as the statement's own
-    /// timeout error ([`Self::deadline_cause`]), exactly as a query's does.
-    /// What each outcome does to the transaction is [`Recheck`]'s.
+    /// commit's cancellation token and the connection's statement
+    /// deadline ([`Self::under_statement_deadline`]) and a workspace
+    /// reservation (ADR-0463). A transaction that owes no check returns
+    /// before any of them is set up. What each outcome does to the
+    /// transaction is [`Recheck`]'s: a cancellation or timeout is not a
+    /// retryable refusal, so it ends the transaction.
     fn recheck_deferred_existence(&self, txn: &OpenTxn, token: &CancelToken) -> Recheck {
         let graph =
             Self::statement_view(&self.inner.graph, Some(&txn.scratch)).with_cancel(Some(token));
         if !relate_executor::deferred_existence_owed(&graph) {
             return Recheck::Ran(Ok(()));
         }
-        let _deadline = relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget));
-        let mut ledger = match self.inner.resolved.budget.reserve_floor().transpose() {
-            Ok(ledger) => ledger,
-            Err(error) => return Recheck::failed(error),
-        };
-        let _installed = ledger
-            .as_mut()
-            .map(relate_core::tokens::LedgerGuard::install);
-        match relate_executor::validate_deferred_existence(&graph) {
+        let scanned = self.under_statement_deadline(token, || {
+            let mut ledger = self.inner.resolved.budget.reserve_floor().transpose()?;
+            let _installed = ledger
+                .as_mut()
+                .map(relate_core::tokens::LedgerGuard::install);
+            relate_executor::validate_deferred_existence(&graph)
+        });
+        match scanned {
             Ok(()) => Recheck::Ran(Ok(())),
-            Err(Error::Cancelled) => {
-                Recheck::Ran(Err(self.deadline_cause(token).unwrap_or(Error::Cancelled)))
-            }
             Err(error) => Recheck::failed(error),
         }
     }
@@ -671,7 +704,8 @@ impl Connection {
         // named at the batch-commit call site in `commit.rs`. ADR-0502
         // §7: the timestamp is the commit's bookmark, threaded out
         // instead of dropped.
-        let commit_ts = try_wal_commit(&self.inner, redo.snapshot_ts, redo.txn_id, redo.ops, 0, 0)?;
+        let commit_ts =
+            try_wal_commit(&self.inner, redo.snapshot_ts, redo.txn_id, redo.redo, 0, 0)?;
         Ok(crate::commit::bookmark_string(commit_ts))
     }
 

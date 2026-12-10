@@ -67,30 +67,18 @@ fn hop_holders(g: &Graph, rel: RelId) -> [Vec<NodeId>; 2] {
     [held(Graph::degree_out), held(Graph::degree_in)]
 }
 
-/// Whether a checkpoint reload through this codec preserves the
-/// writer's raw node/rel ids — the property this adjacency test needs,
-/// derived from the typed layout fact (`engine_dir`): the codecs whose
-/// engine state lives at the store root replay over their own ids,
-/// while the markdown vault assigns node ids in vault-path order
-/// (ADR-0406 §2), so its WAL tail would reference the writer's raw ids,
-/// which no vault reload preserves. Adjacency across a markdown
-/// checkpoint is covered by the codec roundtrip tests and the Odyssey
-/// e2e. Never a variant-name comparison a future sidecar codec would
-/// silently drift past.
-fn reload_preserves_raw_ids(codec: SnapshotCodecKind) -> bool {
-    // The named memory-store set (a codec that needs its own directory
-    // cannot be driven by this suite), plus this suite's own root-layout
-    // fact.
-    SnapshotCodecKind::compiled_with_root_layout().any(|c| c == codec)
-}
+// The codecs these suites drive are the snapshot containers: their
+// checkpoint reload preserves the writer's raw node/rel ids — the property
+// the adjacency tests need. A sidecar-family codec assigns node ids in its
+// own file order (the markdown vault's vault-path order, ADR-0406 §2), so
+// its WAL tail would reference raw ids no reload preserves; adjacency across
+// a markdown checkpoint is covered by the codec roundtrip tests and the
+// Odyssey e2e. Never a variant-name comparison a future sidecar codec would
+// silently drift past.
 
 #[test]
 fn opened_store_has_the_adjacency_of_the_graph_that_wrote_it() {
-    for codec in SnapshotCodecKind::compiled()
-        .iter()
-        .copied()
-        .filter(|codec| reload_preserves_raw_ids(*codec))
-    {
+    for codec in SnapshotCodecKind::compiled_snapshot_containers() {
         let store = memory_store_with_codec(codec).unwrap();
         let mut wal = Wal::open(store.vfs(), "wal", 0).unwrap();
         let writer = Graph::default();
@@ -158,11 +146,7 @@ fn opened_store_has_the_adjacency_of_the_graph_that_wrote_it() {
 /// records.
 #[test]
 fn fresh_open_seals_the_four_hop_chunk_and_leaves_the_three_hop_one_delta() {
-    for codec in SnapshotCodecKind::compiled()
-        .iter()
-        .copied()
-        .filter(|codec| reload_preserves_raw_ids(*codec))
-    {
+    for codec in SnapshotCodecKind::compiled_snapshot_containers() {
         let store = memory_store_with_codec(codec).unwrap();
         let mut wal = Wal::open(store.vfs(), "wal", 0).unwrap();
         let writer = Graph::default();

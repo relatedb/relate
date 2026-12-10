@@ -52,6 +52,7 @@ mod tools;
 
 pub use budget::{StreamBudget, StreamCapExceeded};
 pub use child::{serve, McpChild, McpChildError, StdioChild};
+pub(crate) use protocol::INTERNAL_ERROR;
 pub use protocol::{
     decode_request, is_notification, object_member, request_bytes_cap, Capacity, CapsFacts,
     CommitFacts, Request, RequestError, Response, ResponseError, RpcError, ServerCapabilities,

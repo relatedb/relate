@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://raw.githubusercontent.com/relatedb/relate/main/relate/relate-storage/schema/relate-yaml-1.schema.json",
     "title": "Relate store config (relate.yaml, format version 1)",
-    "description": "The store's client-facing contract (ADR-0719): the dialect surface the store asks its clients to admit, and the markdown vault's schema locator. Committed beside the store's data (or carried in-band inside a .rl bundle); the engine reads the file and never writes it; every refusal names the file. Additive with the RELATE_PREVIEW environment variable and the typed OpenOptions.preview opt-in, resolved once at open. This schema pins the file's shape — its keys, their value types, the closed vocabulary at every level. Preview feature names and the locator's path bound are the engine's alone: the registry moves with engine versions, and the engine's refusals name the known features and the file, which no static pattern here could do.",
+    "description": "The store's client-facing contract (ADR-0719): the dialect surface the store asks its clients to admit, and the committed ontology's locator (ADR-0837). Committed beside the store's data (or carried in-band inside a .rl bundle); the engine reads the file and never writes it; every refusal names the file. Additive with the RELATE_PREVIEW environment variable and the typed OpenOptions.preview opt-in, resolved once at open. This schema pins the file's shape — its keys, their value types, the closed vocabulary at every level. Preview feature names and the locator's path bound are the engine's alone: the registry moves with engine versions, and the engine's refusals name the known features and the file, which no static pattern here could do.",
     "type": "object",
     "additionalProperties": false,
     "required": ["version"],
@@ -22,14 +22,19 @@
             },
             "examples": [["ontology"]]
         },
+        "ontology": {
+            "type": "string",
+            "description": "A store-root-relative path to the committed ontology document (ADR-0837), replacing the fixed root spellings (ontology.yaml / ontology.json) for this store. Consulted by the markdown and folder codecs, inert on every other codec. Not absolute, no `..` segments, no backslashes; `./` and doubled slashes canonicalize. A declared locator whose target does not exist fails the open naming it — the declaration replaces the spellings, nothing falls back. markdown.ontology is its alias: both naming different files fails the open naming both.",
+            "examples": ["schema/ontology.yaml"]
+        },
         "markdown": {
             "type": "object",
-            "description": "The markdown codec's own namespace, consulted only by the markdown codec's load — inert on every other codec (a committed schema file is a markdown vault's concept; every other codec stores its ontology in its own WAL and snapshot). The section's shape validates on every store: a typo'd key refuses on any codec.",
+            "description": "The markdown codec's own namespace. The section's shape validates on every store: a typo'd key refuses on any codec.",
             "additionalProperties": false,
             "properties": {
                 "ontology": {
                     "type": "string",
-                    "description": "A vault-root-relative path to the committed ontology document, replacing the fixed root spellings (ontology.yaml / ontology.json) for this store. Not absolute, no `..` segments, no backslashes; `./` and doubled slashes canonicalize. A declared locator whose target does not exist fails the open naming it — the declaration replaces the spellings, nothing falls back.",
+                    "description": "The accepted alias of the top-level ontology key (ADR-0837): the same locator, the same bounds. Both naming different files fails the open naming both.",
                     "examples": ["schema/ontology.yaml"]
                 },
                 "exclude": {

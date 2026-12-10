@@ -22,11 +22,11 @@ use super::commit_timing::commit_timing_env;
 use super::ontology;
 use super::open_config::{
     reject_cypherlite_env, resolve_bulk_batch_limits, resolve_checkpoint_interval,
-    resolve_codec_config, resolve_durability_mode, resolve_expression_memo_budget,
+    resolve_codec_and_config, resolve_durability_mode, resolve_expression_memo_budget,
     resolve_expression_memory_limit, resolve_load_csv_dir, resolve_load_csv_max_bytes,
     resolve_load_threads, resolve_max_traversal_depth, resolve_memory_limit,
-    resolve_pattern_engine, resolve_preflight_preview, resolve_snapshot_codec,
-    resolve_token_limits, resolve_wal_payload_limit, PreflightPreview,
+    resolve_pattern_engine, resolve_preflight_preview, resolve_token_limits,
+    resolve_wal_payload_limit, PreflightPreview,
 };
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
@@ -471,6 +471,7 @@ impl Database {
         // fails closed before any knob resolves it as unset.
         reject_cypherlite_env()?;
         let preview = resolve_preflight_preview(opts)?;
+        let (snapshot_codec, codec_config) = resolve_codec_and_config(opts)?;
         Ok(OpenKnobs {
             csv_policy: Self::load_csv_policy(opts)?,
             logical_graph_size_limit: resolve_memory_limit(opts)?,
@@ -481,8 +482,8 @@ impl Database {
             durability_mode: resolve_durability_mode(opts)?,
             preview,
             pattern_engine: resolve_pattern_engine()?,
-            snapshot_codec: resolve_snapshot_codec(opts)?,
-            codec_config: resolve_codec_config(opts)?,
+            snapshot_codec,
+            codec_config,
             checkpoint_interval: resolve_checkpoint_interval(opts)?,
             bulk_batch_limits: resolve_bulk_batch_limits()?,
             wal_payload_limit: resolve_wal_payload_limit(opts)?,
@@ -553,6 +554,7 @@ impl Database {
                 ontology,
                 committed,
                 config,
+                folder_keys,
             },
             open_peak_transient_bytes,
         ) = open_store_scoped(
@@ -634,7 +636,9 @@ impl Database {
         // memory from `store` — so an ephemeral open has nothing left to
         // read from it. One named operation releases the source; a
         // `:memory:` open is its own stand-in already (the release is the
-        // no-op it never takes).
+        // no-op it never takes). The store's commit gate (ADR-0837) is
+        // built over the store the open loaded, before the release.
+        let commit_gate = crate::commit::CommitGate::of(&store);
         let (store, wal) = if opts.mode == OpenMode::Ephemeral && store.vfs().durable() {
             release_durable_source(store, wal)?
         } else {
@@ -650,13 +654,14 @@ impl Database {
                 ontology,
                 commit_timing,
                 open_peak_transient_bytes,
+                commit_gate,
             },
         )?);
         #[cfg(not(target_arch = "wasm32"))]
         let lease: InstalledLease = writer_lease;
         #[cfg(target_arch = "wasm32")]
         let lease: InstalledLease = ();
-        finish_open(&shared, committed, lease)?;
+        finish_open(&shared, committed, folder_keys.as_ref(), lease)?;
         Ok(Self { inner: shared })
     }
 }
@@ -671,14 +676,19 @@ type InstalledLease = Option<relate_storage::WriterLease>;
 type InstalledLease = ();
 
 /// The open tail, everything after [`Shared::new`]: the committed schema's
-/// apply, the token table's baseline drain, the writer-lease install and the
-/// three background-thread starts. One named step, so `open_store` reads
-/// resolve → open → build → finish and the constructor stops growing per
-/// feature. The lease carrier is [`InstalledLease`] — empty on wasm, where
-/// there is no filesystem lease to install.
+/// apply, the folder store's load check over the keys its load returned,
+/// the token table's baseline drain, the writer-lease install and the
+/// three background-thread starts. One
+/// named step, so `open_store` reads resolve → open → build → finish and
+/// the constructor stops growing per feature. The lease carrier is
+/// [`InstalledLease`] — empty on wasm, where there is no filesystem lease to
+/// install. Its last step arms a writable handle's persist-on-drop: a
+/// refused tail leaves the store as it found it, the handle's drop taking
+/// no checkpoint of a state the open never finished.
 fn finish_open(
     shared: &Arc<Shared>,
     committed: Option<crate::committed::ResolvedCommitted>,
+    folder_keys: Option<&relate_storage::FolderKeys>,
     _writer_lease: InstalledLease,
 ) -> Result<()> {
     // The committed schema's open tail (ADR-0649): applied after the schema
@@ -695,6 +705,11 @@ fn finish_open(
     // implicit uniqueness constraints, applied after the committed schema
     // so a key the ontology already constrains is left alone.
     crate::committed::apply_implicit_keys(&shared.graph, &shared.store)?;
+    // ADR-0837: a folder store's decoded files are checked against the
+    // graph type they now serve under, so a file value the type refuses
+    // fails the open naming its codec key — never a later, unrelated
+    // write.
+    crate::check_loaded_folder(shared.store.snapshot_codec(), folder_keys, &shared.graph)?;
     // ADR-0687: the state this open installed — the WAL replay and the
     // committed schema above — is the token table's baseline, not a change:
     // no plan can predate the open, so the mutation sites' reports are
@@ -712,6 +727,10 @@ fn finish_open(
     crate::resize::start_checkpoint_timer(shared)?;
     crate::resize::start_durability_timer(shared)?;
     crate::resize::start_follow_thread(shared)?;
+    shared.persist_on_drop.store(
+        !shared.resolved.read_only,
+        std::sync::atomic::Ordering::Release,
+    );
     Ok(())
 }
 

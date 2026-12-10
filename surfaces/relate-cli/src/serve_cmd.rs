@@ -399,11 +399,6 @@ fn store_options(cmd: &ServeCmd) -> Result<relate::OpenOptions, i32> {
     // ADR-0703: the experimental store's opt-in — the serve open's one
     // flag-set field (the arm exists only in feature builds).
     options.vortex_store = cmd.vortex_store;
-    // ADR-0163: the served store's snapshot format — the same grammar
-    // the query session's flag parses, resolved onto the one open the
-    // served surfaces share. `None` leaves the engine's own resolution
-    // (`RELATE_SNAPSHOT_FORMAT`, then the build default).
-    options.snapshot_codec = cmd.snapshot_format;
     // ADR-0719: the typed preview opt-in — the validated `--preview`
     // list onto the one open the served surfaces share, unioned there
     // with the variable and the store's `relate.yaml` declaration. An
@@ -430,7 +425,7 @@ fn store_options(cmd: &ServeCmd) -> Result<relate::OpenOptions, i32> {
 /// the open — no listener surface exists, so no bind or auth story does —
 /// and a Listening run carries the resolved listener prologue.
 fn setup(cmd: &ServeCmd) -> Result<Ready, i32> {
-    let options = store_options(cmd)?;
+    let mut options = store_options(cmd)?;
     // The admission limits (ADR-0333, ADR-0451) resolve beside the store
     // options, before the open: they do not depend on the store, so a
     // malformed cap or deadline variable fails before the store is opened
@@ -514,32 +509,33 @@ fn setup(cmd: &ServeCmd) -> Result<Ready, i32> {
         http.as_ref().map(|(port, _)| *port),
     );
     #[cfg(any(feature = "bolt", feature = "http"))]
-    let options = relate::OpenOptions {
-        advertised_address: bolt_endpoint.clone().or(http_endpoint),
-        ..options
-    };
-    // LABS-903 (ADR-0500): `--load SOURCE` resolves into the store this run
-    // opens — the same shared resolution the query session rides
-    // (`crate::load::resolve`): the memory turn-into for a `:memory:`
-    // target (a fetched copy is released after the load, so nothing is
-    // kept), a created-and-cloned store for a path target, opened
-    // normally. The load's announcements print inside the resolution; its
-    // errors keep their own exits through setup's `Err(code)` contract
-    // (usage 2, runtime 1) — the module's one print-and-return epilogue in
-    // its code-from-error form. A durable-target load creates the store
-    // with the codec knobs this run's own open carries (R-M2), so the
-    // created store and the open agree. It runs after the binds, so a
-    // taken port refuses before any fetch or target-store creation.
-    let create = crate::load::CreateCodecs {
-        to_snapshot_format: options.snapshot_codec,
-        markdown_body_properties: options.markdown_body_properties.clone(),
-    };
+    {
+        options.advertised_address = bolt_endpoint.clone().or(http_endpoint);
+    }
+    // LABS-903 (ADR-0500), ADR-0163, ADR-0834: the open plan the query
+    // session rides (`crate::load::resolve`): the remote-URL target
+    // refusal, then `--snapshot-format` onto the one open the served
+    // surfaces share — a built-in codec, or a folder codec extension (the
+    // one a codec format names, else the one a folder store's sidecar
+    // records) whose child the served store keeps for its life — then
+    // `--load SOURCE` into the store this run opens: the memory turn-into
+    // for a `:memory:` target (a fetched copy is released after the load,
+    // so nothing is kept), a created-and-cloned store for a path target,
+    // opened normally. The load's announcements print inside the
+    // resolution; its errors keep their own exits through setup's
+    // `Err(code)` contract (usage 2, runtime 1) — the module's one
+    // print-and-return epilogue in its code-from-error form. A
+    // durable-target load creates the store with the run's codec (R-M2),
+    // so the created store and the open agree. It runs after the
+    // admission limits and the binds, so a malformed knob or a taken port
+    // refuses before any codec child starts, any fetch, or any
+    // target-store creation.
     let store_path = or_report_with(
         crate::load::resolve(
             &cmd.database,
             cmd.load.as_deref(),
-            options.safe_mode,
-            create,
+            cmd.snapshot_format.clone(),
+            &mut options,
         ),
         |e| e.code(),
     )?;
