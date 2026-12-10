@@ -307,6 +307,21 @@ impl PatternStats for GraphPatternStats<'_> {
             second_type,
         )
     }
+
+    fn sample_walk_work(
+        &self,
+        path: &relate_ir::PathPattern,
+        reverse: bool,
+        where_conjuncts: &[&Expr],
+        budget: usize,
+    ) -> Option<u128> {
+        relate_executor::GraphStats::new(self.graph, self.params).sample_walk_work(
+            path,
+            reverse,
+            where_conjuncts,
+            budget,
+        )
+    }
 }
 
 #[cfg(test)]

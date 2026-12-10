@@ -411,4 +411,15 @@ impl PatternStats for StatsMemo<'_> {
         self.inner
             .two_hop_count(shape, mid_label, first_type, second_type)
     }
+
+    fn sample_walk_work(
+        &self,
+        path: &relate_ir::PathPattern,
+        reverse: bool,
+        where_conjuncts: &[&Expr],
+        budget: usize,
+    ) -> Option<u128> {
+        self.inner
+            .sample_walk_work(path, reverse, where_conjuncts, budget)
+    }
 }

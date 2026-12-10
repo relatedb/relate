@@ -398,8 +398,30 @@ fn choose_orientation(
             direction_cost(path, reversed, bound, where_conjuncts, stats).walked,
         );
     }
+    /// Minimum peak hop-degree uncertainty (`max_degree / avg_degree`) that
+    /// triggers opt-in budgeted walk sampling (`RELATE_PLAN_SAMPLE_BUDGET`).
+    const UNCERTAINTY_SAMPLE_THRESHOLD: f64 = 10.0;
+
     let written = direction_cost(path, false, bound, where_conjuncts, stats);
     let flipped = direction_cost(path, true, bound, where_conjuncts, stats);
+    let budget = relate_core::resolve_plan_sample_budget();
+    if budget > 0
+        && (written.uncertainty.0 >= UNCERTAINTY_SAMPLE_THRESHOLD
+            || flipped.uncertainty.0 >= UNCERTAINTY_SAMPLE_THRESHOLD)
+    {
+        if let (Some(w_sample), Some(f_sample)) = (
+            stats.sample_walk_work(path, false, where_conjuncts, budget),
+            stats.sample_walk_work(path, true, where_conjuncts, budget),
+        ) {
+            if f_sample != w_sample {
+                return if f_sample < w_sample {
+                    (true, flipped.walked)
+                } else {
+                    (false, written.walked)
+                };
+            }
+        }
+    }
     // A strictly cheaper cost wins, then the smaller seed; a tie on both
     // goes to the seed whose estimate is the more trustworthy (a
     // statistic over a default table); a tie on basis prefers the less

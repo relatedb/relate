@@ -510,4 +510,21 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         };
         self.graph.pattern_two_hop_count(shape, mid_id, t1, t2)
     }
+
+    fn sample_walk_work(
+        &self,
+        path: &PathPattern,
+        reverse: bool,
+        where_conjuncts: &[&Expr],
+        budget: usize,
+    ) -> Option<u128> {
+        super::walk_sampler::sample_walk_work(
+            self.graph,
+            self.params,
+            path,
+            reverse,
+            where_conjuncts,
+            budget,
+        )
+    }
 }

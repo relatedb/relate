@@ -177,6 +177,7 @@ pub(crate) mod union;
 pub(crate) mod unwind;
 pub(crate) mod vector;
 pub(crate) mod walk_plans;
+mod walk_sampler;
 pub(crate) mod write;
 pub(crate) mod write_boundary;
 

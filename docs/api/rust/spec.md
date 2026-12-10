@@ -2218,6 +2218,11 @@ touched-entity count at which batching engages) and
 `RELATE_BULK_BATCH_BUDGET` (default `25000`, the estimated
 touched-entity budget per batch). Set-but-invalid values fail open with a semantic error, like `RELATE_LOGICAL_GRAPH_SIZE_LIMIT`.
 
+`RELATE_PLAN_SAMPLE_BUDGET` (ADR-0889) enables opt-in, deterministic,
+fixed-seed walk sampling during pattern orientation when a pattern carries
+high hop-degree skew (`max_degree / avg_degree >= 10.0`). Default `0`
+(disabled); positive values are clamped to `1_000..=100_000` lookups.
+
 ### Statement timeout (ADR-0692)
 
 ```rust

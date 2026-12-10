@@ -408,6 +408,21 @@ pub trait PatternStats {
         let _ = (shape, mid_label, first_type, second_type);
         None
     }
+
+    /// Opt-in fixed-seed budgeted walk-work sample for one orientation of
+    /// `path` (`reverse == false` for written, `true` for flipped), spending
+    /// at most `budget` index/adjacency lookups. Returns `None` when sampling
+    /// is unavailable, unsupported for `path`, or inconclusive.
+    fn sample_walk_work(
+        &self,
+        path: &relate_ir::PathPattern,
+        reverse: bool,
+        where_conjuncts: &[&Expr],
+        budget: usize,
+    ) -> Option<u128> {
+        let _ = (path, reverse, where_conjuncts, budget);
+        None
+    }
 }
 
 /// No counts. Ordering uses the bound / equality / label / bare ranks.

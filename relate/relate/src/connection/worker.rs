@@ -185,7 +185,16 @@ impl Connection {
         body: impl FnOnce() -> T + Send,
         heartbeat: Option<Heartbeat<'_>>,
     ) -> Result<T> {
-        slot.and_then(|slot| slot.run_with_heartbeat(body, heartbeat))
+        let budget_override = relate_core::plan_sample_budget_override();
+        slot.and_then(|slot| {
+            slot.run_with_heartbeat(
+                move || match budget_override {
+                    Some(budget) => relate_core::with_plan_sample_budget(budget, body),
+                    None => body(),
+                },
+                heartbeat,
+            )
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]

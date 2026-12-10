@@ -36,6 +36,7 @@ mod memory_limit;
 mod namespace;
 mod output_safety;
 mod path_construct;
+mod plan_sample;
 mod presence_bits;
 mod preview;
 mod query_threads;
@@ -98,6 +99,10 @@ pub use output_safety::{escape_unsafe_output, is_unsafe_output_char, quote_messa
 pub use path_construct::{
     is_valid_path_construct_arity, path_element_expected_name, path_element_is_node,
     PATH_CONSTRUCT_ARITY,
+};
+pub use plan_sample::{
+    plan_sample_budget_override, resolve_plan_sample_budget, with_plan_sample_budget,
+    MAX_PLAN_SAMPLE_BUDGET, MIN_PLAN_SAMPLE_BUDGET, PLAN_SAMPLE_BUDGET_ENV,
 };
 pub use presence_bits::PresenceBits;
 pub use preview::{

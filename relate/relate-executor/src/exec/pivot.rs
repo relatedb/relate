@@ -287,6 +287,22 @@ fn select_start_plan(
     // Element 0's price derives once, here, for the beats-element-0 gate
     // of the bound pivot and the cheapest arm alike.
     let est0 = element_estimate(stats, path, bound, conjuncts.iter(), 0);
+    let last = path.nodes.len().saturating_sub(1);
+    let sampled_endpoint = (relate_core::resolve_plan_sample_budget() > 0
+        && last >= 1
+        && path.nodes[last].variable.is_some()
+        && prefix_plain(path, last))
+    .then(|| {
+        let budget = relate_core::resolve_plan_sample_budget();
+        let conj_refs: Vec<&Expr> = conjuncts.iter().collect();
+        let fwd =
+            relate_planner::PatternStats::sample_walk_work(stats, path, false, &conj_refs, budget)?;
+        let rev =
+            relate_planner::PatternStats::sample_walk_work(stats, path, true, &conj_refs, budget)?;
+        Some((fwd, rev))
+    })
+    .flatten();
+
     let Some((k, _)) = (1..path.nodes.len())
         .filter(|&k| path.nodes[k].variable.is_some() && prefix_plain(path, k))
         .map(|k| (k, element_estimate(stats, path, bound, conjuncts.iter(), k)))
@@ -295,6 +311,11 @@ fn select_start_plan(
         .filter(|&(_, est)| est.rows < est0.rows)
         .min_by_key(|&(k, est)| (est.key(), k))
     else {
+        if let Some((fwd, rev)) = sampled_endpoint {
+            if rev < fwd {
+                return StartPlan::Cheapest(last);
+            }
+        }
         return StartPlan::IndexZero;
     };
     if path.nodes[k]
@@ -304,6 +325,13 @@ fn select_start_plan(
     {
         StartPlan::BoundPivot(k)
     } else {
+        if k == last {
+            if let Some((fwd, rev)) = sampled_endpoint {
+                if fwd <= rev {
+                    return StartPlan::IndexZero;
+                }
+            }
+        }
         StartPlan::Cheapest(k)
     }
 }
