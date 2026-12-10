@@ -195,7 +195,10 @@ pub(crate) enum KernelMode<'a> {
     /// kernels' own admissions — a conjunct outside the closed vocabulary
     /// declines the kernel ([`matcher::compile_in_scope`]), so only kept
     /// rows land and no sink filter runs on this path.
-    Rows { want: Option<usize> },
+    Rows {
+        want: Option<usize>,
+        projection: Option<&'a super::sink::SinkProjection<'a>>,
+    },
     /// Existence: stop at the first complete binding whose counted
     /// expression is non-null. `None` counts every complete binding (an
     /// `EXISTS { MATCH … }`).
@@ -234,6 +237,7 @@ pub(crate) fn try_match_kernel(
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     cap_want: Option<usize>,
+    projection: Option<&super::sink::SinkProjection<'_>>,
 ) -> Result<Option<(Vec<Row>, KernelRung)>> {
     if kernels_stood_down(ctx.graph.base()) {
         return Ok(None);
@@ -251,6 +255,12 @@ pub(crate) fn try_match_kernel(
     ) else {
         return Ok(None);
     };
+    if let Some(proj) = projection {
+        let Contract::Chain(chain) = &contract;
+        if super::morsel_pipeline::direct_projection_bindings(chain, proj).is_none() {
+            return Ok(None);
+        }
+    }
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
     if !capped_fits_chain(&contract, cap_want) && !engages(&stats, &conjuncts, &contract, false) {
         return Ok(None);
@@ -270,16 +280,20 @@ pub(crate) fn try_match_kernel(
         ctx,
         &contract,
         &residual,
-        KernelMode::Rows { want: cap_want },
+        KernelMode::Rows {
+            want: cap_want,
+            projection,
+        },
     )?;
     Ok(Some(match output {
         KernelOutput::Rows(mut out) => {
-            // The scope is the kernel's one VALUE carrier: the seed row was
-            // proven to hold nothing but its constants
-            // (`seed_is_scope_only`), so the sink re-attaches the constants
-            // themselves, never the redundant row — an empty consts row
-            // (no VALUE constants) carries nothing, the carry's own no-op.
-            super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
+            // When no sink projection ran, re-attach VALUE scope constants onto
+            // the emitted rows; when a SinkProjection ran inside the morsel
+            // pipeline, it already projected the exact output columns (including
+            // any referenced scope constants).
+            if projection.is_none() {
+                super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
+            }
             (out, rung)
         }
         KernelOutput::Exists(_) => {

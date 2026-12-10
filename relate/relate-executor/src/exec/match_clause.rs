@@ -307,25 +307,33 @@ pub(crate) fn run_match_operator_ladder(
             fold,
         )
     });
-    let chain_eligible =
-        (cap.is_none() || plain_want.is_some()) && projection.is_none() && !ordered_scan;
-    // The two finished-container rungs share the gate, and the kernel is
-    // tried only once the chain declined — one decision, so the second
-    // rung cannot drift from the first. A plain cap's want rides as the
-    // chain's halt (LABS-1452) and the kernel's rows-mode halt (LABS-990,
-    // ADR-0524). A rung that returns a finished container hands its rows
-    // to the fold (when one rides) right here, so the clause still
-    // collects nothing.
-    let finished = if chain_eligible {
-        match try_scan_filter_batch(
-            ctx,
-            &rows,
-            optional,
-            match_mode,
-            patterns,
-            where_clause,
-            plain_want,
-        )? {
+    let with_projection =
+        projection.filter(|_| matches!(suffix.first(), Some(Clause::With { .. })));
+    let kernel_eligible = (cap.is_none() || plain_want.is_some())
+        && (projection.is_none() || with_projection.is_some())
+        && !ordered_scan;
+    let chain_eligible = kernel_eligible && projection.is_none();
+    // The scan-filter batch chain keeps `projection.is_none()`, while
+    // `try_match_kernel` (`MorselPipeline`) also accepts a direct-variable
+    // `WITH` `SinkProjection` (`WITH p, i` / `WITH p, s`) so `MATCH ... WHERE
+    // ... WITH ... MATCH` join build sides compile their single-variable
+    // conjuncts into `NodeBytecode` instead of falling back to the per-row
+    // walker (REL8-3264).
+    let finished = if kernel_eligible {
+        let batch_rows = if chain_eligible {
+            try_scan_filter_batch(
+                ctx,
+                &rows,
+                optional,
+                match_mode,
+                patterns,
+                where_clause,
+                plain_want,
+            )?
+        } else {
+            None
+        };
+        match batch_rows {
             Some(rows) => Some((rows, MatchOperator::BatchChain)),
             None => kernels::try_match_kernel(
                 ctx,
@@ -335,6 +343,7 @@ pub(crate) fn run_match_operator_ladder(
                 patterns,
                 where_clause,
                 plain_want,
+                with_projection,
             )?
             .map(|(rows, rung)| (rows, MatchOperator::Rung(rung))),
         }

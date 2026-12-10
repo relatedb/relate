@@ -115,6 +115,7 @@ mod generator_batch_tail;
 mod gql_value;
 mod gql_value_plan_shape;
 mod graph_type_trio;
+mod hash_join_where_plan_shape;
 mod having_filters_the_page;
 mod hybrid_search;
 mod index_constraint_coexistence;

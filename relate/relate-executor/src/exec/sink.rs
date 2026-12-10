@@ -193,7 +193,7 @@ impl<'a> SinkProjection<'a> {
 
     /// The projected items' columns: the output schema's leading
     /// `items.len()` names, in item order — the split [`Self::new`] builds.
-    fn item_names(&self) -> &[String] {
+    pub(crate) fn item_names(&self) -> &[String] {
         &self.names.names()[..self.fields.items.len()]
     }
 }

@@ -100,7 +100,10 @@ fn the_chain_kernel_observes_a_cancel_inside_a_rows_adjacency() {
     let output = cancelled_kernel_run(
         &clauses,
         &chain_fan(),
-        KernelMode::Rows { want: None },
+        KernelMode::Rows {
+            want: None,
+            projection: None,
+        },
         KernelRung::Chain { hops: 2 },
     );
     assert_kernel_cancelled(output, "chain");
