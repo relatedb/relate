@@ -149,8 +149,11 @@ relate_status relate_database_open(const char *uri, relate_database *out, char *
 /*
  * Open an existing database without writing, checkpointing, or creating a
  * missing store (ADR-0136). Same out-param and error channel rules as
- * relate_database_open. Reads succeed; writes and checkpoints fail
- * with "database is read-only".
+ * relate_database_open. Reads succeed. A write is a statement failure that
+ * rides the result, and relate_checkpoint a status failure on its error
+ * channel; both carry the engine's read-only refusal (kind
+ * "WriteOnReadOnlyAccessDatabase", gql_status "42N18", the engine's own
+ * message).
  */
 relate_status relate_database_open_read_only(const char *uri, relate_database *out, char **error_json);
 
@@ -162,8 +165,8 @@ relate_status relate_database_open_read_only(const char *uri, relate_database *o
  * side. The snapshot loads, any in-bundle WAL past the checkpoint
  * replays, and the bytes are released once the load completes: the
  * handle keeps nothing of the buffer, which is read-only input. Reads
- * succeed; writes and checkpoints fail with "database is read-only"
- * exactly like relate_database_open_read_only. A writable store from
+ * succeed; writes and checkpoints are refused exactly like
+ * relate_database_open_read_only. A writable store from
  * the same bytes is relate_database_clone_from_bytes below.
  *
  * ptr/len follow the params builder's trusted-length contract: the
