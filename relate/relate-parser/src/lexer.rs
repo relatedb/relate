@@ -14,7 +14,8 @@ mod string;
 // grammar's one-character escape table, so those names — not the whole
 // `string` module — cross the sibling module boundary.
 pub(crate) use string::{
-    decode_escape_char, unicode_escape_window, unicode_surrogate_pair, UNICODE_ESCAPE_SPAN,
+    decode_escape_char, unicode_escape_scalar, unicode_escape_window, unicode_surrogate_pair,
+    UNICODE_ESCAPE_SPAN,
 };
 
 /// Parse-affecting preview options: the ADR-0371 preview gates that widen

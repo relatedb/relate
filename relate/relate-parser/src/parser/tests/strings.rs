@@ -249,16 +249,20 @@ fn test_interp_escaped_backslash_before_embed() {
 }
 
 #[test]
-fn test_interp_lone_surrogate_escape_is_an_error() {
-    // A lone UTF-16 surrogate is not a scalar value: the escape fails like
-    // its malformed siblings instead of being silently dropped.
-    for q in [r"RETURN s'a\uD800b' AS r", r"RETURN s'\uDC00' AS r"] {
-        let err = parse(q).expect_err(q);
-        assert!(
-            err.to_string().contains("invalid unicode escape"),
-            "{q:?}: {err}"
-        );
+fn test_interp_lone_surrogate_escape_is_the_replacement_character() {
+    // ADR-0865: a lone UTF-16 surrogate escape is U+FFFD, as in a plain
+    // string literal; its malformed siblings still fail.
+    for (q, want) in [
+        (r"RETURN s'a\uD800b' AS r", "a\u{FFFD}b"),
+        (r"RETURN s'\uDC00' AS r", "\u{FFFD}"),
+        (r"RETURN s'\uDE00\uD83D' AS r", "\u{FFFD}\u{FFFD}"),
+    ] {
+        let parts = interp_parts(q);
+        assert_eq!(parts.len(), 1, "{q}");
+        assert!(matches!(&parts[0], InterpPart::Text(t) if t == want), "{q}");
     }
+    let err = parse(r"RETURN s'\uD8' AS r").expect_err("a short window");
+    assert!(err.to_string().contains("invalid unicode escape"), "{err}");
     // A valid pair and a BMP escape still decode.
     let parts = interp_parts(r"RETURN s'\uD83D\uDE00\u0041' AS r");
     assert!(matches!(&parts[0], InterpPart::Text(t) if t == "\u{1F600}A"));

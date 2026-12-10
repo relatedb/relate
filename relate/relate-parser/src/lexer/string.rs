@@ -53,6 +53,17 @@ pub(crate) fn unicode_surrogate_pair(hi: u32, lo: u32) -> Option<char> {
     char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
 }
 
+/// The scalar a `\uXXXX` escape value stands for when it is not half of a
+/// surrogate pair: the character itself, or U+FFFD for a lone surrogate
+/// (U+D800..=U+DFFF), as the reference server reads it. The one place both
+/// the string-literal and interpolation paths decide it.
+pub(crate) fn unicode_escape_scalar(cp: u32) -> char {
+    if (0xD800..=0xDFFF).contains(&cp) {
+        return char::REPLACEMENT_CHARACTER;
+    }
+    char::from_u32(cp).expect("a non-surrogate four-hex-digit window is a scalar value")
+}
+
 /// The one-character escapes the Cypher string grammar decodes — the
 /// plain-string lexer ([`Lexer::push_escape`]) and the interpolated-literal
 /// resolver (`parser::interp`) both read this table, so an escape letter is
@@ -92,8 +103,9 @@ impl<'a> Lexer<'a> {
     /// If `hi` is a high surrogate and the four hex digits at the cursor are
     /// immediately followed by `\uXXXX` naming a low surrogate, return the
     /// combined supplementary code point and the byte count of that second
-    /// escape. `None` leaves the lone surrogate to the invalid-literal
-    /// path. Ported to the UTF-16 escape form Neo4j's Java strings use.
+    /// escape. `None` leaves the lone surrogate to the caller, which reads
+    /// it as U+FFFD ([`unicode_escape_scalar`]). Ported to the UTF-16 escape
+    /// form Neo4j's Java strings use.
     fn surrogate_pair_codepoint(&self, hi: u32) -> Option<(char, usize)> {
         let lo = unicode_escape_value(self.input.get(self.pos + 4..)?)?;
         unicode_surrogate_pair(hi, lo).map(|ch| (ch, UNICODE_ESCAPE_SPAN))
@@ -180,11 +192,11 @@ impl<'a> Lexer<'a> {
     /// is cut from the byte view and can end mid-character (`'\u00€'`
     /// yields `30 30 E2 82`), and its text must render byte-escaped for
     /// the report — [`unicode_window_text`] — never a fabricated empty
-    /// operand. A malformed window and a non-scalar value are the one
-    /// `InvalidUnicodeLiteral` rejection; a high surrogate immediately
-    /// followed by a low one is the single supplementary code point the
-    /// pair names (the UTF-16 escape form the reference server's strings
-    /// use). `self.pos` sits on the first hex digit: the window decoder
+    /// operand. A malformed window is the `InvalidUnicodeLiteral` rejection; a
+    /// high surrogate immediately followed by a low one is the single
+    /// supplementary code point the pair names (the UTF-16 escape form the
+    /// reference server's strings use), and any other surrogate is U+FFFD
+    /// (ADR-0865). `self.pos` sits on the first hex digit: the window decoder
     /// reads the escape from its backslash, two bytes back.
     fn push_unicode_escape(&mut self, s: &mut String, line: usize, col: usize) -> Result<(), ()> {
         if self.pos + 4 > self.input.len() {
@@ -222,20 +234,11 @@ impl<'a> Lexer<'a> {
             self.advance_by(4 + pair_span);
             return Ok(());
         }
-        // A lone surrogate (U+D800..=U+DFFF) and codepoints above
-        // U+10FFFF are not valid `char`s; dropping them would silently
-        // corrupt the string (main's #72 hardening).
-        match char::from_u32(cp) {
-            Some(ch) => {
-                s.push(ch);
-                self.advance_by(4);
-                Ok(())
-            }
-            None => {
-                reject(self);
-                Err(())
-            }
-        }
+        // A lone surrogate (U+D800..=U+DFFF) is U+FFFD, as the reference
+        // server reads it; the four-digit window cannot name more.
+        s.push(unicode_escape_scalar(cp));
+        self.advance_by(4);
+        Ok(())
     }
 
     /// Read a backtick-quoted name and return its decoded literal — the

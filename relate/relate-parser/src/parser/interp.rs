@@ -179,14 +179,9 @@ fn push_interp_unicode_escape(
         text.push(pair.0);
         return Ok(pair.1);
     }
-    match char::from_u32(cp) {
-        Some(ch) => {
-            text.push(ch);
-            Ok(span)
-        }
-        // A lone surrogate is not a scalar value.
-        None => invalid(),
-    }
+    // A lone surrogate is U+FFFD, same as in a plain string literal.
+    text.push(crate::lexer::unicode_escape_scalar(cp));
+    Ok(span)
 }
 
 /// Decode a high-surrogate escape at `chars[i..]` (the `\`) together with an

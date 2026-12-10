@@ -46,3 +46,41 @@ fn an_escape_outside_the_widened_positions_is_rejected() {
         assert!(error.contains("unexpected character"), "{query}: {error}");
     }
 }
+
+/// ADR-0865: a surrogate escape inside a string literal that is not half of
+/// an adjacent high-then-low pair is one U+FFFD, as the reference server
+/// reads it — the ticket's `size('\uD83D')` repro and its neighbours,
+/// asserted as integers so no result-string rendering is involved.
+#[test]
+fn a_lone_surrogate_escape_in_a_string_is_the_replacement_character() {
+    let mut conn = connection();
+    for (query, want) in [
+        // The repro: one character, not a syntax error.
+        (r"RETURN size('\uD83D') AS r", 1),
+        (r"RETURN size('\uDE00') AS r", 1),
+        (r"RETURN size('\uD83Dx') AS r", 2),
+        // Only an adjacent high-then-low pair is one code point.
+        (r"RETURN size('😀') AS r", 1),
+        (r"RETURN size('\uDE00\uD83D') AS r", 2),
+        (r"RETURN size('\uD83D' + '\uDE00') AS r", 2),
+        // Both lone halves read as the same replacement character.
+        (
+            r"RETURN CASE WHEN '\uD83D' = '\uDE00' THEN 1 ELSE 0 END AS r",
+            1,
+        ),
+        (r"RETURN CASE WHEN '\uD83D' = '�' THEN 1 ELSE 0 END AS r", 1),
+        // A joined pair is not two replacement characters.
+        (
+            r"RETURN CASE WHEN '😀' = '\uD83D' + '\uDE00' THEN 1 ELSE 0 END AS r",
+            0,
+        ),
+        // The interpolated literal agrees.
+        (r"RETURN size(s'\uD83D') AS r", 1),
+    ] {
+        let result = row(&mut conn, query);
+        assert_eq!(result[0].as_int(), Some(want), "{query}");
+    }
+    // Malformed windows keep the typed rejection.
+    let err = err_text(conn.query(r"RETURN size('\uD8') AS r"));
+    assert!(err.contains("invalid unicode escape"), "{err}");
+}

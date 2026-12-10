@@ -49,18 +49,32 @@ fn test_interpolation_escapes_match_string_escapes() {
 }
 
 #[test]
-fn test_unicode_escape_invalid_codepoint_is_error() {
-    // Surrogate codepoints are not valid `char`s; they must produce a lex
-    // error rather than being silently dropped from the string.
-    for input in [r"'\uD800'", r"'\uDFFF'"] {
+fn test_lone_surrogate_escape_is_the_replacement_character() {
+    // ADR-0865: a surrogate escape that is not half of an adjacent
+    // high-then-low pair is one U+FFFD, as the reference server reads it
+    // (`size('\uD83D')` is 1), never a lex error and never a silent drop.
+    for (input, want) in [
+        (r"'\uD800'", "\u{FFFD}"),
+        (r"'\uDFFF'", "\u{FFFD}"),
+        (r"'\uD83D'", "\u{FFFD}"),
+        (r"'\uDE00'", "\u{FFFD}"),
+        (r"'a\uD83Db'", "a\u{FFFD}b"),
+        (r"'\uD83Dx'", "\u{FFFD}x"),
+        // Low-then-high, two highs, two lows: each surrogate stands alone.
+        (r"'\uDE00\uD83D'", "\u{FFFD}\u{FFFD}"),
+        (r"'\uD800\uD800'", "\u{FFFD}\u{FFFD}"),
+        (r"'\uDC00\uDC00'", "\u{FFFD}\u{FFFD}"),
+        // A pair after a lone high: the first stands alone, the pair joins.
+        (r"'\uD800\uD83D\uDE00'", "\u{FFFD}\u{1F600}"),
+    ] {
         let tokens = tokenize(input);
-        assert_eq!(tokens[0].ty, TokenType::Error, "{input}");
-        assert!(
-            tokens[0].literal.contains("invalid unicode escape"),
-            "{input}: {}",
-            tokens[0].literal
-        );
+        assert_eq!(tokens.len(), 1, "{input}");
+        assert_eq!(tokens[0].ty, TokenType::String, "{input}");
+        assert_eq!(tokens[0].literal, want, "{input}");
     }
+    // The interpolated literal reads the same escape the same way.
+    let tokens = tokenize(r"s'\uD83D'");
+    assert_eq!(tokens[0].ty, TokenType::InterpString);
 }
 
 #[test]
@@ -91,18 +105,15 @@ fn test_unicode_escape_window_cut_mid_character_is_error() {
 #[test]
 fn test_unicode_escape_surrogate_pair_is_one_codepoint() {
     // A UTF-16 surrogate pair escape names one supplementary code point
-    // (U+10000, the TCK's `'𐀀'`); the lone-surrogate rejection above still
-    // covers a high surrogate with no low pair.
+    // (U+10000, the TCK's `'𐀀'`); a lone surrogate reads as U+FFFD (above).
     let tokens = tokenize("'\\uD800\\uDC00'");
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].ty, TokenType::String);
     assert_eq!(tokens[0].literal, "\u{10000}");
-    // A high surrogate followed by anything but a low surrogate stays an
-    // error (the second escape alone is not a pair).
-    for input in [r"'\uD800\uD800'", r"'\uD800x'", r"'\uDC00\uD800'"] {
-        let tokens = tokenize(input);
-        assert_eq!(tokens[0].ty, TokenType::Error, "{input}");
-    }
+    // Neighbours of a valid pair stay valid: a pair after other text, and
+    // a pair whose low half is followed by more text.
+    let tokens = tokenize("'x\\uD83D\\uDE00y'");
+    assert_eq!(tokens[0].literal, "x\u{1F600}y");
 }
 
 #[test]

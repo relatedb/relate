@@ -604,6 +604,13 @@ null:
 RETURN s'Hello {name}!';          -- with name = 'World': 'Hello World!'
 ```
 
+A `\uXXXX` escape names one UTF-16 code unit. A high surrogate escape
+immediately followed by a low one is the single supplementary code point
+(`'\uD83D\uDE00'` is one character); a surrogate escape with no partner is
+one U+FFFD replacement character, as in Neo4j
+([ADR-0865](../adr/0865-lone-surrogate-escape-in-string-literals.md)), so
+`size('\uD83D')` is `1`.
+
 ### Arithmetic
 
 `+`, `-`, `*`, `/`, `%`
