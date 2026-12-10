@@ -1,0 +1,83 @@
+name: nested-drift-profile
+
+# Sampled root-cause breakdown of the nested-body latency drift (REL8-3023):
+# every ref in .github/ab-nested-refs.txt is built with line-table debuginfo
+# and frame pointers, then profiled on this one machine with callgrind
+# (deterministic instruction counts, per-function), perf stat (IPC, cache and
+# branch misses) and perf record (sampled time), and timed with the A/B
+# driver. Reporting only. Experiment branch: not for merge.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/nested-drift-profile.yml"
+      - ".github/ab-nested-refs.txt"
+      - "scripts/profile-nested.sh"
+      - "scripts/profile-nested.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nested-drift-profile-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  profile:
+    name: Nested-body drift profile
+    runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: ./.github/actions/setup-rust-ci
+
+      - name: Install valgrind and perf (best effort)
+        run: |
+          set +e
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y valgrind && break
+            echo "apt attempt $attempt failed; retrying"; sleep 10
+          done
+          sudo apt-get install -y "linux-tools-$(uname -r)" linux-tools-common linux-tools-generic \
+            || sudo apt-get install -y linux-tools-generic
+          sudo sysctl -w kernel.perf_event_paranoid=-1 || true
+          sudo sysctl -w kernel.kptr_restrict=0 || true
+          which valgrind perf || true
+          perf --version || true
+          for p in /usr/lib/linux-tools/*/perf; do [ -x "$p" ] && sudo ln -sf "$p" /usr/local/bin/perf; done
+          perf --version || true
+          exit 0
+
+      - name: Build every ref, profile, time
+        env:
+          RELATE_TELEMETRY: "off"
+        run: scripts/profile-nested.sh .github/ab-nested-refs.txt target/ndp 9
+
+      - name: Upload the raw profiles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nested-drift-profile
+          path: |
+            target/ndp/REPORT.md
+            target/ndp/report.json
+            target/ndp/order.tsv
+            target/ndp/env.txt
+            target/ndp/build-*.log
+            target/ndp/prof/
+          if-no-files-found: warn
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            [ -f target/ndp/REPORT.md ] && cat target/ndp/REPORT.md || echo "_No REPORT.md._"
+            echo
+            [ -f target/ndp/prof/MISSING.txt ] && { echo '```'; cat target/ndp/prof/MISSING.txt; echo '```'; }
+          } >> "$GITHUB_STEP_SUMMARY"
