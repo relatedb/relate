@@ -217,6 +217,7 @@ mod profile_frontier_metrics;
 mod profile_kernel_rung;
 mod profile_metrics;
 mod profile_warnings;
+mod profile_working_set;
 mod projection_paren_transparency;
 mod property_index_numeric_equivalence;
 mod publish_race;

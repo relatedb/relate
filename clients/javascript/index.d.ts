@@ -118,6 +118,8 @@ export interface PlanActual {
   time_ms: number;
   db_hits: number;
   memory_bytes: number;
+  /** Peak live logical working set retained by this operator (ADR-0871); absent when zero. */
+  peak_working_set_bytes?: number;
   /** Relationship hops taken. */
   hops: number;
   /** Neighbors traversed at the adjacency enumeration. */
@@ -152,6 +154,8 @@ export interface PlanDocument {
   profiled: boolean;
   /** The echoed statement text, or `null` on a hand-built tree. */
   statement: string | null;
+  /** Peak live logical working set across the whole statement (ADR-0871); absent when zero or EXPLAIN. */
+  statement_peak_working_set_bytes?: number;
   root: PlanNode;
 }
 

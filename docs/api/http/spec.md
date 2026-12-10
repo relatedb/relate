@@ -743,7 +743,8 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   (`measured`, `sampled`, `statistic` or `defaulted`: the planner ladder level behind the
   estimate, present exactly when `EstimatedRows` is, ADR-0708), the PROFILE metric
   entries (`Rows`, `TimeNs`, `DbHits`, `MemoryBytes`, `ExpressionBuiltBytes` —
-  Neo4j's own
+  plus `PeakWorkingSetBytes` when nonzero and `StatementPeakWorkingSetBytes` on
+  the root when nonzero, ADR-0871; Neo4j's own
   `arguments` keeps its `Rows`/`DbHits` there too), the expression-memo
   entries when a memo was probed on the operator (ADR-0654, presence-only:
   `MemoProbes`, `MemoHits`, `MemoInserts`, `MemoRefused`, `MemoBytes` — never

@@ -175,6 +175,11 @@ impl PlanNode {
             self.token_estimate
                 .map(|peak| u128::from(peak.peak_logical_bytes)),
         );
+        put_optional_metric(
+            &mut args,
+            plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES,
+            self.statement_peak_working_set_bytes.map(u128::from),
+        );
         // LABS-1117: the store's static pattern-engine rung on a MATCH
         // operator — the one engagement fact EXPLAIN can state.
         if let Some(engine) = self.pattern_engine {

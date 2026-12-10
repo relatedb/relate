@@ -517,6 +517,10 @@ plan.
 - `profiled` — `true` on a `PROFILE` tree (the nodes carry `actual`),
   `false` on `EXPLAIN` (`actual` is `null`).
 - `statement` — the planned statement as echoed, or `null`.
+- `statement_peak_working_set_bytes` — present on a `PROFILE` document when
+  nonzero (ADR-0871): the peak live logical working set (in unrounded bytes)
+  retained across the statement via ADR-0463's `WorkspaceCharge` meter; absent
+  when zero or on `EXPLAIN`.
 - Each node: `operator`, `details`, `identifiers`, `estimated_rows`
   (or `null`), `estimate_provenance` (`measured`, `sampled`, `statistic` or `defaulted`: the planner ladder level behind the estimate; `null` exactly when `estimated_rows` is, ADR-0708), `actual` (or `null`), `children`, and `warnings` — the
   remedy-bearing notifications raised for that operator, matched by
@@ -543,7 +547,10 @@ plan.
   `path-consumer`, `mode`, `carrying-row`, `pinned-binding`,
   `nested-spine`, `all-reduce-group`, `guarded-group`,
   `multiple-patterns`),
-  `db_hits`, `memory_bytes`, `expression_built_bytes`, the read-kind mix (`hops`,
+  `db_hits`, `memory_bytes`, `expression_built_bytes`, `peak_working_set_bytes`
+  (ADR-0871 — present only when nonzero: peak live logical working set retained
+  by the operator above its entry baseline, distinct from `memory_bytes`), the
+  read-kind mix (`hops`,
   `neighbor_walks`, `node_reads`), `batched` (whether the operator ran the
   ADR-0468 batch scan/filter/project chain over `Chunk` — `false` on every
   operator the chain declined), `zone_skips` (that chain's filter's zone

@@ -63,13 +63,10 @@ pub fn plan_document(
     // metrics, which is exactly `profiled` — never a second pass and never
     // a caller-supplied flag that could disagree with the `actual` objects.
     // It also counts the notifications that joined a node.
+    let root_wire = plan_node_wire(tree);
+    let statement_peak_working_set_bytes = root_wire.statement_peak_working_set_bytes;
     let mut joined = 0;
-    let (root, profiled) = node_json(
-        &plan_node_wire(tree),
-        &totals,
-        &warnings_by_operator,
-        &mut joined,
-    );
+    let (root, profiled) = node_json(&root_wire, &totals, &warnings_by_operator, &mut joined);
     // Every operator-scoped notification belongs to a node of the walked
     // tree; a stamp that matches no node (or matches two) is a
     // wire-contract break that fails loudly, never a warning silently
@@ -79,12 +76,15 @@ pub fn plan_document(
         "every operator-scoped notification joins exactly one plan node (ADR-0363, ADR-0381): \
          {operator_scoped} stamped, {joined} joined"
     );
-    json!({
-        "schema": SCHEMA,
-        "profiled": profiled,
-        "statement": statement,
-        "root": root,
-    })
+    let mut doc = serde_json::Map::new();
+    doc.insert("schema".to_string(), json!(SCHEMA));
+    doc.insert("profiled".to_string(), json!(profiled));
+    doc.insert("statement".to_string(), json!(statement));
+    if let Some(peak) = statement_peak_working_set_bytes {
+        doc.insert("statement_peak_working_set_bytes".to_string(), json!(peak));
+    }
+    doc.insert("root".to_string(), root);
+    Value::Object(doc)
 }
 
 /// The flat notification list grouped by the operator id each entry
@@ -264,6 +264,12 @@ fn actual_json(metrics: &PlanMetricsWire, subtree_ns: i64, loops: Option<u64>) -
         "expression_built_bytes".to_string(),
         json!(metrics.expression_built_bytes),
     );
+    if metrics.peak_working_set_bytes > 0 {
+        out.insert(
+            "peak_working_set_bytes".to_string(),
+            json!(metrics.peak_working_set_bytes),
+        );
+    }
     out.insert("hops".to_string(), json!(metrics.reads.hops));
     out.insert(
         "neighbor_walks".to_string(),
@@ -482,6 +488,7 @@ mod tests {
             db_hits: _,
             memory_bytes: _,
             expression_built_bytes: _,
+            peak_working_set_bytes: _,
             reads: _,
             phases: _,
             start: _,

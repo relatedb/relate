@@ -2334,13 +2334,15 @@ Plan:
 +------------------+----+----------------------------------+------+-----------+------------+---------+-------+---------+-----------+----------------+--------------------+
 ```
 
-The `Memo` column appears when the statement used an expression memo; see
-the [executable memo example](examples/profile_memo.md).
+The `Peak Working Set (Bytes)` column appears when any profiled operator
+retained a nonzero working set (ADR-0871). The `Memo` column appears when the
+statement used an expression memo; see the [executable memo example](examples/profile_memo.md).
 
 In the machine modes the structured plan's `args` carry `Rows`, `TimeNs`,
 `DbHits`, `MemoryBytes`, `ExpressionBuiltBytes`, `Hops`, `NeighborWalks`,
 `NodeReads`, `SeekTimeNs` and `WalkTimeNs` together on every profiled
-operator, plus `StartElement`/`StartBackward`/`StartReason` when the
+operator, plus `PeakWorkingSetBytes` when nonzero (and
+`StatementPeakWorkingSetBytes` on the root when nonzero, ADR-0871), plus `StartElement`/`StartBackward`/`StartReason` when the
 operator walked and `Batched` when it ran the ADR-0468 batch
 scan/filter/project chain (LABS-359; the wire `plan`/`profile` value,
 ADR-0345, ADR-0375) — and `ZoneSkips` when that chain's filter

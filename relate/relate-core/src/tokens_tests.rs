@@ -418,3 +418,32 @@ fn scoped_worker_panic_releases_workspace_charge_cleanly() {
     drop(ledger);
     assert_eq!(pool.reserved(), 0);
 }
+
+#[test]
+fn unbounded_ledger_tracks_clause_delta_and_statement_peak() {
+    // Without a ledger installed, scope calls are zero-returning no-ops.
+    enter_working_set_scope();
+    assert_eq!(exit_working_set_scope(), 0);
+    assert_eq!(current_statement_peak_working_set_bytes(), 0);
+
+    let mut ledger = TokenLedger::unbounded();
+    let _guard = LedgerGuard::install(&mut ledger);
+
+    // Upstream breaker holds 1000 bytes before clause 2 starts.
+    let _upstream = WorkspaceCharge::retain(1000).unwrap();
+
+    // Clause 2 allocates 250 bytes transiently, then releases it.
+    enter_working_set_scope();
+    {
+        let _batch = WorkspaceCharge::retain(250).unwrap();
+        // Nested inner scope allocates 100 bytes above 1250 -> delta 100.
+        enter_working_set_scope();
+        let _inner = WorkspaceCharge::retain(100).unwrap();
+        drop(_inner);
+        assert_eq!(exit_working_set_scope(), 100);
+    }
+    // Clause 2 saw a peak delta of 250 + 100 = 350 above its 1000-byte entry baseline.
+    assert_eq!(exit_working_set_scope(), 350);
+    // Statement peak captures the overlapping high-water mark (1000 + 250 + 100).
+    assert_eq!(current_statement_peak_working_set_bytes(), 1350);
+}

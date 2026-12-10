@@ -92,6 +92,27 @@ enum ReaccountFailure {
     CapacityExceeded,
 }
 
+/// Zero-overhead unbounded pool used by [`TokenLedger::unbounded`] when
+/// `PROFILE` tracks working-set peaks without an admission limit (ADR-0871).
+struct UnboundedPool;
+
+impl PeakPool for UnboundedPool {
+    fn try_grow(&self, _extra: u64) -> bool {
+        true
+    }
+
+    fn release(&self, _amount: u64) {}
+}
+
+/// One active clause's working-set peak frame (ADR-0871): tracks the high-water
+/// mark of `current_bytes` above `entry_bytes` while the clause executes, so an
+/// upstream breaker's live output is not attributed to a downstream streamed
+/// operator.
+struct ClausePeakScope {
+    entry_bytes: u64,
+    peak_delta: u64,
+}
+
 /// Mutable accounting state guarded by [`TokenLedger::state`] so scoped
 /// parallel workers can share the coordinator's ledger safely.
 struct LedgerState {
@@ -109,6 +130,8 @@ struct LedgerState {
     /// The processing-memory calibration hook pauses at most once per
     /// statement. It is inert unless RELATE_PEAK_HOLD_MS is set.
     peak_hold_done: bool,
+    /// Active profiled-clause scopes (empty when PROFILE is off).
+    clause_scopes: Vec<ClausePeakScope>,
 }
 
 /// Installed on the query worker for one admitted statement.
@@ -150,8 +173,21 @@ impl TokenLedger {
                 held: reserved,
                 sticky: None,
                 peak_hold_done: false,
+                clause_scopes: Vec::new(),
             }),
         }
+    }
+
+    /// Tracking-only unbounded ledger installed for `PROFILE` statements when
+    /// no admission pool is active (ADR-0871). Never refuses growth.
+    pub fn unbounded() -> Self {
+        Self::new(u64::MAX, 0, Arc::new(UnboundedPool))
+    }
+
+    /// Exact unrounded high-water mark of `current_bytes` across the statement
+    /// (ADR-0871).
+    pub fn peak_working_set_bytes(&self) -> u64 {
+        self.lock_state().peak_bytes
     }
 
     fn lock_state(&self) -> MutexGuard<'_, LedgerState> {
@@ -269,6 +305,12 @@ impl TokenLedger {
         state.peak_bytes = peak;
         state.peak_reserved = state.peak_reserved.max(peak_reserved);
         state.held = needed;
+        for scope in &mut state.clause_scopes {
+            let delta = current.saturating_sub(scope.entry_bytes);
+            if delta > scope.peak_delta {
+                scope.peak_delta = delta;
+            }
+        }
         Ok(())
     }
 
@@ -428,6 +470,39 @@ fn reaccount(from: u64, to: u64) -> Result<()> {
 /// a reservation it will not keep.
 pub fn workspace_accounting() -> bool {
     ACTIVE.with(|slot| !slot.get().is_null())
+}
+
+/// Begin a clause-scoped working-set peak window on the active ledger
+/// (ADR-0871). No-op when no ledger is installed.
+pub fn enter_working_set_scope() {
+    let _ = with_ledger(|ledger| {
+        let mut state = ledger.lock_state();
+        let entry_bytes = state.current_bytes;
+        state.clause_scopes.push(ClausePeakScope {
+            entry_bytes,
+            peak_delta: 0,
+        });
+    });
+}
+
+/// End the most recent clause-scoped working-set peak window on the active
+/// ledger and return its high-water mark above entry baseline in logical bytes
+/// (ADR-0871). Returns `0` when no ledger or scope is active.
+pub fn exit_working_set_scope() -> u64 {
+    with_ledger(|ledger| {
+        let mut state = ledger.lock_state();
+        state
+            .clause_scopes
+            .pop()
+            .map_or(0, |scope| scope.peak_delta)
+    })
+    .unwrap_or(0)
+}
+
+/// Read the active ledger's exact unrounded statement-wide peak working-set
+/// bytes (ADR-0871). Returns `0` when no ledger is installed.
+pub fn current_statement_peak_working_set_bytes() -> u64 {
+    with_ledger(TokenLedger::peak_working_set_bytes).unwrap_or(0)
 }
 
 /// Reservation for one owned workspace structure. Drop releases it.

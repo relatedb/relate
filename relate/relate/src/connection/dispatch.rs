@@ -365,12 +365,20 @@ impl Connection {
             Err(error) => return QueryOutcome::not_admitted(Err(error)),
         };
         // The admission guard: installs the reserved ledger on this thread
-        // for the statement's execution — a local (and the engaged check
-        // below) because its exclusive-borrow lifetime cannot be co-owned
-        // with the ledger it guards.
-        let guard = reservation
-            .as_mut()
-            .map(|reservation| relate_core::tokens::LedgerGuard::install(&mut reservation.ledger));
+        // for the statement's execution. When PROFILE runs without an
+        // admission reservation, install a tracking-only unbounded ledger so
+        // ADR-0463 charges populate per-operator and per-statement peak
+        // working-set bytes (ADR-0871).
+        let admitted_guard_active = reservation.is_some();
+        let mut profile_ledger = (preamble == PreambleMode::Profile && !admitted_guard_active)
+            .then(relate_core::tokens::TokenLedger::unbounded);
+        let guard = match (reservation.as_mut(), profile_ledger.as_mut()) {
+            (Some(reservation), _) => Some(relate_core::tokens::LedgerGuard::install(
+                &mut reservation.ledger,
+            )),
+            (None, Some(ledger)) => Some(relate_core::tokens::LedgerGuard::install(ledger)),
+            (None, None) => None,
+        };
         super::admit_hold();
         let parse_plan_ns = crate::commit_timing::elapsed_nanos(timing_on.then_some(started));
         // PROFILE runs the statement through the normal dispatch, then
@@ -416,7 +424,7 @@ impl Connection {
         // Read and explicit-transaction results are charged here; an
         // auto-commit write charged its result before the WAL boundary in
         // `commit_write` (`retain_result_rows` owns that exemption).
-        if guard.is_some() && !auto_commit_write {
+        if admitted_guard_active && !auto_commit_write {
             if let Err(error) = retain_result_rows(&outcome) {
                 outcome.result = Err(error);
             }
@@ -429,11 +437,20 @@ impl Connection {
         // (REL8-1946; ADR-0504's shared tail).
         let mut outcome = if let Some(metrics) = metrics {
             let facts = RenderFacts::new(logical, admin, &stamp, started, timing, preamble);
-            self.profile_epilogue(outcome, &facts, params, cypher, &metrics)
+            let mut profiled = self.profile_epilogue(outcome, &facts, params, cypher, &metrics);
+            let stmt_peak = relate_core::tokens::current_statement_peak_working_set_bytes();
+            if stmt_peak > 0 {
+                if let Ok(Executed::Rows(result)) = &mut profiled.result {
+                    if let Some(plan) = result.plan.as_mut() {
+                        plan.root.statement_peak_working_set_bytes = Some(stmt_peak);
+                    }
+                }
+            }
+            profiled
         } else {
             outcome
         };
-        if guard.is_some() {
+        if admitted_guard_active {
             attach_receipt(&mut outcome);
         }
         drop(guard);

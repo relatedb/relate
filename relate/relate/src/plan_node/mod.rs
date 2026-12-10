@@ -87,6 +87,11 @@ pub struct PlanNode {
     /// admission is on. `None` when admission is off, including every
     /// hand-built tree.
     pub token_estimate: Option<TokenEstimate>,
+    /// Statement-wide peak working-set logical bytes across all operators
+    /// (ADR-0871), stamped on the root PROFILE node when nonzero. `None` on
+    /// EXPLAIN trees, non-root nodes, and statements that held zero charged
+    /// workspace.
+    pub statement_peak_working_set_bytes: Option<u64>,
     /// The store's active pattern-engine rung (LABS-1117):
     /// `RELATE_PATTERN_ENGINE`'s `auto`/`nfa`/`walk`, stamped on every
     /// `MATCH` operator at tree construction — the one static fact
@@ -258,6 +263,9 @@ pub struct ClauseMetrics {
     /// the ADR-0463 statement budget — the `Expression Built (Bytes)` column,
     /// reported separately from the row-materialization bytes above.
     pub expression_built_bytes: u64,
+    /// Per-operator peak working-set logical bytes charged above clause entry
+    /// baseline while this operator executed (ADR-0871).
+    pub peak_working_set_bytes: u64,
     /// The operator's elapsed time, nanoseconds.
     pub time_ns: u128,
     /// The store-read mix behind [`ClauseMetrics::db_hits`] (LABS-369):
@@ -360,6 +368,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             rows,
             memory_bytes,
             expression_built_bytes,
+            peak_working_set_bytes,
             time_ns,
             reads,
             phases,
@@ -379,6 +388,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             db_hits: reads.total(),
             memory_bytes,
             expression_built_bytes,
+            peak_working_set_bytes,
             time_ns,
             reads,
             start,
@@ -420,6 +430,7 @@ impl PlanNode {
             warnings: Vec::new(),
             statement_echo: String::new(),
             token_estimate: None,
+            statement_peak_working_set_bytes: None,
             pattern_engine: None,
             role: None,
         }

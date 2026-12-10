@@ -133,6 +133,9 @@ pub(crate) enum PlanColumn {
     /// The expression allocation bytes (ADR-0463): the metric group's
     /// closer, reported separately from the row bytes beside it.
     ExpressionBuiltBytes,
+    /// Per-operator peak working-set logical bytes (ADR-0871): renders only
+    /// when at least one operator in the plan held charged workspace.
+    PeakWorkingSetBytes,
     /// The expression-memo `hits/probes` (ADR-0654), `*`-suffixed when any
     /// memo of the operator gave up: renders only when the statement used
     /// a memo (some operator or the root carries the group), empty where
@@ -152,7 +155,7 @@ impl PlanColumn {
     /// (the all-off and widest bundles assert the exact headers), so a
     /// variant added without a render-list entry fails there — not the
     /// compiler.
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Operator,
         Self::Id,
         Self::Details,
@@ -167,6 +170,7 @@ impl PlanColumn {
         Self::Degree,
         Self::MemoryBytes,
         Self::ExpressionBuiltBytes,
+        Self::PeakWorkingSetBytes,
         Self::Memo,
         Self::Ratio,
         Self::Warnings,
@@ -190,6 +194,7 @@ impl PlanColumn {
             Self::Degree => "Degree",
             Self::MemoryBytes => "Memory (Bytes)",
             Self::ExpressionBuiltBytes => "Expression Built (Bytes)",
+            Self::PeakWorkingSetBytes => "Peak Working Set (Bytes)",
             Self::Memo => "Memo",
             Self::Ratio => "Est/Actual",
             Self::Warnings => "Warnings",
@@ -217,6 +222,7 @@ impl PlanColumn {
             Self::Nodes => flags.metrics.is_some_and(|k| k.nodes),
             Self::Rels => flags.metrics.is_some_and(|k| k.rels),
             Self::Degree => flags.metrics.is_some_and(|k| k.degree),
+            Self::PeakWorkingSetBytes => flags.metrics.is_some_and(|k| k.peak_working_set),
             Self::Memo => flags.metrics.is_some_and(|k| k.memo),
             Self::Ratio => flags.metrics.is_some() && flags.estimate,
             Self::Warnings => flags.warnings,
@@ -273,6 +279,9 @@ impl PlanColumn {
             Self::MemoryBytes => metric_cell(row, |f| f.metrics.memory_bytes.to_string()),
             Self::ExpressionBuiltBytes => {
                 metric_cell(row, |f| f.metrics.expression_built_bytes.to_string())
+            }
+            Self::PeakWorkingSetBytes => {
+                metric_cell(row, |f| read_kind_cell(f.metrics.peak_working_set_bytes))
             }
             Self::Memo => metric_cell(row, |f| memo_cell(f.metrics.memo)),
             Self::Ratio => match (metrics.as_ref(), *estimated) {
@@ -636,6 +645,9 @@ pub(crate) struct MetricKinds {
     /// `Memo` — some operator or the root carries the expression-memo
     /// group (ADR-0654), so the column is never an always-empty one.
     pub(crate) memo: bool,
+    /// `Peak Working Set (Bytes)` — some operator reported a nonzero
+    /// working-set peak (ADR-0871).
+    pub(crate) peak_working_set: bool,
 }
 
 impl PlanColumnFlags {
@@ -652,6 +664,7 @@ impl PlanColumnFlags {
                 rels: metrics.metrics.reads.hops > 0,
                 degree: metrics.metrics.reads.neighbor_walks > 0,
                 memo: metrics.metrics.memo.is_some(),
+                peak_working_set: metrics.metrics.peak_working_set_bytes > 0,
             };
             // The kinds fold into the group the first metrics-carrying
             // node opened — a kind cannot exist without the metric set
@@ -663,6 +676,7 @@ impl PlanColumnFlags {
                     rels: k.rels || kinds.rels,
                     degree: k.degree || kinds.degree,
                     memo: k.memo || kinds.memo,
+                    peak_working_set: k.peak_working_set || kinds.peak_working_set,
                 },
             });
             self.executed |= never_executed_metrics(&metrics.metrics, row.input_rows, row.is_root);

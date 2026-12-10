@@ -384,13 +384,17 @@ are stamped at the end of execution):
   `{schema, profiled, statement, root}`: `schema` is the literal
   `"relate.plan/v1"`, `profiled` says whether the tree carries runtime
   metrics, `statement` is the echoed statement text (the `EXPLAIN`/`PROFILE`
-  preamble removed), and `root` is the operator tree — each node
+  preamble removed), `statement_peak_working_set_bytes` (present on `PROFILE`
+  when nonzero, ADR-0871: the peak live logical working set across the
+  statement), and `root` is the operator tree — each node
   `{operator, details, identifiers, estimated_rows, estimate_provenance,
   actual, children, warnings}`. `actual` is `None` on an `EXPLAIN` tree and otherwise
   `{rows, time_ms, total_time_ms, db_hits, memory_bytes, expression_built_bytes,
   hops, neighbor_walks, node_reads, seek_ms, walk_ms, loops, batched,
   zone_skips, start}` — `rows` is `None` when the engine did not count the
-  operator's rows (ADR-0866) and `0` when it counted none — plus `memo` only when a memo was probed on the
+  operator's rows (ADR-0866) and `0` when it counted none — plus
+  `peak_working_set_bytes` when nonzero (ADR-0871: peak live logical working
+  set retained by the operator above its entry baseline), plus `memo` only when a memo was probed on the
   operator (ADR-0654; see below), and `in_tx` only when the operator is a
   `CALL { … } IN TRANSACTIONS` whose arm ran batches (REL8-2047:
   `{batches, committed, rolled_back, peak_input_rows_bytes,

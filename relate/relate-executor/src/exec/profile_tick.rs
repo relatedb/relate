@@ -47,6 +47,9 @@ pub(super) struct ProfileTick<'a> {
     /// arm and restored by the drop — a pre-armed thread (the test
     /// builds' default) is never disarmed by a profiled clause.
     store_profiling_was_armed: bool,
+    /// Whether this tick still owns an open working-set peak scope on the
+    /// active `TokenLedger` (ADR-0871); cleared by `record` or `Drop`.
+    working_set_armed: Cell<bool>,
     /// The view whose expression-built meter the snapshot samples — kept
     /// beside it for `record`'s end-of-arm reading.
     graph: &'a ExecGraph<'a>,
@@ -86,6 +89,9 @@ impl Drop for ProfileTick<'_> {
     /// moves a counter. The restore, never an unconditional disarm: a
     /// pre-armed thread (the test builds' default) keeps its state.
     fn drop(&mut self) {
+        if self.working_set_armed.replace(false) {
+            let _ = relate_core::tokens::exit_working_set_scope();
+        }
         crate::ctx::disarm_phase_profiling();
         super::restore_store_profiling(self.store_profiling_was_armed);
     }
@@ -108,10 +114,12 @@ pub(super) fn profile_tick<'a>(
     // keeping the flag's prior value for the drop's restore.
     crate::ctx::arm_phase_profiling();
     let store_profiling_was_armed = super::arm_store_profiling();
+    relate_core::tokens::enter_working_set_scope();
     ProfileTick {
         site,
         start: DeltaSnapshot::now(graph),
         store_profiling_was_armed,
+        working_set_armed: Cell::new(true),
         graph,
         excluded_ns: 0,
         streamed: None,
@@ -152,12 +160,18 @@ impl ProfileTick<'_> {
             None => (Some(held_rows.len() as u64), rows_logical_bytes(held_rows)),
         };
         own.time_ns = own.time_ns.saturating_sub(self.excluded_ns);
+        let peak_working_set_bytes = if self.working_set_armed.replace(false) {
+            relate_core::tokens::exit_working_set_scope()
+        } else {
+            0
+        };
         self.site.sink.record_clause(clause_record(
             &self.site,
             clause,
             own,
             rows,
             memory_bytes,
+            peak_working_set_bytes,
             super::take_walk_start(),
             ladder,
         ));
@@ -192,6 +206,7 @@ pub(super) fn record_fused_clauses(
             StageDelta::default(),
             rows,
             memory_bytes,
+            0,
             None,
             None,
         ));
@@ -335,6 +350,7 @@ fn record_streamed_clause(record: &ParkedRecord<'_>, stats: &StreamedStats) {
         },
         Some(stats.rows.get()),
         stats.row_bytes.get(),
+        0,
         None,
         None,
     );

@@ -106,10 +106,11 @@ type Result struct {
 // PlanDocument is a statement's structured plan (LABS-418, ADR-0381): the
 // relate.plan/v1 document.
 type PlanDocument struct {
-	Schema    string   `json:"schema"`
-	Profiled  bool     `json:"profiled"`
-	Statement *string  `json:"statement"`
-	Root      PlanNode `json:"root"`
+	Schema                       string   `json:"schema"`
+	Profiled                     bool     `json:"profiled"`
+	Statement                    *string  `json:"statement"`
+	StatementPeakWorkingSetBytes *int64   `json:"statement_peak_working_set_bytes,omitempty"`
+	Root                         PlanNode `json:"root"`
 }
 
 // PlanNode is one operator of a plan document.
@@ -133,7 +134,8 @@ type PlanActual struct {
 	Rows          *int64     `json:"rows"`
 	TimeMs        float64    `json:"time_ms"`
 	DbHits        int64      `json:"db_hits"`
-	MemoryBytes   int64      `json:"memory_bytes"`
+	MemoryBytes        int64      `json:"memory_bytes"`
+	PeakWorkingSetBytes *int64    `json:"peak_working_set_bytes,omitempty"`
 	Hops          int64      `json:"hops"`
 	NeighborWalks int64      `json:"neighbor_walks"`
 	NodeReads     int64      `json:"node_reads"`

@@ -675,6 +675,11 @@ pub struct ClauseMetricsRecord {
     /// [`ClauseMetricsRecord::reads`]. Zero for a clause that builds no
     /// containers or strings.
     pub expression_built_bytes: u64,
+    /// Peak working-set logical bytes charged above clause entry baseline
+    /// while this operator executed (ADR-0871), derived from ADR-0463
+    /// retaining-container charges. Zero when the operator held no charged
+    /// workspace.
+    pub peak_working_set_bytes: u64,
     /// The operator's elapsed time, nanoseconds.
     pub time_ns: u128,
     /// The store-read mix (LABS-369) behind the operator's `Db Hits`

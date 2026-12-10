@@ -5,7 +5,7 @@ claim: 86d06a6f56aa9cd9cd76da0cafe985e13827ecf2
 date: 2026-12-10
 deciders: Relate maintainers
 name: 0871-profile-peak-working-set-per-operator-and-statement
-status: proposed
+status: accepted
 tags:
   - executor
   - memory

@@ -31,6 +31,9 @@ public class PlanActual {
     public long memoryBytes;
     @JsonProperty("expression_built_bytes")
     public long expressionBuiltBytes;
+    /** Per-operator peak working-set logical bytes above clause entry baseline (ADR-0871); null when zero. */
+    @JsonProperty("peak_working_set_bytes")
+    public Long peakWorkingSetBytes;
     public long hops;
     @JsonProperty("neighbor_walks")
     public long neighborWalks;

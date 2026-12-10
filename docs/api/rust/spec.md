@@ -1660,8 +1660,14 @@ The plan representation is the `PlanNode` tree:
   (`EstimateProvenance`: `measured`, `sampled`, `statistic`, `defaulted`) names the
   ladder level, held with the rows as one fact; `metrics`
   (`Option<ClauseMetrics { rows (an `Option<u64>`: `None` when the engine did not count the operator's rows, ADR-0866), db_hits, memory_bytes, expression_built_bytes,
-  time_ns, reads, start, phases, batched, zone_skips, frontier, frontier_decline,
-  memo, memo_kinds, intx }>` — `reads` is the
+  peak_working_set_bytes, time_ns, reads, start, phases, batched, zone_skips, frontier, frontier_decline,
+  memo, memo_kinds, intx }>` — `peak_working_set_bytes` is the peak live logical
+  working set (in unrounded bytes, ADR-0871) retained by the operator above its
+  entry baseline via ADR-0463's `WorkspaceCharge` meter, distinct from
+  `memory_bytes` and `expression_built_bytes`, emitted as `PeakWorkingSetBytes`
+  on the wire only when nonzero; the root `PlanNode` also carries
+  `statement_peak_working_set_bytes: Option<u64>`, emitted as
+  `StatementPeakWorkingSetBytes` when nonzero — `reads` is the
   `StoreReads` kind mix behind `db_hits` (hops / neighbor walks / node
   reads), `start` the `Option<WalkStart>` naming the walk's element,
   direction and reason class, both re-exported by this crate (LABS-369,
@@ -1933,8 +1939,10 @@ The plan representation is the `PlanNode` tree:
   `PlanNode::to_value()` — a `Value::Map` in Neo4j's structured-plan
   field shape (`operatorType`, `args` with `Id`/`Details`/`EstimatedRows`,
   `PeakLogicalBytes` on the root when admission produced a receipt
-  (ADR-0501), and — on profiled nodes — `Rows`/`TimeNs`/`DbHits`/`MemoryBytes`/
-  `ExpressionBuiltBytes` emitted together,
+  (ADR-0501), `StatementPeakWorkingSetBytes` on the root when nonzero
+  (ADR-0871), and — on profiled nodes — `Rows`/`TimeNs`/`DbHits`/`MemoryBytes`/
+  `ExpressionBuiltBytes` emitted together (plus `PeakWorkingSetBytes` when
+  nonzero, ADR-0871),
   `identifiers`, `children`, and — on warned nodes — a `warnings` list
   of the warning names, `EstimationMiss`/`CartesianProduct`/`AllNodesScan`/
   `LabelDisjunctionScan`,

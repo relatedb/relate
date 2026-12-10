@@ -203,6 +203,8 @@ public struct PlanDocument: Sendable, Hashable, Decodable {
     public let schema: String
     public let profiled: Bool
     public let statement: String?
+    /// Peak live logical working set across the whole statement (ADR-0871); `nil` when zero or EXPLAIN.
+    public let statementPeakWorkingSetBytes: Int64?
     public let root: PlanNode
 }
 
@@ -223,6 +225,8 @@ public struct PlanActual: Sendable, Hashable, Decodable {
     public let timeMs: Double
     public let dbHits: Int64
     public let memoryBytes: Int64
+    /// Peak live logical working set retained by this operator (ADR-0871); `nil` when zero.
+    public let peakWorkingSetBytes: Int64?
     public let hops: Int64
     public let neighborWalks: Int64
     public let nodeReads: Int64

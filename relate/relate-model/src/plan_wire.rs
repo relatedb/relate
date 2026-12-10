@@ -87,6 +87,9 @@ pub struct PlanNodeWire<'a> {
     /// the role fact [`Self::input_rows`] and [`Self::executed_children`]
     /// read so a body operator is never taken for the data-flow child.
     pub body_of: Option<i64>,
+    /// Statement-wide peak working-set logical bytes across all operators
+    /// (ADR-0871): present on the root PROFILE node when nonzero.
+    pub statement_peak_working_set_bytes: Option<i64>,
 }
 
 impl PlanNodeWire<'_> {
@@ -390,6 +393,22 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             plan_keys::ZONE_SKIPS
         ),
     };
+    // Per-operator peak working-set bytes (ADR-0871): emitted only when
+    // nonzero, and only on a PROFILE node.
+    let peak_working_set_bytes = match (
+        has_metrics,
+        optional_int(args, plan_keys::PEAK_WORKING_SET_BYTES),
+    ) {
+        (_, None) => 0,
+        (true, Some(bytes)) => bytes,
+        (has_metrics, other) => panic!(
+            "plan wire {} is a non-negative integer, only on a PROFILE \
+             node (ADR-0871), got metrics={has_metrics} value={other:?}",
+            plan_keys::PEAK_WORKING_SET_BYTES
+        ),
+    };
+    let statement_peak_working_set_bytes =
+        optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES);
     let expand_into = decode_metric_group(
         args,
         has_metrics,
@@ -516,6 +535,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
                 db_hits,
                 memory_bytes,
                 expression_built_bytes,
+                peak_working_set_bytes,
                 reads,
                 phases,
                 start,
@@ -619,6 +639,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
         warnings,
         fused,
         body_of,
+        statement_peak_working_set_bytes,
     }
 }
 

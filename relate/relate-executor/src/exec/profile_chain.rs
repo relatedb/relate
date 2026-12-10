@@ -27,12 +27,14 @@ use super::{DeltaSnapshot, StageDelta};
 /// the family delta's own figures, the per-site rows, memory, start and
 /// time, and the ladder's facts projected once, here. The sites differ
 /// only in those.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clause_record(
     site: &PlanMetricsSite<'_>,
     clause: usize,
     own: StageDelta,
     rows: Option<u64>,
     memory_bytes: u64,
+    peak_working_set_bytes: u64,
     start: Option<WalkStart>,
     ladder: Option<LadderFacts>,
 ) -> ClauseMetricsRecord {
@@ -59,6 +61,7 @@ pub(crate) fn clause_record(
         // (the tick's excluded producer time) applied before it arrives.
         time_ns: own.time_ns,
         expression_built_bytes: own.expression_built.get(),
+        peak_working_set_bytes,
         reads: own.reads,
         phases: own.phases,
         start,
@@ -98,6 +101,21 @@ pub(crate) struct StageStats {
     /// The stage's first walk start (LABS-369), captured through the
     /// walk-start swap while the stage's own ladder runs.
     start: OnceCell<WalkStart>,
+    /// High-water working-set delta across this stage's windows (ADR-0871).
+    peak_working_set_bytes: Cell<u64>,
+}
+
+/// Drop guard ensuring every `enter_working_set_scope` in [`StageStats::window`]
+/// pops even on unwind, recording the window's peak into `peak`.
+struct StageWorkingSetGuard<'a>(&'a Cell<u64>);
+
+impl Drop for StageWorkingSetGuard<'_> {
+    fn drop(&mut self) {
+        let delta = relate_core::tokens::exit_working_set_scope();
+        if delta > self.0.get() {
+            self.0.set(delta);
+        }
+    }
 }
 
 impl StageStats {
@@ -107,6 +125,7 @@ impl StageStats {
             totals: Cell::new(StageDelta::default()),
             facts: OnceCell::new(),
             start: OnceCell::new(),
+            peak_working_set_bytes: Cell::new(0),
         }
     }
 
@@ -142,7 +161,10 @@ impl StageStats {
     ) -> Result<T> {
         let _swap = super::WalkStartSwap::take();
         let start = DeltaSnapshot::now(graph);
+        relate_core::tokens::enter_working_set_scope();
+        let _ws = StageWorkingSetGuard(&self.peak_working_set_bytes);
         let out = work();
+        drop(_ws);
         let mut totals = self.totals.get();
         totals.accumulate(DeltaSnapshot::now(graph).since(start));
         self.totals.set(totals);
@@ -171,6 +193,7 @@ impl StageStats {
             own,
             Some(self.rows_out.get()),
             memory_bytes,
+            self.peak_working_set_bytes.get(),
             self.start.get().copied(),
             self.facts.get().copied(),
         ));

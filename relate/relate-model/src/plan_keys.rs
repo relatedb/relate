@@ -27,6 +27,9 @@ pub const FUSED_INTO: &str = "FusedInto";
 /// The plan's peak logical workspace bytes (ADR-0463's receipt): the
 /// root's one admission figure, emitted when admission is on.
 pub const PEAK_LOGICAL_BYTES: &str = "PeakLogicalBytes";
+/// Statement-wide peak working-set logical bytes across all operators
+/// (ADR-0871): emitted on the root PROFILE node when nonzero.
+pub const STATEMENT_PEAK_WORKING_SET_BYTES: &str = "StatementPeakWorkingSetBytes";
 /// The batched `CALL { … } IN TRANSACTIONS` body role marker
 /// (REL8-2047): the `CallSubquery` parent operator's non-negative id on
 /// the root of a body subtree the plan renders as children, so a walk can
@@ -68,6 +71,9 @@ pub const MEMORY_BYTES: &str = "MemoryBytes";
 /// The expression allocation bytes a profiled clause charged against the
 /// ADR-0463 statement budget, emitted with the metric block.
 pub const EXPRESSION_BUILT_BYTES: &str = "ExpressionBuiltBytes";
+/// Per-operator peak working-set logical bytes charged above clause entry
+/// baseline (ADR-0871), emitted on a PROFILE node only when nonzero.
+pub const PEAK_WORKING_SET_BYTES: &str = "PeakWorkingSetBytes";
 /// The store-read mix behind `DbHits` (LABS-369): the kinds the one
 /// total blends — relationship hops, neighbor walks, node-store reads.
 pub const HOPS: &str = "Hops";

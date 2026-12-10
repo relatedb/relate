@@ -176,6 +176,13 @@ fn put_batch_chain(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) 
     if metrics.zone_skips > 0 {
         put_metric(args, plan_keys::ZONE_SKIPS, u128::from(metrics.zone_skips));
     }
+    if metrics.peak_working_set_bytes > 0 {
+        put_metric(
+            args,
+            plan_keys::PEAK_WORKING_SET_BYTES,
+            u128::from(metrics.peak_working_set_bytes),
+        );
+    }
 }
 
 /// ADR-0478: the frontier family's run counters — the operator

@@ -1,5 +1,7 @@
 package ai.relatedb;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 /**
  * A statement's structured plan (LABS-418, ADR-0381): the
  * {@code relate.plan/v1} document — the operator tree with per-node
@@ -18,5 +20,8 @@ public class PlanDocument {
     public String schema;
     public boolean profiled;
     public String statement;
+    /** Peak live logical working set across the whole statement (ADR-0871); null when zero or EXPLAIN. */
+    @JsonProperty("statement_peak_working_set_bytes")
+    public Long statementPeakWorkingSetBytes;
     public PlanNode root;
 }
