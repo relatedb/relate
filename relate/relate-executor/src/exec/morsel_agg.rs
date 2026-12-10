@@ -746,9 +746,9 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         );
     }
 
-    let hop_count = match patterns.len() {
-        1 => patterns[0].rels.len(),
-        2 => 2,
+    let (hop_count, is_comma) = match patterns.len() {
+        1 => (patterns[0].rels.len(), false),
+        2 => (2, true),
         _ => return Ok(None),
     };
 
@@ -832,6 +832,12 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             ranks.push(Rank::Key(key_specs.len()));
             key_specs.push(spec);
         }
+    }
+
+    // Merged comma patterns only take Count aggregates; non-count aggregates
+    // stay on the hub-join / pivot matcher.
+    if is_comma && !agg_specs.iter().all(AggSpec::is_count) {
+        return Ok(None);
     }
 
     // Ungrouped `k >= 3` pure-count chains — and standalone ungrouped 2-hop

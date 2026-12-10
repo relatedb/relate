@@ -158,6 +158,18 @@ impl AggSpec {
         }
     }
 
+    /// Whether this aggregate is any `count(...)` variant (including
+    /// `count(*)`, `count(DISTINCT ...)`, and `count(n.prop)`).
+    pub(super) fn is_count(&self) -> bool {
+        matches!(
+            self,
+            Self::CountStar
+                | Self::CountNode { .. }
+                | Self::CountNodeProp { .. }
+                | Self::CountRel { .. }
+        )
+    }
+
     /// Whether this aggregate only counts matched rows without inspecting
     /// properties or distinct values (so `O(1)` degree counts can feed it
     /// directly, ADR-0739).

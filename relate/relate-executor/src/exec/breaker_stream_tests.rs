@@ -187,12 +187,12 @@ fn the_join_build_side_holds_only_the_rows_it_indexes() {
     // The fold-only projection is what lets the join take the pair (a
     // projecting sink keeps the nested loop), and it folds the joined rows
     // into the aggregation's own state.
-    // `sum(c.id + 0)` stays on match-then-aggregate (`morsel_agg` folds bare
-    // `sum(c.id)` directly on merged comma patterns, whereas an arithmetic
-    // expression inside `sum` declines to the pattern walk the hub join rides).
+    // `sum` stays on match-then-aggregate (the aggregate folds take only
+    // count/distinct shapes), so the pairing reaches the pattern walk the
+    // join rides.
     let cypher = "MATCH (c:Comment)-[:commentHasTag]->(t:Tag), \
                   (c)-[:commentIsLocatedIn]->(l:Place) \
-                  RETURN sum(c.id + 0) AS n";
+                  RETURN sum(c.id) AS n";
     let measure = |fan: usize| {
         let built = hub_pair(fan);
         let _ = take_hub_join_engagements();

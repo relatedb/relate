@@ -42,12 +42,12 @@ fn interest_graph() -> Graph {
     g
 }
 
-/// `sum(p.id + 0)` keeps the pair on the matcher (`morsel_agg` folds bare
-/// `sum(p.id)` directly on merged comma patterns).
+/// `sum` keeps the pair on the matcher (the path fold would take a bare
+/// count).
 fn query(interest_filter: &str) -> String {
     format!(
         "MATCH (p:Per)-[:HAS]->(i:Int {interest_filter}), (p)-[:LIVES]->(c:Cit) \
-         RETURN c.name AS city, sum(p.id + 0) AS total ORDER BY city"
+         RETURN c.name AS city, sum(p.id) AS total ORDER BY city"
     )
 }
 
