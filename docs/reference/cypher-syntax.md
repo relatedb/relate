@@ -252,14 +252,14 @@ constraint the index definition already implies (its own labels or types)
 restricts nothing, so such patterns keep the unrestricted window. Every
 row of a kept entity rides along: the window counts entities, not rows.
 
-#### Hybrid search (COMBINE, not supported)
+#### Hybrid search (COMBINE, preview)
 
 Two or more index searches can be fused into a single ranking with weighted
-reciprocal rank fusion (`COMBINE`). `COMBINE` is not supported in this
-build: a statement whose `SEARCH` clause uses a combined source fails
-closed with a plain not-supported error before anything of it plans —
-the construct is registered but has no opt-in (ADR-0756). The grammar is
-recorded here for the day it returns:
+reciprocal rank fusion (`COMBINE`), behind the `RELATE_PREVIEW=hybrid-search`
+preview gate (`--preview hybrid-search`, `OpenOptions.preview`, or
+`relate.yaml`, ADR-0371 / ADR-0379); without the opt-in, a statement whose
+`SEARCH` clause uses a combined source fails closed with the authored
+preview error before anything of it lowers or plans:
 
 ```cypher
 MATCH (n:Movie)

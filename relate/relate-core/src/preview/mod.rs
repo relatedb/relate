@@ -340,13 +340,10 @@ preview_feature_registry! {
     (
         HybridSearch,
         "Hybrid search `COMBINE`: the SEARCH clause's nestable combined \
-         source specification with weighted reciprocal rank fusion. \
-         Hidden (ADR-0756): the scope name resolves through no preview \
-         source, and a `COMBINE` statement fails closed with the row's \
-         own sentence.",
+         source specification with weighted reciprocal rank fusion \
+         (ADR-0379).",
         "hybrid-search",
-        [GateSite::AstDetector(DetectorKind::HybridSearch)],
-        hidden("the `COMBINE` search source is not supported"),
+        [GateSite::AstDetector(DetectorKind::HybridSearch)]
     ),
     (LocalCallables, "CIP-231 local callables: DEFINE PROCEDURE/FUNCTION, ADR-0382.", "local-callables", [GateSite::AstDetector(DetectorKind::LocalCallables)]),
     (

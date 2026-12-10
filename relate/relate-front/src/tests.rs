@@ -128,7 +128,7 @@ fn oversized_query_is_rejected() {
     );
 }
 
-/// The CIP-278 showcase query, shared by the two preview-gate tests.
+/// The hybrid-search showcase query, shared by the two preview-gate tests.
 const COMBINE_QUERY: &str = "MATCH (node) \
     SEARCH node IN ( \
       COMBINE ( \
@@ -140,19 +140,16 @@ const COMBINE_QUERY: &str = "MATCH (node) \
 
 #[test]
 fn hybrid_search_gate_fails_closed_without_the_opt_in() {
-    // ADR-0756: the closed form is the row's own authored sentence —
-    // never the opt-in error, which would teach a scope no source can
-    // name — before anything of it lowers.
+    // ADR-0371: a COMBINE query behind a preview set that does not
+    // include `hybrid-search` fails with the authored opt-in error —
+    // a listed row's closed form teaches the opt-in by design — before
+    // anything of it lowers.
     assert_preview_gate_closed(COMBINE_QUERY, relate_core::PreviewFeature::HybridSearch);
 }
 
 #[test]
 fn hybrid_search_gate_admits_the_opt_in() {
-    // ADR-0756: the scope name resolves through no source, so the
-    // enabled set is the registry's own fixture constructor — the
-    // enabled path stays tested for the reopening.
-    let enabled = relate_core::PreviewFeatures::none()
-        .with_feature(relate_core::PreviewFeature::HybridSearch);
+    let enabled = relate_core::PreviewFeatures::parse("hybrid-search").unwrap();
     let lowered = parse_and_lower_statement_with_preview(COMBINE_QUERY, enabled)
         .expect("the gated entry lowers a COMBINE under the opt-in");
     assert_eq!(lowered.preamble, relate_parser::PreambleMode::Execute);

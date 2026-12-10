@@ -42,6 +42,8 @@ transaction. `--read-only` is the fence for that.
   source names it; `SHOW SETTINGS` reports the resolved rows
   (`relate.preview.<name>`, enabled features only, each row's
   description naming the sources that enabled it). Live gates:
+  `hybrid-search` (`COMBINE (...) USING WRRF` hybrid search in `SEARCH`,
+  ADR-0379),
   `local-callables` (`DEFINE PROCEDURE`/`DEFINE FUNCTION`),
   `mixed-label-syntax` (colon-conjunction, GQL label symbols and
   `IS` may mix within a clause's label expressions — ADR-0456),

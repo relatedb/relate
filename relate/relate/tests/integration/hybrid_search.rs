@@ -1,8 +1,10 @@
 //! Hybrid search: the `COMBINE` source specification behind the
-//! ADR-0371 `hybrid-search` preview gate (hidden, ADR-0756: the scope
-//! name resolves through no preview source, so the suite opts in
-//! through the typed open option, once per connection — safe to share
-//! this binary's process). The film corpus (synopses,
+//! ADR-0371 `hybrid-search` preview gate (reopened per ADR-0756: the
+//! opt-in name resolves through every preview carrier — typed open
+//! option, preview env var, `--preview`, `relate.yaml`). Fixtures opt
+//! in per connection through the typed open option so this suite shares
+//! the merged binary safely; the name-resolved opt-in and closed-gate
+//! contracts are pinned below. The film corpus (synopses,
 //! embeddings, motif embeddings) and every query below are authored
 //! locally for this suite; the WRRF-fused expectations were recomputed
 //! by running these fixtures through this engine and are pinned to its
@@ -10,8 +12,23 @@
 
 use crate::common;
 
-use common::rows::first_column_strings as titles;
-use relate::Value;
+use common::fixtures::connection;
+use common::rows::{assert_preview_closed_on, column_strings, first_column_strings as titles};
+use common::store::preview_rows;
+use relate::{OpenOptions, PreviewFeature, PreviewFeatures, Value};
+
+/// Canonical weighted vector + fulltext `COMBINE` statement shared by the
+/// WRRF fusion test and the closed/open preview-gate checks.
+const WEIGHTED_COMBINE_QUERY: &str = "MATCH (node) \
+     SEARCH node IN ( \
+       COMBINE ( \
+         VECTOR INDEX filmSynopsisEmbeddings \
+           FOR [0.85, 0.50, 0.15] LIMIT 10 WEIGHT 0.7, \
+         FULLTEXT INDEX filmSynopsisFulltext \
+           FOR 'lunar freighter relay beacon' LIMIT 10 WEIGHT 0.3 \
+       ) USING WRRF WITH CONSTANT 60 LIMIT 5 \
+     ) SCORE AS score \
+     RETURN node.title AS title ORDER BY score DESC";
 
 /// Extracts a FLOAT cell from a result row.
 fn float(value: &Value) -> f64 {
@@ -21,13 +38,9 @@ fn float(value: &Value) -> f64 {
     *score
 }
 
-/// The corpus: eight films with a synopsis and a 3-dimensional stand-in
-/// embedding, plus the vector and fulltext indexes over them. The
-/// hybrid-search scope is hidden (ADR-0756): no preview source can name
-/// it, so the fixture opts in through the shared typed constructor,
-/// keeping the enabled path tested for the reopening.
-fn film_store() -> relate::Connection {
-    let mut c = common::fixtures::gated_connection(&[relate::PreviewFeature::HybridSearch]);
+/// Seeds the film corpus (eight films + fulltext and vector indexes) onto
+/// an already-opened connection.
+fn seed_films(c: &mut relate::Connection) {
     c.query(
         "CREATE FULLTEXT INDEX filmSynopsisFulltext IF NOT EXISTS \
          FOR (film:Film) ON EACH [film.synopsis]",
@@ -82,6 +95,14 @@ fn film_store() -> relate::Connection {
            embedding: [0.20, 0.80, 0.55]})",
     )
     .unwrap();
+}
+
+/// The corpus: eight films with a synopsis and a 3-dimensional stand-in
+/// embedding, plus the vector and fulltext indexes over them, opened with
+/// the `hybrid-search` preview enabled.
+fn film_store() -> relate::Connection {
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::HybridSearch]);
+    seed_films(&mut c);
     c
 }
 
@@ -91,20 +112,7 @@ fn film_store() -> relate::Connection {
 #[test]
 fn combine_fuses_vector_and_fulltext_with_wrrf() {
     let mut c = film_store();
-    let result = c
-        .query(
-            "MATCH (node) \
-             SEARCH node IN ( \
-               COMBINE ( \
-                 VECTOR INDEX filmSynopsisEmbeddings \
-                   FOR [0.85, 0.50, 0.15] LIMIT 10 WEIGHT 0.7, \
-                 FULLTEXT INDEX filmSynopsisFulltext \
-                   FOR 'lunar freighter relay beacon' LIMIT 10 WEIGHT 0.3 \
-               ) USING WRRF WITH CONSTANT 60 LIMIT 5 \
-             ) SCORE AS score \
-             RETURN node.title AS title ORDER BY score DESC",
-        )
-        .unwrap();
+    let result = c.query(WEIGHTED_COMBINE_QUERY).unwrap();
     assert_eq!(
         titles(&result),
         vec![
@@ -376,4 +384,53 @@ fn combine_validates_vector_dimensions_on_empty_input() {
         .query(&query("WITH 1 AS x WHERE false ", "[0.85, 0.50, 0.15]"))
         .unwrap();
     assert_eq!(ok.rows, vec![vec![Value::Int(0)]]);
+}
+
+/// Without the `hybrid-search` opt-in, a `COMBINE` statement fails closed
+/// with the authored preview error (ADR-0371, ADR-0379), while single-source
+/// `SEARCH` stays ungated on the same store.
+#[test]
+fn combine_fails_closed_without_the_opt_in() {
+    let mut c = connection();
+    seed_films(&mut c);
+    assert_preview_closed_on(&mut c, PreviewFeature::HybridSearch, WEIGHTED_COMBINE_QUERY);
+    let plain = column_strings(
+        &mut c,
+        "MATCH (node) \
+         SEARCH node IN ( \
+           FULLTEXT INDEX filmSynopsisFulltext \
+             FOR 'lunar freighter relay beacon' LIMIT 5 \
+         ) SCORE AS score \
+         RETURN node.title AS title ORDER BY score DESC",
+    );
+    assert_eq!(
+        plain,
+        vec![
+            "Signal to Titan",
+            "The Long Dark of Europa",
+            "Freighter of the Quiet Sea",
+            "Nine Docks of Mars",
+        ]
+    );
+}
+
+/// The reopening's name-resolved half (ADR-0756): `hybrid-search` resolves
+/// through the one `PreviewFeatures::parse` grammar every preview carrier
+/// shares (ADR-0719), enabling `COMBINE` and surfacing
+/// `relate.preview.hybrid-search` in `SHOW SETTINGS`.
+#[test]
+fn the_hybrid_search_opt_in_name_enables_combine() {
+    let db = common::env_seam::open(
+        ":memory:",
+        OpenOptions {
+            preview: PreviewFeatures::parse("hybrid-search").unwrap(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(preview_rows(&db), ["relate.preview.hybrid-search"]);
+
+    let mut c = db.connect().unwrap();
+    seed_films(&mut c);
+    let result = c.query(WEIGHTED_COMBINE_QUERY).unwrap();
+    assert_eq!(result.rows.len(), 5);
 }
