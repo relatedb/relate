@@ -189,7 +189,10 @@ sha2 = "0.11"
 ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ed25519"] }
 
 # Relate storage / Bolt / CLI
-parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
+# The codecs `relate import` reads from the Parquet files people have: snappy
+# (pyarrow, DuckDB, pandas), zstd (polars), gzip and lz4 (ADR-0868). gzip and lz4
+# are pure Rust (miniz_oxide, lz4_flex); zstd builds one C library.
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backend"] }
 clap = { version = "4", features = ["derive", "env"] }
 # Bolt TLS (ADR-0109/ADR-0226): sync rustls over the peeked TcpStream. Keep
 # rustls on the pure-Rust `ring` provider: the tree already resolves

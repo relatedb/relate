@@ -1480,6 +1480,11 @@ relate import -d ./g \
 
 ### Parquet column mapping
 
+The import reads Parquet files compressed with any of: uncompressed, snappy
+(pyarrow, DuckDB, pandas), zstd (polars), gzip and lz4 (ADR-0868). Brotli and
+LZO files are refused at the first read. The codec does not affect the
+imported store.
+
 A Parquet file carries its own column types, which the import uses as they are
 (`int`, `float`, `boolean`, `string`; a Parquet date is a `date`, a timestamp with a
 time zone is a `datetime` (the UTC instant), one without is a `localdatetime`; a

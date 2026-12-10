@@ -46,18 +46,37 @@ pub fn text(db: &Database, q: &str) -> String {
 }
 
 pub fn write_parquet(path: &Path, columns: Vec<(&str, arrow_array::ArrayRef)>) {
+    write_parquet_with(path, columns, parquet::basic::Compression::UNCOMPRESSED);
+}
+
+pub fn write_parquet_with(
+    path: &Path,
+    columns: Vec<(&str, arrow_array::ArrayRef)>,
+    compression: parquet::basic::Compression,
+) {
     let batch = arrow_array::RecordBatch::try_from_iter(columns).unwrap();
     let file = fs::File::create(path).unwrap();
-    let mut w = parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_compression(compression)
+        .build();
+    let mut w = parquet::arrow::ArrowWriter::try_new(file, batch.schema(), Some(props)).unwrap();
     w.write(&batch).unwrap();
     w.close().unwrap();
 }
 
 pub fn parquet_fixture(dir: &Path) -> (String, String) {
+    parquet_fixture_with(dir, parquet::basic::Compression::UNCOMPRESSED)
+}
+
+/// The same fixture, its two files compressed with `compression`.
+pub fn parquet_fixture_with(
+    dir: &Path,
+    compression: parquet::basic::Compression,
+) -> (String, String) {
     use arrow_array::{ArrayRef, Int64Array, StringArray};
     use std::sync::Arc;
     let people = dir.join("people.parquet");
-    write_parquet(
+    write_parquet_with(
         &people,
         vec![
             (
@@ -73,9 +92,10 @@ pub fn parquet_fixture(dir: &Path) -> (String, String) {
                 Arc::new(Int64Array::from(vec![36, 41, 29])) as ArrayRef,
             ),
         ],
+        compression,
     );
     let knows = dir.join("knows.parquet");
-    write_parquet(
+    write_parquet_with(
         &knows,
         vec![
             (
@@ -87,6 +107,7 @@ pub fn parquet_fixture(dir: &Path) -> (String, String) {
                 Arc::new(Int64Array::from(vec![2, 3])) as ArrayRef,
             ),
         ],
+        compression,
     );
     (
         people.to_string_lossy().into_owned(),
