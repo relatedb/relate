@@ -44,10 +44,69 @@ struct TokenState {
     polled_at_nanos: AtomicU64,
     /// Poll counter that strides the clock read.
     polls: AtomicU32,
+    /// The host's cancel flag (ADR-0870), installed once per statement.
+    #[cfg(any(target_arch = "wasm32", test))]
+    signal: OnceLock<CancelSignal>,
+    /// Poll counter that strides the flag read. Its own counter, because the
+    /// clock stride only runs while a deadline is set.
+    #[cfg(any(target_arch = "wasm32", test))]
+    signal_polls: AtomicU32,
+}
+
+/// The host's cancel flag for a running statement (ADR-0870): element `0`
+/// of an `Int32Array` over a `SharedArrayBuffer` that another thread of the
+/// host sets. Level-triggered: any non-zero value cancels, the engine only
+/// reads it, and the host clears it once the statement has settled.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone)]
+pub struct CancelSignal(js_sys::Int32Array);
+
+#[cfg(target_arch = "wasm32")]
+impl CancelSignal {
+    /// The flag over `view`, element `0`. `None` when `view` is not an
+    /// `Int32Array` over a `SharedArrayBuffer` of at least one element:
+    /// a non-shared buffer is never written while the statement runs.
+    pub fn new(view: js_sys::Int32Array) -> Option<Self> {
+        use wasm_bindgen::JsCast;
+        let shared = view.buffer().is_instance_of::<js_sys::SharedArrayBuffer>();
+        (shared && view.length() >= 1).then_some(Self(view))
+    }
+
+    /// Whether the host has raised the flag. A read the engine cannot make
+    /// fails closed as a cancellation, never as "not raised".
+    fn raised(&self) -> bool {
+        js_sys::Atomics::load(&self.0, 0) != Ok(0)
+    }
+}
+
+/// A test stand-in for the host's flag: an atomic the test raises.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[derive(Debug, Clone)]
+pub struct CancelSignal(pub Arc<std::sync::atomic::AtomicI32>);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl CancelSignal {
+    fn raised(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
 }
 
 /// Clock reads happen once per this many polls of a bounded statement.
 const CLOCK_STRIDE: u32 = 256;
+
+/// The host's cancel flag is read once per this many polls (ADR-0870): the
+/// clock's cadence, so one stride policy serves both polled sources.
+#[cfg(any(target_arch = "wasm32", test))]
+const SIGNAL_STRIDE: u32 = CLOCK_STRIDE;
+
+/// Whether this is a poll that reads a source: one in every `stride` on
+/// `counter`. The one home of the strided-poll policy for the clock and the
+/// host flag.
+fn stride_due(counter: &AtomicU32, stride: u32) -> bool {
+    counter
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(stride)
+}
 
 /// Nanoseconds since the process epoch, `+1` so a reading is never the
 /// `0` that means "no deadline".
@@ -98,20 +157,45 @@ impl CancelToken {
         self.state.polled_at_nanos.store(0, Ordering::Release);
     }
 
-    /// Read the clock on every [`CLOCK_STRIDE`]th poll of a bounded
-    /// statement; one relaxed load for an unbounded one.
-    fn poll_deadline(&self) {
-        let at = self.state.polled_at_nanos.load(Ordering::Acquire);
-        if at == 0 {
+    /// Install the host's cancel flag on this token (ADR-0870); `false`
+    /// when the token already carries one, which stays. A token carries one
+    /// flag for its life: a connection hands its own flag to every
+    /// statement's token, so a reused token already holds the same flag.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn install_signal(&self, signal: CancelSignal) -> bool {
+        self.state.signal.set(signal).is_ok()
+    }
+
+    /// Read the host's flag on every [`SIGNAL_STRIDE`]th poll; a non-zero
+    /// value cancels. Nothing is read once the token is cancelled, so the
+    /// first cause stands.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn poll_signal(&self) {
+        let Some(signal) = self.state.signal.get() else {
+            return;
+        };
+        if self.is_cancelled() {
             return;
         }
-        if self
-            .state
-            .polls
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(CLOCK_STRIDE)
-            && clock_nanos() >= at
-        {
+        if stride_due(&self.state.signal_polls, SIGNAL_STRIDE) && signal.raised() {
+            self.cancel();
+        }
+    }
+
+    /// No host flag on a native build.
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    fn poll_signal(&self) {}
+
+    /// Read the clock on every [`CLOCK_STRIDE`]th poll of a bounded
+    /// statement; one relaxed load for an unbounded one. A token already
+    /// cancelled keeps its cause: a deadline passing during the unwind of an
+    /// external cancel does not turn it into a timeout.
+    fn poll_deadline(&self) {
+        let at = self.state.polled_at_nanos.load(Ordering::Acquire);
+        if at == 0 || self.is_cancelled() {
+            return;
+        }
+        if stride_due(&self.state.polls, CLOCK_STRIDE) && clock_nanos() >= at {
             self.cancel_timed_out();
         }
     }
@@ -128,6 +212,7 @@ impl CancelToken {
     /// comparison-only regex entries that hold no view but carry the
     /// bare handle — so the read has one spelling and one home.
     pub fn check(&self) -> crate::Result<()> {
+        self.poll_signal();
         self.poll_deadline();
         if self.is_cancelled() {
             Err(crate::Error::cancelled())
@@ -192,6 +277,61 @@ mod tests {
             assert!(cleared.check().is_ok());
         }
         assert!(!cleared.timed_out());
+    }
+
+    fn signalled() -> (CancelToken, Arc<std::sync::atomic::AtomicI32>) {
+        let flag = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let token = CancelToken::new();
+        assert!(token.install_signal(CancelSignal(Arc::clone(&flag))));
+        (token, flag)
+    }
+
+    /// A raised host flag cancels at the next strided read with no timeout
+    /// set (the clock stride never runs then), and an unraised one never does.
+    #[test]
+    fn a_raised_signal_cancels_without_any_deadline() {
+        let (quiet, _flag) = signalled();
+        for _ in 0..4 * SIGNAL_STRIDE {
+            assert!(quiet.check().is_ok());
+        }
+        assert!(!quiet.is_cancelled());
+
+        let (token, flag) = signalled();
+        assert!(token.check().is_ok());
+        flag.store(1, Ordering::Release);
+        let mut polls = 0;
+        while token.check().is_ok() {
+            polls += 1;
+            assert!(polls <= 2 * SIGNAL_STRIDE, "flag never observed");
+        }
+        assert!(token.is_cancelled());
+        assert!(!token.timed_out());
+    }
+
+    /// Level-triggered: any non-zero value cancels, a flag raised before
+    /// the statement starts ends it at its first poll, and the engine never
+    /// writes the flag.
+    #[test]
+    fn the_signal_is_level_triggered_and_read_only() {
+        let (token, flag) = signalled();
+        flag.store(7, Ordering::Release);
+        assert!(token.check().is_err());
+        assert_eq!(flag.load(Ordering::Acquire), 7);
+    }
+
+    /// The first cause stands: an external cancel with a deadline armed
+    /// stays a plain cancellation when the deadline passes afterwards.
+    #[test]
+    fn an_external_cancel_keeps_its_cause_when_a_deadline_follows() {
+        let (token, flag) = signalled();
+        token.set_polled_deadline(20_000_000);
+        flag.store(1, Ordering::Release);
+        assert!(token.check().is_err());
+        std::thread::sleep(Duration::from_millis(40));
+        for _ in 0..2 * CLOCK_STRIDE {
+            assert!(token.check().is_err());
+        }
+        assert!(!token.timed_out());
     }
 
     /// The optional-handle poll: no token never cancels, and a cancelled

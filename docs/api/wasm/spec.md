@@ -72,8 +72,44 @@ bounds each following statement, and the executor checks the deadline as
 it works. A statement past its budget ends with the `TimedOut` error and
 the database stays usable, so a console's Stop control does not have to
 terminate the worker. The check is cooperative: a statement ends at its
-next poll, not mid-instruction. Cancellation from outside the thread (a
-shared-memory flag) is not part of this surface yet.
+next poll, not mid-instruction.
+
+### Cancel from outside the thread (ADR-0870)
+
+A statement runs synchronously inside the worker, so a `postMessage` to
+that worker is not delivered until the statement returns. The package takes
+a host flag in shared memory instead:
+
+```js
+const flag = new Int32Array(new SharedArrayBuffer(4)); // post it to the worker
+db.setCancelSignal(flag);                              // in the worker
+// ...from any other thread, while a statement runs:
+Atomics.store(flag, 0, 1);
+// ...once execute has settled, in the worker:
+Atomics.store(flag, 0, 0);
+```
+
+- `setCancelSignal(signal)` takes an `Int32Array` over a
+  `SharedArrayBuffer` of at least one element; element `0` is the flag.
+  `null` or `undefined` clears it. Any other value is refused with an error
+  naming `SharedArrayBuffer`. The signal belongs to the handle and survives
+  `reset`.
+- Any non-zero value in the flag ends the running statement with the
+  `query cancelled` error (distinct from `query timed out`); the database
+  stays usable and an open explicit transaction fails as after any
+  cancellation. With a statement timeout also armed, an external cancel
+  keeps its own error.
+- The flag is level-triggered and the engine only reads it, once every 256
+  checks. The host clears it after `execute` has settled; a flag raised
+  while no statement runs ends the next statement at its first check, and a
+  flag raised after a statement's last check is not honored.
+- A browser page can construct a `SharedArrayBuffer` only when it is
+  cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`); Node, Deno and Bun need no
+  headers. Without one, `setStatementTimeout` is the stop that needs no
+  isolation. The `RelateDb` must live in a worker for a page to cancel it:
+  a handle on the page thread blocks the page's own event loop while it
+  executes.
 
 ## Build
 

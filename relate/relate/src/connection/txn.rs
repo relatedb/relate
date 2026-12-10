@@ -640,7 +640,7 @@ impl Connection {
         if !relate_executor::deferred_existence_owed(&graph) {
             return Recheck::Ran(Ok(()));
         }
-        let _deadline = relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget));
+        let _armed = self.arm_polled_sources(token);
         let mut ledger = match self.inner.resolved.budget.reserve_floor().transpose() {
             Ok(ledger) => ledger,
             Err(error) => return Recheck::failed(error),

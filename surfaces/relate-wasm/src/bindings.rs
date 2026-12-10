@@ -197,6 +197,23 @@ impl RelateDb {
         Ok(())
     }
 
+    /// Register the host's cancel flag (ADR-0870): `signal` is an
+    /// `Int32Array` over a `SharedArrayBuffer` whose element `0` the page
+    /// sets (`Atomics.store(signal, 0, 1)`) to end the running statement
+    /// with the `query cancelled` error; the database stays usable. The
+    /// engine only reads the flag, so the host clears it
+    /// (`Atomics.store(signal, 0, 0)`) once `execute` has settled. `null`
+    /// or `undefined` clears the registration. A value that is not an
+    /// `Int32Array` over a `SharedArrayBuffer` is refused. The flag is
+    /// checked as the executor works, so a statement ends at its next
+    /// poll, not mid-instruction.
+    #[wasm_bindgen(js_name = setCancelSignal)]
+    pub fn set_cancel_signal(&mut self, signal: Option<js_sys::Int32Array>) -> Result<(), JsError> {
+        let signal = signal.map(cancel_signal).transpose()?;
+        self.conn.set_cancel_signal(signal);
+        Ok(())
+    }
+
     /// Classify one statement without executing it (`relate::classify_wire`,
     /// ADR-0773): the wire envelope of the statement **as sent** — no
     /// columns or rows, the structured plan and the plan-time
@@ -328,9 +345,12 @@ impl RelateDb {
     /// Swap fresh handles in, dropping the old connection before the old
     /// database — the struct's drop order, stated once for every swap.
     fn install_handles(&mut self, mut conn: Connection, db: Database) {
-        // The page's statement budget (ADR-0815) rides the swap: the fresh
-        // connection takes it from the one it replaces.
+        // The per-connection statement policy rides the swap: the fresh
+        // connection takes the statement budget (ADR-0815) and the host's
+        // cancel flag (ADR-0870) from the one it replaces. A new per-
+        // connection knob is carried here too.
         conn.set_statement_timeout(self.conn.statement_timeout());
+        conn.set_cancel_signal(self.conn.cancel_signal().cloned());
         let old_conn = std::mem::replace(&mut self.conn, conn);
         let old_db = std::mem::replace(&mut self.db, db);
         drop(old_conn);
@@ -401,6 +421,18 @@ impl RelateDb {
 /// or parked by a failed reset.
 fn read_only_refusal() -> JsError {
     JsError::new("database is read-only")
+}
+
+/// The `setCancelSignal` argument as the engine's flag (ADR-0870): refused
+/// unless it is an `Int32Array` over a `SharedArrayBuffer`, which a page
+/// that is not cross-origin isolated cannot construct.
+fn cancel_signal(view: js_sys::Int32Array) -> Result<relate::CancelSignal, JsError> {
+    relate::CancelSignal::new(view).ok_or_else(|| {
+        JsError::new(
+            "setCancelSignal: expected a non-empty Int32Array over a SharedArrayBuffer \
+             (a cross-origin-isolated page, or Node, Deno or Bun, can construct one)",
+        )
+    })
 }
 
 /// The `setStatementTimeout` argument as a budget (ADR-0815): `None` clears

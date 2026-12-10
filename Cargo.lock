@@ -3416,6 +3416,7 @@ version = "1.6.1"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "js-sys",
  "libc",
  "relate-model",
  "relate-test-support",
@@ -3423,6 +3424,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "wasm-bindgen",
  "web-time",
  "windows-sys 0.61.2",
 ]

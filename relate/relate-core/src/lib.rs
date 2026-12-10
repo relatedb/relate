@@ -54,6 +54,8 @@ pub use arity::{
 };
 pub use auto_literal::{auto_literal, AutoLiteralGuard};
 pub use byte_order_mark::{strip_leading_bom, UTF8_BOM};
+#[cfg(target_arch = "wasm32")]
+pub use cancel::CancelSignal;
 pub use cancel::{check_cancelled, CancelToken};
 pub use convert::{
     column_type_name, cypher_to_value, plan_value_to_cypher, value_to_cypher, MAX_PLAN_WIRE_DEPTH,

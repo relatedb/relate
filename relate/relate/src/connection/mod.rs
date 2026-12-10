@@ -122,6 +122,11 @@ pub struct Connection {
     /// (ADR-0692); `None` (the default) is no bound. The surfaces set it
     /// per statement from their policy and the request.
     statement_timeout: Option<relate_core::deadline::Limit>,
+    /// The host's cancel flag, handed to every statement's token
+    /// (ADR-0870). wasm32 only: a native caller holds the statement's
+    /// `CancelToken` itself.
+    #[cfg(target_arch = "wasm32")]
+    cancel_signal: Option<relate_core::CancelSignal>,
     /// The connection's access mode (ADR-0742): while it is `Read`, the
     /// plan gate refuses every statement that would change the graph or
     /// the catalog — the write-attempt key, stated once in
@@ -158,6 +163,8 @@ pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connectio
         #[cfg(not(target_arch = "wasm32"))]
         caller_stack_asserted: false,
         statement_timeout: None,
+        #[cfg(target_arch = "wasm32")]
+        cancel_signal: None,
         access_mode: AccessMode::Write,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         worker_spawns: 0,
@@ -321,6 +328,48 @@ impl Connection {
                     budget,
                     requested: true,
                 });
+    }
+
+    /// Register (or, with `None`, clear) the host's cancel flag for every
+    /// following statement on this connection (ADR-0870): a non-zero value
+    /// in the shared flag ends the running statement with the ordinary
+    /// cancellation error at its next poll. wasm32 only.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_cancel_signal(&mut self, signal: Option<relate_core::CancelSignal>) {
+        self.cancel_signal = signal;
+    }
+
+    /// Hand the connection's host flag (ADR-0870) to a statement's token:
+    /// the sibling of the statement deadline's arming, one unconditional
+    /// call per statement. A token that already carries a flag keeps it.
+    #[cfg(target_arch = "wasm32")]
+    fn arm_cancel_signal(&self, token: &CancelToken) {
+        if let Some(signal) = &self.cancel_signal {
+            // A token already carrying a flag keeps it (the same flag: the
+            // wasm bindings build a fresh token per statement), so the
+            // outcome needs no handling here.
+            token.install_signal(signal.clone());
+        }
+    }
+
+    /// Arm everything that can end a statement from outside its poll: the
+    /// host's cancel flag (ADR-0870) and the statement deadline (ADR-0692).
+    /// The one spelling every statement path calls — a query and a
+    /// commit's deferred re-check alike — so a new source lands in one place.
+    /// Hold the guard for the statement.
+    pub(super) fn arm_polled_sources(&self, token: &CancelToken) -> relate_core::deadline::Armed {
+        self.arm_cancel_signal(token);
+        relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget))
+    }
+
+    /// No host flag on a native build.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn arm_cancel_signal(&self, _token: &CancelToken) {}
+
+    /// The flag set by [`Self::set_cancel_signal`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn cancel_signal(&self) -> Option<&relate_core::CancelSignal> {
+        self.cancel_signal.as_ref()
     }
 
     /// The statement-timeout error when `token`'s cancellation came from
@@ -592,7 +641,7 @@ impl Connection {
         // the fast path for a connection whose caller asserted the
         // worker's own stack budget, the worker body for every other — so
         // this shared epilogue stays mode-free.
-        let _deadline = relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget));
+        let _armed = self.arm_polled_sources(token);
         let mut outcome = self.dispatch_query(cypher, params, token, heartbeat, stream);
         if let Some(cause) = self.deadline_cause(token) {
             // The deadline's cause rewrites the cancellation, whether the

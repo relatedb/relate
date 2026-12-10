@@ -70,6 +70,10 @@ pub use execute_options::execute_wire_with_options;
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,
 };
+/// The host's cancel flag for a running statement on the wasm32 build
+/// (ADR-0870); see [`Connection::set_cancel_signal`].
+#[cfg(target_arch = "wasm32")]
+pub use relate_core::CancelSignal;
 /// A cooperative cancellation flag for a running query (ADR-0111).
 ///
 /// A transport (or any caller) holds a handle and calls [`CancelToken::cancel`]

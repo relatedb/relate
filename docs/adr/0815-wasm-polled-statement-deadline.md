@@ -79,3 +79,7 @@ if the poll can *pull* it from a clock.
   and a second polled source; it reuses this ADR's poll and gets its own
   ADR.
 - A per-call `options.timeout_ms` on `execute`.
+
+## Later references
+
+[ADR-0870](./0870-wasm-shared-array-buffer-cancel.md) settles the first "Not decided here" item: cancellation from outside the thread through a `SharedArrayBuffer` flag the executor polls.
