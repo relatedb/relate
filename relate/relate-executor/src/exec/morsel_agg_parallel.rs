@@ -24,7 +24,7 @@ use super::kernels::matcher::Chain;
 use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
 use super::morsel_agg::{sync_group_charge, AggregateSink, SinkStorage};
-use super::morsel_agg_types::AggAccum;
+use super::morsel_agg_types::{AggAccum, AggSpec};
 use super::morsel_node_filter::PreparedNodeFilter;
 use super::morsel_pipeline::PipelineRunner;
 use super::parallel;
@@ -227,31 +227,124 @@ fn open_anchor_stream(
     }
 }
 
-/// Execute a proved [`MorselAggDegreePlan`] once, dispatching to parallel
-/// workers when `can_parallel` is true and running the exact same per-batch
-/// helper on the coordinator stream when serial or when `run_stream_parallel`
-/// declines. Returns `Ok(true)` if the consistency proof stayed valid, or
-/// `Ok(false)` if a concurrent write invalidated it.
-pub(super) fn open_degree_plan_stream(
+/// Open the anchor stream a proved [`MorselAggDegreePlan`] scans.
+fn open_degree_plan_stream<'a>(
     ctx: ExecCtx<'_>,
-    chain: &Chain<'_>,
+    chain: &'a Chain<'a>,
     residual: &Residual<'_>,
     bound_nodes: &[Option<NodeId>],
-    plan: &MorselAggDegreePlan<'_>,
+    plan: &MorselAggDegreePlan<'a>,
 ) -> Result<CandidateStream> {
-    match plan {
-        MorselAggDegreePlan::OneHop {
-            anchor_slot,
-            anchor_target,
-            ..
-        } => open_anchor_stream(ctx, bound_nodes, *anchor_slot, anchor_target, residual),
-        MorselAggDegreePlan::TwoHop { middle_target, .. } => {
-            open_anchor_stream(ctx, bound_nodes, 1, middle_target, residual)
+    let (slot, target) = plan.anchor(chain);
+    open_anchor_stream(ctx, bound_nodes, slot, target, residual)
+}
+
+/// Start source for the unified `morsel_agg` execution ladder: either a
+/// pre-resolved batch of slot-0 start `NodeId`s (carrying its own workspace
+/// reservation) or a single entering row with its residual pushdown and
+/// per-slot node bindings.
+pub(super) enum StartSource<'a> {
+    Batched {
+        stream: CandidateStream,
+        _charge: WorkspaceCharge,
+    },
+    SingleRow {
+        residual: Residual<'a>,
+        bound_nodes: &'a [Option<NodeId>],
+    },
+}
+
+/// Unified `morsel_agg` execution ladder shared by single-row and batched
+/// driving-table clauses: prove [`MorselAggDegreePlan`] → run degree plan
+/// (resetting via `into_specs_and_drop` on concurrent-write invalidation) →
+/// run general parallel/serial `PipelineRunner` over the same stream.
+pub(super) fn run_starts_ladder<'a>(
+    exec_ctx: ExecCtx<'a>,
+    chain: &'a Chain<'a>,
+    source: StartSource<'_>,
+    mut sink: AggregateSink<'a>,
+) -> Result<AggregateSink<'a>> {
+    let nslots = chain.hops.len() + 1;
+    let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable)
+        && parallel::can_run_parallel(exec_ctx.graph);
+
+    let unbound;
+    let (bound_nodes, bound_slots): (&[Option<NodeId>], Vec<bool>) = match &source {
+        StartSource::Batched { .. } => {
+            unbound = vec![None; nslots];
+            let mut slots = vec![false; nslots];
+            slots[0] = true;
+            (&unbound, slots)
         }
-        MorselAggDegreePlan::Terminal { .. } => {
-            open_anchor_stream(ctx, bound_nodes, 0, &chain.start, residual)
+        StartSource::SingleRow { bound_nodes, .. } => (
+            *bound_nodes,
+            bound_nodes.iter().map(Option::is_some).collect(),
+        ),
+    };
+
+    let degree_plan = sink
+        .agg_specs
+        .iter()
+        .all(AggSpec::is_pure_count)
+        .then(|| MorselAggDegreePlan::prove(exec_ctx, chain, &sink, &bound_slots))
+        .flatten();
+
+    if let Some(plan) = degree_plan {
+        let owned_stream;
+        let stream = match &source {
+            StartSource::Batched { stream, .. } => stream,
+            StartSource::SingleRow {
+                residual,
+                bound_nodes,
+            } => {
+                owned_stream =
+                    open_degree_plan_stream(exec_ctx, chain, residual, bound_nodes, &plan)?;
+                &owned_stream
+            }
+        };
+        let valid = run_morsel_agg_degree_plan_on_stream(
+            exec_ctx,
+            chain,
+            stream,
+            bound_nodes,
+            plan,
+            can_parallel,
+            &mut sink,
+        )?;
+        if valid {
+            return Ok(sink);
         }
+        let (key_specs, agg_specs) = sink.into_specs_and_drop();
+        sink = AggregateSink::new(
+            exec_ctx.graph,
+            chain,
+            exec_ctx.params,
+            key_specs,
+            agg_specs,
+            nslots,
+        )?;
     }
+
+    let owned_stream;
+    let stream = match &source {
+        StartSource::Batched { stream, .. } => stream,
+        StartSource::SingleRow {
+            residual,
+            bound_nodes,
+        } => {
+            owned_stream = open_anchor_stream(exec_ctx, bound_nodes, 0, &chain.start, residual)?;
+            &owned_stream
+        }
+    };
+    run_morsel_agg_general_on_stream(
+        exec_ctx,
+        chain,
+        stream,
+        bound_nodes,
+        can_parallel,
+        &mut sink,
+    )?;
+    Ok(sink)
 }
 
 /// Execute a proved [`MorselAggDegreePlan`] over `stream`, dispatching to
@@ -259,7 +352,7 @@ pub(super) fn open_degree_plan_stream(
 /// per-batch helper on the coordinator stream when serial or when
 /// `run_stream_parallel` declines. Returns `Ok(true)` if the consistency proof
 /// stayed valid, or `Ok(false)` if a concurrent write invalidated it.
-pub(super) fn run_morsel_agg_degree_plan_on_stream(
+fn run_morsel_agg_degree_plan_on_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     stream: &CandidateStream,
@@ -478,7 +571,7 @@ pub(super) fn run_morsel_agg_degree_plan_on_stream(
 
 /// Attempt parallel execution of the general `PipelineRunner` + `AggregateSink`
 /// path over `stream`. `can_parallel` is computed once by the caller.
-pub(super) fn run_morsel_agg_general_on_stream(
+fn run_morsel_agg_general_on_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     stream: &CandidateStream,

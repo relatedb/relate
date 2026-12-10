@@ -1,9 +1,10 @@
-//! Driving-table start-node batching, index-seek resolution, and unified
-//! execution ladder for `morsel_agg` (REL8-2223).
+//! Driving-table start-node batching and index-seek resolution for `morsel_agg`
+//! (REL8-2223).
 //!
-//! Enables both single-row clauses and multi-row driving tables (`WITH u MATCH
-//! (u)-...` and `UNWIND $ids AS id MATCH (u:Label {key: id})-...`) to share the
-//! one composable `MorselAggDegreePlan` + parallel `morsel_agg` execution ladder.
+//! Splits driving-row-dependent start-node equalities (`UNWIND $ids AS id MATCH
+//! (u:Label {key: id})-...`), batches slot-0-bound multi-row driving tables
+//! (`WITH u MATCH (u)-...`), and hands each resolved [`StartSource`] to the
+//! unified `morsel_agg_parallel::run_starts_ladder` execution path.
 
 use std::collections::{BTreeMap, HashSet};
 use std::mem::size_of;
@@ -11,8 +12,8 @@ use std::mem::size_of;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
-    all_vars_satisfy, orient_side, pattern_anchor_variables, pattern_prop_key, var_prop_named,
-    BinaryOp, Expr, NodePattern, PathPattern,
+    all_vars_satisfy, mentions_any_variable, orient_side, pattern_anchor_variables,
+    pattern_prop_key, var_prop_named, BinaryOp, Expr, NodePattern, PathPattern,
 };
 use relate_names::{NamedToken, SmallName};
 
@@ -24,14 +25,10 @@ use crate::props::props_all_match;
 use crate::row::Row;
 use crate::workspace::buffer_bytes_saturating;
 
-use super::degree_count::MorselAggDegreePlan;
 use super::kernels::matcher::Chain;
-use super::kernels::{scan_segment, scan_stream};
+use super::kernels::scan_segment;
 use super::morsel_agg::{extract_bound_nodes, AggregateSink};
-use super::morsel_agg_parallel::{
-    open_degree_plan_stream, run_morsel_agg_degree_plan_on_stream, run_morsel_agg_general_on_stream,
-};
-use super::morsel_agg_types::AggSpec;
+use super::morsel_agg_parallel::{run_starts_ladder, StartSource};
 use super::morsel_pipeline::PipelineRunner;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
@@ -53,8 +50,7 @@ fn expr_depends_only_on_outer(
     if value_scope.bound_invariant(expr) {
         return false;
     }
-    let has_any_var = !all_vars_satisfy(expr, |_| false);
-    has_any_var && all_vars_satisfy(expr, |v| !pattern_vars.contains(v))
+    mentions_any_variable(expr) && all_vars_satisfy(expr, |v| !pattern_vars.contains(v))
 }
 
 fn driving_eq_from_conjunct(
@@ -188,9 +184,9 @@ fn resolve_driving_starts(
     driving_eqs: &[(NamedToken, Expr)],
     rows: &[Row],
     params: &BTreeMap<String, Value>,
-) -> Result<(Vec<NodeId>, WorkspaceCharge)> {
+) -> Result<Option<StartSource<'static>>> {
     let mut starts = Vec::new();
-    let mut charge = WorkspaceCharge::retain_with(|| 0)?;
+    let mut charge = WorkspaceCharge::empty();
     let mut want_pairs = Vec::with_capacity(driving_eqs.len());
 
     'row: for row in rows {
@@ -212,23 +208,22 @@ fn resolve_driving_starts(
         charge.resize_with(|| buffer_bytes_saturating(starts.len(), size_of::<NodeId>() as u64))?;
     }
 
-    Ok((starts, charge))
+    Ok((!starts.is_empty()).then_some(StartSource::Batched {
+        stream: CandidateStream::Ids(starts),
+        _charge: charge,
+    }))
 }
 
 /// If every valid driving row binds ONLY `slot 0` (the start node) and the
-/// batch reservation fits the workspace pool, collect all bound start `NodeId`s
-/// into a single batched vector (preserving multiplicity). Returns `None` if
-/// any row binds a non-start slot, leaves `slot 0` unbound, or the optional
-/// batch buffer exceeds the workspace pool (falling back to the streaming
-/// per-row loop).
+/// optional batch reservation fits the workspace pool without latching a
+/// capacity error, collect all bound start `NodeId`s into a [`StartSource::Batched`].
 fn try_collect_slot0_bound_starts(
     chain: &Chain<'_>,
     rows: &[Row],
-) -> Option<(Vec<NodeId>, WorkspaceCharge)> {
-    let charge = WorkspaceCharge::retain_with(|| {
+) -> Option<Option<StartSource<'static>>> {
+    let charge = WorkspaceCharge::try_retain_with(|| {
         buffer_bytes_saturating(rows.len(), size_of::<NodeId>() as u64)
-    })
-    .ok()?;
+    })?;
     let mut starts = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(bound_nodes) = extract_bound_nodes(chain, row) else {
@@ -240,86 +235,10 @@ fn try_collect_slot0_bound_starts(
         }
         starts.push(start_id);
     }
-    Some((starts, charge))
-}
-
-/// Unified `morsel_agg` execution ladder: prove `MorselAggDegreePlan` → run
-/// degree plan (resetting via `into_specs_and_drop` on concurrent-write
-/// invalidation) → run general parallel/serial `PipelineRunner` over the same
-/// stream.
-#[allow(clippy::too_many_arguments)]
-fn run_starts_ladder<'a>(
-    exec_ctx: ExecCtx<'a>,
-    chain: &'a Chain<'a>,
-    residual: Option<&Residual<'_>>,
-    bound_nodes: &[Option<NodeId>],
-    bound_slots: &[bool],
-    batch_stream: Option<CandidateStream>,
-    mut sink: AggregateSink<'a>,
-) -> Result<AggregateSink<'a>> {
-    let nslots = chain.hops.len() + 1;
-    let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable)
-        && super::parallel::can_run_parallel(exec_ctx.graph);
-
-    let degree_plan = sink
-        .agg_specs
-        .iter()
-        .all(AggSpec::is_pure_count)
-        .then(|| MorselAggDegreePlan::prove(exec_ctx, chain, &sink, bound_slots))
-        .flatten();
-
-    if let Some(plan) = degree_plan {
-        let owned_stream;
-        let stream = match batch_stream.as_ref() {
-            Some(s) => s,
-            None => {
-                let res = residual.expect("single-row caller supplies Residual");
-                owned_stream = open_degree_plan_stream(exec_ctx, chain, res, bound_nodes, &plan)?;
-                &owned_stream
-            }
-        };
-        let valid = run_morsel_agg_degree_plan_on_stream(
-            exec_ctx,
-            chain,
-            stream,
-            bound_nodes,
-            plan,
-            can_parallel,
-            &mut sink,
-        )?;
-        if valid {
-            return Ok(sink);
-        }
-        let (key_specs, agg_specs) = sink.into_specs_and_drop();
-        sink = AggregateSink::new(
-            exec_ctx.graph,
-            chain,
-            exec_ctx.params,
-            key_specs,
-            agg_specs,
-            nslots,
-        )?;
-    }
-
-    let stream = match batch_stream {
-        Some(s) => s,
-        None => match bound_nodes[0] {
-            Some(start_id) => CandidateStream::Ids(vec![start_id]),
-            None => {
-                let res = residual.expect("single-row caller supplies Residual");
-                scan_stream(exec_ctx, &chain.start, res)?
-            }
-        },
-    };
-    run_morsel_agg_general_on_stream(
-        exec_ctx,
-        chain,
-        &stream,
-        bound_nodes,
-        can_parallel,
-        &mut sink,
-    )?;
-    Ok(sink)
+    Some((!starts.is_empty()).then_some(StartSource::Batched {
+        stream: CandidateStream::Ids(starts),
+        _charge: charge,
+    }))
 }
 
 /// Drive `rows` into `sink` using the highest-leverage start source:
@@ -337,72 +256,41 @@ pub(super) fn run_driving_rows<'a>(
     rows: &[Row],
     mut sink: AggregateSink<'a>,
 ) -> Result<AggregateSink<'a>> {
-    let nslots = chain.hops.len() + 1;
-
     if let Some(split) = driving_split {
-        let (starts, _charge) = resolve_driving_starts(
+        return match resolve_driving_starts(
             exec_ctx.graph,
             &path.nodes[0],
             conjuncts,
             &split.driving_eqs,
             rows,
             exec_ctx.params,
-        )?;
-        if starts.is_empty() {
-            return Ok(sink);
-        }
-        let unbound = vec![None; nslots];
-        let mut bound_slots = vec![false; nslots];
-        bound_slots[0] = true;
-        return run_starts_ladder(
-            exec_ctx,
-            chain,
-            None,
-            &unbound,
-            &bound_slots,
-            Some(CandidateStream::Ids(starts)),
-            sink,
-        );
+        )? {
+            Some(source) => run_starts_ladder(exec_ctx, chain, source, sink),
+            None => Ok(sink),
+        };
     }
 
     if let [row] = rows {
         if let Some(bound_nodes) = extract_bound_nodes(chain, row) {
-            let bound_slots: Vec<bool> = bound_nodes.iter().map(Option::is_some).collect();
             let compiled_slice = std::slice::from_ref(path);
             let scope = match_scope(exec_ctx.graph, row, compiled_slice);
-            let residual = Residual {
-                conjuncts,
-                scope: &scope,
+            let source = StartSource::SingleRow {
+                residual: Residual {
+                    conjuncts,
+                    scope: &scope,
+                },
+                bound_nodes: &bound_nodes,
             };
-            return run_starts_ladder(
-                exec_ctx,
-                chain,
-                Some(&residual),
-                &bound_nodes,
-                &bound_slots,
-                None,
-                sink,
-            );
+            return run_starts_ladder(exec_ctx, chain, source, sink);
         }
         return Ok(sink);
     }
 
-    if let Some((starts, _charge)) = try_collect_slot0_bound_starts(chain, rows) {
-        if starts.is_empty() {
-            return Ok(sink);
-        }
-        let unbound = vec![None; nslots];
-        let mut bound_slots = vec![false; nslots];
-        bound_slots[0] = true;
-        return run_starts_ladder(
-            exec_ctx,
-            chain,
-            None,
-            &unbound,
-            &bound_slots,
-            Some(CandidateStream::Ids(starts)),
-            sink,
-        );
+    if let Some(maybe_source) = try_collect_slot0_bound_starts(chain, rows) {
+        return match maybe_source {
+            Some(source) => run_starts_ladder(exec_ctx, chain, source, sink),
+            None => Ok(sink),
+        };
     }
 
     let mut runner = PipelineRunner::new(exec_ctx, chain)?;

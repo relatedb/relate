@@ -7,7 +7,7 @@ use crate::common;
 use common::plan::{find_node, plan, served};
 use common::rows::{rows, run};
 use common::values::int;
-use relate::{Connection, PlanNode, QueryResult};
+use relate::{ClauseMetrics, Connection, QueryResult};
 
 fn social_graph() -> Connection {
     let mut c = common::fixtures::connection();
@@ -28,7 +28,7 @@ fn social_graph() -> Connection {
     c
 }
 
-fn profile_expand<'a>(res: &'a QueryResult, label: &str) -> &'a PlanNode {
+fn profile_expand_metrics<'a>(res: &'a QueryResult, label: &str) -> &'a ClauseMetrics {
     let tree = plan(res);
     let expand = find_node(tree, "Expand")
         .unwrap_or_else(|| panic!("{label}: expected Expand operator: {tree:?}"));
@@ -37,7 +37,7 @@ fn profile_expand<'a>(res: &'a QueryResult, label: &str) -> &'a PlanNode {
         metrics.kernel.is_none(),
         "{label}: Expand must not decline to walker: {expand:?}"
     );
-    expand
+    metrics
 }
 
 /// Multi-row `WITH u` + 2-hop ungrouped `count(*)` engages `MorselAggDegreePlan::Terminal`.
@@ -51,8 +51,7 @@ fn multi_row_with_two_hop_ungrouped_uses_terminal_degree_plan() {
          MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
          RETURN count(*) AS c",
     );
-    let expand = profile_expand(&res, "multi-row WITH 2-hop count(*)");
-    let metrics = expand.metrics.as_ref().expect("Expand metrics");
+    let metrics = profile_expand_metrics(&res, "multi-row WITH 2-hop count(*)");
     assert_eq!(
         metrics.reads.hops, 0,
         "terminal hop must fold to O(1) degree"
@@ -77,8 +76,7 @@ fn multi_row_with_two_hop_grouped_uses_terminal_degree_plan() {
          MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
          RETURN u.id AS id, count(c) AS c ORDER BY id",
     );
-    let expand = profile_expand(&res, "multi-row WITH 2-hop grouped count");
-    let metrics = expand.metrics.as_ref().expect("Expand metrics");
+    let metrics = profile_expand_metrics(&res, "multi-row WITH 2-hop grouped count");
     assert_eq!(
         metrics.reads.hops, 0,
         "terminal hop must fold to O(1) degree"

@@ -589,6 +589,19 @@ pub(crate) enum MorselAggDegreePlan<'a> {
 }
 
 impl<'a> MorselAggDegreePlan<'a> {
+    /// Which `(slot, target)` this proved plan scans as its anchor stream.
+    pub(crate) fn anchor(&self, chain: &'a Chain<'a>) -> (usize, &'a NodeTarget<'a>) {
+        match self {
+            Self::OneHop {
+                anchor_slot,
+                anchor_target,
+                ..
+            } => (*anchor_slot, anchor_target),
+            Self::TwoHop { middle_target, .. } => (1, middle_target),
+            Self::Terminal { .. } => (0, &chain.start),
+        }
+    }
+
     /// Prove the highest-leverage `O(1)` degree-count shortcut given which
     /// pattern slots are already bound (`bound_slots[i] == true` when slot `i`
     /// is restricted by the driving table): 1-hop degree count, 2-hop degree
