@@ -148,6 +148,11 @@ impl GroupChargeCadence {
     }
 }
 
+#[inline]
+fn count_to_i64(count: u64) -> Result<i64> {
+    i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))
+}
+
 /// Record `count` folded bindings: the test counter and a sink's own
 /// `tally`, which PROFILE reports as the head `MATCH`'s rows. A free function
 /// over the field so a caller that holds other borrows of its sink can use it.
@@ -288,10 +293,11 @@ impl<'a> AggregateSink<'a> {
             .collect()
     }
 
-    /// Land `delta` into `node`'s count accumulators without updating
+    /// Land `count` into `node`'s count accumulators without updating
     /// `self.bindings` (used when the caller records the total matched
     /// bindings once separately).
-    fn land_node_count(&mut self, node: NodeId, delta: i64) -> Result<()> {
+    fn land_node_count(&mut self, node: NodeId, count: u64) -> Result<()> {
+        let delta = count_to_i64(count)?;
         let accs = match &mut self.storage {
             SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
             SinkStorage::SingleNode {
@@ -323,11 +329,8 @@ impl<'a> AggregateSink<'a> {
         counts: impl IntoIterator<Item = (NodeId, u64)>,
         bindings: u64,
     ) -> Result<()> {
-        debug_assert!(matches!(self.storage, SinkStorage::SingleNode { .. }));
-        let overflow = || relate_core::Error::semantic("count overflow");
         for (node, count) in counts {
-            let delta = i64::try_from(count).map_err(|_| overflow())?;
-            self.land_node_count(node, delta)?;
+            self.land_node_count(node, count)?;
         }
         note_bindings(&mut self.bindings, bindings);
         match &mut self.storage {
@@ -340,47 +343,38 @@ impl<'a> AggregateSink<'a> {
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
-        let overflow = || relate_core::Error::semantic("count overflow");
-        let bindings = u64::try_from(count).map_err(|_| overflow())?;
-        let delta = i64::try_from(bindings).map_err(|_| overflow())?;
+        let bindings =
+            u64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
         note_bindings(&mut self.bindings, bindings);
-        self.land_node_count(node, delta)
+        self.land_node_count(node, bindings)
     }
 
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
-        let delta =
-            i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
         note_bindings(&mut self.bindings, count);
-        let accs = match &mut self.storage {
-            SinkStorage::Ungrouped { accs } => accs.as_mut_slice(),
-            SinkStorage::SingleNode {
-                slot,
-                groups,
-                node_order,
-                ..
-            } => land_single_node(
-                self.graph,
-                &self.agg_specs,
-                groups,
-                node_order,
-                &mut self.group_retained,
-                chunk.nodes[*slot][r],
-            )?,
-            SinkStorage::General { groups } => land_general(
-                self.graph,
-                &self.key_specs,
-                &self.agg_specs,
-                &self.scratch_keys,
-                groups,
-                &mut self.group_retained,
-                chunk,
-                r,
-            )?,
-        };
-        for acc in accs {
-            acc.add_count(delta)?;
+        match &mut self.storage {
+            SinkStorage::Ungrouped { .. } => self.land_node_count(0, count),
+            SinkStorage::SingleNode { slot, .. } => {
+                let node = chunk.nodes[*slot][r];
+                self.land_node_count(node, count)
+            }
+            SinkStorage::General { groups } => {
+                let delta = count_to_i64(count)?;
+                let accs = land_general(
+                    self.graph,
+                    &self.key_specs,
+                    &self.agg_specs,
+                    &self.scratch_keys,
+                    groups,
+                    &mut self.group_retained,
+                    chunk,
+                    r,
+                )?;
+                for acc in accs {
+                    acc.add_count(delta)?;
+                }
+                self.sync_group_charge()
+            }
         }
-        self.sync_group_charge()
     }
 
     fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
