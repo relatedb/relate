@@ -9,7 +9,7 @@ use relate_ir::MatchMode;
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::chain_dp;
-use crate::exec::degree_count::{BothEndDegreePlan, TerminalHopCount};
+use crate::exec::degree_count::{BothEndDegreePlan, HeadHopDegreePlan, TerminalHopCount};
 use crate::exec::kernels::count_entry::CountEntry;
 use crate::exec::kernels::count_fold_tail;
 use crate::exec::kernels::matcher::{Chain, Hop};
@@ -126,6 +126,111 @@ fn morsel_both_end_count(
         prefix_hops: &chain.hops[1..1 + middle_len],
         overlap_offset: 1,
         tallies: WalkTallies::default(),
+        tally: 0,
+    };
+    runner.execute_stream(
+        slot1_starts,
+        &chain.hops[0].target,
+        Some(&head_weight),
+        &mut sink,
+    )?;
+    Ok(plan.is_still_valid(ctx.graph).then_some(sink.tally))
+}
+
+/// Sink tallying weighted surviving rows from a head-hop-folded pipeline,
+/// subtracting 1 on any 2-hop same-directed self-loop (`b == c`) whose rel type
+/// overlaps the folded head hop (`DifferentRelationships`).
+struct WeightedCountSink<'a> {
+    self_loop_overlap: Option<&'a [u32]>,
+    tally: u128,
+}
+
+impl MorselSink for WeightedCountSink<'_> {
+    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let mut batch_sum: u128 = 0;
+        if let Some(overlap) = self.self_loop_overlap {
+            let src = &chunk.nodes[0];
+            let dst = &chunk.nodes[1];
+            let rels = &chunk.rels[0];
+            let ts = ctx.graph.snapshot_ts();
+            for r in 0..chunk.len() {
+                let mut w = chunk.weights[r];
+                if src[r] == dst[r]
+                    && ctx
+                        .graph
+                        .base()
+                        .rel_identity_at(rels[r], ts)
+                        .is_some_and(|(_, _, tid)| overlap.is_empty() || overlap.contains(&tid))
+                {
+                    w = w.saturating_sub(1);
+                }
+                batch_sum += u128::from(w);
+            }
+        } else {
+            for &w in &chunk.weights[..chunk.len()] {
+                batch_sum += u128::from(w);
+            }
+        }
+        checked_add_tally(&mut self.tally, batch_sum)
+    }
+}
+
+/// Execute a `k >= 2` chain count fold with head-hop degree weighting on slot 1,
+/// traversing `hops[1..]` in batched, parallel `MorselPipeline`.
+fn morsel_head_hop_count(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    plan: &HeadHopDegreePlan,
+    slot1_starts: &CandidateStream,
+) -> Result<Option<u128>> {
+    if slot1_starts.is_empty() {
+        return Ok(plan.is_still_valid(ctx.graph).then_some(0));
+    }
+    let tail_len = chain.hops.len() - 1;
+    let per_worker = PipelineRunner::total_stage_bytes(tail_len, true) as u64;
+    let n_starts = parallel_budget::stream_estimated_len(slot1_starts, ctx.graph);
+    let budget = parallel_budget::pipeline_budget(
+        ctx.graph,
+        n_starts,
+        &chain.hops[1..],
+        PipelineEnds::Plain,
+    );
+    let head_weight =
+        |guards: &AdjReadGuards<'_>, node: relate_core::NodeId, tallies: &WalkTallies| {
+            plan.head.degree_with_guards(guards, node, tallies)
+        };
+    let overlap = plan.self_loop_overlap.as_deref();
+    if let Some(total) = parallel::run_stream_parallel(
+        ctx,
+        slot1_starts,
+        budget,
+        per_worker,
+        0u128,
+        |worker_ctx, source| {
+            let mut runner = PipelineRunner::new_window(worker_ctx, chain, 1, tail_len, true)?;
+            let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.hops[0].target)?;
+            let mut sink = WeightedCountSink {
+                self_loop_overlap: overlap,
+                tally: 0,
+            };
+            source.for_each_batch(worker_ctx.graph, |batch| {
+                worker_ctx.graph.cancel_tick()?;
+                runner.execute_batch(batch, &mut start_filter, Some(&head_weight), &mut sink)?;
+                Ok(ControlFlow::Continue(()))
+            })?;
+            Ok(sink.tally)
+        },
+        checked_add_tally,
+    )? {
+        return Ok(plan.is_still_valid(ctx.graph).then_some(total));
+    }
+
+    let mut runner = PipelineRunner::new_window(ctx, chain, 1, tail_len, true)?;
+    let mut sink = WeightedCountSink {
+        self_loop_overlap: overlap,
         tally: 0,
     };
     runner.execute_stream(
@@ -258,6 +363,13 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
     if let Some(plan) = BothEndDegreePlan::prove(exec, &contract) {
         let slot1_starts = entry.scan_target_stream(&contract.hops[0].target)?;
         if let Some(count) = morsel_both_end_count(exec, &contract, &plan, &slot1_starts)? {
+            entry.mark_engaged();
+            return Ok(count_fold_tail(exec.graph, count, entry.item));
+        }
+    }
+    if let Some(plan) = HeadHopDegreePlan::prove(exec, &contract) {
+        let slot1_starts = entry.scan_target_stream(&contract.hops[0].target)?;
+        if let Some(count) = morsel_head_hop_count(exec, &contract, &plan, &slot1_starts)? {
             entry.mark_engaged();
             return Ok(count_fold_tail(exec.graph, count, entry.item));
         }

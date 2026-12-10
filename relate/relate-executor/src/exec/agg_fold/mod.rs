@@ -188,6 +188,41 @@ impl FoldOutput<'_> {
     pub(crate) fn page_bounds(&self, graph: &ExecGraph<'_>) -> Result<super::order::PageBounds> {
         resolve_page_bounds(graph, self.params, self.skip, self.limit)
     }
+
+    /// Single-column top-k window (`ORDER BY <item> ASC|DESC [SKIP s] LIMIT l`)
+    /// with no trailing `WITH WHERE` filter. Returns `(item_index, descending,
+    /// window)` when `0 < window <= 4096`.
+    pub(crate) fn single_order_item_top_k(
+        &self,
+        graph: &ExecGraph<'_>,
+    ) -> Result<Option<(usize, bool, usize)>> {
+        if self.order.len() != 1
+            || !matches!(
+                self.kind,
+                FoldKind::Return | FoldKind::With { where_clause: None }
+            )
+        {
+            return Ok(None);
+        }
+        let bounds = self.page_bounds(graph)?;
+        let Some(window) = bounds
+            .window()
+            .map(std::num::NonZeroUsize::get)
+            .filter(|&w| w <= 4096)
+        else {
+            return Ok(None);
+        };
+        let order_key = &self.order[0];
+        let Some(item_idx) = self
+            .items
+            .iter()
+            .enumerate()
+            .position(|(i, item)| item.output_name(i) == order_key.source)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((item_idx, !order_key.key.ascending, window)))
+    }
 }
 
 /// Finish a fold whose `SKIP`/`LIMIT` were already applied during emission

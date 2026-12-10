@@ -633,3 +633,241 @@ fn run_morsel_agg_general_on_stream(
     }
     Ok(())
 }
+
+/// Bounded top-k accumulator over `(degree, NodeId)` pairs for `OneHop`
+/// degree scans with `ORDER BY count(*) DESC|ASC LIMIT k`.
+struct DegreeTopK {
+    descending: bool,
+    window: usize,
+    entries: Vec<(u64, NodeId)>,
+    bindings: u64,
+    declined: bool,
+}
+
+impl DegreeTopK {
+    fn new(descending: bool, window: usize) -> Self {
+        Self {
+            descending,
+            window,
+            entries: Vec::with_capacity(window.saturating_add(1)),
+            bindings: 0,
+            declined: false,
+        }
+    }
+
+    /// True when `a` ranks strictly ahead of `b` under `self.descending`.
+    #[inline]
+    fn better(&self, a: (u64, NodeId), b: (u64, NodeId)) -> bool {
+        if self.descending {
+            a.0 > b.0
+        } else {
+            a.0 < b.0
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, deg: u64, node: NodeId) {
+        self.bindings = self.bindings.saturating_add(deg);
+        let cand = (deg, node);
+        if self.entries.len() < self.window {
+            self.entries.push(cand);
+            if self.entries.len() == self.window {
+                self.sort_worst_last();
+            }
+            return;
+        }
+        if let Some(&worst) = self.entries.last() {
+            if self.better(cand, worst) {
+                *self.entries.last_mut().expect("window > 0") = cand;
+                self.sort_worst_last();
+            }
+        }
+    }
+
+    #[inline]
+    fn sort_worst_last(&mut self) {
+        if self.descending {
+            self.entries
+                .sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        } else {
+            self.entries.sort_unstable_by_key(|a| a.0);
+        }
+    }
+
+    fn merge_from(&mut self, other: Self) {
+        if other.declined {
+            self.declined = true;
+            return;
+        }
+        self.bindings = self.bindings.saturating_add(other.bindings);
+        if self.declined {
+            return;
+        }
+        for (deg, node) in other.entries {
+            if self.entries.len() < self.window {
+                self.entries.push((deg, node));
+            } else {
+                self.sort_worst_last();
+                if let Some(&worst) = self.entries.last() {
+                    if self.better((deg, node), worst) {
+                        *self.entries.last_mut().expect("window > 0") = (deg, node);
+                    }
+                }
+            }
+        }
+        self.sort_worst_last();
+    }
+}
+
+/// Evaluate one morsel of 1-hop anchors directly into a bounded [`DegreeTopK`]
+/// without allocating per-node hash-table groups or fetching key properties.
+fn eval_one_hop_top_k_batch(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    filter: &mut PreparedNodeFilter<'_>,
+    proven: &ProvenHop,
+    uniqueness: &super::morsel_agg_single_node::KeyUniqueness,
+    tallies: &WalkTallies,
+    acc: &mut DegreeTopK,
+) -> Result<ControlFlow<()>> {
+    ctx.graph.cancel_tick()?;
+    let mut mask = SelectionMask::all_set(batch.len());
+    filter.filter_batch(ctx, batch, &mut mask)?;
+    let active = mask.count_ones(batch.len());
+    if active == 0 {
+        return Ok(ControlFlow::Continue(()));
+    }
+    if let super::morsel_agg_single_node::KeyUniqueness::IfNonNull(prop) = uniqueness {
+        let non_null = ctx
+            .graph
+            .node_folds_masked(
+                batch,
+                mask.as_slice(),
+                prop,
+                &[crate::graph::PropFold::Count],
+            )
+            .and_then(|vals| match vals.first() {
+                Some(relate_core::Value::Int(n)) if *n >= 0 => usize::try_from(*n).ok(),
+                _ => None,
+            });
+        if non_null != Some(active) {
+            acc.declined = true;
+            return Ok(ControlFlow::Break(()));
+        }
+    }
+    let guards = ctx.graph.base().adj_read_guards();
+    for idx in mask.iter_set(batch.len()) {
+        let anchor = batch[idx];
+        let deg = proven.degree_with_guards(&guards, anchor, tallies);
+        if deg > 0 {
+            acc.push(deg, anchor);
+        }
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// Bounded top-k shortcut for `MorselAggDegreePlan::OneHop` with a proven
+/// unique `SingleNode` key and `ORDER BY count(*) DESC|ASC LIMIT k`.
+/// Returns `Ok(true)` when answered directly into `sink` (with at most
+/// `window` surviving nodes), or `Ok(false)` to fall back to the full
+/// `MorselAggDegreePlan::OneHop` path.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_run_one_hop_degree_top_k(
+    ctx: ExecCtx<'_>,
+    anchor_target: &super::kernels::program::NodeTarget<'_>,
+    proven: &ProvenHop,
+    residual: &Residual<'_>,
+    uniqueness: &super::morsel_agg_single_node::KeyUniqueness,
+    descending: bool,
+    window: usize,
+    allow_parallel: bool,
+    sink: &mut AggregateSink<'_>,
+) -> Result<bool> {
+    if matches!(
+        uniqueness,
+        super::morsel_agg_single_node::KeyUniqueness::None
+    ) {
+        return Ok(false);
+    }
+    let stream = scan_stream(ctx, anchor_target, residual)?;
+    if stream.is_empty() {
+        return Ok(proven.is_still_valid(ctx.graph));
+    }
+    let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+    let budget = parallel_budget::star_budget(n_anchors, 1);
+    let per_worker = (window.saturating_add(1) * std::mem::size_of::<(u64, NodeId)>()) as u64;
+    let combined = if allow_parallel {
+        if let Some(merged) = parallel::run_stream_parallel(
+            ctx,
+            &stream,
+            budget,
+            per_worker,
+            DegreeTopK::new(descending, window),
+            |worker_ctx, source| {
+                let mut filter = PreparedNodeFilter::prepare(worker_ctx, anchor_target)?;
+                let tallies = WalkTallies::default();
+                let mut acc = DegreeTopK::new(descending, window);
+                source.for_each_batch(worker_ctx.graph, |batch| {
+                    eval_one_hop_top_k_batch(
+                        worker_ctx,
+                        batch,
+                        &mut filter,
+                        proven,
+                        uniqueness,
+                        &tallies,
+                        &mut acc,
+                    )
+                })?;
+                Ok(acc)
+            },
+            |dst, src| {
+                dst.merge_from(src);
+                Ok(())
+            },
+        )? {
+            merged
+        } else {
+            let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
+            let tallies = WalkTallies::default();
+            let mut acc = DegreeTopK::new(descending, window);
+            stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+                eval_one_hop_top_k_batch(
+                    ctx,
+                    batch,
+                    &mut filter,
+                    proven,
+                    uniqueness,
+                    &tallies,
+                    &mut acc,
+                )
+            })?;
+            acc
+        }
+    } else {
+        let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
+        let tallies = WalkTallies::default();
+        let mut acc = DegreeTopK::new(descending, window);
+        stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+            eval_one_hop_top_k_batch(
+                ctx,
+                batch,
+                &mut filter,
+                proven,
+                uniqueness,
+                &tallies,
+                &mut acc,
+            )
+        })?;
+        acc
+    };
+
+    if combined.declined || !proven.is_still_valid(ctx.graph) {
+        return Ok(false);
+    }
+    for (deg, node) in combined.entries {
+        sink.record_node_count(node, u128::from(deg))?;
+    }
+    sink.bindings = combined.bindings;
+    sink.mark_single_node_unique();
+    Ok(true)
+}

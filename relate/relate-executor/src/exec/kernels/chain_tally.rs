@@ -117,6 +117,12 @@ pub(crate) fn try_fold_two_hop_tally(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     if let Some(count) = entry.try_two_hop_degree_count(&contract)? {
         return Ok(count_fold_tail(ctx.graph, count, entry.item));
     }
+    // When hop 0 is unfiltered and label-homogeneous, defer to
+    // `morsel_pipeline_count`'s parallel head-hop-weighted batched pipeline
+    // (`HeadHopDegreePlan`) rather than walking hop 0 single-threaded.
+    if crate::exec::degree_count::HeadHopDegreePlan::prove(entry.exec_ctx(), &contract).is_some() {
+        return Ok(None);
+    }
     if !same_directed(first, second) {
         return Ok(None);
     }

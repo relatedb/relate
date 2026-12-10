@@ -9,6 +9,8 @@ use indexmap::IndexMap;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::Projection;
+use relate_model::ConstraintType;
+use relate_names::NamedToken;
 
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::group_key::GroupKey;
@@ -22,6 +24,87 @@ use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::{
     finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
 };
+
+/// Whether a `SingleNode(slot)` group key set is guaranteed unique across
+/// distinct `NodeId`s on `slot`.
+pub(super) enum KeyUniqueness {
+    /// Distinct `NodeId`s can never collide (node variable in keys, or `NODE KEY`
+    /// / `UNIQUE + EXISTS` constraint on a proven label).
+    Always,
+    /// Distinct `NodeId`s cannot collide as long as this `UNIQUE`-constrained
+    /// property is non-null on every surviving anchor node.
+    IfNonNull(NamedToken),
+    /// Keys may collide across distinct `NodeId`s; post-merge is required.
+    None,
+}
+
+/// Prove whether `key_specs` on a `SingleNode(slot)` anchor with required
+/// `slot_labels` can never collide across distinct `NodeId`s.
+pub(super) fn single_node_key_uniqueness(
+    graph: &ExecGraph<'_>,
+    slot: usize,
+    slot_labels: &[NamedToken],
+    key_specs: &[KeySpec],
+) -> KeyUniqueness {
+    if key_specs
+        .iter()
+        .any(|k| matches!(k, KeySpec::Node(s) if *s == slot))
+    {
+        return KeyUniqueness::Always;
+    }
+    if slot_labels.is_empty() || graph.has_write_overlay() {
+        return KeyUniqueness::None;
+    }
+    let constraints = graph.named_constraints();
+    let prop_token = |name: &str| -> Option<NamedToken> {
+        key_specs.iter().find_map(|k| match k {
+            KeySpec::NodeProp(s, tok) if *s == slot && tok.0.with_str(|t| t == name) => {
+                Some(tok.clone())
+            }
+            _ => None,
+        })
+    };
+    let mut single_unique: Option<(String, NamedToken)> = None;
+    for c in &constraints {
+        if c.relationship
+            || c.properties.is_empty()
+            || !slot_labels
+                .iter()
+                .any(|(l, _)| l.with_str(|s| s == c.label))
+        {
+            continue;
+        }
+        let Ok(ct) = c.kind.parse::<ConstraintType>() else {
+            continue;
+        };
+        if !c.properties.iter().all(|p| prop_token(p).is_some()) {
+            continue;
+        }
+        if ct == ConstraintType::Key {
+            return KeyUniqueness::Always;
+        }
+        if ct == ConstraintType::Unique && c.properties.len() == 1 && single_unique.is_none() {
+            if let Some(tok) = prop_token(&c.properties[0]) {
+                single_unique = Some((c.label.clone(), tok));
+            }
+        }
+    }
+    let Some((label, tok)) = single_unique else {
+        return KeyUniqueness::None;
+    };
+    let has_exists = constraints.iter().any(|c| {
+        !c.relationship
+            && c.label == label
+            && c.properties.len() == 1
+            && tok.0.with_str(|t| t == c.properties[0])
+            && c.kind.parse::<ConstraintType>().ok() == Some(ConstraintType::Exists)
+    });
+    if has_exists {
+        KeyUniqueness::Always
+    } else {
+        KeyUniqueness::IfNonNull(tok)
+    }
+}
 
 /// Total boxed `DistinctAcc` heap bytes allocated per new group across all
 /// aggregate specs.
@@ -123,18 +206,10 @@ pub(super) fn finish_single_node(
     } else {
         let mut merged: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)> =
             IndexMap::with_capacity(node_order.len());
+        let mut since_sync = 0usize;
         for_each_single_node_group(graph, key_specs, &node_order, groups, |key_vals, accs| {
             let group_keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
-            if !merged.contains_key(&group_keys) {
-                let map_slots = merged.len();
-                retained.add_group_landing(
-                    graph,
-                    map_slots,
-                    &group_keys,
-                    key_vals.len(),
-                    SeatShape::of::<AggAccum>(agg_specs_len),
-                )?;
-            }
+            let map_slots = merged.len();
             match merged.entry(group_keys) {
                 Entry::Occupied(mut entry) => {
                     let (_, existing_accs) = entry.get_mut();
@@ -143,12 +218,24 @@ pub(super) fn finish_single_node(
                     }
                 }
                 Entry::Vacant(entry) => {
+                    retained.add_group_landing(
+                        graph,
+                        map_slots,
+                        entry.key(),
+                        key_vals.len(),
+                        SeatShape::of::<AggAccum>(agg_specs_len),
+                    )?;
                     entry.insert((key_vals, accs));
                 }
             }
-            sync_group_charge(retained, group_charge)?;
+            since_sync += 1;
+            if since_sync >= BATCH_ROWS {
+                since_sync = 0;
+                sync_group_charge(retained, group_charge)?;
+            }
             Ok(())
         })?;
+        sync_group_charge(retained, group_charge)?;
         push_finished_group_rows(output_items, ranks, merged.into_values(), rows)?;
     }
     Ok(())

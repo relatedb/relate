@@ -105,6 +105,7 @@ mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;
 mod foreach_create_shadow;
 mod foreach_set_collected;
+mod full_graph_agg_plan_shape;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
 mod fulltext_folding;
