@@ -790,6 +790,12 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         }
         (None, None) => return Ok(None),
     };
+    // Cyclic `k >= 3` chains (e.g. triangles `(a)-[:R]->(b)-[:R]->(c)-[:R]->(a)`)
+    // belong to WCOJ Leapfrog Triejoin (`WcojIntersect`), not `morsel_agg`.
+    if hop_count >= 3 && chain.hops.iter().any(|h| h.expand_into.is_some()) {
+        return Ok(None);
+    }
+
     // If an entering row from a prior clause already binds a HopExists target
     // variable, that target is correlated rather than fresh — decline cleanly.
     if let Some(row) = rows.first() {
