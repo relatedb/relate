@@ -45,8 +45,9 @@ mount's six stages — `manifest`, `executable`, `spawn`, `initialize`,
 and stopping at the first failure, then one advisory line on the recorded
 GitHub pin (`approved` / `drifted` / `not from a GitHub source`, from the
 provenance marker and the per-user trust store; it never changes the exit
-code). It opens no store (no `--database`), fetches nothing and runs no
-tool, so it is safe anywhere: exit **2** for the package's declaration and
+code). It starts the package's own executable (stages 3-6) as your user,
+with no sandbox, so check only a package you would run. It opens no store
+(no `--database`), fetches nothing and runs no tool: exit **2** for the package's declaration and
 contents, **1** for what it does when run, **0** when it would mount. Run
 it after every manifest or handshake change; the authoring loop — with a
 failing check and its fix — is in `docs/api/extensions/authoring.md`, and

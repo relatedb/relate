@@ -40,9 +40,11 @@
 //! The check opens no store and runs no tool: the handshake it answers
 //! publishes an empty unlimited capacity ([`Capacity::new`]`(0, None)`) and
 //! the session ends once the tool table is served — no tool executes, so a
-//! check is safe against any store, writes nothing and runs offline. That
-//! also means the child's own work (the walk an author is still writing)
-//! never runs: the check proves the mount contract, not the import.
+//! check cannot touch any store, writes nothing and runs offline. The package's
+//! executable does run, as a child process under the caller's user with no
+//! sandbox (stages `spawn` to `tools/list`), so only a package the caller
+//! would run is checked. The child's own work (the walk an author is still
+//! writing) never runs: the check proves the mount contract, not the import.
 //!
 //! Exit codes follow ADR-0430 §5's split: the package's declaration and
 //! contents (stages 1-2) are the usage/manifest class, exit 2; what the

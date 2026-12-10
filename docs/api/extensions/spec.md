@@ -702,9 +702,12 @@ The verb opens no store, writes nothing and runs no tool: the handshake it
 answers publishes an empty, unlimited capacity, the session ends once the
 tool table is served, and the child's own walk never runs. Its two local
 reads — the package's provenance marker and the per-user trust store — are
-files, never a graph store, and nothing is fetched. So a check is safe
-against any store, needs no network, and proves the mount contract rather
-than the import. No `--database` is accepted — the directory is the whole
+files, never a graph store, and nothing is fetched. So a check cannot touch
+any store, needs no network, and proves the mount contract rather than the
+import. It is **not a sandbox**: stages `spawn` through `tools/list` start the
+package's own executable as a child process of the calling user, so a package
+runs its startup code (everything before it answers the handshake) during a
+check. Check only a package you would run. No `--database` is accepted — the directory is the whole
 invocation.
 
 Exit codes are the split of [Errors and exit codes](#errors-and-exit-codes): **2** for the package's

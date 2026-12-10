@@ -141,7 +141,8 @@ const REMOVE: ExtensionAction = ExtensionAction {
 };
 
 /// The check action — dependency-free like `list` and `remove`: it opens no
-/// store, fetches nothing and runs no tool.
+/// store, fetches nothing and runs no tool — but it does start the package's
+/// executable, so it is no sandbox.
 const CHECK: ExtensionAction = ExtensionAction {
     line: Some("relate extension check <dir>"),
     flags: &[],
@@ -149,10 +150,11 @@ const CHECK: ExtensionAction = ExtensionAction {
                   executable, spawn, initialize, notifications/initialized, tools/list —
                   printing one line per stage, then one on the recorded GitHub pin
                   (approved / drifted / not from a GitHub source; the pin line never
-                  changes the exit code). It opens no store, fetches nothing and runs no
-                  tool, so it is safe before installing: exit 2 for a manifest or
-                  packaging problem, 1 for what the package does when run, 0 when it
-                  would mount",
+                  changes the exit code). It starts the package's own executable (stages
+                  3-6) as your user, with no sandbox — check only a package you would
+                  run. It opens no store, fetches nothing and runs no tool: exit 2 for a
+                  manifest or packaging problem, 1 for what the package does when run,
+                  0 when it would mount",
     example: Some((
         "Check a package directory against the mount's contract before installing it",
         "relate extension check ./my-extension",
@@ -304,6 +306,26 @@ mod tests {
         assert!(
             !help.contains("--durability-mode"),
             "the page must not repeat the query-run options:\n{help}"
+        );
+    }
+
+    /// `check` starts the package's own executable (stages 3-6), so its row
+    /// says so and never calls the verb safe or a sandbox — the claim the
+    /// drift between `--help` and the spec used to hide.
+    #[test]
+    fn the_check_row_says_it_starts_the_package_executable() {
+        let help = command_help(HelpTopic::Extension);
+        assert!(
+            help.contains("starts the package's own executable"),
+            "the check row must say the executable runs:\n{help}"
+        );
+        assert!(
+            help.contains("no sandbox"),
+            "the check row must say there is no sandbox:\n{help}"
+        );
+        assert!(
+            !help.contains("safe before installing"),
+            "the check row must not call the verb safe:\n{help}"
         );
     }
 }
