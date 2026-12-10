@@ -113,3 +113,6 @@ Measured impact on `cypherlite_bg.wasm` (this branch):
 - [ADR-0530](./0530-playground-moves-to-relate-web.md) moves the playground to the relate-web repository: its
   `build:wasm` scripts and the Pages deploy's bundle build are removed.
   The two modes and the single entry point are unchanged.
+- [ADR-0888](./0888-wasm-speed-default-build-profile.md) makes `--mode
+  release` the speed pipeline (workspace `release` profile, `wasm-opt
+  -O2`) and moves the pipeline above to `--mode size`.

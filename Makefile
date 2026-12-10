@@ -42,7 +42,7 @@ help:
 build:
 	cargo build --release -p relate-cli
 
-## build-wasm: Build the relate-wasm package (release-wasm profile + wasm-bindgen + wasm-opt, ADR-0084/0100)
+## build-wasm: Build the relate-wasm package (release profile + wasm-bindgen + wasm-opt -O2, ADR-0084/0888; --mode size for the ADR-0100 size build)
 build-wasm:
 	bash scripts/build-wasm.sh --mode release
 

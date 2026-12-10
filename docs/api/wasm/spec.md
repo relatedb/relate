@@ -118,16 +118,19 @@ Atomics.store(flag, 0, 0);
 make build-wasm
 bash scripts/build-wasm.sh --mode release  # same thing
 
-# fast iteration (dev, ~1.5× larger, wasm-opt -O2):
-bash scripts/build-wasm.sh --mode dev
+# size-bound hosts (playground, demos; ADR-0100 pipeline, wasm-opt -Oz):
+bash scripts/build-wasm.sh --mode size
+
+# `--mode dev` is an accepted spelling of `--mode release`
 ```
 
 Both entry points call `scripts/build-wasm.sh`. In `--mode release`
-(default) it runs `cargo build --profile release-wasm --target
-wasm32-unknown-unknown` on `surfaces/relate-wasm`, then
-`wasm-bindgen --target web`, then `wasm-opt -Oz`, and writes the bundle
-to `surfaces/relate-wasm/pkg/`. In `--mode dev` it uses the workspace
-`release` profile and `wasm-opt -O2`. A host that serves the bundle
+(default) it runs `cargo build --release --target wasm32-unknown-unknown`
+on `surfaces/relate-wasm`, then `wasm-bindgen --target web`, then
+`wasm-opt -O2`, and writes the bundle to `surfaces/relate-wasm/pkg/`
+(ADR-0888): about 15 MB raw, scans about twice as fast as the size build.
+In `--mode size` it uses `--profile release-wasm` and `wasm-opt -Oz`
+(about 9.5 MB raw), for hosts bound by transfer size. A host that serves the bundle
 itself copies `relate.js`, `relate.d.ts`, `relate_bg.wasm`,
 `relate_bg.wasm.d.ts`, every file in `js/` (`trap.js`, `trap.d.ts`,
 `envelope.js`, `envelope.d.ts`, `opfs.js`, `opfs.d.ts` — the `.d.ts` files

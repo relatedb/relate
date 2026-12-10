@@ -3,13 +3,14 @@
 # (ADR-0084, size pipeline in ADR-0100).
 #
 # Modes:
-#   release  cargo --profile release-wasm  →  wasm-bindgen  →  wasm-opt -Oz
-#   dev      cargo --release               →  wasm-bindgen  →  wasm-opt -O2
+#   release  cargo --release               →  wasm-bindgen  →  wasm-opt -O2
+#   size     cargo --profile release-wasm  →  wasm-bindgen  →  wasm-opt -Oz
+#   dev      the same pipeline as release (an accepted spelling)
 #
-# Release is what CI and shipped bundles use (~4.3 MB / ~1.0 MB brotli).
-# Dev is what iterative work wants: skips the release-wasm profile
-# (fat LTO + codegen-units=1) so the cargo step is ~3× faster, and uses
-# `-O2` instead of `-Oz` so wasm-opt is a few seconds instead of ~30 s.
+# Release is what the npm package, CI and the release lane ship, built for
+# speed (ADR-0888): about twice the scan speed of the size build, for a
+# larger bundle. Size is the ADR-0100 pipeline for transfer-bound hosts
+# (the playground and demos); it also pays fat LTO and a slower wasm-opt.
 #
 # Output goes into `surfaces/relate-wasm/pkg/` (same layout wasm-pack
 # used), so downstream consumers (docs snippets, the relate-web site's
@@ -49,7 +50,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     -h|--help)
-      echo "usage: $0 [--mode dev|release] [--auditable] | $0 --print-bindgen-version" >&2
+      echo "usage: $0 [--mode release|size|dev] [--auditable] | $0 --print-bindgen-version" >&2
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -57,18 +58,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$MODE" in
-  release)
-    PROFILE="release-wasm"
-    PROFILE_DIR="release-wasm"
-    WASM_OPT_LEVEL="-Oz"
-    ;;
-  dev)
+  release|dev)
     PROFILE="release"
     PROFILE_DIR="release"
     WASM_OPT_LEVEL="-O2"
     ;;
+  size)
+    PROFILE="release-wasm"
+    PROFILE_DIR="release-wasm"
+    WASM_OPT_LEVEL="-Oz"
+    ;;
   *)
-    echo "invalid --mode '$MODE' (expected: dev | release)" >&2
+    echo "invalid --mode '$MODE' (expected: release | size | dev)" >&2
     exit 2
     ;;
 esac
