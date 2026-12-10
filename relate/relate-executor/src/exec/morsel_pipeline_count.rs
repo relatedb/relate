@@ -341,6 +341,45 @@ pub(crate) fn morsel_count(
     }
 }
 
+/// Flip an acyclic `k >= 2` chain (`(n0)-[h0]-(n1)-...-(nk)` -> `(nk)-[h_{k-1}.flip()]-...-(n0)`)
+/// in place without cloning `NodeTarget`s, so a tail-unfiltered chain can
+/// execute via `HeadHopDegreePlan` when the interior node adjacent to the tail
+/// is at least as selective as `start`.
+fn flip_acyclic_chain(chain: Chain<'_>) -> Chain<'_> {
+    let k = chain.hops.len();
+    debug_assert!(k >= 2);
+    let mut nodes: Vec<super::kernels::program::NodeTarget<'_>> = Vec::with_capacity(k + 1);
+    nodes.push(chain.start);
+    let mut rels = Vec::with_capacity(k);
+    for hop in chain.hops {
+        rels.push((hop.rel, hop.traverse, hop.seed_on_start));
+        nodes.push(hop.target);
+    }
+    nodes.reverse();
+    rels.reverse();
+    let mut node_iter = nodes.into_iter();
+    let new_start = node_iter.next().expect("chain has start node");
+    let mut prev_pattern = new_start.pattern;
+    let mut new_hops = Vec::with_capacity(k);
+    for ((rel, traverse, seed_on_start), target) in rels.into_iter().zip(node_iter) {
+        let next_pattern = target.pattern;
+        new_hops.push(super::kernels::matcher::Hop {
+            rel,
+            traverse: traverse.flip(),
+            target,
+            seed: prev_pattern,
+            seed_on_start: !seed_on_start,
+            expand_into: None,
+        });
+        prev_pattern = next_pattern;
+    }
+    Chain {
+        start: new_start,
+        hops: new_hops,
+        cross_filters: chain.cross_filters,
+    }
+}
+
 /// The fold entry: `clauses` starts at the `MATCH`, its `RETURN count(...)` follows.
 pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
     if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
@@ -349,7 +388,7 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
     let Some(entry) = CountEntry::open_any_mode(ctx) else {
         return Ok(None);
     };
-    let Some(contract) = entry.chain() else {
+    let Some(mut contract) = entry.chain() else {
         return Ok(None);
     };
     let exec = entry.exec_ctx();
@@ -372,6 +411,34 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
         if let Some(count) = morsel_head_hop_count(exec, &contract, &plan, &slot1_starts)? {
             entry.mark_engaged();
             return Ok(count_fold_tail(exec.graph, count, entry.item));
+        }
+    }
+    // Symmetric tail-foldable case: when the planner oriented an acyclic chain
+    // so the unfiltered hop sits at the tail (`TerminalHopCount`), flip to run
+    // `HeadHopDegreePlan` from the adjacent interior node ONLY when its
+    // candidate stream is at most as large as `start`'s (preserving selective
+    // outer-endpoint index seeks).
+    let k = contract.hops.len();
+    if k >= 2
+        && contract.cross_filters.is_empty()
+        && contract.hops.iter().all(|h| h.expand_into.is_none())
+        && TerminalHopCount::prove(exec, &contract).is_some()
+    {
+        let start_stream = entry.scan_target_stream(&contract.start)?;
+        let interior_stream = entry.scan_target_stream(&contract.hops[k - 2].target)?;
+        let est_start = parallel_budget::stream_estimated_len(&start_stream, exec.graph);
+        let est_interior = parallel_budget::stream_estimated_len(&interior_stream, exec.graph);
+        if est_interior <= est_start {
+            *contract = flip_acyclic_chain(*contract);
+            if let Some(plan) = HeadHopDegreePlan::prove(exec, &contract) {
+                if let Some(count) =
+                    morsel_head_hop_count(exec, &contract, &plan, &interior_stream)?
+                {
+                    entry.mark_engaged();
+                    return Ok(count_fold_tail(exec.graph, count, entry.item));
+                }
+            }
+            *contract = flip_acyclic_chain(*contract);
         }
     }
     let (exec, starts) = entry.scan_stream(&contract)?;

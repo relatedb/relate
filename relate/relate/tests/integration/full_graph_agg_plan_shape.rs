@@ -149,23 +149,23 @@ fn shape_a_one_hop_top_k_degree_scan_and_perturbations() {
 fn shape_b_three_hop_grouped_avg_and_perturbations() {
     let mut c = build_social_graph();
     let mut params = BTreeMap::new();
-    params.insert(
-        "country".to_string(),
-        Value::String("United States".into()),
-    );
+    params.insert("country".to_string(), Value::String("United States".into()));
 
-    let base = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN]->(s:State)-[:STATE_IN]->(co:Country) \
+    let base =
+        "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN]->(s:State)-[:STATE_IN]->(co:Country) \
                 WHERE co.country = $country \
                 RETURN c.city AS city, avg(p.age) AS averageAge \
                 ORDER BY averageAge LIMIT 5";
-    let literal = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN]->(s:State)-[:STATE_IN]->(co:Country) \
+    let literal =
+        "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN]->(s:State)-[:STATE_IN]->(co:Country) \
                    WHERE co.country = 'United States' \
                    RETURN c.city AS city, avg(p.age) AS averageAge \
                    ORDER BY averageAge LIMIT 5";
     let inline = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN]->(s:State)-[:STATE_IN]->(co:Country {country: $country}) \
                   RETURN c.city AS city, avg(p.age) AS averageAge \
                   ORDER BY averageAge LIMIT 5";
-    let reversed = "MATCH (co:Country)<-[:STATE_IN]-(s:State)<-[:CITY_IN]-(c:City)<-[:LIVES_IN]-(p:Person) \
+    let reversed =
+        "MATCH (co:Country)<-[:STATE_IN]-(s:State)<-[:CITY_IN]-(c:City)<-[:LIVES_IN]-(p:Person) \
                     WHERE $country = co.country \
                     RETURN c.city AS city, avg(p.age) AS averageAge \
                     ORDER BY averageAge LIMIT 5";

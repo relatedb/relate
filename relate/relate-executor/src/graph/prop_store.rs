@@ -282,6 +282,34 @@ impl Graph {
         (served.len() == wants.len()).then_some(served)
     }
 
+    /// True when every node active in `mask` carries a non-null value for `kid`
+    /// at `ts`. Uses the attached columnar `PropStore` when it carries `kid`,
+    /// otherwise checks compact live records under a single `nodes.read_guard()`.
+    pub(crate) fn all_masked_prop_non_null_through(
+        &self,
+        store: Option<&dyn PropStore>,
+        ts: u64,
+        ids: &[NodeId],
+        mask: &crate::eval::bytecode::SelectionMask,
+        kid: u32,
+    ) -> bool {
+        let active = mask.count_ones(ids.len());
+        if active == 0 {
+            return true;
+        }
+        if let Some(vals) =
+            self.folds_masked_through(store, ts, ids, mask.as_slice(), kid, &[PropFold::Count])
+        {
+            if let Some(Value::Int(n)) = vals.first() {
+                return usize::try_from(*n).ok() == Some(active);
+            }
+        }
+        let nodes = self.nodes.read_guard();
+        mask.iter_set(ids.len()).all(|idx| {
+            prop_row_of(&nodes, ids[idx], ts, kid).is_some_and(|v| !matches!(v, Value::Null))
+        })
+    }
+
     #[allow(dead_code)]
     pub(crate) fn grouped_counts_masked_through(
         &self,

@@ -738,19 +738,7 @@ fn eval_one_hop_top_k_batch(
         return Ok(ControlFlow::Continue(()));
     }
     if let super::morsel_agg_single_node::KeyUniqueness::IfNonNull(prop) = uniqueness {
-        let non_null = ctx
-            .graph
-            .node_folds_masked(
-                batch,
-                mask.as_slice(),
-                prop,
-                &[crate::graph::PropFold::Count],
-            )
-            .and_then(|vals| match vals.first() {
-                Some(relate_core::Value::Int(n)) if *n >= 0 => usize::try_from(*n).ok(),
-                _ => None,
-            });
-        if non_null != Some(active) {
+        if !ctx.graph.all_masked_prop_non_null(batch, &mask, prop) {
             acc.declined = true;
             return Ok(ControlFlow::Break(()));
         }
@@ -771,6 +759,196 @@ fn eval_one_hop_top_k_batch(
 /// Returns `Ok(true)` when answered directly into `sink` (with at most
 /// `window` surviving nodes), or `Ok(false)` to fall back to the full
 /// `MorselAggDegreePlan::OneHop` path.
+/// Inline group key avoiding per-group `Vec<GroupKey>` heap allocations for
+/// 1- and 2-column `SingleNode` property groupings.
+#[derive(PartialEq, Eq, Hash)]
+enum CompactGroupKey {
+    One(crate::group_key::GroupKey),
+    Two(crate::group_key::GroupKey, crate::group_key::GroupKey),
+    Many(Vec<crate::group_key::GroupKey>),
+}
+
+/// Unconstrained `OneHop` top-k shortcut: collects `(NodeId, deg)` in parallel
+/// without allocating per-node `Vec<AggAccum>` hash buckets, merges by
+/// [`CompactGroupKey`] into `(rep_node, total_deg)` (zero `Vec<Value>` /
+/// `Vec<AggAccum>` / `Row` allocations for non-winning groups), and selects
+/// only the top-`window` groups into `sink`.
+#[allow(clippy::too_many_arguments)]
+fn try_run_one_hop_degree_top_k_unconstrained(
+    ctx: ExecCtx<'_>,
+    anchor_target: &super::kernels::program::NodeTarget<'_>,
+    proven: &ProvenHop,
+    residual: &Residual<'_>,
+    descending: bool,
+    window: usize,
+    allow_parallel: bool,
+    sink: &mut AggregateSink<'_>,
+) -> Result<bool> {
+    if !sink
+        .key_specs
+        .iter()
+        .all(|k| matches!(k, super::morsel_agg_types::KeySpec::NodeProp(_, _)))
+    {
+        return Ok(false);
+    }
+    let stream = scan_stream(ctx, anchor_target, residual)?;
+    if stream.is_empty() {
+        return Ok(proven.is_still_valid(ctx.graph));
+    }
+    let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+    let est_bytes = (n_anchors as u64)
+        .saturating_mul(std::mem::size_of::<(NodeId, u64)>() as u64)
+        .saturating_mul(4);
+    let Some(_charge) = WorkspaceCharge::try_retain_with(|| est_bytes) else {
+        return Ok(false);
+    };
+
+    let budget = parallel_budget::star_budget(n_anchors, 1);
+    let per_worker = CHARGE_QUANTUM_BYTES;
+    let collect_batch = |worker_ctx: ExecCtx<'_>,
+                         batch: &[NodeId],
+                         filter: &mut PreparedNodeFilter<'_>,
+                         tallies: &WalkTallies,
+                         out: &mut Vec<(NodeId, u64)>,
+                         bindings: &mut u64|
+     -> Result<ControlFlow<()>> {
+        worker_ctx.graph.cancel_tick()?;
+        let mut mask = SelectionMask::all_set(batch.len());
+        filter.filter_batch(worker_ctx, batch, &mut mask)?;
+        if mask.count_ones(batch.len()) == 0 {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let guards = worker_ctx.graph.base().adj_read_guards();
+        for idx in mask.iter_set(batch.len()) {
+            let anchor = batch[idx];
+            let deg = proven.degree_with_guards(&guards, anchor, tallies);
+            if deg > 0 {
+                *bindings = bindings.saturating_add(deg);
+                out.push((anchor, deg));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    };
+
+    let (all_pairs, total_bindings) = if allow_parallel {
+        if let Some(merged) = parallel::run_stream_parallel(
+            ctx,
+            &stream,
+            budget,
+            per_worker,
+            (Vec::<(NodeId, u64)>::new(), 0u64),
+            |worker_ctx, source| {
+                let mut filter = PreparedNodeFilter::prepare(worker_ctx, anchor_target)?;
+                let tallies = WalkTallies::default();
+                let mut out = Vec::new();
+                let mut bindings = 0u64;
+                source.for_each_batch(worker_ctx.graph, |batch| {
+                    collect_batch(
+                        worker_ctx,
+                        batch,
+                        &mut filter,
+                        &tallies,
+                        &mut out,
+                        &mut bindings,
+                    )
+                })?;
+                Ok((out, bindings))
+            },
+            |(dst, dst_b), (mut src, src_b)| {
+                *dst_b = dst_b.saturating_add(src_b);
+                if dst.is_empty() {
+                    *dst = src;
+                } else {
+                    dst.append(&mut src);
+                }
+                Ok(())
+            },
+        )? {
+            merged
+        } else {
+            let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
+            let tallies = WalkTallies::default();
+            let mut out = Vec::with_capacity(n_anchors.min(131_072));
+            let mut bindings = 0u64;
+            stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+                collect_batch(ctx, batch, &mut filter, &tallies, &mut out, &mut bindings)
+            })?;
+            (out, bindings)
+        }
+    } else {
+        let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
+        let tallies = WalkTallies::default();
+        let mut out = Vec::with_capacity(n_anchors.min(131_072));
+        let mut bindings = 0u64;
+        stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+            collect_batch(ctx, batch, &mut filter, &tallies, &mut out, &mut bindings)
+        })?;
+        (out, bindings)
+    };
+
+    if !proven.is_still_valid(ctx.graph) {
+        return Ok(false);
+    }
+
+    let k_len = sink.key_specs.len();
+    let mut prop_bufs: Vec<Vec<Option<relate_core::Value>>> =
+        (0..k_len).map(|_| vec![None; BATCH_ROWS]).collect();
+    let mut id_buf = Vec::with_capacity(BATCH_ROWS);
+    let mut groups: std::collections::HashMap<CompactGroupKey, (NodeId, u64)> =
+        std::collections::HashMap::with_capacity(all_pairs.len());
+
+    for chunk in all_pairs.chunks(BATCH_ROWS) {
+        ctx.graph.cancel_tick()?;
+        id_buf.clear();
+        id_buf.extend(chunk.iter().map(|&(id, _)| id));
+        for (k_idx, spec) in sink.key_specs.iter().enumerate() {
+            if let super::morsel_agg_types::KeySpec::NodeProp(_, prop) = spec {
+                ctx.graph
+                    .node_prop_batch(&id_buf, prop, &mut prop_bufs[k_idx][..chunk.len()]);
+            }
+        }
+        for (i, &(node_id, deg)) in chunk.iter().enumerate() {
+            let key = match k_len {
+                1 => {
+                    let v0 = prop_bufs[0][i].take().unwrap_or(relate_core::Value::Null);
+                    CompactGroupKey::One(crate::group_key::GroupKey::new(&v0))
+                }
+                2 => {
+                    let v0 = prop_bufs[0][i].take().unwrap_or(relate_core::Value::Null);
+                    let v1 = prop_bufs[1][i].take().unwrap_or(relate_core::Value::Null);
+                    CompactGroupKey::Two(
+                        crate::group_key::GroupKey::new(&v0),
+                        crate::group_key::GroupKey::new(&v1),
+                    )
+                }
+                _ => {
+                    let mut ks = Vec::with_capacity(k_len);
+                    for buf in &mut prop_bufs {
+                        let v = buf[i].take().unwrap_or(relate_core::Value::Null);
+                        ks.push(crate::group_key::GroupKey::new(&v));
+                    }
+                    CompactGroupKey::Many(ks)
+                }
+            };
+            groups
+                .entry(key)
+                .and_modify(|(_, sum)| *sum = sum.saturating_add(deg))
+                .or_insert((node_id, deg));
+        }
+    }
+
+    let mut top = DegreeTopK::new(descending, window);
+    for (_, (rep_node, total_deg)) in groups {
+        top.push(total_deg, rep_node);
+    }
+    for (deg, node) in top.entries {
+        sink.record_node_count(node, u128::from(deg))?;
+    }
+    sink.bindings = total_bindings;
+    sink.mark_single_node_unique();
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_run_one_hop_degree_top_k(
     ctx: ExecCtx<'_>,
@@ -787,7 +965,16 @@ pub(super) fn try_run_one_hop_degree_top_k(
         uniqueness,
         super::morsel_agg_single_node::KeyUniqueness::None
     ) {
-        return Ok(false);
+        return try_run_one_hop_degree_top_k_unconstrained(
+            ctx,
+            anchor_target,
+            proven,
+            residual,
+            descending,
+            window,
+            allow_parallel,
+            sink,
+        );
     }
     let stream = scan_stream(ctx, anchor_target, residual)?;
     if stream.is_empty() {

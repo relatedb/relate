@@ -740,9 +740,19 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         }
     }
 
-    // Ungrouped `k >= 3` pure-count chains belong to `morsel_pipeline_count`,
-    // which layers `chain_dp` + `BothEndDegreePlan` + `TerminalHopCount`.
-    if hop_count > 2 && key_specs.is_empty() && agg_specs.len() == 1 && agg_specs[0].is_pure_count()
+    // Ungrouped `k >= 3` pure-count chains — and standalone ungrouped 2-hop
+    // pure-count chains with no bound entering variables — belong to
+    // `morsel_pipeline_count`, which layers `chain_dp` + `BothEndDegreePlan` +
+    // `HeadHopDegreePlan` (including 2-hop tail-to-head flip) + `TerminalHopCount`.
+    if key_specs.is_empty()
+        && agg_specs.len() == 1
+        && agg_specs[0].is_pure_count()
+        && (hop_count > 2
+            || (hop_count == 2
+                && rows.len() == 1
+                && rows[0].is_empty()
+                && !output.has_order()
+                && chain.hops.iter().all(|h| h.expand_into.is_none())))
     {
         return Ok(None);
     }

@@ -421,6 +421,31 @@ impl ExecGraph<'_> {
         })
     }
 
+    /// True when every node active in `mask` has a non-null value for `prop`
+    /// (requires no uncommitted write overlay).
+    pub(crate) fn all_masked_prop_non_null(
+        &self,
+        ids: &[NodeId],
+        mask: &crate::eval::bytecode::SelectionMask,
+        (name, token): &relate_names::NamedToken,
+    ) -> bool {
+        if self.has_write_overlay() {
+            return false;
+        }
+        name.with_str(|text| {
+            let Some(kid) = self.prop_key_id_resolved(text, *token) else {
+                return false;
+            };
+            self.base.all_masked_prop_non_null_through(
+                self.resolved_store().map(|store| store.as_ref()),
+                self.snapshot_ts(),
+                ids,
+                mask,
+                kid,
+            )
+        })
+    }
+
     /// Grouped frequency counts over `ids` matching active bits in `mask`.
     /// Declines (`None`) when an uncommitted write overlay is present or the store declines.
     #[allow(dead_code)]
