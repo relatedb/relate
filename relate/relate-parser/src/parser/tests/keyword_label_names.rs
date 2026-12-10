@@ -33,14 +33,20 @@ fn label(name: &str) -> LabelExpr {
 
 fn node_label(element: &PatternElement) -> LabelExpr {
     match element {
-        PatternElement::Node(n) => n.label_expr.clone().expect("node label expression"),
+        PatternElement::Node(n) => n
+            .label_expr
+            .clone()
+            .expect("node label expression")
+            .into_inner(),
         other => panic!("expected a node pattern, got {other:?}"),
     }
 }
 
 fn rel_type(element: &PatternElement) -> LabelExpr {
     match element {
-        PatternElement::Relationship(r) => r.type_expr.clone().expect("relationship type"),
+        PatternElement::Relationship(r) => {
+            r.type_expr.clone().expect("relationship type").into_inner()
+        }
         other => panic!("expected a relationship pattern, got {other:?}"),
     }
 }

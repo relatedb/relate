@@ -23,10 +23,12 @@ impl<'a> Parser<'a> {
                 self.next_token(); // GRAPH
                 self.next_token(); // TYPE
                 let name = self.parse_bare_name("identifier")?;
-                return Ok(Clause::AlterCurrentGraphType(AlterCurrentGraphTypeClause {
-                    verb: AlterGraphTypeVerb::Set,
-                    target: AlterCurrentGraphTypeTarget::Named(name),
-                }));
+                return Ok(Clause::AlterCurrentGraphType(Spanned::synthetic(
+                    AlterCurrentGraphTypeClause {
+                        verb: AlterGraphTypeVerb::Set,
+                        target: AlterCurrentGraphTypeTarget::Named(name),
+                    },
+                )));
             }
             AlterGraphTypeVerb::Set
         } else if self.peek_type() == TokenType::DROP {
@@ -54,10 +56,12 @@ impl<'a> Parser<'a> {
         } else {
             self.reject_bare_constraint_drops(&open, &body)?;
         }
-        Ok(Clause::AlterCurrentGraphType(AlterCurrentGraphTypeClause {
-            verb,
-            target: AlterCurrentGraphTypeTarget::Body(body),
-        }))
+        Ok(Clause::AlterCurrentGraphType(Spanned::synthetic(
+            AlterCurrentGraphTypeClause {
+                verb,
+                target: AlterCurrentGraphTypeTarget::Body(body),
+            },
+        )))
     }
 
     /// `CREATE GRAPH TYPE <name> [AS] '{' <graph type specification body>
@@ -75,11 +79,9 @@ impl<'a> Parser<'a> {
         }
         let (open, body) = self.parse_graph_type_spec_body()?;
         self.reject_bare_constraint_drops(&open, &body)?;
-        Ok(Clause::CreateGraphType(CreateGraphTypeClause {
-            name,
-            body,
-            via_as,
-        }))
+        Ok(Clause::CreateGraphType(Spanned::synthetic(
+            CreateGraphTypeClause { name, body, via_as },
+        )))
     }
 
     /// `'{' [ <graph type spec element> (',' <graph type spec element>)*

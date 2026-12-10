@@ -28,7 +28,9 @@ impl<'a> Parser<'a> {
         subpath_binding_allowed: bool,
         path: &mut PatternPath,
     ) -> ParseResult<bool> {
+        let group_start = self.start_offset();
         self.next_token(); // consume outer (
+        let body_start = self.start_offset();
 
         // ADR-0257: nested parenthesized subpaths recurse here directly,
         // bypassing `parse_expression`, so each level must count
@@ -38,6 +40,7 @@ impl<'a> Parser<'a> {
         let inner = self.with_expr_depth(|p| {
             p.parse_pattern_path_body(subpath_binding_allowed, BodyGrammar::Pattern)
         })?;
+        let body_span = self.span_from(body_start);
         let where_expr = if self.peek_type() == TokenType::WHERE {
             self.next_token();
             Some(self.parse_expression()?)
@@ -66,13 +69,16 @@ impl<'a> Parser<'a> {
                     self.error("NestedQuantification: quantified path patterns cannot be nested")
                 );
             }
-            path.elements
-                .push(PatternElement::Quantified(QuantifiedPathPattern {
-                    subpath_variable: inner.carried_name().cloned(),
-                    elements: inner.elements,
-                    where_expr,
-                    quantifier,
-                }));
+            let quantified = QuantifiedPathPattern {
+                subpath_variable: inner.carried_name().cloned(),
+                body_span: SourceSpan(body_span),
+                elements: inner.elements,
+                where_expr,
+                quantifier,
+            };
+            path.elements.push(PatternElement::Quantified(
+                self.spanned(quantified, group_start),
+            ));
             return Ok(false);
         }
         // Unquantified parenthesized pattern: only legal as the entire

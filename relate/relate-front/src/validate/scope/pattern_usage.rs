@@ -11,6 +11,8 @@
 use crate::ident_hash::IdentHashMap;
 use relate_core::StaticArgKind;
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
+use relate_model::Spanned;
 use relate_names::SmallName;
 use relate_parser::{Clause, PatternElement, PatternPath};
 
@@ -100,14 +102,14 @@ fn for_each_clause_usage(
 /// undecided position (a quantified group's subpath variable) commits
 /// nothing and conflicts with nothing — its shape is the runtime's.
 pub(super) fn validate_match_patterns(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     entries: &mut IdentHashMap<SmallName, NameInfo>,
 ) -> Result<(), EngineError> {
     let usages = collect_pattern_usages(patterns)?;
     let decided = decided_usages(usages);
     check_usage_conflicts(&decided, entries)?;
     // Commit all new types.
-    for (name, kind, _) in &decided {
+    for (name, kind, _, _) in &decided {
         entries.entry(name.clone()).or_default().kind = Some(*kind);
     }
     Ok(())
@@ -120,15 +122,19 @@ pub(super) fn validate_match_patterns(
 /// quantified group's subpath variable, every name inside a quantified
 /// pattern) drops here: it commits nothing and conflicts with nothing,
 /// so the filter is behaviour-preserving for both.
-fn decided_usages(usages: Vec<PatternUsage>) -> Vec<(SmallName, VarType, bool)> {
+fn decided_usages(usages: Vec<PatternUsage>) -> Vec<DecidedUsage> {
     usages
         .into_iter()
         .filter_map(|usage| {
             let kind = usage.var_type?;
-            Some((usage.name, kind, usage.is_varlen))
+            Some((usage.name, kind, usage.is_varlen, usage.span))
         })
         .collect()
 }
+
+/// A decided usage: name, type, variable-length flag, and where the name was
+/// written (ADR-0867).
+type DecidedUsage = (SmallName, VarType, bool, Option<relate_model::Span>);
 
 /// One variable usage a MATCH pattern introduces: the name, the type its
 /// pattern position gives it (`None` the undecided positions — a
@@ -138,6 +144,7 @@ fn decided_usages(usages: Vec<PatternUsage>) -> Vec<(SmallName, VarType, bool)> 
 /// relationship bound it (the scalar→varlen rebinding exception
 /// [`check_usage_conflicts`] honors).
 struct PatternUsage {
+    span: Option<relate_model::Span>,
     name: SmallName,
     var_type: Option<VarType>,
     arg_kind: Option<StaticArgKind>,
@@ -154,7 +161,9 @@ struct PatternUsage {
 /// nested quantified path is the typed `NestedQuantification` error here
 /// (the parser rejects it, but a hand-built AST can still reach this
 /// validator).
-fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>, EngineError> {
+fn collect_pattern_usages(
+    patterns: &[Spanned<PatternPath>],
+) -> Result<Vec<PatternUsage>, EngineError> {
     let mut usages = Vec::new();
     for path in patterns {
         // Order matters for the reuse-keyed error kind in
@@ -176,6 +185,7 @@ fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>,
         // path usage too.
         for name in path.path_names() {
             usages.push(PatternUsage {
+                span: path.span(),
                 name: name.clone(),
                 var_type: Some(VarType::Path),
                 arg_kind: Some(StaticArgKind::Path),
@@ -203,6 +213,7 @@ fn collect_element_usages(
         PatternElement::Node(np) => {
             if let Some(var) = &np.variable {
                 usages.push(PatternUsage {
+                    span: np.variable_span.0,
                     name: var.clone(),
                     var_type: Some(VarType::Node),
                     // A quantified pattern's inner node name is a group
@@ -237,6 +248,7 @@ fn collect_element_usages(
                     Some(StaticArgKind::Relationship)
                 };
                 usages.push(PatternUsage {
+                    span: rp.variable_span.0,
                     name: var.clone(),
                     var_type: Some(VarType::Relationship),
                     arg_kind,
@@ -263,6 +275,7 @@ fn collect_element_usages(
             // used to yield only through a second enumeration.
             if let Some(var) = &qpp.subpath_variable {
                 usages.push(PatternUsage {
+                    span: qpp.body_span.0,
                     name: var.clone(),
                     var_type: None,
                     arg_kind: None,
@@ -281,10 +294,10 @@ fn collect_element_usages(
 /// its type keys the error kind in both ([`reuse_error_kind`]). Every
 /// usage here is decided; the undecided ones never reach it.
 fn check_usage_conflicts(
-    decided: &[(SmallName, VarType, bool)],
+    decided: &[DecidedUsage],
     entries: &IdentHashMap<SmallName, NameInfo>,
 ) -> Result<(), EngineError> {
-    for (i, (var, new_type, is_varlen)) in decided.iter().enumerate() {
+    for (i, (var, new_type, is_varlen, at)) in decided.iter().enumerate() {
         // Check against already-established types from previous clauses
         if let Some(existing_type) = entries.get(var).and_then(|info| info.kind) {
             if existing_type != *new_type {
@@ -305,7 +318,8 @@ fn check_usage_conflicts(
                             existing_type.name(),
                             new_type.name(),
                         ),
-                    ));
+                    )
+                    .located(*at));
                 }
             }
         }
@@ -314,7 +328,7 @@ fn check_usage_conflicts(
         // current usage is the later one (the reuse), so its type keys the
         // error kind — reused as a path is VariableAlreadyBound (Match6 23/24),
         // reused as a node/relationship is VariableTypeConflict (Match1 10).
-        for (other, other_type, _) in &decided[..i] {
+        for (other, other_type, _, _) in &decided[..i] {
             if other == var && *other_type != *new_type {
                 let kind = reuse_error_kind(*new_type);
                 return Err(EngineError::semantic(
@@ -325,7 +339,8 @@ fn check_usage_conflicts(
                         new_type.name(),
                         other_type.name(),
                     ),
-                ));
+                )
+                .located(*at));
             }
         }
     }
@@ -345,32 +360,35 @@ pub(in crate::validate) fn nested_quantified_path_statement() -> relate_parser::
         Statement,
     };
     let nested_qpp = |elements: Vec<PatternElement>| {
-        PatternElement::Quantified(QuantifiedPathPattern {
+        PatternElement::Quantified(relate_model::Spanned::synthetic(QuantifiedPathPattern {
             subpath_variable: None,
+            body_span: Default::default(),
             elements,
             where_expr: None,
             quantifier: PathQuantifier { min: 1, max: None },
-        })
+        }))
     };
     Statement {
-        clauses: vec![relate_parser::Clause::Match(MatchClause {
-            optional: false,
-            match_mode: MatchMode::DifferentRelationships,
-            using_scan: Vec::new(),
-            using_index: Vec::new(),
-            using_join: Vec::new(),
-            pattern: vec![PatternPath {
-                variable: None,
-                subpath_variable: None,
-                elements: vec![nested_qpp(vec![nested_qpp(vec![])])],
+        clauses: vec![relate_parser::Clause::Match(Spanned::synthetic(
+            MatchClause {
+                optional: false,
+                match_mode: MatchMode::DifferentRelationships,
+                using_scan: Vec::new(),
+                using_index: Vec::new(),
+                using_join: Vec::new(),
+                pattern: vec![relate_model::Spanned::synthetic(PatternPath {
+                    variable: None,
+                    subpath_variable: None,
+                    elements: vec![nested_qpp(vec![nested_qpp(vec![])])],
+                    where_expr: None,
+                    mode: None,
+                    selector: None,
+                    is_shortest_path_function: false,
+                })],
                 where_expr: None,
-                mode: None,
-                selector: None,
-                is_shortest_path_function: false,
-            }],
-            where_expr: None,
-            search: None,
-        })],
+                search: None,
+            },
+        ))],
         ..Statement::default()
     }
 }

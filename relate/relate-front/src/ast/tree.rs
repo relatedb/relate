@@ -618,7 +618,7 @@ fn walk_element_exprs_tree(
 ) -> Result<(), EngineError> {
     match elem {
         PatternElement::Node(np) => walk_element_fields_tree(
-            np.label_expr.as_ref(),
+            np.label_expr.as_deref(),
             &np.properties,
             np.properties_param.as_ref(),
             np.where_expr.as_ref(),
@@ -626,7 +626,7 @@ fn walk_element_exprs_tree(
             walk,
         )?,
         PatternElement::Relationship(rp) => walk_element_fields_tree(
-            rp.type_expr.as_ref(),
+            rp.type_expr.as_deref(),
             &rp.properties,
             rp.properties_param.as_ref(),
             rp.where_expr.as_ref(),

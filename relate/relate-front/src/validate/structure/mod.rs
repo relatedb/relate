@@ -10,11 +10,12 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_model::name_list::same_name_multiset;
+use relate_model::HasSpan;
 use relate_parser::{
     branch_shape, BranchShape, Clause, PatternElement, PatternPath, ReturnItem, Statement,
 };
 
-use crate::ast::collect::union_arms;
+use crate::ast::collect::{union_arms, union_links};
 use crate::ast::naming::{effective_name, item_needs_alias};
 
 mod expression_body;
@@ -74,7 +75,8 @@ fn check_use_placement_in_body(clauses: &[Clause]) -> Result<(), EngineError> {
                 return Err(EngineError::semantic(ErrorKind::InvalidPlacementOfUseClause,
                     "USE clause must be either the first clause in a query, or preceded by an importing WITH clause"
                         .to_string(),
-                ));
+                )
+                .located(clause.span()));
             }
         }
         if let Clause::CallSubquery(csq) = clause {
@@ -132,7 +134,15 @@ fn check_no_admin_commands_in_body(clauses: &[Clause]) -> Result<(), EngineError
             ErrorKind::SystemDatabaseRequired,
             "an administrative SHOW/TERMINATE command cannot participate in a NEXT chain"
                 .to_string(),
-        ));
+        )
+        .located(clauses.iter().find_map(|clause| match clause {
+            Clause::ShowDatabases(_)
+            | Clause::ShowRoles(_)
+            | Clause::ShowServers(_)
+            | Clause::ShowUsers(_)
+            | Clause::TerminateTransactions(_) => clause.span(),
+            _ => None,
+        })));
     }
     Ok(())
 }
@@ -165,7 +175,8 @@ pub fn validate_foreach_body(clauses: &[Clause]) -> Result<(), EngineError> {
                 "invalid FOREACH: invalid use of {} inside 'FOREACH'",
                 foreach_body_clause_name(clause)
             ),
-        ));
+        )
+        .located(clause.span()));
     }
     Ok(())
 }
@@ -234,22 +245,46 @@ pub fn validate_union_columns(stmt: StmtRef<'_>) -> Result<(), EngineError> {
         return Ok(());
     }
 
+    // The planner's backstop rejects a chain mixing `UNION` and `UNION ALL`;
+    // the front end rejects it first, where the second kind is written.
+    let mut links = union_links(stmt.union());
+    if let Some(first) = links.next() {
+        if let Some(other) = links.find(|link| link.all != first.all) {
+            return Err(EngineError::semantic(
+                ErrorKind::InvalidClauseComposition,
+                "mixing UNION and UNION ALL",
+            )
+            .located(other.span.0));
+        }
+    }
+
     let mut shapes = vec![branch_shape(stmt.clauses())];
-    for (arm, _) in union_arms(stmt.union()) {
-        shapes.push(branch_shape(&arm.clauses));
+    let mut link_spans = vec![None];
+    for link in union_links(stmt.union()) {
+        shapes.push(branch_shape(&link.statement.clauses));
+        link_spans.push(link.span.0);
     }
 
     let any_omitted = shapes.iter().any(|s| matches!(s, BranchShape::Omitted));
     let any_tabular = shapes.iter().any(|s| !matches!(s, BranchShape::Omitted));
     if any_omitted && any_tabular {
+        // Located at the first link whose branch differs from the head's.
+        let head_omitted = matches!(shapes[0], BranchShape::Omitted);
+        let at = shapes
+            .iter()
+            .zip(&link_spans)
+            .skip(1)
+            .find(|(shape, _)| matches!(shape, BranchShape::Omitted) != head_omitted)
+            .and_then(|(_, span)| *span);
         return Err(EngineError::semantic(
             ErrorKind::DifferentColumnsInUnion,
             "cannot combine a UNION branch that returns results with one that does not".to_string(),
-        ));
+        )
+        .located(at));
     }
 
     let mut first_cols: Option<Vec<String>> = None;
-    for shape in &shapes {
+    for (shape, link_span) in shapes.iter().zip(&link_spans) {
         if let BranchShape::Items(items) = shape {
             let cols = item_columns(items);
             match &first_cols {
@@ -258,7 +293,8 @@ pub fn validate_union_columns(stmt: StmtRef<'_>) -> Result<(), EngineError> {
                     return Err(EngineError::semantic(
                         ErrorKind::DifferentColumnsInUnion,
                         "all UNION branches must have the same column names".to_string(),
-                    ));
+                    )
+                    .located(*link_span));
                 }
                 Some(_) => {}
             }
@@ -330,7 +366,8 @@ pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), Engi
         return Err(EngineError::semantic(
             ErrorKind::DifferentColumnsInUnion,
             COUNT_UNION_MIX_MESSAGE,
-        ));
+        )
+        .located(body.union.as_deref().and_then(|link| link.span.0)));
     }
     if explicit == 0 && any_distinct {
         // Every branch omits RETURN (the mix rule above fired first
@@ -343,7 +380,8 @@ pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), Engi
             return Err(EngineError::semantic(
                 ErrorKind::IncompleteQuery,
                 relate_parser::error::conclusion_refusal_message(keyword),
-            ));
+            )
+            .located(body.union.as_deref().and_then(|link| link.span.0)));
         }
     }
     Ok(())
@@ -390,7 +428,8 @@ fn check_projected_names(items: &[ReturnItem], require_alias: bool) -> Result<()
             return Err(EngineError::semantic(
                 ErrorKind::NoExpressionAlias,
                 "expressions in WITH must be aliased with AS".to_string(),
-            ));
+            )
+            .located(item.expr.span));
         }
         let Some(name) = effective_name(item) else {
             continue;
@@ -399,7 +438,8 @@ fn check_projected_names(items: &[ReturnItem], require_alias: bool) -> Result<()
             return Err(EngineError::semantic(
                 ErrorKind::ColumnNameConflict,
                 format!("multiple result columns with the same name '{name}'"),
-            ));
+            )
+            .located(item.alias_span.0.or(item.expr.span)));
         }
     }
     Ok(())
@@ -462,7 +502,8 @@ fn check_shortest_path_relationships(
                 return Err(EngineError::semantic(
                     ErrorKind::RelationshipUniquenessViolation,
                     format!("relationship '{variable}' is reused by two shortest-path patterns"),
-                ));
+                )
+                .located(rp.variable_span.0));
             }
         }
     }
@@ -487,10 +528,25 @@ fn check_cycle_reuses_relationship(path: &PatternPath) -> Result<(), EngineError
         first_repeated(node_names.into_iter()),
         first_repeated(rel_names.into_iter()),
     ) {
-        (Some(_), Some(v)) => Err(EngineError::semantic(
-            ErrorKind::RelationshipUniquenessViolation,
-            format!("relationship '{v}' used more than once in the same MATCH pattern"),
-        )),
+        (Some(_), Some(v)) => {
+            // Located at the repeat: the relationship's second declaration.
+            let repeat = path
+                .elements
+                .iter()
+                .filter_map(|elem| match elem {
+                    PatternElement::Relationship(rp) if rp.variable.as_ref() == Some(v) => {
+                        Some(rp.variable_span.0)
+                    }
+                    _ => None,
+                })
+                .nth(1)
+                .flatten();
+            Err(EngineError::semantic(
+                ErrorKind::RelationshipUniquenessViolation,
+                format!("relationship '{v}' used more than once in the same MATCH pattern"),
+            )
+            .located(repeat))
+        }
         _ => Ok(()),
     }
 }
@@ -550,7 +606,13 @@ fn validate_shortest_path_mixing_in_clauses(clauses: &[Clause]) -> Result<(), En
         (true, Some(what)) => Err(EngineError::semantic(
             ErrorKind::InvalidShortestPathMixing,
             format!("mixing shortestPath()/allShortestPaths() with {what} is not allowed in one statement"),
-        )),
+        )
+        .located(clauses.iter().find_map(|clause| match clause {
+            Clause::Match(mc) if mc.pattern.iter().any(|p| p.selector.is_some() || p.mode.is_some()) => {
+                clause.span()
+            }
+            _ => None,
+        }))),
         _ => Ok(()),
     }
 }

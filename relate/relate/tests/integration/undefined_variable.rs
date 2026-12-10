@@ -13,7 +13,7 @@ fn show_where_with_an_unknown_name_fails() {
     let error = connection()
         .query("SHOW INDEXES WHERE nosuch = 1")
         .unwrap_err();
-    assert_eq!(error, Error::undefined_variable("nosuch"));
+    assert_eq!(error.unlocated(), &Error::undefined_variable("nosuch"));
     assert_eq!(
         error.to_string(),
         "syntax error: UndefinedVariable: variable 'nosuch' not defined"
@@ -45,7 +45,11 @@ fn an_unbound_variable_inside_a_short_circuited_boolean_fails_at_compile_time() 
         "MATCH (n:Person) RETURN true OR zz9.name = 1 AS x",
     ] {
         let error = connection().query(query).unwrap_err();
-        assert_eq!(error, Error::undefined_variable("zz9"), "{query}: {error}");
+        assert_eq!(
+            error.unlocated(),
+            &Error::undefined_variable("zz9"),
+            "{query}: {error}"
+        );
     }
 }
 
@@ -80,8 +84,8 @@ fn absorbing_boolean_constants_still_fold_but_resolve_the_dead_operand() {
     ] {
         let error = conn.query(query).unwrap_err();
         assert_eq!(
-            error,
-            Error::undefined_variable("undefinedVar"),
+            error.unlocated(),
+            &Error::undefined_variable("undefinedVar"),
             "{query}: {error}"
         );
     }
@@ -89,7 +93,11 @@ fn absorbing_boolean_constants_still_fold_but_resolve_the_dead_operand() {
     let error = conn
         .query("WITH 1 AS x WHERE undefinedVar IN [1] RETURN x")
         .unwrap_err();
-    assert_eq!(error, Error::undefined_variable("undefinedVar"), "{error}");
+    assert_eq!(
+        error.unlocated(),
+        &Error::undefined_variable("undefinedVar"),
+        "{error}"
+    );
 }
 
 /// The positions the planner's binder alone served — a projection's
@@ -116,8 +124,8 @@ fn the_positions_the_binder_alone_served_resolve_the_folded_operand_too() {
     ] {
         let error = connection().query(query).unwrap_err();
         assert_eq!(
-            error,
-            Error::undefined_variable("undefinedVar"),
+            error.unlocated(),
+            &Error::undefined_variable("undefinedVar"),
             "{query}: {error}"
         );
     }
@@ -257,7 +265,11 @@ fn a_map_comprehension_outer_reference_is_still_checked_in_a_post_projection_sub
         ),
     ] {
         let error = connection().query(query).unwrap_err();
-        assert_eq!(error, Error::undefined_variable(name), "{query}: {error}");
+        assert_eq!(
+            error.unlocated(),
+            &Error::undefined_variable(name),
+            "{query}: {error}"
+        );
     }
     for query in [
         "MATCH (n) RETURN count(*) AS c ORDER BY { x IN ['a'] | x: n }",

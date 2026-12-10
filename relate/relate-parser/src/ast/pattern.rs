@@ -68,9 +68,9 @@ impl PatternPath {
 /// quantified path pattern (CIP-28).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PatternElement {
-    Node(NodePattern),
-    Relationship(RelPattern),
-    Quantified(QuantifiedPathPattern),
+    Node(Spanned<NodePattern>),
+    Relationship(Spanned<RelPattern>),
+    Quantified(Spanned<QuantifiedPathPattern>),
 }
 
 /// The `{min, max}` bounds of a CIP-28 quantifier (`*`, `+`, `{m,n}`, `{m,}`,
@@ -101,6 +101,9 @@ pub struct PathQuantifier {
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuantifiedPathPattern {
     pub subpath_variable: Option<SmallName>,
+    /// The group's body, from the optional `name =` through its last element
+    /// (ADR-0867): where a rule about the group's own path is reported.
+    pub body_span: SourceSpan,
     pub elements: Vec<PatternElement>,
     pub where_expr: Option<Expr>,
     pub quantifier: PathQuantifier,
@@ -110,7 +113,10 @@ pub struct QuantifiedPathPattern {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePattern {
     pub variable: Option<SmallName>,
-    pub label_expr: Option<LabelExpr>,
+    /// Where the variable name was written (ADR-0867): the position a
+    /// redeclaration or an undefined reference is reported at.
+    pub variable_span: SourceSpan,
+    pub label_expr: Option<Spanned<LabelExpr>>,
     pub properties: Vec<(SmallName, Expr)>,
     pub has_properties: bool,
     /// The `$paramName` whole-property-map shorthand (an alternative to
@@ -127,7 +133,9 @@ pub struct NodePattern {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelPattern {
     pub variable: Option<SmallName>,
-    pub type_expr: Option<LabelExpr>,
+    /// Where the variable name was written (ADR-0867).
+    pub variable_span: SourceSpan,
+    pub type_expr: Option<Spanned<LabelExpr>>,
     pub properties: Vec<(SmallName, Expr)>,
     /// Whether a property specification was *written*, in either spelling.
     /// The rel twin of [`NodePattern`]'s field: set for `{}` too, so
@@ -139,6 +147,8 @@ pub struct RelPattern {
     pub properties_param: Option<Expr>,
     pub direction: Direction,
     pub min_hops: Option<u32>,
+    /// Where the lower hop bound was written (ADR-0867), when it was.
+    pub min_hops_span: SourceSpan,
     pub max_hops: Option<u32>,
     /// The element-pattern `WHERE` of `[r WHERE <expr>]`.
     pub where_expr: Option<Expr>,

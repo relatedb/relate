@@ -1,9 +1,10 @@
 use super::expr::*;
 use super::*;
+use relate_model::Spanned;
 use relate_names::SmallName;
 
-pub(super) fn lower_paths(paths: &[cl::PatternPath]) -> Result<Vec<mdb::PathPattern>> {
-    paths.iter().map(lower_path).collect()
+pub(super) fn lower_paths(paths: &[Spanned<cl::PatternPath>]) -> Result<Vec<mdb::PathPattern>> {
+    paths.iter().map(|p| lower_path(p)).collect()
 }
 
 /// Mark the nodes named by a MATCH clause's `USING SCAN <var>:<Label>`
@@ -236,7 +237,11 @@ fn lower_element_properties(
 }
 
 pub(super) fn lower_node(n: &cl::NodePattern) -> Result<mdb::NodePattern> {
-    let label_expr = n.label_expr.as_ref().map(lower_label_expr).transpose()?;
+    let label_expr = n
+        .label_expr
+        .as_ref()
+        .map(|e| lower_label_expr(e))
+        .transpose()?;
     // The retained label list is derived from the lowered expression —
     // the one derivation (`static_conjunction_labels`), so a grouped
     // conjunction's operands land here exactly a flat chain's do.
@@ -262,7 +267,7 @@ pub(super) fn lower_rel(r: &cl::RelPattern) -> Result<mdb::RelPattern> {
     let types = relate_names::unresolved_all(
         r.type_expr
             .as_ref()
-            .and_then(cl::LabelExpr::as_ddl_list)
+            .and_then(|e| e.as_ddl_list())
             .unwrap_or_default(),
     );
     let properties =
@@ -272,7 +277,11 @@ pub(super) fn lower_rel(r: &cl::RelPattern) -> Result<mdb::RelPattern> {
     Ok(mdb::RelPattern {
         variable: r.variable.clone(),
         types,
-        type_expr: r.type_expr.as_ref().map(lower_label_expr).transpose()?,
+        type_expr: r
+            .type_expr
+            .as_ref()
+            .map(|e| lower_label_expr(e))
+            .transpose()?,
         direction: match r.direction {
             cl::Direction::Right => mdb::Direction::Outgoing,
             cl::Direction::Left => mdb::Direction::Incoming,

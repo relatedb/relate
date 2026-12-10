@@ -77,9 +77,11 @@ impl<'a> Parser<'a> {
         // a nested body's clauses set their own and restore this one.
         let target = self.label_mix_target_for_current_clause();
         let saved_target = std::mem::replace(&mut self.label_mix_target, target);
+        let start = self.start_offset();
         let clause_result = self.parse_clause_inner();
         self.label_mix_target = saved_target;
-        let clause = clause_result?;
+        let mut clause = clause_result?;
+        clause.stamp_span(self.span_from(start));
         // The `mixed-label-syntax` preview opt-in (ADR-0371, threaded from
         // the store's `RELATE_PREVIEW` set) lifts the CIP-40/CIP-14
         // label-mixing rejections: Neo4j's
@@ -205,7 +207,7 @@ impl<'a> Parser<'a> {
             // CIP-68: `TERMINATE TRANSACTION[S] <ids> [YIELD ...]`.
             "terminate" => self.parse_terminate_transactions(),
             // `USE <graph-expr>` graph-selector clause.
-            "use" => self.parse_use().map(Clause::Use),
+            "use" => self.parse_use().map(|c| Clause::Use(Spanned::synthetic(c))),
             // CIP-206: `LET <var> = <expr>, ...` mid-query projection.
             "let" => self.parse_let(),
             // `FILTER [WHERE] <search condition>`.
@@ -239,28 +241,30 @@ impl<'a> Parser<'a> {
 
         match self.peek_type() {
             TokenType::INDEX => {
-                return Ok(Clause::CreateIndex(
+                return Ok(Clause::CreateIndex(Spanned::synthetic(
                     self.parse_create_index(IndexKind::Range)?,
-                ));
+                )));
             }
             TokenType::VECTOR => {
                 self.next_token();
                 self.expect(TokenType::INDEX)?;
                 self.backup();
-                return Ok(Clause::CreateIndex(
+                return Ok(Clause::CreateIndex(Spanned::synthetic(
                     self.parse_create_index(IndexKind::Vector)?,
-                ));
+                )));
             }
             TokenType::POINT => {
                 self.next_token();
                 self.expect(TokenType::INDEX)?;
                 self.backup();
-                return Ok(Clause::CreateIndex(
+                return Ok(Clause::CreateIndex(Spanned::synthetic(
                     self.parse_create_index(IndexKind::Point)?,
-                ));
+                )));
             }
             TokenType::CONSTRAINT => {
-                return Ok(Clause::CreateConstraint(self.parse_create_constraint()?));
+                return Ok(Clause::CreateConstraint(Spanned::synthetic(
+                    self.parse_create_constraint()?,
+                )));
             }
             // CIP-178/CIP-180: `CREATE GRAPH TYPE <name> [AS] { ... }`.
             // `GRAPH`/`TYPE` aren't reserved tokens (like `RANGE`/`TEXT`/...
@@ -297,25 +301,27 @@ impl<'a> Parser<'a> {
                     }
                     _ => {
                         let pattern = self.parse_pattern()?;
-                        return Ok(Clause::Create(CreateClause {
+                        return Ok(Clause::Create(Spanned::synthetic(CreateClause {
                             pattern,
                             is_insert: false,
-                        }));
+                        })));
                     }
                 };
                 self.next_token(); // consume the kind word
                 self.expect(TokenType::INDEX)?;
                 self.backup();
-                return Ok(Clause::CreateIndex(self.parse_create_index(kind)?));
+                return Ok(Clause::CreateIndex(Spanned::synthetic(
+                    self.parse_create_index(kind)?,
+                )));
             }
             _ => {}
         }
 
         let pattern = self.parse_pattern()?;
-        Ok(Clause::Create(CreateClause {
+        Ok(Clause::Create(Spanned::synthetic(CreateClause {
             pattern,
             is_insert: false,
-        }))
+        })))
     }
 
     /// The GQL `INSERT` clause (the GQL DML row form):
@@ -345,10 +351,10 @@ impl<'a> Parser<'a> {
                 "42I54: Named patterns are not allowed in INSERT. Use CREATE or remove the name.",
             ));
         }
-        Ok(Clause::Create(CreateClause {
+        Ok(Clause::Create(Spanned::synthetic(CreateClause {
             pattern,
             is_insert: true,
-        }))
+        })))
     }
 
     pub(super) fn parse_drop(&mut self) -> ParseResult<Clause> {
@@ -375,26 +381,25 @@ impl<'a> Parser<'a> {
                             "legacy DROP INDEX ON :Label(prop) takes exactly one property",
                         )
                     })?;
-                    return Ok(Clause::DropIndex(DropIndexClause {
+                    return Ok(Clause::DropIndex(Spanned::synthetic(DropIndexClause {
                         name: SchemaName::Literal(String::new()),
                         if_exists: false,
                         legacy_target: Some((label, property)),
-                    }));
+                    })));
                 }
                 let (name, if_exists) = self.parse_drop_target("DROP INDEX")?;
-                Ok(Clause::DropIndex(DropIndexClause {
+                Ok(Clause::DropIndex(Spanned::synthetic(DropIndexClause {
                     name,
                     if_exists,
                     legacy_target: None,
-                }))
+                })))
             }
             TokenType::CONSTRAINT => {
                 self.next_token();
                 let (name, if_exists) = self.parse_drop_target("DROP CONSTRAINT")?;
-                Ok(Clause::DropConstraint(DropConstraintClause {
-                    name,
-                    if_exists,
-                }))
+                Ok(Clause::DropConstraint(Spanned::synthetic(
+                    DropConstraintClause { name, if_exists },
+                )))
             }
             _ => Err(self.error_at_token(
                 &tok,
@@ -453,11 +458,11 @@ impl<'a> Parser<'a> {
             items.extend(self.parse_set_items()?);
         }
 
-        Ok(Clause::Merge(MergeClause {
+        Ok(Clause::Merge(Spanned::synthetic(MergeClause {
             pattern,
             on_create,
             on_match,
-        }))
+        })))
     }
 
     pub(super) fn parse_delete(&mut self, detach: bool) -> ParseResult<Clause> {
@@ -471,10 +476,10 @@ impl<'a> Parser<'a> {
             }
             self.next_token();
         }
-        Ok(Clause::Delete(DeleteClause {
+        Ok(Clause::Delete(Spanned::synthetic(DeleteClause {
             detach,
             expressions,
-        }))
+        })))
     }
 
     /// CIP-199: consumes an optional `ALL` projection modifier directly
@@ -552,14 +557,14 @@ impl<'a> Parser<'a> {
 
         let (order_by, skip, limit) = self.parse_order_page()?;
 
-        Ok(Clause::Return(ReturnClause {
+        Ok(Clause::Return(Spanned::synthetic(ReturnClause {
             group_by,
             distinct,
             items,
             order_by,
             skip,
             limit,
-        }))
+        })))
     }
 
     pub(super) fn parse_with(&mut self) -> ParseResult<Clause> {
@@ -580,7 +585,7 @@ impl<'a> Parser<'a> {
             None
         };
 
-        Ok(Clause::With(WithClause {
+        Ok(Clause::With(Spanned::synthetic(WithClause {
             group_by,
             distinct,
             items,
@@ -589,7 +594,7 @@ impl<'a> Parser<'a> {
             limit,
             where_expr,
             origin: WithOrigin::Explicit,
-        }))
+        })))
     }
 
     /// `<group by clause>`: `GROUP BY <expr>...`, `GROUP BY ()`
@@ -654,12 +659,15 @@ impl<'a> Parser<'a> {
         self.next_token(); // consume UNWIND
         let expr = self.parse_expression()?;
         self.expect(TokenType::AS)?;
+        let alias_at = self.start_offset();
         let alias = self.parse_alias_after_as()?;
-        Ok(Clause::Unwind(UnwindClause {
+        let alias_span = SourceSpan(self.span_from(alias_at));
+        Ok(Clause::Unwind(Spanned::synthetic(UnwindClause {
             expr,
             alias,
+            alias_span,
             for_syntax: false,
-        }))
+        })))
     }
 
     /// `FOR <binding variable> IN <expression>` -- the
@@ -677,14 +685,17 @@ impl<'a> Parser<'a> {
                            // The binding variable is a symbolic name, so any keyword spelling
                            // works unquoted too (ADR-0191), exactly like the FOREACH loop
                            // variable and the UNWIND alias.
+        let alias_at = self.start_offset();
         let alias = self.parse_schema_name("binding variable in FOR")?;
+        let alias_span = SourceSpan(self.span_from(alias_at));
         self.expect(TokenType::IN)?;
         let expr = self.parse_expression()?;
-        Ok(Clause::Unwind(UnwindClause {
+        Ok(Clause::Unwind(Spanned::synthetic(UnwindClause {
             expr,
             alias,
+            alias_span,
             for_syntax: true,
-        }))
+        })))
     }
 
     pub(super) fn parse_foreach(&mut self) -> ParseResult<Clause> {
@@ -692,7 +703,9 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::LeftParen)?;
         // The loop variable is a symbolic name, so any keyword spelling
         // works unquoted too (ADR-0191).
+        let variable_at = self.start_offset();
         let variable = self.parse_schema_name("variable in FOREACH")?;
+        let variable_span = SourceSpan(self.span_from(variable_at));
         self.expect(TokenType::IN)?;
         let list_expr = self.parse_expression()?;
         self.expect(TokenType::Pipe)?;
@@ -703,11 +716,12 @@ impl<'a> Parser<'a> {
         }
         self.next_token(); // consume )
 
-        Ok(Clause::Foreach(ForeachClause {
+        Ok(Clause::Foreach(Spanned::synthetic(ForeachClause {
             variable,
+            variable_span,
             list_expr,
             clauses,
-        }))
+        })))
     }
 
     pub(super) fn parse_load_csv(&mut self) -> ParseResult<Clause> {
@@ -737,7 +751,9 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::FROM)?;
         let source = self.parse_expression()?;
         self.expect(TokenType::AS)?;
+        let alias_at = self.start_offset();
         let alias = self.parse_alias_after_as()?;
+        let alias_span = SourceSpan(self.span_from(alias_at));
 
         let field_terminator = if self.peek_is_ident(crate::token::FIELDTERMINATOR_WORD) {
             self.next_token();
@@ -756,12 +772,13 @@ impl<'a> Parser<'a> {
             None
         };
 
-        Ok(Clause::LoadCSV(LoadCSVClause {
+        Ok(Clause::LoadCSV(Spanned::synthetic(LoadCSVClause {
             with_headers,
             source,
             alias,
+            alias_span,
             field_terminator,
-        }))
+        })))
     }
 
     /// The side of the label-mixing split the clause at the cursor feeds:

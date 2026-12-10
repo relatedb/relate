@@ -242,6 +242,7 @@ mod sealed_adjacency_reopen;
 mod search_complex_patterns;
 mod search_plan_narration;
 mod search_window;
+mod semantic_positions;
 mod set_label_target;
 mod set_map_null_rhs;
 mod set_scalar_target;

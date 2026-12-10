@@ -69,6 +69,7 @@ use crate::ast::collect::lexical_identity_excluded;
 use crate::ast::tree::{call_named, expr_contains, flatten_binary, var_property, SubqueryDescent};
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_model::identifier::quote_identifier_shaped;
+use relate_model::Spanned;
 use relate_names::SmallName;
 
 use relate_core::LiteralValueKind;
@@ -123,14 +124,18 @@ fn validate_match_group(matches: &[&MatchClause]) -> Result<(), EngineError> {
     let mut pattern = PatternBindings::default();
     for mc in matches {
         pattern.bind_paths(&mc.pattern);
-        for var in mc
+        for (var, at) in mc
             .using_index
             .iter()
-            .map(|h| &h.variable)
-            .chain(mc.using_scan.iter().map(|h| &h.variable))
+            .map(|h| (&h.variable, h.variable_span.0))
+            .chain(
+                mc.using_scan
+                    .iter()
+                    .map(|h| (&h.variable, h.variable_span.0)),
+            )
         {
             if !pattern.vars.contains_key(var) {
-                return Err(var.with_str(EngineError::undefined_variable));
+                return Err(var.with_str(EngineError::undefined_variable).located(at));
             }
         }
     }
@@ -151,7 +156,7 @@ fn validate_match_group(matches: &[&MatchClause]) -> Result<(), EngineError> {
                 && var.serves_predicate(hint, &clause_wheres))
                 || where_or_arm_serves_index(var, hint, &pattern, &clause_wheres))
             {
-                return Err(unfulfillable_hints(&[render_index_hint(hint)]));
+                return Err(unfulfillable_hints(&[render_index_hint(hint)]).located(hint.span.0));
             }
         }
         for hint in &mc.using_scan {
@@ -159,7 +164,7 @@ fn validate_match_group(matches: &[&MatchClause]) -> Result<(), EngineError> {
             if !(var.serves_label(&hint.variable, &hint.label, &clause_wheres)
                 || where_or_arm_serves_scan(var, hint, &pattern, &clause_wheres))
             {
-                return Err(unfulfillable_hints(&[render_scan_hint(hint)]));
+                return Err(unfulfillable_hints(&[render_scan_hint(hint)]).located(hint.span.0));
             }
         }
     }
@@ -440,7 +445,7 @@ struct PatternBindings<'a> {
 }
 
 impl<'a> PatternBindings<'a> {
-    fn bind_paths(&mut self, patterns: &'a [PatternPath]) {
+    fn bind_paths(&mut self, patterns: &'a [Spanned<PatternPath>]) {
         for path in patterns {
             for element in &path.elements {
                 self.bind(element);
@@ -454,13 +459,13 @@ impl<'a> PatternBindings<'a> {
         match element {
             PatternElement::Node(node) => self.bind_node(
                 node.variable.as_ref(),
-                node.label_expr.as_ref(),
+                node.label_expr.as_deref(),
                 &node.properties,
                 node.where_expr.as_ref(),
             ),
             PatternElement::Relationship(rel) => self.bind_relationship(
                 rel.variable.as_ref(),
-                rel.type_expr.as_ref(),
+                rel.type_expr.as_deref(),
                 &rel.properties,
                 rel.where_expr.as_ref(),
             ),

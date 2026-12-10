@@ -35,6 +35,7 @@
 //! everything below them.
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::Spanned;
 use relate_names::SmallName;
 
 use relate_parser::{
@@ -269,13 +270,38 @@ fn smallest_collision<'a>(
 /// the enclosing scope) export: a colliding export name is the
 /// duplicate-outer-variable rejection.
 fn reject_export_collision(
+    site: &Statement,
     exports: &IdentHashSet<SmallName>,
     against: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     if let Some(n) = smallest_collision(exports, against) {
-        return Err(n.with_str(duplicate_outer_variable));
+        return Err(n
+            .with_str(duplicate_outer_variable)
+            .located(export_site(site, n)));
     }
     Ok(())
+}
+
+/// The last stage of a body's `NEXT` chain (the body itself when it has none).
+pub(crate) fn terminal_stage(body: &Statement) -> &Statement {
+    let mut stage = body;
+    while let Some(next) = stage.next.as_deref() {
+        stage = next;
+    }
+    stage
+}
+
+/// Where `stage` writes the export `name` (ADR-0867): the alias (or,
+/// unaliased, the expression) of the item its concluding `RETURN` projects it
+/// from.
+pub(crate) fn export_site(stage: &Statement, name: &SmallName) -> Option<relate_model::Span> {
+    let Some(Clause::Return(rc)) = stage.clauses.last() else {
+        return None;
+    };
+    rc.items
+        .iter()
+        .find(|item| item.output_name().as_ref() == Some(name))
+        .and_then(|item| item.alias_span.0.or(item.expr.span))
 }
 
 /// Inserts a freshly-bound variable name (MATCH/MERGE pattern var, UNWIND
@@ -330,7 +356,7 @@ fn check_and_insert_pattern_var(
 /// single pattern as a one-element slice, so the three arms state the same
 /// policy once.
 fn bind_pattern_vars_checked(
-    paths: &[PatternPath],
+    paths: &[Spanned<PatternPath>],
     imported: &IdentHashSet<SmallName>,
     local_scope: &mut IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
@@ -498,7 +524,8 @@ fn check_return_items_aliased(stmt: &Statement, message: &str) -> Result<(), Eng
                 return Err(EngineError::semantic(
                     ErrorKind::NoExpressionAlias,
                     message.to_string(),
-                ));
+                )
+                .located(item.expr.span));
             }
         }
         Ok(())

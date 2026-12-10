@@ -396,7 +396,7 @@ mod tests {
     fn constraint_body(query: &str) -> relate_parser::GraphTypeBody {
         let stmt = relate_parser::parse(query).expect("should parse");
         match stmt.clauses.into_iter().next().expect("one clause") {
-            relate_parser::Clause::AlterCurrentGraphType(agt) => match agt.target {
+            relate_parser::Clause::AlterCurrentGraphType(agt) => match agt.into_inner().target {
                 relate_parser::AlterCurrentGraphTypeTarget::Body(body) => body,
                 relate_parser::AlterCurrentGraphTypeTarget::Named(name) => {
                     panic!("expected an inline body, got named type {name}")

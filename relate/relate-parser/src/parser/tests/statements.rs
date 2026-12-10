@@ -655,7 +655,7 @@ fn test_let_clause_multiple_bindings() {
 fn test_finish_clause_parses() {
     let stmt = parse("MATCH (n) FINISH").unwrap();
     assert_eq!(stmt.clauses.len(), 2);
-    assert_eq!(stmt.clauses[1], Clause::Finish);
+    assert!(matches!(stmt.clauses[1], Clause::Finish(_)));
 }
 
 // ---- CIP-168 standalone ORDER BY / OFFSET / SKIP / LIMIT ----

@@ -12,12 +12,13 @@
 //!   other two checks.
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::Spanned;
 use relate_parser::{Clause, Expr, ExprKind, PageStage, ReturnClause, WithClause};
 
 use crate::ast::collect::expr_child_reaches_scope;
 use crate::ast::tree::try_expr_contains;
 
-use super::static_literal::{require_integer_argument, static_int_value, INTEGER_OR_NULL};
+use super::static_literal::{at_node, require_integer_argument, static_int_value, INTEGER_OR_NULL};
 
 /// Whether an expression references any variable (a parameter is not a
 /// reference). Rides the shared scope-reach walk, so a variable inside a
@@ -57,8 +58,14 @@ fn expr_contains_graph_pattern(expr: &Expr) -> Result<bool, EngineError> {
 pub fn validate_limit_skip(clauses: &[Clause]) -> Result<(), EngineError> {
     for clause in clauses {
         match clause {
-            Clause::Return(ReturnClause { skip, limit, .. })
-            | Clause::With(WithClause { skip, limit, .. }) => {
+            Clause::Return(Spanned {
+                node: ReturnClause { skip, limit, .. },
+                ..
+            })
+            | Clause::With(Spanned {
+                node: WithClause { skip, limit, .. },
+                ..
+            }) => {
                 check_page_expr_opt(skip.as_ref(), "SKIP")?;
                 check_page_expr_opt(limit.as_ref(), "LIMIT")?;
             }
@@ -70,7 +77,9 @@ pub fn validate_limit_skip(clauses: &[Clause]) -> Result<(), EngineError> {
             Clause::StandaloneOrderBy(sob) => {
                 for stage in &sob.stages {
                     match stage {
-                        PageStage::Skip(e) | PageStage::Limit(e) => check_page_negative(e)?,
+                        PageStage::Skip(e) | PageStage::Limit(e) => {
+                            at_node(e, check_page_negative(e))?
+                        }
                         PageStage::OrderBy(_) => {}
                     }
                 }
@@ -94,8 +103,8 @@ fn check_page_expr_opt(expr: Option<&Expr>, what: &str) -> Result<(), EngineErro
 /// value-domain tier. The standalone page statement applies neither in full
 /// (see the module doc).
 fn check_page_expr(expr: &Expr, what: &str) -> Result<(), EngineError> {
-    check_page_constant(expr, what)?;
-    check_page_value_domain(expr, what)
+    at_node(expr, check_page_constant(expr, what))?;
+    at_node(expr, check_page_value_domain(expr, what))
 }
 
 /// The constant-ness tier: a bound that references a variable or contains a

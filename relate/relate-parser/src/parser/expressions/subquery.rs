@@ -9,11 +9,11 @@ impl<'a> Parser<'a> {
     /// `COUNT { pattern [WHERE expr] }`), shared by `parse_exists_subquery`
     /// and `parse_count_subquery`.
     pub(super) fn bare_pattern_match_statement(
-        pattern: Vec<PatternPath>,
+        pattern: Vec<Spanned<PatternPath>>,
         where_expr: Option<Expr>,
     ) -> Statement {
         Statement {
-            clauses: vec![Clause::Match(MatchClause {
+            clauses: vec![Clause::Match(Spanned::synthetic(MatchClause {
                 optional: false,
                 match_mode: MatchMode::DifferentRelationships,
                 pattern,
@@ -22,7 +22,7 @@ impl<'a> Parser<'a> {
                 using_join: Vec::new(),
                 where_expr,
                 search: None,
-            })],
+            }))],
             ..Statement::default()
         }
     }

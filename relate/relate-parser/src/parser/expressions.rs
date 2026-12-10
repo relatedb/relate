@@ -26,9 +26,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_or(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_xor()?;
         while self.peek_type() == TokenType::OR {
+            let op_at = self.start_offset();
             self.next_token();
             let right = self.parse_xor()?;
             left = self.node(
@@ -37,16 +37,16 @@ impl<'a> Parser<'a> {
                     op: OR,
                     right,
                 })),
-                start,
+                op_at,
             );
         }
         Ok(left)
     }
 
     pub(super) fn parse_xor(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_and()?;
         while self.peek_type() == TokenType::XOR {
+            let op_at = self.start_offset();
             self.next_token();
             let right = self.parse_and()?;
             left = self.node(
@@ -55,16 +55,16 @@ impl<'a> Parser<'a> {
                     op: XOR,
                     right,
                 })),
-                start,
+                op_at,
             );
         }
         Ok(left)
     }
 
     pub(super) fn parse_and(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_not()?;
         while self.peek_type() == TokenType::AND {
+            let op_at = self.start_offset();
             self.next_token();
             let right = self.parse_not()?;
             left = self.node(
@@ -73,7 +73,7 @@ impl<'a> Parser<'a> {
                     op: AND,
                     right,
                 })),
-                start,
+                op_at,
             );
         }
         Ok(left)
@@ -96,10 +96,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_comparison(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let left = self.parse_comparison_operand()?;
 
-        let Some(op) = self.take_comparison_spelling() else {
+        let Some((op, first_op_at)) = self.take_comparison_spelling() else {
             return Ok(left);
         };
         let mut right = self.parse_comparison_operand()?;
@@ -109,15 +108,16 @@ impl<'a> Parser<'a> {
                 op,
                 right: right.clone(),
             })),
-            start,
+            first_op_at,
         );
 
         // Chained comparisons
-        while let Some(next_op) = self.take_comparison_spelling() {
+        while let Some((next_op, next_op_at)) = self.take_comparison_spelling() {
             let next_right = self.parse_comparison_operand()?;
-            // The synthesized conjunct `right <op> next_right` starts where
-            // `right` does; the chain node spans the whole source so far.
-            let conjunct_start = right.span.map_or(start, |s| s.start());
+            // The synthesized conjunct `right <op> next_right` is anchored
+            // at its own operator; the chain node is anchored at the first
+            // operator of the chain, where the reference engine reports it.
+            let conjunct_start = next_op_at;
             let conjunct = self.node(
                 ExprKind::Comparison(Box::new(ComparisonExpr {
                     left: right,
@@ -132,7 +132,7 @@ impl<'a> Parser<'a> {
                     op: AND,
                     right: conjunct,
                 })),
-                start,
+                first_op_at,
             );
             right = next_right;
         }
@@ -395,7 +395,10 @@ impl<'a> Parser<'a> {
                     self.parse_expression()?
                 };
                 self.expect(TokenType::RightParen)?;
-                Ok(self.node(ExprKind::Paren(Box::new(expr)), start))
+                // A parenthesized expression is positioned where its inner
+                // expression is: the parentheses carry no anchor of their own.
+                let anchor = expr.span.map(|s| s.start());
+                Ok(self.node_from(ExprKind::Paren(Box::new(expr)), anchor))
             }
             TokenType::COUNT => {
                 self.next_token();

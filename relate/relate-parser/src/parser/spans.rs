@@ -3,7 +3,7 @@
 //! site repeats the offset arithmetic.
 
 use super::*;
-use relate_model::Span;
+use relate_model::{Span, Spanned};
 
 impl<'a> Parser<'a> {
     /// The byte offset of the token at the cursor: where the node about to
@@ -70,6 +70,12 @@ impl<'a> Parser<'a> {
     /// node stays unspanned rather than claiming the gap.
     pub(super) fn node_from(&self, kind: ExprKind, start: Option<u32>) -> Expr {
         Expr::new(kind, start.and_then(|s| self.span_from(s)))
+    }
+
+    /// `node` wrapped with the span from `start` to the last consumed token
+    /// (ADR-0867): the form for every non-expression AST node.
+    pub(super) fn spanned<T>(&self, node: T, start: u32) -> Spanned<T> {
+        Spanned::new(node, self.span_from(start))
     }
 
     /// An expression node of `kind` spanning `start` to the last consumed

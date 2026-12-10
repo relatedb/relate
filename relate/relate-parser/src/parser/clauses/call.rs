@@ -29,13 +29,15 @@ impl<'a> Parser<'a> {
             let stmt = self.parse_call_subquery_statement()?;
             self.expect(TokenType::RightBrace)?;
             let in_transactions = self.parse_in_transactions()?;
-            return Ok(Clause::CallSubquery(CallSubqueryClause {
-                statement: stmt,
-                scope,
-                optional,
-                in_transactions,
-                origin: CallOrigin::Written,
-            }));
+            return Ok(Clause::CallSubquery(Spanned::synthetic(
+                CallSubqueryClause {
+                    statement: stmt,
+                    scope,
+                    optional,
+                    in_transactions,
+                    origin: CallOrigin::Written,
+                },
+            )));
         }
 
         // CALL { ... } subquery (naked, no scope clause -- deprecated)
@@ -54,13 +56,15 @@ impl<'a> Parser<'a> {
                 ));
             }
             let in_transactions = self.parse_in_transactions()?;
-            return Ok(Clause::CallSubquery(CallSubqueryClause {
-                statement: stmt,
-                scope: CallScope::None,
-                optional,
-                in_transactions,
-                origin: CallOrigin::Written,
-            }));
+            return Ok(Clause::CallSubquery(Spanned::synthetic(
+                CallSubqueryClause {
+                    statement: stmt,
+                    scope: CallScope::None,
+                    optional,
+                    in_transactions,
+                    origin: CallOrigin::Written,
+                },
+            )));
         }
 
         // CALL db.procedure(...) YIELD ...
@@ -119,14 +123,16 @@ impl<'a> Parser<'a> {
             None
         };
 
-        Ok(Clause::CallProcedure(CallProcedureClause {
-            procedure: proc_name,
-            args,
-            explicit_args,
-            yields,
-            optional,
-            where_expr,
-        }))
+        Ok(Clause::CallProcedure(Spanned::synthetic(
+            CallProcedureClause {
+                procedure: proc_name,
+                args,
+                explicit_args,
+                yields,
+                optional,
+                where_expr,
+            },
+        )))
     }
 
     /// `<scope clause> ::= "(" ")" | "(" "*" ")" | "(" <var> ("," <var>)* ")"`

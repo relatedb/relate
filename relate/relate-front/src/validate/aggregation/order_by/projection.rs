@@ -9,7 +9,7 @@ use relate_names::SmallName;
 use relate_error::EngineError;
 use relate_parser::{Clause, Expr, ExprKind, ReturnItem, Statement};
 
-use super::super::ambiguity::{is_ambiguous_aggregation, GroupingKeys};
+use super::super::ambiguity::{ambiguous_aggregation_at, GroupingKeys};
 use super::super::{
     ambiguous_aggregation_error, is_direct_aggregation, is_projected_item, ProjectionParts,
 };
@@ -73,8 +73,8 @@ pub(in crate::validate::aggregation) fn check_projection_subclauses(
         // The ambiguity predicate self-gates on aggregation-containing
         // expressions, so it runs unconditionally.
         if let Some(keys) = &ambiguous_keys {
-            if is_ambiguous_aggregation(&ob.expr, keys) {
-                return Err(ambiguous_aggregation_error());
+            if let Some(at) = ambiguous_aggregation_at(&ob.expr, keys) {
+                return Err(ambiguous_aggregation_error(at));
             }
         }
     }
@@ -166,7 +166,9 @@ fn check_post_projection_expr(expr: &Expr, restatable: &Restatable<'_>) -> Resul
             ExprKind::Variable(v)
                 if !restatable.projected.contains(v) && !restatable.is_variable_key(v) =>
             {
-                Err(v.with_str(EngineError::undefined_variable))
+                Err(v
+                    .with_str(EngineError::undefined_variable)
+                    .located(node.span))
             }
             _ => Ok(()),
         }

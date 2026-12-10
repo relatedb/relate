@@ -21,13 +21,14 @@
 //! CPU-exhaustion vector).
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::Spanned;
 use relate_names::SmallName;
 use relate_parser::{
     Clause, Expr, ExprKind, LabelExpr, NodePattern, PatternElement, PatternPath, Statement,
 };
 
 use crate::ast::collect::{
-    clause_introduced_names, clause_patterns, pattern_vars, walk_expr_scoped, BinderStack,
+    clause_introduced_names, clause_patterns, pattern_var_decls, walk_expr_scoped, BinderStack,
     ScopedExprVisitor,
 };
 use crate::ident_hash::IdentHashSet;
@@ -126,7 +127,7 @@ impl SelfReferenceTier<'_> {
 /// battery's alone (it spans whole nested bodies); every exact-tier caller
 /// holds one clause, so this entry takes exactly its patterns.
 pub(crate) fn validate_create_self_reference(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     enclosing: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     // One clause: nothing earlier in a list exists, so the introduced set
@@ -181,7 +182,7 @@ pub(crate) fn validate_create_self_reference_conservative(
 /// (empty for the exact tier's one-clause entry); `created` accumulates
 /// this clause's declarations for the caller's `introduced` roll-up.
 fn scan_patterns(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     tier: SelfReferenceTier<'_>,
     introduced: &IdentHashSet<SmallName>,
     created: &mut IdentHashSet<SmallName>,
@@ -195,10 +196,10 @@ fn scan_patterns(
             collector.element(element)?;
         }
     }
-    if let Some(name) = smallest_created_read(&collector.reads, created) {
-        return Err(name.with_str(self_reference_error));
+    match collector.self_reference(created) {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Collect the element variables a CREATE pattern introduces fresh (not
@@ -261,14 +262,28 @@ struct ReadCollector {
     shadowed: BinderStack,
     /// Every unshadowed variable read seen so far.
     reads: IdentHashSet<SmallName>,
+    /// Where each read variable was first read (ADR-0867), for the reads
+    /// that came from a spanned expression.
+    first_read: crate::ident_hash::IdentHashMap<SmallName, relate_model::Span>,
 }
 
 impl ReadCollector {
     /// Record a read of `name` unless a binder in scope shadows it.
-    fn read(&mut self, name: &SmallName) {
+    fn read(&mut self, name: &SmallName, at: Option<relate_model::Span>) {
         if !self.shadowed.shadows(name) {
             self.reads.insert(name.clone());
+            if let Some(at) = at {
+                self.first_read.entry(name.clone()).or_insert(at);
+            }
         }
+    }
+
+    /// The self-reference rejection for the smallest created name this
+    /// collector read, located at that read.
+    fn self_reference(&self, created: &IdentHashSet<SmallName>) -> Option<EngineError> {
+        let name = smallest_created_read(&self.reads, created)?;
+        let at = self.first_read.get(&name).copied();
+        Some(name.with_str(self_reference_error).located(at))
     }
 
     /// The property-value expressions of one created pattern element —
@@ -338,8 +353,8 @@ impl ReadCollector {
         let scope = self.shadowed.len();
         for clause in clauses {
             if let Some(patterns) = clause_patterns(clause) {
-                for name in pattern_vars(patterns) {
-                    self.read(name);
+                for (name, at) in pattern_var_decls(patterns) {
+                    self.read(name, at);
                 }
             }
             let mut roots = |expr: &Expr| self.expr(expr);
@@ -391,13 +406,13 @@ impl ReadCollector {
 impl ScopedExprVisitor for ReadCollector {
     fn enter_expr(&mut self, expr: &Expr) -> Result<(), EngineError> {
         if let ExprKind::Variable(name) = &expr.kind {
-            self.read(name);
+            self.read(name, expr.span);
         }
         Ok(())
     }
 
     fn read_name(&mut self, name: &SmallName) -> Result<(), EngineError> {
-        self.read(name);
+        self.read(name, None);
         Ok(())
     }
 
@@ -434,10 +449,10 @@ pub(crate) fn check_dynamic_label_scope(
         LabelExpr::Dynamic(dynamic) => {
             let mut collector = ReadCollector::default();
             collector.expr(&dynamic.expr)?;
-            if let Some(name) = smallest_created_read(&collector.reads, created_here) {
-                return Err(name.with_str(self_reference_error));
+            match collector.self_reference(created_here) {
+                Some(error) => Err(error),
+                None => Ok(()),
             }
-            Ok(())
         }
         _ => Ok(()),
     })

@@ -10,7 +10,7 @@ use crate::graph::Graph;
 fn parse_create_index(cypher: &str) -> relate_parser::CreateIndexClause {
     let stmt = relate_parser::parse(cypher).expect("statement parses");
     match stmt.clauses.into_iter().next() {
-        Some(relate_parser::Clause::CreateIndex(clause)) => clause,
+        Some(relate_parser::Clause::CreateIndex(clause)) => clause.into_inner(),
         other => panic!("expected CreateIndex clause, got {other:?}"),
     }
 }

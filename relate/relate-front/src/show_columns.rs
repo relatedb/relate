@@ -603,7 +603,7 @@ pub fn catalog_info(clause: &Clause) -> Option<CatalogInfo<'_>> {
         | Clause::CallSubquery(_)
         | Clause::CallProcedure(_)
         | Clause::Use(_)
-        | Clause::Finish
+        | Clause::Finish(_)
         | Clause::StandaloneOrderBy(_)
         | Clause::Conditional(_) => None,
     }

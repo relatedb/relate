@@ -235,10 +235,17 @@ fn node_mismatch(binary: &BinaryExpr, env: TypeEnv<'_>) -> Option<EngineError> {
     let left = operand_type(&binary.left, env);
     let right = operand_type(&binary.right, env);
     // The left first, against the operator's full signature.
-    mismatch_of(&left, op, operand_signature(op, OperandSide::Left, ANY)).or_else(|| {
+    mismatch_of(
+        &binary.left,
+        &left,
+        op,
+        operand_signature(op, OperandSide::Left, ANY),
+    )
+    .or_else(|| {
         // Then the right, against the left's resolved domain.
         let left_domain = left.domain().unwrap_or(ANY);
         mismatch_of(
+            &binary.right,
             &right,
             op,
             operand_signature(op, OperandSide::Right, left_domain),
@@ -283,6 +290,7 @@ fn operand_signature(op: ArithmeticOp, side: OperandSide, other: TypeUnion) -> T
 /// with no member inside the signature is the mismatch, carrying the
 /// reference's sentence; an unknown operand never violates one.
 fn mismatch_of(
+    at: &Expr,
     operand: &OperandType,
     op: ArithmeticOp,
     expected: TypeUnion,
@@ -297,13 +305,16 @@ fn mismatch_of(
         // (ADR-0803).
         OperandType::PropertyDomainCandidates => StaticArgKind::property_domain_candidates(),
     };
-    Some(EngineError::semantic(
-        ErrorKind::InvalidArgumentType,
-        format!(
-            "Type mismatch: expected {} but was {was}",
-            expected_spelling(op, expected)
-        ),
-    ))
+    Some(
+        EngineError::semantic(
+            ErrorKind::InvalidArgumentType,
+            format!(
+                "Type mismatch: expected {} but was {was}",
+                expected_spelling(op, expected)
+            ),
+        )
+        .located(at.span),
+    )
 }
 
 /// The signature's sentence spelling: every operator renders its member

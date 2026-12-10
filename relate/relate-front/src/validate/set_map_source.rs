@@ -33,7 +33,7 @@ use relate_names::SmallName;
 use relate_parser::{Clause, Expr, ExprKind};
 
 use super::scope::{ExprScope, VarType};
-use super::static_literal::{static_literal_type, static_type_outside, MAP_OR_NULL};
+use super::static_literal::{at_node, static_literal_type, static_type_outside, MAP_OR_NULL};
 use crate::ast::tree::{unparen, var_property};
 
 /// The type name live renders for a stored property value read off an
@@ -52,7 +52,7 @@ fn non_map_source(type_name: &str) -> EngineError {
 /// the body's own entity classification ([`ExprScope::classify_body`]).
 pub(super) fn validate_set_map_sources(clauses: &[Clause]) -> Result<(), EngineError> {
     ExprScope::classify_body(clauses, |clause, scope| {
-        map_form_set_values(clause).try_for_each(|value| check_source(value, scope))
+        map_form_set_values(clause).try_for_each(|value| at_node(value, check_source(value, scope)))
     })
 }
 

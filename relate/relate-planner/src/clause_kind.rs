@@ -244,7 +244,7 @@ fn catalog_command_class(command: &relate_parser::Clause) -> ClauseClass {
         | C::ShowTransactions(_)
         | C::TerminateTransactions(_)
         | C::Use(_)
-        | C::Finish
+        | C::Finish(_)
         | C::StandaloneOrderBy(_)
         | C::Conditional(_)
         | C::ShowGraphType(_)

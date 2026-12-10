@@ -181,7 +181,7 @@ pub(super) fn walk_clause_exprs_tree(
         | Clause::AlterDatabase(_)
         | Clause::CreateGraphType(_)
         | Clause::AlterCurrentGraphType(_)
-        | Clause::Finish => {}
+        | Clause::Finish(_) => {}
     }
     // The predicate WHERE root, read once from the clause's one table
     // ([`Clause::predicate_where`]) — the same source the validators'

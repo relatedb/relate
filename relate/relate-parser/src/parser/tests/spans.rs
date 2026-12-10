@@ -1,5 +1,6 @@
-// ADR-0800: every expression the expression parser builds carries the byte
-// range of its full source text; a synthesized node carries none; and
+// ADR-0800, ADR-0867: every expression the expression parser builds carries a
+// span that ends at its last token and starts at its anchor — the operator of
+// an infix, postfix or property node, else its first token; a synthesized node carries none; and
 // equality ignores the range.
 
 use super::*;
@@ -24,11 +25,11 @@ fn binary(expr: &Expr) -> &BinaryExpr {
 }
 
 #[test]
-fn a_binary_node_spans_from_its_left_operand_to_its_right_operand() {
+fn a_binary_node_is_anchored_at_its_operator() {
     let src = "RETURN 1 + 2";
     let stmt = parse_ok(src);
     let e = return_expr(&stmt);
-    assert_eq!(text(src, e), "1 + 2");
+    assert_eq!(text(src, e), "+ 2");
     let b = binary(e);
     assert_eq!(text(src, &b.left), "1");
     assert_eq!(text(src, &b.right), "2");
@@ -39,10 +40,10 @@ fn precedence_levels_nest_their_spans() {
     let src = "RETURN 1 + 2 * 3 ^ 4";
     let stmt = parse_ok(src);
     let sum = binary(return_expr(&stmt));
-    assert_eq!(text(src, return_expr(&stmt)), "1 + 2 * 3 ^ 4");
-    assert_eq!(text(src, &sum.right), "2 * 3 ^ 4");
+    assert_eq!(text(src, return_expr(&stmt)), "+ 2 * 3 ^ 4");
+    assert_eq!(text(src, &sum.right), "* 3 ^ 4");
     let product = binary(&sum.right);
-    assert_eq!(text(src, &product.right), "3 ^ 4");
+    assert_eq!(text(src, &product.right), "^ 4");
 }
 
 #[test]
@@ -50,11 +51,11 @@ fn a_regex_comparison_in_a_where_spans_both_operands() {
     let src = "MATCH (a) WHERE a.age =~ 13 RETURN a";
     let stmt = parse_ok(src);
     let w = match_clause(&stmt).where_expr.as_ref().expect("WHERE");
-    assert_eq!(text(src, w), "a.age =~ 13");
+    assert_eq!(text(src, w), "=~ 13");
     let ExprKind::Comparison(c) = &w.kind else {
         panic!("expected a comparison, got {:?}", w.kind);
     };
-    assert_eq!(text(src, &c.left), "a.age");
+    assert_eq!(text(src, &c.left), ".age");
     assert_eq!(text(src, &c.right), "13");
 }
 
@@ -63,10 +64,10 @@ fn a_comparison_chain_spans_the_whole_chain_and_each_link() {
     let src = "RETURN 1 < x <= 3";
     let stmt = parse_ok(src);
     let e = return_expr(&stmt);
-    assert_eq!(text(src, e), "1 < x <= 3");
+    assert_eq!(text(src, e), "< x <= 3");
     let conjunction = binary(e);
-    assert_eq!(text(src, &conjunction.left), "1 < x");
-    assert_eq!(text(src, &conjunction.right), "x <= 3");
+    assert_eq!(text(src, &conjunction.left), "< x");
+    assert_eq!(text(src, &conjunction.right), "<= 3");
 }
 
 #[test]
@@ -74,17 +75,17 @@ fn nested_parentheses_span_their_parens() {
     let src = "RETURN ((1 + 2) * 3)";
     let stmt = parse_ok(src);
     let outer = return_expr(&stmt);
-    assert_eq!(text(src, outer), "((1 + 2) * 3)");
+    assert_eq!(text(src, outer), "* 3)");
     let ExprKind::Paren(inner) = &outer.kind else {
         panic!("expected a paren, got {:?}", outer.kind);
     };
-    assert_eq!(text(src, inner), "(1 + 2) * 3");
+    assert_eq!(text(src, inner), "* 3");
     let product = binary(inner);
-    assert_eq!(text(src, &product.left), "(1 + 2)");
+    assert_eq!(text(src, &product.left), "+ 2)");
     let ExprKind::Paren(sum) = &product.left.kind else {
         panic!("expected a paren");
     };
-    assert_eq!(text(src, sum), "1 + 2");
+    assert_eq!(text(src, sum), "+ 2");
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn multibyte_text_before_the_expression_keeps_byte_offsets_exact() {
     };
     assert_eq!(text(src, &rc.items[0].expr), "'héllo wörld'");
     let second = &rc.items[1].expr;
-    assert_eq!(text(src, second), "日本 + 'ß'");
+    assert_eq!(text(src, second), "+ 'ß'");
     assert_eq!(text(src, &binary(second).left), "日本");
     assert_eq!(text(src, &binary(second).right), "'ß'");
 }
@@ -106,9 +107,9 @@ fn multi_line_input_spans_cross_lines() {
     let src = "MATCH (n)\nWHERE n.a = 1\n  AND n.b\n    > 2\nRETURN\n  n.a +\n  n.b AS s";
     let stmt = parse_ok(src);
     let w = match_clause(&stmt).where_expr.as_ref().expect("WHERE");
-    assert_eq!(text(src, w), "n.a = 1\n  AND n.b\n    > 2");
-    assert_eq!(text(src, &binary(w).right), "n.b\n    > 2");
-    assert_eq!(text(src, return_expr(&stmt)), "n.a +\n  n.b");
+    assert_eq!(text(src, w), "AND n.b\n    > 2");
+    assert_eq!(text(src, &binary(w).right), "> 2");
+    assert_eq!(text(src, return_expr(&stmt)), "+\n  n.b");
 }
 
 #[test]
@@ -116,15 +117,15 @@ fn a_postfix_chain_spans_from_its_base() {
     let src = "RETURN a.b[0].c AS x";
     let stmt = parse_ok(src);
     let e = return_expr(&stmt);
-    assert_eq!(text(src, e), "a.b[0].c");
+    assert_eq!(text(src, e), ".c");
     let ExprKind::Property(p) = &e.kind else {
         panic!("expected a property, got {:?}", e.kind);
     };
-    assert_eq!(text(src, &p.expr), "a.b[0]");
+    assert_eq!(text(src, &p.expr), "[0]");
     let ExprKind::Subscript(s) = &p.expr.kind else {
         panic!("expected a subscript");
     };
-    assert_eq!(text(src, &s.expr), "a.b");
+    assert_eq!(text(src, &s.expr), ".b");
     assert_eq!(text(src, s.index.as_ref().expect("index")), "0");
 }
 
@@ -142,16 +143,16 @@ fn calls_lists_unary_and_special_forms_span_their_source() {
             "RETURN [x IN [1, 2] WHERE x > 1 | x * 2] AS r",
             "[x IN [1, 2] WHERE x > 1 | x * 2]",
         ),
-        ("RETURN NOT a AND b AS x", "NOT a AND b"),
+        ("RETURN NOT a AND b AS x", "AND b"),
         ("RETURN - 5 AS x", "- 5"),
         ("RETURN -9223372036854775808 AS x", "-9223372036854775808"),
         (
             "RETURN CASE WHEN a THEN 1 ELSE 2 END AS x",
             "CASE WHEN a THEN 1 ELSE 2 END",
         ),
-        ("RETURN a IS NULL AS x", "a IS NULL"),
-        ("RETURN a IN [1] AS x", "a IN [1]"),
-        ("RETURN a STARTS WITH 'x' AS x", "a STARTS WITH 'x'"),
+        ("RETURN a IS NULL AS x", "IS NULL"),
+        ("RETURN a IN [1] AS x", "IN [1]"),
+        ("RETURN a STARTS WITH 'x' AS x", "STARTS WITH 'x'"),
         ("RETURN trim(BOTH ' ' FROM s) AS x", "trim(BOTH ' ' FROM s)"),
         (
             "RETURN reduce(s = 0, v IN [1] | s + v) AS x",
@@ -274,8 +275,9 @@ fn token_ranges_never_overlap_and_ascend() {
     }
 }
 
-/// Every spanned child lies inside its spanned parent, over the expression
-/// edges of a corpus of expression shapes.
+/// Every spanned child ends inside its spanned parent, over the expression
+/// edges of a corpus of expression shapes (a start may precede the parent's
+/// anchor: the parent is anchored at its operator).
 #[test]
 fn child_spans_nest_inside_their_parents() {
     fn check(src: &str, parent: &Expr) {
@@ -284,7 +286,7 @@ fn child_spans_nest_inside_their_parents() {
                 if let ExprEdge::Expr(child) = edge {
                     if let (Some(p), Some(c)) = (parent.span, child.span) {
                         assert!(
-                            p.start() <= c.start() && c.end() <= p.end(),
+                            c.end() <= p.end(),
                             "{src:?}: {:?} {c:?} escapes its parent {:?} {p:?}",
                             child.kind,
                             parent.kind

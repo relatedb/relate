@@ -191,7 +191,8 @@ pub(super) fn check_static_input_call(
                     "{subject}expected {expected} but was {}",
                     resolved.kind.camel_name()
                 ),
-            ));
+            )
+            .located(arg.span));
         }
     }
     Ok(())

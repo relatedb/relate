@@ -234,9 +234,10 @@ impl<'a> Parser<'a> {
         // UNION / UNION ALL / UNION DISTINCT (CIP-154: `DISTINCT` is an
         // optional synonym for plain UNION's set semantics -- mutually
         // exclusive with `ALL`, and represented identically to plain UNION
-        // as `all: false`; mixing `UNION` with `UNION ALL` in one chain is
-        // accepted, as in Neo4j).
+        // as `all: false`; mixing `UNION` with `UNION ALL` in one chain parses,
+        // and the front end rejects it where the second kind is written).
         while self.peek_type() == TokenType::UNION {
+            let link_at = self.start_offset();
             self.next_token();
             let all = if self.peek_type() == TokenType::ALL {
                 self.next_token();
@@ -247,6 +248,7 @@ impl<'a> Parser<'a> {
                 }
                 false
             };
+            let link_span = SourceSpan(self.span_from(link_at));
             let next_stmt = self.parse_single_query()?;
             let next_stmt = Self::maybe_wrap_composite_union_arm(next_stmt);
             // Attach to end of union chain
@@ -255,6 +257,7 @@ impl<'a> Parser<'a> {
                 current = &mut current.union.as_mut().unwrap().statement;
             }
             current.union = Some(Box::new(UnionPart {
+                span: link_span,
                 all,
                 statement: next_stmt,
             }));
@@ -437,31 +440,32 @@ impl<'a> Parser<'a> {
         }
         let tabular = arm.tail_stage().projects_columns();
         let trailer = if tabular {
-            Clause::Return(ReturnClause {
+            Clause::Return(Spanned::synthetic(ReturnClause {
                 group_by: None,
                 distinct: false,
                 items: vec![ReturnItem {
                     expr: Expr::unspanned(ExprKind::Star),
                     alias: None,
+                    alias_span: SourceSpan::default(),
                     all: true,
                     source_text: None,
                 }],
                 order_by: Vec::new(),
                 skip: None,
                 limit: None,
-            })
+            }))
         } else {
-            Clause::Finish
+            Clause::Finish(Spanned::synthetic(()))
         };
         Statement {
             clauses: vec![
-                Clause::CallSubquery(CallSubqueryClause {
+                Clause::CallSubquery(Spanned::synthetic(CallSubqueryClause {
                     statement: arm,
                     scope: CallScope::Wildcard,
                     optional: false,
                     in_transactions: None,
                     origin: CallOrigin::Written,
-                }),
+                })),
                 trailer,
             ],
             ..Statement::default()
@@ -529,9 +533,9 @@ impl<'a> Parser<'a> {
             loop {
                 cur.clauses.insert(
                     0,
-                    Clause::Use(UseClause {
+                    Clause::Use(Spanned::synthetic(UseClause {
                         graph_expr: graph_expr.clone(),
-                    }),
+                    })),
                 );
                 if cur.union.is_some() {
                     cur = &mut cur.union.as_mut().unwrap().statement;
@@ -559,6 +563,7 @@ impl<'a> Parser<'a> {
     /// it for free via `parse_braced_single_query`'s recursive call into
     /// this same function.
     pub(in crate::parser) fn parse_when_query(&mut self) -> ParseResult<Statement> {
+        let when_start = self.start_offset();
         let mut branches = Vec::new();
         loop {
             self.expect(TokenType::WHEN)?;
@@ -576,11 +581,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let mut conditional = Clause::Conditional(Spanned::synthetic(ConditionalClause {
+            branches,
+            else_body,
+        }));
+        conditional.stamp_span(self.span_from(when_start));
         Ok(Statement {
-            clauses: vec![Clause::Conditional(ConditionalClause {
-                branches,
-                else_body,
-            })],
+            clauses: vec![conditional],
             ..Statement::default()
         })
     }

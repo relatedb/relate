@@ -10,6 +10,7 @@
 //! vocabulary (`contains_aggregation`, the alias table) lives in
 //! [`crate::agg`] instead, beside the names it tests.
 
+use relate_model::{HasSpan, Span, Spanned};
 use relate_names::SmallName;
 
 use crate::ident_hash::IdentHashSet;
@@ -23,7 +24,7 @@ use super::tree::{walk_expr, walk_expr_with, SubqueryDescent};
 /// `MERGE` a single pattern. The one clause→pattern-list mapping — the shape
 /// rules and the traversal-bound scan read it instead of re-spelling the
 /// match.
-pub(crate) fn clause_patterns(clause: &Clause) -> Option<&[PatternPath]> {
+pub(crate) fn clause_patterns(clause: &Clause) -> Option<&[Spanned<PatternPath>]> {
     match clause {
         Clause::Match(mc) => Some(&mc.pattern),
         Clause::Create(cc) => Some(&cc.pattern),
@@ -36,7 +37,7 @@ pub(crate) fn clause_patterns(clause: &Clause) -> Option<&[PatternPath]> {
 /// `allShortestPaths()` expression, a pattern predicate, or a pattern
 /// comprehension. The one expression→pattern mapping the shape rules and
 /// the traversal-bound scan read instead of re-spelling the match.
-pub(crate) fn pattern_of_expr(expr: &Expr) -> Option<&PatternPath> {
+pub(crate) fn pattern_of_expr(expr: &Expr) -> Option<&Spanned<PatternPath>> {
     match &expr.kind {
         ExprKind::ShortestPath(shortest) => Some(&shortest.pattern),
         ExprKind::PatternPredicate(predicate) => Some(&predicate.pattern),
@@ -87,7 +88,7 @@ pub(crate) fn collect_pattern_element_vars(
     elem: &PatternElement,
     out: &mut IdentHashSet<SmallName>,
 ) {
-    for_each_element_var(elem, &mut |name| {
+    for_each_element_var(elem, &mut |name, _| {
         out.insert(name.clone());
     });
 }
@@ -96,16 +97,19 @@ pub(crate) fn collect_pattern_element_vars(
 /// or relationship's own variable, or a quantified operand's variables plus
 /// its subpath variable). Both [`collect_pattern_element_vars`]'s set fold
 /// and [`pattern_vars`]'s ordered list consume it.
-fn for_each_element_var<'a>(elem: &'a PatternElement, visit: &mut impl FnMut(&'a SmallName)) {
+fn for_each_element_var<'a>(
+    elem: &'a PatternElement,
+    visit: &mut impl FnMut(&'a SmallName, Option<Span>),
+) {
     match elem {
         PatternElement::Node(np) => {
             if let Some(v) = &np.variable {
-                visit(v);
+                visit(v, np.variable_span.0);
             }
         }
         PatternElement::Relationship(rp) => {
             if let Some(v) = &rp.variable {
-                visit(v);
+                visit(v, rp.variable_span.0);
             }
         }
         PatternElement::Quantified(qpp) => {
@@ -113,7 +117,7 @@ fn for_each_element_var<'a>(elem: &'a PatternElement, visit: &mut impl FnMut(&'a
                 for_each_element_var(inner, visit);
             }
             if let Some(v) = &qpp.subpath_variable {
-                visit(v);
+                visit(v, qpp.body_span.0);
             }
         }
     }
@@ -227,6 +231,35 @@ pub(crate) fn collect_expr_variables(expr: &Expr, vars: &mut IdentHashSet<SmallN
     );
 }
 
+/// Where `expr` first reads the variable `name` (ADR-0867): the span of the
+/// reference a scope rejection is about, over the same reach as
+/// [`collect_expr_variables`]. `None` when it never reads it, or the node is
+/// unspanned.
+pub(crate) fn variable_reference_span(expr: &Expr, name: &SmallName) -> Option<relate_model::Span> {
+    let mut found = None;
+    let mut visit = |node: &Expr| {
+        if found.is_none() {
+            if let ExprKind::Variable(v) = &node.kind {
+                if v == name {
+                    found = node.span;
+                }
+            }
+        }
+        Ok(())
+    };
+    let result = walk_expr_with(
+        expr,
+        &mut visit,
+        expr_child_reaches_scope,
+        SubqueryDescent::Opaque,
+    );
+    debug_assert!(
+        result.is_ok(),
+        "variable_reference_span walked a tree that already passed the depth cap"
+    );
+    found
+}
+
 /// Whether an expression mentions `name` anywhere — the whole-tree
 /// reach over the one find-in-expression scaffolding
 /// ([`crate::ast::tree::expr_contains`] with `SubqueryDescent::Enter`,
@@ -255,7 +288,10 @@ pub(crate) fn expr_mentions_variable(expr: &Expr, name: &SmallName) -> bool {
 /// Bind every variable a pattern introduces into `bound`: each path's own
 /// variable, then its elements' node/relationship variables. Shared by the
 /// MATCH/CREATE/MERGE arms of the scope walkers in [`crate::validate`].
-pub(crate) fn bind_pattern_vars(patterns: &[PatternPath], bound: &mut IdentHashSet<SmallName>) {
+pub(crate) fn bind_pattern_vars(
+    patterns: &[Spanned<PatternPath>],
+    bound: &mut IdentHashSet<SmallName>,
+) {
     for name in pattern_vars(patterns) {
         bound.insert(name.clone());
     }
@@ -265,12 +301,24 @@ pub(crate) fn bind_pattern_vars(patterns: &[PatternPath], bound: &mut IdentHashS
 /// own variable first, then its elements' variables (quantified operands
 /// and subpath variables included). The one enumeration both
 /// [`bind_pattern_vars`] and call_scope's checked binder consume.
-pub(crate) fn pattern_vars(patterns: &[PatternPath]) -> Vec<&SmallName> {
+pub(crate) fn pattern_vars(patterns: &[Spanned<PatternPath>]) -> Vec<&SmallName> {
+    pattern_var_decls(patterns)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// [`pattern_vars`] with where each name was written (ADR-0867): the
+/// enumeration a located scope rejection reads. A path's own name carries
+/// the path's start; an unspanned (synthesized) declaration carries `None`.
+pub(crate) fn pattern_var_decls(
+    patterns: &[Spanned<PatternPath>],
+) -> Vec<(&SmallName, Option<relate_model::Span>)> {
     let mut out = Vec::new();
     for path in patterns {
-        out.extend(path.path_names());
+        out.extend(path.path_names().map(|name| (name, path.span())));
         for elem in &path.elements {
-            for_each_element_var(elem, &mut |name| out.push(name));
+            for_each_element_var(elem, &mut |name, at| out.push((name, at)));
         }
     }
     out
@@ -284,7 +332,7 @@ pub(crate) fn pattern_vars(patterns: &[PatternPath]) -> Vec<&SmallName> {
 /// the scope-ordered pass's), so the element-predicate positions cannot
 /// drift between the two.
 pub(crate) fn for_each_pattern_where(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     visit: &mut impl FnMut(&Expr) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     fn element_wheres(
@@ -403,9 +451,12 @@ pub(crate) fn check_expr_vars_defined(
     let mut visitor = DefinedNamesVisitor {
         binders: BinderStack::default(),
         vars: IdentHashSet::default(),
+        first_read: Default::default(),
     };
     walk_expr_scoped(expr, &mut visitor)?;
-    check_names_allowed(&visitor.vars, |v| scope.contains_name(v))
+    check_names_allowed_at(&visitor.vars, &visitor.first_read, |v| {
+        scope.contains_name(v)
+    })
 }
 
 /// The scope check's [`ScopedExprVisitor`]: an `enter_expr` variable is
@@ -420,6 +471,8 @@ pub(crate) fn check_expr_vars_defined(
 struct DefinedNamesVisitor {
     binders: BinderStack,
     vars: IdentHashSet<SmallName>,
+    /// Where each variable was first read (ADR-0867), for the rejection.
+    first_read: crate::ident_hash::IdentHashMap<SmallName, Span>,
 }
 
 impl ScopedExprVisitor for DefinedNamesVisitor {
@@ -428,6 +481,9 @@ impl ScopedExprVisitor for DefinedNamesVisitor {
             ExprKind::Variable(v) => {
                 if !self.binders.shadows(v) {
                     self.vars.insert(v.clone());
+                    if let Some(at) = expr.span {
+                        self.first_read.entry(v.clone()).or_insert(at);
+                    }
                 }
             }
             ExprKind::MapProjection(projection) => {
@@ -473,7 +529,7 @@ pub(crate) fn has_relationship(pattern: &PatternPath) -> bool {
 /// satisfy `allowed`, else [`EngineError::undefined_variable`] naming the
 /// sorted-first offender.
 pub(crate) fn check_pattern_vars_allowed(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     allowed: impl Fn(&SmallName) -> bool,
 ) -> Result<(), EngineError> {
     let mut vars = IdentHashSet::default();
@@ -503,13 +559,26 @@ pub(crate) fn check_names_allowed(
     names: &IdentHashSet<SmallName>,
     allowed: impl Fn(&SmallName) -> bool,
 ) -> Result<(), EngineError> {
+    check_names_allowed_at(names, &Default::default(), allowed)
+}
+
+/// [`check_names_allowed`] with where each name was first read: the
+/// rejection is located at the offender's read when the caller knows it
+/// (ADR-0867).
+pub(crate) fn check_names_allowed_at(
+    names: &IdentHashSet<SmallName>,
+    spans: &crate::ident_hash::IdentHashMap<SmallName, Span>,
+    allowed: impl Fn(&SmallName) -> bool,
+) -> Result<(), EngineError> {
     // `SmallName`'s `Ord` is name-text order, so the sorted-first offender
     // is the lexicographically smallest name text (ADR-0505 §4).
     let mut sorted: Vec<&SmallName> = names.iter().collect();
     sorted.sort();
     for name in sorted {
         if !allowed(name) {
-            return Err(name.with_str(EngineError::undefined_variable));
+            return Err(name
+                .with_str(EngineError::undefined_variable)
+                .located(spans.get(name).copied()));
         }
     }
     Ok(())
@@ -577,7 +646,7 @@ mod projection;
 mod scoped;
 
 pub(crate) use chain::{
-    stage_chain, union_arms, union_chain, walk_statement_scoped, StagePos, UnionKind,
+    stage_chain, union_arms, union_chain, union_links, walk_statement_scoped, StagePos, UnionKind,
 };
 pub(crate) use projection::{
     clause_introduced_names, clause_node_names, project_with, projected_names, projected_node_scope,

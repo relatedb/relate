@@ -4,6 +4,7 @@
 //! wrapper (`rewrite`'s module doc owns the shape).
 
 use relate_core::Result;
+use relate_model::Spanned;
 use relate_parser::{Clause, Expr, ExprKind, LocalDefinitionBody, LocalParam, ReturnItem};
 
 use relate_names::SmallName;
@@ -48,12 +49,15 @@ impl Resolver {
         // column must be nameable), for a UNION body on every arm.
         let mut inner = match body {
             LocalDefinitionBody::Expression(expr) => {
-                shell_statement(vec![Clause::Return(bare_return(vec![ReturnItem {
-                    expr: expr.clone(),
-                    alias: Some(value.clone()),
-                    all: false,
-                    source_text: None,
-                }]))])
+                shell_statement(vec![Clause::Return(Spanned::synthetic(bare_return(vec![
+                    ReturnItem {
+                        alias_span: Default::default(),
+                        expr: expr.clone(),
+                        alias: Some(value.clone()),
+                        all: false,
+                        source_text: None,
+                    },
+                ])))])
             }
             LocalDefinitionBody::Query(query) => {
                 // The final RETURN item is aliased to the fresh value name
@@ -77,9 +81,11 @@ impl Resolver {
             bind,
             &mut inner,
             &pairs,
-            Some(Clause::Return(var_return(value.clone()))),
+            Some(Clause::Return(Spanned::synthetic(var_return(
+                value.clone(),
+            )))),
         );
-        clauses.push(Clause::Return(var_return(value)));
+        clauses.push(Clause::Return(Spanned::synthetic(var_return(value))));
         let statement = shell_statement(clauses);
         Ok(relate_parser::FunctionCallExpr {
             name: "head".into(),

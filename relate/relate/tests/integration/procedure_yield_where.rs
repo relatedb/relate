@@ -294,8 +294,8 @@ fn yield_where_and_args_reject_invalid_scope_and_composition() {
     ] {
         let err = c.query(query).unwrap_err();
         assert_eq!(
-            err,
-            Error::undefined_variable(missing),
+            err.unlocated(),
+            &Error::undefined_variable(missing),
             "{query}: got {err}"
         );
     }

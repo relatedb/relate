@@ -4,6 +4,7 @@
 //! and the policy has one home.
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::Spanned;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -177,7 +178,7 @@ fn node_scope_after(
 }
 
 fn check_new_nodes_labeled(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     bound: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     for path in patterns {

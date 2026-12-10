@@ -388,9 +388,10 @@ pub(crate) fn validate_function_admission(
         &mut |_| Ok(()),
         &mut |expr| match &expr.kind {
             ExprKind::FunctionCall(call) => match call.name.with_str(function_preview_feature) {
-                Some(feature) if !preview.enabled(feature) => {
-                    Err(call.name.with_str(unknown_function_error))
-                }
+                Some(feature) if !preview.enabled(feature) => Err(call
+                    .name
+                    .with_str(unknown_function_error)
+                    .located(expr.span)),
                 _ => Ok(()),
             },
             _ => Ok(()),

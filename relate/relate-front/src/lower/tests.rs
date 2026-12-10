@@ -4,6 +4,7 @@
 
 use super::test_support::lower;
 use super::*;
+use relate_model::Spanned;
 use relate_test_support::run_with_big_stack;
 
 fn lower_err(query: &str) -> String {
@@ -285,23 +286,26 @@ fn var_length_chain_keeps_interior_nodes_as_group_targets() {
 /// applies its own accounting before these ever reach lowering).
 fn wrap_in_call(stmt: cl::Statement) -> cl::Statement {
     cl::Statement {
-        clauses: vec![cl::Clause::CallSubquery(cl::CallSubqueryClause {
-            statement: stmt,
-            scope: cl::CallScope::None,
-            optional: false,
-            in_transactions: None,
-            origin: relate_parser::CallOrigin::Written,
-        })],
+        clauses: vec![cl::Clause::CallSubquery(Spanned::synthetic(
+            cl::CallSubqueryClause {
+                statement: stmt,
+                scope: cl::CallScope::None,
+                optional: false,
+                in_transactions: None,
+                origin: relate_parser::CallOrigin::Written,
+            },
+        ))],
         ..cl::Statement::default()
     }
 }
 
 fn return_one_statement() -> cl::Statement {
     cl::Statement {
-        clauses: vec![cl::Clause::Return(cl::ReturnClause {
+        clauses: vec![cl::Clause::Return(Spanned::synthetic(cl::ReturnClause {
             group_by: None,
             distinct: false,
             items: vec![cl::ReturnItem {
+                alias_span: Default::default(),
                 expr: cl::Expr::unspanned(cl::ExprKind::Literal(cl::LiteralValue::Integer(1))),
                 // Aliased: this statement is also wrapped in `CALL { … }`
                 // bodies by `nested_call_statement`, and a CALL-subquery
@@ -313,7 +317,7 @@ fn return_one_statement() -> cl::Statement {
             order_by: vec![],
             skip: None,
             limit: None,
-        })],
+        }))],
         ..cl::Statement::default()
     }
 }
@@ -336,6 +340,7 @@ fn union_chain_statement(arms: usize) -> cl::Statement {
         stmt = cl::Statement {
             clauses: return_one_statement().clauses,
             union: Some(Box::new(cl::UnionPart {
+                span: Default::default(),
                 all: false,
                 statement: stmt,
             })),

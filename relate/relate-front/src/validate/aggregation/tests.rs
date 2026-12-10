@@ -174,12 +174,14 @@ fn the_front_end_ambiguity_gate_covers_variables_only() {
 #[test]
 fn projected_item_excludes_star_items() {
     let star = ReturnItem {
+        alias_span: Default::default(),
         expr: Expr::unspanned(ExprKind::Star),
         alias: None,
         all: true,
         source_text: None,
     };
     let named = ReturnItem {
+        alias_span: Default::default(),
         expr: Expr::unspanned(ExprKind::Variable("n".into())),
         alias: None,
         all: false,

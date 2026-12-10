@@ -5,6 +5,7 @@
 //! LABS-311 size gate) as one self-contained family; `super` re-exports
 //! the items.
 
+use relate_model::Spanned;
 use relate_names::SmallName;
 
 use crate::ident_hash::{IdentBuildHasher, IdentHashMap, IdentHashSet};
@@ -162,7 +163,7 @@ fn for_each_node_var<'a>(element: &'a PatternElement, visit: &mut impl FnMut(&'a
 /// scope-carrying walk uses when it threads node-ness clause by clause, so
 /// no per-pattern table lands in the lowering path.
 fn bind_pattern_node_name_refs<'a>(
-    patterns: &'a [PatternPath],
+    patterns: &'a [Spanned<PatternPath>],
     visit: &mut impl FnMut(&'a SmallName),
 ) {
     for path in patterns {

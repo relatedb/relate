@@ -13,7 +13,7 @@
 //!   ([`validate_expression_slots`] /
 //!   [`validate_clause_slots`]).
 //! - [`ambiguity`]: RETURN/WITH grouping-key ambiguity in mixed expressions
-//!   (`is_ambiguous_aggregation` and the shared grouping-key variable set).
+//!   (`ambiguous_aggregation_at` and the shared grouping-key variable set).
 //! - [`nesting`]: the nested-aggregation rule — no aggregating call
 //!   inside another's arguments, through any wrapper or `CASE` arm, in
 //!   any projection clause of any statement body.
@@ -51,7 +51,7 @@ mod nesting;
 mod non_aggregating;
 mod order_by;
 
-use self::ambiguity::{is_ambiguous_aggregation, GroupingKeys};
+use self::ambiguity::{ambiguous_aggregation_at, GroupingKeys};
 pub(crate) use self::group_by::{alias_shadows_its_own_base, is_aliased, non_aggregating_items};
 use self::group_by::{check_grouping_element_aliases, grouping_key_exprs};
 use self::nesting::check_nested_aggregation_in_items;
@@ -118,7 +118,7 @@ fn check_agg_calls_with(
     let mut visit = |node: &Expr| {
         if let ExprKind::FunctionCall(fc) = &node.kind {
             if fc.name.with_str(is_aggregation_fn) {
-                pred(fc)?;
+                pred(fc).map_err(|error| error.located(node.span))?;
             }
         }
         Ok(())
@@ -306,16 +306,18 @@ fn contains_aggregate_nondeterministic_call(expr: &Expr) -> bool {
     )
 }
 
-/// Collect variables from the non-aggregation parts of an expression.
-/// This collects variables that appear outside of aggregation function calls.
-/// Rides the shared walker: an aggregating call's whole subtree is skipped
-/// (its arguments are aggregation inputs), a non-aggregating call's
-/// arguments are walked, and a subscript contributes its postfix base and
-/// static index but not its slice bounds.
-fn collect_non_agg_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
+/// The variables the non-aggregation parts of an expression read — those
+/// outside aggregation function calls — in text order, each with where it was
+/// read (ADR-0867): the one walk both the grouping-key coverage check and the
+/// located ambiguity rejection consume. Rides the shared walker: an
+/// aggregating call's whole subtree is skipped (its arguments are aggregation
+/// inputs), a non-aggregating call's arguments are walked, and a subscript
+/// contributes its postfix base and static index but not its slice bounds.
+fn non_agg_variable_refs(expr: &Expr) -> Vec<(SmallName, Option<relate_model::Span>)> {
+    let mut refs = Vec::new();
     let mut visit = |node: &Expr| {
         if let ExprKind::Variable(v) = &node.kind {
-            vars.insert(v.clone());
+            refs.push((v.clone(), node.span));
         }
         Ok(())
     };
@@ -334,8 +336,9 @@ fn collect_non_agg_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
     let result = walk_expr_with(expr, &mut visit, enter_child, SubqueryDescent::Opaque);
     debug_assert!(
         result.is_ok(),
-        "collect_non_agg_variables walked a tree that already passed the depth cap"
+        "non_agg_variable_refs walked a tree that already passed the depth cap"
     );
+    refs
 }
 
 /// The one "is this expression verbatim one of the clause's projected
@@ -367,11 +370,12 @@ fn is_projected_item(items: &[ReturnItem], expr: &Expr) -> bool {
 /// policy on different expression sets, so the error they raise is
 /// built once (LABS-295: two inline copies spelled the clause
 /// independently).
-fn ambiguous_aggregation_error() -> EngineError {
+fn ambiguous_aggregation_error(at: Option<relate_model::Span>) -> EngineError {
     EngineError::semantic(
         ErrorKind::AmbiguousAggregationExpression,
         "expression contains both aggregation and non-grouped variables".to_string(),
     )
+    .located(at)
 }
 
 /// The per-item checks RETURN and WITH share (F-1-9): nested aggregation,
@@ -387,8 +391,8 @@ fn check_projection_items(
         check_nested_aggregation_in_items(std::slice::from_ref(item))?;
         check_non_constant_in_aggregation(&item.expr)?;
 
-        if is_ambiguous_aggregation(&item.expr, &keys) {
-            return Err(ambiguous_aggregation_error());
+        if let Some(at) = ambiguous_aggregation_at(&item.expr, &keys) {
+            return Err(ambiguous_aggregation_error(at));
         }
     }
     Ok(())

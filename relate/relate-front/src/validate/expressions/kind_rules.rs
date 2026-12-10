@@ -104,7 +104,9 @@ impl ScopedExprVisitor for KindRuleVisit<'_> {
         // One classifier, one guarded application — the family's whole
         // visit.
         if let Some((v, kind, message)) = Self::disproved_operand(e) {
-            return self.reject(v, kind, message);
+            return self
+                .reject(v, kind, message)
+                .map_err(|error| error.located(e.span));
         }
         Ok(())
     }

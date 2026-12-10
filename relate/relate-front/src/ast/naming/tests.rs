@@ -11,6 +11,7 @@ use relate_parser::Clause;
 /// instead of re-spelling them, the ast/tree.rs tests-module precedent).
 pub(crate) fn paren_item(expr: Expr, alias: Option<SmallName>, source_text: &str) -> ReturnItem {
     ReturnItem {
+        alias_span: Default::default(),
         expr,
         alias,
         all: false,

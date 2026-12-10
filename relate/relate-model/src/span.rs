@@ -4,7 +4,9 @@
 use std::num::NonZeroU32;
 
 /// A half-open byte range `[start, end)` over the statement text the parser
-/// was given. Statement-relative, as the syntax-error positions are. Line and
+/// was given. `start` is the node's *anchor* (ADR-0867): where the reference
+/// engine reports it, which for an infix, postfix or property expression is
+/// its operator token, so a parent's start may lie after a child's. Statement-relative, as the syntax-error positions are. Line and
 /// column are never stored: they are derived from the range and the source by
 /// [`Span::line_col`].
 ///

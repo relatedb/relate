@@ -269,7 +269,7 @@ fn walk_clauses_scope_ordered<V: Clone + PartialEq>(
             | Clause::Set(_)
             | Clause::Remove(_)
             | Clause::Use(_)
-            | Clause::Finish
+            | Clause::Finish(_)
             | Clause::StandaloneOrderBy(_)
             | Clause::CreateIndex(_)
             | Clause::DropIndex(_)

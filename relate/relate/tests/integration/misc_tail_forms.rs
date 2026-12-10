@@ -362,8 +362,8 @@ fn absorbing_boolean_constants_still_resolve_the_other_operand() {
         .query("WITH 1 AS x WHERE undefinedVar IN [anotherUndefinedVar] OR true RETURN x")
         .unwrap_err();
     assert_eq!(
-        error,
-        Error::undefined_variable("anotherUndefinedVar"),
+        error.unlocated(),
+        &Error::undefined_variable("anotherUndefinedVar"),
         "{error}"
     );
     for query in [
@@ -372,7 +372,11 @@ fn absorbing_boolean_constants_still_resolve_the_other_operand() {
         "WITH 1 AS x WHERE undefinedVar IN [1] RETURN x",
     ] {
         let error = connection.query(query).unwrap_err();
-        assert_eq!(error, Error::undefined_variable("undefinedVar"), "{query}");
+        assert_eq!(
+            error.unlocated(),
+            &Error::undefined_variable("undefinedVar"),
+            "{query}"
+        );
     }
 }
 
@@ -417,7 +421,10 @@ fn absorbing_boolean_constants_still_skip_the_dead_operands_value() {
         &mut conn,
         "MATCH (n:Person) RETURN (NOT n.flag OR (1 / n.divisor = 1)) AS v",
     );
-    assert_eq!(error, Error::arithmetic(ArithmeticFailure::DivisionByZero));
+    assert_eq!(
+        error.unlocated(),
+        &Error::arithmetic(ArithmeticFailure::DivisionByZero)
+    );
     assert_eq!(
         scalar_one(
             &mut conn,

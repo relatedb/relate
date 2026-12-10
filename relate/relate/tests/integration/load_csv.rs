@@ -780,7 +780,7 @@ fn arithmetic_over_a_load_csv_field_is_a_compile_time_type_mismatch() {
     ] {
         let error = denied.connect().unwrap().query(query).unwrap_err();
         assert!(
-            matches!(&error, Error::Syntax(text) if text.contains("but was String")),
+            matches!(error.unlocated(), Error::Syntax(text) if text.contains("but was String")),
             "{query}: {error}"
         );
     }

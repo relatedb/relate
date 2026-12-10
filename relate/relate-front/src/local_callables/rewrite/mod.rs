@@ -53,6 +53,7 @@ use crate::ast::collect::union_chain;
 use crate::ast::stmt_ref::StmtRef;
 use crate::ident_hash::IdentHashSet;
 use relate_core::{Error, Result};
+use relate_model::Spanned;
 use relate_parser::{
     CallScope, Clause, Expr, ExprKind, LocalDefinitionBody, LocalParam, ReturnClause, ReturnItem,
     Statement, WithClause, WithOrigin,
@@ -202,13 +203,13 @@ pub(super) fn shell_statement(clauses: Vec<Clause>) -> Statement {
 /// `scope` — the construction the function and procedure paths repeat
 /// around the rebound body.
 pub(super) fn scoped_call(statement: Statement, scope: CallScope) -> Clause {
-    Clause::CallSubquery(relate_parser::CallSubqueryClause {
+    Clause::CallSubquery(Spanned::synthetic(relate_parser::CallSubqueryClause {
         statement,
         scope,
         optional: false,
         in_transactions: None,
         origin: relate_parser::CallOrigin::Synthesized,
-    })
+    }))
 }
 
 /// `WITH <items>` with no modifiers (and optionally its `WHERE`): the
@@ -245,6 +246,7 @@ pub(super) fn bare_return(items: Vec<ReturnItem>) -> ReturnClause {
 /// rewrites' re-exporting projections are built from.
 pub(super) fn bare_var_item(name: &SmallName) -> ReturnItem {
     ReturnItem {
+        alias_span: Default::default(),
         expr: Expr::unspanned(ExprKind::Variable(name.clone())),
         alias: None,
         all: false,
@@ -326,6 +328,7 @@ pub(super) fn bind_params_clause(
         .into_iter()
         .zip(pairs)
         .map(|(arg, pair)| ReturnItem {
+            alias_span: Default::default(),
             expr: arg,
             alias: Some(pair.temp.clone()),
             all: false,
@@ -349,6 +352,7 @@ pub(super) fn rebind_params_clause(pairs: &[ParamTemp]) -> Option<WithClause> {
     let items = pairs
         .iter()
         .map(|pair| ReturnItem {
+            alias_span: Default::default(),
             expr: Expr::unspanned(ExprKind::Variable(pair.temp.clone())),
             alias: Some(pair.param.clone()),
             all: false,
@@ -380,8 +384,9 @@ pub(super) fn head_carries_value_defs(body: &Statement) -> bool {
 /// zero-parameter call) places nothing.
 fn place_rebind(body: &mut Statement, rebind: Option<WithClause>) {
     if let Some(rebind) = rebind {
-        body.clauses.insert(0, Clause::With(rebind.clone()));
-        prepend_clause_to_every_arm(body, Clause::With(rebind));
+        body.clauses
+            .insert(0, Clause::With(Spanned::synthetic(rebind.clone())));
+        prepend_clause_to_every_arm(body, Clause::With(Spanned::synthetic(rebind)));
     }
 }
 
@@ -426,7 +431,7 @@ pub(super) fn isolate_value_body(
     tail: Option<Clause>,
 ) {
     let mut wrapped = Vec::with_capacity(3);
-    wrapped.extend(rebind.map(Clause::With));
+    wrapped.extend(rebind.map(|with| Clause::With(Spanned::synthetic(with))));
     let param_names = pairs.iter().map(|pair| pair.param.clone()).collect();
     wrapped.push(scoped_call(
         std::mem::take(body),
@@ -453,7 +458,7 @@ pub(super) fn call_site_shell(
     place_body_rebind(body, pairs, isolate_tail);
     let temps = pairs.iter().map(|pair| pair.temp.clone()).collect();
     vec![
-        Clause::With(bind),
+        Clause::With(Spanned::synthetic(bind)),
         scoped_call(std::mem::take(body), CallScope::Vars(temps)),
     ]
 }
@@ -500,6 +505,7 @@ pub(super) fn map_final_return_items(body: &mut Statement, map: &FinalItemMap<'_
                     )
                 })?;
                 vec![ReturnItem {
+                    alias_span: Default::default(),
                     expr: item.expr.clone(),
                     alias: Some(value.clone()),
                     all: false,

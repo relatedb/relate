@@ -3,6 +3,7 @@
 //! in a shared and a mutable spelling generated from a single definition.
 
 use super::{Expr, ExprKind, InterpPart, LabelExpr, MapProjectionItem, PatternPath, Statement};
+use relate_model::Spanned;
 
 /// One direct child of an [`Expr`] node, in the table's visit order.
 ///
@@ -17,7 +18,7 @@ pub enum ExprEdge<'a> {
     Expr(&'a Expr),
     /// The pattern of a pattern comprehension, pattern predicate or
     /// `shortestPath()`.
-    Pattern(&'a PatternPath),
+    Pattern(&'a Spanned<PatternPath>),
     /// The nested statement of an `EXISTS`/`COUNT`/`COLLECT` subquery.
     Subquery(&'a Statement),
     /// The label expression of a `HasLabel`.
@@ -30,7 +31,7 @@ pub enum ExprEdgeMut<'a> {
     /// See [`ExprEdge::Expr`].
     Expr(&'a mut Expr),
     /// See [`ExprEdge::Pattern`].
-    Pattern(&'a mut PatternPath),
+    Pattern(&'a mut Spanned<PatternPath>),
     /// See [`ExprEdge::Subquery`].
     Subquery(&'a mut Statement),
     /// See [`ExprEdge::Label`].

@@ -26,6 +26,7 @@ impl<'a> Parser<'a> {
         let peek = self.peek().clone();
         if self.peek_pattern_name_is_variable(0) {
             rel.variable = Some(SmallName::from_name(&peek.literal));
+            rel.variable_span = SourceSpan(self.token_span(&peek));
             self.next_token();
         }
 
@@ -45,9 +46,10 @@ impl<'a> Parser<'a> {
             // Same element-chain scope as the node arm: the
             // `{` of an inline rel property map is not a projection.
             // The scoped guard keeps the depth balanced across the `?`.
+            let spec_start = self.peek_at(1).offset;
             let spec = self.with_pattern_element_depth(|p| p.parse_label_spec(true))?;
             self.note_pattern_spec_clause_local(&spec);
-            rel.type_expr = Some(spec.expr);
+            rel.type_expr = Some(self.spanned(spec.expr, spec_start));
             legacy_pipe_colon = spec.saw_legacy_pipe_colon;
         }
         // The element's variable, properties and hop bounds are read
@@ -56,8 +58,9 @@ impl<'a> Parser<'a> {
 
         // Variable length *min..max
         if self.peek_type() == TokenType::Star {
-            let (min, max) = self.parse_legacy_hop_bounds()?;
+            let (min, max, min_span) = self.parse_legacy_hop_bounds()?;
             rel.min_hops = Some(min);
+            rel.min_hops_span = SourceSpan(min_span);
             rel.max_hops = max;
             // A negation/wildcard type expression on the legacy
             // bracket-syntax variable-length form is accepted: it is

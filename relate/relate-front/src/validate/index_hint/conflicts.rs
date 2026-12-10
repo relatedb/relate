@@ -93,7 +93,15 @@ pub(super) fn reject_conflicting_hints<'a>(
             for hint in &vh.scan {
                 rendered.push(render_scan_hint(hint));
             }
-            return Err(unfulfillable_hints(&rendered));
+            // Located at the first hint written for the variable.
+            let first = vh
+                .index
+                .iter()
+                .map(|hint| hint.span.0)
+                .chain(vh.scan.iter().map(|hint| hint.span.0))
+                .flatten()
+                .min_by_key(|span| span.start());
+            return Err(unfulfillable_hints(&rendered).located(first));
         }
     }
     Ok(())

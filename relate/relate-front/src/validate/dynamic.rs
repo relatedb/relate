@@ -45,6 +45,7 @@
 //! as a list member.
 
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
+use relate_model::Spanned;
 use std::collections::BTreeMap;
 
 use relate_core::{bare_type_name, DynamicAccessError, DynamicNameToken, LiteralValueKind, Value};
@@ -203,6 +204,14 @@ fn bind_value_defs_operands(value_defs: &[relate_parser::ValueClause], env: &mut
 }
 
 fn check_operand(
+    expr: &Expr,
+    token: DynamicNameToken,
+    env: &OperandEnv<'_>,
+) -> Result<(), EngineError> {
+    super::static_literal::at_node(expr, check_operand_at(expr, token, env))
+}
+
+fn check_operand_at(
     expr: &Expr,
     token: DynamicNameToken,
     env: &OperandEnv<'_>,
@@ -442,7 +451,7 @@ fn walk_clause_operands(clauses: &[Clause], env: &mut OperandEnv<'_>) -> Result<
             | Clause::ShowTransactions(_)
             | Clause::TerminateTransactions(_)
             | Clause::Use(_)
-            | Clause::Finish
+            | Clause::Finish(_)
             | Clause::StandaloneOrderBy(_) => {}
         }
     }
@@ -484,7 +493,10 @@ fn check_label_operands(label: &LabelExpr, env: &OperandEnv<'_>) -> Result<(), E
 }
 
 /// One clause's pattern paths: every element's label/type operands, in order.
-fn check_pattern_operands(paths: &[PatternPath], env: &OperandEnv<'_>) -> Result<(), EngineError> {
+fn check_pattern_operands(
+    paths: &[Spanned<PatternPath>],
+    env: &OperandEnv<'_>,
+) -> Result<(), EngineError> {
     paths
         .iter()
         .flat_map(|path| &path.elements)
@@ -516,7 +528,7 @@ fn check_element_operands(
 }
 
 /// Drop the operand types of every variable a pattern binds.
-fn rebind_paths(paths: &[PatternPath], env: &mut OperandEnv<'_>) {
+fn rebind_paths(paths: &[Spanned<PatternPath>], env: &mut OperandEnv<'_>) {
     let mut bound = IdentHashSet::default();
     bind_pattern_vars(paths, &mut bound);
     for name in bound {

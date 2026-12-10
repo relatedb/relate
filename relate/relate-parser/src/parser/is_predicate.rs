@@ -169,6 +169,9 @@ impl<'a> Parser<'a> {
         start: Option<u32>,
         rhs: fn(&mut Self) -> ParseResult<Expr>,
     ) -> ParseResult<Suffix> {
+        // The node is anchored at its operator token, where the reference
+        // engine reports it (and stays unspanned when `start` is unknown).
+        let start = start.map(|_| self.start_offset());
         let op = match self.peek_type() {
             TokenType::IN => {
                 self.next_token();
@@ -234,6 +237,8 @@ impl<'a> Parser<'a> {
             Suffix::Parsed(predicate) => return Ok(Suffix::Parsed(predicate)),
             Suffix::Unmatched(operand) => operand,
         };
+        // Anchored at the operator token (the `IS`, `::` or `:`).
+        let start = start.map(|_| self.start_offset());
 
         let expr = match self.peek_type() {
             TokenType::IS => {

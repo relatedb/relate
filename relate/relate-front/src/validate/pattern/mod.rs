@@ -11,6 +11,8 @@
 //! ([`validate_expr_in_where`]) validates the predicate positions.
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
+use relate_model::Spanned;
 use relate_parser::{Expr, ExprKind, PatternPath};
 
 use super::scope::{ExprScope, VarType};
@@ -50,8 +52,8 @@ pub(super) fn validate_expr_in_where(expr: &Expr, scope: &ExprScope) -> Result<(
                 // pattern; every other name is a value whose parens are
                 // grouping.
                 ExprKind::Variable(v) if scope.kind_of(v).is_some_and(VarType::is_entity) => {
-                    check_name_defined(v, scope)?;
-                    Err(single_node_predicate_error())
+                    check_name_defined(v, scope).map_err(|error| error.located(inner.span))?;
+                    Err(single_node_predicate_error(inner.span))
                 }
                 _ => Ok(()),
             },
@@ -94,7 +96,8 @@ fn check_size_over_pattern(expr: &Expr) -> Result<(), EngineError> {
                 return Err(EngineError::semantic(
                     ErrorKind::UnexpectedSyntax,
                     "size() cannot be applied to a pattern predicate".to_string(),
-                ));
+                )
+                .located(arg.span));
             }
         }
         Ok(())
@@ -105,14 +108,14 @@ fn check_size_over_pattern(expr: &Expr) -> Result<(), EngineError> {
 /// - Must have at least one relationship (not just a single node).
 /// - Must not introduce new unbound variables.
 fn validate_pattern_predicate(
-    pattern: &PatternPath,
+    pattern: &Spanned<PatternPath>,
     scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     // Check: single-node pattern predicate like `(n)` is invalid — the
     // canonical relationship-bearing test, the same depth model the
     // variable walk below uses.
     if !has_relationship(pattern) {
-        return Err(single_node_predicate_error());
+        return Err(single_node_predicate_error(pattern.span()));
     }
 
     // Check for unbound variables introduced by the pattern predicate: the
@@ -124,11 +127,12 @@ fn validate_pattern_predicate(
 /// The one "a single node is not a valid pattern predicate" rejection: the
 /// paren-variable arm and the no-relationship pattern arm report the same
 /// shape.
-fn single_node_predicate_error() -> EngineError {
+fn single_node_predicate_error(at: Option<relate_model::Span>) -> EngineError {
     EngineError::semantic(
         ErrorKind::InvalidArgumentType,
         "a single node is not a valid pattern predicate".to_string(),
     )
+    .located(at)
 }
 
 /// The one value-position policy every clause-specific pattern check rides
@@ -155,7 +159,8 @@ pub(super) fn check_no_pattern_in_value_position(
                 Err(EngineError::semantic(
                     ErrorKind::UnexpectedSyntax,
                     format!("pattern expressions are not allowed in {position}"),
-                ))
+                )
+                .located(e.span))
             } else {
                 Ok(())
             }

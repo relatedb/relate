@@ -4,13 +4,16 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_set(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume SET
         let items = self.parse_set_items()?;
-        Ok(Clause::Set(SetClause { items }))
+        Ok(Clause::Set(Spanned::synthetic(SetClause { items })))
     }
 
     pub(in crate::parser) fn parse_set_items(&mut self) -> ParseResult<Vec<SetItem>> {
         let mut items = Vec::new();
         loop {
-            items.push(self.parse_set_item()?);
+            let item_at = self.start_offset();
+            let mut item = self.parse_set_item()?;
+            item.span = SourceSpan(self.span_from(item_at));
+            items.push(item);
             if self.peek_type() != TokenType::Comma {
                 break;
             }
@@ -335,13 +338,16 @@ impl<'a> Parser<'a> {
         self.next_token(); // consume REMOVE
         let mut items = Vec::new();
         loop {
-            items.push(self.parse_remove_item()?);
+            let item_at = self.start_offset();
+            let mut item = self.parse_remove_item()?;
+            item.span = SourceSpan(self.span_from(item_at));
+            items.push(item);
             if self.peek_type() != TokenType::Comma {
                 break;
             }
             self.next_token();
         }
-        Ok(Clause::Remove(RemoveClause { items }))
+        Ok(Clause::Remove(Spanned::synthetic(RemoveClause { items })))
     }
 
     pub(in crate::parser) fn parse_remove_item(&mut self) -> ParseResult<RemoveItem> {
@@ -372,6 +378,7 @@ impl<'a> Parser<'a> {
                 variable: None,
                 labels: Vec::new(),
                 is_keyword: false,
+                span: SourceSpan::default(),
             });
         }
 
@@ -386,6 +393,7 @@ impl<'a> Parser<'a> {
                 variable: None,
                 labels: Vec::new(),
                 is_keyword: false,
+                span: SourceSpan::default(),
             });
         }
 
@@ -410,6 +418,7 @@ impl<'a> Parser<'a> {
                 variable: None,
                 labels: Vec::new(),
                 is_keyword: false,
+                span: SourceSpan::default(),
             });
         }
 
@@ -422,6 +431,7 @@ impl<'a> Parser<'a> {
                     variable: Some(name),
                     labels,
                     is_keyword,
+                    span: SourceSpan::default(),
                 })
             }
             _ => Err(self.error_at_token(

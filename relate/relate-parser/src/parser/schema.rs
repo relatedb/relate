@@ -404,11 +404,13 @@ impl<'a> Parser<'a> {
             self.next_token(); // SET
             let default_language = self.parse_alter_database_default_language()?;
             if matches!(self.peek_type(), TokenType::EOF | TokenType::Semicolon) {
-                return Ok(Clause::AlterDatabase(AlterDatabaseClause {
-                    name,
-                    if_exists,
-                    default_language,
-                }));
+                return Ok(Clause::AlterDatabase(Spanned::synthetic(
+                    AlterDatabaseClause {
+                        name,
+                        if_exists,
+                        default_language,
+                    },
+                )));
             }
             // A second SET item or a WAIT/NOWAIT clause: recognized but
             // unsupported on fixed namespaces (ADR-0116 §2).
@@ -878,10 +880,9 @@ impl<'a> Parser<'a> {
 
         let yields = self.parse_show_yield_list()?;
 
-        Ok(Clause::TerminateTransactions(TerminateTransactionsClause {
-            ids,
-            yields,
-        }))
+        Ok(Clause::TerminateTransactions(Spanned::synthetic(
+            TerminateTransactionsClause { ids, yields },
+        )))
     }
 }
 

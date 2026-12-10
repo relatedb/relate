@@ -119,12 +119,12 @@ fn database_admin_commands_classify() {
 /// here — this is exactly the shape the execution-phase backstop sees.
 fn show_databases_clause() -> Clause {
     Clause::Catalog(Box::new(relate_parser::Clause::ShowDatabases(
-        relate_parser::ShowDatabasesClause {
+        relate_model::Spanned::synthetic(relate_parser::ShowDatabasesClause {
             filter: relate_parser::DatabaseFilter::All,
             yields: Default::default(),
             where_expr: None,
             stages: Vec::new(),
-        },
+        }),
     )))
 }
 

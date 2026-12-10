@@ -376,15 +376,16 @@ fn qpp_bound_multiplier_enforces_effective_hop_depth() {
     m.pattern[0]
         .elements
         .push(relate_parser::PatternElement::Quantified(
-            relate_parser::QuantifiedPathPattern {
+            relate_model::Spanned::synthetic(relate_parser::QuantifiedPathPattern {
                 subpath_variable: None,
+                body_span: Default::default(),
                 elements: vec![inner_qpp],
                 where_expr: None,
                 quantifier: relate_parser::PathQuantifier {
                     min: 1,
                     max: Some(6),
                 },
-            },
+            }),
         ));
     let nested_err = crate::validate::structure::validate_traversal_bounds(&clauses, 100)
         .unwrap_err()
@@ -428,15 +429,16 @@ fn qpp_bound_multiplier_enforces_effective_hop_depth() {
     m.pattern[0]
         .elements
         .push(relate_parser::PatternElement::Quantified(
-            relate_parser::QuantifiedPathPattern {
+            relate_model::Spanned::synthetic(relate_parser::QuantifiedPathPattern {
                 subpath_variable: None,
+                body_span: Default::default(),
                 elements: inner_elements,
                 where_expr: None,
                 quantifier: relate_parser::PathQuantifier {
                     min: 0,
                     max: Some(0),
                 },
-            },
+            }),
         ));
     let inner_overflow = crate::validate::structure::validate_traversal_bounds(&big_clauses, 100)
         .unwrap_err()

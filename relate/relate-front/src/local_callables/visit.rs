@@ -7,6 +7,7 @@
 //! construction kit (what a rewrite builds).
 
 use relate_core::Result;
+use relate_model::Spanned;
 use relate_names::SmallName;
 use relate_parser::{
     CallProcedureClause, Clause, Expr, ExprEdgeMut, GraphTypeBody, LabelExpr, LocalCallableKind,
@@ -152,14 +153,18 @@ impl Resolver {
                 }
                 Ok(())
             }
-            Clause::Return(ret) => self.visit_projection(
-                &mut ret.items,
-                &mut ret.order_by,
-                &mut ret.skip,
-                &mut ret.limit,
-                ret.group_by.as_mut(),
-            ),
+            Clause::Return(ret) => {
+                let ret = &mut ret.node;
+                self.visit_projection(
+                    &mut ret.items,
+                    &mut ret.order_by,
+                    &mut ret.skip,
+                    &mut ret.limit,
+                    ret.group_by.as_mut(),
+                )
+            }
             Clause::With(with) => {
+                let with = &mut with.node;
                 self.visit_projection(
                     &mut with.items,
                     &mut with.order_by,
@@ -198,36 +203,40 @@ impl Resolver {
             }
             Clause::CallProcedure(call) => return self.rewrite_call(call, site, end),
             Clause::ShowFunctions(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::ShowConstraints(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::ShowIndexes(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::ShowDatabases(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
-            Clause::ShowRoles(show) => self.visit_show_tail(&mut show.where_expr, &mut show.stages),
+            Clause::ShowRoles(show) => {
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
+            }
             Clause::ShowServers(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
-            Clause::ShowUsers(show) => self.visit_show_tail(&mut show.where_expr, &mut show.stages),
+            Clause::ShowUsers(show) => {
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
+            }
             Clause::ShowProcedures(show) => {
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::ShowSettings(show) => {
                 if let Some(names) = &mut show.names {
                     self.visit_expr(names)?;
                 }
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::ShowTransactions(show) => {
                 for id in &mut show.ids {
                     self.visit_expr(id)?;
                 }
-                self.visit_show_tail(&mut show.where_expr, &mut show.stages)
+                self.visit_show_tail(&mut show.node.where_expr, &mut show.node.stages)
             }
             Clause::TerminateTransactions(terminate) => {
                 for id in &mut terminate.ids {
@@ -236,7 +245,7 @@ impl Resolver {
                 Ok(())
             }
             Clause::Use(use_clause) => self.visit_expr(&mut use_clause.graph_expr),
-            Clause::Finish => Ok(()),
+            Clause::Finish(_) => Ok(()),
             Clause::StandaloneOrderBy(order_by) => self.visit_stages(&mut order_by.stages),
             Clause::Conditional(conditional) => {
                 for branch in &mut conditional.branches {
@@ -389,18 +398,24 @@ impl Resolver {
     /// always a node/relationship pair, never another quantified pattern).
     fn visit_pattern_element(&mut self, element: &mut PatternElement) -> Result<()> {
         match element {
-            PatternElement::Node(node) => self.visit_element_slots(
-                &mut node.label_expr,
-                &mut node.properties,
-                &mut node.properties_param,
-                &mut node.where_expr,
-            ),
-            PatternElement::Relationship(rel) => self.visit_element_slots(
-                &mut rel.type_expr,
-                &mut rel.properties,
-                &mut rel.properties_param,
-                &mut rel.where_expr,
-            ),
+            PatternElement::Node(node) => {
+                let node = &mut node.node;
+                self.visit_element_slots(
+                    &mut node.label_expr,
+                    &mut node.properties,
+                    &mut node.properties_param,
+                    &mut node.where_expr,
+                )
+            }
+            PatternElement::Relationship(rel) => {
+                let rel = &mut rel.node;
+                self.visit_element_slots(
+                    &mut rel.type_expr,
+                    &mut rel.properties,
+                    &mut rel.properties_param,
+                    &mut rel.where_expr,
+                )
+            }
             PatternElement::Quantified(quantified) => {
                 if let Some(where_expr) = &mut quantified.where_expr {
                     self.visit_expr(where_expr)?;
@@ -422,7 +437,7 @@ impl Resolver {
     /// one.
     fn visit_element_slots(
         &mut self,
-        label_or_type: &mut Option<LabelExpr>,
+        label_or_type: &mut Option<Spanned<LabelExpr>>,
         properties: &mut [(SmallName, Expr)],
         properties_param: &mut Option<Expr>,
         where_expr: &mut Option<Expr>,

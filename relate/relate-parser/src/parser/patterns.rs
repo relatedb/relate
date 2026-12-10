@@ -63,7 +63,7 @@ struct ElementTail {
 impl<'a> Parser<'a> {
     // ---- Pattern parsing ----
 
-    pub(super) fn parse_pattern(&mut self) -> ParseResult<Vec<PatternPath>> {
+    pub(super) fn parse_pattern(&mut self) -> ParseResult<Vec<Spanned<PatternPath>>> {
         let mut paths = Vec::new();
         loop {
             paths.push(self.parse_pattern_path()?);
@@ -84,8 +84,10 @@ impl<'a> Parser<'a> {
         self.peek_at(offset).ty.is_schema_name() && self.peek_at(offset + 1).ty == TokenType::Equals
     }
 
-    pub(super) fn parse_pattern_path(&mut self) -> ParseResult<PatternPath> {
-        self.parse_pattern_path_under(BodyGrammar::Pattern)
+    pub(super) fn parse_pattern_path(&mut self) -> ParseResult<Spanned<PatternPath>> {
+        let start = self.start_offset();
+        let path = self.parse_pattern_path_under(BodyGrammar::Pattern)?;
+        Ok(self.spanned(path, start))
     }
 
     /// The pattern-comprehension entry of [`Self::parse_pattern_path`]:
@@ -96,8 +98,10 @@ impl<'a> Parser<'a> {
     /// its verdict answers "a pattern follows the `=`", which a
     /// juxtaposed body still satisfies — the commit then applies the
     /// comprehension grammar and raises the authored rejection.
-    pub(super) fn parse_pattern_comprehension_path(&mut self) -> ParseResult<PatternPath> {
-        self.parse_pattern_path_under(BodyGrammar::Comprehension)
+    pub(super) fn parse_pattern_comprehension_path(&mut self) -> ParseResult<Spanned<PatternPath>> {
+        let start = self.start_offset();
+        let path = self.parse_pattern_path_under(BodyGrammar::Comprehension)?;
+        Ok(self.spanned(path, start))
     }
 
     fn parse_pattern_path_under(&mut self, grammar: BodyGrammar) -> ParseResult<PatternPath> {
@@ -365,8 +369,10 @@ impl<'a> Parser<'a> {
                     if let Some(message) = grammar.juxtaposed_node_rejection(path.elements.last()) {
                         return Err(self.error(message));
                     }
+                    let start = self.start_offset();
                     let node = self.parse_node_pattern()?;
-                    path.elements.push(PatternElement::Node(node));
+                    path.elements
+                        .push(PatternElement::Node(self.spanned(node, start)));
                 }
                 // The continuation guard above leaves only relationship
                 // heads here.
@@ -374,11 +380,13 @@ impl<'a> Parser<'a> {
                     if path.elements.is_empty() {
                         return Err(self.error("a pattern must start with a node pattern"));
                     }
+                    let start = self.start_offset();
                     let rel = self.parse_rel_pattern()?;
                     if let Some(message) = grammar.quantified_relationship_rejection(&rel) {
                         return Err(self.error(message));
                     }
-                    path.elements.push(PatternElement::Relationship(rel));
+                    path.elements
+                        .push(PatternElement::Relationship(self.spanned(rel, start)));
                     if self.peek_type() != TokenType::LeftParen {
                         return Err(self.error("expected node pattern after relationship"));
                     }
@@ -684,6 +692,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::LeftParen)?;
         let mut node = NodePattern {
             variable: None,
+            variable_span: SourceSpan::default(),
             label_expr: None,
             properties: Vec::new(),
             has_properties: false,
@@ -701,6 +710,7 @@ impl<'a> Parser<'a> {
         // variable-less GPM label spec (`(IS A&B)`).
         if self.peek_pattern_name_is_variable(0) {
             node.variable = Some(SmallName::from_name(&tok.literal));
+            node.variable_span = SourceSpan(self.token_span(&tok));
             self.next_token();
         }
 
@@ -710,9 +720,10 @@ impl<'a> Parser<'a> {
             // the comprehension pipe-ambiguity rule must not treat it as
             // a dead end here (see `chain_tail_ends_where`). The scoped
             // guard keeps the depth balanced across the `?`.
+            let spec_start = self.peek_at(1).offset;
             let spec = self.with_pattern_element_depth(|p| p.parse_label_spec(false))?;
             self.note_pattern_spec_clause_local(&spec);
-            node.label_expr = Some(spec.expr);
+            node.label_expr = Some(self.spanned(spec.expr, spec_start));
         }
 
         // Property spec, then the element-pattern WHERE: `(var:LE {props} WHERE ...)`
@@ -735,19 +746,24 @@ impl<'a> Parser<'a> {
     /// number `*n` is the exact hop count `(n, Some(n))`. Sets
     /// `quantifiers.legacy_bracket` for the clause-level
     /// quantifier-mixing check.
-    fn parse_legacy_hop_bounds(&mut self) -> ParseResult<(u32, Option<u32>)> {
+    fn parse_legacy_hop_bounds(
+        &mut self,
+    ) -> ParseResult<(u32, Option<u32>, Option<relate_model::Span>)> {
         debug_assert_eq!(self.peek_type(), TokenType::Star);
         self.side_effects.clause_local.quantifiers.legacy_bracket = true;
         self.next_token();
+        let mut lower_span = None;
         let lower = if self.peek_type() == TokenType::Integer {
             let tok = self.next_token();
+            lower_span = self.token_span(&tok);
             Some(self.parse_u32_bound(&tok, "relationship hop lower bound")?)
         } else {
             None
         };
         if self.peek_type() != TokenType::DotDot {
             // `*` (unbounded) or `*n` (exact hop count).
-            return Ok(lower.map_or((1, None), |n| (n, Some(n))));
+            let (min, max) = lower.map_or((1, None), |n| (n, Some(n)));
+            return Ok((min, max, lower_span));
         }
         self.next_token();
         let upper = if self.peek_type() == TokenType::Integer {
@@ -756,7 +772,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok((lower.unwrap_or(1), upper))
+        Ok((lower.unwrap_or(1), upper, lower_span))
     }
 
     /// Reads a relationship pattern's two arrowheads -- the left before
@@ -843,12 +859,14 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_rel_pattern(&mut self) -> ParseResult<RelPattern> {
         let mut rel = RelPattern {
             variable: None,
+            variable_span: SourceSpan::default(),
             type_expr: None,
             properties: Vec::new(),
             has_properties: false,
             properties_param: None,
             direction: Direction::Both,
             min_hops: None,
+            min_hops_span: SourceSpan::default(),
             max_hops: None,
             where_expr: None,
             quantified: false,

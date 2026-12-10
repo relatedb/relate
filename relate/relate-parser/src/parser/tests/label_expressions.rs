@@ -54,7 +54,7 @@ fn test_label_expr_wildcard_and_grouping() {
     let stmt = parse("MATCH (n:(A|B)&!%) RETURN n").unwrap();
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[0] {
-            PatternElement::Node(n) => match n.label_expr.as_ref().unwrap() {
+            PatternElement::Node(n) => match &n.label_expr.as_ref().unwrap().node {
                 LabelExpr::And(parts) => {
                     assert_eq!(
                         parts[0],
@@ -144,7 +144,10 @@ fn test_label_expr_square_bracket_grouping() {
     let PatternElement::Node(node) = &clause.pattern[0].elements[0] else {
         panic!("expected node pattern");
     };
-    assert!(matches!(node.label_expr, Some(LabelExpr::And(_))));
+    assert!(matches!(
+        node.label_expr.as_deref(),
+        Some(LabelExpr::And(_))
+    ));
 }
 
 #[test]
@@ -227,7 +230,7 @@ fn create_node_and_parts(q: &str) -> Vec<LabelExpr> {
     let stmt = parse(q).unwrap();
     match &stmt.clauses[0] {
         Clause::Create(cc) => match &cc.pattern[0].elements[0] {
-            PatternElement::Node(np) => match np.label_expr.as_ref().unwrap() {
+            PatternElement::Node(np) => match &np.label_expr.as_ref().unwrap().node {
                 LabelExpr::And(parts) => parts.clone(),
                 other => panic!("expected And, got {other:?}"),
             },
@@ -347,7 +350,7 @@ fn pattern_comprehensions_admit_label_expressions() {
         panic!("expected a leading node");
     };
     assert!(
-        matches!(&node.label_expr, Some(LabelExpr::And(parts)) if parts.len() == 2),
+        matches!(node.label_expr.as_deref(), Some(LabelExpr::And(parts)) if parts.len() == 2),
         "expected And of two labels, got {:?}",
         node.label_expr
     );
@@ -524,7 +527,7 @@ fn test_mixed_label_syntax_colon_binds_at_and_level() {
     let stmt = parse_with_options("MATCH (n:A:B:C) RETURN n", on).unwrap();
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[0] {
-            PatternElement::Node(n) => match n.label_expr.as_ref().unwrap() {
+            PatternElement::Node(n) => match &n.label_expr.as_ref().unwrap().node {
                 LabelExpr::And(parts) => assert_eq!(parts.len(), 3, "flat colon chain: {parts:?}"),
                 other => panic!("expected And, got {other:?}"),
             },

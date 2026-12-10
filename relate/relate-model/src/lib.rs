@@ -11,6 +11,7 @@ pub mod point;
 pub mod schema;
 pub mod serde_value;
 mod span;
+mod spanned;
 pub mod uuid;
 pub mod value;
 mod vector;
@@ -21,6 +22,7 @@ pub use schema::{
     Constraint, ConstraintClassification, ConstraintType, EnforcedLabelSite, EntityKind,
 };
 pub use span::{Position, Span};
+pub use spanned::{HasSpan, SourceSpan, Spanned};
 pub use value::{CoordError, CypherValue, GeometryValue, VectorCoordKind};
 pub use vector::coordinates::{
     arrow_vector_value_type, dimension_range_text, VectorCoordToken, ARROW_VALUE_TYPE_KEY,

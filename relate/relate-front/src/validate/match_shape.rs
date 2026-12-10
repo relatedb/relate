@@ -33,6 +33,7 @@
 //! [`super::index_hint`].
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::{HasSpan, Span, Spanned};
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -41,7 +42,7 @@ use relate_parser::{
     PathSelector, PatternElement, PatternPath, RelPattern,
 };
 
-use crate::ast::collect::collect_expr_variables;
+use crate::ast::collect::{collect_expr_variables, variable_reference_span};
 
 /// The `MATCH`-shape rule battery, one pass per `MATCH` clause.
 pub fn validate_match_shape(clauses: &[Clause]) -> Result<(), EngineError> {
@@ -81,8 +82,10 @@ pub(crate) fn validate_shortest_path_expr_shape(expr: &Expr) -> Result<(), Engin
     };
     let path = &shortest.pattern;
     let name = shortest_path_function_name(shortest.all);
-    reject_shortest_path_property_map(path)?;
-    reject_shortest_path_shape(name, path)?;
+    // The expression form is located at the function call, where Neo4j
+    // reports it (the path text starts after the call's `(`).
+    reject_shortest_path_property_map(path, expr.span)?;
+    reject_shortest_path_shape(name, path, expr.span)?;
     reject_unbound_shortest_path_endpoints(name, path)
 }
 
@@ -90,28 +93,34 @@ pub(crate) fn validate_shortest_path_expr_shape(expr: &Expr) -> Result<(), Engin
 /// exactly one relationship, and that relationship's lower bound is 0 or 1.
 /// Live Neo4j 2026.10.1 reports both as `42001` `SyntaxError`, for the
 /// `MATCH` sugar and the expression form alike.
-fn reject_shortest_path_function_shape(path: &PatternPath) -> Result<(), EngineError> {
+fn reject_shortest_path_function_shape(path: &Spanned<PatternPath>) -> Result<(), EngineError> {
     if !path.is_shortest_path_function {
         return Ok(());
     }
     let all = matches!(path.selector.as_ref(), Some(PathSelector::AllShortest));
-    reject_shortest_path_shape(shortest_path_function_name(all), path)
+    reject_shortest_path_shape(shortest_path_function_name(all), path, path.span())
 }
 
 /// The one rule body both shortest-path spellings share; `name` is the
 /// function as written, for the rejection text.
-fn reject_shortest_path_shape(name: &str, path: &PatternPath) -> Result<(), EngineError> {
+fn reject_shortest_path_shape(
+    name: &str,
+    path: &PatternPath,
+    at: Option<Span>,
+) -> Result<(), EngineError> {
     let Some(rel) = single_relationship(&path.elements) else {
         return Err(EngineError::semantic(
             ErrorKind::InvalidPatternCharacter,
             format!("{name}(...) requires a pattern containing a single relationship"),
-        ));
+        )
+        .located(at));
     };
     if rel.min_hops.is_some_and(|min| min > 1) {
         return Err(EngineError::semantic(
             ErrorKind::InvalidPatternCharacter,
             format!("{name}(...) does not support a minimal length different from 0 or 1"),
-        ));
+        )
+        .located(rel.min_hops_span.0.or(at)));
     }
     Ok(())
 }
@@ -128,7 +137,7 @@ fn single_relationship(elements: &[PatternElement]) -> Option<&RelPattern> {
             PatternElement::Node(_) => {}
         }
     }
-    found
+    found.map(|rel| &**rel)
 }
 
 /// The function name a shortest-path pattern was written with, for the
@@ -154,14 +163,14 @@ fn reject_unbound_shortest_path_endpoints(
     ];
     for endpoint in endpoints.into_iter().flatten() {
         if endpoint.variable.is_none() {
-            return Err(unbound_shortest_path_endpoint(name));
+            return Err(unbound_shortest_path_endpoint(name).located(endpoint.span()));
         }
     }
     Ok(())
 }
 
 /// One pattern element's node pattern, if it is one.
-fn node_of(element: &PatternElement) -> Option<&NodePattern> {
+fn node_of(element: &PatternElement) -> Option<&Spanned<NodePattern>> {
     match element {
         PatternElement::Node(node) => Some(node),
         PatternElement::Relationship(_) | PatternElement::Quantified(_) => None,
@@ -181,7 +190,10 @@ fn unbound_shortest_path_endpoint(name: &str) -> EngineError {
 /// 42I04: `shortestPath()`/`allShortestPaths()` and explicit path modes are
 /// MATCH-only pattern shapes — Neo4j rejects them in a `CREATE`/`MERGE`
 /// pattern ("'…' cannot be used in a MERGE clause").
-fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<(), EngineError> {
+fn reject_update_path_shape(
+    clause: &str,
+    patterns: &[Spanned<PatternPath>],
+) -> Result<(), EngineError> {
     for path in patterns {
         if path.is_shortest_path_function {
             return Err(EngineError::semantic(
@@ -189,7 +201,8 @@ fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<()
                 format!(
                     "invalid expression: 'shortestPath()/allShortestPaths()' cannot be used in a {clause} clause"
                 ),
-            ));
+            )
+            .located(path.span()));
         }
         if let Some(mode) = &path.mode {
             return Err(EngineError::semantic(
@@ -198,7 +211,8 @@ fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<()
                     "invalid expression: '{}' cannot be used in a {clause} clause",
                     mode.keyword()
                 ),
-            ));
+            )
+            .located(path.span()));
         }
         // A path selector is MATCH-only (live 2026.10: `CREATE ANY (a)-[:R]->(b)`
         // reports 42001 "Path selectors such as `ANY 1 PATHS` cannot be used
@@ -209,7 +223,8 @@ fn reject_update_path_shape(clause: &str, patterns: &[PatternPath]) -> Result<()
                 format!(
                     "invalid expression: path selectors such as `ANY 1 PATHS` cannot be used in a {clause} clause, but only in a MATCH clause"
                 ),
-            ));
+            )
+            .located(path.span()));
         }
     }
     Ok(())
@@ -228,23 +243,25 @@ fn reject_legacy_var_length_type_expression(path: &PatternPath) -> Result<(), En
         for element in elements {
             match element {
                 PatternElement::Relationship(rp) if !rp.quantified && rp.min_hops.is_some() => {
-                    if rp
+                    if let Some(expr) = rp
                         .type_expr
                         .as_ref()
-                        .is_some_and(|expr| expr.contains_not_or_wildcard())
+                        .filter(|expr| expr.contains_not_or_wildcard())
                     {
                         return Err(EngineError::semantic(
                             ErrorKind::InvalidPatternCharacter,
                             "Variable length relationships must not use relationship type expressions."
                                 .to_string(),
-                        ));
+                        )
+                        .located(expr.span()));
                     }
-                    if rp.where_expr.is_some() {
+                    if let Some(predicate) = &rp.where_expr {
                         return Err(EngineError::semantic(
                             ErrorKind::InvalidPatternCharacter,
                             "Relationship pattern predicates are not supported for variable-length relationships."
                                 .to_string(),
-                        ));
+                        )
+                        .located(predicate.span()));
                     }
                 }
                 PatternElement::Quantified(quantified) => walk(&quantified.elements)?,
@@ -259,15 +276,18 @@ fn reject_legacy_var_length_type_expression(path: &PatternPath) -> Result<(), En
 /// 42N56: `shortestPath()`/`allShortestPaths()` patterns support no
 /// relationship properties ("Properties are not supported in the
 /// shortestPath() function"). The `MATCH`-clause half's gated entry.
-fn reject_shortest_path_properties(path: &PatternPath) -> Result<(), EngineError> {
+fn reject_shortest_path_properties(path: &Spanned<PatternPath>) -> Result<(), EngineError> {
     if !path.is_shortest_path_function {
         return Ok(());
     }
-    reject_shortest_path_property_map(path)
+    reject_shortest_path_property_map(path, path.span())
 }
 
 /// The one property-rule body both shortest-path spellings share.
-fn reject_shortest_path_property_map(path: &PatternPath) -> Result<(), EngineError> {
+fn reject_shortest_path_property_map(
+    path: &PatternPath,
+    at: Option<Span>,
+) -> Result<(), EngineError> {
     let has_properties = path.elements.iter().any(|element| match element {
         PatternElement::Relationship(rel) => rel.has_properties,
         PatternElement::Node(_) | PatternElement::Quantified(_) => false,
@@ -277,7 +297,8 @@ fn reject_shortest_path_property_map(path: &PatternPath) -> Result<(), EngineErr
             ErrorKind::InvalidPatternCharacter,
             "unsupported use of properties: properties are not supported in the shortestPath() function"
                 .to_string(),
-        ));
+        )
+        .located(at));
     }
     Ok(())
 }
@@ -298,16 +319,17 @@ fn reject_path_bound_in_qpp(path: &PatternPath) -> Result<(), EngineError> {
         return Ok(());
     }
     let bound = path.elements.iter().find_map(|element| match element {
-        PatternElement::Quantified(qpp) => qpp.subpath_variable.as_ref(),
+        PatternElement::Quantified(qpp) => qpp.subpath_variable.as_ref().map(|name| (name, qpp)),
         PatternElement::Node(_) | PatternElement::Relationship(_) => None,
     });
     match bound {
-        Some(name) => Err(EngineError::semantic(
+        Some((name, qpp)) => Err(EngineError::semantic(
             ErrorKind::SyntaxError,
             format!(
                 "path bound in quantified path pattern: path cannot be bound in a quantified path pattern (`{name}`)"
             ),
-        )),
+        )
+        .located(qpp.body_span.0)),
         None => Ok(()),
     }
 }
@@ -315,7 +337,7 @@ fn reject_path_bound_in_qpp(path: &PatternPath) -> Result<(), EngineError> {
 /// 42I21: a parenthesized path pattern's trailing `WHERE` is evaluated
 /// inside the group, so it may not reference the path variable the enclosing
 /// pattern binds (`MATCH p = ((:A)-->+(:B) WHERE length(p) …)`).
-fn reject_own_path_variable_in_group_where(path: &PatternPath) -> Result<(), EngineError> {
+fn reject_own_path_variable_in_group_where(path: &Spanned<PatternPath>) -> Result<(), EngineError> {
     let Some(where_expr) = &path.where_expr else {
         return Ok(());
     };
@@ -332,9 +354,9 @@ fn reject_own_path_variable_in_group_where(path: &PatternPath) -> Result<(), Eng
         if path.subpath_variable.as_ref() == Some(name) {
             continue;
         }
-        return Err(
-            name.with_str(|text| out_of_scope_group_reference(text, ErrorKind::SyntaxError))
-        );
+        return Err(name
+            .with_str(|text| out_of_scope_group_reference(text, ErrorKind::SyntaxError))
+            .located(path.span()));
     }
     Ok(())
 }
@@ -366,7 +388,8 @@ fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineE
     if mc.pattern.len() < 2 {
         return Ok(());
     }
-    let declared: Vec<IdentHashSet<SmallName>> = mc.pattern.iter().map(declared_names).collect();
+    let declared: Vec<IdentHashSet<SmallName>> =
+        mc.pattern.iter().map(|p| declared_names(p)).collect();
     for (index, path) in mc.pattern.iter().enumerate() {
         if !selector_is_selective(path.selector.as_ref()) {
             continue;
@@ -375,9 +398,14 @@ fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineE
         let mut referenced = IdentHashSet::default();
         group_where_refs(path, &mut referenced);
         if let Some(name) = sibling_hit(&declared, index, &referenced) {
-            return Err(name.with_str(|name| {
-                out_of_scope_group_reference(name, ErrorKind::InvalidSelectivePathPatternDependency)
-            }));
+            return Err(name
+                .with_str(|text| {
+                    out_of_scope_group_reference(
+                        text,
+                        ErrorKind::InvalidSelectivePathPatternDependency,
+                    )
+                })
+                .located(group_where_reference(path, name)));
         }
         // 42N59: a strict interior variable redeclared by a sibling.
         let interior = interior_names(path);
@@ -385,10 +413,35 @@ fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineE
             return Err(EngineError::semantic(
                 ErrorKind::VariableAlreadyDefined,
                 format!("variable `{name}` already declared"),
-            ));
+            )
+            .located(last_declaration(&mc.pattern, name)));
         }
     }
     Ok(())
+}
+
+/// Where `name` is declared last in the graph pattern: the redeclaration a
+/// reader of the statement meets second, which is where Neo4j reports it.
+fn last_declaration(paths: &[Spanned<PatternPath>], name: &SmallName) -> Option<Span> {
+    fn collect(elements: &[PatternElement], name: &SmallName, out: &mut Vec<Span>) {
+        for element in elements {
+            match element {
+                PatternElement::Node(node) if node.variable.as_ref() == Some(name) => {
+                    out.extend(node.variable_span.0);
+                }
+                PatternElement::Relationship(rel) if rel.variable.as_ref() == Some(name) => {
+                    out.extend(rel.variable_span.0);
+                }
+                PatternElement::Quantified(qpp) => collect(&qpp.elements, name, out),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for path in paths {
+        collect(&path.elements, name, &mut found);
+    }
+    found.into_iter().max_by_key(|span| span.start())
 }
 
 /// The first name (in sorted order, so the rejection is deterministic) that
@@ -455,6 +508,17 @@ fn interior_names(path: &PatternPath) -> IdentHashSet<SmallName> {
         }
     }
     names
+}
+
+/// Where a path pattern's group predicates first read `name`.
+fn group_where_reference(path: &PatternPath, name: &SmallName) -> Option<Span> {
+    path.where_expr
+        .iter()
+        .chain(path.elements.iter().filter_map(|element| match element {
+            PatternElement::Quantified(qpp) => qpp.where_expr.as_ref(),
+            _ => None,
+        }))
+        .find_map(|where_expr| variable_reference_span(where_expr, name))
 }
 
 /// The variables referenced by a path pattern's group predicates: the

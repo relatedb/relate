@@ -84,7 +84,7 @@ pub(crate) fn local_stage_output_vars(
             // FINISH is always terminal (enforced elsewhere) and exports
             // nothing -- neither back into an enclosing CALL's outer scope,
             // nor forward into a following NEXT stage.
-            Clause::Finish => {
+            Clause::Finish(_) => {
                 last_projection = Some(IdentHashSet::default());
             }
             // A nested `CALL { … }` binds its exports (and any `REPORT

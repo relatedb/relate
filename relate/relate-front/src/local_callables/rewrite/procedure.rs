@@ -4,6 +4,7 @@
 //! wrapper (`rewrite`'s module doc owns the shape).
 
 use relate_core::{Error, Result};
+use relate_model::Spanned;
 use relate_parser::{
     CallProcedureClause, CallScope, CallSubqueryClause, Clause, Expr, ExprKind,
     LocalDefinitionBody, LocalParam, ReturnItem, Statement, YieldMode,
@@ -115,7 +116,9 @@ impl Resolver {
         let mut surfacing_return = None;
         if !shell_items.is_empty() {
             if site.is_standalone() {
-                surfacing_return = Some(Clause::Return(bare_return(shell_items.clone())));
+                surfacing_return = Some(Clause::Return(Spanned::synthetic(bare_return(
+                    shell_items.clone(),
+                ))));
             }
             clauses.extend(shell_tail(call.where_expr.take(), shell_items, end));
         }
@@ -138,9 +141,11 @@ impl Resolver {
                 output,
             },
         };
-        Ok(std::iter::once(Clause::CallSubquery(subquery))
-            .chain(surfacing_return)
-            .collect())
+        Ok(
+            std::iter::once(Clause::CallSubquery(Spanned::synthetic(subquery)))
+                .chain(surfacing_return)
+                .collect(),
+        )
     }
 
     /// The body's yield mapping, one phase: the mapped columns' final
@@ -192,13 +197,14 @@ impl Resolver {
                 .into_iter()
                 .zip(columns)
                 .map(|(temp, column)| ReturnItem {
+                    alias_span: Default::default(),
                     expr: Expr::unspanned(ExprKind::Variable(temp)),
                     alias: Some(column.final_name.clone()),
                     all: false,
                     source_text: None,
                 })
                 .collect();
-            Clause::Return(bare_return(wrapper_items))
+            Clause::Return(Spanned::synthetic(bare_return(wrapper_items)))
         });
         Ok((shell_items, isolate_tail))
     }
@@ -254,8 +260,8 @@ fn shell_tail(where_expr: Option<Expr>, items: Vec<ReturnItem>, end: CallEnd) ->
         tail.push(with_star_where(where_expr));
     }
     tail.push(match end {
-        CallEnd::EndsBody => Clause::Finish,
-        CallEnd::Continues => Clause::Return(bare_return(items)),
+        CallEnd::EndsBody => Clause::Finish(Spanned::synthetic(())),
+        CallEnd::Continues => Clause::Return(Spanned::synthetic(bare_return(items))),
     });
     tail
 }
@@ -272,15 +278,16 @@ pub(in crate::local_callables) enum CallEnd {
 /// `WITH * WHERE <where_expr>`: the filter of a `YIELD ... WHERE`, applied
 /// to the shell's scope (the outer row plus the yielded columns).
 fn with_star_where(where_expr: Expr) -> Clause {
-    Clause::With(super::bare_with(
+    Clause::With(Spanned::synthetic(super::bare_with(
         vec![ReturnItem {
+            alias_span: Default::default(),
             expr: Expr::unspanned(ExprKind::Star),
             alias: None,
             all: true,
             source_text: None,
         }],
         Some(where_expr),
-    ))
+    )))
 }
 
 /// The 42N25-shaped authored error: a non-empty result type consumed

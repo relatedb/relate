@@ -6,11 +6,11 @@ use relate_names::FunctionName;
 
 impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_add_sub(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_mul_div()?;
         loop {
             match self.peek_type() {
                 TokenType::Plus => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_mul_div()?;
                     left = self.node(
@@ -19,10 +19,11 @@ impl<'a> Parser<'a> {
                             op: PLUS,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 TokenType::Dash => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_mul_div()?;
                     left = self.node(
@@ -31,10 +32,11 @@ impl<'a> Parser<'a> {
                             op: MINUS,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 TokenType::DoublePipe => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_mul_div()?;
                     left = self.node(
@@ -43,7 +45,7 @@ impl<'a> Parser<'a> {
                             op: CONCAT,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 _ => break,
@@ -53,11 +55,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn parse_mul_div(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_exponentiation()?;
         loop {
             match self.peek_type() {
                 TokenType::Star => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_exponentiation()?;
                     left = self.node(
@@ -66,10 +68,11 @@ impl<'a> Parser<'a> {
                             op: MUL,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 TokenType::Slash => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_exponentiation()?;
                     left = self.node(
@@ -78,10 +81,11 @@ impl<'a> Parser<'a> {
                             op: DIV,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 TokenType::Percent => {
+                    let op_at = self.start_offset();
                     self.next_token();
                     let right = self.parse_exponentiation()?;
                     left = self.node(
@@ -90,7 +94,7 @@ impl<'a> Parser<'a> {
                             op: MOD,
                             right,
                         })),
-                        start,
+                        op_at,
                     );
                 }
                 _ => break,
@@ -100,9 +104,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn parse_exponentiation(&mut self) -> ParseResult<Expr> {
-        let start = self.start_offset();
         let mut left = self.parse_unary()?;
         while self.peek_type() == TokenType::Caret {
+            let op_at = self.start_offset();
             self.next_token();
             let right = self.parse_unary()?;
             left = self.node(
@@ -111,7 +115,7 @@ impl<'a> Parser<'a> {
                     op: POW,
                     right,
                 })),
-                start,
+                op_at,
             );
         }
         Ok(left)
@@ -266,6 +270,7 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek_type() {
                 TokenType::Dot => {
+                    let dot_at = self.start_offset();
                     self.next_token();
                     let prop_name = self.parse_schema_name("property name after '.'")?;
                     // Check for namespaced function call: expr.name(args) or expr.name.name(args)
@@ -353,7 +358,7 @@ impl<'a> Parser<'a> {
                                         property: prop_name,
                                         key_expr: None,
                                     })),
-                                    start,
+                                    dot_at,
                                 ),
                                 ns,
                             )
@@ -385,6 +390,7 @@ impl<'a> Parser<'a> {
                     // all fail one of the two tests.
                     let is_path_open = matches!(&expr.kind, ExprKind::Variable(_))
                         && self.is_path_opener_at(self.pos - 1);
+                    let bracket_at = self.start_offset();
                     self.next_token(); // consume [
                                        // Check for [..to]
                     if self.peek_type() == TokenType::DotDot {
@@ -400,7 +406,7 @@ impl<'a> Parser<'a> {
                                     to: Some(to),
                                     slice: true,
                                 })),
-                                start,
+                                bracket_at,
                             ),
                             None,
                         );
@@ -432,7 +438,7 @@ impl<'a> Parser<'a> {
                                     to,
                                     slice: true,
                                 })),
-                                start,
+                                bracket_at,
                             ),
                             None,
                         );
@@ -447,7 +453,7 @@ impl<'a> Parser<'a> {
                                     to: None,
                                     slice: false,
                                 })),
-                                start,
+                                bracket_at,
                             ),
                             None,
                         );

@@ -28,15 +28,21 @@ impl<'a> Parser<'a> {
                             ),
                         ));
                     }
+                    let mut alias_span = SourceSpan::default();
                     let alias = if self.peek_type() == TokenType::AS {
                         self.next_token();
-                        Some(self.parse_alias_after_as()?)
+                        let alias_at = self.start_offset();
+                        let alias = self.parse_alias_after_as()?;
+                        alias_span = SourceSpan(self.span_from(alias_at));
+                        Some(alias)
                     } else {
                         None
                     };
                     items.push(YieldItem {
                         name: SmallName::from_name(&yield_tok.literal),
                         alias,
+                        span: SourceSpan(self.token_span(&yield_tok)),
+                        alias_span,
                     });
                     if self.peek_type() != TokenType::Comma {
                         break;
@@ -222,13 +228,15 @@ impl<'a> Parser<'a> {
 
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowFunctions(ShowFunctionsClause {
-            yields,
-            where_expr,
-            stages,
-            scope,
-            executable,
-        }))
+        Ok(Clause::ShowFunctions(Spanned::synthetic(
+            ShowFunctionsClause {
+                yields,
+                where_expr,
+                stages,
+                scope,
+                executable,
+            },
+        )))
     }
 
     /// `SHOW [<type filter>] CONSTRAINTS [YIELD col [, col ...] | YIELD *]
@@ -262,12 +270,14 @@ impl<'a> Parser<'a> {
 
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowConstraints(ShowConstraintsClause {
-            yields,
-            where_expr,
-            type_filter,
-            stages,
-        }))
+        Ok(Clause::ShowConstraints(Spanned::synthetic(
+            ShowConstraintsClause {
+                yields,
+                where_expr,
+                type_filter,
+                stages,
+            },
+        )))
     }
 
     /// Parses the `<type filter>` prefix of `SHOW <type filter> CONSTRAINTS`
@@ -403,12 +413,12 @@ impl<'a> Parser<'a> {
 
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowIndexes(ShowIndexesClause {
+        Ok(Clause::ShowIndexes(Spanned::synthetic(ShowIndexesClause {
             kind_filter,
             yields,
             where_expr,
             stages,
-        }))
+        })))
     }
 
     /// `SHOW GRAPH TYPE <name> [YIELD ...]` (CIP-180's SHOW surface).
@@ -418,7 +428,9 @@ impl<'a> Parser<'a> {
         self.expect_keyword_ident("TYPE")?;
         let name = self.parse_bare_name("identifier")?;
         let yields = self.parse_show_yield_list()?;
-        Ok(Clause::ShowGraphType(ShowGraphTypeClause { name, yields }))
+        Ok(Clause::ShowGraphType(Spanned::synthetic(
+            ShowGraphTypeClause { name, yields },
+        )))
     }
 
     /// `SHOW CURRENT GRAPH TYPE [AS CONSOLIDATED | AS FLATTENED] [AS GRAPH
@@ -462,13 +474,15 @@ impl<'a> Parser<'a> {
         // here too (CIP-168: OFFSET is usable everywhere SKIP is).
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
-        Ok(Clause::ShowCurrentGraphType(ShowCurrentGraphTypeClause {
-            yields,
-            stages,
-            where_expr,
-            as_graph,
-            variant,
-        }))
+        Ok(Clause::ShowCurrentGraphType(Spanned::synthetic(
+            ShowCurrentGraphTypeClause {
+                yields,
+                stages,
+                where_expr,
+                as_graph,
+                variant,
+            },
+        )))
     }
 
     /// The `AS <word>` probe of the contextual SHOW CURRENT GRAPH TYPE
@@ -528,12 +542,14 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowDatabases(ShowDatabasesClause {
-            filter,
-            yields,
-            where_expr,
-            stages,
-        }))
+        Ok(Clause::ShowDatabases(Spanned::synthetic(
+            ShowDatabasesClause {
+                filter,
+                yields,
+                where_expr,
+                stages,
+            },
+        )))
     }
 
     /// `SHOW [ALL|POPULATED] ROLE[S] [WITH USER[S]] [YIELD ...] [WHERE
@@ -574,13 +590,13 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowRoles(ShowRolesClause {
+        Ok(Clause::ShowRoles(Spanned::synthetic(ShowRolesClause {
             modifier,
             with_users,
             yields,
             where_expr,
             stages,
-        }))
+        })))
     }
 
     /// `SHOW SERVER[S] [YIELD ...] [WHERE ...]` (CIP-68).
@@ -592,11 +608,11 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowServers(ShowServersClause {
+        Ok(Clause::ShowServers(Spanned::synthetic(ShowServersClause {
             yields,
             where_expr,
             stages,
-        }))
+        })))
     }
 
     /// `SHOW USER[S] [YIELD ...] [WHERE ...]` / `SHOW CURRENT USER`
@@ -618,12 +634,12 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowUsers(ShowUsersClause {
+        Ok(Clause::ShowUsers(Spanned::synthetic(ShowUsersClause {
             current_only,
             yields,
             where_expr,
             stages,
-        }))
+        })))
     }
 
     /// `SHOW PROCEDURE[S] [YIELD ...] [WHERE ...]` (CIP-68 grammar
@@ -638,12 +654,14 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowProcedures(ShowProceduresClause {
-            yields,
-            where_expr,
-            stages,
-            executable,
-        }))
+        Ok(Clause::ShowProcedures(Spanned::synthetic(
+            ShowProceduresClause {
+                yields,
+                where_expr,
+                stages,
+                executable,
+            },
+        )))
     }
 
     /// True if the parser is positioned at a token that can only be the
@@ -710,12 +728,14 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowSettings(ShowSettingsClause {
-            names,
-            yields,
-            where_expr,
-            stages,
-        }))
+        Ok(Clause::ShowSettings(Spanned::synthetic(
+            ShowSettingsClause {
+                names,
+                yields,
+                where_expr,
+                stages,
+            },
+        )))
     }
 
     /// `SHOW TRANSACTION[S] [<id-list>] [YIELD ...] [WHERE ...]` (CIP-68
@@ -735,11 +755,13 @@ impl<'a> Parser<'a> {
         let stages = self.parse_page_stages()?;
         let where_expr = self.parse_show_where_tail()?;
 
-        Ok(Clause::ShowTransactions(ShowTransactionsClause {
-            ids,
-            yields,
-            where_expr,
-            stages,
-        }))
+        Ok(Clause::ShowTransactions(Spanned::synthetic(
+            ShowTransactionsClause {
+                ids,
+                yields,
+                where_expr,
+                stages,
+            },
+        )))
     }
 }

@@ -19,7 +19,7 @@ fn test_list_comprehension_dynamic_label_where_then_map_pipe_not_swallowed() {
             ExprKind::ListComprehension(lc) => {
                 match &lc.where_expr.as_ref().unwrap().kind {
                     ExprKind::HasLabel(hl) => {
-                        assert!(matches!(hl.label_expr, LabelExpr::Dynamic(_)))
+                        assert!(matches!(&hl.label_expr, LabelExpr::Dynamic(_)))
                     }
                     other => panic!("expected HasLabel, got {other:?}"),
                 }
@@ -282,7 +282,7 @@ fn a_comprehension_inside_a_dynamic_label_atom_takes_its_own_pipe() {
     let Some(PatternElement::Node(node)) = m.pattern[0].elements.first() else {
         panic!("expected a leading node");
     };
-    let Some(LabelExpr::Dynamic(DynamicLabelExpr { expr, .. })) = &node.label_expr else {
+    let Some(LabelExpr::Dynamic(DynamicLabelExpr { expr, .. })) = node.label_expr.as_deref() else {
         panic!("expected a dynamic label atom, got {:?}", node.label_expr);
     };
     let ExprKind::ListComprehension(lc) = &expr.as_ref().kind else {
@@ -312,7 +312,7 @@ fn a_type_disjunction_in_a_comprehension_where_keeps_the_pipe() {
         panic!("expected the relationship element");
     };
     assert!(
-        matches!(&rel.type_expr, Some(LabelExpr::Or(parts)) if parts.len() == 2),
+        matches!(rel.type_expr.as_deref(), Some(LabelExpr::Or(parts)) if parts.len() == 2),
         "the type disjunction survived: {:?}",
         rel.type_expr
     );

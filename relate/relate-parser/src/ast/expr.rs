@@ -1,7 +1,7 @@
 //! Expression nodes.
 
 use super::*;
-use relate_model::Span;
+use relate_model::{HasSpan, Span};
 use relate_names::FunctionName;
 
 /// One segment of a CIP-261 interpolated string literal.
@@ -14,7 +14,11 @@ pub enum InterpPart {
 }
 
 /// One expression node: its [`ExprKind`] and, when it was parsed from
-/// source, the byte range of its full text (ADR-0800). `None` marks a
+/// source, its span (ADR-0800, ADR-0867): `start` is the position the
+/// reference engine reports for the node — the operator token of an infix,
+/// postfix or property node, a parenthesized node's inner start, otherwise the
+/// node's first token — and `end` the end of its last token. Only `start` is
+/// ever rendered. `None` marks a
 /// synthesized node (normalizer, desugaring, tests) and is never replaced by
 /// a fabricated range. Equality compares the kind only: a span never
 /// distinguishes two otherwise equal trees (plan caching, normalization and
@@ -28,6 +32,12 @@ pub struct Expr {
 impl PartialEq for Expr {
     fn eq(&self, other: &Expr) -> bool {
         self.kind == other.kind
+    }
+}
+
+impl HasSpan for Expr {
+    fn span(&self) -> Option<Span> {
+        self.span
     }
 }
 
@@ -527,7 +537,7 @@ pub struct ListComprehensionExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatternComprehensionExpr {
     pub path_variable: Option<SmallName>,
-    pub pattern: PatternPath,
+    pub pattern: Spanned<PatternPath>,
     pub where_expr: Option<Expr>,
     pub map_expr: Expr,
 }
@@ -556,7 +566,7 @@ pub struct AllReduceExpr {
 /// shortestPath() / allShortestPaths()
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShortestPathExpr {
-    pub pattern: PatternPath,
+    pub pattern: Spanned<PatternPath>,
     pub all: bool,
 }
 
@@ -601,5 +611,5 @@ pub struct HasLabelExpr {
 /// Pattern used as boolean predicate in WHERE, e.g. (n)-[:REL]->(m)
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatternPredicateExpr {
-    pub pattern: PatternPath,
+    pub pattern: Spanned<PatternPath>,
 }

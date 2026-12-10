@@ -36,6 +36,10 @@ const DELETE_TARGET_MSG: &str = "DELETE requires a node or relationship, not an 
 /// compile-time `InvalidArgumentType` SyntaxError, even against an empty
 /// graph where DELETE never actually runs).
 pub(crate) fn check_delete_expr(expr: &Expr) -> Result<(), EngineError> {
+    super::static_literal::at_node(expr, check_delete_target(expr))
+}
+
+fn check_delete_target(expr: &Expr) -> Result<(), EngineError> {
     match &expr.kind {
         ExprKind::Variable(_) => Ok(()),
         ExprKind::Property(_) => Ok(()),

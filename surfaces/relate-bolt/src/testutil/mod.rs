@@ -362,8 +362,9 @@ pub fn engine_error(cypher: &str) -> String {
         .connect()
         .unwrap()
         .query(cypher)
+        .map(|_| ())
+        .map_err(|e| relate::client_message(&e).into_owned())
         .unwrap_err()
-        .to_string()
 }
 
 mod wire;

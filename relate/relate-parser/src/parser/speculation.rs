@@ -203,6 +203,7 @@ impl<'a> Parser<'a> {
         self.side_effects.absorb(&cached.footprint);
         Some(NodePattern {
             variable: None,
+            variable_span: relate_model::SourceSpan::default(),
             label_expr: None,
             properties: Vec::new(),
             has_properties: false,

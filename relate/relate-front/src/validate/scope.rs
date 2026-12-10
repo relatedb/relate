@@ -21,6 +21,7 @@
 //! scope-clause checks on it.
 
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
+use relate_model::HasSpan;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -288,19 +289,25 @@ fn validate_variable_types_in_clauses(
             Clause::Match(mc) => apply_match(clause, mc, scope)?,
             Clause::With(wc) => apply_with(wc, scope),
             Clause::Unwind(uw) => {
-                declare_binding(&uw.alias, clause, scope)?;
+                declare_binding(&uw.alias, uw.alias_span.0, clause, scope)?;
             }
             Clause::LoadCSV(lc) => {
-                declare_binding(&lc.alias, clause, scope)?;
+                declare_binding(&lc.alias, lc.alias_span.0, clause, scope)?;
             }
             Clause::Create(cc) => apply_create(cc, scope)?,
             Clause::Merge(mc) => apply_merge(mc, scope)?,
-            Clause::CallProcedure(cp) => {
-                check_yield_names_not_bound(cp.yields.effective_names(), scope)?
-            }
+            Clause::CallProcedure(cp) => check_yield_names_not_bound(
+                cp.yields
+                    .items
+                    .iter()
+                    .map(|item| (item.effective_name(), item.output_span())),
+                scope,
+            )?,
             Clause::CallSubquery(csq) => apply_call_subquery(csq, scope)?,
             c if is_catalog_clause(c) => {
-                check_yield_names_not_bound(catalog_output_names(c), scope)?;
+                let names = catalog_output_names(c);
+                let spans = catalog_output_spans(c, names.len());
+                check_yield_names_not_bound(names.zip(spans), scope)?;
             }
             Clause::Foreach(f) => apply_foreach(f, scope)?,
             _ => {}
@@ -406,6 +413,7 @@ fn apply_with(wc: &WithClause, scope: &mut TypeScope) {
 /// [`declare_new_name`], then the clause's names become bound.
 fn declare_binding(
     alias: &SmallName,
+    alias_span: Option<relate_model::Span>,
     clause: &Clause,
     scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
@@ -414,6 +422,7 @@ fn declare_binding(
         |name| scope.entries.contains_key(name),
         |name| scope.shadowable.contains(name),
         false,
+        alias_span,
     )?;
     scope.bind_names(clause_introduced_names(clause));
     Ok(())
@@ -490,6 +499,7 @@ fn apply_call_subquery(csq: &CallSubqueryClause, scope: &mut TypeScope) -> Resul
             |name| scope.entries.contains_key(name),
             |_| false,
             false,
+            None,
         )?;
         scope.bind_names([var.clone()]);
     }
@@ -509,26 +519,38 @@ fn apply_foreach(f: &ForeachClause, scope: &TypeScope) -> Result<(), EngineError
     validate_variable_types_in_clauses(&f.clauses, &mut body)
 }
 
+/// Where each of a catalog command's `n` output columns was written: the
+/// `YIELD` items' own names when it names them, else the clause itself.
+fn catalog_output_spans(clause: &Clause, n: usize) -> Vec<Option<relate_model::Span>> {
+    match crate::show_columns::catalog_info(clause).map(|info| info.yields) {
+        Some(yields) if yields.mode() == relate_parser::YieldMode::Named => {
+            yields.items.iter().map(|item| item.output_span()).collect()
+        }
+        _ => vec![clause.span(); n],
+    }
+}
+
 /// The one yield-binding policy of `validate_variable_types`, shared by a
 /// `CALL … YIELD` and by every SHOW/TERMINATE arm: `cols` (already
 /// alias-resolved) must contain no duplicates and none already bound
 /// -- both raise the same `VariableAlreadyBound` error -- then every
 /// name is added to the bound names.
 fn check_yield_names_not_bound(
-    cols: impl IntoIterator<Item = SmallName>,
+    cols: impl IntoIterator<Item = (SmallName, Option<relate_model::Span>)>,
     scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
     // Two passes, one policy: every shadow error against the pre-clause
     // bound set fires before any duplicate error, so a query with both
     // violations always names the shadowed outer variable, never the
     // earlier duplicate. The SHOW family and `CALL … YIELD` share it.
-    let cols: Vec<SmallName> = cols.into_iter().collect();
-    for name in &cols {
+    let cols: Vec<(SmallName, Option<relate_model::Span>)> = cols.into_iter().collect();
+    for (name, at) in &cols {
         declare_new_name(
             name,
             |name| scope.entries.contains_key(name),
             |_| false,
             false,
+            *at,
         )?;
     }
     // The duplicate half routes through the shared admission
@@ -537,10 +559,11 @@ fn check_yield_names_not_bound(
     // lives in one place, the two-pass ordering stays this call
     // sequence.
     let mut seen = IdentHashSet::default();
-    for name in &cols {
-        crate::ast::collect::admit_value_binding(name, &IdentHashSet::default(), &mut seen)?;
+    for (name, at) in &cols {
+        crate::ast::collect::admit_value_binding(name, &IdentHashSet::default(), &mut seen)
+            .map_err(|error| error.located(*at))?;
     }
-    scope.bind_names(cols);
+    scope.bind_names(cols.into_iter().map(|(name, _)| name));
     Ok(())
 }
 
@@ -602,7 +625,12 @@ fn validate_legacy_import_collision(
         {
             // `.min()`, not first-found: the reported name must not follow
             // the process-seeded hash order (ADR-0505 §4).
-            return Err(name.with_str(duplicate_outer_variable));
+            return Err(name.with_str(duplicate_outer_variable).located(
+                crate::call_scope::export_site(
+                    crate::call_scope::terminal_stage(&csq.statement),
+                    name,
+                ),
+            ));
         }
     }
     Ok(())

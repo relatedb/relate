@@ -122,7 +122,7 @@ impl<'a> Parser<'a> {
             where_expr = Some(self.parse_expression()?);
         }
 
-        Ok(Clause::Match(MatchClause {
+        Ok(Clause::Match(Spanned::synthetic(MatchClause {
             optional,
             match_mode,
             pattern,
@@ -131,7 +131,7 @@ impl<'a> Parser<'a> {
             using_join: hints.join,
             where_expr,
             search,
-        }))
+        })))
     }
 
     /// CIP-79: zero or more USING planner hints directly after a MATCH
@@ -152,6 +152,7 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_using_hints(&mut self) -> ParseResult<UsingHints> {
         let mut hints = UsingHints::default();
         while self.peek_is_ident("using") {
+            let hint_at = self.start_offset();
             self.next_token(); // consume USING
             let kind_tok = self.next_token();
             match UsingHintKind::from_introducer(&kind_tok.literal) {
@@ -176,7 +177,9 @@ impl<'a> Parser<'a> {
                     } else {
                         IndexHintKind::Index
                     };
-                    hints.index.push(self.parse_index_hint_tail(kind)?);
+                    let mut hint = self.parse_index_hint_tail(kind)?;
+                    hint.span = SourceSpan(self.span_from(hint_at));
+                    hints.index.push(hint);
                 }
                 Some(UsingHintKind::Join) => {
                     // `ON` is mandatory in `USING JOIN ON <var>…` — every
@@ -184,13 +187,23 @@ impl<'a> Parser<'a> {
                     // it, and live Neo4j rejects the bare form.
                     self.expect(TokenType::ON)?;
                     let variables = self.parse_identifier_list()?;
-                    hints.join.push(crate::ast::JoinHint { variables });
+                    hints.join.push(crate::ast::JoinHint {
+                        span: SourceSpan(self.span_from(hint_at)),
+                        variables,
+                    });
                 }
                 Some(UsingHintKind::Scan) => {
+                    let variable_at = self.start_offset();
                     let variable = self.parse_bare_name("identifier")?;
+                    let variable_span = SourceSpan(self.span_from(variable_at));
                     self.expect(TokenType::Colon)?;
                     let label = self.parse_label_name()?;
-                    hints.scan.push(crate::ast::ScanHint { variable, label });
+                    hints.scan.push(crate::ast::ScanHint {
+                        span: SourceSpan(self.span_from(hint_at)),
+                        variable_span,
+                        variable,
+                        label,
+                    });
                 }
                 None => {
                     return Err(self.error_at_token(
@@ -212,13 +225,17 @@ impl<'a> Parser<'a> {
     /// RANGE, TEXT, and POINT spellings: the one parse of the variable,
     /// label and property list.
     fn parse_index_hint_tail(&mut self, kind: IndexHintKind) -> ParseResult<crate::ast::IndexHint> {
+        let variable_at = self.start_offset();
         let variable = self.parse_bare_name("identifier")?; // variable
+        let variable_span = SourceSpan(self.span_from(variable_at));
         self.expect(TokenType::Colon)?;
         let label = self.parse_label_name()?;
         self.expect(TokenType::LeftParen)?;
         let properties = self.parse_identifier_list()?;
         self.expect(TokenType::RightParen)?;
         Ok(crate::ast::IndexHint {
+            span: SourceSpan::default(),
+            variable_span,
             kind,
             variable,
             label,
@@ -324,7 +341,7 @@ impl<'a> Parser<'a> {
     /// two clause-level mixing rules a single MATCH can break.
     pub(in crate::parser) fn validate_path_modes(
         &self,
-        pattern: &[PatternPath],
+        pattern: &[Spanned<PatternPath>],
         match_mode: MatchMode,
         match_mode_explicit: bool,
     ) -> ParseResult<()> {

@@ -252,7 +252,7 @@ fn test_unicode_spellings_compose_with_pattern_bodies() {
     // tail dash, and inside a quantified parenthesized subpath group.
     fn first_relationship(elements: &[PatternElement]) -> Option<&RelPattern> {
         elements.iter().find_map(|e| match e {
-            PatternElement::Relationship(r) => Some(r),
+            PatternElement::Relationship(r) => Some(&r.node),
             PatternElement::Quantified(q) => first_relationship(&q.elements),
             _ => None,
         })
@@ -494,7 +494,7 @@ fn test_parse_multiple_rel_types() {
     let stmt = parse("MATCH (a)-[:KNOWS|LIKES]->(b) RETURN a").unwrap();
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[1] {
-            PatternElement::Relationship(r) => match r.type_expr.as_ref().unwrap() {
+            PatternElement::Relationship(r) => match &r.type_expr.as_ref().unwrap().node {
                 LabelExpr::Or(parts) => {
                     let names: Vec<SmallName> = parts
                         .iter()

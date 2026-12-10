@@ -2,6 +2,7 @@ use crate::ast::*;
 use crate::error::{ParseError, ParseResult, SUPPORTED_CYPHER_VERSION};
 use crate::lexer::tokenize_with_options;
 use crate::token::{is_clause_boundary, is_contextual_clause_keyword, Token, TokenType};
+use relate_model::{SourceSpan, Spanned};
 use relate_names::SmallName;
 mod comprehension_where;
 mod side_effects;
@@ -513,10 +514,11 @@ impl<'a> Parser<'a> {
     /// peek-then-consume pair. (The one site without a token to read —
     /// simple-CASE's plain-value default, `parse_when_operand_element` —
     /// builds from the table's own [`TokenType::EQUALS`] constant.)
-    fn take_comparison_spelling(&mut self) -> Option<&'static str> {
+    fn take_comparison_spelling(&mut self) -> Option<(&'static str, u32)> {
         let spelling = self.peek_type().comparison_spelling()?;
+        let at = self.start_offset();
         self.next_token();
-        Some(spelling)
+        Some((spelling, at))
     }
 
     /// Looks ahead `offset` tokens past the current position (0 == `peek`)

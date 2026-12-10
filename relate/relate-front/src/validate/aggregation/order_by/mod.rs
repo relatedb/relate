@@ -64,7 +64,7 @@ pub fn validate_order_by_aggregation(clauses: &[Clause]) -> Result<(), EngineErr
                 // No aggregate item, no GROUP BY, no DISTINCT — ORDER BY
                 // must not use aggregation.
                 ProjectionMode::Plain => {
-                    return Err(EngineError::semantic(ErrorKind::InvalidAggregation, "aggregation functions are not allowed in ORDER BY when clause has no aggregation".to_string()));
+                    return Err(EngineError::semantic(ErrorKind::InvalidAggregation, "aggregation functions are not allowed in ORDER BY when clause has no aggregation".to_string()).located(ob.expr.span));
                 }
                 // An aggregating or DISTINCT clause (ADR-0453): an ORDER BY
                 // aggregation expression recomputes over the group — only
@@ -180,7 +180,8 @@ fn validate_ob_non_agg_part(
                 ErrorKind::AmbiguousAggregationExpression,
                 "complex non-aggregate expressions cannot be mixed with aggregation in ORDER BY"
                     .to_string(),
-            ))
+            )
+            .located(expr.span))
         }
         // Deliberate leniency (see the doc comment for the backstops).
         _ => Ok(()),

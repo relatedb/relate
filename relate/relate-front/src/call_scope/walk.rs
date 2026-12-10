@@ -18,6 +18,7 @@
 //! top-level pass has already rejected.
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
 use relate_names::SmallName;
 use relate_parser::{
     CallScope, CallSubqueryClause, Clause, ConditionalClause, ReturnClause, ReturnItem, Statement,
@@ -215,182 +216,197 @@ fn walk_clauses_dispatch(
 ) -> Result<(), EngineError> {
     for (index, clause) in clauses.iter().enumerate() {
         let last = index + 1 == clauses.len();
-        match clause {
-            Clause::Match(mc) => match &mode {
-                WalkMode::Scoped { .. } => {
-                    bind_pattern_vars_checked(&mc.pattern, &walk.imported, &mut walk.bound)?;
-                    if let Some(sv) = search_score_var(mc) {
-                        check_and_insert_pattern_var(sv, &walk.imported, &mut walk.bound)?;
-                    }
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            },
-            Clause::Merge(mc) => match &mode {
-                WalkMode::Scoped { .. } => {
-                    bind_pattern_vars_checked(
-                        std::slice::from_ref(&mc.pattern),
-                        &walk.imported,
-                        &mut walk.bound,
-                    )?;
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            },
-            Clause::Create(cc) => match &mode {
-                WalkMode::Scoped { .. } => {
-                    bind_pattern_vars_checked(&cc.pattern, &walk.imported, &mut walk.bound)?;
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            },
-            Clause::Unwind(uw) => {
-                // The row source reads only names already in scope
-                // (both policies), then binds its alias under the
-                // policy's own rule.
-                check_expr_vars_defined(&uw.expr, &walk.bound)?;
-                match &mode {
-                    WalkMode::Scoped { .. } => {
-                        check_and_insert(&uw.alias, &walk.imported, &mut walk.bound)?;
-                    }
-                    WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+        // An unlocated rejection from the clause's walk is located at the
+        // clause (ADR-0867); a finer site inside has already claimed it.
+        walk_one_clause(clause, last, walk, &mut mode)
+            .map_err(|error| error.located(clause.span()))?;
+    }
+    Ok(())
+}
+
+/// One clause of [`walk_clauses_dispatch`]: the arm list itself.
+fn walk_one_clause(
+    clause: &Clause,
+    last: bool,
+    walk: &mut WalkScope,
+    mode: &mut WalkMode<'_>,
+) -> Result<(), EngineError> {
+    match clause {
+        Clause::Match(mc) => match &*mode {
+            WalkMode::Scoped { .. } => {
+                bind_pattern_vars_checked(&mc.pattern, &walk.imported, &mut walk.bound)?;
+                if let Some(sv) = search_score_var(mc) {
+                    check_and_insert_pattern_var(sv, &walk.imported, &mut walk.bound)?;
                 }
             }
-            // A `LOAD CSV` row variable is a body binding like an
-            // `UNWIND` alias: its source expression reads only names
-            // already in scope, then its alias is bound like any other
-            // body binding — a later clause of the same scope-clause
-            // body reads it.
-            Clause::LoadCSV(lc) => {
-                check_expr_vars_defined(&lc.source, &walk.bound)?;
-                match &mode {
-                    WalkMode::Scoped { .. } => {
-                        check_and_insert(&lc.alias, &walk.imported, &mut walk.bound)?;
-                    }
-                    WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-                }
-            }
-            // A `USE` graph expression resolves against the *body's*
-            // names only in the strict walk — at top level the
-            // namespace resolution owns it (a bare database name is a
-            // 42N00 question, never a variable-definedness one), so the
-            // lenient policy binds nothing and checks nothing here.
-            Clause::Use(uc) => match &mode {
-                WalkMode::Scoped { .. } => {
-                    check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            },
-            // The row-producing catalog commands (e.g. a SHOW clause, a
-            // fresh row source like MATCH with no prior clauses) put
-            // their effective output columns — YIELD'd, or the full
-            // catalog's under a bare `YIELD *` — into scope for a later
-            // clause in this same scope-clause body to reference, e.g.
-            // `CALL () { SHOW FUNCTIONS YIELD name ...
-            // RETURN collect(name) }`: one guard, the same catalog
-            // classification the other scope walkers use.
-            c if crate::show_columns::is_catalog_clause(c) => {
-                match &mode {
-                    // The ordered column `Vec` (not the set-typed
-                    // `clause_introduced_names` fold) fixes the shadow-error
-                    // order; `catalog_output_names` is the one point the
-                    // engine-generated column text is classified.
-                    WalkMode::Scoped { .. } => {
-                        for v in crate::show_columns::catalog_output_names(c) {
-                            check_and_insert(&v, &walk.imported, &mut walk.bound)?;
-                        }
-                    }
-                    WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-                }
-            }
-            Clause::With(wc) => {
-                // The one WITH policy of this file ([`apply_with_to_scope`]),
-                // shared by both walks: the reference pre-check, then the
-                // scope rebuild with the carried VALUE constants re-added —
-                // no imports and no star exclusion exist at top level, so
-                // the policy's other gates stay inert there by construction.
-                apply_with_to_scope(wc, walk)?;
-            }
-            Clause::CallSubquery(csq) => {
-                // The refusals every CALL clause owes under both
-                // policies — the alias rule and the 42N3C shape rule
-                // alike; the branch ladder this dispatch replaced ran
-                // only the first.
-                check_call_return_items_aliased(&csq.statement)?;
-                reject_naked_call_shape(csq)?;
-                match &mut mode {
-                    WalkMode::Scoped { sink, .. } => {
-                        apply_call_to_scope(csq, walk, last, &mut **sink)?;
-                    }
-                    WalkMode::TopLevel => match &csq.scope {
-                        CallScope::None => walk_naked_call(csq, walk)?,
-                        _ => {
-                            resolve_and_bind_call(csq, &mut walk.bound)?;
-                        }
-                    },
-                }
-            }
-            Clause::Return(rc) => match &mut mode {
-                WalkMode::Scoped { sink, .. } => {
-                    let exported = return_exports(rc, walk)?;
-                    (sink)(exported)?;
-                }
-                WalkMode::TopLevel => check_return_references(rc, &walk.bound)?,
-            },
-            // The top-level `RETURN *` empty-scope rejection stays with
-            // its own pass (its top-level wording), so the lenient
-            // RETURN arm checks the non-star items only; a FINISH binds
-            // nothing in either policy — the strict half's unit export
-            // is the sink's to receive.
-            Clause::Finish => match &mut mode {
-                WalkMode::Scoped { sink, .. } => (sink)(IdentHashSet::default())?,
-                WalkMode::TopLevel => {}
-            },
-            // CIP-135: [`walk_conditional_bodies`] owns the strict
-            // walk's arm policy (including the sole-element invariant
-            // the grammar gives it); the lenient walk recurses each
-            // body as its own top-level chain.
-            Clause::Conditional(cc) => match &mut mode {
-                WalkMode::Scoped { carry, sink } => {
-                    walk_conditional_bodies(cc, &walk.imported, carry, &mut **sink)?;
-                }
-                WalkMode::TopLevel => {
-                    for body in conditional_bodies(cc) {
-                        walk_union_chain(body, walk.clone())?;
-                    }
-                }
-            },
-            Clause::CallProcedure(cp) => {
-                // Arguments evaluate against the clause's input, yields bind
-                // through the shadow-checked insert (`walk.imported` is empty
-                // at top level, so the shadow gate stays inert there by
-                // construction — the same invariant `Clause::With` relies on),
-                // and the trailing `WHERE` reads the post-yield scope.
-                crate::ast::tree::walk_call_procedure_scoped(
-                    cp,
+            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+        },
+        Clause::Merge(mc) => match &*mode {
+            WalkMode::Scoped { .. } => {
+                bind_pattern_vars_checked(
+                    std::slice::from_ref(&mc.pattern),
+                    &walk.imported,
                     &mut walk.bound,
-                    |bound, arg| check_expr_vars_defined(arg, bound),
-                    |bound, yields| {
-                        for name in yields.effective_names() {
-                            check_and_insert(&name, &walk.imported, bound)?;
-                        }
-                        Ok(())
-                    },
-                    |bound, expr| check_expr_vars_defined(expr, bound),
                 )?;
             }
-            // Every other clause kind's introduced names ride the one
-            // accumulation policy (`clause_introduced_names`) through
-            // the shadow-checked insert — every future binding kind —
-            // so this dispatch never re-splits the canonical
-            // introduction fold (a row source with an expression to
-            // check gets its own arm above).
-            other => match &mode {
+            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+        },
+        Clause::Create(cc) => match &*mode {
+            WalkMode::Scoped { .. } => {
+                bind_pattern_vars_checked(&cc.pattern, &walk.imported, &mut walk.bound)?;
+            }
+            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+        },
+        Clause::Unwind(uw) => {
+            // The row source reads only names already in scope
+            // (both policies), then binds its alias under the
+            // policy's own rule.
+            check_expr_vars_defined(&uw.expr, &walk.bound)?;
+            match &*mode {
                 WalkMode::Scoped { .. } => {
-                    for name in clause_introduced_names(other) {
-                        check_and_insert(&name, &walk.imported, &mut walk.bound)?;
+                    check_and_insert(&uw.alias, &walk.imported, &mut walk.bound)?;
+                }
+                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+            }
+        }
+        // A `LOAD CSV` row variable is a body binding like an
+        // `UNWIND` alias: its source expression reads only names
+        // already in scope, then its alias is bound like any other
+        // body binding — a later clause of the same scope-clause
+        // body reads it.
+        Clause::LoadCSV(lc) => {
+            check_expr_vars_defined(&lc.source, &walk.bound)?;
+            match &*mode {
+                WalkMode::Scoped { .. } => {
+                    check_and_insert(&lc.alias, &walk.imported, &mut walk.bound)?;
+                }
+                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+            }
+        }
+        // A `USE` graph expression resolves against the *body's*
+        // names only in the strict walk — at top level the
+        // namespace resolution owns it (a bare database name is a
+        // 42N00 question, never a variable-definedness one), so the
+        // lenient policy binds nothing and checks nothing here.
+        Clause::Use(uc) => match &*mode {
+            WalkMode::Scoped { .. } => {
+                check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
+            }
+            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+        },
+        // The row-producing catalog commands (e.g. a SHOW clause, a
+        // fresh row source like MATCH with no prior clauses) put
+        // their effective output columns — YIELD'd, or the full
+        // catalog's under a bare `YIELD *` — into scope for a later
+        // clause in this same scope-clause body to reference, e.g.
+        // `CALL () { SHOW FUNCTIONS YIELD name ...
+        // RETURN collect(name) }`: one guard, the same catalog
+        // classification the other scope walkers use.
+        c if crate::show_columns::is_catalog_clause(c) => {
+            match &*mode {
+                // The ordered column `Vec` (not the set-typed
+                // `clause_introduced_names` fold) fixes the shadow-error
+                // order; `catalog_output_names` is the one point the
+                // engine-generated column text is classified.
+                WalkMode::Scoped { .. } => {
+                    for v in crate::show_columns::catalog_output_names(c) {
+                        check_and_insert(&v, &walk.imported, &mut walk.bound)?;
                     }
                 }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, other),
-            },
+                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
+            }
         }
+        Clause::With(wc) => {
+            // The one WITH policy of this file ([`apply_with_to_scope`]),
+            // shared by both walks: the reference pre-check, then the
+            // scope rebuild with the carried VALUE constants re-added —
+            // no imports and no star exclusion exist at top level, so
+            // the policy's other gates stay inert there by construction.
+            apply_with_to_scope(wc, walk)?;
+        }
+        Clause::CallSubquery(csq) => {
+            // The refusals every CALL clause owes under both
+            // policies — the alias rule and the 42N3C shape rule
+            // alike; the branch ladder this dispatch replaced ran
+            // only the first.
+            check_call_return_items_aliased(&csq.statement)?;
+            reject_naked_call_shape(csq)?;
+            match &mut *mode {
+                WalkMode::Scoped { sink, .. } => {
+                    apply_call_to_scope(csq, walk, last, &mut **sink)?;
+                }
+                WalkMode::TopLevel => match &csq.scope {
+                    CallScope::None => walk_naked_call(csq, walk)?,
+                    _ => {
+                        resolve_and_bind_call(csq, &mut walk.bound)?;
+                    }
+                },
+            }
+        }
+        Clause::Return(rc) => match &mut *mode {
+            WalkMode::Scoped { sink, .. } => {
+                let exported =
+                    return_exports(rc, walk).map_err(|error| error.located(clause.span()))?;
+                (sink)(exported)?;
+            }
+            WalkMode::TopLevel => check_return_references(rc, &walk.bound)?,
+        },
+        // The top-level `RETURN *` empty-scope rejection stays with
+        // its own pass (its top-level wording), so the lenient
+        // RETURN arm checks the non-star items only; a FINISH binds
+        // nothing in either policy — the strict half's unit export
+        // is the sink's to receive.
+        Clause::Finish(_) => match &mut *mode {
+            WalkMode::Scoped { sink, .. } => (sink)(IdentHashSet::default())?,
+            WalkMode::TopLevel => {}
+        },
+        // CIP-135: [`walk_conditional_bodies`] owns the strict
+        // walk's arm policy (including the sole-element invariant
+        // the grammar gives it); the lenient walk recurses each
+        // body as its own top-level chain.
+        Clause::Conditional(cc) => match &mut *mode {
+            WalkMode::Scoped { carry, sink } => {
+                walk_conditional_bodies(cc, &walk.imported, carry, &mut **sink)?;
+            }
+            WalkMode::TopLevel => {
+                for body in conditional_bodies(cc) {
+                    walk_union_chain(body, walk.clone())?;
+                }
+            }
+        },
+        Clause::CallProcedure(cp) => {
+            // Arguments evaluate against the clause's input, yields bind
+            // through the shadow-checked insert (`walk.imported` is empty
+            // at top level, so the shadow gate stays inert there by
+            // construction — the same invariant `Clause::With` relies on),
+            // and the trailing `WHERE` reads the post-yield scope.
+            crate::ast::tree::walk_call_procedure_scoped(
+                cp,
+                &mut walk.bound,
+                |bound, arg| check_expr_vars_defined(arg, bound),
+                |bound, yields| {
+                    for name in yields.effective_names() {
+                        check_and_insert(&name, &walk.imported, bound)?;
+                    }
+                    Ok(())
+                },
+                |bound, expr| check_expr_vars_defined(expr, bound),
+            )?;
+        }
+        // Every other clause kind's introduced names ride the one
+        // accumulation policy (`clause_introduced_names`) through
+        // the shadow-checked insert — every future binding kind —
+        // so this dispatch never re-splits the canonical
+        // introduction fold (a row source with an expression to
+        // check gets its own arm above).
+        other => match &*mode {
+            WalkMode::Scoped { .. } => {
+                for name in clause_introduced_names(other) {
+                    check_and_insert(&name, &walk.imported, &mut walk.bound)?;
+                }
+            }
+            WalkMode::TopLevel => advance_scope(&mut walk.bound, other),
+        },
     }
     Ok(())
 }
@@ -667,12 +683,12 @@ fn stage_exports(
     })?;
     match &stage.next {
         Some(next) => {
-            reject_export_collision(&stage_export, imported)?;
+            reject_export_collision(stage, &stage_export, imported)?;
             let next_imported = seeded_with_value_defs(&next.value_defs, imported, &stage_export)?;
             stage_exports(next, &next_imported, &stage_export, outer_scope)
         }
         None => {
-            reject_export_collision(&stage_export, outer_scope)?;
+            reject_export_collision(stage, &stage_export, outer_scope)?;
             Ok(stage_export)
         }
     }
@@ -739,7 +755,7 @@ fn walk_naked_call(csq: &CallSubqueryClause, walk: &mut WalkScope) -> Result<(),
         walk_top_level(arm, arm_walk)?;
     }
     let exports = super::call_subquery_exports(csq, &walk.bound);
-    reject_export_collision(&exports, &walk.bound)?;
+    reject_export_collision(super::terminal_stage(&csq.statement), &exports, &walk.bound)?;
     bind_call_exports(&mut walk.bound, csq, exports);
     Ok(())
 }

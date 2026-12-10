@@ -197,7 +197,7 @@ impl<'a> Parser<'a> {
         // its token, the plain-value form defaults to equality — then build
         // the comparison node once for both.
         let op = match self.take_comparison_spelling() {
-            Some(op) => op,
+            Some((op, _)) => op,
             None => match self.parse_when_operand_predicate(operand)? {
                 Some(predicate) => return Ok(predicate),
                 // A plain value lowers to the equality comparison.

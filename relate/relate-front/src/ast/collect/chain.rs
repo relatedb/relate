@@ -42,18 +42,22 @@ pub(crate) enum StagePos {
 pub(crate) fn union_arms<'a>(
     link: Option<&'a UnionPart>,
 ) -> impl Iterator<Item = (&'a Statement, UnionKind)> + 'a {
-    let mut link = link;
-    std::iter::from_fn(move || {
-        let part = link?;
+    union_links(link).map(|part| {
         let kind = if part.all {
             UnionKind::All
         } else {
             UnionKind::Distinct
         };
-        let arm = (&part.statement, kind);
-        link = part.statement.union.as_deref();
-        Some(arm)
+        (&part.statement, kind)
     })
+}
+
+/// Every link of a `UNION` chain, in order: the cursor [`union_arms`]
+/// reads, for the callers that also need a link's own span.
+pub(crate) fn union_links<'a>(
+    link: Option<&'a UnionPart>,
+) -> impl Iterator<Item = &'a UnionPart> + 'a {
+    std::iter::successors(link, |part| part.statement.union.as_deref())
 }
 
 /// One statement plus every statement of its `UNION` chain, in order: the

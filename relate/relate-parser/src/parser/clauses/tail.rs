@@ -32,6 +32,7 @@ impl<'a> Parser<'a> {
         let mut items = vec![ReturnItem {
             expr: Expr::unspanned(ExprKind::Star),
             alias: None,
+            alias_span: SourceSpan::default(),
             all: true,
             source_text: None,
         }];
@@ -42,12 +43,15 @@ impl<'a> Parser<'a> {
             // DISTINCT/AS -- as the binding variable is unambiguous.
             // CIP-206 relies on exactly this (`LET DISTINCT = 1`,
             // `LET AS = 1` are both valid).
+            let name_at = self.start_offset();
             let name = self.parse_schema_name("a variable name after LET")?;
+            let name_span = self.span_from(name_at);
             self.expect(TokenType::Equals)?;
             let expr = self.parse_expression()?;
             items.push(ReturnItem {
                 expr,
                 alias: Some(name),
+                alias_span: SourceSpan(name_span),
                 all: false,
                 source_text: None,
             });
@@ -56,7 +60,7 @@ impl<'a> Parser<'a> {
             }
             self.next_token();
         }
-        Ok(Clause::With(WithClause {
+        Ok(Clause::With(Spanned::synthetic(WithClause {
             group_by: None,
             distinct: false,
             items,
@@ -65,7 +69,7 @@ impl<'a> Parser<'a> {
             limit: None,
             where_expr: None,
             origin: WithOrigin::Let,
-        }))
+        })))
     }
 
     /// `FILTER [WHERE] <search condition>` (CIP-203) -- sugar for `WITH *
@@ -85,12 +89,13 @@ impl<'a> Parser<'a> {
             self.next_token();
         }
         let where_expr = self.parse_expression()?;
-        Ok(Clause::With(WithClause {
+        Ok(Clause::With(Spanned::synthetic(WithClause {
             group_by: None,
             distinct: false,
             items: vec![ReturnItem {
                 expr: Expr::unspanned(ExprKind::Star),
                 alias: None,
+                alias_span: SourceSpan::default(),
                 all: true,
                 source_text: None,
             }],
@@ -99,7 +104,7 @@ impl<'a> Parser<'a> {
             limit: None,
             where_expr: Some(where_expr),
             origin: WithOrigin::Filter,
-        }))
+        })))
     }
 
     /// CIP-168: `OFFSET` is a synonym for `SKIP`, usable everywhere SKIP
@@ -179,16 +184,16 @@ impl<'a> Parser<'a> {
     /// stages themselves are `parse_page_stages`.
     pub(in crate::parser) fn parse_standalone_order_by_page(&mut self) -> ParseResult<Clause> {
         let stages = self.parse_page_stages()?;
-        Ok(Clause::StandaloneOrderBy(StandaloneOrderByClause {
-            stages,
-        }))
+        Ok(Clause::StandaloneOrderBy(Spanned::synthetic(
+            StandaloneOrderByClause { stages },
+        )))
     }
 
     /// `FINISH` (CIP-140) -- a terminal clause. `FINISH` is not a reserved
     /// keyword, recognized by spelling at clause position like `SHOW`.
     pub(in crate::parser) fn parse_finish(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume FINISH
-        Ok(Clause::Finish)
+        Ok(Clause::Finish(Spanned::synthetic(())))
     }
 
     // ---- Return items / Order by ----
@@ -202,6 +207,7 @@ impl<'a> Parser<'a> {
                 items.push(ReturnItem {
                     expr: self.node(ExprKind::Star, start),
                     alias: None,
+                    alias_span: SourceSpan::default(),
                     all: true,
                     source_text: None,
                 });
@@ -222,10 +228,14 @@ impl<'a> Parser<'a> {
             // Extract source text
             let source_text = self.extract_source_text(start_pos, end_pos);
 
+            let mut alias_span = SourceSpan::default();
             let alias = if self.peek_type() == TokenType::AS {
                 self.next_token();
+                let alias_at = self.start_offset();
                 // `RETURN 1 AS as` and `RETURN 1 AS union` included.
-                Some(self.parse_alias_after_as()?)
+                let alias = self.parse_alias_after_as()?;
+                alias_span = SourceSpan(self.span_from(alias_at));
+                Some(alias)
             } else {
                 None
             };
@@ -233,6 +243,7 @@ impl<'a> Parser<'a> {
             items.push(ReturnItem {
                 expr,
                 alias,
+                alias_span,
                 all: false,
                 source_text,
             });
@@ -283,6 +294,7 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_order_by(&mut self) -> ParseResult<Vec<OrderByItem>> {
         let mut items = Vec::new();
         loop {
+            let item_at = self.start_offset();
             let expr = self.parse_expression()?;
             let descending = match self.peek_type() {
                 TokenType::DESC => {
@@ -295,7 +307,11 @@ impl<'a> Parser<'a> {
                 }
                 _ => false,
             };
-            items.push(OrderByItem { expr, descending });
+            items.push(OrderByItem {
+                span: SourceSpan(self.span_from(item_at)),
+                expr,
+                descending,
+            });
             if self.peek_type() != TokenType::Comma {
                 break;
             }

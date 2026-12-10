@@ -5,6 +5,7 @@
 //! validator and the local-procedure resolver alike.
 
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
 use relate_parser::{Clause, Statement, YieldMode};
 
 use crate::ast::collect::union_chain;
@@ -138,19 +139,22 @@ pub(crate) fn validate_call_sites(clauses: &[Clause], site: CallSite) -> Result<
             return Err(EngineError::semantic(
                 ErrorKind::UnexpectedSyntax,
                 "InvalidArgumentPassingMode: a procedure call is missing parentheses".to_string(),
-            ));
+            )
+            .located(clause.span()));
         }
         if filtered && site.is_standalone() {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidClauseComposition,
                 "a standalone call cannot carry a WHERE clause".to_string(),
-            ));
+            )
+            .located(clause.span()));
         }
         if cp.yields.mode() == YieldMode::Star && !site.is_standalone() {
             return Err(EngineError::semantic(
                 ErrorKind::UnexpectedSyntax,
                 "YIELD * is not allowed in in-query CALL".to_string(),
-            ));
+            )
+            .located(clause.span()));
         }
     }
     if let Some(offending) = site.refused_concluding_call(clauses) {
@@ -160,7 +164,8 @@ pub(crate) fn validate_call_sites(clauses: &[Clause], site: CallSite) -> Result<
                 "incomplete query: a query cannot conclude with {} together with YIELD",
                 offending.keyword()
             ),
-        ));
+        )
+        .located(offending.span()));
     }
     Ok(())
 }

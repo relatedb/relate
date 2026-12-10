@@ -25,6 +25,7 @@ use relate_core::{
     builtin_arity, map_entity_mismatch_detail, LiteralValueKind, PreviewFeatures, Value,
 };
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
 use relate_model::VectorCoordToken;
 use relate_parser::{
     Clause, Concurrency, Expr, ExprKind, FunctionCallExpr, PathCount, PathSelector,
@@ -82,12 +83,14 @@ fn check_clause_static_call(clause: &Clause) -> Result<(), EngineError> {
     match clause {
         Clause::Match(mc) => {
             for path in &mc.pattern {
-                check_path_selector(path.selector.as_ref())?;
+                check_path_selector(path.selector.as_ref())
+                    .map_err(|error| error.located(path.span()))?;
             }
         }
         Clause::CallSubquery(cs) => {
             if let Some(in_tx) = &cs.in_transactions {
-                check_concurrency(&in_tx.concurrency)?;
+                check_concurrency(&in_tx.concurrency)
+                    .map_err(|error| error.located(clause.span()))?;
             }
         }
         // Every other clause shape carries no clause-level static check;
@@ -263,7 +266,8 @@ fn check_vector_call(args: &[Expr]) -> Result<(), EngineError> {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidArgumentType,
                 format!("Invalid vector inner type: {coord}"),
-            ));
+            )
+            .located(coordinate_type.span));
         }
     }
     require_integer_argument(dimension_arg, "vector() dimension", INTEGER_OR_NULL)?;
@@ -275,7 +279,8 @@ fn check_vector_call(args: &[Expr]) -> Result<(), EngineError> {
                     "vector() dimension must be in the range {}",
                     relate_model::dimension_range_text()
                 ),
-            ));
+            )
+            .located(dimension_arg.span));
         }
     }
     match static_literal_type(list) {
@@ -285,7 +290,8 @@ fn check_vector_call(args: &[Expr]) -> Result<(), EngineError> {
                     return Err(EngineError::semantic(
                         ErrorKind::InvalidArgumentType,
                         "InvalidVectorCoordinates".to_string(),
-                    ));
+                    )
+                    .located(list.span));
                 }
             }
             Ok(())
@@ -295,7 +301,8 @@ fn check_vector_call(args: &[Expr]) -> Result<(), EngineError> {
         Some(ty) => Err(EngineError::semantic(
             ErrorKind::InvalidArgumentType,
             format!("vector() requires a numeric list, got {}", ty.name()),
-        )),
+        )
+        .located(list.span)),
     }
 }
 
@@ -347,7 +354,8 @@ fn require_numeric_list_elements(expr: &Expr, what: &str) -> Result<(), EngineEr
                     return Err(EngineError::semantic(
                         ErrorKind::InvalidArgumentType,
                         format!("{what} needs numeric lists, got {}", ty.name()),
-                    ));
+                    )
+                    .located(item.span));
                 }
             }
         }
@@ -369,7 +377,8 @@ fn check_replace_limit(args: &[Expr]) -> Result<(), EngineError> {
         return Err(EngineError::semantic(
             ErrorKind::InvalidArgumentValue,
             "replace limit must be non-negative".to_string(),
-        ));
+        )
+        .located(limit.span));
     }
     Ok(())
 }
@@ -419,6 +428,7 @@ fn check_all_reduce(
             ErrorKind::InvalidArgumentType,
             "allReduce() predicate must be boolean".to_string(),
         )
+        .located(effective_predicate.span)
     })
 }
 

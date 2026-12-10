@@ -132,7 +132,7 @@ pub struct MatchClause {
     /// default `DIFFERENT RELATIONSHIPS`) is enforced across the whole
     /// comma-separated graph pattern, or relaxed (`REPEATABLE ELEMENTS`).
     pub match_mode: MatchMode,
-    pub pattern: Vec<PatternPath>,
+    pub pattern: Vec<Spanned<PatternPath>>,
     /// CIP-79 variables named by a `USING SCAN <var>:<Label>` hint.
     /// Relate's planner is not cost-based, but a scan hint is not a
     /// mere plan preference here: an indexed equality seek and a label
@@ -172,6 +172,9 @@ pub struct MatchClause {
 /// one shape; the planner's scan fork keys on the variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanHint {
+    /// Where the hint (`USING ...`) and its variable were written (ADR-0867).
+    pub span: SourceSpan,
+    pub variable_span: SourceSpan,
     pub variable: SmallName,
     pub label: SmallName,
 }
@@ -215,6 +218,9 @@ impl IndexHintKind {
 /// and POINT spellings take no modifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexHint {
+    /// Where the hint (`USING ...`) and its variable were written (ADR-0867).
+    pub span: SourceSpan,
+    pub variable_span: SourceSpan,
     pub kind: IndexHintKind,
     pub variable: SmallName,
     pub label: SmallName,
@@ -242,6 +248,8 @@ impl IndexHint {
 /// identifiers, in written order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinHint {
+    /// Where the hint (`USING ...`) was written (ADR-0867).
+    pub span: SourceSpan,
     pub variables: Vec<SmallName>,
 }
 
@@ -347,7 +355,7 @@ pub enum PathSelector {
 /// CREATE clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateClause {
-    pub pattern: Vec<PatternPath>,
+    pub pattern: Vec<Spanned<PatternPath>>,
     /// True when this clause was written as `INSERT` (CIP-114) rather than
     /// `CREATE` -- executed identically in every other respect, but the
     /// `+labels` side-effect stat is *not* subject to CREATE's row-scoped
@@ -359,7 +367,7 @@ pub struct CreateClause {
 /// MERGE clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeClause {
-    pub pattern: PatternPath,
+    pub pattern: Spanned<PatternPath>,
     pub on_create: Vec<SetItem>,
     pub on_match: Vec<SetItem>,
 }
@@ -380,6 +388,8 @@ pub struct SetClause {
 /// A single item in a SET clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetItem {
+    /// Where the item was written (ADR-0867).
+    pub span: SourceSpan,
     pub property: Option<PropertyAccess>,
     pub variable: Option<SmallName>,
     /// Each element is a `LabelExpr::Label` (static, `SET n:A`) or
@@ -417,6 +427,7 @@ impl SetItem {
             merge: false,
             is_keyword: false,
             labels_function: None,
+            span: SourceSpan::default(),
         }
     }
 
@@ -431,6 +442,7 @@ impl SetItem {
             merge,
             is_keyword: false,
             labels_function: None,
+            span: SourceSpan::default(),
         }
     }
 
@@ -444,6 +456,7 @@ impl SetItem {
             merge: false,
             is_keyword,
             labels_function: None,
+            span: SourceSpan::default(),
         }
     }
 
@@ -457,6 +470,7 @@ impl SetItem {
             merge: false,
             is_keyword: false,
             labels_function: Some((target, op)),
+            span: SourceSpan::default(),
         }
     }
 }
@@ -481,6 +495,8 @@ pub struct RemoveClause {
 /// A single item in a REMOVE clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoveItem {
+    /// Where the item was written (ADR-0867).
+    pub span: SourceSpan,
     pub property: Option<PropertyAccess>,
     pub variable: Option<SmallName>,
     /// See `SetItem::labels` (CIP-162 dynamic-label atoms allowed here too).
@@ -505,6 +521,8 @@ pub struct ReturnClause {
 pub struct ReturnItem {
     pub expr: Expr,
     pub alias: Option<SmallName>,
+    /// Where the alias name was written (ADR-0867).
+    pub alias_span: SourceSpan,
     pub all: bool,
     pub source_text: Option<String>,
 }
@@ -537,6 +555,8 @@ impl ReturnItem {
 /// An item in ORDER BY.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderByItem {
+    /// Where the item was written (ADR-0867).
+    pub span: SourceSpan,
     pub expr: Expr,
     pub descending: bool,
 }
@@ -617,6 +637,8 @@ pub struct StandaloneOrderByClause {
 pub struct UnwindClause {
     pub expr: Expr,
     pub alias: SmallName,
+    /// Where the alias name was written (ADR-0867).
+    pub alias_span: SourceSpan,
     /// True when the clause was written `FOR <variable> IN <expression>`
     /// (CIP-250) rather than `UNWIND <expression> AS <variable>`.
     pub for_syntax: bool,
@@ -626,6 +648,8 @@ pub struct UnwindClause {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeachClause {
     pub variable: SmallName,
+    /// Where the loop variable was written (ADR-0867).
+    pub variable_span: SourceSpan,
     pub list_expr: Expr,
     pub clauses: Vec<Clause>,
 }
@@ -636,6 +660,8 @@ pub struct LoadCSVClause {
     pub with_headers: bool,
     pub source: Expr,
     pub alias: SmallName,
+    /// Where the alias name was written (ADR-0867).
+    pub alias_span: SourceSpan,
     pub field_terminator: Option<String>,
 }
 

@@ -128,7 +128,8 @@ pub(super) fn check_grouping_element_aliases(
                              valid grouping key. A grouping element cannot reference the \
                              aggregation `{agg_alias}`"
                         ),
-                    ));
+                    )
+                    .located(key.span));
                 }
             }
             continue;
@@ -164,7 +165,8 @@ pub(super) fn check_grouping_element_aliases(
                     // vocabulary.
                     crate::ast::structural_expr_text(key, "<grouping element>")
                 ),
-            ));
+            )
+            .located(key.span));
         }
     }
     Ok(())

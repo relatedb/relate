@@ -435,7 +435,10 @@ fn test_variable_less_gpm_label_spec_keeps_is_introducer() {
     let stmt = parse_ok("MATCH (IS:Label) RETURN `IS` AS r");
     let node = first_node(&stmt);
     assert_eq!(node.variable.as_ref(), Some(&SmallName::from_name("IS")));
-    assert_eq!(node.label_expr, Some(LabelExpr::Label("Label".into())));
+    assert_eq!(
+        node.label_expr,
+        Some(Spanned::synthetic(LabelExpr::Label("Label".into())))
+    );
 
     // `$props` is not a dynamic atom: IS is the variable, `$props` is the
     // whole-property-map shorthand.
@@ -451,17 +454,20 @@ fn test_variable_less_gpm_label_spec_keeps_is_introducer() {
     assert_eq!(node.variable, None);
     assert_eq!(
         node.label_expr,
-        Some(LabelExpr::And(vec![
+        Some(Spanned::synthetic(LabelExpr::And(vec![
             LabelExpr::Label("A".into()),
             LabelExpr::Label("B".into()),
-        ]))
+        ])))
     );
 
     // Same for a relationship type name.
     let stmt = parse_ok("MATCH ()-[IS R]->() RETURN 1 AS r");
     let rel = second_rel(&stmt);
     assert_eq!(rel.variable, None);
-    assert_eq!(rel.type_expr, Some(LabelExpr::Label("R".into())));
+    assert_eq!(
+        rel.type_expr,
+        Some(Spanned::synthetic(LabelExpr::Label("R".into())))
+    );
 
     // `[`/`(`/`%`/`!` start a label-expression group/term too.
     for q in [
@@ -482,7 +488,7 @@ fn test_variable_less_gpm_label_spec_keeps_is_introducer() {
     let node = first_node(&stmt);
     assert_eq!(node.variable, None, "{node:?}");
     assert!(
-        matches!(node.label_expr, Some(LabelExpr::Dynamic(_))),
+        matches!(node.label_expr.as_deref(), Some(LabelExpr::Dynamic(_))),
         "{node:?}"
     );
 }
@@ -513,7 +519,7 @@ fn test_is_label_starter_lookahead_is_shared_and_offset_aware() {
         let node = first_node(&stmt);
         assert_eq!(node.variable, None, "{q}");
         assert!(
-            matches!(node.label_expr, Some(LabelExpr::Dynamic(_))),
+            matches!(node.label_expr.as_deref(), Some(LabelExpr::Dynamic(_))),
             "{q}: {node:?}"
         );
     }
@@ -563,8 +569,8 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
     assert_eq!(rel.variable.as_ref(), Some(&SmallName::from_name("IS")));
     assert_eq!(
         rel.type_expr,
-        Some(LabelExpr::Not(Box::new(LabelExpr::Label(
-            "DIRECTED".into()
+        Some(Spanned::synthetic(LabelExpr::Not(Box::new(
+            LabelExpr::Label("DIRECTED".into())
         )))),
         "{rel:?}"
     );
@@ -574,7 +580,10 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
     let stmt = parse_ok("MATCH ()-[ IS IS KNOWS]->() RETURN 1 AS r");
     let rel = second_rel(&stmt);
     assert_eq!(rel.variable.as_ref(), Some(&SmallName::from_name("IS")));
-    assert_eq!(rel.type_expr, Some(LabelExpr::Label("KNOWS".into())));
+    assert_eq!(
+        rel.type_expr,
+        Some(Spanned::synthetic(LabelExpr::Label("KNOWS".into())))
+    );
 
     // Node patterns share the lookahead: same variable-then-introducer.
     let stmt = parse_ok("MATCH ( IS IS !A) RETURN 1 AS r");
@@ -582,7 +591,9 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
     assert_eq!(node.variable.as_ref(), Some(&SmallName::from_name("IS")));
     assert_eq!(
         node.label_expr,
-        Some(LabelExpr::Not(Box::new(LabelExpr::Label("A".into())))),
+        Some(Spanned::synthetic(LabelExpr::Not(Box::new(
+            LabelExpr::Label("A".into())
+        )))),
         "{node:?}"
     );
 
@@ -594,7 +605,7 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
     assert_eq!(rel.variable, None, "{rel:?}");
     assert_eq!(
         rel.type_expr,
-        Some(LabelExpr::Label("IS".into())),
+        Some(Spanned::synthetic(LabelExpr::Label("IS".into()))),
         "{rel:?}"
     );
 
@@ -605,15 +616,18 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
     assert_eq!(rel.variable, None, "{rel:?}");
     assert_eq!(
         rel.type_expr,
-        Some(LabelExpr::Not(Box::new(LabelExpr::Label(
-            "DIRECTED".into()
+        Some(Spanned::synthetic(LabelExpr::Not(Box::new(
+            LabelExpr::Label("DIRECTED".into())
         )))),
         "{rel:?}"
     );
     let stmt = parse_ok("MATCH ()-[IS:KNOWS]->() RETURN count(IS) AS c");
     let rel = second_rel(&stmt);
     assert_eq!(rel.variable.as_ref(), Some(&SmallName::from_name("IS")));
-    assert_eq!(rel.type_expr, Some(LabelExpr::Label("KNOWS".into())));
+    assert_eq!(
+        rel.type_expr,
+        Some(Spanned::synthetic(LabelExpr::Label("KNOWS".into())))
+    );
 }
 
 /// ADR-0191 Consequences: `[true IN [1]]` (no `|`) becomes a list

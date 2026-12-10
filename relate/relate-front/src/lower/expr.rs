@@ -1,4 +1,5 @@
 use super::*;
+use relate_model::Spanned;
 
 use relate_names::{FunctionName, SmallName};
 
@@ -70,7 +71,7 @@ fn lower_pattern_comprehension_body(
     pattern.variable = path_shadow.clone();
     let statement = cl::Statement {
         clauses: vec![
-            cl::Clause::Match(cl::MatchClause {
+            cl::Clause::Match(Spanned::synthetic(cl::MatchClause {
                 optional: false,
                 // Spelled, not `Default::default()`: the existence
                 // rewrite's recognizer (`lower/existence.rs`) reads this
@@ -82,11 +83,12 @@ fn lower_pattern_comprehension_body(
                 using_join: Vec::new(),
                 where_expr: p.where_expr.clone(),
                 search: None,
-            }),
-            cl::Clause::Return(cl::ReturnClause {
+            })),
+            cl::Clause::Return(Spanned::synthetic(cl::ReturnClause {
                 group_by: None,
                 distinct: false,
                 items: vec![cl::ReturnItem {
+                    alias_span: Default::default(),
                     expr: p.map_expr.clone(),
                     alias: None,
                     all: false,
@@ -95,7 +97,7 @@ fn lower_pattern_comprehension_body(
                 order_by: Vec::new(),
                 skip: None,
                 limit: None,
-            }),
+            })),
         ],
         ..Default::default()
     };

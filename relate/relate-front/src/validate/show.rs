@@ -17,6 +17,7 @@
 //! canonical registry shared with the planner and executor).
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::HasSpan;
 use relate_names::SmallName;
 
 use relate_core::Namespace;
@@ -37,12 +38,14 @@ fn check_yield_column_names(
     if yields.mode() == YieldMode::Star {
         return Ok(());
     }
-    for y in yields.names() {
+    for item in &yields.items {
+        let y = &item.name;
         if !accepted.iter().any(|c| c.as_str() == y) {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidShowColumn,
                 format!("'{y}' is not a valid {command} column"),
-            ));
+            )
+            .located(item.span.0));
         }
     }
     Ok(())
@@ -232,6 +235,12 @@ fn validate_system_database_commands(clauses: &[Clause]) -> Result<(), EngineErr
         return Err(not_allowed_on_system_database(
             "SHOW INDEXES and SHOW CONSTRAINTS are per-database catalogs and are \
              not available on the system database",
+        )
+        .located(
+            clauses
+                .iter()
+                .find(|clause| crate::show_columns::is_graph_schema_catalog(clause))
+                .and_then(|clause| clause.span()),
         ));
     }
     Ok(())
@@ -319,7 +328,8 @@ fn validate_show_requires_yield_before_return_clauses(
                     "MissingYield: 22N93 an explicit YIELD is \
                      required before RETURN"
                         .to_string(),
-                ));
+                )
+                .located(clause.span()));
             }
         }
     }
@@ -346,7 +356,8 @@ fn validate_show_composability_clauses(
                 "ReturnNotLast: RETURN is only allowed as the last \
                  clause when composing a SHOW/TERMINATE command"
                     .to_string(),
-            ));
+            )
+            .located(clauses[return_idx].span()));
         }
     }
 
@@ -382,7 +393,8 @@ fn validate_show_composability_clauses(
                     "MissingYield: 22N93 an explicit YIELD is \
                      required when composing a SHOW/TERMINATE command"
                         .to_string(),
-                ));
+                )
+                .located(clause.span()));
             }
             Some(YieldMode::Star) => {
                 return Err(EngineError::semantic(
@@ -390,7 +402,8 @@ fn validate_show_composability_clauses(
                     "InvalidYieldStar: 22N94 YIELD * is not allowed \
                      when composing a SHOW/TERMINATE command"
                         .to_string(),
-                ));
+                )
+                .located(clause.span()));
             }
             Some(YieldMode::Named) | None => {}
         }
@@ -407,13 +420,15 @@ fn validate_show_composability_clauses(
     // is anywhere else in Cypher, so this deliberately does *not* require
     // RETURN unconditionally, only that a SHOW/TERMINATE clause never has
     // the last word.
-    if is_show_or_terminate(body.last().expect("checked non-empty above")) {
+    let last = body.last().expect("checked non-empty above");
+    if is_show_or_terminate(last) {
         return Err(EngineError::semantic(
             ErrorKind::InvalidClauseComposition,
             "MissingReturn: 42N71 a composed SHOW/TERMINATE command \
              cannot be the statement's last clause without a trailing RETURN"
                 .to_string(),
-        ));
+        )
+        .located(last.span()));
     }
 
     Ok(())
@@ -468,7 +483,8 @@ fn validate_show_system_graph_reads_clauses(clauses: &[Clause]) -> Result<(), En
             Some(phrase) => Err(EngineError::semantic(
                 ErrorKind::SyntaxError,
                 format!("You cannot include {phrase} on a system database"),
-            )),
+            )
+            .located(expr.span)),
             None => Ok(()),
         }
     };
@@ -496,9 +512,12 @@ pub fn validate_show_output_uniqueness(clauses: &[Clause]) -> Result<(), EngineE
             .filter(|info| info.graph_schema_catalog)
             .map(|info| info.yields);
         if let Some(yields) = yields {
-            for (_, _, output) in yields.pairs() {
+            for item in &yields.items {
+                let output = item.effective_name();
                 if !command_outputs.insert(output.clone()) {
-                    return Err(output.with_str(EngineError::duplicate_variable));
+                    return Err(output
+                        .with_str(EngineError::duplicate_variable)
+                        .located(item.output_span()));
                 }
             }
         }

@@ -23,6 +23,9 @@ pub struct AlterDatabaseClause {
 pub struct YieldItem {
     pub name: SmallName,
     pub alias: Option<SmallName>,
+    /// Where the item was written, and its alias (ADR-0867).
+    pub span: SourceSpan,
+    pub alias_span: SourceSpan,
 }
 
 impl YieldItem {
@@ -33,6 +36,15 @@ impl YieldItem {
     /// pay the text conversion at that one feed site.
     pub fn effective_name(&self) -> SmallName {
         self.alias.clone().unwrap_or_else(|| self.name.clone())
+    }
+
+    /// Where the name [`Self::effective_name`] returns was written (ADR-0867):
+    /// the alias when one was, else the yielded column name.
+    pub fn output_span(&self) -> Option<relate_model::Span> {
+        match self.alias {
+            Some(_) => self.alias_span.0,
+            None => self.span.0,
+        }
     }
 }
 

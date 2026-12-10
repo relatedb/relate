@@ -120,7 +120,7 @@ fn reject_aggregation(context: &str) -> EngineError {
 /// Reject an aggregate anywhere in one mandatory non-aggregating slot.
 fn reject_aggregate_in(expr: &Expr, context: &str) -> Result<(), EngineError> {
     if contains_aggregation_anywhere(expr) {
-        return Err(reject_aggregation(context));
+        return Err(reject_aggregation(context).located(expr.span));
     }
     Ok(())
 }

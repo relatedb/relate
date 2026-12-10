@@ -9,6 +9,7 @@
 //! [`subquery`]; the static-kind rules in [`kind_rules`].
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::HasSpan;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -223,7 +224,9 @@ fn validate_match_clause(
     for path in &mc.pattern {
         for name in path.path_names() {
             if !path_vars_this_match.insert(name.clone()) {
-                return Err(name.with_str(EngineError::duplicate_variable));
+                return Err(name
+                    .with_str(EngineError::duplicate_variable)
+                    .located(path.span()));
             }
         }
     }
@@ -251,7 +254,7 @@ fn check_pattern_where(where_expr: &Expr, scope: &ExprScope) -> Result<(), Engin
 /// deliberately skipped here because local group variables are validated on
 /// the lowered IR in `relate-planner`.
 fn check_pattern_wheres(
-    pattern: &[relate_parser::PatternPath],
+    pattern: &[relate_model::Spanned<relate_parser::PatternPath>],
     scope: &ExprScope,
 ) -> Result<(), EngineError> {
     for path in pattern {
@@ -436,7 +439,7 @@ fn validate_delete_clause(
         check_delete_expr(expr)?;
         // Check for undefined root variable in DELETE expression
         if let Some(root_var) = find_root_variable(expr) {
-            check_name_defined(&root_var, scope)?;
+            check_name_defined(&root_var, scope).map_err(|error| error.located(expr.span))?;
         }
     }
     Ok(())
@@ -447,11 +450,12 @@ fn validate_delete_clause(
 /// validation (which judges the written call before its rewrite moves the
 /// arguments into a `WITH`) raise.
 pub(crate) fn reject_aggregate_call_args(args: &[Expr]) -> Result<(), EngineError> {
-    if args.iter().any(contains_aggregation) {
+    if let Some(arg) = args.iter().find(|arg| contains_aggregation(arg)) {
         return Err(EngineError::semantic(
             ErrorKind::InvalidAggregation,
             "aggregation functions are not allowed in procedure call arguments".to_string(),
-        ));
+        )
+        .located(arg.span));
     }
     Ok(())
 }
@@ -513,7 +517,7 @@ fn validate_callsubquery_clause(
         // the per-call entropy pair (the two samplers whose value
         // differs between two calls in one statement — `randomUUID()`
         // puts every row in its own partition).
-        if keys.iter().any(|key| {
+        if let Some(key) = keys.iter().find(|key| {
             contains_call_matching(
                 key,
                 relate_core::is_aggregate_nondeterministic,
@@ -523,7 +527,8 @@ fn validate_callsubquery_clause(
             return Err(EngineError::semantic(
                 ErrorKind::NonDeterministicDisjointBy,
                 "'DISJOINT BY' expressions must be deterministic",
-            ));
+            )
+            .located(key.span));
         }
     }
     Ok(())
@@ -555,20 +560,26 @@ fn reject_merge_subquery_expressions(mc: &relate_parser::MergeClause) -> Result<
     // rejected in both positions.
     let check = |expr: &Expr, set_value: bool| -> Result<(), EngineError> {
         let mut found = false;
+        let mut found_at = None;
         walk_expr(expr, &mut |node| {
-            found |= matches!(
+            let hit = matches!(
                 &node.kind,
                 ExprKind::ExistsSubquery(_)
                     | ExprKind::CountSubquery(_)
                     | ExprKind::CollectSubquery(_)
             ) || (set_value && matches!(&node.kind, ExprKind::PatternComprehension(_)));
+            if hit && !found {
+                found_at = node.span;
+            }
+            found |= hit;
             Ok(())
         })?;
         if found {
             return Err(EngineError::semantic(
                 ErrorKind::UnexpectedSyntax,
                 "Subquery expressions are not allowed in a MERGE clause.".to_string(),
-            ));
+            )
+            .located(found_at));
         }
         Ok(())
     };
@@ -611,7 +622,8 @@ fn check_set_items(
             item.property.as_ref(),
             item.variable.as_ref(),
             scope,
-        )?;
+        )
+        .map_err(|error| error.located(item.span.0))?;
     }
     Ok(())
 }
@@ -628,7 +640,8 @@ fn validate_remove_clause(
             item.property.as_ref(),
             item.variable.as_ref(),
             scope,
-        )?;
+        )
+        .map_err(|error| error.located(item.span.0))?;
     }
     Ok(())
 }

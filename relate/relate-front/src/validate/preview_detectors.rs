@@ -69,7 +69,7 @@ pub(crate) fn statement_uses_gql_value(stmt: &Statement) -> Result<bool, EngineE
 /// preview gate checks.
 pub(crate) fn statement_uses_simple_path_mode(stmt: &Statement) -> Result<bool, EngineError> {
     use crate::ast::collect::{clause_patterns, pattern_of_expr};
-    fn simple(path: &relate_parser::PatternPath) -> bool {
+    fn simple(path: &relate_model::Spanned<relate_parser::PatternPath>) -> bool {
         path.mode == Some(relate_parser::PathMode::Simple)
     }
     statement_any_hit(

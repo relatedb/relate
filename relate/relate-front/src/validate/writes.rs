@@ -6,6 +6,7 @@
 //! The constant dynamic-operand check lives in [`super::dynamic`].
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::{HasSpan, Span, Spanned};
 use relate_names::SmallName;
 
 use crate::ast::collect::{
@@ -26,9 +27,10 @@ pub(crate) fn declare_new_name(
     bound: impl Fn(&SmallName) -> bool,
     shadowable: impl Fn(&SmallName) -> bool,
     reference: bool,
+    at: Option<Span>,
 ) -> Result<(), EngineError> {
     if bound(name) && !shadowable(name) && !reference {
-        return Err(name.with_str(EngineError::duplicate_variable));
+        return Err(name.with_str(EngineError::duplicate_variable).located(at));
     }
     Ok(())
 }
@@ -49,9 +51,10 @@ fn reject_redeclared(
     var: &SmallName,
     bound_vars: &IdentHashSet<SmallName>,
     shadowable: &IdentHashSet<SmallName>,
+    at: Option<Span>,
 ) -> Result<(), EngineError> {
     if is_redeclared(var, bound_vars, shadowable) {
-        return Err(var.with_str(EngineError::duplicate_variable));
+        return Err(var.with_str(EngineError::duplicate_variable).located(at));
     }
     Ok(())
 }
@@ -60,12 +63,15 @@ fn reject_redeclared(
 /// plain type name -- used by the CREATE/MERGE "exactly one relationship
 /// type" validation, which now must also reject GQL label-expression
 /// operators (`|`, `&`, `!`, `%`), not just old-style multi-type pipe lists.
-fn is_single_type(type_expr: &Option<LabelExpr>) -> bool {
+fn is_single_type(type_expr: &Option<Spanned<LabelExpr>>) -> bool {
     // A dynamic type atom's resolved count isn't known until runtime
     // (CIP-156) -- the exactly-one-type rule for CREATE/MERGE relationships
     // is enforced against the resolved name list instead (see
     // the executor's `eval::labels::resolve_write_labels`).
-    if type_expr.as_ref().is_some_and(LabelExpr::contains_dynamic) {
+    if type_expr
+        .as_deref()
+        .is_some_and(LabelExpr::contains_dynamic)
+    {
         return true;
     }
     matches!(
@@ -82,13 +88,16 @@ fn is_single_type(type_expr: &Option<LabelExpr>) -> bool {
 /// that's an error. If it has neither and is bound, it's also VariableAlreadyBound
 /// (you can't CREATE a node that's already bound).
 pub(crate) fn validate_create_bindings(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     bound_vars: &IdentHashSet<SmallName>,
     shadowable: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     use relate_parser::Direction;
     // Track variables defined within THIS CREATE clause (across multiple paths)
     let mut create_node_vars: IdentHashSet<SmallName> = IdentHashSet::default();
+    // Relationship variables this CREATE declares: a second declaration is
+    // a redeclaration, reported here where it is written.
+    let mut create_rel_vars: IdentHashSet<SmallName> = IdentHashSet::default();
 
     for path in patterns {
         for elem in &path.elements {
@@ -111,6 +120,7 @@ pub(crate) fn validate_create_bindings(
                             // top level the set is empty, so this is a no-op.
                             |name| shadowable.contains(name) && !declared_here,
                             reference,
+                            np.variable_span.0,
                         )?;
                         create_node_vars.insert(var.clone());
                     }
@@ -126,37 +136,46 @@ pub(crate) fn validate_create_bindings(
                     // An enclosing name stays shadowable, so a FOREACH body may
                     // re-declare it.
                     if let Some(var) = &rp.variable {
-                        reject_redeclared(var, bound_vars, shadowable)?;
+                        reject_redeclared(var, bound_vars, shadowable, rp.variable_span.0)?;
+                        if !create_rel_vars.insert(var.clone()) {
+                            return Err(var
+                                .with_str(EngineError::duplicate_variable)
+                                .located(rp.variable_span.0));
+                        }
                     }
                     // CREATE relationships must have exactly one type
                     if !is_single_type(&rp.type_expr) {
                         return Err(EngineError::semantic(
                             ErrorKind::NoSingleRelationshipType,
                             "CREATE relationships must have exactly one type".to_string(),
-                        ));
+                        )
+                        .located(rp.span()));
                     }
                     // CREATE relationships must have a direction (not undirected)
                     if rp.direction == Direction::Both {
                         return Err(EngineError::semantic(
                             ErrorKind::RequiresDirectedRelationship,
                             "CREATE relationships must have a direction".to_string(),
-                        ));
+                        )
+                        .located(rp.span()));
                     }
                     // CREATE relationships cannot be variable-length
                     if rp.is_variable_length() {
                         return Err(EngineError::semantic(
                             ErrorKind::CreatingVarLength,
                             "variable length relationships cannot be used in CREATE".to_string(),
-                        ));
+                        )
+                        .located(rp.span()));
                     }
                     // (The already-bound relationship-variable check now runs at
                     // the top of this arm, before the single-type check.)
                 }
-                PatternElement::Quantified(_) => {
+                PatternElement::Quantified(qpp) => {
                     return Err(EngineError::semantic(
                         ErrorKind::QuantifiedPathPatternNotSupported,
                         "quantified path patterns cannot be used in CREATE".to_string(),
-                    ));
+                    )
+                    .located(qpp.span()));
                 }
             }
         }
@@ -214,26 +233,28 @@ pub(crate) fn walk_write_elements(
             PatternElement::Relationship(rp) => {
                 (rp.where_expr.as_ref(), &rp.properties, rp.variable.as_ref())
             }
-            PatternElement::Quantified(_) => {
+            PatternElement::Quantified(qpp) => {
                 return Err(EngineError::semantic(
                     ErrorKind::QuantifiedPathPatternNotSupported,
                     format!(
                         "quantified path patterns cannot be used in {}",
                         clause.label()
                     ),
-                ));
+                )
+                .located(qpp.span()));
             }
         };
         // Element-pattern WHERE (CIP-17) is scoped to matching only;
         // Neo4j rejects it in a write clause.
-        if where_expr.is_some() {
+        if let Some(predicate) = where_expr {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidNodePatternPredicate,
                 format!(
                     "node and relationship pattern predicates cannot be used in a {} clause",
                     clause.label()
                 ),
-            ));
+            )
+            .located(predicate.span()));
         }
         if clause.checks_pattern_props() {
             for (_key, val_expr) in properties {
@@ -305,21 +326,23 @@ fn check_no_param_property_shorthand_in_elements(
     for elem in elements {
         match elem {
             PatternElement::Node(np) => {
-                if np.properties_param.is_some() {
+                if let Some(param) = &np.properties_param {
                     return Err(EngineError::semantic(
                         ErrorKind::InvalidParameterUse,
                         "a parameter may not be used as a node predicate outside of CREATE"
                             .to_string(),
-                    ));
+                    )
+                    .located(param.span()));
                 }
             }
             PatternElement::Relationship(rp) => {
-                if rp.properties_param.is_some() {
+                if let Some(param) = &rp.properties_param {
                     return Err(EngineError::semantic(
                         ErrorKind::InvalidParameterUse,
                         "a parameter may not be used as a relationship predicate outside of CREATE"
                             .to_string(),
-                    ));
+                    )
+                    .located(param.span()));
                 }
             }
             PatternElement::Quantified(qpp) => {
@@ -337,7 +360,9 @@ fn check_no_param_property_shorthand_in_elements(
 /// the executor's `eval::labels::resolve_write_labels`); a SET/REMOVE
 /// label specification rejects `$any()` here instead
 /// ([`validate_set_remove_label_no_any`]).
-pub(crate) fn validate_dynamic_label_no_any(patterns: &[PatternPath]) -> Result<(), EngineError> {
+pub(crate) fn validate_dynamic_label_no_any(
+    patterns: &[Spanned<PatternPath>],
+) -> Result<(), EngineError> {
     for path in patterns {
         for elem in &path.elements {
             let label_expr = match elem {
@@ -346,7 +371,7 @@ pub(crate) fn validate_dynamic_label_no_any(patterns: &[PatternPath]) -> Result<
                 PatternElement::Quantified(_) => continue,
             };
             if let Some(le) = label_expr {
-                check_no_any_quantifier(le, CREATE_MERGE_NO_ANY)?;
+                check_no_any_quantifier(le, CREATE_MERGE_NO_ANY, le.span())?;
             }
         }
     }
@@ -356,10 +381,15 @@ pub(crate) fn validate_dynamic_label_no_any(patterns: &[PatternPath]) -> Result<
 /// The no-`$any()` leaf rule every write position shares; the shared
 /// walker ([`walk_label_expr`]) owns the `Not`/`And`/`Or` fold, and
 /// `message` is the position's one authored spelling.
-fn check_no_any_quantifier(expr: &LabelExpr, message: &str) -> Result<(), EngineError> {
+fn check_no_any_quantifier(
+    expr: &LabelExpr,
+    message: &str,
+    at: Option<Span>,
+) -> Result<(), EngineError> {
     walk_label_expr(expr, &mut |le| match le {
         LabelExpr::Dynamic(d) if d.quantifier == relate_parser::DynamicLabelQuantifier::Any => Err(
-            EngineError::semantic(ErrorKind::InvalidLabelExpression, message.to_string()),
+            EngineError::semantic(ErrorKind::InvalidLabelExpression, message.to_string())
+                .located(at),
         ),
         _ => Ok(()),
     })
@@ -414,7 +444,7 @@ fn check_items_no_any<'a>(
 ) -> Result<(), EngineError> {
     for labels in lists {
         for label in labels {
-            check_no_any_quantifier(label, SET_REMOVE_NO_ANY)?;
+            check_no_any_quantifier(label, SET_REMOVE_NO_ANY, None)?;
         }
     }
     Ok(())
@@ -428,7 +458,7 @@ fn check_items_no_any<'a>(
 /// already-bound rows with no such restriction -- see
 /// `EvalContext::label_expr_matches`).
 pub(crate) fn validate_dynamic_label_scope(
-    patterns: &[PatternPath],
+    patterns: &[Spanned<PatternPath>],
     bound_vars: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     let mut created_here: IdentHashSet<SmallName> = IdentHashSet::default();
@@ -489,34 +519,39 @@ pub(crate) fn validate_merge_bindings(
                     let introduces_shape = np.label_expr.is_some() || !np.properties.is_empty();
                     if is_redeclared(var, bound_vars, shadowable) && (!has_rels || introduces_shape)
                     {
-                        return Err(var.with_str(EngineError::duplicate_variable));
+                        return Err(var
+                            .with_str(EngineError::duplicate_variable)
+                            .located(np.variable_span.0));
                     }
                 }
             }
             PatternElement::Relationship(rp) => {
                 if let Some(var) = &rp.variable {
-                    reject_redeclared(var, bound_vars, shadowable)?;
+                    reject_redeclared(var, bound_vars, shadowable, rp.variable_span.0)?;
                 }
                 // Check for variable-length relationships in MERGE
                 if rp.is_variable_length() {
                     return Err(EngineError::semantic(
                         ErrorKind::CreatingVarLength,
                         "variable length relationships cannot be used in MERGE".to_string(),
-                    ));
+                    )
+                    .located(rp.span()));
                 }
                 // Check for missing/non-single relationship type in MERGE
                 if !is_single_type(&rp.type_expr) {
                     return Err(EngineError::semantic(
                         ErrorKind::NoSingleRelationshipType,
                         "MERGE relationships must have exactly one type".to_string(),
-                    ));
+                    )
+                    .located(rp.span()));
                 }
             }
-            PatternElement::Quantified(_) => {
+            PatternElement::Quantified(qpp) => {
                 return Err(EngineError::semantic(
                     ErrorKind::QuantifiedPathPatternNotSupported,
                     "quantified path patterns cannot be used in MERGE".to_string(),
-                ));
+                )
+                .located(qpp.span()));
             }
         }
     }

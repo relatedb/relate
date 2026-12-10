@@ -79,6 +79,7 @@
 
 use relate_core::PreviewFeatures;
 use relate_error::{EngineError, ErrorKind};
+use relate_model::HasSpan;
 use relate_parser::{Clause, Expr, ExprKind, Statement};
 
 mod aggregation;
@@ -464,7 +465,8 @@ enum NestedBody {
 fn validate_nested_body(body: &Statement, kind: NestedBody) -> Result<(), EngineError> {
     let rules = kind.rules();
     if let Some(expression) = rules.expression {
-        validate_expression_body(body, expression)?;
+        validate_expression_body(body, expression)
+            .map_err(|error| error.located(body.clauses.last().and_then(|clause| clause.span())))?;
     }
     if rules.subquery {
         validate_shortest_path_mixing(body)?;
@@ -672,6 +674,7 @@ fn validate_statement_node(
     // 42N71: a statement body that is nothing but `USE` clauses is
     // incomplete (`RETURN EXISTS { USE neo4j }`, a bare `USE neo4j`).
     reject_use_only_statement(clauses)?;
+    reject_misplaced_conclusion(clauses)?;
     // LABS-680 (ADR-0477): the safe-mode shape rules ride the same
     // per-statement battery, so every nested body — UNION arms, NEXT
     // stages, CALL/WHEN/ELSE/FOREACH bodies, and expression-embedded
@@ -698,6 +701,29 @@ fn validate_statement_node(
     Ok(())
 }
 
+/// `RETURN` and `FINISH` conclude their query: only routing (`USE`) clauses
+/// may follow one. The planner enforces the same rule on the lowered IR as a
+/// backstop; checking it here reports it where the clause is written.
+fn reject_misplaced_conclusion(clauses: &[Clause]) -> Result<(), EngineError> {
+    for (index, clause) in clauses.iter().enumerate() {
+        if !matches!(clause, Clause::Return(_) | Clause::Finish(_)) {
+            continue;
+        }
+        if clauses[index + 1..]
+            .iter()
+            .all(|later| matches!(later, Clause::Use(_)))
+        {
+            continue;
+        }
+        return Err(EngineError::semantic(
+            ErrorKind::InvalidClauseComposition,
+            format!("{} must terminate its query", clause.keyword()),
+        )
+        .located(clause.span()));
+    }
+    Ok(())
+}
+
 /// 42N71 (incomplete query): a statement body consisting of nothing but
 /// `USE` clauses cannot stand as a query (`RETURN EXISTS { USE neo4j }`, a
 /// bare top-level `USE neo4j`). Neo4j's rule is that the query must conclude
@@ -717,7 +743,8 @@ fn reject_use_only_statement(clauses: &[Clause]) -> Result<(), EngineError> {
                     "incomplete query: a query cannot conclude with {}; it must conclude with a RETURN clause, a FINISH clause, an update clause, a unit subquery call, or a procedure call",
                     last.keyword()
                 ),
-            ));
+            )
+            .located(last.span()));
         }
     }
     Ok(())

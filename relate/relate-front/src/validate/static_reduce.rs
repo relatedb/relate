@@ -70,7 +70,8 @@ pub(super) fn check_reduce_temporal_arithmetic(r: &ReduceExpr) -> Result<(), Eng
     Err(EngineError::semantic(
         ErrorKind::InvalidArgumentType,
         "Type mismatch: expected Float, Integer, String or List<T> but was a temporal value",
-    ))
+    )
+    .located(r.expression.span))
 }
 
 /// `reduce(acc = <literal>, v IN <list> | <body>)`: the accumulator/body
@@ -195,7 +196,8 @@ fn check_accumulator_type(
             rule.body_noun(),
             body_ty.camel_name()
         ),
-    ))
+    )
+    .located(parts.body.span))
 }
 
 /// The uniform element kind of a list *literal* (or its plan-cache

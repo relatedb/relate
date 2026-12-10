@@ -3,6 +3,7 @@
 //! [`validate_search_clauses`].
 
 use crate::ident_hash::IdentHashSet;
+use relate_model::Spanned;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -46,14 +47,19 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
             // [`clause_introduced_names`] folds the pattern variables and the
             // SCORE variable together.
             Clause::Match(
-                mc @ MatchClause {
-                    search: Some(search),
+                mc @ Spanned {
+                    node:
+                        MatchClause {
+                            search: Some(search),
+                            ..
+                        },
                     ..
                 },
             ) => {
                 let mut this_match_vars: IdentHashSet<SmallName> = IdentHashSet::default();
                 bind_pattern_vars(&mc.pattern, &mut this_match_vars);
-                validate_search_clause_rules(search, &this_match_vars, &scope)?;
+                validate_search_clause_rules(search, &this_match_vars, &scope)
+                    .map_err(|error| error.located(mc.span.0))?;
                 scope.extend(this_match_vars);
                 // The SCORE conflict, checked where the scope lifecycle lives: after
                 // this MATCH's own variables have entered the scope, one
@@ -63,7 +69,8 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
                         return Err(EngineError::semantic(
                             ErrorKind::VariableAlreadyDefined,
                             format!("variable '{sv}' is already defined"),
-                        ));
+                        )
+                        .located(mc.span.0));
                     }
                 }
             }

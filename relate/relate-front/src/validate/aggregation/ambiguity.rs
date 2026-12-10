@@ -13,7 +13,6 @@ use relate_names::SmallName;
 
 use relate_parser::{Expr, ExprKind};
 
-use super::collect_non_agg_variables;
 use crate::agg::contains_aggregation;
 use crate::ast::collect::collect_expr_variables;
 
@@ -90,16 +89,20 @@ fn grouping_key_vars(grouping_key_exprs: &[&Expr]) -> IdentHashSet<SmallName> {
 /// The caller constructs the [`GroupingKeys`] model once per clause
 /// (base keys for the projection-item check, alias-extended for the
 /// WITH ORDER BY check) and passes it here.
-pub(super) fn is_ambiguous_aggregation(expr: &Expr, keys: &GroupingKeys) -> bool {
+/// Whether `expr` mixes an aggregation with a variable no grouping key
+/// covers: `None` when it does not, else where the first uncovered variable
+/// was read (ADR-0867; itself `None` for an unspanned node).
+pub(super) fn ambiguous_aggregation_at(
+    expr: &Expr,
+    keys: &GroupingKeys,
+) -> Option<Option<relate_model::Span>> {
     if !contains_aggregation(expr) {
-        return false;
+        return None;
     }
-
-    // Collect non-aggregation variables from the expression
-    let mut non_agg_vars = IdentHashSet::default();
-    collect_non_agg_variables(expr, &mut non_agg_vars);
-
     // A pure aggregate over constants/parameters has no variable to cover;
     // any non-agg variable outside the grouping keys is ambiguous.
-    non_agg_vars.iter().any(|v| !keys.covers_variable(v))
+    super::non_agg_variable_refs(expr)
+        .into_iter()
+        .find(|(name, _)| !keys.covers_variable(name))
+        .map(|(_, at)| at)
 }
