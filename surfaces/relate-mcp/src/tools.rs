@@ -42,6 +42,7 @@ pub use relate_wire::mcp::{
     SCHEMA_ONLY_REJECTION, UPDATE_SCHEMA, WRITE_CYPHER, WRITE_ONLY_REJECTION,
 };
 
+use crate::result_cap::{cap_rows, Capped, ResultCap};
 use crate::server::McpServer;
 
 /// The per-call limits one tool run admits — the wire kit's published caps,
@@ -611,10 +612,46 @@ fn sample_size_argument(
 /// surface's policy.
 pub fn tool_specs(server: &McpServer) -> Json {
     let read_only = server.read_only();
-    mcp::tools_list(
+    let mut list = mcp::tools_list(
         mcp::tools_for(Mount::Product).filter(|spec| !read_only || spec.read_only),
         &server.namespace_prefix(),
-    )
+    );
+    // The result cap is the product server's own policy (ADR-0880): its
+    // cypher tools take a `max_rows` the extension mount does not, so the
+    // property is added here, not to the schema both mounts share.
+    let prefix = server.namespace_prefix();
+    let cypher_tools = [READ_CYPHER, WRITE_CYPHER].map(|name| format!("{prefix}{name}"));
+    let tools = list
+        .get_mut("tools")
+        .and_then(Json::as_array_mut)
+        .expect("tools_list builds a tools array");
+    for tool in tools {
+        let named = tool.get("name").and_then(Json::as_str);
+        if named.is_some_and(|name| cypher_tools.iter().any(|t| t == name)) {
+            tool.pointer_mut("/inputSchema/properties")
+                .and_then(Json::as_object_mut)
+                .expect("a cypher tool's input schema declares properties")
+                .insert("max_rows".into(), max_rows_property(server));
+        }
+    }
+    list
+}
+
+/// The `max_rows` input property of the cypher tools (ADR-0880).
+fn max_rows_property(server: &McpServer) -> Json {
+    let cap = match server.result_cap().max_rows {
+        Some(rows) => format!("The server returns at most {rows} rows"),
+        None => "The server applies no row cap".to_string(),
+    };
+    serde_json::json!({
+        "type": "integer",
+        "minimum": 1,
+        "description": format!(
+            "Return at most this many rows. {cap}; a larger value is lowered to it. A \
+             truncated result carries `truncated: true` and a `rowCap` record with the \
+             rows kept and the total the statement produced."
+        ),
+    })
 }
 
 /// Which cypher tool a server call runs under.
@@ -641,10 +678,35 @@ impl Access {
 /// list the response carries (ADR-0363 decision 10), and its plan tree is
 /// the statement's structured plan (ADR-0381) — the executed result carries
 /// no plan of its own.
-fn envelope(outcome: &QueryOutcome) -> Result<String, ToolError> {
-    let rows = relate::query_result_to_cypher_rows(&outcome.result);
-    let rows = relate_model::wire::rows_for_result(&outcome.result.header.columns, &rows);
-    result_envelope_json(&outcome.result, &outcome.classified, rows)
+fn envelope(outcome: &QueryOutcome, cap: ResultCap) -> Result<String, ToolError> {
+    let columns = &outcome.result.header.columns;
+    // A result with no columns carries no rows on the wire.
+    let total = if columns.is_empty() {
+        0
+    } else {
+        outcome.result.rows.len()
+    };
+    let capped = cap_rows(total, cap, |index| {
+        let row = relate::query_result_row_to_cypher(&outcome.result, index);
+        relate_model::wire::row_to_wire_json(columns, &row)
+    });
+    result_envelope_json(&outcome.result, &outcome.classified, capped)
+}
+
+/// A call's own `max_rows` (ADR-0880): a positive integer that can only
+/// lower the server's cap.
+fn per_call_max_rows(arguments: &Map<String, Json>) -> Result<Option<usize>, ToolError> {
+    let Some(value) = arguments.get("max_rows").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .filter(|n| *n > 0)
+        .and_then(|n| usize::try_from(n).ok())
+        .map(Some)
+        .ok_or_else(|| ToolError::InvalidParams {
+            detail: "\"max_rows\" must be a positive integer".to_string(),
+        })
 }
 
 /// Execute one `tools/call`: returns the tool's text content on success or
@@ -679,6 +741,9 @@ fn call_cypher(
     arguments: &Map<String, Json>,
     access: Access,
 ) -> Result<String, String> {
+    let cap = server
+        .result_cap()
+        .lowered_by(per_call_max_rows(arguments).map_err(tool_error_text)?);
     let mut conn = server
         .database()
         .connect()
@@ -700,7 +765,7 @@ fn call_cypher(
             access.tool()
         ));
     };
-    envelope(&outcome).map_err(tool_error_text)
+    envelope(&outcome, cap).map_err(tool_error_text)
 }
 
 /// An unknown tool's text — the pinned [`ToolError::UnknownTool`] wording.
@@ -732,7 +797,7 @@ fn tool_error_text(error: ToolError) -> String {
 fn result_envelope_json(
     result: &QueryResult,
     classified: &QueryResult,
-    rows: Vec<Json>,
+    capped: Capped,
 ) -> Result<String, ToolError> {
     let stats = relate::query_stats_to_wire(&result.stats);
     // ADR-0491: the phase split rides the canonical builder beside
@@ -752,19 +817,34 @@ fn result_envelope_json(
     let plan = relate::plan_wire_json(classified).map_err(|e| ToolError::Engine {
         detail: e.to_string(),
     })?;
-    let envelope = relate_model::wire::response_envelope(
+    let kept = capped.rows.len();
+    let mut envelope = relate_model::wire::response_envelope(
         &result.header.columns,
         &result.header.column_types,
-        rows,
+        capped.rows,
         relate_model::wire::stats_to_wire_json(&stats),
         classified.notifications(),
         timings,
         plan,
     );
+    // ADR-0403 / ADR-0880: a cut result says so in-band — `truncated` and the
+    // `rowCap` record, present only when rows were cut.
+    if let Some(by) = capped.cut_by {
+        let object = envelope
+            .as_object_mut()
+            .expect("response_envelope builds a JSON object");
+        object.insert("truncated".into(), Json::Bool(true));
+        object.insert(
+            relate_model::wire::ROW_CAP_KEY.into(),
+            relate_model::wire::row_cap_wire_json(kept, capped.total, by),
+        );
+    }
     serde_json::to_string(&envelope).map_err(|error| ToolError::Engine {
         detail: error.to_string(),
     })
 }
 
+#[cfg(test)]
+mod cap_tests;
 #[cfg(test)]
 mod tests;

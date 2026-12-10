@@ -61,8 +61,8 @@ pub use relate_storage::{
 pub use binding::{
     binding_error_metadata, classify_wire, execute_wire, params_from_json, params_from_map,
     params_from_map_with, params_from_value, plain_param_value, plan_wire_json,
-    query_result_to_cypher_rows, query_result_to_wire, query_stats_to_wire, run_script_wire,
-    timing_stamp_ms, INTERNAL_ERROR_KIND,
+    query_result_row_to_cypher, query_result_to_cypher_rows, query_result_to_wire,
+    query_stats_to_wire, run_script_wire, timing_stamp_ms, INTERNAL_ERROR_KIND,
 };
 pub use clone::CloneOptions;
 pub use connection::{AccessMode, Connection, Executed, ExecutionFailure, StreamEvent};

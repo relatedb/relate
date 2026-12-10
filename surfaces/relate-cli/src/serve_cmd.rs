@@ -261,7 +261,10 @@ enum ReadyKind {
     /// exist for it. The admission knobs still resolve before this kind is
     /// chosen, so their startup validation is run-kind independent.
     #[cfg(feature = "mcp")]
-    StdioOnly,
+    StdioOnly {
+        /// The tools' result cap, resolved with the other knobs (ADR-0880).
+        result_cap: relate_mcp::ResultCap,
+    },
     /// A serve with at least one listener surface bound. The auth and
     /// admission configs compile only beside a surface (their every
     /// reader is a listener spawner, LABS-638) — the bare `serve`
@@ -319,6 +322,36 @@ struct Admission {
     /// The statement deadline policy every surface enforces (ADR-0692).
     #[cfg_attr(not(feature = "surface"), allow(dead_code))]
     statement_timeout: relate::TimeoutPolicy,
+    /// The MCP tools' result cap (ADR-0880): `--max-rows` /
+    /// `--max-output-bytes`, else `RELATE_MAX_ROWS` /
+    /// `RELATE_MAX_OUTPUT_BYTES`, else 100 rows and 64 KiB; `0` lifts a bound.
+    #[cfg(feature = "mcp")]
+    result_cap: relate_mcp::ResultCap,
+}
+
+/// The MCP result cap (ADR-0880) through the flag → environment → default
+/// ladder; `0` is unlimited, so a lifted bound is an explicit operator act.
+#[cfg(feature = "mcp")]
+pub(crate) fn resolve_result_cap(cmd: &ServeCmd) -> Result<relate_mcp::ResultCap, String> {
+    let bound = |flag: Option<u64>, var: &str, default: usize| -> Result<Option<usize>, String> {
+        let n = relate_serve::resolve_flag_or_env(flag, var, default as u64)?;
+        Ok(match n {
+            0 => None,
+            n => Some(relate_serve::count_cap_usize(var, n)?),
+        })
+    };
+    Ok(relate_mcp::ResultCap {
+        max_rows: bound(
+            cmd.max_rows,
+            "RELATE_MAX_ROWS",
+            relate_mcp::DEFAULT_MAX_ROWS,
+        )?,
+        max_bytes: bound(
+            cmd.max_output_bytes,
+            "RELATE_MAX_OUTPUT_BYTES",
+            relate_mcp::DEFAULT_MAX_BYTES,
+        )?,
+    })
 }
 
 impl Admission {
@@ -347,6 +380,8 @@ impl Admission {
             ))?,
             #[cfg(any(feature = "http", feature = "mcp"))]
             body_deadline: or_report(relate_serve::resolve_body_deadline(cmd.body_deadline_secs))?,
+            #[cfg(feature = "mcp")]
+            result_cap: or_report(resolve_result_cap(cmd))?,
             // `--query-timeout-secs` / `--query-timeout-max-secs`, else the
             // environment, else 30 s with no ceiling (ADR-0692).
             statement_timeout: relate::TimeoutPolicy::from_secs(
@@ -571,7 +606,9 @@ fn setup(cmd: &ServeCmd) -> Result<Ready, i32> {
         return Ok(Ready {
             db: Arc::new(db),
             banner,
-            kind: ReadyKind::StdioOnly,
+            kind: ReadyKind::StdioOnly {
+                result_cap: admission.result_cap,
+            },
         });
     }
     // The HTTP surface's spawn input is one composed value (round 6,
@@ -750,7 +787,7 @@ pub(crate) fn run(cmd: ServeCmd) -> i32 {
         // so stdin EOF, not a signal, is the whole lifecycle (LABS-381,
         // ADR-0368).
         #[cfg(feature = "mcp")]
-        ReadyKind::StdioOnly => run_mcp_stdio(&db, &cmd),
+        ReadyKind::StdioOnly { result_cap } => run_mcp_stdio(&db, &cmd, result_cap),
         ReadyKind::Listening {
             #[cfg(feature = "surface")]
             auth,
@@ -806,7 +843,7 @@ pub(crate) fn run(cmd: ServeCmd) -> i32 {
                 McpRole::Listener(surface) => {
                     spawn::spawn_mcp(&db, surface, &auth, cmd.host.as_str(), &admission);
                 }
-                McpRole::StdioForeground => return run_mcp_stdio(&db, &cmd),
+                McpRole::StdioForeground => return run_mcp_stdio(&db, &cmd, admission.result_cap),
             }
 
             // The workspace's one shutdown-signal wait (ADR-0233,
@@ -837,13 +874,18 @@ pub(crate) fn run(cmd: ServeCmd) -> i32 {
 /// stdin, then the store takes its final checkpoint and the process exits
 /// with the transport's code.
 #[cfg(feature = "mcp")]
-fn run_mcp_stdio(db: &Arc<relate::Database>, cmd: &ServeCmd) -> i32 {
+fn run_mcp_stdio(
+    db: &Arc<relate::Database>,
+    cmd: &ServeCmd,
+    result_cap: relate_mcp::ResultCap,
+) -> i32 {
     crate::print_error("serve: MCP (stdio) serving on stdin/stdout (auth: none)");
     // The stdio transport has no sockets, so the admission deadlines are
     // inert; the listener defaults still ride along from `Default`.
     let config = relate_mcp::McpServerConfig {
         auth: relate_auth::AuthConfig::None,
         read_only: db.is_read_only(),
+        result_cap,
         ..relate_mcp::McpServerConfig::default()
     };
     let storage = crate::telemetry::StorageKind::for_uri(&cmd.database);

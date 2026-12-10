@@ -226,7 +226,7 @@ impl RowCap {
     /// The record's wire key (ADR-0403) — the `envelope` key, the `jsonl`
     /// terminal line's, the `json` wrapper's, toon's entry header: one
     /// spelling beside the value it names, consulted at every emit site.
-    pub(crate) const WIRE_KEY: &str = "rowCap";
+    pub(crate) const WIRE_KEY: &str = relate_model::wire::ROW_CAP_KEY;
     /// The record's one wire shape (ADR-0403): `{"kept": N, "total": M}`,
     /// built from the cut's own total and the caller's kept count (its
     /// rendered rows) — one spelling for the `envelope` mode's
@@ -234,7 +234,7 @@ impl RowCap {
     /// total rides the receiver, so a call site cannot transpose the two
     /// counts it renders.
     pub(crate) fn to_wire_json(self, kept: usize) -> serde_json::Value {
-        serde_json::json!({ "kept": kept, "total": self.total })
+        relate_model::wire::row_cap_wire_json(kept, self.total, relate_model::wire::RowCapBy::Rows)
     }
 }
 

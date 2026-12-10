@@ -146,6 +146,7 @@ pub(super) fn mcp_config(
         header_deadline: admission.header_deadline,
         body_deadline: admission.body_deadline,
         statement_timeout: admission.statement_timeout,
+        result_cap: admission.result_cap,
         ..Default::default()
     }
 }

@@ -69,6 +69,10 @@ enum Subject {
     /// Any listener at all (the `--mcp stdio`-only `--auth` case).
     #[cfg(feature = "mcp")]
     AnyListener,
+    /// The MCP surface on either transport (a listener or `--mcp stdio`):
+    /// the result-cap flags shape what the tools return, not the socket.
+    #[cfg(feature = "mcp")]
+    Mcp,
 }
 
 impl Subject {
@@ -81,6 +85,8 @@ impl Subject {
             Self::HttpPhase(_) => cmd.binds_http_based_listener(),
             #[cfg(feature = "mcp")]
             Self::AnyListener => cmd.has_listener(),
+            #[cfg(feature = "mcp")]
+            Self::Mcp => cmd.mcp.is_some(),
         }
     }
 
@@ -93,6 +99,11 @@ impl Subject {
             Self::HttpPhase(phase) => unbound_http_phase(flag, phase),
             #[cfg(feature = "mcp")]
             Self::AnyListener => auth_unbound_message(flag),
+            #[cfg(feature = "mcp")]
+            Self::Mcp => format!(
+                "serve {flag} configures the MCP result cap, which this run does \
+                 not serve: pass --mcp stdio or --mcp PORT or drop {flag}"
+            ),
         }
     }
 }
@@ -149,6 +160,18 @@ fn unbound_flags() -> impl Iterator<Item = UnboundFlag> {
             flag: "--body-deadline-secs",
             set: |cmd| cmd.body_deadline_secs.is_some(),
             subject: Subject::HttpPhase("HTTP request-body phase"),
+        },
+        #[cfg(feature = "mcp")]
+        UnboundFlag {
+            flag: "--max-rows",
+            set: |cmd| cmd.max_rows.is_some(),
+            subject: Subject::Mcp,
+        },
+        #[cfg(feature = "mcp")]
+        UnboundFlag {
+            flag: "--max-output-bytes",
+            set: |cmd| cmd.max_output_bytes.is_some(),
+            subject: Subject::Mcp,
         },
         #[cfg(feature = "bolt")]
         UnboundFlag {

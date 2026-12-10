@@ -1,0 +1,2 @@
+### Changed
+- The MCP server now caps every `read_cypher` / `write_cypher` result at 100 rows or 64 KiB of rendered rows, whichever binds first. A cut result carries `truncated: true` and a `rowCap` record (`{"kept":N,"total":M}`, plus `"by":"bytes"` for a byte cut); aggregates and a write's effect are still computed in full. `relate serve --mcp` gains `--max-rows` and `--max-output-bytes` (`RELATE_MAX_ROWS`, `RELATE_MAX_OUTPUT_BYTES`; `0` lifts a bound), and the cypher tools take a `max_rows` argument that can only lower the cap (ADR-0880).

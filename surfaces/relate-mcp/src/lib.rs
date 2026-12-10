@@ -54,12 +54,14 @@
 
 mod errors;
 mod http;
+mod result_cap;
 mod schema;
 mod server;
 mod stdio;
 pub mod tools;
 
 pub use http::{handle_http, serve_http_on, HttpResponse};
+pub use result_cap::{ResultCap, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS};
 pub use server::{
     sample_size_at_edge, serve, serve_shared, McpServer, McpServerConfig, ServeError, Transport,
 };

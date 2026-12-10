@@ -174,3 +174,42 @@ pub fn error_envelope(message: &str) -> Value {
     obj.insert("error".into(), Value::String(message.to_string()));
     Value::Object(obj)
 }
+
+/// The wire key of the truncation record (ADR-0403, ADR-0880): the
+/// `envelope` key beside `truncated`, one spelling for every surface that
+/// emits a capped result's marker.
+pub const ROW_CAP_KEY: &str = "rowCap";
+
+/// Why a result was cut (ADR-0880): the row cap or the byte budget,
+/// whichever bound first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowCapBy {
+    /// The row cap bound; the record carries no `by` key.
+    Rows,
+    /// The byte budget bound; the record carries `"by": "bytes"`.
+    Bytes,
+}
+
+impl RowCapBy {
+    /// The record's `by` spelling; `None` for the row cap, which names none.
+    fn wire_name(self) -> Option<&'static str> {
+        match self {
+            Self::Rows => None,
+            Self::Bytes => Some("bytes"),
+        }
+    }
+}
+
+/// The truncation record's one wire shape (ADR-0403, ADR-0880):
+/// `{"kept": N, "total": M}`, plus `"by": "bytes"` when the byte budget — not
+/// the row cap — made the cut, so readers of the row-cap shape are
+/// unaffected. `total` is the rows the statement produced.
+pub fn row_cap_wire_json(kept: usize, total: usize, by: RowCapBy) -> Value {
+    let mut record = Map::new();
+    record.insert("kept".into(), Value::from(kept));
+    record.insert("total".into(), Value::from(total));
+    if let Some(by) = by.wire_name() {
+        record.insert("by".into(), Value::String(by.into()));
+    }
+    Value::Object(record)
+}

@@ -145,6 +145,15 @@ pub(crate) struct ServeCmd {
     /// `Some(0)` disables the deadline.
     #[cfg(any(feature = "http", feature = "mcp"))]
     pub body_deadline_secs: Option<u64>,
+    /// `--max-rows N`: the MCP surface's row cap (ADR-0880). `None` reads
+    /// `RELATE_MAX_ROWS`, then the 100-row default; `Some(0)` is unlimited.
+    #[cfg(feature = "mcp")]
+    pub max_rows: Option<u64>,
+    /// `--max-output-bytes N`: the MCP surface's rendered-row byte budget
+    /// (ADR-0880). `None` reads `RELATE_MAX_OUTPUT_BYTES`, then the 64 KiB
+    /// default; `Some(0)` is unlimited.
+    #[cfg(feature = "mcp")]
+    pub max_output_bytes: Option<u64>,
     /// `--tx-idle-timeout-secs N`: how long an HTTP managed transaction
     /// may sit idle before the next registry operation expires it
     /// (ADR-0435 §4). `None` reads `RELATE_TX_IDLE_TIMEOUT_SECS`, then
@@ -353,6 +362,10 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
     let mut header_deadline_secs = None;
     #[cfg(any(feature = "http", feature = "mcp"))]
     let mut body_deadline_secs = None;
+    #[cfg(feature = "mcp")]
+    let mut max_rows = None;
+    #[cfg(feature = "mcp")]
+    let mut max_output_bytes = None;
     #[cfg(feature = "http")]
     let mut tx_idle_timeout_secs = None;
     #[cfg(feature = "http")]
@@ -496,6 +509,26 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
                     "--body-deadline-secs",
                     &mut args,
                     "a count of seconds",
+                    parse_count,
+                )?;
+            }
+            #[cfg(feature = "mcp")]
+            "--max-rows" => {
+                value_flag(
+                    &mut max_rows,
+                    "--max-rows",
+                    &mut args,
+                    "a row count (0 = unlimited)",
+                    parse_count,
+                )?;
+            }
+            #[cfg(feature = "mcp")]
+            "--max-output-bytes" => {
+                value_flag(
+                    &mut max_output_bytes,
+                    "--max-output-bytes",
+                    &mut args,
+                    "a byte count (0 = unlimited)",
                     parse_count,
                 )?;
             }
@@ -659,6 +692,10 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
         header_deadline_secs,
         #[cfg(any(feature = "http", feature = "mcp"))]
         body_deadline_secs,
+        #[cfg(feature = "mcp")]
+        max_rows,
+        #[cfg(feature = "mcp")]
+        max_output_bytes,
         #[cfg(feature = "http")]
         tx_idle_timeout_secs,
         #[cfg(feature = "http")]

@@ -78,6 +78,10 @@ pub struct McpServerConfig {
     /// the call's `timeout_seconds`. Default
     /// [`relate::TimeoutPolicy::SERVED`] (30 s, no ceiling).
     pub statement_timeout: relate::TimeoutPolicy,
+    /// The default result cap of `read_cypher` / `write_cypher` (ADR-0880):
+    /// 100 rows or 64 KiB of rendered rows, whichever binds first. A call's
+    /// own `max_rows` can only lower it.
+    pub result_cap: crate::result_cap::ResultCap,
 }
 
 impl McpServerConfig {
@@ -103,6 +107,7 @@ impl Default for McpServerConfig {
             connection_cap: None,
             body_deadline: relate_serve::DEFAULT_BODY_DEADLINE,
             statement_timeout: relate::TimeoutPolicy::SERVED,
+            result_cap: crate::result_cap::ResultCap::shipped(),
         }
     }
 }
@@ -248,6 +253,11 @@ impl McpServer {
     /// against (ADR-0692): default budget and optional ceiling.
     pub(crate) fn statement_timeout(&self) -> relate::TimeoutPolicy {
         self.config.statement_timeout
+    }
+
+    /// The result cap tool calls run under (ADR-0880).
+    pub(crate) fn result_cap(&self) -> crate::result_cap::ResultCap {
+        self.config.result_cap
     }
 
     /// The absolute body deadline on HTTP connections (zero = disabled).

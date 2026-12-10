@@ -18,6 +18,12 @@ statements; writes are rejected), and `write_cypher` (writes, answered
 with the mutation counters and the rows of any `RETURN`). An agent discovers the graph with
 `get_schema`, then explores and edits it with the two cypher tools.
 
+An agent's context is the scarce resource, so the cypher tools are capped
+by default (ADR-0880): 100 rows or 64 KiB of rendered rows per result, with
+an in-band `truncated` / `rowCap` marker so a short result is never mistaken
+for a complete one. Aggregates and writes are computed in full; only the
+returned rows are cut, and an operator or a single call can tighten the bound.
+
 The protocol is hand-rolled JSON-RPC 2.0 over `serde_json` — the tool
 surface is small enough that an external MCP SDK would only add dependency
 weight (ADR-0232 §4). Auth is the shared generated-token basic-auth story

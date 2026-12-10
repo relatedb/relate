@@ -146,7 +146,9 @@ fn setup_opens_the_store_with_the_parsed_access_mode() {
         let (db, banner) = match setup_with(extra) {
             Ok(ready) => match ready.kind {
                 #[cfg(feature = "mcp")]
-                ReadyKind::StdioOnly => panic!("{extra:?}: a listener serve is not StdioOnly"),
+                ReadyKind::StdioOnly { .. } => {
+                    panic!("{extra:?}: a listener serve is not StdioOnly")
+                }
                 ReadyKind::Listening { .. } => (ready.db, ready.banner),
             },
             Err(code) => panic!("{extra:?}: the store should open, got exit {code}"),
@@ -273,10 +275,38 @@ fn mcp_config_advertises_the_opened_handles_mode() {
         header_deadline: relate_serve::DEFAULT_HEADER_DEADLINE,
         body_deadline: relate_serve::DEFAULT_BODY_DEADLINE,
         statement_timeout: relate::TimeoutPolicy::SERVED,
+        result_cap: relate_mcp::ResultCap::shipped(),
     };
     let writable = Arc::new(relate::Database::open(":memory:").expect("memory open"));
     assert!(!mcp_config(&writable, &auth, &admission).read_only);
     let read_only =
         Arc::new(relate::Database::open_read_only(":memory:").expect("read-only memory open"));
     assert!(mcp_config(&read_only, &auth, &admission).read_only);
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn result_cap_flags_resolve_and_zero_lifts_a_bound() {
+    // ADR-0880: a flag wins over the environment; `0` is unlimited. The
+    // flags are set on both values so the process environment cannot move
+    // the assertion.
+    let mut cmd = crate::serve_args::parse_serve_args(&crate::args(&[
+        "--database",
+        ":memory:",
+        "--mcp",
+        "stdio",
+        "--max-rows",
+        "7",
+        "--max-output-bytes",
+        "0",
+    ]))
+    .expect("parses");
+    let cap = crate::serve_cmd::resolve_result_cap(&cmd).expect("resolves");
+    assert_eq!(cap.max_rows, Some(7));
+    assert_eq!(cap.max_bytes, None);
+    cmd.max_rows = Some(0);
+    cmd.max_output_bytes = Some(4096);
+    let cap = crate::serve_cmd::resolve_result_cap(&cmd).expect("resolves");
+    assert_eq!(cap.max_rows, None);
+    assert_eq!(cap.max_bytes, Some(4096));
 }

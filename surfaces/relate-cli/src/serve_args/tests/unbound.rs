@@ -370,3 +370,26 @@ fn listener_flag_spellings_spell_the_compiled_surfaces() {
     #[cfg(all(feature = "http", feature = "mcp", feature = "bolt"))]
     assert_eq!(spellings, ["--http PORT", "--mcp PORT", "--bolt"]);
 }
+
+#[cfg(feature = "mcp")]
+#[test]
+fn parse_scopes_the_mcp_result_cap_flags_to_an_mcp_run() {
+    // ADR-0880: the cap shapes the MCP tools' results, so either MCP
+    // transport makes the flags valid and a run without MCP rejects them.
+    for flag in ["--max-rows", "--max-output-bytes"] {
+        for transport in ["stdio", "0"] {
+            assert!(
+                parse_serve_args(&args(&["--database", "db", "--mcp", transport, flag, "5"]))
+                    .is_ok(),
+                "{flag} with --mcp {transport}"
+            );
+        }
+        #[cfg(feature = "http")]
+        {
+            let err = parse_serve_args(&args(&["--database", "db", "--http", "0", flag, "5"]))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(flag) && err.contains("--mcp"), "{flag}: {err}");
+        }
+    }
+}

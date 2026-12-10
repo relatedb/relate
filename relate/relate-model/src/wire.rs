@@ -813,4 +813,6 @@ pub use notification_wire::{
 
 mod envelope;
 
-pub use envelope::{error_envelope, response_envelope, TimingStampMs};
+pub use envelope::{
+    error_envelope, response_envelope, row_cap_wire_json, RowCapBy, TimingStampMs, ROW_CAP_KEY,
+};

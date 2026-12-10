@@ -232,6 +232,25 @@ fn common_segments() -> Vec<CommonSegment> {
             relate_serve::DEFAULT_BODY_DEADLINE.as_secs()
         ),
     });
+    // The MCP tools' result cap (ADR-0880): meaningful only beside the MCP
+    // surface, so the row compiles with it.
+    #[cfg(feature = "mcp")]
+    segments.push(CommonSegment {
+        usage: " [--max-rows N] [--max-output-bytes N]",
+        flags: &["--max-rows", "--max-output-bytes"],
+        rows: format!(
+            "  --max-rows N     MCP tools return at most N rows per statement (the
+                   cut is marked truncated, with a rowCap record).
+                   Default: RELATE_MAX_ROWS, else {}. 0 lifts the bound.
+                   Needs --mcp
+  --max-output-bytes N
+                   MCP tools return at most N bytes of rendered rows.
+                   Default: RELATE_MAX_OUTPUT_BYTES, else {}. 0 lifts
+                   the bound. Needs --mcp",
+            relate_mcp::DEFAULT_MAX_ROWS,
+            relate_mcp::DEFAULT_MAX_BYTES
+        ),
+    });
     segments.push(CommonSegment {
         usage: " [--concurrent-logical-workspace-limit SIZE]",
         flags: &["--concurrent-logical-workspace-limit"],

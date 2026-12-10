@@ -24,26 +24,37 @@ use crate::{ArithmeticFailure, Connection, Error, QueryResult, QueryStats, Value
 pub fn query_result_to_cypher_rows(
     result: &QueryResult,
 ) -> Vec<IndexMap<String, relate_model::CypherValue>> {
+    (0..result.rows.len())
+        .map(|index| query_result_row_to_cypher(result, index))
+        .collect()
+}
+
+/// One positional row of `result` as a named Relate value row — the single
+/// row [`query_result_to_cypher_rows`] repeats, for a surface that renders
+/// only a prefix of a large result (the MCP result cap, ADR-0880).
+///
+/// # Panics
+///
+/// If `index` is past the result's rows, or a row is not rectangular (an
+/// engine contract break).
+pub fn query_result_row_to_cypher(
+    result: &QueryResult,
+    index: usize,
+) -> IndexMap<String, relate_model::CypherValue> {
+    let row = &result.rows[index];
     result
-        .rows
+        .header
+        .columns
         .iter()
-        .map(|row| {
-            result
-                .header
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(i, column)| {
-                    // Engine rows are rectangular by contract (the same
-                    // invariant `stamp_column_types` enforces); a short row
-                    // is a contract break, not a null.
-                    let value = row
-                        .get(i)
-                        .cloned()
-                        .expect("engine rows are rectangular: one value per column");
-                    (column.clone(), value_to_cypher(&value))
-                })
-                .collect()
+        .enumerate()
+        .map(|(i, column)| {
+            // Engine rows are rectangular by contract (the same invariant
+            // `stamp_column_types` enforces); a short row is a contract
+            // break, not a null.
+            let value = row
+                .get(i)
+                .expect("engine rows are rectangular: one value per column");
+            (column.clone(), value_to_cypher(value))
         })
         .collect()
 }
