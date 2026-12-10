@@ -70,6 +70,10 @@ value becomes an auto-named `$p0` parameter, injection-safe by
 construction; equal primitives dedup to one parameter (objects by
 identity); unsupported values (`undefined`, functions, symbols,
 non-plain objects, cyclic structures) throw `TypeError` at any depth; a
+string that is not well-formed UTF-16 (a lone surrogate) rejects the
+same way as a value, map key, parameter name, zone, dtype, namespace
+name, database URI or statement text — instead of silently crossing as
+U+FFFD; a
 shared (acyclic) reference binds at each place it appears.
 
 ## Gotchas

@@ -51,7 +51,7 @@ const { decodeQueryType, decodeNamespace } = require("./metadata");
 // The two directions of the typed value channel (values.js): the walker
 // decode for cells, the builder for parameters, one class vocabulary.
 const {
-  decodeValue, buildParams, paramsFree, isPlainParamsObject,
+  decodeValue, buildParams, paramsFree, isPlainParamsObject, requireWellFormed,
   CypherFloat, CypherDate, CypherTime, CypherLocalTime, CypherDateTime,
   CypherLocalDateTime, CypherDuration, CypherPoint, CypherVector, float,
 } = createValueCodec(lib);
@@ -345,6 +345,29 @@ function requireBundleBytes(op, bytes) {
   }
 }
 
+/// The one namespace-name crossing: `String(v)` gated for well-formed
+/// UTF-16 like every string the client hands the engine. connect's
+/// argument is optional — its null crosses as the ABI's NULL (the
+/// "neo4j" default), a ternary at connect's own call site — while
+/// setNamespace's is required and always crosses as its string
+/// spelling, so only connect takes the null arm.
+function namespaceName(v) {
+  const name = String(v);
+  requireWellFormed(name, "the namespace name");
+  return name;
+}
+
+/// The optional identifier crossing (the database URI, a clone
+/// destination): null/undefined crosses as the ABI's NULL — the
+/// boundary's own "null pointer" refusal bundle_bytes_test.js pins for
+/// a destination — and any other value passes the one string gate. A
+/// namespace is not this crossing: its NULL is the engine's "neo4j"
+/// default and its value crosses through namespaceName's String()
+/// coercion, so connect's null arm stays its own ternary.
+function requireOptionalWellFormed(s, what) {
+  if (s != null) requireWellFormed(s, what);
+}
+
 class Database {
   constructor(handle) {
     this.handle = handle;
@@ -353,6 +376,7 @@ class Database {
   // open(uri, { readOnly: true }) loads once and refuses writes (ADR-0136).
   // Omitting the options keeps the writable open.
   static open(uri, options) {
+    requireOptionalWellFormed(uri, "the database URI");
     const out = [null];
     const err = [null];
     const openFn = options && options.readOnly ? database_open_read_only : database_open;
@@ -387,6 +411,7 @@ class Database {
   // open(dest) afterwards; this call returns no handle.
   static cloneFromBytes(bytes, dest) {
     requireBundleBytes("cloneFromBytes", bytes);
+    requireOptionalWellFormed(dest, "the clone destination");
     const err = [null];
     if (database_clone_from_bytes(bytes, bytes.byteLength, dest, err) !== 0) {
       throw takeError("database_clone_from_bytes", err);
@@ -402,7 +427,7 @@ class Database {
     const err = [null];
     const rc = connect_namespace(
       this.handle,
-      namespace == null ? null : String(namespace),
+      namespace == null ? null : namespaceName(namespace),
       out,
       err
     );
@@ -455,10 +480,13 @@ function buildTemplate(strings, values) {
 
 /// Validate the two call shapes — the string form query(cypher, params?)
 /// and the tagged-template form (ADR-0222) — down to one total
-/// {text, params} record (params is always an object), so query() itself is
-/// one linear path. The deep value policy is the params builder's
-/// (values.js putValue): binding is validation.
+/// {text, params} record (params is always an object), so query() itself
+/// is one linear path. The deep value policy is the params builder's
+/// (values.js putValue): binding is validation. The text is a string
+/// crossing the ABI like any other, so one gate before the single return
+/// covers both shapes (values.js requireWellFormed).
 function resolveQueryArgs(cypher, rest) {
+  let built;
   if (typeof cypher === "string") {
     if (rest.length > 1) {
       throw new TypeError("query takes (cypher, params?) — extra arguments");
@@ -467,12 +495,14 @@ function resolveQueryArgs(cypher, rest) {
     if (!isPlainParamsObject(params)) {
       throw new TypeError("query params must be a plain object");
     }
-    return { text: cypher, params };
-  }
-  if (!Array.isArray(cypher) || !Array.isArray(cypher.raw)) {
+    built = { text: cypher, params };
+  } else if (Array.isArray(cypher) && Array.isArray(cypher.raw)) {
+    built = buildTemplate(cypher, rest);
+  } else {
     throw new TypeError("query expects a Cypher string or a tagged template");
   }
-  return buildTemplate(cypher, rest);
+  requireWellFormed(built.text, "the query text");
+  return built;
 }
 
 /// The one finish for a query call, both forms: the status check (a
@@ -628,12 +658,20 @@ class Connection {
   /// The one async statement dispatch (query and classify): the
   /// closed-handle refusal only — an async call overlapping an in-flight
   /// one queues through the serial executor, exactly what it exists for,
-  /// and never takes the sync-call refusal — then the resolution and the
-  /// queued crossing.
+  /// and never takes the sync-call refusal. The argument resolution and
+  /// the queue submission run inside one try, so the resolution's errors
+  /// reject the promise like the queued task's own (the builder's value
+  /// refusals) — SerialExecutor.run only chains onto the tail, so it
+  /// cannot throw synchronously — never a synchronous throw out of an
+  /// async method.
   _dispatchAsync(entry, cypher, rest) {
     refuseIfClosed(this.handle, "connection");
-    const { text, params } = resolveQueryArgs(cypher, rest);
-    return this._serial.run(() => this._callAsync(entry, text, params));
+    try {
+      const { text, params } = resolveQueryArgs(cypher, rest);
+      return this._serial.run(() => this._callAsync(entry, text, params));
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 
   /// The one sync statement crossing (query and classify): bind, cross,
@@ -723,7 +761,7 @@ class Connection {
   setNamespace(name) {
     this._refuseSync("setNamespace");
     const err = [null];
-    if (conn_set_namespace(this.handle, String(name), err) !== 0) {
+    if (conn_set_namespace(this.handle, namespaceName(name), err) !== 0) {
       throw takeError("conn_set_namespace", err);
     }
   }

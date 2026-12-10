@@ -219,6 +219,22 @@ silently dropped:
   class instances) reject — a JS `Date` is deliberately not a datetime
   (its UTC/local reading is ambiguous; construct a `CypherDateTime`)
 
+**Lone surrogates reject.** A string that is not well-formed UTF-16 — a
+lone surrogate, e.g. `"a\udcffb"` (unpaired low, unpaired high, or a
+reversed pair) — rejects with the same `TypeError` whether it is a value
+at any depth, a nested map key, or a parameter name, instead of being
+silently bound as U+FFFD. The statement text, a database URI, a clone
+destination, a namespace name, a `CypherDateTime` zone and a
+`CypherVector` dtype pass the same gate:
+`query("RETURN '\udcff'")` throws `the query text is not well-formed
+UTF-16: a lone surrogate cannot cross to the engine`. A valid surrogate
+pair (an emoji) binds and round-trips unchanged. The gate is typed: a
+non-string URI, clone destination, zone or dtype refuses with the same
+`TypeError` (`… must be a string, got number`) — koffi aborts the
+process on a non-string `str` argument, so the refusal is also the
+crash guard. A null/undefined URI or destination keeps the ABI's own
+boundary refusal (an `InternalError` naming the null pointer).
+
 **A float-typed 1.** `float(1)` (or `new CypherFloat(1)`) binds the FLOAT
 1.0, not the INTEGER 1 — the thing the JSON era could not send. Cypher's
 `=` compares numerically across INT and FLOAT (`1 = 1.0` is true either
@@ -343,6 +359,10 @@ lands, and the resolved value is the same `Result`.
 - **Errors survive the worker thread.** A statement failure rides the
   result handle and a connection failure the call's error out-param; both
   reject the promise as a `RelateError` with the code.
+- **Argument refusals reject.** The pre-crossing argument checks — the
+  call shapes and the lone-surrogate gate — reject the promise like
+  every other failure; `queryAsync` never throws synchronously for its
+  arguments.
 - **One call at a time per connection** is the ABI's connection contract.
   Overlapping `queryAsync` calls on one connection are serialized through
   a per-connection queue; distinct connections run concurrently. Every

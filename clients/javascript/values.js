@@ -179,6 +179,31 @@ function isPlainParamsObject(v) {
   return proto === Object.prototype || proto === null;
 }
 
+/// The one gate for every JS string crossing to the engine, typed first:
+/// the argument must be a string (koffi aborts the process marshalling a
+/// non-string through `str` — never a catchable error) and well-formed
+/// UTF-16 — a lone surrogate (an unpaired high or low unit, or a
+/// reversed pair) has no Unicode scalar value, and the crossings
+/// (Buffer.from's utf8 encode for a string value, koffi's str for a
+/// parameter name, a map key, the statement text, a URI, a namespace, a
+/// zone or a dtype) would silently substitute U+FFFD. One predicate
+/// rather than isWellFormed plus a Node 18 fallback (engines allow 18);
+/// the alternatives are disjoint on their first unit, so the scan stays
+/// linear. The one documented coercion is namespaceName's String().
+const WELL_FORMED_UTF16 = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
+
+/// Refuse a non-string or not-well-formed string through the builder's
+/// TypeError convention, `what` naming what it is (a parameter path, a
+/// name, the query text).
+function requireWellFormed(s, what) {
+  if (typeof s !== "string") {
+    throw new TypeError(`${what} must be a string, got ${typeof s}`);
+  }
+  if (!WELL_FORMED_UTF16.test(s)) {
+    throw new TypeError(`${what} is not well-formed UTF-16: a lone surrogate cannot cross to the engine`);
+  }
+}
+
 module.exports = function createValueCodec(lib) {
   // --- The value walker ---------------------------------------------------
 
@@ -540,15 +565,20 @@ module.exports = function createValueCodec(lib) {
       [v.year, v.month, v.day, v.hour, v.minute, v.second, v.nanosecond],
     ]],
     // zone null: offset-only; a zone id keeps the zone and re-resolves the
-    // offset at that wall clock.
-    [CypherDateTime, (v) => [
-      params_put_datetime,
-      [v.year, v.month, v.day, v.hour, v.minute, v.second, v.nanosecond, v.offsetSeconds, v.zone],
-    ]],
+    // offset at that wall clock. A zone id crosses as a str: gate it.
+    [CypherDateTime, (v, label) => {
+      if (v.zone !== null) requireWellFormed(v.zone, `the zone of ${label}`);
+      return [
+        params_put_datetime,
+        [v.year, v.month, v.day, v.hour, v.minute, v.second, v.nanosecond, v.offsetSeconds, v.zone],
+      ];
+    }],
     [CypherDuration, (v) => [params_put_duration, [v.months, v.days, v.seconds, v.nanos]]],
     // z is a pointer to the third coordinate (3D) or NULL (2D).
     [CypherPoint, (v) => [params_put_point, [v.srid, v.x, v.y, v.z === undefined ? null : pointZBuffer(v.z)]]],
     [CypherVector, (v, label) => {
+      // A dtype crosses as a str: gate it (the engine validates the name).
+      requireWellFormed(v.dtype, `the dtype of ${label}`);
       const { buf, dim, int } = vectorValuesBuffer(v, label);
       return [int ? params_put_vector_int : params_put_vector_float, [v.dtype, buf, dim]];
     }],
@@ -585,6 +615,7 @@ module.exports = function createValueCodec(lib) {
       case "string": {
         // Buffer, not str marshalling: the byte length crosses with it, so
         // an interior NUL survives.
+        requireWellFormed(v, label);
         const b = Buffer.from(v, "utf8");
         return runPut(onRefusal, params_put_string, p, name, b, b.byteLength);
       }
@@ -624,6 +655,8 @@ module.exports = function createValueCodec(lib) {
     runPut(onRefusal, params_put_map, p, name, child);
     return walkContainer(v, label, seen, () => {
       for (const key of Object.keys(v)) {
+        // A key crosses as a name: gate it before the path label embeds it.
+        requireWellFormed(key, `the map key ${JSON.stringify(key)} of ${label}`);
         putValue(child[0], key, v[key], `${label}.${key}`, onRefusal, seen);
       }
     });
@@ -652,6 +685,8 @@ module.exports = function createValueCodec(lib) {
     try {
       const seen = new Set();
       for (const key of keys) {
+        // A name crosses as a koffi str: gate it before the label embeds it.
+        requireWellFormed(key, `the parameter name ${JSON.stringify(key)}`);
         putValue(root, key, params[key], `query params: "${key}"`, onRefusal, seen);
       }
     } catch (e) {
@@ -674,6 +709,7 @@ module.exports = function createValueCodec(lib) {
     buildParams,
     paramsFree,
     isPlainParamsObject,
+    requireWellFormed,
     CypherFloat,
     CypherDate,
     CypherTime,

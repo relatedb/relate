@@ -139,7 +139,7 @@ assert.ok(
 
 // Statement classification (ADR-0773): classify_test.js, required here so
 // the CI lane's `node test.js` runs it with the rest (the close_test.js
-// pattern); its async half is awaited from asyncSuite below.
+// pattern); its async half is awaited from the async suite (async_test.js).
 const { classifyAsyncSuite } = require("./classify_test.js");
 
 // Int64 (LABS-901, ADR-0502): a Cypher INTEGER is a JS number inside the
@@ -730,6 +730,129 @@ const nullProto = Object.create(null); // null-prototype objects are plain too
 nullProto.v = 7;
 assert.strictEqual(tag.query("RETURN $v AS v", nullProto).single().v, 7);
 
+// Well-formed UTF-16: a lone surrogate — unpaired low, unpaired high, or
+// a reversed pair — has no Unicode scalar value, and every crossing
+// (Buffer.from for a value, koffi's str for a name or the statement text)
+// would silently substitute U+FFFD. Every string input rejects with the
+// builder's TypeError instead; a valid surrogate pair round-trips through
+// a write.
+{
+  const lone = ["a\udcffb", "a\ud800b", "\udc00\ud800"];
+  // A template fragment carrying a surrogate gates like the string form.
+  // Loop-invariant (the fragment text is fixed), so it runs once here.
+  assert.throws(() => tag.query`RETURN '\udcff' AS v`, TypeError);
+  for (const bad of lone) {
+    // A value, nested in a list and in a map, and the same value in a
+    // write: the binding refuses before any putter runs.
+    assert.throws(() => tag.query("RETURN $v AS v", { v: bad }), TypeError);
+    assert.throws(() => tag.query("CREATE (f:Lone {name: $v})", { v: bad }), TypeError);
+    assert.throws(() => tag.query("RETURN $v AS v", { v: [bad] }), TypeError);
+    assert.throws(() => tag.query("RETURN $v AS v", { v: { [bad]: 1 } }), TypeError);
+    // A name crosses as a koffi str: a top-level parameter name refuses
+    // even when the statement never references it.
+    assert.throws(() => tag.query("RETURN 1 AS n", { [bad]: 1 }), TypeError);
+    // The tag form interpolates values as parameters: the same refusal.
+    assert.throws(() => tag.query`RETURN ${bad} AS v`, TypeError);
+    // The statement text is a string crossing too — the string form with
+    // the surrogate in a literal (the tag-fragment form runs once above).
+    assert.throws(() => tag.query(`RETURN '${bad}' AS v`), TypeError);
+    // classify shares the exact path.
+    assert.throws(() => tag.classify("RETURN $v AS v", { v: bad }), TypeError);
+  }
+  // The refusals name what was wrong: the value's path, the name, the
+  // key, the text (JSON.stringify spelling keeps the message printable).
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: "a\udcffb" }),
+    /query params: "v" is not well-formed UTF-16: a lone surrogate/
+  );
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: ["a\ud800b"] }),
+    /query params: "v"\[0\] is not well-formed UTF-16/
+  );
+  assert.throws(
+    () => tag.query("RETURN 1 AS n", { ["a\udcffb"]: 1 }),
+    /the parameter name "a\\udcffb" is not well-formed UTF-16/
+  );
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: { ["\udc00\ud800"]: 1 } }),
+    /the map key "\\udc00\\ud800" of query params: "v" is not well-formed/
+  );
+  assert.throws(
+    () => tag.query("RETURN '\udcff' AS v"),
+    /the query text is not well-formed UTF-16/
+  );
+  // The typed str components cross like any string: a zone id and a
+  // vector dtype gate with the parameter's path named.
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: new CypherDateTime(2026, 12, 10, 12, 0, 0, 0, 0, "a\udcffb") }),
+    /the zone of query params: "v" is not well-formed UTF-16/
+  );
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: new CypherVector("a\ud800b", [1]) }),
+    /the dtype of query params: "v" is not well-formed UTF-16/
+  );
+  // The identifier crossings — a namespace name (both setters), a
+  // database URI, a clone destination — refuse before the FFI call.
+  assert.throws(() => db.connect("a\udcffb"), TypeError);
+  assert.throws(() => tag.setNamespace("a\udcffb"), TypeError);
+  assert.throws(() => Database.open("a\udcffb"), TypeError);
+  assert.throws(() => Database.cloneFromBytes(new Uint8Array(4), "a\udcffb"), TypeError);
+  // setNamespace's name is required where connect's is optional: null
+  // and non-strings keep their String() spelling and the engine's
+  // unknown-name refusal — the shared crossing helper must not turn
+  // them into the ABI's NULL default or a type refusal.
+  assertRejectsSuffix(() => tag.setNamespace(null), "Graph not found: null");
+  assertRejectsSuffix(() => tag.setNamespace(123), "Graph not found: 123");
+  // The gate is typed: a non-string identifier or str component refuses
+  // as a caller bug — koffi aborts the process marshalling a non-string
+  // through str, never a catchable error, so the refusal is also the
+  // crash guard. Null/undefined keep the ABI's own boundary refusal
+  // (the "null pointer" InternalError cloneFromBytes's suite pins).
+  assert.throws(() => Database.open(42), /the database URI must be a string, got number/);
+  assert.throws(
+    () => Database.open({}),
+    /the database URI must be a string, got object/
+  );
+  assert.throws(
+    () => Database.cloneFromBytes(new Uint8Array(4), 42),
+    /the clone destination must be a string, got number/
+  );
+  assert.throws(
+    () => Database.cloneFromBytes(new Uint8Array(4), {}),
+    /the clone destination must be a string, got object/
+  );
+  assertRejectsSuffix(() => Database.open(), "null pointer");
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: new CypherVector(42, [1]) }),
+    /the dtype of query params: "v" must be a string, got number/
+  );
+  assert.throws(
+    () => tag.query("RETURN $v AS v", { v: new CypherDateTime(2026, 12, 10, 12, 0, 0, 0, 0, 42) }),
+    /the zone of query params: "v" must be a string, got number/
+  );
+  // No refused write landed, and the connection is unharmed.
+  assert.strictEqual(tag.query("MATCH (f:Lone) RETURN count(f) AS n").single().n, 0);
+  assert.strictEqual(tag.query("RETURN 1 AS n").single().n, 1);
+  // Valid str components still bind: a zoned datetime and a typed vector
+  // round-trip their zone and dtype.
+  const zoned = tag
+    .query("RETURN $v AS v", { v: new CypherDateTime(2026, 12, 10, 12, 0, 0, 0, 3600, "Europe/Berlin") })
+    .single().v;
+  assert.strictEqual(zoned.zone, "Europe/Berlin");
+  assert.strictEqual(
+    tag.query("RETURN $v AS v", { v: new CypherVector("FLOAT32", [1.5]) }).single().v.dtype,
+    "FLOAT32"
+  );
+  // A valid surrogate pair (an emoji) binds and round-trips through a
+  // write, in both call shapes.
+  const pair = "a\ud83d\ude00b";
+  assert.strictEqual(
+    tag.query("CREATE (f:Lone {name: $n}) RETURN f.name AS n", { n: pair }).single().n,
+    pair
+  );
+  assert.strictEqual(tag.query`RETURN ${pair} AS v`.single().v, pair);
+}
+
 // Doc example for tagged templates.
 require("../../docs/api/javascript/examples/tagged_templates.js");
 
@@ -852,97 +975,11 @@ assert.throws(
 bmConn.rollback();
 
 // --- Async queries (the koffi async form, ADR-0502) ----------------------
+// async_test.js (its own suite file, the classify_test.js pattern), required
+// here so the CI lane's `node test.js` runs it with the rest; its suite is
+// awaited below.
 
-async function asyncSuite() {
-  const db = Database.open(":memory:");
-  const conn = db.connect();
-  conn.query("CREATE (:Async {n: 1})");
-
-  // The happy path: the same Result, resolved.
-  const found = await conn.queryAsync("MATCH (n:Async) RETURN n.n AS n");
-  assert.strictEqual(found.single().n, 1);
-
-  // classifyAsync (ADR-0773): the async half of the classify suite.
-  await classifyAsyncSuite();
-
-  // THE v1 loss, recovered (LABS-901's sibling): a failing statement's
-  // error rides the result handle back from the worker thread, so the
-  // rejected promise carries the Neo4j code — v1 read a thread-local slot
-  // on the wrong thread and lost it.
-  await assert.rejects(
-    conn.queryAsync("RETURN 1/0"),
-    (e) =>
-      e instanceof RelateError &&
-      e.code === "Neo.ClientError.Statement.ArithmeticError" &&
-      e.gqlStatus === "22G03" &&
-      e.stage === "runtime" &&
-      e.retryable === false
-  );
-
-  // Both call shapes, parameters included: the tag form and the string
-  // form with typed values and a lossless int64.
-  const tagged = await conn.queryAsync`RETURN ${41} + 1 AS n`;
-  assert.strictEqual(tagged.single().n, 42);
-  const bound = await conn.queryAsync("RETURN $v AS v", { v: 9007199254740993n });
-  assert.strictEqual(bound.single().v, 9007199254740993n);
-
-  // The serial executor: overlapping awaits on one connection queue —
-  // one call at a time is the ABI's connection contract — and every
-  // result is its own.
-  const queued = await Promise.all([
-    conn.queryAsync("RETURN 1 AS n"),
-    conn.queryAsync("RETURN 2 AS n"),
-    conn.queryAsync("RETURN 3 AS n"),
-  ]);
-  assert.deepStrictEqual(queued.map((r) => r.single().n), [1, 2, 3]);
-
-  // Overlap across ticks queues too: an in-flight window being open
-  // must not refuse a second async call — the serial executor exists
-  // to serialize exactly this, so queryAsync never takes the sync-call
-  // refusal (CI round F-1-1's regression pin).
-  const firstAcrossTicks = conn.queryAsync("RETURN 1 AS n");
-  await Promise.resolve(); // the first task enters the in-flight window
-  const secondAcrossTicks = await conn.queryAsync("RETURN 2 AS n");
-  assert.strictEqual((await firstAcrossTicks).single().n, 1);
-  assert.strictEqual(secondAcrossTicks.single().n, 2);
-
-  // Distinct connections need no queue between themselves.
-  const other = db.connect();
-  const [a, b] = await Promise.all([
-    conn.queryAsync("RETURN 'a' AS x"),
-    other.queryAsync("RETURN 'b' AS x"),
-  ]);
-  assert.strictEqual(a.single().x, "a");
-  assert.strictEqual(b.single().x, "b");
-
-  // A sync query while an async query is in flight on the same connection
-  // refuses definedly (the guard — SyncRefusalError, the typed form), and
-  // works again once the flight lands. The window is synchronized, not
-  // raced: one microtask hop drains the queued task's start (the window's
-  // opening edge — the FFI dispatch) first, and the koffi callback can
-  // only be delivered on a later event-loop turn, so the assertions run
-  // inside the window however fast the worker finishes the count.
-  const inFlight = conn.queryAsync("UNWIND range(1, 500000) AS i RETURN count(i) AS n");
-  await Promise.resolve();
-  assert.throws(() => conn.query("RETURN 1 AS n"), (e) => e instanceof SyncRefusalError);
-  // Every synchronous FFI call on the connection follows the same policy:
-  // begin, commit, rollback and setNamespace refuse during the flight too.
-  assert.throws(() => conn.begin(), (e) => e instanceof SyncRefusalError);
-  assert.throws(() => conn.commit(), (e) => e instanceof SyncRefusalError);
-  assert.throws(() => conn.rollback(), (e) => e instanceof SyncRefusalError);
-  assert.throws(() => conn.setNamespace("neo4j"), (e) => e instanceof SyncRefusalError);
-  await inFlight;
-  assert.strictEqual(conn.query("RETURN 1 AS n").single().n, 1);
-  conn.setNamespace("neo4j"); // the flight landed: the connection is free again
-
-  // Transactions stay synchronous calls; a commit bookmark reads the same
-  // from either form.
-  conn.begin();
-  conn.query("CREATE (:Async {n: 2})");
-  const tx = await conn.queryAsync("MATCH (n:Async) RETURN count(n) AS n");
-  assert.strictEqual(tx.single().n, 2);
-  assert.ok(/^relate:\d+$/.test(conn.commit()));
-}
+const { asyncSuite } = require("./async_test.js");
 
 asyncSuite()
   .then(() => {
