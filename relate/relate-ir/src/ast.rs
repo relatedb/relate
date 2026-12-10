@@ -437,6 +437,31 @@ pub enum DropIndexTarget {
 }
 
 impl Clause {
+    /// A `WITH` carrying no modifiers (distinct/group-by/order/skip/limit/
+    /// where) — the one statement of it; the passthrough-projection and the
+    /// unwind-hoist gates both read it (REL8-3263).
+    pub fn with_has_no_modifiers(&self) -> bool {
+        match self {
+            Clause::With {
+                distinct,
+                group_by,
+                order,
+                skip,
+                limit,
+                where_clause,
+                ..
+            } => {
+                !(*distinct)
+                    && group_by.is_none()
+                    && order.is_empty()
+                    && skip.is_none()
+                    && limit.is_none()
+                    && where_clause.is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// The body of a `CALL { … } IN TRANSACTIONS` clause, `None` on every
     /// other clause — the one reading of the batched form's body, so the
     /// planner's in-transactions classifiers (`clause_is_in_transactions`)

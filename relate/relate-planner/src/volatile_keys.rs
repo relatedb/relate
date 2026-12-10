@@ -95,7 +95,7 @@ impl Namer {
 }
 
 /// Whether a call is a statement-volatile builtin.
-fn is_volatile_call(expr: &Expr) -> bool {
+pub(crate) fn is_volatile_call(expr: &Expr) -> bool {
     matches!(expr, Expr::Function { name, .. } if name.with_str(is_statement_volatile))
 }
 

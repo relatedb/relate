@@ -571,3 +571,18 @@ impl PredefinedType {
         }
     }
 }
+
+/// The lazy-source vocabulary, one row both layers read (REL8-3263):
+/// `range` is the one lazy source — it streams element-wise through the
+/// executor's `open_source` (`lazy_range`), so a `WITH`-bound `range`
+/// whose every read is an `UNWIND` never needs its list. A new lazy
+/// source extends this row AND the executor's plan selection together.
+pub fn is_lazy_generator(expr: &Expr) -> bool {
+    matches!(expr, Expr::Function { name, .. } if name.with_str(is_lazy_generator_name))
+}
+
+/// The name row [`is_lazy_generator`] reads; the executor's resolved
+/// registry name tests the same fact (`lazy_range`).
+pub fn is_lazy_generator_name(name: &str) -> bool {
+    name == "range"
+}

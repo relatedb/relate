@@ -414,6 +414,13 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
     // pass gates itself on `entering_rows` and on a downstream `*`.
     crate::volatile_keys::hoist_volatile_match_keys(clauses, facts.entering_rows);
     if !facts.entering_rows {
+        // A `WITH`-bound pure list generator whose every read is an
+        // `UNWIND` streams through the generator instead of building the
+        // list (REL8-3263) — ahead of the part rewrite so the unwound
+        // shape the later passes read is the hoisted one. Row-entering
+        // parts are out: a dropped leading `WITH` would re-expose the
+        // entering scope's names to a `*` expansion past it.
+        crate::unwind_hoist::hoist_unwind_generators(clauses);
         crate::const_with::propagate_and_elide_leading_const_with(clauses, facts.has_value_consts);
         crate::path_length::rewrite_length_only_paths(clauses);
         crate::scan_order::drop_id_order_over_node_scan(clauses);

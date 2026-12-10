@@ -60,6 +60,7 @@ mod rewrite_exprs;
 mod rewrite_scopes;
 mod scan_order;
 mod stats;
+mod unwind_hoist;
 mod use_target;
 mod validate;
 mod volatile_keys;

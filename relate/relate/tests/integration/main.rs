@@ -306,6 +306,7 @@ mod unique_constraint_write_time;
 mod unit_body_concluding_call;
 mod untyped_var_length_label_target;
 mod unwind_drain_charge;
+mod unwind_hoisted_generators;
 mod unwind_source_memory_bounds;
 mod use_routing;
 mod user_alias_double_underscore;

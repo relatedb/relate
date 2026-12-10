@@ -143,6 +143,10 @@ pub const TYPES_QUERY: &str =
 /// order of magnitude past the cap's answer.
 pub const LARGE_INPUT: i64 = 2_000_000;
 
+/// The cap the unwind-hoist suite shares with the cap suites above —
+/// named once (REL8-3263's was a second literal).
+pub const UNWIND_CAP: u64 = 16 << 20;
+
 /// A fresh connection on an expression-budget-capped in-memory store —
 /// the expression-cap twin of [`workspace_capped`], the one construction
 /// the per-allocation memory-shape tests share, each filling only its own

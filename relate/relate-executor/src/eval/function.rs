@@ -103,9 +103,10 @@ pub(crate) fn lazy_range(
         return Ok(None);
     };
     // The resolved row's registered name is the registry's own canonical
-    // spelling, so this is a table-identity question, not call-text
-    // sniffing: only the range row answers a plan.
-    if builtin.name != "range" {
+    // spelling; the lazy-source vocabulary itself lives in relate-ir
+    // (`is_lazy_generator`), the one row the planner's hoist gate reads
+    // too (REL8-3263) — a new lazy source names itself there.
+    if !relate_ir::is_lazy_generator_name(builtin.name) {
         return Ok(None);
     }
     let vals = eval_args(graph, row, params, args)?;

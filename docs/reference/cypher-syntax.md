@@ -416,6 +416,16 @@ UNWIND [1, 2, 3] AS x
 RETURN x;
 ```
 
+A list generator bound through `WITH` streams the same way when every
+read of the variable is an `UNWIND`: `WITH range(1, 50000000) AS xs
+UNWIND xs AS i RETURN count(i)` never builds the list — the generator is
+inlined into the `UNWIND` and answers under the default expression cap,
+exactly like the direct form. The list is still built (and the cap still
+applies) when the variable is read anywhere else (`RETURN xs`,
+`size(xs)`), when the generator is volatile (`rand()` in its arguments)
+or reads a row variable, or when the alias is rebound before the
+`UNWIND`.
+
 #### FOR
 
 The GQL-compliant successor spelling of UNWIND, with the binding variable
