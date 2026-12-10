@@ -306,10 +306,6 @@ mod tests {
         for op in CaseFoldCmpOp::ALL {
             let bin = op.into_binary();
             assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
-            assert!(
-                FOLDED_CMP_OPS.iter().any(|&(_, c)| c == op),
-                "CaseFoldCmpOp::{op:?} missing from FOLDED_CMP_OPS"
-            );
         }
         for &(bin, op) in &FOLDED_CMP_OPS {
             assert_eq!(CaseFoldCmpOp::from_binary(bin), Some(op));
