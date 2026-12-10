@@ -135,15 +135,6 @@ fn shape_a_one_hop_top_k_degree_scan_and_perturbations() {
         assert_off_walker(&mut c, q, &empty);
     }
 
-    // Regression: ungrouped 1-hop count with ORDER BY + LIMIT must not enter
-    // the SingleNode top-k path or panic.
-    let ungrouped_top_k = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
-                           RETURN count(*) AS total ORDER BY total DESC LIMIT 3";
-    assert_eq!(
-        run_with_params(&mut c, ungrouped_top_k, empty.clone()).rows,
-        vec![vec![Value::Int(21)]]
-    );
-
     // Soundness check: when two nodes share NULL on the UNIQUE property,
     // top-k must decline and post-merge their counts together.
     run(
@@ -260,4 +251,31 @@ fn shape_d_two_hop_head_hop_degree_batched_filter_and_perturbations() {
         assert_matches(&mut c, q, &params, &oracle);
         assert_off_walker(&mut c, q, &params);
     }
+}
+
+/// Regression: an ungrouped 1-hop `count(*)` with `ORDER BY ... LIMIT` must not
+/// enter `try_run_one_hop_degree_top_k` (which is `SingleNode`-only and calls
+/// `mark_single_node_unique`).
+#[test]
+fn ungrouped_one_hop_count_order_by_limit_regression() {
+    let mut c = build_social_graph();
+    let empty = BTreeMap::new();
+
+    let unfiltered = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
+                      RETURN count(*) AS total ORDER BY total DESC LIMIT 3";
+    assert_matches(&mut c, unfiltered, &empty, &[vec![Value::Int(21)]]);
+    assert_off_walker(&mut c, unfiltered, &empty);
+
+    let filtered = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
+                    WHERE person.age >= 20 \
+                    RETURN count(*) AS total ORDER BY total ASC SKIP 0 LIMIT 1";
+    let oracle = run_with_params(
+        &mut c,
+        "MATCH path = (follower:Person)-[:FOLLOWS]->(person:Person) \
+         WHERE person.age >= 20 RETURN count(path) AS total",
+        empty.clone(),
+    )
+    .rows;
+    assert_matches(&mut c, filtered, &empty, &oracle);
+    assert_off_walker(&mut c, filtered, &empty);
 }

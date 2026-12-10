@@ -20,7 +20,7 @@ use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 
 use super::agg_fold::Rank;
-use super::morsel_agg::sync_group_charge;
+use super::morsel_agg::GroupChargeCadence;
 use super::morsel_agg_types::{
     finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
 };
@@ -204,7 +204,7 @@ pub(super) fn finish_single_node(
     } else {
         let mut merged: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)> =
             IndexMap::with_capacity(node_order.len());
-        let mut since_sync = 0usize;
+        let mut cadence = GroupChargeCadence::default();
         for_each_single_node_group(graph, key_specs, &node_order, groups, |key_vals, accs| {
             let group_keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
             let map_slots = merged.len();
@@ -226,14 +226,9 @@ pub(super) fn finish_single_node(
                     entry.insert((key_vals, accs));
                 }
             }
-            since_sync += 1;
-            if since_sync >= BATCH_ROWS {
-                since_sync = 0;
-                sync_group_charge(retained, group_charge)?;
-            }
-            Ok(())
+            cadence.tick(retained, group_charge)
         })?;
-        sync_group_charge(retained, group_charge)?;
+        cadence.flush(retained, group_charge)?;
         push_finished_group_rows(output_items, ranks, merged.into_values(), rows)?;
     }
     Ok(())

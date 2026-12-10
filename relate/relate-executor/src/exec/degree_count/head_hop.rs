@@ -62,15 +62,15 @@ fn prove_head_hop(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<HeadHopProof> {
 /// `O(1)` per-node head weight on slot 1 and `hops[k - 1]` into an `O(1)`
 /// [`TerminalHopCount`] on slot `k - 1`, traversing only the `k - 2` middle
 /// hops in `MorselPipeline`.
-pub(crate) struct BothEndDegreePlan {
-    pub(crate) head: ProvenHop,
-    pub(crate) terminal: TerminalHopCount,
+pub(in crate::exec) struct BothEndDegreePlan {
+    pub(in crate::exec) head: ProvenHop,
+    pub(in crate::exec) terminal: TerminalHopCount,
 }
 
 impl BothEndDegreePlan {
     /// Prove that both `hops[0]` and `hops[k - 1]` can be folded into `O(1)`
     /// degrees while `hops[1..(k - 1)]` run in `MorselPipeline`.
-    pub(crate) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
+    pub(in crate::exec) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
         if chain.hops.len() < 3 {
             return None;
         }
@@ -83,7 +83,7 @@ impl BothEndDegreePlan {
     }
 
     #[inline]
-    pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
+    pub(in crate::exec) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
         debug_assert_eq!(self.head.write_epoch, self.terminal.write_epoch());
         self.terminal.is_still_valid(graph)
     }
@@ -97,16 +97,16 @@ impl BothEndDegreePlan {
 /// types are disjoint from `hops[1..]` (`self_loop_overlap == None`), or when
 /// `k == 2` and both hops walk the same directed orientation (where `r1 == r2`
 /// can occur only on a self-loop `b == c` whose type is in `self_loop_overlap`).
-pub(crate) struct HeadHopDegreePlan {
-    pub(crate) head: ProvenHop,
+pub(in crate::exec) struct HeadHopDegreePlan {
+    pub(in crate::exec) head: ProvenHop,
     /// Non-empty sorted type IDs shared between `hops[0]` and `hops[1]` when
     /// `k == 2` same-directed and `head.has_self_loops` is true; `None` when no
     /// self-loop overlap is possible.
-    pub(crate) self_loop_overlap: Option<Vec<u32>>,
+    pub(in crate::exec) self_loop_overlap: Option<Vec<u32>>,
 }
 
 impl HeadHopDegreePlan {
-    pub(crate) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
+    pub(in crate::exec) fn prove(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<Self> {
         if chain.hops.len() < 2 {
             return None;
         }
@@ -129,7 +129,7 @@ impl HeadHopDegreePlan {
     }
 
     #[inline]
-    pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
+    pub(in crate::exec) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
         self.head.is_still_valid(graph)
     }
 }

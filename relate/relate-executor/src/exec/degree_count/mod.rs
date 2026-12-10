@@ -10,7 +10,7 @@ mod label_or_tests;
 mod star;
 #[cfg(test)]
 mod star_tests;
-pub(crate) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
+pub(super) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};

@@ -115,6 +115,39 @@ pub(super) fn sync_group_charge(
     Ok(())
 }
 
+/// Amortizes [`sync_group_charge`] across `BATCH_ROWS` group landings during
+/// bulk group-map construction, with a mandatory [`Self::flush`] at the end.
+#[derive(Default)]
+pub(super) struct GroupChargeCadence {
+    since_sync: usize,
+}
+
+impl GroupChargeCadence {
+    #[inline]
+    pub(super) fn tick(
+        &mut self,
+        retained: &RetainedTotal,
+        charge: &mut WorkspaceCharge,
+    ) -> Result<()> {
+        self.since_sync += 1;
+        if self.since_sync >= BATCH_ROWS {
+            self.since_sync = 0;
+            sync_group_charge(retained, charge)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn flush(
+        &mut self,
+        retained: &RetainedTotal,
+        charge: &mut WorkspaceCharge,
+    ) -> Result<()> {
+        self.since_sync = 0;
+        sync_group_charge(retained, charge)
+    }
+}
+
 /// Record `count` folded bindings: the test counter and a sink's own
 /// `tally`, which PROFILE reports as the head `MATCH`'s rows. A free function
 /// over the field so a caller that holds other borrows of its sink can use it.

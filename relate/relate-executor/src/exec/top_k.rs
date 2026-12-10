@@ -281,7 +281,7 @@ struct ScoredEntry<T> {
 
 impl<T> PartialEq for ScoredEntry<T> {
     fn eq(&self, other: &Self) -> bool {
-        (self.rank_key, self.seq) == (other.rank_key, other.seq)
+        self.cmp(other) == CmpOrdering::Equal
     }
 }
 
