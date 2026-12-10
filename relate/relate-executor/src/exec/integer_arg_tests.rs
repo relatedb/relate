@@ -36,7 +36,7 @@
 //! (ADR-0175's recorded deviation); the table pins Relate's runtime
 //! error.
 
-use relate_core::{Error, Value};
+use relate_core::Value;
 
 use super::test_support::try_exec_cypher;
 use crate::graph::Graph;
@@ -541,120 +541,13 @@ fn non_numeric_index_args_are_type_rejections() {
     }
 }
 
-/// ADR-0463: `range()` knows its exact element count before it allocates,
-/// so an enormous result is refused up front with the expression-budget
-/// capacity error (the display names the attempt and the budget). A
-/// direction-inconsistent range is empty, so it allocates nothing and is
-/// not refused.
-/// ADR-0463 regression (round 2): an extreme range length must not wrap the
-/// byte formula to a small charge. `reserved_len(len) * size_of::<Value>()`
-/// overflows u64 above ~2^58 slots; saturating arithmetic turns that into
-/// the typed capacity refusal instead of a wrapped pass followed by a
-/// `Vec::with_capacity` abort (release) or arithmetic panic (debug).
+/// A direction-inconsistent range is empty (ADR-0463): it allocates
+/// nothing, so the expression budget never refuses it. The budget's own
+/// pins — the over-budget refusal, the extreme-length overflow, the exact
+/// buffer charge — live in `expression_budget_charge_tests`.
 #[test]
-fn adr0463_extreme_range_length_is_a_typed_refusal_not_an_overflow() {
+fn a_direction_inconsistent_range_is_empty_not_refused() {
     let g = Graph::default();
-    for n in [1_000_000_000_000_000_000_u64, 1_152_921_504_606_846_976_u64] {
-        let query = format!("RETURN range(1, {n}) AS v");
-        let error = try_exec_cypher(&g, &query)
-            .err()
-            .unwrap_or_else(|| panic!("range(1, {n}) must be refused"));
-        assert!(
-            matches!(
-                error,
-                Error::Capacity {
-                    used,
-                    limit,
-                    kind: relate_core::CapacityKind::Expression,
-                } if used > limit && limit == crate::memory::EXPRESSION_BUDGET_BYTES
-            ),
-            "range(1, {n}): {error}"
-        );
-    }
-}
-
-/// The exact-buffer contract shared by the exact-capacity sites: with the
-/// cap set to the exact buffer of `FITS` slots (below its rounded figure),
-/// `fits` — a statement whose largest built value is `FITS` slots — passes,
-/// and `over` — the same statement one slot larger — is the typed refusal
-/// charging exactly `FITS + 1` slots.
-fn assert_exact_buffer_charge(fits: &str, over: &str) {
-    const FITS: usize = 5000;
-    let mut g = Graph::default();
-    let cap = crate::workspace::exact_value_buffer_bytes(FITS);
-    // The rounded figure would exceed the cap: this is the case the fix
-    // admits.
-    assert!(crate::workspace::value_buffer_bytes(FITS) > cap);
-    g.configure_expression_memory_limit(Some(cap));
-    let fits = try_exec_cypher(&g, fits).expect("exact fit passes");
-    assert_eq!(fits.rows.len(), 1);
-    let error = try_exec_cypher(&g, over)
-        .err()
-        .expect("one element past the exact fit is refused");
-    assert!(
-        matches!(
-            error,
-            Error::Capacity { used, limit, kind: relate_core::CapacityKind::Expression }
-                if used == crate::workspace::exact_value_buffer_bytes(FITS + 1) && limit == cap
-        ),
-        "{error}"
-    );
-}
-
-/// REL8-2696: `range` allocates exactly its element count, so it is billed
-/// exactly — a list whose exact buffer fits the cap passes even when its
-/// length's next power of two would not, and the first element past the
-/// exact fit is the refusal.
-#[test]
-fn adr0463_range_is_charged_its_exact_buffer_not_the_next_power_of_two() {
-    assert_exact_buffer_charge(
-        "RETURN size(range(1, 5000)) AS v",
-        "RETURN size(range(1, 5001)) AS v",
-    );
-}
-
-/// REL8-2696: `coll.flatten` counts its output, then allocates exactly that
-/// count, so it is billed exactly like `range`. The inputs are bound by
-/// `WITH` (a nested list literal is charged as one built value of its own),
-/// so the flattened output is the largest buffer the statement builds.
-#[test]
-fn adr0463_coll_flatten_is_charged_its_exact_buffer_not_the_next_power_of_two() {
-    assert_exact_buffer_charge(
-        "WITH range(1, 2500) AS a, range(1, 2500) AS b RETURN size(coll.flatten([a, b])) AS v",
-        "WITH range(1, 2500) AS a, range(1, 2501) AS b RETURN size(coll.flatten([a, b])) AS v",
-    );
-}
-
-#[test]
-fn adr0463_range_is_refused_before_an_over_budget_allocation() {
-    let g = Graph::default();
-    // Assert the typed refusal, not its rendered message: the budget is a
-    // constant, and the message rendering has its own pin.
-    let error = try_exec_cypher(&g, "RETURN range(1, 1000000000) AS v")
-        .err()
-        .expect("an over-budget range must be refused");
-    let attempted = crate::workspace::exact_value_buffer_bytes(1_000_000_000);
-    assert!(
-        matches!(
-            error,
-            Error::Capacity {
-                used,
-                limit,
-                kind: relate_core::CapacityKind::Expression,
-            } if used == attempted && limit == crate::memory::EXPRESSION_BUDGET_BYTES
-        ),
-        "{error}"
-    );
-    // The refusal is the plain-language, three-part user message: what,
-    // that it is a protection, and how to raise it; GB/MB units, no jargon.
-    assert!(
-        error
-            .to_string()
-            .contains("tried to build a single value of")
-            && error.to_string().contains("not a database limit")
-            && error.to_string().contains("--expression-memory-limit"),
-        "{error}"
-    );
     check(
         &g,
         "RETURN range(1000000000, 1) AS v",

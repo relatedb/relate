@@ -72,6 +72,8 @@ pub(crate) mod expand_into;
 #[cfg(test)]
 mod expand_into_tests;
 mod expr_safety;
+#[cfg(test)]
+mod expression_budget_charge_tests;
 pub(crate) mod implicit_keys;
 
 pub(crate) mod far_probe;
