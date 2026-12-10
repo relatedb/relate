@@ -2,13 +2,14 @@
 //! `relate::Database`, under every enabled-set combination of the
 //! `path-construction` and `path-concatenation` gates (ADR-0371, ADR-0637).
 //!
-//! Both scopes are hidden (ADR-0756): no preview source can name them, so
-//! each leg opts in through the shared typed fixture — one connection per
-//! enabled-set combination.
+//! `path-concatenation` is a listed row — reopened per ADR-0756 (one row
+//! edit, no gate rewrite), so its opt-in name resolves through every
+//! preview source — while `path-construction` stays hidden: no preview
+//! source can name it, so its legs opt in through the shared typed fixture.
 
 mod common;
 
-use relate::{query_result_to_wire, Value};
+use relate::{query_result_to_wire, OpenOptions, PreviewFeatures, Value};
 use relate_core::{preview_feature_disabled_text, PreviewFeature};
 use serde_json::json;
 
@@ -228,4 +229,104 @@ fn a_one_element_form_without_the_flag_is_the_old_undefined_variable() {
         text.contains("UndefinedVariable: variable 'PATH' not defined"),
         "{text}"
     );
+}
+
+#[test]
+fn the_path_concatenation_opt_in_name_enables_only_concatenation() {
+    let mut conn = common::fixtures::connection_with(OpenOptions {
+        preview: PreviewFeatures::parse("path-concatenation").unwrap(),
+        ..Default::default()
+    });
+    run(&mut conn, SEED);
+
+    let joined = path_value(&mut conn, CONCAT);
+    assert_eq!(path_shape(&joined), (3, 2));
+
+    // The still-hidden sibling scope stays closed and unnameable (ADR-0756).
+    closed_construction(&mut conn);
+    assert!(PreviewFeatures::parse("path-construction").is_err());
+
+    // SHOW SETTINGS reports the resolved preview row.
+    let settings = run(
+        &mut conn,
+        "SHOW SETTINGS 'relate.preview.path-concatenation' YIELD name, value RETURN name, value",
+    );
+    assert_eq!(settings.rows.len(), 1);
+    assert_eq!(
+        settings.rows[0][0],
+        Value::String("relate.preview.path-concatenation".into())
+    );
+    assert_eq!(settings.rows[0][1], Value::String("true".into()));
+}
+
+#[test]
+fn mismatched_path_boundaries_report_gqlstatus_22g0z_without_leaking_properties() {
+    let mut conn = common::fixtures::gated_connection(&[PreviewFeature::PathConcatenation]);
+    run(
+        &mut conn,
+        "CREATE (:City {name: 'Malmo'})-[:IS_IN]->(:Country {name: 'Sweden'}), \
+         (:City {name: 'Atlantis'})",
+    );
+
+    for query in [
+        "MATCH p1 = (:City {name: 'Malmo'})-[:IS_IN]->(:Country), \
+         p2 = (:City {name: 'Atlantis'}) RETURN p1 || p2 AS p",
+        "MATCH p1 = (:City {name: 'Malmo'}), p2 = (:City {name: 'Atlantis'}) RETURN p1 || p2 AS p",
+    ] {
+        let err = conn.query(query).expect_err(query);
+        let info = relate_error::error_info(&err);
+        assert_eq!(info.gql_status, "22G0Z", "{query}: {err}");
+        assert_eq!(info.stage, relate_error::ErrorStage::Runtime, "{query}");
+        let msg = err.to_string();
+        for leaked in ["Malmo", "Atlantis", "Sweden"] {
+            assert!(!msg.contains(leaked), "{query} leaked {leaked}: {msg}");
+        }
+    }
+}
+
+#[test]
+fn single_node_chaining_list_extraction_and_plus_rejection() {
+    let mut conn = common::fixtures::gated_connection(&[PreviewFeature::PathConcatenation]);
+    run(
+        &mut conn,
+        "CREATE (a:A)-[:R]->(b:B)-[:S]->(c:C)-[:T]->(d:D)",
+    );
+
+    // Single-node path on left, right, and both sides.
+    let left_single = path_value(
+        &mut conn,
+        "MATCH p1 = (a:A), p2 = (a)-[:R]->(:B)-[:S]->(:C) RETURN p1 || p2 AS p",
+    );
+    assert_eq!(path_shape(&left_single), (3, 2));
+
+    let right_single = path_value(
+        &mut conn,
+        "MATCH p1 = (:A)-[:R]->(:B)-[:S]->(c:C), p2 = (c) RETURN p1 || p2 AS p",
+    );
+    assert_eq!(path_shape(&right_single), (3, 2));
+
+    let both_single = path_value(&mut conn, "MATCH p1 = (b:B), p2 = (b) RETURN p1 || p2 AS p");
+    assert_eq!(path_shape(&both_single), (1, 0));
+
+    // Chained concatenation across three paths.
+    let chained = path_value(
+        &mut conn,
+        "MATCH p1 = (:A)-[:R]->(b:B), p2 = (b)-[:S]->(c:C), p3 = (c)-[:T]->(:D) \
+         RETURN p1 || p2 || p3 AS p",
+    );
+    assert_eq!(path_shape(&chained), (4, 3));
+
+    // Path extracted from a list.
+    let from_list = path_value(
+        &mut conn,
+        "MATCH p0 = (a:A)-[:R]->(b:B) WITH [a, b, p0] AS x \
+         MATCH p1 = (b2:B)-[:S]->(:C) WHERE b2 = x[1] RETURN x[2] || p1 AS p",
+    );
+    assert_eq!(path_shape(&from_list), (3, 2));
+
+    // Addition of two paths is still a type error.
+    let err = conn
+        .query("MATCH p1 = (:A)-[:R]->(b:B), p2 = (b)-[:S]->(:C) RETURN p1 + p2 AS p")
+        .expect_err("path + path must fail");
+    assert_eq!(relate_error::error_info(&err).gql_status, "22G03");
 }

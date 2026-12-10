@@ -61,8 +61,9 @@ pub const ARGUMENT_ERROR_CODE: &str = "Neo.ClientError.General.InvalidArguments"
 pub const ARGUMENT_VALUE_ERROR_CODE: &str = "Neo.ClientError.Statement.ArgumentError";
 
 /// The GQLSTATUS of a run-time argument rejection's per-site fault — live's
-/// codes for `point()`'s in-map rejections (probed on 2026.09.0): the one
-/// table a site's code derives from.
+/// codes for `point()`'s in-map rejections (probed on 2026.09.0), duration
+/// overflow (`22N28`), and malformed path (`22G0Z`): the one table a site's
+/// code derives from.
 fn argument_fault_gql_status(fault: ArgumentFault) -> &'static str {
     match fault {
         ArgumentFault::InvalidDimension => "22N20",
@@ -70,6 +71,7 @@ fn argument_fault_gql_status(fault: ArgumentFault) -> &'static str {
         ArgumentFault::InvalidLatitude => "22N23",
         ArgumentFault::NonFiniteCoordinate => "22N24",
         ArgumentFault::Overflow => "22N28",
+        ArgumentFault::MalformedPath => "22G0Z",
         ArgumentFault::WrongType => GQLSTATUS_TYPE,
         ArgumentFault::General(_) => GQLSTATUS_GENERAL,
     }

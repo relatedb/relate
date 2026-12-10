@@ -47,7 +47,10 @@ transaction. `--read-only` is the fence for that.
   `IS` may mix within a clause's label expressions — ADR-0456),
   `coll-zip` (the `coll.zip` function, ADR-0497's name gate — while
   off the name is the ordinary unknown-function rejection with no
-  `SHOW FUNCTIONS` row), `gql-value` (`VALUE x = 1, y = 2` constant
+  `SHOW FUNCTIONS` row), `path-concatenation` (`p1 || p2` path
+  concatenation joining two paths at a shared boundary node, ADR-0637 —
+  while off, `||` on paths keeps the existing `||` operand type error),
+  `gql-value` (`VALUE x = 1, y = 2` constant
   bindings at the head of a statement block, ADR-0811), `simple-path-mode`
   (the GQL `SIMPLE` path mode; `WALK`/`TRAIL`/`ACYCLIC` stay ungated,
   ADR-0857), and

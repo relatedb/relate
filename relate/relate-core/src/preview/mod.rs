@@ -511,14 +511,11 @@ preview_feature_registry! {
     (
         PathConcatenation,
         "The `p1 || p2` path concatenation: joins two paths that share a boundary \
-         node. Gates the `||` operator over path operands at evaluation; the disabled \
-         form is the existing `||` operand type error, not an authored error. Hidden \
-         (ADR-0756): the scope name resolves through no preview source; the closed \
-         form is already the operand type error, so the row's sentence below is \
-         never rendered.",
+         node (ADR-0637). Gates the `||` operator over path operands at evaluation; \
+         the disabled form is the existing `||` operand type error, never an \
+         authored error.",
         "path-concatenation",
-        [GateSite::GatedElsewhere],
-        hidden("`||` on path operands is not supported"),
+        [GateSite::GatedElsewhere]
     ),
     (
         VortexStore,

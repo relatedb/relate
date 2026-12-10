@@ -433,7 +433,7 @@ Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment)
 - `char_length(str)` / `character_length(str)` — GQL aliases for `size()` on strings
 - `nullIf(a, b)` — returns null if `a = b`, else `a`
 - graduated APOC text functions
-- the `||` operator — string and list concatenation
+- the `||` operator — string and list concatenation; also joins two paths at a shared boundary node when preview-gated by `RELATE_PREVIEW=path-concatenation` (ADR-0637; while off, `||` on paths keeps the existing `||` operand type error)
 
 ### Numeric
 

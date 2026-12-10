@@ -74,6 +74,19 @@ fn the_access_mode_refusal_carries_its_own_code_and_gqlstatus() {
     assert!(!info.retryable);
 }
 
+#[test]
+fn malformed_path_argument_fault_maps_to_22g0z() {
+    let err = relate_core::Error::argument_value_fault(
+        relate_core::ArgumentFault::MalformedPath,
+        "|| requires the last node of the left path to be the first node of the right path",
+    );
+    let info = error_info(&err);
+    assert_eq!(info.neo4j_code, ARGUMENT_VALUE_ERROR_CODE);
+    assert_eq!(info.gql_status, "22G0Z");
+    assert_eq!(info.stage, ErrorStage::Runtime);
+    assert!(!info.retryable);
+}
+
 /// The `ParameterMissing` kind keeps its canonical spelling in `Display`
 /// (the TCK's `MissingParameter` alias lives only in the matcher-facing
 /// `tck_detail`/`from_tck_detail` pair, in `relate_core::error_kinds`).

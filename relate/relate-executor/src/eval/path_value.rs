@@ -1,6 +1,6 @@
 //! `PATH [n1, r1, n2, ...]` construction and `p1 || p2` concatenation.
 
-use relate_core::{Error, Path, Result, Value};
+use relate_core::{ArgumentFault, Error, Path, Result, Value};
 
 use crate::overlay::ExecGraph;
 
@@ -54,7 +54,8 @@ pub(super) fn join(graph: &ExecGraph<'_>, a: &Path, b: &Path) -> Result<Value> {
         _ => false,
     };
     if !boundary_matches {
-        return Err(Error::invalid_argument_type(
+        return Err(Error::argument_value_fault(
+            ArgumentFault::MalformedPath,
             "|| requires the last node of the left path to be the first node of the right path",
         ));
     }
@@ -73,7 +74,8 @@ mod tests {
     use std::sync::Arc;
 
     use relate_core::{
-        Error, Node, PreviewFeature, PreviewFeatures, PreviewSources, Relationship, Value,
+        ArgumentFault, Error, Node, PreviewFeature, PreviewFeatures, PreviewSources, Relationship,
+        Value,
     };
     use relate_ir::{BinaryOp, Expr};
 
@@ -190,7 +192,10 @@ mod tests {
         ] {
             assert!(matches!(
                 concat(l, r, concat_on()),
-                Err(Error::InvalidArgumentType(_))
+                Err(Error::ArgumentValue {
+                    fault: ArgumentFault::MalformedPath,
+                    ..
+                })
             ));
         }
     }
@@ -203,7 +208,10 @@ mod tests {
         assert_eq!((joined.nodes.len(), joined.rels.len()), (3, 2));
         assert!(matches!(
             concat(b.clone(), a.clone(), concat_on()),
-            Err(Error::InvalidArgumentType(_))
+            Err(Error::ArgumentValue {
+                fault: ArgumentFault::MalformedPath,
+                ..
+            })
         ));
         assert_eq!(
             concat(a.clone(), Value::Null, concat_on()).unwrap(),

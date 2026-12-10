@@ -5,7 +5,7 @@ claim: c71fc14511315657532d8f98af3cef7ba0f6267e
 date: 2026-11-20
 deciders: the maintainers
 name: 0637-path-construction-and-concatenation-preview
-status: proposed
+status: accepted
 tags:
   - cypher
 title: "Path values: PATH [ ... ] construction and path || concatenation behind preview gates"
@@ -88,3 +88,8 @@ Assumptions for the maintainers to rule on:
   through no preview source. The constructor fails closed with the row's
   own authored sentence; `||` on paths keeps the existing operand type
   error. The gates and the enabled paths stay for a later reopening.
+- `path-concatenation` reopened per [ADR-0756](./0756-hidden-preview-rows.md)
+  (one row edit, no gate rewrite): `RELATE_PREVIEW=path-concatenation` (and
+  the other ADR-0719 preview sources) resolves again, with mismatched
+  boundary nodes reporting GQLSTATUS `22G0Z` (`ArgumentFault::MalformedPath`).
+  `path-construction` stays hidden.

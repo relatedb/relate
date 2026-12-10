@@ -1615,14 +1615,16 @@ preview-gated instead (ADR-0497 §4's name gate):
 and without the opt-in the name answers as the ordinary unknown-function
 error (42N48) with no catalogue row.
 
-### Path construction and concatenation (not supported)
+### Path construction and concatenation
 
 Build a path from parts with `PATH [ ... ]`, and join two paths with `||`
-(ADR-0637). Both constructs are registered but not supported in this
-build, with no opt-in (ADR-0756): a statement using the constructor
-fails closed with a plain not-supported error, and `||` on paths keeps
-the existing `||` operand type error. `||` on strings and lists is
-unaffected. The forms are recorded here for the day they return:
+(ADR-0637). `path-concatenation` is preview-gated
+(`RELATE_PREVIEW=path-concatenation`, `--preview path-concatenation`,
+`OpenOptions.preview`, or `relate.yaml`): while on, `p1 || p2` joins two
+paths that share a boundary node; while off, `||` on paths keeps the
+existing `||` operand type error (`||` on strings and lists is never
+gated). `path-construction` (`PATH [ ... ]`) remains hidden in this build
+with no opt-in (ADR-0756), failing closed with a plain not-supported error:
 
 ```cypher
 MATCH (a:Person)-[r:KNOWS]->(b:Person)
