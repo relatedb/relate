@@ -107,10 +107,10 @@ pub(super) fn paged_buffer_bytes(len: usize, stride: u64) -> u64 {
     if len == 0 {
         0
     } else {
-        let pages = len.div_ceil(PAGE_LEN) as u64;
-        VEC_HEADER
-            .saturating_add(pages.saturating_mul(VEC_HEADER))
-            .saturating_add((paged_reserved_slots(len) as u64).saturating_mul(stride))
+        let pages = len.div_ceil(PAGE_LEN);
+        let outer =
+            VEC_HEADER.saturating_add((reserved_len(pages) as u64).saturating_mul(VEC_HEADER));
+        outer.saturating_add((paged_reserved_slots(len) as u64).saturating_mul(stride))
     }
 }
 

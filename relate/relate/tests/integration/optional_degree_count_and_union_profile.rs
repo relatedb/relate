@@ -11,12 +11,9 @@ use std::collections::BTreeMap;
 use crate::common;
 
 use common::fixtures::connection;
-use common::plan::plan;
-use relate::{query_result_to_wire, Database, OpenOptions, PlanNode, Value};
-
-fn has_operator(node: &PlanNode, op: &str) -> bool {
-    node.operator == op || node.children.iter().any(|c| has_operator(c, op))
-}
+use common::plan::{find_node, plan};
+use relate::{query_result_to_wire, Database, OpenOptions, Value};
+use relate_model::wire::plan_keys;
 
 fn seed_users(conn: &mut relate::Connection) {
     conn.query("CREATE INDEX user_id FOR (u:User) ON (u.ID)")
@@ -64,11 +61,11 @@ fn optional_match_degree_histogram_rewrites_to_streaming_count_subquery_across_p
     );
     let root = plan(&base);
     assert!(
-        !has_operator(root, "Optional(Expand)"),
+        find_node(root, "Optional(Expand)").is_none(),
         "q46 must rewrite OPTIONAL MATCH away: {root:#?}"
     );
     assert!(
-        has_operator(root, "Projection"),
+        find_node(root, "Projection").is_some(),
         "q46 must stream through Projection(COUNT {{ ... }}): {root:#?}"
     );
 
@@ -84,8 +81,8 @@ fn optional_match_degree_histogram_rewrites_to_streaming_count_subquery_across_p
     let r_inline = conn.query(q_inline).unwrap();
     let r_clause = conn.query(q_clause).unwrap();
     assert_eq!(r_inline.rows, r_clause.rows);
-    assert!(!has_operator(plan(&r_inline), "Optional(Expand)"));
-    assert!(!has_operator(plan(&r_clause), "Optional(Expand)"));
+    assert!(find_node(plan(&r_inline), "Optional(Expand)").is_none());
+    assert!(find_node(plan(&r_clause), "Optional(Expand)").is_none());
 
     // Perturbation 2: parameter vs literal in WHERE.
     let q_lit = "PROFILE MATCH (u:User) WHERE u.age >= 30 \
@@ -104,8 +101,8 @@ fn optional_match_degree_histogram_rewrites_to_streaming_count_subquery_across_p
         )
         .unwrap();
     assert_eq!(r_lit.rows, r_param.rows);
-    assert!(!has_operator(plan(&r_lit), "Optional(Expand)"));
-    assert!(!has_operator(plan(&r_param), "Optional(Expand)"));
+    assert!(find_node(plan(&r_lit), "Optional(Expand)").is_none());
+    assert!(find_node(plan(&r_param), "Optional(Expand)").is_none());
 
     // Perturbation 3: WHERE inside OPTIONAL MATCH.
     let q_opt_where = "PROFILE MATCH (u:User) \
@@ -113,7 +110,7 @@ fn optional_match_degree_histogram_rewrites_to_streaming_count_subquery_across_p
                        WITH u, count(k) AS degree \
                        RETURN degree, count(*) AS users ORDER BY degree";
     let r_opt_where = conn.query(q_opt_where).unwrap();
-    assert!(!has_operator(plan(&r_opt_where), "Optional(Expand)"));
+    assert!(find_node(plan(&r_opt_where), "Optional(Expand)").is_none());
     let expected_opt_where = conn
         .query(
             "MATCH (u:User) \
@@ -130,7 +127,7 @@ fn optional_match_degree_histogram_rewrites_to_streaming_count_subquery_across_p
                      RETURN degree, count(*) AS users ORDER BY users DESC, degree LIMIT 15";
     let r_count_v = conn.query(q_count_v).unwrap();
     assert_eq!(r_count_v.rows, base.rows);
-    assert!(!has_operator(plan(&r_count_v), "Optional(Expand)"));
+    assert!(find_node(plan(&r_count_v), "Optional(Expand)").is_none());
 }
 
 #[test]
@@ -224,6 +221,6 @@ fn profile_union_with_admission_roundtrips_plan_wire_without_panicking() {
     let Value::Map(args) = map.get("args").expect("args") else {
         panic!("args is a map");
     };
-    assert!(args.contains_key("PeakLogicalBytes"));
-    assert!(args.contains_key("StatementPeakWorkingSetBytes"));
+    assert!(args.contains_key(plan_keys::PEAK_LOGICAL_BYTES));
+    assert!(args.contains_key(plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES));
 }

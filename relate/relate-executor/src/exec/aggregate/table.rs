@@ -111,9 +111,8 @@ impl<'e> GroupTable<'e> {
         let n = self.index.len();
         if n >= STEPPED_INDEX_THRESHOLD && n >= self.index.capacity() {
             let target = stepped_cap(n + 1);
-            if let Some(additional) = target.checked_sub(n) {
-                self.index.reserve_exact(additional);
-            }
+            let additional = target.checked_sub(n).expect("stepped_cap(n + 1) exceeds n");
+            self.index.reserve_exact(additional);
         }
     }
 

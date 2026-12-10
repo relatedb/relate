@@ -14,8 +14,8 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use relate_ir::{
-    classify_aggregate, expr_vars, is_agg_call, is_agg_expr, AggregateKind, Clause, Expr,
-    PathPattern, Query, SingleQuery, SubqueryOrigin,
+    classify_aggregate, expr_vars, is_agg_call, is_agg_expr, map_projection_shorthand_names,
+    AggregateKind, Clause, Expr, PathPattern, Query, SingleQuery, SubqueryOrigin,
 };
 use relate_names::SmallName;
 
@@ -114,6 +114,29 @@ fn check_item_expr(expr: &Expr, fresh_opt_vars: &HashSet<SmallName>) -> Result<b
                 Err(())
             } else {
                 Ok(false)
+            }
+        }
+        mp @ Expr::MapProjection { items, .. } => {
+            if map_projection_shorthand_names(items)
+                .any(|name| fresh_opt_vars.iter().any(|v| v.with_str(|s| s == name)))
+            {
+                return Err(());
+            }
+            let mut found = false;
+            let mut bad = false;
+            mp.each_child(&mut |child| {
+                if bad {
+                    return;
+                }
+                match check_item_expr(child, fresh_opt_vars) {
+                    Ok(hit) => found |= hit,
+                    Err(()) => bad = true,
+                }
+            });
+            if bad {
+                Err(())
+            } else {
+                Ok(found)
             }
         }
         other => {
