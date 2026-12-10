@@ -216,8 +216,9 @@ func newDatabase(ptr C.relate_database) *Database {
 // buffer — parsed in memory, with no host file, no lock and no
 // filesystem touch on the source side. The snapshot loads and any
 // in-bundle WAL past the checkpoint replays, exactly as a .rl path open
-// does. Reads answer; writes and checkpoints fail "database is
-// read-only" exactly like OpenReadOnly. The bytes are read-only input,
+// does. Reads answer; writes and checkpoints fail with the engine's
+// read-only refusal (kind "WriteOnReadOnlyAccessDatabase"), exactly like
+// OpenReadOnly. The bytes are read-only input,
 // released once the load completes: the Database keeps nothing of the
 // buffer, which the caller may reuse or free once OpenBytes returns. A
 // writable store from the same bytes is CloneFromBytes. An empty bundle

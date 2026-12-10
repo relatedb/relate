@@ -50,8 +50,9 @@ public class Database implements AutoCloseable {
      * the source side — a downloaded artifact, an attachment, an
      * in-process buffer. The snapshot loads, any in-bundle WAL past the
      * checkpoint replays, and the buffer is released once the load
-     * completes. Reads succeed; writes and checkpoints fail
-     * "database is read-only" exactly like {@link #openReadOnly(String)}.
+     * completes. Reads succeed; writes and checkpoints fail with the
+     * engine's read-only refusal (kind {@code WriteOnReadOnlyAccessDatabase}),
+     * exactly like {@link #openReadOnly(String)}.
      * A writable store from the same bytes is
      * {@link #cloneFromBytes(byte[], String)}. A null or empty bundle is
      * the empty buffer — the engine refuses it as a store.

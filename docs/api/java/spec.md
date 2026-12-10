@@ -50,8 +50,8 @@ bytes carry as a read-only view — no host file, no lock, no filesystem
 touch on the source side: a downloaded artifact, an attachment, an
 in-process buffer. The snapshot loads, any in-bundle WAL past the
 checkpoint replays, and the buffer is released once the load completes.
-Reads succeed; writes and checkpoints fail `"database is read-only"`
-exactly like `openReadOnly` — the bytes open is read-only by
+Reads succeed; writes and checkpoints fail with the engine's read-only
+refusal (kind `WriteOnReadOnlyAccessDatabase`) exactly like `openReadOnly` — the bytes open is read-only by
 construction, and a writable store from the same bytes comes only from
 the clone.
 

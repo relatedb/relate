@@ -586,7 +586,7 @@ retain their own error messages.
 | --- | --- | --- |
 | `--bind <ADDR>` | `127.0.0.1:7687` | Listen address |
 | `--uri <URI>` | `:memory:` | Database URI (`:memory:`, path, `file://`) |
-| `--read-only` | off | Open an existing database without writing, checkpointing, or creating a missing store (ADR-0136). Reads succeed; writes fail with `database is read-only`. |
+| `--read-only` | off | Open an existing database without writing, checkpointing, or creating a missing store (ADR-0136). Reads succeed; a write fails with the engine's read-only refusal — `Neo.ClientError.Statement.SemanticError`, message `semantic error: WriteOnReadOnlyAccessDatabase: No write operations are allowed on this database. …`. |
 | `--wal-dir <PATH>` | unset | Local WAL directory (ignored for `:memory:`) |
 | `--checkpoint-interval-secs <N>` | `300` (`RELATE_CHECKPOINT_INTERVAL_SECS`) | Seconds between timed checkpoints when the WAL has work (ADR-0041). `0` disables the timer. Persistent URIs only. |
 | `--logical-graph-size-limit <SIZE>` | unset (`RELATE_LOGICAL_GRAPH_SIZE_LIMIT`; `0` or omit is unlimited) | Live graph + index cap in logical bytes (ADR-0042). `SIZE` is an integer (bytes) or an integer plus `b`/`bytes`/`mb`/`mib`/`gb`/`gib` (case-insensitive; optional space). `mb`/`gb` are SI; `mib`/`gib` are IEC. A `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` value that does not parse is rejected at startup the same way as a bad `--logical-graph-size-limit`. Growing writes are FAILURE `capacity exceeded: used=… limit=… requested=… (raise --logical-graph-size-limit)` under `Neo.ClientError.General.TransactionOutOfMemoryError` (ADR-0307). |

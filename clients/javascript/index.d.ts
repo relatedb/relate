@@ -443,8 +443,9 @@ export class Database {
    * buffer — as an ephemeral read-only view: no host file, no lock, no
    * filesystem touch on the source side. The snapshot loads, any in-bundle
    * WAL past the checkpoint replays, and the bytes are released once the
-   * load completes. Writes and checkpoints fail "database is read-only"
-   * exactly like `open(uri, { readOnly: true })`; a writable store from
+   * load completes. Writes and checkpoints fail with the engine's read-only
+   * refusal (`kind: "WriteOnReadOnlyAccessDatabase"`), exactly like
+   * `open(uri, { readOnly: true })`; a writable store from
    * the same bytes is {@link Database.cloneFromBytes}.
    *
    * `bytes` is a `Uint8Array` (a `Buffer` is one); anything else throws a

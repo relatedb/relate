@@ -29,8 +29,8 @@ for (const row of read.rows) console.log(row.name);
 A `.rl` bundle's bytes — a download, an attachment, an in-process
 buffer — open with no host file (ADR-0835): `Database.openBytes(bytes)`
 (the bytes as a `Uint8Array`, a `Buffer` is one) is an ephemeral
-read-only view (writes and checkpoints refuse "database is
-read-only"), and `Database.cloneFromBytes(bytes, dest)` publishes the
+read-only view (writes and checkpoints fail with the engine's read-only
+refusal, `kind: "WriteOnReadOnlyAccessDatabase"`), and `Database.cloneFromBytes(bytes, dest)` publishes the
 same bytes into a new writable store at `dest` — `Database.open(dest)`
 afterwards.
 

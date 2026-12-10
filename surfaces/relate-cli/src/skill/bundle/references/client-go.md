@@ -96,7 +96,7 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
 - **Bundle bytes open and clone (ADR-0835):** `relate.OpenBytes(bundle)`
   opens the store a `.rl` bundle's bytes carry as a read-only view — no
   host file, no lock, no filesystem touch; writes and checkpoints fail
-  "database is read-only", and the bytes are the caller's again once the
+  with the engine's read-only refusal (kind `WriteOnReadOnlyAccessDatabase`), and the bytes are the caller's again once the
   open returns. `relate.CloneFromBytes(bundle, dest)` publishes the same
   bytes into a new writable store at `dest` (suffix-inferred format,
   exclusive create, failure cleanup; a refused source never creates the

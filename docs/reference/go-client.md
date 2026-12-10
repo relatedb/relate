@@ -46,7 +46,8 @@ err = relate.CloneFromBytes(bundle, "./restored")  // the same bytes into a new 
 ```
 
 `OpenBytes` holds nothing of the buffer once the open returns; writes and
-checkpoints fail "database is read-only". `CloneFromBytes`'s `dest` follows
+checkpoints fail with the engine's read-only refusal (kind
+`WriteOnReadOnlyAccessDatabase`). `CloneFromBytes`'s `dest` follows
 the suffix rule of every store destination and must not already exist.
 
 ## Transactions
