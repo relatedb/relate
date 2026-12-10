@@ -29,7 +29,10 @@ const HTTP: ServeSurface = ServeSurface {
                        public GET / discovery document) on --host:PORT
   --origin ORIGIN  Allow a browser Origin on the HTTP surface (repeatable;
                    an exact URL or * for any). Default: loopback origins plus
-                   https://browser.neo4j.io and https://console.neo4j.io
+                   https://browser.neo4j.io and https://console.neo4j.io.
+                   Naming an origin only admits that page: serve has no TLS,
+                   and the hosted pages connect over https / bolt+s://, so
+                   they need a TLS-terminating proxy in front of serve
   --tx-idle-timeout-secs N
                    Expire an HTTP managed transaction after N seconds idle; the
                    next registry operation sweeps it. Default:
@@ -96,7 +99,9 @@ const BOLT: ServeSurface = ServeSurface {
                    (repeatable; an exact http(s) URL or * for any). Overrides
                    the default: loopback plus https://browser.neo4j.io and
                    https://console.neo4j.io with auth on, loopback only with
-                   --auth none
+                   --auth none. An allowed Origin is not a working path: serve
+                   speaks plain ws:// (no TLS), so the https-only hosted pages
+                   need a TLS-terminating proxy in front of serve
   --bolt-identity STRING
                    HELLO `server` agent string for the Bolt surface.
                    Default: RELATE_IDENTITY, else

@@ -223,8 +223,9 @@ serve`, repeatable):
 
 - **Default** (no `--origin`): the loopback set (`http(s)://localhost`,
   `127.0.0.1`, `[::1]`, any port) **plus `https://browser.neo4j.io` and
-  `https://console.neo4j.io`**, so
-  the hosted Neo4j Browser works out of the box.
+  `https://console.neo4j.io`**, so the hosted pages' Origin is admitted. That
+  is the CORS/guard half only: those pages are https-only and `serve` has no
+  TLS, so they reach `serve` through a TLS-terminating proxy, not directly.
 - An explicit `--origin URL` list **replaces** the default — loopback
   origins are no longer implied.
 - `--origin *` allows every Origin. Risk: with `--auth none`, any website
