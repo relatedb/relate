@@ -668,3 +668,72 @@ fn a_repeated_preview_flag_accumulates() {
         assert_eq!(parse(&args).preview, expected, "{args:?}");
     }
 }
+
+#[test]
+fn a_preverb_snapshot_format_is_refused_or_redirected_by_the_row() {
+    // REL8-1207: the statement session consumes `--snapshot-format`; a
+    // refusing row must not run as if it had. A row with its own
+    // post-verb spelling names it, the rest state the refusal.
+    let format = Sightings {
+        format: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        rider_conflict(HelpTopic::Clone.spec(), format),
+        Some(
+            "clone does not take --snapshot-format before the verb \
+             (try: relate clone --to-snapshot-format F SOURCE DEST)"
+                .to_string()
+        )
+    );
+    #[cfg(feature = "info")]
+    assert_eq!(
+        rider_conflict(HelpTopic::Info.spec(), format),
+        Some("info does not take --snapshot-format".to_string())
+    );
+    // An accepted row never conflicts: the query verb consumes it, and
+    // the no-store verbs take it as inert.
+    assert_eq!(rider_conflict(HelpTopic::Query.spec(), format), None);
+    // The ordered walk: access, then store (on a row that homes it), then
+    // the format flag, then the query.
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                access: true,
+                format: true,
+                query: true,
+                ..Default::default()
+            }
+        ),
+        Some("clone cannot be combined with a query or an access flag (--read-only)".to_string())
+    );
+    #[cfg(feature = "info")]
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Info.spec(),
+            Sightings {
+                store: true,
+                format: true,
+                ..Default::default()
+            }
+        ),
+        Some(
+            "info takes --database after the verb, not before it \
+             (relate info --database PATH)"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                format: true,
+                query: true,
+                ..Default::default()
+            }
+        ),
+        rider_conflict(HelpTopic::Clone.spec(), format),
+        "the format flag answers before the query"
+    );
+}

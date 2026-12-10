@@ -774,6 +774,7 @@ pub(crate) fn parse(args: &[String]) -> Flags {
                             query: state.query.is_some(),
                             access: state.access.is_some(),
                             store: state.db_path.is_some(),
+                            format: state.snapshot_format.is_some(),
                         },
                         state.show_version,
                     ));

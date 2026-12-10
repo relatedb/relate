@@ -157,6 +157,14 @@ pub(crate) const ACCESS_FLAG: &str = "--read-only";
 /// value grammar itself is [`database_flag`]'s.
 pub(crate) const STORE_FLAG: &str = "--database";
 
+/// The snapshot-format flag's spelling — the vocabulary fact behind the
+/// pre-verb rider's conflict message (REL8-1207). The statement session
+/// and `--load` consume the pre-verb flag; every lifecycle verb that
+/// refuses riders names it from here, and a verb with its own spelling
+/// after the verb (`serve --snapshot-format`, `clone
+/// --to-snapshot-format`) homes it as an example on its row.
+pub(crate) const FORMAT_FLAG: &str = "--snapshot-format";
+
 /// The `--preview` value's description (ADR-0719) — the one spelling the
 /// query session's and `serve`'s missing-value messages both name.
 pub(crate) const PREVIEW_HINT: &str = "a comma-separated list of preview feature names";

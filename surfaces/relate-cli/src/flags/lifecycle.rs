@@ -148,6 +148,10 @@ pub(crate) struct RiderSightings {
     pub access: bool,
     /// The store flag (`-d`/`--database`).
     pub store: bool,
+    /// The snapshot-format flag (`--snapshot-format`): consumed by the
+    /// statement session and `--load`, silently dropped by every
+    /// lifecycle verb before REL8-1207.
+    pub format: bool,
 }
 
 impl LifecycleCommand {
@@ -279,7 +283,10 @@ impl LifecycleCommand {
 ///    redirects to the row's post-verb example; a sighting on a
 ///    storeless row falls through to the query (that grammar owns the
 ///    store, the one documented exception, REL8-2969);
-/// 3. then the query — the shared refusal.
+/// 3. then the snapshot-format flag (REL8-1207) — a refusing row names
+///    its own post-verb spelling when it has one (`serve`, `clone`) and
+///    states the refusal otherwise;
+/// 4. then the query — the shared refusal.
 ///
 /// An accepted row never conflicts (consumed or inert, the row's own
 /// doc records which class it is). The flag spellings come from the
@@ -297,6 +304,7 @@ pub(super) fn rider_conflict(
     let crate::help::RiderPolicy::Refused {
         access_home,
         store_home,
+        format_home,
     } = spec.riders
     else {
         return None;
@@ -311,8 +319,25 @@ pub(super) fn rider_conflict(
         return Some(redirect(spec.word, crate::parse_error::STORE_FLAG, example));
     }
     // A store sighting on a storeless row is that grammar's own
-    // business — the walk continues, so the query step still answers.
+    // business — the walk continues, so the format and query steps still
+    // answer.
+    if riders.format {
+        return Some(format_refusal(spec.word, format_home));
+    }
     riders.query.then(|| shared_refusal(spec.word))
+}
+
+/// The snapshot-format refusal (REL8-1207): the flag configures the
+/// statement session's open of an empty store, so a verb that does not
+/// consume it must not run as if it had — `clone --snapshot-format json`
+/// used to exit 0 and keep the source codec. A row with its own
+/// post-verb spelling names it as `home`; the rest state the refusal.
+fn format_refusal(word: &str, home: Option<&str>) -> String {
+    let flag = crate::parse_error::FORMAT_FLAG;
+    match home {
+        Some(example) => format!("{word} does not take {flag} before the verb (try: {example})"),
+        None => format!("{word} does not take {flag}"),
+    }
 }
 
 /// The redirect line, stated once for both homed riders: the flag's

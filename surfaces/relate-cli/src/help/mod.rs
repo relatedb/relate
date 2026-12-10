@@ -135,6 +135,12 @@ pub(crate) enum RiderPolicy {
         /// --database PATH`); `None` when the grammar takes no store
         /// flag after the verb.
         store_home: Option<&'static str>,
+        /// The snapshot-format flag's post-verb example, naming the
+        /// verb's own spelling (`relate serve --snapshot-format F …`,
+        /// `relate clone --to-snapshot-format F SOURCE DEST`); `None`
+        /// when the verb has none and the pre-verb flag is refused
+        /// outright (REL8-1207).
+        format_home: Option<&'static str>,
     },
 }
 
@@ -212,6 +218,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: None,
+            format_home: Some("relate clone --to-snapshot-format F SOURCE DEST"),
         },
         flags: Cow::Borrowed(&["--wal-dir", "--to-snapshot-format", "--markdown-body-properties"]),
         examples: &[(
@@ -233,6 +240,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: Some("relate info --database PATH"),
+            format_home: None,
         },
         flags: Cow::Borrowed(&["--database", "--json"]),
         examples: &[(
@@ -256,6 +264,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: Some("relate pull --from FILE --query Q --database PATH"),
+            format_home: None,
         },
         flags: Cow::Borrowed(&[
             "--from",
@@ -282,6 +291,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: Some("relate import --database PATH --nodes TAG=FILE"),
+            format_home: None,
         },
         flags: Cow::Borrowed(&[
             "-d",
@@ -314,6 +324,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: Some("relate push --to CREDS --database PATH"),
+            format_home: None,
         },
         flags: Cow::Borrowed(&[
             "-d",
@@ -436,6 +447,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: Some("relate run <name> --database PATH"),
+            format_home: None,
         },
         // The verb's own flag vocabulary: the store flag every action's
         // grammar shares. The actions' own flags are manifest data —
@@ -461,6 +473,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: Some("relate serve --read-only …"),
             store_home: Some("relate serve --database PATH"),
+            format_home: Some("relate serve --database PATH --snapshot-format F"),
         },
         flags: serve::serve_flags().into(),
         examples: serve::EXAMPLES,
@@ -476,6 +489,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: None,
+            format_home: None,
         },
         flags: Cow::Borrowed(&[]),
         examples: &[(
@@ -494,6 +508,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         riders: RiderPolicy::Refused {
             access_home: None,
             store_home: None,
+            format_home: None,
         },
         flags: extension::extension_flags().into(),
         examples: extension::examples(),

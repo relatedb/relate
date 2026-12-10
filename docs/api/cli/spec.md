@@ -1399,7 +1399,15 @@ The same rider rule covers every lifecycle verb whose own grammar takes
 alike: a pre-verb store sighting on any of them is the redirect naming
 that verb's post-verb spelling (never a silently-dropped path), and on
 the pulling/pushing verbs a pre-verb `--read-only` or query is the
-shared refusal (their targets open writable). The store-less verbs
+shared refusal (their targets open writable). A pre-verb
+`--snapshot-format` configures the statement session's open of an empty
+store (REL8-1207), so every one of these verbs refuses it too, after the
+access and store flags and before a query: `serve` and `clone` name their
+own spelling (`serve does not take --snapshot-format before the verb (try:
+relate serve --database PATH --snapshot-format F)`; `clone … (try: relate
+clone --to-snapshot-format F SOURCE DEST)`) and the rest state the refusal
+(`info does not take --snapshot-format`) — exit 2 at parse, never a
+silently-dropped flag that left a clone at the source codec. The store-less verbs
 (`clone`, `extension`, `agent-context`) take no store flag in any
 position, and the verbs that run no store and no statement (`skill`,
 `upgrade`, `telemetry`, `feedback`, `agent-feedback`) accept a rider as
@@ -1720,8 +1728,12 @@ other CLI value flag) — printing the `clone` usage line and a `--help` hint
 ([Help and usage errors](#help-and-usage-errors)).
 A query or a pre-verb access flag (`--read-only` before the
 verb, ADR-0306/ADR-0480 — a read-only fence must not silently vanish on a command
-that writes) is not part of the command (exit 2 with the `clone`
-usage line and a `--help` hint; [Help and usage errors](#help-and-usage-errors)):
+that writes) is not part of the command, and neither is a pre-verb
+`--snapshot-format`, which names the statement session's codec: the
+destination codec is `--to-snapshot-format` (exit 2 with the `clone`
+usage line and a `--help` hint, the snapshot-format refusal naming
+`relate clone --to-snapshot-format F SOURCE DEST`;
+[Help and usage errors](#help-and-usage-errors)):
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -1926,10 +1938,11 @@ line above, and the MCP surface keeps the `serve: MCP (streamable HTTP)
 listening on …` notice (no Neo4j counterpart to match). Exit codes:
 0 on a clean signal shutdown, 1 on startup failures (auth, open, bind),
 2 for usage errors (no surface flag, missing `--database`, an unknown
-flag, a bad port, a repeated or pre-verb `--read-only`, or a pre-verb
-`-d`/`--database` — the access and store flags are once-only and
-post-verb-only, and a pre-verb error names the post-verb spelling
-(ADR-0306 §6) — and a query combined with the command):
+flag, a bad port, a repeated or pre-verb `--read-only`, a pre-verb
+`-d`/`--database` or a pre-verb `--snapshot-format` — the access, store
+and snapshot-format flags are post-verb-only (the access flag also
+once-only), and a pre-verb error names the post-verb spelling
+(ADR-0306 §6, REL8-1207) — and a query combined with the command):
 
 ```bash
 relate serve --database ./mydata --http 7474 --mcp 8000
@@ -2896,7 +2909,7 @@ See the [executable help example](examples/help.md).
 | `--noheader` | off | Suppress column headers |
 | `--fetch-params N=SRC` | unset | Fetch an `http(s)` URL or read a file, parse it as JSON, and bind it as the parameter `N` (repeatable; 64 MiB cap, 60 s timeout). A CLI-process fetch, not an engine capability — no URL allowlist, same trust as piping through `--param` (ADR-0267). Parses in every build; the fetch needs the `fetch-params` feature (in `full` and `agent`, not `minimal`) and fails closed at resolution without it ([Build bundles](#build-bundles); ADR-0270) |
 | `--param N=V` | unset | Bind a Cypher parameter (repeatable); `V` is a JSON scalar, array, or map, or a bare word string. A statement that references a parameter no `--param`/`--fetch-params` binds fails with `ParameterMissing: Expected parameter(s): <names>` (exit 6, ADR-0308) |
-| `--snapshot-format parquet\|json\|markdown` | parquet with the `parquet` feature, else json (`RELATE_SNAPSHOT_FORMAT`, codec names) | Snapshot codec for an **empty** directory (ADR-0050). `parquet` needs the `parquet` feature (in `full`, not `agent` or `minimal`); without it `--help` lists `(json, markdown)` and `parquet` fails at open ([Build bundles](#build-bundles)). The Parquet codec's checkpoints are wide-column parts (ADR-0553, ADR-0818) — one typed column per promoted scalar or fixed-size vector property key beside a residual tagged-JSON tail, a `format_version` 9 manifest (10 with an ontology); a legacy-encoded store upgrades at its next checkpoint, never the reverse. `markdown` (ADR-0406) makes the directory an Obsidian-compatible vault: the `.md` files with YAML frontmatter are the storage, the engine's state lives in the hidden `.relate/` sidecar; a writable open of an existing unbootstrapped vault requires the opt-in (a `.relate/manifest.json` naming the markdown codec also selects it). On `--read-only` / `--read-only=snapshot` or `--load` (ADR-0807), an unbootstrapped markdown vault auto-detects from `.md` files or a committed ontology (`ontology.yaml`, `ontology.json`, or `relate.yaml` `markdown.ontology`) without the flag, and explicit `--snapshot-format markdown` opens any existing unbootstrapped directory (even empty) with zero disk mutations. A vault file whose frontmatter block is present but does not parse fails the open naming the file and the offending line (ADR-0746) |
+| `--snapshot-format parquet\|json\|markdown` | parquet with the `parquet` feature, else json (`RELATE_SNAPSHOT_FORMAT`, codec names) | Snapshot codec for an **empty** directory (ADR-0050). `parquet` needs the `parquet` feature (in `full`, not `agent` or `minimal`); without it `--help` lists `(json, markdown)` and `parquet` fails at open ([Build bundles](#build-bundles)). The Parquet codec's checkpoints are wide-column parts (ADR-0553, ADR-0818) — one typed column per promoted scalar or fixed-size vector property key beside a residual tagged-JSON tail, a `format_version` 9 manifest (10 with an ontology); a legacy-encoded store upgrades at its next checkpoint, never the reverse. `markdown` (ADR-0406) makes the directory an Obsidian-compatible vault: the `.md` files with YAML frontmatter are the storage, the engine's state lives in the hidden `.relate/` sidecar; a writable open of an existing unbootstrapped vault requires the opt-in (a `.relate/manifest.json` naming the markdown codec also selects it). On `--read-only` / `--read-only=snapshot` or `--load` (ADR-0807), an unbootstrapped markdown vault auto-detects from `.md` files or a committed ontology (`ontology.yaml`, `ontology.json`, or `relate.yaml` `markdown.ontology`) without the flag, and explicit `--snapshot-format markdown` opens any existing unbootstrapped directory (even empty) with zero disk mutations. A vault file whose frontmatter block is present but does not parse fails the open naming the file and the offending line (ADR-0746) A lifecycle verb refuses the flag before the verb (exit 2): the statement session and `--load` are the flag's consumers, and `serve` and `clone` take their own spelling after the verb (`serve --snapshot-format`, `clone --to-snapshot-format`). |
 | `--wal-dir PATH` | `<DATABASE>/wal` | Local WAL directory (Native URIs). Rejected for `.rl` bundles |
 | `--checkpoint-interval-secs N` | `300` (`RELATE_CHECKPOINT_INTERVAL_SECS`) | Timed checkpoint period; `0` disables. Persistent URIs only |
 | `--durability-mode full\|everysecond\|snapshot` | `full` (`RELATE_DURABILITY_MODE`) | Commit durability policy (ADR-0077, ADR-0470). Relaxed modes acknowledge before a WAL barrier |

@@ -452,6 +452,12 @@ fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
         let takes_store =
             spec.flags.contains(&"-d") || spec.flags.contains(&crate::parse_error::STORE_FLAG);
         let takes_access = spec.flags.contains(&crate::parse_error::ACCESS_FLAG);
+        // The snapshot-format rider (REL8-1207): a row homes it exactly
+        // when its own grammar names a codec after the verb — `serve`
+        // takes the shared spelling, `clone` its destination-side one.
+        let format_flag = [crate::parse_error::FORMAT_FLAG, "--to-snapshot-format"]
+            .into_iter()
+            .find(|flag| spec.flags.contains(flag));
         match spec.riders {
             RiderPolicy::Accepted => assert!(
                 !refuses(spec.topic),
@@ -461,6 +467,7 @@ fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
             RiderPolicy::Refused {
                 access_home,
                 store_home,
+                format_home,
             } => {
                 assert!(
                     refuses(spec.topic),
@@ -479,6 +486,19 @@ fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
                     "{}: the access home must follow the grammar's own access flag",
                     spec.word
                 );
+                assert_eq!(
+                    format_home.is_some(),
+                    format_flag.is_some(),
+                    "{}: the format home must follow the grammar's own codec flag",
+                    spec.word
+                );
+                if let (Some(example), Some(flag)) = (format_home, format_flag) {
+                    assert!(
+                        example.contains(flag),
+                        "{}: the format home {example:?} must show the flag {flag}",
+                        spec.word
+                    );
+                }
             }
         }
     }
