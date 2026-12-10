@@ -109,7 +109,7 @@ fn table<T: Ord>(items: impl Iterator<Item = Option<T>>) -> Option<Vec<T>> {
 }
 
 fn admit_table_bytes(bytes: u64) -> Option<WorkspaceCharge> {
-    if !relate_core::tokens::workspace_accounting() && bytes > MAX_UNACCOUNTED_INDEX_BYTES {
+    if !relate_core::tokens::workspace_budget_enforced() && bytes > MAX_UNACCOUNTED_INDEX_BYTES {
         return None;
     }
     WorkspaceCharge::try_retain_with(|| bytes)

@@ -58,6 +58,55 @@ impl StatementReservation {
     }
 }
 
+/// The statement's active workspace ledger: either an admission-capped
+/// [`StatementReservation`], a tracking-only unbounded ledger for `PROFILE`
+/// statements without a configured pool (ADR-0871), or none.
+pub(super) enum StatementLedger {
+    Admitted(StatementReservation),
+    ProfileTracking(relate_core::tokens::TokenLedger),
+    None,
+}
+
+impl StatementLedger {
+    pub(super) fn open(reservation: Option<StatementReservation>, profiled: bool) -> Self {
+        match reservation {
+            Some(res) => Self::Admitted(res),
+            None if profiled => {
+                Self::ProfileTracking(relate_core::tokens::TokenLedger::unbounded())
+            }
+            None => Self::None,
+        }
+    }
+
+    /// Whether the statement holds an admission reservation (and thus attaches
+    /// a receipt and settles into the pool budget).
+    pub(super) fn is_admitted(&self) -> bool {
+        matches!(self, Self::Admitted(_))
+    }
+
+    /// Whether any workspace ledger is installed (admission or PROFILE
+    /// tracking-only), so result-row retention is metered consistently.
+    pub(super) fn is_installed(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(super) fn install(&mut self) -> Option<relate_core::tokens::LedgerGuard<'_>> {
+        match self {
+            Self::Admitted(res) => Some(relate_core::tokens::LedgerGuard::install(&mut res.ledger)),
+            Self::ProfileTracking(ledger) => {
+                Some(relate_core::tokens::LedgerGuard::install(ledger))
+            }
+            Self::None => None,
+        }
+    }
+
+    pub(super) fn settle(self, budget: &TokenBudget, outcome: &mut super::outcome::QueryOutcome) {
+        if let Self::Admitted(res) = self {
+            res.settle(budget, outcome);
+        }
+    }
+}
+
 impl Connection {
     /// Reserve the statement's token budget ([`StatementReservation`]'s
     /// constructor): `None` when the budget is off — the off state's one

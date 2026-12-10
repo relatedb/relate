@@ -477,6 +477,12 @@ pub fn workspace_accounting() -> bool {
     ACTIVE.with(|slot| !slot.get().is_null())
 }
 
+/// Whether the active ledger enforces a finite workspace capacity cap (an
+/// admission-capped ledger, not PROFILE's tracking-only unbounded ledger).
+pub fn workspace_budget_enforced() -> bool {
+    with_ledger(|ledger| ledger.capacity < u64::MAX).unwrap_or(false)
+}
+
 /// Owning handle for one clause-scoped working-set peak window on the active
 /// ledger (ADR-0871). Thread-affine (`!Send`, `!Sync`): must be closed on the
 /// thread whose active ledger opened it. Call [`Self::finish`] to close the
@@ -521,7 +527,11 @@ impl WorkingSetScope {
 impl Drop for WorkingSetScope {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            let _ = Self::close_id(id);
+            let closed = Self::close_id(id);
+            debug_assert!(
+                closed != Some(None) || std::thread::panicking(),
+                "unbalanced WorkingSetScope drop for id {id}"
+            );
         }
     }
 }

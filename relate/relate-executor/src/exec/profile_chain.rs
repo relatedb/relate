@@ -23,11 +23,11 @@ use super::{DeltaSnapshot, StageDelta};
 
 /// Per-site output facts bundled for [`clause_record`]: rows emitted
 /// (`None` when uncounted, ADR-0866), materialized output bytes, and
-/// peak working-set delta (`None` on non-measuring fused/streamed sites).
+/// peak working-set delta (`0` when no working-set charge was retained).
 pub(crate) struct ClauseOutputFacts {
     pub(crate) rows: Option<u64>,
     pub(crate) memory_bytes: u64,
-    pub(crate) peak_working_set_bytes: Option<u64>,
+    pub(crate) peak_working_set_bytes: u64,
 }
 
 /// One clause's record — the one spelling every record site shares
@@ -67,7 +67,7 @@ pub(crate) fn clause_record(
         // (the tick's excluded producer time) applied before it arrives.
         time_ns: own.time_ns,
         expression_built_bytes: own.expression_built.get(),
-        peak_working_set_bytes: output.peak_working_set_bytes.unwrap_or(0),
+        peak_working_set_bytes: output.peak_working_set_bytes,
         reads: own.reads,
         phases: own.phases,
         start,
@@ -189,7 +189,7 @@ impl StageStats {
             ClauseOutputFacts {
                 rows: Some(self.rows_out.get()),
                 memory_bytes,
-                peak_working_set_bytes: Some(self.peak_working_set_bytes.get()),
+                peak_working_set_bytes: self.peak_working_set_bytes.get(),
             },
             self.start.get().copied(),
             self.facts.get().copied(),

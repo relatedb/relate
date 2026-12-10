@@ -116,6 +116,24 @@ pub const NEO4J_PLANNER_IMPL: &str = "relate";
 /// product version.
 pub const CYPHER_VERSION: &str = "5";
 
+/// One optional PROFILE-only integer metric key, decoded: absent → `None`,
+/// present on a PROFILE node → `Some(value)`, present on a non-PROFILE node →
+/// wire-contract panic. Scalar twin of [`decode_metric_group`].
+fn profile_optional_int(
+    args: &crate::IndexMap<String, CypherValue>,
+    has_metrics: bool,
+    key: &str,
+) -> Option<i64> {
+    match (has_metrics, optional_int(args, key)) {
+        (_, None) => None,
+        (true, Some(value)) => Some(value),
+        (has_metrics, other) => panic!(
+            "plan wire {key} is a non-negative integer, only on a PROFILE \
+             node, got metrics={has_metrics} value={other:?}"
+        ),
+    }
+}
+
 /// One all-or-none counter group of a PROFILE node, decoded: absent →
 /// the default (no such work ran), present on a PROFILE node → `build` over
 /// the values in the group's wire order, present anywhere else (or
@@ -382,43 +400,16 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             plan_keys::BATCHED
         ),
     };
-    // The batch filter's zone skips (LABS-645): emitted only when nonzero,
-    // and only on a PROFILE node.
-    let zone_skips = match (has_metrics, optional_int(args, plan_keys::ZONE_SKIPS)) {
-        (_, None) => 0,
-        (true, Some(skips)) => skips,
-        (has_metrics, other) => panic!(
-            "plan wire {} is a non-negative integer, only on a PROFILE \
-             node (LABS-645), got metrics={has_metrics} value={other:?}",
-            plan_keys::ZONE_SKIPS
-        ),
-    };
-    // Per-operator peak working-set bytes (ADR-0871): emitted only when
-    // nonzero, and only on a PROFILE node.
-    let peak_working_set_bytes = match (
+    // Optional PROFILE-only integer metrics (LABS-645, ADR-0871): absent when
+    // zero, and a wire-contract error if emitted on a non-PROFILE node.
+    let zone_skips = profile_optional_int(args, has_metrics, plan_keys::ZONE_SKIPS).unwrap_or(0);
+    let peak_working_set_bytes =
+        profile_optional_int(args, has_metrics, plan_keys::PEAK_WORKING_SET_BYTES).unwrap_or(0);
+    let statement_peak_working_set_bytes = profile_optional_int(
+        args,
         has_metrics,
-        optional_int(args, plan_keys::PEAK_WORKING_SET_BYTES),
-    ) {
-        (_, None) => 0,
-        (true, Some(bytes)) => bytes,
-        (has_metrics, other) => panic!(
-            "plan wire {} is a non-negative integer, only on a PROFILE \
-             node (ADR-0871), got metrics={has_metrics} value={other:?}",
-            plan_keys::PEAK_WORKING_SET_BYTES
-        ),
-    };
-    let statement_peak_working_set_bytes = match (
-        has_metrics,
-        optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES),
-    ) {
-        (_, None) => None,
-        (true, Some(bytes)) => Some(bytes),
-        (has_metrics, other) => panic!(
-            "plan wire {} is a non-negative integer, only on a PROFILE \
-             node (ADR-0871), got metrics={has_metrics} value={other:?}",
-            plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES
-        ),
-    };
+        plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES,
+    );
     let expand_into = decode_metric_group(
         args,
         has_metrics,

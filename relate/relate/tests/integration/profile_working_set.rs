@@ -7,22 +7,14 @@
 use crate::common;
 
 use common::fixtures::{connection, workspace_capped};
-use common::plan::{find_nodes_where, plan};
+use common::plan::{find_nodes_where, metrics, plan};
 use relate::{query_result_to_wire, PlanNode, Value};
 use relate_model::wire::{metric_i64, plan_keys};
 
 fn operator_peaks(root: &PlanNode) -> Vec<(String, u64)> {
-    find_nodes_where(root, |n| n.metrics.is_some())
+    find_nodes_where(root, |n| metrics(n).is_some())
         .into_iter()
-        .map(|n| {
-            (
-                n.operator.clone(),
-                n.metrics
-                    .as_ref()
-                    .expect("predicate filtered to Some(metrics)")
-                    .peak_working_set_bytes,
-            )
-        })
+        .filter_map(|n| metrics(n).map(|m| (n.operator.clone(), m.peak_working_set_bytes)))
         .collect()
 }
 
