@@ -187,6 +187,14 @@ impl<'a> CountEntry<'a> {
         Ok((ctx, starts))
     }
 
+    /// Whether a 2-hop chain should defer to `morsel_pipeline_count`'s parallel
+    /// `HeadHopDegreePlan` (directly or via tail-to-head flip).
+    pub(crate) fn two_hop_head_degree_eligible(&self, chain: &Chain<'_>) -> Result<bool> {
+        self.with_residual(|ctx, residual| {
+            crate::exec::morsel_pipeline_count::two_hop_head_degree_eligible(ctx, chain, residual)
+        })
+    }
+
     /// Attempt an `O(V)` 2-hop degree-product count around the middle node
     /// when both outer endpoints are unfiltered and label-homogeneous
     /// (ADR-0739).

@@ -117,14 +117,10 @@ pub(crate) fn try_fold_two_hop_tally(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     if let Some(count) = entry.try_two_hop_degree_count(&contract)? {
         return Ok(count_fold_tail(ctx.graph, count, entry.item));
     }
-    // When either outer hop is unfiltered and label-homogeneous, defer to
-    // `morsel_pipeline_count`'s parallel batched degree-folded pipeline
-    // (`HeadHopDegreePlan` / `TerminalHopCount`) rather than walking
-    // single-threaded with a per-node memo.
-    let exec_ctx = entry.exec_ctx();
-    if crate::exec::degree_count::HeadHopDegreePlan::prove(exec_ctx, &contract).is_some()
-        || crate::exec::degree_count::TerminalHopCount::prove(exec_ctx, &contract).is_some()
-    {
+    // When `morsel_pipeline_count` can serve this 2-hop chain via its parallel
+    // `HeadHopDegreePlan` (directly or after flipping), defer to it rather
+    // than walking single-threaded with a per-node memo.
+    if entry.two_hop_head_degree_eligible(&contract)? {
         return Ok(None);
     }
     if !same_directed(first, second) {

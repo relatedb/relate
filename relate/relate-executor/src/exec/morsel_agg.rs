@@ -835,20 +835,26 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     // Ungrouped `k >= 3` pure-count chains — and standalone ungrouped 2-hop
-    // pure-count chains with no bound entering variables — belong to
+    // pure-count chains eligible for `HeadHopDegreePlan` — belong to
     // `morsel_pipeline_count`, which layers `chain_dp` + `BothEndDegreePlan` +
     // `HeadHopDegreePlan` (including 2-hop tail-to-head flip) + `TerminalHopCount`.
-    if key_specs.is_empty()
-        && agg_specs.len() == 1
-        && agg_specs[0].is_pure_count()
-        && (hop_count > 2
-            || (hop_count == 2
-                && rows.len() == 1
-                && rows[0].is_empty()
-                && !output.has_order()
-                && chain.hops.iter().all(|h| h.expand_into.is_none())))
-    {
-        return Ok(None);
+    let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
+    if key_specs.is_empty() && agg_specs.len() == 1 && agg_specs[0].is_pure_count() {
+        let defer_to_count_fold = if hop_count > 2 {
+            true
+        } else if hop_count == 2 && rows.len() == 1 && rows[0].is_empty() && !output.has_order() {
+            let compiled_slice = std::slice::from_ref(&path);
+            let residual = super::pushdown::Residual {
+                conjuncts: &conjuncts,
+                scope: &super::pushdown::match_scope(graph, &rows[0], compiled_slice),
+            };
+            super::morsel_pipeline_count::two_hop_head_degree_eligible(exec_ctx, &chain, &residual)?
+        } else {
+            false
+        };
+        if defer_to_count_fold {
+            return Ok(None);
+        }
     }
 
     let nslots = chain.hops.len() + 1;
@@ -864,7 +870,6 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(Some(finish_folded_rows(graph, &output, out)?.matched(0)));
     }
 
-    let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
     let top_k_done = if driving_split.is_none()
         && rows.len() == 1
         && rows[0].is_empty()
