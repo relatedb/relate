@@ -99,12 +99,6 @@ impl Operand<'_> {
             Self::Bound(_) => None,
         }
     }
-
-    /// A property load answers `Null` for a missing property and never raises;
-    /// a bound expression (`1 / $z`, etc.) can raise when evaluated.
-    fn may_raise(&self) -> bool {
-        matches!(self, Self::Bound(_))
-    }
 }
 
 /// One comparison operand: the node's own property (optionally wrapped in
@@ -358,9 +352,8 @@ impl NodeBytecode {
         lhs: Operand<'_>,
         rhs: Operand<'_>,
     ) -> Option<()> {
-        let need_left_check = sides.left().is_some() && rhs.may_raise();
         self.emit_raw_operand(lhs)?;
-        if need_left_check {
+        if sides.left().is_some() {
             self.push_op(Op::CheckString)?;
         }
         self.emit_raw_operand(rhs)?;
@@ -470,7 +463,7 @@ impl PreparedBytecode<'_> {
                 }
                 Op::CheckString => {
                     let v = stack.last().expect("bytecode stack underflow (check)");
-                    CaseFold::validate_arg(v)?;
+                    CaseFold::admit_arg(v)?;
                 }
                 Op::CaseFold(fold) => {
                     let v = stack.pop().expect("bytecode stack underflow (case fold)");

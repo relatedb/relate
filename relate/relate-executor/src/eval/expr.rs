@@ -76,16 +76,14 @@ pub(crate) fn eval_binary(
     right: &Expr,
 ) -> Result<Value> {
     if let Some(cmp_op) = CaseFoldCmpOp::from_binary(op) {
-        let l_unwrapped = unwrap_case_fold_expr(left);
-        let r_unwrapped = unwrap_case_fold_expr(right);
-        if let Some(sides) =
-            FoldedSides::from_folds(l_unwrapped.map(|(f, _)| f), r_unwrapped.map(|(f, _)| f))
-        {
-            let l_expr = l_unwrapped.map_or(left, |(_, inner)| inner);
-            let r_expr = r_unwrapped.map_or(right, |(_, inner)| inner);
+        let (l_fold, l_expr) =
+            unwrap_case_fold_expr(left).map_or((None, left), |(f, inner)| (Some(f), inner));
+        let (r_fold, r_expr) =
+            unwrap_case_fold_expr(right).map_or((None, right), |(f, inner)| (Some(f), inner));
+        if let Some(sides) = FoldedSides::from_folds(l_fold, r_fold) {
             let l = eval(graph, row, l_expr, params)?;
             if sides.left().is_some() {
-                CaseFold::validate_arg(&l)?;
+                CaseFold::admit_arg(&l)?;
             }
             let r = eval(graph, row, r_expr, params)?;
             return cmp_case_folded(graph, cmp_op, sides, l, r);

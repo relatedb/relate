@@ -1,7 +1,8 @@
 //! The builtin registry: the name-to-implementation table (the const rows
-//! plus the generated clock-access rows), the per-row argument contract, and
-//! the determinism classification. The parent module's `function()` is the
-//! dispatch that reads this table.
+//! plus the generated clock-access rows), the per-row argument contract,
+//! the determinism classification, and the expression-shape recognition
+//! shared by the compiler and scalar evaluator. The parent module's
+//! `function()` is the dispatch that reads this table.
 
 use relate_core::temporal::{clock_spelling_rows, BetweenUnit, ClockKind};
 use relate_core::{
@@ -17,11 +18,17 @@ use super::{
 use crate::eval::string::CaseFold;
 
 /// Whether `name` is registered as one of the case-folding builtins
-/// (`lower`/`toLower` or `upper`/`toUpper`), read directly from the one
-/// builtin registry table using the canonical zero-alloc [`super::lowercase_name`].
-pub(crate) fn case_fold_for(name: &str) -> Option<CaseFold> {
-    let lower = super::lowercase_name(name);
-    match lookup_builtin(&lower)?.implementation {
+/// (`lower`/`toLower` or `upper`/`toUpper`), looked up case-insensitively in
+/// the one builtin registry table without allocating a lowercased `String`.
+fn case_fold_for(name: &str) -> Option<CaseFold> {
+    let idx = BUILTINS
+        .binary_search_by(|row| {
+            row.name
+                .bytes()
+                .cmp(name.bytes().map(|b| b.to_ascii_lowercase()))
+        })
+        .ok()?;
+    match BUILTINS[idx].implementation {
         BuiltinImplementation::Applied(Applied::CaseFold(fold)) => Some(fold),
         _ => None,
     }

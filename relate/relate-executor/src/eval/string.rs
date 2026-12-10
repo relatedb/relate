@@ -83,19 +83,11 @@ impl CaseFold {
         }
     }
 
-    /// Validate that `v` is a legal input to `toLower`/`toUpper` (`String` or `Null`).
+    /// Narrow `v` to the admitted input domain of `toLower`/`toUpper`
+    /// (`Some(&Arc<str>)` for strings or `None` for `Null`), returning
+    /// `TypeError` for any other value kind.
     #[inline]
-    pub(crate) fn validate_arg(v: &Value) -> Result<()> {
-        match v {
-            Value::String(_) | Value::Null => Ok(()),
-            _ => Err(Error::ty("expected string")),
-        }
-    }
-
-    /// Narrow an owned `Value` to the admitted input domain of `toLower`/`toUpper`
-    /// (`Some(text)` or `None` for `Null`), returning `TypeError` for any other kind.
-    #[inline]
-    fn admit_arg(v: Value) -> Result<Option<Arc<str>>> {
+    pub(crate) fn admit_arg(v: &Value) -> Result<Option<&Arc<str>>> {
         match v {
             Value::String(s) => Ok(Some(s)),
             Value::Null => Ok(None),
@@ -106,12 +98,12 @@ impl CaseFold {
     /// Apply this case fold to `v`, reusing the `Arc<str>` without
     /// allocation when `v` is already ASCII in the target case.
     pub(crate) fn eval_value(self, graph: &ExecGraph<'_>, v: Value) -> Result<Value> {
-        let Some(s) = Self::admit_arg(v)? else {
+        let Some(s) = Self::admit_arg(&v)? else {
             return Ok(Value::Null);
         };
-        charge_unicode_expansion(graph, &s)?;
+        charge_unicode_expansion(graph, s)?;
         if s.is_ascii() && !s.bytes().any(|b| self.forbids_ascii_byte(b)) {
-            return Ok(Value::String(s));
+            return Ok(Value::String(Arc::clone(s)));
         }
         let out = match self {
             Self::Lower => s.to_lowercase(),
@@ -202,20 +194,30 @@ impl FoldedSides {
 const CONTAINS_ZERO_ALLOC_WORK_LIMIT: usize = 4096;
 
 /// Compare two ASCII byte slices under `op` using the caller-provided byte
-/// equality predicate (`same`). Owns every length guard and slice walk once.
+/// equality predicate (`same`). Returns `None` when `op` is `Contains` and
+/// `a.len() * b.len()` exceeds [`CONTAINS_ZERO_ALLOC_WORK_LIMIT`], forcing the
+/// caller onto the materialized linear-time `str::contains` path.
 #[inline]
-fn cmp_bytes_with(op: CaseFoldCmpOp, a: &[u8], b: &[u8], same: impl Fn(&u8, &u8) -> bool) -> bool {
+fn cmp_bytes_with(
+    op: CaseFoldCmpOp,
+    a: &[u8],
+    b: &[u8],
+    same: impl Fn(&u8, &u8) -> bool,
+) -> Option<bool> {
     let slice_eq =
         |x: &[u8], y: &[u8]| x.len() == y.len() && x.iter().zip(y).all(|(l, r)| same(l, r));
-    match op {
+    Some(match op {
         CaseFoldCmpOp::Eq => slice_eq(a, b),
         CaseFoldCmpOp::Neq => !slice_eq(a, b),
         CaseFoldCmpOp::StartsWith => a.len() >= b.len() && slice_eq(&a[..b.len()], b),
         CaseFoldCmpOp::EndsWith => a.len() >= b.len() && slice_eq(&a[a.len() - b.len()..], b),
         CaseFoldCmpOp::Contains => {
+            if a.len().saturating_mul(b.len()) > CONTAINS_ZERO_ALLOC_WORK_LIMIT {
+                return None;
+            }
             b.is_empty() || (a.len() >= b.len() && a.windows(b.len()).any(|w| slice_eq(w, b)))
         }
-    }
+    })
 }
 
 /// Evaluate a binary comparison where one or both operands are logically
@@ -230,28 +232,22 @@ pub(crate) fn cmp_case_folded(
     rhs: Value,
 ) -> Result<Value> {
     if sides.left().is_some() {
-        CaseFold::validate_arg(&lhs)?;
+        CaseFold::admit_arg(&lhs)?;
     }
     if sides.right().is_some() {
-        CaseFold::validate_arg(&rhs)?;
+        CaseFold::admit_arg(&rhs)?;
     }
 
     if let (Value::String(a), Value::String(b)) = (&lhs, &rhs) {
-        let within_work_limit = !matches!(op, CaseFoldCmpOp::Contains)
-            || a.len().saturating_mul(b.len()) <= CONTAINS_ZERO_ALLOC_WORK_LIMIT;
-        if a.is_ascii() && b.is_ascii() && within_work_limit {
-            let ab = a.as_bytes();
-            let bb = b.as_bytes();
-            let matched = match sides {
-                FoldedSides::Both(_) => cmp_bytes_with(op, ab, bb, u8::eq_ignore_ascii_case),
-                FoldedSides::Left(fold) => {
-                    cmp_bytes_with(op, ab, bb, |&x, &y| fold.fold_ascii_byte(x) == y)
-                }
-                FoldedSides::Right(fold) => {
-                    cmp_bytes_with(op, ab, bb, |&x, &y| x == fold.fold_ascii_byte(y))
-                }
-            };
-            return Ok(Value::Bool(matched));
+        if a.is_ascii() && b.is_ascii() {
+            let l_fold = sides.left();
+            let r_fold = sides.right();
+            if let Some(matched) = cmp_bytes_with(op, a.as_bytes(), b.as_bytes(), |&x, &y| {
+                l_fold.map_or(x, |f| f.fold_ascii_byte(x))
+                    == r_fold.map_or(y, |f| f.fold_ascii_byte(y))
+            }) {
+                return Ok(Value::Bool(matched));
+            }
         }
     }
 
