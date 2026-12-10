@@ -57,7 +57,7 @@ jobs:
       - name: Build every ref, profile, time
         env:
           RELATE_TELEMETRY: "off"
-        run: scripts/profile-nested.sh .github/ab-nested-refs.txt target/ndp 9
+        run: scripts/profile-nested.sh .github/ab-nested-refs.txt target/ndp 1
 
       - name: Upload the raw profiles
         if: always()

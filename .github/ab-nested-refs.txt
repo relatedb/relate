@@ -1,9 +1,3 @@
-# REL8-3023: sampled root-cause breakdown of the nested-body drift.
-965386e923d4  # pre-#1386 baseline
-c5a8570f6a30  # #1386 GQL VALUE definitions
-0e8518d03696  # #1523 parent
-c21b72f67651  # #1523 scope unification
-b6c52663c3b1  # #1516 merged
-f2d698277ca5  # base of #1631
-ee23b435833e  # #1631 (ee23b4358)
-38dc53c7833  # current main
+# REL8-3023 profile: the #1523 pair (missing from run 48640072546 by a typo).
+0e8518d0369c77fb5be90e05c91e1e7a71a581be  # #1523 parent (0e8518d03)
+c21b72f6765a2103f614b95410e62b07bc8ebb58  # #1523 (c21b72f67)
