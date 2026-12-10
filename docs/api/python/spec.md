@@ -325,6 +325,14 @@ conn = relate.connect(":memory:")
 conn.execute("RETURN size(range(1, 6000000)) AS n")    # refused at the 256 MiB default
 ```
 
+### Durability mode
+
+The commit durability policy (`full`, `everysecond`, `snapshot`) is not a
+`connect` argument either: set `RELATE_DURABILITY_MODE` before the open
+(`os.environ["RELATE_DURABILITY_MODE"] = "everysecond"`); a value that is not
+one of the three fails the open. It changes when a durable store's WAL is
+fsync'd and has **no effect on `:memory:`**, which has no durable medium. See
+[what each mode changes](../../guides/storage-engine.md#persistence-model).
 
 ## QueryResult metadata (ADR-0285)
 

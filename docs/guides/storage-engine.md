@@ -265,6 +265,27 @@ let db = Database::open("./graph.rl")?; // one host file (ADR-0074)
 - Select a persistent database policy with
   `--durability-mode full|everysecond|snapshot` or
   `OpenOptions::durability_mode`. This setting is not stored in the database.
+
+What each mode changes, on a durable store (a directory or `.rl` file) and on
+`:memory:`:
+
+| Mode | Acknowledged after | Durable store | `:memory:` |
+| --- | --- | --- | --- |
+| `full` | WAL append, then a WAL barrier (fsync) | One barrier per commit group; a crash loses no acknowledged write (a pipelined batch excepted, above) | No barrier: the in-memory WAL's sync is a no-op |
+| `everysecond` | WAL append and apply | A timer barriers dirty WAL about once per second; a crash can lose about one second | The timer is never started |
+| `snapshot` | WAL append and apply | WAL rotation skips the barrier; only a completed checkpoint is durable | Rotation is the same as the other modes; nothing is durable either way |
+
+No mode skips the WAL record: encoding, admission, the WAL frame write and
+apply run in all three. The mode only decides whether and when a barrier
+follows. On `:memory:` there is no durable medium, so **the mode has no effect
+on throughput or on what survives** (nothing survives the process); a load
+measured on `:memory:` with `full`, `everysecond` and `snapshot` lands within
+noise. On a durable store, batch size usually matters more than the mode: one
+statement or transaction is one barrier, so put many rows in one statement
+(see [Bulk import](import-csv.md#bulk-import-durability-and-batch-size)).
+
+From Python, `relate.connect()` takes no durability argument: set
+`RELATE_DURABILITY_MODE` in the environment before the first open.
 - Crash recovery: load snapshot, replay the log. Uncheckpointed committed
   statements survive; an overlay that never reached WAL does not. A
   checksum-valid WAL record that does not decode fails open
