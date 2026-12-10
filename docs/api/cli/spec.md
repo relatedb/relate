@@ -2466,6 +2466,16 @@ down proportionally to fit, so every parent's interval contains its children's
 and the event order stays balanced — the property speedscope's importer
 requires.
 
+So the outer span (`endValue`) is the root operator's **inclusive** `TimeNs`,
+not its own time, and a child can show a shorter interval than its `TimeNs`
+after scaling; the interval widths are proportional shares, not measurements.
+When the children's times sum to less than the parent's, the remainder is the
+parent's own time and appears as the gap after the last child. An operator
+whose own `TimeNs` is `0` (for example one folded into its child) takes the sum
+of its executed children's spans instead, so the flame graph wraps the child's
+work rather than collapsing the operator to zero width. Fused display-only
+steps carry no operator metrics and are not exported.
+
 The mode is honest about what it cannot export: a plain query (no plan tree)
 or an `EXPLAIN` statement (a tree without PROFILE metrics) is an error —
 `speedscope mode requires a PROFILE statement: per-operator times are what it
