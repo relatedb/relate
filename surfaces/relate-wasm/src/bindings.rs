@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use js_sys::JsString;
 use relate::{
     classify_wire, error_envelope, execute_wire_with_options, run_script_wire, CloneOptions,
     Connection, Database, OpenMode, OpenOptions, PreviewFeatures,
@@ -169,24 +170,19 @@ impl RelateDb {
     /// writable handle — a statement that would write is refused as an
     /// `error` in the envelope with no stats, and the handle's mode is
     /// unchanged afterwards. An unknown key or wrong type is an `error`
-    /// envelope too, and the statement does not run.
+    /// envelope too, and the statement does not run. `query` and
+    /// `paramsJson` must be well-formed UTF-16 — the boundary rule
+    /// `wire_string` enforces.
     pub fn execute(
         &mut self,
-        query: &str,
-        params_json: Option<String>,
+        query: JsString,
+        params_json: Option<JsString>,
         options: Option<JsValue>,
     ) -> String {
-        let options_json = match json_text_from_js(options, "execute options") {
-            Ok(text) => text,
-            Err(message) => return error_envelope(&message).to_string(),
-        };
-        execute_wire_with_options(
-            &mut self.conn,
-            query,
-            params_json.as_deref(),
-            options_json.as_deref(),
-        )
-        .to_string()
+        match self.execute_inner(query, params_json, options) {
+            Ok(envelope) => envelope,
+            Err(message) => error_envelope(&message).to_string(),
+        }
     }
 
     /// Bound each following statement to `ms` milliseconds (ADR-0815): past
@@ -208,20 +204,32 @@ impl RelateDb {
     /// the envelope carries only here. A caller-typed `PROFILE`
     /// classifies as the statement it wraps and never runs; a syntax
     /// error echoes the caller's own statement, caret included, exactly
-    /// as `execute` reports it.
-    pub fn classify(&mut self, query: &str, params_json: Option<String>) -> String {
-        classify_wire(&mut self.conn, query, params_json.as_deref()).to_string()
+    /// as `execute` reports it. `query` and `paramsJson` follow the
+    /// well-formedness rule `wire_string` enforces, with the same
+    /// `error` envelope refusal.
+    pub fn classify(&mut self, query: JsString, params_json: Option<JsString>) -> String {
+        match self.classify_inner(query, params_json) {
+            Ok(envelope) => envelope,
+            Err(message) => error_envelope(&message).to_string(),
+        }
     }
 
     /// Run a script of one or more statements (`relate::run_script_wire`,
     /// ADR-0131): one envelope per statement run, stopping after the first
-    /// error; none for a blank or comment-only script.
+    /// error; none for a blank or comment-only script. `script` and
+    /// `paramsJson` follow the well-formedness rule `wire_string`
+    /// enforces — a refusal is one `error` envelope and nothing runs,
+    /// the undecodable params precedent.
     #[wasm_bindgen(js_name = executeScript)]
-    pub fn execute_script(&mut self, script: &str, params_json: Option<String>) -> Vec<String> {
-        run_script_wire(&mut self.conn, script, params_json.as_deref())
-            .iter()
-            .map(|envelope| envelope.to_string())
-            .collect()
+    pub fn execute_script(
+        &mut self,
+        script: JsString,
+        params_json: Option<JsString>,
+    ) -> Vec<String> {
+        match self.execute_script_inner(script, params_json) {
+            Ok(envelopes) => envelopes,
+            Err(message) => vec![error_envelope(&message).to_string()],
+        }
     }
 
     /// Start an explicit transaction (ADR-0028, ADR-0775). Every
@@ -269,6 +277,54 @@ impl RelateDb {
 }
 
 impl RelateDb {
+    /// The fallible body of [`Self::execute`]: the three argument checks
+    /// in sequence, then the engine call — the exported method maps the
+    /// one refusal to an `error` envelope.
+    fn execute_inner(
+        &mut self,
+        query: JsString,
+        params_json: Option<JsString>,
+        options: Option<JsValue>,
+    ) -> Result<String, String> {
+        let query = wire_string(&query, "query")?;
+        let params_json = wire_optional_string(params_json.as_ref(), "paramsJson")?;
+        let options_json = json_text_from_js(options, "execute options")?;
+        Ok(execute_wire_with_options(
+            &mut self.conn,
+            &query,
+            params_json.as_deref(),
+            options_json.as_deref(),
+        )
+        .to_string())
+    }
+
+    /// The fallible body of [`Self::classify`].
+    fn classify_inner(
+        &mut self,
+        query: JsString,
+        params_json: Option<JsString>,
+    ) -> Result<String, String> {
+        let query = wire_string(&query, "query")?;
+        let params_json = wire_optional_string(params_json.as_ref(), "paramsJson")?;
+        Ok(classify_wire(&mut self.conn, &query, params_json.as_deref()).to_string())
+    }
+
+    /// The fallible body of [`Self::execute_script`].
+    fn execute_script_inner(
+        &mut self,
+        script: JsString,
+        params_json: Option<JsString>,
+    ) -> Result<Vec<String>, String> {
+        let script = wire_string(&script, "script")?;
+        let params_json = wire_optional_string(params_json.as_ref(), "paramsJson")?;
+        Ok(
+            run_script_wire(&mut self.conn, &script, params_json.as_deref())
+                .iter()
+                .map(|envelope| envelope.to_string())
+                .collect(),
+        )
+    }
+
     /// Swap fresh handles in, dropping the old connection before the old
     /// database — the struct's drop order, stated once for every swap.
     fn install_handles(&mut self, mut conn: Connection, db: Database) {
@@ -389,6 +445,47 @@ fn open_options(
     Ok(JsOpenOptions::parse(knobs.as_deref())
         .map_err(to_js_err)?
         .into_options(open_mode(read_only.unwrap_or(false)), preview))
+}
+
+/// A statement string's text at the one seam the exported statement
+/// verbs' arguments cross (REL8-3302): wasm-bindgen's glue encodes a
+/// `&str`/`String` argument with `TextEncoder`, which silently replaces
+/// a lone UTF-16 surrogate with U+FFFD before Rust runs, so `execute`,
+/// `classify` and `executeScript` take `JsString` — which crosses as a
+/// handle — and check the pair structure here, where the true code
+/// units are still visible. A value that is not a string at all, or one
+/// carrying an unpaired surrogate, is refused with a message naming the
+/// argument; a well-formed string converts losslessly. `paramsJson`
+/// from `JSON.stringify` never trips the surrogate rule — it escapes
+/// lone surrogates, and the engine's own JSON decode rejects the escape.
+/// The remaining exported strings (`uri`, `preview`) keep the glue's
+/// encoding: their own validators (the name grammar, the known preview
+/// names) refuse what a substitution mangles.
+fn wire_string(value: &JsString, what: &str) -> Result<String, String> {
+    let js = JsValue::as_ref(value);
+    if !js.is_string() {
+        // `js_typeof` answers a JS string for any value, so the lossless
+        // conversion cannot miss — the one invariant `expect` here.
+        let kind = js
+            .js_typeof()
+            .as_string()
+            .expect("typeof always answers a string");
+        return Err(format!("{what} must be a string, got '{kind}'"));
+    }
+    if !value.is_valid_utf16() {
+        return Err(format!(
+            "{what} must be well-formed UTF-16: it contains a lone surrogate, \
+             which would be silently replaced with U+FFFD at the WebAssembly \
+             boundary; nothing was run"
+        ));
+    }
+    Ok(String::from(value))
+}
+
+/// The optional form of [`wire_string`]: an absent `null`/`undefined`
+/// argument stays no argument.
+fn wire_optional_string(value: Option<&JsString>, what: &str) -> Result<Option<String>, String> {
+    value.map(|text| wire_string(text, what)).transpose()
 }
 
 /// A JS options object as JSON text, the one seam both option objects

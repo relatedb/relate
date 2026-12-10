@@ -288,6 +288,26 @@ The key set is closed: an unknown key or a wrong type is an `error`
 envelope and the statement does not run. It is `relate::execute_wire_with_options`.
 Scope is `execute`; `executeScript` and `classify` take no options.
 
+`query` and `paramsJson` must be well-formed UTF-16. The boundary's
+string encoding (a `TextEncoder` inside wasm-bindgen's glue) silently
+replaces a lone — unpaired — surrogate with U+FFFD, so the strings are
+checked before that substitution, where the true code units are still
+visible, and refused instead: `query must be well-formed UTF-16: it
+contains a lone surrogate, which would be silently replaced with U+FFFD
+at the WebAssembly boundary; nothing was run`. `paramsJson` built with
+`JSON.stringify` never trips the rule — `JSON.stringify` escapes a lone
+surrogate, and the engine's own decode rejects the escape
+(`invalid params JSON: lone leading surrogate in hex escape …`) — the
+boundary rule only fires for text assembled by hand around a raw code
+unit. A
+`query`/`paramsJson` that is not a string value at all is refused the
+same way (`query must be a string, got 'number'`), never a trap.
+Surrogate pairs — an emoji, any supplementary-plane character — are
+well-formed and cross untouched. The rule is about the JS string
+itself: a `\uD800` escape *inside a Cypher string literal* is plain
+ASCII at this boundary and keeps the engine's own literal rule
+(ADR-0865, U+FFFD).
+
 `reset(): void` — drops the current database and connection. An
 in-memory handle opens a fresh `:memory:` database. An OPFS handle
 wipes that `opfs://` name and reopens it, so a later reload stays
@@ -314,7 +334,9 @@ carries: `queryType`, the plan-derived type (`"r"` / `"w"` / `"rw"` /
 wrapped around the caller's text, so a syntax error's `error` echoes the
 caller's own statement with the caret at the caller's own column, the same
 text `execute` reports for it. `paramsJson` decodes exactly as
-`execute`'s, so the plan is the run's. Nothing executes under any
+`execute`'s, so the plan is the run's. `query` and `paramsJson` follow
+`execute`'s well-formedness rule (the same `error` envelope refusal).
+Nothing executes under any
 preamble: `classify("PROFILE CREATE (n)", null)` answers `"w"` and leaves
 the graph untouched. The envelope renders through `renderResult` like any
 other (`renderResult` reads no `queryType`).
@@ -331,7 +353,9 @@ is not null; outside a transaction each statement auto-commits, so the
 ones before it stay applied, while inside an open `begin()` the
 statements run in that transaction and nothing is durable until its
 `commit()`. A blank or comment-only script returns `[]`; parameters that do
-not decode return one error envelope and run nothing. A CLI dot-command
+not decode return one error envelope and run nothing — and a `script` or
+`paramsJson` that breaks `execute`'s well-formedness rule is the same
+shape: one `error` envelope, nothing run. A CLI dot-command
 line (`.begin`) is a statement of its own and fails as a syntax error.
 
 ```js
@@ -438,7 +462,9 @@ rollback, and a committed bookmark, ADR-0775), `statement_timeout.js` (a deadlin
 long statement, ADR-0815), `render_result.js`
 (a recording), `is_wasm_trap.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs), `read_only_call.js` (one statement read-only on a writable handle, ADR-0816),
-`parse_envelope.js` (exact 64-bit integers), and `open_bundle.js` (a
+`parse_envelope.js` (exact 64-bit integers), `lone_surrogate.js`
+(a lone surrogate refused at the boundary, surrogate pairs crossing
+untouched, REL8-3302), and `open_bundle.js` (a
 fetched `.rl` bundle opened read-only, ADR-0836 — it fetches the
 committed `tracked.rl` fixture beside itself). CI runs them against
 the release bundle (the `wasm` job):

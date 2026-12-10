@@ -3,12 +3,16 @@
 //! separate files (the `opfs` module's own split is the precedent): the
 //! failed-reset parking contract, the classify export's ADR-0773
 //! invariants, the explicit-transaction methods' ADR-0775 invariants,
-//! and the bundle-bytes grammars' ADR-0836 pins. The reset handle is
-//! assembled on a fake-slot OPFS pool — the real JS prepare is stubbed
-//! out of unit tests.
+//! and the bundle-bytes grammars' ADR-0836 pins. REL8-3302's
+//! boundary-rule pins live in the `surrogate` child module. The reset
+//! handle is assembled on a fake-slot OPFS pool — the real JS prepare
+//! is stubbed out of unit tests.
+
+mod surrogate;
 
 use std::sync::Arc;
 
+use js_sys::JsString;
 use relate::{Database, OpenOptions};
 use relate_storage::Vfs;
 use wasm_bindgen::JsError;
@@ -55,16 +59,31 @@ fn envelope_of(text: &str) -> serde_json::Value {
     serde_json::from_str(text).expect("the surface's envelope is JSON")
 }
 
+/// The `error` text of an envelope a refusal produced — the one
+/// extraction, shared by this module's error-echo pins and the
+/// `surrogate` child's refusal pins.
+fn envelope_error(envelope: &serde_json::Value) -> &str {
+    envelope["error"]
+        .as_str()
+        .expect("the refusal is an error envelope")
+}
+
 /// One refusal pin, stated once for the transaction lifecycle's
 /// authored refusals (ADR-0028 §2/§4/§5): the call refuses, crossing
 /// as a thrown JS error whose message names the engine's text — the
 /// `semantic error: …` rendering the page sees on `err.message`.
 fn refusal_names<T>(result: Result<T, JsError>, needle: &str) {
     let refusal = result.err().expect("the refusal crosses as a thrown error");
-    assert!(
-        js_error_message(refusal).contains(needle),
-        "the refusal names the authored text"
-    );
+    assert_names(&js_error_message(refusal), &[needle]);
+}
+
+/// The one needle loop every refusal pin shares, whichever channel the
+/// text crossed on — a thrown JS error's message here, an envelope's
+/// `error` in the `surrogate` child module's pins.
+fn assert_names(text: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(text.contains(needle), "the refusal names {needle}: {text}");
+    }
 }
 
 /// ADR-0836's ephemeral grammar on the wasm surface, the #1382 shape: the
@@ -76,12 +95,16 @@ fn refusal_names<T>(result: Result<T, JsError>, needle: &str) {
 #[wasm_bindgen_test]
 fn an_open_bundle_handle_is_read_only_and_serves_the_bundle() {
     let mut handle = RelateDb::open_bundle(FIXTURE, None, None).expect("the fixture opens");
-    let found = handle.execute("MATCH (n:Tracked) RETURN count(n) AS c", None, None);
+    let found = handle.execute(
+        JsString::from("MATCH (n:Tracked) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(
         found.contains("\"c\":1"),
         "the bundle's node is served: {found}"
     );
-    let write = handle.execute("CREATE (:Nope)", None, None);
+    let write = handle.execute(JsString::from("CREATE (:Nope)"), None, None);
     assert!(
         write.contains("in read-only mode on this Neo4j instance"),
         "the write fails closed: {write}"
@@ -102,12 +125,20 @@ fn an_open_bundle_handle_is_read_only_and_serves_the_bundle() {
 fn an_open_bundle_handle_replays_commits_past_the_last_checkpoint() {
     let mut handle =
         RelateDb::open_bundle(FIXTURE_TAIL, None, None).expect("the tail fixture opens");
-    let tracked = handle.execute("MATCH (n:Tracked) RETURN count(n) AS c", None, None);
+    let tracked = handle.execute(
+        JsString::from("MATCH (n:Tracked) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(
         tracked.contains("\"c\":1"),
         "the checkpointed node loads: {tracked}"
     );
-    let tail = handle.execute("MATCH (n:Tail) RETURN count(n) AS c", None, None);
+    let tail = handle.execute(
+        JsString::from("MATCH (n:Tail) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(
         tail.contains("\"c\":1"),
         "the un-checkpointed commit replays: {tail}"
@@ -162,13 +193,21 @@ fn a_clone_bundle_materializes_a_writable_store_and_refuses_an_occupied_pool() {
     let vfs = Arc::new(pool.open());
     let mut handle = RelateDb::clone_into_prepared(FIXTURE, &vfs, OpenOptions::default())
         .expect("the clone lands");
-    let found = handle.execute("MATCH (n:Tracked) RETURN count(n) AS c", None, None);
+    let found = handle.execute(
+        JsString::from("MATCH (n:Tracked) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(
         found.contains("\"c\":1"),
         "the clone serves the bundle: {found}"
     );
-    handle.execute("CREATE (:Landed)", None, None);
-    let kept = handle.execute("MATCH (n:Landed) RETURN count(n) AS c", None, None);
+    handle.execute(JsString::from("CREATE (:Landed)"), None, None);
+    let kept = handle.execute(
+        JsString::from("MATCH (n:Landed) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(
         kept.contains("\"c\":1"),
         "the cloned store is writable: {kept}"
@@ -226,7 +265,7 @@ fn a_failed_reset_parks_the_handle_where_writes_fail_closed() {
 
     // A subsequent write fails closed with the typed refusal — it
     // never silently lands in the invisible parked memory store.
-    let envelope = handle.execute("CREATE (:NeverLanded)", None, None);
+    let envelope = handle.execute(JsString::from("CREATE (:NeverLanded)"), None, None);
     assert!(
         envelope.contains("in read-only mode on this Neo4j instance"),
         "the write fails closed, envelope: {envelope}"
@@ -240,12 +279,16 @@ fn a_memory_database_reset_returns_a_fresh_writable_memory_database() {
     // the old one drops.
     let mut handle = memory_handle(OpenOptions::default());
     handle.reset().unwrap();
-    let envelope = handle.execute("CREATE (:Landed)", None, None);
+    let envelope = handle.execute(JsString::from("CREATE (:Landed)"), None, None);
     assert!(
         !envelope.contains("in read-only mode on this Neo4j instance"),
         "the fresh memory database is writable, envelope: {envelope}"
     );
-    let found = handle.execute("MATCH (n:Landed) RETURN count(n) AS c", None, None);
+    let found = handle.execute(
+        JsString::from("MATCH (n:Landed) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(found.contains("\"c\""), "the write landed: {found}");
 }
 
@@ -254,16 +297,24 @@ fn a_memory_database_reset_returns_a_fresh_writable_memory_database() {
 #[wasm_bindgen_test]
 fn a_statement_timeout_ends_the_statement_and_leaves_the_handle_usable() {
     let mut handle = memory_handle(OpenOptions::default());
-    handle.execute("UNWIND range(1, 300) AS i CREATE (:N {i: i})", None, None);
+    handle.execute(
+        JsString::from("UNWIND range(1, 300) AS i CREATE (:N {i: i})"),
+        None,
+        None,
+    );
     handle.set_statement_timeout(Some(50.0)).unwrap();
     let slow = handle.execute(
-        "MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n",
+        JsString::from("MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n"),
         None,
         None,
     );
     assert!(slow.contains("timed out"), "bounded statement: {slow}");
     handle.set_statement_timeout(None).unwrap();
-    let count = handle.execute("MATCH (n:N) RETURN count(n) AS c", None, None);
+    let count = handle.execute(
+        JsString::from("MATCH (n:N) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(count.contains("\"c\":300"), "data intact: {count}");
     refusal_names(handle.set_statement_timeout(Some(-1.0)), "non-negative");
     refusal_names(handle.set_statement_timeout(Some(f64::NAN)), "non-negative");
@@ -276,9 +327,13 @@ fn a_reset_keeps_the_statement_timeout() {
     let mut handle = memory_handle(OpenOptions::default());
     handle.set_statement_timeout(Some(50.0)).unwrap();
     handle.reset().unwrap();
-    handle.execute("UNWIND range(1, 300) AS i CREATE (:N {i: i})", None, None);
+    handle.execute(
+        JsString::from("UNWIND range(1, 300) AS i CREATE (:N {i: i})"),
+        None,
+        None,
+    );
     let slow = handle.execute(
-        "MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n",
+        JsString::from("MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n"),
         None,
         None,
     );
@@ -290,14 +345,18 @@ fn classify_answers_the_type_as_sent_and_executes_nothing() {
     // ADR-0773's first invariant on the wasm surface: a PROFILE-wrapped
     // write classifies `w` and leaves the graph untouched.
     let mut handle = memory_handle(OpenOptions::default());
-    let envelope = envelope_of(&handle.classify("PROFILE CREATE (n:Person)", None));
+    let envelope = envelope_of(&handle.classify(JsString::from("PROFILE CREATE (n:Person)"), None));
     assert_eq!(envelope["queryType"], "w");
     assert!(envelope["plan"].is_object(), "the plan rides: {envelope}");
     assert!(envelope["rows"]
         .as_array()
         .expect("rows is an array")
         .is_empty());
-    let count = handle.execute("MATCH (n:Person) RETURN count(n) AS c", None, None);
+    let count = handle.execute(
+        JsString::from("MATCH (n:Person) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     assert!(count.contains("\"c\":0"), "nothing executed: {count}");
 }
 
@@ -307,20 +366,16 @@ fn classify_echoes_a_syntax_error_as_sent_and_binds_parameters() {
     // (no injected EXPLAIN prefix, byte-identical to the run's
     // report), and parameters bound so the plan is the run's.
     let mut handle = memory_handle(OpenOptions::default());
-    let classified = envelope_of(&handle.classify("MATCH (n RETURN n", None));
-    let ran = envelope_of(&handle.execute("MATCH (n RETURN n", None, None));
-    let classified = classified["error"]
-        .as_str()
-        .expect("the error envelope carries a message");
-    let ran = ran["error"]
-        .as_str()
-        .expect("the error envelope carries a message");
+    let classified = envelope_of(&handle.classify(JsString::from("MATCH (n RETURN n"), None));
+    let ran = envelope_of(&handle.execute(JsString::from("MATCH (n RETURN n"), None, None));
+    let classified = envelope_error(&classified);
+    let ran = envelope_error(&ran);
     assert_eq!(classified, ran, "the caller's own echo");
     assert!(!classified.contains("EXPLAIN"), "no injected prefix");
 
     let envelope = envelope_of(&handle.classify(
-        "MATCH (n:Person {name: $name}) RETURN n",
-        Some(r#"{"name": "Ada"}"#.to_string()),
+        JsString::from("MATCH (n:Person {name: $name}) RETURN n"),
+        Some(JsString::from(r#"{"name": "Ada"}"#)),
     ));
     assert_eq!(envelope["queryType"], "r");
     assert!(envelope["error"].is_null(), "parameters bound: {envelope}");
@@ -332,16 +387,32 @@ fn a_rollback_discards_the_writes_the_page_read_in_between() {
     // put it back — one transaction, no compensating write
     // (ADR-0028 §3: the connection sees its own uncommitted writes).
     let mut handle = memory_handle(OpenOptions::default());
-    handle.execute("CREATE (:I {id: 1, closed: false})", None, None);
+    handle.execute(
+        JsString::from("CREATE (:I {id: 1, closed: false})"),
+        None,
+        None,
+    );
     handle.begin().unwrap();
-    handle.execute("MATCH (i:I) SET i.closed = true", None, None);
-    let seen = envelope_of(&handle.execute("MATCH (i:I) RETURN i.closed AS closed", None, None));
+    handle.execute(
+        JsString::from("MATCH (i:I) SET i.closed = true"),
+        None,
+        None,
+    );
+    let seen = envelope_of(&handle.execute(
+        JsString::from("MATCH (i:I) RETURN i.closed AS closed"),
+        None,
+        None,
+    ));
     assert_eq!(
         seen["rows"][0]["closed"], true,
         "the set is visible inside the transaction"
     );
     handle.rollback().unwrap();
-    let after = envelope_of(&handle.execute("MATCH (i:I) RETURN i.closed AS closed", None, None));
+    let after = envelope_of(&handle.execute(
+        JsString::from("MATCH (i:I) RETURN i.closed AS closed"),
+        None,
+        None,
+    ));
     assert_eq!(
         after["rows"][0]["closed"], false,
         "the rollback discarded the write"
@@ -355,13 +426,17 @@ fn a_commit_returns_the_bookmark_and_keeps_the_writes() {
     // fabricates none.
     let mut handle = memory_handle(OpenOptions::default());
     handle.begin().unwrap();
-    handle.execute("CREATE (:Kept)", None, None);
+    handle.execute(JsString::from("CREATE (:Kept)"), None, None);
     let bookmark = handle.commit().unwrap().expect("the transaction wrote");
     assert!(
         bookmark.starts_with("relate:"),
         "the bookmark is the commit sequence: {bookmark}"
     );
-    let kept = envelope_of(&handle.execute("MATCH (n:Kept) RETURN count(n) AS c", None, None));
+    let kept = envelope_of(&handle.execute(
+        JsString::from("MATCH (n:Kept) RETURN count(n) AS c"),
+        None,
+        None,
+    ));
     assert_eq!(kept["rows"][0]["c"], 1, "the commit kept the write");
 
     handle.begin().unwrap();
@@ -392,9 +467,13 @@ fn a_reset_discards_an_open_transaction() {
     // never reach the fresh store.
     let mut handle = memory_handle(OpenOptions::default());
     handle.begin().unwrap();
-    handle.execute("CREATE (:Gone)", None, None);
+    handle.execute(JsString::from("CREATE (:Gone)"), None, None);
     handle.reset().unwrap();
-    let count = envelope_of(&handle.execute("MATCH (n:Gone) RETURN count(n) AS c", None, None));
+    let count = envelope_of(&handle.execute(
+        JsString::from("MATCH (n:Gone) RETURN count(n) AS c"),
+        None,
+        None,
+    ));
     assert_eq!(
         count["rows"][0]["c"], 0,
         "the transaction died with the connection"
@@ -410,7 +489,7 @@ fn an_execute_script_runs_inside_the_open_transaction() {
     // script never having run.
     let mut handle = memory_handle(OpenOptions::default());
     handle.begin().unwrap();
-    let envelopes = handle.execute_script("CREATE (:A); CREATE (:B)", None);
+    let envelopes = handle.execute_script(JsString::from("CREATE (:A); CREATE (:B)"), None);
     assert_eq!(envelopes.len(), 2, "both statements ran");
     for (n, envelope) in envelopes.iter().enumerate() {
         let envelope = envelope_of(envelope);
@@ -420,7 +499,8 @@ fn an_execute_script_runs_inside_the_open_transaction() {
         );
     }
     handle.rollback().unwrap();
-    let count = envelope_of(&handle.execute("MATCH (n) RETURN count(n) AS c", None, None));
+    let count =
+        envelope_of(&handle.execute(JsString::from("MATCH (n) RETURN count(n) AS c"), None, None));
     assert_eq!(
         count["rows"][0]["c"], 0,
         "the script's statements joined the transaction"

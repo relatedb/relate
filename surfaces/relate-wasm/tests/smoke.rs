@@ -6,6 +6,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use js_sys::JsString;
 use relate_wasm::{js_error_message, RelateDb};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -31,7 +32,7 @@ fn an_options_object_reaches_the_engine_and_a_bad_key_is_refused() {
     // The default 500-hop ceiling refuses *1..700; the options object raises it.
     let stmt = "MATCH (a)-[*1..700]->(b) RETURN count(*) AS c";
     let mut plain = RelateDb::new(None, None, None).expect("open :memory:");
-    let plain_out = plain.execute(stmt, None, None);
+    let plain_out = plain.execute(JsString::from(stmt), None, None);
     assert!(plain_out.contains("traversal"), "default refuses");
     assert!(
         !plain_out.contains("--max-traversal-depth"),
@@ -45,7 +46,9 @@ fn an_options_object_reaches_the_engine_and_a_bad_key_is_refused() {
     )
     .expect("open with options");
     assert!(
-        !raised.execute(stmt, None, None).contains("traversal"),
+        !raised
+            .execute(JsString::from(stmt), None, None)
+            .contains("traversal"),
         "raised admits"
     );
 
@@ -61,7 +64,7 @@ fn an_options_object_reaches_the_engine_and_a_bad_key_is_refused() {
 #[wasm_bindgen_test]
 fn return_one_round_trip() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
-    let raw = db.execute("RETURN 1 AS n", None, None);
+    let raw = db.execute(JsString::from("RETURN 1 AS n"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["columns"], serde_json::json!(["n"]));
     assert_eq!(v["rows"], serde_json::json!([{"n": 1}]));
@@ -71,10 +74,10 @@ fn return_one_round_trip() {
 #[wasm_bindgen_test]
 fn read_only_rejects_writes() {
     let mut db = RelateDb::new(Some(true), None, None).expect("open :memory:");
-    let raw = db.execute("RETURN 1 AS n", None, None);
+    let raw = db.execute(JsString::from("RETURN 1 AS n"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_null(), "{raw}");
-    let raw = db.execute("CREATE ()", None, None);
+    let raw = db.execute(JsString::from("CREATE ()"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     let err = v["error"].as_str().unwrap_or("");
     assert!(err.contains("read-only"), "{raw}");
@@ -85,7 +88,7 @@ fn read_only_rejects_writes() {
     );
 
     let mut writable = RelateDb::new(None, None, None).expect("open :memory:");
-    let raw = writable.execute("CREATE ()", None, None);
+    let raw = writable.execute(JsString::from("CREATE ()"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_null(), "{raw}");
 }
@@ -96,7 +99,11 @@ fn execute_read_only_option_refuses_a_write_for_one_call() {
     let opts = |json: &str| js_sys::JSON::parse(json).expect("options object");
     let env = |raw: String| -> serde_json::Value { serde_json::from_str(&raw).expect("envelope") };
 
-    let refused = env(db.execute("CREATE (:N)", None, Some(opts(r#"{"readOnly":true}"#))));
+    let refused = env(db.execute(
+        JsString::from("CREATE (:N)"),
+        None,
+        Some(opts(r#"{"readOnly":true}"#)),
+    ));
     assert!(
         refused["error"]
             .as_str()
@@ -105,29 +112,33 @@ fn execute_read_only_option_refuses_a_write_for_one_call() {
         "{refused}"
     );
     // The handle is writable again on the next plain call.
-    assert!(env(db.execute("CREATE (:N)", None, None))["error"].is_null());
+    assert!(env(db.execute(JsString::from("CREATE (:N)"), None, None))["error"].is_null());
     // Reads run read-only; one Node exists, the refused write left nothing.
     let read = env(db.execute(
-        "MATCH (n:N) RETURN count(n) AS c",
+        JsString::from("MATCH (n:N) RETURN count(n) AS c"),
         None,
         Some(opts(r#"{"readOnly":true}"#)),
     ));
     assert_eq!(read["rows"][0]["c"], 1, "{read}");
     // An unknown key is an error envelope and nothing runs.
-    let bad = env(db.execute("CREATE (:N)", None, Some(opts(r#"{"readonly":true}"#))));
+    let bad = env(db.execute(
+        JsString::from("CREATE (:N)"),
+        None,
+        Some(opts(r#"{"readonly":true}"#)),
+    ));
     assert!(bad["error"].as_str().unwrap().contains("readonly"), "{bad}");
 }
 
 #[wasm_bindgen_test]
 fn syntax_error_is_wire_envelope_not_panic() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
-    let raw = db.execute("NOT CYPHER", None, None);
+    let raw = db.execute(JsString::from("NOT CYPHER"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_string(), "expected error envelope, got {raw}");
     // A typed engine error returns normally; the wasm-bindgen `&mut self`
     // RefCell guard drops with the call, so a follow-up call must not trip
     // "recursive use of an object detected".
-    let raw2 = db.execute("RETURN 2 AS n", None, None);
+    let raw2 = db.execute(JsString::from("RETURN 2 AS n"), None, None);
     let v2: serde_json::Value = serde_json::from_str(&raw2).expect("wire envelope");
     assert_eq!(v2["rows"], serde_json::json!([{"n": 2}]));
 }
@@ -135,11 +146,11 @@ fn syntax_error_is_wire_envelope_not_panic() {
 #[wasm_bindgen_test]
 fn reset_discards_data() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
-    let seed_raw = db.execute("CREATE (:N)", None, None);
+    let seed_raw = db.execute(JsString::from("CREATE (:N)"), None, None);
     let seeded: serde_json::Value = serde_json::from_str(&seed_raw).expect("wire envelope");
     assert!(seeded["error"].is_null(), "seeding failed: {seeded}");
     db.reset().expect("reset opens a fresh :memory:");
-    let raw = db.execute("MATCH (n) RETURN count(n) AS c", None, None);
+    let raw = db.execute(JsString::from("MATCH (n) RETURN count(n) AS c"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["rows"], serde_json::json!([{"c": 0}]));
 }
@@ -157,7 +168,7 @@ fn chain_script(n: u32) -> String {
 /// Run `script` and fail with the first statement's error, so a fixture that
 /// does not build is not mistaken for a walk failure.
 fn assert_script_ok(db: &mut RelateDb, script: &str) {
-    for envelope in db.execute_script(script, None) {
+    for envelope in db.execute_script(JsString::from(script), None) {
         let v = envelope_of(&envelope);
         assert!(v["error"].is_null(), "fixture failed: {envelope}");
     }
@@ -166,7 +177,7 @@ fn assert_script_ok(db: &mut RelateDb, script: &str) {
 /// Run each `(label, query)` and assert it returns the single count 1.
 fn assert_each_walk_counts_one(db: &mut RelateDb, cases: &[(&str, &str)]) {
     for (label, query) in cases {
-        let raw = db.execute(query, None, None);
+        let raw = db.execute(JsString::from(*query), None, None);
         let v = envelope_of(&raw);
         assert!(v["error"].is_null(), "{label} failed: {raw}");
         assert_eq!(
@@ -237,15 +248,21 @@ fn a_deep_walk_runs_past_the_retired_ceiling_with_a_raised_bound() {
 fn execute_script_runs_each_statement() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
     let envelopes = db.execute_script(
-        "CREATE (:N {s: 'a;b'}); // note ; here\nCREATE (:N);\n// trailing comment",
+        JsString::from("CREATE (:N {s: 'a;b'}); // note ; here\nCREATE (:N);\n// trailing comment"),
         None,
     );
     assert_eq!(envelopes.len(), 2, "got {envelopes:?}");
-    let raw = db.execute("MATCH (n:N) RETURN count(n) AS c", None, None);
+    let raw = db.execute(
+        JsString::from("MATCH (n:N) RETURN count(n) AS c"),
+        None,
+        None,
+    );
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["rows"], serde_json::json!([{"c": 2}]));
-    assert!(db.execute_script("  // only a comment ", None).is_empty());
-    let failed = db.execute_script("CREATE (:N); RETURN 1 +; CREATE (:N)", None);
+    assert!(db
+        .execute_script(JsString::from("  // only a comment "), None)
+        .is_empty());
+    let failed = db.execute_script(JsString::from("CREATE (:N); RETURN 1 +; CREATE (:N)"), None);
     assert_eq!(failed.len(), 2, "stops after the first error: {failed:?}");
 }
 
@@ -261,12 +278,16 @@ fn execute_script_runs_each_statement() {
 #[wasm_bindgen_test]
 fn wire_envelope_carries_notifications() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
-    let raw = db.execute("RETURN 1 AS n", None, None);
+    let raw = db.execute(JsString::from("RETURN 1 AS n"), None, None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["notifications"], serde_json::json!([]), "{raw}");
 
-    db.execute("CREATE (:Person), (:City)", None, None);
-    let raw = db.execute("EXPLAIN MATCH (a:Person), (b:City) RETURN a, b", None, None);
+    db.execute(JsString::from("CREATE (:Person), (:City)"), None, None);
+    let raw = db.execute(
+        JsString::from("EXPLAIN MATCH (a:Person), (b:City) RETURN a, b"),
+        None,
+        None,
+    );
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_null(), "query error: {raw}");
     let notifications = v["notifications"]
@@ -296,7 +317,7 @@ fn wire_envelope_carries_notifications() {
 #[wasm_bindgen_test]
 fn render_result_renders_a_recording() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");
-    let envelopes = db.execute_script("CREATE (:N); RETURN 1 AS n", None);
+    let envelopes = db.execute_script(JsString::from("CREATE (:N); RETURN 1 AS n"), None);
     let raw = relate_wasm::render_result(envelopes).expect("recording");
     let r: serde_json::Value = serde_json::from_str(&raw).expect("recording JSON");
     assert_eq!(r["kind"], "table");
