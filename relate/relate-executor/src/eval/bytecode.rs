@@ -42,6 +42,22 @@ enum Op {
     Binary(BinaryOp),
     /// Pop `v` and push `unary(op, v)?`.
     Unary(UnaryOp),
+    /// `fold(node.key) = fold(<row-invariant bound>)` (REL8-2218), the
+    /// case-mapping idiom (`tolower`/`toLower`/`toupper`): push the
+    /// allocation-free folded equality of the property at `keys[key]`
+    /// against the bound at `consts[bound]` — null on a null, the string
+    /// functions' own type error on a non-string, no per-row string
+    /// materialization. One fused instruction: no stack traffic.
+    /// ADR-0720's bespoke-rung questions, answered here: (a) the general
+    /// evaluator cannot express it without materializing both sides per
+    /// row — the transform allocates by signature; (b) it subsumes the
+    /// walker's per-row `to_lowercase`/`to_uppercase` builds for every
+    /// case-insensitive equality, the whole idiom class.
+    CaseFoldEq {
+        key: u16,
+        bound: u16,
+        fold: crate::eval::string::CaseFold,
+    },
     /// `AND`/`OR` short-circuit: when the left operand on top of the stack
     /// decides the result (false for `AND`, true for `OR` — never null),
     /// replace it with that boolean and jump to the instruction at the
@@ -91,6 +107,19 @@ fn operand<'e>(var: &SmallName, expr: &'e Expr, scope: ValueScope<'_>) -> Option
     } else {
         None
     }
+}
+
+/// The case-mapping call split once: its direction (the type's own name
+/// lookup) and its one argument. `None` is any other expression.
+fn case_fold_call(expr: &Expr) -> Option<(crate::eval::string::CaseFold, &Expr)> {
+    let Expr::Function { name, args, .. } = expr else {
+        return None;
+    };
+    let fold = crate::eval::string::CaseFold::from_function_name(name)?;
+    let [inner] = args.as_slice() else {
+        return None;
+    };
+    Some((fold, inner))
 }
 
 /// The once-evaluated stage parts [`PreparedBytecode`] is assembled
@@ -277,6 +306,44 @@ impl NodeBytecode {
         Some(idx)
     }
 
+    /// The `fold(var.key) = fold(<bound>)` shape (REL8-2218), either
+    /// operand order — both sides carry the same case-mapping call, the
+    /// only form the fused op answers exactly. `None` is not-the-shape:
+    /// nothing emitted, the caller falls through to the generic
+    /// comparison arms.
+    fn try_emit_case_fold_eq(
+        &mut self,
+        var: &SmallName,
+        prop_side: &Expr,
+        bound_side: &Expr,
+        depth: usize,
+        scope: ValueScope<'_>,
+    ) -> Option<()> {
+        if depth >= MAX_BYTECODE_DEPTH {
+            return None;
+        }
+        // Each side split once into (fold, inner), then the canonical
+        // (this node's property | admitted bound) partition.
+        let (fold_a, inner_a) = case_fold_call(prop_side)?;
+        let (fold_b, inner_b) = case_fold_call(bound_side)?;
+        if fold_a != fold_b {
+            return None;
+        }
+        let (Operand::Prop(key), Operand::Bound(bound)) =
+            (operand(var, inner_a, scope)?, operand(var, inner_b, scope)?)
+        else {
+            return None;
+        };
+        let k = self.intern_key(key)?;
+        let c = self.push_const(bound.clone())?;
+        self.push_op(Op::CaseFoldEq {
+            key: k,
+            bound: c,
+            fold: fold_a,
+        })?;
+        Some(())
+    }
+
     /// Emit one property-vs-bound comparison. The bound arrives
     /// admission-proven by each protocol at its entry — the entry
     /// collection ([`Self::compile_entries_and_exprs_in_scope`]) and
@@ -332,6 +399,20 @@ impl NodeBytecode {
                 self.push_op(Op::Unary(*op))
             }
             Expr::Binary { op, left, right } if is_pred_op(*op) => {
+                if *op == BinaryOp::Eq {
+                    if self
+                        .try_emit_case_fold_eq(var, left, right, depth, scope)
+                        .is_some()
+                    {
+                        return Some(());
+                    }
+                    if self
+                        .try_emit_case_fold_eq(var, right, left, depth, scope)
+                        .is_some()
+                    {
+                        return Some(());
+                    }
+                }
                 match (operand(var, left, scope)?, operand(var, right, scope)?) {
                     (Operand::Prop(lk), Operand::Prop(rk)) => {
                         let lk_idx = self.intern_key(lk)?;
@@ -372,6 +453,11 @@ impl PreparedBytecode<'_> {
                 }
                 Op::LoadConst(idx) => {
                     stack.push(load_const(ctx, &code.consts, consts, idx)?.clone());
+                }
+                Op::CaseFoldEq { key, bound, fold } => {
+                    let v = load_prop(key);
+                    let b = load_const(ctx, &code.consts, consts, bound)?.clone();
+                    stack.push(crate::eval::string::case_fold_eq(ctx.graph, fold, &v, &b)?);
                 }
                 Op::Binary(bin_op) => {
                     let rhs = stack.pop().expect("bytecode stack underflow (rhs)");

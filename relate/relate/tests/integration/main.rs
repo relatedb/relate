@@ -221,6 +221,7 @@ mod reduce_list_append;
 mod regex_dot_line_terminators;
 mod rel8_2030_value_ordering;
 mod rel8_2076_row_bound_rel_fold;
+mod rel8_2218_tolower_bytecode;
 mod rel8_2570_grouped_label_conjunction;
 mod rel8_2594_trailing_call_subquery;
 mod rel8_2598_union_nothing_nullability;

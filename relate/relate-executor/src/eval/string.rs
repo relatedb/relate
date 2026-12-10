@@ -56,6 +56,71 @@ pub(crate) fn charge_unicode_expansion(
     )
 }
 
+/// The case-fold an ASCII-only fast path can answer exactly — the one
+/// spelling both the transform-compare op and its tests read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaseFold {
+    Lower,
+    Upper,
+}
+
+impl CaseFold {
+    /// The fold a 1-arg case-mapping call names — all four spellings the
+    /// builtin registry binds to `bi_lower`/`bi_upper` (registry.rs:
+    /// `lower`/`tolower`, `upper`/`toupper`), over `FunctionName`'s own
+    /// case-insensitive identity.
+    pub(crate) fn from_function_name(name: &relate_names::FunctionName) -> Option<Self> {
+        if *name == *"tolower" || *name == *"lower" {
+            Some(Self::Lower)
+        } else if *name == *"toupper" || *name == *"upper" {
+            Some(Self::Upper)
+        } else {
+            None
+        }
+    }
+}
+
+/// `fold(a) = fold(b)` without materializing either side (REL8-2218):
+/// ASCII on both sides compares with `eq_ignore_ascii_case` (exact — the
+/// ASCII case mapping is simple); anything non-ASCII charges the
+/// conservative expansion bound on both sides (the string transforms'
+/// own seam) and compares the strings' own full case mappings (the
+/// context-sensitive answers — final sigma — match the walker's
+/// exactly). Null on a null; the string functions' own type error on a
+/// non-string, whichever side it sits on.
+pub(crate) fn case_fold_eq(
+    graph: &crate::overlay::ExecGraph<'_>,
+    fold: CaseFold,
+    a: &Value,
+    b: &Value,
+) -> Result<Value> {
+    Ok(match (a, b) {
+        (Value::String(x), Value::String(y)) => Value::Bool(case_fold_eq_str(graph, fold, x, y)?),
+        (Value::Null, Value::Null)
+        | (Value::Null, Value::String(_))
+        | (Value::String(_), Value::Null) => Value::Null,
+        _ => return Err(Error::ty("expected string")),
+    })
+}
+
+fn case_fold_eq_str(
+    graph: &crate::overlay::ExecGraph<'_>,
+    fold: CaseFold,
+    a: &str,
+    b: &str,
+) -> Result<bool> {
+    if a.is_ascii() && b.is_ascii() {
+        // The ASCII case mapping is simple: lower and upper fold alike.
+        return Ok(a.eq_ignore_ascii_case(b));
+    }
+    charge_unicode_expansion(graph, a)?;
+    charge_unicode_expansion(graph, b)?;
+    Ok(match fold {
+        CaseFold::Lower => a.to_lowercase() == b.to_lowercase(),
+        CaseFold::Upper => a.to_uppercase() == b.to_uppercase(),
+    })
+}
+
 /// [`str_unary`] for the Unicode-expanding transforms: charge the
 /// conservative expansion bound from the arm that extracts the string, then
 /// build once — no second probe of `vals.first()`.
@@ -199,6 +264,8 @@ pub(crate) fn is_normalized(s: &str, form: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -272,5 +339,40 @@ mod tests {
         );
         // An unknown specification is a type error, not a default.
         assert!(trim_spec_function(&[s("middle"), s("hello")]).is_err());
+    }
+    /// REL8-2218: the allocation-free compare matches `to_lowercase` on the
+    /// context-sensitive tails (final sigma) and answers null/type-error like
+    /// the walker.
+    #[test]
+    fn lower_eq_matches_to_lowercase_edge_cases() {
+        use super::{case_fold_eq, CaseFold};
+        let g = crate::graph::Graph::default();
+        let graph = crate::overlay::ExecGraph::read(&g);
+        let lower = |a: &Value, b: &Value| case_fold_eq(&graph, CaseFold::Lower, a, b);
+        let s = |v: &str| Value::String(Arc::from(v));
+        // Final sigma: "ΟΣ" lowercases to "ος" (context-sensitive) — the
+        // non-ASCII arm must use to_lowercase, not a per-char mapping.
+        assert_eq!(
+            lower(&s("ΟΣ"), &s("ος")).unwrap(),
+            Value::Bool(true),
+            "final sigma"
+        );
+        assert_eq!(lower(&s("ΟΣ"), &s("οσ")).unwrap(), Value::Bool(false));
+        assert_eq!(
+            lower(&s("Fine Dining"), &s("FINE DINING")).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            lower(&Value::Null, &s("x")).unwrap(),
+            Value::Null,
+            "null reads null"
+        );
+        assert!(
+            lower(&Value::Int(5), &s("x")).is_err(),
+            "a non-string raises the string functions' type error"
+        );
+        // Per-side null: a non-string on either side raises even against null
+        // (the walker evaluates the transform on it first).
+        assert!(lower(&Value::Int(5), &Value::Null).is_err());
     }
 }

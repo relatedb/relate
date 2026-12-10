@@ -539,3 +539,94 @@ fn a_raising_bound_is_evaluated_only_when_a_row_reaches_it() {
         assert!(prepared.admits(ctx, good_id).is_err());
     }
 }
+
+/// REL8-2218: `tolower(n.key) = <bound>` compiles to the fused LowerEq op
+/// in either operand order and spelling, and answers match the allocating
+/// walker semantics exactly — ASCII case variants, the context-sensitive
+/// final sigma, a null property, and the type error on a non-string.
+#[test]
+fn lower_eq_compiles_and_matches_walker_semantics() {
+    let (g, ids) = make_test_graph();
+    let v = var_tok("n");
+    let mut params = BTreeMap::new();
+    params.insert("p".into(), Value::String(Arc::from("ALPHA")));
+
+    let tolower = |e: Expr| Expr::Function {
+        name: relate_names::FunctionName::from_name("tolower"),
+        distinct: false,
+        args: vec![e],
+    };
+    let bound = Expr::Parameter("p".into());
+
+    // Both operand orders and both spellings compile; the bare-bound
+    // form declines (only both-wrapped is exactly the folded compare).
+    for expr in [
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(tolower(var_prop("n", "tag"))),
+            right: Box::new(tolower(bound.clone())),
+        },
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(tolower(bound.clone())),
+            right: Box::new(tolower(var_prop("n", "tag"))),
+        },
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(Expr::Function {
+                name: relate_names::FunctionName::from_name("toLower"),
+                distinct: false,
+                args: vec![var_prop("n", "tag")],
+            }),
+            right: Box::new(tolower(bound.clone())),
+        },
+    ] {
+        let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            [],
+            [&expr],
+            crate::eval::ValueScope::none(),
+        )
+        .expect("the tolower equality compiles");
+        check_differential(&g, &ids, &code, &params);
+        // "ALPHA" matches only node 0 ("alpha").
+        let graph = ExecGraph::read(&g);
+        let ctx = ExecCtx::new(&graph, &params);
+        let mut prepared = code.prepare(ctx).unwrap();
+        assert!(prepared.admits(ctx, ids[0]).unwrap());
+        assert!(!prepared.admits(ctx, ids[1]).unwrap());
+    }
+
+    // The bare-bound and two-property forms decline: no shape, the
+    // walker keeps them.
+    let bare_bound = Expr::Binary {
+        op: BinaryOp::Eq,
+        left: Box::new(tolower(var_prop("n", "tag"))),
+        right: Box::new(bound.clone()),
+    };
+    assert!(
+        NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            [],
+            [&bare_bound],
+            crate::eval::ValueScope::none(),
+        )
+        .is_none(),
+        "a bare bound declines (not exactly the folded compare)"
+    );
+    let two_props = Expr::Binary {
+        op: BinaryOp::Eq,
+        left: Box::new(tolower(var_prop("n", "tag"))),
+        right: Box::new(tolower(var_prop("n", "min_score"))),
+    };
+    assert!(
+        NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            [],
+            [&two_props],
+            crate::eval::ValueScope::none(),
+        )
+        .is_none(),
+        "two tolower'd properties decline"
+    );
+}
