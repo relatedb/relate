@@ -7,7 +7,7 @@ use crate::common;
 use common::plan::{find_node, plan, served};
 use common::rows::{rows, run};
 use common::values::int;
-use relate::Connection;
+use relate::{Connection, PlanNode, QueryResult};
 
 fn social_graph() -> Connection {
     let mut c = common::fixtures::connection();
@@ -28,54 +28,60 @@ fn social_graph() -> Connection {
     c
 }
 
-#[test]
-fn multi_row_with_and_unwind_driving_tables_stay_off_walker_and_match_exact_counts() {
-    let mut c = social_graph();
-
-    // 1. Multi-row WITH u + 2-hop ungrouped count(*)
-    let q_with_ungrouped = "MATCH (u:Person) WHERE u.id IN [1, 2, 3]
-        WITH u
-        MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
-        RETURN count(*) AS c";
-    let res = run(&mut c, &format!("PROFILE {q_with_ungrouped}"));
-    let tree = plan(&res);
+fn profile_expand<'a>(res: &'a QueryResult, label: &str) -> &'a PlanNode {
+    let tree = plan(res);
     let expand = find_node(tree, "Expand")
-        .unwrap_or_else(|| panic!("expected Expand operator for 2-hop MATCH: {tree:?}"));
+        .unwrap_or_else(|| panic!("{label}: expected Expand operator: {tree:?}"));
     let metrics = expand.metrics.as_ref().expect("Expand metrics");
     assert!(
         metrics.kernel.is_none(),
-        "multi-row WITH 2-hop count(*) must not decline to walker: {expand:?}"
+        "{label}: Expand must not decline to walker: {expand:?}"
     );
+    expand
+}
+
+/// Multi-row `WITH u` + 2-hop ungrouped `count(*)` engages `MorselAggDegreePlan::Terminal`.
+#[test]
+fn multi_row_with_two_hop_ungrouped_uses_terminal_degree_plan() {
+    let mut c = social_graph();
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (u:Person) WHERE u.id IN [1, 2, 3]
+         WITH u
+         MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
+         RETURN count(*) AS c",
+    );
+    let expand = profile_expand(&res, "multi-row WITH 2-hop count(*)");
+    let metrics = expand.metrics.as_ref().expect("Expand metrics");
     assert_eq!(
         metrics.reads.hops, 0,
-        "MorselAggDegreePlan::Terminal must fold terminal hop to O(1) degree lookups: {expand:?}"
+        "terminal hop must fold to O(1) degree"
     );
     assert!(
         metrics.db_hits < 175,
         "expected O(first-hop) db_hits < 175 paths, got {}",
         metrics.db_hits
     );
-    // id=1: 7 edges to 6..12 (each has 8 out = 56) + self-loop 1->1 (7 non-self out = 7) = 63
-    // id=2: 7 * 8 = 56; id=3: 7 * 8 = 56; total = 175
+    // id=1: 7 * 8 + 7 (self-loop 1->1) = 63; id=2: 56; id=3: 56; total = 175.
     assert_eq!(res.rows, vec![vec![int(175)]]);
+}
 
-    // 2. Multi-row WITH u + 2-hop grouped RETURN u.id, count(c)
-    let q_with_grouped = "MATCH (u:Person) WHERE u.id IN [1, 2, 3]
-        WITH u
-        MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
-        RETURN u.id AS id, count(c) AS c ORDER BY id";
-    let res = run(&mut c, &format!("PROFILE {q_with_grouped}"));
-    let tree = plan(&res);
-    let expand = find_node(tree, "Expand")
-        .unwrap_or_else(|| panic!("expected Expand operator for grouped 2-hop MATCH: {tree:?}"));
-    let metrics = expand.metrics.as_ref().expect("Expand metrics");
-    assert!(
-        metrics.kernel.is_none(),
-        "multi-row WITH 2-hop grouped count must not decline to walker: {expand:?}"
+/// Multi-row `WITH u` + 2-hop grouped `RETURN u.id, count(c)` engages `MorselAggDegreePlan::Terminal`.
+#[test]
+fn multi_row_with_two_hop_grouped_uses_terminal_degree_plan() {
+    let mut c = social_graph();
+    let res = run(
+        &mut c,
+        "PROFILE MATCH (u:Person) WHERE u.id IN [1, 2, 3]
+         WITH u
+         MATCH (u)-[:KNOWS]->(b)-[:KNOWS]->(c)
+         RETURN u.id AS id, count(c) AS c ORDER BY id",
     );
+    let expand = profile_expand(&res, "multi-row WITH 2-hop grouped count");
+    let metrics = expand.metrics.as_ref().expect("Expand metrics");
     assert_eq!(
         metrics.reads.hops, 0,
-        "grouped 2-hop count must fold terminal hop via MorselAggDegreePlan::Terminal: {expand:?}"
+        "terminal hop must fold to O(1) degree"
     );
     assert_eq!(
         res.rows,
@@ -85,35 +91,51 @@ fn multi_row_with_and_unwind_driving_tables_stay_off_walker_and_match_exact_coun
             vec![int(3), int(56)],
         ]
     );
+}
 
-    // 3. Multi-row UNWIND + inline {id: id} index seek + 2-hop count(*)
-    let q_unwind_inline = "UNWIND [1, 2, 3, 999, null] AS id
-        MATCH (u:Person {id: id})-[:KNOWS]->(b)-[:KNOWS]->(c)
-        RETURN count(*) AS c";
-    let res = run(&mut c, &format!("PROFILE {q_unwind_inline}"));
+/// Multi-row `UNWIND` + inline `{id: id}` index seek + 2-hop `count(*)` stays off walker.
+#[test]
+fn multi_row_unwind_inline_prop_two_hop_stays_off_walker() {
+    let mut c = social_graph();
+    let res = run(
+        &mut c,
+        "PROFILE UNWIND [1, 2, 3, 999, null] AS id
+         MATCH (u:Person {id: id})-[:KNOWS]->(b)-[:KNOWS]->(c)
+         RETURN count(*) AS c",
+    );
     let tree = plan(&res);
     assert!(
         served(tree).is_none(),
         "UNWIND inline-prop 2-hop count(*) must not decline to walker: {tree:?}"
     );
     assert_eq!(res.rows, vec![vec![int(175)]]);
+}
 
-    // 4. Multi-row UNWIND + WHERE u.id = id + static filter + duplicate ids
-    let q_unwind_where = "UNWIND [2, 2, 3] AS id
-        MATCH (u:Person)-[:KNOWS]->(b)-[:KNOWS]->(c)
-        WHERE u.id = id AND u.active = true
-        RETURN count(*) AS c";
-    let res = run(&mut c, &format!("PROFILE {q_unwind_where}"));
+/// Multi-row `UNWIND` + `WHERE u.id = id` + static filter + duplicate ids stays off walker.
+#[test]
+fn multi_row_unwind_where_prop_and_static_filter_stays_off_walker() {
+    let mut c = social_graph();
+    let res = run(
+        &mut c,
+        "PROFILE UNWIND [2, 2, 3] AS id
+         MATCH (u:Person)-[:KNOWS]->(b)-[:KNOWS]->(c)
+         WHERE u.id = id AND u.active = true
+         RETURN count(*) AS c",
+    );
     let tree = plan(&res);
     assert!(
         served(tree).is_none(),
         "UNWIND WHERE-prop 2-hop count(*) must not decline to walker: {tree:?}"
     );
-    // id=2 is active (twice -> 2 * 56 = 112), id=3 is not active (0)
+    // id=2 is active (twice -> 2 * 56 = 112), id=3 is not active (0).
     assert_eq!(res.rows, vec![vec![int(112)]]);
+}
 
-    // 5. Multi-row WITH u + 1-hop count(*)
-    let q_one_hop = rows(
+/// Multi-row `WITH u` + 1-hop grouped `count(b)` matches exact counts.
+#[test]
+fn multi_row_with_one_hop_grouped_matches_exact_counts() {
+    let mut c = social_graph();
+    let got = rows(
         &mut c,
         "MATCH (u:Person) WHERE u.id IN [1, 2, 3]
          WITH u
@@ -121,7 +143,7 @@ fn multi_row_with_and_unwind_driving_tables_stay_off_walker_and_match_exact_coun
          RETURN u.id AS id, count(b) AS c ORDER BY id",
     );
     assert_eq!(
-        q_one_hop,
+        got,
         vec![
             vec![int(1), int(8)],
             vec![int(2), int(7)],

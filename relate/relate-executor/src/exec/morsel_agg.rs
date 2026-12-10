@@ -25,9 +25,8 @@ use crate::row::Row;
 use super::agg_fold::{
     finish_folded_rows, fold_agg_projection, note_path_bindings, FoldedReturn, Rank,
 };
-use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
+use super::degree_count::{AggGroupMode, DegreeAggTarget};
 use super::kernels::matcher::{self, Chain};
-use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
 use super::morsel_agg_single_node::{
     boxed_distinct_seat_bytes, finish_single_node, land_single_node,
@@ -36,8 +35,8 @@ use super::morsel_agg_types::{
     classify_agg, classify_key, finish_accum_row, push_finished_group_rows, AggAccum, AggSpec,
     KeySpec,
 };
-use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
-use super::pushdown::{flatten_and_owned, match_scope, Residual};
+use super::morsel_pipeline::{MorselChunk, MorselSink};
+use super::pushdown::flatten_and_owned;
 
 pub(super) enum SinkStorage {
     Ungrouped {
@@ -224,7 +223,7 @@ impl<'a> AggregateSink<'a> {
     /// (freeing heap buffers before releasing their charges), returning its
     /// key/aggregate specs so a clean replacement can be constructed without
     /// transient 2x peak charges.
-    fn into_specs_and_drop(self) -> (Vec<KeySpec>, Vec<AggSpec>) {
+    pub(super) fn into_specs_and_drop(self) -> (Vec<KeySpec>, Vec<AggSpec>) {
         let Self {
             key_specs,
             agg_specs,
@@ -552,11 +551,8 @@ impl MorselSink for AggregateSink<'_> {
     }
 }
 
-pub(super) fn extract_bound_nodes(
-    chain: &Chain<'_>,
-    row: &Row,
-    nslots: usize,
-) -> Option<Vec<Option<NodeId>>> {
+pub(super) fn extract_bound_nodes(chain: &Chain<'_>, row: &Row) -> Option<Vec<Option<NodeId>>> {
+    let nslots = chain.hops.len() + 1;
     let mut bound_nodes = vec![None; nslots];
     let mut row_mismatch = false;
     if let Some(var) = chain.start.pattern.variable.as_ref() {
@@ -697,26 +693,25 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             graph, rows, &path, &conjuncts, &output, params,
         );
     }
-    let mut driving_split = None;
-    let chain = if let Some(chain) =
-        matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope)
-    {
-        chain
-    } else if let Some(split) =
-        super::morsel_agg_driving::split_driving_start_eqs(&path, &conjuncts, ctx.value_scope, rows)
-    {
-        driving_split = Some(split);
-        let split_ref = driving_split.as_ref().expect("set immediately above");
-        let Some(chain) = matcher::compile_chain_in_scope(
-            &split_ref.stripped_path,
-            &split_ref.stripped_conjuncts,
-            ctx.value_scope,
-        ) else {
-            return Ok(None);
-        };
-        chain
+    let direct_chain = matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope);
+    let driving_split = if direct_chain.is_some() {
+        None
     } else {
-        return Ok(None);
+        super::morsel_agg_driving::split_driving_start_eqs(&path, &conjuncts, ctx.value_scope, rows)
+    };
+    let chain = match (direct_chain, driving_split.as_ref()) {
+        (Some(chain), _) => chain,
+        (None, Some(split)) => {
+            let Some(chain) = matcher::compile_chain_in_scope(
+                &split.stripped_path,
+                &split.stripped_conjuncts,
+                ctx.value_scope,
+            ) else {
+                return Ok(None);
+            };
+            chain
+        }
+        (None, None) => return Ok(None),
     };
     // If an entering row from a prior clause already binds a HopExists target
     // variable, that target is correlated rather than fresh — decline cleanly.
@@ -757,7 +752,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     let nslots = chain.hops.len() + 1;
-    let mut sink = AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)?;
+    let sink = AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)?;
 
     if rows.is_empty() {
         let out = match sink.storage {
@@ -770,101 +765,15 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
-
-    if let Some(split) = driving_split.as_ref() {
-        let (starts, _charge) = super::morsel_agg_driving::resolve_driving_starts(
-            graph,
-            &path.nodes[0],
-            &conjuncts,
-            &split.driving_eqs,
-            rows,
-            params,
-        )?;
-        super::morsel_agg_driving::run_bound_starts(exec_ctx, &chain, starts, nslots, &mut sink)?;
-    } else if let [row] = rows {
-        if let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) {
-            let compiled_slice = std::slice::from_ref(&path);
-            let residual = Residual {
-                conjuncts: &conjuncts,
-                scope: &match_scope(graph, row, compiled_slice),
-            };
-            let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable);
-            let degree_plan = sink
-                .agg_specs
-                .iter()
-                .all(AggSpec::is_pure_count)
-                .then(|| MorselAggDegreePlan::prove(exec_ctx, &chain, &sink, &bound_nodes))
-                .flatten();
-
-            let completed_via_degree = if let Some(plan) = degree_plan {
-                let valid = super::morsel_agg_parallel::run_morsel_agg_degree_plan(
-                    exec_ctx,
-                    &chain,
-                    &residual,
-                    &bound_nodes,
-                    plan,
-                    can_parallel && super::parallel::can_run_parallel(graph),
-                    &mut sink,
-                )?;
-                if !valid {
-                    let (key_specs, agg_specs) = sink.into_specs_and_drop();
-                    sink = AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)?;
-                }
-                valid
-            } else {
-                false
-            };
-
-            if !completed_via_degree {
-                let ran_parallel = can_parallel
-                    && super::morsel_agg_parallel::try_run_morsel_agg_general_parallel(
-                        exec_ctx,
-                        &chain,
-                        &residual,
-                        &bound_nodes,
-                        &mut sink,
-                    )?;
-                if !ran_parallel {
-                    let starts = if let Some(start_id) = bound_nodes[0] {
-                        vec![start_id]
-                    } else {
-                        scan_segment(exec_ctx, &chain.start, &residual)?
-                    };
-                    if !starts.is_empty() {
-                        let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
-                        sink.set_bound_nodes(bound_nodes);
-                        runner.execute(&starts, &chain.start, &mut sink)?;
-                    }
-                }
-            }
-        }
-    } else if let Some((starts, _charge)) =
-        super::morsel_agg_driving::collect_slot0_bound_starts(&chain, rows, nslots)?
-    {
-        super::morsel_agg_driving::run_bound_starts(exec_ctx, &chain, starts, nslots, &mut sink)?;
-    } else {
-        let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
-        for row in rows {
-            let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) else {
-                continue;
-            };
-            let starts = if let Some(start_id) = bound_nodes[0] {
-                vec![start_id]
-            } else {
-                let compiled_slice = std::slice::from_ref(&path);
-                let residual = Residual {
-                    conjuncts: &conjuncts,
-                    scope: &match_scope(graph, row, compiled_slice),
-                };
-                scan_segment(exec_ctx, &chain.start, &residual)?
-            };
-            if starts.is_empty() {
-                continue;
-            }
-            sink.set_bound_nodes(bound_nodes);
-            runner.execute(&starts, &chain.start, &mut sink)?;
-        }
-    }
+    let sink = super::morsel_agg_driving::run_driving_rows(
+        exec_ctx,
+        &chain,
+        &path,
+        &conjuncts,
+        driving_split.as_ref(),
+        rows,
+        sink,
+    )?;
 
     let AggregateSink {
         storage,

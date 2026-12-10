@@ -232,34 +232,38 @@ fn open_anchor_stream(
 /// helper on the coordinator stream when serial or when `run_stream_parallel`
 /// declines. Returns `Ok(true)` if the consistency proof stayed valid, or
 /// `Ok(false)` if a concurrent write invalidated it.
-pub(super) fn run_morsel_agg_degree_plan(
+pub(super) fn open_degree_plan_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     residual: &Residual<'_>,
     bound_nodes: &[Option<NodeId>],
-    plan: MorselAggDegreePlan<'_>,
-    can_parallel: bool,
-    sink: &mut AggregateSink<'_>,
-) -> Result<bool> {
-    run_morsel_agg_degree_plan_with_stream(
-        ctx,
-        chain,
-        residual,
-        bound_nodes,
-        None,
-        plan,
-        can_parallel,
-        sink,
-    )
+    plan: &MorselAggDegreePlan<'_>,
+) -> Result<CandidateStream> {
+    match plan {
+        MorselAggDegreePlan::OneHop {
+            anchor_slot,
+            anchor_target,
+            ..
+        } => open_anchor_stream(ctx, bound_nodes, *anchor_slot, anchor_target, residual),
+        MorselAggDegreePlan::TwoHop { middle_target, .. } => {
+            open_anchor_stream(ctx, bound_nodes, 1, middle_target, residual)
+        }
+        MorselAggDegreePlan::Terminal { .. } => {
+            open_anchor_stream(ctx, bound_nodes, 0, &chain.start, residual)
+        }
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_morsel_agg_degree_plan_with_stream(
+/// Execute a proved [`MorselAggDegreePlan`] over `stream`, dispatching to
+/// parallel workers when `can_parallel` is true and running the exact same
+/// per-batch helper on the coordinator stream when serial or when
+/// `run_stream_parallel` declines. Returns `Ok(true)` if the consistency proof
+/// stayed valid, or `Ok(false)` if a concurrent write invalidated it.
+pub(super) fn run_morsel_agg_degree_plan_on_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
-    residual: &Residual<'_>,
+    stream: &CandidateStream,
     bound_nodes: &[Option<NodeId>],
-    override_stream: Option<CandidateStream>,
     plan: MorselAggDegreePlan<'_>,
     can_parallel: bool,
     sink: &mut AggregateSink<'_>,
@@ -276,17 +280,13 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
             anchor_target,
             proven,
         } => {
-            let stream = match override_stream {
-                Some(s) => s,
-                None => open_anchor_stream(ctx, bound_nodes, anchor_slot, anchor_target, residual)?,
-            };
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
-            let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let n_anchors = parallel_budget::stream_estimated_len(stream, ctx.graph);
             let budget = parallel_budget::star_budget(n_anchors, 1);
             let ran = if can_parallel && bound_nodes[anchor_slot].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
-                    &stream,
+                    stream,
                     budget,
                     per_worker,
                     (),
@@ -343,14 +343,13 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
             middle_target,
             plan,
         } => {
-            let stream = open_anchor_stream(ctx, bound_nodes, 1, middle_target, residual)?;
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
-            let n_middles = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let n_middles = parallel_budget::stream_estimated_len(stream, ctx.graph);
             let budget = parallel_budget::star_budget(n_middles, 2);
             let ran = if can_parallel && bound_nodes[1].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
-                    &stream,
+                    stream,
                     budget,
                     per_worker,
                     (),
@@ -411,16 +410,12 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
             prefix_len,
             terminal,
         } => {
-            let stream = match override_stream {
-                Some(s) => s,
-                None => open_anchor_stream(ctx, bound_nodes, 0, &chain.start, residual)?,
-            };
             if stream.is_empty() {
                 return Ok(true);
             }
             let per_worker = (PipelineRunner::total_stage_bytes(prefix_len, false) as u64)
                 .saturating_add(scratch_bytes);
-            let n_starts = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let n_starts = parallel_budget::stream_estimated_len(stream, ctx.graph);
             let budget = parallel_budget::pipeline_budget(
                 ctx.graph,
                 n_starts,
@@ -430,7 +425,7 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
             let ran = if can_parallel && bound_nodes[0].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
-                    &stream,
+                    stream,
                     budget,
                     per_worker,
                     (),
@@ -474,7 +469,7 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
                     &chain.hops[..prefix_len],
                     &bound_nodes[..hops],
                 );
-                runner.execute_stream(&stream, &chain.start, None, &mut agg_sink)?;
+                runner.execute_stream(stream, &chain.start, None, &mut agg_sink)?;
             }
             Ok(terminal.is_still_valid(ctx.graph))
         }
@@ -482,77 +477,63 @@ pub(super) fn run_morsel_agg_degree_plan_with_stream(
 }
 
 /// Attempt parallel execution of the general `PipelineRunner` + `AggregateSink`
-/// path for a single entering row with an unbound start slot. Returns
-/// `Ok(true)` if the stream was consumed (parallel or coordinator fallback
-/// after opening the stream), or `Ok(false)` if declined before scanning.
-pub(super) fn try_run_morsel_agg_general_parallel(
-    ctx: ExecCtx<'_>,
-    chain: &Chain<'_>,
-    residual: &Residual<'_>,
-    bound_nodes: &[Option<NodeId>],
-    sink: &mut AggregateSink<'_>,
-) -> Result<bool> {
-    if !parallel::can_run_parallel(ctx.graph) || bound_nodes[0].is_some() {
-        return Ok(false);
-    }
-    let stream = scan_stream(ctx, &chain.start, residual)?;
-    try_run_morsel_agg_general_parallel_stream(ctx, chain, &stream, bound_nodes, sink)
-}
-
-pub(super) fn try_run_morsel_agg_general_parallel_stream(
+/// path over `stream`. `can_parallel` is computed once by the caller.
+pub(super) fn run_morsel_agg_general_on_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     stream: &CandidateStream,
     bound_nodes: &[Option<NodeId>],
+    can_parallel: bool,
     sink: &mut AggregateSink<'_>,
-) -> Result<bool> {
-    if !parallel::can_run_parallel(ctx.graph) || bound_nodes[0].is_some() {
-        return Ok(false);
-    }
+) -> Result<()> {
     if stream.is_empty() {
-        return Ok(true);
+        return Ok(());
     }
     let hops = chain.hops.len();
     let nslots = hops + 1;
     let key_specs = sink.key_specs.clone();
     let agg_specs = sink.agg_specs.clone();
-    let n_starts = parallel_budget::stream_estimated_len(stream, ctx.graph);
-    let budget =
-        parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
-    let per_worker =
-        (PipelineRunner::total_stage_bytes(hops, false) as u64).saturating_add(sink.scratch_bytes);
-    let ran = parallel::run_stream_parallel(
-        ctx,
-        stream,
-        budget,
-        per_worker,
-        (),
-        |worker_ctx, source| {
-            let mut runner = PipelineRunner::new(worker_ctx, chain)?;
-            let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
-            let mut worker_sink = AggregateSink::new(
-                worker_ctx.graph,
-                chain,
-                worker_ctx.params,
-                key_specs.clone(),
-                agg_specs.clone(),
-                nslots,
-            )?;
-            worker_sink.set_bound_nodes(bound_nodes.to_vec());
-            source.for_each_batch(worker_ctx.graph, |batch| {
-                worker_ctx.graph.cancel_tick()?;
-                runner.execute_batch(batch, &mut start_filter, None, &mut worker_sink)?;
-                Ok(ControlFlow::Continue(()))
-            })?;
-            drop(runner);
-            Ok(into_partial(worker_sink))
-        },
-        |_, partial| merge_partial_sink(sink, partial),
-    )?;
+    let ran = if can_parallel && bound_nodes[0].is_none() {
+        let n_starts = parallel_budget::stream_estimated_len(stream, ctx.graph);
+        let budget =
+            parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
+        let per_worker = (PipelineRunner::total_stage_bytes(hops, false) as u64)
+            .saturating_add(sink.scratch_bytes);
+        parallel::run_stream_parallel(
+            ctx,
+            stream,
+            budget,
+            per_worker,
+            (),
+            |worker_ctx, source| {
+                let mut runner = PipelineRunner::new(worker_ctx, chain)?;
+                let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
+                let mut worker_sink = AggregateSink::new(
+                    worker_ctx.graph,
+                    chain,
+                    worker_ctx.params,
+                    key_specs.clone(),
+                    agg_specs.clone(),
+                    nslots,
+                )?;
+                worker_sink.set_bound_nodes(bound_nodes.to_vec());
+                source.for_each_batch(worker_ctx.graph, |batch| {
+                    worker_ctx.graph.cancel_tick()?;
+                    runner.execute_batch(batch, &mut start_filter, None, &mut worker_sink)?;
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                drop(runner);
+                Ok(into_partial(worker_sink))
+            },
+            |_, partial| merge_partial_sink(sink, partial),
+        )?
+    } else {
+        None
+    };
     if ran.is_none() {
         let mut runner = PipelineRunner::new(ctx, chain)?;
         sink.set_bound_nodes(bound_nodes.to_vec());
         runner.execute_stream(stream, &chain.start, None, sink)?;
     }
-    Ok(true)
+    Ok(())
 }

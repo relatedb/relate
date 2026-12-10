@@ -589,14 +589,15 @@ pub(crate) enum MorselAggDegreePlan<'a> {
 }
 
 impl<'a> MorselAggDegreePlan<'a> {
-    /// Prove the highest-leverage `O(1)` degree-count shortcut for a single
-    /// entering row: 1-hop degree count, 2-hop degree product, or terminal-hop
-    /// short-circuit.
+    /// Prove the highest-leverage `O(1)` degree-count shortcut given which
+    /// pattern slots are already bound (`bound_slots[i] == true` when slot `i`
+    /// is restricted by the driving table): 1-hop degree count, 2-hop degree
+    /// product, or terminal-hop short-circuit.
     pub(crate) fn prove(
         ctx: ExecCtx<'_>,
         chain: &'a Chain<'a>,
         target: &impl DegreeAggTarget,
-        bound_nodes: &[Option<NodeId>],
+        bound_slots: &[bool],
     ) -> Option<Self> {
         let hops = chain.hops.len();
         let mode = target.group_mode();
@@ -611,7 +612,7 @@ impl<'a> MorselAggDegreePlan<'a> {
                 _ => &[],
             };
             for &slot in candidate_slots {
-                if bound_nodes[1 - slot].is_some() {
+                if bound_slots[1 - slot] {
                     continue;
                 }
                 let (anchor_target, dir, endpoint) = if slot == 0 {
@@ -624,7 +625,7 @@ impl<'a> MorselAggDegreePlan<'a> {
                     // only saves work when `|E| > |V_anchor|` (average degree > 1);
                     // otherwise keep the written walk direction (preserving ADR-0203
                     // newest-first tie order on small / sparse graphs).
-                    if slot == 1 && bound_nodes[1].is_none() {
+                    if slot == 1 && !bound_slots[1] {
                         let est_edges: u64 = if proven.type_ids.is_empty() {
                             ctx.graph.base().pattern_all_rel_rows()
                         } else {
@@ -654,8 +655,8 @@ impl<'a> MorselAggDegreePlan<'a> {
         // 2. 2-hop middle-grouped or ungrouped degree-product count.
         if hops == 2
             && matches!(mode, AggGroupMode::Ungrouped | AggGroupMode::SingleNode(1))
-            && bound_nodes[0].is_none()
-            && bound_nodes[2].is_none()
+            && !bound_slots[0]
+            && !bound_slots[2]
         {
             if let Some(plan) = TwoHopDegreePlan::prove(ctx, chain) {
                 return Some(Self::TwoHop {
@@ -666,7 +667,7 @@ impl<'a> MorselAggDegreePlan<'a> {
         }
 
         // 3. Terminal-hop degree short-circuit for k >= 2 chains.
-        if hops >= 2 && bound_nodes[hops].is_none() && !target.key_uses_slot(hops, hops - 1) {
+        if hops >= 2 && !bound_slots[hops] && !target.key_uses_slot(hops, hops - 1) {
             if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
                 return Some(Self::Terminal {
                     prefix_len: hops - 1,
