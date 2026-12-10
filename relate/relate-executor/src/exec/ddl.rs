@@ -123,6 +123,62 @@ pub(crate) fn skip_existing(if_not_exists: bool, err: Error, rule: ExistingRule)
     }
 }
 
+/// What holds the name or schema a blocked create ran into (ADR-0878).
+#[derive(Clone, Copy)]
+pub(crate) enum Holder {
+    Index,
+    Constraint,
+}
+
+/// What a blocked create collided on (ADR-0878): the name together with an
+/// equivalent rule, the name alone, or an equivalent rule under another name.
+#[derive(Clone, Copy)]
+pub(crate) enum Collision {
+    SameNameEquivalent,
+    SameNameOther,
+    OtherNameEquivalent,
+}
+
+/// The one table naming a blocked create's error class from what collided and
+/// what holds it (ADR-0878, measured on the reference): both create gates
+/// call it, so no collision is named two ways.
+pub(crate) fn blocked_create_class(collision: Collision, holder: Holder) -> NestedErrorClass {
+    match (collision, holder) {
+        (Collision::SameNameEquivalent, _) => NestedErrorClass::EquivalentSchemaRuleAlreadyExists,
+        (Collision::SameNameOther, Holder::Index) => NestedErrorClass::IndexWithNameAlreadyExists,
+        (Collision::SameNameOther, Holder::Constraint) => {
+            NestedErrorClass::ConstraintWithNameAlreadyExists
+        }
+        (Collision::OtherNameEquivalent, Holder::Index) => NestedErrorClass::IndexAlreadyExists,
+        (Collision::OtherNameEquivalent, Holder::Constraint) => {
+            NestedErrorClass::ConstraintAlreadyExists
+        }
+    }
+}
+
+/// The blocked-create error for one collision (see [`blocked_create_class`]).
+pub(crate) fn blocked_create(collision: Collision, holder: Holder) -> Error {
+    Error::semantic(blocked_create_class(collision, holder).as_str())
+}
+
+/// Whether an effective index rule is the rule a create would add: the
+/// kind-aware detail match, or — for a legacy catalog row with no detail —
+/// the node-only legacy range pair. Shared by the same-name classification
+/// and the other-name probes so the two cannot disagree on "equivalent".
+fn is_equivalent_rule(entry: &EffectiveIndexRule, facts: &IndexFacts) -> bool {
+    if entry.detail.is_none() {
+        return !facts.relationship
+            && matches!(facts.kind, IndexKind::Range)
+            && facts.labels.len() == 1
+            && crate::redo::holds_index_pair(
+                &entry.index,
+                &facts.labels[0],
+                &facts.properties.join(","),
+            );
+    }
+    entry.detail.as_ref() == Some(&facts.to_detail())
+}
+
 /// The create gate's verdict: creation may proceed, or an existing rule
 /// satisfied the statement's `IF NOT EXISTS` and the caller returns its rows
 /// unchanged. One type for the index and constraint gates; the carried rule
@@ -253,10 +309,7 @@ fn resolve_index_conflict(
         .iter()
         .find(|constraint| constraint.name == facts.name)
     {
-        let err = Error::semantic(format!(
-            "There already exists a constraint called '{}'.",
-            facts.name
-        ));
+        let err = blocked_create(Collision::SameNameOther, Holder::Constraint);
         if !constraint.is_index_backed() {
             return Err(err);
         }
@@ -269,43 +322,35 @@ fn resolve_index_conflict(
         return skip_existing(facts.if_not_exists, err, existing);
     }
     if let Some(entry) = index_rule_named(indexes, &facts.name) {
+        let collision = if is_equivalent_rule(entry, facts) {
+            Collision::SameNameEquivalent
+        } else {
+            Collision::SameNameOther
+        };
         return skip_existing(
             facts.if_not_exists,
-            Error::semantic(NestedErrorClass::IndexAlreadyExists.as_str()),
+            blocked_create(collision, Holder::Index),
             ExistingRule::Index(entry.clone()),
         );
     }
-    // The legacy catalog rows (`named_indexes`) predate `CatalogIndexDetail`:
-    // a restored image carries the row with `index_details` empty
-    // (`#[serde(default)]`). The probe is therefore unconditional — an
-    // equivalent legacy range index rejects a duplicate create with the
-    // `EquivalentSchemaRuleAlreadyExists` the pre-detail IR path raised, and
-    // `IF NOT EXISTS` accepts it. The legacy table is node-only, so a
-    // relationship index never matches it. A row that *does* carry a detail
-    // is not legacy: its kind is known and the kind-aware probe below has
-    // already judged it, so a TEXT index on the same schema is not a
-    // RANGE-equivalent rule (live Neo4j allows both on one schema).
-    if !facts.relationship && matches!(facts.kind, IndexKind::Range) && facts.labels.len() == 1 {
-        let property = facts.properties.join(",");
-        if let Some(entry) = indexes.iter().find(|entry| {
-            entry.detail.is_none()
-                && crate::redo::holds_index_pair(&entry.index, &facts.labels[0], &property)
-        }) {
-            return skip_existing(
-                facts.if_not_exists,
-                Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
-                ExistingRule::Index(entry.clone()),
-            );
-        }
-    }
-    let probe = facts.to_detail();
+    // An equivalent rule under another name: a legacy catalog row (a restored
+    // image carries `index_details` empty, `#[serde(default)]`, and the legacy
+    // table is node-only) or a kind-aware detail match — a TEXT index on the
+    // same schema is not a RANGE-equivalent rule (live Neo4j allows both).
     if let Some(entry) = indexes
         .iter()
-        .find(|entry| entry.detail.as_ref() == Some(&probe))
+        .find(|entry| is_equivalent_rule(entry, facts))
     {
+        // An index-backed constraint owns the index under its own name, so
+        // that index's holder is the constraint, not an index of its own.
+        let holder = if backing_constraint_by_name(&entry.index.name, constraints).is_some() {
+            Holder::Constraint
+        } else {
+            Holder::Index
+        };
         return skip_existing(
             facts.if_not_exists,
-            Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
+            blocked_create(Collision::OtherNameEquivalent, holder),
             ExistingRule::Index(entry.clone()),
         );
     }
@@ -333,7 +378,7 @@ fn resolve_index_conflict(
     }) {
         Some(constraint) => skip_existing(
             facts.if_not_exists,
-            Error::semantic(NestedErrorClass::EquivalentSchemaRuleAlreadyExists.as_str()),
+            blocked_create(Collision::OtherNameEquivalent, Holder::Constraint),
             ExistingRule::Constraint(constraint.clone()),
         ),
         None => Ok(Gate::Proceed),
@@ -611,10 +656,7 @@ mod tests {
             .is_empty());
 
         let error = error_of(exec_autocommit(&g, "CREATE INDEX ON :L(p)"));
-        assert!(
-            error.contains("EquivalentSchemaRuleAlreadyExists"),
-            "{error}"
-        );
+        assert!(error.contains("IndexAlreadyExists"), "{error}");
 
         exec_autocommit(&g, "CREATE INDEX IF NOT EXISTS ON :L(p)").unwrap();
         assert_eq!(g.named_indexes().len(), 1);
@@ -656,10 +698,7 @@ mod tests {
             Ok(_) => panic!("an equivalent exists rule must be rejected"),
             Err(error) => error,
         };
-        assert_eq!(
-            error.to_string(),
-            "semantic error: EquivalentConstraintAlreadyExists"
-        );
+        assert_eq!(error.to_string(), "semantic error: ConstraintAlreadyExists");
         exec_autocommit(
             &g,
             "CREATE CONSTRAINT e3 IF NOT EXISTS FOR (n:P) REQUIRE n.name IS NOT NULL",
@@ -672,10 +711,7 @@ mod tests {
                 Ok(_) => panic!("a duplicate unique rule must be rejected"),
                 Err(error) => error,
             };
-        assert_eq!(
-            error.to_string(),
-            "semantic error: EquivalentConstraintAlreadyExists"
-        );
+        assert_eq!(error.to_string(), "semantic error: ConstraintAlreadyExists");
     }
 
     /// The one `CREATE CONSTRAINT` path: the front-end lowers the clause into
@@ -775,10 +811,7 @@ mod tests {
             Ok(_) => panic!("a repeat of one enforced label is the same schema rule"),
             Err(error) => error,
         };
-        assert_eq!(
-            error.to_string(),
-            "semantic error: EquivalentConstraintAlreadyExists"
-        );
+        assert_eq!(error.to_string(), "semantic error: ConstraintAlreadyExists");
     }
 
     #[test]

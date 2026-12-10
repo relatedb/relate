@@ -94,7 +94,7 @@ fn duplicate_lookup_index_is_rejected_and_leaves_catalog_unchanged() {
             .expect("duplicate lookup index must be rejected");
         assert_eq!(
             err.to_string(),
-            "semantic error: EquivalentSchemaRuleAlreadyExists",
+            "semantic error: IndexAlreadyExists",
             "{statement}"
         );
         assert_eq!(error_info(&err).gql_status, "22N70", "{statement}");
@@ -110,22 +110,26 @@ fn duplicate_lookup_index_is_rejected_and_leaves_catalog_unchanged() {
 #[test]
 fn default_lookup_index_name_collision_is_rejected() {
     let g = Graph::default();
-    for (statement, expected_token) in [
+    for (statement, expected_token, status) in [
         (
             "CREATE LOOKUP INDEX index_460996c0 FOR (n) ON EACH labels(n)",
-            "IndexAlreadyExists",
+            "EquivalentSchemaRuleAlreadyExists",
+            "22N70",
         ),
         (
             "CREATE LOOKUP INDEX index_1b9dcc97 FOR ()-[r]-() ON EACH type(r)",
-            "IndexAlreadyExists",
+            "EquivalentSchemaRuleAlreadyExists",
+            "22N70",
         ),
         (
             "CREATE RANGE INDEX index_460996c0 FOR (n:L) ON (n.p)",
-            "IndexAlreadyExists",
+            "IndexWithNameAlreadyExists",
+            "22N71",
         ),
         (
             "CREATE CONSTRAINT index_460996c0 FOR (n:L) REQUIRE n.p IS UNIQUE",
-            "DuplicatedIndexName",
+            "IndexWithNameAlreadyExists",
+            "22N71",
         ),
     ] {
         let err = exec_autocommit(&g, statement)
@@ -136,7 +140,7 @@ fn default_lookup_index_name_collision_is_rejected() {
             format!("semantic error: {expected_token}"),
             "{statement}"
         );
-        assert_eq!(error_info(&err).gql_status, "22N71", "{statement}");
+        assert_eq!(error_info(&err).gql_status, status, "{statement}");
     }
     exec_autocommit(
         &g,

@@ -31,7 +31,7 @@ fn equivalent_lookup_schema_rule_is_22n70() {
         let error = common::rows::assert_ce_rejection(
             &mut conn,
             statement,
-            "EquivalentSchemaRuleAlreadyExists",
+            "IndexAlreadyExists",
             "SemanticError",
         );
         assert_eq!(
@@ -48,25 +48,29 @@ fn equivalent_lookup_schema_rule_is_22n70() {
 }
 
 #[test]
-fn default_lookup_name_collision_is_22n71() {
+fn default_lookup_name_collision_uses_the_reference_class() {
     let mut conn = connection();
 
-    for (statement, expected_token) in [
+    for (statement, expected_token, status) in [
         (
             "CREATE LOOKUP INDEX index_460996c0 FOR (n) ON EACH labels(n)",
-            "IndexAlreadyExists",
+            "EquivalentSchemaRuleAlreadyExists",
+            "22N70",
         ),
         (
             "CREATE LOOKUP INDEX index_1b9dcc97 FOR ()-[r]-() ON EACH type(r)",
-            "IndexAlreadyExists",
+            "EquivalentSchemaRuleAlreadyExists",
+            "22N70",
         ),
         (
             "CREATE RANGE INDEX index_460996c0 FOR (n:L) ON (n.p)",
-            "IndexAlreadyExists",
+            "IndexWithNameAlreadyExists",
+            "22N71",
         ),
         (
             "CREATE CONSTRAINT index_460996c0 FOR (n:L) REQUIRE n.p IS UNIQUE",
-            "DuplicatedIndexName",
+            "IndexWithNameAlreadyExists",
+            "22N71",
         ),
     ] {
         let error = common::rows::assert_ce_rejection(
@@ -75,11 +79,7 @@ fn default_lookup_name_collision_is_22n71() {
             expected_token,
             "SemanticError",
         );
-        assert_eq!(
-            relate::error_info(&error).gql_status,
-            "22N71",
-            "{statement}"
-        );
+        assert_eq!(relate::error_info(&error).gql_status, status, "{statement}");
     }
 
     assert_eq!(

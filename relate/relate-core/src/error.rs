@@ -155,6 +155,23 @@ pub enum Error {
     /// The wrapped text preserves the executor's typed detail.
     #[error("{0}")]
     Execution(String),
+    /// A `SEARCH` (or fulltext/vector scan) named an index of the wrong
+    /// kind (ADR-0878). The index's kind, the kind the statement needed and
+    /// the constraint that owns the index (an index-backed constraint owns the
+    /// index under its own name) travel as data, so no consumer reads them
+    /// back out of the message. Display is byte-identical to the historical
+    /// `Execution("WrongIndexType: <index>")` rendering.
+    #[error("WrongIndexType: {index}")]
+    WrongIndexType {
+        index: String,
+        /// The existing index's kind, as `SHOW INDEXES` spells it.
+        existing_kind: &'static str,
+        /// The kind the statement needed, in the same spelling.
+        expected_kind: &'static str,
+        /// Whether an index-backed constraint owns the index (it does so
+        /// under its own name, which is `index`).
+        owned_by_constraint: bool,
+    },
     /// A statement stopped through its [`crate::CancelToken`] (ADR-0111,
     /// ADR-0307). The Display text is byte-identical to the historical
     /// `Execution("query cancelled")` rendering.

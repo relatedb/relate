@@ -256,9 +256,11 @@ fn classify(e: &relate::Error) -> Classified {
             (Validation, ErrorFamily::Type)
         }
         // Rounding-necessary and cancellation were `Execution` (ADR-0307).
-        E::Execution(_) | E::Arithmetic(ArithmeticFailure::RoundingNecessary) | E::Cancelled => {
-            (Fatal, ErrorFamily::Execution)
-        }
+        // The typed wrong-kind index error (ADR-0878) was an `Execution`.
+        E::Execution(_)
+        | E::WrongIndexType { .. }
+        | E::Arithmetic(ArithmeticFailure::RoundingNecessary)
+        | E::Cancelled => (Fatal, ErrorFamily::Execution),
         // The statement deadline (ADR-0692) is the `--timeout` class, exit 7.
         E::TimedOut { .. } => (ErrorClass::Timeout, ErrorFamily::Execution),
         E::Conflict => (Conflict, ErrorFamily::Conflict),

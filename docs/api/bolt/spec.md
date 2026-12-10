@@ -499,6 +499,7 @@ engine's own text, verbatim. An engine error maps by its typed
 | `Arithmetic` (`/ by zero`, `% by zero`, `ArithmeticError: rounding necessary`) | `Neo.ClientError.Statement.ArithmeticError` |
 | `DatabaseNotFound` (unknown `db` extra or `USE` target) | `Neo.ClientError.Database.DatabaseNotFound` |
 | `UniquenessViolation` | `Neo.ClientError.Schema.ConstraintValidationFailed` |
+| `WrongIndexType` (a `SEARCH` names an index of another kind, e.g. a uniqueness constraint's backing range index; carries the index name, both kinds and the owning constraint, ADR-0878) | `Neo.ClientError.Statement.SemanticError` |
 | `TimedOut` (the statement's deadline passed, ADR-0692) | `Neo.ClientError.Transaction.TransactionTimedOut` (the server default or ceiling set the budget) or `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` (the request's `tx_timeout` did) |
 | `Semantic` carrying the `AccessMode:` token (a write, read-write or schema statement under a READ access mode, ADR-0742) | `Neo.ClientError.Statement.AccessMode` |
 | `Cancelled` (the caller's own `CancelToken`) | `Neo.ClientError.Transaction.TransactionTimedOut` |

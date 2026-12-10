@@ -7,7 +7,6 @@ use std::str::FromStr;
 
 use relate_catalog::{rule_disposition, ConstraintDef, RuleDisposition};
 use relate_core::{Error, Result, Value};
-use relate_error::NestedErrorClass;
 use relate_model::ConstraintType;
 
 use crate::overlay::ExecGraph;
@@ -16,7 +15,8 @@ use crate::row::Row;
 
 use super::catalog::schema_name_value;
 use super::ddl::{
-    index_conflict_gate, push_index_detail, skip_existing, ExistingRule, Gate, IndexFacts,
+    blocked_create, blocked_create_class, index_conflict_gate, push_index_detail, skip_existing,
+    Collision, ExistingRule, Gate, Holder, IndexFacts,
 };
 use super::ddl_options::{index_label, resolve_index_options, validate_constraint_options};
 use super::default_lookup::{effective_index_rules, index_rule_named};
@@ -174,7 +174,7 @@ fn equivalent_rule_skip(
 ) -> Result<Gate> {
     skip_existing(
         c.if_not_exists,
-        Error::semantic(NestedErrorClass::EquivalentConstraintAlreadyExists.as_str()),
+        blocked_create(Collision::OtherNameEquivalent, Holder::Constraint),
         rule,
     )
 }
@@ -202,9 +202,14 @@ pub(crate) fn constraint_create_gate(
         .iter()
         .find(|existing| existing.name == def.name)
     {
+        let collision = if existing.schema_equivalent(def) {
+            Collision::SameNameEquivalent
+        } else {
+            Collision::SameNameOther
+        };
         return skip_existing(
             c.if_not_exists,
-            Error::semantic("ConstraintAlreadyExists"),
+            blocked_create(collision, Holder::Constraint),
             ExistingRule::Constraint(existing.clone()),
         );
     }
@@ -246,28 +251,38 @@ pub(crate) fn constraint_create_gate(
         .iter()
         .any(|existing| def.claims_backing_subject_of(existing))
     {
-        return Err(Error::semantic("ConstraintConflict"));
+        return Err(blocked_create(
+            Collision::OtherNameEquivalent,
+            Holder::Constraint,
+        ));
     }
     // ADR-0372: an existing RANGE index on the constraint's own schema is a
     // hard conflict, not an `IF NOT EXISTS` no-op -- Neo4j rejects the create
     // with "There already exists an index (...)" whether or not the flag is
     // present (live corpus: `Create*ConstraintCommandsPart3`, 22N73).
-    if serving_pair_range_conflict(&captured.show.data.index_details, backed, def) {
+    if let Some(index_name) =
+        serving_pair_range_conflict(&captured.show.data.index_details, backed, def)
+    {
+        let collision = if index_name == def.name {
+            Collision::SameNameOther
+        } else {
+            Collision::OtherNameEquivalent
+        };
+        let class = blocked_create_class(collision, Holder::Index);
         let schema_text = if def.relationship {
             format!("()-[:{} {{{}}}]-()", def.label, def.properties.join(", "))
         } else {
             format!("(:{} {{{}}})", def.label, def.properties.join(", "))
         };
         return Err(Error::semantic(format!(
-            "AlreadyExists: there already exists an index {schema_text}. A constraint cannot \
-             be created until the index has been dropped."
+            "{}: there already exists an index {schema_text}. A constraint cannot \
+             be created until the index has been dropped.",
+            class.as_str()
         )));
     }
     let indexes = effective_index_rules(&captured);
     if index_rule_named(&indexes, &def.name).is_some() {
-        return Err(Error::semantic(
-            NestedErrorClass::DuplicatedIndexName.as_str(),
-        ));
+        return Err(blocked_create(Collision::SameNameOther, Holder::Index));
     }
     Ok(Gate::Proceed)
 }
@@ -281,12 +296,12 @@ pub(crate) fn constraint_create_gate(
 /// [`crate::redo::serving_pair_conflicts`] owns the whole match,
 /// including the `backed` conjunct — this probe states that fact once,
 /// through the payload. Consults the schema the gate captured.
-fn serving_pair_range_conflict(
-    index_details: &BTreeMap<String, crate::redo::IndexDetailSpec>,
+fn serving_pair_range_conflict<'a>(
+    index_details: &'a BTreeMap<String, crate::redo::IndexDetailSpec>,
     backed: bool,
     def: &ConstraintDef,
-) -> bool {
-    index_details.values().any(|detail| {
+) -> Option<&'a str> {
+    index_details.iter().find_map(|(name, detail)| {
         crate::redo::serving_pair_conflicts(
             crate::redo::ServingPairIndex {
                 kind: detail.kind,
@@ -301,6 +316,7 @@ fn serving_pair_range_conflict(
                 properties: &def.properties,
             },
         )
+        .then_some(name.as_str())
     })
 }
 

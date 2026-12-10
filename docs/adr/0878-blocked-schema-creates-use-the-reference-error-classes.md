@@ -5,7 +5,7 @@ claim: 08ae670f67ae5f3f0193279c533fb381d80a379d
 date: 2026-12-10
 deciders: the maintainers
 name: 0878-blocked-schema-creates-use-the-reference-error-classes
-status: proposed
+status: accepted
 tags:
   - ddl
   - errors

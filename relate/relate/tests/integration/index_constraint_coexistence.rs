@@ -43,12 +43,12 @@ fn a_range_index_and_an_index_backed_constraint_conflict_in_both_orders() {
     const RANGE: &str = "CREATE RANGE INDEX ri FOR (n:Pt) ON (n.title)";
     const UNIQUE: &str = "CREATE CONSTRAINT c FOR (n:Pt) REQUIRE n.title IS UNIQUE";
     // Both orders refuse with the engine's binding class; the rendered
-    // kinds differ — `AlreadyExists` index-first, the equivalent-rule
-    // `EquivalentSchemaRuleAlreadyExists` constraint-first — so the kind
+    // kinds differ — `IndexAlreadyExists` index-first, the constraint-held
+    // `ConstraintAlreadyExists` constraint-first (ADR-0878) — so the kind
     // token rides beside the class assertion.
     for (a, b, expected_kind) in [
-        (RANGE, UNIQUE, "AlreadyExists"),
-        (UNIQUE, RANGE, "EquivalentSchemaRuleAlreadyExists"),
+        (RANGE, UNIQUE, "IndexAlreadyExists"),
+        (UNIQUE, RANGE, "ConstraintAlreadyExists"),
     ] {
         let mut c = connection();
         run(&mut c, a);

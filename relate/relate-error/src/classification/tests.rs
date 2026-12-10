@@ -316,11 +316,13 @@ fn a_nested_class_token_carries_its_own_gql_status() {
 #[test]
 fn schema_condition_tokens_carry_their_documented_gql_status() {
     let rows: Vec<(Error, &str)> = vec![
-        (Error::semantic("ConstraintAlreadyExists"), "22N67"),
+        (Error::semantic("ConstraintAlreadyExists"), "22N65"),
         (
             Error::semantic("ConstraintAlreadyExists: `c` already exists"),
-            "22N67",
+            "22N65",
         ),
+        (Error::semantic("ConstraintWithNameAlreadyExists"), "22N67"),
+        (Error::semantic("IndexWithNameAlreadyExists"), "22N71"),
         (
             Error::semantic("EquivalentConstraintAlreadyExists: equivalent constraint exists"),
             "22N65",
@@ -340,7 +342,7 @@ fn schema_condition_tokens_carry_their_documented_gql_status() {
             "50N12",
         ),
         (Error::semantic("DuplicatedIndexName"), "22N71"),
-        (Error::semantic("IndexAlreadyExists"), "22N71"),
+        (Error::semantic("IndexAlreadyExists"), "22N70"),
         (Error::semantic("EquivalentSchemaRuleAlreadyExists"), "22N70"),
         (
             Error::execution(

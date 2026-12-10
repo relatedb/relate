@@ -543,6 +543,9 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
             "ConstraintVerificationFailed",
             "ConstraintVerificationFailed",
         ),
+        // The typed wrong-kind index error keeps the class its stringly
+        // `Execution("WrongIndexType: …")` rendering reported (ADR-0878).
+        Error::WrongIndexType { .. } => ("SemanticError", "SemanticError"),
         Error::Syntax(s) => still_stringly_class(s, NestedErrorClass::SyntaxError),
         Error::Semantic(s) | Error::Execution(s) => {
             still_stringly_class(s, NestedErrorClass::SemanticError)

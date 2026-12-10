@@ -176,7 +176,15 @@ pub(crate) fn resolve_search_index(
         _ => return Err(Error::execution(format!("IndexDoesNotExist: {index_name}"))),
     };
     if detail.kind != expected_kind {
-        return Err(Error::execution(format!("WrongIndexType: {index_name}")));
+        let owned_by_constraint =
+            crate::redo::backing_constraint_by_name(index_name, &graph.named_constraints())
+                .is_some();
+        return Err(Error::WrongIndexType {
+            index: index_name.to_string(),
+            existing_kind: detail.kind.display_name(),
+            expected_kind: expected_kind.display_name(),
+            owned_by_constraint,
+        });
     }
     // An index created inside the current transaction is populating until
     // the transaction commits — a transient rejection, not a scan over a

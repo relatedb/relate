@@ -490,6 +490,15 @@ pub fn error_info(e: &Error) -> ErrorInfo {
             stage: Runtime,
             retryable: *retryable,
         },
+        // The typed wrong-kind index error reports what the stringly
+        // `Execution("WrongIndexType: …")` it replaced reported: the
+        // semantic family default, no nested class.
+        Error::WrongIndexType { .. } => ErrorInfo {
+            neo4j_code: SEMANTIC_ERROR_CODE,
+            gql_status: GQLSTATUS_GENERAL,
+            stage: Runtime,
+            retryable: false,
+        },
         Error::Semantic(payload) | Error::Execution(payload) => {
             let nested = nested_error_class(payload);
             ErrorInfo {

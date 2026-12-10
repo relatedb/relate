@@ -212,8 +212,11 @@ nested_error_classes! {
     // documented GQLSTATUS differs from its openCypher class; unlike the
     // eleven class tokens above they are not part of the bindings' class
     // vocabulary (see [`Self::binding_class`]).
-    /// A constraint with the same name already exists (`22N67`).
+    /// A constraint under another name already covers the same schema
+    /// (`22N65`, ADR-0878).
     ConstraintAlreadyExists,
+    /// A constraint holds the name a create asked for (`22N67`, ADR-0878).
+    ConstraintWithNameAlreadyExists,
     /// An equivalent constraint already exists (`22N65`).
     EquivalentConstraintAlreadyExists,
     /// A conflicting constraint already exists (`22N66`).
@@ -224,8 +227,11 @@ nested_error_classes! {
     DependentConstraintManagedIndividually,
     /// An index with the same name already exists (`22N71`).
     DuplicatedIndexName,
-    /// An index with the same name already exists (`22N71`).
+    /// An index under another name already covers the same schema
+    /// (`22N70`, ADR-0878).
     IndexAlreadyExists,
+    /// An index holds the name a create asked for (`22N71`, ADR-0878).
+    IndexWithNameAlreadyExists,
     /// An equivalent index already exists (`22N70`).
     EquivalentSchemaRuleAlreadyExists,
     /// A constraint's graph-type dependence is incompatible (`22NB2`).
@@ -320,18 +326,22 @@ impl NestedErrorClass {
             DatabaseNotFound => ClassRow::Token(GQLSTATUS_DATABASE_NOT_FOUND),
             TransactionError => ClassRow::Token(GQLSTATUS_GENERAL),
             // The condition tokens, each with its documented GQLSTATUS.
-            ConstraintAlreadyExists => ClassRow::Condition(GQLSTATUS_CONSTRAINT_DUPLICATED_NAME),
-            EquivalentConstraintAlreadyExists => {
+            ConstraintWithNameAlreadyExists => {
+                ClassRow::Condition(GQLSTATUS_CONSTRAINT_DUPLICATED_NAME)
+            }
+            ConstraintAlreadyExists | EquivalentConstraintAlreadyExists => {
                 ClassRow::Condition(GQLSTATUS_CONSTRAINT_EQUIVALENT)
             }
             ConstraintConflict => ClassRow::Condition(GQLSTATUS_CONSTRAINT_CONFLICTING),
             ConstraintNotFound | DependentConstraintManagedIndividually => {
                 ClassRow::Condition(GQLSTATUS_CONSTRAINT_DROP_FAILED)
             }
-            DuplicatedIndexName | IndexAlreadyExists => {
+            DuplicatedIndexName | IndexWithNameAlreadyExists => {
                 ClassRow::Condition(GQLSTATUS_INDEX_DUPLICATED_NAME)
             }
-            EquivalentSchemaRuleAlreadyExists => ClassRow::Condition(GQLSTATUS_INDEX_EQUIVALENT),
+            EquivalentSchemaRuleAlreadyExists | IndexAlreadyExists => {
+                ClassRow::Condition(GQLSTATUS_INDEX_EQUIVALENT)
+            }
             IncompatibleGraphTypeDependence => {
                 ClassRow::Condition(GQLSTATUS_INCOMPATIBLE_GRAPH_TYPE_DEPENDENCE)
             }
