@@ -128,9 +128,9 @@ regex = "1"
 # The Java-dialect lookaround/backreference engine behind `=~` (ADR-0763):
 # a bounded backtracking VM over the same regex-automata machinery the
 # `regex` crate uses. The tree already carried fancy-regex 0.14 (a dev
-# closure's dependency) with bit-set; this adds the 0.20 copy the
+# closure's dependency) with bit-set; this adds the 0.21 copy the
 # engine links, for its variable-length lookbehind and capture APIs.
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 thiserror = "2"
 
 # Spatial
@@ -159,7 +159,7 @@ ontology-graph-spec = { version = "2.0.0", features = ["schema-validation"] }
 
 # REPL
 rustyline = "19"
-crossterm = "0.28"
+crossterm = "0.29"
 
 # Python bindings
 pyo3 = { version = "0.30", features = ["extension-module"] }
@@ -225,7 +225,7 @@ xxhash-rust = { version = "0.8", default-features = false, features = ["xxh3"] }
 rstar = "0.13"
 # Advisory file locks: relate-storage's bundle locks and the
 # query-latency per-dataset ensure lock (single pin for both consumers).
-fs4 = "=1.1.0"
+fs4 = "=1.1.1"
 # Native uses std::time::Instant; wasm32 has no monotonic clock in std. `web-time`
 # is a drop-in that maps to `performance.now()` on wasm32 (ADR-0085).
 web-time = "1"

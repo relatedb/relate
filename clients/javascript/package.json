@@ -39,6 +39,6 @@
     "test": "node test.js && node loadtest/test.js"
   },
   "allowScripts": {
-    "koffi@3.3.8": true
+    "koffi@3.4.1": true
   }
 }
