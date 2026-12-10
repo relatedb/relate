@@ -1,0 +1,2 @@
+### Changed
+- Agent runs of the query CLI now also stop at 64 KiB of rendered rows, beside the 100-row cap (ADR-0880): the cut lands at whichever binds first, at least one row is always printed, and a byte cut adds `"by": "bytes"` to the `rowCap` record and names the byte budget in the stderr warning. `RELATE_MAX_OUTPUT_BYTES` sets the budget (`0` = unlimited), and `--max-rows 0` lifts both bounds.

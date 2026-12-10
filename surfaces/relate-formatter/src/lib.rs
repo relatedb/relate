@@ -35,6 +35,7 @@ use std::io::Write;
 
 use indexmap::IndexMap;
 use relate_model::wire::Notification;
+pub use relate_model::wire::RowCapBy;
 use relate_model::CypherValue;
 
 /// One row of the mode vocabulary table ([`Mode::ALL`]): the variant,
@@ -220,6 +221,8 @@ pub struct Formatter {
 pub struct RowCap {
     /// The rows the statement returned.
     pub total: usize,
+    /// What made the cut: the row cap, or the byte budget (ADR-0880).
+    pub by: RowCapBy,
 }
 
 impl RowCap {
@@ -234,7 +237,7 @@ impl RowCap {
     /// total rides the receiver, so a call site cannot transpose the two
     /// counts it renders.
     pub(crate) fn to_wire_json(self, kept: usize) -> serde_json::Value {
-        relate_model::wire::row_cap_wire_json(kept, self.total, relate_model::wire::RowCapBy::Rows)
+        relate_model::wire::row_cap_wire_json(kept, self.total, self.by)
     }
 }
 

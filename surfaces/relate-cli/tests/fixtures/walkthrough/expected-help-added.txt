@@ -29,6 +29,7 @@
                        TraversalDepthExceeded (trail-mode shortest-path
                        queries are exempt). This is a safety limit against
                        excessive traversal work, not a database limit.
+                       Agent runs also stop at 64 KiB (RELATE_MAX_OUTPUT_BYTES)
 #[feature vortex-store]
   --vortex-store      Attach the experimental Vortex columnar property store
                        at open: point reads and the equality and

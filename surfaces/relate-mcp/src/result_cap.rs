@@ -9,9 +9,9 @@ use relate_model::wire::RowCapBy;
 use serde_json::Value as Json;
 
 /// The default row cap (ADR-0196's figure, shared with the CLI).
-pub const DEFAULT_MAX_ROWS: usize = 100;
+pub const DEFAULT_MAX_ROWS: usize = relate_model::wire::DEFAULT_MAX_ROWS;
 /// The default byte budget of the rendered rows (ADR-0880).
-pub const DEFAULT_MAX_BYTES: usize = 64 * 1024;
+pub const DEFAULT_MAX_BYTES: usize = relate_model::wire::DEFAULT_MAX_BYTES;
 
 /// The cap one tool call's result runs under. `None` is unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub fn cap_rows(total: usize, cap: ResultCap, mut render_row: impl FnMut(usize) 
         if let Some(budget) = cap.max_bytes {
             // `to_string` of a `Value` cannot fail; the comma between rows
             // is counted so the budget bounds the array's rendered size.
-            bytes += row.to_string().len() + 1;
+            bytes += relate_model::wire::rendered_row_bytes(&row);
             // The floor: the first row is always kept, so a budget below one
             // row's size still answers with a row, never an empty result.
             if bytes > budget && !rows.is_empty() {

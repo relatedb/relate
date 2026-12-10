@@ -204,6 +204,8 @@ pub(crate) struct RunOpts<'a> {
     /// opt-in; off by default, so the jsonl stream is pure rows.
     pub(crate) timings: bool,
     pub(crate) max_rows: Option<usize>,
+    /// The byte budget over the rendered rows (ADR-0880).
+    pub(crate) max_bytes: Option<usize>,
     /// The total display width the human table wraps to (LABS-399).
     pub(crate) width: Option<usize>,
     /// ADR-0241 per-statement timeout; `None` is no bound.
@@ -398,6 +400,7 @@ pub(crate) fn run_relate(opts: RunOpts<'_>) -> ! {
         formatter,
         render: exec_query::RenderOpts {
             max_rows: opts.max_rows,
+            max_bytes: opts.max_bytes,
             timeout: opts.timeout,
             classify: opts.classify,
             ..exec_query::RenderOpts::default()

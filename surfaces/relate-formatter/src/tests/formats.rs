@@ -712,7 +712,10 @@ fn row_cap_records_ride_in_band_per_mode() {
     let kept = vec![vec![CypherValue::Int(1)], vec![CypherValue::Int(2)]];
     // The cut's one stored fact is the total; the kept count is the
     // fixture's rows themselves.
-    let cap = RowCap { total: 5 };
+    let cap = RowCap {
+        total: 5,
+        by: RowCapBy::Rows,
+    };
 
     // jsonl: the rows, then the keyed terminal record — the last line of
     // the statement's stream names both counts.

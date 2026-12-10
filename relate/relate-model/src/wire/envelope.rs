@@ -200,6 +200,21 @@ impl RowCapBy {
     }
 }
 
+/// The default row cap of an agent-facing result (ADR-0196's figure, carried
+/// by ADR-0880): the one spelling the MCP server and the CLI's agent runs
+/// both consult.
+pub const DEFAULT_MAX_ROWS: usize = 100;
+/// The default byte budget of an agent-facing result's rendered rows
+/// (ADR-0880): the one spelling beside [`DEFAULT_MAX_ROWS`].
+pub const DEFAULT_MAX_BYTES: usize = 64 * 1024;
+
+/// One rendered row's share of the byte budget (ADR-0880): its wire JSON
+/// plus the comma that separates it, so the budget bounds the rows array's
+/// rendered size. The one accounting both the MCP server and the CLI cut by.
+pub fn rendered_row_bytes(row: &Value) -> usize {
+    row.to_string().len() + 1
+}
+
 /// The truncation record's one wire shape (ADR-0403, ADR-0880):
 /// `{"kept": N, "total": M}`, plus `"by": "bytes"` when the byte budget — not
 /// the row cap — made the cut, so readers of the row-cap shape are

@@ -2665,9 +2665,17 @@ otherwise, so terminals, interactive shells and scripts outside a harness see no
 change. An explicit value is honored everywhere, including on a terminal.
 
 The cap belongs to the query run (and `relate import`'s rejected-row list). It
-is not a store or engine limit: the served surfaces take no `--max-rows`, and
-the [MCP server](../mcp/spec.md) returns every row a statement produces, with
-no cap and no `rowCap` marker, so bound a statement there with `LIMIT`.
+is not a store or engine limit: Bolt and HTTP take no cap, and `relate serve
+--mcp` has its own `--max-rows` (the [MCP server](../mcp/spec.md) is always
+capped, ADR-0880).
+
+Under the agent mode the run also carries a **64 KiB byte budget** over the
+rendered rows (ADR-0880): the cut lands at whichever of the row cap and the
+budget binds first, at least one row is always printed, and a byte cut adds
+`"by": "bytes"` to the `rowCap` record. `RELATE_MAX_OUTPUT_BYTES` sets the
+budget (`0` = unlimited; it applies outside agent mode too when set), and
+`--max-rows 0` / `RELATE_MAX_ROWS=0` lift it with the row cap. Outside agent
+mode with no variable set there is no budget, as before.
 
 An agent harness is detected by a non-empty value of any of the
 cross-harness generic markers `AI_AGENT`, `AGENT`, the harness variables
@@ -2757,7 +2765,7 @@ one line, so a multi-statement run is JSON Lines of envelopes:
 | `columnTypes` | array of strings | the engine-stamped per-column type names (ADR-0224), one per `columns` entry in column order, from the 18-name set (`STRING`, `INTEGER`, `FLOAT`, `BOOLEAN`, `NODE`, `RELATIONSHIP`, `PATH`, `LIST`, `MAP`, `POINT`, `DATETIME`, `DATE`, `TIME`, `DURATION`, `VECTOR`, `UUID`, `BINARY`, `ANY`); a column whose first-row value is `Null`, or a result with no rows, stamps `ANY` — the type describes the first row only. `BINARY` marks the engine's statement-scoped byte array (ADR-0327), which the CLI cannot receive through `--param` (JSON) and renders, everywhere, as a list of integers 0–255 |
 | `rows` | array of objects | one object per row, rendered exactly as `--json` renders it: values as in `--json`, keys in the query's column order (ADR-0634) — `columns` remains the authoritative column order to read |
 | `truncated` | boolean | `true` when the [row cap](#row-cap) cut the rows, else `false` |
-| `rowCap` | object | present only when the [row cap](#row-cap) cut the rows (ADR-0403): `{"kept": N, "total": M}` — the rows printed and the rows the statement returned |
+| `rowCap` | object | present only when the [row cap](#row-cap) cut the rows (ADR-0403): `{"kept": N, "total": M}` — the rows printed and the rows the statement returned; a cut made by the byte budget adds `"by": "bytes"` ([Row cap](#row-cap)) |
 | `notifications` | array of objects | the complete query notification list (ADR-0363 decision 9), always present and `[]` on a plain run; entries carry `code`, `gql_status`, `severity`, `category`, `title`, `description`, `remedy` and `operator_id` on operator-scoped kinds. See [Query notifications](#query-notifications-adr-0363) |
 | `plan` | object | present only on an `EXPLAIN`/`PROFILE` result: the structured plan tree ([EXPLAIN and PROFILE output](#explain-and-profile-output-adr-03440345)) |
 | `queryType` | string | present exactly when `plan` is: the plan-derived query type `r` / `w` / `rw` / `s` (ADR-0162/ADR-0332) — the classification a `relate query --classify` run reports (ADR-0773) |
@@ -2894,6 +2902,7 @@ See the [executable help example](examples/help.md).
 | `RELATE_CHECKPOINT_INTERVAL_SECS` | `--checkpoint-interval-secs` | Default timed checkpoint period in whole seconds; `0` disables the timer, unset or blank keeps 300. A value that is not a non-negative integer fails the open with `invalid RELATE_CHECKPOINT_INTERVAL_SECS: …` naming the value, never a silent default |
 | `RELATE_DURABILITY_MODE` | `--durability-mode` | Default commit durability policy (ADR-0077, ADR-0470): `full`, `everysecond`, or `snapshot`; unset or blank is `full`. A value that is not one of the three exits 2 with `Error: invalid RELATE_DURABILITY_MODE: …` (no usage dump) — never a silent default. The flag overrides it. Honored by every open: the query session, `serve`, and library embeddings through `OpenOptions::durability_mode: None`. `--help` and `--version` still win |
 | `RELATE_HELP_EXAMPLES` | (none) | `0`, `false`, `off` or `no` (case-insensitive) drops the `Examples:` section from every `--help` page; any other value, or unset, keeps it. Only the examples change: the synopsis, flags, stdout and exit code do not (ADR-0200) |
+| `RELATE_MAX_OUTPUT_BYTES` | — | Byte budget over a statement's rendered rows (ADR-0880); `0` is unlimited. Unset, the budget is 64 KiB under the agent mode and none otherwise; `--max-rows 0` lifts it. A non-integer value exits 2 with `Error: invalid RELATE_MAX_OUTPUT_BYTES: …` before any statement runs ([Row cap](#row-cap)) |
 | `RELATE_MAX_ROWS` | `--max-rows` | Default row cap per statement; `0` is unlimited. A value that is not a non-negative integer exits 2 with `Error: invalid RELATE_MAX_ROWS: …` before any statement runs. The flag overrides it ([Row cap](#row-cap)) |
 | `RELATE_AGENT_MODE` | `--agent-mode` / `--no-agent-mode` | The agent-mode override (ADR-0407): `1` turns agent ergonomics on unconditionally, `0` turns them off; anything else exits 2 with `Error: invalid RELATE_AGENT_MODE: …` before any statement runs. The flags override it ([Agent mode](#agent-mode-adr-0407)) |
 | `RELATE_BANNER` | (none) | `eggs` builds, interactive REPL only: `1` always prints the Archie banner art, `0` never does; unset or empty prints it once per install, on the first interactive start, tracked by the `archie-banner-seen` marker file in the config directory. Any other value is reported on stderr and ignored. Needs a UTF-8 locale; never printed in agent mode, on a non-terminal stdout, or by a one-shot or piped run. Without `COLORTERM=truecolor`/`24bit`, or under `NO_COLOR` or `TERM=dumb`, the art is plain shade characters |

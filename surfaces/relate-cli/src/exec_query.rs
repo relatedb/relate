@@ -32,6 +32,9 @@ use crate::{errors, progress, row_cap, write_error, write_report};
 pub(crate) struct RenderOpts {
     /// The row cap (ADR-0196); `None` is unlimited.
     pub(crate) max_rows: Option<usize>,
+    /// The byte budget over the rendered rows (ADR-0880); `None` is
+    /// unlimited.
+    pub(crate) max_bytes: Option<usize>,
     /// The per-statement timeout (ADR-0241); `None` is no bound.
     pub(crate) timeout: Option<std::time::Duration>,
     /// Batch position for the error envelope (ADR-0199).
@@ -139,6 +142,7 @@ fn exec_relate_query_to(
 ) -> StatementRun {
     let RenderOpts {
         max_rows,
+        max_bytes,
         timeout,
         progress,
         timer,
@@ -173,11 +177,8 @@ fn exec_relate_query_to(
             // converted, so it bounds the conversion work too (ADR-0195).
             // The cap decision, one derivation (ADR-0196/0403): the rows to
             // render and the cut's record.
-            let (kept, cut) = row_cap::truncation(r.rows.len(), max_rows);
-            if let Some(cut) = &cut {
-                write_error(diagnostics, row_cap::truncation_warning(*cut, kept));
-            }
-            let rows: Vec<IndexMap<String, CypherValue>> = r
+            let (kept, mut cut) = row_cap::truncation(r.rows.len(), max_rows);
+            let mut rows: Vec<IndexMap<String, CypherValue>> = r
                 .rows
                 .iter()
                 .take(kept)
@@ -198,6 +199,16 @@ fn exec_relate_query_to(
                         .collect()
                 })
                 .collect();
+            // The byte budget (ADR-0880) cuts the already row-capped prefix
+            // further; the record's `by` says which bound made the cut.
+            if let Some(budget) = max_bytes {
+                cut =
+                    row_cap::cut_to_byte_budget(&mut rows, &r.header.columns, budget, r.rows.len())
+                        .or(cut);
+            }
+            if let Some(cut) = &cut {
+                write_error(diagnostics, row_cap::truncation_warning(*cut, rows.len()));
+            }
             // The plan presentation (ADR-0345, ADR-0357): built once as one
             // owned bundle. On the HUMAN table mode the plan goes to the
             // diagnostic writer (LABS-373, Oskar's suggestion): the output
@@ -512,7 +523,16 @@ mod render_failure_tests {
         let lines: Vec<&str> = diagnostics.lines().collect();
         assert_eq!(
             lines.first().copied(),
-            Some(row_cap::truncation_warning(RowCap { total: 2 }, 1).as_str()),
+            Some(
+                row_cap::truncation_warning(
+                    RowCap {
+                        total: 2,
+                        by: relate_formatter::RowCapBy::Rows
+                    },
+                    1
+                )
+                .as_str()
+            ),
             "the cap warning goes to the diagnostic writer: {diagnostics:?}"
         );
         assert_eq!(

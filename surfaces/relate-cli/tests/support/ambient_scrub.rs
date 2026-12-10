@@ -26,8 +26,9 @@ pub const AGENT_ENV_VARS: &[&str] = agent_vars::PRESENCE_VARS;
 /// ADR-0378), the agent-mode override, and the two LOAD CSV opt-ins
 /// (ADR-0081 — a host shell's export would otherwise answer a denial
 /// or re-cap a boundary assertion).
-const AMBIENT_NON_AGENT_VARS: [&str; 5] = [
+const AMBIENT_NON_AGENT_VARS: [&str; 6] = [
     "RELATE_MAX_ROWS",
+    "RELATE_MAX_OUTPUT_BYTES",
     "RELATE_PREVIEW",
     "RELATE_AGENT_MODE",
     "RELATE_LOAD_CSV_DIR",
@@ -217,6 +218,7 @@ fn ambient_scrub_vocabulary_pins_the_non_agent_names() {
     let mut expected = AGENT_ENV_VARS.to_vec();
     expected.extend([
         "RELATE_MAX_ROWS",
+        "RELATE_MAX_OUTPUT_BYTES",
         "RELATE_PREVIEW",
         "RELATE_AGENT_MODE",
         "RELATE_LOAD_CSV_DIR",

@@ -326,6 +326,13 @@ fn main() {
     }
     // The row cap (ADR-0196) resolves from the decided mode: a bad
     // RELATE_MAX_ROWS exits 2 only on a run that executes statements.
+    // The byte budget (ADR-0880) resolves from the flag as given, before
+    // the row cap collapses it: `--max-rows 0` lifts both bounds.
+    let max_bytes = resolve_or_exit(
+        row_cap::effective_max_bytes_from_env(max_rows, agent_mode.is_on()),
+        &mut telemetry,
+        2,
+    );
     let max_rows = resolve_or_exit(
         row_cap::effective_max_rows_from_env(max_rows, agent_mode.is_on()),
         &mut telemetry,
@@ -423,6 +430,7 @@ fn main() {
         // default, so the piped default's stream is pure rows.
         timings,
         max_rows,
+        max_bytes,
         // LABS-399: an explicit --width wins; otherwise the grid wraps to
         // the terminal width (COLUMNS) on a TTY — a piped run keeps the
         // natural width so its output stays stable.

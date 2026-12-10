@@ -90,7 +90,10 @@ transaction. `--read-only` is the fence for that.
   with `--max-rows N`, lift it with `--max-rows 0`, or set
   `RELATE_MAX_ROWS`. The cap follows agent mode (ADR-0407's ladder):
   force it on with `--agent-mode`, off with `--no-agent-mode` or
-  `RELATE_AGENT_MODE=0`. The cap bounds what is printed, not the engine's work.
+  `RELATE_AGENT_MODE=0`. The cap bounds what is printed, not the engine's work. Agent runs
+  also stop at 64 KiB of rendered rows (ADR-0880; a byte cut adds
+  `"by": "bytes"` to the `rowCap` record) — `RELATE_MAX_OUTPUT_BYTES`
+  sets it, `0` lifts it, and `--max-rows 0` lifts both.
 - The MCP server (`relate serve --mcp`) is always capped (ADR-0880): 100
   rows or 64 KiB of rendered rows per tool result, whichever binds first.
   A cut result carries `"truncated": true` and `"rowCap": {"kept","total"}`

@@ -268,6 +268,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         continuation: &[
             "                       Default: 100 under a detected agent harness with stdout",
             "                       not a terminal, unlimited otherwise (RELATE_MAX_ROWS)",
+            "                       Agent runs also stop at 64 KiB (RELATE_MAX_OUTPUT_BYTES)",
         ],
         flags: &["--max-rows"],
     },

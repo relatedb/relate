@@ -141,3 +141,43 @@ fn test_each_statement_is_capped_independently() {
     assert_eq!(stdout.matches("\"timings\"").count(), 3, "stdout: {stdout}");
     assert_eq!(stderr.matches("warning: result truncated").count(), 2);
 }
+
+#[test]
+fn test_output_bytes_cuts_before_the_row_cap_and_marks_it() {
+    // ADR-0880: `{"i":N}` renders at 7-9 bytes, so a 60-byte budget keeps
+    // far fewer than 100 rows and the record names the byte cut.
+    let (status, stdout, stderr) = run_row_cap(
+        &[],
+        &[("CLAUDECODE", "1"), ("RELATE_MAX_OUTPUT_BYTES", "60")],
+    );
+    assert!(status.success(), "{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let record = lines.last().expect("the terminal record");
+    let kept = lines.len() - 1;
+    assert!(kept > 0 && kept < 20, "{stdout}");
+    assert_eq!(
+        *record,
+        format!(r#"{{"rowCap":{{"kept":{kept},"total":250,"by":"bytes"}}}}"#),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("by the output byte budget"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn test_agent_runs_carry_the_default_budget_and_max_rows_zero_lifts_it() {
+    // 250 small rows fit 64 KiB, so the default budget does not bite them.
+    let (_, stdout, _) = run_row_cap(&["--max-rows", "250"], &[("CLAUDECODE", "1")]);
+    assert_eq!(stdout.lines().count(), 250);
+    // An explicit budget applies outside a harness too.
+    let (_, stdout, _) = run_row_cap(&[], &[("RELATE_MAX_OUTPUT_BYTES", "60")]);
+    assert!(stdout.contains(r#""by":"bytes""#), "{stdout}");
+    // Unlimited bytes: the variable's `0` lifts the budget.
+    let (_, stdout, _) = run_row_cap(
+        &["--max-rows", "0"],
+        &[("CLAUDECODE", "1"), ("RELATE_MAX_OUTPUT_BYTES", "0")],
+    );
+    assert_eq!(stdout.lines().count(), 250);
+}
