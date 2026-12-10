@@ -465,6 +465,19 @@ Processing Min is the smallest idle sample above Graph RSS. Processing
 Max is the child's later `VmHWM` minus Graph RSS. Operating RSS runs
 from Graph RSS plus Min to Graph RSS plus Max.
 
+The configured workload reports its Processing Min from the least of
+three fresh-server repeats (`WORKLOAD_REPEATS` in
+`testing/relate-datasets/src/memory_controls/workload.rs`). A server's
+idle RSS after the operations is what its allocator still holds, and that
+depends on how the workers spread over its arenas. It does not fall with
+time (an idle series from 0.5 to 2.5 s after the last reply is flat), and
+it only runs high: on the CI runners about one run in six read 10-30 MB
+above the rest, with the same `VmHWM`. The least of three independent
+servers is the retained memory the workload needs. The report keeps that
+repeat's whole case, and `repeat_processing_rss_min_bytes` lists every
+repeat's Processing Min in run order. The `VmHWM` and cold/floor bands are
+those of the kept repeat and are compared as before.
+
 `GRAPH_SCALE` sizes the ledger used by every case, including the
 invariant probes. Scale 1 is 8 organisation levels and 12 accounts on
 each level. Width grows with the scale. Depth stays at 8 until scale 5,

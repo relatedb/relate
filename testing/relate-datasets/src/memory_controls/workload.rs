@@ -4,6 +4,15 @@
 //! controls: graph scale, client workers, read/write ratio, and the serve
 //! limits. The graph is loaded with limits off, then reopened with the
 //! requested limits before the measured operations start.
+//!
+//! The run repeats on [`WORKLOAD_REPEATS`] fresh servers and reports the
+//! repeat with the least Processing Min. A server's idle RSS after the
+//! operations is what its allocator still holds, which depends on how the
+//! workers happened to spread over its arenas; it never falls with time
+//! (an idle series 0.5-2.5 s after the last reply is flat) and it only
+//! ever runs high, by 10-30 MB in about one run in six on the CI runners.
+//! The least of a few independent servers is the retained memory the
+//! workload needs, and one unlucky server cannot set the metric.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -106,10 +115,18 @@ impl Controls {
     }
 }
 
+/// Fresh-server repeats of one workload; the report keeps the least
+/// Processing Min.
+pub(crate) const WORKLOAD_REPEATS: usize = 3;
+const _: () = assert!(WORKLOAD_REPEATS > 0);
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkloadReport {
     pub scenario: crate::memory_controls::harness::ScenarioText,
+    /// The repeat with the least `processing_rss_min_bytes`.
     pub case: CaseReport,
+    /// Every repeat's `processing_rss_min_bytes`, in run order.
+    pub repeat_processing_rss_min_bytes: Vec<u64>,
     pub index_mode: IndexMode,
     pub reads_succeeded: u64,
     pub reads_limited: u64,
@@ -202,7 +219,7 @@ pub fn run(
     };
     let mut reports = Vec::new();
     for indexes in modes {
-        let report = one(cfg, indexes)?;
+        let report = best_of_repeats(cfg, indexes)?;
         on_workload(&report);
         reports.push(report);
     }
@@ -212,10 +229,36 @@ pub fn run(
     })
 }
 
-fn one(cfg: &Config, indexes: bool) -> Result<WorkloadReport, String> {
+/// Run one workload [`WORKLOAD_REPEATS`] times on fresh servers and return
+/// the repeat with the least Processing Min, carrying every repeat's value.
+fn best_of_repeats(cfg: &Config, indexes: bool) -> Result<WorkloadReport, String> {
+    let mut reports = (0..WORKLOAD_REPEATS)
+        .map(|repeat| one(cfg, indexes, repeat))
+        .collect::<Result<Vec<_>, _>>()?;
+    let minima = reports
+        .iter()
+        .map(|report| report.case.processing_rss_min_bytes)
+        .collect::<Vec<_>>();
+    let mut best = reports.swap_remove(least_index(&minima));
+    best.repeat_processing_rss_min_bytes = minima;
+    Ok(best)
+}
+
+/// The index of the least value; the first of equal values
+/// (`min_by_key` keeps the first minimum).
+fn least_index(values: &[u64]) -> usize {
+    let (index, _) = values
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, &value)| value)
+        .expect("WORKLOAD_REPEATS is positive, so a workload has a repeat");
+    index
+}
+
+fn one(cfg: &Config, indexes: bool, repeat: usize) -> Result<WorkloadReport, String> {
     let label = if indexes { "indexed" } else { "scan" };
     let ledger = cfg.controls.ledger();
-    let loaded = cfg.store.join(format!("workload-{label}"));
+    let loaded = cfg.store.join(format!("workload-{label}-{repeat}"));
     {
         let server = Server::start(&cfg.serve_bin, &loaded, ServeLimits::default())?;
         let mut session = connect_addr(server.bolt())?;
@@ -223,7 +266,7 @@ fn one(cfg: &Config, indexes: bool) -> Result<WorkloadReport, String> {
         processing_graph::load(&mut session, ledger, indexes, 8192)?;
         drop(session);
     }
-    let empty_dir = cfg.store.join(format!("workload-{label}-empty"));
+    let empty_dir = cfg.store.join(format!("workload-{label}-{repeat}-empty"));
     let baseline = {
         let server = Server::start(&cfg.serve_bin, &empty_dir, server_limits(&cfg.controls))?;
         let sample = server.sample()?;
@@ -274,9 +317,11 @@ fn one(cfg: &Config, indexes: bool) -> Result<WorkloadReport, String> {
         vec![idle],
         "configured workload",
     )?;
+    let repeat_minimum = case.processing_rss_min_bytes;
     let mut report = WorkloadReport {
         scenario: crate::memory_controls::harness::ScenarioText::empty(),
         case,
+        repeat_processing_rss_min_bytes: vec![repeat_minimum],
         index_mode: if indexes {
             IndexMode::Indexed
         } else {
@@ -508,6 +553,17 @@ mod tests {
         assert!(sorted
             .iter()
             .all(|op| op.cypher.contains("ORDER BY a.balance")));
+    }
+
+    #[test]
+    fn the_least_repeat_wins_so_one_unlucky_server_cannot_set_the_metric() {
+        // A normal server, a 20 MB outlier, a normal server again.
+        assert_eq!(least_index(&[35_000_000, 55_000_000, 36_000_000]), 0);
+        assert_eq!(least_index(&[64_000_000, 36_000_000, 55_000_000]), 1);
+        assert_eq!(least_index(&[64_000_000, 55_000_000, 35_000_000]), 2);
+        // Equal minima keep the first repeat.
+        assert_eq!(least_index(&[36_000_000, 36_000_000]), 0);
+        assert_eq!(least_index(&[7]), 0);
     }
 
     #[test]

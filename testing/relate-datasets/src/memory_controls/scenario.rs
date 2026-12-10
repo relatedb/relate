@@ -150,8 +150,9 @@ fn for_workload(cfg: &Config, report: &WorkloadReport) -> ScenarioText {
             controls.graph_scale
         ),
         when: format!(
-            "{} warmup operations run uncounted. Then {} Bolt clients share {} operations at {}, reads {reads}, indexes {index}.",
-            controls.warmup_ops, controls.workers, controls.ops, controls.read_write_ratio()
+            "{} warmup operations run uncounted. Then {} Bolt clients share {} operations at {}, reads {reads}, indexes {index}. The run repeats on {} fresh servers, and the report is the repeat with the least Processing Min.",
+            controls.warmup_ops, controls.workers, controls.ops, controls.read_write_ratio(),
+            super::workload::WORKLOAD_REPEATS
         ),
         then,
         outcome: format!(
