@@ -178,19 +178,6 @@ pub(crate) fn count_fold_tail_consuming(
     })
 }
 
-/// Column layout emitted by `KernelMode::Rows`, resolved once at admission.
-pub(crate) enum RowOutput {
-    /// Emit all named bindings in pattern order (the default when no sink
-    /// projection rides the clause).
-    ChainBindings,
-    /// Emit an unordered direct-variable `WITH` projection directly from chunk
-    /// columns without building an intermediate row.
-    Projected {
-        names: Vec<String>,
-        bindings: Vec<super::morsel_pipeline::Binding>,
-    },
-}
-
 /// What a caller wants from a contracted kernel.
 pub(crate) enum KernelMode<'a> {
     /// Every complete binding, as rows — the clause's output. `want` is
@@ -210,7 +197,7 @@ pub(crate) enum KernelMode<'a> {
     /// rows land and no sink filter runs on this path.
     Rows {
         want: Option<usize>,
-        output: RowOutput,
+        columns: Vec<(String, super::morsel_pipeline::Binding)>,
     },
     /// Existence: stop at the first complete binding whose counted
     /// expression is non-null. `None` counts every complete binding (an
@@ -269,17 +256,15 @@ pub(crate) fn try_match_kernel(
     ) else {
         return Ok(None);
     };
-    let (row_output, carry_scope) = match projection {
+    let Contract::Chain(chain) = &contract;
+    let columns = match projection {
         Some(proj) => {
-            let Contract::Chain(chain) = &contract;
-            let Some((names, bindings)) =
-                super::morsel_pipeline::direct_projection_bindings(chain, proj)
-            else {
+            let Some(cols) = super::morsel_pipeline::direct_projection_bindings(chain, proj) else {
                 return Ok(None);
             };
-            (RowOutput::Projected { names, bindings }, false)
+            cols
         }
-        None => (RowOutput::ChainBindings, true),
+        None => super::morsel_pipeline::named_bindings(chain),
     };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
     if !capped_fits_chain(&contract, cap_want) && !engages(&stats, &conjuncts, &contract, false) {
@@ -302,12 +287,12 @@ pub(crate) fn try_match_kernel(
         &residual,
         KernelMode::Rows {
             want: cap_want,
-            output: row_output,
+            columns,
         },
     )?;
     Ok(Some(match output {
         KernelOutput::Rows(mut out) => {
-            if carry_scope {
+            if projection.is_none() {
                 super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
             }
             (out, rung)

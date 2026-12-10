@@ -285,22 +285,13 @@ impl MorselSink for CrossMorselBuildSink<'_, '_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_cross_table<'a>(
     ctx: ExecCtx<'a>,
-    pat: &PathPattern,
-    conjuncts: &[Expr],
+    pm: &PathMatch<'_, '_>,
     candidates: Vec<relate_core::NodeId>,
     empty_row: &Row,
-    residual: &Residual<'_>,
-    probe: &FarProbe,
-    rel_seek: Option<relate_core::RelId>,
-    spec: &predicate_spec::WalkSpec,
-    ladder: &WalkLadder,
-    rel_filters: &[crate::pattern_walk::RelFilter],
     shared_vars: &'a [&'a SmallName],
-    semi_mask: &SemiMask,
-    primary_at_start: bool,
+    semi_mask: Option<&SemiMask>,
     multiplicity_only: bool,
 ) -> Result<CrossBuildSink<'a>> {
     let mut build_sink = CrossBuildSink {
@@ -313,8 +304,8 @@ fn build_cross_table<'a>(
         charge: ctx.graph.retain_bytes(0)?,
     };
 
-    let morsel_chain = if rel_seek.is_none() {
-        matcher::compile_chain_in_scope(pat, conjuncts, ctx.value_scope())
+    let morsel_chain = if pm.rel_seek.is_none() {
+        matcher::compile_chain_in_scope(pm.path, pm.residual.conjuncts, ctx.value_scope())
     } else {
         None
     };
@@ -323,7 +314,8 @@ fn build_cross_table<'a>(
         let shared_slots: Vec<usize> = shared_vars
             .iter()
             .map(|&v| {
-                pat.nodes
+                pm.path
+                    .nodes
                     .iter()
                     .position(|n| n.variable.as_ref() == Some(v))
                     .expect("shared_vars are derived from pat.nodes")
@@ -344,30 +336,16 @@ fn build_cross_table<'a>(
         let mut morsel_sink = CrossMorselBuildSink {
             build: &mut build_sink,
             shared_slots,
-            semi_mask: (!primary_at_start).then_some(semi_mask),
+            semi_mask,
             primary_slot,
             mode,
         };
         runner.execute_stream(&starts, &chain.start, None, &mut morsel_sink)?;
     } else {
-        let tallies = WalkTallies::default();
-        let pm = PathMatch {
-            graph: ctx.graph,
-            path: pat,
-            params: ctx.params,
-            residual,
-            probe,
-            rel_seek,
-            spec,
-            ladder,
-            tallies: &tallies,
-            rel_filters,
-        };
-
         for cand in candidates {
             ctx.graph.cancel_tick()?;
             match_node(
-                &pm,
+                pm,
                 0,
                 empty_row.clone(),
                 UsedRels::default(),
@@ -529,21 +507,27 @@ pub(crate) fn try_cross_clause_hash_join(
     let multiplicity_only =
         is_multiplicity_downstream(patterns, &shared_vars, &conjuncts, projection, reduce);
 
+    let tallies = WalkTallies::default();
+    let pm = PathMatch {
+        graph: ctx.graph,
+        path: &pat,
+        params: ctx.params,
+        residual: &residual,
+        probe: &probe,
+        rel_seek,
+        spec: &spec,
+        ladder: &ladder,
+        tallies: &tallies,
+        rel_filters: &rel_filters,
+    };
+
     let build_sink = build_cross_table(
         ctx,
-        &pat,
-        &conjuncts,
+        &pm,
         candidates,
         &empty_row,
-        &residual,
-        &probe,
-        rel_seek,
-        &spec,
-        &ladder,
-        &rel_filters,
         &shared_vars,
-        semi_mask.as_ref(),
-        primary_at_start,
+        (!primary_at_start).then_some(semi_mask.as_ref()),
         multiplicity_only,
     )?;
 

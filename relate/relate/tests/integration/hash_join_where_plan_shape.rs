@@ -159,18 +159,29 @@ fn cross_clause_hash_join_engages_with_node_bytecode_on_both_sides() {
     run(
         &mut c,
         "CREATE (dining:Interest {interest: 'Fine Dining'}),
-                (tennis:Interest {interest: 'Tennis'}),
-                (london:City {city: 'London', country: 'United Kingdom'}),
-                (paris:City {city: 'Paris', country: 'France'})
-         WITH dining, tennis, london, paris
-         UNWIND range(1, 200) AS k
+                (tennis:Interest {interest: 'Tennis'})
+         WITH dining, tennis
+         UNWIND range(1, 30) AS cid
+         CREATE (:City {
+             city: CASE WHEN cid = 1 THEN 'London' ELSE 'City' + toString(cid) END,
+             country: CASE WHEN cid = 1 THEN 'United Kingdom' ELSE 'Other' END
+         })",
+    );
+    run(
+        &mut c,
+        "MATCH (dining:Interest {interest: 'Fine Dining'}),
+               (tennis:Interest {interest: 'Tennis'}),
+               (london:City {city: 'London'}),
+               (other:City {city: 'City2'})
+         WITH dining, tennis, london, other
+         UNWIND range(1, 600) AS k
          CREATE (p:Person {
              name: 'P' + toString(k),
              gender: CASE WHEN k % 2 = 0 THEN 'Male' ELSE 'Female' END
          })
          WITH p,
-              CASE WHEN k <= 160 THEN dining ELSE tennis END AS intr,
-              CASE WHEN k % 4 = 0 THEN london ELSE paris END AS city
+              CASE WHEN k <= 480 THEN dining ELSE tennis END AS intr,
+              CASE WHEN k % 10 = 0 THEN london ELSE other END AS city
          CREATE (p)-[:HAS_INTEREST]->(intr)
          CREATE (p)-[:LIVES_IN]->(city)",
     );
@@ -190,6 +201,23 @@ fn cross_clause_hash_join_engages_with_node_bytecode_on_both_sides() {
              MATCH (p)-[:LIVES_IN]->(c:City) \
              WHERE c.city = $city AND c.country = $country \
              RETURN count(p) AS numPersons";
-    // k in 1..=160 with k % 2 == 0 and k % 4 == 0 => multiples of 4 in 1..=160 => 40 persons
-    assert_case(&mut c, q, &params, &[vec![Value::Int(40)]], 1);
+    // k in 1..=480 with k % 2 == 0 and k % 10 == 0 => multiples of 10 in 1..=480 => 48 persons
+    let result = run_with_params(&mut c, &format!("PROFILE {q}"), params);
+    assert_eq!(result.rows, vec![vec![Value::Int(48)]]);
+    let tree = plan(&result);
+    let expands = find_nodes(tree, "Expand");
+    assert_eq!(expands.len(), 2, "expected two Expand clauses: {tree:#?}");
+    assert_eq!(
+        rung(expands[1]),
+        Some(KernelRung::Chain { hops: 1 }),
+        "first MATCH must run on Chain(1) NodeBytecode: {tree:#?}"
+    );
+    assert!(
+        expands[0].details.contains("HashJoinCrossClause")
+            || expands[0]
+                .metrics
+                .as_ref()
+                .is_some_and(|m| m.hash_join.probe_rows > 0),
+        "second MATCH must engage HashJoinCrossClause at 240 entering rows: {tree:#?}"
+    );
 }

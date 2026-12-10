@@ -853,30 +853,28 @@ impl<'a> PipelineRunner<'a> {
 }
 
 /// When `proj` is an unordered pass-through of variables bound directly in
-/// `chain` (e.g. `WITH p, i` or `WITH p, s`), return `(output_names, bindings)`
-/// so `SinkMode::Rows` materializes only the projected columns without
+/// `chain` (e.g. `WITH p, i` or `WITH p, s`), return `(output_name, Binding)`
+/// pairs so `SinkMode::Rows` materializes only the projected columns without
 /// intermediate row construction or expression evaluation.
 pub(crate) fn direct_projection_bindings(
     chain: &Chain<'_>,
     proj: &crate::exec::sink::SinkProjection<'_>,
-) -> Option<(Vec<String>, Vec<Binding>)> {
+) -> Option<Vec<(String, Binding)>> {
     let fields = proj.fields();
     if !fields.order.is_empty() {
         return None;
     }
     let chain_bindings = named_bindings(chain);
-    let mut names = Vec::with_capacity(fields.items.len());
-    let mut bindings = Vec::with_capacity(fields.items.len());
+    let mut columns = Vec::with_capacity(fields.items.len());
     for (item, out_name) in proj.item_pairs() {
         let relate_ir::Expr::Variable(var) = &item.expr else {
             return None;
         };
         let binding =
             var.with_str(|s| chain_bindings.iter().find(|(n, _)| n == s).map(|(_, b)| *b))?;
-        names.push(out_name.to_string());
-        bindings.push(binding);
+        columns.push((out_name.to_string(), binding));
     }
-    Some((names, bindings))
+    Some(columns)
 }
 
 /// Execute a chain contract via the morsel pipeline in rows or exists mode (subsuming `chain.rs`).
@@ -889,13 +887,8 @@ pub(crate) fn try_morsel_match(
     let mut runner = PipelineRunner::new(ctx, chain)?;
 
     match mode {
-        KernelMode::Rows { want, output } => {
-            let (names, bindings) = match output {
-                crate::exec::kernels::RowOutput::ChainBindings => {
-                    named_bindings(chain).into_iter().unzip()
-                }
-                crate::exec::kernels::RowOutput::Projected { names, bindings } => (names, bindings),
-            };
+        KernelMode::Rows { want, columns } => {
+            let (names, bindings) = columns.into_iter().unzip();
             let mut sink = SinkMode::Rows {
                 halt: want,
                 names,
