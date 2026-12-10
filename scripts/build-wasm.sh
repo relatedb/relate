@@ -38,6 +38,11 @@ wbg_version_from_lock() {
   }
 }
 
+# The mode vocabulary, once: the usage and error texts derive from it, the
+# `case` below is the behavioral table (the header names the modes).
+MODES=(release size dev)
+MODE_LIST="${MODES[*]}"
+MODE_LIST="${MODE_LIST// /|}"
 MODE="release"
 AUDITABLE=0
 while [[ $# -gt 0 ]]; do
@@ -50,7 +55,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     -h|--help)
-      echo "usage: $0 [--mode release|size|dev] [--auditable] | $0 --print-bindgen-version" >&2
+      echo "usage: $0 [--mode $MODE_LIST] [--auditable] | $0 --print-bindgen-version" >&2
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -60,16 +65,14 @@ done
 case "$MODE" in
   release|dev)
     PROFILE="release"
-    PROFILE_DIR="release"
     WASM_OPT_LEVEL="-O2"
     ;;
   size)
     PROFILE="release-wasm"
-    PROFILE_DIR="release-wasm"
     WASM_OPT_LEVEL="-Oz"
     ;;
   *)
-    echo "invalid --mode '$MODE' (expected: release | size | dev)" >&2
+    echo "invalid --mode '$MODE' (expected: ${MODE_LIST//|/ | })" >&2
     exit 2
     ;;
 esac
@@ -120,8 +123,8 @@ fi
 
 # --auditable: build through `cargo auditable` so the shipped bundle embeds
 # its dependency list in the .dep-v0 custom section — verified to survive
-# the wasm-bindgen and wasm-opt stages below on both the -O2 (dev) and -Oz
-# (release) paths; read it back with `cargo audit bin <bundle>_bg.wasm`.
+# the wasm-bindgen and wasm-opt stages below on both the release and size
+# paths; read it back with `cargo audit bin <bundle>_bg.wasm`.
 # Opt-in for the release lane (.github/workflows/release.yml, npm-wasm);
 # the other callers (make build-wasm, background-cadences.yml) keep the
 # plain build and need no extra tool.
@@ -140,7 +143,7 @@ echo "[build-wasm] mode=$MODE  ${CARGO_BUILD[*]} (--profile $PROFILE)"
 
 # Honor CARGO_TARGET_DIR (the Pages deploy shares one target dir between
 # its main and release-tag builds).
-RAW="${CARGO_TARGET_DIR:-$REPO/target}/wasm32-unknown-unknown/$PROFILE_DIR/relate_wasm.wasm"
+RAW="${CARGO_TARGET_DIR:-$REPO/target}/wasm32-unknown-unknown/$PROFILE/relate_wasm.wasm"
 if [[ ! -f "$RAW" ]]; then
   echo "expected artifact not found: $RAW" >&2
   exit 1
