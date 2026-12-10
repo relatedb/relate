@@ -241,12 +241,12 @@ db.execute("CREATE (p:Person {name: $name})", {"name": "Alice"})
 for row in db.execute("MATCH (p:Person) RETURN p.name"):
     print(row["p.name"])
 
-db.execute("BEGIN")
+db.autocommit = False                # transactions are DB-API, not BEGIN/COMMIT statements
 try:
     db.execute("MATCH (n:Legacy) DELETE n")
-    db.execute("COMMIT")
+    db.commit()
 except Exception:
-    db.execute("ROLLBACK")
+    db.rollback()
 db.close()
 ```
 
