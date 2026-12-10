@@ -66,6 +66,16 @@ impl Formatter {
                 toon_token(view.query_type.as_str()),
             )?;
         }
+        // ADR-0876: a plain run's schema notes, the plan arm's entry.
+        let plain_notes = meta.plain_run_notifications();
+        if !plain_notes.is_empty() {
+            entry(
+                w,
+                wire::notification_keys::NOTIFICATIONS,
+                serde_json::to_string(&wire::notifications_to_wire_json(plain_notes))
+                    .map_err(io::Error::other),
+            )?;
+        }
         // ADR-0403: the cut's terminal entry — `rowCap:` with the counts
         // as one inline compact JSON value, TOON's nested-value rule, so
         // a capped result never reads as complete.

@@ -187,9 +187,10 @@ pub struct QueryResult {
     /// The plan tree and the query notifications derived with it, as one
     /// artifact (ADR-0344/0345, ADR-0363): `Some` when the statement was
     /// `EXPLAIN` or `PROFILE`, `None` on every plain run — so a
-    /// non-explained query never constructs a [`crate::PlanNode`] (ADR-0344) and
-    /// a result cannot carry notifications without the tree they derive
-    /// from. A `PROFILE` whose post-run estimates read is refused (the
+    /// non-explained query never constructs a [`crate::PlanNode`] (ADR-0344).
+    /// A plan-derived list never exists without its tree; the one
+    /// plan-less list is a plain schema statement's skip note, held in
+    /// `run_notifications` (ADR-0876). A `PROFILE` whose post-run estimates read is refused (the
     /// store was poisoned while the statement ran) also leaves it `None`:
     /// the executed rows survive that refusal un-enriched, never as an
     /// error. Boxed: the artifact is heavy and rarely populated, and
@@ -223,6 +224,12 @@ pub struct QueryResult {
     /// # Ok::<(), relate::Error>(())
     /// ```
     pub plan: Option<Box<crate::PlanArtifacts>>,
+    /// The notifications a plain schema statement raised (ADR-0876's
+    /// exception to ADR-0363 for schema DDL): a `CREATE ... IF NOT EXISTS` the schema
+    /// already satisfied, a `DROP ... IF EXISTS` of a missing object. Empty
+    /// on every other plain run and on `EXPLAIN`/`PROFILE`, whose list rides
+    /// the plan artifact; [`Self::notifications`] is the one reader.
+    run_notifications: Vec<Notification>,
     /// Peak logical workspace, in bytes, when admission is on. `None` when
     /// it is off, and on `EXPLAIN` (the peak rides
     /// [`crate::PlanNode::token_estimate`]).
@@ -259,6 +266,7 @@ impl QueryResult {
             effect: r.effect,
             bookmark: None,
             plan: None,
+            run_notifications: Vec::new(),
             receipt: None,
             _retained_ledger: None,
         }
@@ -278,6 +286,7 @@ impl QueryResult {
             effect: StatementEffect::None,
             bookmark: None,
             plan: None,
+            run_notifications: Vec::new(),
             receipt: None,
             _retained_ledger: None,
         }
@@ -324,11 +333,23 @@ impl QueryResult {
     /// pairs collapse to the first. Empty on a plain run, because no tree
     /// is built there (ADR-0363 decision 3); each entry's code, GQLSTATUS,
     /// title, severity, category and canonical remedy come from its
-    /// [`crate::NotificationKind`].
+    /// [`crate::NotificationKind`]. A plain *schema* statement is the one
+    /// exception: its skip notification (`CREATE ... IF NOT EXISTS` over an
+    /// existing object, `DROP ... IF EXISTS` of a missing one) rides the run.
     pub fn notifications(&self) -> &[Notification] {
         self.plan
             .as_deref()
-            .map_or(&[], |artifacts| &artifacts.notifications)
+            .map_or(self.run_notifications.as_slice(), |artifacts| {
+                &artifacts.notifications
+            })
+    }
+
+    /// Stamp the notifications a plain schema statement raised — the one
+    /// construction of a run-notification-carrying result, so a plan-less
+    /// result's list is only ever the schema derivation's.
+    pub(crate) fn with_run_notifications(mut self, notifications: Vec<Notification>) -> Self {
+        self.run_notifications = notifications;
+        self
     }
 
     /// The engine-reported statement elapsed in wall-clock milliseconds

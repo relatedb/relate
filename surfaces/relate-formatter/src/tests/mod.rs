@@ -114,6 +114,7 @@ fn render_with_meta(
             row_cap,
             plan,
             timings,
+            run_notifications: &[],
         },
     )
     .unwrap();

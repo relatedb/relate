@@ -2261,7 +2261,11 @@ procedure, a scope-less `CALL { … }`. Each entry carries a stable `code`, a
 GQLSTATUS (`gql_status`), a severity (`INFORMATION` or `WARNING`), a
 category (`PERFORMANCE`, `UNRECOGNIZED`, `DEPRECATION`, `SCHEMA` or `HINT`), a title, the
 instance `description` (the diagnosis) and a runnable `remedy` (the
-action). A plain run derives no list.
+action). A plain run derives no list, with one exception (ADR-0876): a schema
+statement that applied nothing — `CREATE … IF NOT EXISTS` over an existing
+index or constraint that holds the name or schema, `DROP … IF EXISTS` of a
+missing one — carries its `00NA0`/`00NA1` notification, the same entry its
+`EXPLAIN` derives, in every mode below.
 
 Rendering per mode:
 
@@ -2269,10 +2273,10 @@ Rendering per mode:
 | --- | --- |
 | `table` | one `Notifications:` block after the plan table (both on stderr, keeping stdout the pipeable data), one line per entry — `<SEVERITY> <gql_status> <code>: <description> Remedy: <remedy>`, prefixed `Id <id>: ` on an operator-scoped entry. The three plan-warning kinds are excluded: the plan table's `Warnings` column and footer are their only rendering, so a kind is never printed twice (ADR-0363 decision 8). The block is absent when the filtered list is empty. |
 | `markdown` | the same block after the rendered rows (markdown never renders the structured plan table), carrying the complete list — the three plan-warning kinds included, because no plan table prints them in this mode. |
-| `envelope` | `"notifications": [...]` on every result envelope — always present, an empty array on a plain run — carrying the complete native shape below. |
-| `json` | on an `EXPLAIN`/`PROFILE` result, one `{"plan": ..., "notifications": [...]}` object; a plain result stays a bare row array with no list wrapper. |
-| `jsonl` | the same plan object as one line for `EXPLAIN`/`PROFILE`; plain results stay one row object per line. |
-| `toon` | one `notifications:` entry beside `plan:`, the complete list as inline compact JSON. |
+| `envelope` | `"notifications": [...]` on every result envelope — always present, an empty array on a plain run except a skipped schema statement — carrying the complete native shape below. |
+| `json` | on an `EXPLAIN`/`PROFILE` result, one `{"plan": ..., "notifications": [...]}` object; a plain result stays a bare row array with no list wrapper, except that a skipped schema statement renders `{"data": [], "notifications": [...]}`. |
+| `jsonl` | the same plan object as one line for `EXPLAIN`/`PROFILE`; plain results stay one row object per line, plus one `{"notifications": [...]}` line after a skipped schema statement. |
+| `toon` | one `notifications:` entry beside `plan:`, the complete list as inline compact JSON (also after a skipped schema statement). |
 | `csv`, `cypher` | rows only — no notification rendering. |
 
 Each native entry's keys are `code`, `gql_status`, `severity`, `category`,

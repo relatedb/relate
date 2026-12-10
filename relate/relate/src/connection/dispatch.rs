@@ -434,6 +434,9 @@ impl Connection {
         let mut outcome = if let Some(metrics) = metrics {
             let facts = RenderFacts::new(logical, admin, &stamp, started, timing, preamble);
             self.profile_epilogue(outcome, &facts, params, cypher, &metrics)
+        } else if matches!(stamp.qtype, crate::QueryType::Schema) {
+            let facts = RenderFacts::new(logical, admin, &stamp, started, timing, preamble);
+            self.schema_epilogue(outcome, &facts, params)
         } else {
             outcome
         };

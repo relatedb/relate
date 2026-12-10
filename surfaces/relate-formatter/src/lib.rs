@@ -302,11 +302,17 @@ pub struct StatementMeta<'a> {
     /// result behind it changes nothing. The strict row formats (`csv`,
     /// `cypher`) and the human `table`/`markdown` modes never render it.
     pub timings: Option<relate_model::wire::TimingStampMs>,
+    /// The notifications a **plain** run carries (ADR-0876): the schema-DDL
+    /// notes of a skipped or blocked `CREATE`/`DROP`, read from
+    /// [`relate::QueryResult::notifications`] on a result with no plan.
+    /// Ignored when [`Self::plan`] is set — the plan bundle owns its list.
+    pub run_notifications: &'a [Notification],
 }
 
 impl<'a> StatementMeta<'a> {
     /// The statement's notification list (ADR-0363): the plan bundle's
-    /// list, or the empty slice on a plain run. The list lives inside
+    /// list, or on a plain run the schema notes of ADR-0876
+    /// ([`Self::run_notifications`], empty for every other statement). The list lives inside
     /// [`PlanPresentation`] because the engine derives it with the plan
     /// tree, so the one place a list can come from is the bundle that owns
     /// it — no mode can be handed a list without the plan it belongs to,
@@ -315,7 +321,19 @@ impl<'a> StatementMeta<'a> {
     /// the statement's own result list ([`relate::QueryResult::notifications`])
     /// and hands the bundle to [`StatementMeta::plan`].
     pub(crate) fn notifications(&self) -> &'a [Notification] {
-        self.plan.map_or(&[], |p| p.notifications)
+        self.plan
+            .map_or(self.run_notifications, |p| p.notifications)
+    }
+
+    /// The plain-run schema notes alone (ADR-0876): empty when a plan
+    /// bundle is present — it owns its list — so the renderers that add a
+    /// plain-run entry beside the plan arm test this one fact.
+    pub(crate) fn plain_run_notifications(&self) -> &'a [Notification] {
+        if self.plan.is_some() {
+            &[]
+        } else {
+            self.run_notifications
+        }
     }
 }
 

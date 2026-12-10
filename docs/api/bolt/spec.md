@@ -233,7 +233,10 @@ The SUCCESS that ends a result — the final PULL, or a DISCARD that drains it
 pair, the list rides the **ended result's** summary, never RUN SUCCESS, so a
 client that reads only the drained summary sees it. The key is **omitted
 when the list is empty**; a notification-free statement's ending summary is
-unchanged. Each entry is a map with exactly five keys, in this order:
+unchanged. A schema statement that applied nothing (`CREATE … IF NOT EXISTS`
+over an existing object, `DROP … IF EXISTS` of a missing one) carries its
+`IndexOrConstraintAlreadyExists`/`IndexOrConstraintDoesNotExist` entry on a
+plain RUN too (ADR-0876). Each entry is a map with exactly five keys, in this order:
 
 | key | value |
 | --- | --- |

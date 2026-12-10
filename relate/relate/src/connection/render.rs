@@ -175,6 +175,42 @@ impl Connection {
         QueryOutcome { result, admitted }
     }
 
+    /// The plain-run schema epilogue (ADR-0876): a `CREATE`/`DROP` of an
+    /// index or constraint that applied no schema change carries the same
+    /// `00NA0`-`00NA2` notification its `EXPLAIN` derives. A statement that
+    /// applied a change reads the catalog it just changed, so it is skipped
+    /// here; a failed derivation keeps the finished result un-annotated
+    /// (the ADR-0319 policy `profile_enrich` states).
+    pub(super) fn schema_epilogue(
+        &self,
+        outcome: QueryOutcome,
+        facts: &RenderFacts<'_>,
+        params: &BTreeMap<String, Value>,
+    ) -> QueryOutcome {
+        let QueryOutcome { result, admitted } = outcome;
+        let result = match result {
+            Ok(Executed::Rows(result)) if !result.effect.applied() => {
+                // Same policy as `profile_enrich`: a refused guard or a
+                // failed derivation keeps the finished result un-annotated.
+                let notes = self.inner.read_guard().ok().and_then(|read| {
+                    let view = self.notification_view(&read, facts);
+                    crate::statement_notifications::schema_statement_notifications(
+                        facts.logical,
+                        &view,
+                        params,
+                    )
+                    .ok()
+                });
+                Ok(Executed::Rows(match notes {
+                    Some(found) if !found.is_empty() => result.with_run_notifications(found),
+                    _ => result,
+                }))
+            }
+            other => other,
+        };
+        QueryOutcome { result, admitted }
+    }
+
     /// Enrich one finished PROFILE result with the estimate tree. It reads
     /// the store for the tree's estimates (ADR-0218) under a fresh read
     /// guard — execution has finished, so this guard cannot nest a dispatch

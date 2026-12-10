@@ -248,6 +248,7 @@ fn exec_relate_query_to(
                     // every other mode's rider and the always-on
                     // measurement (ADR-0540 decision 2) are unchanged.
                     timings: Some(relate::timing_stamp_ms(&r)),
+                    run_notifications: r.notifications(),
                 },
             ) {
                 write_error(diagnostics, e);

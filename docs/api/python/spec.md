@@ -371,7 +371,9 @@ are stamped at the end of execution):
   **Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one comes back as a `list` of `int` 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
 - `QueryResult.notifications` (`list[dict]`) — the query notifications
   derived with the plan tree (ADR-0363): `EXPLAIN` and `PROFILE` populate
-  the list, a plain run leaves it empty. Each entry carries the
+  the list, a plain run leaves it empty except a schema statement that
+  applied nothing (`CREATE … IF NOT EXISTS` over an existing object,
+  `DROP … IF EXISTS` of a missing one; ADR-0876). Each entry carries the
   engine-native keys `code`, `gql_status`, `severity`, `category`,
   `title`, `description` and `remedy`, plus `operator_id` (the raising
   plan operator's id) on operator-scoped kinds. The list is deterministic:

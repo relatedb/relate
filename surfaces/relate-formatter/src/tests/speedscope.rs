@@ -239,6 +239,7 @@ fn speedscope_error(plan: Option<&PlanFixture>) -> String {
             row_cap: None,
             plan: plan.as_ref(),
             timings: None,
+            run_notifications: &[],
         },
     ) {
         Err(e) => e.to_string(),

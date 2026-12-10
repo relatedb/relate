@@ -81,6 +81,7 @@ mod db_checkpoint_procedure;
 mod dbms_procedures;
 mod ddl_error_classes;
 mod ddl_lookup_index_namespace;
+mod ddl_plain_run_notifications;
 mod ddl_result_shape;
 mod delete_connected_node_at_end;
 mod derived_type_template_hits;

@@ -9,7 +9,7 @@ use relate_model::CypherValue;
 
 use crate::escape::escape_control;
 use crate::layout::{compute_layout, separator_line, write_row_lines};
-use crate::notifications::format_complete_notifications;
+use crate::notifications::{format_complete_notifications, format_notifications};
 use crate::{Formatter, StatementMeta};
 
 impl Formatter {
@@ -48,14 +48,19 @@ impl Formatter {
                 write_plan_presentation(plan_w, view, self.width)
             }
             None => {
-                if columns.is_empty() {
-                    return Ok(());
+                if !columns.is_empty() {
+                    self.write_data_table(w, columns, rows)?;
                 }
-                // A plain run carries no plan and therefore no notification
-                // list (`StatementMeta::notifications` derives the empty
-                // list from the absent view), so no block follows the data.
-                self.write_data_table(w, columns, rows)?;
-                Ok(())
+                // A plain run carries no plan tree, so its list is empty
+                // except for the schema notes of ADR-0876
+                // (`StatementMeta::notifications`); the same block the plan
+                // path writes follows, on the diagnostic writer when there
+                // is one.
+                let note_w: &mut dyn Write = match diagnostics {
+                    Some(diagnostics) => diagnostics,
+                    None => w,
+                };
+                format_notifications(note_w, meta.notifications())
             }
         }
     }

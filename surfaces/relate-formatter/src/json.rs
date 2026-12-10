@@ -39,6 +39,16 @@ impl Formatter {
         if let Some(view) = meta.plan {
             riders.extend(plan_json(view));
         }
+        // ADR-0876: a plain run's schema notes ride keyed, like the plan
+        // object's list; absent (not an empty array) when there are none, so
+        // the bare-rows shape of every other statement is unchanged.
+        let plain_notes = meta.plain_run_notifications();
+        if !plain_notes.is_empty() {
+            riders.insert(
+                wire::notification_keys::NOTIFICATIONS.to_string(),
+                wire::notifications_to_wire_json(plain_notes),
+            );
+        }
         if let Some(cap) = meta.row_cap {
             riders.insert(RowCap::WIRE_KEY.to_string(), cap.to_wire_json(rows.len()));
         }
@@ -101,6 +111,18 @@ impl Formatter {
         // `operatorType` key.
         if let Some(view) = meta.plan {
             write_json_line(w, &serde_json::Value::Object(plan_json(view)))?;
+        }
+        // ADR-0876: a plain run's schema notes, one keyed line (the plan
+        // line's `notifications` key), only when there are any.
+        let plain_notes = meta.plain_run_notifications();
+        if !plain_notes.is_empty() {
+            write_json_line(
+                w,
+                &serde_json::json!({
+                    wire::notification_keys::NOTIFICATIONS:
+                        wire::notifications_to_wire_json(plain_notes)
+                }),
+            )?;
         }
         // ADR-0403: the cut's terminal record, keyed the same way — the
         // last line of the statement's stream names both counts, so a

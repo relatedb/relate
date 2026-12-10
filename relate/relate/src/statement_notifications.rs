@@ -197,6 +197,34 @@ pub(crate) fn statement_notifications(
     Ok(notifications)
 }
 
+/// The schema-DDL notifications of a **plain** run (ADR-0876): the
+/// `00NA0`-`00NA2` entries a `CREATE`/`DROP` of an index or constraint
+/// raises, derived from the same create-gate verdicts the `EXPLAIN` path
+/// reads — the one [`relate_executor::ddl_notifications`] entry — and
+/// nothing else: a plain run builds no plan tree, so no read-side kind
+/// is derived. The caller runs it only after a statement that applied no
+/// schema change, so the catalog still holds the state the gate decided on.
+pub(crate) fn schema_statement_notifications(
+    plan: &LogicalPlan,
+    view: &ExecGraph<'_>,
+    params: &BTreeMap<String, relate_core::Value>,
+) -> relate_core::Result<Vec<Notification>> {
+    let mut clauses = Vec::new();
+    relate_planner::walk_plan_parts(plan, &mut |part| {
+        relate_ir::walk_clauses_with_roles(
+            part,
+            &mut |clause, _| clauses.push(clause),
+            &mut |_, _| {},
+            &mut |_| {},
+        );
+    });
+    let mut notifications = Vec::new();
+    for clause in clauses {
+        notifications.extend(relate_executor::ddl_notifications(view, clause, params)?);
+    }
+    Ok(merge(Vec::new(), notifications))
+}
+
 /// The ADR-0363 decision 6 statement-scoped sort key: category rank,
 /// then code, then instance description.
 fn statement_order_key(notification: &Notification) -> (u8, &'static str, &str) {

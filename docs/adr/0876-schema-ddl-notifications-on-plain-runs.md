@@ -5,7 +5,7 @@ claim: 7fd84de255f3291aed7bc7446f826b4d4caa99bb
 date: 2026-12-10
 deciders: the maintainers
 name: 0876-schema-ddl-notifications-on-plain-runs
-status: proposed
+status: accepted
 tags:
   - notifications
   - ddl

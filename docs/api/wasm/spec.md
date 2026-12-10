@@ -132,7 +132,7 @@ const result = JSON.parse(wireJson);
 // result.rows: Array<Record<string, unknown>>   // e.g. [{ n: 1 }] — objects keyed by column, in the columns order (ADR-0634); read `columns` for the authoritative order
 // result.stats: { nodes_created, ... }
 // result.plan: Record<string, unknown> | null // ADR-0381; null on a plain run
-// result.notifications: Array<Record<string, unknown>> // ADR-0363; [] on a plain run
+// result.notifications: Array<Record<string, unknown>> // ADR-0363; [] on a plain run (a skipped schema DDL carries its note, ADR-0876)
 // result.elapsed_ms: number                // engine-reported statement ms (ADR-0221)
 // result.error: string | null              // null on success
 // result.line / result.column / result.offset: number // ADR-0824; present only on a located error
@@ -504,7 +504,8 @@ Success:
 each entry carries `code`, `gql_status`, `severity`, `category`, `title`,
 `description` and `remedy`, plus `operator_id` on operator-scoped kinds. It
 is empty on a plain run (the engine derives notifications only where an
-`EXPLAIN`/`PROFILE` plan tree is built); an `EXPLAIN` envelope carries the
+`EXPLAIN`/`PROFILE` plan tree is built) except after a schema statement that
+applied nothing, which carries its `00NA0`/`00NA1` entry (ADR-0876); an `EXPLAIN` envelope carries the
 plan-time list, e.g. the `Neo.ClientNotification.Statement.CartesianProduct`
 entry. `elapsed_ms` is the engine-reported statement elapsed (ADR-0221),
 with its ADR-0491 phase split (`parse_ms`/`plan_ms`/`execute_ms`) and the

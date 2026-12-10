@@ -208,6 +208,7 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
                 row_cap: None,
                 plan: Some(&presentation),
                 timings: None,
+                run_notifications: &[],
             },
         )
         .unwrap();
@@ -265,6 +266,7 @@ fn non_table_modes_never_touch_the_diagnostic_writer() {
                     row_cap: None,
                     plan: None,
                     timings: None,
+                    run_notifications: &[],
                 },
             )
             .unwrap();
@@ -423,4 +425,55 @@ fn csv_and_cypher_render_rows_only() {
         assert!(!out.contains("Notification"), "{mode:?}: {out}");
         assert!(!out.contains("Remedy"), "{mode:?}: {out}");
     }
+}
+
+/// Render a zero-column plain result carrying `notes` as its run notifications
+/// (ADR-0876: a skipped schema statement), through the real formatter.
+fn render_plain_with_notes(mode: Mode, notes: &[Notification]) -> String {
+    let mut out = Vec::new();
+    Formatter::new(mode)
+        .format(
+            &mut out,
+            &[],
+            &[],
+            StatementMeta {
+                run_notifications: notes,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+fn skip_note() -> Vec<Notification> {
+    vec![Notification::new(
+        NotificationKind::SchemaIndexOrConstraintAlreadyExists,
+        "the index already exists",
+    )]
+}
+
+#[test]
+fn a_plain_run_carries_its_schema_notes_in_every_machine_and_text_mode() {
+    let notes = skip_note();
+    let code = "Neo.ClientNotification.Schema.IndexOrConstraintAlreadyExists";
+    for mode in [Mode::Envelope, Mode::Json, Mode::Jsonl, Mode::Toon] {
+        let out = render_plain_with_notes(mode.clone(), &notes);
+        assert!(out.contains(code), "{mode:?}: {out}");
+    }
+    for mode in [Mode::Table, Mode::Markdown] {
+        let out = render_plain_with_notes(mode.clone(), &notes);
+        assert!(out.starts_with("Notifications:"), "{mode:?}: {out}");
+        assert!(out.contains("00NA0"), "{mode:?}: {out}");
+    }
+    // Rows-only formats render no notes.
+    for mode in [Mode::Csv, Mode::Cypher] {
+        assert!(!render_plain_with_notes(mode, &notes).contains("00NA0"));
+    }
+}
+
+#[test]
+fn a_plain_run_without_notes_keeps_its_bare_shape() {
+    assert_eq!(render_plain_with_notes(Mode::Json, &[]).trim(), "[]");
+    assert_eq!(render_plain_with_notes(Mode::Jsonl, &[]), "");
+    assert_eq!(render_plain_with_notes(Mode::Table, &[]), "");
 }
