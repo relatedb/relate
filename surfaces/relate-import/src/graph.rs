@@ -4,6 +4,7 @@
 //! hit. Catalog state (theater, indexes) is delegated to an empty engine
 //! graph, so the checkpoint image is exactly what the engine writes.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,8 @@ use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result,
 #[cfg(test)]
 use relate_engine_api::FlatShape;
 use relate_engine_api::{
-    CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport, PromotedStats,
+    legacy_property_encoding, props_json, CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater,
+    GraphExport, IndexDetailSpec, IndexKindSpec, PromotedStats, RedoOp,
 };
 use relate_executor::Graph;
 use relate_model::EntityKind;
@@ -22,6 +24,9 @@ use crate::codec::{decode, encode, to_u32, Cursor};
 use crate::spill::{SpillReader, SpillWriter};
 use crate::stats::{Bucket, TableStats};
 
+/// The one commit the import's store carries: the schema entries and the
+/// checkpoint are written at it.
+const IMPORT_COMMIT_TS: u64 = 1;
 const NO_PROPS: u64 = u64::MAX;
 const NODE_REC: usize = 16;
 const REL_REC: usize = 32;
@@ -184,13 +189,7 @@ impl GraphBuilder {
     /// `graph_type` is installed first, without validating rows: the run has
     /// already made every one conform (ADR-0751).
     pub fn finish(self, indexes: Vec<IndexDef>, graph_type: Option<&str>) -> Result<ImportGraph> {
-        let catalog = Graph::default();
-        if let Some(spec) = graph_type {
-            catalog.install_graph_type(spec)?;
-        }
-        for def in indexes {
-            catalog.install_named_index(def)?;
-        }
+        let catalog = install_schema(graph_type, indexes)?;
         let key_rank = key_ranks(&self.keys.names);
         Ok(ImportGraph {
             keys: self.keys.names,
@@ -320,7 +319,7 @@ impl ImportGraph {
 
 impl GraphExport for ImportGraph {
     fn commit_ts(&self) -> u64 {
-        1
+        IMPORT_COMMIT_TS
     }
     fn next_node_id(&self) -> i64 {
         self.nodes
@@ -419,6 +418,43 @@ impl CheckpointDirtyMarks for ImportGraph {
         CheckpointDirty::default()
     }
     fn merge_checkpoint_dirty(&self, _dirty: &CheckpointDirty) {}
+}
+
+/// The catalog the import commits: `graph_type` installed first, without
+/// validating rows (the run already made every one conform, ADR-0751), then
+/// each index as the pair `CREATE INDEX` records (`CreateIndex` plus
+/// `CatalogIndexDetail`) — a bare catalog row is ignored by the planner.
+fn install_schema(graph_type: Option<&str>, indexes: Vec<IndexDef>) -> Result<Graph> {
+    let catalog = Graph::default();
+    if let Some(spec) = graph_type {
+        catalog.install_graph_type(spec)?;
+    }
+    let ops = indexes.into_iter().flat_map(index_ops).collect();
+    catalog.apply_redo(ops, IMPORT_COMMIT_TS)?;
+    Ok(catalog)
+}
+
+/// The two redo ops that register one range index.
+fn index_ops(def: IndexDef) -> [RedoOp; 2] {
+    let detail = IndexDetailSpec {
+        kind: IndexKindSpec::Range,
+        relationship: false,
+        labels: vec![def.label.clone()],
+        properties: vec![def.property.clone()],
+        with_properties: Vec::new(),
+    };
+    [
+        RedoOp::CreateIndex {
+            property: legacy_property_encoding(&def.property, IndexKindSpec::Range, &def.name),
+            name: def.name.clone(),
+            label: def.label,
+        },
+        RedoOp::CatalogIndexDetail {
+            name: def.name,
+            detail,
+            options: props_json(&BTreeMap::new()),
+        },
+    ]
 }
 
 #[cfg(test)]

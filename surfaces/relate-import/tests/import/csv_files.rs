@@ -47,6 +47,50 @@ fn lsqb_shaped_pipe_files_import_and_reopen() {
     assert_eq!(count(&db, "MATCH (n:City) RETURN count(n)"), 3);
 }
 
+/// The index an import builds on each id column is a real index: the planner
+/// seeks it, SHOW INDEXES renders its statement, and the first write after the
+/// import maintains it.
+#[test]
+fn the_import_made_id_index_serves_lookups() {
+    let dir = tempfile::tempdir().unwrap();
+    let people = write(
+        dir.path(),
+        "people.csv",
+        "id:ID(Person),name\n1,ada\n2,bob\n3,cy\n",
+    );
+    let db_path = dir.path().join("store");
+    run(&opts(&db_path, &[format!("Person={people}")], &[])).unwrap();
+    let db = Database::open(db_path.to_str().unwrap()).unwrap();
+    let mut c = db.connect().unwrap();
+    let plan = c
+        .query("EXPLAIN MATCH (n:Person {id: 2}) RETURN n.name")
+        .unwrap();
+    let root = plan.plan_root().expect("EXPLAIN carries the plan tree");
+    assert!(has_operator(root, "NodeIndexSeek"), "{root:?}");
+    assert!(
+        !plan
+            .notifications()
+            .iter()
+            .any(|n| n.kind() == relate::NotificationKind::MissingIndex),
+        "{:?}",
+        plan.notifications()
+    );
+    assert_eq!(
+        text(
+            &db,
+            "SHOW INDEXES YIELD name, createStatement WHERE name = 'import_Person_id' RETURN createStatement"
+        ),
+        "CREATE RANGE INDEX `import_Person_id` FOR (n:`Person`) ON (n.`id`)"
+    );
+    // The same index declared again is the ordinary equivalent-rule outcome,
+    // not a conflict with a half-registered row.
+    c.query("CREATE INDEX IF NOT EXISTS FOR (n:Person) ON (n.id)")
+        .unwrap();
+    c.query("CREATE (:Person {id: 4, name: 'dee'})").unwrap();
+    assert_eq!(count(&db, "MATCH (p:Person {id: 4}) RETURN count(p)"), 1);
+    assert_eq!(count(&db, "MATCH (p:Person {id: 2}) RETURN count(p)"), 1);
+}
+
 #[test]
 fn typed_properties_arrays_and_headerless_snap_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -218,4 +262,9 @@ fn a_later_csv_file_with_a_different_header_is_refused_not_read_as_data() {
         matches!(&err, ImportError::Validation { message, .. } if message.contains("differs from the group's")),
         "{err:?}"
     );
+}
+
+/// Whether any operator in the plan tree is `operator`.
+fn has_operator(node: &relate::PlanNode, operator: &str) -> bool {
+    node.operator == operator || node.children.iter().any(|c| has_operator(c, operator))
 }
