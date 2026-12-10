@@ -1656,7 +1656,15 @@ The plan representation is the `PlanNode` tree:
   planner's own pricing ladder (ADR-0708) — the rows of a single pattern's
   start element (an index seek's count, a label's rows, a sampled or
   default-selectivity estimate), `None` where the ladder only ranks the
-  element and for a multi-pattern clause; `provenance`
+  element and for a multi-pattern clause. A `WITH`/`RETURN` projection
+  over a node-only `MATCH` (or over an estimated projection) carries the rows it
+  hands on: a grouping, aggregation or `DISTINCT` is priced from its keys'
+  distinct counts (a node variable is its label's rows, `var.key` the key's
+  distinct values) by the uniform-draw occupancy curve, and a literal
+  `SKIP`/`LIMIT` caps it; the provenance is the weaker of the input's and
+  `statistic`. A projection over an expanding `MATCH`, an unmeasured or
+  expression key, a global aggregate or a `WITH … WHERE` has none.
+  `provenance`
   (`EstimateProvenance`: `measured`, `sampled`, `statistic`, `defaulted`) names the
   ladder level, held with the rows as one fact; `metrics`
   (`Option<ClauseMetrics { rows (an `Option<u64>`: `None` when the engine did not count the operator's rows, ADR-0866), db_hits, memory_bytes, expression_built_bytes,

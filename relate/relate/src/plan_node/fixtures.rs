@@ -108,6 +108,9 @@ pub(super) struct Seeking {
     /// stub answers for any function-call conjunct (ADR-0838).
     spatial: Vec<(&'static str, &'static str, u64)>,
     property_indexed: bool,
+    /// The `(label, property, admitted values, distinct)` key statistics
+    /// the grouping estimates read (REL8-2250).
+    keys: Vec<(&'static str, &'static str, u64, u64)>,
     params: BTreeMap<String, crate::Value>,
 }
 
@@ -125,6 +128,7 @@ pub(super) fn seeking(
         indexed: Vec::new(),
         spatial: Vec::new(),
         property_indexed: false,
+        keys: Vec::new(),
         params,
     }
 }
@@ -134,6 +138,16 @@ impl Seeking {
     /// narration reads (LABS-1083) — the store's typed index facts.
     pub(super) fn indexed(mut self, pairs: &[(&'static str, &'static str)]) -> Self {
         self.indexed = pairs.to_vec();
+        self
+    }
+
+    /// The per-key value statistics the grouping estimates read:
+    /// `(label, property, admitted values, distinct values)`.
+    pub(super) fn with_key_stats(
+        mut self,
+        keys: &[(&'static str, &'static str, u64, u64)],
+    ) -> Self {
+        self.keys = keys.to_vec();
         self
     }
 
@@ -248,5 +262,32 @@ impl PatternStats for Seeking {
     }
     fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
         None
+    }
+    fn key_stats(
+        &self,
+        (label, _): &NamedToken,
+        (property, _): &NamedToken,
+    ) -> Option<std::sync::Arc<relate_planner::KeyStats>> {
+        label.with_str(|l| {
+            property.with_str(|p| {
+                self.keys
+                    .iter()
+                    .find(|(kl, kp, _, _)| *kl == l && *kp == p)
+                    .map(|(_, _, count, distinct)| {
+                        std::sync::Arc::new(relate_planner::KeyStats {
+                            provenance: relate_planner::Provenance::Sketched,
+                            count: *count,
+                            declined: 0,
+                            distinct: *distinct,
+                            min: None,
+                            max: None,
+                            numeric_count: 0,
+                            int_sum: 0,
+                            float_sum: 0.0,
+                            heavy: Vec::new(),
+                        })
+                    })
+            })
+        })
     }
 }
