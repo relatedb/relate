@@ -9,7 +9,7 @@ use relate_core::temporal::{BetweenUnit, ClockKind, ClockMode};
 use relate_core::{Result, Value};
 use relate_ir::Expr;
 
-use crate::eval::string::CaseFold;
+use crate::eval::case_fold::CaseFold;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 

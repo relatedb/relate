@@ -26,6 +26,7 @@ mod aggregate;
 mod arithmetic;
 mod boolean;
 pub(crate) mod bytecode;
+pub(crate) mod case_fold;
 mod closed;
 mod collection;
 mod comprehension;

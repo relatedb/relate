@@ -16,11 +16,12 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
+use super::case_fold::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use super::entity_access::reject_deleted_access;
 use super::function::unwrap_case_fold_expr;
 use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
-use super::string::{char_range, cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
+use super::string::char_range;
 use super::{bool_operand, eval, predicate_value_holds, short_circuit};
 
 /// `key` is the property name beside its plan-resolved token;
@@ -82,7 +83,7 @@ pub(crate) fn eval_binary(
             unwrap_case_fold_expr(right).map_or((None, right), |(f, inner)| (Some(f), inner));
         if let Some(sides) = FoldedSides::from_folds(l_fold, r_fold) {
             let l = eval(graph, row, l_expr, params)?;
-            if sides.left().is_some() {
+            if sides.left.is_some() {
                 CaseFold::admit_arg(&l)?;
             }
             let r = eval(graph, row, r_expr, params)?;

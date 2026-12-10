@@ -15,20 +15,12 @@ use super::implementation::{Applied, Builtin, BuiltinImplementation, Form};
 use super::{
     bar, convert, entity, list, load_csv, math, property, scalar, spatial, string, temporal, vector,
 };
-use crate::eval::string::CaseFold;
+use crate::eval::case_fold::CaseFold;
 
 /// Whether `name` is registered as one of the case-folding builtins
-/// (`lower`/`toLower` or `upper`/`toUpper`), looked up case-insensitively in
-/// the one builtin registry table without allocating a lowercased `String`.
+/// (`lower`/`toLower` or `upper`/`toUpper`), looked up via [`lookup_builtin`].
 fn case_fold_for(name: &str) -> Option<CaseFold> {
-    let idx = BUILTINS
-        .binary_search_by(|row| {
-            row.name
-                .bytes()
-                .cmp(name.bytes().map(|b| b.to_ascii_lowercase()))
-        })
-        .ok()?;
-    match BUILTINS[idx].implementation {
+    match lookup_builtin(name)?.implementation {
         BuiltinImplementation::Applied(Applied::CaseFold(fold)) => Some(fold),
         _ => None,
     }
@@ -57,7 +49,7 @@ pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {
 /// as "no fast path", never as an error.
 pub(crate) fn is_nondeterministic(name: &str) -> bool {
     relate_core::is_statement_volatile(name)
-        || lookup_builtin(&name.to_ascii_lowercase())
+        || lookup_builtin(name)
             .is_some_and(|row| row.nondeterministic || row.implementation.samples_clock())
 }
 
@@ -874,9 +866,16 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
     })
 }
 
+/// Case-insensitive lookup over the sorted lowercase [`builtins`] table without
+/// allocating a lowercased `String`.
 pub(super) fn lookup_builtin(name: &str) -> Option<&'static BuiltinRow> {
-    builtins()
-        .binary_search_by_key(&name, |row| row.name)
+    let table = builtins();
+    table
+        .binary_search_by(|row| {
+            row.name
+                .bytes()
+                .cmp(name.bytes().map(|b| b.to_ascii_lowercase()))
+        })
         .ok()
-        .map(|i| &builtins()[i])
+        .map(|i| &table[i])
 }

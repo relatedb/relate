@@ -19,8 +19,8 @@ use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
+use crate::eval::case_fold::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use crate::eval::function::unwrap_case_fold_expr;
-use crate::eval::string::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
 use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
 use crate::eval::{predicate_value_holds, unary};
@@ -353,7 +353,7 @@ impl NodeBytecode {
         rhs: Operand<'_>,
     ) -> Option<()> {
         self.emit_raw_operand(lhs)?;
-        if sides.left().is_some() {
+        if sides.left.is_some() {
             self.push_op(Op::CheckString)?;
         }
         self.emit_raw_operand(rhs)?;
