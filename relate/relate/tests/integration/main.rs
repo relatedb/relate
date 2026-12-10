@@ -43,6 +43,7 @@ mod call_star_scope;
 mod cancellation;
 mod canonical_registries;
 mod case_expression;
+mod case_fold_bytecode_plan_shape;
 mod catalog_procedure_columns;
 mod catalog_procedures_counts;
 mod ce_admin;

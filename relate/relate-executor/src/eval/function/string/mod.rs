@@ -13,8 +13,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::overlay::ExecGraph;
 
 use super::super::string::{
-    char_range, charge_unicode_expansion, str_unary_charged, string_arg, trim_function,
-    trim_spec_function, TrimMode,
+    char_range, charge_unicode_expansion, string_arg, trim_function, trim_spec_function, CaseFold,
+    TrimMode,
 };
 use super::render_scalar;
 use crate::eval::regex_cache::{with_program, Mode, UseError};
@@ -92,11 +92,11 @@ pub(super) fn bi_octet_length(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>
 }
 
 pub(super) fn bi_lower(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    str_unary_charged(graph, &vals, |s| s.to_lowercase())
+    CaseFold::Lower.eval_value(graph, vals.into_iter().next().unwrap_or(Value::Null))
 }
 
 pub(super) fn bi_upper(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    str_unary_charged(graph, &vals, |s| s.to_uppercase())
+    CaseFold::Upper.eval_value(graph, vals.into_iter().next().unwrap_or(Value::Null))
 }
 
 pub(super) fn bi_trim(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {

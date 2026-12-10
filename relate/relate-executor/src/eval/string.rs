@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use relate_core::{Error, ErrorKind, Result, Value};
+use relate_ir::{BinaryOp, Expr};
 use unicode_normalization::UnicodeNormalization;
+
+use crate::overlay::ExecGraph;
 
 pub(crate) fn string_arg(vals: &[Value], i: usize) -> Result<Option<&str>> {
     match vals.get(i) {
@@ -47,31 +50,211 @@ pub(crate) const UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE: u64 = 12;
 
 /// Charge the conservative upper bound of a Unicode normalize/case-map
 /// allocation before it is built.
-pub(crate) fn charge_unicode_expansion(
-    graph: &crate::overlay::ExecGraph<'_>,
-    input: &str,
-) -> Result<()> {
+pub(crate) fn charge_unicode_expansion(graph: &ExecGraph<'_>, input: &str) -> Result<()> {
     graph.charge_expression(
         (input.len() as u64).saturating_mul(UNICODE_EXPANSION_BYTES_PER_INPUT_BYTE),
     )
 }
 
-/// [`str_unary`] for the Unicode-expanding transforms: charge the
-/// conservative expansion bound from the arm that extracts the string, then
-/// build once — no second probe of `vals.first()`.
-pub(crate) fn str_unary_charged(
-    graph: &crate::overlay::ExecGraph<'_>,
-    vals: &[Value],
-    f: impl Fn(&str) -> String,
-) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::String(s)) => {
-            charge_unicode_expansion(graph, s)?;
-            Value::String(f(s).into())
+/// Case-folding transform (`toLower`/`lower` vs `toUpper`/`upper`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaseFold {
+    Lower,
+    Upper,
+}
+
+impl CaseFold {
+    pub(crate) fn from_fn_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("tolower") || name.eq_ignore_ascii_case("lower") {
+            Some(Self::Lower)
+        } else if name.eq_ignore_ascii_case("toupper") || name.eq_ignore_ascii_case("upper") {
+            Some(Self::Upper)
+        } else {
+            None
         }
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("expected string")),
-    })
+    }
+
+    /// If `expr` is a 1-arg non-distinct `toLower`/`lower`/`toUpper`/`upper`
+    /// call, return `(fold, inner_arg)`.
+    pub(crate) fn unwrap_expr(expr: &Expr) -> Option<(Self, &Expr)> {
+        let Expr::Function {
+            name,
+            distinct: false,
+            args,
+        } = expr
+        else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let fold = name.with_str(Self::from_fn_name)?;
+        Some((fold, arg))
+    }
+
+    /// Whether `b` is an ASCII byte that can never appear in the output of
+    /// this case fold (uppercase ASCII for `Lower`, lowercase ASCII for `Upper`).
+    #[inline]
+    fn forbids_ascii_byte(self, b: u8) -> bool {
+        match self {
+            Self::Lower => b.is_ascii_uppercase(),
+            Self::Upper => b.is_ascii_lowercase(),
+        }
+    }
+
+    #[inline]
+    fn fold_ascii_byte(self, b: u8) -> u8 {
+        match self {
+            Self::Lower => b.to_ascii_lowercase(),
+            Self::Upper => b.to_ascii_uppercase(),
+        }
+    }
+
+    /// Validate that `v` is a legal input to `toLower`/`toUpper` (`String` or `Null`).
+    #[inline]
+    pub(crate) fn validate_arg(v: &Value) -> Result<()> {
+        match v {
+            Value::String(_) | Value::Null => Ok(()),
+            _ => Err(Error::ty("expected string")),
+        }
+    }
+
+    /// Apply this case fold to `v`, reusing the `Arc<str>` without
+    /// allocation when `v` is already ASCII in the target case.
+    pub(crate) fn eval_value(self, graph: &ExecGraph<'_>, v: Value) -> Result<Value> {
+        match v {
+            Value::String(s) => {
+                charge_unicode_expansion(graph, &s)?;
+                if s.is_ascii() && !s.bytes().any(|b| self.forbids_ascii_byte(b)) {
+                    return Ok(Value::String(s));
+                }
+                let out = match self {
+                    Self::Lower => s.to_lowercase(),
+                    Self::Upper => s.to_uppercase(),
+                };
+                Ok(Value::String(out.into()))
+            }
+            Value::Null => Ok(Value::Null),
+            _ => Err(Error::ty("expected string")),
+        }
+    }
+}
+
+/// Which side(s) of a binary string comparison carry a [`CaseFold`] wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldedSides {
+    Left(CaseFold),
+    Right(CaseFold),
+    Both(CaseFold),
+}
+
+/// Binary operators that can evaluate ASCII case-folded string comparisons
+/// without allocating a folded copy of either operand.
+#[inline]
+pub(crate) fn is_case_fold_cmp_op(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Eq
+            | BinaryOp::Neq
+            | BinaryOp::Contains
+            | BinaryOp::StartsWith
+            | BinaryOp::EndsWith
+    )
+}
+
+/// Compare two ASCII slices case-insensitively under `op` (must satisfy
+/// [`is_case_fold_cmp_op`]).
+#[inline]
+fn ascii_ci_cmp(op: BinaryOp, a: &[u8], b: &[u8]) -> bool {
+    match op {
+        BinaryOp::Eq => a.eq_ignore_ascii_case(b),
+        BinaryOp::Neq => !a.eq_ignore_ascii_case(b),
+        BinaryOp::StartsWith => a.len() >= b.len() && a[..b.len()].eq_ignore_ascii_case(b),
+        BinaryOp::EndsWith => a.len() >= b.len() && a[a.len() - b.len()..].eq_ignore_ascii_case(b),
+        BinaryOp::Contains => {
+            b.is_empty()
+                || (a.len() >= b.len() && a.windows(b.len()).any(|w| w.eq_ignore_ascii_case(b)))
+        }
+        _ => unreachable!("is_case_fold_cmp_op guards callers"),
+    }
+}
+
+/// Evaluate a binary comparison (`op` satisfies [`is_case_fold_cmp_op`])
+/// where one or both operands are logically wrapped in [`CaseFold`],
+/// avoiding per-row string allocation when both operands are ASCII strings.
+pub(crate) fn cmp_case_folded(
+    graph: &ExecGraph<'_>,
+    op: BinaryOp,
+    sides: FoldedSides,
+    lhs: Value,
+    rhs: Value,
+) -> Result<Value> {
+    match sides {
+        FoldedSides::Left(_) => CaseFold::validate_arg(&lhs)?,
+        FoldedSides::Right(_) => CaseFold::validate_arg(&rhs)?,
+        FoldedSides::Both(_) => {
+            CaseFold::validate_arg(&lhs)?;
+            CaseFold::validate_arg(&rhs)?;
+        }
+    }
+
+    if let (Value::String(a), Value::String(b)) = (&lhs, &rhs) {
+        if a.is_ascii() && b.is_ascii() {
+            let ab = a.as_bytes();
+            let bb = b.as_bytes();
+            let matched = match sides {
+                FoldedSides::Both(_) => ascii_ci_cmp(op, ab, bb),
+                FoldedSides::Left(fold) => {
+                    if bb.iter().any(|&byte| fold.forbids_ascii_byte(byte)) {
+                        matches!(op, BinaryOp::Neq)
+                    } else {
+                        ascii_ci_cmp(op, ab, bb)
+                    }
+                }
+                FoldedSides::Right(fold) => match op {
+                    BinaryOp::Eq | BinaryOp::Neq => {
+                        if ab.iter().any(|&byte| fold.forbids_ascii_byte(byte)) {
+                            matches!(op, BinaryOp::Neq)
+                        } else {
+                            ascii_ci_cmp(op, ab, bb)
+                        }
+                    }
+                    BinaryOp::StartsWith => {
+                        ab.len() >= bb.len()
+                            && ab[..bb.len()]
+                                .iter()
+                                .zip(bb)
+                                .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
+                    }
+                    BinaryOp::EndsWith => {
+                        ab.len() >= bb.len()
+                            && ab[ab.len() - bb.len()..]
+                                .iter()
+                                .zip(bb)
+                                .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
+                    }
+                    BinaryOp::Contains => {
+                        bb.is_empty()
+                            || (ab.len() >= bb.len()
+                                && ab.windows(bb.len()).any(|w| {
+                                    w.iter()
+                                        .zip(bb)
+                                        .all(|(&x, &y)| x == fold.fold_ascii_byte(y))
+                                }))
+                    }
+                    _ => unreachable!("is_case_fold_cmp_op guards callers"),
+                },
+            };
+            return Ok(Value::Bool(matched));
+        }
+    }
+
+    let (l, r) = match sides {
+        FoldedSides::Left(fold) => (fold.eval_value(graph, lhs)?, rhs),
+        FoldedSides::Right(fold) => (lhs, fold.eval_value(graph, rhs)?),
+        FoldedSides::Both(fold) => (fold.eval_value(graph, lhs)?, fold.eval_value(graph, rhs)?),
+    };
+    super::binary_pure(graph.cancel_token(), op, l, r)
 }
 
 #[derive(Clone, Copy)]
@@ -272,5 +455,108 @@ mod tests {
         );
         // An unknown specification is a type error, not a default.
         assert!(trim_spec_function(&[s("middle"), s("hello")]).is_err());
+    }
+
+    #[test]
+    fn case_fold_eval_reuses_arc_when_already_ascii_in_target_case() {
+        let g = crate::graph::Graph::default();
+        let eg = ExecGraph::read(&g);
+
+        let lower_arc: std::sync::Arc<str> = std::sync::Arc::from("berlin-123");
+        let out = CaseFold::Lower
+            .eval_value(&eg, Value::String(std::sync::Arc::clone(&lower_arc)))
+            .unwrap();
+        let Value::String(out_arc) = out else {
+            panic!("expected string");
+        };
+        assert!(
+            std::sync::Arc::ptr_eq(&lower_arc, &out_arc),
+            "already-lowercase ASCII must reuse Arc without allocating"
+        );
+
+        let upper_arc: std::sync::Arc<str> = std::sync::Arc::from("BERLIN-123");
+        let out = CaseFold::Upper
+            .eval_value(&eg, Value::String(std::sync::Arc::clone(&upper_arc)))
+            .unwrap();
+        let Value::String(out_arc) = out else {
+            panic!("expected string");
+        };
+        assert!(
+            std::sync::Arc::ptr_eq(&upper_arc, &out_arc),
+            "already-uppercase ASCII must reuse Arc without allocating"
+        );
+    }
+
+    #[test]
+    fn cmp_case_folded_matches_materialized_binary_pure_across_ascii_unicode_and_errors() {
+        let g = crate::graph::Graph::default();
+        let eg = ExecGraph::read(&g);
+        let ops = [
+            BinaryOp::Eq,
+            BinaryOp::Neq,
+            BinaryOp::Contains,
+            BinaryOp::StartsWith,
+            BinaryOp::EndsWith,
+        ];
+        let samples: Vec<Value> = vec![
+            Value::Null,
+            Value::Int(42),
+            Value::String("".into()),
+            Value::String("berlin".into()),
+            Value::String("Berlin".into()),
+            Value::String("BERLIN".into()),
+            Value::String("ber".into()),
+            Value::String("BER".into()),
+            Value::String("lin".into()),
+            Value::String("LIN".into()),
+            Value::String("erL".into()),
+            Value::String("straße".into()),
+            Value::String("STRASSE".into()),
+            Value::String("München".into()),
+            Value::String("münchen".into()),
+            Value::String("İstanbul".into()),
+        ];
+
+        for fold in [CaseFold::Lower, CaseFold::Upper] {
+            for sides in [
+                FoldedSides::Left(fold),
+                FoldedSides::Right(fold),
+                FoldedSides::Both(fold),
+            ] {
+                for op in ops {
+                    for lhs in &samples {
+                        for rhs in &samples {
+                            let expected = (|| -> Result<Value> {
+                                let l = match sides {
+                                    FoldedSides::Left(f) | FoldedSides::Both(f) => {
+                                        f.eval_value(&eg, lhs.clone())?
+                                    }
+                                    FoldedSides::Right(_) => lhs.clone(),
+                                };
+                                let r = match sides {
+                                    FoldedSides::Right(f) | FoldedSides::Both(f) => {
+                                        f.eval_value(&eg, rhs.clone())?
+                                    }
+                                    FoldedSides::Left(_) => rhs.clone(),
+                                };
+                                super::super::binary_pure(None, op, l, r)
+                            })();
+                            let actual = cmp_case_folded(&eg, op, sides, lhs.clone(), rhs.clone());
+                            assert_eq!(
+                                actual.is_ok(),
+                                expected.is_ok(),
+                                "ok/err mismatch for {op:?} {sides:?} ({lhs:?}, {rhs:?}): actual={actual:?} expected={expected:?}"
+                            );
+                            if let (Ok(a), Ok(e)) = (actual, expected) {
+                                assert_eq!(
+                                    a, e,
+                                    "value mismatch for {op:?} {sides:?} ({lhs:?}, {rhs:?})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

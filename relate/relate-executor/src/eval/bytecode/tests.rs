@@ -539,3 +539,152 @@ fn a_raising_bound_is_evaluated_only_when_a_row_reaches_it() {
         assert!(prepared.admits(ctx, good_id).is_err());
     }
 }
+
+fn fn_call(name: &str, arg: Expr) -> Expr {
+    Expr::Function {
+        name: name.into(),
+        distinct: false,
+        args: vec![arg],
+    }
+}
+
+#[test]
+fn case_fold_predicates_compile_and_match_scalar_evaluator() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let mut ids = Vec::new();
+    for (name, alt) in [
+        ("Berlin", "berlin"),
+        ("BERLIN", "HAMBURG"),
+        ("München", "münchen"),
+        ("straße", "STRASSE"),
+        ("alpha", "ALPHA"),
+    ] {
+        let mut props = BTreeMap::new();
+        props.insert("name".into(), Value::String(Arc::from(name)));
+        props.insert("alt".into(), Value::String(Arc::from(alt)));
+        ids.push(g.create_node(vec!["City".into()], props).unwrap());
+    }
+    // Node with missing name (null)
+    ids.push(g.create_node(vec!["City".into()], BTreeMap::new()).unwrap());
+    g.commit_write();
+
+    let v = var_tok("n");
+    let mut params = BTreeMap::new();
+    params.insert("q".to_string(), Value::String(Arc::from("Berlin")));
+    params.insert("sub".to_string(), Value::String(Arc::from("ERL")));
+
+    let preds = vec![
+        // toLower(n.name) = 'berlin'
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(fn_call("toLower", var_prop("n", "name"))),
+            right: Box::new(Expr::String("berlin".into())),
+        },
+        // toLower(n.name) = 'Berlin' (case mismatch -> always false on ASCII)
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(fn_call("toLower", var_prop("n", "name"))),
+            right: Box::new(Expr::String("Berlin".into())),
+        },
+        // toLower(n.name) = toLower($q)
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(fn_call("toLower", var_prop("n", "name"))),
+            right: Box::new(fn_call("toLower", Expr::Parameter("q".into()))),
+        },
+        // Mirrored: 'berlin' = toLower(n.name)
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(Expr::String("berlin".into())),
+            right: Box::new(fn_call("toLower", var_prop("n", "name"))),
+        },
+        // Non-flippable mirrored: 'Berlin' STARTS WITH toLower(n.alt)
+        Expr::Binary {
+            op: BinaryOp::StartsWith,
+            left: Box::new(Expr::String("Berlin".into())),
+            right: Box::new(fn_call("toLower", var_prop("n", "alt"))),
+        },
+        // toUpper(n.name) CONTAINS toUpper($sub)
+        Expr::Binary {
+            op: BinaryOp::Contains,
+            left: Box::new(fn_call("toUpper", var_prop("n", "name"))),
+            right: Box::new(fn_call("toUpper", Expr::Parameter("sub".into()))),
+        },
+        // Both properties folded: toLower(n.name) = toLower(n.alt)
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(fn_call("toLower", var_prop("n", "name"))),
+            right: Box::new(fn_call("toLower", var_prop("n", "alt"))),
+        },
+        // Unicode expansion: toUpper(n.name) = n.alt ('straße' -> 'STRASSE')
+        Expr::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(fn_call("toUpper", var_prop("n", "name"))),
+            right: Box::new(var_prop("n", "alt")),
+        },
+        // Ordering operator (<) and IS NOT NULL on toLower(n.name)
+        Expr::Binary {
+            op: BinaryOp::And,
+            left: Box::new(Expr::Unary {
+                op: UnaryOp::IsNotNull,
+                expr: Box::new(fn_call("toLower", var_prop("n", "name"))),
+            }),
+            right: Box::new(Expr::Binary {
+                op: BinaryOp::Lt,
+                left: Box::new(fn_call("toLower", var_prop("n", "name"))),
+                right: Box::new(Expr::String("m".into())),
+            }),
+        },
+    ];
+
+    for pred in &preds {
+        let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            std::iter::empty(),
+            std::slice::from_ref(pred),
+            crate::eval::ValueScope::none(),
+        )
+        .unwrap_or_else(|| panic!("case-fold predicate must compile to NodeBytecode: {pred:?}"));
+        check_differential(&g, &ids, &code, &params);
+    }
+}
+
+#[test]
+fn case_fold_left_type_error_precedes_right_raising_bound() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let mut props = BTreeMap::new();
+    props.insert("x".into(), Value::Int(123));
+    let id = g.create_node(vec!["N".into()], props).unwrap();
+    g.commit_write();
+
+    let v = var_tok("n");
+    let mut params = BTreeMap::new();
+    params.insert("z".to_string(), Value::Int(0));
+    let pred = Expr::Binary {
+        op: BinaryOp::Eq,
+        left: Box::new(fn_call("toLower", var_prop("n", "x"))),
+        right: Box::new(Expr::Binary {
+            op: BinaryOp::Div,
+            left: Box::new(Expr::Int(1)),
+            right: Box::new(Expr::Parameter("z".into())),
+        }),
+    };
+    let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+        Some(&v),
+        std::iter::empty(),
+        std::slice::from_ref(&pred),
+        crate::eval::ValueScope::none(),
+    )
+    .expect("must compile to NodeBytecode");
+
+    let graph = ExecGraph::read(&g);
+    let ctx = ExecCtx::new(&graph, &params);
+    let mut prepared = code.prepare(ctx).unwrap();
+    let err = prepared.admits(ctx, id).unwrap_err();
+    assert!(
+        matches!(err, relate_core::Error::Type { .. }),
+        "expected TypeError before 1/0 ArithmeticError, got {err:?}"
+    );
+}
