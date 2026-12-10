@@ -124,6 +124,25 @@ fn a_body_section_and_its_frontmatter_twin_collide() {
 }
 
 #[test]
+fn the_collision_error_names_both_carriers_and_the_recovery() {
+    // An empty body property renders to frontmatter (a blank section
+    // re-parses as absent), so a person who then writes its section by
+    // hand hits the collision: the refusal says which copy sits where and
+    // which one to remove.
+    let list = body_props(&["summary", "extra"]);
+    let text = "---\ntype: Person\nextra: \"\"\n---\n\nS.\n\n## extra\n\nadded by hand\n";
+    let msg = parse_node_doc("Person", "f", text, &rel_types(&[]), &list)
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("property 'extra' arrives twice"), "{msg}");
+    assert!(
+        msg.contains("frontmatter key `extra` and a body section"),
+        "{msg}"
+    );
+    assert!(msg.contains("remove the `extra` frontmatter key"), "{msg}");
+}
+
+#[test]
 fn unrepresentable_body_property_values_stay_in_frontmatter() {
     // The demotion rule holds per listed property: a non-string, blank,
     // or outer-whitespace value stays a frontmatter property and the

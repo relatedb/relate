@@ -234,6 +234,56 @@ fn body_properties_flow_through_the_public_api() {
     );
 }
 
+/// An empty-string body property sits in the frontmatter (a blank section
+/// re-parses as absent). A section written for it by hand collides with
+/// that key; the open refuses and says which key to remove, and removing
+/// it makes the section the property's one source (REL8-2997).
+#[test]
+fn a_hand_written_section_for_an_empty_body_property_names_the_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let uri = vault.to_str().unwrap();
+    let configured = relate::OpenOptions {
+        checkpoint_interval: Some(std::time::Duration::ZERO),
+        snapshot_codec: Some(SnapshotCodecKind::Markdown),
+        markdown_body_properties: Some(
+            relate::MarkdownBodyProperties::parse("summary,extra").unwrap(),
+        ),
+        ..relate::OpenOptions::default()
+    };
+    {
+        let db = Database::open_with(uri, configured).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("CREATE (:Note {name: 'a', summary: 'hello', extra: ''})")
+            .unwrap();
+        db.checkpoint().unwrap();
+    }
+    let note = vault.join("Note/a.md");
+    let written = std::fs::read_to_string(&note).unwrap();
+    assert!(written.contains("extra: \"\""), "{written}");
+
+    let edited = format!("{written}\n## extra\n\nadded by hand\n");
+    std::fs::write(&note, &edited).unwrap();
+    let err = Database::open_with(uri, opts(SnapshotCodecKind::Markdown))
+        .err()
+        .expect("the collision must refuse the open")
+        .to_string();
+    assert!(err.contains("property 'extra' arrives twice"), "{err}");
+    assert!(err.contains("remove the `extra` frontmatter key"), "{err}");
+
+    // Following the advice — dropping the key — leaves the section as the
+    // property's one source.
+    let fixed = edited.replace("extra: \"\"\n", "");
+    assert_ne!(fixed, edited);
+    std::fs::write(&note, fixed).unwrap();
+    let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+    let mut conn = db.connect().unwrap();
+    assert_eq!(
+        row(&mut conn, "MATCH (n:Note) RETURN n.extra AS extra"),
+        vec![string("added by hand")]
+    );
+}
+
 /// A set body-property configuration on a non-markdown store fails the
 /// open (the set-but-ignored contract), not a silent no-op.
 #[test]

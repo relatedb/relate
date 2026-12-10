@@ -385,23 +385,23 @@ fn parse_root(
                 if value != Value::String(label.to_string()) {
                     // A non-structural `type` (Obsidian metadata) stays a
                     // node property; the directory names the label.
-                    insert_property(&mut doc, KEY_TYPE, value, file)?;
+                    insert_property(&mut doc, KEY_TYPE, value, Arrival::Frontmatter, file)?;
                 }
             }
             Some(ReservedKey::TypeProperty) => {
-                insert_property(&mut doc, KEY_TYPE, value, file)?;
+                insert_property(&mut doc, KEY_TYPE, value, Arrival::Frontmatter, file)?;
             }
             Some(ReservedKey::Labels) => {
                 doc.extra_labels = parse_extra_labels(&value, label, file)?
             }
             Some(ReservedKey::LabelsProperty) => {
-                insert_property(&mut doc, KEY_LABELS, value, file)?;
+                insert_property(&mut doc, KEY_LABELS, value, Arrival::Frontmatter, file)?;
             }
             // A body-property key in frontmatter is a plain property
             // here; the file body below the fence is inserted after the
             // loop, and a collision between the two fails closed there.
             None => {
-                insert_property(&mut doc, &key, value, file)?;
+                insert_property(&mut doc, &key, value, Arrival::Frontmatter, file)?;
             }
         }
     }
@@ -409,21 +409,54 @@ fn parse_root(
     // The body properties (ADR-0460): the preamble is the first list
     // entry's segment, each `## <name>`-headed section a later entry's
     // — a frontmatter key of the same name collides and fails closed
-    // in insert_property below.
+    // in insert_property below (naming both carriers).
     for (name, text) in parse_body_properties(body_text, grammar.body_props, file)? {
-        insert_property(&mut doc, &name, Value::String(text), file)?;
+        insert_property(
+            &mut doc,
+            &name,
+            Value::String(text),
+            Arrival::BodySection,
+            file,
+        )?;
     }
     Ok(doc)
 }
 
+/// Where a property being inserted came from, so a collision names the
+/// carrier that met an existing one.
+#[derive(Clone, Copy)]
+enum Arrival {
+    /// A frontmatter key (or a mirror key).
+    Frontmatter,
+    /// A body section or the bare body slot (ADR-0460).
+    BodySection,
+}
+
 /// Insert a property, failing closed when the same name arrives twice
 /// (frontmatter and body colliding, or a mirror-key collision) instead
-/// of letting one win silently.
-fn insert_property(doc: &mut NodeDoc, key: &str, value: Value, file: &str) -> Result<()> {
+/// of letting one win silently. A body section meeting a frontmatter key
+/// is the collision a person reaches by hand — an empty body property
+/// renders to frontmatter (a blank section re-parses as absent), and a
+/// section written for it afterwards meets that key — so its refusal
+/// names both carriers and the key to remove.
+fn insert_property(
+    doc: &mut NodeDoc,
+    key: &str,
+    value: Value,
+    arrival: Arrival,
+    file: &str,
+) -> Result<()> {
     if doc.properties.contains_key(key) {
-        return Err(vault_error(format!(
-            "{file}: property '{key}' arrives twice (frontmatter and body, or a mirror-key collision)"
-        )));
+        return Err(vault_error(match arrival {
+            Arrival::Frontmatter => format!(
+                "{file}: property '{key}' arrives twice (frontmatter and body, or a mirror-key collision)"
+            ),
+            Arrival::BodySection => format!(
+                "{file}: property '{key}' arrives twice: both the frontmatter key `{key}` and a body \
+                 section carry it; remove the `{key}` frontmatter key (an empty body property is \
+                 kept there as `{key}: \"\"`) or remove the section"
+            ),
+        }));
     }
     doc.properties.insert(key.to_string(), value);
     Ok(())

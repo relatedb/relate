@@ -180,6 +180,13 @@ re-renders the canonical form (`## notes` on its own line, the kept
 title heading as the first content line, the first section bare) — same
 values, normalized layout.
 
+An **empty** body property has no section to live in — a blank section
+re-parses as absent — so it is written to the frontmatter as
+`extra: ""`. To fill it in by hand, add the `## extra` section **and
+delete the `extra: ""` frontmatter key**: a key and a section for the
+same property collide, and the open refuses with an error naming the
+property and the key to remove (ADR-0460).
+
 The configuration is recorded in `.relate/manifest.json` at
 every checkpoint, so **you only pass the flag when changing it** — every
 later open (including plain Obsidian-side edits while closed) uses the
