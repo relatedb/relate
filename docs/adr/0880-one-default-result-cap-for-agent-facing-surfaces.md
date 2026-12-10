@@ -5,7 +5,7 @@ claim: 58fa611902f88f367d044ea5741ddc1f5d2daed3
 date: 2026-12-10
 deciders: the maintainers
 name: 0880-one-default-result-cap-for-agent-facing-surfaces
-status: proposed
+status: accepted
 tags:
   - agents
   - mcp
@@ -62,9 +62,9 @@ with a cursor or `LIMIT`.
 4. **Who is an agent.** MCP: always — the cap is the server's default. CLI:
    ADR-0407's ladder, unchanged. HTTP Query API v2 and Bolt: never by
    detection (they serve existing drivers whose callers page for
-   themselves); a caller opts in per request with `maxRows` (HTTP, an
-   additive request field) and has no Bolt equivalent, since Bolt's `PULL`
-   already carries the client's own batch size. Library bindings: no cap;
+   themselves), so both stay unchanged; an HTTP per-request `maxRows`
+   opt-in is deferred until a caller asks for it, and Bolt's `PULL` already
+   carries the client's own batch size. Library bindings: no cap;
    the agent-safety skill reference names `LIMIT` and cursors.
 5. **Knobs.** `relate serve --mcp` gains `--max-rows` and
    `--max-output-bytes` (`RELATE_MAX_ROWS`, `RELATE_MAX_OUTPUT_BYTES`; `0`
@@ -97,7 +97,7 @@ with a cursor or `LIMIT`.
 - **No default, document `LIMIT`:** rejected — the failure is silent and
   costly, and the user decided the safe default.
 
-## Open for ruling
+## Ruling
 
-The two defaults (100 rows, 64 KiB), whether HTTP's opt-in field ships now
-or waits for a request, and the new flag names.
+Accepted with the defaults (100 rows, 64 KiB) and the flag names as written;
+the HTTP opt-in is deferred.
