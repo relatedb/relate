@@ -599,7 +599,7 @@ documented under [`query` command](#query-command); it is listed in
 | Command | Feature | Default | Meaning |
 | --- | --- | --- | --- |
 | `query [STATEMENT] [--database PATH]` | built-in | `:memory:` | Run a statement session (ADR-0200). Present in every bundle |
-| `clone [--wal-dir DIR] [--to-snapshot-format F] SOURCE DEST` | built-in | source codec | Copy a database into a new store and exit (ADR-0156, ADR-0282). Each side is a native directory, or a `.rl` single-file bundle when its path ends in `.rl` — the full dir/`.rl` matrix. The clone uses the source snapshot codec unless `--to-snapshot-format` transcodes it (ADR-0163). Present in every bundle, including `minimal` |
+| `clone [--wal-dir DIR] [--to-snapshot-format F] SOURCE DEST` | built-in | source codec | Copy a database into a new store and exit (ADR-0156, ADR-0282). Each side is a native directory, or a `.rl` single-file bundle when its path ends in `.rl` — the full dir/`.rl` matrix. The clone uses the source snapshot codec unless `--to-snapshot-format` transcodes it (ADR-0163). A source that is an existing regular file but no bundle is a typed refusal before the directory open (REL8-1745): a `.dump` suffix names the Neo4j dump format with the import path (`relate pull` / `LOAD CSV`; the dump reader is REL8-1741), any other regular file the format rule. Present in every bundle, including `minimal` |
 | `skill install [--agent NAME] [--force]` | `skill` | all detected agents | Install the agent-skill bundle |
 | `skill remove [--agent NAME] [--force]` | `skill` | all detected agents | Remove the agent-skill bundle |
 | `skill list [--agent NAME]` | `skill` | all detected agents | Print each target agent's install state and path (ADR-0242) |

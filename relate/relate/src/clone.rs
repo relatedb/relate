@@ -57,6 +57,7 @@ impl Database {
         if relate_storage::is_memory_uri(source) {
             return Err(Error::storage(SOURCE_STORE));
         }
+        reject_non_store_file(source)?;
         let source_db = Database::open_with(source, clone_source_options(dest, &opts)?)?;
         publish_clone(&source_db, dest, &opts)
     }
@@ -193,6 +194,35 @@ impl Database {
         };
         Ok((conn, db))
     }
+}
+
+/// REL8-1745: a source that exists as a regular file but is no bundle is
+/// rejected with a typed refusal BEFORE the directory open, which would
+/// answer the bare `io error: Not a directory`. A Neo4j dump (the `.dump`
+/// suffix) is named: relate cannot read the dump format — the import path
+/// is `relate pull` (the Query API answer into CREATE statements,
+/// ADR-0080) or `LOAD CSV`; REL8-1741 is the parked dump reader. Any other
+/// regular file gets the format rule.
+fn reject_non_store_file(source: &str) -> Result<()> {
+    // The canonical URI→path fact (`file://` stripped there; a remote or
+    // memory URI is never a local file, so it passes through). Target-
+    // neutral: `local_uri_path` is wasm32-gated, this crate's `uri_path`
+    // is not (and `Database::clone` is not).
+    let path = uri_path(source);
+    if !path.is_file() || relate_storage::is_bundle_path(path) {
+        return Ok(());
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dump"))
+    {
+        return Err(Error::storage(format!(
+            "clone source '{source}' is a Neo4j dump: relate cannot read the dump format — import it with `relate pull` or `LOAD CSV` instead"
+        )));
+    }
+    Err(Error::storage(format!(
+        "clone source '{source}' is a regular file, not a store directory or .rl bundle"
+    )))
 }
 
 /// The clone head both grammars share (ADR-0282): refuse a memory
