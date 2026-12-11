@@ -82,6 +82,18 @@ jobs:
           token: ${{ secrets.BENCHMARKS_READ_TOKEN || github.token }}
           persist-credentials: false
 
+      # The same Rust preamble every ci.yml lane uses: the pinned toolchain,
+      # mold, and sccache (content-addressed, GHA backend). The gate builds the
+      # engine from a `git archive` export into its own target directory under
+      # gate/.../.cache, which rust-cache (workspace `target/`) cannot see, so
+      # sccache is what lets this lane share compiled crates with the other
+      # lanes and across PRs. Before this the 12-19 minute build ran cold on
+      # every run, for a 30 s measurement.
+      - uses: ./.github/actions/setup-rust-ci
+        if: steps.token.outputs.have == 'yes'
+        with:
+          cache: "false"
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         if: steps.token.outputs.have == 'yes'
         with:
