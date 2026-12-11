@@ -339,7 +339,7 @@ fn cross_clause_declines_unfiltered_high_fanin_unshared_end() {
         .eq("Interest", "interest", 1);
 
     let q6 = "MATCH (p:Person)-[:HAS_INTEREST]->(i:Interest {interest: 'Rust'}) \
-              WITH p, i \
+              WITH DISTINCT p, i \
               MATCH (p)-[:LIVES_IN]->(c:City) \
               RETURN count(p) AS n, c.city";
     assert_eq!(

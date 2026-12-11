@@ -40,6 +40,7 @@ mod agg;
 mod bare_node_parts;
 mod binding;
 mod clause_kind;
+mod comma_chain_merge;
 mod const_with;
 mod expr_check;
 mod expr_text;

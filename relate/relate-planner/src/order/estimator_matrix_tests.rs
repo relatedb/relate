@@ -20,7 +20,7 @@ fn asymmetric_n_to_1_cross_clause_flips_on_selectivity() {
 
     // Unfiltered City: walking from City scans all 100k LIVES_IN edges vs ~1,000 nested lookups.
     let unfiltered = "MATCH (p:Person)-[:HAS_INTEREST]->(i:Interest {name: 'Rust'}) \
-                      WITH p, i \
+                      WITH DISTINCT p, i \
                       MATCH (p)-[:LIVES_IN]->(c:City) \
                       RETURN count(p), c.name";
     assert_eq!(
@@ -397,8 +397,8 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
         "SNW q7 with 500 carried rows and tolower(i.interest)=tolower($interest) must pay"
     );
 
-    // Full multi-clause SNW q7 query planned end-to-end:
-    let full_q7 = "MATCH (p:Person)-[:LIVES_IN]->(s:City {name: 'Berlin'}) WITH p, s \
+    // Full multi-clause SNW q7 query planned end-to-end (non-erasable WITH DISTINCT):
+    let full_q7 = "MATCH (p:Person)-[:LIVES_IN]->(s:City {name: 'Berlin'}) WITH DISTINCT p, s \
                    MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE tolower(i.interest) = tolower($interest) \
                    RETURN count(p) AS c, s.name AS city";
     let full_q7_stats = MatrixStats::new()
