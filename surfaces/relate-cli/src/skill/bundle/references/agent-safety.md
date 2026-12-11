@@ -124,7 +124,9 @@ transaction. `--read-only` is the fence for that.
   (a writer-held `.rl` source fails locked). The WAL and snapshot are one
   unit — never copy a snapshot without its WAL.
 - Snapshot before large destructive operations so a mistake is a file copy
-  away from undo.
+  away from undo. Backups are never automatic: a silent clone before every
+  mutation would copy a multi-GB store per statement — take the backup
+  explicitly when you want one.
 
 ## Destructive operations
 
