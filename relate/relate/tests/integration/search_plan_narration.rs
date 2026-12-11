@@ -21,24 +21,24 @@ use relate_model::wire::NotificationKind;
 /// that a node-store scan would show in the PROFILE read count.
 fn search_store() -> relate::Connection {
     let mut conn = connection();
+    seed_search_store(&mut conn);
+    conn
+}
+
+/// The seeding `search_store` runs, for a connection a test opens itself
+/// (a preview-gated one).
+fn seed_search_store(conn: &mut relate::Connection) {
     run(
-        &mut conn,
+        conn,
         "CREATE FULLTEXT INDEX names FOR (n:Person) ON EACH [n.name]",
     );
+    run(conn, "CREATE VECTOR INDEX embeds FOR (p:Person) ON p.embed");
+    run(conn, "CALL db.awaitIndexes()");
+    run(conn, "UNWIND range(1, 500) AS i CREATE (:Other {i: i})");
     run(
-        &mut conn,
-        "CREATE VECTOR INDEX embeds FOR (p:Person) ON p.embed",
-    );
-    run(&mut conn, "CALL db.awaitIndexes()");
-    run(
-        &mut conn,
-        "UNWIND range(1, 500) AS i CREATE (:Other {i: i})",
-    );
-    run(
-        &mut conn,
+        conn,
         "CREATE (:Person {name: 'Delta Norte', embed: [1.0, 0.0]})",
     );
-    conn
 }
 
 /// Whether any plan node carries the `AllNodesScan` warning.
@@ -191,4 +191,63 @@ fn a_genuine_label_less_scan_still_warns_all_nodes_scan() {
             explained.notifications(),
         );
     }
+}
+
+/// The details line of the MATCH operator (EXPLAIN) and the same line under
+/// PROFILE: the fused scan keeps its operator name, and the details name the
+/// index the candidates come from, so a reader never takes the clause for a
+/// label scan (#1743).
+fn assert_search_details(conn: &mut relate::Connection, query: &str, expected: &str) {
+    for verb in ["EXPLAIN", "PROFILE"] {
+        let result = run(conn, &format!("{verb} {query}"));
+        let operator = find_node_where(plan(&result), |node| node.details.contains(", SEARCH"))
+            .expect("the SEARCH operator is in the plan");
+        assert!(
+            operator.details.contains(expected),
+            "{verb} {query}: details should contain {expected:?}: {:?}",
+            operator.details,
+        );
+    }
+}
+
+#[test]
+fn a_search_names_its_index_in_the_details() {
+    let mut conn = search_store();
+    // Vector and fulltext, labeled and label-less, the same narration.
+    assert_search_details(
+        &mut conn,
+        "MATCH (n:Person) SEARCH n IN (VECTOR INDEX embeds FOR [1.0, 0.0] LIMIT 5) RETURN n.name",
+        "(n:Person), SEARCH VECTOR INDEX embeds, strategy: Walker",
+    );
+    assert_search_details(
+        &mut conn,
+        "MATCH (n) SEARCH n IN (VECTOR INDEX embeds FOR [1.0, 0.0] LIMIT 5) RETURN n.name",
+        ", SEARCH VECTOR INDEX embeds",
+    );
+    assert_search_details(
+        &mut conn,
+        "MATCH (n:Person) SEARCH n IN (FULLTEXT INDEX names FOR 'delta' LIMIT 5) RETURN n.name",
+        "(n:Person), SEARCH FULLTEXT INDEX names, strategy: Walker",
+    );
+    // With an outer WHERE the index still leads the narration.
+    assert_search_details(
+        &mut conn,
+        "MATCH (n:Person) SEARCH n IN (VECTOR INDEX embeds FOR [1.0, 0.0] LIMIT 5) \
+         WHERE n.name <> 'x' RETURN n.name",
+        ", SEARCH VECTOR INDEX embeds, WHERE filter",
+    );
+}
+
+#[test]
+fn a_combine_search_names_every_source_in_the_details() {
+    let mut conn = common::fixtures::gated_connection(&[relate::PreviewFeature::HybridSearch]);
+    seed_search_store(&mut conn);
+    assert_search_details(
+        &mut conn,
+        "MATCH (n:Person) SEARCH n IN (COMBINE (\
+         VECTOR INDEX embeds FOR [1.0, 0.0] LIMIT 5 WEIGHT 0.7, \
+         FULLTEXT INDEX names FOR 'delta' LIMIT 5 WEIGHT 0.3) USING WRRF LIMIT 5) \
+         RETURN n.name",
+        ", SEARCH COMBINE (VECTOR INDEX embeds, FULLTEXT INDEX names)",
+    );
 }

@@ -1637,6 +1637,7 @@ The plan representation is the `PlanNode` tree:
   text (variables, labels, relationship types, quantifier bounds —
   `(:Person)-[:KNOWS*1..2]->(:Person)`), a node-only pattern is a
   `NodeByLabelScan` naming its labels (`AllNodesScan` when it has none),
+  a `SEARCH` start keeps `NodeByLabelScan` and names its index in the details (`, SEARCH VECTOR INDEX <name>`, `, SEARCH FULLTEXT INDEX <name>`, `, SEARCH COMBINE (…)`),
   an index-backed start narrates the seek instead (ADR-0486) —
   `NodeIndexSeek` for an anchored-equality point read on a range-indexed
   pair, `NodeIndexSeekByRange` for a comparison window (and for a

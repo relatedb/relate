@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use relate_ir::{
     is_agg_expr, Clause, Expr, InTransactions, OnError, Projection, Query, RetryFallback,
-    WithOrigin,
+    SearchKind, SearchSpec, WithOrigin,
 };
 use relate_model::wire::Notification;
 use relate_planner::MatchStrategy;
@@ -95,6 +95,30 @@ impl ClauseOperator {
 /// eager notification reads the typed variant, never this string.
 const EAGER_AGGREGATION_OPERATOR: &str = "EagerAggregation";
 
+/// The index source a `SEARCH` narrates: `VECTOR INDEX <name>` or `FULLTEXT
+/// INDEX <name>` for one index, `COMBINE (<source>, ...)` over the leaf
+/// indexes in source order (a nested `COMBINE` reads flat) for a hybrid
+/// search. The operator keeps the fused scan's name; this text is what tells
+/// a reader the candidates come from the named index, not a label scan. The
+/// leaves come from the IR's one canonical walk ([`SearchSpec::indexes`]).
+fn search_source_text(spec: &SearchSpec) -> String {
+    let sources: Vec<String> = spec
+        .indexes()
+        .into_iter()
+        .map(|index| {
+            let kind = match index.kind {
+                SearchKind::Vector => "VECTOR",
+                SearchKind::Fulltext => "FULLTEXT",
+            };
+            format!("{kind} INDEX {}", index.index_name)
+        })
+        .collect();
+    match spec {
+        SearchSpec::Index(_) => sources.join(", "),
+        SearchSpec::Combine(_) => format!("COMBINE ({})", sources.join(", ")),
+    }
+}
+
 /// The node for one logical clause (ADR-0344 phase 3: clause-granularity
 /// operators, Neo4j names where the mapping is natural, this engine's own
 /// elsewhere — each naming its subject: patterns carry their text, a scan
@@ -133,8 +157,9 @@ pub(super) fn clause_node(
             if *optional {
                 details += ", optional";
             }
-            if search.is_some() {
-                details += ", SEARCH";
+            if let Some(search) = search {
+                details += ", SEARCH ";
+                details += &search_source_text(&search.spec);
             }
             // The residual a mixed base carries renders exactly the
             // WHERE clause's way: whichever narrows the population's

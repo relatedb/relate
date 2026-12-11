@@ -2025,7 +2025,7 @@ text after the seek line (the hops the fused operator still walks); the
 `Estimated Rows` column carries the seek's own count (the hit count for
 the point read, the posting-length window for the range), and a start no
 index serves keeps the fused `NodeByLabelScan`/`Expand` narration with
-the label-count estimate. A per-row keyed lookup — an equality predicate
+the label-count estimate. A `SEARCH` start keeps the fused `NodeByLabelScan` and names its index source in the details after the `, SEARCH` suffix — `, SEARCH VECTOR INDEX <name>`, `, SEARCH FULLTEXT INDEX <name>`, or `, SEARCH COMBINE (<source>, …)` — so the line shows the candidates come from the index, not a label scan. A per-row keyed lookup — an equality predicate
 on a range-indexed pair whose bound is a row expression (`m.id = n.id`),
 or a label disjunction served as the per-arm union of keyed postings
 (`p:Model OR p:Source`, LABS-1083) — narrates `NodeByLabelSeek`, the
