@@ -106,3 +106,11 @@ with `srid` and coordinate keys is an ordinary map, never silently
 reinterpreted; build a point with `relate.Point(...)` or `point($coords)`.
 Parameter-shape mistakes (a non-dict `params`, a non-string key) raise
 `relate.ProgrammingError` with wording that says so.
+
+A host that runs stored, user-supplied Cypher on a writable connection can
+arm the engine's read access mode per statement (`execute(...,
+read_only=True)`) or per transaction (`begin(read_only=True)`): a write is
+refused at admission with the AccessMode error before any work is done
+(ADR-0887), so the guarantee is the engine's, not a check of the statement
+text. With a statement timeout it is the embedded contract for untrusted
+stored queries.

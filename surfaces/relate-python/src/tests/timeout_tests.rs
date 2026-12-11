@@ -14,6 +14,7 @@ fn a_statement_past_its_budget_raises_the_timeout_kind_and_the_connection_surviv
                 py,
                 "UNWIND range(1, 2000000000) AS x RETURN count(x) AS n",
                 None,
+                false,
             )
             .err()
             .expect("the long statement times out");
@@ -24,7 +25,7 @@ fn a_statement_past_its_budget_raises_the_timeout_kind_and_the_connection_surviv
         );
         db.set_statement_timeout(py, None).unwrap();
         assert_eq!(db.statement_timeout(py).unwrap(), None);
-        db.execute(py, "RETURN 1 AS n", None).unwrap();
+        db.execute(py, "RETURN 1 AS n", None, false).unwrap();
     });
 }
 

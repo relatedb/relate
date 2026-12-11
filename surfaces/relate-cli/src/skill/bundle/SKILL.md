@@ -250,6 +250,8 @@ except Exception:
 db.close()
 ```
 
+Untrusted stored queries (ADR-0887): `db.execute(q, params, read_only=True)` refuses a write for one statement, `db.begin(read_only=True)` for a transaction; a refused write raises `OperationalError` (`AccessMode`) and writes nothing. Pair with `db.statement_timeout`.
+
 Parameters (ADR-0219): `uuid.UUID` crosses as its canonical string;
 `bytes`/`bytearray` as a list of byte values 0–255; tuples as lists; dicts
 are always maps — a `{"srid": …, "x": …, "y": …}` dict is NOT turned into a

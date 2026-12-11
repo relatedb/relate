@@ -83,6 +83,10 @@ impl Recheck {
 /// write batch ([`TxnMode::Batch`], ADR-0642) that runs on the same state.
 pub(crate) struct OpenTxn {
     mode: TxnMode,
+    /// The transaction was opened read-only (ADR-0887): its statements run
+    /// under the read access mode until it ends, whatever the connection's
+    /// own mode is — a narrowing only, the connection's mode is untouched.
+    read_only: bool,
     txn_id: u64,
     /// The transaction's write overlay; `pull_local_alive` and `dispatch`
     /// in the parent module read it too.
@@ -365,13 +369,40 @@ impl Connection {
     /// committed before the user's transaction starts.
     pub fn begin(&mut self) -> Result<()> {
         self.commit_write_batch()?;
-        self.begin_mode(TxnMode::Explicit)
+        self.begin_mode(TxnMode::Explicit, false)
+    }
+
+    /// Start an explicit transaction whose statements all run under the read
+    /// access mode (ADR-0887, ADR-0742): a write is refused at admission with
+    /// the AccessMode error, which fails the transaction like any statement
+    /// error (ADR-0028), so the caller rolls back. The mode holds until the
+    /// transaction ends and narrows only — a connection already armed read
+    /// stays read afterwards, and a writable one is writable again.
+    ///
+    /// ```
+    /// # use relate::Database;
+    /// let db = Database::open(":memory:").unwrap();
+    /// let mut conn = db.connect().unwrap();
+    /// conn.begin_read_only().unwrap();
+    /// assert!(conn.query("CREATE (:N)").unwrap_err().to_string().contains("read access mode"));
+    /// conn.rollback().unwrap();
+    /// conn.query("CREATE (:N)").unwrap(); // the mode ended with the transaction
+    /// ```
+    pub fn begin_read_only(&mut self) -> Result<()> {
+        self.commit_write_batch()?;
+        self.begin_mode(TxnMode::Explicit, true)
+    }
+
+    /// Whether the open transaction was started read-only
+    /// ([`Self::begin_read_only`]).
+    pub(crate) fn txn_is_read_only(&self) -> bool {
+        self.txn.as_ref().is_some_and(|txn| txn.read_only)
     }
 
     /// Open the connection's one transaction state in `mode`: the
     /// explicit-transaction `begin` and the pipelined batch's lazy open
     /// (ADR-0642) share every step but the mode.
-    fn begin_mode(&mut self, mode: TxnMode) -> Result<()> {
+    fn begin_mode(&mut self, mode: TxnMode, read_only: bool) -> Result<()> {
         let _read = self.inner.read_guard()?;
         if self.txn.is_some() {
             return Err(Error::semantic("already in a transaction"));
@@ -392,6 +423,7 @@ impl Connection {
         }
         self.txn = Some(OpenTxn {
             mode,
+            read_only,
             txn_id,
             scratch: RefCell::new(scratch),
             failure: RefCell::new(None),
@@ -494,7 +526,7 @@ impl Connection {
         if self.txn.is_some() || !self.write_batch_armed {
             return Ok(());
         }
-        self.begin_mode(TxnMode::Batch)
+        self.begin_mode(TxnMode::Batch, false)
     }
 
     /// Whether this statement runs as an auto-commit write — the routing

@@ -5,7 +5,7 @@ claim: 1937185de4cba752a41391d3dc8fe7fb475271a9
 date: 2026-12-10
 deciders: Relate maintainers
 name: 0887-read-only-statement-scope-on-embedded-surfaces
-status: proposed
+status: accepted
 tags:
   - access-mode
   - errors
@@ -54,8 +54,7 @@ run.
 
 ## Decision
 
-Ruled: decisions 1, 2, 3, 4 and 6. Decision 5 is not yet ruled; the
-implementation does not depend on it. Decision 6's row bound is the host's.
+Ruled: decisions 1 to 6. Decision 6's row bound is the host's.
 
 1. **One mechanism: the access mode.** No second classifier, no new error. A
    statement a read-armed connection refuses raises the ADR-0742 error
@@ -82,8 +81,9 @@ implementation does not depend on it. Decision 6's row bound is the host's.
 5. **Coverage is the gate's, not a new list.** The plan walk refuses a writing
    `CALL { … }` body and admits a reading one; refuses the writes-flagged
    built-ins (`db.ontology.*`, `db.createLabel`) and `db.checkpoint` ([ADR-0839](./0839-db-checkpoint-is-an-executable-standalone-call.md));
-   refuses schema statements; `SHOW`, `EXPLAIN` and reads in other namespaces
-   run. The mode is per connection, not per namespace.
+   refuses schema statements; `SHOW`, `EXPLAIN` of a read and reads in other
+   namespaces run, while an `EXPLAIN` of a write is refused like the write.
+   The mode is per connection, not per namespace.
 6. **The untrusted-query contract is three knobs, one recipe.** Read-only
    (this ADR) plus a statement deadline (ADR-0692, already sticky on Python and
    the C ABI) plus a row bound. The documentation of each surface gets one
@@ -105,8 +105,8 @@ implementation does not depend on it. Decision 6's row bound is the host's.
   as it is for any embedded query. Decision 6's row bound is the host's own
   (`LIMIT`, or how it consumes the result); ADR-0880's default stays on the
   agent-facing surfaces only.
-- **Not yet ruled:** decision 5 (coverage is the plan gate's, unchanged); the
-  implementation does not depend on it.
+- **Ruled:** decision 5. Coverage is the existing plan gate, unchanged; no
+  second list.
 
 ## Alternatives considered
 

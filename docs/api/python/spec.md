@@ -293,6 +293,55 @@ conn.statement_timeout = None      # clear; the connection is still usable
 The parameter is named `namespace`, not `database`, because `database` already
 names the store path.
 
+## Read-only statements and transactions (ADR-0887)
+
+A host that runs stored, user-supplied Cypher on a writable connection arms
+the engine's read access mode ([ADR-0742](../../adr/0742-bolt-read-access-mode.md))
+for one statement or one transaction:
+
+- `Connection.execute(query, params=None, *, read_only=False)` and
+  `Cursor.execute(query, params=None, *, read_only=False)` — with
+  `read_only=True` the statement runs under the read access mode for this
+  call alone. The flag is keyword-only; the connection's own mode is
+  restored on every exit, so it cannot leak into the next statement.
+- `Connection.begin(*, read_only=False)` — opens a transaction now, in either
+  autocommit mode, until `commit()` / `rollback()` ends it. With
+  `read_only=True` every statement of the transaction runs under the read
+  access mode. A transaction already open raises `OperationalError`.
+- A statement that would change the graph or the catalog is refused at
+  admission, before any work is done, with `OperationalError` (message
+  `Writing in read access mode not allowed. Attempted write to <database>`;
+  the exception's `kind` is `AccessMode`; Neo4j code
+  `Neo.ClientError.Statement.AccessMode`, GQLSTATUS 42N02). Nothing is
+  written. The refusal inside a transaction fails it like any statement
+  error: `rollback()` ends it.
+- Coverage is the engine's plan gate, not a statement-text check: a writing
+  `CALL { … }` body, a schema statement, a writes-flagged built-in
+  (`db.createLabel`, the `db.ontology.*` writers) and `db.checkpoint` are
+  refused, and so is an `EXPLAIN` of a write; reads, a read-only
+  `CALL { … }`, `SHOW` and an `EXPLAIN` of a read run.
+- Arming narrows and never widens: on a handle opened `read_only=True` a
+  write is refused whether or not the statement is armed, and the flag has no
+  `False`-means-write form that could lift a mode.
+
+```python
+conn = relate.connect(":memory:")
+try:
+    conn.execute("CREATE (:Note {text: $t})", {"t": "x"}, read_only=True)
+except relate.OperationalError as e:
+    print(e.kind)                  # AccessMode — nothing was written
+conn.begin(read_only=True)
+assert conn.execute("MATCH (n:Note) RETURN count(n) AS n").fetchone()["n"] == 0
+conn.rollback()
+```
+
+Running untrusted stored queries is three knobs together: `read_only=True`
+(or a read-only transaction), a [statement timeout](#statement-timeout-adr-0692)
+(`Connection.statement_timeout`) and a row bound the host applies itself (a
+`LIMIT`, or how it consumes the cursor). The open-level `read_only=True`
+connection is a different guarantee: a separate snapshot handle that never
+writes.
+
 ## Safety limits
 
 `relate.connect()` takes no limit keyword arguments. The engine's safety

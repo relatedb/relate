@@ -420,6 +420,43 @@ impl Connection {
         self.access_mode = mode;
     }
 
+    /// The connection's access mode (ADR-0742) as armed by
+    /// [`Self::set_access_mode`] or a scoped arm — not including a
+    /// read-only transaction's narrowing ([`Self::begin_read_only`]).
+    pub fn access_mode(&self) -> AccessMode {
+        self.access_mode
+    }
+
+    /// Run `f` with this connection armed [`AccessMode::Read`] for the scope
+    /// alone (ADR-0887): every statement `f` runs is refused at admission,
+    /// before any work, with the AccessMode error if it would change the
+    /// graph or the catalog. The previous mode is put back on every exit,
+    /// an unwind included. It narrows and never widens — a connection already
+    /// armed read stays read inside and after the scope.
+    ///
+    /// ```
+    /// # use relate::{AccessMode, Database};
+    /// let db = Database::open(":memory:").unwrap();
+    /// let mut conn = db.connect().unwrap();
+    /// let refused = conn.with_read_only(|c| c.query("CREATE (:N)").unwrap_err());
+    /// assert!(refused.to_string().contains("read access mode"));
+    /// assert_eq!(conn.access_mode(), AccessMode::Write);
+    /// conn.query("CREATE (:N)").unwrap();
+    /// ```
+    pub fn with_read_only<T>(&mut self, f: impl FnOnce(&mut Connection) -> T) -> T {
+        self.with_access_mode(Some(AccessMode::Read), f)
+    }
+
+    /// The mode a statement's admission gate reads: the connection's own,
+    /// narrowed to read while a read-only transaction is open (ADR-0887).
+    pub(crate) fn effective_access_mode(&self) -> AccessMode {
+        if self.txn_is_read_only() {
+            AccessMode::Read
+        } else {
+            self.access_mode
+        }
+    }
+
     /// Run `f` with `mode` armed (`None` arms nothing), then put the previous mode back whatever
     /// `f` returned — the one home of the per-call arm-and-restore (the
     /// state it overrides lives here), so no caller restores by hand.

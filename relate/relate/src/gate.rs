@@ -383,7 +383,7 @@ impl Connection {
         // `db.checkpoint` writes the store's files, not the graph
         // (ADR-0839): it is no graph write attempt (`plan_mutates_store`),
         // and the READ mode refuses it all the same.
-        (self.access_mode == crate::AccessMode::Read
+        (self.effective_access_mode() == crate::AccessMode::Read
             && (plan_mutates_store(logical) || calls_checkpoint))
             .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }

@@ -58,16 +58,31 @@ class Cursor:
         self._summary = summary
         self._position = 0
 
-    def execute(self, query: str, params: Optional[Dict[str, Any]] = None) -> "Cursor":
+    def execute(
+        self,
+        query: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        read_only: bool = False,
+    ) -> "Cursor":
         """Execute a Cypher query, replacing this cursor's result set.
 
         Returns ``self`` so calls can be chained (``cur.execute(q).fetchall()``).
+
+        With ``read_only=True`` the statement runs under the engine's read
+        access mode (ADR-0887, ADR-0742): a statement that would change the
+        graph or the catalog is refused at admission with the AccessMode
+        error (``OperationalError``) and nothing is written. The flag covers
+        this statement alone and narrows only -- it never widens a
+        read-only connection.
         """
         if self._connection is None:
             raise ProgrammingError(
                 "cursor is not bound to a connection; use connection.cursor()"
             )
-        columns, column_types, rows, summary = self._connection._raw_execute(query, params)
+        columns, column_types, rows, summary = self._connection._raw_execute(
+            query, params, read_only=read_only
+        )
         self._apply_result(columns, column_types, rows, summary)
         return self
 

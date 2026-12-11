@@ -331,6 +331,17 @@ impl Database {
     }
 }
 
+/// `Connection::query_with_params` under the read access mode for the call
+/// alone (ADR-0887): the scoped arm restores the connection's mode on every
+/// exit, so the flag cannot leak into the next statement.
+fn query_read_only(
+    conn: &mut RelateConnection,
+    query: &str,
+    params: std::collections::BTreeMap<String, Value>,
+) -> Result<relate::QueryResult, RelateError> {
+    conn.with_read_only(|c| c.query_with_params(query, params))
+}
+
 #[pymethods]
 impl Database {
     #[new]
@@ -461,16 +472,28 @@ impl Database {
         Ok(())
     }
 
-    /// Execute a Cypher query and return the result.
-    #[pyo3(signature = (query, params=None))]
+    /// Execute a Cypher query and return the result. With `read_only` the
+    /// statement runs under the read access mode for this call alone
+    /// (ADR-0887): a write is refused at admission with the AccessMode error.
+    #[pyo3(signature = (query, params=None, read_only=false))]
     fn execute(
         &self,
         py: Python<'_>,
         query: &str,
         params: Option<&Bound<'_, PyAny>>,
+        read_only: bool,
     ) -> PyResult<QueryResult> {
-        let result =
-            self.run_engine_off_gil(py, RelateConnection::query_with_params, query, params, Ok)?;
+        let result = self.run_engine_off_gil(
+            py,
+            if read_only {
+                query_read_only
+            } else {
+                RelateConnection::query_with_params
+            },
+            query,
+            params,
+            Ok,
+        )?;
         QueryResult::from_engine(py, result)
     }
 
@@ -562,11 +585,17 @@ impl Database {
         Ok(self.lock_conn(py)?.in_transaction())
     }
 
-    /// Begin a transaction on the backing store.
-    fn begin_transaction(&self, py: Python<'_>) -> PyResult<()> {
-        self.lock_conn(py)?
-            .begin()
-            .map_err(|e| relate_err_to_py(py, &e))
+    /// Begin a transaction on the backing store; with `read_only` every
+    /// statement of it runs under the read access mode (ADR-0887).
+    #[pyo3(signature = (read_only=false))]
+    fn begin_transaction(&self, py: Python<'_>, read_only: bool) -> PyResult<()> {
+        let mut conn = self.lock_conn(py)?;
+        let started = if read_only {
+            conn.begin_read_only()
+        } else {
+            conn.begin()
+        };
+        started.map_err(|e| relate_err_to_py(py, &e))
     }
 
     /// Durably commit the active transaction and return its bookmark

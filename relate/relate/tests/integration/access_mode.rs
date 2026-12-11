@@ -179,3 +179,109 @@ fn the_mode_is_re_resolved_per_request() {
     let result = conn.query("MATCH (a:A) RETURN count(a) AS n").unwrap();
     assert_eq!(result.rows[0][0], relate::Value::Int(1));
 }
+
+// --- ADR-0887: the scoped arm and the read-only transaction ------------
+
+const ACCESS_MODE_REFUSAL: &str =
+    "Writing in read access mode not allowed. Attempted write to neo4j";
+
+/// The scoped arm refuses a write inside its scope with the AccessMode
+/// error and puts the previous (writable) mode back afterwards.
+#[test]
+fn the_scoped_arm_refuses_a_write_and_restores_the_mode() {
+    let mut conn = connection();
+    let err = conn.with_read_only(|c| err_text(c.query("CREATE (:Probe {k: 1})")));
+    assert!(err.contains(ACCESS_MODE_REFUSAL), "{err}");
+    assert_eq!(conn.access_mode(), AccessMode::Write);
+    conn.query("CREATE (:Probe {k: 2})").unwrap();
+    let n = conn.query("MATCH (p:Probe) RETURN count(p) AS n").unwrap();
+    assert_eq!(n.rows[0][0], relate::Value::Int(1));
+}
+
+/// The scoped arm runs the statement classes ADR-0742's gate admits and
+/// refuses the ones it refuses: the arm is the same gate, not a second list.
+#[test]
+fn the_scoped_arm_is_the_plan_gate() {
+    let mut conn = connection();
+    conn.with_read_only(|c| {
+        for read in [
+            "RETURN 1 AS n",
+            "CALL { RETURN 1 AS n } RETURN n",
+            "EXPLAIN RETURN 1 AS n",
+            "SHOW SETTINGS YIELD name RETURN count(name) AS n",
+        ] {
+            c.query(read).unwrap_or_else(|e| panic!("{read}: {e}"));
+        }
+        for write in [
+            "CREATE (:Probe)",
+            "EXPLAIN CREATE (:Probe)",
+            "CALL { CREATE (:Probe) } RETURN 1 AS n",
+            "CREATE CONSTRAINT probe_k FOR (n:Probe) REQUIRE n.k IS UNIQUE",
+            "CALL db.createLabel('Probe')",
+            "CALL db.checkpoint()",
+        ] {
+            let err = err_text(c.query(write));
+            assert!(err.contains(ACCESS_MODE_REFUSAL), "{write}: {err}");
+        }
+    });
+}
+
+/// The scoped arm narrows and never widens: inside a connection already
+/// armed read it changes nothing, and the connection is still read after.
+#[test]
+fn the_scoped_arm_never_widens_a_read_connection() {
+    let mut conn = connection();
+    conn.set_access_mode(AccessMode::Read);
+    conn.with_read_only(|c| {
+        assert!(err_text(c.query("CREATE (:Probe)")).contains(ACCESS_MODE_REFUSAL));
+    });
+    assert_eq!(conn.access_mode(), AccessMode::Read);
+    assert!(err_text(conn.query("CREATE (:Probe)")).contains(ACCESS_MODE_REFUSAL));
+}
+
+/// A read-only transaction holds from `begin_read_only` to its end: a read
+/// runs, a write is refused with the AccessMode error (failing the
+/// transaction like any statement error), and after the rollback the
+/// connection writes again.
+#[test]
+fn a_read_only_transaction_refuses_writes_until_it_ends() {
+    let mut conn = connection();
+    conn.begin_read_only().unwrap();
+    assert_eq!(conn.query("RETURN 1 AS n").unwrap().rows.len(), 1);
+    let err = err_text(conn.query("CREATE (:Probe {k: 1})"));
+    assert!(err.contains(ACCESS_MODE_REFUSAL), "{err}");
+    conn.rollback().unwrap();
+    assert_eq!(conn.access_mode(), AccessMode::Write);
+    conn.query("CREATE (:Probe {k: 2})").unwrap();
+}
+
+/// The mode ends with the transaction by commit as well, and a read-only
+/// transaction commits cleanly.
+#[test]
+fn a_read_only_transaction_commits_and_the_mode_ends() {
+    let mut conn = connection();
+    conn.begin_read_only().unwrap();
+    conn.query("RETURN 1 AS n").unwrap();
+    conn.commit().unwrap();
+    conn.query("CREATE (:Probe {k: 1})").unwrap();
+}
+
+/// A transaction on a connection already armed read stays read when it
+/// ends: arming a transaction never widens, and its end never widens.
+#[test]
+fn a_read_only_transaction_on_a_read_connection_stays_read() {
+    let mut conn = connection();
+    conn.set_access_mode(AccessMode::Read);
+    conn.begin_read_only().unwrap();
+    conn.commit().unwrap();
+    assert!(err_text(conn.query("CREATE (:Probe)")).contains(ACCESS_MODE_REFUSAL));
+}
+
+/// A plain `begin` is unchanged: writes run inside it.
+#[test]
+fn a_plain_transaction_still_writes() {
+    let mut conn = connection();
+    conn.begin().unwrap();
+    conn.query("CREATE (:Probe {k: 1})").unwrap();
+    conn.commit().unwrap();
+}

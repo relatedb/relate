@@ -239,6 +239,23 @@ class Connection:
             raise TypeError("statement_timeout must be a number of seconds or None")
         _native(lambda: self._db.set_statement_timeout(seconds))
 
+    def begin(self, *, read_only: bool = False) -> None:
+        """Open a transaction now, in either autocommit mode, until
+        ``commit()`` / ``rollback()`` ends it.
+
+        With ``read_only=True`` every statement of the transaction runs under
+        the engine's read access mode (ADR-0887, ADR-0742): a write is refused
+        at admission with the AccessMode error (``OperationalError``), which
+        fails the transaction like any statement error, so the caller rolls
+        back. The mode ends with the transaction and narrows only -- it never
+        widens a read-only connection.
+
+        Raises:
+            OperationalError: If a transaction is already open.
+        """
+        self._check_closed()
+        _native(lambda: self._db.begin_transaction(read_only=read_only))
+
     def commit(self) -> Optional[str]:
         """Commit the open transaction (a no-op in autocommit mode).
 
@@ -267,7 +284,11 @@ class Connection:
     # --- Query execution -------------------------------------------------
 
     def _raw_execute(
-        self, query: str, params: Optional[Dict[str, Any]] = None
+        self,
+        query: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        read_only: bool = False,
     ) -> Tuple[List[str], List[str], List[Dict[str, Any]], ResultSummary]:
         """Run a query, opening a transaction first if needed, and return
         ``(columns, column_types, rows, summary)`` — the column types are the
@@ -285,7 +306,9 @@ class Connection:
         # call.
         if not self._autocommit and not self._transaction_open():
             _native(lambda: self._db.begin_transaction())
-        result = _native_statement(lambda: self._db.execute(query, params))
+        result = _native_statement(
+            lambda: self._db.execute(query, params, read_only=read_only)
+        )
         summary = _summary_of(result)
         return (
             list(result.columns),
@@ -295,12 +318,17 @@ class Connection:
         )
 
     def execute(
-        self, query: str, params: Optional[Dict[str, Any]] = None
+        self,
+        query: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        read_only: bool = False,
     ) -> Cursor:
         """Execute a Cypher query and return a result-bearing cursor
-        (sqlite3-style convenience)."""
+        (sqlite3-style convenience). ``read_only=True`` arms the read access
+        mode for this statement alone (see :meth:`Cursor.execute`)."""
         cursor = self.cursor()
-        cursor.execute(query, params)
+        cursor.execute(query, params, read_only=read_only)
         return cursor
 
     def executemany(

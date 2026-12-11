@@ -109,8 +109,9 @@ checkpoint.
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `execute` | `(query, params=None) -> Cursor` | Execute a Cypher query |
+| `execute` | `(query, params=None, *, read_only=False) -> Cursor` | Execute a Cypher query; `read_only=True` refuses a write for this statement (ADR-0887) |
 | `executemany` | `(query, params_list) -> Cursor` | Execute a query for each parameter set |
+| `begin` | `(*, read_only=False) -> None` | Open a transaction now; `read_only=True` refuses writes until it ends (ADR-0887) |
 | `commit` | `() -> None` | Commit the open transaction (a no-op in autocommit mode) |
 | `rollback` | `() -> None` | Discard the open transaction (a no-op in autocommit mode) |
 | `flush` | `() -> None` | Checkpoint and recycle eligible WAL (no-op in-memory) |
@@ -151,12 +152,23 @@ except Exception:
 - **Switching back to autocommit commits.** Setting `autocommit = True` while a
   transaction is open durably ends it (it commits) before the mode changes, so
   the mode change cannot silently discard work.
+- **Read-only statements and transactions (ADR-0887).** To run stored,
+  user-supplied Cypher on a writable connection, pass
+  `execute(query, params, read_only=True)` for one statement, or open
+  `conn.begin(read_only=True)` for a transaction. A write is refused at
+  admission with `OperationalError` (`kind == "AccessMode"`, Neo4j code
+  `Neo.ClientError.Statement.AccessMode`) and nothing is written; a refusal
+  inside a transaction fails it, so `rollback()` ends it. Reads, a read-only
+  `CALL { … }`, `SHOW` and an `EXPLAIN` of a read run; a writing `CALL { … }`,
+  schema statements, `db.checkpoint` and an `EXPLAIN` of a write are refused.
+  Arming only narrows — it never lifts a read-only handle. Pair it with
+  `conn.statement_timeout` and a `LIMIT` of your own.
 - **`rollback()` is not a safety net for writes.** A write inside a transaction
   that is later rolled back leaves no trace and no error — the statement
-  reported success. To *refuse* writes rather than undo them, check the plan
-  classification (`query_type`, below) or open the store read-only
-  (`relate.connect(path, read_only=True)`, which opens a separate handle and
-  is therefore not available beside another writer).
+  reported success. To *refuse* writes rather than undo them, use
+  `read_only=True` / `begin(read_only=True)` (above), or open the store
+  read-only (`relate.connect(path, read_only=True)`, a separate snapshot
+  handle that is not available beside another writer).
 
 
 
