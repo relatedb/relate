@@ -1786,8 +1786,9 @@ The plan representation is the `PlanNode` tree:
   set by the expansion factor, ADR-0801) and `value_scan` (the exact `Value`
   sweep it declines to; the packed `f32` matrix was deleted, ADR-0786), with
   `filter_first` counting the sweeps the filter-first pre-filter served
-  (ADR-0892, ADR-0894) — `0` beside a nonzero `value_scan` is the
-  score-first decline; all zero on every clause that ran no scan, and the
+  (ADR-0892, ADR-0894) — the exact sweep's fused arm or the companion's
+  survivor-mask arm (ADR-0893) — `0` beside a nonzero `value_scan` or
+  `companion` is the score-first decline; all zero on every clause that ran no scan, and the
   wire emits `VectorScanValue`, `VectorScanCompanion` and
   `VectorScanFilterFirst` together with the metric set when any is nonzero.
   EXPLAIN states the static half: an eligible filtered search's MATCH

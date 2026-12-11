@@ -1,9 +1,13 @@
-//! The filter-first exact vector scan's engagement policy (ADR-0892): which filtered searches pre-reduce their candidate
-//! stream on the search filter before scoring, and the one drive that
-//! fuses the pre-filter and the exact score into a single pool pass. The
-//! pool drive itself lives beside the exact scan's other arms in
-//! [`super::exact_pool`]; this module owns the eligibility gate, the
-//! synthesized candidate ask, and the measured engagement bound.
+//! The filter-first vector scan's engagement policy: which filtered
+//! searches pre-reduce their candidate stream on the search filter before
+//! scoring. Two arms share the one eligibility gate, the one synthesized
+//! candidate ask and the one prepared pre-filter: the exact scan
+//! (ADR-0892), whose fused pre-filter + score pool drive lives beside the
+//! exact scan's other arms in [`super::exact_pool`], and the binary
+//! companion (ADR-0893), whose survivor mask gates stage 1's popcount
+//! sweep in [`super::rerank`]. This module owns the gate, the ask, both
+//! measured engagement bounds, and the companion arm's mask build and
+//! engagement counter.
 
 use relate_core::Result;
 use relate_ir::{LabelExpr, NodePattern, SearchFilterPred};
@@ -12,6 +16,7 @@ use relate_names::SmallName;
 use crate::ctx::ExecCtx;
 use crate::eval::ValueScope;
 use crate::exec::candidates::TopWindow;
+use crate::exec::join::semi_mask::SemiMask;
 use crate::exec::morsel_zero_hop_kit::ZeroHopScan;
 use crate::exec::search_filters::{search_filter_conjuncts, PreparedSearchFilter};
 use crate::pattern_walk::{node_candidate_stream_streaming, CandidateStream};
@@ -115,34 +120,21 @@ struct FilterFirstAsk<'a> {
     conjuncts: Vec<relate_ir::Expr>,
 }
 
-/// The filter-first exact scan for one eligible search, or `None` — the
-/// score-first decline. The candidate ask is a synthesized single-label
-/// node pattern over the index's own label (the pre-filter population is
-/// exactly the index population by construction) plus the reconstructed
-/// conjuncts; the funnel serves it from declared RANGE pairs or the lazy
-/// equality postings when one covers a conjunct, else as the label
-/// stream. Every conjunct bound is the prepared filter's once-evaluated
-/// value, so the entering row changes nothing the bytecode reads; the
-/// compile scope is stated anyway so the general per-node fallback, were
-/// it ever taken, evaluates against the same row the preparation read.
-pub(crate) fn run(
+/// The one preparation both filter-first arms share: the funnel's stream
+/// for the ask (the streaming tail keeps an unserved conjunct's label pass
+/// distinguishable from a seek-served id list — only the list's length is
+/// a selectivity estimate an engagement bound may read) and the compiled
+/// pre-filter over the same ask, so the stream and the pre-filter can
+/// never read different halves of it. Every conjunct bound is the prepared
+/// filter's once-evaluated value, so the entering row changes nothing the
+/// bytecode reads; the compile scope is stated anyway so the general
+/// per-node fallback, were it ever taken, evaluates against the same row
+/// the preparation read.
+fn prepare_ask<'a>(
     ctx: ExecCtx<'_>,
-    scan: &VectorScan<'_>,
-    input: FilterFirstInput<'_>,
-    limit: usize,
-    filters: &[PreparedSearchFilter<'_>],
-) -> Result<Option<TopWindow>> {
-    // The engine switch (and the test-hooks deny-list) is consulted once,
-    // at the boundary: the shape gate below is a pure predicate.
-    if !crate::vector_config::filter_first_eligible(&scan.detail.labels) {
-        return Ok(None);
-    }
-    let Some(ask) = eligible_ask(ctx, scan, &input, filters) else {
-        return Ok(None);
-    };
-    // The streaming tail keeps an unserved conjunct's label pass
-    // distinguishable from a seek-served id list: only the list's length
-    // is a selectivity estimate the engagement bound may read.
+    ask: &'a FilterFirstAsk<'a>,
+    input: &FilterFirstInput<'a>,
+) -> Result<(CandidateStream, ZeroHopScan<'a>)> {
     let stream = node_candidate_stream_streaming(
         ctx.graph,
         &ask.pattern,
@@ -150,9 +142,6 @@ pub(crate) fn run(
         ctx.params,
         &ask.conjuncts,
     )?;
-    if !engages(ctx, &stream, ask.label, scan.query.dimension()) {
-        return Ok(None);
-    }
     let prefilter = ZeroHopScan::compile_in_scope(
         &ask.pattern,
         Some(input.binding_var),
@@ -160,6 +149,46 @@ pub(crate) fn run(
         &ask.conjuncts,
         ValueScope::of_consts(input.input),
     );
+    Ok((stream, prefilter))
+}
+
+/// The one prologue both filter-first arms open with (ADR-0892 §1: one
+/// pre-filter policy): the engine switch (and the test-hooks deny-list),
+/// consulted once at the boundary, then the pure shape gate. `None` is
+/// always the score-first decline, never an error.
+fn eligible_filter_first_ask<'a>(
+    ctx: ExecCtx<'_>,
+    scan: &'a VectorScan<'_>,
+    input: &FilterFirstInput<'_>,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Option<FilterFirstAsk<'a>> {
+    if !crate::vector_config::filter_first_eligible(&scan.detail.labels) {
+        return None;
+    }
+    eligible_ask(ctx, scan, input, filters)
+}
+
+/// The filter-first exact scan for one eligible search, or `None` — the
+/// score-first decline. The candidate ask is a synthesized single-label
+/// node pattern over the index's own label (the pre-filter population is
+/// exactly the index population by construction) plus the reconstructed
+/// conjuncts; the funnel serves it from declared RANGE pairs or the lazy
+/// equality postings when one covers a conjunct, else as the label
+/// stream.
+pub(crate) fn run(
+    ctx: ExecCtx<'_>,
+    scan: &VectorScan<'_>,
+    input: FilterFirstInput<'_>,
+    limit: usize,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Result<Option<TopWindow>> {
+    let Some(ask) = eligible_filter_first_ask(ctx, scan, &input, filters) else {
+        return Ok(None);
+    };
+    let (stream, prefilter) = prepare_ask(ctx, &ask, &input)?;
+    if !engages(ctx, &stream, ask.label, scan.query.dimension()) {
+        return Ok(None);
+    }
     exact_pool::filtered_node_window(ctx, &stream, &prefilter, scan, limit, filters).map(Some)
 }
 
@@ -191,6 +220,119 @@ pub fn filter_first_plan_eligible(
         && crate::vector_config::filter_first_eligible(&detail.labels)
 }
 
+// The filter-first COMPANION engagement count (ADR-0893): a filtered
+// companion search that served its scan from a survivor mask bumps it, so
+// the facade's tests pin engagement without a public wire counter. Same
+// process-wide, label-keyed shape as the exact arm's counters in
+// `exact_pool`.
+#[cfg(any(test, feature = "test-hooks"))]
+static FILTER_FIRST_COMPANION_SCANS: crate::graph::build_counter::SharedCounter =
+    crate::graph::build_counter::SharedCounter::new();
+
+/// Take the number of filtered binary-companion scans over the index
+/// population named by `labels` (its labels joined by `,`) that engaged
+/// the survivor mask, resetting it — the test seam behind the
+/// off-by-default `test-hooks` feature.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_vector_filter_first_companion_scans(labels: &str) -> u64 {
+    FILTER_FIRST_COMPANION_SCANS.take(labels)
+}
+
+/// Count one companion scan served from a survivor mask. Called by the
+/// scan orchestration (`super`) only when the masked scan actually
+/// answered, so the seam counts answers, not mask builds.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn note_filter_first_companion_scan(labels: &[String]) {
+    FILTER_FIRST_COMPANION_SCANS.bump(&labels.join(","));
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub(super) fn note_filter_first_companion_scan(_labels: &[String]) {}
+
+/// The measured per-row costs of the companion's engagement bound
+/// (ADR-0893 §3), in nanoseconds: one mask bit test on the gated sweep
+/// (`COMPANION_BIT_TEST_COST`), and one bit insert into the mask
+/// (`COMPANION_MASK_INSERT_COST`). The popcount sweep itself costs
+/// `ceil(d/64)` per row — one word per 64 dimensions at ~1 ns/word
+/// (ADR-0801's 1.6 ms stage-1 pass at 100,000 x 1024 = 16 ns/row); the
+/// mask build's per-served-id re-check is ADR-0892's `FILTER_ROW_COST`.
+const COMPANION_BIT_TEST_COST: f64 = 1.0;
+const COMPANION_MASK_INSERT_COST: f64 = 2.0;
+
+/// The companion's break-even retained fraction (ADR-0893 §3):
+/// `f*_comp = (c_b − c_t) / (c_f + c_i + c_b)` with `c_b = ceil(d/64)` the
+/// popcount sweep per row. Filter-first pays the mask build
+/// (`n · (c_f + c_i)`) and the gated sweep (`N · c_t + n · c_b`) against
+/// score-first's `N · c_b`, so a served list of `n` ids engages while
+/// `n ≤ f*_comp · N`. At d ≤ 64 the bound is 0: a one-word code costs ~the
+/// bit test, so nothing engages and nothing is lost.
+fn companion_retained_fraction_bound(dim: usize) -> f64 {
+    let c_b = (dim as f64 / 64.0).ceil();
+    (c_b - COMPANION_BIT_TEST_COST).max(0.0) / (FILTER_ROW_COST + COMPANION_MASK_INSERT_COST + c_b)
+}
+
+/// The companion arm's engagement decision (ADR-0893 §3) — the exact
+/// arm's [`engages`] twin: only a served id list engages, and only while
+/// its length stays under `f*_comp · N`. A label-stream fallback declines:
+/// its mask build is a full label filter pass (~`FILTER_ROW_COST` per
+/// row), which exceeds the saved popcount sweep until d ≈ 2048 — the
+/// companion's score-first stage 1 is cheap per row, so the ADR-0892 §6
+/// asymmetry that forbids declining the label stream there does not
+/// exist here.
+fn companion_engages(ctx: ExecCtx<'_>, stream: &CandidateStream, label: &str, dim: usize) -> bool {
+    match stream {
+        CandidateStream::Ids(ids) => {
+            let population = ctx.graph.base().label_count(label) as f64;
+            (ids.len() as f64) <= companion_retained_fraction_bound(dim) * population
+        }
+        CandidateStream::AllNodes | CandidateStream::LabelUnion(_) => false,
+    }
+}
+
+/// The filter-first companion's survivor mask (ADR-0893): the exact
+/// survivor set of the search filter as a one-bit-per-id `SemiMask`,
+/// built from the funnel-served id list with the residual bytecode
+/// re-check, or `None` — the score-first decline.
+pub(crate) fn companion_mask(
+    ctx: ExecCtx<'_>,
+    scan: &VectorScan<'_>,
+    input: &FilterFirstInput<'_>,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Result<Option<SemiMask>> {
+    let Some(ask) = eligible_filter_first_ask(ctx, scan, input, filters) else {
+        return Ok(None);
+    };
+    let (stream, prefilter) = prepare_ask(ctx, &ask, input)?;
+    if !companion_engages(ctx, &stream, ask.label, scan.query.dimension()) {
+        return Ok(None);
+    }
+    // The mask build: the served ids re-checked by the bytecode filter
+    // through the zero-hop kit's one surviving-batch drive (served answers
+    // are `Superset`, so the re-check always runs and the mask is the
+    // exact survivor set), the survivors set into the bitset. The survivor
+    // vector is transient scratch bounded by the served list — itself
+    // bounded by the engagement bound — charged for its worst case up
+    // front (ADR-0463); the mask self-charges through its own
+    // `WorkspaceCharge`.
+    let CandidateStream::Ids(ids) = &stream else {
+        return Ok(None);
+    };
+    let _survivors_charge = relate_core::tokens::WorkspaceCharge::retain_with(|| {
+        u64::try_from(ids.len() * std::mem::size_of::<i64>()).expect("survivor bytes fit in u64")
+    })?;
+    let mut survivors: Vec<i64> = Vec::new();
+    prefilter.for_each_surviving_batch(
+        ctx,
+        crate::exec::parallel::BatchSource::Serial(&stream),
+        |batch| {
+            survivors.extend_from_slice(batch);
+            Ok(())
+        },
+    )?;
+    SemiMask::from_slice(&survivors).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -211,23 +353,26 @@ mod tests {
     const LABEL: &str = "FfUnitDoc";
     const USER: &str = "userId";
 
-    /// A deterministic corpus: `n` carriers of `LABEL` with 8-wide integer
-    /// coordinates in `0..5` (dense score ties) and `userId = i % users`,
-    /// under a `NONE`-quantized index so no companion path answers.
-    fn fixture_graph(n: usize, users: i64) -> crate::graph::Graph {
+    /// A deterministic corpus: `n` carriers of `LABEL` with `dim`-wide
+    /// integer coordinates in `0..5` (dense score ties) and
+    /// `userId = i % users`, under a `NONE`-quantized index so no companion
+    /// path answers.
+    fn fixture_graph_dim(n: usize, users: i64, dim: usize) -> crate::graph::Graph {
         let g = crate::graph::Graph::default();
         exec_autocommit(
             &g,
             &format!(
                 "CREATE VECTOR INDEX vidx FOR (n:{LABEL}) ON (n.emb) WITH [n.{USER}] \
-                 OPTIONS {{indexConfig: {{`vector.dimensions`: 8, \
+                 OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, \
                  `vector.quantization.type`: 'none'}}}}"
             ),
         )
         .unwrap();
         g.begin_write().unwrap();
         for i in 0..n {
-            let coords: Vec<Value> = (0..8).map(|k| Value::Float(((i + k) % 5) as f64)).collect();
+            let coords: Vec<Value> = (0..dim)
+                .map(|k| Value::Float(((i + k) % 5) as f64))
+                .collect();
             g.create_node(
                 vec![LABEL.into()],
                 BTreeMap::from([
@@ -239,6 +384,11 @@ mod tests {
         }
         g.commit_write();
         g
+    }
+
+    /// The exact arm's fixture: 8-wide coordinates.
+    fn fixture_graph(n: usize, users: i64) -> crate::graph::Graph {
+        fixture_graph_dim(n, users, 8)
     }
 
     /// The prepared `userId = $u` filter set beside its raw lowered form.
@@ -424,5 +574,86 @@ mod tests {
         // The eligible shape compiles one conjunct per filter.
         let ask = eligible_ask(ctx, &scan, &ask, &prepared).expect("eligible");
         assert_eq!(ask.conjuncts.len(), 1);
+    }
+
+    /// The companion's bound (ADR-0893 §3): `f*_comp = (c_b − c_t) /
+    /// (c_f + c_i + c_b)` with `c_b = ceil(d/64)` — 0.30 at d = 1024,
+    /// 0.125 at d = 384, and 0 at d ≤ 64 (a one-word code costs ~the bit
+    /// test, so nothing engages).
+    #[test]
+    fn the_companion_bound_scales_with_the_code_width() {
+        let at = |dim| companion_retained_fraction_bound(dim);
+        assert!(
+            (at(1024) - 15.0 / 50.0).abs() < 1e-12,
+            "d=1024: {}",
+            at(1024)
+        );
+        assert!((at(384) - 5.0 / 40.0).abs() < 1e-12, "d=384: {}", at(384));
+        assert_eq!(at(64), 0.0, "a one-word code never engages");
+        assert_eq!(at(8), 0.0);
+        assert!(at(128) > 0.0 && at(128) < at(384), "monotone in d");
+    }
+
+    /// One companion-mask build over the fixture: the equality filter's
+    /// served id list (the lazy equality postings) engages under the bound
+    /// and the mask is the exact survivor set.
+    fn run_companion_mask(
+        g: &crate::graph::Graph,
+        raw: &[SearchFilterPred],
+        dim: usize,
+    ) -> Option<SemiMask> {
+        let view = ExecGraph::read(g);
+        let params = BTreeMap::new();
+        let ctx = ExecCtx::of_graph(&view);
+        let query = vec![1.0; dim];
+        let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
+        let input = Row::new();
+        let prepared = equality_filters(raw, &scan, &view, &input, &params);
+        companion_mask(
+            ctx,
+            &scan,
+            &FilterFirstInput {
+                binding_var: &SmallName::from_name("n"),
+                input: &input,
+            },
+            &prepared,
+        )
+        .unwrap()
+    }
+
+    /// The mask holds exactly the survivors: 400 carriers, 50 users, so
+    /// `userId = 3` survives the 8 ids `i % 50 == 3` (2% of 400, under the
+    /// d = 128 bound of ~2.8%).
+    #[test]
+    fn the_companion_mask_is_the_exact_survivor_set() {
+        let g = fixture_graph_dim(400, 50, 128);
+        let mask = run_companion_mask(&g, &raw_equality(3), 128).expect("engages");
+        for i in 0..400i64 {
+            assert_eq!(
+                mask.contains(i),
+                i % 50 == 3,
+                "id {i} survives exactly when i % 50 == 3"
+            );
+        }
+    }
+
+    /// The companion arm's declines: a label-stream fallback (an
+    /// index-less range — the mask build would cost a full label filter
+    /// pass against a cheap popcount sweep), a served list over the bound,
+    /// and a narrow code (d ≤ 64, bound 0).
+    #[test]
+    fn the_companion_arm_declines_the_label_stream_the_unselective_and_the_narrow() {
+        // The label stream never engages, however selective the range.
+        let g = fixture_graph_dim(400, 50, 128);
+        assert!(run_companion_mask(&g, &raw_range(300), 128).is_none());
+
+        // 7 users: the served list is 58 ids of 400 = 14.5%, over the
+        // d = 128 bound (~2.8%).
+        let g = fixture_graph_dim(400, 7, 128);
+        assert!(run_companion_mask(&g, &raw_equality(3), 128).is_none());
+
+        // d = 64: the bound is 0 — a one-word code costs ~the bit test.
+        let g = fixture_graph_dim(400, 50, 64);
+        assert!(run_companion_mask(&g, &raw_equality(3), 64).is_none());
     }
 }

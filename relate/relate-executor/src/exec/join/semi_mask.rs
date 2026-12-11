@@ -103,7 +103,6 @@ impl SemiMask {
     }
 
     /// Construct a SemiMask from a slice of node IDs.
-    #[cfg(test)]
     pub(crate) fn from_slice(ids: &[NodeId]) -> Result<Self> {
         Self::from_rows(ids, |&&id| id)
     }

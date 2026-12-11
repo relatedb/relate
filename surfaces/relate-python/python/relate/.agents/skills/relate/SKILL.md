@@ -97,8 +97,9 @@ operator ran, `vector_scan` — `{value_scan, companion, filter_first}`, which
 path served a vector search, so `value_scan: 1` means the companion declined
 to the exact sweep and `companion: 1` the binary companion (on by default for a
 BINARY-quantized index; `RELATE_VECTOR_COMPANION=off` sends it back to the
-exact paths); `filter_first: 1` beside `value_scan: 1` marks a filtered
-search the filter-first pre-filter served (ADR-0894) —
+exact paths); `filter_first: 1` beside `value_scan: 1` or `companion: 1` marks a
+filtered search the filter-first pre-filter served (ADR-0894) — the exact
+sweep's fused arm or the companion's survivor-mask arm (ADR-0893) —
 `expand_into` and `hash_join`) and the
 operator's remedy-bearing warnings. Reach for `summary.plan` when a query is slow:
 the `actual` numbers and the warnings name the operator to fix.

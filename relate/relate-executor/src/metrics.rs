@@ -223,10 +223,12 @@ delta_counters! {
         /// Scans the binary companion pruned and an exact rerank answered
         /// (ADR-0424).
         companion,
-        /// Exact sweeps the filter-first pre-filter served (ADR-0892,
-        /// ADR-0894): the engagement fact the static EXPLAIN marker cannot
-        /// state — `0` beside a nonzero `value_scan` is the score-first
-        /// decline, whatever its runtime reason.
+        /// Sweeps the filter-first pre-filter served (ADR-0892, ADR-0894):
+        /// the exact sweep's fused pre-filter arm, or the companion's
+        /// survivor-mask arm (ADR-0893). The engagement fact the static
+        /// EXPLAIN marker cannot state — `0` beside a nonzero `value_scan`
+        /// or `companion` is the score-first decline, whatever its runtime
+        /// reason.
         filter_first,
     }
 }
@@ -235,8 +237,9 @@ impl VectorScanCounters {
     /// Whether any vector scan ran — the group's one presence rule: the
     /// wire emits its keys only when it holds, and the thread-local merge
     /// skips an empty delta by it. `filter_first` never leads (an
-    /// engagement is an exact sweep, so `value_scan` holds whenever it
-    /// does), so the rule stays the two serving paths'.
+    /// engagement is an exact sweep or a companion serve, so one of the
+    /// two holds whenever it does), so the rule stays the two serving
+    /// paths'.
     pub fn ran(&self) -> bool {
         self.value_scan + self.companion > 0
     }

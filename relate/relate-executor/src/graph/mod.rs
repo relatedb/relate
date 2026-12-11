@@ -143,8 +143,8 @@ pub use query_stats::QueryStats;
 #[doc(hidden)]
 pub use index::take_index_rebuilds;
 // The vector companion's served-search count (ADR-0424), read by the facade's
-// differential test.
-#[cfg(feature = "test-hooks")]
+// differential test and the executor's own serve-path unit tests.
+#[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use vector_companion::take_vector_companion_serves;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781).

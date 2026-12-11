@@ -604,8 +604,10 @@ plan.
   the vector scans by the path that served each: the binary companion of
   ADR-0424 (approximate ids, exact scores, recall set by the expansion
   factor, ADR-0801), or the exact value sweep it declines to; `filter_first`
-  counts the sweeps the filter-first pre-filter served (ADR-0892, ADR-0894),
-  `0` beside a nonzero `value_scan` being the score-first decline; the packed
+  counts the sweeps the filter-first pre-filter served (ADR-0892, ADR-0894) —
+  the exact sweep's fused arm or the companion's survivor-mask arm
+  (ADR-0893) — `0` beside a nonzero `value_scan` or `companion` being the
+  score-first decline; the packed
   matrix was deleted, ADR-0786), `expand_into` (`{probes, reversed}`) and `hash_join`
   (`{build_rows, probe_rows, semi_mask_rejected}`).
 - Field names are `snake_case` and numbers are numbers; there is no nested

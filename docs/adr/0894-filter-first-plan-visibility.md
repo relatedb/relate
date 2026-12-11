@@ -116,3 +116,13 @@ artifacts, each accurate about its own half of the gate.
 - The marker is plan-time: a plan cached across an engine-switch flip
   keeps the eligibility it was explained with; the PROFILE counter is the
   run's truth.
+
+## Later references
+
+- [ADR-0893](./0893-filter-first-binary-companion.md): the
+  `VectorScanFilterFirst` counter also covers the binary companion's
+  survivor-mask arm — set exactly when the mask served the companion's
+  sweep (a declined mask, or a mask built for a companion that declines
+  the read, reports `0`). The EXPLAIN marker's meaning is unchanged: it
+  states the static eligibility of the search's filter, whichever engine
+  serves.

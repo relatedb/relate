@@ -467,7 +467,8 @@ are stamped at the end of execution):
   scores, recall set by the expansion factor, ADR-0801), or the exact value
   sweep it declines to, so `{value_scan: 1, companion: 0}` says the companion
   declined; `filter_first` counts the sweeps the filter-first pre-filter
-  served, ADR-0892/ADR-0894; the packed matrix was deleted, ADR-0786), `expand_into`
+  served — the exact sweep's fused arm or the companion's survivor-mask
+  arm, ADR-0892/ADR-0893/ADR-0894; the packed matrix was deleted, ADR-0786), `expand_into`
   (`{probes, reversed}`) and `hash_join`
   (`{build_rows, probe_rows, semi_mask_rejected}`)
   (`batched` says whether the operator ran the ADR-0468 batch

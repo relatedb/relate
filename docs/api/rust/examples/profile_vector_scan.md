@@ -13,9 +13,9 @@ approximate (ADR-0801) — the scan reranks the best
 the index's `vector.default_search_expansion_factor`, floored at 24.
 `PROFILE` reports which one served: `ClauseMetrics::vector_scan` is a
 `VectorScanCounters { value_scan, companion, filter_first }` counting the
-scans the clause ran by serving path, with the exact sweep's filter-first
-engagements (ADR-0892) counted beside it — a `0` there is the score-first
-decline. (The packed `f32` matrix this group once counted as a third path
+scans the clause ran by serving path, with the filter-first engagements (ADR-0892) counted beside it — the
+exact sweep's fused arm or the companion's survivor-mask arm (ADR-0893) —
+a `0` there is the score-first decline. (The packed `f32` matrix this group once counted as a third path
 was deleted, ADR-0786.)
 
 The example searches a BINARY-quantized index so it shows the companion

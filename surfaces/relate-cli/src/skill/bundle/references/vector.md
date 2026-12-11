@@ -132,7 +132,9 @@ so raise the factor when it matters. Indexes with
 would use it. A filtered `SEARCH` (the inner `WHERE` over the index's
 `WITH [...]` properties) pre-filters the candidate scan on those properties
 and scores only the surviving rows — a selective filter costs ~the
-survivors, not the whole label; `RELATE_VECTOR_FILTER_FIRST=off` sends
+survivors, not the whole label; the companion's approximate sweep is
+gated the same way (a one-bit-per-id survivor mask skips non-survivors'
+popcount work), and `RELATE_VECTOR_FILTER_FIRST=off` sends
 filtered searches back to score-everything-then-filter. The Neo4j HNSW
 tuning keys (`vector.hnsw.m`, `vector.hnsw.ef_construction`) are accepted
 and reported for compatibility but do not change the scan.

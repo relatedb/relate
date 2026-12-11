@@ -90,7 +90,12 @@ predicates on the candidate population first and scores only the surviving
 rows, so a selective filter's cost follows the surviving rows, not the whole
 label (served from a declared `RANGE` index or the engine's lazy equality
 postings when one covers the predicate, else one property read per label
-row). Which rows can be returned is unchanged either way:
+row). On a BINARY-quantized index (the default) the companion's approximate
+sweep is gated the same way: the survivor set is computed first as a
+one-bit-per-id mask from the served candidate list, and the popcount sweep
+skips every non-surviving row, so a selective filter's estimate pass costs
+~the survivors' codes plus one bit test per coded row. Which rows can be
+returned is unchanged either way:
 
 ```cypher
 MATCH (a:Article)

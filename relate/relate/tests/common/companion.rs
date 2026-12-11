@@ -16,6 +16,13 @@ pub const LABELS: &[&str] = &[
     "PathCompanionDoc",
     "PathCompanionPerturbDoc",
     "PathCompanionShapeDoc",
+    "FfCompClusterDoc",
+    "FfCompUniformDoc",
+    "FfCompPerturbDoc",
+    "FfCompDeclineDoc",
+    "FfCompRecallClusterDoc",
+    "FfCompRecallUniformDoc",
+    "FfCompMeasureDoc",
 ];
 
 /// Enable the companion for [`LABELS`] (idempotent).

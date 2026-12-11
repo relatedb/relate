@@ -109,23 +109,47 @@ impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
     /// Stage 1: the estimated window — the best `width` by estimate rank,
     /// `width = expansion x limit` bounded by the coded population. It builds
     /// its own window and mutates none of the reranker's state.
+    ///
+    /// Under a filter-first survivor mask (ADR-0893) a row's popcount runs
+    /// only when the mask holds its id — a non-survivor costs one bit test
+    /// — and the lazy filter gate is dropped: the mask is the exact
+    /// survivor set, so the window is bit-identical to the score-first
+    /// window (top-`width` survivors by estimate under the same total
+    /// order), and stage 2's prepared-filter gate stays the admission
+    /// authority.
     pub(super) fn estimate_window(
         &self,
         companion: &crate::graph::VectorCompanion,
         expansion: f64,
+        mask: Option<&crate::exec::join::semi_mask::SemiMask>,
     ) -> Result<TopWindow> {
         let width = companion_width(expansion, self.limit, companion.len());
         let graph = self.graph;
         let filters = self.filters;
         let (metric, query) = (self.metric, self.query);
-        overfetch_fold(
-            companion
-                .rows()
-                .map(|(id, bits, scalars)| (id, estimate_row(metric, query, bits, scalars))),
-            width,
-            |row| charge_cancel_ticks(graph, row),
-            |id| node_filters_pass(graph, id, filters),
-        )
+        match mask {
+            // The mask test runs BEFORE the popcount: a non-survivor row
+            // is never estimated. The cancellation charge counts surviving
+            // rows; a sparse mask stretches the poll interval over visited
+            // rows, but a visited non-survivor costs ~1 ns (one bit test),
+            // so the interval stays sub-millisecond at any selectivity.
+            Some(mask) => overfetch_fold(
+                estimate_rows(
+                    companion.rows().filter(|(id, _, _)| mask.contains(*id)),
+                    metric,
+                    query,
+                ),
+                width,
+                |row| charge_cancel_ticks(graph, row),
+                |_| Ok(true),
+            ),
+            None => overfetch_fold(
+                estimate_rows(companion.rows(), metric, query),
+                width,
+                |row| charge_cancel_ticks(graph, row),
+                |id| node_filters_pass(graph, id, filters),
+            ),
+        }
     }
 
     /// Stage 2: the exact scores of one id stream — the overfetch survivors
@@ -161,6 +185,17 @@ impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
     pub(super) fn into_top(self) -> TopWindow {
         self.top
     }
+}
+
+/// The one row-to-estimate spelling stage 1's arms share (lazy — the
+/// estimate streams into the fold, never collected): [`estimate_row`]
+/// mapped over a coded-row stream.
+fn estimate_rows<'a>(
+    rows: impl Iterator<Item = (i64, &'a [u64], &'a RowScalars)> + 'a,
+    metric: StorableMetric,
+    query: &'a CompanionQuery,
+) -> impl Iterator<Item = (i64, Estimate)> + 'a {
+    rows.map(move |(id, bits, scalars)| (id, estimate_row(metric, query, bits, scalars)))
 }
 
 /// The metric's estimate of one coded row (the stage-1 rank): the one

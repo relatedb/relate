@@ -186,6 +186,13 @@ pub use exec::vector::{take_vector_filter_first_parallel_scans, take_vector_filt
 // of the engagement gate the plan tree's `filter-first: eligible` marker
 // reads; runtime engagement is PROFILE's `VectorScanFilterFirst` counter.
 pub use exec::vector::filter_first_plan_eligible;
+// The filter-first companion engagement count (ADR-0893), read by the
+// facade's differential tests to prove a filtered companion search served
+// its sweep from the survivor mask (or, under the deny-list override,
+// provably did not).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exec::vector::take_vector_filter_first_companion_scans;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.
