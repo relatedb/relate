@@ -66,6 +66,21 @@ with that command; no grant gets the `relate feedback enable` pointer, never
 a draft it cannot send). `relate agent-context` carries the same synopsis in its `Feedback:`
 block, and agent-mode `relate --help` ends with one pointer line.
 
+## Opt in your own agents (REL8-1734)
+
+A person who wants their agents to report friction pastes this into the
+project's `AGENTS.md` or `CLAUDE.md`. It is opt-in: the snippet only
+instructs; the send still needs the person's grant and per-draft approval.
+
+```markdown
+When a `relate` command fails, errors confusingly, or behaves differently
+from its `--help` or the relate skill: draft one sentence each for
+`--expected` and `--observed` (no secrets, hosts, paths, Cypher, or pasted
+output), show me the draft, and send it with `relate agent-feedback` only
+after I approve. If it answers `not_enabled`, tell me I can run
+`relate feedback enable` — never work around it.
+```
+
 ## Gotchas
 
 - **Ask before every send.** The recorded grant is consent for the channel,
