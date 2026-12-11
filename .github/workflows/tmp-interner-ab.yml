@@ -97,25 +97,24 @@ jobs:
           cd base
           RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p relate --example tmp_interner_floor
       - name: perf record + report
+        shell: bash {0}
         run: |
-          set -uo pipefail
           PERF=$(which perf || ls /usr/lib/linux-tools*/perf | head -1)
-          BIN=base/target/profiling/examples/tmp_interner_floor
+          BIN="$GITHUB_WORKSPACE/base/target/profiling/examples/tmp_interner_floor"
           cd "$RUNNER_TEMP"
+          rep() { $PERF report -i perf.data --stdio "$@" 2>/dev/null | grep -v '^#' | grep -v '^$'; }
           for q in "stubs" "labels(n)"; do
-            RELATE_QUERY_THREADS=1 $PERF record -F 2999 --call-graph fp -o perf-$$.data -- "$GITHUB_WORKSPACE/$BIN" 150000 "$q" 25 > /dev/null 2> rec.err || { cat rec.err; }
+            RELATE_QUERY_THREADS=1 $PERF record -F 2999 --call-graph fp -o perf.data -- "$BIN" 150000 "$q" 25 > /dev/null 2> rec.err || cat rec.err
             {
               echo "## perf: $q (1 thread, fp call graph)"
-              echo '### self time, top 25'; echo '```'
-              $PERF report -i perf-$$.data --no-children --stdio --percent-limit 0.7 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -30
+              echo '### self time'; echo '```'
+              rep --no-children --percent-limit 0.7 -g none | sed -n '1,30p'
               echo '```'
-              echo '### inclusive, top 30'; echo '```'
-              $PERF report -i perf-$$.data --children --stdio --percent-limit 2 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -40
-              echo '```'
-              echo '### callers of Hasher::write / cached_labels'; echo '```'
-              $PERF report -i perf-$$.data --no-children --stdio -S 'core::hash::Hasher::write' -g caller,0.5,callee,function,percent --percent-limit 0.5 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60
-              $PERF report -i perf-$$.data --no-children --stdio --symbol-filter=cached_labels -g caller,0.5,callee,function,percent 2>/dev/null | grep -v '^#' | grep -v '^$' | head -40
-              echo '```'
-            } | tee -a "$GITHUB_STEP_SUMMARY"
-            rm -f perf-$$.data
+              for sym in 'sip::Hasher' 'Interner>::get' 'Interner>::cached_labels' 'Interner>::label_strings' 'RandomState'; do
+                echo "### who reaches: $sym (inverted call graph, 7 frames)"; echo '```'
+                rep --no-children --symbol-filter="$sym" -G --max-stack 7 -g caller,0.5,callee,function,percent | sed -n '1,45p'
+                echo '```'
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
           done
+          cat "$GITHUB_STEP_SUMMARY" | sed -n '1,400p'
