@@ -1,6 +1,6 @@
 ---
 name: relate
-description: Relate is an embedded openCypher graph database with a single-binary CLI. Use this skill when the user wants to run Cypher queries, manage a local graph database, or embed it from Python; its focused references cover vector search, geospatial, operations, and agent safety. Also use it whenever a relate command fails, errors confusingly, or behaves differently from its help or this skill, so the friction can be reported through relate agent-feedback.
+description: Use relate, the embedded Cypher graph database (relatedb.ai), through its single-binary CLI. Use this skill when the user wants to run Cypher queries, manage a local graph database, or embed it from Python; its focused references cover vector search, geospatial, operations, and agent safety. Also use it whenever a relate command fails, errors confusingly, or behaves differently from its help or this skill, so the friction can be reported through relate agent-feedback.
 version: {{VERSION}}
 ---
 
