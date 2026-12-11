@@ -129,9 +129,13 @@ queries) recall@10 measured 1.000 at the floor at both 100,000 x 1024 and
 so raise the factor when it matters. Indexes with
 `vector.quantization.type: 'NONE'` or `'SCALAR'` keep the exact scan, and
 `RELATE_VECTOR_COMPANION=off` turns the companion off for every index that
-would use it. The Neo4j HNSW tuning keys (`vector.hnsw.m`,
-`vector.hnsw.ef_construction`) are accepted and reported for compatibility but
-do not change the scan.
+would use it. A filtered `SEARCH` (the inner `WHERE` over the index's
+`WITH [...]` properties) pre-filters the candidate scan on those properties
+and scores only the surviving rows — a selective filter costs ~the
+survivors, not the whole label; `RELATE_VECTOR_FILTER_FIRST=off` sends
+filtered searches back to score-everything-then-filter. The Neo4j HNSW
+tuning keys (`vector.hnsw.m`, `vector.hnsw.ef_construction`) are accepted
+and reported for compatibility but do not change the scan.
 
 ## Top-k nearest neighbor search
 

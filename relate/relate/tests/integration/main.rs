@@ -331,6 +331,7 @@ mod varlen_morsel_agg_plan_shape;
 mod varlen_param_bounds;
 mod vector_companion;
 mod vector_constructor_default_kind;
+mod vector_filter_first;
 mod vector_parallel_scan;
 mod vector_profile_path;
 mod vector_quantization_type;

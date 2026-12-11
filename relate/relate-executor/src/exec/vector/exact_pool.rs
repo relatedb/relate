@@ -3,14 +3,17 @@
 //! per-candidate fold, its scoring and the pool drive have one home — the
 //! `mod rerank` precedent.
 
-use relate_core::{Result, Value};
+use relate_core::{NodeId, Result, Value};
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::BATCH_ROWS;
 use crate::exec::candidates::{enumerated_node_prop, index_population, TopWindow};
-use crate::exec::parallel::{run_chunks_parallel, ChunkSource};
-use crate::exec::parallel_budget::vector_scan_budget;
+use crate::exec::morsel_zero_hop_kit::ZeroHopScan;
+use crate::exec::parallel::{run_chunks_parallel, run_stream_parallel, BatchSource, ChunkSource};
+use crate::exec::parallel_budget::{stream_estimated_len, vector_scan_budget};
 use crate::exec::search_filters::{search_filter_passes, PreparedSearchFilter};
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::CandidateStream;
 use crate::redo::IndexDetailSpec;
 use crate::vector_config::StorableMetric;
 use crate::vector_similarity::{value_coords, PreparedQuery};
@@ -47,6 +50,57 @@ fn note_parallel_value_scan(labels: &[String]) {
 #[cfg(not(any(test, feature = "test-hooks")))]
 fn note_parallel_value_scan(_labels: &[String]) {}
 
+// The filter-first engagement count: a filtered exact scan that took the
+// pre-filtered pass (either arm — pool or serial fallback) bumps it, so
+// the facade's tests pin engagement without a public wire counter. Same
+// process-wide, label-keyed shape as `PARALLEL_VALUE_SCANS` above.
+#[cfg(any(test, feature = "test-hooks"))]
+static FILTER_FIRST_SCANS: crate::graph::build_counter::SharedCounter =
+    crate::graph::build_counter::SharedCounter::new();
+
+/// Take the number of filtered exact vector scans over the index
+/// population named by `labels` (its labels joined by `,`) that engaged
+/// the filter-first pre-filter, resetting it — the test seam behind the
+/// off-by-default `test-hooks` feature.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_vector_filter_first_scans(labels: &str) -> u64 {
+    FILTER_FIRST_SCANS.take(labels)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn note_filter_first_scan(labels: &[String]) {
+    FILTER_FIRST_SCANS.bump(&labels.join(","));
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+fn note_filter_first_scan(_labels: &[String]) {}
+
+// The filter-first POOL-arm count: only a `run_stream_parallel` engagement
+// bumps it, so the facade's tests pin that a large enough filtered
+// population took the morsels instead of the serial fallback — the
+// `PARALLEL_VALUE_SCANS` twin for the stream-driven pass.
+#[cfg(any(test, feature = "test-hooks"))]
+static FILTER_FIRST_PARALLEL_SCANS: crate::graph::build_counter::SharedCounter =
+    crate::graph::build_counter::SharedCounter::new();
+
+/// Take the number of filter-first scans over the index population named by
+/// `labels` that ran on the morsel pool, resetting it — the test seam
+/// behind the off-by-default `test-hooks` feature.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_vector_filter_first_parallel_scans(labels: &str) -> u64 {
+    FILTER_FIRST_PARALLEL_SCANS.take(labels)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn note_filter_first_parallel_scan(labels: &[String]) {
+    FILTER_FIRST_PARALLEL_SCANS.bump(&labels.join(","));
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+fn note_filter_first_parallel_scan(_labels: &[String]) {}
+
 /// One carrier's score from its stored indexed value: the coordinate parse
 /// and the metric kernel, the one spelling both scan arms share.
 pub(super) fn score_candidate(
@@ -82,6 +136,17 @@ fn fold_ids(
         },
         |id| node_filters_pass(graph, id, filters),
     )
+}
+
+/// The one window merge both pool drives share: every row of a worker's
+/// sorted window pushed into the coordinator's window under the same total
+/// order — the two drives (`run_chunks_parallel`, `run_stream_parallel`)
+/// must merge identically, so the rule exists once.
+fn merge_window_rows(acc: &mut TopWindow, rows: Vec<(i64, f64)>) -> Result<()> {
+    for (id, score) in rows {
+        acc.push(score, id);
+    }
+    Ok(())
 }
 
 /// The relationship population's exact scan: one sweep over the records the
@@ -161,12 +226,7 @@ pub(super) fn node_window(
             })?;
             Ok(top.into_sorted_rows())
         },
-        |acc: &mut TopWindow, rows| {
-            for (id, score) in rows {
-                acc.push(score, id);
-            }
-            Ok(())
-        },
+        merge_window_rows,
     )?
     else {
         let mut top = TopWindow::vector_window(limit);
@@ -174,5 +234,75 @@ pub(super) fn node_window(
         return Ok(top);
     };
     note_parallel_value_scan(&detail.labels);
+    Ok(merged)
+}
+
+/// The filter-first exact scan: the search filter's conjuncts pre-reduce
+/// the candidate stream on the same pool pass that scores the survivors,
+/// so a row's vector is read and scored only when its filter properties
+/// pass. Each worker prepares a [`ZeroHopFilter`](super::super::morsel_zero_hop_kit::ZeroHopFilter)
+/// from `prefilter`, selects the surviving ids of each morsel into one
+/// bounded batch (≤ `BATCH_ROWS`), and feeds them through the shared
+/// [`fold_ids`] into its own `limit`-sized `TopWindow`; the coordinator
+/// merges the windows under the same total order as [`node_window`], so
+/// the answer is the serial scan's answer. No global survivor vector is
+/// built (ADR-0555); the survivor batch rides the per-worker charge.
+///
+/// The serial fallback is the identical body over `BatchSource::Serial` —
+/// the pool's decline (threads ≤ 1, tight headroom, `wasm32`, a work
+/// estimate below the threshold) changes the drive, never the answer.
+/// The exact `PreparedSearchFilter` gate inside `fold_ids` stays the
+/// admission authority: the pre-filter only narrows which ids are scored.
+pub(super) fn filtered_node_window(
+    ctx: ExecCtx<'_>,
+    stream: &CandidateStream,
+    prefilter: &ZeroHopScan<'_>,
+    scan: &VectorScan<'_>,
+    limit: usize,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Result<TopWindow> {
+    let (budget, per_worker_bytes) = vector_scan_budget(
+        stream_estimated_len(stream, ctx.graph),
+        scan.query.dimension(),
+        limit,
+    );
+    // The survivor batch (≤ BATCH_ROWS ids) is per-worker scratch beside
+    // the window: fold it into the charged per-worker bytes (ADR-0463).
+    let per_worker_bytes = per_worker_bytes.saturating_add(
+        u64::try_from(BATCH_ROWS * std::mem::size_of::<NodeId>())
+            .expect("survivor batch bytes fit in u64"),
+    );
+    let fold_batch = |graph: &ExecGraph<'_>, batch: &[NodeId], top: &mut TopWindow| -> Result<()> {
+        fold_ids(graph, batch.iter().copied(), top, scan, filters)
+    };
+    let Some(merged) = run_stream_parallel(
+        ctx,
+        stream,
+        budget,
+        per_worker_bytes,
+        TopWindow::vector_window(limit),
+        |worker_ctx, source| {
+            let _window_charge =
+                relate_core::tokens::WorkspaceCharge::retain_with(|| per_worker_bytes)?;
+            let mut top = TopWindow::vector_window(limit);
+            prefilter.for_each_surviving_batch(
+                worker_ctx,
+                BatchSource::Parallel(source),
+                |batch| fold_batch(worker_ctx.graph, batch, &mut top),
+            )?;
+            Ok(top.into_sorted_rows())
+        },
+        merge_window_rows,
+    )?
+    else {
+        let mut top = TopWindow::vector_window(limit);
+        prefilter.for_each_surviving_batch(ctx, BatchSource::Serial(stream), |batch| {
+            fold_batch(ctx.graph, batch, &mut top)
+        })?;
+        note_filter_first_scan(&scan.detail.labels);
+        return Ok(top);
+    };
+    note_filter_first_scan(&scan.detail.labels);
+    note_filter_first_parallel_scan(&scan.detail.labels);
     Ok(merged)
 }

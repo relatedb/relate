@@ -39,6 +39,7 @@ pub(super) fn combine_candidates(
     input: &Row,
     combine: &SearchCombineSpec,
     window: SearchWindow,
+    binding_var: &relate_names::SmallName,
 ) -> Result<Option<SpecCandidates>> {
     // Rules 3/4: the dampening constant, default 60.
     let constant = eval_wrrf_number(
@@ -62,8 +63,14 @@ pub(super) fn combine_candidates(
         // SKIP and LIMIT, so the clause-level statement does not reach
         // inside.
         let source_window = spec_window(env, input, &source.spec)?;
-        let Some(fetched) =
-            search_spec_candidates(env, input, &source.spec, source_window, Growth::Fixed)?
+        let Some(fetched) = search_spec_candidates(
+            env,
+            input,
+            &source.spec,
+            source_window,
+            Growth::Fixed,
+            binding_var,
+        )?
         else {
             continue;
         };

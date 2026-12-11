@@ -84,7 +84,13 @@ grammar).
 
 `search` filters candidates by the index's `WITH [...]`-declared properties
 with simple comparisons joined by `AND` — applied before the ranking and the
-`LIMIT`, so the filter cannot be starved by non-matching near neighbours:
+`LIMIT`, so the filter cannot be starved by non-matching near neighbours. The
+filter is also the scan's pre-filter: the exact search evaluates the declared
+predicates on the candidate population first and scores only the surviving
+rows, so a selective filter's cost follows the surviving rows, not the whole
+label (served from a declared `RANGE` index or the engine's lazy equality
+postings when one covers the predicate, else one property read per label
+row). Which rows can be returned is unchanged either way:
 
 ```cypher
 MATCH (a:Article)

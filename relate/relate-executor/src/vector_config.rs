@@ -704,6 +704,28 @@ mod default_tests {
         // An unrecognized spelling is not a silent opt-out: the default is on.
         assert!(companion_default(Some("maybe")));
     }
+
+    /// The filter-first switch mirrors the companion's: on by default, and
+    /// only an explicit off spelling turns it off (the shared
+    /// [`off_spelling`] vocabulary).
+    #[test]
+    fn filter_first_is_on_by_default_and_only_an_off_spelling_disables_it() {
+        for value in [None, Some(""), Some("on"), Some("1"), Some("true")] {
+            assert_eq!(
+                filter_first_mode(value),
+                FilterFirstMode::On,
+                "{value:?} keeps the default on"
+            );
+        }
+        for value in ["off", "OFF", "0", "false", "False", "no", "no\n"] {
+            assert_eq!(
+                filter_first_mode(Some(value)),
+                FilterFirstMode::Off,
+                "{value:?} is an off spelling"
+            );
+        }
+        assert_eq!(filter_first_mode(Some("maybe")), FilterFirstMode::On);
+    }
 }
 
 /// The production switch: whether the binary companion (ADR-0424) may serve
@@ -748,12 +770,100 @@ pub(crate) fn companion_eligible(_labels: &[String]) -> bool {
 /// keeps it on (the default). One helper so the vocabulary is testable
 /// without touching the process environment.
 fn companion_default(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| {
+    !off_spelling(value)
+}
+
+/// The one off-spelling vocabulary every on-by-default vector engine
+/// switch (`RELATE_VECTOR_COMPANION`, `RELATE_VECTOR_FILTER_FIRST`)
+/// reads: `off`, `0`, `false` or `no`, case-insensitive, whitespace
+/// tolerated. An absent, empty or unrecognized value is not a denial —
+/// the escape hatches are denials, never opt-ins.
+fn off_spelling(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false" | "no"
         )
     })
+}
+
+/// The filter-first switch's modes: on (the default) or off. The parse is
+/// deliberately a typed mode, not a bool, so a later memory-for-speed
+/// value (one that also builds postings for the index's `WITH`
+/// properties) adds a variant here instead of a second variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterFirstMode {
+    On,
+    Off,
+}
+
+/// The production switch: whether the filter-first exact vector scan (the
+/// search-filter pre-filter fused into the exact pool pass) may engage.
+/// **On by default**: the path is result-identical to score-first and the
+/// engagement rule is internal. The diagnostic engine switch
+/// `RELATE_VECTOR_FILTER_FIRST` is the escape hatch: `off`, `0`, `false`
+/// or `no` (case-insensitive) sends every filtered search back to
+/// score-first; unset, empty and every other value keep the default (the
+/// [`companion_enabled`] policy, one shared off-spelling vocabulary).
+/// Never Cypher syntax; read per search (a cheap environment read).
+/// [`filter_first_eligible`] is the caller-facing form that folds in the
+/// `test-hooks` label deny-list behind its own signature.
+pub(crate) fn filter_first_enabled() -> bool {
+    filter_first_mode(std::env::var("RELATE_VECTOR_FILTER_FIRST").ok().as_deref())
+        == FilterFirstMode::On
+}
+
+/// The switch's decision for one `RELATE_VECTOR_FILTER_FIRST` value: an
+/// off spelling disables filter-first; an absent, empty or unrecognized
+/// value keeps it on (the default). One helper so the vocabulary is
+/// testable without touching the process environment.
+fn filter_first_mode(value: Option<&str>) -> FilterFirstMode {
+    if off_spelling(value) {
+        FilterFirstMode::Off
+    } else {
+        FilterFirstMode::On
+    }
+}
+
+/// Whether filter-first may engage for an index on `labels`: the
+/// production switch, with the `test-hooks` label deny-list overriding it
+/// — a listed label is pinned to the score-first arm (the differential
+/// suites' in-process oracle), every other label follows the switch, and
+/// an empty list is the switch alone. Production builds compile the
+/// one-argument form to a call to [`filter_first_enabled`]; no production
+/// signature carries the test seam.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn filter_first_eligible(labels: &[String]) -> bool {
+    let denied = FILTER_FIRST_DENIED_LABELS
+        .lock()
+        .expect("filter-first test labels poisoned");
+    filter_first_enabled() && !labels.iter().any(|l| denied.contains(l))
+}
+
+/// Production: the deny-list does not exist, so the switch decides.
+#[cfg(not(feature = "test-hooks"))]
+pub(crate) fn filter_first_eligible(_labels: &[String]) -> bool {
+    filter_first_enabled()
+}
+
+#[cfg(feature = "test-hooks")]
+static FILTER_FIRST_DENIED_LABELS: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Deny filter-first engagement for the vector indexes on `labels`,
+/// forcing their score-first arm (an empty list restores the default):
+/// a test seam behind the off-by-default `test-hooks` feature, the
+/// in-process score-first oracle the differential suites read. The facade
+/// answers queries on a spawned worker thread, so the list is
+/// process-wide; label-keyed, so concurrently running tests over other
+/// labels are unaffected.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_vector_filter_first_denied_labels_for_tests(labels: &[&str]) {
+    *FILTER_FIRST_DENIED_LABELS
+        .lock()
+        .expect("filter-first test labels poisoned") =
+        labels.iter().map(|l| (*l).to_string()).collect();
 }
 
 #[cfg(feature = "test-hooks")]

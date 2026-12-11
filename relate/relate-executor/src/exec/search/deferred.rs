@@ -203,8 +203,14 @@ fn deferred_row_binding(
     search: &SearchClause,
     round: &mut DeferredRound,
 ) -> Result<Option<(i64, usize, f64)>> {
-    let Some(fetched) =
-        search_spec_candidates(env, row, &search.spec, window, Growth::Widen(extra))?
+    let Some(fetched) = search_spec_candidates(
+        env,
+        row,
+        &search.spec,
+        window,
+        Growth::Widen(extra),
+        &search.binding_var,
+    )?
     else {
         return Ok(None);
     };

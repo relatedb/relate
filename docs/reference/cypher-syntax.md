@@ -247,7 +247,15 @@ Rules, matching Neo4j:
   the entity's own properties, whatever they are), test the entity itself
   (`n IN <expr>`, the match filter), or test its id (`id(n) IN <expr>`). A
   right-hand side may be any expression over the incoming row, a correlated
-  `COLLECT` subquery included
+  `COLLECT` subquery included. The admitted property predicates are the
+  simple comparisons (`=`, `<`, `<=`, `>`, `>=`), `IS [NOT] NULL` and
+  `IN <list>`, joined by `AND` (at most one predicate per property, or one
+  lower plus one upper bound); `OR`, general `NOT`, `STARTS WITH`,
+  `ENDS WITH`, `CONTAINS` and `=~` are rejected with
+  `InvalidSearchFilterPredicate`. On a vector source the engine evaluates
+  the admitted property predicates as a pre-filter on the candidate scan
+  where that pays (the exact scan then scores only rows whose filter
+  properties pass); the answer is unchanged either way
 - `SKIP`/`OFFSET` is **full-text only**; on a vector search it is rejected
 - `WITH ANALYZER <expr>` is accepted on full-text searches: a STRING names
   one of the admitted analyzers (`db.index.fulltext.listAvailableAnalyzers`

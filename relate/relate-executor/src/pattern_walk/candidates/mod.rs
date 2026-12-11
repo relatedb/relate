@@ -433,6 +433,10 @@ fn stream_label_union(
     Ok(())
 }
 
+mod streaming;
+
+pub(crate) use streaming::{node_candidate_stream, node_candidate_stream_streaming};
+
 pub(crate) fn node_candidates(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
@@ -466,37 +470,14 @@ pub(crate) fn node_candidates_for_want(
     )
 }
 
-/// [`node_candidates`] returning [`CandidateStream::AllNodes`] instead of
-/// materializing `graph.all_node_ids()` when the scan tail falls through to a
-/// full-store scan. Consumers that stream `AllNodes` chunks are responsible
-/// for bumping [`crate::ctx::count_node_reads`] per emitted chunk so PROFILE
-/// Db Hits stays exact and reflects early `LIMIT` termination.
-pub(crate) fn node_candidate_stream(
-    graph: &ExecGraph<'_>,
-    np: &NodePattern,
-    row: &Row,
-    params: &BTreeMap<String, Value>,
-    conjuncts: &[Expr],
-) -> Result<CandidateStream> {
-    counted(
-        || {
-            binding_arm_stream(
-                binding(np, row),
-                np,
-                Ask {
-                    conjuncts,
-                    stop: Stop::Unbounded,
-                },
-                graph,
-                row,
-                params,
-            )
-        },
-        |stream| match stream {
-            CandidateStream::AllNodes | CandidateStream::LabelUnion(_) => 0,
-            CandidateStream::Ids(ids) => ids.len(),
-        },
-    )
+/// What a funnel entry does when no seek serves the pattern and the scan
+/// policy answers: materialize the label lookup's id list (the default
+/// every existing caller reads), or stream the label union so the caller
+/// can tell a seek-served subset from the population pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanTail {
+    Materialize,
+    Stream,
 }
 
 /// Mutually exclusive candidate-stopping policy carried by [`Ask`]:
@@ -643,7 +624,15 @@ fn funnel(
     ask: Ask<'_>,
 ) -> Result<Vec<NodeId>> {
     counted(
-        || match binding_arm_stream(binding(np, row), np, ask, graph, row, params)? {
+        || match binding_arm_stream(
+            binding(np, row),
+            np,
+            ask,
+            ScanTail::Materialize,
+            graph,
+            row,
+            params,
+        )? {
             CandidateStream::Ids(ids) => Ok(ids),
             CandidateStream::AllNodes => Ok(graph.all_node_ids()),
             CandidateStream::LabelUnion(labels) => {
@@ -750,6 +739,7 @@ fn binding_arm_stream(
     class: NodeBinding<'_>,
     np: &NodePattern,
     ask: Ask<'_>,
+    tail: ScanTail,
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
@@ -765,7 +755,7 @@ fn binding_arm_stream(
         Admitted::Empty => return Ok(CandidateStream::Ids(Vec::new())),
         // A nameless element has no variable a seek targets: only a scan
         // answers it.
-        Admitted::Scan => return scan_stream(graph, np, props, cap),
+        Admitted::Scan => return scan_stream(graph, np, props, cap, tail),
         Admitted::Seek(v) => v,
     };
     // Every conjunct that is a seek on this variable, cheapest first.
@@ -778,7 +768,7 @@ fn binding_arm_stream(
         // the residual conjuncts then apply `=` to every candidate — for a
         // zoned-datetime DST overlap that matches both halves, which an
         // index seek (instant plus zone) does not.
-        return scan_stream(graph, np, || Ok(BTreeMap::new()), cap);
+        return scan_stream(graph, np, || Ok(BTreeMap::new()), cap, tail);
     };
     match p.first_answered(graph, plain_want)? {
         Some(Answered::Union(ids)) => return Ok(CandidateStream::Ids(ids)),
@@ -811,7 +801,7 @@ fn binding_arm_stream(
             .map(CandidateStream::Ids);
     }
     // No seek served the variable: the scan policy answers it.
-    scan_stream(graph, np, props, cap)
+    scan_stream(graph, np, props, cap, tail)
 }
 
 /// The point ask's arm ([`point_candidates_capped`]): the classification
@@ -893,6 +883,7 @@ fn scan_stream(
     np: &NodePattern,
     props: impl FnOnce() -> Result<BTreeMap<String, Value>>,
     cap: Option<usize>,
+    tail: ScanTail,
 ) -> Result<CandidateStream> {
     // One classification of the label-scan shape, the same
     // [`NodePattern::label_scan`] the exactness predicate reads — the
@@ -905,6 +896,12 @@ fn scan_stream(
         LabelScanShape::Exact | LabelScanShape::Superset => {
             // Same render-once bridge as the seek loop above.
             let labels = pattern_labels(np);
+            // The streaming tail: the label union itself, never the
+            // materialized lookup — a superset the consumer narrows, like
+            // every `CandidateStream` scan arm.
+            if tail == ScanTail::Stream {
+                return Ok(CandidateStream::LabelUnion(labels));
+            }
             if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {
                 return Ok(CandidateStream::Ids(ids));
             }

@@ -56,9 +56,14 @@ pub(super) fn grow_candidates(
     }
     let mut extra = 0usize;
     let mut processed = 0usize;
-    while let Some(mut fetched) =
-        search_spec_candidates(env, input, &search.spec, window, Growth::Widen(extra))?
-    {
+    while let Some(mut fetched) = search_spec_candidates(
+        env,
+        input,
+        &search.spec,
+        window,
+        Growth::Widen(extra),
+        &search.binding_var,
+    )? {
         check_binding_kind(binding_kind, fetched.kind)?;
         let seen = fetched.candidates.len();
         assert!(

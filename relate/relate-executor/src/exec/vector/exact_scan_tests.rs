@@ -70,7 +70,7 @@ fn run_scan(
     let view = ExecGraph::read(g).with_cancel(cancel);
     let ctx = ExecCtx::of_graph(&view);
     let scan = resolve_vector_index(&view, "vidx", query)?;
-    scan_candidates(ctx, &scan, limit, filters)
+    scan_candidates(ctx, &scan, limit, filters, None)
 }
 
 /// One exact scan's `(id, score-bits)` answer in answer order, run under

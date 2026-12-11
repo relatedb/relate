@@ -176,6 +176,12 @@ pub use exec::vector::take_vector_companion_reranked_rows;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use exec::vector::take_vector_parallel_scans;
+// The filter-first engagement count, read by the facade's differential
+// tests to prove a filtered search took the pre-filtered pass (or, under
+// the deny-list override, provably did not).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exec::vector::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.
@@ -190,6 +196,9 @@ pub use exec::fulltext::take_fulltext_parallel_corpus_builds;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use vector_config::set_vector_companion_labels_for_tests;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use vector_config::set_vector_filter_first_denied_labels_for_tests;
 // The adjacency side the `test-hooks` sealed-chunk count takes — the storage
 // open tests' wiring surface across the crate boundary.
 #[cfg(feature = "test-hooks")]

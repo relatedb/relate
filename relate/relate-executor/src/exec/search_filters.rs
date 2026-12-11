@@ -8,8 +8,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, PropertyMap, Result, Value};
-use relate_ir::{SearchFilterPred, SearchOp};
+use relate_ir::{BinaryOp, Expr, SearchFilterPred, SearchOp, UnaryOp};
 use relate_model::EntityKind;
+use relate_names::SmallName;
 
 use crate::eval::{binary, eval, in_op, in_rhs, is_membership_scalar};
 use crate::overlay::ExecGraph;
@@ -274,6 +275,64 @@ pub(crate) fn prepare_search_filters<'a>(
     Ok((kind, evaluated))
 }
 
+/// The one property read every synthesized conjunct shares: the binding
+/// variable's `property`, with the key token unresolved — the bytecode
+/// operand and the funnel's seek recognizers read the key by name, so a
+/// synthesized expression never carries a plan-resolved token.
+fn binding_property(binding_var: &SmallName, property: &str) -> Expr {
+    Expr::Property {
+        expr: Box::new(Expr::Variable(binding_var.clone())),
+        key: SmallName::from_name(property),
+        key_id: relate_names::Token::Unresolved,
+    }
+}
+
+/// The filter-first pre-filter's conjuncts (ADR-0892): each [`PreparedSearchFilter`] mapped to the `Expr` conjunct
+/// the bytecode kit and the candidate funnel compile — a comparison to
+/// `Expr::Binary`, an existence check to `Expr::Unary(IsNull/IsNotNull)`,
+/// a property-`IN` to `Expr::Binary(In)`. The right-hand side is the
+/// prepared filter's own once-evaluated value, carried as
+/// `Expr::RuntimeValue`: the pre-filter can never diverge from this
+/// module's one preparation — not on a nondeterministic call (sampled
+/// once here, never re-sampled per worker), not on a right-hand side that
+/// read the input row (already folded into the value), and not on the
+/// front's `NOT <property>` → `= FALSE` or flipped-operand rewrites
+/// (already applied at lowering). `None` declines the pre-filter: the one
+/// prepared form without a property conjunct is [`PreparedSearchFilter::Ids`]
+/// (the entity-set and id-set match filters), whose membership test the
+/// bytecode has no shape for.
+pub(crate) fn search_filter_conjuncts(
+    binding_var: &SmallName,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Option<Vec<Expr>> {
+    let mut conjuncts = Vec::with_capacity(filters.len());
+    for filter in filters {
+        let conjunct = match filter {
+            PreparedSearchFilter::Comparison { property, op, rhs } => Expr::Binary {
+                op: (*op).into(),
+                left: Box::new(binding_property(binding_var, property)),
+                right: Box::new(Expr::RuntimeValue(rhs.clone())),
+            },
+            PreparedSearchFilter::Exists { property } => Expr::Unary {
+                op: UnaryOp::IsNotNull,
+                expr: Box::new(binding_property(binding_var, property)),
+            },
+            PreparedSearchFilter::NotExists { property } => Expr::Unary {
+                op: UnaryOp::IsNull,
+                expr: Box::new(binding_property(binding_var, property)),
+            },
+            PreparedSearchFilter::InSet { property, rhs } => Expr::Binary {
+                op: BinaryOp::In,
+                left: Box::new(binding_property(binding_var, property)),
+                right: Box::new(Expr::RuntimeValue(rhs.clone())),
+            },
+            PreparedSearchFilter::Ids { .. } => return None,
+        };
+        conjuncts.push(conjunct);
+    }
+    Some(conjuncts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +450,92 @@ mod tests {
         assert!(!search_in_set_rhs_allowed(&nested()));
         let err = entity_set_ids(&nested(), EntityKind::Node).unwrap_err();
         assert_eq!(err.to_string(), invalid_filter_rhs().to_string());
+    }
+
+    /// Every property-reading prepared filter maps to the `Expr` shape the
+    /// bytecode kit and the funnel compile: comparisons and `IN` to a
+    /// binary over the binding variable's property with the prepared
+    /// right-hand value as a `RuntimeValue`, existence to the null-check
+    /// unary.
+    #[test]
+    fn search_filter_conjuncts_reconstruct_the_prepared_shapes() {
+        let var = SmallName::from_name("n");
+        // The canonical helper under test's sibling — never a re-derived
+        // property expression beside it.
+        let prop = |key: &str| binding_property(&var, key);
+        let filters = [
+            PreparedSearchFilter::Comparison {
+                property: "rating",
+                op: SearchOp::Gte,
+                rhs: Value::Float(7.5),
+            },
+            PreparedSearchFilter::Exists { property: "tag" },
+            PreparedSearchFilter::NotExists {
+                property: "archived",
+            },
+            PreparedSearchFilter::InSet {
+                property: "tag",
+                rhs: Value::List(vec![Value::String("a".into())].into()),
+            },
+        ];
+        let conjuncts = search_filter_conjuncts(&var, &filters).expect("property filters compile");
+        assert_eq!(
+            conjuncts,
+            vec![
+                Expr::Binary {
+                    op: BinaryOp::Gte,
+                    left: Box::new(prop("rating")),
+                    right: Box::new(Expr::RuntimeValue(Value::Float(7.5))),
+                },
+                Expr::Unary {
+                    op: UnaryOp::IsNotNull,
+                    expr: Box::new(prop("tag")),
+                },
+                Expr::Unary {
+                    op: UnaryOp::IsNull,
+                    expr: Box::new(prop("archived")),
+                },
+                Expr::Binary {
+                    op: BinaryOp::In,
+                    left: Box::new(prop("tag")),
+                    right: Box::new(Expr::RuntimeValue(Value::List(
+                        vec![Value::String("a".into())].into()
+                    ))),
+                },
+            ]
+        );
+    }
+
+    /// The `NOT <property>` rewrite arrives prepared as an equality
+    /// against `FALSE` and round-trips to exactly that comparison.
+    #[test]
+    fn the_not_property_rewrite_round_trips_as_equals_false() {
+        let var = SmallName::from_name("n");
+        let filters = [PreparedSearchFilter::Comparison {
+            property: "flagged",
+            op: SearchOp::Eq,
+            rhs: Value::Bool(false),
+        }];
+        let conjuncts = search_filter_conjuncts(&var, &filters).expect("the rewrite compiles");
+        assert_eq!(
+            conjuncts,
+            vec![Expr::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(binding_property(&var, "flagged")),
+                right: Box::new(Expr::RuntimeValue(Value::Bool(false))),
+            }]
+        );
+    }
+
+    /// The one decline: the prepared identity filter (the entity-set and
+    /// id-set match filters' shared form) carries no property conjunct.
+    #[test]
+    fn search_filter_conjuncts_declines_the_identity_filter() {
+        let var = SmallName::from_name("n");
+        let ids = [PreparedSearchFilter::Ids {
+            ids: HashSet::from([1, 2]),
+        }];
+        assert_eq!(search_filter_conjuncts(&var, &ids), None);
     }
 
     /// A non-list `IN` operand is one typed rejection on both `IN` forms

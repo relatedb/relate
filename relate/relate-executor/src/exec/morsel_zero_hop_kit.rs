@@ -195,7 +195,38 @@ impl<'a> ZeroHopScan<'a> {
         entering: &'a Row,
         conjuncts: &'a [Expr],
     ) -> Self {
-        let compiled_target = try_compile_zero_hop_target(np, conjuncts, var, entering);
+        // With no scope constants a conjunct bound reading an entering-row
+        // variable cannot compile, so a non-empty entering row keeps the
+        // general per-node fallback.
+        let compiled_target = if entering.is_empty() {
+            try_compile_zero_hop_target(np, conjuncts, var, crate::eval::ValueScope::none())
+        } else {
+            None
+        };
+        Self {
+            np,
+            var_name: var_name(var),
+            entering,
+            conjuncts,
+            compiled_target,
+        }
+    }
+
+    /// The scoped twin of [`Self::compile`]: the target compiles against
+    /// `scope` even with a non-empty entering row. The caller owns the
+    /// proof that every conjunct's bound is scope-invariant under it (the
+    /// filter-first vector scan's eligibility rule: row-invariant
+    /// right-hand sides only); a conjunct the proof does not cover compiles
+    /// no bytecode and keeps the general per-node fallback, which evaluates
+    /// against the entering row.
+    pub(super) fn compile_in_scope(
+        np: &'a NodePattern,
+        var: Option<&SmallName>,
+        entering: &'a Row,
+        conjuncts: &'a [Expr],
+        scope: crate::eval::ValueScope<'_>,
+    ) -> Self {
+        let compiled_target = try_compile_zero_hop_target(np, conjuncts, var, scope);
         Self {
             np,
             var_name: var_name(var),
@@ -301,11 +332,8 @@ fn try_compile_zero_hop_target<'a>(
     np: &'a NodePattern,
     conjuncts: &'a [Expr],
     var: Option<&SmallName>,
-    entering: &Row,
+    scope: crate::eval::ValueScope<'_>,
 ) -> Option<NodeTarget<'a>> {
-    if !entering.is_empty() {
-        return None;
-    }
     let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
     let mut vars = HashSet::new();
     for conj in conjuncts {
@@ -320,5 +348,5 @@ fn try_compile_zero_hop_target<'a>(
         }
         grouped.entry(v.clone()).or_default().push(conj);
     }
-    compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
+    compile_node_in_scope(np, &grouped, scope)
 }

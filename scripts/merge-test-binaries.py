@@ -119,6 +119,11 @@ KEEP_ALWAYS = {
         "companion's exact rerank scored, which every sibling search in a "
         "shared binary would bump between the reset and the read — a reason "
         "no text scan can see",
+        "vector_filter_first_switch": "drives the process-wide "
+        "RELATE_VECTOR_FILTER_FIRST switch, read per search, so a merged "
+        "file would race every sibling filtered search in the shared binary "
+        "— the vector_companion_default shape, a reason no text scan can "
+        "see",
     },
 }
 

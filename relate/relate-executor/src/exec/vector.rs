@@ -35,8 +35,10 @@ use crate::vector_similarity::{value_coords, CandidateCoords, PreparedQuery};
 mod exact_pool;
 #[cfg(test)]
 mod exact_scan_tests;
+mod filter_first;
 mod rerank;
 
+use filter_first::FilterFirstInput;
 use rerank::Reranker;
 
 // The exact-scan seam's reader: the counter lives in the child module beside
@@ -46,6 +48,13 @@ use rerank::Reranker;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use exact_pool::take_vector_parallel_scans;
+
+// The filter-first seam's reader: the engagement counter lives beside the
+// one fused pool drive that bumps it, keeping the crate's one public path
+// (`relate_executor::take_vector_filter_first_scans`).
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use exact_pool::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
 
 // The exact-rerank seam's reader: the counter lives in the child module beside
 // the one rescore that bumps it, and this re-export keeps the crate's one
@@ -206,6 +215,7 @@ pub(crate) struct VectorScan<'a> {
 pub(crate) fn index_candidates(
     ctx: ExecCtx<'_>,
     index: &SearchIndexSpec,
+    binding_var: &relate_names::SmallName,
     input: &Row,
     query: &[f64],
     window: usize,
@@ -214,7 +224,8 @@ pub(crate) fn index_candidates(
     let scan = resolve_vector_index(graph, &index.index_name, query)?;
     let (kind, prepared) =
         prepare_search_filters(&index.filters, &scan.detail, graph, input, params)?;
-    let candidates = scan_candidates(ctx, &scan, window, &prepared)?;
+    let prefilter = FilterFirstInput { binding_var, input };
+    let candidates = scan_candidates(ctx, &scan, window, &prepared, Some(prefilter))?;
     Ok((kind, candidates))
 }
 
@@ -228,6 +239,7 @@ pub(crate) fn scan_candidates(
     scan: &VectorScan<'_>,
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
+    prefilter: Option<FilterFirstInput<'_>>,
 ) -> Result<Vec<(Value, f64)>> {
     let graph = ctx.graph;
     let kind = scan.detail.entity_kind();
@@ -245,7 +257,7 @@ pub(crate) fn scan_candidates(
             },
         ),
         None => (
-            value_window(ctx, scan, limit, filters)?,
+            value_window(ctx, scan, limit, filters, prefilter)?,
             VectorScanCounters {
                 value_scan: 1,
                 ..VectorScanCounters::default()
@@ -271,6 +283,7 @@ fn value_window(
     scan: &VectorScan<'_>,
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
+    prefilter: Option<FilterFirstInput<'_>>,
 ) -> Result<TopWindow> {
     let graph = ctx.graph;
     let VectorScan {
@@ -285,6 +298,16 @@ fn value_window(
             graph, detail, property, *metric, prepared, limit, filters,
         ),
         EntityKind::Node => {
+            // The filter-first pass (ADR-0892): an
+            // eligible filtered search pre-reduces the candidate stream on
+            // the filter's properties before scoring, fused into the one
+            // pool pass; a decline (ineligible shape or the engagement
+            // bound) falls through to the whole-population scan.
+            if let Some(input) = prefilter {
+                if let Some(top) = filter_first::run(ctx, scan, input, limit, filters)? {
+                    return Ok(top);
+                }
+            }
             // Node indexes (ADR-0706 decision 3): one single-key read per id,
             // never the per-candidate full-map rebuild; the node's other
             // properties are read only when a filter must see a row the
@@ -461,7 +484,10 @@ mod tests {
                 Some(COMPANION_MIN_EXPANSION),
                 "the BINARY index engages the companion at the floor"
             );
-            assert_eq!(scan_candidates(ctx, &scan, 10, &[]).unwrap().len(), 10);
+            assert_eq!(
+                scan_candidates(ctx, &scan, 10, &[], None).unwrap().len(),
+                10
+            );
         }
 
         // Serve the cached companion under a cancelled token: the scan polls
@@ -472,7 +498,7 @@ mod tests {
         let params = BTreeMap::new();
         let ctx = ExecCtx::new(&view, &params);
         let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
-        let error = scan_candidates(ctx, &scan, 10, &[]).unwrap_err();
+        let error = scan_candidates(ctx, &scan, 10, &[], None).unwrap_err();
         assert_eq!(error, relate_core::Error::cancelled());
     }
 }
