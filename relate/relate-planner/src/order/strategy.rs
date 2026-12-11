@@ -312,16 +312,51 @@ fn advance_clause_state(
     advance_var_labels(var_labels, clause, bound);
 }
 
+/// Per-clause planned strategy and pre-clause bound variable set, kept
+/// index-aligned in one record.
+pub(crate) struct ClausePlan {
+    pub(crate) strategy: Option<MatchStrategy>,
+    pub(crate) bound: HashSet<String>,
+}
+
+/// Compute the per-clause [`ClausePlan`] (strategy + pre-clause bound set) for
+/// every clause in a single part's clause slice.
+pub(crate) fn plan_clause_strategies(
+    clauses: &[Clause],
+    stats: &dyn PatternStats,
+) -> Vec<ClausePlan> {
+    let mut map = crate::plan::MatchStrategyMap::new();
+    let bounds = plan_part_strategies_with_bounds(0, clauses, stats, &mut map);
+    bounds
+        .into_iter()
+        .enumerate()
+        .map(|(idx, bound)| ClausePlan {
+            strategy: map.get(&(0, idx)).copied(),
+            bound,
+        })
+        .collect()
+}
+
 fn plan_part_strategies(
     part_idx: usize,
     clauses: &[Clause],
     stats: &dyn PatternStats,
     out: &mut crate::plan::MatchStrategyMap,
 ) {
+    let _ = plan_part_strategies_with_bounds(part_idx, clauses, stats, out);
+}
+
+fn plan_part_strategies_with_bounds(
+    part_idx: usize,
+    clauses: &[Clause],
+    stats: &dyn PatternStats,
+    out: &mut crate::plan::MatchStrategyMap,
+) -> Vec<HashSet<String>> {
     let mut scope: Vec<String> = Vec::new();
     let mut bound: HashSet<String> = HashSet::new();
     let mut var_labels: HashMap<SmallName, Vec<NamedToken>> = HashMap::new();
     let mut est_rows: Option<u128> = Some(1);
+    let mut bounds_out: Vec<HashSet<String>> = Vec::with_capacity(clauses.len());
 
     let mut clause_idx = 0usize;
     while clause_idx < clauses.len() {
@@ -338,6 +373,7 @@ fn plan_part_strategies(
                 collect_fused_wcoj_run(&clauses[clause_idx..], &bound, stats)
             {
                 out.insert((part_idx, clause_idx), MatchStrategy::WcojIntersect);
+                bounds_out.push(bound.clone());
                 advance_clause_state(
                     &mut scope,
                     &mut bound,
@@ -349,6 +385,7 @@ fn plan_part_strategies(
                 for offset in 1..run.clause_count {
                     let idx = clause_idx + offset;
                     let trailing = &clauses[idx];
+                    bounds_out.push(bound.clone());
                     if let Clause::Match {
                         optional,
                         match_mode,
@@ -388,6 +425,7 @@ fn plan_part_strategies(
             }
         }
 
+        bounds_out.push(bound.clone());
         if let Clause::Match {
             optional,
             match_mode,
@@ -423,6 +461,7 @@ fn plan_part_strategies(
         );
         clause_idx += 1;
     }
+    bounds_out
 }
 
 fn select_match_strategy(

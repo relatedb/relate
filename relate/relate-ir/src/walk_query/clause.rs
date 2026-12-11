@@ -93,15 +93,25 @@ pub fn clause_patterns(clause: &Clause) -> &[crate::PathPattern] {
 /// position policy), a conditional body and a `FOREACH`/`CALL { }` body are
 /// the caller's to enter.
 pub fn clause_read_vars(clause: &Clause, out: &mut HashSet<String>) {
-    out.extend(clause_anchor_names(clause).map(|name| name.to_string()));
-    out.extend(call_import_vars(clause).iter().map(SmallName::to_string));
+    let mut names = HashSet::new();
+    clause_read_var_names(clause, &mut names);
+    out.extend(names.into_iter().map(|n| n.to_string()));
+}
+
+/// Typed `SmallName` counterpart to [`clause_read_vars`], the single canonical
+/// clause read-set walk.
+pub fn clause_read_var_names(clause: &Clause, out: &mut HashSet<SmallName>) {
+    out.extend(clause_anchor_names(clause));
+    out.extend(call_import_vars(clause).iter().cloned());
+    let mut expr_names = std::collections::BTreeSet::new();
     let Ok(()) = drive_direct_sink(
         &mut |expr| {
-            crate::expr_vars(expr, out);
+            crate::walk::expr_var_names(expr, &mut expr_names);
             Ok::<(), Infallible>(())
         },
         |sink| walk_clause(clause, false, sink),
     );
+    out.extend(expr_names);
 }
 
 /// Shallow slot sink shared by [`clause_read_vars`] and

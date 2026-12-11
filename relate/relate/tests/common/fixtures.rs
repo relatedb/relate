@@ -77,6 +77,69 @@ pub fn ab_store() -> relate::Connection {
     c
 }
 
+/// Five-person social-network fixture (Countries, States, Cities, Interests,
+/// Persons with `LIVES_IN` / `HAS_INTEREST` edges) shared by the SNW Q5/Q6/Q7
+/// plan-shape and rewrite tests.
+pub fn social_graph() -> relate::Connection {
+    let mut c = connection();
+    run(
+        &mut c,
+        "CREATE
+            (uk:Country {country: 'United Kingdom'}),
+            (us:Country {country: 'United States'}),
+            (ldn_s:State {state: 'England', country: 'United Kingdom'}),
+            (ca:State {state: 'California', country: 'United States'}),
+            (tx:State {state: 'Texas', country: 'United States'}),
+            (london:City {city: 'London', country: 'United Kingdom'}),
+            (sf:City {city: 'San Francisco', country: 'United States'}),
+            (austin:City {city: 'Austin', country: 'United States'}),
+            (london)-[:CITY_IN]->(ldn_s)-[:STATE_IN]->(uk),
+            (sf)-[:CITY_IN]->(ca)-[:STATE_IN]->(us),
+            (austin)-[:CITY_IN]->(tx)-[:STATE_IN]->(us),
+            (dining:Interest {interest: 'Fine Dining'}),
+            (tennis:Interest {interest: 'Tennis'}),
+            (photo:Interest {interest: 'Photography'}),
+            (p1:Person {name: 'Alice', gender: 'Female', age: 25}),
+            (p2:Person {name: 'Bob', gender: 'Male', age: 28}),
+            (p3:Person {name: 'Charlie', gender: 'MALE', age: 24}),
+            (p4:Person {name: 'Dana', gender: 'female', age: 29}),
+            (p5:Person {name: 'Eve', gender: 'Female', age: 40}),
+            (p1)-[:LIVES_IN]->(sf),
+            (p2)-[:LIVES_IN]->(london),
+            (p3)-[:LIVES_IN]->(london),
+            (p4)-[:LIVES_IN]->(austin),
+            (p5)-[:LIVES_IN]->(sf),
+            (p1)-[:HAS_INTEREST]->(tennis),
+            (p1)-[:HAS_INTEREST]->(photo),
+            (p2)-[:HAS_INTEREST]->(dining),
+            (p3)-[:HAS_INTEREST]->(dining),
+            (p4)-[:HAS_INTEREST]->(tennis),
+            (p4)-[:HAS_INTEREST]->(photo),
+            (p5)-[:HAS_INTEREST]->(photo)",
+    );
+    c
+}
+
+/// Shared parameter map for the SNW Q5 shape against [`social_graph`].
+pub fn snw_q5_params() -> std::collections::BTreeMap<String, relate::Value> {
+    super::values::params(&[
+        ("interest", relate::Value::String("fine dining".into())),
+        ("gender", relate::Value::String("male".into())),
+        ("city", relate::Value::String("London".into())),
+        ("country", relate::Value::String("United Kingdom".into())),
+    ])
+}
+
+/// Shared parameter map for the SNW Q7 shape against [`social_graph`].
+pub fn snw_q7_params() -> std::collections::BTreeMap<String, relate::Value> {
+    super::values::params(&[
+        ("country", relate::Value::String("United States".into())),
+        ("age_lower", relate::Value::Int(23)),
+        ("age_upper", relate::Value::Int(30)),
+        ("interest", relate::Value::String("photography".into())),
+    ])
+}
+
 /// A fresh connection on a fresh in-memory store opened with `options`,
 /// through [`super::env_seam::open`] like every other connection constructor here,
 /// so the one documented test-store open path stays the only one.

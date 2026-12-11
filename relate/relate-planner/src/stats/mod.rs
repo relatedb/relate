@@ -457,6 +457,24 @@ impl PatternStats for NoPatternStats {
     }
 }
 
+/// Whether `stats` carries at least one measured label or relationship-type
+/// count for `patterns` (distinguishing live `GraphStats` from `NoPatternStats`,
+/// where the planner cannot know if `HashJoinTwoPattern` or
+/// `HashJoinCrossClause` will pay at runtime).
+pub(crate) fn has_measured_stats(
+    patterns: &[relate_ir::PathPattern],
+    stats: &dyn PatternStats,
+) -> bool {
+    patterns.iter().any(|p| {
+        p.nodes
+            .iter()
+            .any(|n| n.labels.iter().any(|l| stats.label_rows(l).is_some()))
+            || p.rels
+                .iter()
+                .any(|r| r.types.iter().any(|t| stats.rel_type_rows(t).is_some()))
+    })
+}
+
 /// ADR-0508's per-statement memo over the value-keyed consults — one
 /// [`PatternStats`] wrapper, built once by [`crate::plan_with_stats`] for a
 /// whole plan call, answering repeats from a table of the consults already

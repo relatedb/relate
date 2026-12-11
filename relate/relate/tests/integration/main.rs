@@ -62,6 +62,7 @@ mod clone;
 mod closed_expression_memory;
 mod coalesce_short_circuit;
 mod collect_list_concat;
+mod comma_chain_and_with_erasure;
 mod comma_pattern_path_fold;
 mod comparison_semantics;
 mod compat_callables;

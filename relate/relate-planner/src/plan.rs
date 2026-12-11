@@ -403,19 +403,16 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
 
 /// The one per-part rewrite pipeline — every rewrite a planned part's
 /// clause list passes through, in order, from the one place that owns
-/// the part loop ([`plan_stages`]): the leading constant-`WITH`
-/// propagation and elision, the length-only path rewrite, the
-/// id-order-over-node-scan drop, the `WITH`-bound list-generator hoist
-/// (REL8-3263), and the MATCH rewrites (ADR-0024). The
-/// first four are entering-row-free-part rewrites — run only when the
-/// part's stage receives no rows, the first stage's parts; a `NEXT`
-/// stage's part receives the previous stage's rows, and the elision's
-/// and the path rewrite's equivalence arguments are proven for row-free
-/// parts (their modules' docs) — while the MATCH rewrites and
-/// `elide_passthrough_with_before_return` (ADR-0847: an identity
-/// pass-through `WITH` before a non-`*` `RETURN` is a no-op regardless of
-/// entering rows) run on every part. `facts.has_value_consts` is the
-/// VALUE-constant fact the const-`WITH` elision reads.
+/// the part loop ([`plan_stages`]): OPTIONAL MATCH anti-join fusion, bare-node
+/// absorption, volatile match-key hoisting, entering-row-free rewrites
+/// (optional degree-count subquery, `WITH`-bound `UNWIND` hoist, leading
+/// const-`WITH` elision, length-only path rewrite, id-order drop), MATCH
+/// rewrites (`rewrite::rewrite_part`, ADR-0024), cost-gated pass-through
+/// `WITH` erasure and comma-pattern-to-chain merge (`REL8-2351`, re-running
+/// `rewrite::rewrite_part` when a clause changes), and terminal pass-through
+/// `WITH` elision before `RETURN` (ADR-0847). `facts.entering_rows` gates the
+/// row-free passes; `facts.has_value_consts` is the VALUE-constant fact the
+/// const-`WITH` elision reads.
 fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dyn PatternStats) {
     // The OPTIONAL MATCH anti-join fusion (REL8-317) runs on the raw part
     // shape, unconditionally — rows entering the part or not — and ahead
@@ -442,6 +439,12 @@ fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dy
         crate::scan_order::drop_id_order_over_node_scan(clauses);
     }
     rewrite::rewrite_part(clauses, stats);
+    let erased_with = !facts.entering_rows
+        && crate::passthrough_with::erase_passthrough_with_between_matches(clauses, stats);
+    let merged_chains = crate::comma_chain_merge::merge_comma_patterns_to_chain(clauses, stats);
+    if erased_with || merged_chains {
+        rewrite::rewrite_part(clauses, stats);
+    }
     crate::rewrite_scopes::elide_passthrough_with_before_return(clauses);
 }
 

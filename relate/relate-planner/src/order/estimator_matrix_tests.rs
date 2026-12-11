@@ -19,12 +19,13 @@ fn asymmetric_n_to_1_cross_clause_flips_on_selectivity() {
         .eq("City", "name", 1);
 
     // Unfiltered City: walking from City scans all 100k LIVES_IN edges vs ~1,000 nested lookups.
+    // Because HashJoinCrossClause declines, pass-through `WITH p, i` erases into clause 0 (MorselPipeline).
     let unfiltered = "MATCH (p:Person)-[:HAS_INTEREST]->(i:Interest {name: 'Rust'}) \
                       WITH p, i \
                       MATCH (p)-[:LIVES_IN]->(c:City) \
                       RETURN count(p), c.name";
     assert_eq!(
-        strategy_at(unfiltered, 2, &stats),
+        strategy_at(unfiltered, 0, &stats),
         MatchStrategy::MorselPipeline,
         "unfiltered N:1 City must not reverse into full LIVES_IN scan"
     );

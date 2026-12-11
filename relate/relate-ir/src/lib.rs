@@ -26,11 +26,11 @@ pub use walk::{
     QppPredicateSplit,
 };
 pub use walk_query::{
-    any_pattern_payload, call_scope_imports, clause_patterns, clause_read_vars, correlated_reads,
-    exists_outer_vars, for_each_payload_field, pattern_anchor_variables,
-    pattern_node_anchor_variables, patterns_share_an_anchor, query_any_value_def,
-    try_for_each_pattern_expr, walk_clauses, walk_clauses_value_defs, walk_clauses_with,
-    walk_clauses_with_roles, walk_pattern_elements, walk_pattern_payloads, walk_query,
-    walk_query_with, walk_value_clauses, ClausePhase, ClauseVisitor, ExprRole, PatternPayload,
-    QueryPhase, WalkDescent,
+    any_pattern_payload, call_scope_imports, clause_patterns, clause_read_var_names,
+    clause_read_vars, correlated_reads, exists_outer_vars, for_each_payload_field,
+    pattern_anchor_variables, pattern_node_anchor_variables, patterns_share_an_anchor,
+    query_any_value_def, try_for_each_pattern_expr, walk_clauses, walk_clauses_value_defs,
+    walk_clauses_with, walk_clauses_with_roles, walk_pattern_elements, walk_pattern_payloads,
+    walk_query, walk_query_with, walk_value_clauses, ClausePhase, ClauseVisitor, ExprRole,
+    PatternPayload, QueryPhase, WalkDescent,
 };

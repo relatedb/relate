@@ -31,7 +31,8 @@ mod clause;
 
 use clause::{call_import_vars, clause_anchor_names, walk_clause};
 pub use clause::{
-    call_scope_imports, clause_patterns, clause_read_vars, try_for_each_pattern_expr,
+    call_scope_imports, clause_patterns, clause_read_var_names, clause_read_vars,
+    try_for_each_pattern_expr,
 };
 pub use pattern::{
     any_pattern_payload, for_each_payload_field, pattern_anchor_variables,

@@ -342,8 +342,9 @@ fn cross_clause_declines_unfiltered_high_fanin_unshared_end() {
               WITH p, i \
               MATCH (p)-[:LIVES_IN]->(c:City) \
               RETURN count(p) AS n, c.city";
+    // Because HashJoinCrossClause declines, pass-through `WITH p, i` erases into clause 0 (MorselPipeline).
     assert_eq!(
-        plan_strategy(q6, 2, &snw_q6),
+        plan_strategy(q6, 0, &snw_q6),
         MatchStrategy::MorselPipeline,
         "unfiltered high-fan-in unshared City end must not reverse into HashJoinCrossClause"
     );

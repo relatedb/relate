@@ -788,6 +788,38 @@ fn merge_prop_map(
     }
 }
 
+/// Whether `path` is a plain, compact, fixed-length, non-GPM path pattern
+/// eligible for `WITH`-erasure and comma-chain splicing (`REL8-2351`).
+pub(crate) fn is_plain_fixed_compact_pattern(path: &PathPattern) -> bool {
+    !path.has_path_name()
+        && !path.is_shortest_path_function
+        && !path.needs_gpm()
+        && path.rels.iter().all(|r| !r.var_length && !r.quantified)
+}
+
+/// Extract `(patterns, match_mode)` from a plain, unhinted, non-optional,
+/// non-`SEARCH` `MATCH` clause with at least one pattern.
+pub(crate) fn plain_unhinted_match(
+    clause: &Clause,
+) -> Option<(&[PathPattern], relate_ir::MatchMode)> {
+    let Clause::Match {
+        optional: false,
+        patterns,
+        match_mode,
+        using_index,
+        using_join,
+        search: None,
+        ..
+    } = clause
+    else {
+        return None;
+    };
+    if patterns.is_empty() || !using_index.is_empty() || !using_join.is_empty() {
+        return None;
+    }
+    Some((patterns, *match_mode))
+}
+
 #[cfg(test)]
 #[path = "rewrite_tests.rs"]
 mod rewrite_tests;

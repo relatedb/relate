@@ -40,11 +40,11 @@ pub use junction::{
 pub use reverse::{can_reverse_path, reverse_path};
 use reverse::{compact_hops, element_hops, path_endpoints, reversal_safe};
 pub use selectivity::SelectivityBucket;
-pub(crate) use strategy::plan_match_strategies;
 pub use strategy::{
     evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
     HASH_JOIN_MIN_SIDE_ROWS,
 };
+pub(crate) use strategy::{plan_clause_strategies, plan_match_strategies, ClausePlan};
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
 use walk_cost::{scale_rate, score_multi_hop_work, score_output_walk, RelTypes, WalkCost};
 pub use wcoj::{

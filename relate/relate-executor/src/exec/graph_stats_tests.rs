@@ -114,7 +114,8 @@ fn sampled_contains_seeds_q19_on_the_tag_side_without_a_text_index() {
         panic!("expected a leading MATCH");
     };
     // The Tag pattern seeds (its 2 CONTAINS survivors beat Place's 30
-    // label rows), and the second pattern then grows from the bound c.
+    // label rows), and the comma pair splices into one chain growing through c.
+    assert_eq!(patterns.len(), 1);
     assert!(
         patterns[0].nodes[0]
             .label_names()
@@ -123,7 +124,7 @@ fn sampled_contains_seeds_q19_on_the_tag_side_without_a_text_index() {
         patterns[0].nodes[0].labels
     );
     assert_eq!(
-        patterns[1].nodes[0]
+        patterns[0].nodes[1]
             .variable
             .as_ref()
             .map(|v| v.to_string()),

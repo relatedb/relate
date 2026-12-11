@@ -448,29 +448,40 @@ impl Clause {
         }
     }
 
-    /// A `WITH` carrying no modifiers (distinct/group-by/order/skip/limit/
-    /// where) — the one statement of it; the passthrough-projection and the
-    /// unwind-hoist gates both read it (REL8-3263).
-    pub fn with_has_no_modifiers(&self) -> bool {
+    /// Whether this clause projects `*` (expanding the whole scope).
+    pub fn projects_star(&self) -> bool {
         match self {
-            Clause::With {
-                distinct,
-                group_by,
-                order,
-                skip,
-                limit,
-                where_clause,
-                ..
-            } => {
-                !(*distinct)
-                    && group_by.is_none()
-                    && order.is_empty()
-                    && skip.is_none()
-                    && limit.is_none()
-                    && where_clause.is_none()
+            Clause::Return { items, .. } | Clause::With { items, .. } => {
+                items.iter().any(|it| matches!(it.expr, Expr::Star))
             }
             _ => false,
         }
+    }
+
+    /// Projection items of a modifier-free `WITH` clause (no `DISTINCT`,
+    /// `GROUP BY`, `ORDER BY`, `SKIP`, `LIMIT`, or `WHERE`), or `None`.
+    pub fn modifier_free_with_items(&self) -> Option<&[Projection]> {
+        let Clause::With {
+            distinct: false,
+            group_by: None,
+            items,
+            order,
+            skip: None,
+            limit: None,
+            where_clause: None,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        order.is_empty().then_some(items.as_slice())
+    }
+
+    /// A `WITH` carrying no modifiers (distinct/group-by/order/skip/limit/
+    /// where) — derived from [`Self::modifier_free_with_items`], the one
+    /// modifier-free reading (REL8-3263).
+    pub fn with_has_no_modifiers(&self) -> bool {
+        self.modifier_free_with_items().is_some()
     }
 
     /// The body of a `CALL { … } IN TRANSACTIONS` clause, `None` on every
