@@ -59,8 +59,8 @@ pub fn assert_checkpoint_format(
             assert_eq!(image["value_encoding"], if held { 5 } else { 4 });
             assert_ontology(inline_ontology(&image), expected);
         }
-        relate_storage::SnapshotCodecKind::Markdown => {
-            assert_eq!(image["codec"], "markdown");
+        relate_storage::SnapshotCodecKind::Markdown | relate_storage::SnapshotCodecKind::Folder => {
+            assert_eq!(image["codec"], codec.as_str());
             assert_ontology(inline_ontology(&image), expected);
         }
         // The experimental codec's image is the plain codec manifest: the

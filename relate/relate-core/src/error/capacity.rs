@@ -3,7 +3,8 @@
 //! rendering per contract ([`capacity_detail`]), and the shared byte
 //! formatter both employ (stellar F-5-1: kept out of `error.rs` so the enum,
 //! its five message bodies, and their one shared helper don't compete with
-//! that file's `Error` variants and constructors for headroom).
+//! that file's `Error` variants and constructors for headroom), and the
+//! family's constructors on [`Error`](super::Error).
 
 /// Which capacity contract a [`Error::Capacity`](super::Error::Capacity)
 /// refusal belongs to (ADR-0042/ADR-0307 vs ADR-0463 vs ADR-0494). Public so
@@ -128,5 +129,91 @@ fn human_bytes(bytes: u64) -> String {
         format!("{:.0} KB", bytes as f64 / KB as f64)
     } else {
         format!("{bytes} bytes")
+    }
+}
+
+/// The capacity family's constructors: one per [`CapacityKind`], each
+/// naming the contract its refusal crossed.
+impl super::Error {
+    /// The live graph + index refusal: the batch's refusable share,
+    /// `requested` bytes (GC-reclaimed spill excluded), on top of `used`
+    /// would cross `limit` (ADR-0817).
+    pub fn capacity(used: u64, limit: u64, requested: u64) -> Self {
+        Self::Capacity {
+            used,
+            limit,
+            kind: CapacityKind::Graph { requested },
+        }
+    }
+
+    /// The ADR-0463 expression refusal: one allocation of `bytes` exceeds
+    /// `limit`. The Display is the plain-language line the user sees — what
+    /// was built, in MB/GB, and the one action — never the internal
+    /// bytes/slots vocabulary.
+    pub fn capacity_expression(bytes: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: bytes,
+            limit,
+            kind: CapacityKind::Expression,
+        }
+    }
+
+    /// The ADR-0494 per-record WAL payload cap refusal: the bounded
+    /// serializer stopped at `counted` bytes — a lower bound of the record
+    /// the statement tried to commit — against the `limit` the check
+    /// consulted (the store's resolved `wal_payload_limit`, defaulting to
+    /// [`Self::WAL_PAYLOAD_CAP_BYTES`], ADR-0650).
+    pub fn capacity_wal_payload(counted: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: counted,
+            limit,
+            kind: CapacityKind::WalPayload,
+        }
+    }
+
+    /// The shortest-path endpoint refusal: the bounded candidate scan
+    /// stopped at `counted` matches (a lower bound) against the `limit` it
+    /// consulted.
+    pub fn capacity_seek_candidates(counted: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: counted,
+            limit,
+            kind: CapacityKind::SeekCandidates,
+        }
+    }
+
+    /// The ADR-0599 per-node type refusal: one node would reach `counted`
+    /// distinct relationship types in a single direction, over the span
+    /// length's structural `limit`.
+    pub fn capacity_adjacency_types(counted: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: counted,
+            limit,
+            kind: CapacityKind::AdjacencyTypes,
+        }
+    }
+
+    /// The ADR-0599 sealed-arena refusal: one direction's arena streams
+    /// plus the batch's growth stand at `counted`, over the entry offset's
+    /// structural `limit`.
+    pub fn capacity_sealed_arena(counted: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: counted,
+            limit,
+            kind: CapacityKind::SealedArena,
+        }
+    }
+
+    /// The ADR-0628 plan-wire budget refusal: a plan tree nesting past
+    /// [`MAX_PLAN_WIRE_DEPTH`](crate::convert::MAX_PLAN_WIRE_DEPTH)
+    /// container levels, refused at the plan-wire crossing. `used` is the
+    /// level the crossing stopped at (a lower bound of the plan's true
+    /// depth), `limit` the budget.
+    pub fn capacity_plan_wire(used: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used,
+            limit,
+            kind: CapacityKind::PlanWire,
+        }
     }
 }

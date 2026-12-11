@@ -203,11 +203,13 @@ pub(crate) struct ServeCmd {
     /// the shared resolution (`flags::durability_mode_from_env_checked`),
     /// so serve and the query session cannot drift on the same store.
     pub durability_mode: Option<relate::DurabilityMode>,
-    /// `--snapshot-format F` (ADR-0163): the served store's snapshot
-    /// format — a codec name, the same grammar the query session's flag
-    /// parses (flags.rs). `None` defers to the engine's own resolution
-    /// (`RELATE_SNAPSHOT_FORMAT`, then the build default).
-    pub snapshot_format: Option<relate::SnapshotCodecKind>,
+    /// `--snapshot-format F` (ADR-0163, ADR-0834): the served store's
+    /// snapshot format — the query session's value (flags.rs): a built-in
+    /// codec name, or an installed codec extension's format, resolved at
+    /// setup. `None` defers to the engine's own resolution
+    /// (`RELATE_SNAPSHOT_FORMAT`, then the build default) and, for a
+    /// folder store, to the codec its sidecar records.
+    pub snapshot_format: Option<crate::flags::SnapshotFormat>,
     /// `--preview NAME[,NAME]` (ADR-0719): the typed preview opt-in —
     /// resolved once at parse time through the same grammar the query
     /// session's flag uses, so serve and the query session cannot drift
@@ -616,7 +618,7 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
                     &mut snapshot_format,
                     "--snapshot-format",
                     &mut args,
-                    &format!("a value ({})", crate::flags::codec_names(" or ")),
+                    &format!("a value ({})", crate::snapshot_codecs::codec_names(" or ")),
                     parse_snapshot_format,
                 )?;
             }

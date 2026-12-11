@@ -40,6 +40,11 @@ relate-wire = { workspace = true, optional = true }
 # telemetry's POST path, opt-out resolution, and state files live there, and
 # the `feedback` verbs — in every build — ride the same crate.
 relate-feedback = { workspace = true }
+# The config-directory rule every build reads (telemetry, feedback, the
+# extension registry) and, with `extensions`, the installed folder codecs:
+# the codec bridge, the codec-only registry walk and the process's codec
+# provider (ADR-0834).
+relate-codec-host = { workspace = true }
 # The feedback verbs stamp one absolute `now` into the consent record and the
 # submit pipeline (ADR-0588 §3); the workspace's one clock.
 chrono = { workspace = true }

@@ -424,7 +424,7 @@ pub(crate) fn virt_parent(path: &str) -> Option<&str> {
 /// The one virtual-path segment policy: empty and `.` segments are
 /// skipped, a `..` segment or a backslash anywhere refuses. The native
 /// VFS resolves host paths through it, and the store config's
-/// `markdown.ontology` locator canonicalizes through it (ADR-0719), so a
+/// `folder.ontology` locator canonicalizes through it (ADR-0719), so a
 /// spelling the VFS would open as one file never compares as a second.
 pub(crate) fn virtual_segments(virt: &str) -> Result<Vec<&str>> {
     let mut segments = Vec::new();

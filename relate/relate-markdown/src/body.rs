@@ -13,7 +13,7 @@ use relate_core::{Error, Result};
 pub const BODY_KEY: &str = "body";
 
 fn body_error(message: impl Into<String>) -> Error {
-    Error::storage(format!("markdown vault body: {}", message.into()))
+    super::vault_error(format!("body: {}", message.into()))
 }
 
 /// The body's NUL contract, one spelling for both directions: a NUL

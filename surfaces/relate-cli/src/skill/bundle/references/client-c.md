@@ -54,6 +54,13 @@ explicit transaction — `"relate:<n>"`, the engine's commit sequence.
 
 ## Gotchas
 
+- **A folder store that names its codec opens with no codec argument** —
+  the first path open registers the installed `kind: codec` extensions
+  as the process's codec provider, so a store whose `relate.yaml` declares
+  `folder.codec` (or whose sidecar records a codec) resolves it. An
+  uninstalled codec (`folder codec 'F' is not available`) or one outside
+  the store's pin (`… does not match the store's pin`) fails the open with
+  `kind` `"StorageError"`.
 - **A failing statement still returns `RELATE_OK`** — the failure rides
   the result (`relate_result_is_error` / `relate_result_error_json`).
   Always test `is_error` before reading cells; checking only the status

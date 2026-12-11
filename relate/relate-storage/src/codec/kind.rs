@@ -23,6 +23,12 @@ pub enum SnapshotCodecKind {
     /// (ADR-0665). Installed at runtime by the experiment crate (ADR-0677);
     /// measurement only until the engine-side A/B promotes it.
     Vortex,
+    /// The snapshot is a folder of foreign files read and written by a
+    /// folder codec the open supplies (ADR-0834), with the WAL and the
+    /// engine sidecar under `.relate/`. Internal: the codec's own name
+    /// lives in the sidecar, so this kind is never parsed from a name
+    /// and is outside [`ALL`](Self::ALL).
+    Folder,
 }
 
 /// The one-row vocabulary of a codec's absence story
@@ -94,7 +100,7 @@ impl SnapshotCodecKind {
             Self::Parquet => cfg!(parquet_codec),
             Self::Rkyv => cfg!(rkyv_codec),
             Self::Vortex => super::shard_codec::installed(),
-            Self::Json | Self::Markdown => true,
+            Self::Json | Self::Markdown | Self::Folder => true,
         }
     }
 
@@ -141,7 +147,7 @@ impl SnapshotCodecKind {
                 }
             }
             Self::Rkyv => Unavailable::Feature("rkyv-codec"),
-            Self::Json | Self::Markdown => Unavailable::AlwaysCompiled,
+            Self::Json | Self::Markdown | Self::Folder => Unavailable::AlwaysCompiled,
             Self::Vortex => Unavailable::Provenance(self.vortex_provenance()),
         }
     }
@@ -157,17 +163,6 @@ impl SnapshotCodecKind {
             Unavailable::Text(text) => text.to_owned(),
             Unavailable::AlwaysCompiled => format!("{} is always compiled", self.as_str()),
         }
-    }
-
-    /// The compiled codecs whose engine state lives at the store root —
-    /// the set the layout-asserting suites iterate: the markdown codec
-    /// keeps its engine state in the `.relate/` sidecar
-    /// (ADR-0406 §5), so its stores are not root-layout.
-    pub fn compiled_with_root_layout() -> impl Iterator<Item = SnapshotCodecKind> {
-        Self::compiled()
-            .iter()
-            .copied()
-            .filter(|codec| codec.engine_dir().is_none())
     }
 
     /// Every codec compiled into the build, the new-store default first.
@@ -226,7 +221,7 @@ impl SnapshotCodecKind {
     pub const fn wal_dir(self) -> &'static str {
         match self {
             Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => "wal",
-            Self::Markdown => super::markdown::WAL_DIR,
+            Self::Markdown | Self::Folder => super::sidecar::WAL_DIR,
         }
     }
 
@@ -242,7 +237,7 @@ impl SnapshotCodecKind {
         match self {
             Self::Parquet | Self::Rkyv | Self::Vortex => crate::snapshot::MANIFEST_JSON,
             Self::Json => super::json::GRAPH_JSON,
-            Self::Markdown => super::markdown::MANIFEST,
+            Self::Markdown | Self::Folder => super::sidecar::MANIFEST,
         }
     }
 
@@ -258,7 +253,7 @@ impl SnapshotCodecKind {
             // The payload manifest names the row shards, whose set is
             // dynamic; the static root objects are these two.
             Self::Vortex => &[crate::snapshot::MANIFEST_JSON, super::GRAPH_VORTEX_META],
-            Self::Markdown => &[super::markdown::MANIFEST],
+            Self::Markdown | Self::Folder => &[super::sidecar::MANIFEST],
         }
     }
 
@@ -269,18 +264,50 @@ impl SnapshotCodecKind {
     /// [`wal_dir`](Self::wal_dir) and [`checkpoint_image`](Self::checkpoint_image):
     /// the one typed layout fact every engine-dir consumer consults.
     pub const fn engine_dir(self) -> Option<&'static str> {
-        match self {
-            Self::Markdown => Some(super::markdown::ENGINE_DIR),
-            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => None,
+        if self.is_folder_store() {
+            Some(super::sidecar::ENGINE_DIR)
+        } else {
+            None
         }
     }
 
-    /// Whether this codec persists the graph as a markdown vault rather
-    /// than a snapshot container — the fact a measurement or tooling loop
-    /// keys its container work on, never `engine_dir`, which names where
-    /// a codec's engine state lives.
+    /// The compiled codecs whose stores keep their engine state at the
+    /// store root ([`engine_dir`](Self::engine_dir) is `None`).
+    pub fn compiled_with_root_layout() -> impl Iterator<Item = SnapshotCodecKind> {
+        Self::compiled()
+            .iter()
+            .copied()
+            .filter(|codec| codec.engine_dir().is_none())
+    }
+
+    /// Whether this codec writes a markdown vault: the built-in markdown
+    /// codec only.
     pub const fn writes_vault(self) -> bool {
         matches!(self, Self::Markdown)
+    }
+
+    /// Whether this codec's store is a folder of files read and written
+    /// by a folder codec (ADR-0834, ADR-0877): the built-in markdown
+    /// codec or a codec the open supplies, with the WAL and the engine
+    /// sidecar under the hidden `.relate/` rather than a snapshot
+    /// container at the store root. The one exhaustive fact every
+    /// folder-store question derives from — the engine directory, the
+    /// envelope and LSN readers, the pre-lease routing, the sidecar
+    /// classification, and a measurement loop's container work.
+    pub(crate) const fn is_folder_store(self) -> bool {
+        match self {
+            Self::Markdown | Self::Folder => true,
+            Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => false,
+        }
+    }
+
+    /// The noun a folder store's refusals name it by: a markdown vault,
+    /// or a folder. Only a folder store's refusals ask.
+    pub(crate) const fn store_noun(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown vault",
+            Self::Folder | Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => "folder",
+        }
     }
 
     /// Whether this codec's manifest writes the wide-column part pair
@@ -292,13 +319,16 @@ impl SnapshotCodecKind {
         matches!(self, Self::Parquet)
     }
 
-    /// Every compiled codec that writes a snapshot container (a vault
-    /// writer is excluded).
+    /// Every compiled codec that writes a snapshot container — the
+    /// codecs whose engine state lives at the store root, the set the
+    /// layout-asserting suites and the measurement loops iterate: a
+    /// folder-store codec keeps its engine state in the `.relate/`
+    /// sidecar (ADR-0406 §5), so its stores are not root-layout.
     pub fn compiled_snapshot_containers() -> impl Iterator<Item = SnapshotCodecKind> {
         Self::compiled()
             .iter()
             .copied()
-            .filter(|kind| !kind.writes_vault())
+            .filter(|kind| !kind.is_folder_store())
     }
 
     pub fn as_str(self) -> &'static str {
@@ -308,11 +338,39 @@ impl SnapshotCodecKind {
             Self::Markdown => "markdown",
             Self::Rkyv => "rkyv",
             Self::Vortex => "vortex",
+            Self::Folder => "folder",
         }
     }
 
     pub fn parse_name(s: &str) -> Result<Self> {
         s.parse()
+    }
+
+    /// The built-in codec `name` spells — every name the codec parse
+    /// takes ([`ALL`](Self::ALL)) plus the internal folder kind's, in the
+    /// parse's own normalization — so no spelling of a built-in passes as
+    /// a foreign name: the names a codec extension's format may never
+    /// claim (ADR-0834 §2). Doc-hidden: the CLI's extension registry and
+    /// install pre-flight ask it, not an embedder.
+    ///
+    /// # Example
+    /// ```
+    /// use relate_storage::SnapshotCodecKind;
+    /// assert_eq!(SnapshotCodecKind::builtin_named(" JSON "), Some(SnapshotCodecKind::Json));
+    /// assert_eq!(SnapshotCodecKind::builtin_named("Folder"), Some(SnapshotCodecKind::Folder));
+    /// assert_eq!(SnapshotCodecKind::builtin_named("lines"), None);
+    /// ```
+    #[doc(hidden)]
+    pub fn builtin_named(name: &str) -> Option<Self> {
+        Self::named_in(Self::ALL.into_iter().chain([Self::Folder]), name)
+    }
+
+    /// The kind among `kinds` whose [`as_str`](Self::as_str) `name`
+    /// spells, normalized the one way every codec name is (trimmed,
+    /// ASCII-lowercased).
+    fn named_in(kinds: impl IntoIterator<Item = Self>, name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        kinds.into_iter().find(|kind| kind.as_str() == name)
     }
 }
 
@@ -325,22 +383,60 @@ impl FromStr for SnapshotCodecKind {
         // and `as_str` alone and this parse follows — no second name
         // match to keep in lockstep. The error quotes the caller's
         // original spelling.
-        let name = s.trim().to_ascii_lowercase();
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|kind| kind.as_str() == name)
-            .ok_or_else(|| {
-                Error::storage(format!(
-                    "unknown snapshot codec '{s}' (expected {})",
-                    Self::expected_names(),
-                ))
-            })
+        Self::named_in(Self::ALL, s).ok_or_else(|| {
+            Error::storage(format!(
+                "unknown snapshot codec '{s}' (expected {})",
+                Self::expected_names(),
+            ))
+        })
     }
 }
 
 impl std::fmt::Display for SnapshotCodecKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SnapshotCodecKind;
+
+    #[test]
+    fn root_layout_codecs_keep_no_engine_dir_and_only_markdown_writes_a_vault() {
+        assert!(SnapshotCodecKind::compiled_with_root_layout().all(|c| c.engine_dir().is_none()));
+        assert!(!SnapshotCodecKind::compiled_with_root_layout()
+            .any(|c| c == SnapshotCodecKind::Markdown || c == SnapshotCodecKind::Folder));
+        for kind in SnapshotCodecKind::compiled() {
+            assert_eq!(kind.writes_vault(), *kind == SnapshotCodecKind::Markdown);
+        }
+    }
+
+    /// Every spelling the codec parse takes as a built-in — and the
+    /// folder kind's, in the same normalization — is a built-in; the
+    /// folder kind still never parses.
+    #[test]
+    fn every_spelling_of_a_builtin_is_a_builtin() {
+        for (spelling, kind) in [
+            ("json", SnapshotCodecKind::Json),
+            (" JSON ", SnapshotCodecKind::Json),
+            ("Markdown", SnapshotCodecKind::Markdown),
+            ("folder", SnapshotCodecKind::Folder),
+            ("Folder", SnapshotCodecKind::Folder),
+            (" folder", SnapshotCodecKind::Folder),
+            ("FOLDER\t", SnapshotCodecKind::Folder),
+        ] {
+            assert_eq!(
+                SnapshotCodecKind::builtin_named(spelling),
+                Some(kind),
+                "{spelling:?}"
+            );
+        }
+        for kind in SnapshotCodecKind::ALL {
+            assert_eq!(SnapshotCodecKind::builtin_named(kind.as_str()), Some(kind));
+        }
+        assert_eq!(SnapshotCodecKind::builtin_named("lines"), None);
+        assert_eq!(SnapshotCodecKind::builtin_named("folders"), None);
+        assert!("folder".parse::<SnapshotCodecKind>().is_err());
     }
 }

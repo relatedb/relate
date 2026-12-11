@@ -249,7 +249,7 @@ fn a_manifest_naming_another_protocol_refuses_the_run_with_the_pinned_text() {
     assert!(stdout.is_empty(), "stdout: {stdout}");
     assert_eq!(
         stderr,
-        "Error: extension 'greet' declares protocol '1'; this host speaks '2025-06-18'\n\
+        "Error: package 'greet' 0.1.0 speaks protocol '1', but this host speaks '2025-06-18'\n\
          Usage: relate run greet [--count N]\n\
          Run 'relate run greet --help' for more information.\n"
     );

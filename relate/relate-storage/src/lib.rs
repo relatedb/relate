@@ -34,8 +34,14 @@ pub use checkpoint::{
     init_empty_wal, published_checkpoint_lsn, snapshot_data_bytes,
 };
 pub use codec::cut::{CheckpointCut, Rewrite};
+pub use codec::folder::check_commit as check_folder_commit;
+#[cfg(not(target_arch = "wasm32"))]
+pub use codec::folder::recorded_folder_codec;
+pub use codec::folder::{
+    recorded_codec_name, recorded_implicit_keys, FolderKeys, FolderOpen, FolderTouch, PendingWrites,
+};
+pub use codec::markdown::recorded_body_properties;
 pub use codec::markdown::MarkdownBodyProperties;
-pub use codec::markdown::{recorded_body_properties, recorded_label_keys};
 pub use codec::open_config::CodecOpenConfig;
 pub use codec::vortex::shard_object_name;
 /// The Vortex shard codec's install hook (ADR-0665), compiled only behind
@@ -44,6 +50,7 @@ pub use codec::vortex::shard_object_name;
 #[doc(hidden)]
 pub use codec::vortex_shard::install as install_vortex_shard_codec;
 pub use codec::SnapshotCodecKind;
+pub use codec::{check_view_file_name, ViewNameRefusal};
 /// The shard-codec install hook the experiment crate calls (ADR-0665),
 /// with the encode/decode types its signature names.
 #[doc(hidden)]
@@ -67,17 +74,22 @@ pub use relate_core::PreviewFeatures;
 pub use relate_core::{
     cypher_to_value, plan_value_to_cypher, value_to_cypher, MAX_PLAN_WIRE_DEPTH,
 };
+pub use relate_model::folder_codec::{
+    CodecState, DecodeInput, Decoded, EncodeInput, Encoded, FolderCodec,
+};
 #[cfg(parquet_codec)]
 pub use snapshot::native::{window_width, DEFAULT_SHARD_TARGET_BYTES};
 pub use snapshot::{CommittedIndex, CommittedSchema, ShardPart};
+pub use store_config::carry as carry_committed_files;
 /// The publish/clone carry (ADR-0719): the store's committed files —
 /// the config file, and into a markdown destination the committed
-/// ontology file — written verbatim into a destination the engine is
-/// creating.
+/// ontology file — read once at the cut and written verbatim into a
+/// destination the engine is creating.
 #[doc(hidden)]
-pub use store_config::carry as carry_committed_files;
+pub use store_config::CarriedConfig;
 pub use store_config::{
-    peek_directory_config, peek_vfs_config, StoreConfig, LOADED_STORE_CONFIG_FILE,
+    peek_directory_codec_name, peek_directory_config, peek_vfs_config, DeclaredCodec, StoreConfig,
+    LOADED_STORE_CONFIG_FILE,
 };
 /// The typed marker a checkpoint dump reports — nameable at the crate
 /// root because the `checkpoint` family above hands it to every caller.
@@ -107,9 +119,10 @@ pub struct StoreTarget {
     pub(crate) native_root: Option<PathBuf>,
     wal_native: Option<PathBuf>,
     pub(crate) codec: SnapshotCodecKind,
-    /// The resolved codec-specific open-time configuration
-    /// ([`CodecOpenConfig`]), spent by the matching codec only.
-    pub(crate) codec_config: Option<CodecOpenConfig>,
+    /// A folder store's one folder open (ADR-0834 §1, ADR-0877) — the
+    /// supplied codec's, or a markdown vault's over the built-in codec
+    /// ([`StoreTarget::settle_codec`]); `None` for every other store.
+    pub(crate) folder_open: Option<FolderOpen>,
 }
 
 /// The destination-already-exists storage error (ADR-0161): the typed
@@ -374,15 +387,51 @@ fn memory_store_for_mode(codec: SnapshotCodecKind, mode: OpenMode) -> Result<Sto
 }
 
 pub(crate) fn on_vfs(vfs: Arc<dyn Vfs>, codec: SnapshotCodecKind) -> StoreTarget {
-    StoreTarget {
-        wal_vfs: Arc::clone(&vfs),
-        vfs,
-        wal_prefix: DEFAULT_VFS_WAL_PREFIX.into(),
-        native_root: None,
-        wal_native: None,
+    let wal_vfs = Arc::clone(&vfs);
+    assemble_target(
+        StoreBacking {
+            vfs,
+            wal_vfs,
+            wal_prefix: DEFAULT_VFS_WAL_PREFIX.into(),
+            native_root: None,
+            wal_native: None,
+        },
         codec,
-        codec_config: None,
-    }
+    )
+}
+
+/// Where a target's store and WAL live — every field of a
+/// [`StoreTarget`] but the codec and what the codec settles.
+pub(crate) struct StoreBacking {
+    pub(crate) vfs: Arc<dyn Vfs>,
+    pub(crate) wal_vfs: Arc<dyn Vfs>,
+    pub(crate) wal_prefix: String,
+    pub(crate) native_root: Option<PathBuf>,
+    pub(crate) wal_native: Option<PathBuf>,
+}
+
+/// The one target constructor: the backing with `codec` settled
+/// through [`StoreTarget::settle_codec`] — every construction site
+/// states the codec it opens as, never a placeholder.
+pub(crate) fn assemble_target(backing: StoreBacking, codec: SnapshotCodecKind) -> StoreTarget {
+    let StoreBacking {
+        vfs,
+        wal_vfs,
+        wal_prefix,
+        native_root,
+        wal_native,
+    } = backing;
+    let mut target = StoreTarget {
+        vfs,
+        wal_vfs,
+        wal_prefix,
+        native_root,
+        wal_native,
+        codec,
+        folder_open: None,
+    };
+    target.settle_codec(codec);
+    target
 }
 
 /// Construct a read-only [`StoreTarget`] over `vfs` for `codec`: when the
@@ -418,15 +467,16 @@ pub(crate) fn on_vfs_with_empty_memory_wal(
     codec: SnapshotCodecKind,
 ) -> Result<StoreTarget> {
     let (wal_vfs, wal_prefix) = wal::empty_memory_wal_vfs()?;
-    Ok(StoreTarget {
-        vfs,
-        wal_vfs,
-        wal_prefix: wal_prefix.into(),
-        native_root,
-        wal_native: None,
+    Ok(assemble_target(
+        StoreBacking {
+            vfs,
+            wal_vfs,
+            wal_prefix: wal_prefix.into(),
+            native_root,
+            wal_native: None,
+        },
         codec,
-        codec_config: None,
-    })
+    ))
 }
 
 pub fn wal_dir(target: &StoreTarget) -> Option<&Path> {
@@ -523,7 +573,7 @@ impl StoreTarget {
         // the codec this construction resolves, mirroring the native
         // leg's `ensure_pre_lease(hint.or(requested))`.
         codec::open_config::ensure_pre_lease(config.as_ref(), Some(codec))?;
-        codec::markdown::prepare_legacy_engine_dir_vfs(&*vfs, mode)?;
+        codec::sidecar::prepare_legacy_engine_dir_vfs(&*vfs, mode)?;
         let target = match mode {
             OpenMode::ReadOnly => readonly_vfs_target(vfs, None, codec)?,
             // The pool spelling of ADR-0161's exclusive create: a VFS
@@ -682,9 +732,9 @@ fn reset_filesystem_uri(_uri: &str, _wal_override: Option<&Path>) -> Result<()> 
 #[cfg(not(target_arch = "wasm32"))]
 fn reset_filesystem_uri(uri: &str, wal_override: Option<&Path>) -> Result<()> {
     let path = Path::new(filesystem_uri_path(uri));
-    // A markdown store's root is a hand-authorable vault; the codec
-    // refuses to reset it rather than deleting it (ADR-0406 §6).
-    codec::markdown::refuse_reset(path)?;
+    // A sidecar store's root is a folder of hand-authored files; the
+    // family refuses to reset it rather than deleting it (ADR-0406 §6).
+    codec::sidecar::refuse_reset(path)?;
     if is_bundle_path(path) {
         native_ownership::reject_reset_alias(path)?;
         match std::fs::symlink_metadata(path) {

@@ -7,9 +7,9 @@
 //! ([`crate::open::load_with_checkpoint_lsn`]), beside the codec's
 //! snapshot rather than inside it, so both halves reach their owners:
 //! the preview declaration travels out to the facade's resolution
-//! union, and the markdown namespace's ontology locator and exclude
-//! patterns thread into the markdown codec's committed-ontology
-//! discovery and vault walk.
+//! union, and the `folder:` namespace's ontology locator and exclude
+//! patterns thread into the folder stores' committed-ontology discovery
+//! (ADR-0837 §2) and walk (ADR-0804, ADR-0877).
 //!
 //! The file deserializes into one typed raw model ([`RawConfig`]) —
 //! the model's fields are the format's key vocabulary, and serde's
@@ -19,16 +19,24 @@
 //! preview name outside the one registry, a locator that escapes the
 //! root.
 //!
-//! Semantics are codec-scoped where the concept is: the `markdown:`
-//! namespace is consulted only by the markdown codec's load, and is
-//! inert on every other codec — a committed schema file is a markdown
-//! vault's concept (the vault's durable form is the files themselves;
-//! every other codec stores its ontology in its own WAL and snapshot,
-//! ADR-0120). Inert is scoped to known keys: the section's shape
-//! validates on every store, so a typo refuses on any codec, never
+//! The `folder.codec` key names the folder codec the store opens with —
+//! a name, or a name with a version requirement and a SHA-256 pin
+//! ([`DeclaredCodec`]); the facade resolves it when an open supplies no
+//! codec, and refuses a requested snapshot codec it does not open as. It
+//! has no `markdown:` alias.
+//!
+//! Semantics are codec-scoped where the concept is: the `folder:`
+//! namespace (`folder.ontology`, `folder.exclude`; the `markdown:`
+//! namespace's `ontology` and `exclude` are their aliases) is consulted
+//! only by the codecs whose durable form is the files themselves — the
+//! markdown vault and the folder store — and is inert on every other
+//! codec, which stores its ontology in its own WAL and snapshot
+//! (ADR-0120). Inert is scoped to known keys: every section's
+//! shape validates on every store, so a typo refuses on any codec, never
 //! silently no-ops.
 
 use relate_core::{PreviewFeatures, STORE_CONFIG_FILE};
+use relate_model::folder_codec::{is_codec_name, CodecPin};
 use serde::Deserialize;
 
 use crate::vfs::Vfs;
@@ -40,8 +48,8 @@ const FORMAT_VERSION: u64 = 1;
 
 /// The store's client contract as the file declared it (ADR-0719):
 /// the preview features the store asks its clients to admit, the
-/// markdown vault's ontology-file locator, and the vault paths the
-/// markdown codec never admits. Every preview name was validated
+/// committed ontology file's locator (ADR-0837 §2), and the paths a
+/// folder store's walk never admits (ADR-0804, ADR-0877). Every preview name was validated
 /// against the one registry, and the locator and every exclude
 /// pattern canonicalized, before this value exists — the fields are
 /// private so no value can skip either step, and consumers union and
@@ -51,16 +59,43 @@ const FORMAT_VERSION: u64 = 1;
 #[derive(Debug, Default)]
 pub struct StoreConfig {
     preview: PreviewFeatures,
-    markdown_ontology: Option<String>,
-    /// The vault paths the markdown codec never admits (ADR-0804: the
-    /// `markdown.exclude` key) — the file's declared contract, as
-    /// canonical root-relative patterns validated whole by the one
-    /// reader. The load's own read of this value resolves the open's
-    /// effective set (a markdown store's list verbatim; a Follow
-    /// session keeps the set it opened with); the facade applies the
-    /// one codec gate at the row it installs. Empty when the key is
-    /// absent or the list empty.
-    markdown_exclude: Vec<String>,
+    ontology: Option<String>,
+    /// The paths a folder store's walk never admits (ADR-0804, ADR-0877:
+    /// `folder.exclude`, or its `markdown.exclude` alias) —
+    /// the file's declared contract, as canonical root-relative patterns
+    /// validated whole by the one reader. The load's own read of this
+    /// value resolves the open's effective set (a folder store's list
+    /// verbatim; a Follow session keeps the set it opened with); the
+    /// facade applies the one codec gate at the row it installs. Empty
+    /// when neither key is present or the list empty.
+    exclude: Vec<String>,
+    codec: Option<DeclaredCodec>,
+}
+
+/// The folder codec a store names (`folder.codec`): the codec's name and
+/// the pin the codec an open resolves must meet. A store names a codec;
+/// it never supplies one — the host resolves the name to a codec it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredCodec {
+    name: String,
+    pin: CodecPin,
+}
+
+impl DeclaredCodec {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn pin(&self) -> &CodecPin {
+        &self.pin
+    }
+
+    /// The built-in snapshot codec the name names — `markdown`, the one
+    /// built-in folder codec — resolved without a provider; `None` for a
+    /// codec the host's provider resolves.
+    pub fn builtin(&self) -> Option<SnapshotCodecKind> {
+        SnapshotCodecKind::builtin_named(&self.name)
+    }
 }
 
 impl StoreConfig {
@@ -71,36 +106,43 @@ impl StoreConfig {
         self.preview
     }
 
-    /// The markdown vault's committed-ontology locator (ADR-0719
-    /// decision 2: the `markdown.ontology` key), canonical root-relative
-    /// form — the spelling the VFS opens, so it compares equal to a
-    /// fixed spelling naming the same file. `None` when the key is
-    /// absent; consulted by no codec besides markdown.
-    pub(crate) fn markdown_ontology(&self) -> Option<&str> {
-        self.markdown_ontology.as_deref()
+    /// The committed-ontology locator (ADR-0837 §2: `folder.ontology`,
+    /// or its `markdown.ontology` alias), canonical
+    /// root-relative form — the spelling the VFS opens, so it compares
+    /// equal to a fixed spelling naming the same file. `None` when neither
+    /// key is present; consulted by the markdown and folder codecs only.
+    pub(crate) fn ontology(&self) -> Option<&str> {
+        self.ontology.as_deref()
     }
 
-    /// The file's declared `markdown.exclude` patterns (ADR-0804) — the
-    /// raw contract the load's own read resolves the effective set
-    /// from (markdown stores verbatim; a Follow session freezes its
-    /// own); the facade gates the codec at the row it installs.
-    pub fn markdown_exclude(&self) -> &[String] {
-        &self.markdown_exclude
+    /// The file's declared `exclude` patterns (ADR-0804, ADR-0877) — the
+    /// raw contract the load's own read resolves the effective set from
+    /// (folder stores verbatim; a Follow session freezes its own); the
+    /// facade gates the codec at the row it installs.
+    pub fn exclude(&self) -> &[String] {
+        &self.exclude
     }
 
-    /// The one codec-scoping decision (ADR-0804): the declared list a
-    /// markdown store's open admits under, empty on every other codec
-    /// — where the `markdown:` namespace is inert. The ONE site whose
-    /// answer is observable consults this method (the facade's
-    /// `SHOW SETTINGS` install); every other carrier — the checkpoint
-    /// cut, the publish path — threads the declared list ungated,
-    /// where it rides inertly for non-markdown codecs exactly the way
-    /// the cut's `rewrite` field rides for non-Parquet ones (the
-    /// markdown codec's dump is the list's only reader).
-    pub fn markdown_exclude_for(&self, codec: SnapshotCodecKind) -> Vec<String> {
-        match codec {
-            SnapshotCodecKind::Markdown => self.markdown_exclude.to_vec(),
-            _ => Vec::new(),
+    /// The folder codec the store names; `None` when `folder.codec` is
+    /// absent.
+    pub fn codec(&self) -> Option<&DeclaredCodec> {
+        self.codec.as_ref()
+    }
+
+    /// The one codec-scoping decision (ADR-0804, ADR-0877): the declared
+    /// list a folder store's open admits under, empty on every other
+    /// codec — where the list is inert. The ONE site whose answer is
+    /// observable consults this method (the facade's `SHOW SETTINGS`
+    /// install); every other carrier — the checkpoint cut, the publish
+    /// path — threads the declared list ungated, where it rides inertly
+    /// for the other codecs exactly the way the cut's `rewrite` field
+    /// rides for non-Parquet ones (a folder store's checkpoint is the
+    /// list's only reader).
+    pub fn exclude_for(&self, codec: SnapshotCodecKind) -> Vec<String> {
+        if codec.is_folder_store() {
+            self.exclude.to_vec()
+        } else {
+            Vec::new()
         }
     }
 }
@@ -116,16 +158,37 @@ struct RawConfig {
     #[serde(default)]
     preview: Vec<String>,
     #[serde(default)]
-    markdown: RawMarkdown,
+    folder: RawFolderKeys,
+    #[serde(default)]
+    markdown: RawMarkdownKeys,
 }
 
-/// The `markdown:` namespace — the markdown codec's own section.
+/// The folder stores' keys (ADR-0837 §2, ADR-0877): the codec the store
+/// names, and the keys the `markdown:` namespace spells too.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct RawMarkdown {
+struct RawFolderKeys {
     ontology: Option<String>,
-    #[serde(default)]
-    exclude: Vec<String>,
+    exclude: Option<Vec<String>>,
+    codec: Option<serde_json::Value>,
+}
+
+/// The `markdown:` namespace: the older spelling a markdown vault
+/// declared `folder.ontology` and `folder.exclude` under, their aliases.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMarkdownKeys {
+    ontology: Option<String>,
+    exclude: Option<Vec<String>>,
+}
+
+/// `folder.codec`'s map form: the name and its optional pin.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPinnedCodec {
+    name: String,
+    version: Option<String>,
+    sha256: Option<String>,
 }
 
 /// Every refusal of the file names it through this one wrap — the
@@ -166,29 +229,66 @@ fn read_root(vfs: &dyn Vfs) -> Result<Option<(Vec<u8>, StoreConfig)>> {
     Ok(Some((bytes, config)))
 }
 
-/// The publish/clone carry (ADR-0719): `dest` — a store the engine is
-/// creating — receives `source`'s committed files as their exact bytes,
-/// and the destination's own open re-resolves them. Two files ride it:
-///
-/// - the config file, re-validated at the cut; a file that no longer
-///   parses refuses the carry (and the clone) rather than planting a
-///   broken contract in a fresh artifact;
-/// - the destination codec's committed-schema carry
-///   ([`crate::codec::CodecOps::carry_committed_schema`]): into a
-///   markdown destination, the committed ontology file the source
-///   resolves, at the same root-relative path; every other codec stores
-///   its schema in its snapshot, where the checkpoint already carried it.
-///
-/// A source carrying neither file carries nothing.
-pub fn carry(source: &StoreTarget, dest: &StoreTarget) -> Result<()> {
-    let config = match read_root(&*source.vfs())? {
-        Some((bytes, config)) => {
-            crate::vfs::atomic_write(&*dest.vfs(), STORE_CONFIG_FILE, &bytes)?;
-            config
+/// The publish/clone carry (ADR-0719): a source's committed config, read
+/// once at the cut — its exact bytes and their parse, a file that no
+/// longer parses refusing the read (and the clone) rather than planting a
+/// broken contract in a fresh artifact — so the cut's checkpoint is
+/// admitted under the very contract the carry plants ([`Self::config`]).
+#[derive(Debug)]
+pub struct CarriedConfig {
+    bytes: Option<Vec<u8>>,
+    config: StoreConfig,
+}
+
+impl CarriedConfig {
+    /// `source`'s committed config as it stands now.
+    pub fn read(source: &StoreTarget) -> Result<Self> {
+        Ok(match read_root(&*source.vfs())? {
+            Some((bytes, config)) => Self {
+                bytes: Some(bytes),
+                config,
+            },
+            None => Self {
+                bytes: None,
+                config: StoreConfig::default(),
+            },
+        })
+    }
+
+    /// The carried config's parse; the default for a source with none.
+    pub fn config(&self) -> &StoreConfig {
+        &self.config
+    }
+
+    /// Plant the carry in `dest` — a store the engine is creating —
+    /// whose own open re-resolves it. Two files ride it:
+    ///
+    /// - the config file, its bytes exactly as [`Self::read`] read them;
+    /// - the destination codec's committed-schema carry
+    ///   ([`crate::codec::CodecOps::carry_committed_schema`]): into a
+    ///   markdown destination, the committed ontology file `source`
+    ///   resolves under the carried config, at the same root-relative
+    ///   path; every other codec stores its schema in its snapshot,
+    ///   where the checkpoint already carried it.
+    ///
+    /// A source carrying neither file carries nothing.
+    pub fn carry(&self, source: &StoreTarget, dest: &StoreTarget) -> Result<()> {
+        if let Some(bytes) = &self.bytes {
+            crate::vfs::atomic_write(&*dest.vfs(), STORE_CONFIG_FILE, bytes)?;
         }
-        None => StoreConfig::default(),
-    };
-    (crate::codec::codec_ops(dest.codec).carry_committed_schema)(&*source.vfs(), dest, &config)
+        (crate::codec::codec_ops(dest.codec).carry_committed_schema)(
+            &*source.vfs(),
+            dest,
+            &self.config,
+        )
+    }
+}
+
+/// `source`'s committed config planted in `dest` in one step:
+/// [`CarriedConfig::read`] then [`CarriedConfig::carry`]. A config file
+/// that no longer parses refuses the carry.
+pub fn carry(source: &StoreTarget, dest: &StoreTarget) -> Result<()> {
+    CarriedConfig::read(source)?.carry(source, dest)
 }
 
 /// The committed config of the directory store at `uri`, read BEFORE the
@@ -200,22 +300,32 @@ pub fn carry(source: &StoreTarget, dest: &StoreTarget) -> Result<()> {
 /// refusal, earlier.
 #[doc(hidden)]
 pub fn peek_directory_config(uri: &str) -> Result<StoreConfig> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Ok(Some(path)) = crate::local_uri_path(uri) else {
-            return Ok(StoreConfig::default());
-        };
-        let path = std::path::Path::new(path);
-        if crate::is_bundle_path(path) || !path.is_dir() {
-            return Ok(StoreConfig::default());
-        }
-        peek_vfs_config(&crate::vfs::NativeVfs::new(path))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = uri;
-        Ok(StoreConfig::default())
-    }
+    peek_directory(uri).map_or_else(|| Ok(StoreConfig::default()), |vfs| peek_vfs_config(&vfs))
+}
+
+/// The codec name the sidecar of the directory store at `uri` records
+/// ([`crate::recorded_codec_name`]), peeked before the open like
+/// [`peek_directory_config`]; `None` wherever that peek reads the
+/// default.
+#[doc(hidden)]
+pub fn peek_directory_codec_name(uri: &str) -> Result<Option<String>> {
+    peek_directory(uri).map_or(Ok(None), |vfs| crate::recorded_codec_name(&vfs))
+}
+
+/// The directory store at `uri`, `None` where [`peek_directory_config`]
+/// reads the default.
+#[cfg(not(target_arch = "wasm32"))]
+fn peek_directory(uri: &str) -> Option<crate::vfs::NativeVfs> {
+    let Ok(Some(path)) = crate::local_uri_path(uri) else {
+        return None;
+    };
+    let path = std::path::Path::new(path);
+    (!crate::is_bundle_path(path) && path.is_dir()).then(|| crate::vfs::NativeVfs::new(path))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn peek_directory(_uri: &str) -> Option<crate::vfs::MemoryVfs> {
+    None
 }
 
 /// [`peek_directory_config`] for a caller-supplied VFS root.
@@ -365,21 +475,125 @@ fn config_of(document: serde_json::Value, file: &str) -> Result<StoreConfig> {
     let raw = raw_config(document, file)?;
     Ok(StoreConfig {
         preview: preview_of(&raw.preview).map_err(|e| named_file_error(file, e))?,
-        markdown_ontology: raw
-            .markdown
-            .ontology
-            .as_deref()
-            .map(|path| canonical_root_relative("markdown.ontology locator", path))
-            .transpose()
-            .map_err(|reason| named_file_error(file, reason))?,
-        markdown_exclude: raw
-            .markdown
-            .exclude
-            .iter()
-            .map(|pattern| canonical_root_relative("markdown.exclude pattern", pattern))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|reason| named_file_error(file, reason))?,
+        ontology: ontology_locator(&raw).map_err(|reason| named_file_error(file, reason))?,
+        exclude: exclude_patterns(&raw).map_err(|reason| named_file_error(file, reason))?,
+        codec: declared_codec(&raw).map_err(|reason| named_file_error(file, reason))?,
     })
+}
+
+/// `folder.codec`: a name, or a map of the name and its pin.
+fn declared_codec(raw: &RawConfig) -> std::result::Result<Option<DeclaredCodec>, String> {
+    let Some(value) = &raw.folder.codec else {
+        return Ok(None);
+    };
+    let (name, pin) = match value {
+        serde_json::Value::String(name) => (name.clone(), CodecPin::default()),
+        serde_json::Value::Object(_) => {
+            let pinned =
+                RawPinnedCodec::deserialize(value).map_err(|e| format!("folder.codec: {e}"))?;
+            let pin = CodecPin::parse(pinned.version.as_deref(), pinned.sha256.as_deref())
+                .map_err(|reason| format!("folder.codec {reason}"))?;
+            (pinned.name, pin)
+        }
+        _ => {
+            return Err(
+                "folder.codec must be a codec name or a map of name, version and sha256"
+                    .to_string(),
+            )
+        }
+    };
+    if !is_codec_name(&name) {
+        return Err(format!(
+            "folder.codec name {name:?} must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' \
+             and '-'"
+        ));
+    }
+    match SnapshotCodecKind::builtin_named(&name) {
+        None => {}
+        Some(SnapshotCodecKind::Markdown) if name == SnapshotCodecKind::Markdown.as_str() => {
+            if !pin.is_empty() {
+                return Err(
+                    "folder.codec markdown is the built-in codec; it takes no version or sha256 pin"
+                        .to_string(),
+                );
+            }
+        }
+        Some(kind) => {
+            return Err(format!(
+                "folder.codec {name:?} spells the built-in snapshot codec '{kind}'; the one \
+                 built-in folder codec is 'markdown'"
+            ))
+        }
+    }
+    Ok(Some(DeclaredCodec { name, pin }))
+}
+
+/// The one exclusion list the two spellings declare (ADR-0877):
+/// `folder.exclude`, or its `markdown.exclude` alias; both declaring
+/// different lists is a refusal.
+fn exclude_patterns(raw: &RawConfig) -> std::result::Result<Vec<String>, String> {
+    let patterns = reconcile_alias(
+        "exclude pattern",
+        raw.folder.exclude.as_deref(),
+        raw.markdown.exclude.as_deref(),
+        |what, patterns: &[String]| {
+            patterns
+                .iter()
+                .map(|pattern| canonical_root_relative(what, pattern))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        },
+        |_, _| {
+            "the folder.exclude list and its markdown.exclude alias declare different patterns; \
+             a store has one exclusion list — keep one"
+                .to_string()
+        },
+    )?;
+    Ok(patterns.unwrap_or_default())
+}
+
+/// The one locator the two spellings declare (ADR-0837 §2):
+/// `folder.ontology`, or its `markdown.ontology` alias; both naming
+/// different files is a refusal naming both.
+fn ontology_locator(raw: &RawConfig) -> std::result::Result<Option<String>, String> {
+    reconcile_alias(
+        "ontology locator",
+        raw.folder.ontology.as_deref(),
+        raw.markdown.ontology.as_deref(),
+        canonical_root_relative,
+        |top, alias| {
+            format!(
+                "the folder.ontology locator names '{top}' and its markdown.ontology alias names \
+                 '{alias}'; a store's committed ontology is one document — keep one"
+            )
+        },
+    )
+}
+
+/// One folder-store fact the `folder:` namespace and its `markdown:`
+/// alias both spell (ADR-0837 §2, ADR-0877) — the one reconciliation
+/// every such key runs: each declared spelling (`folder`, `alias`) is
+/// canonicalized under its own key name (`folder.<what>`,
+/// `markdown.<what>`), then the one value they declare; both declaring
+/// different values is refused through `conflict`, which words the key's
+/// own refusal.
+fn reconcile_alias<S: ?Sized, T: PartialEq>(
+    what: &str,
+    folder: Option<&S>,
+    alias: Option<&S>,
+    canonical: impl Fn(&str, &S) -> std::result::Result<T, String>,
+    conflict: impl FnOnce(&T, &T) -> String,
+) -> std::result::Result<Option<T>, String> {
+    let spelled = |value: Option<&S>, name: &str| {
+        value
+            .map(|value| canonical(&format!("{name}.{what}"), value))
+            .transpose()
+    };
+    let folder = spelled(folder, "folder")?;
+    let alias = spelled(alias, "markdown")?;
+    match (folder, alias) {
+        (Some(folder), Some(alias)) if folder != alias => Err(conflict(&folder, &alias)),
+        (folder, alias) => Ok(folder.or(alias)),
+    }
 }
 
 /// The document as the raw model: deserialized with unknown keys
@@ -413,7 +627,7 @@ fn preview_of(names: &[String]) -> Result<PreviewFeatures> {
     )
 }
 
-/// The one canonicalization shell both `markdown:` keys share — the
+/// The one canonicalization shell both folder-store keys share — the
 /// locator's and the exclude pattern's (ADR-0804): the VFS's
 /// root-relative segment policy (`.` and empty segments skipped; `..`,
 /// backslashes, absolute paths and drive prefixes refused), so

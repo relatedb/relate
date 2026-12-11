@@ -10,6 +10,7 @@ mod arity;
 mod auto_literal;
 mod byte_order_mark;
 mod cancel;
+mod cancellable_lock;
 pub mod ce_messages;
 mod convert;
 mod convert_walk;
@@ -58,6 +59,7 @@ pub use byte_order_mark::{strip_leading_bom, UTF8_BOM};
 #[cfg(target_arch = "wasm32")]
 pub use cancel::CancelSignal;
 pub use cancel::{check_cancelled, CancelToken};
+pub use cancellable_lock::{CancellableGuard, CancellableLock, OnPanic};
 pub use convert::{
     column_type_name, cypher_to_value, plan_value_to_cypher, value_to_cypher, MAX_PLAN_WIRE_DEPTH,
 };
@@ -106,8 +108,8 @@ pub use plan_sample::{
 pub use presence_bits::PresenceBits;
 pub use preview::{
     preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature,
-    PreviewFeatures, PreviewSource, PreviewSources, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
-    STORE_CONFIG_FILE,
+    PreviewFeatures, PreviewSource, PreviewSources, ONTOLOGY_JSON_FILE, ONTOLOGY_YAML_FILE,
+    PREVIEW_ENV_VAR, PREVIEW_FEATURES, STORE_CONFIG_FILE,
 };
 pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS_ENV};
 /// The source span an [`Error::Located`] carries (ADR-0800), and its

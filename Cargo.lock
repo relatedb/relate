@@ -3412,6 +3412,7 @@ dependencies = [
  "relate-auth",
  "relate-bolt",
  "relate-catalog",
+ "relate-codec-host",
  "relate-core",
  "relate-eggs",
  "relate-engine-api",
@@ -3440,6 +3441,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "relate-codec-fixture"
+version = "1.6.1"
+dependencies = [
+ "indexmap",
+ "relate-codec-markdown",
+ "relate-model",
+ "relate-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "relate-codec-host"
+version = "1.6.1"
+dependencies = [
+ "libc",
+ "relate",
+ "relate-formatter",
+ "relate-wire",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
 name = "relate-codec-lab"
 version = "1.6.1"
 dependencies = [
@@ -3450,6 +3476,19 @@ dependencies = [
  "relate-storage",
  "relate-test-support",
  "tempfile",
+]
+
+[[package]]
+name = "relate-codec-markdown"
+version = "1.6.1"
+dependencies = [
+ "ontology-graph-spec",
+ "relate-core",
+ "relate-markdown",
+ "relate-model",
+ "serde",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -3526,6 +3565,7 @@ name = "relate-error"
 version = "1.6.1"
 dependencies = [
  "relate-core",
+ "relate-model",
  "relate-parser",
 ]
 
@@ -3585,6 +3625,7 @@ version = "1.6.1"
 dependencies = [
  "chrono",
  "relate",
+ "relate-codec-host",
  "relate-core",
  "relate-model",
  "relate-test-support",
@@ -3743,6 +3784,7 @@ name = "relate-markdown"
 version = "1.6.1"
 dependencies = [
  "relate-core",
+ "relate-model",
  "saphyr-parser",
  "serde_json",
  "unicode-normalization",
@@ -3771,6 +3813,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "indexmap",
+ "semver",
  "serde",
  "serde_json",
 ]
@@ -3831,6 +3874,7 @@ dependencies = [
  "pyo3",
  "relate",
  "relate-arrow",
+ "relate-codec-host",
  "relate-core",
  "relate-model",
  "serde_json",
@@ -3887,6 +3931,7 @@ dependencies = [
  "proptest",
  "proptest-state-machine",
  "relate-catalog",
+ "relate-codec-markdown",
  "relate-core",
  "relate-engine-api",
  "relate-executor",
@@ -3953,6 +3998,7 @@ dependencies = [
 name = "relate-wire"
 version = "1.6.1"
 dependencies = [
+ "relate-model",
  "serde",
  "serde_json",
 ]

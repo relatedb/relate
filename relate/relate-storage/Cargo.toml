@@ -24,6 +24,8 @@ rkyv-codec = ["dep:rkyv", "dep:lz4_flex", "dep:indexmap"]
 vortex-store = ["dep:vortex"]
 [dependencies]
 relate-catalog = { workspace = true }
+# The built-in markdown vault codec (ADR-0877), linked as the folder host serves it.
+relate-codec-markdown = { workspace = true }
 relate-core = { workspace = true }
 relate-engine-api = { workspace = true }
 relate-markdown = { workspace = true }

@@ -15,7 +15,7 @@ Workspace maintenance tasks for Relate.
 Usage: cargo xtask <COMMAND> [OPTIONS]
 
 Commands:
-  check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7
+  check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7-R9
   check-package     Package the `relate` facade and build the extracted crate against the workspace
 
 Options:
@@ -23,8 +23,10 @@ Options:
 ";
 
 const CHECK_BOUNDARIES_HELP: &str = "\
-Check workspace dependency edges against ADR-0103 rules R1-R5 and the
-extensions-group placement rules R7 (ADR-0431 §11).
+Check workspace dependency edges against ADR-0103 rules R1-R5, the
+extensions-group placement rules R7 (ADR-0431 §11), the write/query
+engine split R8, and the built-in folder codec rule R9 (a codec crate
+links relate-core, relate-model and relate-markdown only).
 
 Reads `cargo metadata --format-version 1 --no-deps` (using $CARGO if set,
 else `cargo`), classifies every workspace member by its directory

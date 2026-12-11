@@ -514,3 +514,41 @@ fn follow_refuses_memory_and_bundle() {
     };
     assert!(err.to_string().contains("native directory"), "{err}");
 }
+
+/// A store with a committed schema (ADR-0649): the reload resolves it
+/// under the follow thread's own read guard, which a stored transient
+/// follow error does not refuse — the reload that clears that error
+/// recovers instead of meeting it.
+#[test]
+fn a_reload_recovers_past_a_stored_follow_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("ontology.yaml"),
+        concat!(
+            "schema: https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json\n",
+            "id: vault-schema\n",
+            "version: \"1\"\n",
+            "nodes:\n",
+            "  person:\n",
+            "    label: Person\n",
+            "    properties:\n",
+            "      title: { type: STRING, key: true }\n",
+            "relationships: {}\n",
+        ),
+    )
+    .unwrap();
+    let uri = dir.path().to_str().unwrap();
+    let markdown = |options: OpenOptions| OpenOptions {
+        snapshot_codec: Some(relate_storage::SnapshotCodecKind::Markdown),
+        ..options
+    };
+    let writer = Database::open_with(uri, markdown(writable())).unwrap();
+    writer.checkpoint().unwrap();
+    let follower = Database::open_with(uri, markdown(following())).unwrap();
+    follower.park_follow();
+    follower
+        .inner
+        .record_failure(Error::storage("a transient follow error"));
+    crate::follow::reload(&follower.inner).expect("the reload recovers");
+    follower.resume_follow();
+}

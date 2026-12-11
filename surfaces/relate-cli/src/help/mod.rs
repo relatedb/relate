@@ -622,14 +622,6 @@ pub(crate) fn command_usage(topic: HelpTopic) -> &'static str {
     topic.spec().usage.as_ref()
 }
 
-/// The snapshot-codec names compiled into this build, joined by `separator`:
-/// the one list the clone help page and the `--to-snapshot-format`
-/// "requires" text render (the `--snapshot-format` vocabulary lives in
-/// `flags::snapshot_format`).
-pub(crate) fn compiled_codecs(separator: &str) -> String {
-    crate::flags::codec_names(separator)
-}
-
 /// Exact-match did-you-mean aliases (ADR-0239): spellings from other CLIs
 /// that the edit-distance matcher cannot bridge to a real flag. Lives with
 /// the flag data; `suggest::suggest_flag` stays a pure string helper.

@@ -98,9 +98,23 @@ pub struct PinHandle {
 }
 
 /// Owned, non-copy release token returned by [`SnapshotPin::detach`] for
-/// explicit transactions that release their pin later via [`Graph::release_pin`].
+/// explicit transactions that release their pin later via
+/// [`Graph::release_pin`], or take its guard back via
+/// [`Graph::reattach_pin`] — never by a slot number that could name another
+/// statement's pin.
 #[derive(Debug)]
-pub struct DetachedPin(PinHandle);
+#[must_use = "a detached pin stays held until it is released or reattached"]
+pub struct DetachedPin {
+    handle: PinHandle,
+    ts: u64,
+}
+
+impl DetachedPin {
+    /// The snapshot timestamp the pin was acquired at.
+    pub fn ts(&self) -> u64 {
+        self.ts
+    }
+}
 
 /// Registered `snapshot_ts` until drop (ADR-0023 / ADR-0038).
 pub struct SnapshotPin<'a> {
@@ -122,9 +136,12 @@ impl SnapshotPin<'_> {
 
     /// Keep the pin after this guard is forgotten (explicit txn, ADR-0028 / ADR-0038).
     pub fn detach(self) -> DetachedPin {
-        let handle = self.handle;
+        let pin = DetachedPin {
+            handle: self.handle,
+            ts: self.ts,
+        };
         std::mem::forget(self);
-        DetachedPin(handle)
+        pin
     }
 }
 
@@ -177,7 +194,18 @@ impl Graph {
     /// [`SnapshotPin::detach`], consuming the token so each detached pin can
     /// only be released once.
     pub fn release_pin(&self, pin: DetachedPin) {
-        self.pin_slots.release(pin.0);
+        self.pin_slots.release(pin.handle);
+    }
+
+    /// The guard of a pin [`SnapshotPin::detach`] kept (explicit txn,
+    /// ADR-0028), consuming the token: the pin is released when the guard
+    /// drops, so its owner's every exit unpins once.
+    pub fn reattach_pin(&self, pin: DetachedPin) -> SnapshotPin<'_> {
+        SnapshotPin {
+            graph: self,
+            ts: pin.ts,
+            handle: pin.handle,
+        }
     }
 
     pub(super) fn validate_pin_advance(&self, handle: PinHandle) -> Result<()> {
@@ -291,5 +319,21 @@ mod tests {
         g.pin_slots.release(stale);
         assert!(g.snapshot_pinned());
         drop(fresh);
+    }
+
+    /// ADR-0028: a detached pin keeps its snapshot pinned past its guard,
+    /// and reattaching it releases exactly that pin when the guard drops.
+    #[test]
+    fn a_detached_pin_stays_held_until_it_is_reattached() {
+        let g = Graph::default();
+        let other = g.pin_now().unwrap();
+        let detached = g.pin_now().unwrap().detach();
+        assert_eq!(detached.ts(), other.ts());
+        drop(other);
+        assert!(g.snapshot_pinned(), "the detached pin outlives its guard");
+        let reattached = g.reattach_pin(detached);
+        assert!(g.snapshot_pinned());
+        drop(reattached);
+        assert!(!g.snapshot_pinned(), "reattaching released the pin");
     }
 }

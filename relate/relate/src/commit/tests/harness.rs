@@ -245,7 +245,7 @@ pub(super) fn bounded_crossing_store(
         &probe_shared,
         0,
         1,
-        base_ops.clone(),
+        AdmittedRedo::unchecked(base_ops.clone()),
         CommitTiming::default(),
         None,
     )
@@ -271,7 +271,15 @@ pub(super) fn bounded_crossing_store(
     )
     .unwrap();
     let shared = db.shared();
-    try_wal_commit(&shared, 0, 1, base_ops, CommitTiming::default(), None).unwrap();
+    try_wal_commit(
+        &shared,
+        0,
+        1,
+        AdmittedRedo::unchecked(base_ops),
+        CommitTiming::default(),
+        None,
+    )
+    .unwrap();
     (db, shared)
 }
 

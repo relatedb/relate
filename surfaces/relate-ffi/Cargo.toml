@@ -25,5 +25,8 @@ chrono = { workspace = true }
 relate = { workspace = true, features = ["parquet"] }
 relate-model = { workspace = true }
 relate-core = { workspace = true }
+# The installed folder codec extensions, registered as the process's codec
+# provider at the first path open (ADR-0834).
+relate-codec-host = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

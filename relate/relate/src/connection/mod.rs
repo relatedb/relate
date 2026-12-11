@@ -383,6 +383,30 @@ impl Connection {
         }
     }
 
+    /// Rewrite `error`, when it is a cancellation the statement deadline
+    /// caused, as the statement's own timeout ([`Self::deadline_cause`]).
+    fn rewrite_deadline(&self, token: &CancelToken, error: &mut crate::Error) {
+        if matches!(error, crate::Error::Cancelled) {
+            if let Some(cause) = self.deadline_cause(token) {
+                *error = cause;
+            }
+        }
+    }
+
+    /// Run `f` — a commit's own step, the statement deadline armed on
+    /// `token` by the caller — with its cancellation rewritten as the
+    /// statement's timeout, exactly as a query's is.
+    pub(super) fn rewriting_deadline<T>(
+        &self,
+        token: &CancelToken,
+        f: impl FnOnce() -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        f().map_err(|mut error| {
+            self.rewrite_deadline(token, &mut error);
+            error
+        })
+    }
+
     /// [`Self::set_statement_timeout`] from a resolved
     /// [`relate_core::deadline::Limit`] (a surface's `TimeoutPolicy::resolve`
     /// answer): the one place the budget/requested split is owned.
@@ -680,18 +704,10 @@ impl Connection {
         // this shared epilogue stays mode-free.
         let _armed = self.arm_polled_sources(token);
         let mut outcome = self.dispatch_query(cypher, params, token, heartbeat, stream);
-        if let Some(cause) = self.deadline_cause(token) {
-            // The deadline's cause rewrites the cancellation, whether the
-            // statement failed outright or as a staged execution failure.
-            match &mut outcome.result {
-                Err(error @ crate::Error::Cancelled) => *error = cause,
-                Ok(Executed::Failed(failure))
-                    if matches!(failure.error, crate::Error::Cancelled) =>
-                {
-                    failure.error = cause;
-                }
-                _ => {}
-            }
+        // The deadline's cause rewrites the cancellation, whether the
+        // statement failed outright or as a staged execution failure.
+        if let Some(error) = outcome.error_mut() {
+            self.rewrite_deadline(token, error);
         }
         if matches!(outcome.result, Ok(Executed::Rows(_))) {
             log_logical_bytes(&self.inner);

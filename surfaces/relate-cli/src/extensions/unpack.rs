@@ -128,7 +128,7 @@ fn unpack_ustar(tar: &[u8], target: &Path) -> Result<Vec<String>, InstallError> 
         // lexical package-dir containment (ADR-0429 §2) extended to every
         // member (ADR-0431 §2) — an absolute, rooted, prefixed, or
         // parent-hopping name refuses here.
-        if crate::extensions::escapes_package_dir(Path::new(&member.name)) {
+        if relate_codec_host::registry::escapes_package_dir(Path::new(&member.name)) {
             return Err(InstallError::Runtime(format!(
                 "the tarball member '{}' escapes the package directory",
                 member.name
@@ -318,16 +318,18 @@ pub(crate) fn round_up_to_block(size: usize) -> usize {
 }
 
 /// The unpacked file's permissions from the member's mode field, masked to
-/// the rwx bits — setuid/setgid/sticky never ride from an archive (the
-/// executable's exec bit is the one bit the contract cares about,
-/// ADR-0431 §2). The failure is the member's refusal, not a silent
+/// the rwx bits less group and other write — setuid/setgid/sticky never
+/// ride from an archive (the executable's exec bit is the one bit the
+/// contract cares about, ADR-0431 §2), and no install lands a file another
+/// account could change (a codec's launch refuses such an executable).
+/// The failure is the member's refusal, not a silent
 /// permission drift: a chmod that fails propagates to the caller, which
 /// words it through [`member_refusal`]. `pub(crate)` so the `--from`
 /// install copies its executable under the same one masking policy.
 #[cfg(unix)]
 pub(crate) fn apply_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o755))
 }
 
 /// Non-unix builds ignore the mode field (there is no exec bit to land).
@@ -390,6 +392,34 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o644);
+        }
+    }
+
+    /// A member mode granting group or other write lands without it: no
+    /// install creates a file another account could change.
+    #[cfg(unix)]
+    #[test]
+    fn group_and_other_write_bits_never_land_from_a_member_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("stage");
+        std::fs::create_dir(&staging).unwrap();
+        let bytes = tarball(&[
+            ("extension.json", 0o666, b"{}".as_slice()),
+            ("run.sh", 0o777, b"#!/bin/sh\n".as_slice()),
+            ("tool.sh", 0o4775, b"#!/bin/sh\n".as_slice()),
+        ]);
+        unpack(&bytes, &staging).unwrap();
+        for (member, landed) in [
+            ("extension.json", 0o644),
+            ("run.sh", 0o755),
+            ("tool.sh", 0o755),
+        ] {
+            let mode = std::fs::metadata(staging.join(member))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, landed, "{member} landed {mode:o}");
         }
     }
 

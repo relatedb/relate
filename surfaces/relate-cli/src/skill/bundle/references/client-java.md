@@ -62,6 +62,11 @@ artifact, not the plain `ai.relatedb:relate` jar, on Android.
 
 ## Gotchas
 
+- **A folder store that names its codec opens with no codec argument** —
+  the C ABI registers the installed `kind: codec` extensions at its first
+  path open, so a store whose `relate.yaml` declares `folder.codec` (or
+  whose sidecar records a codec) resolves it; an uninstalled codec or one
+  outside the store's pin fails the open with a `StorageError`.
 - **PROFILE `PlanActual.rows` is a `Long`:** `null` when the engine did not count the operator's rows (a fold with no tally, ADR-0866).
 
 - **Metadata vocabularies are closed enums** — a `getQueryType()` /

@@ -189,6 +189,54 @@ the same shape.
   listings only; `"requires-fresh-store": true` refuses a populated
   target before the child spawns.
 
+## Codec extensions: folders as stores
+
+A `"kind": "codec"` package (ADR-0834) is a folder codec, not a `run`
+action: `relate -d DIR --snapshot-format FORMAT` opens a folder of its
+files (those its `select` answer picks, ADR-0863) as a live writable store, and
+each checkpoint writes back only the files whose bytes changed.
+First-party codecs ship separately as installable packages. A codec
+declares its `refusalPoint` in `initialize` (ADR-0837): `commit` (the
+default) checks every commit through `check` — the writes pending since
+the last checkpoint, reading only the files the codec names, so commit
+cost does not grow with the folder — and an edit the codec cannot write
+back fails the statement with exit 6 (`folder codec 'F': …`),
+nothing reaching the WAL; `checkpoint` and `total` commit unchecked (and
+keep pipelined write batches), a `checkpoint` codec refusing when the
+checkpoint encodes. The ontology comes from `relate.yaml`'s `folder.ontology` key (alias `markdown.ontology`), else the
+root `ontology.yaml` / `ontology.json` (both present refuses), and is sent only to
+a codec that asks for it (`wantsOntology`); for
+every codec that keeps the default `checksLoadedGraph`, a loaded value the
+store's graph type refuses fails the open (exit 1) naming its codec key,
+property and constraint.
+The manifest carries `name`, `version`, `protocol: "relate-codec/1"`,
+`format` (the flag value; never a built-in codec name, unique among
+installed codecs) and `executable`. The `.relate/` sidecar records the
+format, so the folder reopens without the flag — opening it launches
+that installed codec's child; an unknown format or an uninstalled
+recorded codec is exit 2. A store can name its codec itself:
+`relate.yaml` `folder.codec: F` (or `{name: F, version: '^1.2', sha256:
+'<hex>'}`) opens with that installed codec and no flag, from the CLI,
+Python, the C ABI and its clients alike; an uninstalled declared codec is
+exit 2, a package outside the pin (version, or executable SHA-256 checked
+before every spawn) exit 1. The lookup reads only codec packages, so a
+broken extension of another kind never blocks an open. A built-in `--snapshot-format` on a folder
+store is the codec mismatch (exit 1), never the recorded codec. The child's `initialize` must answer the
+manifest's `name` and `version`; `initialize` carries the codec's
+`settings` (absent while empty). Hidden files are offered to `select`
+only when the codec declares `walksHiddenFiles: true`; hidden directories
+are never walked. A `viewFileNames` entry must be one plain file name,
+never a store file. The child runs in its package directory with a
+cleared environment (`PATH`, `HOME`, `LANG`, `LC_*`, `TMPDIR` kept), as its
+own process group; its stderr reaches the host's stderr, never an error.
+The package directory must not be group- or world-writable, and the
+executable must resolve inside it. A codec restarting more than 3 times
+in 60 s fails the store until reopened. `implicitKeys` and `legacyRelIdentities` are optional:
+a child answering `-32601` gives their empty answer. A Rust child is one
+`relate_wire::codec::serve(open)` over a `FolderCodec`.
+Contract:
+`docs/api/extensions/spec.md#codec-extensions`.
+
 Full contract: `docs/api/extensions/spec.md` (manifest schema, the
 Transport contract section, caps, host execution, errors); the author loop
 `docs/api/extensions/authoring.md`; the install tiers

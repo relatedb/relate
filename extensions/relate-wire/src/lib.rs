@@ -1,7 +1,7 @@
 //! The extension mount's shared kit (ADR-0447): the one crate both sides of
-//! the MCP stdio wire link.
+//! the MCP stdio wire and the folder codec wire link.
 //!
-//! Three parts, one home each:
+//! The parts, one home each:
 //!
 //! - [`read_cap`] — the bounded-read mechanism ([`read_cap::read_capped`],
 //!   [`read_cap::read_line_capped`], [`read_cap::DeadlineReader`],
@@ -31,6 +31,12 @@
 //!   with their strict decode, and the child-side [`mcp::McpChild`] client
 //!   kit ([`mcp::serve`] owns the whole bootstrap). The host side of that
 //!   wire stays in the CLI.
+//! - `jsonrpc` — the JSON-RPC 2.0 records, strict decode and error codes
+//!   both wires speak, published through [`mcp`].
+//! - [`codec`] — the folder codec wire (ADR-0834): `relate-codec/1`
+//!   JSON-RPC records over the `relate_model::folder_codec` exchange
+//!   types, the host's typed response decode, and the codec child's
+//!   [`codec::serve`] loop.
 //!
 //! The host side of the wire — spawning, the request envelope, the session
 //! loop, the commit framing and the exit classification — stays in the CLI
@@ -45,7 +51,9 @@
 
 use std::ffi::OsStr;
 
+pub mod codec;
 pub mod envelope;
+mod jsonrpc;
 pub mod mcp;
 pub mod read_cap;
 

@@ -106,6 +106,9 @@ KEEP_ALWAYS = {
         "per open and other tests in the shared binary set it) — a reason no "
         "text scan can see, the preview-Once rule in "
         "docs/testing/test-binaries.md",
+        "folder_codec_provider": "installs the process-wide folder codec "
+        "provider, set once per process, which would resolve the codec a "
+        "sibling's folder store names — a reason no text scan can see",
         "vortex_codec_capability": "asserts an unopted open leaves the shard codec "
         "uninstalled, which holds only in a process where no earlier open opted "
         "in — the codec registry is process-wide, a reason no text scan can see",

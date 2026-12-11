@@ -740,9 +740,12 @@ impl Database {
     }
 }
 
-/// Relate native extension module (imported as `relate._native`).
+/// Relate native extension module (imported as `relate._native`). The
+/// import registers the installed folder codec extensions as the process's
+/// codec provider.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    relate_codec_host::register(|_| None);
     m.add_class::<Database>()?;
     m.add_class::<QueryResult>()?;
     m.add_class::<Node>()?;

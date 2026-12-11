@@ -32,6 +32,9 @@ const NOTE_JSON_CODEC: &str = "a JSON-codec store keeps the format version, coun
 /// and printed after the store block on every human surface.
 const NOTE_MARKDOWN_CODEC: &str = "a markdown-codec store keeps the format version, counts and the index/constraint catalog in the .relate sidecar manifest, which a cold info read never uses to walk the vault";
 
+/// Why a folder-codec store reports envelope-only fields (ADR-0834).
+const NOTE_FOLDER_CODEC: &str = "a folder-codec store keeps the format version, counts and the index/constraint catalog in the .relate sidecar manifest, which a cold info read never uses to decode the folder";
+
 /// Why an experimental-codec store (rkyv) reports envelope-only fields:
 /// its image differs in container but not in what a cold read skips.
 const NOTE_EXPERIMENTAL_CODEC: &str = "an experimental-codec store keeps the format version, counts and the index/constraint catalog in its checkpoint image and payload; a cold info read parses the image for its envelope fields only (codec, checkpoint LSN, commit timestamp)";
@@ -162,6 +165,7 @@ impl InfoReport {
                 let note = match codec {
                     SnapshotCodecKind::Json => NOTE_JSON_CODEC,
                     SnapshotCodecKind::Markdown => NOTE_MARKDOWN_CODEC,
+                    SnapshotCodecKind::Folder => NOTE_FOLDER_CODEC,
                     SnapshotCodecKind::Rkyv | SnapshotCodecKind::Vortex => NOTE_EXPERIMENTAL_CODEC,
                     SnapshotCodecKind::Parquet => unreachable!(
                         "an envelope snapshot is never parquet: a parquet store carries the full manifest"

@@ -202,6 +202,7 @@ Used by 271 crates:
 - relate-bolt 1.6.1
 - relate-catalog 1.6.1 (https://github.com/relatedb/relate)
 - relate-cli 1.6.1
+- relate-codec-host 1.6.1 (https://github.com/relatedb/relate)
 - relate-core 1.6.1 (https://github.com/relatedb/relate)
 - relate-eggs 1.6.1
 - relate-engine-api 1.6.1 (https://github.com/relatedb/relate)

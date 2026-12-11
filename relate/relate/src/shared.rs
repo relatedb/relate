@@ -260,6 +260,10 @@ pub(crate) struct Shared {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) writer_lease: Mutex<Option<WriterLease>>,
     pub(crate) store: StoreTarget,
+    /// The store's commit gate (ADR-0837): every local commit enters it
+    /// and is admitted through it; inert on every store but a folder
+    /// store.
+    pub(crate) commit_gate: crate::commit::CommitGate,
     pub(crate) persist_on_drop: AtomicBool,
     /// The store's ontology document comes from a committed schema
     /// file (ADR-0649): `db.ontology.set`/`drop` refuse while it is
@@ -366,15 +370,6 @@ fn loaded_graph_counters(graph: &Graph) -> Result<(u64, u64)> {
     Ok((node, rel))
 }
 
-pub(crate) fn check_loaded_graph(graph: &Graph) -> Result<()> {
-    if graph.commit_ts() == u64::MAX || graph.next_node_id() < 0 || graph.next_rel_id() < 0 {
-        return Err(Error::storage(
-            "persisted timestamp or next ID is unsupported",
-        ));
-    }
-    Ok(())
-}
-
 /// Report one torn WAL tail a writable open trimmed (LABS-1535): one
 /// stderr line, the same channel and `relate: ` prefix the resize and
 /// staged-degrade notices use. Both writable opens — the bootstrap open
@@ -416,6 +411,9 @@ pub(crate) struct SharedOpenState {
     pub(crate) commit_timing: bool,
     /// The peak transient bytes the open's load charged.
     pub(crate) open_peak_transient_bytes: u64,
+    /// The store's commit gate, built over the store the open loaded —
+    /// before an ephemeral open releases it (ADR-0837).
+    pub(crate) commit_gate: crate::commit::CommitGate,
 }
 
 impl Shared {
@@ -450,8 +448,11 @@ impl Shared {
             role: Mutex::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             writer_lease: Mutex::new(None),
+            commit_gate: open.commit_gate,
             store,
-            persist_on_drop: AtomicBool::new(writable),
+            // Armed by the open's tail once it finished: a refused open
+            // never checkpoints a state it did not finish.
+            persist_on_drop: AtomicBool::new(false),
             committed_ontology: AtomicBool::new(false),
             wal,
             publication: RwLock::new(()),
@@ -494,6 +495,21 @@ impl Shared {
         })
     }
 
+    /// Move the id and transaction allocators past everything the graph
+    /// holds — after a commit applied, and when a follower that applied
+    /// other writers' commits becomes the writer (ADR-0440) — and answer
+    /// the graph's commit timestamp. A negative graph counter refuses
+    /// ([`loaded_graph_counters`]), never wrapping into the allocator.
+    pub(crate) fn advance_allocators(&self) -> Result<u64> {
+        let commit_ts = self.graph.commit_ts();
+        let (next_node_id, next_rel_id) = loaded_graph_counters(&self.graph)?;
+        self.next_node_id.fetch_max(next_node_id, Ordering::Relaxed);
+        self.next_rel_id.fetch_max(next_rel_id, Ordering::Relaxed);
+        self.next_txn_id
+            .fetch_max(commit_ts.saturating_add(1), Ordering::Relaxed);
+        Ok(commit_ts)
+    }
+
     /// Complete a fully synced and applied group or replicated record while
     /// WAL and publication are still serialized. A failed rotation makes the
     /// whole attempted publication uncertain, so the prior safe horizon stays
@@ -503,13 +519,7 @@ impl Shared {
         mut wal: MutexGuard<'_, Wal>,
         publication: checkpoint::Publication<'_>,
     ) -> Result<()> {
-        let commit_ts = self.graph.commit_ts();
-        self.next_node_id
-            .fetch_max(self.graph.next_node_id() as u64, Ordering::Relaxed);
-        self.next_rel_id
-            .fetch_max(self.graph.next_rel_id() as u64, Ordering::Relaxed);
-        self.next_txn_id
-            .fetch_max(commit_ts.saturating_add(1), Ordering::Relaxed);
+        let commit_ts = self.advance_allocators()?;
 
         let due = checkpoint::rotate_if_due(&mut wal, self.resolved.durability_mode)
             .map_err(|cause| self.poison(&cause))?;
@@ -817,6 +827,9 @@ impl Shared {
 }
 
 pub(crate) mod capacity;
+mod load;
+
+pub(crate) use load::{check_loaded_folder, check_loaded_graph};
 
 #[cfg(test)]
 mod tests;

@@ -8,8 +8,7 @@
 //! flat backends fail closed through the rename. Split from `tests.rs`
 //! under that file's own organizing rule.
 
-use crate::codec::markdown::layout::{LEGACY_MANIFEST, MANIFEST};
-use crate::codec::markdown::{ENGINE_DIR, LEGACY_ENGINE_DIR};
+use crate::codec::sidecar::{ENGINE_DIR, LEGACY_ENGINE_DIR, LEGACY_MANIFEST, MANIFEST};
 use crate::codec::SnapshotCodecKind;
 
 /// The legacy sidecar as a real store leaves it: the manifest the
@@ -79,7 +78,7 @@ fn a_caller_supplied_vfs_legacy_sidecar_names_the_callers_own_repair() {
     let target = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
     let vfs = target.vfs();
     legacy_sidecar_vfs(&*vfs);
-    let err = crate::codec::markdown::read_manifest(&target)
+    let err = crate::codec::markdown::tests::read_manifest(&target)
         .expect_err("a legacy sidecar on a caller-supplied VFS refuses the cold read");
     assert!(
         err.to_string()
@@ -164,7 +163,7 @@ fn a_caller_supplied_vfs_adopts_a_legacy_engine_directory_at_construction() {
     crate::vfs::atomic_write(&*vfs, &legacy_wal, b"segment").unwrap();
     let target = crate::StoreTarget::from_vfs_with_codec(vfs, SnapshotCodecKind::Markdown).unwrap();
     assert!(
-        crate::codec::markdown::read_manifest(&target)
+        crate::codec::markdown::tests::read_manifest(&target)
             .expect("the adopted sidecar reads at the new spelling")
             .is_some(),
         "the sidecar manifest survived the move"

@@ -3,7 +3,6 @@
 use super::super::*;
 use super::harness::*;
 use crate::{Database, Value};
-use relate_executor::BatchCommit;
 use std::collections::BTreeMap;
 
 #[test]
@@ -152,7 +151,7 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
         &shared,
         0,
         1,
-        vec![node_op(0)],
+        AdmittedRedo::unchecked(vec![node_op(0)]),
         CommitTiming::default(),
         None,
     )
@@ -167,8 +166,15 @@ fn oversized_commit_is_refused_at_admission_and_leaves_wal_and_graph_intact_afte
             Value::String("x".repeat(1 << 20).into()),
         )])),
     };
-    let error =
-        try_wal_commit(&shared, 0, 2, vec![big], CommitTiming::default(), None).unwrap_err();
+    let error = try_wal_commit(
+        &shared,
+        0,
+        2,
+        AdmittedRedo::unchecked(vec![big]),
+        CommitTiming::default(),
+        None,
+    )
+    .unwrap_err();
     // ADR-0494: the refusal is the capacity family's WalPayload kind, its
     // communicative line naming the WAL record and the cap (both figures
     // in MiB).
@@ -294,12 +300,16 @@ fn batch_commit_returns_its_own_assigned_commit_ts() {
     let shared = db.shared();
     let pin = shared.graph.pin_now().unwrap();
     let sink = GroupBatchCommit::new(Arc::clone(&shared), pin.handle());
-    let ts1 = sink.commit_batch(vec![node_op(0)], 0).unwrap();
+    let ts1 = sink
+        .commit(AdmittedRedo::unchecked(vec![node_op(0)]), 0)
+        .unwrap();
     assert_eq!(ts1, shared.graph.commit_ts());
     // A foreign commit in between must not leak into the next batch's
     // returned timestamp base: the sink returns what ITS slot was
     // assigned, whatever the clock reads afterwards.
-    let ts2 = sink.commit_batch(vec![node_op(1)], ts1).unwrap();
+    let ts2 = sink
+        .commit(AdmittedRedo::unchecked(vec![node_op(1)]), ts1)
+        .unwrap();
     assert_eq!(ts2, ts1 + 1);
     assert_eq!(ts2, shared.graph.commit_ts());
     assert_eq!(shared.graph.all_node_ids(), [0, 1]);

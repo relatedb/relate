@@ -58,6 +58,20 @@ pub use relate_storage::{
     SnapshotCodecKind, WalRecord, MAX_PLAN_WIRE_DEPTH,
 };
 
+/// The folder codec seam (ADR-0834): the
+/// [`FolderCodec`](folder_codec::FolderCodec) trait an open's
+/// [`OpenOptions::folder_codec`] carries and the
+/// [`CodecInfo`](folder_codec::CodecInfo) it declares, the
+/// [`FolderCodecError`](folder_codec::FolderCodecError) its calls fail
+/// with, the exchange types a codec reads and answers with (its inputs,
+/// answers and recorded state among them, ADR-0877), the
+/// [`CodecProvider`](folder_codec::CodecProvider) a host resolves a
+/// store's named codec through and the process-wide
+/// [`set_codec_provider`](folder_codec::set_codec_provider) that installs
+/// it, and the value vocabulary their property maps are spelled in — so a
+/// codec is written against `relate` alone.
+pub mod folder_codec;
+
 pub use binding::{
     binding_error_metadata, classify_wire, execute_wire, params_from_json, params_from_map,
     params_from_map_with, params_from_value, plain_param_value, plan_wire_json,
@@ -177,7 +191,9 @@ pub use plan_cache::PlanCacheOutcome;
 pub use result::{QueryResult, ResultHeader};
 #[cfg(test)]
 pub(crate) use shared::ReadPause;
-pub(crate) use shared::{check_loaded_graph, ensure_writable, report_trimmed_tail, Shared};
+pub(crate) use shared::{
+    check_loaded_folder, check_loaded_graph, ensure_writable, report_trimmed_tail, Shared,
+};
 pub use token_budget::TokenPoolSnapshot;
 
 use checkpoint::Trigger;
@@ -424,6 +440,15 @@ pub struct OpenOptions {
     /// single `body` property. A set configuration on a store whose
     /// codec is not markdown fails the open instead of being ignored.
     pub markdown_body_properties: Option<relate_storage::MarkdownBodyProperties>,
+    /// The folder codec a folder store reads and writes its files through
+    /// (ADR-0834): the folder's files decode into the graph at open and a
+    /// checkpoint writes the codec's patch back under the copy-on-write
+    /// journal. Setting it selects the folder snapshot codec, so
+    /// [`OpenOptions::snapshot_codec`] must be `None` or
+    /// [`SnapshotCodecKind::Folder`]. A store written by a folder codec
+    /// opens only with a codec of the name its sidecar records. `None` —
+    /// the default — opens no folder store.
+    pub folder_codec: Option<Arc<dyn folder_codec::FolderCodec>>,
     /// Existing directory allowed for local LOAD CSV (ADR-0081). `None` uses
     /// `RELATE_LOAD_CSV_DIR` or denies local files.
     pub load_csv_dir: Option<PathBuf>,
@@ -770,7 +795,10 @@ impl Database {
     /// source's own LSN is not part of what this path consumes, so it is not
     /// part of the call: a caller cannot state one, fabricated or not. Keeps
     /// the graph IDs. Created IDs and relationship endpoints outside
-    /// `0..i64::MAX` return `Error::Storage` without appending.
+    /// `0..i64::MAX` return `Error::Storage` without appending. On a
+    /// folder store whose codec checks commits (ADR-0837) the record
+    /// applies unchecked — its source admitted it — and the nodes it
+    /// writes join the writes the next local commit's check judges.
     pub fn apply_replicated(&self, commit_ts: u64, ops: Vec<RedoOp>) -> Result<u64> {
         commit::commit_replicated(&self.inner, commit_ts, ops)
     }

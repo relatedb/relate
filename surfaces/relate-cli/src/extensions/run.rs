@@ -28,7 +28,8 @@ use relate_formatter::sanitize_error_text;
 use crate::extensions::host::{
     action_help, action_usage, flag_candidates, parse_action_args, ExtensionRun,
 };
-use crate::extensions::registry::{ActionRegistry, ExtensionEntry};
+use crate::extensions::manifest::CommandManifest;
+use crate::extensions::registry::{ExtensionEntry, PackageRegistry};
 use crate::help::HelpTopic;
 use crate::parse_error::ParseError;
 use crate::telemetry::Telemetry;
@@ -139,7 +140,7 @@ pub(crate) fn parse_run_args(rest: &[String]) -> Result<ParsedRun, RunUsageError
 /// against fixtures without a real extensions dir: the name resolves
 /// through the one lookup, the resolved extension's grammar parses
 /// through the host, and everything else is a fail-closed refusal.
-fn parse_run_word(rest: &[String], registry: &ActionRegistry) -> Result<RunCmd, RunUsageError> {
+fn parse_run_word(rest: &[String], registry: &PackageRegistry) -> Result<RunCmd, RunUsageError> {
     let Some(name) = rest.first() else {
         return Err(RunUsageError::Verb(missing_name(registry)));
     };
@@ -150,16 +151,13 @@ fn parse_run_word(rest: &[String], registry: &ActionRegistry) -> Result<RunCmd, 
     }
     let tail = &rest[1..];
     match registry.find(name) {
-        Some(entry) => match parse_action_args(entry, tail) {
-            Ok(invocation) => Ok(RunCmd {
-                entry: entry.clone(),
-                invocation,
-            }),
+        Some(entry) => match parse_action_args(&entry, tail) {
+            Ok(invocation) => Ok(RunCmd { entry, invocation }),
             Err(error) => Err(RunUsageError::Action(Box::new(ActionRefusal {
                 error,
-                usage: action_usage(entry),
-                hint: action_hint(entry),
-                candidates: flag_candidates(entry),
+                usage: action_usage(&entry),
+                hint: action_hint(&entry),
+                candidates: flag_candidates(&entry),
             }))),
         },
         // An unresolvable name fails closed with the pinned discovery
@@ -173,9 +171,9 @@ fn parse_run_word(rest: &[String], registry: &ActionRegistry) -> Result<RunCmd, 
 /// action's page; anything else prints the verb's own — help wins, so
 /// an unresolvable name is never validated against the discovery error
 /// a help exit would make unreachable.
-fn help_page(name: &str, registry: &ActionRegistry) -> ParsedRun {
+fn help_page(name: &str, registry: &PackageRegistry) -> ParsedRun {
     match registry.find(name) {
-        Some(entry) => ParsedRun::ActionHelp(action_help(entry)),
+        Some(entry) => ParsedRun::ActionHelp(action_help(&entry)),
         None => ParsedRun::VerbHelp,
     }
 }
@@ -184,8 +182,8 @@ fn help_page(name: &str, registry: &ActionRegistry) -> ParsedRun {
 /// module's one rule): a load refusal fails the verb closed through
 /// the usage-error path — the refusal, the run synopsis and hint —
 /// never a partial grammar or page.
-pub(crate) fn load_registry_or_exit() -> ActionRegistry {
-    match ActionRegistry::load() {
+pub(crate) fn load_registry_or_exit() -> PackageRegistry {
+    match PackageRegistry::load() {
         Ok(registry) => registry,
         Err(e) => usage_error(RunUsageError::Verb(e.into())),
     }
@@ -197,20 +195,20 @@ pub(crate) fn load_registry_or_exit() -> ActionRegistry {
 /// in no listing (ADR-0429 §2). The one listing policy the verb's help
 /// page and its missing-name error both read.
 pub(crate) fn installed_actions(
-    registry: &ActionRegistry,
-) -> impl Iterator<Item = &ExtensionEntry> {
+    registry: &PackageRegistry,
+) -> impl Iterator<Item = &CommandManifest> + '_ {
     registry
         .extension_actions()
-        .filter(|entry| !entry.command().hidden)
+        .filter(|manifest| !manifest.hidden)
 }
 
 /// The bare-`run` refusal (ADR-0429 §1: the dynamic installed-actions
 /// section lives on the run usage error): the missing-name message with
 /// the installed listing — or, in the shipped fresh-install state, the
 /// zero-installed wording naming the discovery path.
-fn missing_name(registry: &ActionRegistry) -> ParseError {
+fn missing_name(registry: &PackageRegistry) -> ParseError {
     let installed: Vec<&str> = installed_actions(registry)
-        .map(|entry| entry.mount_name())
+        .map(|manifest| manifest.name.as_str())
         .collect();
     if installed.is_empty() {
         "run requires an action name (no actions installed; \
@@ -248,7 +246,7 @@ fn discovery(name: &str) -> ParseError {
 fn action_hint(entry: &ExtensionEntry) -> String {
     format!(
         "Run 'relate run {} --help' for more information.",
-        sanitize_error_text(entry.mount_name())
+        sanitize_error_text(entry.manifest.name.as_str())
     )
 }
 

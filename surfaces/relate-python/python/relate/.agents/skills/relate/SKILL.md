@@ -152,6 +152,13 @@ params=None)`, mirroring `execute`.
 ## Gotchas
 
 - `:memory:` vanishes on close — use a path for durable work.
+- **A folder store that names its codec opens with no codec argument** —
+  `relate.yaml` `folder.codec: lines` (or `{name, version, sha256}`):
+  importing `relate` registers the installed `kind: codec` extensions
+  (`relate extension install`) as the codec provider. An uninstalled codec
+  raises `folder codec 'F' is not available`; a package outside the pin
+  (version, or executable SHA-256) raises `… does not match the store's
+  pin`. The store never supplies a codec; only installed packages run.
 - One writer per database; multiple read-only processes are fine.
 - Connections are thread-affine (`threadsafety` 1): use one only on the
   thread that opened it — any other thread gets a `ProgrammingError` (not

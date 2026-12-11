@@ -48,6 +48,7 @@ workspace member by its directory (`relate/<pkg>`, `surfaces/<pkg>`,
 | R3 | Normal and build deps of `surfaces/*` target `relate/*` or `surfaces/*`; dev deps may also target `testing/relate-test-support` |
 | R4 | `testing/*` may depend on any workspace package |
 | R5 | Every workspace member lives directly under `relate/`, `surfaces/` or `testing/` |
+| R9 | Normal and build deps of a built-in folder codec crate (`relate/relate-codec-markdown`) target only `relate/relate-core`, `relate/relate-model` and `relate/relate-markdown` |
 
 Each check reports one line: its opening, then the outcome — `: clean` on
 stdout when it found nothing, or the violations and `: <n> violations` on

@@ -89,8 +89,7 @@ fn a_first_party_style_signed_index_installs_the_package_behind_the_gate() {
         );
     }
     // The manifest's own version — the loud line reads it back.
-    let Manifest::Command(command) = &manifest;
-    assert_eq!(command.version, "1.2.3");
+    assert_eq!(manifest.version(), "1.2.3");
 
     // One request: the direct-route download of the host platform's
     // tarball, at the tag/asset path the route builds (§4 step 3 riding
@@ -166,9 +165,8 @@ const GIT_TO_GRAPH_MANIFEST: &str = include_str!(concat!(
 /// walkthrough's run leg (`tests/e2e_walkthrough.rs`) drives the real
 /// child through the offline variant.
 fn git_to_graph_artifact(manifest: &Manifest, executable_payload: &[u8]) -> Vec<u8> {
-    let Manifest::Command(command) = manifest;
-    let executable = command
-        .executable
+    let executable = manifest
+        .executable()
         .to_str()
         .expect("the manifest's executable is UTF-8");
     crate::extensions::testtar::tarball(&[
@@ -183,12 +181,11 @@ fn git_to_graph_artifact(manifest: &Manifest, executable_payload: &[u8]) -> Vec<
 /// given artifact's SHA256 as the signed checksum the install verifies
 /// against.
 fn git_to_graph_index(manifest: &Manifest, sha256: &str) -> String {
-    let Manifest::Command(command) = manifest;
     let host = host();
     format!(
         r#"{{"packages":[{{"name":"git-to-graph","versions":[{{"version":"{v}","protocol":"{p}","assets":[{{"os":"{os}","arch":"{arch}","tag":"relate-extensions-git-to-graph-{v}","asset":"git-to-graph-{v}-{os}-{arch}.tar.gz","sha256":"{sha256}"}}]}}]}}]}}"#,
-        v = command.version,
-        p = command.protocol,
+        v = manifest.version(),
+        p = manifest.payload().protocol(),
         os = host.os,
         arch = host.arch,
         sha256 = sha256
@@ -220,7 +217,6 @@ fn the_walkthroughs_package_installs_from_the_first_party_channel_index() {
 
     let manifest: Manifest = serde_json::from_str(GIT_TO_GRAPH_MANIFEST)
         .expect("the crate's committed manifest decodes");
-    let Manifest::Command(command) = &manifest;
     let artifact = git_to_graph_artifact(&manifest, b"#!/bin/sh\n");
     let index = crate::extensions::channel::decode_index(
         git_to_graph_index(&manifest, &crate::release_channel::sha256_hex(&artifact)).as_bytes(),
@@ -240,7 +236,7 @@ fn the_walkthroughs_package_installs_from_the_first_party_channel_index() {
     // source's own, stamped by the install.
     assert_eq!(
         provenance.source,
-        format!("relate-extensions-git-to-graph-{}", command.version)
+        format!("relate-extensions-git-to-graph-{}", manifest.version())
     );
     // The staged package is the crate's own manifest plus the executable
     // member its `executable` names, the exec bit preserved (§2).
@@ -249,13 +245,12 @@ fn the_walkthroughs_package_installs_from_the_first_party_channel_index() {
         GIT_TO_GRAPH_MANIFEST.as_bytes(),
         "the crate's committed manifest must land byte for byte"
     );
-    let Manifest::Command(landed_command) = &landed;
-    assert_eq!(landed_command.name, "git-to-graph");
-    assert_eq!(landed_command.version, command.version);
+    assert_eq!(landed.name(), "git-to-graph");
+    assert_eq!(landed.version(), manifest.version());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(staged.join(&landed_command.executable))
+        let mode = std::fs::metadata(staged.join(landed.executable()))
             .unwrap()
             .permissions()
             .mode();
@@ -274,7 +269,7 @@ fn the_walkthroughs_package_installs_from_the_first_party_channel_index() {
         heads[0].starts_with(&format!(
             "GET /relate-extensions-git-to-graph-{v}/\
              git-to-graph-{v}-{os}-{arch}.tar.gz HTTP/1.1\r\n",
-            v = command.version,
+            v = manifest.version(),
             os = host.os,
             arch = host.arch
         )),
@@ -294,9 +289,8 @@ fn the_walkthroughs_package_installs_from_the_first_party_channel_index() {
 fn the_walkthroughs_tampered_channel_artifacts_refuse() {
     let manifest: Manifest = serde_json::from_str(GIT_TO_GRAPH_MANIFEST)
         .expect("the crate's committed manifest decodes");
-    let Manifest::Command(command) = &manifest;
-    let executable = command
-        .executable
+    let executable = manifest
+        .executable()
         .to_str()
         .expect("the manifest's executable is UTF-8");
     let host = host();
@@ -324,7 +318,7 @@ fn the_walkthroughs_tampered_channel_artifacts_refuse() {
         format!(
             "Error: extension install: checksum verification failed for git-to-graph-{v}-{os}-{arch}.tar.gz \
              (expected {good_sha}, got {got}); not installing",
-            v = command.version,
+            v = manifest.version(),
             os = host.os,
             arch = host.arch,
             got = crate::release_channel::sha256_hex(b"tampered bytes")

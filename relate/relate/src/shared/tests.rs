@@ -200,3 +200,20 @@ fn install_reloaded_rebases_the_token_table_and_advances_the_epoch() {
     );
     assert!(table.stamped_tokens().is_empty());
 }
+
+/// A negative graph counter refuses the allocator advance with the typed
+/// error the open's counter read raises, never wrapping into a near-
+/// `u64::MAX` allocator.
+#[test]
+fn a_negative_graph_counter_refuses_the_allocator_advance() {
+    let db = Database::open(":memory:").unwrap();
+    let shared = db.shared();
+    let next_node_id = shared.next_node_id.load(Ordering::Relaxed);
+    let next = shared.graph.next_node_id();
+    shared.graph.set_next_node_id(-1);
+    let err = shared.advance_allocators().unwrap_err();
+    shared.graph.set_next_node_id(next);
+    assert!(matches!(err, Error::Internal(_)), "{err}");
+    assert_eq!(shared.next_node_id.load(Ordering::Relaxed), next_node_id);
+    assert!(shared.advance_allocators().is_ok());
+}

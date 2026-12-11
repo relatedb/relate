@@ -4,6 +4,7 @@
 //! including the `CypherValue` enum that replaces Go's `interface{}`.
 
 pub mod canonical_key;
+pub mod folder_codec;
 pub mod identifier;
 pub mod name_list;
 mod offset;

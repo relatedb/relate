@@ -1,7 +1,7 @@
-//! The per-user base reads every home-relative CLI path shares: the one
-//! read rule (set, non-empty and absolute) and the home directory it
-//! resolves. The config directory (`config_dir`,
-//! ADR-0545 §6) and the agent catalog's `~` expansion (`skill::agents`)
+//! The per-user base reads every home-relative CLI path shares: the home
+//! directory and the XDG config base, read through the one base rule (set,
+//! non-empty, absolute; `relate_codec_host::config_dir::absolute_base`).
+//! The config directory (`config_dir`, ADR-0545 §6) and the agent catalog's `~` expansion (`skill::agents`)
 //! both read their bases through here, so the rules are spelled once.
 //!
 //! The home directory is `$HOME` when set, non-empty and absolute, else
@@ -33,78 +33,9 @@
 //! release seam must never silently fall back to its default, while a home
 //! or config base with another tier to try degrades to that tier.
 
-use std::ffi::OsString;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::PathBuf;
 
-// One environment read's shared half (set and non-empty) is
-// `crate::env::non_empty`'s, the crate-root env module's — home_dir
-// keeps only the path-base rules.
-
-/// The traversal rule every base shares: no `..` component. One check, so
-/// the `$HOME` tier and the absolute tiers cannot disagree on it.
-fn free_of_traversal(path: &Path) -> bool {
-    !path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-}
-
-/// The one base read every tier shares: set, non-empty, absolute, and free
-/// of `..`. A relative value never names a base, because a base resolved
-/// against the current working directory (or, on Windows, the current
-/// drive) would make every consumer cwd-dependent; a Windows host's native
-/// `%APPDATA%` / `%USERPROFILE%` values are absolute by construction. A
-/// base that is itself a symlink resolves to its canonical target, which
-/// must pass the same checks; a dangling link, or a base whose kind cannot
-/// be read (permission denied, I/O error), names no base. A base that does
-/// not exist yet is kept as written: a config directory is created on
-/// demand.
-pub(crate) fn absolute_base(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
-    let passes = |path: &Path| path.is_absolute() && free_of_traversal(path);
-    let path = PathBuf::from(crate::env::non_empty(env, key)?);
-    if !passes(&path) {
-        return None;
-    }
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let target = without_verbatim_prefix(std::fs::canonicalize(&path).ok()?);
-            passes(&target).then_some(target)
-        }
-        Ok(_) => Some(path),
-        Err(error) if error.kind() == ErrorKind::NotFound => Some(path),
-        Err(_) => None,
-    }
-}
-
-/// `canonicalize` on Windows answers in the verbatim form; a resolved base
-/// reads like any other path once the verbatim prefix is rebuilt in its
-/// plain spelling: a verbatim disk (`\\?\C:\…`) becomes `C:\…`, a verbatim
-/// UNC share (`\\?\UNC\server\share\…`) becomes `\\server\share\…`. Every
-/// other path, including the other verbatim forms (a volume GUID), has no
-/// plain spelling and is kept as is; it is still a valid path. Off Windows
-/// no path carries a prefix, so this is the identity.
-fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return path;
-    };
-    let mut plain = match prefix.kind() {
-        Prefix::VerbatimDisk(drive) => OsString::from(format!("{}:", char::from(drive))),
-        Prefix::VerbatimUNC(server, share) => {
-            let mut unc = OsString::from(r"\\");
-            unc.push(server);
-            unc.push(r"\");
-            unc.push(share);
-            unc
-        }
-        _ => return path,
-    };
-    plain.push(r"\");
-    if components.clone().next() == Some(Component::RootDir) {
-        components.next();
-    }
-    PathBuf::from(plain).join(components.as_path())
-}
+use relate_codec_host::config_dir::absolute_base;
 
 /// The home directory read through `env`: an absolute `$HOME`, else an
 /// absolute `%USERPROFILE%`. `None` when neither resolves.
@@ -149,7 +80,8 @@ pub(crate) fn host_absolute(rest: &str) -> String {
 /// [`host_absolute`], the other host fixture, so it compiles exactly when
 /// either caller does.
 #[cfg(all(test, unix))]
-pub(crate) fn permission_bits_enforced(dir: &Path) -> bool {
+pub(crate) fn permission_bits_enforced(dir: &std::path::Path) -> bool {
+    use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
     let probe = dir.join("permission-probe");
     std::fs::write(&probe, b"x").expect("write probe");
@@ -335,28 +267,6 @@ mod tests {
         let resolved = home_dir_with(&env_of(&pairs));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(resolved, Some(PathBuf::from(&profile)));
-    }
-
-    /// The verbatim prefixes `canonicalize` answers in on Windows rebuild
-    /// to their plain spelling; a verbatim form with no plain spelling, and
-    /// a path already plain, are kept as they are.
-    #[cfg(windows)]
-    #[test]
-    fn a_verbatim_prefix_rebuilds_to_its_plain_spelling() {
-        for (verbatim, plain) in [
-            (r"\\?\C:\Users\u", r"C:\Users\u"),
-            (r"\\?\C:\", r"C:\"),
-            (r"\\?\UNC\server\share\home\u", r"\\server\share\home\u"),
-            (r"\\?\UNC\server\share", r"\\server\share\"),
-            (r"\\?\Volume{0000}\u", r"\\?\Volume{0000}\u"),
-            (r"C:\Users\u", r"C:\Users\u"),
-        ] {
-            assert_eq!(
-                without_verbatim_prefix(PathBuf::from(verbatim)),
-                PathBuf::from(plain),
-                "{verbatim}"
-            );
-        }
     }
 
     #[test]

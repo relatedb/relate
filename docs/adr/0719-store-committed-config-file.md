@@ -23,6 +23,8 @@ REFERENCES:
   - "[[adr/0406-markdown-vault-snapshot-codec]]"
   - "[[adr/0649-vault-committed-ontology-file]]"
   - "[[adr/0703-vortex-store-preview-gate]]"
+  - "[[adr/0837-folder-codec-commit-gate-and-ontology]]"
+  - "[[adr/0896-a-store-names-its-folder-codec]]"
 ---
 
 # 0719: A store-committed config file
@@ -306,3 +308,15 @@ env var is, and per-store the way nothing today is.
   `docs/api/{cli,rust,python,wasm}` specs, the CLI flag table and
   hand-written `--help`, the bundled skill references, AGENTS.md's
   dialect paragraph, and a changelog entry.
+
+## Later references
+
+- [ADR-0837](./0837-folder-codec-commit-gate-and-ontology.md) adds a
+  `folder:` namespace to decision 2's format for the keys the markdown
+  vault and the folder stores read: `folder.ontology`, the codec-neutral
+  locator, and `folder.exclude`, the walk's exclusion list.
+  `markdown.ontology` and `markdown.exclude` stay their accepted aliases,
+  and both spellings declaring different values refuse.
+  [ADR-0896](./0896-a-store-names-its-folder-codec.md) adds
+  `folder.codec`, the folder codec the store names, with no `markdown:`
+  alias.

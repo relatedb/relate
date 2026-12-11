@@ -30,7 +30,9 @@ usage error naming the known features), and a `relate.yaml` with a
 client contract — every run against that store resolves it, no
 environment or flag involved; the engine never edits the file, and an
 unknown key, name, or format version fails the open naming the
-file). The open resolves the union once; no runtime surface
+file; its `folder.ontology` key, alias `markdown.ontology`, locates
+the committed ontology a markdown vault or folder store reads, ADR-0837).
+The open resolves the union once; no runtime surface
 reads or writes it afterwards, and `serve` carries the same flag for
 its served store. `SHOW SETTINGS` answers *why* a feature is on —
 each `relate.preview.<name>` row's description names the sources that
@@ -40,7 +42,8 @@ opt-in). A `.rl` bundle carries the config in-band: every
 destination it creates, so the portable artifact opens with its
 contract anywhere — no environment, no flag. A clone into a markdown
 vault also brings the source's committed ontology file (the
-`markdown.ontology` locator's target or `ontology.yaml`) to the same
+`folder.ontology` locator's target — `markdown.ontology` is its alias — or
+`ontology.yaml`) to the same
 path. An empty or comment-only `relate.yaml` at a store root declares
 nothing, the same as no file. To change a bundle's
 contract, put a `relate.yaml` beside the `.rl` file and open it

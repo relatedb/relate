@@ -81,14 +81,15 @@ pub(super) fn parse_durability_mode(
         .map_err(|e| expects(flag, "a durability mode", value, e).into())
 }
 
-// ADR-0163: the flag's values are the codec names, the same grammar the
-// query session's `--snapshot-format` parses (flags.rs), so serve and
-// the query session cannot drift on one store.
+// ADR-0163, ADR-0834: the query session's `--snapshot-format` parser
+// (flags.rs) — a built-in codec name, or an installed codec extension's
+// format resolved at setup — so serve and the query session cannot drift
+// on one store.
 pub(super) fn parse_snapshot_format(
     flag: &str,
     value: &str,
-) -> Result<relate::SnapshotCodecKind, ParseError> {
-    crate::flags::parse_snapshot_format(value)
+) -> Result<crate::flags::SnapshotFormat, ParseError> {
+    crate::flags::parse_session_format(value)
         .map_err(|e| expects(flag, "a snapshot format", value, e).into())
 }
 

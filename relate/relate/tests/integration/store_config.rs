@@ -300,7 +300,7 @@ fn the_locator_renames_the_committed_ontology() {
     assert!(
         refused.contains(
             "more than one source (ontology.yaml, schema/vault.yaml (declared by \
-             relate.yaml's markdown.ontology))"
+             relate.yaml))"
         ),
         "the refusal names both sources, got {refused}"
     );
@@ -315,9 +315,7 @@ fn the_locator_renames_the_committed_ontology() {
         .expect("a declared target must exist")
         .to_string();
     assert!(
-        refused.contains(
-            "the markdown.ontology locator names 'schema/vault.yaml', which does not exist"
-        ),
+        refused.contains("the ontology locator names 'schema/vault.yaml', which does not exist"),
         "the refusal names the declared target, got {refused}"
     );
 }
@@ -340,7 +338,7 @@ fn a_markdown_store_reports_its_declared_exclusion_list() {
         scalar_one(
             &mut conn,
             "SHOW SETTINGS YIELD name, value, description \
-             WHERE name = 'relate.markdown.exclude' RETURN value"
+             WHERE name = 'relate.folder.exclude' RETURN value"
         ),
         Value::String("[\"inbox/**\",\"drafts/*.md\"]".into())
     );
@@ -348,12 +346,12 @@ fn a_markdown_store_reports_its_declared_exclusion_list() {
         scalar_one(
             &mut conn,
             "SHOW SETTINGS YIELD name, description \
-             WHERE name = 'relate.markdown.exclude' RETURN description"
+             WHERE name = 'relate.folder.exclude' RETURN description"
         ),
         Value::String(
-            "The markdown vault paths kept out of the vault walk, resolved once at \
-             open; declared by the store's relate.yaml — excluded paths are never \
-             parsed, guarded or written."
+            "The folder store paths kept out of the walk, resolved once at open; \
+             declared by the store's relate.yaml — excluded paths are never parsed, \
+             guarded or written."
                 .into()
         )
     );
@@ -381,7 +379,7 @@ fn the_exclude_list_is_inert_on_a_native_store() {
     assert_eq!(
         scalar_one(
             &mut conn,
-            "SHOW SETTINGS YIELD name WHERE name = 'relate.markdown.exclude' RETURN count(*)"
+            "SHOW SETTINGS YIELD name WHERE name = 'relate.folder.exclude' RETURN count(*)"
         ),
         Value::Int(0),
         "the report agrees with the effect: the key is inert off the markdown codec"

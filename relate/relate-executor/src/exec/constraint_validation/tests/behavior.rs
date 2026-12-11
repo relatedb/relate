@@ -3,7 +3,7 @@
 //! constraints, and typed constraint-type matching.
 
 use relate_catalog::ConstraintDef;
-use relate_core::{Error, Value};
+use relate_core::Value;
 
 use super::super::{
     parse_constraint_type, take_constraint_inspects, validate_constraints, ConstraintCheck,
@@ -207,37 +207,25 @@ fn a_cancelled_recheck_surfaces_query_cancelled() {
     );
 }
 
-/// The creation condition renames a rule failure only. The same scan raises
-/// the cancellation and resource classes too — renaming one of those would
-/// turn a cancelled or retryable recheck into the non-retryable creation
-/// failure, so they pass through with their own class, message and
-/// retryability.
+/// The creation condition renames a rule failure — the one typed shape
+/// a constraint scan reports, whatever its class. The scan's
+/// cancellation and resource classes never take that shape: they return
+/// through `Err` and keep their own class and retryability by
+/// construction (the cancellation test above pins the propagation).
 #[test]
-fn only_a_rule_failure_takes_the_creation_condition() {
-    let renamed = super::super::constraint_creation_failure(&Error::uniqueness_violation("c"));
-    assert!(
-        renamed
-            .to_string()
-            .starts_with("semantic error: ConstraintCreationFailed: "),
-        "{renamed}"
-    );
-
-    for passthrough in [
-        Error::Cancelled,
-        Error::resource_limit("logical-workspace-limit", 1, true),
-        Error::capacity(1, 1, 1),
+fn a_rule_failure_takes_the_creation_condition() {
+    use super::super::{node_label_error, requires_error, RuleFailure};
+    for failure in [
+        RuleFailure::Unique("c".into()),
+        requires_error("c"),
+        node_label_error("A", "B"),
     ] {
-        let kept = super::super::constraint_creation_failure(&passthrough);
-        assert_eq!(
-            kept.to_string(),
-            passthrough.to_string(),
-            "a non-rule failure keeps its own class"
+        let renamed = failure.creation_failure().to_string();
+        assert!(
+            renamed.starts_with("semantic error: ConstraintCreationFailed: "),
+            "{renamed}"
         );
-        assert_eq!(
-            relate_error::error_info(&kept).retryable,
-            relate_error::error_info(&passthrough).retryable,
-            "a non-rule failure keeps its retryability"
-        );
+        assert!(renamed.ends_with(&failure.detail()), "{renamed}");
     }
 }
 

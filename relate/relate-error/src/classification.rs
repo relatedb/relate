@@ -22,6 +22,7 @@ use crate::nested_class::{
     GQLSTATUS_TRUNCATION_UNIT_TOO_LARGE, GQLSTATUS_TRUNCATION_UNIT_TOO_SMALL, GQLSTATUS_TYPE,
 };
 use relate_core::{ArgumentFault, ArithmeticFailure, Error, TruncationCondition};
+use relate_model::folder_codec::CodecErrorKind;
 
 /// The `code` of a statement the parser rejects (engine `Syntax`).
 pub const SYNTAX_ERROR_CODE: &str = "Neo.ClientError.Statement.SyntaxError";
@@ -323,6 +324,21 @@ pub const INTERNAL_ERROR_INFO: ErrorInfo = ErrorInfo {
     retryable: false,
 };
 
+/// The storage family's classification: the internal code with the
+/// general GQLSTATUS — the store refused, not the statement.
+const STORAGE_ERROR_INFO: ErrorInfo = ErrorInfo {
+    gql_status: GQLSTATUS_GENERAL,
+    ..INTERNAL_ERROR_INFO
+};
+
+/// A constraint the write broke: the schema's validation-failed code.
+const CONSTRAINT_VALIDATION_FAILED_INFO: ErrorInfo = ErrorInfo {
+    neo4j_code: CONSTRAINT_VALIDATION_FAILED_CODE,
+    gql_status: GQLSTATUS_GENERAL,
+    stage: ErrorStage::Runtime,
+    retryable: false,
+};
+
 /// Classify a query-engine error (ADR-0307, single-sourced by ADR-0502 §2).
 /// Exhaustive on purpose: a new engine variant does not compile until it
 /// has a code, a GQLSTATUS, a stage and a retryable verdict — the match
@@ -439,12 +455,16 @@ pub fn error_info(e: &Error) -> ErrorInfo {
             stage: Runtime,
             retryable: false,
         },
-        Error::UniquenessViolation { .. } => ErrorInfo {
-            neo4j_code: CONSTRAINT_VALIDATION_FAILED_CODE,
-            gql_status: GQLSTATUS_GENERAL,
-            stage: Runtime,
-            retryable: false,
+        Error::UniquenessViolation { .. } => CONSTRAINT_VALIDATION_FAILED_INFO,
+        // A folder codec's refusal (ADR-0837) by its kind: a graph state
+        // the codec cannot express is the write's constraint failure; a
+        // folder file the codec cannot read is the store's, like any
+        // storage refusal.
+        Error::CodecRefused { error, .. } => match error.kind {
+            CodecErrorKind::Unsupported => CONSTRAINT_VALIDATION_FAILED_INFO,
+            CodecErrorKind::Malformed => STORAGE_ERROR_INFO,
         },
+        Error::CodecUnresolved(_) => STORAGE_ERROR_INFO,
         Error::Cancelled => ErrorInfo {
             neo4j_code: TRANSACTION_TIMED_OUT_CODE,
             gql_status: GQLSTATUS_GENERAL,
@@ -533,10 +553,7 @@ pub fn error_info(e: &Error) -> ErrorInfo {
         // general code on the HTTP wire, so it does here. ---
         Error::Internal(_) => INTERNAL_ERROR_INFO,
         Error::Storage(_) | Error::Io(_) | Error::Locked(_) | Error::DestinationExists { .. } => {
-            ErrorInfo {
-                gql_status: GQLSTATUS_GENERAL,
-                ..INTERNAL_ERROR_INFO
-            }
+            STORAGE_ERROR_INFO
         }
     }
 }

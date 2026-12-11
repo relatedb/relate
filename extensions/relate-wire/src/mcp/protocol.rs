@@ -1,6 +1,6 @@
-//! The extension mount's JSON-RPC 2.0 vocabulary (ADR-0442): the request and
-//! response records with their strict decode, the error codes, the MCP
-//! revision and notification names, the one shared object-or-refuse read
+//! The extension mount's MCP vocabulary (ADR-0442) over the shared
+//! JSON-RPC 2.0 records ([`crate::jsonrpc`]): the MCP revision and
+//! notification names, the one shared object-or-refuse read
 //! (`object_member`) the params and member extractions of both sides
 //! consult, the `initialize` handshake facts both sides share (the server's
 //! identity, the negotiated revision, the capabilities, and the mount's own
@@ -8,20 +8,13 @@
 //! statement cap.
 //!
 //! Decode is strict and fail-closed (the code-shape rules): an unknown
-//! field, a missing `method`, a non-string `jsonrpc`, a foreign protocol
-//! version, or an unknown commit policy fails loudly, naming what it saw —
+//! field or an unknown commit policy fails loudly, naming what it saw —
 //! never a skipped message.
-
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{PER_BATCH, WHOLE_IMPORT};
-
-/// The JSON-RPC version every request and response carries — the one
-/// spelling both sides send and both decoders require.
-pub const JSONRPC_VERSION: &str = "2.0";
 
 /// The `initialize` method name.
 pub const METHOD_INITIALIZE: &str = "initialize";
@@ -64,188 +57,6 @@ pub fn object_member<'v>(
         Some(Value::Object(map)) => Ok(Some(map)),
         Some(_) => Err(format!("\"{label}\" must be an object")),
     }
-}
-
-/// JSON-RPC 2.0 `Parse error`: the line was not valid JSON.
-pub const PARSE_ERROR: i64 = -32700;
-/// JSON-RPC 2.0 `Invalid Request`: valid JSON that is not a request, or a
-/// request this transport does not accept.
-pub const INVALID_REQUEST: i64 = -32600;
-/// JSON-RPC 2.0 `Method not found`.
-pub const METHOD_NOT_FOUND: i64 = -32601;
-/// JSON-RPC 2.0 `Invalid params` — also the application-refusal code this
-/// mount uses for an unknown tool, a cap exceeded, and every malformed
-/// `tools/call` payload.
-pub const INVALID_PARAMS: i64 = -32602;
-
-/// One JSON-RPC 2.0 request (or notification, when `id` is absent).
-///
-/// Decode is strict and fail-closed (the code-shape rules): an unknown
-/// field, a missing `method`, or a non-string `jsonrpc` fails the decode
-/// loudly, naming what it saw — never a skipped message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    /// The protocol version; must be [`JSONRPC_VERSION`].
-    pub jsonrpc: String,
-    /// The correlation id; absent on a notification.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<Value>,
-    /// The method name.
-    pub method: String,
-    /// The method's parameters; absent when it carries none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub params: Option<Value>,
-}
-
-impl Request {
-    /// This request as one wire line (no terminator).
-    pub fn to_line(&self) -> String {
-        // A request is plain serde data: serialization cannot fail.
-        serde_json::to_string(self).expect("a JSON-RPC request serializes")
-    }
-}
-
-/// Why [`decode_request`] refused a line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestError {
-    /// The line is not a strict JSON-RPC request: serde's own refusal,
-    /// verbatim.
-    Malformed {
-        /// The decoder's refusal.
-        detail: String,
-    },
-    /// The line carried another `jsonrpc` value than [`JSONRPC_VERSION`].
-    UnsupportedVersion {
-        /// The version the line declared.
-        version: String,
-    },
-}
-
-/// Decode one line into a [`Request`], strict and fail-closed.
-pub fn decode_request(line: &[u8]) -> Result<Request, RequestError> {
-    let request: Request = serde_json::from_slice(line).map_err(|e| RequestError::Malformed {
-        detail: e.to_string(),
-    })?;
-    if request.jsonrpc != JSONRPC_VERSION {
-        return Err(RequestError::UnsupportedVersion {
-            version: request.jsonrpc,
-        });
-    }
-    Ok(request)
-}
-
-impl RequestError {
-    /// The JSON-RPC error code this refusal answers with: a line the strict
-    /// decode could not read is a parse error, a foreign `jsonrpc` value an
-    /// invalid request. The one mapping both MCP surfaces answer with.
-    pub fn code(&self) -> i64 {
-        match self {
-            Self::Malformed { .. } => PARSE_ERROR,
-            Self::UnsupportedVersion { .. } => INVALID_REQUEST,
-        }
-    }
-}
-
-impl fmt::Display for RequestError {
-    /// The refusal wording both MCP surfaces send: the pinned text the
-    /// extension spec's error table promises, never a second phrasing.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed { detail } => write!(f, "malformed JSON-RPC message: {detail}"),
-            Self::UnsupportedVersion { version } => {
-                write!(f, "unsupported JSON-RPC version '{version}'")
-            }
-        }
-    }
-}
-
-/// One JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RpcError {
-    /// The error code.
-    pub code: i64,
-    /// The error message.
-    pub message: String,
-}
-
-/// One JSON-RPC 2.0 response: exactly one of `result` and `error` is set.
-///
-/// Decode is strict; the exactly-one rule is enforced by [`Self::into_result`]
-/// (serde cannot express an either-or over two optional fields without
-/// silently accepting both).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Response {
-    /// The protocol version; [`JSONRPC_VERSION`].
-    pub jsonrpc: String,
-    /// The correlation id echoed from the request.
-    pub id: Value,
-    /// The success payload; absent on an error response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    /// The error payload; absent on a success response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<RpcError>,
-}
-
-impl Response {
-    /// A success response answering `id`.
-    pub fn success(id: Value, result: Value) -> Self {
-        Self {
-            jsonrpc: JSONRPC_VERSION.to_string(),
-            id,
-            result: Some(result),
-            error: None,
-        }
-    }
-
-    /// An error response answering `id`.
-    pub fn error(id: Value, code: i64, message: impl Into<String>) -> Self {
-        Self {
-            jsonrpc: JSONRPC_VERSION.to_string(),
-            id,
-            result: None,
-            error: Some(RpcError {
-                code,
-                message: message.into(),
-            }),
-        }
-    }
-
-    /// This response as one wire line (no terminator).
-    pub fn to_line(&self) -> String {
-        serde_json::to_string(self).expect("a JSON-RPC response serializes")
-    }
-
-    /// The response's outcome, enforcing the exactly-one rule: `Ok(result)`
-    /// for a success, `Err(error)` for an error, and a decode refusal for
-    /// both or neither.
-    pub fn into_result(self) -> Result<Value, ResponseError> {
-        match (self.jsonrpc.as_str(), self.result, self.error) {
-            (JSONRPC_VERSION, Some(result), None) => Ok(result),
-            (JSONRPC_VERSION, None, Some(error)) => Err(ResponseError::Rpc(error)),
-            (JSONRPC_VERSION, Some(_), Some(_)) => Err(ResponseError::Shape(
-                "the response carries both result and error".to_string(),
-            )),
-            (JSONRPC_VERSION, None, None) => Err(ResponseError::Shape(
-                "the response carries neither result nor error".to_string(),
-            )),
-            (version, _, _) => Err(ResponseError::Shape(format!(
-                "unsupported JSON-RPC version '{version}'"
-            ))),
-        }
-    }
-}
-
-/// Why a [`Response`] could not be turned into an outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResponseError {
-    /// The host answered with a JSON-RPC error.
-    Rpc(RpcError),
-    /// The response is not a well-formed JSON-RPC 2.0 response.
-    Shape(String),
 }
 
 /// The host facts the `initialize` result carries, as the child decodes
@@ -471,64 +282,6 @@ mod tests {
             object_member("arguments", Some(&json!(4))),
             Err("\"arguments\" must be an object".to_string())
         );
-    }
-
-    #[test]
-    fn a_request_decodes_strictly_and_correlates_its_id() {
-        let request = decode_request(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).unwrap();
-        assert_eq!(request.id, Some(json!(7)));
-        assert_eq!(request.method, "ping");
-        assert_eq!(request.params, None);
-        let refused =
-            decode_request(br#"{"jsonrpc":"2.0","id":1,"method":"x","extra":1}"#).unwrap_err();
-        assert!(matches!(refused, RequestError::Malformed { .. }));
-        let refused = decode_request(br#"{"jsonrpc":"1.0","id":1,"method":"x"}"#).unwrap_err();
-        assert_eq!(
-            refused,
-            RequestError::UnsupportedVersion {
-                version: "1.0".to_string()
-            }
-        );
-    }
-
-    /// The refusal text and code are the wire's, one home for both MCP
-    /// surfaces: a body omitting `jsonrpc` never decodes, and a foreign
-    /// version answers `-32600`.
-    #[test]
-    fn a_request_without_the_jsonrpc_member_is_refused_with_the_pinned_text() {
-        let refused = decode_request(br#"{"id":7,"method":"ping"}"#).unwrap_err();
-        assert_eq!(refused.code(), PARSE_ERROR);
-        assert_eq!(
-            refused.to_string(),
-            "malformed JSON-RPC message: missing field `jsonrpc` at line 1 column 24"
-        );
-        let refused = decode_request(br#"{"jsonrpc":"1.0","id":1,"method":"x"}"#).unwrap_err();
-        assert_eq!(refused.code(), INVALID_REQUEST);
-        assert_eq!(refused.to_string(), "unsupported JSON-RPC version '1.0'");
-    }
-
-    #[test]
-    fn a_response_enforces_exactly_one_outcome() {
-        let ok = Response::success(json!(1), json!({"counts": {}}));
-        assert_eq!(ok.clone().into_result(), Ok(json!({"counts": {}})));
-        let err = Response::error(json!(1), INVALID_PARAMS, "nope");
-        assert_eq!(
-            err.clone().into_result(),
-            Err(ResponseError::Rpc(RpcError {
-                code: INVALID_PARAMS,
-                message: "nope".to_string()
-            }))
-        );
-        let both = Response {
-            jsonrpc: JSONRPC_VERSION.to_string(),
-            id: json!(1),
-            result: Some(json!({})),
-            error: Some(RpcError {
-                code: 1,
-                message: "x".to_string(),
-            }),
-        };
-        assert!(matches!(both.into_result(), Err(ResponseError::Shape(_))));
     }
 
     /// The published commit spelling is the wire's own word, and nothing

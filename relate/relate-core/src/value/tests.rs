@@ -475,6 +475,17 @@ fn logical_bytes_formula_is_pinned_per_variant() {
     }
 }
 
+#[test]
+fn an_entity_counts_what_its_value_counts() {
+    for (value, expected) in logical_bytes_cases() {
+        match &value {
+            Value::Node(node) => assert_eq!(node.logical_bytes(), expected),
+            Value::Relationship(rel) => assert_eq!(rel.logical_bytes(), expected),
+            _ => {}
+        }
+    }
+}
+
 // The budgeted walk shares the formula: it reports exceeded exactly when
 // the summed `logical_bytes()` is over the limit (ADR-0341).
 #[test]

@@ -15,7 +15,8 @@ use relate::{Connection, Database};
 use super::Session;
 use crate::extensions::host::{HostError, RunSummary};
 use crate::extensions::manifest::CommandManifest;
-use crate::extensions::protocol::{self, Caps};
+use crate::extensions::protocol::Caps;
+use relate_codec_host::child::{self, ChildError, Drain};
 
 /// How the session's request loop ended — the one fact the end-of-session
 /// hook needs to decide between classifying an exit and killing a refused
@@ -42,7 +43,7 @@ pub(crate) struct McpProcess {
     /// lifecycle fact: set together by [`spawn`], taken together by
     /// [`McpProcess::drive`], killed together by `Drop`, so no half-set
     /// state exists.
-    child: Option<(Child, protocol::Drain)>,
+    child: Option<(Child, Drain)>,
     session: Session<ChildStdin>,
 }
 
@@ -68,11 +69,11 @@ impl McpProcess {
                 // after a clean stream is a failed run, never a silent
                 // success). The drain is joined here, where the exit
                 // classification needs the stderr it retained.
-                protocol::wait_and_reap(&mut child, drain)?;
+                child::wait_and_reap(&mut child, drain)?;
                 Ok(())
             }
             SessionEnd::Refused => {
-                protocol::kill_and_reap(&mut child);
+                child::kill_and_reap(&mut child);
                 // The drain detaches, exactly as `Drop` detaches it: a
                 // helper the child launched can inherit stderr and hold
                 // the pipe open past the kill, so joining here could
@@ -98,7 +99,7 @@ impl Drop for McpProcess {
     /// not the child's commentary.
     fn drop(&mut self) {
         if let Some((child, _drain)) = self.child.as_mut() {
-            protocol::kill_and_reap(child);
+            child::kill_and_reap(child);
         }
     }
 }
@@ -113,10 +114,10 @@ pub(crate) fn spawn(
     caps: Caps,
     command: &CommandManifest,
     current_dir: Option<&Path>,
-) -> Result<McpProcess, protocol::ProtocolError> {
-    let mut piped = protocol::spawn_piped(exe, current_dir)?;
-    if let Err(error) = protocol::write_envelope_line(&mut piped.stdin, envelope) {
-        protocol::kill_and_reap(&mut piped.child);
+) -> Result<McpProcess, ChildError> {
+    let mut piped = child::spawn_piped(exe, current_dir)?;
+    if let Err(error) = child::write_envelope_line(&mut piped.stdin, envelope) {
+        child::kill_and_reap(&mut piped.child);
         return Err(error);
     }
     Ok(McpProcess {

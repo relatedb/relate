@@ -13,6 +13,9 @@
                        source
   --timings     Append the per-statement timing line to --jsonl output (default off)
   --snapshot-format F  Snapshot codec ({codecs}); empty dir or unbootstrapped vault
+                       F may also be an installed codec extension's format: the
+                       folder's files open as a live store; a folder store
+                       reopens with its recorded codec without F
   --markdown-body-properties LIST  Markdown vault body properties (LIST or
                        Label=LIST; entries separated by ';'; first bare, rest as
                        ## sections; default: body)

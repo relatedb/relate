@@ -3,9 +3,9 @@
 //! pass's — same files, same order — and a failing stripe reports the
 //! first failure in walk order.
 
-use crate::codec::markdown::exclude::VaultExclusions;
-use crate::codec::markdown::vault::read::{take_read_workers, with_read_workers};
-use crate::codec::markdown::vault::VaultWalk;
+use crate::codec::folder::FolderFiles;
+use crate::codec::sidecar::VaultWalk;
+use crate::codec::sidecar::{take_read_workers, with_read_workers};
 use crate::codec::SnapshotCodecKind;
 
 /// A memory-store vault of `count` labeled files, each with its index
@@ -26,7 +26,7 @@ fn striped_vault(count: usize) -> crate::StoreTarget {
 /// The walk's answer as comparable pairs — path and bytes, in walk
 /// order.
 fn walked_pairs(store: &crate::StoreTarget) -> Vec<(String, Vec<u8>)> {
-    VaultWalk::new(&*store.vfs(), &VaultExclusions::none())
+    VaultWalk::new(&*store.vfs(), &FolderFiles::of_store(store))
         .vault()
         .unwrap()
         .into_iter()
@@ -92,7 +92,7 @@ fn the_striped_read_fails_like_the_serial_pass() {
     std::fs::set_permissions(vault.join("Person/Grace.md"), deny).unwrap();
     let read_or_die = |workers: usize| {
         with_read_workers(workers, || {
-            match VaultWalk::new(&*store.vfs(), &VaultExclusions::none()).vault() {
+            match VaultWalk::new(&*store.vfs(), &FolderFiles::of_store(&store)).vault() {
                 Ok(files) => panic!(
                     "the unreadable vault must fail the read, got {} files",
                     files.len()

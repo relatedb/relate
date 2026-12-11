@@ -32,11 +32,6 @@ impl QueryOutcome {
         }
     }
 
-    /// The `Result<QueryOutcome>` → `QueryOutcome` tail every statement
-    /// path ends in: a worker-spawn refusal, a worker panic (ADR-0259) or
-    /// an inline panic (ADR-0504) becomes the not-admitted outcome the
-    /// epilogue fails the transaction on. One mapping, shared by
-    /// `dispatch_query` and both arms of the fast path.
     /// The staged execution failure, when the statement admitted, ran,
     /// and failed while executing (ADR-0319): the one arm a consumer
     /// reasoning about the run's own error reads — an `Err` result is a
@@ -46,6 +41,17 @@ impl QueryOutcome {
         match &self.result {
             Ok(Executed::Failed(failure)) => Some(failure),
             _ => None,
+        }
+    }
+
+    /// The statement's error, whether it failed outright or as a staged
+    /// execution failure (ADR-0319) — the one place an epilogue that
+    /// rewrites the error finds it.
+    pub(super) fn error_mut(&mut self) -> Option<&mut Error> {
+        match &mut self.result {
+            Err(error) => Some(error),
+            Ok(Executed::Failed(failure)) => Some(&mut failure.error),
+            Ok(Executed::Rows(_)) => None,
         }
     }
 

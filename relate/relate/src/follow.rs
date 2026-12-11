@@ -140,6 +140,9 @@ fn catch_up(shared: &Shared) -> Result<bool> {
         }
     }
     let checkpoint_lsn = published_checkpoint_lsn(&shared.store)?;
+    // ADR-0837: a folder store's record follows the writer's published
+    // checkpoint, so the pending writes it covers never accumulate here.
+    shared.store.follow_checkpoint(checkpoint_lsn)?;
     let caught = {
         let mut wal = shared.wal.lock()?;
         wal.poll_follow(checkpoint_lsn)?
@@ -151,10 +154,16 @@ fn catch_up(shared: &Shared) -> Result<bool> {
             // apply is what clears it, so it must not be refused by it.
             let read = shared.follow_apply_guard()?;
             for (index, record) in records.into_iter().enumerate() {
-                // The injected failure and a real apply error share one
-                // recovery: the injection arm never applies (the `||`
+                let graph: &relate_executor::Graph = &shared.graph;
+                let recorded = shared
+                    .store
+                    .record_replayed(&record.ops, record.commit_ts, graph);
+                // The injected failure, a record the pending set cannot
+                // read and a real apply error share one recovery: the
+                // apply arm never runs past either (the `||`
                 // short-circuits), exactly as before the merge.
                 if injected_apply_failure(shared, index)
+                    || recorded.is_err()
                     || shared
                         .graph
                         .apply_redo(record.ops, record.commit_ts)
@@ -265,6 +274,11 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
     // read stays the load's, inside the open.
     let admission =
         relate_storage::OpenAdmission::Frozen(shared.system.markdown_exclude().to_vec());
+    // ADR-0837: a folder store's reload loads — and replays the WAL —
+    // into a fork of its folder state, installed only once the reloaded
+    // graph serves: a refused reload leaves the state the old graph's
+    // commit gate and checkpoint read untouched.
+    let store = shared.store.with_forked_folder();
     let (
         crate::open::ScreenedOpen {
             graph,
@@ -278,10 +292,11 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
             // services bundle, so a config edit mid-follow changes
             // the next open, never this session.
             config: _,
+            folder_keys,
         },
         peak,
     ) = crate::open::open_store_scoped(
-        &shared.store,
+        &store,
         crate::OpenMode::ReadOnly,
         shared.resolved.wal_payload_limit,
         shared.resolved.load_threads,
@@ -297,6 +312,36 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
     if let Some(note) = crate::open::reattach_resolved_store(&graph, shared.resolved.vortex_store) {
         eprintln!("note: {note}");
     }
+    // The reload re-applies the committed schema (ADR-0649): the file
+    // may have changed while following, and the reloaded graph carries
+    // only the checkpointed state. The facts run against the replacement
+    // graph — private until the swap, so before the pin wait and the
+    // publication write lock — and a failing application refuses the
+    // reload with the old graph still serving, never a half-applied
+    // state. The committed state follows the swap — installed when the
+    // file is present, cleared when the reload read none — so the flag
+    // always mirrors the store the handle serves.
+    // ADR-0719's re-cut, the reload arm: the document half decides
+    // over the open's own resolved set — carried frozen on the services
+    // bundle, never re-resolved by a reload — read under the publication
+    // read guard the live graph's deref requires (ADR-0137): the follow
+    // thread's own, which a stored transient follow error does not refuse,
+    // since this reload is what clears it.
+    let committed = match committed {
+        Some(committed) => {
+            let _read = shared.follow_apply_guard()?;
+            Some(crate::committed::resolve(committed, shared.graph.preview()))
+        }
+        None => None,
+    };
+    if let Some(committed) = &committed {
+        committed.apply_facts(&graph)?;
+    }
+    crate::committed::apply_implicit_keys(&graph, &store)?;
+    // ADR-0837: the open's folder check, on the replacement graph — a
+    // refused reload keeps the old graph serving, and a full-graph scan
+    // never holds the readers' publication lock.
+    crate::check_loaded_folder(folder_keys.as_ref(), &graph)?;
     // An open statement or explicit transaction holds a pin after it has
     // dropped `read_guard`. Wait until those pins are gone, and hold the
     // publication write lock across the swap so a new pin cannot start.
@@ -304,28 +349,11 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         wait_for_unpinned_publication(shared, "follow reload is waiting for a snapshot pin")?;
     // `install_reloaded` carries the services bundle, catalog, and the
     // checkpoint's ontology document; see its doc.
-    // The reload re-applies the committed schema (ADR-0649): the file
-    // may have changed while following, and the reloaded graph carries
-    // only the checkpointed state. The facts run against the
-    // replacement graph BEFORE the swap — a failing application
-    // refuses the reload with the old graph still serving, never a
-    // half-applied state. The swap itself is the one both arms share;
-    // the committed state follows it — installed when the file is
-    // present, cleared when the reload read none — so the flag always
-    // mirrors the store the handle serves.
-    // ADR-0719's re-cut, the reload arm: the document half decides
-    // over the open's own resolved set — carried frozen on the services
-    // bundle, never re-resolved by a reload.
-    let committed =
-        committed.map(|committed| crate::committed::resolve(committed, shared.graph.preview()));
-    if let Some(committed) = &committed {
-        committed.apply_facts(&graph)?;
-    }
-    crate::committed::apply_implicit_keys(&graph, &shared.store)?;
     // The reloaded document state is decided before the swap and
     // installed with the WAL's segment magic by the one paired installer.
     let installed = crate::committed::installed_document(committed.as_ref(), ontology);
     shared.install_reloaded(&publication, graph, wal, installed)?;
+    shared.store.adopt_folder(&store);
     shared
         .open_peak_transient_bytes
         .store(peak, std::sync::atomic::Ordering::Relaxed);

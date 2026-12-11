@@ -321,9 +321,7 @@ fn check_reads_one_directory_and_no_flags() {
 /// forged second line or ANSI.
 #[test]
 fn the_list_row_sanitizes_its_package_authored_fragments() {
-    use crate::extensions::registry::ActionRegistry;
-    use crate::extensions::testkit::install_package;
-    use crate::telemetry::env_of;
+    use crate::extensions::testkit::{install_package, load_registry};
 
     let tmp = tempfile::tempdir().unwrap();
     install_package(
@@ -331,13 +329,11 @@ fn the_list_row_sanitizes_its_package_authored_fragments() {
         "hostile",
         r#"{"kind":"command","name":"gr\neet","version":"1.2\u001b","protocol":"2025-06-18","flags":[],"commit":"per-batch","executable":"run.sh"}"#,
     );
-    let xdg = tmp.path().to_string_lossy().into_owned();
-    let registry = ActionRegistry::load_with(&env_of(&[("XDG_CONFIG_HOME", xdg.as_str())]))
-        .expect("the hostile package loads");
-    let entry = registry.find("gr\neet").expect("the mount name resolves");
+    let registry = load_registry(tmp.path());
+    let package = registry.package("gr\neet").expect("the name resolves");
     // The newline renders as a space, the escape is dropped: one row,
     // the package's own words tamed.
-    assert_eq!(list_row(entry).unwrap(), "gr eet 1.2 unmarked");
+    assert_eq!(list_row(package).unwrap(), "gr eet 1.2 unmarked");
 }
 
 // --- the GitHub pin source (ADR-0449) ---

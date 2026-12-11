@@ -548,21 +548,43 @@ fn snapshot_format_parses_codecs() {
     let flags = parse(&argv(&["--snapshot-format", "parquet"]));
     assert_eq!(
         flags.snapshot_format,
-        Some(relate::SnapshotCodecKind::Parquet)
+        Some(SnapshotFormat::Builtin(relate::SnapshotCodecKind::Parquet))
     );
-    // The flag's grammar owns its unknown-value error: the expected
-    // list names every codec, never the codec parser's narrower set.
-    let err = parse_snapshot_format("parquet-wdie")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("unknown snapshot format 'parquet-wdie'"),
-        "{err}"
+    // A value no built-in spells, per build: with the extension system it
+    // is a codec extension's format, refused at the open when no installed
+    // codec declares it (`extensions::codec`, pinned in the
+    // folder-codec e2e suite); without it, the flag's own unknown-value
+    // error, whose expected list names every codec, never the codec
+    // parser's narrower set.
+    #[cfg(feature = "extensions")]
+    assert_eq!(
+        parse(&argv(&["--snapshot-format", "parquet-wdie"])).snapshot_format,
+        Some(SnapshotFormat::Codec("parquet-wdie".to_string()))
     );
+    #[cfg(not(feature = "extensions"))]
+    {
+        let err = parse_session_format("parquet-wdie")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown snapshot format 'parquet-wdie'"),
+            "{err}"
+        );
+    }
     // A codec spelling is unchanged, case-insensitive like the codec
     // parser.
     let flags = parse(&argv(&["--snapshot-format", "JSON"]));
-    assert_eq!(flags.snapshot_format, Some(relate::SnapshotCodecKind::Json));
+    assert_eq!(
+        flags.snapshot_format,
+        Some(SnapshotFormat::Builtin(relate::SnapshotCodecKind::Json))
+    );
+    #[cfg(feature = "extensions")]
+    assert_eq!(
+        parse(&argv(&["--snapshot-format", "lines"])).snapshot_format,
+        Some(SnapshotFormat::Codec("lines".to_string()))
+    );
+    #[cfg(not(feature = "extensions"))]
+    assert!(parse_session_format("lines").is_err());
 }
 
 #[test]

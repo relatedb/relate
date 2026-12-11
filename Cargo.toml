@@ -27,6 +27,7 @@ default-members = [
     "surfaces/relate-arrow",
     "surfaces/relate-eggs",
     "surfaces/relate-feedback",
+    "surfaces/relate-codec-host",
     "surfaces/relate-cli",
     "surfaces/relate-import",
     "surfaces/relate-load",
@@ -40,6 +41,7 @@ default-members = [
     "relate/relate-executor",
     "relate/relate-ontology",
     "relate/relate-markdown",
+    "relate/relate-codec-markdown",
     "relate/relate-storage",
     "relate/relate-write-local",
     "relate/relate",
@@ -50,6 +52,7 @@ default-members = [
     "surfaces/relate-serve",
     "testing/relate-datasets",
     "testing/relate-test-support",
+    "testing/relate-codec-fixture",
     "testing/relate-query-latency",
     "surfaces/relate-wasm",
     "extensions/relate-wire",
@@ -71,6 +74,7 @@ license = "Apache-2.0"
 relate-model = { path = "relate/relate-model", version = "1.6.1" }
 relate-names = { path = "relate/relate-names", version = "1.6.1" }
 relate-markdown = { path = "relate/relate-markdown", version = "1.6.1" }
+relate-codec-markdown = { path = "relate/relate-codec-markdown", version = "1.6.1" }
 relate-parser = { path = "relate/relate-parser", version = "1.6.1" }
 relate-error = { path = "relate/relate-error", version = "1.6.1" }
 relate-formatter = { path = "surfaces/relate-formatter", version = "1.6.1" }
@@ -78,6 +82,7 @@ relate-splitter = { path = "relate/relate-splitter", version = "1.6.1" }
 relate-arrow = { path = "surfaces/relate-arrow", version = "1.6.1" }
 relate-eggs = { path = "surfaces/relate-eggs", version = "1.6.1" }
 relate-feedback = { path = "surfaces/relate-feedback", version = "1.6.1" }
+relate-codec-host = { path = "surfaces/relate-codec-host", version = "1.6.1" }
 
 # Runtime crates
 relate-core = { path = "relate/relate-core", version = "1.6.1" }
@@ -132,6 +137,8 @@ regex = "1"
 # engine links, for its variable-length lookbehind and capture APIs.
 fancy-regex = "0.21"
 thiserror = "2"
+# Semver requirements a store pins its folder codec to.
+semver = "1"
 
 # Spatial
 geo = "0.29"

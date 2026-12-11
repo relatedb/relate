@@ -563,7 +563,27 @@ impl Value {
     }
 }
 
+/// The logical size (ADR-0042) `add` sums for one entity standing alone,
+/// as the value holding it counts it.
+fn entity_logical_bytes(
+    add: impl FnOnce(&mut u64, u64, u32, &mut ExpansionMemo) -> ControlFlow<()>,
+) -> u64 {
+    let mut total = 0;
+    let next = next_depth(0).expect("one container is within the ADR-0462 depth cap");
+    let flow = add(&mut total, u64::MAX, next, &mut ExpansionMemo::off());
+    debug_assert!(flow.is_continue(), "an entity's logical bytes broke");
+    total
+}
+
 impl Node {
+    /// Documented logical size (ADR-0042) — its labels and properties,
+    /// exactly as a [`Value::Node`] holding it counts them.
+    pub fn logical_bytes(&self) -> u64 {
+        entity_logical_bytes(|acc, budget, depth, memo| {
+            add_node_bytes(self, acc, budget, depth, memo)
+        })
+    }
+
     pub fn to_cypher_literal(&self) -> String {
         self.to_cypher_literal_at(0)
     }
@@ -581,6 +601,14 @@ impl Node {
 }
 
 impl Relationship {
+    /// Documented logical size (ADR-0042) — its type and properties,
+    /// exactly as a [`Value::Relationship`] holding it counts them.
+    pub fn logical_bytes(&self) -> u64 {
+        entity_logical_bytes(|acc, budget, depth, memo| {
+            add_rel_bytes(self, acc, budget, depth, memo)
+        })
+    }
+
     pub fn to_cypher_literal(&self) -> String {
         self.to_cypher_literal_at(0)
     }

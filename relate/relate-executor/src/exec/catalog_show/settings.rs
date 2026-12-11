@@ -11,7 +11,7 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::contract_settings::{
-    markdown_exclude_setting_text, preview_setting_text, ContractSettingText,
+    folder_exclude_setting_text, preview_setting_text, ContractSettingText,
 };
 use crate::exec::catalog::{catalog_row, project_catalog};
 
@@ -321,7 +321,7 @@ pub(crate) fn show_settings_rows(
     // order is already sorted, so the stable sort only places the
     // added rows.
     let preview_text = preview_setting_text(&graph.preview_sources());
-    let exclude_text = markdown_exclude_setting_text(graph.markdown_exclude());
+    let exclude_text = folder_exclude_setting_text(graph.markdown_exclude());
     let mut catalog: Vec<Setting<'_>> = SETTINGS
         .iter()
         .copied()

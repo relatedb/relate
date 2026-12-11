@@ -207,8 +207,7 @@ fn a_tier_crossing_replace_refuses_at_land_time_even_though_check_target_saw_the
     let manifest: Manifest =
         serde_json::from_str(&std::fs::read_to_string(target.join("extension.json")).unwrap())
             .unwrap();
-    let Manifest::Command(command) = &manifest;
-    assert_eq!(command.version, "1.0.0");
+    assert_eq!(manifest.version(), "1.0.0");
     // No parked-aside or staging sibling was left behind.
     let siblings: Vec<_> = std::fs::read_dir(world.extensions_dir())
         .unwrap()
@@ -300,4 +299,26 @@ fn the_loud_line_names_the_tier_the_version_and_the_source() {
         ),
         "installed third-party extension greet 1.2.3 from https://example.test/greet.tar.gz"
     );
+}
+
+/// The installed set re-decides at land time (ADR-0834 §2): the pre-fetch
+/// check knows only the name, so a codec whose format another codec
+/// claims refuses there, with the load's own collision text — the landed
+/// set would refuse to load.
+#[test]
+fn a_codec_format_another_codec_claims_refuses_at_land_time() {
+    let codec =
+        |name: &str| crate::extensions::testkit::codec_manifest_for(name, "names", "run.sh");
+    let world = World::new();
+    world.install_fixture("alpha", &codec("alpha"), None);
+    let source = world.source_package_with("beta", &codec("beta"));
+    let err =
+        install_from(&world, "beta", &source).expect_err("the landed set would refuse to load");
+    assert_eq!(err.exit_code(), 1);
+    assert_eq!(
+        err.stderr_message(),
+        "Error: extension install: codec format 'names' collides with the already-installed \
+         extension (package 'alpha')"
+    );
+    assert!(!world.extensions_dir().join("beta").exists());
 }

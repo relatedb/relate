@@ -187,3 +187,24 @@ fn catalog_flush_failure_is_a_storage_error() {
     );
     assert!(!vfs.exists("a").unwrap());
 }
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test]
+fn a_store_naming_an_extension_codec_refuses_naming_it_and_the_surface() {
+    let pool = Pool::new(8);
+    let vfs = Arc::new(pool.open());
+    let mut file = vfs
+        .open("relate.yaml", VfsOpen::create_new())
+        .expect("the config file");
+    file.write_all(b"version: 1\nfolder:\n  codec: lines\n")
+        .unwrap();
+    drop(file);
+    match Database::open_vfs(vfs as Arc<dyn Vfs>, OpenOptions::default()) {
+        Err(Error::CodecUnresolved(err)) => {
+            assert_eq!(err.name(), "lines");
+            assert!(err.to_string().contains("the wasm surface"), "{err}");
+        }
+        Err(other) => panic!("another error: {other}"),
+        Ok(_) => panic!("a wasm open resolved an extension codec"),
+    }
+}

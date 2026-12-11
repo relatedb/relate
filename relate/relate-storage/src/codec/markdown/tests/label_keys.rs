@@ -134,7 +134,7 @@ fn a_declared_extra_label_key_mismatch_refuses_and_a_missing_one_takes_the_name_
     write_claiming_vault(mismatch.path(), "slug: not-x\n");
     std::fs::write(mismatch.path().join("ontology.yaml"), SLUG_KEY_ONTOLOGY).unwrap();
     let refused = open(mismatch.path()).unwrap_err().to_string();
-    let remedy = super::super::label_keys::key_property_remedy("wiki");
+    let remedy = relate_codec_markdown::key_property_remedy("wiki");
     assert!(
         refused.contains(
             "log/x.md: key property 'slug' of label :wiki value 'not-x' does not match its \
@@ -306,7 +306,7 @@ fn key_choice_refusals_name_the_committed_ontology_file() {
     // remedy suffix (REL8-1997): the committed ontology file declares
     // per-label keys, so a bad learned-or-inferred key is fixable by
     // declaration. The expected suffix is the helper's own output.
-    let remedy = super::super::label_keys::key_property_remedy("Log");
+    let remedy = relate_codec_markdown::key_property_remedy("Log");
     #[allow(clippy::type_complexity)]
     let cases: [(&str, &[(&str, Value)], &str); 3] = [
         ("missing key property", &[], "has no 'name' property"),
@@ -411,7 +411,7 @@ fn a_claim_on_a_link_stubbed_label_refuses_at_load_when_its_key_does_not_satisfy
         "the stub-carried claim refuses at the open: {refused}"
     );
     assert!(
-        refused.ends_with(&super::super::label_keys::key_property_remedy("wiki")),
+        refused.ends_with(&relate_codec_markdown::key_property_remedy("wiki")),
         "the refusal carries the key-choice remedy: {refused}"
     );
 }
@@ -447,7 +447,10 @@ fn a_claim_colliding_with_a_link_stub_refuses_naming_both_carriers() {
     let refused = open(root).unwrap_err().to_string();
     assert!(
         refused.contains("other/z.md")
-            && refused.contains("label 'wiki' with key value 'z' is already carried by node"),
+            && refused.contains(
+                "label 'wiki' with key value 'z' is already carried by the stub of the link \
+                     [[wiki/z]]"
+            ),
         "the claim over the stub refuses naming both carriers: {refused}"
     );
 }

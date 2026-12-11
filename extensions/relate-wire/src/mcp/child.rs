@@ -17,13 +17,13 @@ use std::io::{BufRead, BufReader, Stdout, Write};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::jsonrpc::{Request, Response, ResponseError, JSONRPC_VERSION};
 use crate::read_cap::{read_line_capped, write_line, CappedLine};
 use crate::{MAX_ROWS_PER_STATEMENT, MAX_STATEMENT_BYTES};
 
 use super::budget::{StreamBudget, StreamCapExceeded};
 use super::protocol::{
-    Request, Response, ResponseError, ServerFacts, JSONRPC_VERSION, MCP_PROTOCOL_VERSION,
-    METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_TOOLS_CALL,
+    ServerFacts, MCP_PROTOCOL_VERSION, METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_TOOLS_CALL,
 };
 use super::tools::{
     ToolCallResult, ToolContent, REPORT_OUTPUT, STREAM_CAP_REMEDY, UPDATE_SCHEMA, WRITE_CYPHER,

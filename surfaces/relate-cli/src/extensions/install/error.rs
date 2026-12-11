@@ -73,8 +73,8 @@ impl From<crate::extensions::trust::TrustError> for InstallError {
 /// The registry's failures are runtime ones too (exit 1): the load-time
 /// refusals already name their offender, so the install entry point
 /// carries them through `?` like the other two.
-impl From<crate::extensions::registry::RegistryError> for InstallError {
-    fn from(err: crate::extensions::registry::RegistryError) -> Self {
+impl From<relate_codec_host::registry::RegistryError> for InstallError {
+    fn from(err: relate_codec_host::registry::RegistryError) -> Self {
         InstallError::Runtime(err.to_string())
     }
 }

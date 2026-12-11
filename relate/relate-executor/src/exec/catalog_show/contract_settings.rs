@@ -47,28 +47,27 @@ pub(super) fn preview_setting_text(
         .collect()
 }
 
-/// The store's resolved markdown exclusion list as SHOW SETTINGS text
-/// (ADR-0804): one row — `relate.markdown.exclude`, value the JSON
+/// The folder store's resolved exclusion list as SHOW SETTINGS text
+/// (ADR-0804): one row — `relate.folder.exclude`, value the JSON
 /// array of the canonical patterns — while the list is non-empty; a
 /// store that declares none adds no row (the preview rows' rule: the
 /// report agrees with the effect, and an empty list excludes nothing).
 /// The description carries the provenance — the store's config file,
 /// the one source there is — beside the effect it declares.
-pub(super) fn markdown_exclude_setting_text(patterns: &[String]) -> Option<ContractSettingText> {
+pub(super) fn folder_exclude_setting_text(patterns: &[String]) -> Option<ContractSettingText> {
     if patterns.is_empty() {
         return None;
     }
     Some(ContractSettingText {
-        name: "relate.markdown.exclude".to_string(),
+        name: "relate.folder.exclude".to_string(),
         // The resolved list as one JSON array string — unambiguous the
         // way a comma join over patterns carrying commas would not be.
         value: serde_json::to_string(patterns).expect("serializing a list of strings cannot fail"),
         default: "[]".to_string(),
-        valid_values: "A list of vault-root-relative glob patterns.",
+        valid_values: "A list of store-root-relative glob patterns.",
         description: format!(
-            "The markdown vault paths kept out of the vault walk, resolved once at \
-             open; declared by {} — excluded paths are never parsed, guarded or \
-             written.",
+            "The folder store paths kept out of the walk, resolved once at open; \
+             declared by {} — excluded paths are never parsed, guarded or written.",
             store_config_label()
         ),
     })
@@ -308,11 +307,11 @@ mod tests {
     /// effect: an empty list excludes nothing).
     #[test]
     fn no_exclusion_row_while_undeclared() {
-        assert!(show("SHOW SETTINGS YIELD name WHERE name = 'relate.markdown.exclude'").is_empty());
+        assert!(show("SHOW SETTINGS YIELD name WHERE name = 'relate.folder.exclude'").is_empty());
     }
 
     /// ADR-0804: the resolved list reports as one row —
-    /// `relate.markdown.exclude`, value the JSON array of the canonical
+    /// `relate.folder.exclude`, value the JSON array of the canonical
     /// patterns, honest metadata, and a description naming the store's
     /// config file — and the combined catalog keeps its name order
     /// with the row in place.
@@ -323,12 +322,12 @@ mod tests {
         let rows = crate::exec::test_support::show_catalog_rows(
             &store,
             "SHOW SETTINGS YIELD name, value, isDynamic, isExplicitlySet, defaultValue, \
-             validValues, description WHERE name = 'relate.markdown.exclude'",
+             validValues, description WHERE name = 'relate.folder.exclude'",
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].get("name"),
-            Some(&Value::String("relate.markdown.exclude".into()))
+            Some(&Value::String("relate.folder.exclude".into()))
         );
         // One JSON array string — unambiguous where a comma join over
         // patterns carrying commas would not be.
@@ -346,7 +345,7 @@ mod tests {
         assert_eq!(
             rows[0].get("validValues"),
             Some(&Value::String(
-                "A list of vault-root-relative glob patterns.".into()
+                "A list of store-root-relative glob patterns.".into()
             ))
         );
         let description = rows[0]
@@ -355,7 +354,7 @@ mod tests {
             .expect("the description column");
         assert_eq!(
             description,
-            "The markdown vault paths kept out of the vault walk, resolved once at open; \
+            "The folder store paths kept out of the walk, resolved once at open; \
              declared by the store's relate.yaml — excluded paths are never parsed, \
              guarded or written."
         );
@@ -363,11 +362,11 @@ mod tests {
         // other setting.
         let selected = crate::exec::test_support::show_catalog_rows(
             &store,
-            "SHOW SETTINGS 'relate.markdown.exclude' YIELD name, value",
+            "SHOW SETTINGS 'relate.folder.exclude' YIELD name, value",
         );
         assert_eq!(selected.len(), 1);
         // The combined catalog keeps the name order with the row in
-        // place (`relate.markdown.exclude` sorts before every
+        // place (`relate.folder.exclude` sorts before every
         // `relate.preview.*` row).
         let names: Vec<String> =
             crate::exec::test_support::show_catalog_rows(&store, "SHOW SETTINGS YIELD name")
@@ -379,7 +378,7 @@ mod tests {
                 })
                 .collect::<Option<_>>()
                 .expect("every row carries a name");
-        assert!(names.contains(&"relate.markdown.exclude".to_string()));
+        assert!(names.contains(&"relate.folder.exclude".to_string()));
         assert!(
             names.windows(2).all(|pair| pair[0] <= pair[1]),
             "the catalog stays name-sorted: {names:?}"

@@ -153,22 +153,20 @@ pub(crate) fn apply_facts(
     apply_open_tail_ops(graph, ops)
 }
 
-/// Install the implicit key constraints of a markdown store (ADR-0406
-/// §2) against `graph`: one uniqueness constraint per label the sidecar
-/// records a learned key for, so the write-time check (ADR-0765) refuses
-/// a duplicate key before it commits. Applied like the committed schema
-/// — through the redo path at the open tail, nothing appended to the WAL
-/// — and idempotent: a label the catalog already constrains on its key
-/// adds nothing. A store of any other codec, and a vault with no sidecar
-/// yet, install nothing.
+/// Install the implicit key constraints of a folder store (ADR-0406 §2,
+/// ADR-0877) against `graph`: one uniqueness constraint per label its
+/// codec's recorded state names a key for (the markdown codec's learned
+/// keys), so the write-time check (ADR-0765) refuses a duplicate key
+/// before it commits. Applied like the committed schema — through the
+/// redo path at the open tail, nothing appended to the WAL — and
+/// idempotent: a label the catalog already constrains on its key adds
+/// nothing. A store of any other codec, and a folder store with no
+/// sidecar yet, install nothing.
 pub(crate) fn apply_implicit_keys(
     graph: &Graph,
     store: &relate_storage::StoreTarget,
 ) -> Result<()> {
-    if store.snapshot_codec() != relate_storage::SnapshotCodecKind::Markdown {
-        return Ok(());
-    }
-    let keys = relate_storage::recorded_label_keys(store)?;
+    let keys = relate_storage::recorded_implicit_keys(store)?;
     let ops = relate_executor::implicit_key_constraint_ops(
         &graph.named_constraints(),
         &graph.named_indexes(),

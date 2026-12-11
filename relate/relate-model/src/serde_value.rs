@@ -1,13 +1,15 @@
 //! Serialization/deserialization support for CypherValue.
 //!
 //! Converts CypherValue to/from serde_json::Value for JSON persistence.
-//! The writer lives in [`encode`], the reader in [`decode`]; this module
-//! holds the two serde impls that bridge them and the public paths every
-//! consumer reaches the family through.
+//! The writer lives in [`encode`], the reader in [`decode`] — run on a
+//! deserializer's stream by [`stream`] for the `Deserialize` impl; this
+//! module holds the two serde impls that bridge them and the public paths
+//! every consumer reaches the family through.
 
 mod decode;
 mod encode;
 mod integer_tokens;
+mod stream;
 #[cfg(test)]
 mod tests;
 mod vector;
@@ -63,7 +65,6 @@ pub type EncodeError = Error;
 pub type DecodeError = Error;
 
 use crate::value::{CypherValue, VectorCoordKind};
-use serde_json::Value as JsonValue;
 
 impl serde::Serialize for CypherValue {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -80,7 +81,6 @@ impl<'de> serde::Deserialize<'de> for CypherValue {
     where
         D: serde::Deserializer<'de>,
     {
-        let json = JsonValue::deserialize(deserializer)?;
-        try_json_to_cypher_value(&json).map_err(serde::de::Error::custom)
+        stream::deserialize(deserializer)
     }
 }

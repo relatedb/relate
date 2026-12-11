@@ -6,17 +6,12 @@
 //! opt-out, and spool files (ADR-0079, ADR-0545) and the extension
 //! registry's discovery directory (ADR-0429 §6). The two consumers
 //! walked their own copy of this rule before the extension program
-//! needed a third; the fact now lives here, once.
+//! needed a third; the fact now lives in `relate_codec_host::config_dir`,
+//! once, where every surface's codec registry reads it too.
 
 use std::path::PathBuf;
 
-use crate::home_dir::absolute_base;
-
-/// The config directory's name under whichever base resolves — the one
-/// segment every config-dir join shares (the resolution below, the
-/// registry's extensions dir, the test kit's fixture installs), so the
-/// name cannot be re-spelled per join site.
-pub(crate) const CONFIG_DIR_NAME: &str = "relate";
+pub(crate) use relate_codec_host::config_dir::config_dir_with;
 
 /// The config directory: `$XDG_CONFIG_HOME/relate/` when
 /// `$XDG_CONFIG_HOME` is set, non-empty, and absolute, else
@@ -24,9 +19,9 @@ pub(crate) const CONFIG_DIR_NAME: &str = "relate";
 /// `%USERPROFILE%\.config\relate\`. `None` when no base resolves.
 ///
 /// A relative `$XDG_CONFIG_HOME` (or any other base, through the shared
-/// `home_dir::absolute_base` rule), or any base holding a `..` component, is
-/// treated as unset, exactly like an empty one: a config dir resolved against the current working
-/// directory would make every consumer of this rule cwd-dependent —
+/// `absolute_base` rule), or any base holding a `..` component, is treated
+/// as unset, exactly like an empty one: a config dir resolved against the
+/// current working directory would make every consumer of this rule cwd-dependent —
 /// for the registry's walk that is the drive-by-execution guard undone
 /// (ADR-0429 §6: the grammar is a property of the machine, never of the
 /// directory the command runs in), so a relative value never names a
@@ -45,7 +40,7 @@ pub(crate) const CONFIG_DIR_NAME: &str = "relate";
 /// The real-env twin of [`config_dir_with`], called by the telemetry
 /// surfaces (`telemetry_cmd`'s runs, the handle's event walks), the
 /// feedback verbs (ADR-0588) and the registry's real-env entry
-/// (`ActionRegistry::load` in `extensions::registry`, ADR-0429 §6).
+/// (`PackageRegistry::load` in `extensions::registry`, ADR-0429 §6).
 pub(crate) fn config_dir() -> Option<PathBuf> {
     config_dir_with(&crate::env::real_env)
 }
@@ -82,25 +77,6 @@ pub(crate) fn with_config_dir(command: &str, run: impl FnOnce(&std::path::Path) 
         Some(dir) => run(&dir),
         None => no_base(command),
     }
-}
-
-/// Injectable-env variant of [`config_dir`]: the same resolution with
-/// the base read through `env`, so tests and the registry's injectable
-/// loader can pin it against a fixture environment.
-pub(crate) fn config_dir_with(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(xdg) = absolute_base(env, "XDG_CONFIG_HOME") {
-        return Some(xdg.join(CONFIG_DIR_NAME));
-    }
-    if let Some(home) = absolute_base(env, "HOME") {
-        return Some(home.join(".config").join(CONFIG_DIR_NAME));
-    }
-    // The Windows bases (ADR-0545 §6), reached only when the POSIX pair
-    // is absent — stock Windows sets neither, and its native values are
-    // absolute by construction.
-    if let Some(appdata) = absolute_base(env, "APPDATA") {
-        return Some(appdata.join(CONFIG_DIR_NAME));
-    }
-    absolute_base(env, "USERPROFILE").map(|profile| profile.join(".config").join(CONFIG_DIR_NAME))
 }
 
 #[cfg(test)]

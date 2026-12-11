@@ -224,7 +224,12 @@ opens them through `Database::open_vfs`. Each acknowledged commit uses
 `Full` durability, so a reload replays the WAL even though terminating
 the worker skips Rust destructors. A second agent that still holds the
 catalog handle fails with `storage locked: opfs://<name>`. An exhausted
-slot pool throws a storage error. Any other `uri` throws.
+slot pool throws a storage error. Any other `uri` throws. The wasm surface
+has no folder codec provider: a store whose `relate.yaml` names a folder
+codec (`folder.codec`) other than the built-in `markdown`, or whose sidecar
+records one, throws at the open naming the codec and the surface —
+`folder codec 'lines' is not available: the wasm surface has no folder codec
+provider and resolves the built-in codecs only`.
 
 `RelateDb.openBundle(bytes: Uint8Array, preview?, options?)` — opens the
 store a `.rl` bundle's bytes carry, as an ephemeral read-only view

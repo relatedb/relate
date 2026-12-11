@@ -43,7 +43,7 @@ fn unbootstrapped_native_vault_opens_readonly_with_zero_disk_mutations() {
 #[test]
 fn unbootstrapped_vault_evidence_admits_ontology_files_and_store_config() {
     type VaultSetup = fn(&Path);
-    let cases: [(&str, VaultSetup); 3] = [
+    let cases: [(&str, VaultSetup); 4] = [
         ("ontology.yaml", |root| {
             write_file(
                 &root.join("ontology.yaml"),
@@ -54,6 +54,16 @@ fn unbootstrapped_vault_evidence_admits_ontology_files_and_store_config() {
             write_file(
                 &root.join("ontology.json"),
                 br#"{"version":"1","nodes":[],"relationships":[]}"#,
+            );
+        }),
+        ("relate.yaml folder.ontology", |root| {
+            write_file(
+                &root.join("relate.yaml"),
+                b"version: 1\nfolder:\n  ontology: schema/custom.yaml\n",
+            );
+            write_file(
+                &root.join("schema/custom.yaml"),
+                b"version: \"1\"\nnodes: []\nrelationships: []\n",
             );
         }),
         ("relate.yaml markdown.ontology", |root| {
@@ -305,7 +315,12 @@ fn caller_supplied_vfs_bootstrapped_markdown_without_wal_opens_as_an_empty_log()
     // is not unbootstrapped and must not silently attach an empty virtual WAL.
     let native_wal_vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     crate::vfs::atomic_write(&*native_wal_vfs, "Person/Ada.md", b"---\nname: Ada\n---\n").unwrap();
-    crate::Wal::open(Arc::clone(&native_wal_vfs), super::WAL_DIR, 0).unwrap();
+    crate::Wal::open(
+        Arc::clone(&native_wal_vfs),
+        crate::codec::sidecar::WAL_DIR,
+        0,
+    )
+    .unwrap();
     let target = StoreTarget::from_vfs_with_codec_opening(
         Arc::clone(&native_wal_vfs),
         SnapshotCodecKind::Markdown,

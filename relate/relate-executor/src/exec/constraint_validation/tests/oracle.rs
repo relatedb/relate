@@ -709,7 +709,9 @@ fn oracle_values(
 /// is not part of the rule) — the validator's own rendering policy, so the
 /// oracle cannot drift from the validator it is compared against.
 fn rule_text(error: &Error) -> String {
-    super::super::rule_failure_detail(error).expect("the full scan raises rule failures only")
+    super::super::RuleFailure::of(error)
+        .expect("the full scan raises rule failures only")
+        .detail()
 }
 
 /// The incremental validator names a failure of a constraint the statement

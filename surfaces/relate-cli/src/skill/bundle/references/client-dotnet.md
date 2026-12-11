@@ -23,6 +23,11 @@ Console.WriteLine(answer.Scalar<long>()); // 42
 
 ## Gotchas
 
+- **A folder store that names its codec opens with no codec argument** —
+  the C ABI registers the installed `kind: codec` extensions at its first
+  path open, so a store whose `relate.yaml` declares `folder.codec` (or
+  whose sidecar records a codec) resolves it; an uninstalled codec or one
+  outside the store's pin fails the open with a `StorageError`.
 - Build the native library from the same checkout. Override its path with
   `-p:RelateNativeLibraryPath=/absolute/path/to/library`; the default is the
   host library in `target/debug`. C ABI major 2 is checked on load.

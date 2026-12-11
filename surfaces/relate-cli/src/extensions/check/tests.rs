@@ -62,6 +62,23 @@ mod package {
         check(&tmp.path().join("pkg"), TEST_DEADLINE)
     }
 
+    /// `extension check .` (or `..`, `/`) names no package directory:
+    /// the manifest stage's typed refusal, exit 2 — never a panic.
+    #[test]
+    fn a_path_naming_no_package_directory_fails_the_manifest_stage() {
+        for dir in [".", "..", "/"] {
+            let report = check(Path::new(dir), TEST_DEADLINE);
+            assert_failure(&report, Stage::Manifest, 2);
+            assert_eq!(
+                line(&report, Stage::Manifest),
+                format!(
+                    "manifest: failed: '{dir}' names no package directory: name the package by \
+                     its directory (for example, ../my-package)"
+                ),
+            );
+        }
+    }
+
     #[test]
     fn a_malformed_manifest_fails_the_manifest_stage() {
         let tmp = package("{ nope", None);
@@ -148,7 +165,8 @@ mod package {
 
     /// The manifest's protocol is the mount's one revision (ADR-0447): a
     /// package that declares another is refused before anything runs, with
-    /// the `run` grammar's own wording.
+    /// the install's own wording (the one served-protocol text every kind
+    /// shares).
     #[test]
     fn a_declared_protocol_this_host_does_not_speak_fails_the_manifest_stage() {
         let tmp = package(
@@ -159,8 +177,8 @@ mod package {
         assert_failure(&report, Stage::Manifest, 2);
         assert_eq!(
             line(&report, Stage::Manifest),
-            "manifest: failed: extension 'greet' declares protocol '1999-01-01'; this host speaks \
-             '2025-06-18'"
+            "manifest: failed: package 'greet' 0.1.0 speaks protocol '1999-01-01', but this host \
+             speaks '2025-06-18'"
         );
     }
 
@@ -228,6 +246,7 @@ mod running {
     use super::*;
     use crate::extensions::kit::mcp_kit;
     use crate::extensions::testkit::{mcp_child_body, sh_fixture};
+    use relate_wire::mcp::MCP_PROTOCOL_VERSION;
 
     /// The check's deadline for a stalled fixture: short, so the stall
     /// tests cost milliseconds.
@@ -488,6 +507,8 @@ mod running {
 // ---------------------------------------------------------------------
 
 mod pin_report {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::extensions::provenance::{Pin, MARKER_FILE};
     use crate::extensions::trust::{trust_path, TrustStore};

@@ -30,11 +30,11 @@ use crate::StoreTarget;
 
 /// The schema mirror's directory (ADR-0481 §5):
 /// `<store>/.relate/schema/` — under the `.relate` engine
-/// directory whose name the markdown codec's sidecar family owns
-/// (`codec::markdown::ENGINE_DIR`), which this path derives from.
+/// directory whose name the folder store's sidecar owns
+/// (`codec::sidecar::ENGINE_DIR`), which this path derives from.
 macro_rules! schema_dir {
     () => {
-        concat!(crate::codec::markdown::engine_dir!(), "/schema")
+        concat!(crate::codec::sidecar::engine_dir!(), "/schema")
     };
 }
 

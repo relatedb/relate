@@ -134,7 +134,7 @@ fn missing_manifest_is_snapshot_none_not_an_error() {
 /// spelling survives the read untouched.
 #[test]
 fn a_pre_rename_vault_projects_its_envelope_cold() {
-    use crate::codec::markdown::{SidecarSpelling, ENGINE_DIR, LEGACY_ENGINE_DIR};
+    use crate::codec::sidecar::{SidecarSpelling, ENGINE_DIR, LEGACY_ENGINE_DIR};
     let legacy_manifest = SidecarSpelling::Legacy.manifest();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");

@@ -7,11 +7,13 @@
 //! child is the MCP client (it drives the import), the host is the MCP
 //! server (it owns the store).
 //!
-//! The kit has four parts, one module each:
+//! The JSON-RPC 2.0 records ([`Request`], [`Response`], [`RpcError`]) with
+//! their strict decode and the error codes are the crate's shared
+//! `jsonrpc` module, which the folder codec wire speaks too; this module
+//! publishes them as the mount's. The kit has four parts, one module each:
 //!
-//! - `protocol` — the JSON-RPC 2.0 records ([`Request`], [`Response`],
-//!   [`RpcError`]) with their strict decode, the error codes, the MCP
-//!   revision this mount serves ([`MCP_PROTOCOL_VERSION`]) and its
+//! - `protocol` — the MCP revision this mount serves
+//!   ([`MCP_PROTOCOL_VERSION`]) and its
 //!   notification names, the one shared object-or-refuse read
 //!   ([`object_member`]) the params and member extractions of both sides
 //!   consult, the [`ServerFacts`] the `initialize` result carries (MCP's
@@ -50,14 +52,17 @@ mod child;
 mod protocol;
 mod tools;
 
+pub use crate::jsonrpc::{
+    decode_request, Request, RequestError, Response, ResponseError, RpcError, INVALID_PARAMS,
+    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
+};
 pub use budget::{StreamBudget, StreamCapExceeded};
 pub use child::{serve, McpChild, McpChildError, StdioChild};
 pub use protocol::{
-    decode_request, is_notification, object_member, request_bytes_cap, Capacity, CapsFacts,
-    CommitFacts, Request, RequestError, Response, ResponseError, RpcError, ServerCapabilities,
-    ServerFacts, ServerInfo, ToolsCapability, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION,
-    MCP_PROTOCOL_VERSION, METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_NOT_FOUND,
-    METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, PARSE_ERROR, REQUEST_ENVELOPE_HEADROOM,
+    is_notification, object_member, request_bytes_cap, Capacity, CapsFacts, CommitFacts,
+    ServerCapabilities, ServerFacts, ServerInfo, ToolsCapability, MCP_PROTOCOL_VERSION,
+    METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST,
+    REQUEST_ENVELOPE_HEADROOM,
 };
 pub use tools::{
     extension_tools_list, tool_result, tools_for, tools_list, BatchCypherResult, Mount, Served,

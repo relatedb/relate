@@ -7,7 +7,8 @@
 
 use relate_core::{Error, Result};
 
-use super::markdown::MarkdownBodyProperties;
+use super::folder::FolderOpen;
+use super::markdown::{self, MarkdownBodyProperties};
 use super::SnapshotCodecKind;
 use crate::StoreTarget;
 
@@ -26,6 +27,10 @@ pub enum CodecOpenConfig {
     /// (ADR-0460); the sidecar manifest's recorded one governs when
     /// absent.
     MarkdownBodies(MarkdownBodyProperties),
+    /// The folder codec a folder store reads and writes its files
+    /// through (ADR-0834 §1), with the state the store's load, commit
+    /// gate and checkpoint share (ADR-0837).
+    Folder(FolderOpen),
 }
 
 /// The set-but-ignored error for a codec-specific configuration on a
@@ -62,6 +67,19 @@ impl CodecOpenConfig {
     pub(crate) fn required_codec(&self) -> SnapshotCodecKind {
         match self {
             CodecOpenConfig::MarkdownBodies(_) => SnapshotCodecKind::Markdown,
+            CodecOpenConfig::Folder(_) => SnapshotCodecKind::Folder,
+        }
+    }
+
+    /// The codec this configuration selects on its own when an open
+    /// requests none: a folder codec opens only a folder store (the
+    /// folder kind is never requested by name), while the markdown body
+    /// properties select nothing — a markdown sidecar or request proves
+    /// the codec.
+    pub fn selected_codec(&self) -> Option<SnapshotCodecKind> {
+        match self {
+            CodecOpenConfig::MarkdownBodies(_) => None,
+            CodecOpenConfig::Folder(_) => Some(SnapshotCodecKind::Folder),
         }
     }
 
@@ -70,15 +88,7 @@ impl CodecOpenConfig {
     pub(crate) fn validate(&self) -> Result<()> {
         match self {
             CodecOpenConfig::MarkdownBodies(bodies) => bodies.validate(),
-        }
-    }
-
-    /// The markdown vault's body-property configuration when this config
-    /// is one (ADR-0460) — the one projection of the variant, so no
-    /// consumer enumerates its siblings.
-    pub(crate) fn markdown_bodies(&self) -> Option<&MarkdownBodyProperties> {
-        match self {
-            CodecOpenConfig::MarkdownBodies(bodies) => Some(bodies),
+            CodecOpenConfig::Folder(_) => Ok(()),
         }
     }
 
@@ -87,6 +97,7 @@ impl CodecOpenConfig {
     pub(crate) fn describe(&self) -> &'static str {
         match self {
             CodecOpenConfig::MarkdownBodies(_) => "markdown body properties",
+            CodecOpenConfig::Folder(_) => "folder codec settings",
         }
     }
 
@@ -112,35 +123,61 @@ impl CodecOpenConfig {
     /// configuration's own validation, then the codec match against
     /// `opening` — the codec this open resolves, which the refusal
     /// cites.
-    pub(crate) fn ensure_matches(&self, opening: SnapshotCodecKind) -> Result<()> {
+    pub fn ensure_matches(&self, opening: SnapshotCodecKind) -> Result<()> {
         self.validate()?;
         if self.required_codec() != opening {
-            return Err(codec_config_mismatch_error(self, Some(opening)));
+            return Err(self.mismatch_error(opening));
         }
         Ok(())
+    }
+
+    /// The set-but-ignored refusal for this configuration on a store
+    /// that opens as `opening` — [`codec_config_mismatch_error`] citing
+    /// the codec, for a caller that already knows the codecs differ.
+    pub fn mismatch_error(&self, opening: SnapshotCodecKind) -> Error {
+        codec_config_mismatch_error(self, Some(opening))
     }
 }
 
 impl StoreTarget {
+    /// Settle the codec the target opens as, and its folder open with
+    /// it — the one place a target's codec is assigned. A markdown
+    /// vault's folder open over the built-in markdown codec (ADR-0877)
+    /// is built here once and shared by every clone of the target; every
+    /// other store has none until
+    /// [`with_codec_config`](Self::with_codec_config) installs a
+    /// supplied codec's. Runs before any configuration is installed.
+    pub(crate) fn settle_codec(&mut self, codec: SnapshotCodecKind) {
+        self.codec = codec;
+        self.folder_open = (codec == SnapshotCodecKind::Markdown).then(|| markdown::builtin(None));
+    }
+
     /// Install codec-specific open-time configuration
     /// ([`CodecOpenConfig`]). The one installer every codec knob passes
     /// through: the variant's own validation runs here, and a
     /// configuration whose codec does not match the store's is refused —
-    /// a set-but-ignored knob is an error, never a silent no-op.
+    /// a set-but-ignored knob is an error, never a silent no-op. The
+    /// configuration is input only: it installs as the store's one
+    /// folder open — a supplied codec's as it came, the markdown body
+    /// properties (ADR-0460) as a markdown codec carrying them,
+    /// replacing the settled one.
     pub fn with_codec_config(mut self, config: CodecOpenConfig) -> Result<Self> {
         config.ensure_matches(self.codec)?;
-        self.codec_config = Some(config);
+        self.folder_open = Some(match config {
+            CodecOpenConfig::MarkdownBodies(bodies) => markdown::builtin(Some(bodies)),
+            CodecOpenConfig::Folder(open) => open,
+        });
         Ok(self)
     }
 
-    /// The markdown vault's explicit body-property configuration when
-    /// this open carried one (ADR-0460) — the markdown codec's load and
-    /// checkpoint read it here; `None` lets the sidecar manifest's
-    /// recorded configuration govern.
-    pub(crate) fn markdown_bodies(&self) -> Option<&MarkdownBodyProperties> {
-        self.codec_config
-            .as_ref()
-            .and_then(|config| config.markdown_bodies())
+    /// The folder open this store reads and writes its files through
+    /// (ADR-0834 §1, ADR-0877) — the codec and the state the store's
+    /// load, commit gate and checkpoint share: the open a supplied codec
+    /// came with, or a markdown vault's over the built-in markdown codec
+    /// ([`settle_codec`](Self::settle_codec)). `None` for every other
+    /// store.
+    pub fn folder(&self) -> Option<&FolderOpen> {
+        self.folder_open.as_ref()
     }
 }
 

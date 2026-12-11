@@ -197,7 +197,7 @@ fn a_failed_exit_is_classified_inside_the_frame() {
             SessionEnd::Complete,
             "a clean stream classifies its exit"
         );
-        Err(crate::extensions::protocol::ProtocolError::ExitFailed {
+        Err(relate_codec_host::child::ChildError::ExitFailed {
             code: 1,
             stderr: String::new(),
         }

@@ -11,12 +11,12 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
-use relate_executor::{OntologyOp, RedoOp};
+use relate_executor::{ExecGraph, OntologyOp, RedoOp};
 use relate_storage::Wal;
 
 use crate::commit::try_wal_commit;
 use crate::commit_timing::CommitTiming;
-use crate::{Database, Error, Result, Shared};
+use crate::{CancelToken, Database, Error, Result, Shared};
 
 /// The database every stored ontology belongs to (ADR-0121 §2).
 const ONTOLOGY_DATABASE: &str = "neo4j";
@@ -129,24 +129,36 @@ impl Database {
     /// update — document, segment-magic flag — runs inside
     /// [`crate::commit::commit_preflighted`], before the publication
     /// boundary opens, so no checkpoint can publish or recycle past the
-    /// commit without seeing it.
+    /// commit without seeing it. Like every local commit it passes the
+    /// store's commit gate (ADR-0837 §1): entered before the state is
+    /// read, held through the append — the op writes no node or
+    /// relationship, so the state it leaves is the state it reads.
     fn commit_ontology_op(&self, op: RedoOp) -> Result<()> {
         let shared = &self.inner;
+        let ticket = shared.commit_gate.enter(&CancelToken::new())?;
         let txn_id = shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
-        // The commit timestamp through `Shared::commit_ts()`: the
-        // publication-guarded read the `GraphCell` deref contract requires
-        // (ADR-0137) — the guard lives inside that helper, scoped to the
-        // one read and released before `try_wal_commit` (whose flush takes
-        // the publication WRITE lock; the `commit_optimistic`
-        // scoped-guard rule, commit.rs). Every graph deref inside the
-        // commit pipeline itself runs under that write-side publication
-        // boundary.
-        let snapshot_ts = shared.commit_ts()?;
+        // The commit timestamp and the gate's view under the publication
+        // read guard the `GraphCell` deref contract requires (ADR-0137),
+        // scoped to the admission and released before `try_wal_commit`
+        // (whose flush takes the publication WRITE lock; the
+        // `commit_optimistic` scoped-guard rule, commit.rs). Every graph
+        // deref inside the commit pipeline itself runs under that
+        // write-side publication boundary.
+        let (snapshot_ts, redo) = {
+            let _read = shared.read_guard()?;
+            let pin = shared.graph.pin_now()?;
+            let snapshot_ts = pin.ts();
+            let view = ExecGraph::read_at(&shared.graph, snapshot_ts);
+            (
+                snapshot_ts,
+                ticket.admit(shared, &pin, &view, snapshot_ts, vec![op])?,
+            )
+        };
         try_wal_commit(
             shared,
             snapshot_ts,
             txn_id,
-            vec![op],
+            redo,
             CommitTiming::default(),
             None,
         )?;

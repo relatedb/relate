@@ -651,6 +651,15 @@ pub const PREVIEW_ENV_VAR: &str = "RELATE_PREVIEW";
 /// (the storage reader, the `SHOW SETTINGS` provenance) reads one fact.
 pub const STORE_CONFIG_FILE: &str = "relate.yaml";
 
+/// The committed ontology file's YAML spelling at a directory store's
+/// root (ADR-0649) — beside the store config, the other store-owned file
+/// every layer that names one reads.
+pub const ONTOLOGY_YAML_FILE: &str = "ontology.yaml";
+
+/// The committed ontology file's JSON spelling at a directory store's
+/// root (ADR-0649).
+pub const ONTOLOGY_JSON_FILE: &str = "ontology.json";
+
 /// One of the preview opt-in's three additive carriers (ADR-0719
 /// decision 3) — the typed vocabulary of [`PreviewSources`]. It carries
 /// no display text: each layer that names a carrier (a parse failure, the

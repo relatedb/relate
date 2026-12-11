@@ -224,10 +224,13 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
     let _guard = source.inner.read_guard()?;
     let lsn = source.inner.wal.lock()?.lsn;
     let snapshot_ts = source.inner.graph.commit_ts();
+    // ADR-0719: the clone carries the source's committed files — the
+    // config file's exact bytes, read once here at the cut and validated
+    // (an invalid edit refuses the clone).
+    let carried = relate_storage::CarriedConfig::read(&source.inner.store)?;
     // ADR-0804: the destination's admission for this publish is the
     // CARRIED contract's exclusion list — the source's config's
-    // declared patterns, the exact bytes the carry below plants,
-    // re-read here the way the carry itself re-reads at the cut.
+    // declared patterns, from the very bytes the carry below plants.
     // Resolved before the carry lands (the fresh destination holds no
     // config yet), so the destination's write gate is armed with the
     // contract its next open will enforce — never an empty set that
@@ -236,9 +239,7 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
     // codec's dump is its only reader, every other codec's dump
     // ignores it — the codec gate lives where its answer is
     // observable, the `SHOW SETTINGS` install.
-    let markdown_exclude = relate_storage::peek_vfs_config(&*source.inner.store.vfs())?
-        .markdown_exclude()
-        .to_vec();
+    let markdown_exclude = carried.config().exclude().to_vec();
     // ADR-0120 §7: the clone carries the source's current ontology
     // document; the destination checkpoint publishes it in `dest`'s codec.
     checkpoint_at(
@@ -250,16 +251,14 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
         &markdown_exclude,
     )?;
     init_empty_wal(dest, lsn)?;
-    // ADR-0719: the clone carries the source's committed files — the
-    // config file's exact bytes, re-read and re-validated here so the
-    // artifact matches the cut (an invalid edit refuses the clone), and
-    // into a markdown destination the committed ontology file the
-    // source resolves, so a carried locator names a file the clone
-    // holds. The engine never edits the user's files: these copies land
-    // in a destination the engine itself is creating — a `.rl` bundle's
-    // in-band inode or a fresh root — the same trust shape as the
-    // checkpoint carrying the ontology document above.
-    relate_storage::carry_committed_files(&source.inner.store, dest)?;
+    // The carry plants the config read at the cut and, into a markdown
+    // destination, the committed ontology file the source resolves, so a
+    // carried locator names a file the clone holds. The engine never
+    // edits the user's files: these copies land in a destination the
+    // engine itself is creating — a `.rl` bundle's in-band inode or a
+    // fresh root — the same trust shape as the checkpoint carrying the
+    // ontology document above.
+    carried.carry(&source.inner.store, dest)?;
     Ok(())
 }
 

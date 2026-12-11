@@ -59,7 +59,7 @@ fn an_excluded_drop_never_loads_and_cannot_refuse_the_open() {
     assert_eq!(
         row(
             &mut conn,
-            "SHOW SETTINGS YIELD name, value WHERE name = 'relate.markdown.exclude' RETURN value"
+            "SHOW SETTINGS YIELD name, value WHERE name = 'relate.folder.exclude' RETURN value"
         ),
         vec![string("[\"inbox/**\"]")],
         "SHOW SETTINGS reports the resolved list (ADR-0804 decision 6)"
@@ -126,8 +126,10 @@ fn a_write_that_would_land_in_an_excluded_path_refuses_the_checkpoint() {
             .unwrap();
         let refused = db.checkpoint().unwrap_err().to_string();
         assert!(
-            refused.contains(&format!("would render to '{rendered}'"))
-                && refused.contains("markdown.exclude"),
+            refused.contains(&format!(
+                "folder codec 'markdown': encode: the patch writes '{rendered}', which the \
+                 store's exclude list keeps out of the walk"
+            )) && refused.contains("relate.yaml"),
             "{label}: the refusal names the path and the list: {refused}"
         );
     }
@@ -267,17 +269,13 @@ fn a_foreign_sidecar_exclusion_set_cannot_steer_the_session_checkpoint() {
     assert!(vault.join("inbox/Clip.md").is_file());
 }
 
-/// ADR-0804: a publish into a fresh markdown destination arms its
-/// write gate with the CARRIED contract's exclusion list — the
-/// source's config, the exact bytes the carry plants, resolved before
-/// the carry lands. The reachable shape: a source whose uncheckpointed
-/// WAL holds a node under a path the (edited) carried config excludes
-/// — the clone's read-only open replays the WAL into its graph after
-/// the admission walk, so the publish cut meets a node the carried
-/// contract forbids, and must refuse — never write it under an empty
-/// set and let the destination's next open silently drop it.
+/// ADR-0804, ADR-0877: the store config is one of a folder store's
+/// guarded files, so an edit to its exclusion list while uncheckpointed
+/// writes are pending is the dirty-WAL guard's refusal — the clone's open
+/// of the source refuses before any publish could meet a node the edited
+/// contract forbids, and no destination is left behind.
 #[test]
-fn a_publish_into_a_markdown_destination_refuses_under_an_edited_carried_config() {
+fn a_publish_over_an_exclude_edit_under_pending_writes_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
     // The source vault: checkpointed clean, then a write left
@@ -294,8 +292,7 @@ fn a_publish_into_a_markdown_destination_refuses_under_an_edited_carried_config(
         db.leak_without_checkpoint();
     }
     // The edit while the source is closed: the contract now excludes
-    // the node's path — the carry below plants these exact bytes into
-    // the destination.
+    // the node's path.
     write_store_config(&src, "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n");
     let dest = dir.path().join("dest");
     let refused = Database::clone(
@@ -303,11 +300,13 @@ fn a_publish_into_a_markdown_destination_refuses_under_an_edited_carried_config(
         dest.to_str().unwrap(),
         CloneOptions::default(),
     )
-    .expect_err("the carried contract's gate refuses the publish")
+    .expect_err("the edited contract under pending writes refuses the source's open")
     .to_string();
     assert!(
-        refused.contains("would render to 'inbox/Clip.md'") && refused.contains("markdown.exclude"),
-        "the refusal names the path and the list: {refused}"
+        refused.contains(
+            "the markdown vault changed on disk while uncheckpointed writes were pending"
+        ),
+        "the dirty-WAL guard covers the store config: {refused}"
     );
     // The refusal left no destination behind (the failed open's
     // cleanup removed what the create had begun).

@@ -40,10 +40,10 @@ pub fn checkpoint_with_lsn(
     // fails to read or parse refuses the checkpoint (never an
     // empty-set default over a broken contract); no config at all is
     // the absent-contract default — nothing excluded.
-    let markdown_exclude = match crate::codec::markdown::manifest_exclude(target)? {
+    let markdown_exclude = match crate::codec::sidecar::manifest_exclude(target)? {
         Some(recorded) => recorded,
         None => crate::store_config::peek_vfs_config(&*target.vfs())?
-            .markdown_exclude()
+            .exclude()
             .to_vec(),
     };
     checkpoint_at(
@@ -150,11 +150,10 @@ pub fn has_published_snapshot(target: &StoreTarget) -> Result<bool> {
 
 /// Published checkpoint LSN, or 0 when the store has no manifest yet.
 ///
-/// Reads the codec envelope (`codec`, `checkpoint_lsn`, `commit_ts`). A
-/// Parquet manifest carries extra fields and a JSON manifest is only the
-/// envelope, so both builds report the same LSN.
+/// Reads the LSN the codec's published image records, through the
+/// codec's ops-table row: the classic codecs' root envelope (`codec`,
+/// `checkpoint_lsn`, `commit_ts`), a markdown or folder store's
+/// `.relate/` sidecar manifest. `0` when nothing is published yet.
 pub fn published_checkpoint_lsn(target: &StoreTarget) -> Result<u64> {
-    Ok(codec::read_envelope(target)?
-        .map(|env| env.checkpoint_lsn)
-        .unwrap_or(0))
+    Ok((codec::codec_ops(target.codec).published_checkpoint_lsn)(target)?.unwrap_or(0))
 }

@@ -173,30 +173,17 @@ pub(crate) mod manifest {
 pub(crate) mod value_encoding {
     use super::Classification;
 
-    /// The version an absent marker means, and the oldest this binary loads.
-    pub(crate) const ABSENT: u64 = 1;
-    /// What this binary writes while `graph.json` carries no ontology
-    /// document: a vector stored as its packed buffer (ADR-0735).
-    pub(crate) const CURRENT_VERSION: u64 = 4;
-    /// What this binary writes when `graph.json` carries the inline
-    /// `ontology` document (ADR-0120 §6): [`CURRENT_VERSION`] plus that
-    /// field.
-    pub(crate) const ONTOLOGY_VERSION: u64 = 5;
-    /// What this binary writes when the checkpoint's property content
-    /// crossed a UUID (ADR-0747): the v2 property codec plus the `uuid`
-    /// tag. An older binary meeting that tag would silently decode a user
-    /// MAP (the unknown-`__type` fallback), so the marker refuses it
-    /// closed at the gate instead — the same tripwire ADR-0120 gave the
-    /// ontology field. It outranks the ontology dimension: a UUID-bearing
-    /// checkpoint stamps it whether or not it carries an ontology, and
-    /// the ontology's presence still rides content probing. The marker
-    /// lands as 6: ADR-0735 claimed 4 and 5 for the packed-vector pair
-    /// between this decision's acceptance and its implementation.
-    pub(crate) const UUID_VERSION: u64 = 6;
-    /// Encodings 2 and 3 before ADR-0735: the element-wise vector
-    /// spelling; readable, rewritten at the next checkpoint.
-    const PRE_PACKED_VERSION: u64 = 2;
-    const PRE_PACKED_ONTOLOGY_VERSION: u64 = 3;
+    /// The marker vocabulary and the property codec each decodes with
+    /// live in the one table a folder codec reads too
+    /// ([`relate_model::folder_codec::value_marker`]): ADR-0120 §6's
+    /// ontology marker, ADR-0735's packed-vector pair, ADR-0747's uuid
+    /// marker, and the pre-packed pair still readable and rewritten at
+    /// the next checkpoint.
+    pub(crate) use relate_model::folder_codec::value_marker::{
+        ABSENT, CURRENT_VERSION, ONTOLOGY_VERSION, PRE_PACKED_ONTOLOGY_VERSION, PRE_PACKED_VERSION,
+        UUID_VERSION,
+    };
+
     /// Every readable marker the Current checks did not claim: the absent
     /// marker, the pre-packed pair (ADR-0735), and the content pair
     /// stamped against other content — each rewritten at the next
@@ -245,34 +232,6 @@ pub(crate) mod value_encoding {
             has_ontology,
             has_uuid: false,
         })
-    }
-
-    /// Which property codec decodes a marker (ADR-0747): the one table
-    /// the JSON property loader consults — never a numeric range
-    /// re-derived at a call site. `None` is the unsupported marker.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum PropertyCodec {
-        Legacy,
-        V2,
-    }
-
-    /// The marker vocabulary and its codec, declared once — the rows
-    /// `property_codec` looks up, so a marker a new format decision adds
-    /// is stamped, classified and given a codec from this one table.
-    const MARKERS: &[(u64, PropertyCodec)] = &[
-        (ABSENT, PropertyCodec::Legacy),
-        (PRE_PACKED_VERSION, PropertyCodec::V2),
-        (PRE_PACKED_ONTOLOGY_VERSION, PropertyCodec::V2),
-        (CURRENT_VERSION, PropertyCodec::V2),
-        (ONTOLOGY_VERSION, PropertyCodec::V2),
-        (UUID_VERSION, PropertyCodec::V2),
-    ];
-
-    pub(crate) fn property_codec(marker: u64) -> Option<PropertyCodec> {
-        MARKERS
-            .iter()
-            .find(|(m, _)| *m == marker)
-            .map(|(_, codec)| *codec)
     }
 
     /// Classify a decoded `value_encoding` marker against the content it

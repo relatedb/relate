@@ -122,8 +122,9 @@ pub use exec::implicit_keys::implicit_key_constraint_ops;
 pub use exec::procedures::{check_explicit_arity, check_implicit_passing_mode};
 pub use exec::{
     catalog_create_statements, ddl_notifications::ddl_notifications, deferred_existence_owed,
-    execute, execute_read_at, execute_read_streaming_at, validate_deferred_existence, ExecRequest,
-    GradeProbe, QueryResult, ReadAdmission,
+    execute, execute_read_at, execute_read_streaming_at, graph_type_violation,
+    validate_deferred_existence, ExecRequest, GradeProbe, GraphTypeViolation, QueryResult,
+    ReadAdmission,
 };
 pub use frontier_decline::{FrontierDecline, FrontierDeclineReason, FrontierRunDecline};
 pub use function_registry::builtin_function_deprecation;

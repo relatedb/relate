@@ -78,6 +78,13 @@ shared (acyclic) reference binds at each place it appears.
 
 ## Gotchas
 
+- **A folder store that names its codec opens with no codec argument** —
+  the first path open registers the installed `kind: codec` extensions
+  as the process's codec provider, so a store whose `relate.yaml` declares
+  `folder.codec` (or whose sidecar records a codec) resolves it. An
+  uninstalled codec (`folder codec 'F' is not available`) or one outside
+  the store's pin (`… does not match the store's pin`) throws `RelateError`
+  (`kind: "StorageError"`).
 - **PROFILE `actual.rows` can be `null`:** the engine did not count the operator's rows (a fold with no tally, ADR-0866).
 
 - **`{ readOnly: true }` beside a writer needs a directory store** — a `.rl`

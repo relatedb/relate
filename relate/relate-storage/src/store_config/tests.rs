@@ -29,8 +29,8 @@ fn an_absent_file_is_none_and_a_minimal_file_parses() {
         .unwrap()
         .expect("a present file parses");
     assert_eq!(config.preview(), PreviewFeatures::none());
-    assert_eq!(config.markdown_ontology(), None);
-    assert!(config.markdown_exclude().is_empty());
+    assert_eq!(config.ontology(), None);
+    assert!(config.exclude().is_empty());
 }
 
 #[test]
@@ -44,8 +44,8 @@ fn the_v1_keys_parse_to_their_fields() {
         config.preview(),
         PreviewFeatures::parse("ontology").unwrap()
     );
-    assert_eq!(config.markdown_ontology(), Some("schema/onto.yaml"));
-    assert!(config.markdown_exclude().is_empty());
+    assert_eq!(config.ontology(), Some("schema/onto.yaml"));
+    assert!(config.exclude().is_empty());
 }
 
 /// ADR-0804: the `markdown.exclude` list parses to its canonical
@@ -60,15 +60,15 @@ fn the_exclude_list_parses_to_its_canonical_patterns() {
     .unwrap()
     .expect("a present file parses");
     assert_eq!(
-        config.markdown_exclude(),
+        config.exclude(),
         ["inbox/**", "drafts", "a/b.md"].map(String::from)
     );
     // The other namespace keys are untouched beside it.
-    assert_eq!(config.markdown_ontology(), None);
+    assert_eq!(config.ontology(), None);
     let empty = read_vfs(&root_with("version: 1\nmarkdown:\n  exclude: []\n"))
         .unwrap()
         .expect("an empty list is the no-exclusions contract");
-    assert!(empty.markdown_exclude().is_empty());
+    assert!(empty.exclude().is_empty());
 }
 
 /// Every invalid pattern refuses naming the key and the file — the
@@ -154,7 +154,7 @@ fn a_content_free_file_declares_the_default_contract() {
             .unwrap()
             .expect("a present file parses");
         assert_eq!(config.preview(), PreviewFeatures::none());
-        assert_eq!(config.markdown_ontology(), None);
+        assert_eq!(config.ontology(), None);
     }
 }
 
@@ -183,7 +183,7 @@ fn the_locator_canonicalizes_through_the_vfs_segment_policy() {
         )))
         .unwrap()
         .expect("a present file parses");
-        assert_eq!(config.markdown_ontology(), Some(canonical), "{declared}");
+        assert_eq!(config.ontology(), Some(canonical), "{declared}");
     }
     // Absolute, escaping, empty and backslashed paths refuse.
     for path in [
@@ -211,7 +211,95 @@ fn the_markdown_namespace_is_inert_to_the_reader() {
     let config = read_vfs(&root_with("version: 1\nmarkdown:\n  ontology: onto.yaml\n"))
         .unwrap()
         .expect("the namespace is inert, never a refusal");
-    assert_eq!(config.markdown_ontology(), Some("onto.yaml"));
+    assert_eq!(config.ontology(), Some("onto.yaml"));
+}
+
+/// ADR-0877: the exclusion list is a folder-store fact — the
+/// `folder.exclude` key, with `markdown.exclude` its alias — and two
+/// spellings declaring different lists refuse.
+#[test]
+fn the_folder_exclude_list_and_its_markdown_alias_are_one_fact() {
+    for config in [
+        "version: 1\nfolder:\n  exclude:\n    - inbox/**\n",
+        "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n",
+        "version: 1\nfolder:\n  exclude:\n    - ./inbox/**\nmarkdown:\n  exclude:\n    - inbox//**\n",
+    ] {
+        let config = read_vfs(&root_with(config))
+            .unwrap()
+            .expect("a present file parses");
+        assert_eq!(config.exclude(), ["inbox/**"].map(String::from));
+    }
+    let error =
+        refused("version: 1\nfolder:\n  exclude:\n    - a\nmarkdown:\n  exclude:\n    - b\n");
+    assert!(
+        error.contains(
+            "the folder.exclude list and its markdown.exclude alias declare different patterns"
+        ),
+        "{error}"
+    );
+    let error = refused("version: 1\nfolder:\n  exclude:\n    - ../up\n");
+    assert!(error.contains("the folder.exclude pattern"), "{error}");
+    let error = refused("version: 1\nmarkdown:\n  exclude:\n    - ../up\n");
+    assert!(error.contains("the markdown.exclude pattern"), "{error}");
+    for codec in [SnapshotCodecKind::Markdown, SnapshotCodecKind::Folder] {
+        let config = read_vfs(&root_with("version: 1\nfolder:\n  exclude:\n    - inbox\n"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.exclude_for(codec), ["inbox"].map(String::from));
+    }
+    let config = read_vfs(&root_with("version: 1\nfolder:\n  exclude:\n    - inbox\n"))
+        .unwrap()
+        .unwrap();
+    assert!(config.exclude_for(SnapshotCodecKind::Json).is_empty());
+}
+
+#[test]
+fn the_folder_locator_and_its_markdown_alias_are_one_fact() {
+    for config in [
+        "version: 1\nfolder:\n  ontology: schema/onto.yaml\n",
+        "version: 1\nmarkdown:\n  ontology: schema/onto.yaml\n",
+        "version: 1\nfolder:\n  ontology: ./schema/onto.yaml\nmarkdown:\n  ontology: schema//onto.yaml\n",
+    ] {
+        let config = read_vfs(&root_with(config))
+            .unwrap()
+            .expect("a present file parses");
+        assert_eq!(config.ontology(), Some("schema/onto.yaml"));
+    }
+    let error = refused("version: 1\nfolder:\n  ontology: a.yaml\nmarkdown:\n  ontology: b.yaml\n");
+    assert!(
+        error.contains(
+            "the folder.ontology locator names 'a.yaml' and its markdown.ontology alias names \
+             'b.yaml'"
+        ),
+        "{error}"
+    );
+    let error = refused("version: 1\nfolder:\n  ontology: ../up.yaml\n");
+    assert!(
+        error.contains("the folder.ontology locator \"../up.yaml\" must be a non-empty path"),
+        "{error}"
+    );
+    assert!(refused("version: 1\nfolder:\n  ontology: 7\n").contains("invalid type"));
+}
+
+/// The folder-store keys live under `folder:` (or the `markdown:`
+/// alias) only: a top-level `ontology` or `exclude` is an unknown key,
+/// refused naming the known ones, and so is an unknown key inside the
+/// namespace.
+#[test]
+fn the_folder_keys_are_unknown_at_the_top_level() {
+    for config in [
+        "version: 1\nontology: onto.yaml\n",
+        "version: 1\nexclude:\n  - inbox\n",
+        "version: 1\nfolder:\n  locator: onto.yaml\n",
+    ] {
+        let error = refused(config);
+        assert!(error.contains("unknown field"), "{config}: {error}");
+    }
+    let error = refused("version: 1\nontology: onto.yaml\n");
+    assert!(
+        error.contains("folder"),
+        "the refusal names the known keys: {error}"
+    );
 }
 
 #[test]
@@ -219,7 +307,7 @@ fn an_absent_file_reads_as_the_default_contract() {
     let target = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
     let config = read(&target).unwrap();
     assert_eq!(config.preview(), PreviewFeatures::none());
-    assert_eq!(config.markdown_ontology(), None);
+    assert_eq!(config.ontology(), None);
 }
 
 #[test]
@@ -227,6 +315,7 @@ fn the_carry_writes_the_exact_bytes_of_a_valid_file_only() {
     let config = "# a comment\nversion: 1\npreview: [ontology]\n";
     let source = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
     let dest = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
+    let carry = crate::carry_committed_files;
     carry(&source, &dest).unwrap();
     assert!(
         !dest.vfs().exists(STORE_CONFIG_FILE).unwrap(),
@@ -242,6 +331,24 @@ fn the_carry_writes_the_exact_bytes_of_a_valid_file_only() {
     assert!(
         carry(&source, &dest).is_err(),
         "an invalid file refuses the carry"
+    );
+}
+
+/// The carry plants the bytes read at the cut: an edit after the read
+/// changes neither the config the cut was admitted under nor the file.
+#[test]
+fn the_carry_plants_the_config_read_at_the_cut() {
+    let cut = "version: 1\nmarkdown:\n  exclude: [drafts]\n";
+    let source = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
+    let dest = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
+    crate::atomic_write(&*source.vfs(), STORE_CONFIG_FILE, cut.as_bytes()).unwrap();
+    let carried = CarriedConfig::read(&source).unwrap();
+    crate::atomic_write(&*source.vfs(), STORE_CONFIG_FILE, b"version: 1\n").unwrap();
+    assert_eq!(carried.config().exclude(), ["drafts".to_string()]);
+    carried.carry(&source, &dest).unwrap();
+    assert_eq!(
+        crate::vfs::read_to_vec(&*dest.vfs(), STORE_CONFIG_FILE).unwrap(),
+        cut.as_bytes()
     );
 }
 
@@ -384,6 +491,99 @@ mod sidecar {
     }
 }
 
+fn declared(config: &str) -> Option<DeclaredCodec> {
+    read_vfs(&root_with(config))
+        .unwrap()
+        .expect("a present file parses")
+        .codec()
+        .cloned()
+}
+
+#[test]
+fn folder_codec_parses_a_name_or_a_pinned_map() {
+    assert_eq!(declared("version: 1\n"), None);
+    let named = declared("version: 1\nfolder:\n  codec: lines\n").expect("a codec");
+    assert_eq!(named.name(), "lines");
+    assert!(named.pin().is_empty());
+    assert_eq!(named.builtin(), None);
+    let digest = "AB".repeat(32);
+    let pinned = declared(&format!(
+        "version: 1\nfolder:\n  codec:\n    name: lines\n    version: ^1.2\n    sha256: {digest}\n"
+    ))
+    .expect("a codec");
+    assert_eq!(pinned.name(), "lines");
+    assert_eq!(pinned.pin().version.as_deref(), Some("^1.2"));
+    assert_eq!(pinned.pin().sha256, Some("ab".repeat(32)));
+    let bare = declared("version: 1\nfolder:\n  codec: {name: lines}\n").expect("a codec");
+    assert!(bare.pin().is_empty());
+    let markdown = declared("version: 1\nfolder:\n  codec: markdown\n").expect("a codec");
+    assert_eq!(markdown.builtin(), Some(SnapshotCodecKind::Markdown));
+}
+
+#[test]
+fn every_invalid_folder_codec_refuses_naming_the_file() {
+    for (config, reason) in [
+        ("folder:\n  codec: 7\n", "must be a codec name or a map"),
+        (
+            "folder:\n  codec: [lines]\n",
+            "must be a codec name or a map",
+        ),
+        ("folder:\n  codec: ''\n", "must be 1 to 64 characters"),
+        ("folder:\n  codec: ' lines'\n", "must be 1 to 64 characters"),
+        (
+            "folder:\n  codec: \"li\\nnes\"\n",
+            "must be 1 to 64 characters",
+        ),
+        ("folder:\n  codec: my/codec\n", "must be 1 to 64 characters"),
+        (
+            &*format!("folder:\n  codec: {}\n", "x".repeat(65)),
+            "must be 1 to 64 characters",
+        ),
+        ("folder:\n  codec: {version: ^1}\n", "missing field `name`"),
+        (
+            "folder:\n  codec: {name: lines, pin: x}\n",
+            "unknown field `pin`",
+        ),
+        (
+            "folder:\n  codec: {name: lines, version: one}\n",
+            "not a semver requirement",
+        ),
+        (
+            "folder:\n  codec: {name: lines, sha256: abc}\n",
+            "64 hexadecimal digits",
+        ),
+        (
+            "folder:\n  codec: parquet\n",
+            "spells the built-in snapshot codec 'parquet'",
+        ),
+        (
+            "folder:\n  codec: folder\n",
+            "spells the built-in snapshot codec 'folder'",
+        ),
+        (
+            "folder:\n  codec: Markdown\n",
+            "spells the built-in snapshot codec 'markdown'",
+        ),
+        (
+            "folder:\n  codec: {name: markdown, version: ^1}\n",
+            "takes no version or sha256 pin",
+        ),
+        (
+            "markdown:\n  codec: lines\n",
+            "unknown field `codec`, expected `ontology` or `exclude`",
+        ),
+    ] {
+        let refusal = refused(&format!("version: 1\n{config}"));
+        assert!(
+            refusal.starts_with(&format!(
+                "storage error: store config file {STORE_CONFIG_FILE}"
+            )),
+            "{config}: {refusal}"
+        );
+        assert!(refusal.contains(reason), "{config}: {refusal}");
+    }
+}
+
 /// The published JSON Schema (ADR-0719) agrees with the reader — the
 /// drift guard. It never evaluates the schema generally: it reads the
 /// schema's own vocabulary, closedness, requiredness, constants and
@@ -394,14 +594,16 @@ mod sidecar {
 /// alone, and the schema carries neither.
 #[test]
 fn the_published_schema_agrees_with_the_reader() {
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schema/relate-yaml-1.schema.json"))
-            .expect("the published schema is valid JSON");
-    check_level(&schema, &[]);
+    check_level(&published_schema(), &[]);
     assert!(
         accepts(&minimal()),
         "the minimal document omits every optional key"
     );
+}
+
+fn published_schema() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../schema/relate-yaml-1.schema.json"))
+        .expect("the published schema is valid JSON")
 }
 
 /// The annotation keywords: no validation semantics to mirror.
@@ -501,6 +703,15 @@ fn check_property(path: &[&str], key: &str, rule: &serde_json::Value) {
                     "{path:?}.{key}: only the constant"
                 );
             }
+            "oneOf" => {
+                for branch in value.as_array().expect("oneOf is a list") {
+                    check_branch(path, key, branch);
+                }
+                assert!(
+                    !accepts(&with_key(path, key, serde_json::json!(7))),
+                    "{path:?}.{key}: a value no branch matches"
+                );
+            }
             "items" => {
                 let item_wrong = match value["type"].as_str() {
                     Some("string") => serde_json::json!([7]),
@@ -522,24 +733,72 @@ fn check_property(path: &[&str], key: &str, rule: &serde_json::Value) {
     }
 }
 
+/// Check one `oneOf` branch of `path.key`: its example is accepted; a
+/// string branch carries no other keyword, an object branch is a schema
+/// level of its own.
+fn check_branch(path: &[&str], key: &str, branch: &serde_json::Value) {
+    let example = branch["examples"][0].clone();
+    assert!(
+        accepts(&with_key(path, key, example)),
+        "{path:?}.{key}: a branch's example"
+    );
+    match branch["type"].as_str() {
+        Some("string") => {
+            for keyword in branch.as_object().expect("a branch is an object").keys() {
+                if keyword != "type" && !is_annotation(keyword) {
+                    unmirrored(path, keyword);
+                }
+            }
+        }
+        Some("object") => {
+            let mut nested = path.to_vec();
+            nested.push(key);
+            check_level(branch, &nested);
+        }
+        other => panic!("{path:?}.{key}: branch type {other:?} is not mirrored"),
+    }
+}
+
 /// The smallest document the reader accepts.
 fn minimal() -> serde_json::Value {
     serde_json::json!({ "version": FORMAT_VERSION })
 }
 
 /// The object at `path` inside `document`, each missing level created
-/// empty — the one path walk both document builders share.
+/// holding its required keys at their first examples — the one path walk
+/// both document builders share.
 fn level_mut<'a>(
     document: &'a mut serde_json::Value,
     path: &[&str],
 ) -> &'a mut serde_json::Map<String, serde_json::Value> {
+    let schema = published_schema();
+    let mut rule = &schema;
     let mut level = document;
     for segment in path {
+        rule = &rule["properties"][*segment];
+        if let Some(branches) = rule["oneOf"].as_array() {
+            rule = branches
+                .iter()
+                .find(|branch| branch["type"] == "object")
+                .expect("an object branch");
+        }
+        let required: serde_json::Map<_, _> = rule["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|key| {
+                let key = key.as_str().expect("a key");
+                (
+                    key.to_string(),
+                    rule["properties"][key]["examples"][0].clone(),
+                )
+            })
+            .collect();
         level = level
             .as_object_mut()
             .expect("an object level")
             .entry(segment.to_string())
-            .or_insert_with(|| serde_json::json!({}));
+            .or_insert_with(|| serde_json::Value::Object(required));
     }
     level.as_object_mut().expect("an object level")
 }

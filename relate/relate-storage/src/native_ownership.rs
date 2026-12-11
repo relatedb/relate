@@ -3,8 +3,8 @@
 //! probes, the writer lease, and the no-replace rename. The shared
 //! knowledge (the shape verdict and its classification, both refusal
 //! families, the probe/rename error vocabulary) and the
-//! caller-supplied-VFS adapter live in `codec::markdown::adoption`, the
-//! sidecar family's one home for them.
+//! caller-supplied-VFS adapter live in `codec::sidecar::adoption`, the
+//! folder sidecar's one home for them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ mod identity;
 mod marker_adoption;
 mod reset;
 
-use crate::codec::markdown::EngineEntry;
+use crate::codec::sidecar::EngineEntry;
 use crate::vfs::native::{native_entry_kind, NativeEntryKind};
 use crate::vfs::{NativeLease, NativeVfs};
 use identity::{
@@ -130,13 +130,13 @@ pub(crate) fn adopt_legacy_layout(root: &Path) -> Result<()> {
 /// content); a legacy `.cypherlite/` without the manifest (a classic
 /// store's schema mirror alone) is inert, and the open proceeds. The
 /// engine directory's names and every verdict, refusal, and error the
-/// two adoptions share belong to the sidecar family's homes
-/// (`codec::markdown::layout` for the vocabulary,
-/// `codec::markdown::adoption` for the classification); what stays
+/// two adoptions share belong to the folder sidecar's homes
+/// (`codec::sidecar::layout` for the vocabulary,
+/// `codec::sidecar::adoption` for the classification); what stays
 /// here is the native substrate — the host probes, the writer lease,
 /// and the no-replace rename.
 pub(crate) fn refuse_unadopted_legacy(root: &Path) -> Result<()> {
-    use crate::codec::markdown::{
+    use crate::codec::sidecar::{
         engine_dir_probe_error, legacy_sidecar_error, probe_manifest_at, LegacySidecarRepair,
         ManifestProbe, SidecarSpelling, LEGACY_ENGINE_DIR,
     };
@@ -151,16 +151,16 @@ pub(crate) fn refuse_unadopted_legacy(root: &Path) -> Result<()> {
 
 /// One engine-directory entry's shape at a host path — the native
 /// adoption's one probe, returning the shared
-/// [`crate::codec::markdown::EngineEntry`] verdict (the adoption
+/// [`crate::codec::sidecar::EngineEntry`] verdict (the adoption
 /// module holds the classification's one home): a benign absence is
 /// `Absent`, every other error is an error through
-/// [`crate::codec::markdown::engine_dir_probe_error`] (never folded
+/// [`crate::codec::sidecar::engine_dir_probe_error`] (never folded
 /// into absence), and a present entry is a directory or something else
 /// (a file, an alias).
 fn engine_entry(root: &Path, name: &str) -> Result<EngineEntry> {
     match fs::symlink_metadata(root.join(name)) {
         Err(err) if crate::codec::benign_absence(&err) => Ok(EngineEntry::Absent),
-        Err(err) => Err(crate::codec::markdown::engine_dir_probe_error(name, &err)),
+        Err(err) => Err(crate::codec::sidecar::engine_dir_probe_error(name, &err)),
         Ok(meta) => Ok(match native_entry_kind(&meta) {
             NativeEntryKind::Dir => EngineEntry::Dir,
             _ => EngineEntry::Other,
@@ -227,7 +227,7 @@ fn adopt_rename(from: &Path, to: &Path) -> std::io::Result<()> {
 /// rename of `<root>/{LEGACY_ENGINE_DIR}` to `<root>/{ENGINE_DIR}` —
 /// one rename of the whole tree, no dual-read path — through the one
 /// shape verdict and the one refusals the caller-supplied-VFS adoption
-/// shares (`codec::markdown::adoption`). A store carrying both
+/// shares (`codec::sidecar::adoption`). A store carrying both
 /// directories refuses closed with the hand repair; a store carrying
 /// neither is fresh and untouched. Sequenced by
 /// [`adopt_legacy_layout`], the one entry owning the order: this runs
@@ -237,9 +237,8 @@ fn adopt_rename(from: &Path, to: &Path) -> std::io::Result<()> {
 // shortcut: the rename is not parent-dir-fsynced — a crash inside the
 // window leaves the legacy name, and the next writable open re-adopts.
 pub(crate) fn adopt_legacy_engine_dir(root: &Path) -> Result<()> {
-    use crate::codec::markdown::{
-        adoption_refusal, adoption_rename_error, AdoptionVerdict, ENGINE_DIR, LEGACY_ENGINE_DIR,
-    };
+    use crate::codec::sidecar::{adoption_refusal, adoption_rename_error, AdoptionVerdict};
+    use crate::codec::sidecar::{ENGINE_DIR, LEGACY_ENGINE_DIR};
     // Hold the root's exclusive writer lease across the classification
     // as well as the rename: a live writable opener of the same store
     // never has its engine directory moved underneath it, a concurrent
@@ -576,11 +575,12 @@ impl Drop for LeaseBuild {
 /// directory, or an incomplete-reset sentinel). Checked by lstat so a
 /// symlinked marker still counts as present.
 pub(crate) fn has_bootstrap_markers(root: &Path) -> Result<bool> {
-    use crate::codec::markdown::{ENGINE_DIR, LEGACY_ENGINE_DIR};
+    use crate::codec::sidecar::SidecarSpelling;
     for name in MarkerFamily::ALL
         .into_iter()
         .flat_map(MarkerFamily::spellings)
-        .chain([ENGINE_DIR, LEGACY_ENGINE_DIR, RESET_INCOMPLETE])
+        .chain(SidecarSpelling::ALL.map(SidecarSpelling::engine_dir))
+        .chain([RESET_INCOMPLETE])
     {
         if identity::lstat_exists(&root.join(name))? {
             return Ok(true);

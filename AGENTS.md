@@ -228,6 +228,8 @@ relate/                          the engine
   relate-storage                 VFS, log format, and snapshot codecs the write engines use
   relate-markdown                markdown vault grammar (ADR-0406): frontmatter
                                  parse/emit, wikilinks, sanitization
+  relate-codec-markdown          the markdown vault folder codec (ADR-0406, ADR-0877),
+                                 the built-in relate-storage links; core/model/markdown only (R9)
   relate-splitter                shared statement splitting / input completeness
 
 surfaces/                        adapters of `relate::Database` to users, hosts, integrations
@@ -244,6 +246,9 @@ surfaces/                        adapters of `relate::Database` to users, hosts,
   relate-load                    Neo4j/Aura Query API v2 → CREATE into Database (ADR-0080)
   relate-arrow                   CypherValue ↔ Arrow RecordBatch conversion
   relate-eggs                    hidden REPL dot-command seam + sprite kit for the CLI's `eggs` feature (ADR-0543)
+  relate-codec-host              the native hosts' folder codec provider: installed codec
+                                 extensions (bridge, child, codec-only registry walk, pins),
+                                 the config-dir rule (ADR-0834)
   relate-feedback                the Mixpanel `/track` client, layered telemetry opt-out and
                                  consent record shared by the CLI's usage metrics and
                                  person-consented agent feedback (ADR-0588)
@@ -289,7 +294,12 @@ Dependency rules (ADR-0103), on resolved workspace graph by dep kind:
   `testing/relate-test-support`. A first-party child never links a surface:
   the host is not linkable into a child
 
-R1–R5 and R7 enforced by `cargo xtask check-boundaries` (CI); R6 = review
+- **R9** — normal and build deps of a built-in folder codec crate
+  (`relate/relate-codec-markdown`) target `relate/relate-core`,
+  `relate/relate-model` and `relate/relate-markdown` only: the codec
+  runs in the host's process or behind `relate-codec/1` unchanged
+
+R1–R5, R7 and R9 enforced by `cargo xtask check-boundaries` (CI); R6 = review
 rule. Engine never depends on surfaces, extensions, or testing; engine code
 needing formatter, loader, binding, or harness moves to a surface or
 `relate-test-support`.

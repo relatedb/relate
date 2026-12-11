@@ -190,6 +190,22 @@ clone takes the destination store's own open request and returns the
 opened clone with its one connection, in the codec it published, every
 failed exit owing the destination the emptiness a failed publish left.
 
+A folder of foreign files opens as a live store through a folder codec
+(ADR-0834): the embedder hands one in through `OpenOptions.folder_codec`, or
+the store names its own in `relate.yaml` (`folder.codec`, optionally pinned
+to a version requirement and a SHA-256) and the open resolves that name
+through the one provider the process installed with
+`relate::folder_codec::set_codec_provider` — so a committed folder
+repository opens by its path alone. The store names a codec and never
+supplies one: the provider answers only codecs its host already has, and a
+missing provider, an unknown name or a pin miss refuses the open with
+`Error::CodecUnresolved` naming the codec. The engine never runs or
+digests a codec: a provider verifies the `sha256` pin of what it will run,
+and a codec handed in through `OpenOptions` is the embedder's to vouch for.
+`folder_codec::is_codec_name` and `folder_codec::check_view_file_name` are
+the names a store, a sidecar and a codec may use. See the
+[runnable folder codec example](examples/folder_codec.md).
+
 Older Native roots with an untyped direct `wal/` cannot be safely reopened or
 reset automatically: a closed independent root at that path can have the same
 WAL segment layout. The storage crate provides an explicit offline adoption

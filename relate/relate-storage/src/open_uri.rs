@@ -57,7 +57,8 @@ pub(crate) fn bundle_store_target(
     config: Option<crate::CodecOpenConfig>,
 ) -> Result<StoreTarget> {
     let mut target = on_vfs(vfs, SnapshotCodecKind::created(requested));
-    target.codec = codec::resolve_codec(&target, requested)?;
+    let codec = codec::resolve_codec(&target, requested)?;
+    target.settle_codec(codec);
     install_config(target, config)
 }
 
@@ -135,9 +136,9 @@ pub(crate) fn open_bundle_bytes_vfs(
 /// under the lease pointing at it.
 #[cfg(not(target_arch = "wasm32"))]
 fn rebase_legacy_wal_dir(root: &Path, wal_dir: PathBuf) -> PathBuf {
-    let legacy = root.join(codec::markdown::LEGACY_ENGINE_DIR);
+    let legacy = root.join(codec::sidecar::LEGACY_ENGINE_DIR);
     match wal_dir.strip_prefix(&legacy) {
-        Ok(under) => root.join(codec::markdown::ENGINE_DIR).join(under),
+        Ok(under) => root.join(codec::sidecar::ENGINE_DIR).join(under),
         Err(_) => wal_dir,
     }
 }
@@ -167,11 +168,13 @@ fn try_open_unbootstrapped_readonly_markdown(
     }
     let dir = crate::native_ownership::resolve_readonly_root(path)?;
     let vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::new(dir.clone()));
-    if evidence_required && !codec::markdown::has_unbootstrapped_vault_evidence(&*vfs)? {
+    let mut target =
+        crate::on_vfs_with_empty_memory_wal(vfs, Some(dir), SnapshotCodecKind::Markdown)?;
+    if evidence_required && !codec::folder::has_unbootstrapped_evidence(&target)? {
         return Ok(None);
     }
-    let mut target = codec::markdown::unbootstrapped_readonly_target(dir, vfs)?;
-    target.codec = codec::resolve_codec(&target, Some(SnapshotCodecKind::Markdown))?;
+    let codec = codec::resolve_codec(&target, Some(SnapshotCodecKind::Markdown))?;
+    target.settle_codec(codec);
     Ok(Some(target))
 }
 
@@ -229,7 +232,7 @@ pub(crate) fn open_native_uri(
     // so it hands the codec-config gate that proof directly.
     // `resolve_codec` after the lease stays authoritative for every
     // other conflict shape.
-    let hint = codec::markdown::prepare_lease(path, requested)?;
+    let hint = codec::sidecar::prepare_lease(path, requested)?;
     // The codec-specific open-time configuration installs — or is
     // refused — before the lease below materializes a WAL directory and
     // its role marker, so a refused open on a fresh path leaves nothing
@@ -282,15 +285,17 @@ pub(crate) fn open_native_uri(
     // The default root/wal can be an alias. Never resolve that alias again
     // after leasing its canonical target, including on WAL open and rotation.
     let wal_vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::with_lease(wal.clone(), lease));
-    let mut target = StoreTarget {
-        vfs,
-        wal_vfs,
-        wal_prefix: String::new(),
-        native_root: Some(dir),
-        wal_native: Some(wal),
-        codec: SnapshotCodecKind::Parquet,
-        codec_config: None,
-    };
-    target.codec = codec::resolve_codec(&target, requested)?;
+    let mut target = crate::assemble_target(
+        crate::StoreBacking {
+            vfs,
+            wal_vfs,
+            wal_prefix: String::new(),
+            native_root: Some(dir),
+            wal_native: Some(wal),
+        },
+        SnapshotCodecKind::created(requested),
+    );
+    let codec = codec::resolve_codec(&target, requested)?;
+    target.settle_codec(codec);
     install_config(target, config)
 }

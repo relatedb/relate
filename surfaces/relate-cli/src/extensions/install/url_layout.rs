@@ -7,9 +7,9 @@
 
 use std::path::Path;
 
-use crate::extensions::registry::MANIFEST_FILE;
 use crate::github_url::{self, GithubWebUrl, WebVerb};
 use crate::plaintext::path_suffix;
+use relate_codec_host::registry::MANIFEST_FILE;
 
 use super::error::InstallError;
 

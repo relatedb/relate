@@ -350,11 +350,11 @@ fn one_writable_open_adopts_a_full_legacy_layout() {
     drop(target);
     // Relabel the root pair and the engine-WAL pair to legacy, then
     // the sidecar tree itself: the legacy store's exact shape.
-    let engine_wal = root.join(crate::codec::markdown::WAL_DIR);
+    let engine_wal = root.join(crate::codec::sidecar::WAL_DIR);
     relabel_to_legacy(&root, &engine_wal);
     std::fs::rename(
-        root.join(crate::codec::markdown::ENGINE_DIR),
-        root.join(crate::codec::markdown::LEGACY_ENGINE_DIR),
+        root.join(crate::codec::sidecar::ENGINE_DIR),
+        root.join(crate::codec::sidecar::LEGACY_ENGINE_DIR),
     )
     .unwrap();
 
@@ -363,18 +363,16 @@ fn one_writable_open_adopts_a_full_legacy_layout() {
     // The sidecar tree adopted back to `.relate/`, the root markers
     // renamed and retyped, and the WAL markers inside the moved tree
     // adopted in place — one spelling left anywhere.
-    assert!(root.join(crate::codec::markdown::MANIFEST).is_file());
-    assert!(!root
-        .join(crate::codec::markdown::LEGACY_ENGINE_DIR)
-        .exists());
+    assert!(root.join(crate::codec::sidecar::MANIFEST).is_file());
+    assert!(!root.join(crate::codec::sidecar::LEGACY_ENGINE_DIR).exists());
     assert_eq!(std::fs::read(root.join(LOCK_MARKER)).unwrap(), ROOT_ROLE);
     assert_eq!(
-        std::fs::read(root.join(crate::codec::markdown::WAL_DIR).join(LOCK_MARKER)).unwrap(),
+        std::fs::read(root.join(crate::codec::sidecar::WAL_DIR).join(LOCK_MARKER)).unwrap(),
         WAL_ROLE
     );
     for legacy in [
         root.join(LEGACY_LOCK_MARKER),
-        root.join(crate::codec::markdown::WAL_DIR)
+        root.join(crate::codec::sidecar::WAL_DIR)
             .join(LEGACY_LOCK_MARKER),
     ] {
         assert!(!legacy.exists(), "{legacy:?} must be adopted away");

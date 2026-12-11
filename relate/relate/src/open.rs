@@ -19,14 +19,15 @@ use relate_storage::{
 };
 
 use super::commit_timing::commit_timing_env;
+use super::folder_codec::StoreCodec;
 use super::ontology;
 use super::open_config::{
     reject_cypherlite_env, resolve_bulk_batch_limits, resolve_checkpoint_interval,
-    resolve_codec_config, resolve_durability_mode, resolve_expression_memo_budget,
+    resolve_codec_and_config, resolve_durability_mode, resolve_expression_memo_budget,
     resolve_expression_memory_limit, resolve_load_csv_dir, resolve_load_csv_max_bytes,
     resolve_load_threads, resolve_max_traversal_depth, resolve_memory_limit,
-    resolve_pattern_engine, resolve_preflight_preview, resolve_snapshot_codec,
-    resolve_token_limits, resolve_wal_payload_limit, PreflightPreview,
+    resolve_pattern_engine, resolve_preflight_preview, resolve_token_limits,
+    resolve_wal_payload_limit, PreflightPreview,
 };
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
@@ -244,6 +245,37 @@ struct OpenKnobs {
     load_threads: LoadThreads,
 }
 
+impl OpenKnobs {
+    /// Select the folder codec the store names; a requested snapshot
+    /// codec must be the one it opens as.
+    fn name_store_codec(
+        &mut self,
+        opts: &OpenOptions,
+        declared: &relate_storage::StoreConfig,
+        recorded: impl FnOnce() -> Result<Option<String>>,
+    ) -> Result<()> {
+        match crate::folder_codec::resolve_store_codec(
+            opts.folder_codec.as_ref(),
+            self.snapshot_codec,
+            declared.codec(),
+            recorded,
+        )? {
+            StoreCodec::Unnamed => {}
+            StoreCodec::Builtin(kind) => self.snapshot_codec = Some(kind),
+            StoreCodec::Resolved(codec) => {
+                if let Some(config) = &self.codec_config {
+                    return Err(config.mismatch_error(SnapshotCodecKind::Folder));
+                }
+                self.snapshot_codec = Some(SnapshotCodecKind::Folder);
+                self.codec_config = Some(CodecOpenConfig::Folder(relate_storage::FolderOpen::new(
+                    codec,
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Database {
     /// Open `:memory:`, a filesystem path, or `file://…`.
     /// Paths ending in `.rl` — or the legacy v0.16 `.cl` — are a single-file
@@ -314,12 +346,12 @@ impl Database {
         // feature list, and markdown body-property spec before
         // parse_uri_opening leases a directory. A failed open must not
         // leave that directory behind.
-        let knobs = Self::open_preflight(&opts)?;
-        install_vortex_codec_if_requested(
-            &opts,
-            knobs.preview,
-            &relate_storage::peek_directory_config(uri)?,
-        )?;
+        let mut knobs = Self::open_preflight(&opts)?;
+        let declared = relate_storage::peek_directory_config(uri)?;
+        install_vortex_codec_if_requested(&opts, knobs.preview, &declared)?;
+        knobs.name_store_codec(&opts, &declared, || {
+            relate_storage::peek_directory_codec_name(uri)
+        })?;
         let read_only = opts.mode.is_read_only();
         // The codec-specific configuration rides the parse: the storage
         // layer installs — or refuses — it before the native lease, so
@@ -349,7 +381,10 @@ impl Database {
     /// adopts it, and a legacy `.cypherlite/` without the manifest (a
     /// classic store's schema mirror alone) is inert, opened unchanged.
     pub fn open_vfs(vfs: Arc<dyn Vfs>, opts: OpenOptions) -> Result<Self> {
-        let knobs = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        let (mut knobs, declared) = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        knobs.name_store_codec(&opts, &declared, || {
+            relate_storage::recorded_codec_name(&*vfs)
+        })?;
         // No lease to protect here (the VFS is caller-supplied): the
         // construction itself gates the codec configuration before its
         // pre-read step, so a config-refused open never reaches the
@@ -415,7 +450,7 @@ impl Database {
     /// decides whether the loaded source is released afterwards.
     pub(crate) fn open_bundle_bytes_inner(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
         let vfs = relate_storage::bundle_bytes_vfs(bytes, opts.wal_dir.clone())?;
-        let knobs = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        let (knobs, _) = Self::preflight_and_install_codec(&opts, &*vfs)?;
         // The path open's install-before-resolve order, over the bytes
         // container: the target half's codec resolution consults the shard
         // registry the preamble may just have installed — a vortex bundle
@@ -433,15 +468,16 @@ impl Database {
     /// the fail-before-lease preflight, the store-committed config peeked
     /// through the VFS, and the Vortex shard-codec install the peek's
     /// declaration may require (ADR-0703) — the two arms differ only in
-    /// how the store is built.
-    fn preflight_and_install_codec(opts: &OpenOptions, vfs: &dyn Vfs) -> Result<OpenKnobs> {
+    /// how the store is built. The peeked config comes back for the
+    /// folder codec it may name.
+    fn preflight_and_install_codec(
+        opts: &OpenOptions,
+        vfs: &dyn Vfs,
+    ) -> Result<(OpenKnobs, relate_storage::StoreConfig)> {
         let knobs = Self::open_preflight(opts)?;
-        install_vortex_codec_if_requested(
-            opts,
-            knobs.preview,
-            &relate_storage::peek_vfs_config(vfs)?,
-        )?;
-        Ok(knobs)
+        let declared = relate_storage::peek_vfs_config(vfs)?;
+        install_vortex_codec_if_requested(opts, knobs.preview, &declared)?;
+        Ok((knobs, declared))
     }
 
     /// LOAD CSV root and byte limit from `opts` — the root with
@@ -471,6 +507,7 @@ impl Database {
         // fails closed before any knob resolves it as unset.
         reject_cypherlite_env()?;
         let preview = resolve_preflight_preview(opts)?;
+        let (snapshot_codec, codec_config) = resolve_codec_and_config(opts)?;
         Ok(OpenKnobs {
             csv_policy: Self::load_csv_policy(opts)?,
             logical_graph_size_limit: resolve_memory_limit(opts)?,
@@ -481,8 +518,8 @@ impl Database {
             durability_mode: resolve_durability_mode(opts)?,
             preview,
             pattern_engine: resolve_pattern_engine()?,
-            snapshot_codec: resolve_snapshot_codec(opts)?,
-            codec_config: resolve_codec_config(opts)?,
+            snapshot_codec,
+            codec_config,
             checkpoint_interval: resolve_checkpoint_interval(opts)?,
             bulk_batch_limits: resolve_bulk_batch_limits()?,
             wal_payload_limit: resolve_wal_payload_limit(opts)?,
@@ -553,6 +590,7 @@ impl Database {
                 ontology,
                 committed,
                 config,
+                folder_keys,
             },
             open_peak_transient_bytes,
         ) = open_store_scoped(
@@ -581,9 +619,9 @@ impl Database {
         // ADR-0804: the markdown vault's resolved exclusion list rides
         // the same pre-share bundle, so every namespace's `SHOW
         // SETTINGS` reports it — the one codec gate
-        // ([`StoreConfig::markdown_exclude_for`]) applied here, at its
+        // ([`StoreConfig::exclude_for`]) applied here, at its
         // one facade site: the install that feeds the setting row.
-        graph.configure_markdown_exclude(config.markdown_exclude_for(store.snapshot_codec()));
+        graph.configure_markdown_exclude(config.exclude_for(store.snapshot_codec()));
         // ADR-0729: the serving surface's bound address rides the same
         // pre-share bundle, so every namespace's `SHOW DATABASES` reports it.
         graph.configure_advertised_address(opts.advertised_address.clone());
@@ -634,7 +672,9 @@ impl Database {
         // memory from `store` — so an ephemeral open has nothing left to
         // read from it. One named operation releases the source; a
         // `:memory:` open is its own stand-in already (the release is the
-        // no-op it never takes).
+        // no-op it never takes). The store's commit gate (ADR-0837) is
+        // built over the store the open loaded, before the release.
+        let commit_gate = crate::commit::CommitGate::of(&store);
         let (store, wal) = if opts.mode == OpenMode::Ephemeral && store.vfs().durable() {
             release_durable_source(store, wal)?
         } else {
@@ -650,13 +690,14 @@ impl Database {
                 ontology,
                 commit_timing,
                 open_peak_transient_bytes,
+                commit_gate,
             },
         )?);
         #[cfg(not(target_arch = "wasm32"))]
         let lease: InstalledLease = writer_lease;
         #[cfg(target_arch = "wasm32")]
         let lease: InstalledLease = ();
-        finish_open(&shared, committed, lease)?;
+        finish_open(&shared, committed, folder_keys.as_ref(), lease)?;
         Ok(Self { inner: shared })
     }
 }
@@ -671,14 +712,19 @@ type InstalledLease = Option<relate_storage::WriterLease>;
 type InstalledLease = ();
 
 /// The open tail, everything after [`Shared::new`]: the committed schema's
-/// apply, the token table's baseline drain, the writer-lease install and the
-/// three background-thread starts. One named step, so `open_store` reads
-/// resolve → open → build → finish and the constructor stops growing per
-/// feature. The lease carrier is [`InstalledLease`] — empty on wasm, where
-/// there is no filesystem lease to install.
+/// apply, the folder store's load check over the keys its load returned,
+/// the token table's baseline drain, the writer-lease install and the
+/// three background-thread starts. One
+/// named step, so `open_store` reads resolve → open → build → finish and
+/// the constructor stops growing per feature. The lease carrier is
+/// [`InstalledLease`] — empty on wasm, where there is no filesystem lease to
+/// install. Its last step arms a writable handle's persist-on-drop: a
+/// refused tail leaves the store as it found it, the handle's drop taking
+/// no checkpoint of a state the open never finished.
 fn finish_open(
     shared: &Arc<Shared>,
     committed: Option<crate::committed::ResolvedCommitted>,
+    folder_keys: Option<&relate_storage::FolderKeys>,
     _writer_lease: InstalledLease,
 ) -> Result<()> {
     // The committed schema's open tail (ADR-0649): applied after the schema
@@ -695,6 +741,11 @@ fn finish_open(
     // implicit uniqueness constraints, applied after the committed schema
     // so a key the ontology already constrains is left alone.
     crate::committed::apply_implicit_keys(&shared.graph, &shared.store)?;
+    // ADR-0837: a folder store's decoded files are checked against the
+    // graph type they now serve under, so a file value the type refuses
+    // fails the open naming its codec key — never a later, unrelated
+    // write.
+    crate::check_loaded_folder(folder_keys, &shared.graph)?;
     // ADR-0687: the state this open installed — the WAL replay and the
     // committed schema above — is the token table's baseline, not a change:
     // no plan can predate the open, so the mutation sites' reports are
@@ -712,6 +763,10 @@ fn finish_open(
     crate::resize::start_checkpoint_timer(shared)?;
     crate::resize::start_durability_timer(shared)?;
     crate::resize::start_follow_thread(shared)?;
+    shared.persist_on_drop.store(
+        !shared.resolved.read_only,
+        std::sync::atomic::Ordering::Release,
+    );
     Ok(())
 }
 

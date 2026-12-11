@@ -121,3 +121,14 @@ the tooling that syncs those folders.
 - The sidecar's manifest carries the resolved list; an older engine
   ignores the field and walks unexcluded (its own behavior, loudly, on
   malformed drops).
+
+## Later references
+
+- [ADR-0877](./0877-markdown-is-the-built-in-folder-codec.md) makes the
+  list every folder store's: declared as `folder.exclude` (the `folder:`
+  namespace of
+  [ADR-0837](./0837-folder-codec-commit-gate-and-ontology.md), with
+  `markdown.exclude` its alias), it governs every folder store's walk, and
+  the write gate is the folder host's, over every patch path. `SHOW
+  SETTINGS` reports the list as `relate.folder.exclude`, the name of the
+  key that declares it.

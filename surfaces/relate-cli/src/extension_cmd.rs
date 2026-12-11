@@ -30,7 +30,7 @@ use crate::parse_error::ParseError;
 
 use crate::extension_init::InitSpec;
 use crate::extensions::provenance::{Provenance, MARKER_FILE};
-use crate::extensions::registry::ActionRegistry;
+use crate::extensions::registry::PackageRegistry;
 use crate::extensions::source::{
     is_full_commit_sha, Approval, GithubSpec, InstallArgs, InstallSource,
 };
@@ -518,8 +518,8 @@ fn run_list_available() -> i32 {
 fn available_rows() -> Result<Vec<String>, String> {
     let index =
         crate::extensions::channel::fetch_verified_index().map_err(|err| err.to_string())?;
-    let registry = ActionRegistry::load().map_err(|err| err.to_string())?;
-    let installed = |name: &str| registry.find(name).is_some();
+    let registry = PackageRegistry::load().map_err(|err| err.to_string())?;
+    let installed = |name: &str| registry.package(name).is_some();
     Ok(crate::extensions::channel::available_rows(
         &index, &installed,
     ))
@@ -530,8 +530,8 @@ fn available_rows() -> Result<Vec<String>, String> {
 /// installed set or a broken marker is the refusal naming the offender
 /// (the registry's own pinned texts) — never a partial listing.
 fn installed_rows() -> Result<Vec<String>, String> {
-    let registry = ActionRegistry::load().map_err(|err| err.to_string())?;
-    registry.extension_actions().map(list_row).collect()
+    let registry = PackageRegistry::load().map_err(|err| err.to_string())?;
+    registry.packages().iter().map(list_row).collect()
 }
 
 /// The recorded pins' rows (ADR-0449): one line per trust-store entry —
@@ -569,22 +569,24 @@ fn trust_rows() -> Result<Vec<String>, String> {
 /// into the row, the `print_error` doctrine applied to the listing: a
 /// package can never forge a second line or control characters into the
 /// verb's output.
-fn list_row(entry: &crate::extensions::registry::ExtensionEntry) -> Result<String, String> {
-    let command = entry.command();
-    let source = match Provenance::read(&entry.package_dir).map_err(|e| e.to_string())? {
+fn list_row(package: &crate::extensions::registry::PackageEntry) -> Result<String, String> {
+    use crate::extensions::provenance::tier_label;
+    let source = match Provenance::read(&package.package_dir).map_err(|e| e.to_string())? {
         Some(Provenance {
             tier,
             source,
             pin: _,
-        }) => {
-            format!("{} {}", tier.as_str(), sanitize_error_text(&source))
-        }
-        None => crate::extensions::check::tier_label(None).to_string(),
+        }) => format!(
+            "{} {}",
+            tier_label(Some(tier)),
+            sanitize_error_text(&source)
+        ),
+        None => tier_label(None).to_string(),
     };
     Ok(format!(
         "{} {} {}",
-        sanitize_error_text(&command.name),
-        sanitize_error_text(&command.version),
+        sanitize_error_text(package.manifest.name()),
+        sanitize_error_text(package.manifest.version()),
         source
     ))
 }
@@ -606,18 +608,19 @@ fn run_remove(name: &str, forget_pin: bool) -> i32 {
 /// The remove flow: resolve `name` through the registry, require the
 /// provenance marker, remove the package directory.
 fn remove(name: &str, forget_pin: bool) -> Result<(), String> {
-    let registry = ActionRegistry::load().map_err(|err| err.to_string())?;
-    let Some(entry) = registry.find(name) else {
+    let registry = PackageRegistry::load().map_err(|err| err.to_string())?;
+    let Some(package) = registry.package(name) else {
         return Err(format!(
             "no installed extension '{name}' (relate extension list prints the installed set)"
         ));
     };
-    let provenance = Provenance::read(&entry.package_dir).map_err(|e| e.to_string())?;
+    let package_dir = &package.package_dir;
+    let provenance = Provenance::read(package_dir).map_err(|e| e.to_string())?;
     if provenance.is_none() {
         return Err(format!(
             "refusing to remove {}: no {} marker present (the directory was not installed by \
              relate; remove it manually)",
-            entry.package_dir.display(),
+            package_dir.display(),
             MARKER_FILE
         ));
     }
@@ -635,9 +638,9 @@ fn remove(name: &str, forget_pin: bool) -> Result<(), String> {
     } else {
         None
     };
-    std::fs::remove_dir_all(&entry.package_dir)
-        .map_err(|e| format!("removing {}: {e}", entry.package_dir.display()))?;
-    println!("removed extension {name} ({})", entry.package_dir.display());
+    std::fs::remove_dir_all(package_dir)
+        .map_err(|e| format!("removing {}: {e}", package_dir.display()))?;
+    println!("removed extension {name} ({})", package_dir.display());
     if let Some((store, cleared)) = forget {
         store.write().map_err(|e| {
             format!(

@@ -1,5 +1,6 @@
-//! The markdown vault's exclusion list (ADR-0804): `relate.yaml`'s
-//! `markdown.exclude` key keeps untrusted raw drops — clipped
+//! The markdown vault's exclusion list (ADR-0804, ADR-0877):
+//! `relate.yaml`'s `folder.exclude` key (alias `markdown.exclude`)
+//! keeps untrusted raw drops — clipped
 //! articles, templates, exports — out of the vault walk, so their
 //! contents cannot refuse the open (ADR-0746's frontmatter refusal is
 //! scoped to admitted files). The list resolves once at open, every
@@ -19,11 +20,12 @@ fn main() -> relate::Result<()> {
     let vault = root.path().join("vault");
     seed_vault(&vault);
 
-    // The declaration: `markdown.exclude` is the `markdown:` namespace's
-    // key beside `markdown.ontology`, a list of vault-root-relative
-    // glob patterns. `inbox/**` names the whole subtree; a pattern
-    // matching a directory (or any ancestor of a path) excludes it.
-    let config = "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n";
+    // The declaration: `folder.exclude` is the `folder:` namespace's
+    // key beside `folder.ontology` (the `markdown:` namespace spells
+    // both as aliases), a list of store-root-relative glob patterns.
+    // `inbox/**` names the whole subtree; a pattern matching a
+    // directory (or any ancestor of a path) excludes it.
+    let config = "version: 1\nfolder:\n  exclude:\n    - inbox/**\n";
     std::fs::write(vault.join("relate.yaml"), config).expect("write relate.yaml");
 
     let opts = OpenOptions {
@@ -44,7 +46,7 @@ fn main() -> relate::Result<()> {
     // its description naming the store's file.
     let result = conn.query(
         "SHOW SETTINGS YIELD name, value \
-         WHERE name = 'relate.markdown.exclude' RETURN value",
+         WHERE name = 'relate.folder.exclude' RETURN value",
     )?;
     assert_eq!(
         result.rows[0][0],

@@ -32,6 +32,24 @@ rows (`relate.preview.<name>`, enabled features only).
 ADR-0646 close shape, so a writable open + close with nothing pending writes no byte.
 A write statement on a read-only connection raises `WriteOnReadOnlyAccessDatabase` at the
 statement, in auto-commit and inside an explicit transaction alike (the refusal fails that transaction: roll it back).
+
+A folder store that names its codec in `relate.yaml` (`folder.codec: lines`,
+or `{name: lines, version: '^1.2', sha256: '<64 hex digits>'}`; ADR-0834)
+opens with no codec argument: importing `relate` registers the folder codec
+extensions installed on the machine (`kind: codec` packages under
+`$XDG_CONFIG_HOME/relate/extensions/`, else `~/.config/relate/extensions/` —
+where `relate extension install` puts them; the directory is resolved once,
+at import, so a later change to the environment moves nothing) as the
+process's codec provider, and the open resolves the name the store declares, else the one
+its `.relate/` sidecar records. The store names a codec, it never supplies
+one: only an installed package runs. A codec no installed package declares
+raises `RelateNativeError` (`folder codec 'F' is not available`, kind
+`StorageError`); an installed package outside the store's pin — its version
+misses the requirement, or its executable's SHA-256 (checked before every
+spawn) is another — raises `folder codec 'F' does not match the store's pin:
+…`. Both refuse before the folder is touched. A broken installed extension
+of another kind never blocks an open. `markdown` is built in and needs no
+package.
 Empty directories honor `RELATE_SNAPSHOT_FORMAT`.
 See the user book [Python Library](../../reference/python-library.md).
 

@@ -73,6 +73,10 @@ pub(crate) struct LoadedSnapshot<G: SnapshotGraph> {
     /// codecs) and every markdown vault without a reserved ontology
     /// file.
     pub(crate) committed: Option<CommittedSchema>,
+    /// The codec key of every node a folder store's load installed
+    /// (ADR-0837), for the facade's open tail to name a loaded element
+    /// the way the files do — `None` for every other codec.
+    pub(crate) folder_keys: Option<crate::FolderKeys>,
 }
 
 impl<G: SnapshotGraph> LoadedSnapshot<G> {
@@ -106,6 +110,7 @@ impl<G: SnapshotGraph> LoadedSnapshot<G> {
             marker,
             deferred: None,
             committed: None,
+            folder_keys: None,
         }
     }
 }
@@ -331,6 +336,17 @@ impl BoundedRead {
     fn changed_error(&self, name: &str) -> Error {
         (self.changed)(name)
     }
+
+    /// The class's one length proof: `len` past the class's ceiling is
+    /// its too-large refusal for `name` — consulted by every bounded
+    /// read's observations, and by a caller holding untrusted bytes a
+    /// walk already read whole.
+    pub(crate) fn check_len(&self, name: &str, len: u64) -> Result<()> {
+        if len > self.max_len {
+            return Err(self.too_large_error(name));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) const JSON_META: BoundedRead = BoundedRead {
@@ -430,7 +446,7 @@ const VORTEX_SHARD: BoundedRead = BoundedRead {
 /// Enforce an object's size class on a known length (no I/O).
 pub(crate) fn check_bounded_len(name: &str, len: u64) -> Result<()> {
     if let Some(kind) = bounded_read_for(name) {
-        check_bounded_len_with(name, len, kind)?;
+        kind.check_len(name, len)?;
     }
     Ok(())
 }
@@ -509,26 +525,18 @@ pub(crate) fn checked_object_len(
     name: &str,
     kind: &BoundedRead,
 ) -> Result<(u64, Box<dyn crate::vfs::VfsFile>)> {
-    check_bounded_len_with(
+    kind.check_len(
         name,
         vfs.metadata(name)
             .map_err(|e| Error::storage(e.to_string()))?
             .len,
-        kind,
     )?;
     let file = vfs
         .open(name, VfsOpen::read_only())
         .map_err(|e| Error::storage(e.to_string()))?;
     let len = file.len().map_err(|e| Error::storage(e.to_string()))?;
-    check_bounded_len_with(name, len, kind)?;
+    kind.check_len(name, len)?;
     Ok((len, file))
-}
-
-fn check_bounded_len_with(name: &str, len: u64, kind: &BoundedRead) -> Result<()> {
-    if len > kind.max_len {
-        return Err(kind.too_large_error(name));
-    }
-    Ok(())
 }
 
 /// The bounded-read class's VFS-level form: the same chain
@@ -553,7 +561,7 @@ pub(crate) fn read_bounded_vfs_path(
     // too-large error, any other change is the changed-length error —
     // the same two refusals the object form gives.
     let after = file.len().map_err(|e| Error::storage(e.to_string()))?;
-    check_bounded_len_with(path, after, kind)?;
+    kind.check_len(path, after)?;
     if after != len {
         return Err(kind.changed_error(path));
     }

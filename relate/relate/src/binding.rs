@@ -500,6 +500,17 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
             "ConstraintVerificationFailed",
             "ConstraintVerificationFailed",
         ),
+        // A folder codec's refusal by its kind (ADR-0837): an
+        // inexpressible write is a constraint failure, an unreadable file
+        // the store's own refusal.
+        Error::CodecRefused { error, .. } => match error.kind {
+            relate_model::folder_codec::CodecErrorKind::Unsupported => {
+                ("CodecRefused", "ConstraintVerificationFailed")
+            }
+            relate_model::folder_codec::CodecErrorKind::Malformed => {
+                ("CodecRefused", "SemanticError")
+            }
+        },
         // The Type family — the plain detail variants, the typed
         // token-carrying ones and the temporal truncation unit-vs-kind
         // condition (live reports all as `TypeError`) — is one class.
@@ -535,9 +546,11 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
         // class.
         Error::Capacity { .. } => ("MemoryLimitExceeded", "ArgumentError"),
         Error::ResourceLimit { .. } => ("ResourceLimitExceeded", "ClientError"),
-        Error::Storage(_) | Error::Io(_) | Error::Locked(_) | Error::DestinationExists { .. } => {
-            ("StorageError", "SemanticError")
-        }
+        Error::Storage(_)
+        | Error::Io(_)
+        | Error::Locked(_)
+        | Error::DestinationExists { .. }
+        | Error::CodecUnresolved(_) => ("StorageError", "SemanticError"),
         Error::Internal(_) => (INTERNAL_ERROR_KIND, INTERNAL_ERROR_KIND),
         // The typed procedure-not-found (ADR-0138) carries the fine kind and
         // the `ProcedureError` TCK class live Neo4j reports for an

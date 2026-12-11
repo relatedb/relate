@@ -28,7 +28,7 @@ auto-detects for a writable open. For **read-only or ephemeral queries**
 (`relate --load <dir>` or `relate -d <dir> --read-only`), an
 unbootstrapped vault auto-detects from `.md` files or a committed
 ontology (`ontology.yaml`, `ontology.json`, or `relate.yaml`
-`markdown.ontology`) and loads directly into memory with zero disk
+`folder.ontology` or `markdown.ontology`) and loads directly into memory with zero disk
 mutations — no `.relate/` sidecar or lock files created
 ([ADR-0807](../adr/0807-read-only-unbootstrapped-markdown-vault-load.md)).
 The folder can be:
@@ -270,11 +270,12 @@ git repository, a `README.md` at the root is a `:Vault` node, and a
 label-less delete such as `MATCH (n) DETACH DELETE n` removes it. Keep
 repository files out of the vault root, scope deletes by label, or
 declare them in the vault's `relate.yaml` so the walk never admits them
-([ADR-0804](../adr/0804-markdown-exclude-vault-walk.md)):
+([ADR-0804](../adr/0804-markdown-exclude-vault-walk.md); `markdown.exclude`
+is the same list's older spelling):
 
 ```yaml
 version: 1
-markdown:
+folder:
   exclude:
     - README.md
     - PLAN.md
@@ -282,4 +283,4 @@ markdown:
 
 An excluded file is never loaded, so it is never a node and no delete
 can remove it; `SHOW SETTINGS` reports the resolved list as
-`relate.markdown.exclude`.
+`relate.folder.exclude`.

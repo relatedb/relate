@@ -33,7 +33,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use relate::{AccessMode, CloneOptions, Connection, Database, OpenMode, OpenOptions};
 
@@ -222,6 +222,15 @@ unsafe fn open_into(
     })
 }
 
+/// The installed folder codec extensions become the process's codec
+/// provider at the first path open, so a store that names its folder codec
+/// opens with no codec argument. Only a path open can reach a folder store:
+/// the bytes grammar opens a `.rl` bundle and clones into a new store.
+fn ensure_codec_provider() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| relate_codec_host::register(|_| None));
+}
+
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 unsafe fn database_open(
@@ -234,6 +243,7 @@ unsafe fn database_open(
         // SAFETY: `uri` is null or a valid C string per the caller
         // contract; the one decode idiom, like every other boundary read.
         let uri = unsafe { read_cstr(uri) }.map_err(|m| boundary_error_json(&m))?;
+        ensure_codec_provider();
         Database::open_with(&uri, OpenOptions::with_mode(mode)).map_err(|e| engine_error_json(&e))
     };
     // SAFETY: forwarded contract; `open_into` checks `out`.

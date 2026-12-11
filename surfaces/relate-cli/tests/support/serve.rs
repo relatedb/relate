@@ -5,8 +5,8 @@
 //! ports, and stop the child on SIGINT — or wait for a child that exits by
 //! itself (a startup failure) and drain its stderr — one copy of the
 //! spawn/port/SIGINT/wait policy, shared by `e2e_serve.rs`,
-//! `e2e_serve_bolt.rs`, `e2e_serve_read_only.rs`, and
-//! `e2e_serve_durability.rs`.
+//! `e2e_serve_bolt.rs`, `e2e_serve_read_only.rs`,
+//! `e2e_serve_durability.rs`, and `e2e_serve_folder_codec.rs`.
 //!
 //! Compiled only when both served surfaces are in the build — the same
 //! gate as the suites that use it (a lean bundle's `serve` has no

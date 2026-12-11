@@ -625,6 +625,16 @@ impl WorkspaceCharge {
         ok.then_some(Self { bytes })
     }
 
+    /// Grow this charge by `by` bytes only while a ledger is installed —
+    /// the running total of a structure read piece by piece, each piece
+    /// reserved as it is read.
+    pub fn grow(&mut self, by: u64) -> Result<()> {
+        if !workspace_accounting() {
+            return Ok(());
+        }
+        self.resize(self.bytes.saturating_add(by))
+    }
+
     /// Move this charge to `bytes()` only while a ledger is installed.
     pub fn resize_with(&mut self, bytes: impl FnOnce() -> u64) -> Result<()> {
         if !workspace_accounting() {

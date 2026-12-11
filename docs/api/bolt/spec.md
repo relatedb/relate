@@ -881,6 +881,14 @@ and the seed plan. Engine env vars (`RELATE_LOGICAL_GRAPH_SIZE_LIMIT`,
 `RELATE_LOAD_CSV_DIR`, `RELATE_LOAD_CSV_MAX_BYTES`) and `RELATE_AUTH` pass
 through untouched.
 
+A folder store whose `relate.yaml` names its codec (`folder.codec`,
+ADR-0834) serves with the installed `kind: codec` package of that format:
+`relate serve` registers the installed codec extensions as its codec
+provider at start, so the codec resolves exactly as the CLI's query
+session resolves it (an uninstalled codec is exit 2, one outside the
+store's pin exit 1). The image ships no codec package; install one under
+the container's config dir (`$XDG_CONFIG_HOME/relate/extensions/`).
+
 ### TLS and plaintext policy
 
 TLS is **library-level only** since ADR-0368: no product binary exposes

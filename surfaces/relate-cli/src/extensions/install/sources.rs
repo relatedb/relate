@@ -193,7 +193,7 @@ fn check_source_file(path: &Path) -> Result<u32, InstallError> {
 /// untouched), the provenance recorded as the local path.
 ///
 /// The copy lands under the unpacker's landing-mode policy, not the
-/// source's: the executable's mode is masked to the rwx bits through
+/// source's: the executable's mode is masked to `0755` through
 /// [`unpack::apply_mode`] (ADR-0431 §2's one masking rule), and a source
 /// file a group or another account can write is refused before the copy —
 /// the source directory is the invoker's, but a writable-by-others
@@ -205,14 +205,13 @@ pub(super) fn install_from_dir(
     staged: &Path,
 ) -> Result<(SourceFacts, Manifest), InstallError> {
     let source = Path::new(dir);
-    let manifest_path = source.join(crate::extensions::registry::MANIFEST_FILE);
+    let manifest_path = source.join(relate_codec_host::registry::MANIFEST_FILE);
     let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
         InstallError::Runtime(format!("reading {} failed: {e}", manifest_path.display()))
     })?;
     let manifest = decode_manifest(name, &manifest_bytes)?;
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
-    let executable = source.join(&command.executable);
+    let executable = source.join(manifest.executable());
     // The accounted files are regular files — the closed contract's
     // parity (§2: regular files only), so a directly symlinked manifest
     // or executable refuses (the regular-file check), and an
@@ -260,7 +259,7 @@ pub(super) fn install_from_dir(
     stage_accounted_set(
         staged,
         &manifest_bytes,
-        &command.executable,
+        manifest.executable(),
         executable_mode,
         |dest| std::fs::copy(&executable, dest).map(|_| ()),
     )?;
@@ -319,7 +318,7 @@ fn stage_accounted_set(
     land_executable: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), InstallError> {
     std::fs::write(
-        staged.join(crate::extensions::registry::MANIFEST_FILE),
+        staged.join(relate_codec_host::registry::MANIFEST_FILE),
         manifest_bytes,
     )
     .map_err(|e| io("staging the manifest", staged, &e))?;
@@ -367,8 +366,7 @@ pub(super) fn install_from_url_files(
     // executable escapes the package folder refuses here, before the
     // executable's bytes are ever requested.
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
-    let executable_target = executable_url(&manifest_target, &command.executable);
+    let executable_target = executable_url(&manifest_target, manifest.executable());
     let executable_bytes = fetch(&executable_target, "the executable")?;
     // Stage the accounted set through the shared step — the same two
     // files the local-directory tier copies. No member-mode field exists
@@ -377,7 +375,7 @@ pub(super) fn install_from_url_files(
     stage_accounted_set(
         staged,
         &manifest_bytes,
-        &command.executable,
+        manifest.executable(),
         0o755,
         |dest| std::fs::write(dest, &executable_bytes),
     )?;
@@ -512,7 +510,7 @@ pub(super) fn compare_pin(
 /// manifest (the caller reads the version from it for the loud line).
 fn unpack_and_check(name: &str, tarball: &[u8], staged: &Path) -> Result<Manifest, InstallError> {
     let members = unpack::unpack(tarball, staged)?;
-    let manifest_name = crate::extensions::registry::MANIFEST_FILE;
+    let manifest_name = relate_codec_host::registry::MANIFEST_FILE;
     let manifest_bytes = std::fs::read(staged.join(manifest_name)).map_err(|e| {
         InstallError::Runtime(format!(
             "the package tarball does not carry a readable {manifest_name}: {e}"
@@ -520,13 +518,12 @@ fn unpack_and_check(name: &str, tarball: &[u8], staged: &Path) -> Result<Manifes
     })?;
     let manifest = decode_manifest(name, &manifest_bytes)?;
     check_manifest(name, &manifest)?;
-    let Manifest::Command(command) = &manifest;
     // The member accounting (§2): exactly the files the manifest accounts
     // for — `extension.json` and the executable — nothing else, in any
     // order.
     let mut accounted = vec![
-        crate::extensions::registry::MANIFEST_FILE.to_string(),
-        command.executable.display().to_string(),
+        relate_codec_host::registry::MANIFEST_FILE.to_string(),
+        manifest.executable().display().to_string(),
     ];
     let mut carried: Vec<String> = members;
     accounted.sort();

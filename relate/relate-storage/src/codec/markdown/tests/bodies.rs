@@ -61,72 +61,6 @@ fn body_store(dir: &std::path::Path, bodies: Option<MarkdownBodyProperties>) -> 
 }
 
 #[test]
-fn body_properties_parse_resolve_and_reject_the_bad() {
-    // The one grammar both the flag and the env var use: bare entries
-    // accumulate as the default in order; Label= entries override.
-    let config = MarkdownBodyProperties::parse("summary,notes;Book=summary,review").unwrap();
-    assert_eq!(
-        config.default,
-        vec!["summary".to_string(), "notes".to_string()]
-    );
-    assert_eq!(
-        config.per_label.get("Book").unwrap(),
-        &vec!["summary".to_string(), "review".to_string()]
-    );
-    // Resolution: the plain per-label-else-default lookup. The legacy
-    // `body` form is materialized at the boundaries — parse normalizes
-    // a per-label-only spec, and resolve_bodies the sidecar's wire
-    // form — never inside resolve.
-    assert_eq!(config.resolve("Person"), vec!["summary", "notes"]);
-    assert_eq!(config.resolve("Book"), vec!["summary", "review"]);
-    let per_label_only = MarkdownBodyProperties::parse("Book=review").unwrap();
-    assert_eq!(per_label_only.default, vec!["body".to_string()]);
-    assert_eq!(per_label_only.resolve("Book"), vec!["review"]);
-    assert_eq!(per_label_only.resolve("Person"), vec!["body"]);
-    // The `;`-less single list is the common form.
-    assert_eq!(
-        MarkdownBodyProperties::parse("summary,notes")
-            .unwrap()
-            .default,
-        vec!["summary".to_string(), "notes".to_string()]
-    );
-    // Fail-closed grammar: empty entries, empty names, nothing at all,
-    // reserved names, duplicate names, and a duplicate label (never
-    // silently last-wins).
-    for bad in [
-        "",
-        "  ",
-        ";",
-        "summary,,notes",
-        "summary,",
-        "Book=",
-        "=notes",
-        "Book=,",
-        "type,summary",
-        "summary,summary",
-        "Book=notes,notes",
-        "Book=summary;Book=review",
-        // '=' is the entry separator; a name carrying one can never be
-        // expressed back by the grammar.
-        "Book=summary=x",
-    ] {
-        assert!(
-            MarkdownBodyProperties::parse(bad).is_err(),
-            "parse accepted {bad:?}"
-        );
-    }
-    // An empty per-label list is refused by validate too — resolve()
-    // would return it and the grammar would drop the label's whole
-    // body at the next checkpoint.
-    let mut empty_list = MarkdownBodyProperties::default();
-    empty_list.per_label.insert("Book".to_string(), Vec::new());
-    assert!(
-        empty_list.validate().is_err(),
-        "validate accepted {empty_list:?}"
-    );
-}
-
-#[test]
 fn body_properties_render_first_bare_then_sections() {
     let dir = tempfile::tempdir().unwrap();
     let store = body_store(
@@ -159,6 +93,29 @@ fn body_properties_render_first_bare_then_sections() {
     );
 }
 
+/// Body properties installed after the vault's folder open was first
+/// consulted still govern the checkpoint: the configuration slot holds
+/// the one open, replaced by the installer — never a copy made before
+/// the configuration arrived.
+#[test]
+fn body_properties_installed_after_the_open_was_consulted_govern() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = body_store(dir.path(), None);
+    assert!(store.folder().is_some(), "a markdown vault's folder open");
+    let store = store
+        .with_codec_config(CodecOpenConfig::MarkdownBodies(
+            MarkdownBodyProperties::parse("summary,notes").unwrap(),
+        ))
+        .unwrap();
+    crate::checkpoint(&store, &body_graph(), None).unwrap();
+    let ada = String::from_utf8(read_to_vec(&*store.vfs(), "Person/Ada.md").unwrap()).unwrap();
+    assert_eq!(
+        ada,
+        "---\ntype: Person\nname: Ada\n---\n\nThe primary text.\n\n## notes\n\nScratch \
+         thoughts.\n"
+    );
+}
+
 #[test]
 fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config() {
     // The vault is self-describing (ADR-0460): a fresh open with no
@@ -169,7 +126,7 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     let store = body_store(dir.path(), Some(config.clone()));
     crate::checkpoint(&store, &body_graph(), None).unwrap();
 
-    let recorded = read_manifest(&store).unwrap().unwrap().bodies;
+    let recorded = record(&read_manifest(&store).unwrap().unwrap()).bodies;
     assert_eq!(recorded, config);
     // The lease of the first open must be dropped before a second
     // target can lease the same directory.
@@ -192,20 +149,9 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     assert_eq!(signature(&loaded), signature(&body_graph()));
     // The config-free checkpoint re-renders the identical node bytes
     // (the idempotence contract, through the sidecar-carried config).
-    let vfs = fresh.vfs();
-    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
-        .vault()
-        .unwrap()
-        .into_iter()
-        .map(|f| (f.walked.path, f.bytes))
-        .collect();
+    let before = super::node_files(&fresh);
     crate::checkpoint(&fresh, &loaded, None).unwrap();
-    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
-        .vault()
-        .unwrap()
-        .into_iter()
-        .map(|f| (f.walked.path, f.bytes))
-        .collect();
+    let after = super::node_files(&fresh);
     assert_eq!(before, after);
 }
 
@@ -238,7 +184,7 @@ fn an_explicit_body_property_config_replaces_the_recorded_one() {
     );
     assert_eq!(ada.properties.get("notes"), None);
     crate::checkpoint(&replacement, &loaded, None).unwrap();
-    let recorded = read_manifest(&replacement).unwrap().unwrap().bodies;
+    let recorded = record(&read_manifest(&replacement).unwrap().unwrap()).bodies;
     assert_eq!(recorded, MarkdownBodyProperties::parse("summary").unwrap());
 }
 

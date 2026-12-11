@@ -106,6 +106,9 @@ mod push_cmd;
 // half — the memory turn-into and the durable-target load — resolved for
 // the query session and `serve` alike (the remote fetch is `remote_db`'s).
 mod load;
+// The built-in snapshot-codec vocabulary (ADR-0163, ADR-0834 §2): one owner
+// below the argv grammar and the extension registry.
+mod snapshot_codecs;
 // The remote `--load` source (LABS-872, ADR-0496): the remote `.rl` bundle —
 // parsed and refused in every build, fetched only with the
 // `remote-database` feature.
@@ -186,6 +189,8 @@ fn main() {
         print_error(format!("Error: {e}"));
         std::process::exit(1);
     }
+    #[cfg(feature = "extensions")]
+    relate_codec_host::register(flags::reserved_word);
     let open_mode = flags.open_mode();
     // The store target's one resolution, taken before the destructure
     // moves the fields — `open_mode`'s own precedent: the absent slot is
@@ -353,21 +358,47 @@ fn main() {
     let load_csv_remote =
         resolve_or_exit(csv_remote::from_flag(load_csv_remote), &mut telemetry, 1);
 
-    // LABS-903 (ADR-0500): the two-axis store grammar resolves into the
-    // store to open — `--load`'s source against `--database`'s target —
-    // by its own module, so `main` stays dispatch-only. The fetch is a
-    // runtime error (exit 1); a refused value shape, safe mode, or an
-    // existing durable target is a usage error (exit 2). A durable-target
-    // load creates the store with the run's codec knobs (R-M2), so the
-    // created store and the open below agree.
+    // LABS-903 (ADR-0500), ADR-0163, ADR-0834: the open plan — the
+    // `--database` target's refusal, `--snapshot-format` onto the run's
+    // open (a built-in codec, or a folder codec extension resolved and
+    // launched), then the two-axis store grammar into the store to open —
+    // is `load`'s one owner, so `main` stays dispatch-only. The fetch and
+    // a failed codec handshake are runtime errors (exit 1); a refused value
+    // shape, safe mode, an unknown format, or an existing durable target
+    // is a usage error (exit 2). A durable-target load creates the store
+    // with the run's codec knobs (R-M2), so the created store and the open
+    // agree. The open is built whole first, so the plan reads a finished
+    // value (its safe mode, its markdown body properties).
+    let mut open = relate::OpenOptions::with_mode(open_mode);
+    open.markdown_body_properties = markdown_body_properties;
+    // The run's open: the non-knob fields set here, the six env-backed
+    // knobs applied from the one resolved bundle (its `apply` owns the
+    // knobs→OpenOptions mapping for both surfaces). The fields with no
+    // CLI flag stay the constructor's defaults: their values resolve
+    // through the open preflight's own RELATE_* reads (RELATE_LOAD_THREADS,
+    // RELATE_WAL_PAYLOAD_LIMIT ADR-0650, RELATE_EXPRESSION_MEMO_BUDGET
+    // ADR-0657). The plan below writes the two codec fields it owns.
+    open.wal_dir = wal_dir;
+    open.checkpoint_interval = checkpoint_interval_secs.map(std::time::Duration::from_secs);
+    open.load_csv_dir = load_csv_dir;
+    // ADR-0081: the per-file cap, range-checked at the flag's arm; `None`
+    // leaves the open's own resolution (`RELATE_LOAD_CSV_MAX_BYTES`, then
+    // the 8 MiB default).
+    open.load_csv_max_bytes = load_csv_max_bytes;
+    open.load_csv_remote = load_csv_remote;
+    // ADR-0703: the experimental store's opt-in (the flag exists
+    // only in feature builds; `false` carries nothing).
+    open.vortex_store = vortex_store;
+    // ADR-0719: the typed preview opt-in — the validated
+    // `--preview` list, unioned at the open with the variable
+    // and the store's `relate.yaml` declaration.
+    open.preview = preview;
+    knobs.apply(&mut open);
     let db_path = resolve_store(
-        db_path,
+        &db_path,
         load.as_deref(),
-        knobs.safe_mode,
-        load::CreateCodecs {
-            to_snapshot_format: snapshot_format,
-            markdown_body_properties: markdown_body_properties.clone(),
-        },
+        snapshot_format,
+        &mut open,
         &mut telemetry,
     );
 
@@ -391,32 +422,6 @@ fn main() {
     // The hint's prefill fact: a statement run's failures name the query
     // surface, the one visible command a statement run is.
     agent_feedback_cmd::set_run_command("query");
-    // The run's open: the non-knob fields set here, the six env-backed
-    // knobs applied from the one resolved bundle (its `apply` owns the
-    // knobs→OpenOptions mapping for both surfaces). The fields with no
-    // CLI flag stay the constructor's defaults: their values resolve
-    // through the open preflight's own RELATE_* reads (RELATE_LOAD_THREADS,
-    // RELATE_WAL_PAYLOAD_LIMIT ADR-0650, RELATE_EXPRESSION_MEMO_BUDGET
-    // ADR-0657).
-    let mut open = relate::OpenOptions::with_mode(open_mode);
-    open.wal_dir = wal_dir;
-    open.checkpoint_interval = checkpoint_interval_secs.map(std::time::Duration::from_secs);
-    open.snapshot_codec = snapshot_format;
-    open.markdown_body_properties = markdown_body_properties;
-    open.load_csv_dir = load_csv_dir;
-    // ADR-0081: the per-file cap, range-checked at the flag's arm; `None`
-    // leaves the open's own resolution (`RELATE_LOAD_CSV_MAX_BYTES`, then
-    // the 8 MiB default).
-    open.load_csv_max_bytes = load_csv_max_bytes;
-    open.load_csv_remote = load_csv_remote;
-    // ADR-0703: the experimental store's opt-in (the flag exists
-    // only in feature builds; `false` carries nothing).
-    open.vortex_store = vortex_store;
-    // ADR-0719: the typed preview opt-in — the validated
-    // `--preview` list, unioned at the open with the variable
-    // and the store's `relate.yaml` declaration.
-    open.preview = preview;
-    knobs.apply(&mut open);
     run_relate(RunOpts {
         db_path: &db_path,
         session,
@@ -550,27 +555,25 @@ fn resolve_or_exit_coded<T, E: std::fmt::Display>(
     }
 }
 
-/// The store to open (LABS-903, ADR-0500): `--load`'s source resolved
-/// against `--database`'s target by the one shared resolution
-/// ([`load::resolve`] — the memory turn-into, the durable-target load, or
-/// the plain target passthrough with its remote-URL refusal), reported
-/// through the one resolve-or-exit scaffold's code-carrying form: a usage
-/// error (exit 2) for a refused value shape, safe mode, or an existing
-/// durable target, and a runtime error (exit 1) for the fetch or the
-/// clone, like a `--fetch-params` source. The resolved path travels to
-/// the open and the storage classification, so neither re-derives it.
-/// `create` is the codec knobs a durable-target load creates the store
-/// with — the run's `--snapshot-format` and
-/// `--markdown-body-properties`, so the created store and the open agree.
+/// The store to open (LABS-903, ADR-0500) and its codecs (ADR-0163,
+/// ADR-0834), by the one open plan ([`load::resolve`] — the remote-URL
+/// target refusal, `--snapshot-format` onto `open`, then the memory
+/// turn-into, the durable-target load, or the plain target passthrough),
+/// reported through the one resolve-or-exit scaffold's code-carrying form:
+/// a usage error (exit 2) for a refused value shape, safe mode, an unknown
+/// format, or an existing durable target, and a runtime error (exit 1) for
+/// the fetch, the clone or a failed codec handshake, like a
+/// `--fetch-params` source. The resolved path travels to the open and the
+/// storage classification, so neither re-derives it.
 fn resolve_store(
-    db_path: String,
+    db_path: &str,
     load: Option<&str>,
-    safe_mode: bool,
-    create: load::CreateCodecs,
+    snapshot_format: Option<flags::SnapshotFormat>,
+    open: &mut relate::OpenOptions,
     telemetry: &mut telemetry::Telemetry,
 ) -> String {
     resolve_or_exit_coded(
-        load::resolve(&db_path, load, safe_mode, create),
+        load::resolve(db_path, load, snapshot_format, open),
         telemetry,
         |e| e.code(),
     )

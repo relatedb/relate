@@ -73,6 +73,13 @@ EXPLAIN marks an eligible filtered search `filter-first: eligible`);
 
 ## Gotchas
 
+- **A folder store that names its codec opens with no codec argument** —
+  `relate.yaml` `folder.codec: lines` (or `{name, version, sha256}`):
+  importing `relate` registers the installed `kind: codec` extensions
+  (`relate extension install`) as the codec provider. An uninstalled codec
+  raises `folder codec 'F' is not available`; a package outside the pin
+  (version, or executable SHA-256) raises `… does not match the store's
+  pin`. The store never supplies a codec; only installed packages run.
 - **PROFILE `actual["rows"]` can be `None`:** the engine did not count the operator's rows (a fold with no tally, ADR-0866).
 
 - **One transaction per connection** — once a transaction is open (`begin()`, or the first statement with `autocommit = False`) every statement on the connection runs inside it, and a second `begin()` raises `OperationalError`. A failed statement fails the
