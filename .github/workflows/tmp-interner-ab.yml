@@ -112,7 +112,7 @@ jobs:
               echo '```'
               for sym in 'sip::Hasher' 'Interner>::get' 'Interner>::cached_labels' 'Interner>::label_strings' 'RandomState'; do
                 echo "### who reaches: $sym (inverted call graph, 7 frames)"; echo '```'
-                rep --no-children --symbol-filter="$sym" -G --max-stack 7 -g caller,0.5,callee,function,percent | sed -n '1,45p'
+                rep --no-children --symbol-filter="$sym" --max-stack 8 -g callee,0.5,callee,function,percent | sed -n '1,45p'
                 echo '```'
               done
             } >> "$GITHUB_STEP_SUMMARY"
