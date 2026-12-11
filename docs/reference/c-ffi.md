@@ -96,7 +96,8 @@ refusal conventions is
   (ADR-0835), `relate_database_clone_from_bytes` (ADR-0835),
   `relate_database_close`,
   `relate_connect_namespace`, `relate_conn_set_namespace`,
-  `relate_conn_set_statement_timeout`,
+  `relate_conn_set_statement_timeout`, `relate_conn_set_access_mode`,
+  `relate_conn_access_mode`,
   `relate_disconnect`, `relate_checkpoint`
 - **Statement / transaction** — `relate_query_params`,
   `relate_conn_begin`, `relate_conn_commit` (the bookmark rides its

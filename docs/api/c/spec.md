@@ -91,7 +91,7 @@ Where a failure comes back:
 | --- | --- | --- |
 | a statement fails (syntax, type, arithmetic, constraint, conflict, missing parameter, …) | `relate_query_params` / `relate_classify_params` returns **`RELATE_OK`**, `*out` is an **error result** | `relate_result_is_error(r) == 1` and `relate_result_error_json(r)` — result-owned, **do not free**; destroy the result as usual |
 | `relate_query_params` / `relate_classify_params` itself fails (NULL/poisoned connection, caught panic, an argument that failed to decode such as invalid UTF-8, a list builder passed as params) | `RELATE_ERROR`, `*out` is NULL | the trailing `char **error_json` out-param — caller-owned, free with `relate_free_string` |
-| any other fallible status call: `database_open`, `database_open_read_only`, `connect_namespace`, `conn_set_namespace`, `conn_set_statement_timeout`, `conn_begin`, `conn_commit`, `conn_rollback`, `checkpoint`, every params putter | `RELATE_ERROR` | the trailing `error_json` out-param — caller-owned |
+| any other fallible status call: `database_open`, `database_open_read_only`, `connect_namespace`, `conn_set_namespace`, `conn_set_statement_timeout`, `conn_set_access_mode`, `conn_begin`, `conn_commit`, `conn_rollback`, `checkpoint`, every params putter | `RELATE_ERROR` | the trailing `error_json` out-param — caller-owned |
 | a walker accessor refuses | NULL / -1 / `RELATE_ERROR` | none — the return value is the whole report (see the walker) |
 | `relate_database_close(NULL)` / `relate_disconnect(NULL)` | `RELATE_ERROR` | none — these two calls have no `error_json` out-param |
 
@@ -158,6 +158,8 @@ Every function the header declares. `relate_status` is
 | `relate_connect_namespace(relate_database db, const char *name, relate_connection *out, char **error_json)` | status | the one connect entry point, with a session namespace (ADR-0117, ADR-0220); NULL name selects `neo4j` |
 | `relate_conn_set_namespace(relate_connection conn, const char *name, char **error_json)` | status | changes the session namespace between transactions; a NULL name is a refused argument, never dereferenced |
 | `relate_conn_set_statement_timeout(relate_connection conn, uint64_t timeout_ms, char **error_json)` | status | bounds each following statement on the connection to `timeout_ms` milliseconds (ADR-0692); `0` clears the bound (the default — the embedded library applies no default timeout). A statement past its budget is cancelled and answers an **error result** (a statement failure, not a failed call) with the code `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and the message `query timed out after <N>s\|<N>ms`; the connection stays usable |
+| `relate_conn_set_access_mode(relate_connection conn, int32_t mode, char **error_json)` | status | sets the connection's access mode (ADR-0742, ADR-0887): `RELATE_ACCESS_READ` (`1`) arms the read mode, `RELATE_ACCESS_WRITE` (`0`, the default) restores writing. Sticky until set again. An unknown `mode` is `RELATE_ERROR`. A statement the read mode refuses is an **error result** (a statement failure, not a failed call) with the code `Neo.ClientError.Statement.AccessMode` (GQLSTATUS `42N02`), raised at admission before any work |
+| `relate_conn_access_mode(relate_connection conn)` | `int` | the armed mode: `0` write, `1` read, `-1` for a `NULL` or poisoned connection. A scoped helper reads it first and restores it |
 | `relate_disconnect(relate_connection conn)` | status | frees the connection (also when poisoned); `RELATE_ERROR` on NULL |
 | `relate_checkpoint(relate_database db, char **error_json)` | status | Parquet snapshot + WAL recycle; not the commit durability boundary (autocommit fsyncs its WAL record before the call returns) |
 
@@ -428,6 +430,36 @@ in-flight batch is rolled back, committed batches stay). The embedded
 library applies no default; the network surfaces default to 30 s.
 
 See [`examples/statement_timeout.c`](examples/statement_timeout.c).
+
+### Access mode (ADR-0887)
+
+`relate_conn_set_access_mode(conn, RELATE_ACCESS_READ, &err)` arms the
+engine's read access mode on a writable connection. The plan gate then
+refuses, before any work, every statement that would change the graph or the
+catalog: `CREATE`/`SET`/`DELETE`/`MERGE`, a `CALL { … }` whose body writes,
+schema statements, `db.createLabel`, `db.checkpoint`, and `EXPLAIN` of a
+write. Reads, `SHOW` and `EXPLAIN` of a read run. The call that ran the
+refused statement returns `RELATE_OK` with an error result whose code is
+`Neo.ClientError.Statement.AccessMode` (GQLSTATUS `42N02`, never retryable);
+the connection stays usable.
+
+The setter is sticky, like the statement timeout, so a caller that wants
+read-only for one statement or transaction reads the mode with
+`relate_conn_access_mode`, arms it, and restores the value it read. Arming
+a connection that is already read stays read. The raw setter is not
+narrowing-only: a caller can pass `RELATE_ACCESS_WRITE` and widen a
+connection the host armed read. The language clients' scoped helpers are
+the narrowing-safe path, because they restore exactly the mode they read;
+application code uses them and never holds the raw setter. A read-only open
+(`relate_database_open_read_only`) is a separate gate with its own refusal
+(`WriteOnReadOnlyAccessDatabase`, `42N18`) that `RELATE_ACCESS_WRITE` does
+not lift. The language clients wrap the pair in a scoped helper.
+
+The untrusted-query recipe is three knobs: this mode, a statement timeout,
+and a row bound the host applies itself (`LIMIT`, or how it reads the
+result).
+
+See [`examples/access_mode.c`](examples/access_mode.c).
 
 ## Threading
 

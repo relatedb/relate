@@ -35,7 +35,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use relate::{CloneOptions, Connection, Database, OpenMode, OpenOptions};
+use relate::{AccessMode, CloneOptions, Connection, Database, OpenMode, OpenOptions};
 
 use crate::abi::{
     boundary_error_json, engine_error_json, panic_message, read_bytes, read_cstr, relate_status,
@@ -432,6 +432,67 @@ pub unsafe extern "C" fn relate_conn_set_statement_timeout(
     };
     // SAFETY: `error_json` is null or a writable out-param per the caller contract.
     unsafe { report(result, error_json) }
+}
+
+/// The access-mode codes of the C ABI (ADR-0887): `relate_access_mode` in
+/// the header. A raw `i32` crosses the boundary, so an unknown value is a
+/// typed error, never an invalid enum.
+pub(crate) const ACCESS_WRITE: i32 = 0;
+pub(crate) const ACCESS_READ: i32 = 1;
+
+/// Set the connection's access mode (ADR-0742, ADR-0887): `1` arms the read
+/// mode, under which the plan gate refuses every statement that would change
+/// the graph or the catalog at admission (`42N02`); `0` restores the default
+/// write mode. Sticky until set again. A read-only handle's own refusal is a
+/// separate gate and is not lifted by `0`.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_conn_set_access_mode(
+    conn: *mut relate_connection,
+    mode: i32,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    let result = unsafe {
+        guard_conn(conn, |c| {
+            let mode = match mode {
+                ACCESS_WRITE => AccessMode::Write,
+                ACCESS_READ => AccessMode::Read,
+                other => {
+                    return Err(boundary_error_json(&format!(
+                        "unknown access mode {other}: expected 0 (write) or 1 (read)"
+                    )))
+                }
+            };
+            c.set_access_mode(mode);
+            Ok(())
+        })
+    };
+    // SAFETY: `error_json` is null or a writable out-param per the caller contract.
+    unsafe { report(result, error_json) }
+}
+
+/// The connection's access mode as armed by `relate_conn_set_access_mode`:
+/// `0` write, `1` read, `-1` for a null or poisoned handle. A
+/// scoped helper reads it to restore the previous mode.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_conn_access_mode(conn: *mut relate_connection) -> i32 {
+    let mut mode = -1;
+    // SAFETY: forwarded contract.
+    let _ = unsafe {
+        guard_conn(conn, |c| {
+            mode = match c.access_mode() {
+                AccessMode::Write => ACCESS_WRITE,
+                AccessMode::Read => ACCESS_READ,
+            };
+            Ok(())
+        })
+    };
+    mode
 }
 
 /// # Safety

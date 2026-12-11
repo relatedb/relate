@@ -100,6 +100,19 @@ impl Session {
         unsafe { Self::from_db(open_db(uri)) }
     }
 
+    /// [`Session::open`] over an existing store opened read-only
+    /// (`relate_database_open_read_only`, ADR-0136).
+    pub(crate) fn open_read_only(uri: &str) -> Self {
+        let uri = CString::new(uri).unwrap();
+        // SAFETY: the session takes ownership of the handle the open
+        // returns and frees it in `drop`.
+        unsafe {
+            Self::from_db(open_with(|out| {
+                relate_database_open_read_only(uri.as_ptr(), out, ptr::null_mut())
+            }))
+        }
+    }
+
     /// [`Session::open`] over a `.rl` bundle's bytes (ADR-0835) — the
     /// ephemeral read-only grammar.
     pub(crate) fn open_bytes(bytes: &[u8]) -> Self {
@@ -146,16 +159,15 @@ impl Drop for Session {
     }
 }
 
-/// Run `cypher` with `params` through one of the ABI's two statement
-/// entry points (they share their exact signature), asserting the
-/// transport succeeded AND the statement produced a good result (the
-/// caller destroys it) — the one run helper every suite shares; `run`,
-/// `run_query` and `run_classify` are its spellings.
+/// The transport half every statement helper shares: call `entry` with
+/// `cypher` and `params`, asserting the transport succeeded and a result
+/// came back. The result may be an error result (a statement failure
+/// rides the result, ADR-0502 §2): the caller inspects and destroys it.
 ///
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
-pub(crate) unsafe fn run_statement(
+pub(crate) unsafe fn call_statement(
     entry: unsafe extern "C" fn(
         *mut relate_connection,
         *const c_char,
@@ -184,6 +196,32 @@ pub(crate) unsafe fn run_statement(
         );
     }
     assert!(!result.is_null());
+    result
+}
+
+/// Run `cypher` with `params` through one of the ABI's two statement
+/// entry points (they share their exact signature), asserting the
+/// transport succeeded AND the statement produced a good result (the
+/// caller destroys it) — the one run helper every suite shares; `run`,
+/// `run_query` and `run_classify` are its spellings.
+///
+/// # Safety
+/// `conn` must be a live connection from `open_memory`; `params` null or
+/// a live builder.
+pub(crate) unsafe fn run_statement(
+    entry: unsafe extern "C" fn(
+        *mut relate_connection,
+        *const c_char,
+        *const crate::params::relate_params,
+        *mut *mut relate_query_result,
+        *mut *mut c_char,
+    ) -> relate_status,
+    conn: *mut relate_connection,
+    cypher: &str,
+    params: *const crate::params::relate_params,
+    what: &str,
+) -> *mut relate_query_result {
+    let result = unsafe { call_statement(entry, conn, cypher, params, what) };
     // The status is only the transport verdict: a failing statement rides
     // the result, so a good result is asserted here too.
     // SAFETY: test owns the result handle and reads its result-owned
@@ -220,6 +258,18 @@ pub(crate) unsafe fn run_query(
 /// `conn` must be a live connection from `open_memory`.
 pub(crate) unsafe fn run(conn: *mut relate_connection, cypher: &str) -> *mut relate_query_result {
     unsafe { run_query(conn, cypher, ptr::null()) }
+}
+
+/// `run` for a statement that may fail: the transport must succeed, the
+/// result may be an error result the caller inspects and destroys.
+///
+/// # Safety
+/// `conn` must be a live connection from `open_memory`.
+pub(crate) unsafe fn run_any(
+    conn: *mut relate_connection,
+    cypher: &str,
+) -> *mut relate_query_result {
+    unsafe { call_statement(relate_query_params, conn, cypher, ptr::null(), "query") }
 }
 
 /// Classify `cypher` with `params` through the classify entry point

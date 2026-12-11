@@ -241,6 +241,39 @@ relate_status relate_conn_set_namespace(relate_connection conn, const char *name
  */
 relate_status relate_conn_set_statement_timeout(relate_connection conn, uint64_t timeout_ms, char **error_json);
 
+/*
+ * The connection's access mode (ADR-0742, ADR-0887). Under
+ * RELATE_ACCESS_READ the plan gate refuses, at admission and before any
+ * work, every statement that would change the graph or the catalog (a
+ * CREATE/SET/DELETE/MERGE, a writing CALL { ... }, schema statements,
+ * db.createLabel, db.checkpoint, EXPLAIN of a write): the statement's
+ * relate_query_result is an error result with the code
+ *   Neo.ClientError.Statement.AccessMode   (GQLSTATUS 42N02)
+ * and the connection stays usable. Reads, SHOW and EXPLAIN of a read run.
+ * This is a different class from a read-only open's refusal
+ * (WriteOnReadOnlyAccessDatabase, 42N18), which the setter never lifts:
+ * RELATE_ACCESS_WRITE on a read-only handle still refuses writes.
+ *
+ * The setter is sticky, beside the statement timeout: it holds until set
+ * again, and a caller that arms it for one statement or transaction
+ * restores the mode it read with relate_conn_access_mode (the language
+ * clients wrap this in a scoped helper). An unknown mode fails with
+ * RELATE_ERROR.
+ */
+typedef enum relate_access_mode {
+    RELATE_ACCESS_WRITE = 0,
+    RELATE_ACCESS_READ = 1
+} relate_access_mode;
+
+relate_status relate_conn_set_access_mode(relate_connection conn, int32_t mode, char **error_json);
+
+/*
+ * The mode armed by relate_conn_set_access_mode: RELATE_ACCESS_WRITE (0,
+ * the default) or RELATE_ACCESS_READ (1); -1 for a NULL or poisoned
+ * connection.
+ */
+int relate_conn_access_mode(relate_connection conn);
+
 relate_status relate_disconnect(relate_connection conn);
 
 /*

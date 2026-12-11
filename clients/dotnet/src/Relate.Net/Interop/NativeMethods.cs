@@ -78,6 +78,12 @@ internal static unsafe partial class NativeMethods
     internal static partial RelateStatus relate_conn_set_statement_timeout(ConnectionHandle conn, ulong timeoutMs, nint* errorJson);
 
     [LibraryImport(LibraryName)]
+    internal static partial RelateStatus relate_conn_set_access_mode(ConnectionHandle conn, int mode, nint* errorJson);
+
+    [LibraryImport(LibraryName)]
+    internal static partial int relate_conn_access_mode(ConnectionHandle conn);
+
+    [LibraryImport(LibraryName)]
     internal static partial RelateStatus relate_disconnect(nint conn);
 
     [LibraryImport(LibraryName)]
