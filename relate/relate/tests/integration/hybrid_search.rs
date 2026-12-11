@@ -434,3 +434,98 @@ fn the_hybrid_search_opt_in_name_enables_combine() {
     let result = c.query(WEIGHTED_COMBINE_QUERY).unwrap();
     assert_eq!(result.rows.len(), 5);
 }
+
+/// The workspace-capped, preview-enabled store the COMBINE charge tests
+/// share: [`common::fixtures::workspace_capped`]'s limit beside the typed
+/// `hybrid-search` opt-in, composed from the fixtures' one options helper.
+fn capped_store(limit: u64) -> relate::Connection {
+    common::fixtures::connection_with(OpenOptions {
+        concurrent_logical_workspace_limit: Some(limit),
+        ..common::fixtures::preview_options(&[PreviewFeature::HybridSearch])
+    })
+}
+
+/// [`capped_store`] on the corpus the suite already seeds.
+fn capped_film_store(limit: u64) -> relate::Connection {
+    let mut c = capped_store(limit);
+    seed_films(&mut c);
+    c
+}
+
+/// REL8-3424 (ADR-0463): the fused map is retained state, so its charge
+/// rides the workspace pool. A generous cap changes nothing: the capped
+/// store answers row-for-row what the uncapped store answers — same ids,
+/// same scores, same order (the fusion's deterministic rank order, ties
+/// on entity id ascending).
+#[test]
+fn combine_results_are_identical_under_a_workspace_cap() {
+    let query = "MATCH (node) \
+         SEARCH node IN ( \
+           COMBINE ( \
+             VECTOR INDEX filmSynopsisEmbeddings \
+               FOR [0.85, 0.50, 0.15] LIMIT 10 WEIGHT 0.7, \
+             FULLTEXT INDEX filmSynopsisFulltext \
+               FOR 'lunar freighter relay beacon' LIMIT 10 WEIGHT 0.3 \
+           ) USING WRRF WITH CONSTANT 60 \
+         ) SCORE AS score \
+         RETURN node.title AS title, score ORDER BY score DESC";
+    let uncapped = film_store().query(query).unwrap().rows;
+    let capped = capped_film_store(64 << 20).query(query).unwrap().rows;
+    assert_eq!(capped, uncapped);
+    assert_eq!(capped.len(), 8, "no fused LIMIT keeps every fused result");
+}
+
+/// REL8-3424 (ADR-0463): a COMBINE without a fused LIMIT retains its whole
+/// fused set, so a workspace pool too small for that set refuses the
+/// statement with the typed `concurrent-logical-workspace-limit` error —
+/// the same refusal the vector pool workers raise. Two fulltext sources
+/// over one 50k-film corpus fuse a 50k-entry map whose charge (about
+/// 1.1 MiB at the map's bucket ladder) a 1 MiB pool cannot hold; the
+/// fulltext scans themselves charge the expression limit, not the
+/// workspace pool, so the refusal names the fused map's charge. The corpus
+/// is seeded into an unlimited store and reopened capped: the seeding
+/// statements charge the same pool the test measures.
+#[test]
+fn combine_refuses_when_the_fused_map_exceeds_the_workspace_pool() {
+    const FILMS: i64 = 50_000;
+    const BATCH: i64 = 5_000;
+    let mut seeding = Vec::new();
+    let mut start = 1;
+    while start <= FILMS {
+        seeding.push(format!(
+            "UNWIND range({start}, {}) AS i \
+             CREATE (:Film {{id: 'film-' + toString(i), \
+                      synopsis: 'lunar freighter relay beacon ' + toString(i)}})",
+            (start + BATCH - 1).min(FILMS)
+        ));
+        start += BATCH;
+    }
+    let statements: Vec<&str> = seeding.iter().map(String::as_str).collect();
+    let (_dir, mut c) = common::fixtures::reopened_with(
+        OpenOptions {
+            concurrent_logical_workspace_limit: Some(1 << 20),
+            ..common::fixtures::preview_options(&[PreviewFeature::HybridSearch])
+        },
+        &statements,
+    );
+    // A dedicated store: `IF NOT EXISTS` dedupes on the (label, property)
+    // target, so the big corpus's index cannot ride beside seed_films'.
+    c.query(
+        "CREATE FULLTEXT INDEX manySynopsisFulltext IF NOT EXISTS \
+         FOR (film:Film) ON EACH [film.synopsis]",
+    )
+    .unwrap();
+    // The typed decode of "the refusal is the workspace pool" — never the
+    // rendered text.
+    common::rows::refused_workspace_limit(
+        &mut c,
+        "MATCH (node) \
+         SEARCH node IN ( \
+           COMBINE ( \
+             FULLTEXT INDEX manySynopsisFulltext FOR 'lunar' LIMIT 50000, \
+             FULLTEXT INDEX manySynopsisFulltext FOR 'freighter' LIMIT 50000 \
+           ) USING WRRF \
+         ) SCORE AS score \
+         RETURN count(*) AS c",
+    );
+}

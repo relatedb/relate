@@ -4,8 +4,7 @@
 //! split from the SEARCH driver the way its sibling concerns are
 //! (`mod deferred; mod direct; mod growth;`).
 
-use std::collections::HashMap;
-
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{expected_type_detail, value_type_name, Error, Result, Value};
 use relate_ir::{Expr, SearchCombineSpec};
 use relate_model::EntityKind;
@@ -13,12 +12,20 @@ use relate_model::EntityKind;
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
 use crate::exec::candidates::{ranked_candidates, TopWindow};
+use crate::hash_seed::IdMap;
+use crate::memory::id_map_heap;
 use crate::row::Row;
 
 use super::{
     candidate_entity_id, invalid_value_type, search_spec_candidates, spec_window, Growth,
     SearchEnv, SearchWindow, SpecCandidates,
 };
+
+/// Heap stride of one fused-map bucket: key + value + hashbrown's one
+/// control byte — the same stride spelling [`crate::memory::id_map_heap`]
+/// prices every id-keyed map with.
+const FUSED_BUCKET_BYTES: u64 =
+    (std::mem::size_of::<i64>() + std::mem::size_of::<f64>() + 1) as u64;
 
 /// One `<combined specification clause>`'s fused candidates for
 /// one incoming row: weighted reciprocal rank fusion (WRRF) over the
@@ -54,7 +61,16 @@ pub(super) fn combine_candidates(
     // contribution to the same entity instead of duplicating it —
     // scores only; the entities materialize from the windowed ids at
     // the end, never carried per source.
-    let mut fused: HashMap<i64, f64> = HashMap::new();
+    let mut fused: IdMap<i64, f64> = IdMap::default();
+    // The fused map is retained state sized by its entries, so it is
+    // charged like every other retained structure (ADR-0463): exact
+    // entries at the map's own bucket stride, resized after each source.
+    // A sources-times-fetch-depth prediction is not a bound — a nested
+    // combined source without its own LIMIT answers its whole fused set —
+    // so the charge follows the live map; the overshoot on a refusal is
+    // at most one source's contribution, the fulltext resolve loop's own
+    // incremental shape.
+    let mut fused_charge = WorkspaceCharge::empty();
     for source in &combine.sources {
         // An absent source query contributes no ranks -- the CIP's
         // "missing from a source" rule (zero contribution).
@@ -106,6 +122,7 @@ pub(super) fn combine_candidates(
                 .and_modify(|score| *score += contribution)
                 .or_insert(contribution);
         }
+        fused_charge.resize_with(|| id_map_heap(fused.len(), FUSED_BUCKET_BYTES))?;
     }
     let Some(kind) = kind else {
         return Ok(None);
