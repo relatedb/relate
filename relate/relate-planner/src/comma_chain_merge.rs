@@ -22,20 +22,22 @@
 use std::collections::HashSet;
 
 use relate_ir::{
-    clause_read_vars, is_agg_expr, path_pattern_vars, BinaryOp, Clause, Expr, PathPattern,
-    PatternElement,
+    clause_read_vars, is_agg_expr, path_pattern_vars, BinaryOp, Clause, Expr, MatchMode,
+    PathPattern, PatternElement,
 };
 use relate_names::SmallName;
 
 use crate::order::{can_reverse_path, reverse_path};
 
-/// Collect all explicit relationship type names of a plain `MATCH` clause.
-/// Returns `None` if any pattern has an untyped relationship (`-[r]->`),
-/// variable-length / quantified / GPM elements, or a `SEARCH` clause.
-fn explicit_rel_types(clause: &Clause) -> Option<HashSet<String>> {
+/// Collect all explicit relationship type names of a plain `MATCH` clause
+/// (along with its `MatchMode`). Returns `None` if any pattern has an untyped
+/// relationship (`-[r]->`), variable-length / quantified / GPM elements, or a
+/// `SEARCH` clause.
+fn explicit_rel_types(clause: &Clause) -> Option<(MatchMode, HashSet<String>)> {
     let Clause::Match {
         optional: false,
         patterns,
+        match_mode,
         using_index,
         using_join,
         search: None,
@@ -66,7 +68,7 @@ fn explicit_rel_types(clause: &Clause) -> Option<HashSet<String>> {
             }
         }
     }
-    Some(types)
+    Some((*match_mode, types))
 }
 
 /// Collect all variable names bound by a `MATCH` clause's patterns.
@@ -157,18 +159,19 @@ pub(crate) fn erase_passthrough_with_between_matches(clauses: &mut Vec<Clause>) 
     let mut i = 0;
     while i + 2 < clauses.len() {
         let can_merge = (|| -> bool {
-            let Some(t1) = explicit_rel_types(&clauses[i]) else {
+            let Some((mode1, t1)) = explicit_rel_types(&clauses[i]) else {
                 return false;
             };
             let Some(kept) = passthrough_with_vars(&clauses[i + 1]) else {
                 return false;
             };
-            let Some(t2) = explicit_rel_types(&clauses[i + 2]) else {
+            let Some((mode2, t2)) = explicit_rel_types(&clauses[i + 2]) else {
                 return false;
             };
-            // Relationship-uniqueness preservation: disjoint explicit type sets
-            // guarantee no relationship can ever match both clauses.
-            if t1.is_empty() || t2.is_empty() || !t1.is_disjoint(&t2) {
+            // MatchMode and relationship-uniqueness preservation: both clauses
+            // must share the same MatchMode and have disjoint explicit rel-type
+            // sets so no relationship can ever match both clauses.
+            if mode1 != mode2 || t1.is_empty() || t2.is_empty() || !t1.is_disjoint(&t2) {
                 return false;
             }
             // Do not expose dropped variables via a downstream `RETURN *` / `WITH *`.
@@ -176,18 +179,26 @@ pub(crate) fn erase_passthrough_with_between_matches(clauses: &mut Vec<Clause>) 
                 return false;
             }
             // Collect all variables in scope before `WITH` (`clauses[0..=i]`).
+            // Decline if any non-MATCH/non-WITH binder (e.g. UNWIND, CALL,
+            // LOAD CSV) sits in scope so a dropped binding cannot be missed.
             let mut in_scope = HashSet::new();
             for c in &clauses[..=i] {
-                in_scope.extend(match_bound_vars(c));
-                if let Clause::With { items, .. } = c {
-                    in_scope.clear();
-                    for item in items {
-                        if let Some(a) = &item.alias {
-                            in_scope.insert(a.to_string());
-                        } else if let Expr::Variable(v) = &item.expr {
-                            in_scope.insert(v.to_string());
+                match c {
+                    Clause::Match { .. } => in_scope.extend(match_bound_vars(c)),
+                    Clause::With { items, .. } => {
+                        let mut next = HashSet::new();
+                        for item in items {
+                            if matches!(item.expr, Expr::Star) {
+                                next.extend(in_scope.iter().cloned());
+                            } else if let Some(a) = &item.alias {
+                                next.insert(a.to_string());
+                            } else if let Expr::Variable(v) = &item.expr {
+                                next.insert(v.to_string());
+                            }
                         }
+                        in_scope = next;
                     }
+                    _ => return false,
                 }
             }
             let dropped: HashSet<String> = in_scope.difference(&kept).cloned().collect();
@@ -212,24 +223,25 @@ pub(crate) fn erase_passthrough_with_between_matches(clauses: &mut Vec<Clause>) 
             continue;
         }
 
-        let second = clauses.remove(i + 2);
+        let Clause::Match {
+            patterns: p2,
+            where_clause: w2,
+            ..
+        } = clauses.remove(i + 2)
+        else {
+            unreachable!("explicit_rel_types verified clauses[i + 2] is Clause::Match");
+        };
         clauses.remove(i + 1);
-        if let (
-            Clause::Match {
-                patterns: p1,
-                where_clause: w1,
-                ..
-            },
-            Clause::Match {
-                patterns: p2,
-                where_clause: w2,
-                ..
-            },
-        ) = (&mut clauses[i], second)
-        {
-            p1.extend(p2);
-            *w1 = and_where(w1.take(), w2);
-        }
+        let Clause::Match {
+            patterns: p1,
+            where_clause: w1,
+            ..
+        } = &mut clauses[i]
+        else {
+            unreachable!("explicit_rel_types verified clauses[i] is Clause::Match");
+        };
+        p1.extend(p2);
+        *w1 = and_where(w1.take(), w2);
     }
 }
 
