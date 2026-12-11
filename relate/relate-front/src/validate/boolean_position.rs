@@ -12,10 +12,10 @@ use relate_core::{builtin_returns_list, LiteralValueKind, PreviewFeatures};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, ExprKind, FunctionCallExpr};
 
-use crate::agg::{is_collect_aggregate, misshapen_aggregate};
+use crate::agg::is_collect_aggregate;
 use crate::ast::tree::unparen;
 
-use super::aggregation::{aggregate_arity_rejection, AggregateOperands};
+use super::aggregation::AggregateOperands;
 use super::functions::contains_closed_gated_call;
 use super::static_literal::{at_node, is_literal_spelling, list_construction};
 use super::static_result::{
@@ -271,8 +271,10 @@ pub(super) fn boolean_operand_check_in(
 /// The call-shaped answers of the boolean-position policy, first match
 /// wins: a call outside its own argument contracts is that rejection's
 /// to answer (admitted here), a list-returning call — a catalog row or
-/// the `collect` aggregate — the list rule, and a misshapen aggregate
-/// its own arity rejection. `None`: the derived-type rules answer.
+/// the `collect` aggregate — the list rule. A misshapen aggregate is admitted
+/// here: the aggregation arity pass, which runs after this battery and
+/// reaches every nested body, rejects it.
+/// `None`: the derived-type rules answer.
 fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
     // The list table demands the lower-case spelling.
     let name = call.name.with_str(str::to_ascii_lowercase);
@@ -295,16 +297,7 @@ fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
     if builtin_returns_list(&name) || is_collect_aggregate(&name) {
         return Some(BooleanOperandCheck::ListCoercion);
     }
-    // A call outside its kind's arity contract is its own rejection's
-    // to answer first (the reference types bottom-up): the
-    // single-input contracts' rejections fire in the aggregation
-    // pass, ahead of this one, while the percentile pair's is an
-    // eval-site check (ADR-0225) an aggregate the absorbing-constant
-    // fold never evaluates would escape — so the policy surfaces it
-    // here, the arithmetic operand error's pass-through shape.
-    misshapen_aggregate(call).map(|kind| {
-        BooleanOperandCheck::OperandMismatch(aggregate_arity_rejection(kind.arity(), call))
-    })
+    None
 }
 
 #[cfg(test)]
@@ -449,23 +442,15 @@ mod tests {
                 "`{expr}`"
             );
         }
-        // A call outside its kind's arity contract carries its own
-        // rejection — the percentile pair's eval-site check would
-        // otherwise escape beside an absorbing constant (the fold never
-        // evaluates the dead operand), and the reference answers the
-        // arity error first (probed 2026-12-05).
-        for (expr, sentence) in [
-            (
-                "percentileDisc(n.age)",
-                "TypeError: percentile needs two arguments",
-            ),
-            (
-                "percentileCont(n.age, 0.5, 1)",
-                "TypeError: percentile needs two arguments",
-            ),
-        ] {
+        // A call outside its kind's arity contract is admitted: the
+        // aggregation arity pass rejects it first (REL8-2914), so the
+        // policy never answers for it.
+        for expr in ["percentileDisc(n.age)", "percentileCont(n.age, 0.5, 1)"] {
             assert!(
-                matches!(&check_in(expr, none, None, AggregateOperands::Typed), BooleanOperandCheck::OperandMismatch(error) if error.to_string() == sentence),
+                matches!(
+                    check_in(expr, none, None, AggregateOperands::Typed),
+                    BooleanOperandCheck::Admitted
+                ),
                 "`{expr}`"
             );
         }

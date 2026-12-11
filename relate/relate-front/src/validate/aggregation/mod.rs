@@ -23,10 +23,9 @@
 //!
 //! This root holds the scope-tracking driver
 //! ([`validate_aggregation_semantics`]), the root-level per-call checks
-//! (non-constant arguments and single-input arity on the shared
-//! [`check_agg_calls_with`] scaffold's [`agg_enter_child`] reach — the
-//! nesting module rides its full reach), and the shared expression
-//! helpers the concerns build on.
+//! (non-constant arguments and aggregate arity on the shared
+//! [`check_agg_calls_with`] scaffold, which rides the walker's full
+//! reach), and the shared expression helpers the concerns build on.
 
 use crate::ast::stmt_ref::StmtRef;
 use crate::ident_hash::IdentHashSet;
@@ -78,18 +77,12 @@ use crate::agg::agg_transparent_enter_child as agg_enter_child;
 /// The one per-aggregation-call guard scaffold (F-4-5/F-4-6/F-4-8): at an
 /// aggregating function call (a node of the shared walker's visit, the
 /// walker owning the recursion), `pred` judges the call itself — its
-/// error propagates. `enter_child` selects the walk's reach: the module's
-/// shared vocabulary ([`agg_enter_child`]) for the checks that treat a
-/// non-aggregating call's arguments as opaque (non-constant arguments,
-/// single-input arity) and consume an aggregating call's arguments
-/// through their own per-argument predicate; the full reach
-/// (`|_, _| true`, [`walk_expr`]'s descent) for the nested-aggregation
-/// rule ([`nesting`]), which must visit the aggregating calls a scalar
-/// wrapper hides (`size(collect(sum(x)))`).
+/// error propagates. The walk is the walker's full reach
+/// ([`walk_expr`]'s descent), so an aggregating call a scalar wrapper
+/// hides (`size(collect(sum(x)))`) is judged too.
 fn check_agg_calls_with(
     expr: &Expr,
     mut pred: impl FnMut(&FunctionCallExpr) -> Result<(), EngineError>,
-    enter_child: impl Fn(&Expr, &Expr) -> bool,
 ) -> Result<(), EngineError> {
     let mut visit = |node: &Expr| {
         if let ExprKind::FunctionCall(fc) = &node.kind {
@@ -99,41 +92,25 @@ fn check_agg_calls_with(
         }
         Ok(())
     };
-    walk_expr_with(expr, &mut visit, enter_child, SubqueryDescent::Opaque)
-}
-
-/// [`check_agg_calls_with`] over the module's shared child-descent
-/// vocabulary ([`agg_enter_child`]) — the reach the non-constant-argument
-/// and single-input-arity checks keep.
-fn check_agg_calls(
-    expr: &Expr,
-    pred: impl FnMut(&FunctionCallExpr) -> Result<(), EngineError>,
-) -> Result<(), EngineError> {
-    check_agg_calls_with(expr, pred, agg_enter_child)
+    walk_expr_with(expr, &mut visit, |_, _| true, SubqueryDescent::Opaque)
 }
 
 /// The per-argument adapter of [`check_agg_calls_with`]: every argument
 /// of an aggregating call must fail `pred` — one that satisfies it
-/// raises the `kind`/`msg` semantic error. `enter_child` is the walk's
-/// reach, threaded straight through to the scaffold.
+/// raises the `kind`/`msg` semantic error.
 fn check_agg_args_with(
     expr: &Expr,
     pred: impl Fn(&Expr) -> bool,
     kind: ErrorKind,
     msg: &str,
-    enter_child: impl Fn(&Expr, &Expr) -> bool,
 ) -> Result<(), EngineError> {
-    check_agg_calls_with(
-        expr,
-        |fc| {
-            if fc.args.iter().any(&pred) {
-                Err(EngineError::semantic(kind, msg.to_string()))
-            } else {
-                Ok(())
-            }
-        },
-        enter_child,
-    )
+    check_agg_calls_with(expr, |fc| {
+        if fc.args.iter().any(&pred) {
+            Err(EngineError::semantic(kind, msg.to_string()))
+        } else {
+            Ok(())
+        }
+    })
 }
 
 /// Check for non-constant expressions inside aggregation function args.
@@ -146,7 +123,6 @@ fn check_non_constant_in_aggregation(expr: &Expr) -> Result<(), EngineError> {
         contains_aggregate_nondeterministic_call,
         ErrorKind::NonConstantExpression,
         "non-constant expression used inside aggregation",
-        |_, _| true,
     )
 }
 
@@ -185,60 +161,36 @@ impl AggregateOperands {
     }
 }
 
-/// The aggregate contract's arity rejection, by class — the one mapping
-/// both the single-input arity check below and the boolean-position
-/// policy (a short-handed percentile pair, an eval-site check the
-/// absorbing-constant fold would otherwise skip) answer through. It
-/// takes the call itself, so the name is always the user's own spelling
-/// whichever pass rejects.
-pub(super) fn aggregate_arity_rejection(
-    arity: AggregateArity,
-    call: &FunctionCallExpr,
-) -> EngineError {
+/// The aggregate contract's arity rejection: kind and sentence both come
+/// from the one `relate-ir` contract (ADR-0217, ADR-0225), with the
+/// call's own spelling of the name.
+fn aggregate_arity_rejection(arity: AggregateArity, call: &FunctionCallExpr) -> EngineError {
     let got = call.args.len();
-    match arity {
-        AggregateArity::SingleInput => call.name.with_str(|name| arity_rejection(name, got)),
-        AggregateArity::PercentilePair => {
-            let sentence = call.name.with_str(|name| arity.rejection(name, got));
-            EngineError::semantic(ErrorKind::TypeError, sentence)
-        }
-    }
-}
-
-/// The one front-channel construction of the single-input arity
-/// rejection (ADR-0217/ADR-0225): the same kind and clause
-/// [`AggregateArity::rejection`] spells for the executor's `agg_eval`
-/// backstop, with the kind in [`EngineError`]'s typed slot instead of
-/// inline — `Display` prefixes it, so both channels render the same
-/// text. The clause is restated here (not derived from `rejection`)
-/// only because the contract exposes it kind-inlined for the
-/// core-`Error` channel; the
-/// `front_arity_rejection_matches_the_ir_contract_text` test fails if
-/// either spelling drifts.
-fn arity_rejection(name: &str, got: usize) -> EngineError {
     EngineError::semantic(
-        ErrorKind::InvalidNumberOfArguments,
-        format!("{name}(input) requires exactly one argument, got {got}"),
+        arity.error_kind(),
+        call.name.with_str(|name| arity.clause(name, got)),
     )
 }
 
-/// Check the arity of single-input aggregation calls (LABS-276): any
-/// aggregate in [`crate::agg::SINGLE_INPUT_AGGREGATES`] with an arity other than the
-/// class contract's is a semantic `InvalidNumberOfArguments` error (Neo4j
-/// 42I13 shape: it names the function and its signature) instead of
-/// silently aggregating the constant 1 per row. Rides the shared
-/// [`check_agg_calls`] scaffold — the same walk and reach as the other
-/// aggregation checks. Membership, required count, and rejection text
-/// all come from the one `relate-ir` contract (ADR-0217) the
-/// executor's backstop enforces: `count` stays out (the parser's keyword
-/// path already guarantees its arity) and the percentiles keep their own
-/// two-argument call-site check — exactly the split
-/// [`crate::agg::SINGLE_INPUT_AGGREGATES`] derives from the contract.
+/// Check the arity of every aggregation call (LABS-276, REL8-2914): an
+/// aggregate whose argument count its kind's arity contract refuses —
+/// any single-input aggregate off its one argument, a percentile off its
+/// pair — is a semantic arity error (Neo4j 42I13 shape: it names the
+/// function and its signature) instead of silently aggregating the
+/// constant 1 per row. Rides the shared [`check_agg_calls_with`] scaffold
+/// at the walker's full reach, so a
+/// malformed aggregate rejects wherever it sits — under `CASE`, a call
+/// argument — and the rejection precedes every boolean-position or binding read of the
+/// operand, including the positions an absorbing-constant fold
+/// short-circuits past the eval-site check (ADR-0225). Membership,
+/// required count, and rejection text all come from the one `relate-ir`
+/// contract (ADR-0217); `count` stays out (the parser's keyword path
+/// already guarantees its arity).
 fn check_aggregate_arity(expr: &Expr) -> Result<(), EngineError> {
-    check_agg_calls(expr, |fc| {
+    check_agg_calls_with(expr, |fc| {
         match crate::agg::misshapen_aggregate(fc).map(|kind| kind.arity()) {
-            Some(arity @ AggregateArity::SingleInput) => Err(aggregate_arity_rejection(arity, fc)),
-            _ => Ok(()),
+            Some(arity) => Err(aggregate_arity_rejection(arity, fc)),
+            None => Ok(()),
         }
     })
 }
@@ -461,8 +413,8 @@ pub fn validate_aggregation_semantics(stmt: &Statement) -> Result<(), EngineErro
 /// bodies at any depth, `WHEN`/`ELSE` arms, UNION arms beyond the head,
 /// NEXT stages, and `EXISTS`/`COUNT`/`COLLECT { … }` subquery bodies —
 /// so each body's items answer the same scope-free rules the top-level
-/// clause loop applies (`check_grouping_element_aliases` and
-/// `check_nested_aggregation_in_items`). The head's own clauses re-answer
+/// clause loop applies (`check_grouping_element_aliases`,
+/// `check_nested_aggregation_in_items` and `check_clause_aggregate_arity`). The head's own clauses re-answer
 /// the driver loop's checks through the same helpers, a no-op: the loop
 /// already passed them, and both checks are pure. That loop keeps its own
 /// invocations deliberately — alias validation precedes projection checks
@@ -472,13 +424,18 @@ pub fn validate_aggregation_semantics(stmt: &Statement) -> Result<(), EngineErro
 /// reports first. The other projection checks stay top-level-only (they
 /// are scope-sensitive — they track bindings across the enclosing body's
 /// clause sequence, which a nested body cannot see soundly), while these
-/// two rules read one projection clause at a time and apply everywhere a
+/// rules read one projection clause at a time and apply everywhere a
 /// projection clause can sit.
 fn check_statement_tree_projections(stmt: &Statement) -> Result<(), EngineError> {
     let mut check_items = |clause: &Clause| match projection_parts(clause) {
         Some(parts) => {
             check_grouping_element_aliases(parts.group_by, parts.items)?;
-            check_nested_aggregation_in_items(parts.items)
+            check_nested_aggregation_in_items(parts.items)?;
+            check_clause_aggregate_arity(
+                parts.items,
+                &grouping_key_exprs(parts.group_by, parts.items),
+                parts.order_by,
+            )
         }
         None => Ok(()),
     };

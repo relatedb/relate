@@ -103,3 +103,11 @@ Two layers:
   "every single-input aggregate" wording included them), makes the
   executor backstop exact-arity, and leaves the percentile call-site
   check as this ADR decided.
+- The percentile pair's arity check moves from the eval site to the front
+  aggregation arity pass: `check_aggregate_arity` now covers every
+  aggregate kind, so a short-handed `percentileCont`/`percentileDisc`
+  rejects at validation, before any boolean-position or binding read of
+  the operand — including beside an absorbing constant the eval-site check
+  never reached. The sentences and error classes are the arity contract's
+  own; the boolean-position policy no longer carries a second arity
+  branch.

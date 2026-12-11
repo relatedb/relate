@@ -33,14 +33,11 @@ use super::check_agg_args_with;
 /// their own projection items are covered by the root driver's whole-tree
 /// pass (`check_statement_tree_projections`).
 fn check_nested_aggregation(expr: &relate_parser::Expr) -> Result<(), EngineError> {
-    // The full-reach edge filter: every expression child, the same reach
-    // `contains_where`'s `Reach::Full` admits.
     check_agg_args_with(
         expr,
         contains_aggregation_anywhere,
         ErrorKind::NestedAggregation,
         "aggregation functions cannot be nested",
-        |_, _| true,
     )
 }
 

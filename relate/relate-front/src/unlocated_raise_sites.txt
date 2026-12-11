@@ -11,7 +11,6 @@ local_callables/validate.rs::rejection | no reference counterpart: a Relate-spec
 lower/search_filter.rs::invalid_fulltext_family_error | raised at lowering from the IR; SEARCH is a preview feature the reference oracle lacks
 lower/search_filter.rs::invalid_predicate_error | raised at lowering from the IR; SEARCH is a preview feature the reference oracle lacks
 validate/aggregation/mod.rs::aggregate_arity_rejection | constructor: every caller locates the error (`at_node` or `.located`)
-validate/aggregation/mod.rs::arity_rejection | constructor: every caller locates the error (`at_node` or `.located`)
 validate/aggregation/mod.rs::check_agg_args_with | constructor: every caller locates the error (`at_node` or `.located`)
 validate/aggregation/non_aggregating.rs::reject_aggregation | constructor: every caller locates the error (`at_node` or `.located`)
 validate/aggregation/order_by/projection.rs::check_subquery_correlation | not yet located: the name carries no span here (the walk records names only)

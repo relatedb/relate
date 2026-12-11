@@ -76,14 +76,55 @@ fn zero_argument_aggregate_nested_in_expression_errors() {
 // kind typed and `Display` prefixes it. This pins the byte-equivalence
 // of the two renderings, so neither spelling can drift alone.
 #[test]
-fn front_arity_rejection_matches_the_ir_contract_text() {
-    for (name, got) in [("sum", 0), ("stDev", 2), ("collect_list", 3)] {
-        let front = arity_rejection(name, got).to_string();
-        let contract = AggregateArity::SingleInput.rejection(name, got);
-        assert_eq!(
-            front, contract,
-            "{name} rejection drifted from the contract"
-        );
+fn front_arity_rejection_carries_the_contract_kind_and_sentence() {
+    for (query, kind, text) in [
+        (
+            "MATCH (n) RETURN sum(n.v, 1)",
+            ErrorKind::InvalidNumberOfArguments,
+            "sum(input) requires exactly one argument, got 2",
+        ),
+        (
+            "MATCH (n) RETURN stDev()",
+            ErrorKind::InvalidNumberOfArguments,
+            "stDev(input) requires exactly one argument, got 0",
+        ),
+        (
+            "MATCH (n) RETURN percentileDisc(n.v)",
+            ErrorKind::TypeError,
+            "percentile needs two arguments",
+        ),
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), kind, "{query}");
+        assert!(err.to_string().contains(text), "{query}: {err}");
+    }
+}
+// A malformed aggregate rejects wherever it sits — in a nested body, under
+// a `CASE` arm, inside a call argument — not only in a top-level projection
+// item (REL8-2914): the eval-site check never runs for an operand an
+// absorbing constant folds away.
+#[test]
+fn a_malformed_aggregate_rejects_in_every_body_and_position() {
+    for (query, kind) in [
+        (
+            "CALL { UNWIND [1] AS m RETURN percentileDisc(m) OR true AS c } RETURN c",
+            ErrorKind::TypeError,
+        ),
+        (
+            "CALL { UNWIND [1] AS m RETURN sum(m, 1) OR true AS c } RETURN c",
+            ErrorKind::InvalidNumberOfArguments,
+        ),
+        (
+            "UNWIND [1] AS m RETURN CASE WHEN true THEN percentileDisc(m) OR true END AS c",
+            ErrorKind::TypeError,
+        ),
+        (
+            "RETURN size([sum(1, 2)]) AS c",
+            ErrorKind::InvalidNumberOfArguments,
+        ),
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), kind, "{query}: {err}");
     }
 }
 #[test]
@@ -138,15 +179,19 @@ fn aggregates_under_transparent_positions_are_not_rejected_here() {
         assert!(ok.is_ok(), "{query} must pass front validation: {ok:?}");
     }
 }
-// The percentile aggregates stay out of the arity table (ADR-0225):
-// their two-argument check lives at their call site, not here.
+// The percentile pair's arity is checked in the same front pass as the
+// single-input aggregates (ADR-0225, REL8-2914): a short-handed call
+// rejects before any operand position reads it.
 #[test]
-fn percentile_aggregates_keep_their_own_call_site_arity_check() {
+fn percentile_aggregates_share_the_front_arity_check() {
     assert!(validate_semantics("MATCH (n) RETURN percentileCont(n.age, 0.5)").is_ok());
-    // Zero or one argument is not this module's error — the call-site
-    // check in the executor rejects it.
-    assert!(validate_semantics("MATCH (n) RETURN percentileCont()").is_ok());
-    assert!(validate_semantics("MATCH (n) RETURN percentileDisc(n.age)").is_ok());
+    for query in [
+        "MATCH (n) RETURN percentileCont()",
+        "MATCH (n) RETURN percentileDisc(n.age)",
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TypeError, "{query}");
+    }
 }
 // The front-end ambiguity gate is variable-coverage only; the leaf-shape
 // discipline over the covered variables is the planner's
