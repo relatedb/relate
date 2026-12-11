@@ -727,6 +727,11 @@ fn setup(cmd: &ServeCmd) -> Result<Ready, i32> {
 /// once, spawn the surfaces, then block until SIGINT/SIGTERM and shut down
 /// with the shared final-checkpoint policy. Returns the process exit code.
 pub(crate) fn run(cmd: ServeCmd) -> i32 {
+    // REL8-2067: before the store opens, so every large query buffer of the
+    // served process is an mmap allocation that goes back to the OS on free.
+    if let Err(refusal) = relate_serve::allocator::pin_mmap_threshold() {
+        crate::print_notice(format_args!("relate serve: {refusal}"));
+    }
     // REL8-1884: arm the shutdown watcher BEFORE setup binds anything —
     // every port a client can observe accepting is then already covered
     // by a live handler, and a Ctrl-C during startup (open, binds, auth)
