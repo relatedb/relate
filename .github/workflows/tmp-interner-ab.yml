@@ -1,0 +1,69 @@
+name: tmp-interner-ab
+
+# TEMPORARY (REL8-3272 / REL8-3262): token-dictionary and label-set A/B on a
+# quiet runner. Reporting only. Remove with the investigation.
+# base_ref/head_ref default to the branch itself: base == head measures the
+# noise floor. To compare a slice, dispatch with head_ref = the slice branch
+# (the example file is copied into it).
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "ref for the baseline build"
+        default: "e676efedf"
+      head_ref:
+        description: "ref for the variant build"
+        default: "e676efedf"
+  push:
+    branches: [tmp/interner-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: linux-4-core-x86
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: tool
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: base
+          ref: ${{ inputs.base_ref || 'e676efedf' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: head
+          ref: ${{ inputs.head_ref || 'e676efedf' }}
+      - name: Add the experiment file to base and head
+        run: |
+          set -euo pipefail
+          for d in base head; do cp tool/relate/relate/examples/tmp_interner_floor.rs $d/relate/relate/examples/; done
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+      - name: Build both variants (separate target dirs)
+        run: |
+          set -euo pipefail
+          B=$RUNNER_TEMP/bin; mkdir -p $B
+          for v in base head; do
+            (cd $v && cargo build --release -p relate --example tmp_interner_floor \
+              && cp target/release/examples/tmp_interner_floor $B/$v && git rev-parse HEAD > $B/$v.sha)
+          done
+          ls -l $B; cat $B/*.sha
+      - name: Measure (3 interleaved rounds, load stamped)
+        run: |
+          set -euo pipefail
+          B=$RUNNER_TEMP/bin
+          {
+            echo "## interner A/B, $(nproc) cpus; base=$(cat $B/base.sha) head=$(cat $B/head.sha)"
+            for r in 1 2 3; do
+              for v in base head; do
+                echo "### round $r native 1-thread $v (load $(cut -d' ' -f1-3 /proc/loadavg))"; echo '```'
+                RELATE_QUERY_THREADS=1 $B/$v; echo '```'
+              done
+            done
+            for v in base head; do
+              echo "### native default threads $v (load $(cut -d' ' -f1-3 /proc/loadavg))"; echo '```'
+              $B/$v; echo '```'
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
