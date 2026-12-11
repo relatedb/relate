@@ -69,6 +69,11 @@ artifact, not the plain `ai.relatedb:relate` jar, on Android.
   `RelateException` (`ABI contract violated: ...`), like the Go client. The
   offending value echoed into the message is sanitized — non-printable
   characters arrive escaped and the value is bounded.
+- **One transaction per connection** — a second `begin()` throws `already in a transaction`, and statements on a connection with an open transaction run inside it (no autocommit beside it). A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another `Connection` from the same `Database`: it reads only
+  committed data and runs its own transactions.
 - **Native library resolution** — the bundled resource
   `native/<key>/<library>` for the running platform is extracted once per
   version into the user cache (`~/Library/Caches/relate`,

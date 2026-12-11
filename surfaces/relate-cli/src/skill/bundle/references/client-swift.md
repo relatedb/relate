@@ -84,6 +84,11 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
   echoed into the message is sanitized: non-printable characters arrive escaped
   and the value is bounded.
 - A result map key containing an interior NUL is refused with an error (the C ABI looks keys up NUL-terminated); string values keep their NULs.
+- **One transaction per connection** — a second `begin()` throws `already in a transaction`, and statements on a connection with an open transaction run inside it (no autocommit beside it). A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another connection (`db.connect()` or `db.read`): it reads only
+  committed data and runs its own transactions.
 - **Prefer `db.read` / `db.write` in apps** — bodies are synchronous
   closures run off the caller's thread on pooled connections; safe to await
   from the `MainActor`. Reads are snapshots that never commit (a write in one

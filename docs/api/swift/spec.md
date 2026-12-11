@@ -819,6 +819,13 @@ handle and open a new one.
   ABI's "do not share a connection across threads" rule. Use
   `Database.read` / `Database.write`, which manage their own connections, or
   own each `Connection` in one actor and open more for concurrent work.
+- A `Connection` holds one transaction. A second `begin()` throws `already in a
+  transaction`, and while one is open every statement on that connection runs
+  inside it: there is no autocommit beside it. A failed statement fails the
+  transaction: every later statement and `commit()` throws `transaction
+  failed; rollback required` until `rollback()`. A read that must not join the
+  transaction runs on another connection (a second `db.connect()`, or
+  `Database.read`), which sees only committed data.
 - Calls on a `Connection` are synchronous and block while the engine runs.
   Call them from a background actor, not the `MainActor`. `Database.read`
   and `Database.write` are `async` and safe to await from the `MainActor`.

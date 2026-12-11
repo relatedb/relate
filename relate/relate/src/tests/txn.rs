@@ -276,3 +276,92 @@ fn explicit_txn_under_the_cap_commits() {
     let n = c.query("MATCH (n) RETURN count(n) AS n").unwrap();
     assert_eq!(n.rows[0][0], Value::Int(2));
 }
+
+/// The concurrency model: a connection is one session with one transaction
+/// slot, and concurrent work uses another connection on the same database.
+/// While the first connection holds an open write transaction, the second
+/// reads only committed data, runs its own autocommit statements and its own
+/// transaction, and neither sees the other's uncommitted writes.
+#[test]
+fn a_second_connection_sees_only_committed_data_and_runs_its_own_transaction() {
+    let db = Database::open(":memory:").unwrap();
+    let mut a = db.connect().unwrap();
+    let mut b = db.connect().unwrap();
+    let count = |c: &mut crate::Connection| {
+        c.query("MATCH (n:P) RETURN count(n) AS c").unwrap().rows[0][0]
+            .as_int()
+            .expect("count is an Int")
+    };
+    a.query("CREATE (:P {n: 1})").unwrap();
+
+    a.begin().unwrap();
+    a.query("CREATE (:P {n: 2})").unwrap();
+    assert_eq!(count(&mut a), 2, "the open transaction reads its own write");
+    assert_eq!(
+        count(&mut b),
+        1,
+        "the other connection reads committed data"
+    );
+
+    // The other connection's autocommit write runs and is durable at once.
+    b.query("CREATE (:P {n: 3})").unwrap();
+    assert!(!b.in_transaction());
+    assert_eq!(
+        count(&mut a),
+        2,
+        "the open transaction keeps its begin-time view"
+    );
+
+    // It can open and finish its own transaction while the first stays open.
+    b.begin().unwrap();
+    b.query("CREATE (:P {n: 4})").unwrap();
+    assert_eq!(
+        count(&mut a),
+        2,
+        "an uncommitted write is private to its connection"
+    );
+    b.commit().unwrap();
+    assert_eq!(count(&mut a), 2);
+
+    a.commit().unwrap();
+    assert_eq!(count(&mut b), 4);
+}
+
+/// Inside an open transaction a plain statement is not an independent
+/// autocommit: it joins the transaction, so a rollback discards it.
+#[test]
+fn a_plain_statement_on_a_connection_with_an_open_transaction_joins_it() {
+    let db = Database::open(":memory:").unwrap();
+    let mut a = db.connect().unwrap();
+    let mut b = db.connect().unwrap();
+    a.begin().unwrap();
+    let r = a.query("CREATE (:P)").unwrap();
+    assert!(
+        r.bookmark.is_none(),
+        "inside a transaction nothing is committed yet"
+    );
+    assert!(a.in_transaction());
+    a.rollback().unwrap();
+    let seen = b.query("MATCH (n:P) RETURN count(n) AS c").unwrap();
+    assert_eq!(seen.rows[0][0], Value::Int(0));
+}
+
+/// A failed transaction poisons the connection: a plain statement that would
+/// otherwise autocommit is refused until `rollback`, while another connection
+/// is unaffected.
+#[test]
+fn a_failed_transaction_refuses_the_connections_plain_statements_until_rollback() {
+    let db = Database::open(":memory:").unwrap();
+    let mut a = db.connect().unwrap();
+    let mut b = db.connect().unwrap();
+    a.begin().unwrap();
+    assert!(a.query("RETURN nosuchvar").is_err());
+    assert_eq!(
+        a.query("RETURN 1 AS one").unwrap_err().to_string(),
+        "semantic error: transaction failed; rollback required"
+    );
+    let one = |c: &mut crate::Connection| c.query("RETURN 1 AS one").unwrap().rows[0][0].clone();
+    assert_eq!(one(&mut b), Value::Int(1));
+    a.rollback().unwrap();
+    assert_eq!(one(&mut a), Value::Int(1));
+}

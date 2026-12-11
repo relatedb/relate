@@ -56,6 +56,11 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
   holding `librelate_ffi.dylib` / `.so`. On macOS the linker needs the
   `.dylib` — a Linux `.so` left in `target/debug` fails with
   `unknown file type`.
+- **One transaction per connection** — a second `Begin` fails with `already in a transaction`, and `Query` calls on a connection with an open transaction run inside it (no autocommit beside it). A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another `Connection` from the same `Database`: it reads only
+  committed data and runs its own transactions.
 - **Every value is typed** — `int64` (lossless, 2^53+1 round-trips),
   `string` (interior NULs kept), `[]any` / `map[string]any`, `Node` /
   `Relationship` (element ids, labels / type, properties), `Path`, temporals

@@ -45,6 +45,11 @@ Console.WriteLine(answer.Scalar<long>()); // 42
   engine's own text for every engine error but the engine-internal
   variant, ADR-0745).
   Commit can fail and must be included in retry handling.
+- **One transaction per connection** — calls on a connection with an active transaction join it (no autocommit beside it) and a second `BeginTransaction()` fails. A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another connection from the same database: it reads only
+  committed data and runs its own transactions.
 - **Statement timeout (ADR-0692):** `connection.SetStatementTimeout(TimeSpan)` bounds each statement on the connection (`TimeSpan.Zero` clears; the default is none). A statement past it throws `RelateException` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
 - **Read-only scope (ADR-0887):** `connection.ReadOnly(() => ...)` runs the body with the connection armed read-only and restores the previous mode: a write is refused at admission with code `Neo.ClientError.Statement.AccessMode` (`42N02`), reads run, a transaction begun and ended inside is read-only, arming only narrows, and a read-only open keeps its own `42N18` refusal. Untrusted-query recipe: read-only scope + statement timeout + a row bound you apply.
 - **Classification without execution (ADR-0773):** `connection.Classify(cypher, parameters)` (and `ClassifyAsync`) plan the statement **as sent** and never execute it: the `QueryResult` carries `QueryType`, `PlanJson` and `Notifications`, no records. `Classify("PROFILE CREATE (n)")` answers `QueryType.Write` and creates nothing; a syntax error throws the same text `Query` reports (no `EXPLAIN` prefix).

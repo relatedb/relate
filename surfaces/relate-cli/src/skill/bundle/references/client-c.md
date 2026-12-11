@@ -93,6 +93,11 @@ explicit transaction — `"relate:<n>"`, the engine's commit sequence.
   `RELATE_ERROR`, out-params untouched) — never undefined behaviour,
   never poisoning. A params-putter refusal likewise leaves the builder
   usable.
+- **One transaction per connection** — `relate_conn_begin` on a connection that has one is `already in a transaction`, and plain `relate_query_params` calls on it run inside it (no autocommit beside it). A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another `relate_connection` from the same `relate_database`: it reads only
+  committed data and runs its own transactions.
 - **One connection, one thread at a time** — a `relate_database` may be
   shared across threads; a `relate_connection` (and a params builder)
   must not. A caught panic poisons the handle: close it and open a new one.

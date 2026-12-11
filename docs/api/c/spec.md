@@ -461,6 +461,27 @@ result).
 
 See [`examples/access_mode.c`](examples/access_mode.c).
 
+## One transaction per connection
+
+A `relate_connection` is one session with one transaction slot.
+
+- `relate_conn_begin` on a connection that already holds a transaction fails
+  with `already in a transaction`.
+- While a transaction is open, every statement on that connection runs inside
+  it, `relate_query_params` included: there is no autocommit beside an open
+  transaction, and `relate_conn_rollback` discards those statements with the
+  rest. Such a statement's result carries no bookmark.
+- A statement failure fails the transaction. Every later statement and
+  `relate_conn_commit` on that connection is refused with
+  `transaction failed; rollback required` until `relate_conn_rollback`.
+- For concurrent work, open another connection on the same `relate_database`
+  (`relate_connect_namespace`). A second connection reads only committed data,
+  runs its own autocommit statements, and can begin and commit its own
+  transaction while the first stays open. A write-write overlap surfaces as a
+  retryable conflict at commit.
+
+See [`two_connections.c`](examples/two_connections.c).
+
 ## Threading
 
 A `relate_database` may be shared across threads; a
@@ -502,6 +523,9 @@ CI compiles and runs every `.c` file in
   nested list/map children, temporals, point, vector; reuse of one root.
 - [`transaction.c`](examples/transaction.c) — an explicit multi-statement
   transaction.
+- [`two_connections.c`](examples/two_connections.c) — one transaction per
+  connection: a second connection reads committed data and runs its own
+  transaction; a failed transaction refuses statements until rollback.
 - [`bookmarks.c`](examples/bookmarks.c) — the auto-commit and
   explicit-commit bookmarks, and the commit that committed nothing.
 - [`namespace.c`](examples/namespace.c) — namespaces and the

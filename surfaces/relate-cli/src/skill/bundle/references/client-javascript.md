@@ -119,6 +119,11 @@ shared (acyclic) reference binds at each place it appears.
 - **Int64 beyond 2^53 is a bigint** — `RETURN 9007199254740993` is exactly
   `9007199254740993n`; pass big integers as `bigint` parameters, never
   through `Number` (LABS-901).
+- **One transaction per connection** — `begin()` on a connection that has one throws `already in a transaction`, and every `query` / `queryAsync` on it runs inside it (no autocommit beside it, even while a `queryAsync` is queued). A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another `db.connect()`: it reads only
+  committed data and runs its own transactions.
 - **Async queries** — `conn.queryAsync(cypher, params?)` (and the tag
   form) runs the call on koffi's worker thread and rejects with the same
   typed `RelateError`. Overlapping calls on one connection are serialized;

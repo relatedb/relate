@@ -205,6 +205,14 @@ transaction (a later `rollback()` reports `no transaction`). After a
 `Stage.INTERNAL` failure the handle may be poisoned: close it and open a
 new one; `close()` still works on a poisoned handle.
 
+A `Connection` holds one transaction. A second `begin()` throws `already in a
+transaction`, and while one is open every statement on that connection runs
+inside it — there is no autocommit beside it. A failed statement fails the
+transaction: every later statement and `commit()` throws `transaction failed;
+rollback required` until `rollback()`. For concurrent work, or a read that
+must not join the transaction, use another `Connection` from the same
+`Database`: it reads only committed data and runs its own transactions.
+
 ## Bookmarks (ADR-0502 §7)
 
 A bookmark is the engine's commit sequence, `"relate:<n>"` — `n` grows

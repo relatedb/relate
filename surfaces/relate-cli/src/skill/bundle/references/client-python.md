@@ -75,6 +75,11 @@ EXPLAIN marks an eligible filtered search `filter-first: eligible`);
 
 - **PROFILE `actual["rows"]` can be `None`:** the engine did not count the operator's rows (a fold with no tally, ADR-0866).
 
+- **One transaction per connection** — once a transaction is open (`begin()`, or the first statement with `autocommit = False`) every statement on the connection runs inside it, and a second `begin()` raises `OperationalError`. A failed statement fails the
+  transaction (every later statement and commit is refused with
+  `transaction failed; rollback required` until rollback). Concurrent work, or
+  a read that must not join the transaction, goes on another connection on the same database (one per thread): it reads only
+  committed data and runs its own transactions.
 - **Errors carry the engine's classification** — every `relate.Error`
   (and the native `RelateNativeError`) has `neo4j_code`, `gql_status`,
   `stage` (`compile`/`runtime`/`internal`) and `retryable`, from the

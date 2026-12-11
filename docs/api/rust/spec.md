@@ -68,6 +68,26 @@ stderr on last handle drop unless already reported.
 | `set_namespace(name)` | Change the session namespace between transactions (ADR-0116 §5, ADR-0117 §2). Names match case-insensitively; an unknown name is `Error::DatabaseNotFound { name }`, `Display` ending `DatabaseNotFound: Graph not found: <name>` (ADR-0146, ADR-0307) — and a hidden namespace's name (ADR-0830) fails the same way. While an explicit transaction is open it fails with `Error::Semantic` ending `TransactionError: Cannot change the namespace while a transaction is open.` |
 | `pull_lookup(source, kind, remote_id)` | `Result<Option<i64>>`. Local id for a pulled remote element if it still exists, checked against the current transaction overlay first, then committed graph state (ADR-0080). `Ok(None)` means no live mapping for this element; a poisoned/fenced handle returns `Error::Storage` and is never collapsed into `Ok(None)` (ADR-0099). |
 
+## One transaction per connection
+
+A `Connection` is one session with one transaction slot.
+
+- `begin` on a connection that already holds a transaction is
+  `Error::Semantic` `already in a transaction`.
+- While a transaction is open, every statement on that connection — `query`
+  and `execute` included — runs inside it. There is no autocommit beside an
+  open transaction, and a `rollback` discards those statements with the rest.
+- A statement error fails the transaction (ADR-0028): every later statement
+  and `commit` on that connection is refused with `transaction failed;
+  rollback required` until `rollback`.
+- For concurrent work, open another connection on the same `Database`
+  (`db.connect()`, one per thread). A second connection reads only committed
+  data, never another connection's uncommitted writes; its autocommit
+  statements commit on their own; and it can begin and finish its own
+  transaction while the first stays open. Concurrent writers are reconciled
+  at commit: a write-write overlap is `Error::Conflict`, so retry the unit of
+  work on a fresh transaction.
+
 ## Schema (ADR-0040)
 
 Standalone Cypher. Engine label / equality / prefix / trigram indexes stay always available (ADR-0010, ADR-0030; prefix/trigram postings materialize lazily on first seek, ADR-0063); these statements only name a `(label, property)` pair.

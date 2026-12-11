@@ -480,6 +480,8 @@ require("../../docs/api/javascript/examples/namespace.js");
 require("../../docs/api/javascript/examples/result_metadata.js");
 // Doc example for result ergonomics.
 require("../../docs/api/javascript/examples/result_ergonomics.js");
+// Doc example for the one-transaction-per-connection model.
+require("../../docs/api/javascript/examples/two_connections.js");
 
 const readOnly = Database.open(":memory:", { readOnly: true });
 const readConn = readOnly.connect();

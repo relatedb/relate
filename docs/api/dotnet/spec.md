@@ -68,7 +68,7 @@ alive until native children are closed. Connect/dispose races return a closed
 connection or throw `ObjectDisposedException`, never leave an orphaned session.
 Calls after disposal fail. Synchronous native work runs on a thread-pool thread
 for async APIs; cancellation can prevent a queued operation but does not interrupt
-one already running. Connection calls while a transaction is active join it. Parameter getters and
+one already running. Connection calls while a transaction is active join it: there is no autocommit beside it, and a failed statement fails the transaction, so every later call on that connection (and `Commit`) throws `transaction failed; rollback required` until `Rollback`. A read that must not join the transaction, or a concurrent transaction, uses another connection from the same database; it reads only committed data. Parameter getters and
 enumerators run before taking the connection lock. If the transaction identity
 changes during preparation (including auto-commit to an explicit transaction),
 the pending query throws `InvalidOperationException` instead of changing scope.

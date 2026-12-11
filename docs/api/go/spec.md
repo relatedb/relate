@@ -340,6 +340,14 @@ explicit transaction (ADR-0028); `Close` is implicit rollback. A write-write
 conflict is a `*Error` with `Retryable == true` (`Neo.TransientError.Transaction.Outdated`);
 retry the unit of work in the caller (ADR-0017).
 
+A `Connection` holds one transaction. A second `Begin` fails with `already in
+a transaction`, and while one is open every `Query` on that connection runs
+inside it — there is no autocommit beside it. A failed statement fails the
+transaction: every later `Query` and `Commit` returns `transaction failed;
+rollback required` until `Rollback`. For concurrent work, or a read that must
+not join the transaction, use another `Connection` from the same `Database`:
+it reads only committed data and runs its own transactions.
+
 **Lifecycle.** `Database.Close` and `Connection.Close` are idempotent: a second
 call is a no-op. After `Close`, every other method on that handle
 (`Connect`, `ConnectNamespace`, `Checkpoint`, `Query`, `QueryParams`,

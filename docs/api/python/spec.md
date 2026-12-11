@@ -697,6 +697,14 @@ first statement opens a transaction and `Connection.commit()` ends it,
 returning the transaction's bookmark — `relate:<n>`, the engine's commit
 sequence, monotonic per store — or `None` when nothing was committed
 (autocommit mode, no open transaction, or a transaction that wrote nothing).
+
+A connection holds one transaction. Once it is open (`begin()`, or the first
+statement with `autocommit = False`), every statement on that connection
+runs inside it and `begin()` raises `OperationalError`. A failed statement
+fails the transaction: every later statement and `commit()` is refused with
+`transaction failed; rollback required` until `rollback()`. For concurrent
+work open another connection on the same database (one per thread): it reads
+only committed data and runs its own transactions.
 The native `Database.commit_transaction()` returns the same value. An
 auto-commit write's bookmark is on its result (`QueryResult.bookmark`,
 `cursor.consume().bookmark`).

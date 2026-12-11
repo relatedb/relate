@@ -142,6 +142,18 @@ transaction (ADR-0028); `commit()` returns the transaction's bookmark
 (bookmarks section below). Failing calls throw `RelateError`
 (errors section below).
 
+**One transaction per connection.** A `Connection` is one session with one
+transaction slot. A second `begin()` throws `already in a transaction`. While
+a transaction is open, every `query` / `queryAsync` on that connection runs
+inside it — there is no autocommit beside it, and `rollback()` discards those
+statements too. A failed statement fails the transaction: every later
+statement and `commit()` on that connection throws
+`transaction failed; rollback required` until `rollback()`. For concurrent
+work, or a read that must not join the transaction, use another connection
+from the same `Database` (`db.connect()`): it reads only committed data, runs
+its own autocommit statements, and can begin and commit its own transaction
+meanwhile. See [`examples/two_connections.js`](examples/two_connections.js).
+
 ## Result values (the typed value walker, ADR-0502 §1)
 
 Every cell crosses through the C ABI's typed value walker — one kind per
