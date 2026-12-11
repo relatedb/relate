@@ -126,6 +126,36 @@ jobs:
             exit "$rc"
           fi
 
+      # The HTTP Query API v2 surface lane (REL8-655): the same invariants
+      # over the HTTP wire (auto-commit per request; the ack boundary is
+      # the consumed 200 envelope). The step runs even when the Bolt lane
+      # failed so one lane's verdict never hides the other's; the job
+      # fails when either does (the combined annotation at the end).
+      - name: Run the harness (HTTP surface, kill -9 nemesis)
+        id: jepsen-http
+        if: always()
+        working-directory: testing/jepsen
+        env:
+          TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
+        run: |
+          set -uo pipefail
+          rc=0
+          ./run-http.sh || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Jepsen HTTP harness exit $rc (0 = all checks passed, 1 = a check failed, 2 = unknown, 254 = bad arguments); the report is in the run summary; the run log is the jepsen-http-run-log artifact and the store the jepsen-run artifact"
+          fi
+
+      - name: Fail when either lane failed
+        if: always()
+        env:
+          HTTP_RC: ${{ steps.jepsen-http.outputs.rc }}
+        run: |
+          if [[ "${HTTP_RC:-0}" != "0" ]]; then
+            echo "::error::Jepsen HTTP lane failed (rc=$HTTP_RC)"
+            exit 1
+          fi
+
       # The report: verdict, headline counts and the harness's results map,
       # appended to the run's step summary so it reads on the workflow-run
       # page (green or red) without opening an artifact. The full run log
@@ -142,7 +172,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: jepsen-run-log
-          path: testing/jepsen/runs/[0-9]*T[0-9]*Z-*.log
+          path: |
+            testing/jepsen/runs/[0-9]*T[0-9]*Z-*.log
+            testing/jepsen/runs/http-*.log
           if-no-files-found: ignore
 
       # Forensics on failure only: the jepsen store dir (history,
