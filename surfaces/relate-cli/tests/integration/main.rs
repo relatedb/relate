@@ -70,6 +70,7 @@ mod e2e_serve_read_only;
 mod e2e_skill;
 mod e2e_speedscope;
 mod e2e_statement_progress;
+mod e2e_structured;
 mod e2e_syntax_position;
 mod e2e_telemetry;
 mod e2e_timeout;

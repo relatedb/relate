@@ -29,6 +29,8 @@ mod error;
 /// helpers both error channels render through.
 mod error_kinds;
 pub mod file_identity;
+/// The one path-glob matcher (ADR-0804, ADR-0837).
+pub mod glob;
 pub mod integer_args;
 mod list_returns;
 mod literal;

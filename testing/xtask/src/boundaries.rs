@@ -9,12 +9,6 @@ const TEST_SUPPORT_DIR: &str = "testing/relate-test-support";
 /// CLI host's own dep); the importer children are spawn-only, never
 /// linkable into a product binary (ADR-0431 §11).
 const WIRE_KIT_DIR: &str = "extensions/relate-wire";
-/// The engine leaf crates an `extensions/*` child may link (ADR-0434: "the
-/// engine's leaf crates only — a first-party child carries no `Database`").
-/// Every other `relate/*` member — the `Database` crate itself above
-/// all — is an R7 refusal: a child linking it is exactly the direction the
-/// group exists to prevent. `relate-core` is the one engine reach today
-/// (the temporal parser the git child uses).
 /// Write-engine crates own durability. They talk to a query engine only
 /// through `relate-engine-api` (GraphExport / GraphImport), so a normal or
 /// build edge onto a query-engine crate is an R8 refusal.
@@ -32,9 +26,17 @@ const CODEC_DEP_DIRS: &[&str] = &[
     "relate/relate-markdown",
 ];
 
+/// The engine leaf crates an `extensions/*` child may link (ADR-0434: "the
+/// engine's leaf crates only — a first-party child carries no `Database`").
+/// Every other `relate/*` member — the `Database` crate itself above
+/// all — is an R7 refusal: a child linking it is exactly the direction the
+/// group exists to prevent. `relate-markdown` is the vault grammar and the
+/// YAML core-schema scalar toolkit (ADR-0896): it links only `relate-core`
+/// and `relate-model`.
 const LEAF_ENGINE_DIRS: &[&str] = &[
     "relate/relate-core",
     "relate/relate-model",
+    "relate/relate-markdown",
     "relate/relate-error",
     "relate/relate-parser",
     "relate/relate-splitter",
@@ -522,6 +524,18 @@ mod tests {
                 ("extensions/relate-git-to-graph", DepKind::Normal),
                 ("testing/relate-test-support", DepKind::Dev),
             ],
+        ));
+        assert!(v.is_empty(), "{v:?}");
+    }
+
+    /// The vault grammar is a leaf an extension child links: the YAML span
+    /// kit reads scalars through its core-schema toolkit, and a markdown
+    /// codec child would link it whole (ADR-0896).
+    #[test]
+    fn extension_children_reach_the_vault_grammar() {
+        let v = violations(pkg(
+            "extensions/relate-codec-yaml",
+            &[("relate/relate-markdown", DepKind::Normal)],
         ));
         assert!(v.is_empty(), "{v:?}");
     }

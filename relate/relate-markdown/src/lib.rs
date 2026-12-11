@@ -70,6 +70,8 @@ mod doc;
 mod link;
 mod name;
 mod yaml;
+/// The YAML 1.2 core-schema scalar toolkit (ADR-0406, ADR-0837).
+pub mod yaml_scalar;
 
 use relate_core::Error;
 use relate_model::folder_codec::CodecError;
@@ -94,21 +96,12 @@ pub fn vault_unsupported(message: impl Into<String>) -> Error {
     Error::codec_refused(CODEC_NAME, CodecError::unsupported(message))
 }
 
-/// The C0 control characters (U+0000–U+001F) plus DEL (U+007F): the one
-/// spelling of the control set, shared by the name sanitizer, the YAML
-/// string emitters, and the vault walk's entry-name rule. That set is
-/// exactly `char::is_ascii_control` — std's control class spans
-/// U+0000–U+001F and U+007F — named once so the consumers share one
-/// spelling of "the name grammar refuses this byte".
-pub fn is_c0_del(ch: char) -> bool {
-    ch.is_ascii_control()
-}
-
 // The public surface is exactly what the single consumer
 // (relate-storage's markdown codec) imports, plus the doctest's
 // entry points (`parse_node_doc`, the only item without a storage
 // caller); nothing is exported speculatively. Audited: every other
-// item below has a storage caller.
+// item below has a storage caller. `yaml_scalar` is the one module the
+// YAML span kit (`relate-codec-yaml`) links besides.
 pub use body::BODY_KEY;
 pub use doc::{
     canonical_props_json, is_reserved_view_file_name, parse_node_doc, parse_node_doc_root,
@@ -126,4 +119,10 @@ pub use yaml::{
 #[cfg(test)]
 pub(crate) fn body_props(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
+}
+
+/// The C0 control characters (U+0000–U+001F) plus DEL (U+007F) — exactly
+/// `char::is_ascii_control`, kept for callers of the published crate.
+pub fn is_c0_del(ch: char) -> bool {
+    ch.is_ascii_control()
 }

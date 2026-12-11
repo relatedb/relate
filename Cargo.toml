@@ -58,8 +58,10 @@ default-members = [
     "extensions/relate-wire",
     "extensions/relate-fs-to-graph",
     "extensions/relate-git-to-graph",
+    "extensions/relate-codec-yaml",
     "extensions/relate-dungeon",
     "extensions/relate-ideas",
+    "extensions/relate-storage-codec-structured",
 ]
 
 [workspace.package]
@@ -119,6 +121,7 @@ relate-fs-to-graph = { path = "extensions/relate-fs-to-graph", version = "1.6.1"
 relate-dungeon = { path = "extensions/relate-dungeon", version = "1.6.1" }
 relate-ideas = { path = "extensions/relate-ideas", version = "1.6.1" }
 relate-git-to-graph = { path = "extensions/relate-git-to-graph", version = "1.6.1" }
+relate-codec-yaml = { path = "extensions/relate-codec-yaml", version = "1.6.1" }
 
 # Property-testing harness (ADR-0268): dev-only, never compiled into the
 # library or the released artifact; one version workspace-wide.

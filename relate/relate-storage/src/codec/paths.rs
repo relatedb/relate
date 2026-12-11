@@ -37,12 +37,12 @@ pub(in crate::codec) fn fold_path(path: &str) -> String {
 }
 
 /// Whether a walked entry's name is printable — no C0/DEL control byte,
-/// the name grammar's control set ([`md::is_c0_del`]). The one control
-/// rule the walk's entry-name refusal, a folder store's candidate set
-/// and the patch-path rule share: a name carrying one can never
+/// the name grammar's control set ([`char::is_ascii_control`]). The one
+/// control rule the walk's entry-name refusal, a folder store's candidate
+/// set and the patch-path rule share: a name carrying one can never
 /// round-trip through a write.
 pub(in crate::codec) fn is_printable_name(name: &str) -> bool {
-    !name.chars().any(md::is_c0_del)
+    !name.chars().any(|ch| ch.is_ascii_control())
 }
 
 /// Whether an entry's name is hidden — a leading `.`: the one hidden

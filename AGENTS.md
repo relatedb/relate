@@ -227,7 +227,9 @@ relate/                          the engine
                                  mapping not shipped, ADR-0229)
   relate-storage                 VFS, log format, and snapshot codecs the write engines use
   relate-markdown                markdown vault grammar (ADR-0406): frontmatter
-                                 parse/emit, wikilinks, sanitization
+                                 parse/emit, wikilinks, sanitization, the YAML
+                                 core-schema scalar toolkit; an R7 leaf
+                                 (core/model only)
   relate-codec-markdown          the markdown vault folder codec (ADR-0406, ADR-0877),
                                  the built-in relate-storage links; core/model/markdown only (R9)
   relate-splitter                shared statement splitting / input completeness
@@ -267,6 +269,10 @@ extensions/                      first-party extension crates — the child proc
                                  (ADR-0447) — the one extensions-group package a surface links
   relate-fs-to-graph             the fs-to-graph importer child, MCP stdio (ADR-0431 §11)
   relate-git-to-graph            the git-to-graph importer child, MCP stdio (ADR-0431 §11)
+  relate-codec-yaml              YAML/JSON span kit for folder codec children: spans,
+                                 styled rendering, byte-range edits (ADR-0837)
+  relate-storage-codec-structured  the `structured` folder codec child: CSV, line, JSON
+                                 and YAML folders via data source mappings (ADR-0863)
 ```
 
 Crates sit at depth two (`<group>/<crate>/`); package names don't encode
@@ -289,7 +295,9 @@ Dependency rules (ADR-0103), on resolved workspace graph by dep kind:
 - **R6** — new heavy external dep (large transitive tree, native/C++
   build, networking or async runtime, …) in any `relate/*` crate → own ADR
 - **R7** — normal and build deps of `extensions/*` target `relate/*` (the
-  engine's leaf crates only — a first-party child carries no `Database`,
+  engine's leaf crates only — `relate-core`, `relate-model`,
+  `relate-markdown`, `relate-error`, `relate-parser`, `relate-splitter`,
+  `relate-catalog`; a first-party child carries no `Database`,
   ADR-0430 §6) or `extensions/*`; their dev deps may also target
   `testing/relate-test-support`. A first-party child never links a surface:
   the host is not linkable into a child

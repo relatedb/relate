@@ -20,7 +20,7 @@
 use relate_core::{Error, Result};
 use saphyr_parser::{Event, Parser, ScalarStyle};
 
-use crate::is_c0_del;
+use crate::yaml_scalar::{self, double_quoted, Context, Forms, Plain};
 
 /// The deepest nesting a frontmatter document may use — the frontmatter
 /// screen's own cap. It is equal by value, not by reference, to
@@ -301,47 +301,20 @@ fn scalar_key(value: &serde_json::Value) -> Result<String> {
     }
 }
 
-/// YAML 1.2 core-schema resolution for plain scalars.
+/// YAML 1.2 core-schema resolution for plain scalars (the shared
+/// toolkit's core forms), as a frontmatter value.
 fn resolve_plain(raw: &str) -> Result<serde_json::Value> {
-    match raw {
-        "" | "~" | "null" | "Null" | "NULL" => return Ok(serde_json::Value::Null),
-        "true" | "True" | "TRUE" => return Ok(serde_json::Value::Bool(true)),
-        "false" | "False" | "FALSE" => return Ok(serde_json::Value::Bool(false)),
-        _ => {}
-    }
-    if is_integer_literal(raw) {
-        // The one home of the integer-literal fact: an integer literal
-        // outside i64 must not fall through to the float parse, which
-        // would silently re-type it as f64 and lose digits.
-        return raw
-            .parse::<i64>()
-            .map(|int| serde_json::Value::Number(int.into()))
-            .map_err(|_| {
-                yaml_error(format!(
-                    "integer '{raw}' is outside the 64-bit signed range"
-                ))
-            });
-    }
-    if let Ok(float) = raw.parse::<f64>() {
-        if float.is_finite() {
-            return Ok(serde_json::Number::from_f64(float)
+    Ok(
+        match yaml_scalar::resolve_plain(raw, Forms::Core).map_err(|e| yaml_error(e.to_string()))? {
+            Plain::Null => serde_json::Value::Null,
+            Plain::Bool(b) => serde_json::Value::Bool(b),
+            Plain::Int(int) => serde_json::Value::Number(int.into()),
+            Plain::Float(float) => serde_json::Number::from_f64(float)
                 .map(serde_json::Value::Number)
-                .expect("finite f64 is representable"));
-        }
-        // `inf`/`nan` spellings carry no digit and stay strings; a
-        // numeric literal that overflows f64 is refused, not re-typed.
-        if raw.bytes().any(|b| b.is_ascii_digit()) {
-            return Err(yaml_error(format!(
-                "number '{raw}' is outside the finite 64-bit float range"
-            )));
-        }
-    }
-    Ok(serde_json::Value::String(raw.to_string()))
-}
-
-fn is_integer_literal(raw: &str) -> bool {
-    let digits = raw.strip_prefix(['+', '-']).unwrap_or(raw);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                .expect("the core forms resolve only finite floats"),
+            Plain::Str => serde_json::Value::String(raw.to_string()),
+        },
+    )
 }
 
 /// Split a markdown file into its YAML frontmatter text and body.
@@ -595,11 +568,11 @@ fn block_scalar(text: &str) -> Option<String> {
     // would silently rewrite a `|-` block on reload, a lossy round-trip
     // the double-quoted \r escape preserves instead — and the other
     // controls, which the quoted form escapes as \uXXXX. Both gates
-    // consult the one control vocabulary (`is_c0_del`), so they cannot
-    // drift apart.
+    // consult the one control set (`char::is_ascii_control`), so they
+    // cannot drift apart.
     if text
         .chars()
-        .any(|ch| is_c0_del(ch) && !matches!(ch, '\n' | '\t'))
+        .any(|ch| ch.is_ascii_control() && !matches!(ch, '\n' | '\t'))
     {
         return None;
     }
@@ -612,68 +585,7 @@ fn block_scalar(text: &str) -> Option<String> {
 }
 
 fn is_plain_safe(text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let first = text.as_bytes()[0];
-    if matches!(
-        first,
-        b'!' | b'&'
-            | b'*'
-            | b'['
-            | b']'
-            | b'{'
-            | b'}'
-            | b'#'
-            | b'|'
-            | b'>'
-            | b'@'
-            | b'`'
-            | b'"'
-            | b'\''
-            | b'%'
-            | b','
-            | b'-'
-            | b'?'
-            | b':'
-            | b' '
-    ) {
-        return false;
-    }
-    if text.ends_with([':', ' ', '\t']) {
-        return false;
-    }
-    if text.chars().any(is_c0_del) {
-        return false;
-    }
-    if text.contains(": ") || text.contains(" #") {
-        return false;
-    }
-    // Only a scalar that reloads as the same string may stay plain: one
-    // that resolves to null, a bool or a number is a different value, and
-    // one the reader refuses (an out-of-range number) would write a file
-    // that cannot be read back — quote both.
-    matches!(resolve_plain(text), Ok(serde_json::Value::String(_)))
-}
-
-fn double_quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if is_c0_del(c) => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    yaml_scalar::is_plain_safe(text, Context::Block, Forms::Core)
 }
 
 #[cfg(test)]

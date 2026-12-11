@@ -3492,6 +3492,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "relate-codec-yaml"
+version = "1.6.1"
+dependencies = [
+ "relate-markdown",
+ "relate-model",
+ "saphyr-parser",
+]
+
+[[package]]
 name = "relate-core"
 version = "1.6.1"
 dependencies = [
@@ -3946,6 +3955,21 @@ dependencies = [
  "tempfile",
  "vortex",
  "web-time",
+]
+
+[[package]]
+name = "relate-storage-codec-structured"
+version = "1.6.1"
+dependencies = [
+ "chrono",
+ "indexmap",
+ "ontology-graph-spec",
+ "relate-codec-yaml",
+ "relate-core",
+ "relate-model",
+ "relate-wire",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

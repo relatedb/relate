@@ -1,7 +1,8 @@
 //! `relate serve` on a folder codec store (ADR-0834, ADR-0837), through the
-//! test-only `lines` codec child: the serve open resolves the folder codec
-//! exactly as the query session does — named by `--snapshot-format`, or
-//! auto-detected from the store's sidecar — so the served store reads and
+//! test-only `lines` codec child and the `structured` codec over its
+//! `docker-compose` example: the serve open resolves the folder codec
+//! exactly as the query session does — named by `--snapshot-format`, by
+//! the store's `relate.yaml`, or auto-detected from its sidecar — so the served store reads and
 //! writes the folder's files through the one codec child it keeps for its
 //! life. Concurrent writes from the HTTP and MCP surfaces pass the folder
 //! commit gate one at a time, a write the codec cannot express is refused
@@ -26,7 +27,7 @@ mod shutdown {
     use serde_json::{json, Value};
 
     use super::*;
-    use support::codecs::{read, write};
+    use support::codecs::{changed_lines, example, example_text, read, write};
     use support::serve::{
         auth_header, free_port, spawn_serve_with_env, wait_for_ports, ServeChild, AUTH,
     };
@@ -197,6 +198,114 @@ mod shutdown {
         stop(served);
         assert_eq!(read(db, "a.txt"), written.replace("alpha", "ALPHA"));
         assert_eq!(read(db, "b.txt"), untouched);
+    }
+
+    /// The same served path over the `structured` codec's `docker-compose`
+    /// example, its codec named by the folder's `relate.yaml`: concurrent port rows land as new YAML list items, a write the
+    /// mapping cannot express is refused, and every edit stays minimal.
+    #[test]
+    fn serve_writes_a_structured_example_folder_minimally() {
+        let xdg = installed_xdg();
+        let dir = example("docker-compose");
+        let db = dir.path();
+        let committed = example_text("docker-compose", "docker-compose.yml");
+
+        let served = serve(xdg, db, &[]);
+        assert_eq!(
+            values(
+                served.http,
+                "MATCH (s:Service) RETURN s.name, s.image ORDER BY s.name"
+            ),
+            json!([
+                ["api", "ghcr.io/acme/api:1.4.0"],
+                ["db", "postgres:16"],
+                ["web", "nginx:1.27"]
+            ])
+        );
+        write_ok(
+            served.http,
+            "MATCH (s:Service {name: 'web'}) SET s.image = 'nginx:1.28'",
+        );
+
+        let (status, body) = query(
+            served.http,
+            "MATCH (s:Service {name: 'web'}) SET s.owner = 'ops'",
+        );
+        assert_ne!(status, 200, "{body}");
+        let message = body["errors"][0]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("folder codec 'structured': unsupported")
+                && message.contains("property 'owner' is not mapped"),
+            "{body}"
+        );
+
+        let port = |n: u32| {
+            format!(
+                "MATCH (s:Service {{name: 'db'}}) \
+                 CREATE (s)-[:EXPOSES]->(:Port {{mapping: '{n}:{n}'}})"
+            )
+        };
+        std::thread::scope(|scope| {
+            for n in 6001..=6004 {
+                let http = served.http;
+                scope.spawn(move || write_ok(http, &port(n)));
+            }
+            let mcp = served.mcp;
+            scope.spawn(move || assert!(!mcp_write(mcp, &port(6005))));
+        });
+        assert_eq!(
+            values(
+                served.http,
+                "MATCH (:Service {name: 'db'})-[:EXPOSES]->(p:Port) RETURN count(p)"
+            ),
+            json!([[6]])
+        );
+        stop(served);
+
+        let compose = read(db, "docker-compose.yml");
+        let (added, kept): (Vec<&str>, Vec<&str>) = compose
+            .lines()
+            .partition(|line| line.starts_with("      - 600"));
+        assert_eq!(
+            kept.iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
+            committed.replace("\"nginx:1.27\"", "\"nginx:1.28\""),
+            "{compose}"
+        );
+        let mut ports: Vec<&str> = added
+            .iter()
+            .map(|line| line.trim_start_matches("      - "))
+            .collect();
+        ports.sort_unstable();
+        assert_eq!(
+            ports,
+            [
+                "6001:6001",
+                "6002:6002",
+                "6003:6003",
+                "6004:6004",
+                "6005:6005"
+            ]
+        );
+        assert!(
+            compose.contains("      - \"5432:5432\"\n      - 600"),
+            "{compose}"
+        );
+
+        let served = serve(xdg, db, &[]);
+        write_ok(
+            served.http,
+            "MATCH (s:Service {name: 'db'}) SET s.image = 'postgres:17'",
+        );
+        stop(served);
+        assert_eq!(
+            changed_lines(&compose, &read(db, "docker-compose.yml")),
+            (
+                vec!["    image: postgres:16"],
+                vec!["    image: postgres:17"]
+            )
+        );
     }
 }
 

@@ -155,7 +155,7 @@ fn an_unknown_format_names_the_installed_codecs() {
     assert_eq!(status.code(), Some(2), "{stderr}");
     assert!(
         stderr.contains("unknown snapshot format 'toml'")
-            && stderr.contains("an installed codec format: lines)"),
+            && stderr.contains("an installed codec format: lines, structured)"),
         "{stderr}"
     );
 }
@@ -196,7 +196,10 @@ fn list_shows_codecs_and_run_does_not_mount_them() {
     let xdg = installed_xdg();
     let (status, stdout, stderr) = run_in_xdg(&["extension", "list"], xdg);
     assert!(status.success(), "{stderr}");
-    assert!(stdout.contains("lines-codec 0.1.0"), "{stdout}");
+    assert!(
+        stdout.contains("lines-codec 0.1.0") && stdout.contains("storage-codec-structured 0.1.0"),
+        "{stdout}"
+    );
 
     let (status, _, stderr) = run_in_xdg(&["run", "lines-codec"], xdg);
     assert_eq!(status.code(), Some(2), "{stderr}");

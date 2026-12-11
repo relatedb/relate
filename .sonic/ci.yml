@@ -219,6 +219,8 @@ stages:
             relate-markdown
             relate-codec-markdown
             relate-codec-host
+            relate-codec-yaml
+            relate-storage-codec-structured
             relate-feedback
             relate-test-support
             relate-codec-fixture

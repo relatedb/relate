@@ -13,9 +13,7 @@
 //! tail that carries it; the folder host's walks consume it.
 
 use super::paths::fold_path;
-use glob::PathGlob;
-
-mod glob;
+use relate_core::glob::PathGlob;
 
 /// One compiled `folder.exclude` pattern: its declared canonical
 /// spelling (the manifest's record, the frozen publication value)

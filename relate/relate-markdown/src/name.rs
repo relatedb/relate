@@ -15,7 +15,7 @@
 
 use relate_core::Result;
 
-use crate::{is_c0_del, vault_error};
+use crate::vault_error;
 
 /// Compose to NFC — the engine's one canonical spelling of a name.
 /// The identity fold composes too ([`fold_case`]), so a name a copy
@@ -91,7 +91,7 @@ fn is_illegal(ch: char) -> bool {
     matches!(
         ch,
         '[' | ']' | '#' | '^' | '|' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>'
-    ) || is_c0_del(ch)
+    ) || ch.is_ascii_control()
 }
 
 fn is_windows_device_name(name: &str) -> bool {
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn del_is_replaced_like_the_c0_controls() {
-        // DEL is part of the one control set (`is_c0_del`) — std's
+        // DEL is part of the one control set — std's
         // `is_ascii_control` spans U+0000–U+001F and U+007F.
         assert_eq!(sanitize_label("a\u{7f}b").unwrap(), "a_b");
         assert_eq!(sanitize_label("a\u{1}b").unwrap(), "a_b");

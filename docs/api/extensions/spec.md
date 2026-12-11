@@ -18,7 +18,7 @@ registry and the `run` mount), [ADR-0431](../../adr/0431-cli-extension-distribut
 folder codecs, [below](#codec-extensions)), [ADR-0837](../../adr/0837-folder-codec-commit-gate-and-ontology.md)
 (the commit-time codec gate and the ontology opt-in),
 [ADR-0863](../../adr/0863-folder-codec-file-selection-and-spec-mappings.md)
-(the codec's `select` step). The
+(the codec's `select` step and the `structured` codec's spec mappings). The
 verb's user-facing CLI contract (synopsis, help pages, did-you-mean, exit
 codes) is [the `run` command](../cli/spec.md#run-command) in the CLI spec.
 
@@ -307,7 +307,10 @@ format no installed codec declares is the exit-2 refusal above. Treat
 installing a codec like installing any extension: from then on, any
 directory whose sidecar names its format opens through it.
 
-First-party codecs ship separately as installable packages; a codec is
+First-party codecs ship separately as installable packages — the
+`storage-codec-structured` package
+(`extensions/relate-storage-codec-structured`, [below](#the-structured-mapping))
+maps CSV, line, JSON and YAML files through the store's ontology; a codec is
 any package whose child speaks the wire, in any language. A Rust child is
 one `relate_wire::codec::serve(open)` call over any
 `relate_model::folder_codec::FolderCodec` — the trait an in-process codec
@@ -478,6 +481,51 @@ derived constraint refuses the open (exit 1) naming its codec key (a
 relationship as `(<start key>)-[:TYPE]->(<end key>)`), the property and
 its declared type, and the constraint — never a later, unrelated write
 (the [Rust spec's open check](../rust/spec.md#folder-codecs-adr-0834)).
+
+### The `structured` mapping
+
+The `storage-codec-structured` package (format `structured`,
+`wantsOntology: true`, `walksHiddenFiles: true`, `refusalPoint`
+`commit`) maps CSV files, line files (`.env`, `CODEOWNERS`), and JSON and
+YAML documents to a graph; it takes no settings. A store names it with
+`folder: {codec: structured}` in its `relate.yaml`, as every example
+folder does. It
+reads the mapping from the store ontology's own
+`extensions.data_source_tables` and `extensions.data_source_mappings`, in
+the Ontology Graph Spec 2.0 shape
+([ADR-0863](../../adr/0863-folder-codec-file-selection-and-spec-mappings.md),
+[ADR-0874](../../adr/0874-ontology-graph-spec-2-0-0-bump.md)). The host
+hands the codec the canonical document, so an ontology file written in an
+earlier spec version reaches it migrated to 2.0. Each table is a view over
+the files its glob selects. `NODE` mappings key the table's rows as nodes,
+and `RELATIONSHIP` mappings join rows to relationships. Its `select`
+answer is every offered path some table's glob matches. Its handshake's
+file extensions (`csv`, `yaml`, `yml`, `json`) serve only hosts without
+`select`. If the store has no ontology, or the mapping does not compile,
+the decode is refused (`malformed`) with the mapping list entry, table or
+column named. Ready-to-run folders for every source type are in
+[`extensions/relate-storage-codec-structured/examples/`](../../../extensions/relate-storage-codec-structured/examples/).
+
+**Mappings and write-back.** A node mapping names its
+`identifying_properties`, or `identifying_columns` read as the properties
+those columns map (a column no property maps refuses the compile, naming
+it). A relationship mapping matches each end through
+`from_node_identifier` / `to_node_identifier` entries — `{node_property,
+relationship_column}`, or `{node_column, relationship_column}` read the
+same way. A relationship from an end node's own table is a foreign-key
+cell; from any other table, each row is one relationship. Writes become
+minimal cell writes, row appends and row deletes; untouched rows stay
+byte-identical. The codec keeps no [codec state](#codec-state). Its
+`check` needs, in one round, the files the pending writes touch — the
+file of every written, deleted or endpoint node's key, and the file that
+holds the row of a newly created node or of a join-table relationship at
+a written node: the table's literal `files` glob, or the path its `$file`
+column names — and admits the commit only when an encode over those files
+succeeds. An edit the files cannot express (an unmapped label or
+property, two nodes with one key, a row in a wildcard-glob table that
+names no file) fails its own statement and nothing is written. Tables, paths, values, identity, joins and every
+write-back rule are in
+[the `structured` mapping contract](structured-mapping.md).
 
 ## The mount's wire: MCP stdio
 

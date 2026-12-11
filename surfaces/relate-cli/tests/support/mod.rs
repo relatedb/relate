@@ -67,9 +67,10 @@ pub mod extensions;
 pub mod build;
 
 /// The folder codec e2e kit (ADR-0834, ADR-0837, ADR-0863): the `lines`
-/// fixture codec installed once and the `relate` run against a folder
-/// store — shared by `e2e_folder_codecs.rs`, `e2e_folder_codec_gate.rs`
-/// and `e2e_serve_folder_codec.rs`. Compiled only when
+/// fixture codec and the `structured` codec installed once, the `relate`
+/// run against a folder store, and the structured codec's example folders
+/// — shared by `e2e_folder_codecs.rs`, `e2e_folder_codec_gate.rs`,
+/// `e2e_structured.rs` and `e2e_serve_folder_codec.rs`. Compiled only when
 /// the extension mount is in the build — the same gate as the suites
 /// that use it.
 #[cfg(feature = "extensions")]
