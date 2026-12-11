@@ -10,10 +10,10 @@ on:
     inputs:
       base_ref:
         description: "ref for the baseline build"
-        default: "e676efedf"
+        default: "e676efedf80eec854c7333afc9134911b4ec4f1f"
       head_ref:
         description: "ref for the variant build"
-        default: "e676efedf"
+        default: "e676efedf80eec854c7333afc9134911b4ec4f1f"
   push:
     branches: [tmp/interner-baseline]
 
@@ -31,11 +31,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: base
-          ref: ${{ inputs.base_ref || 'e676efedf' }}
+          ref: ${{ inputs.base_ref || 'e676efedf80eec854c7333afc9134911b4ec4f1f' }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: head
-          ref: ${{ inputs.head_ref || 'e676efedf' }}
+          ref: ${{ inputs.head_ref || 'e676efedf80eec854c7333afc9134911b4ec4f1f' }}
       - name: Add the experiment file to base and head
         run: |
           set -euo pipefail
