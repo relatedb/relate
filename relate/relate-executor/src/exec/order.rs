@@ -84,14 +84,21 @@ struct KeyPlan<'a> {
 /// name per key off the caller's freshened `prefix`, and the
 /// null-on-failure policy the caller's vocabulary decides — the two
 /// constructors differ in nothing else ([`OrderKeys::new`] layers the
-/// verbatim table on top of the parked-only plan).
+/// verbatim table on top of the parked-only plan). The prefix is derived
+/// lazily: with no keys nothing is parked, so the name list and string it
+/// costs are never built (a nested body would otherwise rebuild them on
+/// every pass of every projection it runs).
 fn keyed_plan<'a>(
     keys: impl IntoIterator<Item = &'a relate_ir::OrderItem>,
-    prefix: &str,
+    prefix: impl FnOnce() -> String,
     null_on_failure: impl Fn(&Expr) -> bool,
 ) -> Vec<KeyPlan<'a>> {
-    keys.into_iter()
-        .enumerate()
+    let mut keys = keys.into_iter().peekable();
+    if keys.peek().is_none() {
+        return Vec::new();
+    }
+    let prefix = prefix();
+    keys.enumerate()
         .map(|(index, key)| KeyPlan {
             key,
             verbatim: None,
@@ -132,11 +139,12 @@ impl<'a> OrderKeys<'a> {
         keys: impl IntoIterator<Item = &'a relate_ir::OrderItem>,
         items: &'a [Projection],
     ) -> Self {
-        let parked_prefix = parked_prefix(graph, items);
         Self {
-            plan: keyed_plan(keys, &parked_prefix, |expr| {
-                reads_unprojected_name(expr, items)
-            }),
+            plan: keyed_plan(
+                keys,
+                || parked_prefix(graph, items),
+                |expr| reads_unprojected_name(expr, items),
+            ),
         }
     }
 
@@ -153,11 +161,12 @@ impl<'a> OrderKeys<'a> {
         keys: &'a [relate_ir::OrderItem],
         columns: &[String],
     ) -> Self {
-        let parked_prefix = uncolliding_parked_prefix(graph, columns);
         Self {
-            plan: keyed_plan(keys, &parked_prefix, |expr| {
-                reads_name_outside(expr, columns)
-            }),
+            plan: keyed_plan(
+                keys,
+                || uncolliding_parked_prefix(graph, columns),
+                |expr| reads_name_outside(expr, columns),
+            ),
         }
     }
 
