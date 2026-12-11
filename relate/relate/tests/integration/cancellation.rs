@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::common;
+
 use relate::{CancelToken, CapacityKind, Connection, Database, Error, OpenOptions, Value};
 
 /// Calibration for the in-loop cancellation tests below.
@@ -104,6 +106,17 @@ fn calibrate<R>(
     }
     let (payload, duration) = last.expect("calibration ladder must not be empty");
     (payload, duration, LadderStop::Exhausted)
+}
+
+/// [`calibrate`] for a ladder whose rungs always build — the workload
+/// escalates in per-run cost over one already-built store, so no rung can
+/// be refused by a store limit and the ladder stops at the target or
+/// exhausted ([`LadderStop::Target`] / [`LadderStop::Exhausted`]).
+fn calibrate_unbounded<R>(
+    ladder: impl Iterator<Item = i64>,
+    mut attempt: impl FnMut(i64) -> (R, Duration),
+) -> (R, Duration, LadderStop) {
+    calibrate(ladder, |size| Some(attempt(size)))
 }
 
 /// The un-cancelled control must outlast `CALIBRATION_FLOOR`, or the test
@@ -286,53 +299,60 @@ fn cancelling_inside_a_match_scan_errors_promptly() {
 /// the whole fold returns.
 #[test]
 fn cancelling_inside_a_one_hop_pushdown_aggregation_errors_promptly() {
-    // Each iteration creates its own pair of `:N` nodes joined by one `:R`, so
-    // the graph has `n` relationships and roughly `2n` candidate start nodes.
-    // The fold dominates query time while keeping setup and memory modest.
-    // `n` escalates until the un-cancelled fold provably outlasts the cancel
-    // latency at this compilation profile (see the calibration note above),
-    // or until the ladder's top rung (3.2M rels). The graph is built in
-    // chunks, so the single-statement WAL payload cap does not bound the
-    // ladder on a fast host.
+    // The graph is built once at a fixed, WAL-cheap size: `PAIRS` pairs of
+    // `:N` nodes joined by one `:R`, in chunks far under the WAL payload cap.
+    // What escalates is the per-hop *work*, not the graph: the fold's
+    // predicate evaluates a list comprehension over `range(1, w)`, so one
+    // hop costs O(w) and the fold's duration scales with `w` on any host and
+    // compilation profile, while the setup stays the same size. Escalating
+    // the graph instead is bounded (the optimized test profile folds the
+    // whole 3.2M-relationship top rung in about 30 ms, under the floor) —
+    // escalating the predicate weight has no such ceiling.
     // LABS-851: the bare `MATCH (a)-[:R]->(b) RETURN count(b)` now answers
     // from the rel-type statistics in O(1) — no fold left to cancel. The
-    // trivially-true `WHERE b.v >= 0` declines the count short-circuit
-    // (a predicate-bearing MATCH is not a count-only shape) while the
-    // fold still evaluates it per hop, so the workload this test exists
-    // to cancel keeps its shape.
-    let query = "MATCH (a)-[:R]->(b) WHERE b.v >= 0 RETURN count(b) AS n";
-    let ladder =
-        std::iter::successors(Some(50_000_i64), |&n| Some(n * 4)).take_while(|&n| n <= 3_200_000);
-    let ((_db, mut conn), uncancelled_elapsed, stop) = calibrate(ladder, |n| {
-        let db = Database::open(":memory:").unwrap();
-        let mut conn = db.connect().unwrap();
-        // One statement per chunk, as the constraint-recheck test does: a
-        // 50k-pair chunk commits far under the WAL payload cap, so a refusal
-        // here is a real failure (the unwrap), never the store limit that
-        // `rung_setup` reports — chunking is what keeps the ladder clear of
-        // that limit.
-        const CHUNK: i64 = 50_000;
-        for start in (1..=n).step_by(CHUNK as usize) {
-            let end = (start + CHUNK - 1).min(n);
-            conn.query(&format!(
-                "UNWIND range({start}, {end}) AS i CREATE (a:N {{v: i}})-[:R]->(b:N {{v: i}})"
-            ))
-            .unwrap();
-        }
+    // `WHERE` predicate declines the count short-circuit (a
+    // predicate-bearing MATCH is not a count-only shape) and is evaluated
+    // per hop, so the workload this test exists to cancel keeps its shape.
+    const PAIRS: i64 = 50_000;
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query(&format!(
+        "UNWIND range(1, {PAIRS}) AS i CREATE (a:N {{v: i}})-[:R]->(b:N {{v: i}})"
+    ))
+    .unwrap();
+    let query_at = |weight: i64| {
+        format!(
+            "MATCH (a)-[:R]->(b) WHERE size([x IN range(1, {weight}) WHERE x <= b.v]) >= 0 \
+             RETURN count(b) AS n"
+        )
+    };
+    let ladder = std::iter::successors(Some(8_i64), |&w| Some(w * 4)).take_while(|&w| w <= 8_192);
+    let (query, uncancelled_elapsed, stop) = calibrate_unbounded(ladder, |weight| {
+        let query = query_at(weight);
         let started = std::time::Instant::now();
-        let uncancelled = conn.query(query).unwrap();
+        let uncancelled = conn.query(&query).unwrap();
         let elapsed = started.elapsed();
-        assert_eq!(uncancelled.rows, vec![vec![Value::Int(n)]]);
-        Some(((db, conn), elapsed))
+        assert_eq!(uncancelled.rows, vec![vec![Value::Int(PAIRS)]]);
+        (query, elapsed)
     });
     assert_uncancelled_outlasts_floor(uncancelled_elapsed, stop, "one-hop fold");
+
+    // The weighted predicate keeps the workload on the one-hop aggregation
+    // plan the test exists to cancel — the same operators as the plain
+    // predicate-bearing form — never a different plan shape.
+    let profiled = conn.query(&format!("PROFILE {query}")).unwrap();
+    assert_eq!(
+        common::plan::operators(common::plan::plan(&profiled)),
+        ["EagerAggregation", "Expand"],
+        "the weighted fold query left the one-hop aggregation plan"
+    );
 
     // The fold observes cancellation through its sampled per-candidate/
     // per-edge checks, so it returns well before the whole O(nodes) walk
     // completes.
     assert_cancels_promptly(
         &mut conn,
-        query,
+        &query,
         uncancelled_elapsed,
         "one-hop fold",
         "the fold loop itself is not observing cancellation",
