@@ -53,3 +53,36 @@ fn rel8_2700_pinned_snapshot_keeps_the_deleted_rel() {
     // read above never lost it.
     assert!(g.rel_ends_at(r, g.commit_ts()).is_none());
 }
+
+/// ADR-0850 / REL8-2700: the relink loop (delete a node's one relationship
+/// and create its replacement) keeps no delta-chunk residue across commits
+/// — the structural fact behind the loop's stable per-run cost, stated as
+/// work kept, not time taken. After every commit the node's out-adjacency
+/// holds exactly the one live hop, so the next commit's MATCH scans one
+/// hop, not the loop's history. (Tombstones stay until the checkpoint
+/// fold by design; ADR-0850 made them id-keyed, so they cost O(1) per
+/// delete rather than being reclaimed.)
+#[test]
+fn rel8_2700_repeated_relink_commits_keep_the_adjacency_flat() {
+    const COMMITS: usize = 40;
+    const CYCLES_PER_COMMIT: usize = 25;
+
+    let g = Graph::default();
+    let (a, b) = crate::graph::test_support::endpoints(&g);
+    let mut live = crate::graph::test_support::doomed_rel(&g, a, b, "AT");
+
+    for commit in 0..COMMITS {
+        g.begin_write().unwrap();
+        for _ in 0..CYCLES_PER_COMMIT {
+            g.delete_rel(live);
+            live = g.create_rel(a, b, "AT".into(), Default::default()).unwrap();
+        }
+        g.commit_write();
+
+        assert_eq!(
+            g.adj_len(a, relate_ir::Direction::Outgoing),
+            1,
+            "commit {commit}: the out-adjacency holds only the live hop"
+        );
+    }
+}
