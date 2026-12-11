@@ -115,7 +115,8 @@ type Database struct {
 // Connection per goroutine for that.
 type Connection struct {
 	lifecycle
-	ptr C.relate_connection
+	ptr   C.relate_connection
+	scope readScope // the ReadOnly scopes open on this connection (ADR-0887)
 }
 
 // cString mints one NUL-terminated C string from a Go string — the one

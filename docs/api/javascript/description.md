@@ -91,3 +91,7 @@ never exceeds the total).
 run, populated by `EXPLAIN` and `PROFILE` with entries carrying
 the notification code, GQLSTATUS, severity, category, diagnosis and
 remedy. `result.consume().notifications` carries the same list.
+
+## Read-only scope
+
+An application that stores user-supplied Cypher and runs it later can run each statement on its own writable connection with the engine's read access mode armed: `conn.readOnly(fn)` (ADR-0887) restores the previous mode when the scope ends, and a write inside it is refused at admission, before any work, with the `Neo.ClientError.Statement.AccessMode` error. It composes with the statement timeout (and a row bound the host applies itself) into the untrusted-query recipe, without a second read-only handle that sees a frozen snapshot.

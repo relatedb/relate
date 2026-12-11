@@ -93,3 +93,7 @@ the WAL. An app and its extensions that share a store put it in their App
 Group container; only one process may hold the store writable at a time.
 [Relate in an iOS app](../../guides/ios-apps.md) walks through all of this
 in one small app.
+
+## Read-only scope
+
+An application that stores user-supplied Cypher and runs it later can run each statement on its own writable connection with the engine's read access mode armed: `Connection.withReadOnly(_:)` (ADR-0887) restores the previous mode when the scope ends, and a write inside it is refused at admission, before any work, with the `Neo.ClientError.Statement.AccessMode` error. It composes with the statement timeout (and a row bound the host applies itself) into the untrusted-query recipe, without a second read-only handle that sees a frozen snapshot.

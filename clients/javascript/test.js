@@ -980,10 +980,15 @@ bmConn.rollback();
 // awaited below.
 
 const { asyncSuite } = require("./async_test.js");
+const { accessModeSuite } = require("./access_mode_test.js");
 
 asyncSuite()
   .then(() => {
     console.log("async ok");
+    return accessModeSuite();
+  })
+  .then(() => {
+    console.log("access mode ok");
     console.log("v2 ok");
   })
   .catch((e) => {

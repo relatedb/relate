@@ -434,6 +434,12 @@ not found: <name>`.
   conn.setStatementTimeout(0);
   ```
 
+- `await conn.readOnly(fn)` — run `fn` (synchronous or async) with the connection armed read-only (ADR-0887) and restore the previous mode whatever the outcome; resolves with `fn`'s result. A write inside throws a `RelateError` with code `Neo.ClientError.Statement.AccessMode` (`42N02`). Inside the scope the engine's plan gate refuses every statement that would change the graph or the catalog at admission (code `Neo.ClientError.Statement.AccessMode`, GQLSTATUS `42N02`, never retryable); nothing is written and the connection stays usable. Reads, `SHOW` and `EXPLAIN` of a read run. A transaction whose begin and commit/rollback are both inside the scope is read-only. Arming only narrows: an already-read connection stays read, the mode restored is exactly the one read on entry, and a read-only open keeps its own refusal (`42N18`) whatever the mode. The raw `relate_conn_set_access_mode` is never exposed by the client. Wraps `relate_conn_set_access_mode` / `relate_conn_access_mode`.
+
+  ```js
+  await conn.readOnly(() => conn.query("CREATE (:Probe)")); // throws: AccessMode
+  ```
+
 Errors throw `RelateError`:
 
 - Unknown name: message ends `Graph not found: <name>` (ADR-0146)

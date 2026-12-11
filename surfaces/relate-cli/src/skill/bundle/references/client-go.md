@@ -104,6 +104,7 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
   typed `*relate.Error` refusals, never an empty database. Runnable
   example: `docs/api/go/examples/bundle_bytes.go`.
 - **Statement timeout (ADR-0692):** `conn.SetStatementTimeout(d)` bounds each statement on the connection (`0` clears; the default is none). A statement past it returns an `*Error` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
+- **Read-only scope (ADR-0887):** `conn.ReadOnly(func() error {...})` runs the body with the connection armed read-only and restores the previous mode: a write is refused at admission with code `Neo.ClientError.Statement.AccessMode` (`42N02`), reads run, a transaction begun and ended inside is read-only, arming only narrows, and a read-only open keeps its own `42N18` refusal. Untrusted-query recipe: read-only scope + statement timeout + a row bound you apply.
 - **Classification without execution (ADR-0773):** `conn.Classify(cypher)` / `conn.ClassifyParams(cypher, params)` plan the statement **as sent** and never execute it: the `Result` carries `QueryType`, `Plan` and `Notifications`, no rows. `Classify("PROFILE CREATE (n)")` answers `QueryTypeWrite` and creates nothing; a syntax error returns the same `*Error` text `Query` reports (no `EXPLAIN` prefix).
 
 ## Spec

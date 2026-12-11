@@ -42,6 +42,10 @@ module.exports = {
   conn_set_statement_timeout: lib.func(
     "int relate_conn_set_statement_timeout(void *conn, uint64 timeout_ms, _Out_ void **err)"
   ),
+  conn_set_access_mode: lib.func(
+    "int relate_conn_set_access_mode(void *conn, int32 mode, _Out_ void **err)"
+  ),
+  conn_access_mode: lib.func("int relate_conn_access_mode(void *conn)"),
   disconnect: lib.func("int relate_disconnect(void *conn)"),
   query_params: lib.func(
     "int relate_query_params(void *conn, str cypher, void *params, _Out_ void **out, _Out_ void **err)"

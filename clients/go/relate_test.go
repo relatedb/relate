@@ -1,6 +1,7 @@
 package relate_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -161,6 +162,108 @@ func TestStatementTimeoutCancelsAndClears(t *testing.T) {
 	}
 	if err := conn.SetStatementTimeout(-time.Second); err == nil {
 		t.Fatal("a negative timeout must be rejected")
+	}
+}
+
+// ADR-0887: ReadOnly refuses a write at admission with the AccessMode code,
+// reads run, the mode is restored (also after fn fails), a transaction
+// inside the scope is read-only, and arming never widens a read connection.
+func TestReadOnlyScopeRefusesWritesAndRestores(t *testing.T) {
+	conn := openConn(t)
+	err := conn.ReadOnly(func() error {
+		_, err := conn.Query("CREATE (:Probe {k: 1})")
+		return err
+	})
+	var qe *relate.Error
+	if !errors.As(err, &qe) || qe.Code != "Neo.ClientError.Statement.AccessMode" {
+		t.Fatalf("expected the AccessMode refusal, got %v", err)
+	}
+	if err := conn.ReadOnly(func() error {
+		res, err := conn.Query("RETURN 1 AS n")
+		if err != nil {
+			return err
+		}
+		if len(res.Rows) != 1 {
+			t.Fatalf("rows: %v", res.Rows)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The mode is restored: the connection writes again, nothing leaked.
+	if _, err := conn.Query("CREATE (:Probe {k: 1})"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := conn.Query("MATCH (n:Probe) RETURN count(n) AS n")
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatalf("count: %v %v", res, err)
+	}
+}
+
+func TestReadOnlyScopeCoversATransactionAndNests(t *testing.T) {
+	conn := openConn(t)
+	err := conn.ReadOnly(func() error {
+		if err := conn.Begin(); err != nil {
+			return err
+		}
+		_, werr := conn.Query("CREATE (:Probe)")
+		if rerr := conn.Rollback(); rerr != nil {
+			t.Fatal(rerr)
+		}
+		// A nested scope restores the outer (read) mode, not write.
+		if nerr := conn.ReadOnly(func() error { return nil }); nerr != nil {
+			t.Fatal(nerr)
+		}
+		if _, nwerr := conn.Query("CREATE (:Probe)"); nwerr == nil {
+			t.Fatal("the outer read scope must still refuse a write after a nested scope")
+		}
+		return werr
+	})
+	if err == nil {
+		t.Fatal("the write inside the scope must be refused")
+	}
+	if _, err := conn.Query("CREATE (:Probe)"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadOnlyScopeReturnsFnErrorAndRestores(t *testing.T) {
+	conn := openConn(t)
+	sentinel := errors.New("boom")
+	if err := conn.ReadOnly(func() error { return sentinel }); !errors.Is(err, sentinel) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := conn.Query("CREATE (:Probe)"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Overlapping scopes (a second goroutine sharing the connection) share one
+// arm: a scope that ends while another is running never lifts its refusal.
+func TestReadOnlyOverlappingScopesKeepTheModeArmed(t *testing.T) {
+	conn := openConn(t)
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- conn.ReadOnly(func() error {
+			close(inside)
+			<-release
+			_, err := conn.Query("CREATE (:Probe)")
+			return err
+		})
+	}()
+	<-inside
+	if err := conn.ReadOnly(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	var qe *relate.Error
+	if err := <-done; !errors.As(err, &qe) || qe.Code != "Neo.ClientError.Statement.AccessMode" {
+		t.Fatalf("the first scope must still refuse its write, got %v", err)
+	}
+	if _, err := conn.Query("CREATE (:Probe)"); err != nil {
+		t.Fatalf("the mode must be restored after the last scope: %v", err)
 	}
 }
 

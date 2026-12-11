@@ -226,6 +226,44 @@ private enum HostileDecodable: String, Decodable {
         #expect(throws: RelateError.self) { try timed.setStatementTimeout(.seconds(Int64.max)) }
     }
 
+    /// ADR-0887: `withReadOnly` refuses a write at admission with the
+    /// AccessMode code, reads run, the mode is restored (also after the body
+    /// throws), a transaction inside the scope is read-only, and a nested
+    /// scope restores the outer read mode.
+    @Test func withReadOnlyRefusesWritesAndRestores() throws {
+        let c = try conn.database.connect()
+        let refusal = try #require(throws: RelateError.self) {
+            try c.withReadOnly { () throws(RelateError) in
+                try c.query("CREATE (:Probe {k: 1})")
+            }
+        }
+        #expect(refusal.engineError?.code == "Neo.ClientError.Statement.AccessMode")
+        let one = try c.withReadOnly { () throws(RelateError) in try c.query("RETURN 1 AS n").scalar() }
+        #expect(one == 1)
+        // The mode is restored: the connection writes again, nothing leaked.
+        try c.query("CREATE (:Probe {k: 1})")
+        #expect(try c.query("MATCH (n:Probe) RETURN count(n) AS n").scalar() == 1)
+
+        // A transaction inside the scope is read-only.
+        try c.withReadOnly { () throws(RelateError) in
+            try c.begin()
+            #expect(throws: RelateError.self) { try c.query("CREATE (:Probe)") }
+            try c.rollback()
+            // A nested scope restores the outer read mode, not write.
+            try c.withReadOnly { () throws(RelateError) in _ = try c.query("RETURN 1 AS n") }
+            #expect(throws: RelateError.self) { try c.query("CREATE (:Probe)") }
+        }
+        try c.query("CREATE (:Probe)")
+
+        // The body's error propagates and the mode is still restored.
+        #expect(throws: RelateError.self) {
+            try c.withReadOnly { () throws(RelateError) in
+                throw RelateError.invalidParameter("boom")
+            }
+        }
+        try c.query("CREATE (:Probe)")
+    }
+
     @Test func explainAndProfileCarryAPlan() throws {
         let e = try conn.query("EXPLAIN CREATE (n)")
         #expect(e.queryType == .write)

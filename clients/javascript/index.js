@@ -12,6 +12,8 @@ const {
   connect_namespace,
   conn_set_namespace,
   conn_set_statement_timeout,
+  conn_set_access_mode,
+  conn_access_mode,
   disconnect,
   query_params,
   classify_params,
@@ -48,6 +50,8 @@ const {
   errorFromJson,
 } = require("./errors");
 const { decodeQueryType, decodeNamespace } = require("./metadata");
+// RELATE_ACCESS_READ of the C ABI's relate_access_mode (ADR-0887).
+const ACCESS_READ = 1;
 // The two directions of the typed value channel (values.js): the walker
 // decode for cells, the builder for parameters, one class vocabulary.
 const {
@@ -563,6 +567,10 @@ class SerialExecutor {
 class Connection {
   constructor(handle) {
     this.handle = handle;
+    // The readOnly scopes open on this connection (ADR-0887): the mode is
+    // connection-wide, so overlapping scopes share one arm.
+    this._readDepth = 0;
+    this._readPrevious = 0;
     // The one async-state owner: the serial executor. Its queue serializes
     // async calls against each other, and its busy() covers the one
     // overlap the queue cannot see — a synchronous call running on the
@@ -781,6 +789,76 @@ class Connection {
     const err = [null];
     if (conn_set_statement_timeout(this.handle, milliseconds, err) !== 0) {
       throw takeError("conn_set_statement_timeout", err);
+    }
+  }
+
+  // readOnly(fn) — run fn with the connection armed read-only (ADR-0887),
+  // then restore the mode the connection had, whatever fn's outcome. fn may
+  // be synchronous or async; readOnly resolves with its result. Inside it
+  // the engine's plan gate refuses every statement that would change the
+  // graph or the catalog at admission: query() throws a RelateError whose
+  // code is Neo.ClientError.Statement.AccessMode (GQLSTATUS 42N02), nothing
+  // is written and the connection stays usable. Reads, SHOW and EXPLAIN of
+  // a read run. A transaction whose begin() and commit()/rollback() are
+  // inside fn is read-only. Arming only narrows: a connection already read
+  // stays read, the mode restored is exactly the one read on entry, and a
+  // read-only open keeps its own refusal whatever the mode. The raw ABI
+  // setter is never exposed. A failure to restore never replaces fn's own
+  // error; it throws only when fn succeeded. The mode is connection-wide:
+  // overlapping scopes keep it armed until the last one ends.
+  async readOnly(fn) {
+    if (typeof fn !== "function") {
+      throw clientRefusalError("readOnly takes a function");
+    }
+    this._enterReadOnly();
+    let result;
+    try {
+      result = await fn();
+    } catch (e) {
+      // Restoring must not mask fn's own failure.
+      try {
+        this._exitReadOnly();
+      } catch (_restoreFailure) {
+        // fn's error wins
+      }
+      throw e;
+    }
+    this._exitReadOnly();
+    return result;
+  }
+
+  // The first scope in arms read and remembers the mode it found; the last
+  // scope out restores it, so a scope that ends while another is still
+  // running never lifts the other's refusal.
+  _enterReadOnly() {
+    if (this._readDepth === 0) {
+      this._refuseSync("readOnly");
+      const previous = conn_access_mode(this.handle);
+      if (previous < 0) {
+        throw clientRefusalError("readOnly: the connection is unusable");
+      }
+      this._setAccessMode(ACCESS_READ);
+      this._readPrevious = previous;
+    }
+    this._readDepth += 1;
+  }
+
+  _exitReadOnly() {
+    // Refuse before the counter moves: a refusal (an unawaited async query
+    // still in flight) leaves the scope open and the count true.
+    if (this._readDepth === 1) {
+      this._refuseSync("readOnly");
+      this._setAccessMode(this._readPrevious);
+    }
+    this._readDepth -= 1;
+  }
+
+  // The one crossing of the raw setter; never exported. The callers hold
+  // the guard prologue.
+  _setAccessMode(mode) {
+    const err = [null];
+    if (conn_set_access_mode(this.handle, mode, err) !== 0) {
+      throw takeError("conn_set_access_mode", err);
     }
   }
 

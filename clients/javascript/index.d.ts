@@ -580,6 +580,19 @@ export class Connection {
    */
   setStatementTimeout(milliseconds: number): void;
   /**
+   * Run `fn` with the connection armed read-only (ADR-0887) and restore the
+   * mode the connection had afterwards, whatever the outcome; resolves with
+   * `fn`'s result (a synchronous or async `fn`). Inside it the engine
+   * refuses every statement that would change the graph or the catalog at
+   * admission: `query` throws a `RelateError` with the code
+   * `Neo.ClientError.Statement.AccessMode` (GQLSTATUS 42N02), nothing is
+   * written and the connection stays usable. A transaction whose `begin`
+   * and `commit`/`rollback` are inside `fn` is read-only. Arming only
+   * narrows: an already-read connection stays read, and a read-only open
+   * keeps its own refusal whatever the mode.
+   */
+  readOnly<T>(fn: () => T | Promise<T>): Promise<T>;
+  /**
    * Close the connection: an open transaction is rolled back first (the
    * engine's behavior on disconnect). Idempotent; every method but
    * close() itself on a closed connection throws {@link ClosedError}. A

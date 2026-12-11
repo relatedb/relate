@@ -11,6 +11,7 @@ conn, err := db.Connect()
 conn, err := db.ConnectNamespace("system") // ADR-0117; Connect is ConnectNamespace("neo4j")
 err = conn.SetNamespace("neo4j")           // case-insensitive; only between transactions
 err = conn.SetStatementTimeout(5 * time.Second) // ADR-0692; 0 clears; a statement past it returns an *Error (TransactionTimedOutClientConfiguration)
+err = conn.ReadOnly(func() error { _, err := conn.Query(stored); return err }) // ADR-0887; read-only scope, restores the previous mode; a write returns an *Error (Statement.AccessMode)
 err = db.Checkpoint()
 err = conn.Begin()
 bookmark, err := conn.Commit()  // "relate:<n>", or "" when nothing committed (ADR-0502 §7)

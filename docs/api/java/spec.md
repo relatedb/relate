@@ -578,6 +578,9 @@ conn.setNamespace("NEO4J");             // names match case-insensitively
   `Connection.setNamespace(String)` → `relate_conn_set_namespace`.
 - An unknown name throws `RelateException` with a message ending
   `Graph not found: <name>` (ADR-0146).
+- `Connection.readOnly(Supplier<T>)` → `relate_conn_set_access_mode` / `relate_conn_access_mode`
+  (ADR-0887): runs the body read-only and restores the previous mode; a write throws
+  `RelateException` with code `Neo.ClientError.Statement.AccessMode` (`42N02`). Inside the scope the engine's plan gate refuses every statement that would change the graph or the catalog at admission (code `Neo.ClientError.Statement.AccessMode`, GQLSTATUS `42N02`, never retryable); nothing is written and the connection stays usable. Reads, `SHOW` and `EXPLAIN` of a read run. A transaction whose begin and commit/rollback are both inside the scope is read-only. Arming only narrows: an already-read connection stays read, the mode restored is exactly the one read on entry, and a read-only open keeps its own refusal (`42N18`) whatever the mode. The raw `relate_conn_set_access_mode` is never exposed by the client.
 - `Connection.setStatementTimeout(Duration)` → `relate_conn_set_statement_timeout`
   (ADR-0692): bounds each following statement; a statement past it is
   cancelled and `query` throws `RelateException` with the message

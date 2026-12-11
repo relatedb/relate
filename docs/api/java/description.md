@@ -58,3 +58,7 @@ carry the engine's bookmarks, and every failure throws a typed exception —
 Neo4j status code, GQLSTATUS, stage and retry verdict along for the caller.
 See `examples/Parameters.java`, `examples/Transaction.java` and
 `examples/RelateE2E.java`.
+
+## Read-only scope
+
+An application that stores user-supplied Cypher and runs it later can run each statement on its own writable connection with the engine's read access mode armed: `Connection.readOnly(body)` (ADR-0887) restores the previous mode when the scope ends, and a write inside it is refused at admission, before any work, with the `Neo.ClientError.Statement.AccessMode` error. It composes with the statement timeout (and a row bound the host applies itself) into the untrusted-query recipe, without a second read-only handle that sees a frozen snapshot.

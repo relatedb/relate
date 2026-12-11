@@ -46,6 +46,21 @@ catch (RelateException error) when (error.Stage == ErrorStage.Compile && !error.
 {
     Console.WriteLine(error.Code);
 }
+// Read-only scope (ADR-0887): a stored user statement runs read-only on the connection the
+// application also writes with. The write is refused at admission with the AccessMode code, and the
+// mode is restored afterwards.
+try
+{
+    conn.ReadOnly(() => conn.Query("CREATE (:Probe {k: 1})"));
+    throw new Exception("Expected the AccessMode refusal.");
+}
+catch (RelateException error) when (error.Code == "Neo.ClientError.Statement.AccessMode")
+{
+    // Refused before any work.
+}
+if (conn.ReadOnly(() => conn.Query("RETURN 1 AS n").Scalar<long>()) != 1)
+    throw new Exception("A read must run in the read-only scope.");
+conn.Query("CREATE (:Probe {k: 1})");
 conn.Dispose();
 if (person.Get<DateOnly>("born") != new DateOnly(1815, 12, 10))
     throw new Exception("Result did not survive connection disposal.");

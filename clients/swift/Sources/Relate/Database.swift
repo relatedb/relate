@@ -305,6 +305,45 @@ public final class Connection {
         try check(status, err, "setting the statement timeout")
     }
 
+    /// Runs `body` with this connection armed read-only (ADR-0887) and then
+    /// restores the mode the connection had, whatever the outcome. Inside
+    /// `body` the engine's plan gate refuses every statement that would
+    /// change the graph or the catalog at admission: ``query(_:_:)`` throws
+    /// a `RelateError` whose engine code is
+    /// `Neo.ClientError.Statement.AccessMode` (GQLSTATUS 42N02), nothing is
+    /// written and the connection stays usable. Reads, `SHOW` and `EXPLAIN`
+    /// of a read run.
+    ///
+    /// The scope covers a transaction when `begin()` and `commit()` (or
+    /// `rollback()`) are both inside `body`. Arming only narrows: a
+    /// connection that is already read stays read, the mode restored is
+    /// exactly the one read on entry, and a read-only open keeps its own
+    /// refusal whatever the mode. The raw access-mode crossings are never
+    /// exposed.
+    public func withReadOnly<T>(_ body: () throws(RelateError) -> T) throws(RelateError) -> T {
+        let previous = relate_conn_access_mode(handle)
+        guard previous >= 0 else {
+            throw RelateError.misuse("the connection is unusable (access mode unavailable)")
+        }
+        try setAccessMode(Int32(RELATE_ACCESS_READ.rawValue))
+        let result: T
+        do {
+            result = try body()
+        } catch {
+            // Restoring must not mask the body's own error.
+            try? setAccessMode(previous)
+            throw error
+        }
+        try setAccessMode(previous)
+        return result
+    }
+
+    private func setAccessMode(_ mode: Int32) throws(RelateError) {
+        var err: UnsafeMutablePointer<CChar>? = nil
+        let status = relate_conn_set_access_mode(handle, mode, &err)
+        try check(status, err, "setting the access mode")
+    }
+
     /// The one crossing that changes the session namespace; the engine
     /// refuses a name outside its fixed namespaces.
     func setNamespace(named name: String) throws(RelateError) {

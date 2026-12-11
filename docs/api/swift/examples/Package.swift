@@ -7,7 +7,7 @@ import PackageDescription
 let examples = [
     "quickstart", "transactions", "result-metadata", "namespaces", "persistence", "errors",
     "bridges", "records", "statements", "async-access", "bundle-bytes",
-    "observation", "provisioning", "live-values", "classify",
+    "observation", "provisioning", "live-values", "classify", "read-only",
 ]
 
 let package = Package(

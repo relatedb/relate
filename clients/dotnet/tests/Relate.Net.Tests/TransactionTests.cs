@@ -27,6 +27,63 @@ public class TransactionTests
     }
 
     [Fact]
+    public void ReadOnly_RefusesWrites_AndRestoresTheMode()
+    {
+        using var t = new TestDb();
+        var ex = Assert.Throws<RelateException>(() =>
+            t.Connection.ReadOnly(() => t.Connection.Query("CREATE (:Probe {k: 1})")));
+        Assert.Equal("Neo.ClientError.Statement.AccessMode", ex.Code);
+        Assert.Equal(1L, t.Connection.ReadOnly(() => t.Connection.Query("RETURN 1 AS n").Scalar<long>()));
+
+        // The mode is restored: the connection writes again, nothing leaked.
+        t.Connection.Query("CREATE (:Probe {k: 1})");
+        Assert.Equal(1L, Count(t.Connection, "Probe"));
+    }
+
+    [Fact]
+    public void ReadOnly_CoversATransaction_Nests_AndRestoresOnThrow()
+    {
+        using var t = new TestDb();
+        t.Connection.ReadOnly(() =>
+        {
+            using var tx = t.Connection.BeginTransaction();
+            var refused = Assert.Throws<RelateException>(() => tx.Query("CREATE (:Probe)"));
+            Assert.Equal("Neo.ClientError.Statement.AccessMode", refused.Code);
+            tx.Rollback();
+
+            // A nested scope restores the outer read mode, not write.
+            t.Connection.ReadOnly(() => t.Connection.Query("RETURN 1 AS n"));
+            Assert.Throws<RelateException>(() => t.Connection.Query("CREATE (:Probe)"));
+        });
+
+        // The body's exception propagates and the mode is still restored.
+        Assert.Throws<InvalidOperationException>(() =>
+            t.Connection.ReadOnly(() => throw new InvalidOperationException("boom")));
+        t.Connection.Query("CREATE (:Probe)");
+        Assert.Equal(1L, Count(t.Connection, "Probe"));
+    }
+
+    [Fact]
+    public void ReadOnly_OverlappingScopes_KeepTheModeArmed()
+    {
+        using var t = new TestDb();
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var first = Task.Run(() => Assert.Throws<RelateException>(() => t.Connection.ReadOnly(() =>
+        {
+            inside.Set();
+            release.Wait();
+            return t.Connection.Query("CREATE (:Probe)");
+        })));
+        inside.Wait();
+        // A second scope ends while the first still runs: it must not lift the first's refusal.
+        t.Connection.ReadOnly(() => t.Connection.Query("RETURN 1 AS n"));
+        release.Set();
+        Assert.Equal("Neo.ClientError.Statement.AccessMode", first.GetAwaiter().GetResult().Code);
+        t.Connection.Query("CREATE (:Probe)");
+    }
+
+    [Fact]
     public void StatementsInsideTransaction_HaveNoBookmarkOfTheirOwn()
     {
         using var t = new TestDb();

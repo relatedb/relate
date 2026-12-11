@@ -269,6 +269,85 @@ public class Database implements AutoCloseable {
                     "relate_conn_set_statement_timeout", err);
         }
 
+        /**
+         * Run {@code body} with this connection armed read-only (ADR-0887) and
+         * restore the mode the connection had afterwards, whatever the
+         * outcome. Inside the body the engine's plan gate refuses every
+         * statement that would change the graph or the catalog at admission:
+         * {@link #query} throws a {@link RelateException} whose code is
+         * {@code Neo.ClientError.Statement.AccessMode} (GQLSTATUS 42N02),
+         * nothing is written and the connection stays usable. Reads, SHOW and
+         * EXPLAIN of a read run.
+         *
+         * <p>The scope covers a transaction when {@link #begin} and
+         * {@link #commit} (or {@link #rollback}) are both inside the body.
+         * Arming only narrows: a connection that is already read stays read,
+         * the mode restored is exactly the one read on entry, and a read-only
+         * open keeps its own refusal whatever the mode. A failure to restore
+         * the mode never replaces the body's own exception (it is attached as
+         * suppressed); it is thrown only when the body succeeded. The mode is
+         * connection-wide: overlapping scopes keep it armed until the last one
+         * ends, so every statement on the connection is read-only while any
+         * scope is open.
+         */
+        public <T> T readOnly(java.util.function.Supplier<T> body) {
+            enterReadOnly();
+            T result;
+            try {
+                result = body.get();
+            } catch (Throwable thrown) {
+                // Restoring must not mask the body's own failure.
+                try {
+                    exitReadOnly();
+                } catch (RuntimeException restoreFailure) {
+                    thrown.addSuppressed(restoreFailure);
+                }
+                throw thrown;
+            }
+            exitReadOnly();
+            return result;
+        }
+
+        // The mode is connection-wide, so overlapping scopes (nested, or on
+        // threads sharing the connection) share one arm: the first scope in
+        // arms read and remembers the mode it found, the last scope out
+        // restores it, and a scope that ends while another runs never lifts
+        // the other's refusal.
+        private int readScopeDepth;
+        private int readScopePrevious;
+
+        private synchronized void enterReadOnly() {
+            if (readScopeDepth == 0) {
+                int previous = accessMode();
+                setAccessMode(NativeLib.ACCESS_READ);
+                readScopePrevious = previous;
+            }
+            readScopeDepth++;
+        }
+
+        private synchronized void exitReadOnly() {
+            readScopeDepth--;
+            if (readScopeDepth == 0) {
+                setAccessMode(readScopePrevious);
+            }
+        }
+
+        private synchronized int accessMode() {
+            ensureOpen();
+            int mode = NativeLib.lib().relate_conn_access_mode(handle);
+            if (mode < 0) {
+                throw new IllegalStateException("connection is unusable (access mode unavailable)");
+            }
+            return mode;
+        }
+
+        private synchronized void setAccessMode(int mode) {
+            ensureOpen();
+            PointerByReference err = new PointerByReference();
+            NativeLib.check(NativeLib.lib().relate_conn_set_access_mode(handle, mode, err),
+                    "relate_conn_set_access_mode", err);
+        }
+
         /** Open an explicit transaction (statements run inside it until commit/rollback). */
         public synchronized void begin() {
             ensureOpen();

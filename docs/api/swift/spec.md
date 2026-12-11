@@ -61,6 +61,7 @@ public final class Connection {                  // NOT Sendable
     public func classify(_ cypher: String, _ parameters: [String: CypherValue] = [:]) throws(RelateError) -> QueryResult  // ADR-0773: plans as sent, never executes; queryType/plan/notifications, no rows
     public func setNamespace(_ namespace: DatabaseNamespace) throws(RelateError)  // only between transactions
     public func setStatementTimeout(_ timeout: Duration?) throws(RelateError)  // ADR-0692; nil clears; a statement past it throws .engine with TransactionTimedOutClientConfiguration
+    public func withReadOnly<T>(_ body: () throws(RelateError) -> T) throws(RelateError) -> T  // ADR-0887; read-only scope, restores the previous mode; a write throws .engine with Statement.AccessMode (42N02)
     @available(*, deprecated) public func setNamespace(_ name: String) throws(RelateError)  // by name; use the typed form
     public func begin() throws(RelateError)
     @discardableResult public func commit() throws(RelateError) -> String?  // the transaction's bookmark; nil when it committed nothing
