@@ -40,8 +40,8 @@ write's bookmark is `cursor.consume().bookmark`. Read-only access (multiple read
 per database, no writes or checkpoints):
 `relate.connect(path, read_only=True)` — the store must exist. Readers
 share a **directory** store with one writer; a `.rl` bundle admits one
-process at a time, so a reader beside a live writer fails
-`storage locked: <path>`.
+process at a time, so a reader beside a live writer fails `OperationalError`
+(`storage locked: <path>`).
 
 Preview opt-in (keyword-only, ADR-0719): `relate.connect(path,
 preview="ontology")` / `relate.Database(path, preview="ontology")` —

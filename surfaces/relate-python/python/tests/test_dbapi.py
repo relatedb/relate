@@ -238,6 +238,21 @@ def test_syntax_error_is_programming_error(db):
         db.execute("INVALID SYNTAX HERE")
 
 
+def test_locked_store_is_operational_error(tmp_path):
+    """REL8-93: a store held open by another connection refuses a second
+    writable open with OperationalError (kind ``StorageError``, message
+    ``storage locked: <path>``), never a generic DatabaseError."""
+    path = str(tmp_path / "store")
+    conn = relate.connect(path)
+    try:
+        with pytest.raises(relate.OperationalError) as excinfo:
+            relate.connect(path)
+    finally:
+        conn.close()
+    assert excinfo.value.kind == "StorageError"
+    assert str(excinfo.value) == f"storage locked: {path}/.relate.writer"
+
+
 def test_missing_parameter_is_programming_error(db):
     """An omitted parameter fails the statement (ADR-0308); None is null."""
     with pytest.raises(relate.ProgrammingError) as excinfo:

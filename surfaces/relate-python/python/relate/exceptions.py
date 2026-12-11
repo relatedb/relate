@@ -170,6 +170,10 @@ _KIND_TO_EXCEPTION = {
     "ProcedureNotFound": ProgrammingError,
     # The statement deadline (ADR-0692): the query ran past its budget.
     "StatementTimeout": OperationalError,
+    # REL8-93: a store held by another opener (the single-writer lease,
+    # ADR-0136) is operational, never a programming error — the kind-level
+    # row pins what the class fallback already answered.
+    "StorageError": OperationalError,
     # EntityNotFound class -> a runtime/operational condition.
     "EntityNotFound": OperationalError,
     "DeletedEntityAccess": OperationalError,

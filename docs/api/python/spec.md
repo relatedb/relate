@@ -16,8 +16,8 @@ missing store is an error; the default stays writable and creates a missing
 store at open. A native **directory** store admits one writer plus any
 number of `read_only=True` readers in other processes; a single-file
 **`.rl`** bundle admits one process at a time (ADR-0136), so a read-only open
-beside a live writer raises the engine's storage error with the message
-`storage locked: <path>` (kind `StorageError`, not retryable) and succeeds
+beside a live writer raises `OperationalError` (kind `StorageError`, message
+`storage locked: <path>`, not retryable; REL8-93) and succeeds
 only once the writer closes — use a directory store when a reader must run
 beside a long-lived writer. Pass `preview="name[,name]"` (`connect`, `Connection`, and
 `Database`; keyword-only) for the typed preview opt-in (ADR-0719) — the

@@ -104,7 +104,7 @@ EXPLAIN marks an eligible filtered search `filter-first: eligible`);
 - **One writer process per database**; `read_only=True` opens are
   unlimited beside a writer for a **directory** store only — a `.rl`
   bundle admits one process at a time, so a reader beside a live writer
-  fails `storage locked: <path>`. `:memory:` vanishes on close.
+  fails `OperationalError` (`storage locked: <path>`). `:memory:` vanishes on close.
 - **Experimental Vortex store (ADR-0703)** — set
   `os.environ["RELATE_PREVIEW"] = "vortex-store"` before the **first**
   open: the variable is process-global, so every `relate.connect` /
