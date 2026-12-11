@@ -96,25 +96,27 @@ jobs:
           set -euo pipefail
           cd base
           RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p relate --example tmp_interner_floor
-      - name: perf record + report
+      - name: perf record + parent-frame attribution
+        timeout-minutes: 15
         shell: bash {0}
         run: |
           PERF=$(which perf || ls /usr/lib/linux-tools*/perf | head -1)
           BIN="$GITHUB_WORKSPACE/base/target/profiling/examples/tmp_interner_floor"
           cd "$RUNNER_TEMP"
-          rep() { $PERF report -i perf.data --stdio "$@" 2>/dev/null | grep -v '^#' | grep -v '^$'; }
           for q in "stubs" "labels(n)"; do
-            RELATE_QUERY_THREADS=1 $PERF record -F 2999 --call-graph fp -o perf.data -- "$BIN" 150000 "$q" 25 > /dev/null 2> rec.err || cat rec.err
+            RELATE_QUERY_THREADS=1 timeout 300 $PERF record -F 2999 --call-graph fp -o perf.data -- "$BIN" 150000 "$q" 25 > /dev/null 2> rec.err || cat rec.err
+            timeout 300 $PERF script -i perf.data -F ip,sym 2>/dev/null > stacks.txt
             {
-              echo "## perf: $q (1 thread, fp call graph)"
-              echo '### self time'; echo '```'
-              rep --no-children --percent-limit 0.7 -g none | sed -n '1,30p'
-              echo '```'
-              for sym in 'sip::Hasher' 'Interner>::get' 'Interner>::cached_labels' 'Interner>::label_strings' 'RandomState'; do
-                echo "### who reaches: $sym (inverted call graph, 7 frames)"; echo '```'
-                rep --no-children --symbol-filter="$sym" --max-stack 8 -g callee,0.5,callee,function,percent | sed -n '1,45p'
-                echo '```'
-              done
+              echo "## perf: $q — leaf symbols and their 3 nearest parent frames (samples: $(grep -c '^$' stacks.txt))"
+              awk -v LEAF='sip::Hasher|Interner>::get|cached_labels|label_strings|RandomState|hash_one' '
+                function short(x) { sub(/^[ \t]*[0-9a-f]+ /, "", x); gsub(/<[^<>]*>/, "", x); gsub(/<[^<>]*>/, "", x); sub(/ \(inlined\)/, "", x); return substr(x, 1, 70) }
+                BEGIN { n = 0 }
+                NF == 0 { if (n > 0) { total++; if (lines[1] ~ LEAF) { k = short(lines[1]) " <- " short(lines[2]) " <- " short(lines[3]) " <- " short(lines[4]); c[k]++ } } n = 0; next }
+                { lines[++n] = $0 }
+                END { for (k in c) printf "%6.2f%%  %s\n", 100 * c[k] / total, k }
+              ' stacks.txt | sort -rn | sed -n '1,40p'
+              echo '### self time, top 25'
+              timeout 120 $PERF report -i perf.data --no-children --stdio --percent-limit 0.7 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | sed -n '1,30p'
             } >> "$GITHUB_STEP_SUMMARY"
           done
-          cat "$GITHUB_STEP_SUMMARY" | sed -n '1,400p'
+          sed -n '1,300p' "$GITHUB_STEP_SUMMARY"
