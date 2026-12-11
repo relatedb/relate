@@ -18,6 +18,9 @@ fn main() -> relate::Result<()> {
     // Pairs: each CREATE makes (:P) -[:R]-> (:Q:Z), so n pairs = 2n nodes, n rels.
     let pairs: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(150_000);
     let nodes = pairs * 2;
+    // Optional 2nd arg: run only queries whose label contains it; 3rd arg: repeat count.
+    let only = std::env::args().nth(2).unwrap_or_default();
+    let reps: usize = std::env::args().nth(3).and_then(|a| a.parse().ok()).unwrap_or(7);
     let rss0 = rss_kib();
     let db = relate::Database::open(":memory:")?;
     let mut conn = db.connect()?;
@@ -47,14 +50,17 @@ fn main() -> relate::Result<()> {
         ("expand typed (:P)-[:R]->() count", "MATCH (:P)-[:R]->() RETURN count(*)", pairs),
         ("expand typed return type(r)", "MATCH ()-[r:R]->() RETURN type(r)", pairs),
     ] {
+        if !label.contains(only.as_str()) {
+            continue;
+        }
         let mut xs = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..reps {
             let t = Instant::now();
             conn.query(q)?;
             xs.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let ms = xs[3];
+        let ms = xs[xs.len() / 2];
         println!("{:7.3} µs/row {:8.1} ms  {label}", ms * 1000.0 / rows as f64, ms);
     }
     Ok(())

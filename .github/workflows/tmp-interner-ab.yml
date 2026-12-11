@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   measure:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: linux-4-core-x86
     timeout-minutes: 120
     steps:
@@ -67,3 +68,54 @@ jobs:
               $B/$v; echo '```'
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  profile:
+    # perf call graph of the stub path on base: who pays for Hasher::write
+    # and Interner::cached_labels. Reporting only.
+    runs-on: linux-4-core-x86
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: tool
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: base
+          ref: ${{ inputs.base_ref || 'e676efedf80eec854c7333afc9134911b4ec4f1f' }}
+      - run: cp tool/relate/relate/examples/tmp_interner_floor.rs base/relate/relate/examples/
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+      - name: Install perf
+        run: |
+          set -x
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-perf || true
+          which perf || ls /usr/lib/linux-tools*/perf || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+      - name: Build (profiling profile: line tables, no strip)
+        run: |
+          set -euo pipefail
+          cd base
+          RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p relate --example tmp_interner_floor
+      - name: perf record + report
+        run: |
+          set -uo pipefail
+          PERF=$(which perf || ls /usr/lib/linux-tools*/perf | head -1)
+          BIN=base/target/profiling/examples/tmp_interner_floor
+          cd "$RUNNER_TEMP"
+          for q in "stubs" "labels(n)"; do
+            RELATE_QUERY_THREADS=1 $PERF record -F 2999 --call-graph fp -o perf-$$.data -- "$GITHUB_WORKSPACE/$BIN" 150000 "$q" 25 > /dev/null 2> rec.err || { cat rec.err; }
+            {
+              echo "## perf: $q (1 thread, fp call graph)"
+              echo '### self time, top 25'; echo '```'
+              $PERF report -i perf-$$.data --no-children --stdio --percent-limit 0.7 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -30
+              echo '```'
+              echo '### inclusive, top 30'; echo '```'
+              $PERF report -i perf-$$.data --children --stdio --percent-limit 2 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -40
+              echo '```'
+              echo '### callers of Hasher::write / cached_labels'; echo '```'
+              $PERF report -i perf-$$.data --no-children --stdio -S 'core::hash::Hasher::write' -g caller,0.5,callee,function,percent --percent-limit 0.5 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60
+              $PERF report -i perf-$$.data --no-children --stdio --symbol-filter=cached_labels -g caller,0.5,callee,function,percent 2>/dev/null | grep -v '^#' | grep -v '^$' | head -40
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f perf-$$.data
+          done
