@@ -88,7 +88,7 @@ fn a_binary_index_is_companion_served_by_default_and_returns_exact_scores() {
     );
     assert_eq!(
         common::plan::plan_wire_vector_scan(&result),
-        serde_json::json!({"value_scan": 0, "companion": 1}),
+        serde_json::json!({"value_scan": 0, "companion": 1, "filter_first": 0}),
         "relate.plan/v1 names the companion path"
     );
     assert!(

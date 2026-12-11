@@ -160,6 +160,14 @@ pub(super) fn clause_node(
             if let Some(search) = search {
                 details += ", SEARCH ";
                 details += &search_source_text(&search.spec);
+                // ADR-0894: the filter-first marker states static
+                // eligibility (ADR-0892 §6's plan-time half), never
+                // engagement — the runtime declines (a pre-bound binding,
+                // pending writes, the engagement bound) are PROFILE's
+                // `VectorScanFilterFirst` counter's facts.
+                if filter_first_eligible(search, stats) {
+                    details += ", filter-first: eligible";
+                }
             }
             // The residual a mixed base carries renders exactly the
             // WHERE clause's way: whichever narrows the population's
@@ -370,6 +378,21 @@ pub(super) fn clause_node(
             Vec::new(),
         ),
     }
+}
+
+/// The filter-first eligibility marker's one predicate (ADR-0894): a
+/// single-source `VECTOR INDEX` search whose static gate the store
+/// confirms (single-label node index, at least one property filter, no
+/// identity filter, the engine switch on) — the executor's
+/// [`relate_executor::filter_first_plan_eligible`] reads the catalog facts
+/// through [`PlanStats`], so the marker and the runtime gate share every
+/// eligibility fact. A `COMBINE` spec or a fulltext index never carries
+/// the marker.
+fn filter_first_eligible(search: &relate_ir::SearchClause, stats: &dyn PlanStats) -> bool {
+    let relate_ir::SearchSpec::Index(spec) = &search.spec else {
+        return false;
+    };
+    spec.kind == relate_ir::SearchKind::Vector && stats.vector_filter_first_eligible(spec)
 }
 
 /// The `IN TRANSACTIONS` facts of a batched `CALL { … }`'s details

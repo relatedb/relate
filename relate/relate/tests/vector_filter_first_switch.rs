@@ -93,3 +93,66 @@ fn the_off_switch_restores_score_first() {
     assert_eq!(got, oracle, "the off arm answers the same rows");
     assert_eq!(got.len(), 5);
 }
+
+/// The one SEARCH operator's details of an explained plan.
+fn search_details(c: &mut Connection, statement: &str) -> String {
+    let result = c.query(statement).unwrap();
+    common::plan::find_node_where(common::plan::plan(&result), |n| {
+        n.details.contains(", SEARCH")
+    })
+    .expect("the plan carries a SEARCH operator")
+    .details
+    .clone()
+}
+
+/// ADR-0894: the EXPLAIN marker states static eligibility, so it follows
+/// the switch — on (the default), the eligible filtered search carries
+/// `filter-first: eligible`; off, the same shape carries no marker. The
+/// PROFILE counter's off arm reports the decline beside the exact sweep.
+#[test]
+fn the_switch_governs_the_marker_and_the_engagement_counter() {
+    let explain = |label: &str| {
+        format!(
+            "EXPLAIN MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
+             FOR [1.0, 0.5, 0.0, 0.25] WHERE n.userId = 3 LIMIT 5) SCORE AS s \
+             RETURN n.id AS id, s"
+        )
+    };
+
+    let _switch = unset_switch();
+    let mut c = store("FfSwitchMarkDoc");
+    assert!(
+        search_details(&mut c, &explain("FfSwitchMarkDoc")).contains("filter-first: eligible"),
+        "the default-on switch marks the eligible shape"
+    );
+    let result = c
+        .query(&format!("PROFILE {}", filtered_search("FfSwitchMarkDoc")))
+        .unwrap();
+    assert_eq!(
+        common::plan::vector_scans(&result).filter_first,
+        1,
+        "the default-on switch engages"
+    );
+    drop(c);
+
+    let _switch = switch_off();
+    let mut c = store("FfSwitchMarkOffDoc");
+    assert!(
+        !search_details(&mut c, &explain("FfSwitchMarkOffDoc")).contains("filter-first: eligible"),
+        "the off switch carries no marker"
+    );
+    let result = c
+        .query(&format!(
+            "PROFILE {}",
+            filtered_search("FfSwitchMarkOffDoc")
+        ))
+        .unwrap();
+    assert_eq!(
+        common::plan::vector_scans(&result),
+        relate::VectorScanCounters {
+            value_scan: 1,
+            ..Default::default()
+        },
+        "the off switch reports the decline beside the exact sweep"
+    );
+}

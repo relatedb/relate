@@ -101,6 +101,17 @@ SCORE AS similarity
 RETURN a.title, similarity;
 ```
 
+The plan shows both halves of this. `EXPLAIN` marks an eligible filtered
+search's `MATCH` operator `filter-first: eligible` in its details — the
+static gate (a single-label node vector index with at least one property
+filter, the engine switch on), never a claim about the run. `PROFILE`
+reports what actually served: the scan operator's
+`VectorScanFilterFirst` counter is `1` when the pre-filter engaged and `0`
+beside a nonzero `VectorScanValue` when the run declined to score-first
+(pending writes in the view, a served candidate list past the engagement
+bound, a non-property filter). See
+[ADR-0894](../adr/0894-filter-first-plan-visibility.md).
+
 Filtering on a property the index does not declare in `WITH [...]` raises
 `WrongPropertyForVectorSearchFilter`. `SKIP` is not allowed on vector searches
 (full-text only). For keyword search over text properties, `CREATE FULLTEXT

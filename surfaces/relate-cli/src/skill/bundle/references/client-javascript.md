@@ -40,7 +40,7 @@ const result = conn.query("RETURN 1 AS n");
 // result.plan: object | null — the relate.plan/v1 document (ADR-0381)
 // a seek-started MATCH nests display-only fused children (ADR-0622) — ordinary `children` entries; the wire plan marks them with `FusedInto`; this document adds `fused_into`/`fused_metrics` (null on a real operator)
 // a PROFILE operator's `actual.memo` — {probes, hits, inserts, refused, bytes, disabled_count[, kinds on the root]} — exists only when an expression memo was probed (ADR-0654); `bytes` is not part of `memory_bytes`
-// a vector SEARCH's scan operator carries `actual.vector_scan` — {value_scan, companion}, which path served it (ADR-0424; `value_scan: 1` = the companion declined to the exact sweep); `actual.expand_into` and `actual.hash_join` appear the same way, only when that operator ran
+// a vector SEARCH's scan operator carries `actual.vector_scan` — {value_scan, companion, filter_first}, which path served it (ADR-0424; `value_scan: 1` = the companion declined to the exact sweep) and whether the filter-first pre-filter engaged (ADR-0894); `actual.expand_into` and `actual.hash_join` appear the same way, only when that operator ran
 // result.notifications: object[] — engine-native query notifications
 //                            (ADR-0363); [] on a plain run, populated by
 //                            EXPLAIN and PROFILE (PROFILE adds the

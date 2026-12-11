@@ -2417,14 +2417,19 @@ The plan table's `Details` cell marks the executed rung
 `[kernel chain hops=3]`, `[kernel hub-star]`, `[kernel frontier-nfa]`,
 `[kernel shortest-route]`, or `[kernel walker]`.
 
-`VectorScanValue` and `VectorScanCompanion` (ADR-0424) count the vector
-similarity scans a clause ran, by the path that served each: the binary
-companion's prune and exact rerank, or the exact `Value` sweep it declines
-to (a view with uncommitted writes, a relationship or multi-label index, a
-vector the companion cannot code; the packed `f32` matrix was deleted,
-ADR-0786). The two keys are emitted together, with the metric set, on an
-operator that ran at least one scan — a zero names a path that did not
-serve — and are absent otherwise. The companion returns exact scores, but
+`VectorScanValue`, `VectorScanCompanion` and `VectorScanFilterFirst`
+(ADR-0424, ADR-0894) count the vector similarity scans a clause ran, by the
+path that served each: the binary companion's prune and exact rerank, or the
+exact `Value` sweep it declines to (a view with uncommitted writes, a
+relationship or multi-label index, a vector the companion cannot code; the
+packed `f32` matrix was deleted, ADR-0786) — and, beside the sweep, the
+scans the filter-first pre-filter served (ADR-0892), a `0` there being the
+score-first decline. The three keys are emitted together, with the metric
+set, on an operator that ran at least one scan — a zero names a path that
+did not serve — and are absent otherwise. EXPLAIN states the static half:
+an eligible filtered search's MATCH operator carries `filter-first:
+eligible` in its `Details` (a single-label node vector index with at least
+one property filter and the engine switch on), never a claim about the run. The companion returns exact scores, but
 its id set is approximate (ADR-0801): the scan keeps the best
 `expansion x limit` rows by estimated score and reranks those exactly,
 nothing after, so recall is set by `vector.default_search_expansion_factor`

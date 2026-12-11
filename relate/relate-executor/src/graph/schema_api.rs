@@ -75,6 +75,19 @@ impl Graph {
         self.catalog.lock().unwrap().indexes.get(name).cloned()
     }
 
+    /// The committed catalog detail of one named index (the theater's
+    /// typed row), `None` when no such index exists — the plan-time
+    /// eligibility read (the filter-first vector search's static gate,
+    /// ADR-0894), beside [`Self::range_indexed_node_properties`].
+    pub fn index_detail(&self, name: &str) -> Option<crate::redo::IndexDetailSpec> {
+        self.theater
+            .lock()
+            .unwrap()
+            .index_details
+            .get(name)
+            .cloned()
+    }
+
     /// By-name constraint probe, the constraint side of [`Self::named_index`].
     pub fn has_constraint(&self, name: &str) -> bool {
         self.catalog.lock().unwrap().constraints.contains_key(name)

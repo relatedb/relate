@@ -209,3 +209,11 @@ EXPLAIN/PROFILE marker are follow-ups (below).
   the search to build and hold postings for the index's `WITH`
   properties — trading the retained posting bytes for skipping the
   label pass on range filters. This change ships only `on`/`off`.
+
+## Later references
+
+- [ADR-0894](./0894-filter-first-plan-visibility.md) lands the point 9
+  follow-up: EXPLAIN's `filter-first: eligible` detail token (the static
+  half of the point 6 gate) and PROFILE's `VectorScanFilterFirst` counter
+  (the engagement fact) — the "no new wire key" consequence above
+  described this change's own scope, which the follow-up extends.

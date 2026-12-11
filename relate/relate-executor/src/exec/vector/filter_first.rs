@@ -6,7 +6,7 @@
 //! synthesized candidate ask, and the measured engagement bound.
 
 use relate_core::Result;
-use relate_ir::{LabelExpr, NodePattern};
+use relate_ir::{LabelExpr, NodePattern, SearchFilterPred};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
@@ -161,6 +161,34 @@ pub(crate) fn run(
         ValueScope::of_consts(input.input),
     );
     exact_pool::filtered_node_window(ctx, &stream, &prefilter, scan, limit, filters).map(Some)
+}
+
+/// The plan-time half of the engagement gate (ADR-0894): whether a SEARCH
+/// on `index_name` carrying `filters` may engage the pre-filter — the
+/// engine switch (with the `test-hooks` deny-list folded in), a
+/// single-label node vector index in the committed catalog, at least one
+/// filter, and no identity filter. The raw predicate's
+/// [`SearchFilterPred::is_entity_filter`] is the one classifier the
+/// runtime gate's prepared `Ids` decline reads through
+/// [`search_filter_conjuncts`], so the plan read and the runtime gate
+/// cannot drift. The runtime declines — a pre-bound binding variable,
+/// pending writes in the view, the engagement bound — stay invisible to
+/// EXPLAIN: the marker this feeds states eligibility, and PROFILE's
+/// `VectorScanFilterFirst` counter reports what actually served.
+pub fn filter_first_plan_eligible(
+    graph: &crate::graph::Graph,
+    index_name: &str,
+    filters: &[SearchFilterPred],
+) -> bool {
+    let Some(detail) = graph.index_detail(index_name) else {
+        return false;
+    };
+    detail.kind == crate::redo::IndexKindSpec::Vector
+        && detail.entity_kind() == relate_model::EntityKind::Node
+        && matches!(detail.labels.as_slice(), [_])
+        && !filters.is_empty()
+        && filters.iter().all(|filter| !filter.is_entity_filter())
+        && crate::vector_config::filter_first_eligible(&detail.labels)
 }
 
 #[cfg(test)]

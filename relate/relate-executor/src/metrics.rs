@@ -217,18 +217,26 @@ delta_counters! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct VectorScanCounters: u64 {
         /// Scans the exact `Value` sweep answered (the companion declined or
-        /// is off).
+        /// is off) — filter-first engagements included: the pre-filter is an
+        /// arm of the exact sweep, not a third path.
         value_scan,
         /// Scans the binary companion pruned and an exact rerank answered
         /// (ADR-0424).
         companion,
+        /// Exact sweeps the filter-first pre-filter served (ADR-0892,
+        /// ADR-0894): the engagement fact the static EXPLAIN marker cannot
+        /// state — `0` beside a nonzero `value_scan` is the score-first
+        /// decline, whatever its runtime reason.
+        filter_first,
     }
 }
 
 impl VectorScanCounters {
     /// Whether any vector scan ran — the group's one presence rule: the
     /// wire emits its keys only when it holds, and the thread-local merge
-    /// skips an empty delta by it.
+    /// skips an empty delta by it. `filter_first` never leads (an
+    /// engagement is an exact sweep, so `value_scan` holds whenever it
+    /// does), so the rule stays the two serving paths'.
     pub fn ran(&self) -> bool {
         self.value_scan + self.companion > 0
     }

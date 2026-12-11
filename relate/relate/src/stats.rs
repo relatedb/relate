@@ -71,6 +71,15 @@ pub(crate) trait PlanStats: PatternStats {
     fn pattern_engine(&self) -> Option<relate_executor::PatternEngine> {
         None
     }
+
+    /// Whether a `SEARCH` on the given index spec may engage the
+    /// filter-first pre-filter (ADR-0892 §6's static gate, ADR-0894) — the
+    /// fact the plan node's `filter-first: eligible` detail reads. The
+    /// live graph answers through the executor's one predicate; test
+    /// fakes decline (`false`), so their trees carry no marker.
+    fn vector_filter_first_eligible(&self, _spec: &relate_ir::SearchIndexSpec) -> bool {
+        false
+    }
 }
 
 /// Label, index, and relationship-type counts from the connection's graph.
@@ -168,6 +177,13 @@ impl PlanStats for GraphPatternStats<'_> {
     /// `RELATE_PATTERN_ENGINE` value read once at `Database::open`.
     fn pattern_engine(&self) -> Option<relate_executor::PatternEngine> {
         Some(self.graph.pattern_engine())
+    }
+
+    /// The filter-first static gate rides the executor's one predicate
+    /// (ADR-0894): the plan marker and the runtime engagement gate read
+    /// the same eligibility facts, so the two cannot drift.
+    fn vector_filter_first_eligible(&self, spec: &relate_ir::SearchIndexSpec) -> bool {
+        relate_executor::filter_first_plan_eligible(self.graph, &spec.index_name, &spec.filters)
     }
 }
 

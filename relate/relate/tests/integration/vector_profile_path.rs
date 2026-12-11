@@ -266,7 +266,7 @@ fn the_plan_document_names_the_path_under_actual() {
     let served = c.query(&search("PathDocDoc")).unwrap();
     assert_eq!(
         common::plan::plan_wire_vector_scan(&served),
-        serde_json::json!({"value_scan": 1, "companion": 0})
+        serde_json::json!({"value_scan": 1, "companion": 0, "filter_first": 0})
     );
 
     // A companion-served search names the other path in the same group.
@@ -275,7 +275,7 @@ fn the_plan_document_names_the_path_under_actual() {
     let served = c.query(&search("PathCompanionDoc")).unwrap();
     assert_eq!(
         common::plan::plan_wire_vector_scan(&served),
-        serde_json::json!({"value_scan": 0, "companion": 1})
+        serde_json::json!({"value_scan": 0, "companion": 1, "filter_first": 0})
     );
 }
 

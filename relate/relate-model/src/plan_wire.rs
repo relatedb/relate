@@ -434,9 +434,10 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
         args,
         has_metrics,
         plan_keys::VECTOR_SCAN_GROUP_KEYS,
-        |[value_scan, companion]| PlanVectorScanWire {
+        |[value_scan, companion, filter_first]| PlanVectorScanWire {
             value_scan: metric_u64(value_scan),
             companion: metric_u64(companion),
+            filter_first: metric_u64(filter_first),
         },
     );
     // The frontier family's run counters (ADR-0478) with the NFA rung's
@@ -805,21 +806,26 @@ mod tests {
         let _ = plan_node_wire(&node);
     }
 
-    /// ADR-0424: the vector-scan group decodes to the typed pair on a PROFILE
-    /// node, the group's two keys in the vocabulary's wire order.
+    /// ADR-0424, ADR-0894: the vector-scan group decodes to the typed
+    /// triple on a PROFILE node, the group's three keys in the
+    /// vocabulary's wire order.
     #[test]
-    fn the_vector_scan_group_decodes_to_the_typed_pair() {
+    fn the_vector_scan_group_decodes_to_the_typed_triple() {
         let mut node = plan_wire_node("Match", 0, Some(1), vec![]);
-        for (key, count) in plan_keys::VECTOR_SCAN_GROUP_KEYS.into_iter().zip([0, 5]) {
+        for (key, count) in plan_keys::VECTOR_SCAN_GROUP_KEYS.into_iter().zip([0, 5, 1]) {
             args_mut(&mut node).insert(key.to_string(), CypherValue::Int(count));
         }
         let wire = plan_node_wire(&node);
         let scans = wire.metrics.expect("a PROFILE node").vector_scan;
-        assert_eq!((scans.value_scan, scans.companion), (0, 5));
+        assert_eq!(
+            (scans.value_scan, scans.companion, scans.filter_first),
+            (0, 5, 1)
+        );
     }
 
-    /// A node with no vector scan decodes to the default pair, and the
-    /// group's two keys are distinct names (a copied key would alias them).
+    /// A node with no vector scan decodes to the default triple, and the
+    /// group's three keys are distinct names (a copied key would alias
+    /// them).
     #[test]
     fn a_node_without_the_vector_scan_group_decodes_to_zeros() {
         let node = plan_wire_node("Match", 0, Some(1), vec![]);
@@ -827,9 +833,14 @@ mod tests {
             .metrics
             .expect("a PROFILE node")
             .vector_scan;
-        assert_eq!((scans.value_scan, scans.companion), (0, 0));
-        let [value, companion] = plan_keys::VECTOR_SCAN_GROUP_KEYS;
+        assert_eq!(
+            (scans.value_scan, scans.companion, scans.filter_first),
+            (0, 0, 0)
+        );
+        let [value, companion, filter_first] = plan_keys::VECTOR_SCAN_GROUP_KEYS;
         assert_ne!(value, companion);
+        assert_ne!(value, filter_first);
+        assert_ne!(companion, filter_first);
     }
 
     /// Half the group is the wire-contract break every other group keeps

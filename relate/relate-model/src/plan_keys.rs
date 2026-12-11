@@ -148,8 +148,18 @@ pub const VECTOR_SCAN_VALUE: &str = "VectorScanValue";
 /// Vector scans the binary companion pruned and an exact rerank answered
 /// (ADR-0424). Emitted with the group whenever a scan ran (including when 0).
 pub const VECTOR_SCAN_COMPANION: &str = "VectorScanCompanion";
-/// The vector-scan group keys, in canonical wire order (value, companion).
-pub const VECTOR_SCAN_GROUP_KEYS: [&str; 2] = [VECTOR_SCAN_VALUE, VECTOR_SCAN_COMPANION];
+/// Exact sweeps the filter-first pre-filter served (ADR-0892, ADR-0894) —
+/// the runtime engagement fact the EXPLAIN marker's `filter-first:
+/// eligible` cannot state. Emitted with the group whenever a scan ran
+/// (including when 0: the score-first decline).
+pub const VECTOR_SCAN_FILTER_FIRST: &str = "VectorScanFilterFirst";
+/// The vector-scan group keys, in canonical wire order (value, companion,
+/// filter-first).
+pub const VECTOR_SCAN_GROUP_KEYS: [&str; 3] = [
+    VECTOR_SCAN_VALUE,
+    VECTOR_SCAN_COMPANION,
+    VECTOR_SCAN_FILTER_FIRST,
+];
 /// The frontier family's run counters (ADR-0478): the BFS's edge
 /// visits, completed levels, and accepted endpoints — emitted only
 /// when the family ran the clause (`levels > 0`), the three together

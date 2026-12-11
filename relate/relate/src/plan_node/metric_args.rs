@@ -273,15 +273,18 @@ fn put_hash_join(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
     }
 }
 
-/// Vector scans by serving path (ADR-0424) — emitted as a group only when a
-/// scan ran on the clause, so a zero count of one path still names the other.
+/// Vector scans by serving path (ADR-0424), with the filter-first
+/// engagement count beside them (ADR-0894) — emitted as a group only when
+/// a scan ran on the clause, so a zero count of one path still names the
+/// others (a `0` filter-first beside a nonzero value scan is the
+/// score-first decline).
 fn put_vector_scan(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
     let scans = metrics.vector_scan;
     if scans.ran() {
         put_group_values(
             args,
             plan_keys::VECTOR_SCAN_GROUP_KEYS,
-            [scans.value_scan, scans.companion],
+            [scans.value_scan, scans.companion, scans.filter_first],
         );
     }
 }

@@ -1781,10 +1781,14 @@ The plan representation is the `PlanNode` tree:
   similarity scans the clause ran by serving path — `companion` (the binary
   companion's prune and exact rerank; approximate ids, exact scores, recall
   set by the expansion factor, ADR-0801) and `value_scan` (the exact `Value`
-  sweep it declines to; the packed `f32` matrix was deleted, ADR-0786); all
-  zero on every clause that ran no scan, and the wire emits
-  `VectorScanValue` and `VectorScanCompanion` together with the metric set
-  when any is nonzero. `PlanNode::pattern_engine`
+  sweep it declines to; the packed `f32` matrix was deleted, ADR-0786), with
+  `filter_first` counting the sweeps the filter-first pre-filter served
+  (ADR-0892, ADR-0894) — `0` beside a nonzero `value_scan` is the
+  score-first decline; all zero on every clause that ran no scan, and the
+  wire emits `VectorScanValue`, `VectorScanCompanion` and
+  `VectorScanFilterFirst` together with the metric set when any is nonzero.
+  EXPLAIN states the static half: an eligible filtered search's MATCH
+  operator carries `filter-first: eligible` in its details (ADR-0894). `PlanNode::pattern_engine`
   (`Option<relate_executor::PatternEngine>`, LABS-1117) carries the
   store's static `RELATE_PATTERN_ENGINE` mode on every `MATCH` operator,
   EXPLAIN included (the wire `PatternEngine` arg) — the runtime rungs

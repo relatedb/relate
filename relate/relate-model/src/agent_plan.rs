@@ -398,6 +398,7 @@ fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsW
             json!({
                 "value_scan": scan.value_scan,
                 "companion": scan.companion,
+                "filter_first": scan.filter_first,
             }),
         ),
         (
@@ -486,6 +487,7 @@ mod tests {
             vector_scan: PlanVectorScanWire {
                 value_scan: 7,
                 companion: 8,
+                filter_first: 6,
             },
             ..PlanMetricsWire::default()
         };
@@ -548,7 +550,7 @@ mod tests {
         assert_eq!(keys, expected);
         assert_eq!(
             actual["vector_scan"],
-            json!({"value_scan": 7, "companion": 8})
+            json!({"value_scan": 7, "companion": 8, "filter_first": 6})
         );
         assert_eq!(actual["expand_into"], json!({"probes": 2, "reversed": 1}));
         assert_eq!(

@@ -93,11 +93,12 @@ provably replaced with the correct empty survivor set via the chunk's
 derived per-column min/max zone, and — only when a memo was probed —
 `memo`: `{probes, hits, inserts, refused, bytes, disabled_count}`, the
 expression-memo counters, `kinds` on the root; and, each only when its
-operator ran, `vector_scan` — `{value_scan, companion}`, which path served a
-vector search, so `value_scan: 1` means the companion declined to the exact
-sweep and `companion: 1` the binary companion (on by default for a
+operator ran, `vector_scan` — `{value_scan, companion, filter_first}`, which
+path served a vector search, so `value_scan: 1` means the companion declined
+to the exact sweep and `companion: 1` the binary companion (on by default for a
 BINARY-quantized index; `RELATE_VECTOR_COMPANION=off` sends it back to the
-exact paths) —
+exact paths); `filter_first: 1` beside `value_scan: 1` marks a filtered
+search the filter-first pre-filter served (ADR-0894) —
 `expand_into` and `hash_join`) and the
 operator's remedy-bearing warnings. Reach for `summary.plan` when a query is slow:
 the `actual` numbers and the warnings name the operator to fix.

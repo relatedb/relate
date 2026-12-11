@@ -360,7 +360,8 @@ pub struct ClauseMetrics {
     /// Composable HashJoin and SemiMasker SIP counters.
     pub hash_join: relate_executor::HashJoinCounters,
     /// Vector scans by the path that served them (the binary companion or
-    /// the exact `Value` sweep), ADR-0424.
+    /// the exact `Value` sweep), ADR-0424, with the sweep's filter-first
+    /// engagements counted beside them (ADR-0894).
     pub vector_scan: relate_executor::VectorScanCounters,
 }
 

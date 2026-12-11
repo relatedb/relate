@@ -182,6 +182,10 @@ pub use exec::vector::take_vector_parallel_scans;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use exec::vector::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
+// The filter-first plan-time eligibility gate (ADR-0894): the static half
+// of the engagement gate the plan tree's `filter-first: eligible` marker
+// reads; runtime engagement is PROFILE's `VectorScanFilterFirst` counter.
+pub use exec::vector::filter_first_plan_eligible;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.

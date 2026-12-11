@@ -224,18 +224,25 @@ impl PlanHashJoinWire {
 
 /// The vector scans a PROFILE node ran, by the path that served each: the
 /// binary companion's prune and exact rerank (ADR-0424), or the exact
-/// `Value` sweep it declines to.
+/// `Value` sweep it declines to — with the sweep's filter-first
+/// engagements counted beside it (ADR-0894).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanVectorScanWire {
     pub value_scan: u64,
     pub companion: u64,
+    /// Exact sweeps the filter-first pre-filter served (ADR-0892): the
+    /// runtime engagement fact. `0` beside a nonzero `value_scan` is the
+    /// score-first decline, whatever its runtime reason.
+    pub filter_first: u64,
 }
 
 impl PlanVectorScanWire {
     /// Whether a vector scan ran on the operator — the group's one
     /// presence rule (the executor twin is `VectorScanCounters::ran`): the
-    /// wire emits `VectorScanValue` / `VectorScanCompanion` together only
-    /// when one did, so a scan-free node carries neither.
+    /// wire emits the `VectorScan*` group together only when one did, so a
+    /// scan-free node carries none of it. `filter_first` never leads (an
+    /// engagement is an exact sweep), so the rule stays the two serving
+    /// paths'.
     pub(crate) fn ran(&self) -> bool {
         self.value_scan + self.companion > 0
     }

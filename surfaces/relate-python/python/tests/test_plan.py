@@ -117,18 +117,18 @@ def test_profile_names_the_path_that_served_a_vector_search(native_db, monkeypat
     _vector_store(native_db)
 
     doc = native_db.execute(_vector_search()).plan
-    assert _vector_scan(doc) == {"value_scan": 0, "companion": 1}
+    assert _vector_scan(doc) == {"value_scan": 0, "companion": 1, "filter_first": 0}
 
     native_db.begin_transaction()
     native_db.execute("CREATE (:Scratch)")
     pending = native_db.execute(_vector_search()).plan
     native_db.rollback_transaction()
-    assert _vector_scan(pending) == {"value_scan": 1, "companion": 0}
+    assert _vector_scan(pending) == {"value_scan": 1, "companion": 0, "filter_first": 0}
 
     # A non-BINARY index keeps the exact value-sweep path.
     _vector_store(native_db, label="Doc2", quantization="NONE")
     none = native_db.execute(_vector_search(label="Doc2")).plan
-    assert _vector_scan(none) == {"value_scan": 1, "companion": 0}
+    assert _vector_scan(none) == {"value_scan": 1, "companion": 0, "filter_first": 0}
 
 
 def test_an_operator_that_ran_no_vector_scan_carries_no_group(native_db):

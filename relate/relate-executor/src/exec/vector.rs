@@ -56,6 +56,11 @@ pub use exact_pool::take_vector_parallel_scans;
 #[doc(hidden)]
 pub use exact_pool::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
 
+// The plan-time eligibility gate (ADR-0894) lives beside the runtime gate
+// it is the static half of; this re-export keeps the crate's one public
+// path (`relate_executor::filter_first_plan_eligible`).
+pub use filter_first::filter_first_plan_eligible;
+
 // The exact-rerank seam's reader: the counter lives in the child module beside
 // the one rescore that bumps it, and this re-export keeps the crate's one
 // public path (`relate_executor::take_vector_companion_reranked_rows`).
@@ -256,13 +261,17 @@ pub(crate) fn scan_candidates(
                 ..VectorScanCounters::default()
             },
         ),
-        None => (
-            value_window(ctx, scan, limit, filters, prefilter)?,
-            VectorScanCounters {
-                value_scan: 1,
-                ..VectorScanCounters::default()
-            },
-        ),
+        None => {
+            let (top, filter_first) = value_window(ctx, scan, limit, filters, prefilter)?;
+            (
+                top,
+                VectorScanCounters {
+                    value_scan: 1,
+                    filter_first: filter_first as u64,
+                    ..VectorScanCounters::default()
+                },
+            )
+        }
     };
     count_vector_scan(served);
     // The survivors materialize through the one ranked composition
@@ -277,14 +286,17 @@ pub(crate) fn scan_candidates(
 /// property per id (ADR-0706 decision 3) and only the ≤ limit survivors
 /// become entities in `scan_candidates`'s tail; a `WITH` filter reads a
 /// node's other properties only for a row the window would keep.
-/// Relationship indexes sweep the population's records.
+/// Relationship indexes sweep the population's records. The returned flag is
+/// the filter-first engagement fact (ADR-0894): `true` exactly when the
+/// pre-filter arm served the window, so PROFILE's `VectorScanFilterFirst`
+/// counter reports the runtime decision the static EXPLAIN marker cannot.
 fn value_window(
     ctx: ExecCtx<'_>,
     scan: &VectorScan<'_>,
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
     prefilter: Option<FilterFirstInput<'_>>,
-) -> Result<TopWindow> {
+) -> Result<(TopWindow, bool)> {
     let graph = ctx.graph;
     let VectorScan {
         detail,
@@ -294,9 +306,12 @@ fn value_window(
         ..
     } = scan;
     match detail.entity_kind() {
-        EntityKind::Relationship => exact_pool::relationship_window(
-            graph, detail, property, *metric, prepared, limit, filters,
-        ),
+        EntityKind::Relationship => Ok((
+            exact_pool::relationship_window(
+                graph, detail, property, *metric, prepared, limit, filters,
+            )?,
+            false,
+        )),
         EntityKind::Node => {
             // The filter-first pass (ADR-0892): an
             // eligible filtered search pre-reduces the candidate stream on
@@ -305,7 +320,7 @@ fn value_window(
             // bound) falls through to the whole-population scan.
             if let Some(input) = prefilter {
                 if let Some(top) = filter_first::run(ctx, scan, input, limit, filters)? {
-                    return Ok(top);
+                    return Ok((top, true));
                 }
             }
             // Node indexes (ADR-0706 decision 3): one single-key read per id,
@@ -315,7 +330,10 @@ fn value_window(
             // to the one exact-scan body, which the pool or the serial
             // fallback drives (ADR-0879).
             let ids = node_population_ids(graph, detail);
-            exact_pool::node_window(ctx, &ids, scan, limit, filters)
+            Ok((
+                exact_pool::node_window(ctx, &ids, scan, limit, filters)?,
+                false,
+            ))
         }
     }
 }
