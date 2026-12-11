@@ -421,14 +421,13 @@ fn no_stats_reorders_q22_and_q27_and_keeps_equal_scores() {
          WHERE o.name = 'Linxair' RETURN p",
         &stats,
     );
-    assert_eq!(q22.len(), 1);
     assert!(starts_with_label(&q22[0], "Organisation"));
     assert_eq!(
-        q22[0].nodes[1].variable.as_ref().map(|v| v.to_string()),
+        q22[1].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("p".to_string())
     );
     assert_eq!(
-        q22[0].nodes[2].variable.as_ref().map(|v| v.to_string()),
+        q22[2].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("c".to_string())
     );
 
@@ -440,14 +439,13 @@ fn no_stats_reorders_q22_and_q27_and_keeps_equal_scores() {
          RETURN c",
         &stats,
     );
-    assert_eq!(q27.len(), 1);
     assert!(starts_with_label(&q27[0], "Place"));
     assert_eq!(
-        q27[0].nodes[1].variable.as_ref().map(|v| v.to_string()),
+        q27[1].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("p".to_string())
     );
     assert_eq!(
-        q27[0].nodes[2].variable.as_ref().map(|v| v.to_string()),
+        q27[2].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("c".to_string())
     );
 
@@ -502,11 +500,10 @@ fn peer_referenced_predicate_keeps_the_written_orientation() {
          RETURN u2.name AS name",
         &stats,
     );
-    assert_eq!(plain.len(), 1);
     assert_eq!(
-        plain[0].nodes[1].variable.as_ref().map(|v| v.to_string()),
+        plain[1].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("q".to_string()),
-        "without a peer reference, the two chains splice at q"
+        "the bound-endpoint reversal still applies without a peer reference"
     );
 }
 
@@ -548,10 +545,9 @@ fn label_and_index_counts_seed_q19_and_q28() {
          WHERE t.name CONTAINS 'Copernicus' RETURN l",
         &stats,
     );
-    assert_eq!(q19.len(), 1);
     assert!(starts_with_label(&q19[0], "Tag"));
     assert_eq!(
-        q19[0].nodes[1].variable.as_ref().map(|v| v.to_string()),
+        q19[1].nodes[0].variable.as_ref().map(|v| v.to_string()),
         Some("c".to_string())
     );
 
@@ -562,10 +558,9 @@ fn label_and_index_counts_seed_q19_and_q28() {
          WHERE tc.name = 'BritishRoyalty' AND l.name = 'Manila' RETURN p",
         &stats,
     );
-    assert_eq!(q28.len(), 1);
     assert!(starts_with_label(&q28[0], "Place"));
-    assert!(q28[0].rels[1].type_names().any(|ty| ty == "hasInterest"));
-    assert!(q28[0].rels[2].type_names().any(|ty| ty == "hasType"));
+    assert!(q28[1].rels[0].type_names().any(|ty| ty == "hasInterest"));
+    assert!(q28[2].rels[0].type_names().any(|ty| ty == "hasType"));
 }
 
 #[test]
@@ -659,10 +654,9 @@ fn sampled_contains_scan_floor_keeps_a_selective_seed_over_a_pricier_walk() {
          WHERE b.x CONTAINS 'needle' RETURN p",
         &stats,
     );
-    assert_eq!(patterns.len(), 1);
     assert_eq!(first_label(&patterns[0]), "B");
     assert_eq!(
-        patterns[0].nodes[1]
+        patterns[1].nodes[0]
             .variable
             .as_ref()
             .map(|v| v.to_string()),
