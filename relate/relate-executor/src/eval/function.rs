@@ -44,6 +44,18 @@ fn resolve_call(n: &str, args: &[Expr]) -> Result<Option<&'static BuiltinRow>> {
     let Some(builtin) = lookup_builtin(n) else {
         return Ok(None);
     };
+    // The one cross-layer arity table's bounds win over the row's own
+    // (REL8-3114: rows for the shared names historically carried a wider
+    // `ARITY_AT_LEAST_ONE` where the contract is exact — masked by the
+    // planner's earlier check; the shared detail matches the impls' own
+    // one-argument fallback, so no observable text moves). The row's
+    // contract stays the fallback for names the shared table does not
+    // carry.
+    if let Some(contract) = relate_core::builtin_arity(n) {
+        if let Some(detail) = contract.violation(args.len()) {
+            return Err(Error::invalid_number_of_arguments(detail));
+        }
+    }
     if let Some(requirement) = builtin.arity.violation(args.len()) {
         return Err(Error::syntax(arity_rejection(n, requirement, args.len())));
     }
@@ -117,7 +129,7 @@ pub(crate) fn function(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
-    name: &str,
+    name: &FunctionName,
     _distinct: bool,
     args: &[Expr],
 ) -> Result<Value> {
@@ -144,11 +156,25 @@ pub(crate) fn eval_function_with<'e>(
     eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
     on_form: impl FnOnce() -> Result<Value>,
 ) -> Result<Value> {
-    name.with_str(|text| dispatch(graph, text, args, eval_arg, |_| on_form()))
+    dispatch(graph, name, args, eval_arg, |_| on_form())
 }
 
 /// The one call dispatch behind [`function`] and [`eval_function_with`].
 fn dispatch<'e>(
+    graph: &ExecGraph<'_>,
+    name: &FunctionName,
+    args: &'e [Expr],
+    eval_arg: impl FnMut(&'e Expr) -> Result<Value>,
+    on_form: impl FnOnce(Form) -> Result<Value>,
+) -> Result<Value> {
+    // One authored-name → lowercase-text read per call; the table matches
+    // text (REL8-3114: `&FunctionName` threads here, no new per-row work).
+    name.with_str(|text| dispatch_text(graph, text, args, eval_arg, on_form))
+}
+
+/// The one call dispatch behind [`function`] and [`eval_function_with`],
+/// on the lowercase name text the tables match.
+fn dispatch_text<'e>(
     graph: &ExecGraph<'_>,
     name: &str,
     args: &'e [Expr],
@@ -346,12 +372,47 @@ mod tests {
             for count in counts {
                 let requirement = builtin.arity.violation(count).unwrap();
                 let args = vec![Expr::Int(1); count];
-                let text = function(&graph, &row, &params, builtin.name, false, &args)
-                    .unwrap_err()
-                    .to_string();
-                let expected = arity_rejection(builtin.name, requirement, args.len());
+                let text = function(
+                    &graph,
+                    &row,
+                    &params,
+                    &FunctionName::from_name(builtin.name),
+                    false,
+                    &args,
+                )
+                .unwrap_err()
+                .to_string();
+                // A name the shared cross-layer contract carries answers
+                // with the contract's detail (REL8-3114: the table's bounds
+                // win); every other name answers with its row's wording.
+                let expected = relate_core::builtin_arity(builtin.name)
+                    .and_then(|contract| contract.violation(count))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| arity_rejection(builtin.name, requirement, args.len()));
                 assert!(text.contains(&expected), "{}: {text}", builtin.name);
             }
+        }
+    }
+
+    /// REL8-3114's lockstep: every row whose name the shared cross-layer
+    /// arity table carries accepts at least the contract's window (the
+    /// contract decides; a wider row is a masked disagreement — a defect).
+    #[test]
+    fn registry_rows_never_narrower_than_the_shared_contract() {
+        for builtin in builtins() {
+            let Some(contract) = relate_core::builtin_arity(builtin.name) else {
+                continue;
+            };
+            assert!(
+                builtin.arity.min <= contract.min()
+                    && builtin.arity.max.is_none_or(|max| max >= contract.max()),
+                "{}: row ({:?}..{:?}) narrows the shared contract ({:?}..={:?})",
+                builtin.name,
+                builtin.arity.min,
+                builtin.arity.max,
+                contract.min(),
+                contract.max(),
+            );
         }
     }
 

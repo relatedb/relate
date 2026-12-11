@@ -9,6 +9,7 @@ use super::super::function;
 use super::*;
 use crate::graph::Graph;
 use crate::row::Row;
+use relate_names::FunctionName;
 use std::collections::BTreeMap;
 
 use relate_ir::Expr;
@@ -21,8 +22,17 @@ fn to_boolean_or_null_and_to_string_or_null_match_neo4j() {
     let graph = ExecGraph::read(&g);
     let row = Row::new();
     let params = BTreeMap::new();
-    let call =
-        |name: &str, arg: Expr| function(&graph, &row, &params, name, false, &[arg]).unwrap();
+    let call = |name: &str, arg: Expr| {
+        function(
+            &graph,
+            &row,
+            &params,
+            &FunctionName::from_name(name),
+            false,
+            &[arg],
+        )
+        .unwrap()
+    };
 
     // success passthrough
     assert_eq!(
@@ -73,7 +83,7 @@ fn tostring_renders_every_list_value() {
             &graph,
             &row,
             &params,
-            name,
+            &FunctionName::from_name(name),
             false,
             std::slice::from_ref(arg),
         )
@@ -171,7 +181,16 @@ fn tostring_map_and_scalar_render_in_display_form() {
     let graph = ExecGraph::read(&g);
     let row = Row::new();
     let params = BTreeMap::new();
-    let call = |name: &str, arg: Expr| function(&graph, &row, &params, name, false, &[arg]);
+    let call = |name: &str, arg: Expr| {
+        function(
+            &graph,
+            &row,
+            &params,
+            &FunctionName::from_name(name),
+            false,
+            &[arg],
+        )
+    };
     let map = Expr::Map(vec![("a".into(), Expr::Int(1))]);
 
     assert_eq!(
@@ -192,8 +211,17 @@ fn to_integer_or_null_and_to_float_or_null_match_neo4j() {
     let graph = ExecGraph::read(&g);
     let row = Row::new();
     let params = BTreeMap::new();
-    let call =
-        |name: &str, arg: Expr| function(&graph, &row, &params, name, false, &[arg]).unwrap();
+    let call = |name: &str, arg: Expr| {
+        function(
+            &graph,
+            &row,
+            &params,
+            &FunctionName::from_name(name),
+            false,
+            &[arg],
+        )
+        .unwrap()
+    };
 
     // Success cases behave exactly like toInteger()/toFloat().
     assert_eq!(
@@ -249,14 +277,22 @@ fn to_integer_or_null_and_to_float_or_null_match_neo4j() {
             &graph,
             &row,
             &params,
-            "toInteger",
+            &FunctionName::from_name("toInteger"),
             false,
             &[Expr::Bool(true)]
         )
         .unwrap(),
         Value::Int(1)
     );
-    assert!(function(&graph, &row, &params, "toFloat", false, &[Expr::Bool(true)]).is_err());
+    assert!(function(
+        &graph,
+        &row,
+        &params,
+        &FunctionName::from_name("toFloat"),
+        false,
+        &[Expr::Bool(true)]
+    )
+    .is_err());
 }
 
 // ADR-0448: the rendering policy is a property of the value — one
@@ -318,7 +354,7 @@ fn tostring_rejects_a_second_argument() {
             &graph,
             &Row::new(),
             &BTreeMap::new(),
-            name,
+            &FunctionName::from_name(name),
             false,
             &[Expr::Int(7), Expr::Int(8)],
         )
@@ -350,7 +386,15 @@ fn arity_is_reported_before_any_argument_is_evaluated() {
         ("split", vec![string("a,b")]),
         ("split", vec![string("a"), string(","), string("b")]),
     ] {
-        let err = function(&graph, &Row::new(), &BTreeMap::new(), name, false, &args).unwrap_err();
+        let err = function(
+            &graph,
+            &Row::new(),
+            &BTreeMap::new(),
+            &FunctionName::from_name(name),
+            false,
+            &args,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("InvalidNumberOfArguments"),
             "{name}: {err}"

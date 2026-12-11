@@ -75,5 +75,63 @@ fn range_and_single_sentence_contracts_keep_their_own_text() {
 /// A name with no cross-layer contract resolves to none.
 #[test]
 fn a_name_without_a_shared_contract_resolves_to_none() {
-    assert_eq!(builtin_arity("lower"), None);
+    assert_eq!(builtin_arity("coalesce"), None);
+}
+
+/// The partition is pinned: the front's share is the direction-split/
+/// signature shapes; the planner-owned rows are invisible to the front.
+#[test]
+fn the_front_scope_is_the_direction_split_family() {
+    for name in [
+        "char_length",
+        "character_length",
+        "nullif",
+        "format",
+        "keys",
+        "size",
+        "string.indexof",
+        "string.join",
+        "string.regexreplace",
+        "tail",
+        "vector",
+    ] {
+        assert!(crate::front_arity(name).is_some(), "{name}");
+    }
+    for name in ["lower", "tanh", "head", "length", "timestamp", "valuetype"] {
+        assert_eq!(crate::front_arity(name), None, "{name}");
+        assert!(builtin_arity(name).is_some(), "{name}");
+    }
+}
+
+/// First-match lookup, so the table is sorted and unique.
+#[test]
+fn builtin_arities_are_sorted_and_unique() {
+    // Strictly increasing in place: sorted, unique, no copy; the lookup
+    // folds ASCII case, so the folded keys are unique too.
+    let bad = BUILTIN_ARITIES.windows(2).find(|w| w[0].0 >= w[1].0);
+    assert!(
+        bad.is_none(),
+        "BUILTIN_ARITIES must be strictly increasing (first-match lookup): {:?}",
+        bad.map(|w| (w[0].0, w[1].0))
+    );
+    let mut folded = std::collections::BTreeSet::new();
+    for (name, _, _) in BUILTIN_ARITIES {
+        assert!(
+            folded.insert(name.to_ascii_lowercase()),
+            "BUILTIN_ARITIES key collides under the case-folded lookup: {name}"
+        );
+    }
+}
+
+/// The planner's former one-argument rows resolve here now (one table).
+#[test]
+fn the_former_planner_rows_resolve() {
+    assert_eq!(
+        builtin_arity("lower"),
+        Some(ArityContract::exact(1, FUNCTION_REQUIRES_ONE_ARGUMENT))
+    );
+    assert_eq!(
+        builtin_arity("timestamp"),
+        Some(ArityContract::exact(0, "timestamp() takes no arguments"))
+    );
 }

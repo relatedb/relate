@@ -276,6 +276,8 @@ fn generate_uuid_v7() -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use relate_names::FunctionName;
+
     use super::super::function;
     use super::*;
     use crate::graph::Graph;
@@ -577,7 +579,14 @@ mod tests {
         name: &str,
         arg: Expr,
     ) -> Result<Value> {
-        function(graph, row, params, name, false, &[arg])
+        function(
+            graph,
+            row,
+            params,
+            &FunctionName::from_name(name),
+            false,
+            &[arg],
+        )
     }
 
     #[test]

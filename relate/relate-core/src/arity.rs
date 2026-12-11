@@ -243,31 +243,106 @@ pub const STRING_REGEXREPLACE_ARITY: ArityContract = ArityContract::exact_direct
 pub const VECTOR_ARITY: ArityContract =
     ArityContract::range(2, 3, VECTOR_REQUIRES_TWO_OR_THREE_ARGUMENTS);
 
+/// The shared one-argument contract the plain one-argument builtins carry
+/// (`tolower`, `tanh`, `head`, … — the planner's former `ONE_ARGUMENT`
+/// row, now one fact here).
+const ONE_ARGUMENT: ArityContract = ArityContract::exact(1, FUNCTION_REQUIRES_ONE_ARGUMENT);
+
+/// The four `to*List()` conversions' one-argument contract.
+const LIST_CONVERSION_ARITY: ArityContract =
+    ArityContract::exact(1, "list conversion requires one argument");
+
+/// `timestamp()`'s no-argument contract.
+const TIMESTAMP_ARITY: ArityContract = ArityContract::exact(0, "timestamp() takes no arguments");
+
+/// `valueType()`'s one-argument contract.
+const VALUETYPE_ARITY: ArityContract = ArityContract::exact(1, "valueType() requires one argument");
+
+/// Which layers consult a row: the front end's static pass deliberately
+/// narrows to the direction-split/signature shapes (the planner owns the
+/// plain one-argument rows), so `toUpper(1, 2)` passes the static pass and
+/// the planner's check rejects it — one table, the front's accessor reads
+/// the `Front` rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArityScope {
+    /// Front-end static pass + planner + executor backstop.
+    Front,
+    /// Planner + executor backstop.
+    Planner,
+}
+
 /// The cross-layer builtin arity table, matched ASCII case-insensitively
-/// without allocating.
-const BUILTIN_ARITIES: &[(&str, ArityContract)] = &[
-    ("char_length", CHAR_LENGTH_ARITY),
-    ("character_length", CHAR_LENGTH_ARITY),
-    ("nullif", NULLIF_ARITY),
-    ("format", FORMAT_ARITY),
-    ("keys", KEYS_ARITY),
-    ("size", SIZE_ARITY),
-    ("string.indexof", STRING_INDEXOF_ARITY),
-    ("string.join", STRING_JOIN_ARITY),
-    ("string.regexreplace", STRING_REGEXREPLACE_ARITY),
-    ("tail", TAIL_ARITY),
-    ("vector", VECTOR_ARITY),
+/// without allocating. Every builtin with a cross-layer arity contract has
+/// exactly one row here: the front-end check, the planner's rule table and
+/// the executor's list backstop all read this one table (the front through
+/// its narrower accessor).
+const BUILTIN_ARITIES: &[(&str, ArityContract, ArityScope)] = &[
+    ("cardinality", ONE_ARGUMENT, ArityScope::Planner),
+    ("char_length", CHAR_LENGTH_ARITY, ArityScope::Front),
+    ("character_length", CHAR_LENGTH_ARITY, ArityScope::Front),
+    ("coll.distinct", ONE_ARGUMENT, ArityScope::Planner),
+    ("coll.max", ONE_ARGUMENT, ArityScope::Planner),
+    ("coll.min", ONE_ARGUMENT, ArityScope::Planner),
+    ("coll.sort", ONE_ARGUMENT, ArityScope::Planner),
+    ("cosh", ONE_ARGUMENT, ArityScope::Planner),
+    ("coth", ONE_ARGUMENT, ArityScope::Planner),
+    ("format", FORMAT_ARITY, ArityScope::Front),
+    ("haversin", ONE_ARGUMENT, ArityScope::Planner),
+    ("head", ONE_ARGUMENT, ArityScope::Planner),
+    ("isempty", ONE_ARGUMENT, ArityScope::Planner),
+    ("keys", KEYS_ARITY, ArityScope::Front),
+    ("last", ONE_ARGUMENT, ArityScope::Planner),
+    ("length", ONE_ARGUMENT, ArityScope::Planner),
+    ("lower", ONE_ARGUMENT, ArityScope::Planner),
+    ("nullif", NULLIF_ARITY, ArityScope::Front),
+    ("octet_length", ONE_ARGUMENT, ArityScope::Planner),
+    ("reverse", ONE_ARGUMENT, ArityScope::Planner),
+    ("sinh", ONE_ARGUMENT, ArityScope::Planner),
+    ("size", SIZE_ARITY, ArityScope::Front),
+    ("string.indexof", STRING_INDEXOF_ARITY, ArityScope::Front),
+    ("string.join", STRING_JOIN_ARITY, ArityScope::Front),
+    (
+        "string.regexreplace",
+        STRING_REGEXREPLACE_ARITY,
+        ArityScope::Front,
+    ),
+    ("tail", TAIL_ARITY, ArityScope::Front),
+    ("tanh", ONE_ARGUMENT, ArityScope::Planner),
+    ("timestamp", TIMESTAMP_ARITY, ArityScope::Planner),
+    ("tobooleanlist", LIST_CONVERSION_ARITY, ArityScope::Planner),
+    ("tofloatlist", LIST_CONVERSION_ARITY, ArityScope::Planner),
+    ("tointegerlist", LIST_CONVERSION_ARITY, ArityScope::Planner),
+    ("tolower", ONE_ARGUMENT, ArityScope::Planner),
+    ("tostringlist", LIST_CONVERSION_ARITY, ArityScope::Planner),
+    ("toupper", ONE_ARGUMENT, ArityScope::Planner),
+    ("upper", ONE_ARGUMENT, ArityScope::Planner),
+    ("valuetype", VALUETYPE_ARITY, ArityScope::Planner),
+    ("vector", VECTOR_ARITY, ArityScope::Front),
 ];
 
-/// The arity contract shared across the front-end check, the planner's rule
-/// table and the executor's dispatch, matched ASCII case-insensitively. `None`
-/// for a name with no cross-layer contract (its arity, if any, is owned by one
-/// layer alone).
-pub fn builtin_arity(name: &str) -> Option<ArityContract> {
+/// The one case-fold/first-match lookup over the table, scoped to a layer's
+/// share (`None` = the whole table).
+fn arity_in_scope(name: &str, scope: Option<ArityScope>) -> Option<ArityContract> {
     BUILTIN_ARITIES
         .iter()
-        .find(|(builtin, _)| name.eq_ignore_ascii_case(builtin))
-        .map(|(_, contract)| *contract)
+        .find(|(builtin, _, row_scope)| {
+            scope.is_none_or(|s| *row_scope == s) && name.eq_ignore_ascii_case(builtin)
+        })
+        .map(|(_, contract, _)| *contract)
+}
+
+/// The arity contract shared across the planner's rule table and the
+/// executor's dispatch, matched ASCII case-insensitively. `None` for a name
+/// with no cross-layer contract.
+pub fn builtin_arity(name: &str) -> Option<ArityContract> {
+    arity_in_scope(name, None)
+}
+
+/// The front end's narrower share of the one table (the `Front` rows): the
+/// direction-split/signature shapes the static pass owns; the plain
+/// one-argument rows stay the planner's (REL8-3114).
+pub fn front_arity(name: &str) -> Option<ArityContract> {
+    arity_in_scope(name, Some(ArityScope::Front))
 }
 
 #[cfg(test)]

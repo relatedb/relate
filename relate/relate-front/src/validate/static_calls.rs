@@ -22,7 +22,7 @@
 //! SyntaxError class.
 
 use relate_core::{
-    builtin_arity, is_valid_path_construct_arity, map_entity_mismatch_detail, LiteralValueKind,
+    front_arity, is_valid_path_construct_arity, map_entity_mismatch_detail, LiteralValueKind,
     PreviewFeatures, Value, PATH_CONSTRUCT_ARITY,
 };
 use relate_error::{EngineError, ErrorKind};
@@ -249,7 +249,10 @@ fn check_sole_argument(
 /// (`nullif()`, `format()`) are this contract's alone — the dispatcher's
 /// match lists only the names with a check behind them.
 fn check_builtin_arity(name: &str, args: &[Expr]) -> Result<(), EngineError> {
-    let Some(contract) = builtin_arity(name) else {
+    // The front's narrower share of the one arity table (REL8-3114): the
+    // direction-split/signature shapes; the plain one-argument rows are the
+    // planner's check, later.
+    let Some(contract) = front_arity(name) else {
         return Ok(());
     };
     match contract.violation(args.len()) {

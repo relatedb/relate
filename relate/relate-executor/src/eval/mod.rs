@@ -460,7 +460,7 @@ pub fn eval(
             name,
             distinct,
             args,
-        } => name.with_str(|text| function(graph, row, params, text, *distinct, args)),
+        } => function(graph, row, params, name, *distinct, args),
         // 42I24 (see `function.rs`): the scalar-eval backstop for a `count(*)`
         // that reached evaluation outside an aggregation context is a
         // compile-time-class `SyntaxError` in Neo4j.

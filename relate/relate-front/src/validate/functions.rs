@@ -213,6 +213,11 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
 /// - `graph.byname` -- valid only as a `USE` graph selector; it is listed
 ///   by `SHOW FUNCTIONS` through the executor's catalog-only entries, not
 ///   through `KNOWN_FUNCTIONS`.
+/// - the `graph.*` composite-only selector calls (`graph.names`,
+///   `graph.byElementId`, `graph.propertiesByName`) -- known via
+///   relate-core's `GRAPH_SELECTOR_FUNCTIONS` (the planner's per-name rule
+///   answers them with the composite-only refusal, not UnknownFunction),
+///   never listed; the one table is read, not re-spelled.
 /// - `string.interp` -- the CIP-261 interpolated string literal's lowered
 ///   form (`s'...{expr}...'`); users write the literal, never the call.
 /// - `trim_spec` -- the comma spelling of the GQL trim special form
@@ -386,6 +391,8 @@ pub fn is_known_function(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     KNOWN_FUNCTIONS.contains(&lower.as_str())
         || UNADVERTISED_FUNCTIONS.contains(&lower.as_str())
+        // The composite-only selectors' names: one predicate, relate-core's.
+        || relate_core::is_graph_selector_function_name(&lower)
         // The clock-access spellings are vocabulary, not separate builtins:
         // their one source of truth is the temporal clock module.
         || relate_core::temporal::clock_access(&lower).is_some()

@@ -1,18 +1,20 @@
 //! The per-name planner-side rule table for builtin calls: one
 //! [`FunctionMeta`] row per builtin name, matched case-insensitively by
-//! [`FunctionName`], carrying the arity contract (42I13), the argument-shape
-//! rule, the ADR-0175 integer-argument sites, the binding-kind / scope rules,
-//! and the argument-walk policy ([`ArgWalk`]). Split from the
+//! [`FunctionName`], carrying the argument-shape rule, the ADR-0175
+//! integer-argument sites, the binding-kind / scope rules, and the
+//! argument-walk policy ([`ArgWalk`]); the 42I13 arity contracts are one
+//! cross-layer table in relate-core (REL8-3114). Split from the
 //! expression checker (`shadowing` sets the split precedent) so the checker
 //! file is the traversal/predicate policy and this file is the table
-//! machinery. The temporal constructor family — whose many alias spellings a
-//! row per name would duplicate from `is_constructor` — is the one family rule
-//! [`apply_function_meta`] runs before the row lookup, so the dispatcher stays
-//! the single place per-name call rules fire.
+//! machinery. The two name-family rules (the temporal constructor family —
+//! whose many alias spellings a row per name would duplicate from
+//! `is_constructor` — and the `graph.*` composite-only refusal) are the one
+//! [`family_rules`] step [`apply_function_meta`] runs before the row lookup,
+//! so the dispatcher stays the single place per-name call rules fire.
 
 use relate_core::{
     builtin_arity, integer_args, ArgumentFault, ArityContract, Error, Result, Value,
-    FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
+    LENGTH_REQUIRES_A_PATH,
 };
 use relate_ir::Expr;
 use relate_names::FunctionName;
@@ -56,9 +58,6 @@ impl ArgWalk {
 #[derive(Debug)]
 struct FunctionMeta {
     name: &'static str,
-    /// 42I13: the argument-count contract a call must satisfy, with the
-    /// authored message.
-    arity: Option<ArityContract>,
     /// The call's argument-list shape rule.
     rule: Option<CallRule>,
     /// ADR-0175 integer-argument sites: (argument index, authored detail
@@ -78,20 +77,7 @@ struct FunctionMeta {
 const fn shape_rule(name: &'static str, rule: CallRule) -> FunctionMeta {
     FunctionMeta {
         name,
-        arity: None,
         rule: Some(rule),
-        int_sites: &[],
-        rejected_kinds: None,
-        env_rule: None,
-        walk: ArgWalk::DEFAULT,
-    }
-}
-
-const fn arity_row(name: &'static str, arity: ArityContract) -> FunctionMeta {
-    FunctionMeta {
-        name,
-        arity: Some(arity),
-        rule: None,
         int_sites: &[],
         rejected_kinds: None,
         env_rule: None,
@@ -105,7 +91,6 @@ const fn int_sites_row(
 ) -> FunctionMeta {
     FunctionMeta {
         name,
-        arity: None,
         rule: None,
         int_sites: sites,
         rejected_kinds: None,
@@ -121,7 +106,6 @@ const fn kind_row(
 ) -> FunctionMeta {
     FunctionMeta {
         name,
-        arity: None,
         rule: None,
         int_sites: &[],
         rejected_kinds: Some((rejected, message)),
@@ -130,18 +114,15 @@ const fn kind_row(
     }
 }
 
-const LIST_CONVERSION_ARITY: &str = "list conversion requires one argument";
-
-/// The four `to*List()` rows: the one-argument arity contract plus the
-/// statically-known entity rejection. Live Neo4j resolves the signature at
-/// compile time, so `toStringList(n)` over a node or `toStringList(r)` over
-/// a relationship is GQLSTATUS 22G03 even on an empty graph — both
-/// statically-known entity kinds are refused here; a dynamic argument keeps
-/// the runtime check.
+/// The four `to*List()` rows: the statically-known entity rejection (the
+/// one-argument arity contract is a row in relate-core's table). Live Neo4j
+/// resolves the signature at compile time, so `toStringList(n)` over a node
+/// or `toStringList(r)` over a relationship is GQLSTATUS 22G03 even on an
+/// empty graph — both statically-known entity kinds are refused here; a
+/// dynamic argument keeps the runtime check.
 const fn list_conversion_row(name: &'static str, detail: &'static str) -> FunctionMeta {
     FunctionMeta {
         name,
-        arity: Some(ArityContract::exact(1, LIST_CONVERSION_ARITY)),
         rule: None,
         int_sites: &[],
         rejected_kinds: Some((&[Binding::Node, Binding::Rel], detail)),
@@ -150,21 +131,10 @@ const fn list_conversion_row(name: &'static str, detail: &'static str) -> Functi
     }
 }
 
-/// The shared one-argument contract the planner-only rows below reuse.
-const ONE_ARGUMENT: ArityContract = ArityContract::exact(1, FUNCTION_REQUIRES_ONE_ARGUMENT);
-
 /// The one planner-side rule table for builtin calls, sorted by name.
 const FUNCTION_META: &[FunctionMeta] = &[
-    arity_row("cardinality", ONE_ARGUMENT),
-    arity_row("coll.distinct", ONE_ARGUMENT),
-    arity_row("coll.max", ONE_ARGUMENT),
-    arity_row("coll.min", ONE_ARGUMENT),
-    arity_row("coll.sort", ONE_ARGUMENT),
-    arity_row("cosh", ONE_ARGUMENT),
-    arity_row("coth", ONE_ARGUMENT),
     FunctionMeta {
         name: "exists",
-        arity: None,
         rule: Some(reject_removed_exists_property_form),
         int_sites: &[],
         rejected_kinds: None,
@@ -174,15 +144,10 @@ const FUNCTION_META: &[FunctionMeta] = &[
             skip: None,
         },
     },
-    arity_row("haversin", ONE_ARGUMENT),
-    arity_row("head", ONE_ARGUMENT),
-    arity_row("isempty", ONE_ARGUMENT),
     kind_row("labels", &[Binding::Rel], "labels() needs a node"),
-    arity_row("last", ONE_ARGUMENT),
     int_sites_row("left", &[(1, integer_args::LEFT_LENGTH.type_error)]),
     FunctionMeta {
         name: "length",
-        arity: Some(ONE_ARGUMENT),
         rule: Some(rule_length_non_path_literal),
         int_sites: &[],
         rejected_kinds: Some((
@@ -198,8 +163,6 @@ const FUNCTION_META: &[FunctionMeta] = &[
         env_rule: None,
         walk: ArgWalk::DEFAULT,
     },
-    arity_row("lower", ONE_ARGUMENT),
-    arity_row("octet_length", ONE_ARGUMENT),
     shape_rule("point", reject_invalid_point_literals),
     kind_row(
         "properties",
@@ -213,7 +176,6 @@ const FUNCTION_META: &[FunctionMeta] = &[
     ),
     FunctionMeta {
         name: "property_exists",
-        arity: None,
         rule: None,
         int_sites: &[],
         rejected_kinds: None,
@@ -231,12 +193,9 @@ const FUNCTION_META: &[FunctionMeta] = &[
             (2, integer_args::RANGE_STEP.type_error),
         ],
     ),
-    arity_row("reverse", ONE_ARGUMENT),
     int_sites_row("right", &[(1, integer_args::RIGHT_LENGTH.type_error)]),
-    arity_row("sinh", ONE_ARGUMENT),
     FunctionMeta {
         name: "size",
-        arity: None,
         rule: None,
         int_sites: &[],
         rejected_kinds: None,
@@ -253,45 +212,21 @@ const FUNCTION_META: &[FunctionMeta] = &[
     // `tail` and `size` carry no arity row here: their contracts live in
     // relate-core's `builtin_arity` table (the reference's direction-split
     // sentences), which `apply_function_meta` reads ahead of this table.
-    arity_row("tanh", ONE_ARGUMENT),
-    arity_row(
-        "timestamp",
-        ArityContract::exact(0, "timestamp() takes no arguments"),
-    ),
     list_conversion_row("tobooleanlist", "toBooleanList() needs a list or vector"),
     list_conversion_row("tofloatlist", "toFloatList() needs a list or vector"),
     list_conversion_row("tointegerlist", "toIntegerList() needs a list or vector"),
-    arity_row("tolower", ONE_ARGUMENT),
     list_conversion_row("tostringlist", "toStringList() needs a list or vector"),
-    arity_row("toupper", ONE_ARGUMENT),
     kind_row("type", &[Binding::Node], "type() needs a relationship"),
-    arity_row("upper", ONE_ARGUMENT),
-    arity_row(
-        "valuetype",
-        ArityContract::exact(1, "valueType() requires one argument"),
-    ),
 ];
 
-/// Apply the per-name rules for `name`: the temporal constructor family's
-/// static construction check, the cross-layer arity contract, then the
-/// [`FUNCTION_META`] row, if any. Returns the call's [`ArgWalk`] policy
-/// ([`ArgWalk::DEFAULT`] when no row matches) without exposing table rows.
-///
-/// The column order is the historical one: the argument-list shape rule,
-/// then the ADR-0175 integer-argument sites (a non-INTEGER literal fails
-/// at plan time; a non-literal value is handled at runtime), then the
-/// 42I13 arity contract, then the binding-kind gate, then the env-dependent
-/// rule. No name carries two columns whose relative order would matter
-/// today, but the sequence is stated once so a future row cannot reorder
-/// it by accident.
-pub(super) fn apply_function_meta(
-    env: &Env,
-    name: &FunctionName,
-    args: &[Expr],
-) -> Result<ArgWalk> {
-    // The temporal constructor family is a name-family rule (a row per alias
-    // spelling would duplicate `is_constructor`), so it runs here, before the
-    // per-name row: this dispatcher stays the one place call rules fire.
+/// The name-family rules a per-name row cannot express: the temporal
+/// constructor family's static construction check (a row per alias spelling
+/// would duplicate `is_constructor`), then the `graph.*` selector family's
+/// composite-only refusal with its own arity rule (REL8-3114: one step, so
+/// the dispatcher stays the one place call rules fire; the selector names
+/// are `is_known_function`-known via the front's unadvertised set, so this
+/// runs after the unknown-name check).
+fn family_rules(name: &FunctionName, args: &[Expr]) -> Result<()> {
     name.with_str(|text| {
         if relate_core::temporal::is_constructor(text) {
             check_static_temporal_construction(text, args)
@@ -299,9 +234,38 @@ pub(super) fn apply_function_meta(
             Ok(())
         }
     })?;
-    // The arity contracts the front end also enforces live in `relate-core`
-    // (one fact per name), not in this table; a name with a row below and a
-    // contract here carries both, in this one order.
+    if name.with_str(relate_core::is_graph_selector_function_name) {
+        let call_text = crate::expr_text::graph_call_text(name, args);
+        name.with_str(|text| {
+            relate_core::ce_messages::check_graph_selector_arity(&call_text, text, args.len())
+        })?;
+        return Err(relate_core::ce_messages::composite_only_graph_function(
+            &call_text,
+        ));
+    }
+    Ok(())
+}
+
+/// Apply the per-name rules for `name`: the two name-family rules, the
+/// cross-layer arity contract, then the [`FUNCTION_META`] row, if any.
+/// Returns the call's [`ArgWalk`] policy ([`ArgWalk::DEFAULT`] when no row
+/// matches) without exposing table rows.
+///
+/// The true precedence: the family rules (temporal constructors, then the
+/// `graph.*` composite-only refusal), then the 42I13 arity contract, then
+/// the row's columns in their order: the argument-list shape rule, the
+/// ADR-0175 integer-argument sites (a non-INTEGER literal fails at plan
+/// time; a non-literal value is handled at runtime), the binding-kind gate,
+/// then the env-dependent rule. The sequence is stated once so a future
+/// row cannot reorder it by accident.
+pub(super) fn apply_function_meta(
+    env: &Env,
+    name: &FunctionName,
+    args: &[Expr],
+) -> Result<ArgWalk> {
+    family_rules(name, args)?;
+    // One arity table answers every builtin: relate-core's `builtin_arity`
+    // (the front end's check reads it too), ahead of this table's rows.
     if let Some(contract) = name.with_str(builtin_arity) {
         check_arity_contract(contract, args.len())?;
     }
@@ -315,9 +279,6 @@ pub(super) fn apply_function_meta(
         if let Some(arg) = args.get(index) {
             reject_non_integer_literal(arg, what)?;
         }
-    }
-    if let Some(contract) = meta.arity {
-        check_arity_contract(contract, args.len())?;
     }
     if let Some(Expr::Variable(variable)) = args.first() {
         if let Some(detail) = env

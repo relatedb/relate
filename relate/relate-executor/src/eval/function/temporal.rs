@@ -170,7 +170,7 @@ mod tests {
             &graph,
             &row,
             &params,
-            "date.truncate",
+            &relate_names::FunctionName::from_name("date.truncate"),
             false,
             &[
                 relate_ir::Expr::String("day".into()),
@@ -200,7 +200,14 @@ mod tests {
         let row = crate::row::Row::new();
         let params = std::collections::BTreeMap::new();
         let call = |name: &str, args: &[relate_ir::Expr]| {
-            super::super::function(&graph, &row, &params, name, false, args)
+            super::super::function(
+                &graph,
+                &row,
+                &params,
+                &relate_names::FunctionName::from_name(name),
+                false,
+                args,
+            )
         };
 
         let out = call("date.realtime", &[relate_ir::Expr::String("+14:00".into())]).unwrap();

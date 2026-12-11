@@ -281,6 +281,20 @@ fn an_unevaluated_call_is_resolved_at_compile_time() {
     }
 }
 
+/// REL8-3114: the one cross-layer arity table consults ahead of the
+/// per-name shape rule, matching live 2026.11.0 ("Too many parameters for
+/// function 'length'"); before the unification `length` answered its shape
+/// rule first (InvalidArgumentType).
+#[test]
+fn arity_answers_ahead_of_the_shape_rule() {
+    let mut conn = common::fixtures::connection();
+    common::rows::assert_rejected(
+        &mut conn,
+        "RETURN length('a', 'b')",
+        "function requires one argument",
+    );
+}
+
 /// The compile-time resolution leaves every valid call over an empty table
 /// answering its rows: the aggregates, a quantifier in its list-predicate
 /// form, and a builtin within its contract.

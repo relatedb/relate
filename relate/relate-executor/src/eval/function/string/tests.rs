@@ -1,4 +1,5 @@
 use relate_core::{integer_args, ErrorKind};
+use relate_names::FunctionName;
 
 use super::super::render_scalar;
 use super::*;
@@ -560,8 +561,15 @@ fn split_with_the_wrong_argument_count_is_an_arity_error() {
         ),
     ];
     for (label, args) in cases {
-        let err = function(&graph, &Row::new(), &BTreeMap::new(), "split", false, &args)
-            .expect_err(label);
+        let err = function(
+            &graph,
+            &Row::new(),
+            &BTreeMap::new(),
+            &FunctionName::from_name("split"),
+            false,
+            &args,
+        )
+        .expect_err(label);
         assert!(
             err.to_string().contains("InvalidNumberOfArguments"),
             "{label}: expected the canonical arity error, got {err}"

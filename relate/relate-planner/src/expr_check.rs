@@ -14,7 +14,6 @@ use relate_ir::{BinaryOp, Expr, MapProjectionItem, UnaryOp};
 use relate_names::{FunctionName, SmallName};
 
 use crate::binding::{require_bound, Binding, Env, EnvBridge};
-use crate::expr_text::graph_call_text;
 use crate::names::query_with_persistent_imports;
 use crate::pattern::{check_path_exprs, check_pattern_pred_vars};
 use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed};
@@ -561,23 +560,15 @@ fn check_expr_ctx(
     Ok(())
 }
 
-/// A function call's checks: the graph-selector refusals, the unknown-name
-/// rule, the per-name `FUNCTION_META` rules, and the argument walk.
+/// A function call's checks: the unknown-name rule, the per-name rules
+/// (the family rules, the shared arity table and the `FUNCTION_META` row,
+/// all inside `apply_function_meta`), and the argument walk.
 fn check_call(
     ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     name: &FunctionName,
     args: &[Expr],
 ) -> Result<()> {
-    if name.with_str(relate_core::is_graph_selector_function_name) {
-        let call_text = graph_call_text(name, args);
-        name.with_str(|text| {
-            relate_core::ce_messages::check_graph_selector_arity(&call_text, text, args.len())
-        })?;
-        return Err(relate_core::ce_messages::composite_only_graph_function(
-            &call_text,
-        ));
-    }
     if !name.with_str(is_known_function) {
         return Err(name.with_str(Error::unknown_function));
     }
