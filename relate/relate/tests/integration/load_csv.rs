@@ -6,7 +6,8 @@ use relate::{Database, Error, OpenOptions, Value};
 use crate::common;
 use common::fixtures::local_file_url;
 use common::load_csv::{
-    assert_denied, assert_remote_not_enabled, assert_unavailable, csv, options,
+    assert_denied, assert_local_files_not_enabled, assert_remote_not_enabled, assert_unavailable,
+    csv, open_without_root, options, LOCAL_FILES_NOT_ENABLED,
 };
 use common::values::{string, strings};
 
@@ -15,10 +16,10 @@ fn default_denies_existing_local_files_and_fixture_is_canned() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private.csv");
     fs::write(&path, "secret\n").unwrap();
-    let db = Database::open(":memory:").unwrap();
-    assert_unavailable(&db, path.to_str().unwrap());
-    assert_unavailable(&db, &local_file_url(&path));
-    assert_unavailable(&db, "file:///etc/passwd");
+    let db = open_without_root(OpenOptions::default());
+    assert_local_files_not_enabled(&db, path.to_str().unwrap());
+    assert_local_files_not_enabled(&db, &local_file_url(&path));
+    assert_local_files_not_enabled(&db, "file:///etc/passwd");
     assert_remote_not_enabled(&db, "https://other.example/data.csv");
     let rows = csv(&db, "https://data.neo4j.com/bands/artists.csv").unwrap();
     assert_eq!(rows.len(), 3);
@@ -163,15 +164,8 @@ fn bounds_actual_bytes() {
          (up to 64 MiB), or build a new store with relate import",
     );
     // A limit without a root does not grant access.
-    let no_root = Database::open_with(
-        ":memory:",
-        OpenOptions {
-            load_csv_dir: None,
-            ..options(dir.path(), Some(5))
-        },
-    )
-    .unwrap();
-    assert_unavailable(&no_root, "exact.csv");
+    let no_root = open_without_root(options(dir.path(), Some(5)));
+    assert_local_files_not_enabled(&no_root, "exact.csv");
 
     fs::write(
         dir.path().join("default-too-large.csv"),
@@ -274,12 +268,12 @@ fn repeated_input_rows_and_nested_paths_use_same_capability() {
     conn.begin().unwrap();
     assert_eq!(conn.query(nested).unwrap().rows.len(), 2);
     conn.rollback().unwrap();
-    let denied = Database::open(":memory:").unwrap();
+    let denied = open_without_root(OpenOptions::default());
     for query in [nested, write, next] {
         let error = denied.connect().unwrap().query(query).unwrap_err();
         assert_eq!(
             error,
-            Error::execution("LOAD CSV file unavailable"),
+            Error::execution(LOCAL_FILES_NOT_ENABLED),
             "{query}: {error}"
         );
     }

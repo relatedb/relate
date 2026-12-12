@@ -38,7 +38,8 @@ cargo run -q -p relate-cli -- --load-csv-dir "$csv_dir" --load-csv-max-bytes 9mi
 ```
 
 Without `--load-csv-dir` or `RELATE_LOAD_CSV_DIR`, the same query fails
-with `LOAD CSV file unavailable`. `--load-csv-max-bytes SIZE` (or
+with `LOAD CSV file unavailable: local files are not enabled; set a directory
+with --load-csv-dir DIR or RELATE_LOAD_CSV_DIR`. `--load-csv-max-bytes SIZE` (or
 `RELATE_LOAD_CSV_MAX_BYTES`) raises the per-file cap within ADR-0081's
 1-byte-to-64-MiB range. The [CLI integration test](../../../../surfaces/relate-cli/tests/integration/e2e_load_csv.rs)
 exercises the opt-in, default denial, environment fallback, flag precedence,

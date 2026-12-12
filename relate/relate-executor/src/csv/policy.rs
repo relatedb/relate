@@ -15,7 +15,9 @@ use std::sync::Arc;
 use relate_core::file_identity::{self, FileIdentity};
 use relate_core::{parse_positive_memory_limit, Error, Result};
 
-use super::errors::{byte_limit_exceeded, credentials_refused, malformed_url, not_enabled};
+use super::errors::{
+    byte_limit_exceeded, credentials_refused, local_files_not_enabled, malformed_url, not_enabled,
+};
 use super::remote::{CsvRemote, RemoteUrl};
 use super::LOAD_CSV_MAX_BYTES_CEILING;
 
@@ -26,6 +28,25 @@ pub const DEFAULT_LOAD_CSV_MAX_BYTES: u64 = 8_388_608;
 /// The scheme of a local-file URL, the one prefix [`local_url_path`] and
 /// [`reported_source`] share.
 const LOCAL_URL_SCHEME: &str = "file:";
+
+/// Whether `source` is spelled with a URL scheme (`name:` over letters,
+/// digits and `+-.`).
+fn has_scheme(source: &str) -> bool {
+    source.split_once(':').is_some_and(|(prefix, _)| {
+        prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// Whether `source` reads as a local file: a `file://` URL, or a bare path
+/// (no other scheme, no `?` or `#`). The one fact [`CsvPolicy::classify`]
+/// rejects a bare spelling by and [`CsvPolicy::target`] picks its
+/// no-directory denial by.
+fn reads_as_local(source: &str) -> bool {
+    local_url_path(source).is_some() || !(has_scheme(source) || source.contains(['?', '#']))
+}
 
 /// The text after a local-file URL's `file://`, or `None` for any other
 /// spelling: the form [`CsvPolicy::classify`] validates.
@@ -211,7 +232,15 @@ impl CsvPolicy {
     }
 
     pub(super) fn target(&self, source: &str) -> Result<VerifiedTarget> {
-        let root = self.root.as_ref().ok_or_else(unavailable)?;
+        let Some(root) = self.root.as_ref() else {
+            // Only a source that reads as a local file is told how to enable
+            // local files; any other scheme keeps the generic denial.
+            return Err(if reads_as_local(source) {
+                local_files_not_enabled()
+            } else {
+                unavailable()
+            });
+        };
         // One resolution rule for every spelling: each classified
         // candidate, in order, must canonicalize to a regular file confined
         // to the root (`confined`); anything else is a denial.
@@ -260,13 +289,7 @@ impl CsvPolicy {
             let relative = path.strip_prefix("/").unwrap_or(path);
             Ok(vec![path.to_path_buf(), root.join(relative)])
         } else {
-            let scheme = source.split_once(':').is_some_and(|(prefix, _)| {
-                prefix.starts_with(|c: char| c.is_ascii_alphabetic())
-                    && prefix
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            });
-            if scheme || source.contains(['?', '#']) {
+            if !reads_as_local(source) {
                 return Err(unavailable());
             }
             let path = Path::new(source);

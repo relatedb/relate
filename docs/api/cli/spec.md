@@ -3165,7 +3165,9 @@ answers each record's own line.
 For enabled `LOAD CSV`, relative paths resolve within the configured root;
 absolute paths require local `file:///` and must remain under it. Traversal,
 symlink escapes and special files fail as `LOAD CSV file unavailable`, with no
-path or OS error leaked. A file over the per-file cap (8,388,608 bytes by
+path or OS error leaked. With no root configured, a local source instead fails
+with `LOAD CSV file unavailable: local files are not enabled; set a directory
+with --load-csv-dir DIR or RELATE_LOAD_CSV_DIR`. A file over the per-file cap (8,388,608 bytes by
 default; `--load-csv-max-bytes` / `RELATE_LOAD_CSV_MAX_BYTES`, 1 byte through
 64 MiB) fails with `LOAD CSV file exceeds byte limit: the per-file cap is
 <cap>; split the file, raise it with --load-csv-max-bytes or

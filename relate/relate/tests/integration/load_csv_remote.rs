@@ -5,7 +5,9 @@ use relate::{CsvRemote, Database, Error, OpenOptions, RemoteFailure, Value};
 
 use crate::common;
 use common::fixtures::local_file_url;
-use common::load_csv::{assert_remote_not_enabled, assert_unavailable, csv, options};
+use common::load_csv::{
+    assert_local_files_not_enabled, assert_remote_not_enabled, csv, open_without_root, options,
+};
 use common::values::string;
 
 /// A host fetcher with a canned answer that records the URLs it was asked for.
@@ -154,10 +156,10 @@ fn a_remote_fetcher_enables_neither_local_files_nor_credentials_in_urls() {
     let path = dir.path().join("private.csv");
     fs::write(&path, "secret\n").unwrap();
     let remote = CannedRemote::serving("x\n");
-    let db = Database::open_with(":memory:", remote_options(&remote)).unwrap();
+    let db = open_without_root(remote_options(&remote));
 
-    assert_unavailable(&db, path.to_str().unwrap());
-    assert_unavailable(&db, &local_file_url(&path));
+    assert_local_files_not_enabled(&db, path.to_str().unwrap());
+    assert_local_files_not_enabled(&db, &local_file_url(&path));
     let error = csv(&db, "https://user:hunter2@example.org/people.csv").unwrap_err();
     assert_eq!(
         error,

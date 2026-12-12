@@ -33,7 +33,12 @@ fn load_csv_opt_in_default_denial_and_flag_precedence() {
 
     let denied = run(&[query], None, None);
     assert!(!denied.status.success());
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("LOAD CSV file unavailable"));
+    let denied_text = String::from_utf8_lossy(&denied.stderr);
+    assert!(denied_text.contains("LOAD CSV file unavailable"));
+    assert!(
+        denied_text.contains("--load-csv-dir DIR") && denied_text.contains("RELATE_LOAD_CSV_DIR"),
+        "{denied_text}"
+    );
 
     let env = run(&[query], Some(root), None);
     assert!(

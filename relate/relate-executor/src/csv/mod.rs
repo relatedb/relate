@@ -201,7 +201,10 @@ pub(crate) fn local_file_url(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::errors::{byte_limit_exceeded, credentials_refused, malformed_url, not_enabled};
+    use super::errors::{
+        byte_limit_exceeded, credentials_refused, local_files_not_enabled, malformed_url,
+        not_enabled,
+    };
     use super::policy::unavailable;
     use super::*;
     use std::fs;
@@ -474,13 +477,16 @@ mod tests {
         let remote = StubRemote::serving(b"remote\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
         let reader = CsvReader::new(&policy);
-        // No root: every local spelling stays denied, and none is sent out.
-        for source in [
-            "rows.csv",
-            "dir/rows.csv",
-            "file:///tmp/rows.csv",
-            "ftp://example.org/rows.csv",
-        ] {
+        // No root: every local spelling stays denied with the enable hint,
+        // any other scheme keeps the generic denial, and none is sent out.
+        for source in ["rows.csv", "dir/rows.csv", "file:///tmp/rows.csv"] {
+            assert_eq!(
+                reader.load(source).unwrap_err(),
+                local_files_not_enabled(),
+                "{source}"
+            );
+        }
+        for source in ["ftp://example.org/rows.csv", "rows.csv?x=1", "rows.csv#top"] {
             assert_eq!(reader.load(source).unwrap_err(), unavailable(), "{source}");
         }
         assert!(remote.calls().is_empty());

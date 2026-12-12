@@ -39,6 +39,19 @@ fn exact_bytes(limit: u64) -> String {
     }
 }
 
+/// A local source while no CSV directory is configured: the generic
+/// `LOAD CSV file unavailable` stays the prefix (the wording the specs
+/// quote) and the suffix names the ways to enable local files. It states
+/// configuration only — never the source, a path, or OS text — so it keeps
+/// ADR-0081's no-leak rule; every other local denial stays the bare generic
+/// line.
+pub(super) fn local_files_not_enabled() -> Error {
+    Error::execution(
+        "LOAD CSV file unavailable: local files are not enabled; set a directory \
+         with --load-csv-dir DIR or RELATE_LOAD_CSV_DIR",
+    )
+}
+
 /// An http(s) source while no remote capability is configured.
 pub(super) fn not_enabled() -> Error {
     Error::execution("LOAD CSV remote sources are not enabled")
@@ -74,6 +87,19 @@ mod tests {
         assert!(message.contains("RELATE_LOAD_CSV_MAX_BYTES"), "{message}");
         assert!(message.contains("up to 64 MiB"), "{message}");
         assert!(message.contains("relate import"), "{message}");
+    }
+
+    /// The no-directory denial keeps the generic prefix and names the flag
+    /// and the variable, and never a source or path.
+    #[test]
+    fn the_no_directory_denial_names_the_flag_and_the_variable() {
+        let message = local_files_not_enabled().to_string();
+        assert!(
+            message.starts_with("LOAD CSV file unavailable"),
+            "{message}"
+        );
+        assert!(message.contains("--load-csv-dir DIR"), "{message}");
+        assert!(message.contains("RELATE_LOAD_CSV_DIR"), "{message}");
     }
 
     /// A cap that is not a whole MiB is stated in exact bytes, never

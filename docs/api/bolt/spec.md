@@ -1518,7 +1518,9 @@ and `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` (`0` or absent means unlimited) are the ot
 database-open fallbacks. With the root configured, relative paths and local
 `file:///` paths must resolve to regular files within it; traversal, symlink
 escapes, other schemes and unavailable files return a generic Bolt FAILURE
-`LOAD CSV file unavailable`, and a file over the per-file cap returns
+`LOAD CSV file unavailable`; with no root configured a local source returns
+`LOAD CSV file unavailable: local files are not enabled; set a directory with
+--load-csv-dir DIR or RELATE_LOAD_CSV_DIR`, and a file over the per-file cap returns
 `LOAD CSV file exceeds byte limit: the per-file cap is <cap>; split the
 file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES (up
 to 64 MiB), or build a new store with relate import` — the configured cap
