@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use relate_catalog::{Catalog, ConstraintDef, IndexDef};
 use relate_core::{Namespace, Node, NodeId, RelId, Relationship, Result, Value};
@@ -428,6 +428,8 @@ pub struct Graph {
     interner: Interner,
     catalog: Mutex<Catalog>,
     pub(crate) theater: Mutex<TheaterData>,
+    /// Cached committed `SchemaSnapshot` for read admission (`schema_api.rs`).
+    schema_cache: schema_api::SchemaSnapshotCache,
     /// Exact old definitions whose enforcement was absent from a legacy image/WAL.
     legacy_unenforced: Mutex<HashMap<String, ConstraintDef>>,
     stats: Mutex<QueryStats>,
@@ -491,6 +493,7 @@ impl Default for Graph {
             interner,
             catalog: Mutex::new(Catalog::default()),
             theater: Mutex::new(TheaterData::default()),
+            schema_cache: schema_api::SchemaSnapshotCache::default(),
             indexes,
             contains_memo: Mutex::new(ContainsMemo::default()),
             legacy_unenforced: Mutex::new(HashMap::new()),
@@ -897,6 +900,10 @@ impl Graph {
         self.nodes
             .get(&id)
             .is_some_and(|vers| visible_version(&vers, ts).is_some())
+    }
+
+    pub(crate) fn invalidate_schema_snapshot(&self) {
+        self.schema_cache.invalidate();
     }
 }
 

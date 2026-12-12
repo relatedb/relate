@@ -56,7 +56,7 @@ pub(crate) enum MixClass {
 /// the open transaction's history after the statement succeeds. All are
 /// resolved in `plan_gate_classify` above the EXPLAIN/dispatch split and
 /// carried into `dispatch` as one bundle.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResultStamp {
     pub(crate) namespace: ListedNamespace,
     pub(crate) qtype: QueryType,
@@ -68,6 +68,36 @@ pub(crate) struct ResultStamp {
     /// The statement's transaction-mixing class (ADR-0667) — exclusive
     /// by construction (see [`MixClass`]).
     pub(crate) mix_class: MixClass,
+}
+
+/// Plan-intrinsic gate facts captured once when a cached plan passes
+/// `gates_classify_compiling_under_guard` (and refreshed on re-plan).
+/// Modeled as two variants so illegal combinations (a call-free plan without
+/// a static `QueryType`) are unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CachedGateFacts {
+    /// Plan contains at least one `CALL` procedure: cache hits must run the
+    /// live procedure-registry and call-gate sequence (ADR-0162).
+    HasCalls,
+    /// Plan contains no `CALL` procedures: its intrinsic facts are fixed for
+    /// the lifetime of the immutable `LogicalPlan`, so cache hits skip the
+    /// six plan-wide walks while still running every connection-state gate.
+    CallFree {
+        has_in_transactions: bool,
+        statement_writes: bool,
+        qtype: QueryType,
+    },
+}
+
+#[cfg(test)]
+impl CachedGateFacts {
+    pub(crate) fn for_test() -> Self {
+        Self::CallFree {
+            has_in_transactions: false,
+            statement_writes: false,
+            qtype: QueryType::Read,
+        }
+    }
 }
 
 /// Every procedure call name in a plan (ADR-0121, ADR-0227, ADR-0378),
@@ -263,9 +293,21 @@ impl Connection {
         logical: &LogicalPlan,
         params: &BTreeMap<String, Value>,
     ) -> Result<ResultStamp> {
+        self.gates_classify_compiling_under_guard(logical, params)
+            .map(|(stamp, _)| stamp)
+    }
+
+    /// Classify a compiling plan (on fresh compilation or replan), capturing both
+    /// the [`ResultStamp`] and the plan-intrinsic [`CachedGateFacts`].
+    pub(crate) fn gates_classify_compiling_under_guard(
+        &self,
+        logical: &LogicalPlan,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<(ResultStamp, CachedGateFacts)> {
         // The one call-name collection every gate below reads: each derives
         // its view from it instead of re-walking the plan for `CALL`s.
         let call_names = plan_call_names(logical);
+        let has_calls = !call_names.all.is_empty();
         // ADR-0378: the preview gate runs BEFORE compile-time CALL
         // validation and every later gate (see `preview_gate_error`), so a
         // disabled `db.ontology.*` call reports the authored preview error
@@ -288,21 +330,9 @@ impl Connection {
             .iter()
             .any(|name| name == CHECKPOINT_PROCEDURE);
         passes(self.checkpoint_gate_error(logical, calls_checkpoint))?;
-        // ADR-0116 §2 (2026-11-04): the 42N79 auto-routing gate — after
-        // CALL validation (a doubly-invalid statement reports the
-        // procedure error, the ordering the namespace gates below keep)
-        // and before the §4 namespace gates: the explicit-`USE` rejection
-        // outranks the routed-namespace gate, deliberate and pinned by
-        // use_targeting_non_system_with_administration_command_is_rejected.
-        // `logical` is already a reference: the cache serves the same plan
-        // the fresh path plans.
-        passes(self.admin_use_gate_error(logical))?;
-        // ADR-0116 §4: the gates are plan-based (CE raises 42N17/42N18 at
-        // semantic-check time), so they apply to EXPLAIN too.
-        passes(
-            self.nested_use_gate_error(logical)
-                .or_else(|| self.namespace_gate_error(logical, namespace)),
-        )?;
+        // ADR-0116 §2/§4: admin-use and namespace gates run in one shared
+        // order across both fresh compilation and call-free cache hits.
+        self.run_namespace_gates(logical, namespace)?;
         // ADR-0121/ADR-0227: the ontology-procedure gates run after the §4
         // namespace gates; the ontology target text fires on `system`.
         passes(self.ontology_gate_error(logical, namespace, &call_names))?;
@@ -314,34 +344,96 @@ impl Connection {
         // run — the metadata is per statement, never cached.
         let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
         let qtype = query_type(logical, &mut is_write_proc);
-        // ADR-0742: the READ access-mode gate — the second state-reading
-        // gate, beside the mixing gate below: a connection armed `Read`
-        // refuses every statement that would change the graph or the
-        // catalog before any work is done, EXPLAIN/PROFILE included
-        // (plan-based, like its siblings). See `access_mode_gate_error`
-        // for the key — the statement's one write-attempt fact, never the
-        // query type.
-        passes(self.access_mode_gate_error(logical, namespace, calls_checkpoint))?;
-        // The statement's transaction-mixing class (ADR-0667), then the
-        // mixing gate that reads it against the open transaction's
-        // history at the sequence's tail — the one gate that reads
-        // transaction state (see `mixing_gate_error`). `statement_writes`
-        // is derived once: the class and the write route both read it.
         let ontology_schema_update = call_names
             .ontology
             .iter()
             .any(|name| is_ontology_write_procedure(name));
         let statement_writes = is_write(logical);
+        let stamp = self.finish_access_and_mixing_gates(
+            logical,
+            namespace,
+            qtype,
+            calls_checkpoint,
+            ontology_schema_update,
+            statement_writes,
+        )?;
+        let facts = if has_calls {
+            CachedGateFacts::HasCalls
+        } else {
+            CachedGateFacts::CallFree {
+                has_in_transactions: relate_planner::plan_contains_in_transactions(logical),
+                statement_writes,
+                qtype,
+            }
+        };
+        Ok((stamp, facts))
+    }
+
+    /// ADR-0503, REL8-3477: Classify a cached plan on a cache hit under the
+    /// caller's read guard. For [`CachedGateFacts::CallFree`], the six
+    /// plan-wide walks whose answers depend only on the immutable plan are
+    /// skipped while every connection-state gate (`namespace`, `access_mode`,
+    /// `mixing`, `in_transaction`) runs through the same ordered helpers as
+    /// fresh compilation. For [`CachedGateFacts::HasCalls`], delegates to
+    /// [`Self::gates_classify_under_guard`] so procedure re-registrations
+    /// (ADR-0162), preview/ontology/checkpoint gates, and `validate_calls`
+    /// always run live.
+    pub(crate) fn gates_classify_cached_under_guard(
+        &self,
+        logical: &LogicalPlan,
+        params: &BTreeMap<String, Value>,
+        facts: CachedGateFacts,
+    ) -> Result<ResultStamp> {
+        let CachedGateFacts::CallFree {
+            has_in_transactions,
+            statement_writes,
+            qtype,
+        } = facts
+        else {
+            return self.gates_classify_under_guard(logical, params);
+        };
+        let namespace = logical.use_target.unwrap_or(self.namespace);
+        if self.in_transaction() && has_in_transactions {
+            return Err(ce_messages::call_in_transactions_implicit_only());
+        }
+        self.run_namespace_gates(logical, namespace)?;
+        self.finish_access_and_mixing_gates(
+            logical,
+            namespace,
+            qtype,
+            false,
+            false,
+            statement_writes,
+        )
+    }
+
+    /// The shared ADR-0116 §2/§4 routing-and-namespace gate sequence.
+    fn run_namespace_gates(&self, logical: &LogicalPlan, namespace: ListedNamespace) -> Result<()> {
+        // ADR-0116 §2 (2026-11-04): explicit-`USE` rejection outranks the
+        // routed-namespace gate (pinned by
+        // use_targeting_non_system_with_administration_command_is_rejected).
+        passes(self.admin_use_gate_error(logical))?;
+        // ADR-0116 §4: plan-based namespace gates (apply to EXPLAIN too).
+        passes(
+            self.nested_use_gate_error(logical)
+                .or_else(|| self.namespace_gate_error(logical, namespace)),
+        )
+    }
+
+    /// The shared ADR-0742 access-mode and ADR-0667 transaction-mixing tail,
+    /// producing the statement's [`ResultStamp`].
+    fn finish_access_and_mixing_gates(
+        &self,
+        logical: &LogicalPlan,
+        namespace: ListedNamespace,
+        qtype: QueryType,
+        calls_checkpoint: bool,
+        ontology_schema_update: bool,
+        statement_writes: bool,
+    ) -> Result<ResultStamp> {
+        passes(self.access_mode_gate_error(logical, namespace, calls_checkpoint))?;
         let mix_class = mixing_class(qtype, ontology_schema_update, statement_writes)?;
         passes(self.mixing_gate_error(mix_class))?;
-        // Auto-commit routing: the write path is also required by a
-        // statement whose only write is an ontology write procedure
-        // (set/drop/apply push redo; `is_write` alone classifies a
-        // bare `CALL` as a read because its procedure predicate is
-        // write-blind). Deliberately NOT `plan_calls_write_procedure` with
-        // the full predicate: routing user-registered or other
-        // writes-flagged procedures to the write path would change their
-        // admission semantics for nothing — they push no redo.
         let write_route = statement_writes || ontology_schema_update;
         Ok(ResultStamp {
             namespace,
@@ -659,5 +751,147 @@ fn mixing_class(
         (true, false) => Ok(MixClass::OntologySchema),
         (false, true) => Ok(MixClass::Data),
         (true, true) => Err(ce_messages::ontology_schema_after_data()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AccessMode, Database};
+    use relate_core::ListedNamespace;
+    use relate_planner::QueryType;
+    use std::collections::BTreeMap;
+
+    fn test_conn() -> (Database, Connection) {
+        let db = Database::open(":memory:").unwrap();
+        let conn = db.connect().unwrap();
+        (db, conn)
+    }
+
+    fn compile_plan(
+        conn: &Connection,
+        cypher: &str,
+    ) -> (LogicalPlan, ResultStamp, CachedGateFacts) {
+        let query = relate_front::parse_and_lower(cypher).unwrap();
+        let params = BTreeMap::new();
+        let _read = conn.inner.read_guard().unwrap();
+        let plan = conn.plan_under_guard(query, &params).unwrap();
+        let (stamp, facts) = conn
+            .gates_classify_compiling_under_guard(&plan, &params)
+            .unwrap();
+        (plan, stamp, facts)
+    }
+
+    #[test]
+    fn cached_hit_without_call_matches_uncached_across_modes_and_gates() {
+        let (_db, mut conn) = test_conn();
+        let params = BTreeMap::new();
+
+        // 1. Read query
+        let (read_plan, read_stamp, read_facts) = compile_plan(&conn, "MATCH (n) RETURN n");
+        assert_eq!(
+            read_facts,
+            CachedGateFacts::CallFree {
+                has_in_transactions: false,
+                statement_writes: false,
+                qtype: QueryType::Read,
+            }
+        );
+        let cached_read_stamp = conn
+            .gates_classify_cached_under_guard(&read_plan, &params, read_facts)
+            .unwrap();
+        assert_eq!(cached_read_stamp, read_stamp);
+        assert_eq!(cached_read_stamp.qtype, QueryType::Read);
+        assert!(!cached_read_stamp.write_route);
+        assert_eq!(cached_read_stamp.mix_class, MixClass::None);
+
+        // 2. Write query
+        let (write_plan, write_stamp, write_facts) = compile_plan(&conn, "CREATE (n:Test {x: 1})");
+        assert_eq!(
+            write_facts,
+            CachedGateFacts::CallFree {
+                has_in_transactions: false,
+                statement_writes: true,
+                qtype: QueryType::Write,
+            }
+        );
+        let cached_write_stamp = conn
+            .gates_classify_cached_under_guard(&write_plan, &params, write_facts)
+            .unwrap();
+        assert_eq!(cached_write_stamp, write_stamp);
+        assert_eq!(cached_write_stamp.qtype, QueryType::Write);
+        assert!(cached_write_stamp.write_route);
+        assert_eq!(cached_write_stamp.mix_class, MixClass::Data);
+
+        // 3. USE namespace
+        let (use_plan, use_stamp, use_facts) = compile_plan(&conn, "USE system SHOW DATABASES");
+        assert!(matches!(use_facts, CachedGateFacts::CallFree { .. }));
+        let cached_use_stamp = conn
+            .gates_classify_cached_under_guard(&use_plan, &params, use_facts)
+            .unwrap();
+        assert_eq!(cached_use_stamp, use_stamp);
+        assert_eq!(cached_use_stamp.namespace, ListedNamespace::System);
+
+        // 4. ReadOnly access mode refusal
+        conn.set_access_mode(AccessMode::Read);
+        let uncached_err = conn
+            .gates_classify_under_guard(&write_plan, &params)
+            .unwrap_err();
+        let cached_err = conn
+            .gates_classify_cached_under_guard(&write_plan, &params, write_facts)
+            .unwrap_err();
+        assert_eq!(uncached_err.to_string(), cached_err.to_string());
+        conn.set_access_mode(AccessMode::Write);
+
+        // 5. Explicit transaction mixing refusal
+        conn.begin().unwrap();
+        conn.txn
+            .as_ref()
+            .unwrap()
+            .record_statement_class(MixClass::OntologySchema);
+        let uncached_mix_err = conn
+            .gates_classify_under_guard(&write_plan, &params)
+            .unwrap_err();
+        let cached_mix_err = conn
+            .gates_classify_cached_under_guard(&write_plan, &params, write_facts)
+            .unwrap_err();
+        assert_eq!(uncached_mix_err.to_string(), cached_mix_err.to_string());
+        assert_eq!(
+            uncached_mix_err.to_string(),
+            relate_core::ce_messages::ontology_data_after_schema().to_string()
+        );
+        conn.rollback().unwrap();
+    }
+
+    #[test]
+    fn cached_hit_with_call_reflects_live_procedure_registration() {
+        let (db, conn) = test_conn();
+        let params = BTreeMap::new();
+
+        // Compile a query calling built-in read-only procedure `db.labels`
+        let (plan, stamp1, facts) =
+            compile_plan(&conn, "CALL db.labels() YIELD label RETURN label");
+        assert_eq!(facts, CachedGateFacts::HasCalls);
+        assert_eq!(stamp1.qtype, QueryType::Read);
+
+        // Register custom procedure `db.labels` into the store's procedure registry.
+        // `call_is_write` checks `graph.has_procedure("db.labels")`, which is now true.
+        db.register_procedure(relate_executor::Procedure {
+            name: "db.labels".to_string(),
+            arg_names: vec![],
+            arg_types: vec![],
+            yield_names: vec!["label".to_string()],
+            rows: vec![],
+        })
+        .unwrap();
+
+        // On cached hit, `gates_classify_cached_under_guard` sees `facts.has_calls == true`
+        // and delegates live to `gates_classify_under_guard`, reflecting the new procedure
+        // classification (ADR-0162).
+        let stamp2 = conn
+            .gates_classify_cached_under_guard(&plan, &params, facts)
+            .unwrap();
+        assert_eq!(stamp2.qtype, QueryType::ReadWrite);
+        assert_ne!(stamp1.qtype, stamp2.qtype);
     }
 }

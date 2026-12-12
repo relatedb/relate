@@ -53,6 +53,7 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
         // The stand-in re-plan consulted no statistics (ADR-0700).
         None,
         ValueChurn::default(),
+        crate::gate::CachedGateFacts::for_test(),
     );
     cache.record_grade("t", &served, 9.0);
     assert_eq!(
@@ -88,6 +89,7 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
             },
             None,
             ValueChurn::default(),
+            crate::gate::CachedGateFacts::for_test(),
         ),
         raw: RawStatement {
             text: raw.into(),
@@ -155,6 +157,7 @@ fn template_lookup_hands_the_entry_handles() {
         },
         Some(3),
         ValueChurn::default(),
+        crate::gate::CachedGateFacts::for_test(),
     );
     let replanned = cache.find_template("t").expect("present");
     assert_eq!(replanned.stamps.generation, 8);
@@ -419,4 +422,14 @@ fn statement_tree_holds_no_resolved_tokens() {
     };
     assert_eq!(patterns[0].nodes[0].labels[0].1, Token::Id(TokenId(7)));
     assert_eq!(patterns[0].rels[0].types[0].1, Token::Id(TokenId(7)));
+}
+
+#[test]
+fn entry_handles_carry_gate_facts() {
+    let mut cache = PlanCache::default();
+    cache.insert(entry("RETURN $__AUTO_INT_0__ AS one", 0, "RETURN 1 AS one"));
+    let handles = cache
+        .find_template("RETURN $__AUTO_INT_0__ AS one")
+        .expect("present");
+    assert_eq!(handles.gate_facts, crate::gate::CachedGateFacts::for_test());
 }

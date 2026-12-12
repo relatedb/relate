@@ -113,6 +113,7 @@ fn checkpoint_writer_of_a_poisoned_persisted_default_fails_typed_not_panic() {
     // panic.
     let graph = Graph::default();
     graph.theater.lock().unwrap().current_graph_type = poisoned_spec();
+    graph.invalidate_schema_snapshot();
     assert_poisoned_storage_error(graph.graph_type_spec());
 }
 
@@ -127,6 +128,7 @@ fn show_graph_type_of_a_poisoned_persisted_default_fails_typed_not_panic() {
         .unwrap()
         .graph_types
         .insert("gt".to_string(), poisoned_spec());
+    graph.invalidate_schema_snapshot();
     let view = crate::overlay::ExecGraph::read(&graph);
     let clause = relate_parser::ShowGraphTypeClause {
         name: SmallName::from_name("gt"),
@@ -144,6 +146,7 @@ fn show_current_graph_type_of_a_poisoned_persisted_default_fails_typed_not_panic
     // panic.
     let graph = Graph::default();
     graph.theater.lock().unwrap().current_graph_type = poisoned_spec();
+    graph.invalidate_schema_snapshot();
     let view = crate::overlay::ExecGraph::read(&graph);
     let clause = relate_parser::ShowCurrentGraphTypeClause {
         yields: Default::default(),

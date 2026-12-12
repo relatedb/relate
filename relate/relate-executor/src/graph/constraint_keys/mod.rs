@@ -567,6 +567,7 @@ impl Graph {
         if let Some(spec) = spec {
             self.constraint_keys_install(spec);
         }
+        self.invalidate_schema_snapshot();
         Ok(())
     }
 

@@ -312,6 +312,7 @@ impl Connection {
             dirty,
             grade,
             churn,
+            gate_facts,
             // The statistics stamp is decided by `stats_fresh` above, on
             // the whole bundle, before it is taken apart.
             ..
@@ -374,19 +375,23 @@ impl Connection {
         // once, here.
         let mut outcome = stage;
         let mut has_absent_tokens = footprint.absent;
-        match admission {
-            HitAdmission::Serve => {}
+        let stamp = match admission {
+            HitAdmission::Serve => {
+                self.gates_classify_cached_under_guard(&plan, effective_ref, gate_facts)?
+            }
             HitAdmission::Restamp => {
                 // The plan still serves and is clean: re-stamp the entry
                 // at the current generation. The recorded numbers stay the
                 // plan-time ones, so gradual drift accumulates.
                 crate::plan_cache::lock(&self.inner).restamp(&template, current);
+                self.gates_classify_cached_under_guard(&plan, effective_ref, gate_facts)?
             }
             HitAdmission::MarkDirty => {
                 // The drift reached the threshold: the plan still serves,
                 // and the dirty mark is what the plan grade re-plans on
                 // (ADR-0687 decisions 5-6).
                 crate::plan_cache::lock(&self.inner).mark_dirty(&template, current);
+                self.gates_classify_cached_under_guard(&plan, effective_ref, gate_facts)?
             }
             HitAdmission::Replan => {
                 // Rebuild from the carried AST against fresh stats; the
@@ -413,6 +418,8 @@ impl Connection {
                 let (replanned, key_stats_epoch) =
                     self.plan_stamped_under_guard((*query).clone(), effective_ref, pricing)?;
                 let replanned = Arc::new(replanned);
+                let (stamp, gate_facts) =
+                    self.gates_classify_compiling_under_guard(&replanned, effective_ref)?;
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
@@ -426,12 +433,13 @@ impl Connection {
                     stamps,
                     key_stats_epoch,
                     churn,
+                    gate_facts,
                 );
                 plan = replanned;
                 outcome = crate::PlanCacheOutcome::Replan;
+                stamp
             }
-        }
-        let stamp = self.gates_classify_under_guard(&plan, effective_ref)?;
+        };
         // The effective map rides out with the plan: the caller merges
         // nothing, clones nothing — the one derivation happened here. The
         // template rides out too: the execution that follows records its
@@ -498,7 +506,9 @@ impl Connection {
         ) else {
             return Ok(None);
         };
-        let Ok(stamp) = self.gates_classify_under_guard(&plan, effective_ref) else {
+        let Ok((stamp, gate_facts)) =
+            self.gates_classify_compiling_under_guard(&plan, effective_ref)
+        else {
             return Ok(None);
         };
         // ADR-0687: the footprint is captured under the same guard the
@@ -525,6 +535,7 @@ impl Connection {
             stamps,
             key_stats_epoch,
             crate::plan_cache::ValueChurn::default(),
+            gate_facts,
         );
         let bytes = entry_bytes(
             &handles.template,

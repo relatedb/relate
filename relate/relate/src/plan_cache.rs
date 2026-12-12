@@ -196,6 +196,9 @@ pub(crate) struct EntryHandles {
     /// cache hits can run inline without worker handoff (ADR-0663, widened
     /// with ADR-0718). Precomputed on insert/replan.
     inline_safe: bool,
+    /// Precomputed plan-intrinsic gate facts captured when the plan was
+    /// compiled/replanned (REL8-3477).
+    pub(crate) gate_facts: crate::gate::CachedGateFacts,
 }
 
 /// The value-driven re-plan budget of one template (ADR-0712 decision 5).
@@ -233,6 +236,7 @@ impl ValueChurn {
 impl EntryHandles {
     /// The canonical constructor for entry handles: computes `inline_safe`
     /// from the plan and query, setting `dirty: false` and default grade.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn compiled(
         template: Arc<str>,
         query: Arc<Query>,
@@ -241,6 +245,7 @@ impl EntryHandles {
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
         churn: ValueChurn,
+        gate_facts: crate::gate::CachedGateFacts,
     ) -> Self {
         let inline_safe = relate_planner::hit_is_inline_safe(&plan, &query);
         Self {
@@ -254,12 +259,13 @@ impl EntryHandles {
             grade: PlanGrade::default(),
             churn,
             inline_safe,
+            gate_facts,
         }
     }
 
     /// Update the entry's plan and coherence facts on re-plan: recomputes
     /// `inline_safe` against the carried query, sets the fresh plan, footprint,
-    /// stamps, statistics epoch and churn, clears `dirty`, and resets `grade`.
+    /// stamps, statistics epoch, churn and gate facts, clears `dirty`, and resets `grade`.
     pub(crate) fn install_plan(
         &mut self,
         plan: Arc<LogicalPlan>,
@@ -267,6 +273,7 @@ impl EntryHandles {
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
         churn: ValueChurn,
+        gate_facts: crate::gate::CachedGateFacts,
     ) {
         self.inline_safe = relate_planner::hit_is_inline_safe(&plan, &self.query);
         self.plan = plan;
@@ -276,6 +283,7 @@ impl EntryHandles {
         self.churn = churn;
         self.dirty = false;
         self.grade = PlanGrade::default();
+        self.gate_facts = gate_facts;
     }
 
     /// Whether this plan and query can run inline without worker handoff.
@@ -472,6 +480,7 @@ impl PlanCache {
     /// again and its grade starts over — a re-plan is a fresh plan, graded
     /// from its own first execution. A no-op when the template was evicted
     /// in between (the next miss re-inserts it).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_plan(
         &mut self,
         template: &str,
@@ -480,6 +489,7 @@ impl PlanCache {
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
         churn: ValueChurn,
+        gate_facts: crate::gate::CachedGateFacts,
     ) {
         if let Some(index) = self.position_of(template) {
             let entry = &mut self.entries[index];
@@ -500,7 +510,7 @@ impl PlanCache {
             }
             entry
                 .handles
-                .install_plan(plan, footprint, stamps, key_stats_epoch, churn);
+                .install_plan(plan, footprint, stamps, key_stats_epoch, churn, gate_facts);
         }
     }
 

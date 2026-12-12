@@ -113,6 +113,7 @@ impl CheckpointTheater {
 /// Catalog facts captured alongside an entity pin at read admission. The
 /// caller serializes capture with commit publication; execution needs no
 /// publication lock and never consults newer named schema.
+#[derive(Debug)]
 pub struct SchemaSnapshot {
     pub indexes: Vec<IndexDef>,
     pub constraints: Vec<ConstraintDef>,

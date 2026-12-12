@@ -5,6 +5,61 @@ use relate_catalog::{ConstraintDef, IndexDef};
 
 use super::*;
 
+/// Named stamp pairing this graph's local schema generation with the
+/// store-level [`DatabasesCatalog`] revision so the two `u64`s cannot be
+/// swapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SchemaStamp {
+    generation: u64,
+    databases_version: u64,
+}
+
+/// Per-graph cache of the committed [`SchemaSnapshot`], keyed by
+/// [`SchemaStamp`]. Invalidated via [`Self::invalidate`] on catalog/theater
+/// mutations and automatically via [`DatabasesCatalog::version`] on
+/// store-level database changes.
+#[derive(Debug, Default)]
+pub(crate) struct SchemaSnapshotCache {
+    generation: AtomicU64,
+    cell: RwLock<Option<(SchemaStamp, Arc<SchemaSnapshot>)>>,
+}
+
+impl SchemaSnapshotCache {
+    fn stamp(&self, databases_version: u64) -> SchemaStamp {
+        SchemaStamp {
+            generation: self.generation.load(Ordering::Acquire),
+            databases_version,
+        }
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        *self.cell.write().unwrap() = None;
+    }
+
+    fn get_or_build(
+        &self,
+        databases_version: impl Fn() -> u64,
+        build: impl FnOnce() -> SchemaSnapshot,
+    ) -> Arc<SchemaSnapshot> {
+        let before = self.stamp(databases_version());
+        {
+            let guard = self.cell.read().unwrap();
+            if let Some((stamp, snap)) = &*guard {
+                if *stamp == before {
+                    return Arc::clone(snap);
+                }
+            }
+        }
+        let fresh = Arc::new(build());
+        let mut guard = self.cell.write().unwrap();
+        if self.stamp(databases_version()) == before {
+            *guard = Some((before, Arc::clone(&fresh)));
+        }
+        fresh
+    }
+}
+
 impl Graph {
     pub fn named_indexes(&self) -> Vec<IndexDef> {
         self.catalog
@@ -22,6 +77,29 @@ impl Graph {
     /// their own graph writers in the same way.
     pub fn schema_snapshot(&self) -> SchemaSnapshot {
         self.schema_snapshot_with_hook(|| {})
+    }
+
+    /// Cached shared schema snapshot for read admission, reused across
+    /// statements while catalog, theater and databases remain unchanged.
+    pub fn schema_snapshot_arc(&self) -> Arc<SchemaSnapshot> {
+        self.schema_cache.get_or_build(
+            || self.databases().version(),
+            || self.schema_snapshot_with_hook(|| {}),
+        )
+    }
+
+    /// Run a catalog mutation under the catalog lock and invalidate the
+    /// schema-snapshot cache once the lock is released if the mutation
+    /// succeeded.
+    fn mutate_catalog(
+        &self,
+        f: impl FnOnce(&mut relate_catalog::Catalog) -> Result<()>,
+    ) -> Result<()> {
+        let res = f(&mut self.catalog.lock().unwrap());
+        if res.is_ok() {
+            self.invalidate_schema_snapshot();
+        }
+        res
     }
 
     pub(super) fn schema_snapshot_with_hook(&self, after_catalog: impl FnOnce()) -> SchemaSnapshot {
@@ -68,7 +146,7 @@ impl Graph {
     /// Calling it on a live graph would leave a uniqueness constraint the
     /// admission probe cannot see.
     pub fn install_named_constraint(&self, def: ConstraintDef) -> Result<()> {
-        self.catalog.lock().unwrap().insert_constraint(def)
+        self.mutate_catalog(|c| c.insert_constraint(def))
     }
 
     pub fn named_index(&self, name: &str) -> Option<IndexDef> {
@@ -102,6 +180,60 @@ impl Graph {
     }
 
     pub fn install_named_index(&self, def: IndexDef) -> Result<()> {
-        self.catalog.lock().unwrap().insert_index(def)
+        self.mutate_catalog(|c| c.insert_index(def))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn schema_snapshot_arc_caches_until_mutation() {
+        let graph = Graph::default();
+
+        // 1. Two consecutive calls return the exact same Arc instance.
+        let snap1 = graph.schema_snapshot_arc();
+        let snap2 = graph.schema_snapshot_arc();
+        assert!(Arc::ptr_eq(&snap1, &snap2));
+
+        // 2. Index mutation invalidates cache.
+        graph
+            .install_named_index(IndexDef {
+                name: "idx_test".into(),
+                label: "Person".into(),
+                property: "name".into(),
+            })
+            .unwrap();
+        let snap3 = graph.schema_snapshot_arc();
+        assert!(!Arc::ptr_eq(&snap2, &snap3));
+        let snap4 = graph.schema_snapshot_arc();
+        assert!(Arc::ptr_eq(&snap3, &snap4));
+
+        // 3. Constraint mutation invalidates cache.
+        graph
+            .install_named_constraint(ConstraintDef {
+                name: "c_test".into(),
+                relationship: false,
+                label: "Person".into(),
+                properties: vec!["email".into()],
+                kind: "unique".into(),
+                property_type: None,
+                enforced_label: None,
+            })
+            .unwrap();
+        let snap5 = graph.schema_snapshot_arc();
+        assert!(!Arc::ptr_eq(&snap4, &snap5));
+        let snap6 = graph.schema_snapshot_arc();
+        assert!(Arc::ptr_eq(&snap5, &snap6));
+
+        // 4. databases().put_database invalidates cache via version bump.
+        graph.databases().put_database("neo4j", 25, true);
+        let snap7 = graph.schema_snapshot_arc();
+        assert!(!Arc::ptr_eq(&snap6, &snap7));
+        let snap8 = graph.schema_snapshot_arc();
+        assert!(Arc::ptr_eq(&snap7, &snap8));
     }
 }

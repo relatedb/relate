@@ -148,6 +148,7 @@ impl Graph {
                         self.refresh_index_charge();
                         self.recompute_used();
                     }
+                    self.invalidate_schema_snapshot();
                 }
                 RedoOp::CreateConstraint {
                     name,
@@ -179,6 +180,7 @@ impl Graph {
                         .remove(&name);
                     self.legacy_unenforced.lock().unwrap().remove(&name);
                     self.constraint_keys_drop(&name);
+                    self.invalidate_schema_snapshot();
                 }
                 RedoOp::CatalogDerivedConstraint { constraint } => {
                     self.note_schema_change();
@@ -206,6 +208,7 @@ impl Graph {
                         .unwrap()
                         .derived_constraints
                         .insert(constraint.name.clone(), constraint);
+                    self.invalidate_schema_snapshot();
                     // No install here: the load-bearing invariant is that
                     // no durable image carries a uniqueness kind in this
                     // record. Witness 1: its only production constructor
@@ -238,6 +241,7 @@ impl Graph {
                     self.refresh_index_charge();
                     self.materialize_detail(&detail);
                     self.recompute_used();
+                    self.invalidate_schema_snapshot();
                 }
                 RedoOp::PutDatabase {
                     name,
@@ -259,6 +263,7 @@ impl Graph {
                 RedoOp::PutGraphType { name, body } => {
                     self.note_schema_change();
                     self.theater.lock().unwrap().graph_types.insert(name, body);
+                    self.invalidate_schema_snapshot();
                 }
                 RedoOp::SetCurrentGraphType { body } => {
                     self.note_schema_change();

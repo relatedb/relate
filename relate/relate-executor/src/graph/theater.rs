@@ -2,6 +2,7 @@
 //! schema snapshot derived from it.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use relate_catalog::Catalog;
@@ -30,6 +31,7 @@ pub use relate_engine_api::{
 #[derive(Debug)]
 pub(crate) struct DatabasesCatalog {
     entries: Mutex<BTreeMap<Namespace, DatabaseEntry>>,
+    version: AtomicU64,
 }
 
 impl DatabasesCatalog {
@@ -58,10 +60,19 @@ impl DatabasesCatalog {
         self.entries.lock().unwrap().clone()
     }
 
+    /// Mutate `entries` and bump `version` in one act so every mutation
+    /// invalidates downstream [`crate::graph::schema_api::SchemaSnapshotCache`]
+    /// entries.
+    fn mutate_entries(&self, f: impl FnOnce(&mut BTreeMap<Namespace, DatabaseEntry>)) {
+        let mut guard = self.entries.lock().unwrap();
+        f(&mut guard);
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
     /// ADR-0116 §8: record a namespace's default language (committed redo
     /// path; see `map_put_database` for the matching rule).
     pub(crate) fn put_database(&self, name: &str, language: u32, composite: bool) {
-        map_put_database(&mut self.entries.lock().unwrap(), name, language, composite);
+        self.mutate_entries(|entries| map_put_database(entries, name, language, composite));
     }
 
     /// ADR-0116 §8: the boundary conversion for a checkpoint image's
@@ -86,7 +97,11 @@ impl DatabasesCatalog {
     /// Install a checkpoint image's (already sanitized) table as the
     /// store-level catalog.
     pub(crate) fn install(&self, map: BTreeMap<Namespace, DatabaseEntry>) {
-        *self.entries.lock().unwrap() = map;
+        self.mutate_entries(|entries| *entries = map);
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 }
 
@@ -94,6 +109,7 @@ impl Default for DatabasesCatalog {
     fn default() -> Self {
         Self {
             entries: Mutex::new(Self::seeded()),
+            version: AtomicU64::new(1),
         }
     }
 }
@@ -252,6 +268,8 @@ impl Graph {
         let spec = Self::parse_persisted_spec(raw)?;
         let mut theater = self.theater.lock().unwrap();
         set_current_graph_type(&mut theater, &spec)?;
+        drop(theater);
+        self.invalidate_schema_snapshot();
         Ok(())
     }
 
@@ -333,6 +351,7 @@ impl Graph {
         }
         *self.theater.lock().unwrap() = image.data;
         self.refresh_index_charge();
+        self.invalidate_schema_snapshot();
         Ok(())
     }
 

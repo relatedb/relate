@@ -172,7 +172,7 @@ impl Connection {
                 pin,
             })) => {
                 let ontology_document = self.inner.ontology.get();
-                let schema = target.schema_snapshot();
+                let schema = target.schema_snapshot_arc();
                 (target, ontology_document, pin, schema)
             }
             Ok(Coherent::StalePlan) => return Coherent::StalePlan,
@@ -219,7 +219,7 @@ impl Connection {
         let (target, schema) = match shared.read_guard() {
             Ok(_read) => {
                 let target = self.dispatch_target(facts.admin, facts.stamp.namespace);
-                (target, target.schema_snapshot())
+                (target, target.schema_snapshot_arc())
             }
             Err(e) => return ArmRun::Refused(e),
         };

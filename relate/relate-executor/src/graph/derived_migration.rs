@@ -141,6 +141,7 @@ impl Graph {
         // has no row either. Rebuild from the committed catalog + the
         // re-derived set so the map still covers both.
         self.rebuild_constraint_keys();
+        self.invalidate_schema_snapshot();
         Ok(())
     }
 }

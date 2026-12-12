@@ -173,6 +173,7 @@ impl Graph {
             .lock()
             .unwrap()
             .record_labels(nodes.iter().flat_map(|node| node.labels().iter().cloned()));
+        self.invalidate_schema_snapshot();
         let mut names = NameCache::default();
         let rows = nodes
             .iter()
@@ -214,6 +215,7 @@ impl Graph {
                 catalog.record_rel_type(rel.rel_type().to_string());
             }
         }
+        self.invalidate_schema_snapshot();
         let mut names = NameCache::default();
         let rows = rels
             .iter()
@@ -254,6 +256,7 @@ impl Graph {
         self.rebuild_adj();
         // The snapshot already holds every restored row: drop their marks.
         let _ = self.take_checkpoint_dirty();
+        self.invalidate_schema_snapshot();
     }
 
     /// A checkpoint load's entry: take the graph's restore phase for a
