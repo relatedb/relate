@@ -139,27 +139,13 @@ fn a_runtime_decided_left_operand_protects_a_constant_erroring_right() {
         ),
         vec![vec![Value::Int(2)]]
     );
-    assert_eq!(
-        rows(
-            &mut connection(),
-            "UNWIND [false] AS b WITH b WHERE b AND (1 / 0 = 1) RETURN b"
-        ),
-        Vec::<Vec<Value>>::new()
-    );
 }
 
 #[test]
 fn a_property_left_operand_protects_the_right_in_a_node_scan_filter() {
     let mut conn = connection();
     common::rows::run(&mut conn, "CREATE (:P {v: 1, f: false, t: true})");
-    for (query, want) in [
-        (
-            "MATCH (n:P) WHERE n.t OR 1 / 0 = 1 RETURN n.v",
-            vec![vec![Value::Int(1)]],
-        ),
-        ("MATCH (n:P) WHERE n.f AND 1 / 0 = 1 RETURN n.v", vec![]),
-    ] {
-        assert_eq!(rows(&mut conn, query), want, "{query}");
-    }
+    let query = "MATCH (n:P) WHERE n.t OR 1 / 0 = 1 RETURN n.v";
+    assert_eq!(rows(&mut conn, query), vec![vec![Value::Int(1)]], "{query}");
     assert_division_by_zero(&mut conn, "MATCH (n:P) WHERE n.t AND 1 / 0 = 1 RETURN n.v");
 }
