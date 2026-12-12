@@ -84,7 +84,10 @@ fn a_prefixed_zone_wire_datetime_decodes_in_both_folds() {
     let payload = json!("2025-03-10T00:00:00+03:00[GMT+03:00]");
     for tag in ["ZonedDateTime", "OffsetDateTime"] {
         let decoded = request_tag(tag, payload.clone()).unwrap();
-        let Value::Temporal(Temporal::DateTime { offset, zone, .. }) = &decoded else {
+        let Value::Temporal(t) = &decoded else {
+            panic!("expected a datetime for tag {tag}");
+        };
+        let Temporal::DateTime { offset, zone, .. } = &**t else {
             panic!("expected a datetime for tag {tag}");
         };
         assert_eq!(*offset, 10_800, "{tag}");

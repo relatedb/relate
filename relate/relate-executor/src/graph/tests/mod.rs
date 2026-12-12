@@ -1026,7 +1026,7 @@ fn catalog_index_detail_builds_and_drop_discards() {
                 ("n".into(), Value::Int(4)),
                 (
                     "loc".into(),
-                    Value::Point(relate_core::PointValue {
+                    Value::point(relate_core::PointValue {
                         srid: 7203,
                         x: 1.0,
                         y: 1.0,
@@ -1130,13 +1130,13 @@ fn catalog_index_detail_builds_and_drop_discards() {
             &["Place".into()],
             "loc",
             &SpatialSeek::BBox {
-                lo: Value::Point(relate_core::PointValue {
+                lo: Value::point(relate_core::PointValue {
                     srid: 7203,
                     x: 0.0,
                     y: 0.0,
                     z: None,
                 }),
-                hi: Value::Point(relate_core::PointValue {
+                hi: Value::point(relate_core::PointValue {
                     srid: 7203,
                     x: 2.0,
                     y: 2.0,

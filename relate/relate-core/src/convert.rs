@@ -17,7 +17,7 @@ use crate::convert_walk::{value_to_cypher_walk, DepthPolicy};
 // The budget const's one public path runs through this module (the plan
 // front end below is its consumer); the walk owns its definition.
 pub use crate::convert_walk::MAX_PLAN_WIRE_DEPTH;
-use crate::temporal::{canonical_stored_zone, Temporal};
+use crate::temporal::{canonical_stored_zone, Temporal, TemporalKind};
 use crate::value::{Node, Path, Relationship, Value};
 
 pub fn value_to_cypher(v: &Value) -> CypherValue {
@@ -99,14 +99,13 @@ pub fn column_type_kind(value: &Value) -> ColumnTypeKind {
         Value::Path(_) => ColumnTypeKind::Path,
         Value::Point(_) => ColumnTypeKind::Point,
         Value::Vector { .. } => ColumnTypeKind::Vector,
-        Value::Temporal(t) => match t {
-            Temporal::Date(_) | Temporal::CivilDate { .. } => ColumnTypeKind::Date,
-            Temporal::LocalTime(_) | Temporal::Time { .. } => ColumnTypeKind::Time,
-            Temporal::LocalDateTime(_)
-            | Temporal::CivilDateTime { .. }
-            | Temporal::DateTime { .. }
-            | Temporal::CivilZoned(_) => ColumnTypeKind::DateTime,
-            Temporal::Duration { .. } => ColumnTypeKind::Duration,
+        // The canonical variant grouping (`Temporal::kind` folds the civil
+        // out-of-range forms into their kind), never a second split here.
+        Value::Temporal(t) => match t.kind() {
+            TemporalKind::Date => ColumnTypeKind::Date,
+            TemporalKind::Time | TemporalKind::LocalTime => ColumnTypeKind::Time,
+            TemporalKind::DateTime | TemporalKind::LocalDateTime => ColumnTypeKind::DateTime,
+            TemporalKind::Duration => ColumnTypeKind::Duration,
         },
     }
 }
@@ -171,15 +170,15 @@ pub fn cypher_to_value(v: &CypherValue) -> Value {
                 .expect("CypherValue::Path relationships must be CypherValue::Relationship");
             Value::Path(Arc::new(Path { nodes, rels }))
         }
-        CypherValue::Date(d) => Value::Temporal(Temporal::Date(*d)),
+        CypherValue::Date(d) => Value::temporal(Temporal::Date(*d)),
         CypherValue::Time(t, tz) => match tz {
-            None => Value::Temporal(Temporal::LocalTime(*t)),
-            Some(off) => Value::Temporal(Temporal::Time {
+            None => Value::temporal(Temporal::LocalTime(*t)),
+            Some(off) => Value::temporal(Temporal::Time {
                 time: *t,
                 offset: off.local_minus_utc(),
             }),
         },
-        CypherValue::LocalDateTime(dt) => Value::Temporal(Temporal::LocalDateTime(*dt)),
+        CypherValue::LocalDateTime(dt) => Value::temporal(Temporal::LocalDateTime(*dt)),
         CypherValue::DateTime(dt, zone) => {
             let offset = dt.offset().local_minus_utc();
             let utc = dt.naive_utc();
@@ -187,18 +186,18 @@ pub fn cypher_to_value(v: &CypherValue) -> Value {
             // a JSON document held — the engine's own canonical id is what
             // the value keeps (`canonical_stored_zone`), so the id renders,
             // compares and re-encodes as the engine's constructors keep it.
-            Value::Temporal(Temporal::DateTime {
+            Value::temporal(Temporal::DateTime {
                 utc,
                 offset,
                 zone: zone.as_deref().map(canonical_stored_zone),
             })
         }
-        CypherValue::Duration(d) => Value::Temporal(Temporal::Duration {
+        CypherValue::Duration(d) => Value::temporal(Temporal::Duration {
             months: d.months,
             days: d.days,
             nanos: d.seconds as i128 * 1_000_000_000 + d.nanoseconds as i128,
         }),
-        CypherValue::Point(p) => Value::Point(p.clone()),
+        CypherValue::Point(p) => Value::point(p.clone()),
         // The packed form crosses as one Arc clone (ADR-0706) — the
         // per-coordinate `cypher_to_value` walk is gone.
         CypherValue::Vector { coord, coords, .. } => Value::vector(*coord, coords.clone()),
@@ -459,7 +458,7 @@ mod tests {
             day: 1,
             time: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
         };
-        match value_to_cypher(&Value::Temporal(t)) {
+        match value_to_cypher(&Value::temporal(t)) {
             CypherValue::Str(s) => {
                 assert!(s.contains("4294967397"), "{s}");
                 assert!(!s.contains("0101"), "the year wrapped: {s}");
@@ -475,7 +474,7 @@ mod tests {
         };
         assert!(
             matches!(
-                value_to_cypher(&Value::Temporal(small)),
+                value_to_cypher(&Value::temporal(small)),
                 CypherValue::LocalDateTime(_)
             ),
             "a representable civil year must keep the typed form"
@@ -488,7 +487,7 @@ mod tests {
             day: 1,
         };
         assert_eq!(
-            value_to_cypher(&Value::Temporal(civil_date.clone())),
+            value_to_cypher(&Value::temporal(civil_date.clone())),
             CypherValue::Str(civil_date.iso_string())
         );
     }
@@ -505,14 +504,14 @@ mod tests {
             offset: 100_000,
         };
         assert_eq!(
-            value_to_cypher(&Value::Temporal(unrepresentable.clone())),
+            value_to_cypher(&Value::temporal(unrepresentable.clone())),
             CypherValue::Str(unrepresentable.iso_string())
         );
         // An in-range offset keeps the typed Time carrying it.
         let representable = Temporal::Time { time, offset: 3600 };
         assert!(
             matches!(
-                value_to_cypher(&Value::Temporal(representable)),
+                value_to_cypher(&Value::temporal(representable)),
                 CypherValue::Time(_, Some(_))
             ),
             "an in-range offset must keep the typed Time"
@@ -529,7 +528,7 @@ mod tests {
             days: 0,
             nanos,
         };
-        match value_to_cypher(&Value::Temporal(t)) {
+        match value_to_cypher(&Value::temporal(t)) {
             CypherValue::Str(s) => assert!(s.starts_with('P'), "{s}"),
             other => panic!("expected the ISO-string fallback, got {other:?}"),
         }
@@ -540,7 +539,7 @@ mod tests {
             nanos: 1_000_000_000,
         };
         assert!(matches!(
-            value_to_cypher(&Value::Temporal(ok)),
+            value_to_cypher(&Value::temporal(ok)),
             CypherValue::Duration(_)
         ));
     }

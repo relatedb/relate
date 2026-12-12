@@ -50,7 +50,7 @@ pub(super) fn bi_datetime_fromepoch(
             .and_then(|v| v.as_int())
             .ok_or_else(|| Error::ty("datetime.fromepoch seconds"))?;
         let nanos = vals.get(1).and_then(|v| v.as_int()).unwrap_or(0);
-        Value::Temporal(temporal::datetime_from_epoch(secs, nanos)?)
+        Value::temporal(temporal::datetime_from_epoch(secs, nanos)?)
     })
 }
 pub(super) fn bi_datetime_fromepochmillis(
@@ -63,7 +63,7 @@ pub(super) fn bi_datetime_fromepochmillis(
             .first()
             .and_then(|v| v.as_int())
             .ok_or_else(|| Error::ty("datetime.fromepochmillis"))?;
-        Value::Temporal(temporal::datetime_from_epoch_millis(ms)?)
+        Value::temporal(temporal::datetime_from_epoch_millis(ms)?)
     })
 }
 /// `timestamp()`: the statement-pinned instant as epoch milliseconds.
@@ -81,7 +81,7 @@ pub(super) fn bi_timestamp(_graph: &ExecGraph<'_>, _n: &str, _vals: Vec<Value>) 
 pub(super) fn between_call(unit: temporal::BetweenUnit, [a, b]: [Value; 2]) -> Result<Value> {
     match (&a, &b) {
         (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
-        (Value::Temporal(x), Value::Temporal(y)) => Ok(Value::Temporal(
+        (Value::Temporal(x), Value::Temporal(y)) => Ok(Value::temporal(
             temporal::duration_between_unit(x, y, unit)?,
         )),
         // Live rejects the non-temporal operands as the call's own
@@ -112,13 +112,13 @@ pub(super) fn truncate_call(kind: temporal::ClockKind, vals: Vec<Value>) -> Resu
         _ => return Err(Error::ty("truncate unit must be a string")),
     };
     let (value, map) = match rest {
-        [] => return Ok(Value::Temporal(temporal::truncate_now(kind, unit)?)),
+        [] => return Ok(Value::temporal(temporal::truncate_now(kind, unit)?)),
         [value] => (value, None),
         // At most two further arguments reach here; the pattern stays total.
         [value, map, ..] => (value, Some(map)),
     };
     match value {
-        Value::Temporal(value) => Ok(Value::Temporal(temporal::truncate(kind, unit, value, map)?)),
+        Value::Temporal(value) => Ok(Value::temporal(temporal::truncate(kind, unit, value, map)?)),
         // Live rejects a null value argument as the call's own failure —
         // ProcedureCallFailed under 42001 (probed 2026-12-03 on
         // 2026.10.2, every kind), not a null propagation.

@@ -65,11 +65,11 @@ mod tests {
     use super::*;
 
     fn dt(s: &str) -> Value {
-        Value::Temporal(temporal::parse_iso("datetime", s).expect("parseable datetime"))
+        Value::temporal(temporal::parse_iso("datetime", s).expect("parseable datetime"))
     }
 
     fn d(s: &str) -> Value {
-        Value::Temporal(temporal::parse_iso("date", s).expect("parseable date"))
+        Value::temporal(temporal::parse_iso("date", s).expect("parseable date"))
     }
 
     #[test]

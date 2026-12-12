@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(slot(Value::Bool(true)), 1);
         assert_eq!(slot(Value::Uuid(1)), 16);
         assert_eq!(
-            slot(Value::Temporal(Temporal::Duration {
+            slot(Value::temporal(Temporal::Duration {
                 months: 1,
                 days: 0,
                 nanos: 0
@@ -324,13 +324,13 @@ mod tests {
             28
         );
         assert_eq!(
-            slot(Value::Point(relate_core::PointValue::cartesian_2d(
+            slot(Value::point(relate_core::PointValue::cartesian_2d(
                 1.0, 2.0
             ))),
             19
         );
         assert_eq!(
-            slot(Value::Point(relate_core::PointValue::cartesian_3d(
+            slot(Value::point(relate_core::PointValue::cartesian_3d(
                 1.0, 2.0, 3.0
             ))),
             27
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(slot(Value::List(vec![Value::Bool(true)].into())), 2 + 1);
         assert_eq!(
             slot(Value::List(
-                vec![Value::Temporal(Temporal::Date(
+                vec![Value::temporal(Temporal::Date(
                     chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
                 ))]
                 .into()

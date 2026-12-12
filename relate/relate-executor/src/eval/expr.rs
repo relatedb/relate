@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{
-    camel_value_name, integer_args, temporal, CancelToken, Error, Result, Value,
-    SUBSCRIPT_LIST_OR_MAP_DETAIL,
+    camel_value_name, integer_args, CancelToken, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 use relate_ir::{BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
@@ -163,7 +162,7 @@ pub(crate) fn unary(op: UnaryOp, v: Value) -> Result<Value> {
         UnaryOp::Plus => match v {
             Value::Int(i) => Value::Int(i),
             Value::Float(f) => Value::Float(f),
-            Value::Temporal(t @ temporal::Temporal::Duration { .. }) => Value::Temporal(t),
+            Value::Temporal(t) if t.is_duration() => Value::Temporal(t),
             Value::Null => Value::Null,
             _ => return Err(Error::ty("unary + needs a number")),
         },

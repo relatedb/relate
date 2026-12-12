@@ -249,7 +249,7 @@ fn epoch_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
         .collect();
     component_map.insert(
         "datetime".into(),
-        Value::Temporal(clock::zoned(utc, resolved)),
+        Value::temporal(clock::zoned(utc, resolved)),
     );
     let validated = field_rules::validate(kind, &component_map)?;
     field_map(kind, &component_map, &validated)
@@ -302,7 +302,7 @@ pub(super) fn construct(kind: ClockKind, arg: Option<&Value>) -> Result<Temporal
         // Neo4j reports it as the call's own failure — ProcedureCallFailed
         // under 42001 (probed 2026-11-20 on 2026.10.1), not as a
         // value-conversion failure.
-        Some(Value::Temporal(Temporal::Duration { .. })) => Err(Error::procedure_call(format!(
+        Some(Value::Temporal(t)) if t.is_duration() => Err(Error::procedure_call(format!(
             "Invalid call signature: {}() does not accept a duration",
             kind.name()
         ))),
@@ -385,7 +385,7 @@ pub fn construct_named(name: &str, vals: &[Value]) -> Result<Value> {
         [value, pattern] => match (value, pattern) {
             (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
             (Value::String(value), Value::String(pattern)) => {
-                Ok(Value::Temporal(parse_pattern(&canon, value, pattern)?))
+                Ok(Value::temporal(parse_pattern(&canon, value, pattern)?))
             }
             (Value::String(_), _) => Err(Error::invalid_argument_type("temporal pattern")),
             // Live splits the operand faults by side: a non-string value is
@@ -407,8 +407,8 @@ pub fn construct_named(name: &str, vals: &[Value]) -> Result<Value> {
 /// [`construct`] entry, `duration` through its own ISO/map constructor.
 fn base_value(canon: &str, arg: Option<&Value>) -> Result<Value> {
     match ClockKind::from_name(canon) {
-        Some(kind) => construct(kind, arg).map(Value::Temporal),
-        None if canon == "duration" => construct_duration(arg).map(Value::Temporal),
+        Some(kind) => construct(kind, arg).map(Value::temporal),
+        None if canon == "duration" => construct_duration(arg).map(Value::temporal),
         None => Err(Error::ty("unknown temporal constructor")),
     }
 }
@@ -705,7 +705,7 @@ pub fn construct_datetime(arg: Option<&Value>) -> Result<Temporal> {
 pub fn construct_duration(arg: Option<&Value>) -> Result<Temporal> {
     match arg {
         Some(Value::String(s)) => parse_iso("duration", s),
-        Some(Value::Temporal(t @ Temporal::Duration { .. })) => Ok(t.clone()),
+        Some(Value::Temporal(t)) if t.is_duration() => Ok((**t).clone()),
         Some(Value::Map(m)) => duration_from_map(m),
         // Live reports the unconstructible argument as the call's own
         // failure (duration(123) is 42001, probed 2026-11-20 on 2026.10.1).

@@ -259,8 +259,10 @@ fn cached_peak_is_reserved_and_a_commit_misses() {
     // is refused at the door. The sorted rows carry their parked `ORDER BY`
     // key beside the projected value (streaming `UNWIND` drops the separate
     // materialized-input charge) — the assertion below prints the peak the
-    // calibration lands on.
-    let capacity = 280 * Q;
+    // calibration lands on. The 32-byte `Value` (ADR-0904) shrinks the
+    // sort's row buffer, so the pool is 224 quanta (was 280) to keep the
+    // peak between the ceiling and the pool.
+    let capacity = 224 * Q;
     let ceiling = capacity - capacity / 8;
     let db = open_tokens(capacity);
     let mut conn = db.connect().unwrap();

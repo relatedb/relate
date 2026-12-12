@@ -54,7 +54,7 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
             labels: Arc::new(vec!["N".into()]),
             properties: relate_core::PropertyMap::share(BTreeMap::from([(
                 "point".into(),
-                Value::Point(PointValue {
+                Value::point(PointValue {
                     srid: 4326,
                     x: f64::NAN,
                     y: 2.0,
@@ -163,7 +163,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
     let cases = [
         (
             "CivilDate direct",
-            Value::Temporal(Temporal::CivilDate {
+            Value::temporal(Temporal::CivilDate {
                 year: i64::MAX,
                 month: 1,
                 day: 1,
@@ -174,7 +174,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "CivilDate nested",
-            Value::Temporal(Temporal::CivilDate {
+            Value::temporal(Temporal::CivilDate {
                 year: 2024,
                 month: 2,
                 day: 29,
@@ -185,7 +185,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "CivilDateTime direct",
-            Value::Temporal(Temporal::CivilDateTime {
+            Value::temporal(Temporal::CivilDateTime {
                 year: i64::MIN,
                 month: 1,
                 day: 1,
@@ -197,7 +197,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "CivilDateTime nested",
-            Value::Temporal(Temporal::CivilDateTime {
+            Value::temporal(Temporal::CivilDateTime {
                 year: 2024,
                 month: 2,
                 day: 29,
@@ -209,7 +209,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "Duration positive overflow",
-            Value::Temporal(Temporal::Duration {
+            Value::temporal(Temporal::Duration {
                 months: 0,
                 days: 0,
                 nanos: (i64::MAX as i128 + 1) * 1_000_000_000,
@@ -220,7 +220,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "Duration negative overflow nested",
-            Value::Temporal(Temporal::Duration {
+            Value::temporal(Temporal::Duration {
                 months: 0,
                 days: 0,
                 nanos: (i64::MIN as i128 - 1) * 1_000_000_000,
@@ -231,21 +231,21 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "Time +1 second",
-            Value::Temporal(Temporal::Time { time, offset: 1 }),
+            Value::temporal(Temporal::Time { time, offset: 1 }),
             false,
             false,
             "invalid temporal offset",
         ),
         (
             "Time -1 second nested",
-            Value::Temporal(Temporal::Time { time, offset: -1 }),
+            Value::temporal(Temporal::Time { time, offset: -1 }),
             true,
             true,
             "invalid temporal offset",
         ),
         (
             "DateTime +1 second",
-            Value::Temporal(Temporal::DateTime {
+            Value::temporal(Temporal::DateTime {
                 utc,
                 offset: 1,
                 zone: zone.clone(),
@@ -256,7 +256,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "DateTime -1 second nested",
-            Value::Temporal(Temporal::DateTime {
+            Value::temporal(Temporal::DateTime {
                 utc,
                 offset: -1,
                 zone: zone.clone(),
@@ -267,7 +267,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "Time unconstructible offset",
-            Value::Temporal(Temporal::Time {
+            Value::temporal(Temporal::Time {
                 time,
                 offset: 86_400,
             }),
@@ -277,7 +277,7 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
         ),
         (
             "DateTime unconstructible offset nested",
-            Value::Temporal(Temporal::DateTime {
+            Value::temporal(Temporal::DateTime {
                 utc,
                 offset: -86_400,
                 zone,
@@ -373,7 +373,7 @@ fn fixed_offset_datetime(instant: &str, offset: i32) -> Value {
     .unwrap() else {
         panic!("expected local datetime");
     };
-    Value::Temporal(Temporal::DateTime {
+    Value::temporal(Temporal::DateTime {
         utc,
         offset,
         zone: None,

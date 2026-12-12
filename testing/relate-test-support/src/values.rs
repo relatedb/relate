@@ -5,7 +5,7 @@ use relate_core::{PointValue, Value};
 
 /// A 2D `Value::Point` (no height) on the given SRID.
 pub fn point(srid: i32, x: f64, y: f64) -> Value {
-    Value::Point(PointValue {
+    Value::point(PointValue {
         srid,
         x,
         y,

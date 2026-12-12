@@ -360,32 +360,32 @@ fn random_temporal_or_point(rng: &mut Rng, i: i64) -> Value {
         + chrono::Duration::days(i % 9);
     let time = chrono::NaiveTime::from_hms_opt((i % 5) as u32, 0, 0).expect("a valid time");
     match rng.below(9) {
-        0 => Value::Temporal(Temporal::Date(date)),
-        1 => Value::Temporal(Temporal::LocalDateTime(date.and_time(time))),
-        2 => Value::Temporal(Temporal::LocalTime(time)),
-        3 => Value::Temporal(Temporal::Time {
+        0 => Value::temporal(Temporal::Date(date)),
+        1 => Value::temporal(Temporal::LocalDateTime(date.and_time(time))),
+        2 => Value::temporal(Temporal::LocalTime(time)),
+        3 => Value::temporal(Temporal::Time {
             time,
             offset: 3600 * (i % 2) as i32,
         }),
-        4 => Value::Temporal(Temporal::Duration {
+        4 => Value::temporal(Temporal::Duration {
             months: i % 2,
             days: i % 3,
             nanos: i128::from(i % 4) * 1_000_000_000,
         }),
         5 => dst_overlap_half(i % 2 == 1),
-        6 => Value::Point(PointValue {
+        6 => Value::point(PointValue {
             srid: 7203,
             x: (i % 6) as f64,
             y: if i % 2 == 0 { 0.0 } else { -0.0 },
             z: None,
         }),
-        7 => Value::Point(PointValue {
+        7 => Value::point(PointValue {
             srid: 9157,
             x: (i % 4) as f64 + 0.5,
             y: 1.0,
             z: Some((i % 3) as f64),
         }),
-        _ => Value::Point(PointValue {
+        _ => Value::point(PointValue {
             srid: 7203,
             x: f64::NAN,
             y: 1.0,
