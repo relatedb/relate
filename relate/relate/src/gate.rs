@@ -146,25 +146,6 @@ fn plan_call_names(logical: &LogicalPlan) -> PlanCallNames {
     PlanCallNames { all, ontology }
 }
 
-/// The admission gates between the EXPLAIN early return and dispatch: the
-/// ADR-0308 parameter-completeness check and the SHOW DATABASES + NEXT
-/// restriction.
-pub(crate) fn post_explain_gates(
-    logical: &LogicalPlan,
-    params: &BTreeMap<String, Value>,
-) -> Result<()> {
-    let missing = relate_planner::plan_missing_parameters(logical, params);
-    if !missing.is_empty() {
-        return Err(Error::parameters_missing(missing));
-    }
-    if relate_planner::is_show_databases_with_next(logical) {
-        return Err(Error::execution(
-            "SystemDatabaseRequired: SHOW DATABASES cannot be combined with NEXT",
-        ));
-    }
-    Ok(())
-}
-
 /// The shared form of the gates' `Option<Error>` verdict: `None` admits,
 /// `Some` is the statement's rejection.
 fn passes(verdict: Option<Error>) -> Result<()> {

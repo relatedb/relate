@@ -16,10 +16,7 @@ use web_time::Instant;
 use relate_front::parse_and_lower_statement_with_policy_and_params;
 use relate_front::validate::StatementPolicy;
 use relate_parser::PreambleMode;
-use relate_planner::{
-    is_database_admin_command, plan_contains_dynamic_operands, plan_has_bound_value_dependent_site,
-    QueryType,
-};
+use relate_planner::{is_database_admin_command, plan_contains_dynamic_operands, QueryType};
 
 use super::cache::{CacheHit, CacheUse, EffectiveParams, InsertSeed, Lookup};
 use super::reservation::PlanOrigin;
@@ -89,12 +86,15 @@ pub(super) struct AdmittedFacts {
     /// nothing, so no `None` variant is needed). Shared from the cache
     /// channel that already carried the values.
     pub(super) spellings: Arc<relate_parser::AuthoredSpellings>,
+    /// Precomputed post-explain gates facts for the admitted plan.
+    pub(super) post_explain: crate::plan_cache::PostExplainFacts,
 }
 
 impl AdmittedFacts {
     /// The one `AdmittedFacts` construction (ADR-0503): derives `admin` once
     /// from `plan.logical` (ADR-0116 §2) so both admission paths — cache hits
     /// and the uncached tail — share one spelling and cannot drift.
+    #[allow(clippy::too_many_arguments)]
     fn stage(
         clocks: AdmitClocks,
         preamble: PreambleMode,
@@ -103,6 +103,7 @@ impl AdmittedFacts {
         timing: crate::phase_timing::AdmissionTiming,
         effective: EffectiveParams,
         spellings: Arc<relate_parser::AuthoredSpellings>,
+        post_explain: crate::plan_cache::PostExplainFacts,
     ) -> Self {
         let admin = is_database_admin_command(&plan.logical);
         Self {
@@ -115,6 +116,7 @@ impl AdmittedFacts {
             timing,
             effective,
             spellings,
+            post_explain,
         }
     }
 
@@ -316,6 +318,7 @@ impl Connection {
             effective,
             outcome,
             template,
+            plan_facts,
         }) = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?
         else {
             return Ok(None);
@@ -342,8 +345,11 @@ impl Connection {
         // its owner (the insert gate, the typed auto-parameter names, the
         // constructor guard, the normalizer's depth cap and the payload
         // boundary's guard close the rest).
-        let literal_rejected =
-            plan_has_bound_value_dependent_site(&plan.logical, effective.as_map(params));
+        let literal_rejected = relate_planner::plan_has_bound_value_dependent_site_with_sites(
+            &plan.logical,
+            plan_facts.hit_veto_sites,
+            effective.as_map(params),
+        );
         if literal_rejected {
             // LABS-1120: the hit was rejected for literal-shape safety —
             // the statement runs an original compile, so no cached plan
@@ -369,6 +375,7 @@ impl Connection {
                 },
                 effective,
                 spellings,
+                plan_facts.post_explain,
             ),
             origin: PlanOrigin::Hit { template },
         }))
@@ -439,6 +446,7 @@ impl Connection {
         let (admitted_plan, stamp) = self.plan_gate_classify(parsed.query, params)?;
         let plan_dur = plan_started.elapsed();
         let bytes = plan_bytes(&admitted_plan.logical);
+        let post_explain = crate::plan_cache::PostExplainFacts::from_plan(&admitted_plan.logical);
         Ok(Admission {
             facts: AdmittedFacts::stage(
                 clocks,
@@ -453,6 +461,7 @@ impl Connection {
                 },
                 EffectiveParams::Caller,
                 Arc::new(Vec::new()),
+                post_explain,
             ),
             origin: PlanOrigin::Statement(bytes),
         })
@@ -488,6 +497,7 @@ impl Connection {
         }
         let plan_depends_on_params = compiled.plan_depends_on_params;
         let seed_spellings = Arc::clone(&compiled.pending.spellings);
+        let post_explain = compiled.pending.handles.plan_facts.post_explain.clone();
         let admission = Admission {
             facts: AdmittedFacts::stage(
                 clocks,
@@ -502,6 +512,7 @@ impl Connection {
                 },
                 compiled.effective,
                 seed_spellings,
+                post_explain,
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),
         };

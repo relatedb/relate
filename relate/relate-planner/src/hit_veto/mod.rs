@@ -85,25 +85,124 @@ use walk::{collect_value_pins, PinSource, Pins, ValuePin};
 /// direction and keeps compiling uncached.
 pub(super) const COMP_FOLD_LIMIT: u32 = 256;
 
-/// Whether `plan`'s validity turns on the parameter values in a way the
-/// template text does not capture — the one hit-veto verb the facade's
-/// admission calls. The auto-literal guard installs once; each class
-/// classifier runs under it. A hit answering `true` is vetoed into an
-/// uncached compile, which re-derives the class under these parameters
-/// and reports the compile error itself. A pass whose comprehension
-/// budget spends itself vetoes the same way — the safe direction, one
-/// uncached compile (`fold::CompFoldBudget`).
+/// Structural summary of the hit-veto site classes a [`LogicalPlan`] contains.
+///
+/// Computed once at compile/re-plan time in a single [`crate::plan::walk_plan`]
+/// pass and stored on the plan-cache entry so [`plan_has_bound_value_dependent_site_with_sites`]
+/// runs only the classifiers whose site class actually appears in the plan
+/// (and returns `false` immediately with zero walks when `is_empty()`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HitVetoSites {
+    /// Plan has `UNWIND`, `WITH`, or `VALUE` definitions that can pin aliases.
+    has_pins: bool,
+    /// Plan has `Subscript` or `Slice` expressions (float-index / list-subscript veto).
+    has_subscript: bool,
+    /// Plan has `Function` calls (typed-builtin argument veto).
+    has_function: bool,
+    /// Plan has `ListComp` expressions (comprehension fold budget).
+    has_list_comp: bool,
+}
+
+impl HitVetoSites {
+    /// Scan `plan` once for every site class the hit-veto classifiers inspect.
+    ///
+    /// A top-level terminal `Clause::Return` in a single-stage plan exports to
+    /// nothing and produces only inert pins; any `Clause::Return` inside a
+    /// nested body (e.g. `CALL { RETURN … }`, `WHEN … THEN { RETURN … }`) or in
+    /// a multi-stage (`NEXT`) plan marks `has_pins = true` so exported alias
+    /// pins are never skipped.
+    pub fn scan(plan: &LogicalPlan) -> Self {
+        let mut stages = plan.stages();
+        let first_stage = stages.next();
+        let mut has_clause_pins = stages.next().is_some();
+        let terminal_returns: Vec<*const relate_ir::Clause> = if has_clause_pins {
+            Vec::new()
+        } else {
+            first_stage
+                .into_iter()
+                .flat_map(|stage| stage.parts.iter())
+                .filter_map(|part| {
+                    part.clauses
+                        .last()
+                        .filter(|c| matches!(c, relate_ir::Clause::Return { .. }))
+                        .map(|c| c as *const relate_ir::Clause)
+                })
+                .collect()
+        };
+        let mut has_binding_pins = false;
+        let mut has_subscript = false;
+        let mut has_function = false;
+        let mut has_list_comp = false;
+        crate::plan::walk_plan(
+            plan,
+            &mut |clause| match clause {
+                relate_ir::Clause::Unwind { .. } | relate_ir::Clause::With { .. } => {
+                    has_clause_pins = true;
+                }
+                relate_ir::Clause::Return { .. } => {
+                    let ptr = clause as *const relate_ir::Clause;
+                    if !terminal_returns.contains(&ptr) {
+                        has_clause_pins = true;
+                    }
+                }
+                _ => {}
+            },
+            &mut |expr| match expr {
+                Expr::Subscript { .. } | Expr::Slice { .. } => has_subscript = true,
+                Expr::Function { .. } => has_function = true,
+                Expr::ListComp { .. } => has_list_comp = true,
+                _ => {}
+            },
+            &mut |_| {
+                has_binding_pins = true;
+            },
+        );
+        Self {
+            has_pins: has_clause_pins || has_binding_pins,
+            has_subscript,
+            has_function,
+            has_list_comp,
+        }
+    }
+
+    /// Whether `plan` carries no hit-veto candidate sites at all.
+    pub fn is_empty(self) -> bool {
+        !self.has_pins && !self.has_subscript && !self.has_function && !self.has_list_comp
+    }
+}
+
+/// Convenience wrapper for callers without a precomputed [`HitVetoSites`]
+/// summary: scans `plan` once and delegates to
+/// [`plan_has_bound_value_dependent_site_with_sites`].
 pub fn plan_has_bound_value_dependent_site(
     plan: &LogicalPlan,
     params: &BTreeMap<String, Value>,
 ) -> bool {
+    plan_has_bound_value_dependent_site_with_sites(plan, HitVetoSites::scan(plan), params)
+}
+
+/// Whether `plan`'s validity turns on the parameter values in a way the
+/// template text does not capture, using the precomputed [`HitVetoSites`]
+/// summary from the plan-cache entry so plans with no candidate sites return
+/// `false` in one branch without walking the plan. A hit answering `true` is
+/// vetoed into an uncached compile, which re-derives the class under these
+/// parameters and reports the compile error itself. A pass whose comprehension
+/// budget spends itself vetoes the same way (`fold::CompFoldBudget`).
+pub fn plan_has_bound_value_dependent_site_with_sites(
+    plan: &LogicalPlan,
+    sites: HitVetoSites,
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    if sites.is_empty() {
+        return false;
+    }
     let _auto = relate_core::AutoLiteralGuard::install(params);
     let mut budget = CompFoldBudget::new(COMP_FOLD_LIMIT);
     let pins = collect_value_pins(plan, params, &mut budget);
-    plan_has_bound_float_integer_site(plan)
-        || plan_has_bound_unwind_element_access(plan, &pins)
-        || plan_has_bound_typed_argument(plan, &pins, params, &mut budget)
-        || plan_has_bound_list_subscript(plan, &pins, params, &mut budget)
+    (sites.has_subscript && plan_has_bound_float_integer_site(plan))
+        || (sites.has_pins && plan_has_bound_unwind_element_access(plan, &pins))
+        || (sites.has_function && plan_has_bound_typed_argument(plan, &pins, params, &mut budget))
+        || (sites.has_subscript && plan_has_bound_list_subscript(plan, &pins, params, &mut budget))
         || budget.is_exhausted()
 }
 
@@ -321,4 +420,52 @@ fn bound_arg_rejects(
     pinned_arg_kinds(arg, pins, params, budget)
         .into_iter()
         .any(|kind| relate_core::static_input_rejection(signature, position, &kind).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_of;
+
+    #[test]
+    fn plan_may_need_hit_veto_rejects_plans_without_candidate_sites() {
+        for cypher in [
+            "RETURN 1",
+            "RETURN $x",
+            "MATCH (n:User {id: $id}) RETURN n.id",
+            "MATCH (n:User {id: 42}) RETURN n.id",
+            "MATCH (n:User)-[r:KNOWS]->(m:User) RETURN n.id, m.id",
+            "RETURN 1 + 2 * 3",
+        ] {
+            let plan = plan_of(cypher);
+            assert!(
+                HitVetoSites::scan(&plan).is_empty(),
+                "expected plan_may_need_hit_veto to be false for `{cypher}`"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_may_need_hit_veto_admits_candidate_sites() {
+        for (cypher, reason) in [
+            ("RETURN [1, 2][0]", "subscript"),
+            ("RETURN [1, 2][0..1]", "slice"),
+            ("RETURN abs($x)", "typed-builtin function"),
+            ("RETURN substring('abc', 1, 2)", "function"),
+            ("UNWIND [1, 2] AS x RETURN x", "unwind clause"),
+            ("UNWIND $list AS x RETURN x.prop", "unwind clause"),
+            ("WITH $x AS x RETURN x.prop", "with pin"),
+            ("CALL { RETURN $x AS x } RETURN x.prop", "nested return pin"),
+            (
+                "RETURN $x AS x NEXT RETURN x.prop",
+                "multi-stage return pin",
+            ),
+        ] {
+            let plan = plan_of(cypher);
+            assert!(
+                !HitVetoSites::scan(&plan).is_empty(),
+                "expected plan_may_need_hit_veto to be true for `{cypher}` ({reason})"
+            );
+        }
+    }
 }

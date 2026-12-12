@@ -130,6 +130,7 @@ pub(super) struct CacheHit {
     pub(super) effective: EffectiveParams,
     pub(super) outcome: crate::PlanCacheOutcome,
     pub(super) template: Arc<str>,
+    pub(super) plan_facts: crate::plan_cache::PlanFacts,
 }
 
 /// The parameterized compile a cacheable miss executes and, when the
@@ -152,6 +153,10 @@ pub(super) struct PendingCache {
 /// taxonomy the epoch, absent-name and footprint rules resolve to before
 /// any work runs.
 enum HitAdmission {
+    /// Under safe mode, a schema-DDL epoch advance may have dropped a
+    /// uniqueness constraint that admitted a single-node lookup (REL8-3443):
+    /// evict the cache and fall back to uncached admission.
+    Evict,
     /// No footprint token changed since the plan: serve it as carried.
     Serve,
     /// A footprint number changed with drift inside
@@ -160,9 +165,10 @@ enum HitAdmission {
     Restamp,
     /// Wholesale change (the epoch moved), the per-key statistics the plan
     /// read changing (ADR-0700), a commit since an absent-name resolution,
-    /// or a dirty entry whose measured grade reached its factor (ADR-0687
-    /// decision 6): rebuild the plan from the carried AST.
-    Replan,
+    /// moved value-selectivity buckets (ADR-0712), or a dirty entry whose
+    /// measured grade reached its factor (ADR-0687 decision 6): rebuild the
+    /// plan from the carried AST.
+    Replan { values_moved: bool },
     /// A footprint number changed with drift at or past the factor:
     /// serve the plan and mark the entry dirty — the plan grade decides a
     /// later re-plan (ADR-0687 decisions 5-6).
@@ -303,81 +309,19 @@ impl Connection {
         // publication read guard the stamps were taken under.
         let key_stats_epoch_now = self.inner.graph.key_stats_epoch();
         let stats_fresh = handles.key_stats_fresh(key_stats_epoch_now);
+        let admission = self.decide_hit_admission(&handles, stamps, stats_fresh, effective_ref);
         let EntryHandles {
             template,
             query,
             mut plan,
             footprint,
-            stamps: entry_stamps,
-            dirty,
-            grade,
             churn,
             gate_facts,
-            // The statistics stamp is decided by `stats_fresh` above, on
-            // the whole bundle, before it is taken apart.
+            mut plan_facts,
+            // The statistics stamp, dirty flag, grade and entry stamps were
+            // already judged by `decide_hit_admission` above on the whole bundle.
             ..
         } = handles;
-        // ADR-0687 decision 1: the epoch and the footprint's newest stamp,
-        // one coherent pair under the guard the plan was stamped under. The
-        // epoch is the one `stamps_under_guard` already read; only the
-        // footprint's newest stamp needs the table itself.
-        let epoch_now = stamps.epoch;
-        let newest_change = {
-            let table = self.inner.lock_token_changes();
-            footprint.newest_change(|token| table.last_changed(token))
-        };
-        // The composed admission check (ADR-0687, ADR-0700), the two
-        // unconditional re-plan causes first: the full-invalidation epoch
-        // moved (wholesale change), or the per-key statistics the plan read
-        // changed (ADR-0700 decision 3 — a plan that read none is never
-        // compared). Then an absent-name entry keeps ADR-0503's any-commit
-        // rule (decision 3); a dirty entry re-plans once its measured grade
-        // degraded (decision 6); and a footprint number changed since the
-        // plan is judged by cardinality drift (decision 5). The dirty mark
-        // and the grade are the lookup's snapshot of the entry (the
-        // carried handles), so the check needs no second lock: a mark
-        // another connection lands between the lookup and here is decided
-        // on the next hit, which is the same one-hit window the stamps
-        // already have.
-        // ADR-0712 decision 2: a plan priced from values is served only
-        // while those values' selectivity buckets still hold for this hit's
-        // values — arithmetic against the published statistics, no scan and
-        // no planning. Checked after the two unconditional causes (they
-        // re-plan whatever the buckets say) and never for a value-volatile
-        // entry (decision 5: it was priced for no value in particular).
-        // Under safe mode, a schema-DDL epoch advance may have dropped a
-        // uniqueness constraint that admitted a single-node lookup (REL8-3443).
-        // Evict the cache and fall back to uncached admission so front-end
-        // safe-mode validation re-runs against the live constraints; non-DDL
-        // replans (cardinality drift, stats refresh) keep the cache intact.
-        if self.inner.resolved.safe_mode && entry_stamps.epoch != epoch_now {
-            crate::plan_cache::lock(&self.inner).clear();
-            return Ok(None);
-        }
-        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, effective_ref);
-        let values_moved = entry_stamps.epoch == epoch_now
-            && stats_fresh
-            && !churn.volatile()
-            && footprint.values_moved(&plan, &stats);
-        let admission = if entry_stamps.epoch != epoch_now || !stats_fresh || values_moved {
-            HitAdmission::Replan
-        } else if footprint.absent {
-            if entry_stamps.generation == current {
-                HitAdmission::Serve
-            } else {
-                HitAdmission::Replan
-            }
-        } else if dirty && grade.degraded() {
-            HitAdmission::Replan
-        } else if newest_change > entry_stamps.generation {
-            if footprint.drift_past_threshold(&stats) {
-                HitAdmission::MarkDirty
-            } else {
-                HitAdmission::Restamp
-            }
-        } else {
-            HitAdmission::Serve
-        };
         // LABS-1120: the outcome starts as the lookup's hit flavor (the
         // payload's own typed value) and is overwritten only by a re-plan
         // below — the two facts that made this hit what it is, derived
@@ -385,6 +329,10 @@ impl Connection {
         let mut outcome = stage;
         let mut has_absent_tokens = footprint.absent;
         let stamp = match admission {
+            HitAdmission::Evict => {
+                crate::plan_cache::lock(&self.inner).clear();
+                return Ok(None);
+            }
             HitAdmission::Serve => {
                 self.gates_classify_cached_under_guard(&plan, effective_ref, gate_facts)?
             }
@@ -402,7 +350,7 @@ impl Connection {
                 crate::plan_cache::lock(&self.inner).mark_dirty(&template, current);
                 self.gates_classify_cached_under_guard(&plan, effective_ref, gate_facts)?
             }
-            HitAdmission::Replan => {
+            HitAdmission::Replan { values_moved } => {
                 // Rebuild from the carried AST against fresh stats; the
                 // entry refreshes its plan, footprint, generation, epoch
                 // and statistics stamp only if it is still present —
@@ -432,18 +380,20 @@ impl Connection {
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
-                crate::plan_cache::lock(&self.inner).update_plan(
-                    &template,
-                    Arc::clone(&replanned),
-                    footprint,
-                    // The stamps read before the re-plan, so a commit or a
-                    // publication landing while it was built moves past
-                    // the entry and re-plans it once more.
-                    stamps,
-                    key_stats_epoch,
-                    churn,
-                    gate_facts,
-                );
+                plan_facts = crate::plan_cache::lock(&self.inner)
+                    .update_plan(
+                        &template,
+                        Arc::clone(&replanned),
+                        footprint,
+                        // The stamps read before the re-plan, so a commit or a
+                        // publication landing while it was built moves past
+                        // the entry and re-plans it once more.
+                        stamps,
+                        key_stats_epoch,
+                        churn,
+                        gate_facts,
+                    )
+                    .unwrap_or_else(|| crate::plan_cache::PlanFacts::derive(&replanned, &query));
                 plan = replanned;
                 outcome = crate::PlanCacheOutcome::Replan;
                 stamp
@@ -465,7 +415,71 @@ impl Connection {
             effective,
             outcome,
             template,
+            plan_facts,
         }))
+    }
+
+    /// Composed freshness and drift decision for one cache hit (ADR-0687,
+    /// ADR-0700, ADR-0712), under the caller's publication read guard.
+    /// Evaluates the unconditional epoch/stats/grade checks first, serves
+    /// immediately when no commit landed since compile and no value buckets
+    /// are recorded (skipping `GraphPatternStats::new` and
+    /// `lock_token_changes`), and otherwise checks value buckets, absent-name
+    /// commits, and token-change drift.
+    fn decide_hit_admission(
+        &self,
+        handles: &EntryHandles,
+        current_stamps: crate::plan_coherence::PlanStamps,
+        stats_fresh: bool,
+        effective_ref: &BTreeMap<String, Value>,
+    ) -> HitAdmission {
+        if handles.stamps.epoch != current_stamps.epoch {
+            return if self.inner.resolved.safe_mode {
+                HitAdmission::Evict
+            } else {
+                HitAdmission::Replan {
+                    values_moved: false,
+                }
+            };
+        }
+        if !stats_fresh || (handles.dirty && handles.grade.degraded()) {
+            return HitAdmission::Replan {
+                values_moved: false,
+            };
+        }
+        if handles.footprint.buckets.is_empty()
+            && handles.stamps.generation == current_stamps.generation
+        {
+            return HitAdmission::Serve;
+        }
+        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, effective_ref);
+        if !handles.churn.volatile() && handles.footprint.values_moved(&handles.plan, &stats) {
+            return HitAdmission::Replan { values_moved: true };
+        }
+        if handles.footprint.absent {
+            return if handles.stamps.generation == current_stamps.generation {
+                HitAdmission::Serve
+            } else {
+                HitAdmission::Replan {
+                    values_moved: false,
+                }
+            };
+        }
+        let newest_change = {
+            let table = self.inner.lock_token_changes();
+            handles
+                .footprint
+                .newest_change(|token| table.last_changed(token))
+        };
+        if newest_change > handles.stamps.generation {
+            if handles.footprint.drift_past_threshold(&stats) {
+                HitAdmission::MarkDirty
+            } else {
+                HitAdmission::Restamp
+            }
+        } else {
+            HitAdmission::Serve
+        }
     }
 
     /// Compile the rewritten statement once (ADR-0503). `None` when that

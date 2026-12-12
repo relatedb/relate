@@ -432,4 +432,17 @@ fn entry_handles_carry_gate_facts() {
         .find_template("RETURN $__AUTO_INT_0__ AS one")
         .expect("present");
     assert_eq!(handles.gate_facts, crate::gate::CachedGateFacts::for_test());
+    assert!(handles.plan_facts.hit_veto_sites.is_empty());
+    assert!(handles.plan_facts.post_explain.required_params.is_empty());
+    assert!(!handles.plan_facts.post_explain.is_show_databases_with_next);
+}
+
+#[test]
+fn touch_at_zero_is_noop() {
+    let mut cache = PlanCache::default();
+    cache.insert(entry("RETURN $__AUTO_INT_0__ AS one", 0, "RETURN 1 AS one"));
+    cache.touch_at(0);
+    assert!(cache
+        .find_template("RETURN $__AUTO_INT_0__ AS one")
+        .is_some());
 }

@@ -130,8 +130,12 @@ pub struct Connection {
     /// per statement from their policy and the request.
     statement_timeout: Option<relate_core::deadline::Limit>,
     /// The slot the running statement's token sits in, shared with every
-    /// [`CancelHandle`] this connection handed out (ADR-0906).
-    cancel_slot: cancel_handle::CancelSlot,
+    /// [`CancelHandle`] this connection handed out (ADR-0906). Created lazily
+    /// when [`Self::cancel_handle`] is called.
+    cancel_slot: std::sync::OnceLock<cancel_handle::CancelSlot>,
+    /// Connection-owned cancel token reused when neither a cancel handle nor
+    /// a timeout is active, avoiding per-statement `CancelToken` allocations.
+    idle_cancel_token: CancelToken,
     /// The host's cancel flag, handed to every statement's token
     /// (ADR-0870). wasm32 only: a native caller holds the statement's
     /// `CancelToken` itself.
@@ -173,7 +177,8 @@ pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connectio
         #[cfg(not(target_arch = "wasm32"))]
         caller_stack_asserted: false,
         statement_timeout: None,
-        cancel_slot: cancel_handle::CancelSlot::default(),
+        cancel_slot: std::sync::OnceLock::new(),
+        idle_cancel_token: CancelToken::new(),
         #[cfg(target_arch = "wasm32")]
         cancel_signal: None,
         access_mode: AccessMode::Write,
@@ -350,16 +355,16 @@ impl Connection {
         self.cancel_signal = signal;
     }
 
-    /// Hand the connection's host flag (ADR-0870) to a statement's token:
-    /// the sibling of the statement deadline's arming, one unconditional
-    /// call per statement. A token that already carries a flag keeps it.
-    #[cfg(target_arch = "wasm32")]
-    fn arm_cancel_signal(&self, token: &CancelToken) {
-        if let Some(signal) = &self.cancel_signal {
-            // A token already carrying a flag keeps it (the same flag: the
-            // wasm bindings build a fresh token per statement), so the
-            // outcome needs no handling here.
-            token.install_signal(signal.clone());
+    /// Snapshot of every cancellation source active on this connection — the
+    /// one enumeration shared by [`Self::arm_polled_sources`] and
+    /// [`Self::query_with_params`]'s idle-token reuse, so a new source lands
+    /// in one place.
+    fn polled_sources(&self) -> cancel_handle::PolledSourceSpec<'_> {
+        cancel_handle::PolledSourceSpec {
+            timeout: self.statement_timeout.map(|l| l.budget),
+            cancel_slot: self.cancel_slot.get(),
+            #[cfg(target_arch = "wasm32")]
+            cancel_signal: self.cancel_signal.as_ref(),
         }
     }
 
@@ -370,11 +375,7 @@ impl Connection {
     /// commit's deferred re-check alike — so a new source lands in one place.
     /// Hold the guard for the statement.
     pub(super) fn arm_polled_sources(&self, token: &CancelToken) -> cancel_handle::PolledSources {
-        self.arm_cancel_signal(token);
-        cancel_handle::PolledSources::new(
-            relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget)),
-            self.cancel_slot.arm(token),
-        )
+        self.polled_sources().arm(token)
     }
 
     /// A handle that ends the statement running on this connection from
@@ -383,12 +384,12 @@ impl Connection {
     /// [`CancelHandle::cancel`] for what a cancel does and when it does
     /// nothing.
     pub fn cancel_handle(&self) -> CancelHandle {
-        CancelHandle::new(self.cancel_slot.clone())
+        CancelHandle::new(
+            self.cancel_slot
+                .get_or_init(cancel_handle::CancelSlot::default)
+                .clone(),
+        )
     }
-
-    /// No host flag on a native build.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn arm_cancel_signal(&self, _token: &CancelToken) {}
 
     /// The flag set by [`Self::set_cancel_signal`].
     #[cfg(target_arch = "wasm32")]
@@ -664,7 +665,16 @@ impl Connection {
         cypher: &str,
         params: BTreeMap<String, Value>,
     ) -> Result<QueryResult> {
-        self.query_collecting(cypher, params, &CancelToken::new())
+        let token = if self.polled_sources().is_empty() {
+            self.idle_cancel_token.clone()
+        } else {
+            CancelToken::new()
+        };
+        let result = self.query_collecting(cypher, params, &token);
+        if self.idle_cancel_token.is_cancelled() {
+            self.idle_cancel_token = CancelToken::new();
+        }
+        result
     }
 
     /// Like [`Self::query_with_params`], but the query can be stopped by

@@ -192,13 +192,79 @@ pub(crate) struct EntryHandles {
     /// priced buckets, and whether that settled it as value-volatile
     /// (ADR-0712 decision 5).
     pub(crate) churn: ValueChurn,
-    /// Whether this plan and query are shallow and bounded work so raw
-    /// cache hits can run inline without worker handoff (ADR-0663, widened
-    /// with ADR-0718). Precomputed on insert/replan.
-    inline_safe: bool,
     /// Precomputed plan-intrinsic gate facts captured when the plan was
     /// compiled/replanned (REL8-3477).
     pub(crate) gate_facts: crate::gate::CachedGateFacts,
+    /// Plan-intrinsic facts derived once at compile/re-plan time from
+    /// `(plan, query)` so cache hits never re-walk the plan.
+    pub(crate) plan_facts: PlanFacts,
+}
+
+/// Precomputed post-EXPLAIN gates (ADR-0308 parameter completeness and the
+/// `SHOW DATABASES + NEXT` restriction) derived once per plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PostExplainFacts {
+    pub(crate) required_params: Arc<[Box<str>]>,
+    pub(crate) is_show_databases_with_next: bool,
+}
+
+impl PostExplainFacts {
+    pub(crate) fn from_plan(plan: &LogicalPlan) -> Self {
+        let required_params: Arc<[Box<str>]> = relate_planner::plan_parameter_names(plan)
+            .into_iter()
+            .map(|s| s.to_string().into_boxed_str())
+            .collect::<Vec<_>>()
+            .into();
+        let is_show_databases_with_next = relate_planner::is_show_databases_with_next(plan);
+        Self {
+            required_params,
+            is_show_databases_with_next,
+        }
+    }
+
+    pub(crate) fn check(
+        &self,
+        params: &std::collections::BTreeMap<String, Value>,
+    ) -> crate::Result<()> {
+        let mut missing: Vec<&str> = Vec::new();
+        for p in self.required_params.iter() {
+            if !params.contains_key(p.as_ref()) {
+                missing.push(p.as_ref());
+            }
+        }
+        if !missing.is_empty() {
+            return Err(crate::Error::parameters_missing(missing));
+        }
+        if self.is_show_databases_with_next {
+            return Err(crate::Error::execution(
+                "SystemDatabaseRequired: SHOW DATABASES cannot be combined with NEXT",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Plan-intrinsic facts derived once at compile/re-plan time from `(plan, query)`.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanFacts {
+    /// Whether this plan and query are shallow and bounded work so raw
+    /// cache hits can run inline without worker handoff (ADR-0663, widened
+    /// with ADR-0718).
+    pub(crate) inline_safe: bool,
+    /// Structural hit-veto site summary so cache hits skip irrelevant veto walks.
+    pub(crate) hit_veto_sites: relate_planner::HitVetoSites,
+    /// Required parameter names and `SHOW DATABASES + NEXT` check for post-explain gates.
+    pub(crate) post_explain: PostExplainFacts,
+}
+
+impl PlanFacts {
+    pub(crate) fn derive(plan: &LogicalPlan, query: &Query) -> Self {
+        Self {
+            inline_safe: relate_planner::hit_is_inline_safe(plan, query),
+            hit_veto_sites: relate_planner::HitVetoSites::scan(plan),
+            post_explain: PostExplainFacts::from_plan(plan),
+        }
+    }
 }
 
 /// The value-driven re-plan budget of one template (ADR-0712 decision 5).
@@ -247,7 +313,7 @@ impl EntryHandles {
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
     ) -> Self {
-        let inline_safe = relate_planner::hit_is_inline_safe(&plan, &query);
+        let plan_facts = PlanFacts::derive(&plan, &query);
         Self {
             template,
             query,
@@ -258,14 +324,15 @@ impl EntryHandles {
             dirty: false,
             grade: PlanGrade::default(),
             churn,
-            inline_safe,
             gate_facts,
+            plan_facts,
         }
     }
 
     /// Update the entry's plan and coherence facts on re-plan: recomputes
-    /// `inline_safe` against the carried query, sets the fresh plan, footprint,
-    /// stamps, statistics epoch, churn and gate facts, clears `dirty`, and resets `grade`.
+    /// [`PlanFacts`] against the carried query, sets the fresh plan, footprint,
+    /// stamps, statistics epoch, churn and gate facts, clears `dirty`, and
+    /// resets `grade`. Returns the newly derived [`PlanFacts`].
     pub(crate) fn install_plan(
         &mut self,
         plan: Arc<LogicalPlan>,
@@ -274,8 +341,8 @@ impl EntryHandles {
         key_stats_epoch: Option<u64>,
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
-    ) {
-        self.inline_safe = relate_planner::hit_is_inline_safe(&plan, &self.query);
+    ) -> PlanFacts {
+        self.plan_facts = PlanFacts::derive(&plan, &self.query);
         self.plan = plan;
         self.footprint = footprint;
         self.stamps = stamps;
@@ -284,11 +351,12 @@ impl EntryHandles {
         self.dirty = false;
         self.grade = PlanGrade::default();
         self.gate_facts = gate_facts;
+        self.plan_facts.clone()
     }
 
     /// Whether this plan and query can run inline without worker handoff.
     pub(crate) fn inline_safe(&self) -> bool {
-        self.inline_safe
+        self.plan_facts.inline_safe
     }
 
     /// Whether the per-key statistics this plan was priced from still
@@ -436,6 +504,9 @@ impl PlanCache {
 
     /// Move the entry at `index` to the front — the one LRU touch.
     fn touch_at(&mut self, index: usize) {
+        if index == 0 {
+            return;
+        }
         let entry = self.entries.remove(index);
         self.entries.insert(0, entry);
     }
@@ -490,28 +561,32 @@ impl PlanCache {
         key_stats_epoch: Option<u64>,
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
-    ) {
-        if let Some(index) = self.position_of(template) {
-            let entry = &mut self.entries[index];
-            let logical = entry_bytes(
-                &entry.handles.template,
-                &entry.handles.query,
-                &plan,
-                &entry.raw.text,
-                &entry.raw.values,
-                &entry.raw.spellings,
-                &footprint,
-            );
-            // A re-plan must land even when the pool cannot grow the hold:
-            // the entry would otherwise keep serving a plan for the
-            // previous stamps. The previous reservation stays.
-            if let Some(hold) = entry.hold.as_mut() {
-                hold.grow_best_effort(logical);
-            }
-            entry
-                .handles
-                .install_plan(plan, footprint, stamps, key_stats_epoch, churn, gate_facts);
+    ) -> Option<PlanFacts> {
+        let index = self.position_of(template)?;
+        let entry = &mut self.entries[index];
+        let logical = entry_bytes(
+            &entry.handles.template,
+            &entry.handles.query,
+            &plan,
+            &entry.raw.text,
+            &entry.raw.values,
+            &entry.raw.spellings,
+            &footprint,
+        );
+        // A re-plan must land even when the pool cannot grow the hold:
+        // the entry would otherwise keep serving a plan for the
+        // previous stamps. The previous reservation stays.
+        if let Some(hold) = entry.hold.as_mut() {
+            hold.grow_best_effort(logical);
         }
+        Some(entry.handles.install_plan(
+            plan,
+            footprint,
+            stamps,
+            key_stats_epoch,
+            churn,
+            gate_facts,
+        ))
     }
 
     /// Re-stamp a footprint-touched entry whose drift stayed inside the

@@ -148,15 +148,20 @@ impl Connection {
         cypher: &str,
         params: &BTreeMap<String, Value>,
     ) -> Result<Option<StatementReservation>> {
-        let budget = Arc::clone(&self.inner.resolved.budget);
-        Ok(budget
-            .reserve_keyed(|| self.inner.commit_ts(), cypher, params)
-            .transpose()?
-            .map(|(ledger, key)| StatementReservation {
-                ledger,
-                key,
-                budget,
-            }))
+        let Some(reserved) =
+            self.inner
+                .resolved
+                .budget
+                .reserve_keyed(|| self.inner.commit_ts(), cypher, params)
+        else {
+            return Ok(None);
+        };
+        let (ledger, key) = reserved?;
+        Ok(Some(StatementReservation {
+            ledger,
+            key,
+            budget: Arc::clone(&self.inner.resolved.budget),
+        }))
     }
 
     /// Charge the plan that is about to run and return either the cache

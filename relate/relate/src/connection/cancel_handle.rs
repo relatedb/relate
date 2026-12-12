@@ -103,14 +103,44 @@ impl CancelHandle {
 #[derive(Debug)]
 pub(crate) struct PolledSources {
     _deadline: relate_core::deadline::Armed,
-    _slot: Armed,
+    _slot: Option<Armed>,
 }
 
 impl PolledSources {
-    pub(super) fn new(deadline: relate_core::deadline::Armed, slot: Armed) -> Self {
+    pub(super) fn new(deadline: relate_core::deadline::Armed, slot: Option<Armed>) -> Self {
         Self {
             _deadline: deadline,
             _slot: slot,
         }
+    }
+}
+
+/// The connection's active external cancellation sources — one specification
+/// shared by arming and idle-token reuse so a new source lands in one place.
+pub(super) struct PolledSourceSpec<'a> {
+    pub(super) timeout: Option<std::time::Duration>,
+    pub(super) cancel_slot: Option<&'a CancelSlot>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) cancel_signal: Option<&'a relate_core::CancelSignal>,
+}
+
+impl PolledSourceSpec<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        let has_signal = self.cancel_signal.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_signal = false;
+        self.timeout.is_none() && self.cancel_slot.is_none() && !has_signal
+    }
+
+    pub(super) fn arm(self, token: &CancelToken) -> PolledSources {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(signal) = self.cancel_signal {
+            token.install_signal(signal.clone());
+        }
+        PolledSources::new(
+            relate_core::deadline::arm(token, self.timeout),
+            self.cancel_slot.map(|s| s.arm(token)),
+        )
     }
 }

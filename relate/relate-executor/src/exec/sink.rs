@@ -34,30 +34,80 @@ pub(crate) struct SinkProjection<'a> {
     /// [`finish_match_row`]. The sink declines an explicit `GROUP BY` and an
     /// aggregate item, so it only ever sees the implicit-grouping decision.
     order: OrderKeys<'a>,
-    names: RowNames,
-    /// Shared schema for the projected items alone, used as the `ORDER BY`
-    /// evaluation scope when [`Self::keys_read_projected_only`] holds.
-    item_row_names: RowNames,
-    /// Whether every order key reads only the incoming row's bindings: none
-    /// names a projected column, so a key evaluated against the incoming row
-    /// answers what the projected scope would (a verbatim key's item is the
-    /// same expression, evaluated on the same incoming row). Decided once
-    /// here; with it the window path keys a candidate before projecting it.
-    keys_read_incoming: bool,
-    /// Whether every order key only references projected item aliases (or
-    /// resolves verbatim to a projected item), or `ORDER BY` is absent. When
-    /// true, [`finish_match_row`] evaluates order keys directly against the
-    /// small projected row without cloning the incoming row.
-    keys_read_projected_only: bool,
-    /// The order the clause's first key names, when a candidate stream of
-    /// that order exists — `id(var)` ascending (an id-ordered scan), or
-    /// `var.key` either way (a range index walk) — so a full window can stop
-    /// the stream.
-    basis: Option<OrderBasis>,
+    /// Row schemas and order-key scope facts derived once from `fields`/`order`.
+    analysis: OrderAnalysis,
     /// One run-owned slot per projected item, in item order, each holding
     /// its item's expression: a closed item evaluates once and every row
     /// clones the answer (ADR-0768).
     slots: Vec<ClosedSlot<'a>>,
+}
+
+/// Row schemas and order-clause scope analysis derived once when constructing
+/// [`SinkProjection`].
+struct OrderAnalysis {
+    names: RowNames,
+    /// Shared schema for the projected items alone, used as the `ORDER BY`
+    /// evaluation scope when `keys_read_projected_only` holds.
+    item_row_names: RowNames,
+    /// Whether every order key reads only the incoming row's bindings.
+    keys_read_incoming: bool,
+    /// Whether every order key only references projected item aliases (or
+    /// `ORDER BY` is absent).
+    keys_read_projected_only: bool,
+    /// The order the clause's first key names, when a candidate stream of
+    /// that order can stop a full window.
+    basis: Option<OrderBasis>,
+}
+
+impl OrderAnalysis {
+    fn derive(fields: &ProjectionFields<'_>, item_names: &[String], order: &OrderKeys<'_>) -> Self {
+        let items = fields.items;
+        let order_items = fields.order;
+        let item_row_names = RowNames::new(item_names);
+        if order.is_empty() {
+            return Self {
+                names: item_row_names.clone(),
+                item_row_names,
+                keys_read_projected_only: true,
+                keys_read_incoming: false,
+                basis: None,
+            };
+        }
+        let mut names = item_names.to_vec();
+        debug_assert_eq!(names.len(), items.len());
+        for index in 0..order.len() {
+            names.push(order.name(index).to_string());
+        }
+        let item_name_set: HashSet<String> = item_names.iter().cloned().collect();
+        let keys_read_projected_only = order.all_keys_within(&item_name_set);
+        // A name an item rebinds to something else shadows the incoming row's
+        // binding; an item that passes the variable through under its own
+        // name (`RETURN n`) rebinds it to the same value, so a key reading
+        // it reads what the incoming row holds.
+        let shadowed: HashSet<String> = items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| {
+                !matches!(&item.expr, Expr::Variable(var)
+                    if var.with_str(|name| name == item.output_name(*index)))
+            })
+            .map(|(index, item)| item.output_name(index))
+            .collect();
+        let keys_read_incoming = order
+            .exprs()
+            .all(|expr| relate_ir::all_vars_satisfy(expr, |var| !shadowed.contains(var)));
+        // Only when every item and the key read nothing but that node (or a
+        // literal): the scan stops reading rows past the page, so an
+        // expression that could raise on one of them must keep the full scan.
+        let basis = order_basis_of(order_items, items, keys_read_incoming);
+        Self {
+            names: RowNames::new(&names),
+            item_row_names,
+            keys_read_projected_only,
+            keys_read_incoming,
+            basis,
+        }
+    }
 }
 
 impl<'a> SinkProjection<'a> {
@@ -72,46 +122,12 @@ impl<'a> SinkProjection<'a> {
         // filtered name list aligns with `items` index for index and the
         // output schema opens with the items' columns in that order.
         let item_names = projection_names(items);
-        let mut names = item_names.clone();
-        debug_assert_eq!(names.len(), items.len());
         let order = OrderKeys::new(graph, order_items, items, false);
-        for index in 0..order.len() {
-            names.push(order.name(index).to_string());
-        }
-        let item_name_set: HashSet<String> = item_names.iter().cloned().collect();
-        let keys_read_projected_only = order.all_keys_within(&item_name_set);
-        let item_row_names = RowNames::new(&item_names);
-        // A name an item rebinds to something else shadows the incoming row's
-        // binding; an item that passes the variable through under its own
-        // name (`RETURN n`) rebinds it to the same value, so a key reading
-        // it reads what the incoming row holds.
-        let shadowed: HashSet<String> = items
-            .iter()
-            .enumerate()
-            .filter(|(index, item)| {
-                !matches!(&item.expr, Expr::Variable(var)
-                    if var.with_str(|name| name == item.output_name(*index)))
-            })
-            .map(|(index, item)| item.output_name(index))
-            .collect();
-        let keys_read_incoming = !order.is_empty()
-            && order.exprs().all(|expr| {
-                let mut vars = HashSet::new();
-                relate_ir::expr_vars(expr, &mut vars);
-                vars.iter().all(|var| !shadowed.contains(var))
-            });
-        // Only when every item and the key read nothing but that node (or a
-        // literal): the scan stops reading rows past the page, so an
-        // expression that could raise on one of them must keep the full scan.
-        let basis = order_basis_of(order_items, items, keys_read_incoming);
+        let analysis = OrderAnalysis::derive(&fields, &item_names, &order);
         Self {
             fields,
             order,
-            names: RowNames::new(&names),
-            item_row_names,
-            keys_read_incoming,
-            keys_read_projected_only,
-            basis,
+            analysis,
             slots: items
                 .iter()
                 .map(|item| ClosedSlot::new(&item.expr))
@@ -122,7 +138,7 @@ impl<'a> SinkProjection<'a> {
     /// The order the clause's first key names, when a candidate stream of
     /// that order can stop a full window.
     pub(crate) fn basis(&self) -> Option<&OrderBasis> {
-        self.basis.as_ref()
+        self.analysis.basis.as_ref()
     }
 
     /// Whether a window may key `row` before projecting it: the keys read
@@ -131,7 +147,7 @@ impl<'a> SinkProjection<'a> {
     /// window rejects raises exactly what projecting it first would have
     /// raised: nothing.
     pub(crate) fn keys_before_projection(&self, graph: &ExecGraph<'_>, row: &Row) -> bool {
-        self.keys_read_incoming
+        self.analysis.keys_read_incoming
             && self
                 .fields
                 .items
@@ -171,7 +187,7 @@ impl<'a> SinkProjection<'a> {
     ) -> Result<Row> {
         let mut values = self.item_values(graph, row, params)?;
         values.extend(keys);
-        Ok(Row::from_names(&self.names, values))
+        Ok(Row::from_names(&self.analysis.names, values))
     }
 
     /// The projected items' values for `row`, in item order. The buffer is
@@ -184,7 +200,7 @@ impl<'a> SinkProjection<'a> {
         row: &Row,
         params: &BTreeMap<String, Value>,
     ) -> Result<Vec<Value>> {
-        let mut values = Vec::with_capacity(self.names.names().len());
+        let mut values = Vec::with_capacity(self.analysis.names.names().len());
         for slot in &self.slots {
             values.push(slot.eval(graph, row, params)?);
         }
@@ -194,15 +210,18 @@ impl<'a> SinkProjection<'a> {
     /// The projected items' columns: the output schema's leading
     /// `items.len()` names, in item order — read from `item_row_names`.
     fn item_names(&self) -> &[String] {
-        self.item_row_names.names()
+        self.analysis.item_row_names.names()
     }
 
     /// Projected `(item, output_name)` pairs in output column order.
     pub(crate) fn item_pairs(&self) -> impl Iterator<Item = (&relate_ir::Projection, &str)> {
-        self.fields
-            .items
-            .iter()
-            .zip(self.item_row_names.names().iter().map(String::as_str))
+        self.fields.items.iter().zip(
+            self.analysis
+                .item_row_names
+                .names()
+                .iter()
+                .map(String::as_str),
+        )
     }
 }
 
@@ -275,8 +294,8 @@ pub(crate) fn finish_match_row(
     // is no scope row to build — the parked values follow the items, and
     // the output schema already carries their columns.
     if !projection.order.is_empty() {
-        let parked = if projection.keys_read_projected_only {
-            let scope = Row::from_names(&projection.item_row_names, values);
+        let parked = if projection.analysis.keys_read_projected_only {
+            let scope = Row::from_names(&projection.analysis.item_row_names, values);
             let parked = parked_values(&projection.order, &scope, |expr, scope| {
                 eval(graph, scope, expr, params)
             })?;
@@ -293,7 +312,7 @@ pub(crate) fn finish_match_row(
         };
         values.extend(parked);
     }
-    Ok(Row::from_names(&projection.names, values))
+    Ok(Row::from_names(&projection.analysis.names, values))
 }
 
 #[cfg(test)]
@@ -479,7 +498,7 @@ mod tests {
         let query =
             parse_and_lower("WITH null AS n RETURN n.a AS a, n.b AS b ORDER BY a, b").unwrap();
         let projection = projection_of(&query);
-        assert!(projection.keys_read_projected_only);
+        assert!(projection.analysis.keys_read_projected_only);
         let graph = Graph::default();
         let view = ExecGraph::read(&graph);
         let row = row_with_n(&[("a", Value::Int(1)), ("b", Value::Int(2))]);

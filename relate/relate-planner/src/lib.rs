@@ -78,7 +78,10 @@ pub use crate::expr_text::expr_text;
 /// on every cache hit (ADR-0651), so a value-dependent statement falls
 /// to an uncached compile that re-derives the class under those
 /// parameters.
-pub use crate::hit_veto::plan_has_bound_value_dependent_site;
+pub use crate::hit_veto::{
+    plan_has_bound_value_dependent_site, plan_has_bound_value_dependent_site_with_sites,
+    HitVetoSites,
+};
 pub use crate::inline::{hit_is_inline_safe, plan_is_bounded_work, plan_references_auto_parameter};
 pub use crate::names::{
     branch_arm_declared_columns, call_subquery_export_columns, clause_declared_names,

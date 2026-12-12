@@ -23,7 +23,6 @@ use super::reservation::{
 };
 use super::stream::ConsumerStream;
 use super::Connection;
-use crate::gate::post_explain_gates;
 use crate::plan_coherence::Coherent;
 use crate::profile::ProfileMetrics;
 use crate::token_budget::PlanHold;
@@ -259,7 +258,7 @@ impl Connection {
         let Admission { facts, origin } = admission;
         let params = facts.params(run.params);
         let logical = facts.plan.logical.as_ref();
-        post_explain_gates(logical, params)?;
+        facts.post_explain.check(params)?;
         self.write_batch_policy(logical)?;
         let reservation = self.reserve_statement(run.cypher, run.params)?;
         let charge = match self.charge_plan(origin)? {
