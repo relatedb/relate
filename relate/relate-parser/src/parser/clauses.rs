@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::token::token_start_byte;
 use admin::{CLAUSE_START_SHAPES, DROP_SHAPES};
 
 /// The three hint kinds `parse_using_hints` keeps: the `USING SCAN`

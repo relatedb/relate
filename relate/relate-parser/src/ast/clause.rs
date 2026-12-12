@@ -838,6 +838,15 @@ pub enum CallScope {
     Vars(Vec<SmallName>),
 }
 
+impl CallScope {
+    /// Whether the subquery carries a scope clause (`CALL (…) { … }` /
+    /// `CALL (*) { … }`) rather than the naked `CALL { … }`. Mirrors
+    /// `relate_ir::CallScope::has_scope_clause`.
+    pub fn has_scope_clause(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// `USE <graph-expr>` clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UseClause {

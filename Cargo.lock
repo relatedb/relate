@@ -3306,6 +3306,7 @@ version = "1.6.1"
 dependencies = [
  "crc32fast",
  "indexmap",
+ "libc",
  "mimalloc",
  "relate-catalog",
  "relate-core",

@@ -241,16 +241,6 @@ struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token<'a>>,
     pos: usize,
-    /// Byte offset of the first byte of each 1-based source line
-    /// (`line_starts[0] == 0` is line 1's start). Precomputed once per parse
-    /// so `token_byte_offset` is O(1) instead of rescanning the whole source
-    /// per projection item. The lexer counts columns in *bytes* (see
-    /// `Lexer::advance`), so a token's byte offset is exactly
-    /// `line_starts[line - 1] + col - 1` — this also fixes the old
-    /// char-counted scan, which mismatched the lexer's byte-counted columns
-    /// (and returned `None`) as soon as any non-ASCII char preceded the
-    /// token.
-    line_starts: Vec<usize>,
     /// The clause-level pattern side-effect flags (label/quantifier mixing
     /// state); see [`PatternSideEffectFlags`]. One field so a speculative
     /// parse can snapshot/restore it by plain assignment.
@@ -490,7 +480,6 @@ impl<'a> Parser<'a> {
         let tokens = tokenize_with_options(source, options);
         Ok(Parser {
             source,
-            line_starts: crate::token::line_starts_of(source),
             tokens,
             pos: 0,
             side_effects: PatternSideEffectFlags::default(),

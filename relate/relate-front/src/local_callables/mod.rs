@@ -49,8 +49,10 @@ use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
 use relate_core::{Error, Result};
+#[cfg(test)]
 use relate_error::EngineError;
 
+#[cfg(test)]
 use crate::ast::tree::walk_statement_tree;
 use crate::validate::CallSite;
 use relate_parser::{
@@ -79,6 +81,7 @@ pub(crate) fn resolve(stmt: &mut Statement) -> Result<()> {
 /// the ADR-0371 `local-callables` preview gate checks before the resolver
 /// rewrites anything. A walk error propagates: the gate never answers
 /// "no" over a tree it could not walk.
+#[cfg(test)]
 pub fn statement_uses_local_callables(stmt: &Statement) -> std::result::Result<bool, EngineError> {
     let mut uses = false;
     walk_statement_tree(
@@ -335,7 +338,14 @@ impl Resolver {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::parse_and_lower;
+
+    #[test]
+    fn statement_uses_local_callables_cleanly() {
+        let stmt = relate_parser::parse("MATCH (n) RETURN n").unwrap();
+        assert!(!statement_uses_local_callables(&stmt).unwrap());
+    }
 
     fn err(query: &str) -> String {
         parse_and_lower(query).unwrap_err().to_string()

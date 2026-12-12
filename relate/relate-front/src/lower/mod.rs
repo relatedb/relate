@@ -102,7 +102,7 @@ fn validate_statement(
     //    a rule violation cannot hide inside nesting. The traversal-depth
     //    admission limit (LABS-610) and the safe-mode shape rules (LABS-680)
     //    ride the same battery.
-    crate::validate::validate_statement_tree_with_policy(stmt, policy, options)
+    let features = crate::validate::validate_statement_tree_with_policy(stmt, policy, options)
         .map_err(front_validation_error)?;
     // 2. The scope-sensitive validators -- they track bindings across the
     //    clauses of one linear statement body, which a nested body cannot do
@@ -111,44 +111,49 @@ fn validate_statement(
     //    admission gate run on the top-level statement; each covers nested
     //    bodies in its own way (FOREACH bodies share the enclosing scope and
     //    are reached by `validate_variable_types`'s own recursion).
-    crate::validate::validate_show_column_names(stmt).map_err(front_validation_error)?;
-    for validation in [
-        crate::call_scope::validate_call_scope_clauses(stmt),
-        crate::validate::validate_show_composability(stmt),
-        crate::validate::validate_show_system_graph_reads(stmt),
-        crate::validate::validate_show_requires_yield_before_return(stmt),
-        crate::validate::validate_variable_types(stmt),
-        crate::validate::validate_aggregation_semantics(stmt),
-        crate::validate::validate_expression_constraints(stmt),
-        // ADR-0497 §4: the function-name admission gate — deliberately
-        // after `validate_aggregation_semantics`, whose nesting rule reads
-        // gated aggregate aliases as aggregates (the planner's registry
-        // pin), and after the battery, whose boolean-position policy
-        // defers gated names to this gate (ADR-0715).
-        crate::validate::validate_function_admission(stmt, options.preview),
-        // LABS-709: dynamic key/label operands whose value is statically
-        // known from a binding (a `WITH`-projected variable) or from a bound
-        // parameter. Neo4j folds both before execution, so a bad one fails
-        // on a zero-row `MATCH` too. Runs last, after the historical
-        // statement battery, so first-error precedence is unchanged.
-        crate::validate::validate_scoped_dynamic_operands(stmt, params),
-        // The statically-typed builtin arguments over the same
-        // admission-time constants: a pattern-bound entity, a variable
-        // projected from a statically-known expression, a call's declared
-        // return, a bound parameter. Appended after the dynamic-operand
-        // rule, so every earlier validator keeps its first error.
-        crate::validate::validate_static_argument_types(stmt, params),
-        // The boolean positions over the same admission-time bindings: a
-        // variable projected from a statically-known expression, an
-        // UNWIND element, a pattern binding — the reference engine types
-        // them during semantic analysis whatever the row count. Appended
-        // last, so every earlier validator keeps its first error.
-        crate::validate::validate_scoped_boolean_positions(stmt, options.preview),
-    ] {
-        if let Err(error) = validation {
-            return Err(front_validation_error(error));
-        }
+    if features.has_show {
+        crate::validate::validate_show_column_names(stmt).map_err(front_validation_error)?;
     }
+    crate::call_scope::validate_call_scope_clauses(stmt).map_err(front_validation_error)?;
+    if features.has_show {
+        crate::validate::validate_show_composability(stmt).map_err(front_validation_error)?;
+        crate::validate::validate_show_system_graph_reads(stmt).map_err(front_validation_error)?;
+        crate::validate::validate_show_requires_yield_before_return(stmt)
+            .map_err(front_validation_error)?;
+    }
+    crate::validate::validate_variable_types(stmt).map_err(front_validation_error)?;
+    crate::validate::validate_aggregation_semantics(stmt).map_err(front_validation_error)?;
+    crate::validate::validate_expression_constraints(stmt).map_err(front_validation_error)?;
+    // ADR-0497 §4: the function-name admission gate — deliberately
+    // after `validate_aggregation_semantics`, whose nesting rule reads
+    // gated aggregate aliases as aggregates (the planner's registry
+    // pin), and after the battery, whose boolean-position policy
+    // defers gated names to this gate (ADR-0715).
+    crate::validate::validate_function_admission(stmt, options.preview)
+        .map_err(front_validation_error)?;
+    // LABS-709: dynamic key/label operands whose value is statically
+    // known from a binding (a `WITH`-projected variable) or from a bound
+    // parameter. Neo4j folds both before execution, so a bad one fails
+    // on a zero-row `MATCH` too. Runs last, after the historical
+    // statement battery, so first-error precedence is unchanged.
+    if features.has_dynamic_operand {
+        crate::validate::validate_scoped_dynamic_operands(stmt, params)
+            .map_err(front_validation_error)?;
+    }
+    // The statically-typed builtin arguments over the same
+    // admission-time constants: a pattern-bound entity, a variable
+    // projected from a statically-known expression, a call's declared
+    // return, a bound parameter. Appended after the dynamic-operand
+    // rule, so every earlier validator keeps its first error.
+    crate::validate::validate_static_argument_types(stmt, params)
+        .map_err(front_validation_error)?;
+    // The boolean positions over the same admission-time bindings: a
+    // variable projected from a statically-known expression, an
+    // UNWIND element, a pattern binding — the reference engine types
+    // them during semantic analysis whatever the row count. Appended
+    // last, so every earlier validator keeps its first error.
+    crate::validate::validate_scoped_boolean_positions(stmt, options.preview)
+        .map_err(front_validation_error)?;
     Ok(())
 }
 

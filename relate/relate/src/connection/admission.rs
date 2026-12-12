@@ -21,7 +21,7 @@ use relate_planner::{
     QueryType,
 };
 
-use super::cache::{CacheHit, CacheUse, InsertSeed, Lookup};
+use super::cache::{CacheHit, CacheUse, EffectiveParams, InsertSeed, Lookup};
 use super::reservation::PlanOrigin;
 use super::Connection;
 use crate::gate::ResultStamp;
@@ -79,13 +79,9 @@ pub(super) struct AdmittedFacts {
     /// so the facts cannot drift between shapes on the way to the
     /// stamping tail.
     pub(super) timing: crate::phase_timing::AdmissionTiming,
-    /// ADR-0503: the hit path's already-merged effective parameter map —
-    /// the caller's own plus the extracted `$__AUTO_*__` values, merged
-    /// once where the gates ran under it, so every consumer after
-    /// admission sees the values exactly as a hand-written parameterized
-    /// statement would and the caller merges nothing. `None` on every
-    /// other path: the caller's undisturbed map IS the effective one.
-    pub(super) effective: Option<BTreeMap<String, Value>>,
+    /// ADR-0503: the statement's effective parameters — either borrowing
+    /// the caller's own map or holding the merged auto-parameter map.
+    pub(super) effective: EffectiveParams,
     /// The statement's authored spellings (ADR-0718), one per extracted
     /// literal, empty on every original-text compile (such a plan never
     /// carries a placeholder — the reserved-prefix caller check excludes
@@ -105,7 +101,7 @@ impl AdmittedFacts {
         plan: crate::plan_coherence::AdmittedPlan,
         stamp: ResultStamp,
         timing: crate::phase_timing::AdmissionTiming,
-        effective: Option<BTreeMap<String, Value>>,
+        effective: EffectiveParams,
         spellings: Arc<relate_parser::AuthoredSpellings>,
     ) -> Self {
         let admin = is_database_admin_command(&plan.logical);
@@ -128,7 +124,7 @@ impl AdmittedFacts {
         &'a self,
         caller: &'a BTreeMap<String, Value>,
     ) -> &'a BTreeMap<String, Value> {
-        self.effective.as_ref().unwrap_or(caller)
+        self.effective.as_map(caller)
     }
 }
 
@@ -219,17 +215,14 @@ impl Connection {
         let tail = match self.cache_lookup(cypher, params, cache, preview) {
             Lookup::Hit(hit) => {
                 // The cache-hit inline route's containment rule
-                // (ADR-0663), its one home: the planner's composer over
-                // the entry's plan and carried AST. A probe hit that
-                // fails any conjunct is the probe's cold — the worker's
-                // full admission re-runs every stage and serves the hit
-                // on its own stack. A probe hit that passes is the
-                // inline route's own (the observable the route's tests
-                // read); a query-mode hit below is the worker's and
-                // counts nothing.
-                if cache == CacheUse::RawProbe
-                    && !relate_planner::hit_is_inline_safe(&hit.handles.plan, &hit.handles.query)
-                {
+                // (ADR-0663, widened with ADR-0718): precomputed on the
+                // entry's handles. A probe hit that fails is the probe's
+                // cold — the worker's full admission re-runs every stage
+                // and serves the hit on its own stack. A probe hit that
+                // passes is the inline route's own (the observable the
+                // route's tests read); a query-mode hit below is the
+                // worker's and counts nothing.
+                if cache == CacheUse::RawProbe && !hit.handles.inline_safe() {
                     return Ok(Prefix::Cold {
                         preview,
                         tail: UncachedTail::Bypassed,
@@ -323,14 +316,15 @@ impl Connection {
             effective,
             outcome,
             template,
-        } = self.admit_from_cache(
-            cypher,
-            hit.handles,
-            hit.stage,
-            &hit.values,
-            &spellings,
-            params,
-        )?;
+        } = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?;
+        if hit.stage != crate::PlanCacheOutcome::HitRawFastPath {
+            crate::plan_cache::lock(&self.inner).note_raw(
+                &template,
+                cypher,
+                &hit.values,
+                &spellings,
+            );
+        }
         // A shared plan was compiled for one literal value. The five
         // value-dependent classes that survive to a hit each have exactly
         // one owner — the bound float/integer site and the UNWIND/FOR
@@ -345,7 +339,8 @@ impl Connection {
         // its owner (the insert gate, the typed auto-parameter names, the
         // constructor guard, the normalizer's depth cap and the payload
         // boundary's guard close the rest).
-        let literal_rejected = plan_has_bound_value_dependent_site(&plan.logical, &effective);
+        let literal_rejected =
+            plan_has_bound_value_dependent_site(&plan.logical, effective.as_map(params));
         if literal_rejected {
             // LABS-1120: the hit was rejected for literal-shape safety —
             // the statement runs an original compile, so no cached plan
@@ -369,7 +364,7 @@ impl Connection {
                     stages: relate_front::ParseStages::ZERO,
                     plan_cache: outcome,
                 },
-                Some(effective),
+                effective,
                 spellings,
             ),
             origin: PlanOrigin::Hit { template },
@@ -427,7 +422,7 @@ impl Connection {
                     stages: parsed.stages,
                     plan_cache: cache,
                 },
-                None,
+                EffectiveParams::Caller,
                 Arc::new(Vec::new()),
             ),
             origin: PlanOrigin::Statement(bytes),
@@ -468,7 +463,7 @@ impl Connection {
                     stages: compiled.stages,
                     plan_cache: crate::PlanCacheOutcome::Miss,
                 },
-                Some(compiled.effective),
+                EffectiveParams::Merged(compiled.effective),
                 seed_spellings,
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),

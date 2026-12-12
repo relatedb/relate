@@ -14,7 +14,6 @@ use crate::test_gates::assert_preview_gate_closed;
 /// last site of a kind fails here.
 #[test]
 fn declared_gate_sites_behave_as_named() {
-    use crate::preview_gate::detector_uses;
     use relate_core::{
         DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature, PreviewFeatures,
         PREVIEW_FEATURES,
@@ -74,17 +73,22 @@ fn declared_gate_sites_behave_as_named() {
                     declared_kinds.insert(kind);
                     let src = probe(kind);
                     let stmt = parse_sized_with_options(src, options).expect("probe parses");
+                    let detected =
+                        crate::preview_gate::scan_detected_gates(&stmt, PreviewFeatures::none())
+                            .expect("detector runs");
                     assert!(
-                        detector_uses(kind, &stmt).expect("detector runs"),
+                        detected.uses_detector(kind),
                         "{name}: {kind:?} detector did not fire on {src}"
                     );
                 }
                 GateOwner::GraphTypeWalk => {
                     let src = graph_type_probe(*feature);
                     let stmt = parse_sized_with_options(src, options).expect("probe parses");
-                    let gates = validate::statement_graph_type_gates(&stmt).expect("gate walk");
+                    let detected =
+                        crate::preview_gate::scan_detected_gates(&stmt, PreviewFeatures::none())
+                            .expect("gate walk");
                     assert!(
-                        gates.contains(feature),
+                        detected.uses_graph_type_feature(*feature),
                         "{name}: the graph-type walk did not report it on {src}"
                     );
                 }

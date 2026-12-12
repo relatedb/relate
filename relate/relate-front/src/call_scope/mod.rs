@@ -551,7 +551,7 @@ fn check_return_items_aliased(stmt: &Statement, message: &str) -> Result<(), Eng
 /// 2026.10 reports "Not possible to enclose { ... } in 'CALL { ... }'. Use
 /// 'CALL () { ... }' instead." for both; the scope-clause form accepts them.
 fn reject_naked_call_shape(csq: &CallSubqueryClause) -> Result<(), EngineError> {
-    if !matches!(csq.scope, CallScope::None) {
+    if csq.scope.has_scope_clause() {
         return Ok(());
     }
     let conditional = union_chain(&csq.statement).any(|arm| {

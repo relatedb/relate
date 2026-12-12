@@ -3,10 +3,14 @@
 //! detector — the floor form of the statement is unchanged, so the front's
 //! detector loop fails it closed when the opt-in is off.
 
-use relate_error::EngineError;
-use relate_parser::{Clause, ExprKind, Statement};
+use relate_parser::{Clause, ExprKind};
 
+#[cfg(test)]
 use super::{statement_any_clause, statement_any_expr};
+#[cfg(test)]
+use relate_error::EngineError;
+#[cfg(test)]
+use relate_parser::Statement;
 
 /// Whether the statement's AST uses one of the FLOAT16/BFLOAT16 vector
 /// coordinate types (the ADR-0371 `float16-coordinate-types` gate of
@@ -20,19 +24,24 @@ use super::{statement_any_clause, statement_any_expr};
 ///
 /// The `VectorCoordKind` vocabulary is not re-spelled here: both arms test
 /// against the model's one coordinate-type table.
-pub(crate) fn statement_uses_float16_coordinate_types(
-    stmt: &Statement,
-) -> Result<bool, EngineError> {
+#[cfg(test)]
+fn statement_uses_float16_coordinate_types(stmt: &Statement) -> Result<bool, EngineError> {
     // The two syntactic homes are separate existence walks over the one
     // scaffold; either hit arms the gate.
     if statement_any_clause(stmt, clause_uses_float16_property_type)? {
         return Ok(true);
     }
-    statement_any_expr(stmt, |expr| match &expr.kind {
+    statement_any_expr(stmt, expr_uses_float16)
+}
+
+/// Whether an expression uses FLOAT16/BFLOAT16 via an `IS :: VECTOR<...>`
+/// type predicate or a `vector(..., FLOAT16|BFLOAT16)` constructor call.
+pub(crate) fn expr_uses_float16(expr: &relate_parser::Expr) -> bool {
+    match &expr.kind {
         ExprKind::IsType(is_type) => type_uses_float16(&is_type.type_expr),
         ExprKind::FunctionCall(call) => is_float16_vector_constructor(call),
         _ => false,
-    })
+    }
 }
 
 /// Whether a type expression names FLOAT16/BFLOAT16 as a vector coordinate
@@ -72,7 +81,7 @@ fn is_float16_family(kind: relate_parser::VectorCoordKind) -> bool {
 /// Whether a clause's own `<value type>` declarations name FLOAT16/BFLOAT16:
 /// a CIP-85 property-type constraint, or a graph type's element property
 /// types.
-fn clause_uses_float16_property_type(clause: &Clause) -> bool {
+pub(crate) fn clause_uses_float16_property_type(clause: &Clause) -> bool {
     match clause {
         Clause::CreateConstraint(constraint) => constraint
             .property_type
@@ -95,4 +104,15 @@ fn graph_type_body_uses_float16(body: &relate_parser::GraphTypeBody) -> bool {
                 .flat_map(|edge| edge.properties.iter()),
         )
         .any(|property| type_uses_float16(&property.value_type))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statement_uses_float16_cleanly() {
+        let stmt = relate_parser::parse("MATCH (n) RETURN n").unwrap();
+        assert!(!statement_uses_float16_coordinate_types(&stmt).unwrap());
+    }
 }

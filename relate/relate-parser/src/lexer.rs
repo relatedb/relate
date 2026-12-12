@@ -147,7 +147,7 @@ impl<'a> Lexer<'a> {
             tok_start: 0,
             line: 1,
             col: 1,
-            tokens: Vec::new(),
+            tokens: Vec::with_capacity((input.len() / 4).clamp(8, 256)),
             options,
         }
     }

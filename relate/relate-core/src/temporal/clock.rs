@@ -366,16 +366,19 @@ pub fn construct_clock(kind: ClockKind, mode: ClockMode, arg: Option<&Value>) ->
     }
 }
 
-/// The instants the running statement reads: its own pin, and the pin of the
-/// transaction it belongs to — the explicit transaction's begin instant, or
-/// (autocommit) the statement's own, settled once at guard installation.
-/// The two travel as one value — both present inside a guard, both absent
-/// outside any — so "one pinned, the other not" is unrepresentable. One cell,
-/// so the pair is installed and restored in lockstep.
-#[derive(Clone, Copy)]
-struct Pins {
-    statement: ClockReading,
-    transaction: ClockReading,
+/// The instants the running statement reads. In autocommit mode, one instant is
+/// sampled lazily on first read and shared between statement and transaction
+/// accessors. In an explicit transaction, `transaction` is pinned at `BEGIN`
+/// and `statement` is sampled lazily on first read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pins {
+    Autocommit {
+        statement: Option<ClockReading>,
+    },
+    Explicit {
+        statement: Option<ClockReading>,
+        transaction: ClockReading,
+    },
 }
 
 thread_local! {
@@ -417,18 +420,19 @@ impl QueryClockGuard {
     /// A statement of `transaction` (`None` = autocommit): a fresh statement
     /// instant, and the transaction's instant when it has one.
     pub fn within(transaction: Option<TransactionClock>) -> Self {
-        Self::install(ClockReading::wall_clock(), transaction.map(|t| t.0))
+        Self::install(match transaction {
+            Some(tx) => Pins::Explicit {
+                statement: None,
+                transaction: tx.0,
+            },
+            None => Pins::Autocommit { statement: None },
+        })
     }
 
     /// Installs the pins for the guard's lifetime, keeping the previous ones
     /// so a nested guard restores the outer statement's instants.
-    fn install(reading: ClockReading, transaction: Option<ClockReading>) -> Self {
-        let previous = PINS.with(|c| {
-            c.replace(Some(Pins {
-                statement: reading,
-                transaction: transaction.unwrap_or(reading),
-            }))
-        });
+    fn install(pins: Pins) -> Self {
+        let previous = PINS.with(|c| c.replace(Some(pins)));
         Self { previous }
     }
 }
@@ -438,16 +442,19 @@ impl QueryClockGuard {
     /// Test seam: pins the statement clock to `utc` with host local offset
     /// `local_offset`.
     pub fn pinned_at(utc: NaiveDateTime, local_offset: i32) -> Self {
-        Self::install(ClockReading::pinned(utc, local_offset), None)
+        let reading = ClockReading::pinned(utc, local_offset);
+        Self::install(Pins::Autocommit {
+            statement: Some(reading),
+        })
     }
 
     /// Test seam: a statement pinned at `statement` inside a transaction
     /// that began at `transaction`, both at host local offset 0.
     pub fn pinned_in_transaction(statement: NaiveDateTime, transaction: NaiveDateTime) -> Self {
-        Self::install(
-            ClockReading::pinned(statement, 0),
-            Some(ClockReading::pinned(transaction, 0)),
-        )
+        Self::install(Pins::Explicit {
+            statement: Some(ClockReading::pinned(statement, 0)),
+            transaction: ClockReading::pinned(transaction, 0),
+        })
     }
 }
 
@@ -466,27 +473,50 @@ fn unpinned_reading() -> ClockReading {
     ClockReading::wall_clock()
 }
 
-/// The one accessor over the installed pins: `select` names the statement's
-/// or the transaction's instant; outside any guard it is the documented
-/// [`unpinned_reading`].
-fn pinned_with(select: impl FnOnce(Pins) -> ClockReading) -> ClockReading {
-    PINS.with(|c| c.get()).map_or_else(unpinned_reading, select)
-}
-
-fn pinned() -> ClockReading {
-    pinned_with(|pins| pins.statement)
-}
-
 /// The observation `mode` names: the transaction's instant for
 /// [`ClockMode::Transaction`] (the statement's own pin outside an explicit
 /// transaction), the pinned statement instant for [`ClockMode::Statement`],
 /// the live wall clock for [`ClockMode::Realtime`].
 fn clock_reading(mode: ClockMode) -> ClockReading {
     match mode {
-        ClockMode::Transaction => pinned_with(|pins| pins.transaction),
-        ClockMode::Statement => pinned(),
         ClockMode::Realtime => ClockReading::wall_clock(),
+        ClockMode::Statement => pinned_statement(),
+        ClockMode::Transaction => pinned_transaction(),
     }
+}
+
+fn pinned_statement() -> ClockReading {
+    PINS.with(|c| match c.get() {
+        None => unpinned_reading(),
+        Some(
+            Pins::Autocommit { statement: Some(r) }
+            | Pins::Explicit {
+                statement: Some(r), ..
+            },
+        ) => r,
+        Some(mut pins) => {
+            let r = ClockReading::wall_clock();
+            match &mut pins {
+                Pins::Autocommit { statement } | Pins::Explicit { statement, .. } => {
+                    *statement = Some(r);
+                }
+            }
+            c.set(Some(pins));
+            r
+        }
+    })
+}
+
+fn pinned_transaction() -> ClockReading {
+    PINS.with(|c| match c.get() {
+        Some(Pins::Explicit { transaction, .. }) => transaction,
+        Some(Pins::Autocommit { .. }) => pinned_statement(),
+        None => unpinned_reading(),
+    })
+}
+
+fn pinned() -> ClockReading {
+    pinned_statement()
 }
 
 /// The pinned clock's value of a kind — the production paths' shared body
@@ -535,4 +565,112 @@ pub(super) fn now_time() -> Temporal {
 /// constructing a `Temporal` (the `time` truncate boundary).
 pub fn now_utc_dt() -> NaiveDateTime {
     pinned().utc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autocommit_guard_samples_lazily_and_shares_pin_both_orders() {
+        // Order 1: Statement read first, then Transaction read
+        {
+            let _guard = QueryClockGuard::new();
+            assert_eq!(
+                PINS.with(|c| c.get()),
+                Some(Pins::Autocommit { statement: None })
+            );
+            let stmt = clock_reading(ClockMode::Statement);
+            let tx = clock_reading(ClockMode::Transaction);
+            assert_eq!(stmt, tx);
+            assert_eq!(
+                PINS.with(|c| c.get()),
+                Some(Pins::Autocommit {
+                    statement: Some(stmt)
+                })
+            );
+        }
+
+        // Order 2: Transaction read first, then Statement read
+        {
+            let _guard = QueryClockGuard::new();
+            assert_eq!(
+                PINS.with(|c| c.get()),
+                Some(Pins::Autocommit { statement: None })
+            );
+            let tx = clock_reading(ClockMode::Transaction);
+            let stmt = clock_reading(ClockMode::Statement);
+            assert_eq!(tx, stmt);
+            assert_eq!(
+                PINS.with(|c| c.get()),
+                Some(Pins::Autocommit {
+                    statement: Some(stmt)
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_transaction_preserves_tx_clock_and_samples_statement_lazily() {
+        let tx = TransactionClock::begin();
+        let _guard = QueryClockGuard::within(Some(tx));
+
+        assert_eq!(
+            PINS.with(|c| c.get()),
+            Some(Pins::Explicit {
+                statement: None,
+                transaction: tx.0,
+            })
+        );
+
+        let tx_reading = clock_reading(ClockMode::Transaction);
+        assert_eq!(tx_reading, tx.0);
+        assert_eq!(
+            PINS.with(|c| c.get()),
+            Some(Pins::Explicit {
+                statement: None,
+                transaction: tx.0,
+            })
+        );
+
+        let stmt_reading1 = clock_reading(ClockMode::Statement);
+        assert_eq!(
+            PINS.with(|c| c.get()),
+            Some(Pins::Explicit {
+                statement: Some(stmt_reading1),
+                transaction: tx.0,
+            })
+        );
+
+        let stmt_reading2 = clock_reading(ClockMode::Statement);
+        assert_eq!(stmt_reading1, stmt_reading2);
+    }
+
+    #[test]
+    fn nested_guard_restores_outer_pins_cleanly_including_lazy_none() {
+        let outer = QueryClockGuard::new();
+        assert_eq!(
+            PINS.with(|c| c.get()),
+            Some(Pins::Autocommit { statement: None })
+        );
+
+        {
+            let _inner = QueryClockGuard::new();
+            let inner_stmt = clock_reading(ClockMode::Statement);
+            assert_eq!(
+                PINS.with(|c| c.get()),
+                Some(Pins::Autocommit {
+                    statement: Some(inner_stmt),
+                })
+            );
+        }
+
+        assert_eq!(
+            PINS.with(|c| c.get()),
+            Some(Pins::Autocommit { statement: None })
+        );
+
+        drop(outer);
+        assert!(PINS.with(|c| c.get().is_none()));
+    }
 }

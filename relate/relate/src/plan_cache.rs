@@ -192,6 +192,10 @@ pub(crate) struct EntryHandles {
     /// priced buckets, and whether that settled it as value-volatile
     /// (ADR-0712 decision 5).
     pub(crate) churn: ValueChurn,
+    /// Whether this plan and query are shallow and bounded work so raw
+    /// cache hits can run inline without worker handoff (ADR-0663, widened
+    /// with ADR-0718). Precomputed on insert/replan.
+    inline_safe: bool,
 }
 
 /// The value-driven re-plan budget of one template (ADR-0712 decision 5).
@@ -227,6 +231,58 @@ impl ValueChurn {
 }
 
 impl EntryHandles {
+    /// The canonical constructor for entry handles: computes `inline_safe`
+    /// from the plan and query, setting `dirty: false` and default grade.
+    pub(crate) fn compiled(
+        template: Arc<str>,
+        query: Arc<Query>,
+        plan: Arc<LogicalPlan>,
+        footprint: Arc<PlanFootprint>,
+        stamps: PlanStamps,
+        key_stats_epoch: Option<u64>,
+        churn: ValueChurn,
+    ) -> Self {
+        let inline_safe = relate_planner::hit_is_inline_safe(&plan, &query);
+        Self {
+            template,
+            query,
+            plan,
+            footprint,
+            stamps,
+            key_stats_epoch,
+            dirty: false,
+            grade: PlanGrade::default(),
+            churn,
+            inline_safe,
+        }
+    }
+
+    /// Update the entry's plan and coherence facts on re-plan: recomputes
+    /// `inline_safe` against the carried query, sets the fresh plan, footprint,
+    /// stamps, statistics epoch and churn, clears `dirty`, and resets `grade`.
+    pub(crate) fn install_plan(
+        &mut self,
+        plan: Arc<LogicalPlan>,
+        footprint: Arc<PlanFootprint>,
+        stamps: PlanStamps,
+        key_stats_epoch: Option<u64>,
+        churn: ValueChurn,
+    ) {
+        self.inline_safe = relate_planner::hit_is_inline_safe(&plan, &self.query);
+        self.plan = plan;
+        self.footprint = footprint;
+        self.stamps = stamps;
+        self.key_stats_epoch = key_stats_epoch;
+        self.churn = churn;
+        self.dirty = false;
+        self.grade = PlanGrade::default();
+    }
+
+    /// Whether this plan and query can run inline without worker handoff.
+    pub(crate) fn inline_safe(&self) -> bool {
+        self.inline_safe
+    }
+
     /// Whether the per-key statistics this plan was priced from still
     /// stand (ADR-0700 decision 3): none published, aged out or cleared
     /// since the stamp. A plan that never consulted them carries `None`
@@ -442,13 +498,9 @@ impl PlanCache {
             if let Some(hold) = entry.hold.as_mut() {
                 hold.grow_best_effort(logical);
             }
-            entry.handles.plan = plan;
-            entry.handles.footprint = footprint;
-            entry.handles.stamps = stamps;
-            entry.handles.key_stats_epoch = key_stats_epoch;
-            entry.handles.churn = churn;
-            entry.handles.dirty = false;
-            entry.handles.grade = PlanGrade::default();
+            entry
+                .handles
+                .install_plan(plan, footprint, stamps, key_stats_epoch, churn);
         }
     }
 

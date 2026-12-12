@@ -602,6 +602,16 @@ impl<'a> Token<'a> {
         matches!(self.ty, TokenType::Parameter) && self.literal.is_empty()
     }
 
+    /// Byte offset of this token's first byte in `source` (of length `src_len`),
+    /// or `None` for a synthesized token (`line == 0`) or out-of-range offset.
+    pub(crate) fn source_start(&self, src_len: usize) -> Option<usize> {
+        if self.line == 0 {
+            return None;
+        }
+        let offset = self.offset as usize;
+        (offset <= src_len).then_some(offset)
+    }
+
     /// Build a token whose text is borrowed (`&'a str` / `&'static str`) or
     /// owned (`String`), per the ADR-0505 literal rule — `Into<Cow>` accepts
     /// all three without a hidden copy.
@@ -836,6 +846,7 @@ pub fn quote_identifier(name: &str) -> String {
 /// Byte offset of the first byte of each 1-based line; O(source) once.
 /// The one spelling of the line table, shared by the parser's
 /// `token_byte_offset` and the statement normalizer (ADR-0503).
+#[cfg(test)]
 pub(crate) fn line_starts_of(source: &str) -> Vec<usize> {
     let mut starts = vec![0];
     for (i, b) in source.bytes().enumerate() {
@@ -854,6 +865,7 @@ pub(crate) fn line_starts_of(source: &str) -> Vec<usize> {
 /// non-ASCII text. `None` when the position does not land inside the
 /// source — the one spelling of that half of the contract, so no caller
 /// re-checks it.
+#[cfg(test)]
 pub(crate) fn token_start_byte(
     tok: &Token<'_>,
     line_starts: &[usize],

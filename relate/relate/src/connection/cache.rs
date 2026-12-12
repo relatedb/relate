@@ -87,6 +87,27 @@ pub(super) struct InsertSeed {
     pub(super) spellings: Arc<relate_parser::AuthoredSpellings>,
 }
 
+/// The effective parameters of a statement (ADR-0503): either borrowing
+/// the caller's map directly when no auto-parameters were extracted, or
+/// holding the merged map when literal extraction produced auto-parameters.
+#[derive(Debug)]
+pub(super) enum EffectiveParams {
+    Caller,
+    Merged(BTreeMap<String, Value>),
+}
+
+impl EffectiveParams {
+    pub(super) fn as_map<'a>(
+        &'a self,
+        caller: &'a BTreeMap<String, Value>,
+    ) -> &'a BTreeMap<String, Value> {
+        match self {
+            Self::Caller => caller,
+            Self::Merged(merged) => merged,
+        }
+    }
+}
+
 /// What a cache hit resolved to (stage 3's outcome): the shared plan,
 /// its stamp, the already-built effective parameter map — the caller
 /// merges nothing, clones nothing — the hit's plan-cache outcome
@@ -96,7 +117,7 @@ pub(super) struct InsertSeed {
 pub(super) struct CacheHit {
     pub(super) plan: crate::plan_coherence::AdmittedPlan,
     pub(super) stamp: ResultStamp,
-    pub(super) effective: BTreeMap<String, Value>,
+    pub(super) effective: EffectiveParams,
     pub(super) outcome: crate::PlanCacheOutcome,
     pub(super) template: Arc<str>,
 }
@@ -252,19 +273,21 @@ impl Connection {
     /// lookup must never queue behind a re-plan).
     pub(super) fn admit_from_cache(
         &self,
-        cypher: &str,
         handles: EntryHandles,
         stage: crate::PlanCacheOutcome,
         values: &[(String, Value)],
-        spellings: &relate_parser::AuthoredSpellings,
         params: &BTreeMap<String, Value>,
     ) -> Result<CacheHit> {
         let read = self.inner.read_guard()?;
         // The effective parameters: the caller's map plus this statement's
-        // extracted literal values — the gates below (and every consumer
-        // after admission) see the values exactly as a hand-written
-        // parameterized statement would.
-        let effective = effective_params(params, values);
+        // extracted literal values (Caller when no auto-parameters were extracted,
+        // avoiding a BTreeMap clone on the hit path).
+        let effective = if values.is_empty() {
+            EffectiveParams::Caller
+        } else {
+            EffectiveParams::Merged(effective_params(params, values))
+        };
+        let effective_ref = effective.as_map(params);
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
         let current = stamps.generation;
         // The per-key statistics epoch (ADR-0700), read under the same
@@ -312,7 +335,7 @@ impl Connection {
         // no planning. Checked after the two unconditional causes (they
         // re-plan whatever the buckets say) and never for a value-volatile
         // entry (decision 5: it was priced for no value in particular).
-        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, &effective);
+        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, effective_ref);
         let values_moved = entry_stamps.epoch == epoch_now
             && stats_fresh
             && !churn.volatile()
@@ -379,10 +402,10 @@ impl Connection {
                     crate::stats::ValuePricing::FromValues
                 };
                 let (replanned, key_stats_epoch) =
-                    self.plan_stamped_under_guard((*query).clone(), &effective, pricing)?;
+                    self.plan_stamped_under_guard((*query).clone(), effective_ref, pricing)?;
                 let replanned = Arc::new(replanned);
                 let footprint =
-                    Arc::new(self.footprint_under_guard(&replanned, &effective, pricing));
+                    Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
                 crate::plan_cache::lock(&self.inner).update_plan(
                     &template,
@@ -399,13 +422,7 @@ impl Connection {
                 outcome = crate::PlanCacheOutcome::Replan;
             }
         }
-        // Remember this text and its values: the next identical text
-        // resolves through stage 1 without the normalizer pass. The
-        // helper is idempotent — a stage-1 hit's entry already carries
-        // exactly this text and these values, so its re-record is a
-        // compare-and-skip, never an allocation.
-        crate::plan_cache::lock(&self.inner).note_raw(&template, cypher, values, spellings);
-        let stamp = self.gates_classify_under_guard(&plan, &effective)?;
+        let stamp = self.gates_classify_under_guard(&plan, effective_ref)?;
         // The effective map rides out with the plan: the caller merges
         // nothing, clones nothing — the one derivation happened here. The
         // template rides out too: the execution that follows records its
@@ -489,17 +506,15 @@ impl Connection {
         // fresh plan's dirty/grade defaults set (a re-plan or an insert
         // starts the grade over — ADR-0687 decision 6: the first graded
         // execution records the baseline).
-        let handles = EntryHandles {
-            template: template.into(),
-            query: Arc::new(parsed.query),
-            plan: Arc::new(plan),
+        let handles = EntryHandles::compiled(
+            template.into(),
+            Arc::new(parsed.query),
+            Arc::new(plan),
             footprint,
             stamps,
             key_stats_epoch,
-            dirty: false,
-            grade: crate::plan_grade::PlanGrade::default(),
-            churn: crate::plan_cache::ValueChurn::default(),
-        };
+            crate::plan_cache::ValueChurn::default(),
+        );
         let bytes = entry_bytes(
             &handles.template,
             &handles.query,

@@ -50,6 +50,9 @@ serde_json = { workspace = true }
 indexmap = { workspace = true }
 web-time = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 relate-executor = { workspace = true, features = ["test-hooks"] }
 tempfile = { workspace = true }

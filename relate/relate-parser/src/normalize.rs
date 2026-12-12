@@ -71,7 +71,7 @@ use crate::lexer::{tokenize_with_options, ParseOptions};
 use crate::parser::{parse_int_literal, MAX_NESTING_DEPTH, MAX_QUERY_BYTES};
 
 use crate::token::{
-    is_field_terminator_word, line_starts_of, quote_identifier, token_start_byte, Token, TokenType,
+    identifier_needs_quotes, is_field_terminator_word, quote_identifier, Token, TokenType,
 };
 use relate_model::identifier::parameter_reference;
 
@@ -129,18 +129,15 @@ pub fn normalize_statement(src: &str, options: ParseOptions) -> NormalizeOutcome
         return NormalizeOutcome::NotCacheable;
     }
     let tokens = tokenize_with_options(src, options);
-    let line_starts = line_starts_of(src);
     let scan_budget = tokens.len() as u64 * 2 + SCAN_STEP_HEADROOM;
     let mut pass = Pass {
         src,
         tokens: &tokens,
-        line_starts: &line_starts,
-        template: String::new(),
+        template: String::with_capacity(src.len() + 32),
         spans: Vec::new(),
         values: Vec::new(),
         spellings: Vec::new(),
         next_index: 0,
-        call_argument: call_argument_context(&tokens),
         scan_steps: Cell::new(0),
         scan_budget,
     };
@@ -162,7 +159,6 @@ const SCAN_STEP_HEADROOM: u64 = 64;
 struct Pass<'a, 't> {
     src: &'a str,
     tokens: &'t [Token<'a>],
-    line_starts: &'a [usize],
     /// The template under construction: the rendered tokens joined with
     /// single spaces.
     template: String,
@@ -178,13 +174,6 @@ struct Pass<'a, 't> {
     spellings: Vec<String>,
     /// The one counter every placeholder name derives from.
     next_index: usize,
-    /// Whether each token sits inside a function call's argument list —
-    /// the innermost unmatched opener enclosing it is a `(` whose callee
-    /// identifier stands before it (a map or list nested in the argument
-    /// list is still argument territory). One linear precompute pass
-    /// (before the run loop), so the literal guards are a lookup, never a
-    /// per-literal rescan of the token prefix.
-    call_argument: Vec<bool>,
     /// The list scan's consumed steps against `scan_budget` (see the
     /// scan's doc) — a `Cell` so the scan stays `&self`, matching the
     /// run loop's borrows.
@@ -207,13 +196,24 @@ impl<'a, 't> Pass<'a, 't> {
     }
 
     fn run(&mut self) -> Option<Normalized> {
+        let mut parens: Vec<bool> = Vec::new();
         let mut i = 0;
         while i < self.tokens.len() {
             if self.scan_exhausted() {
                 return None;
             }
             let tok = &self.tokens[i];
+            let in_call = matches!(parens.last(), Some(&true));
             match tok.ty {
+                TokenType::LeftParen => {
+                    let is_call = i > 0 && self.tokens[i - 1].ty == TokenType::Identifier;
+                    parens.push(is_call);
+                    self.push_rendered(&tok.literal);
+                }
+                TokenType::RightParen => {
+                    parens.pop();
+                    self.push_rendered(&tok.literal);
+                }
                 // A lexer error token fails the real parse; there is
                 // nothing to cache.
                 TokenType::Error => return None,
@@ -233,7 +233,15 @@ impl<'a, 't> Pass<'a, 't> {
                         // re-tested as a raw literal here.
                         return None;
                     }
-                    self.push_rendered(&parameter_reference(&tok.literal));
+                    if !identifier_needs_quotes(&tok.literal) {
+                        if !self.template.is_empty() {
+                            self.template.push(' ');
+                        }
+                        self.template.push('$');
+                        self.template.push_str(&tok.literal);
+                    } else {
+                        self.push_rendered(&parameter_reference(&tok.literal));
+                    }
                 }
                 // A CIP-261 interpolated string embeds expressions, and an
                 // embedded parameter reference is invisible to the
@@ -245,18 +253,22 @@ impl<'a, 't> Pass<'a, 't> {
                 // interpolation itself.
                 TokenType::InterpString => return None,
                 TokenType::Identifier => {
-                    self.push_rendered(&quote_identifier(&tok.literal));
+                    if !identifier_needs_quotes(&tok.literal) {
+                        self.push_rendered(&tok.literal);
+                    } else {
+                        self.push_rendered(&quote_identifier(&tok.literal));
+                    }
                 }
                 TokenType::Integer | TokenType::Float
                     if !self.after_quantifier_bound(i)
                         && !self.signed_float_zero(i)
-                        && !self.call_argument[i] =>
+                        && !in_call =>
                 {
                     let value = literal_value(tok)?;
                     self.replace_token(i, value)?;
                 }
                 TokenType::String => {
-                    if self.is_map_key(i) || self.is_field_terminator(i) || self.call_argument[i] {
+                    if self.is_map_key(i) || self.is_field_terminator(i) || in_call {
                         // A guarded string (map key, LOAD CSV field
                         // terminator, or a function-call argument) stays
                         // in the template, quoted — the quotes keep it
@@ -267,7 +279,7 @@ impl<'a, 't> Pass<'a, 't> {
                         self.replace_token(i, literal_value(tok)?)?;
                     }
                 }
-                TokenType::LeftBracket if self.collapses_as_list_group(i) => {
+                TokenType::LeftBracket if self.collapses_as_list_group(i, in_call) => {
                     if let Some((close, elements)) = self.scan_literal_group(i + 1) {
                         // The whole bracket group is one parameter whose
                         // value is the list (lists-as-one-param, the
@@ -315,7 +327,7 @@ impl<'a, 't> Pass<'a, 't> {
 
     /// The byte offset of token `i`'s first byte.
     fn start_byte(&self, i: usize) -> Option<usize> {
-        token_start_byte(&self.tokens[i], self.line_starts, self.src.len())
+        self.tokens[i].source_start(self.src.len())
     }
 
     /// The byte offset the token after `i` starts at — the end of token
@@ -323,7 +335,7 @@ impl<'a, 't> Pass<'a, 't> {
     /// the literal); the source end for the final token.
     fn end_byte(&self, i: usize) -> Option<usize> {
         match self.tokens.get(i + 1) {
-            Some(next) => token_start_byte(next, self.line_starts, self.src.len()),
+            Some(next) => next.source_start(self.src.len()),
             None => Some(self.src.len()),
         }
     }
@@ -363,9 +375,9 @@ impl<'a, 't> Pass<'a, 't> {
     ///   the brackets those positions need; both render as written
     ///   instead, their interior literals taking their own arms
     ///   (`labels(n)[$__AUTO_INT_0__]`).
-    fn collapses_as_list_group(&self, i: usize) -> bool {
+    fn collapses_as_list_group(&self, i: usize, in_call: bool) -> bool {
         debug_assert!(self.tokens[i].ty == TokenType::LeftBracket);
-        !self.call_argument[i] && bracket_opens_list_group(&self.tokens[..i])
+        !in_call && bracket_opens_list_group(&self.tokens[..i])
     }
 
     /// Whether token `i` is a `String` followed by `:` — a map-literal
@@ -550,44 +562,6 @@ impl<'a, 't> Pass<'a, 't> {
         out.push_str(&self.src[cursor..]);
         out
     }
-}
-
-/// The per-token function-call-argument context, in one linear pass: a
-/// token is argument territory when the innermost unmatched **paren**
-/// enclosing it is a call's (its callee identifier standing before it).
-/// A paren-only stack answers that in O(1) per token — brackets and
-/// braces are transparent (a map or list nested in an argument list is
-/// still argument territory, its literals feeding the same constant
-/// fold; one outside any call sees an empty or non-call paren stack) —
-/// and closers of a different kind never pop a paren, so the stack stays
-/// exact for parseable input. The precompute replaces a per-literal
-/// rescan of the token prefix (quadratic on the pre-parse lookup path,
-/// found in review) and itself never rescans the stack.
-fn call_argument_context(tokens: &[Token<'_>]) -> Vec<bool> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Paren {
-        Call,
-        Other,
-    }
-    let mut parens: Vec<Paren> = Vec::new();
-    let mut context = Vec::with_capacity(tokens.len());
-    for (i, tok) in tokens.iter().enumerate() {
-        context.push(parens.last() == Some(&Paren::Call));
-        match tok.ty {
-            TokenType::LeftParen => {
-                let is_call = i > 0 && tokens[i - 1].ty == TokenType::Identifier;
-                parens.push(if is_call { Paren::Call } else { Paren::Other });
-            }
-            TokenType::RightParen => {
-                parens.pop();
-            }
-            // Brackets and braces: transparent — no push, no pop, so a
-            // paren opened inside them still matches its own closer and
-            // the territory answer passes through unchanged.
-            _ => {}
-        }
-    }
-    context
 }
 
 /// The literal value one literal token carries — the one token-to-value

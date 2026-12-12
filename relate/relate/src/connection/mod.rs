@@ -21,6 +21,8 @@ mod outcome;
 mod plan;
 mod render;
 mod reservation;
+#[cfg(not(target_arch = "wasm32"))]
+mod stack;
 mod staged;
 mod stats_pump;
 mod stream;

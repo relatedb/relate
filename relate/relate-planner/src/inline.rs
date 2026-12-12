@@ -28,9 +28,8 @@
 //!
 //! The same module is also the home of the cache-hit inline route's
 //! containment rule (ADR-0663): [`hit_is_inline_safe`], the composer
-//! over the depth bound and the auto-parameter fact that decides
-//! whether a raw-string cache hit may run on a thread that never
-//! asserted the worker's stack budget.
+//! over the depth bound that decides whether a raw-string cache hit may
+//! run on a thread that never asserted the worker's stack budget.
 
 use relate_ir::{Clause, Expr, PathPattern, Query};
 
@@ -151,14 +150,7 @@ pub(crate) fn query_is_shallow(query: &Query) -> bool {
 
 /// Whether any expression of the plan references an auto-extracted
 /// placeholder parameter (ADR-0503's `__AUTO_*__` names). Public for its
-/// two consumers, which must agree by construction (ADR-0663): the
-/// containment rule's conjunct (a placeholder-referencing plan makes the
-/// dispatch epilogue re-parse the statement's raw text to restore
-/// authored column names — recursion with the statement's own nesting,
-/// the query worker's stack, not an arbitrary caller's) and that very
-/// epilogue, which consults this fact as its re-parse trigger so the
-/// two sites can never diverge. Over-declining is the safe direction: a
-/// placeholder in a non-projected position declines too.
+/// consumers (columns restoration in `columns.rs` and tests).
 pub fn plan_references_auto_parameter(plan: &LogicalPlan) -> bool {
     plan_any_expr(plan, &mut |expr| {
         matches!(expr, Expr::Parameter(name)
@@ -177,18 +169,16 @@ pub fn plan_references_auto_parameter(plan: &LogicalPlan) -> bool {
 /// - [`query_is_shallow`]: the entry's carried lowered AST nests within
 ///   the same bound — it is the replan's input on a stats-generation
 ///   mismatch, and it can nest deeper than the plan compiled from it
-///   (the planner collapses shapes);
-/// - [`!plan_references_auto_parameter`]: no expression references an
-///   auto-extracted placeholder — the dispatch epilogue re-parses the
-///   statement's raw text to restore authored column names for exactly
-///   those plans, recursion with the statement's own nesting.
+///   (the planner collapses shapes).
+///
+/// ADR-0718 retired the third conjunct (`!plan_references_auto_parameter`):
+/// authored column restore is now a non-recursive string substitution, so
+/// auto-parameterized shallow bounded plans are inline-safe.
 ///
 /// A hit that fails any conjunct is the probe's cold: the query worker
 /// serves it on the stack the parser's nesting cap is tuned for.
 pub fn hit_is_inline_safe(plan: &LogicalPlan, query: &Query) -> bool {
-    plan_is_shallow_bounded_work(plan)
-        && query_is_shallow(query)
-        && !plan_references_auto_parameter(plan)
+    plan_is_shallow_bounded_work(plan) && query_is_shallow(query)
 }
 
 /// The clause shapes that escalate beyond the mutation table's answer
@@ -521,17 +511,15 @@ mod tests {
         }
     }
 
-    /// The containment rule's own pins (ADR-0663): the auto-parameter
-    /// conjunct declines a placeholder-referencing plan that is
-    /// otherwise shallow bounded work, and the explicit-parameter family
-    /// passes the whole rule.
+    /// The containment rule's own pins (ADR-0663, widened with ADR-0718):
+    /// shallow bounded auto-parameterized plans are inline-safe, as is the
+    /// explicit-parameter family, while deep plans and NEXT chains decline.
     #[test]
     fn the_containment_rule_composes_its_conjuncts() {
         // A plan whose expression is a placeholder parameter (the
-        // rewritten form a cached entry carries) fails the rule even
-        // though the plan itself is shallow bounded work — the
-        // spelled-out placeholder stands in for what an auto-extracted
-        // literal compiles to.
+        // rewritten form a cached entry carries) passes the rule when
+        // the plan itself is shallow bounded work (ADR-0718 retired
+        // the per-result re-parse).
         let placeholder = crate::plan_of("MATCH (n:User {id: $__AUTO_INT_0__}) RETURN n.id");
         assert!(
             plan_is_shallow_bounded_work(&placeholder),
@@ -539,14 +527,14 @@ mod tests {
         );
         assert!(
             plan_references_auto_parameter(&placeholder),
-            "the placeholder reference is the conjunct's fact"
+            "the placeholder reference is confirmed"
         );
         assert!(
-            !hit_is_inline_safe(
+            hit_is_inline_safe(
                 &placeholder,
                 &crate::query_of("MATCH (n:User {id: 1}) RETURN n.id")
             ),
-            "the auto-parameter conjunct declines the hit"
+            "shallow bounded auto-parameterized plan is inline-safe"
         );
         // And the explicit-parameter family passes the whole rule.
         let plan = crate::plan_of("MATCH (n:User {id: $i}) RETURN n.id");
@@ -556,6 +544,17 @@ mod tests {
                 &crate::query_of("MATCH (n:User {id: $i}) RETURN n.id")
             ),
             "the point-lookup family is inline-safe"
+        );
+        // A deep expression plan still declines.
+        let mut deep = "RETURN 1".to_string();
+        for _ in 0..20 {
+            deep = format!("{deep} + 1");
+        }
+        let deep_plan = crate::plan_of(&deep);
+        let deep_query = crate::query_of(&deep);
+        assert!(
+            !hit_is_inline_safe(&deep_plan, &deep_query),
+            "deep plan declines inline execution"
         );
         // A NEXT-chained AST declines structurally: the chain is
         // loop-built in the parser, outside the nesting cap, and the

@@ -146,5 +146,7 @@ fact; the wait-shape role ADR-0504 already solved.
   (the spellings ride the normalization output and the restore is a
   substitution), so the third containment conjunct's stated rationale —
   the re-parse's recursion on an unasserted thread — no longer exists.
-  The conjunct itself stays in force until the widening change that
-  removes it lands with its own tests and measurement.
+  The widening removing the third conjunct (`!plan_references_auto_parameter`)
+  has landed with ADR-0718's non-recursive substitution in place:
+  auto-parameterized shallow bounded plans now run inline on raw cache
+  hits.

@@ -286,9 +286,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn token_byte_offset(&self, tok: &Token) -> Option<usize> {
-        // The one position-to-byte helper, with the whole contract
-        // (including the inside-the-source half) — see its doc.
-        token_start_byte(tok, &self.line_starts, self.source.len())
+        tok.source_start(self.source.len())
     }
 
     pub(in crate::parser) fn parse_order_by(&mut self) -> ParseResult<Vec<OrderByItem>> {

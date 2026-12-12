@@ -77,20 +77,18 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
     let query = relate_front::parse_and_lower("RETURN 1 AS one").unwrap();
     let plan = relate_planner::plan(query.clone(), &mut |_| false).unwrap();
     PlanCacheEntry {
-        handles: EntryHandles {
-            template: template.into(),
-            query: Arc::new(query),
-            plan: Arc::new(plan),
-            footprint: Arc::new(PlanFootprint::default()),
-            stamps: PlanStamps {
+        handles: EntryHandles::compiled(
+            template.into(),
+            Arc::new(query),
+            Arc::new(plan),
+            Arc::new(PlanFootprint::default()),
+            PlanStamps {
                 generation,
                 epoch: 0,
             },
-            key_stats_epoch: None,
-            dirty: false,
-            grade: PlanGrade::default(),
-            churn: ValueChurn::default(),
-        },
+            None,
+            ValueChurn::default(),
+        ),
         raw: RawStatement {
             text: raw.into(),
             values: Arc::new(Vec::new()),

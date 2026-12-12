@@ -163,6 +163,9 @@ impl Connection {
         cypher: &str,
         params: &BTreeMap<String, Value>,
     ) -> Result<Route> {
+        if !super::stack::caller_thread_has_inline_stack() {
+            return Ok(Route::WorkerCold);
+        }
         match self.admit_hit_only(cypher, params, web_time::Instant::now())? {
             // An unasserted thread: REL8-1120's retry — whose
             // re-admission parses the raw text — goes to the worker.

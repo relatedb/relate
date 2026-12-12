@@ -17,11 +17,8 @@
 //! not a fourth tree walk and a fourth admission branch.
 
 use relate_core::PreviewFeature;
-use relate_error::EngineError;
 use relate_parser::type_normalize::{type_expr_to_canon, CanonKind};
-use relate_parser::{Clause, GraphTypeBody, GraphTypeNodeTypeSpec, Statement};
-
-use crate::ast::tree::walk_statement_tree;
+use relate_parser::{Clause, GraphTypeBody, GraphTypeNodeTypeSpec};
 
 /// The preview features a statement's graph-type bodies use, in registry
 /// order (the first arm that finds a construct records it), deduplicated
@@ -36,26 +33,19 @@ fn note(gates: &mut GraphTypeGates, feature: PreviewFeature) {
     }
 }
 
-/// Walks the statement tree once and collects the preview features its
-/// graph-type bodies use. A walk error propagates: the gate never
-/// answers "none" over a tree it could not walk.
-pub(crate) fn statement_graph_type_gates(stmt: &Statement) -> Result<GraphTypeGates, EngineError> {
-    let mut gates: GraphTypeGates = Vec::new();
-    let mut visit_clause = |clause: &Clause| -> Result<(), EngineError> {
-        if let Some(body) = clause_graph_type_body(clause) {
-            inspect_body(body, &mut gates);
+/// Inspects one clause for preview-gated graph-type constructs, recording
+/// any detected features into `gates`.
+pub(crate) fn inspect_clause(clause: &Clause, gates: &mut GraphTypeGates) {
+    if let Some(body) = clause_graph_type_body(clause) {
+        inspect_body(body, gates);
+    }
+    // CIP-275: the display variants are a property of the SHOW
+    // clause itself, not of a body.
+    if let Clause::ShowCurrentGraphType(show) = clause {
+        if show.variant.is_some() {
+            note(gates, PreviewFeature::GraphTypeShowVariants);
         }
-        // CIP-275: the display variants are a property of the SHOW
-        // clause itself, not of a body.
-        if let Clause::ShowCurrentGraphType(show) = clause {
-            if show.variant.is_some() {
-                note(&mut gates, PreviewFeature::GraphTypeShowVariants);
-            }
-        }
-        Ok(())
-    };
-    walk_statement_tree(stmt, &mut |_| Ok(()), &mut visit_clause, &mut |_| Ok(()))?;
-    Ok(gates)
+    }
 }
 
 /// The graph-type body a clause carries: `CREATE GRAPH TYPE`'s own body
@@ -122,53 +112,48 @@ fn node_implied_labels_identify(body: &GraphTypeBody, node: &GraphTypeNodeTypeSp
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use relate_core::{PreviewFeature, PreviewFeatures};
     use relate_parser::parse;
 
-    fn gates_of(query: &str) -> GraphTypeGates {
+    fn gates_of(query: &str) -> crate::preview_gate::DetectedGates {
         let stmt = parse(query).expect("parses");
-        statement_graph_type_gates(&stmt).expect("walks")
+        crate::preview_gate::scan_detected_gates(&stmt, PreviewFeatures::none()).expect("walks")
     }
 
     #[test]
     fn the_collector_finds_each_gated_construct() {
         // A plain body gates nothing.
-        let gates = gates_of("ALTER CURRENT GRAPH TYPE SET { (:L => {p :: STRING}) }");
-        assert!(gates.is_empty());
+        assert!(gates_of("ALTER CURRENT GRAPH TYPE SET { (:L => {p :: STRING}) }").is_empty());
         // CIP-283: the bare ANY element-type property.
-        let gates = gates_of("ALTER CURRENT GRAPH TYPE SET { (:L => {p :: ANY}) }");
-        assert_eq!(gates, vec![PreviewFeature::GraphTypeOptProps]);
+        let detected = gates_of("ALTER CURRENT GRAPH TYPE SET { (:L => {p :: ANY}) }");
+        assert!(detected.uses_graph_type_feature(PreviewFeature::GraphTypeOptProps));
         // CIP-262: the DEFAULT ON COMMIT clause.
-        let gates = gates_of(
+        let detected = gates_of(
             "ALTER CURRENT GRAPH TYPE SET { (:L => {p :: STRING DEFAULT ON COMMIT 'x'}) }",
         );
-        assert_eq!(gates, vec![PreviewFeature::GraphTypeDefaultValues]);
+        assert!(detected.uses_graph_type_feature(PreviewFeature::GraphTypeDefaultValues));
         // CIP-266: an implied label naming an in-body identifying label.
-        let gates = gates_of("ALTER CURRENT GRAPH TYPE SET { (:A => {p :: STRING}), (:B => :A) }");
-        assert_eq!(gates, vec![PreviewFeature::GraphTypeImpliedLabels]);
+        let detected =
+            gates_of("ALTER CURRENT GRAPH TYPE SET { (:A => {p :: STRING}), (:B => :A) }");
+        assert!(detected.uses_graph_type_feature(PreviewFeature::GraphTypeImpliedLabels));
         // One statement using two gated constructs records both, once.
-        let gates = gates_of(
+        let detected = gates_of(
             "ALTER CURRENT GRAPH TYPE SET { (:A => {p :: ANY}), (:B => :A {p :: STRING}) }",
         );
-        assert_eq!(
-            gates,
-            vec![
-                PreviewFeature::GraphTypeOptProps,
-                PreviewFeature::GraphTypeImpliedLabels,
-            ]
-        );
+        assert!(detected.uses_graph_type_feature(PreviewFeature::GraphTypeOptProps));
+        assert!(detected.uses_graph_type_feature(PreviewFeature::GraphTypeImpliedLabels));
         // `ANY NOT NULL` is not the optional property; a plain implied
         // label gates nothing.
-        let gates = gates_of("ALTER CURRENT GRAPH TYPE SET { (:A => {p :: ANY NOT NULL}) }");
-        assert!(gates.is_empty());
+        assert!(
+            gates_of("ALTER CURRENT GRAPH TYPE SET { (:A => {p :: ANY NOT NULL}) }").is_empty()
+        );
         // An independent property type constraint with ANY is not the
         // element-type construct either (it stays its own rejection).
-        let gates = gates_of(
+        assert!(gates_of(
             "ALTER CURRENT GRAPH TYPE SET { \
              CONSTRAINT FOR (n:L) REQUIRE n.p IS :: STRING }",
-        );
-        assert!(gates.is_empty());
+        )
+        .is_empty());
     }
 
     #[test]
@@ -181,9 +166,8 @@ mod tests {
             "SHOW CURRENT GRAPH TYPE AS CONSOLIDATED AS GRAPH",
             "SHOW CURRENT GRAPH TYPE AS FLATTENED AS GRAPH SINGLE YIELD nodes",
         ] {
-            assert_eq!(
-                gates_of(query),
-                vec![PreviewFeature::GraphTypeShowVariants],
+            assert!(
+                gates_of(query).uses_graph_type_feature(PreviewFeature::GraphTypeShowVariants),
                 "{query}"
             );
         }

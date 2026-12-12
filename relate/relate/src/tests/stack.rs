@@ -769,3 +769,86 @@ fn cold_deep_and_unbounded_statements_stay_on_the_worker() {
         "a deep-expression hit stays on the worker"
     );
 }
+
+/// Auto-parameterized shallow bounded raw hits run inline on a 2 MiB
+/// caller stack (ADR-0663 widened with ADR-0718), incrementing
+/// `hit_inline_served()` and preserving authored column names, while deep
+/// auto-parameterized hits still escalate to the worker.
+#[test]
+fn auto_parameterized_shallow_hits_run_inline_on_small_caller_stack() {
+    use crate::Value;
+    use std::collections::BTreeMap;
+    on_small_stack_caller(|| {
+        let db = Database::open(":memory:").unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("CREATE (:User {id: 42})").unwrap();
+
+        // 1. Bare literal return: shallow bounded, auto-parameterized.
+        let before = conn.hit_inline_served();
+        let first = conn.query("RETURN 1").unwrap();
+        assert_eq!(conn.hit_inline_served(), before, "first run is cold");
+        assert_eq!(
+            first.header.columns,
+            vec!["1"],
+            "authored column name preserved"
+        );
+        assert_eq!(first.rows, vec![vec![Value::Int(1)]]);
+        let second = conn.query("RETURN 1").unwrap();
+        assert_eq!(
+            conn.hit_inline_served(),
+            before + 1,
+            "raw cache hit runs inline on 2 MiB stack"
+        );
+        assert_eq!(
+            second.header.columns,
+            vec!["1"],
+            "authored column name preserved inline"
+        );
+        assert_eq!(second.rows, vec![vec![Value::Int(1)]]);
+
+        // 2. Point match with literal: shallow bounded, auto-parameterized.
+        let before = conn.hit_inline_served();
+        let point = "MATCH (n:User {id: 42}) RETURN n.id";
+        let first = conn.query(point).unwrap();
+        assert_eq!(conn.hit_inline_served(), before, "first run is cold");
+        assert_eq!(first.rows, vec![vec![Value::Int(42)]]);
+        let second = conn.query(point).unwrap();
+        assert_eq!(
+            conn.hit_inline_served(),
+            before + 1,
+            "raw cache hit runs inline on 2 MiB stack"
+        );
+        assert_eq!(second.rows, vec![vec![Value::Int(42)]]);
+
+        // 3. Point match with explicit param + literal LIMIT: auto-parameterized limit.
+        let before = conn.hit_inline_served();
+        let param_query = "MATCH (n:User {id: $id}) RETURN n.id LIMIT 10";
+        let params = BTreeMap::from([("id".to_string(), Value::Int(42))]);
+        let first = conn.query_with_params(param_query, params.clone()).unwrap();
+        assert_eq!(conn.hit_inline_served(), before, "first run is cold");
+        assert_eq!(first.rows, vec![vec![Value::Int(42)]]);
+        let second = conn.query_with_params(param_query, params).unwrap();
+        assert_eq!(
+            conn.hit_inline_served(),
+            before + 1,
+            "raw cache hit with auto-parameterized LIMIT runs inline"
+        );
+        assert_eq!(second.rows, vec![vec![Value::Int(42)]]);
+
+        // 4. Deep auto-parameterized statement: 20-deep nested addition of literals.
+        // Bounded work, but deeper than MAX_SHALLOW_EXPRESSION_DEPTH (16), so it
+        // must escalate to the worker.
+        let deep = format!("RETURN {}1{}", "1+(".repeat(20), ")".repeat(20));
+        let before = conn.hit_inline_served();
+        let first = conn.query(&deep).unwrap();
+        assert_eq!(conn.hit_inline_served(), before, "first run is cold");
+        assert_eq!(first.rows, vec![vec![Value::Int(21)]]);
+        let second = conn.query(&deep).unwrap();
+        assert_eq!(
+            conn.hit_inline_served(),
+            before,
+            "deep auto-parameterized hit still escalates to the worker"
+        );
+        assert_eq!(second.rows, vec![vec![Value::Int(21)]]);
+    });
+}
