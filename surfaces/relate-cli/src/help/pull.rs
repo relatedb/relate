@@ -12,7 +12,9 @@ pub(super) fn pull_help() -> String {
 
 pull copies a Neo4j/Aura subgraph (HTTP Query API v2) into --database.
   --from FILE   Env file (NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD, NEO4J_DATABASE);
-                omitted: use those process environment variables
+                omitted: use those process environment variables.
+                FILE may be /dev/stdin, /dev/fd/N or <(...) (Unix) to pass
+                the credentials without a file; with --query - use /dev/fd/N
   --query Q     Cypher statement, `;`-separated statement list, file path, or `-` (stdin);
                every statement must RETURN graph elements; all run in one process,
                one checkpoint at the end

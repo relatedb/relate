@@ -95,29 +95,27 @@ impl Credentials {
 }
 
 /// Warn (non-fatally) when a `--from` env file is group- or world-readable
-/// (ADR-0122). The mode check is Unix-only; on other hosts it is a no-op.
+/// (ADR-0122). The mode check is Unix-only; on other hosts it is a no-op. A
+/// pipe or descriptor (`/dev/stdin`, `/dev/fd/N`, process substitution) is
+/// not a file on disk another user can read, so it never warns.
 fn warn_permissive_env_file(path: &str) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            if let Some(warning) = permissive_env_file_warning(path, meta.permissions().mode()) {
-                eprintln!("{warning}");
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if let Some(warning) = permissive_env_file_warning(path, &meta) {
+        eprintln!("{warning}");
     }
 }
 
-/// Pure warning-text helper for the Unix env-file mode check (ADR-0122): the
-/// file is too permissive when any group/other bit (`0o077`) is set. Kept
-/// separate from the filesystem read so it is unit-testable.
+/// Warning-text helper for the Unix env-file mode check (ADR-0122): a
+/// regular file is too permissive when any group/other bit (`0o077`) is set;
+/// a non-regular file (pipe, descriptor) never is. Kept separate from the
+/// filesystem read so it is unit-testable.
 #[cfg(unix)]
-fn permissive_env_file_warning(path: &str, mode: u32) -> Option<String> {
-    if mode & 0o077 != 0 {
+fn permissive_env_file_warning(path: &str, meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = meta.permissions().mode();
+    if meta.is_file() && mode & 0o077 != 0 {
         Some(format!(
             "warning: env file {path} is group/world-readable (mode {:04o}); credentials may be exposed to other local users — run `chmod 600 {path}`",
             mode & 0o7777
@@ -125,6 +123,12 @@ fn permissive_env_file_warning(path: &str, mode: u32) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Non-Unix hosts have no group/other mode bits to check (ADR-0122).
+#[cfg(not(unix))]
+fn permissive_env_file_warning(_path: &str, _meta: &std::fs::Metadata) -> Option<String> {
+    None
 }
 
 fn finish(
@@ -591,8 +595,8 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        let warning = permissive_env_file_warning(path.to_str().unwrap(), mode)
+        let meta = std::fs::metadata(&path).unwrap();
+        let warning = permissive_env_file_warning(path.to_str().unwrap(), &meta)
             .expect("0o644 file should warn");
         assert!(warning.contains(path.to_str().unwrap()), "{warning}");
         assert!(warning.contains("chmod 600"), "{warning}");
@@ -607,8 +611,27 @@ mod tests {
         std::fs::write(&path, "NEO4J_URI=neo4j://db\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert!(permissive_env_file_warning(path.to_str().unwrap(), mode).is_none());
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(permissive_env_file_warning(path.to_str().unwrap(), &meta).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_descriptor_path_never_warns() {
+        // A group-readable FIFO stands for `/dev/stdin`, `/dev/fd/N` and
+        // process substitution: not a file another user can read.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(!meta.is_file());
+        assert!(permissive_env_file_warning(path.to_str().unwrap(), &meta).is_none());
     }
 
     #[cfg(unix)]

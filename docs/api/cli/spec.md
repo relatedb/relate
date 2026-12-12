@@ -1701,7 +1701,16 @@ way, before any request. There is no silent STRING fallback.
 
 A `--from` env file that is group- or world-readable (Unix mode `& 0o077 != 0`)
 triggers a non-fatal warning naming the file and suggesting `chmod 600`, but
-its credentials still load (ADR-0122).
+its credentials still load (ADR-0122). A pipe or descriptor path never warns.
+
+The credentials file is read as any readable path, so an app that runs `pull` or
+`push` as a subprocess can hand over the password without a file on disk or in
+the environment: `--from /dev/stdin` (or `--to /dev/stdin`) with the env-file text
+piped in, `--from /dev/fd/N` for an inherited descriptor, or shell process
+substitution `--from <(printf ...)`. With `--query -` reading stdin, pass the
+credentials on `/dev/fd/N` or process substitution instead. These paths exist on
+Unix hosts only; Windows has no descriptor path, so there the credentials come
+from a file or the environment.
 
 `clone` copies a database into a new store and exits, covering the full
 native-directory / `.rl` bundle matrix (ADR-0156, ADR-0282). The format of

@@ -18,7 +18,9 @@ push copies a scoped subgraph of --database into a Neo4j/Aura remote over
 HTTP Query API v2 — pull's mirror, over the same client.
   --to CREDS   Env file (NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD, optional
                NEO4J_DATABASE), or a Query API URI (username/password then
-               come from the process environment)
+               come from the process environment). An env file may be
+               /dev/stdin, /dev/fd/N or <(...) (Unix); with --query - use
+               /dev/fd/N
   -d, --database PATH  Source store directory or .rl bundle (required; not :memory:)
   --query Q    Only what the statements RETURN (nodes/rels/paths; a `;`-list,
                file path, or `-` for stdin). One of --query/--labels/--types;

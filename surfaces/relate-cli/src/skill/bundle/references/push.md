@@ -13,7 +13,8 @@ relate push --to CREDS --database PATH \
 - `--to CREDS` — required: the same env file `pull`'s `--from` reads
   (`NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, optional
   `NEO4J_DATABASE`), or a Query API URI (username/password then from the
-  process environment).
+  process environment). The env file may be `/dev/stdin`, `/dev/fd/N` or
+  `<(...)` (Unix only) to avoid a file on disk.
 - `--database PATH` — required source store (not `:memory:`).
 - Scope: `--query Q` (what the statements RETURN — nodes, rels, paths),
   `--labels`, `--types`, or nothing (the whole store). Exactly one.

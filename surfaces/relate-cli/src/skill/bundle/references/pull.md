@@ -8,6 +8,9 @@ relate pull [--from FILE] --query Q [--param N=V] --database PATH
   `NEO4J_PASSWORD`, optional `NEO4J_DATABASE`). Same format as Aura Created
   credentials and `neo4j-cli --env-out-file`. Omit `--from` to use those
   process environment variables (`NEO4J_USER` aliases `NEO4J_USERNAME`).
+  To avoid a file on disk, pass `--from /dev/stdin`, `--from /dev/fd/N` or
+  `--from <(printf ...)` (Unix only; no descriptor path on Windows). With
+  `--query -` reading stdin, use `/dev/fd/N` or process substitution.
 - `--query Q` — required shape query (file path or inline). Must `RETURN`
   nodes, relationships, or paths — not scalars or aggregates.
 - `--param N=V` — source query parameter (repeatable).
