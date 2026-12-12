@@ -382,7 +382,7 @@ pub(crate) fn value_to_cypher_walk(
             Input::Value(Value::Bytes(b)) => Some(CypherValue::List(
                 b.iter().map(|&x| CypherValue::Int(x.into())).collect(),
             )),
-            Input::Value(Value::Point(p)) => Some(CypherValue::Point(p.clone())),
+            Input::Value(Value::Point(p)) => Some(CypherValue::Point((**p).clone())),
             Input::Value(Value::Temporal(t)) => Some(temporal_to_cypher(t)),
             Input::Value(Value::List(xs)) => {
                 admit_or(&mut stack, policy, enclosing, || Frame::List {

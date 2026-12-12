@@ -174,7 +174,7 @@ fn signs_and_civil_dates_follow_the_bolt_layout() {
             ],
         }
     );
-    let civil = Value::Temporal(Temporal::CivilDate {
+    let civil = Value::temporal(Temporal::CivilDate {
         year: 999_999_999,
         month: 12,
         day: 31,
@@ -189,7 +189,7 @@ fn signs_and_civil_dates_follow_the_bolt_layout() {
             )],
         }
     );
-    let civil_dt = Value::Temporal(Temporal::CivilDateTime {
+    let civil_dt = Value::temporal(Temporal::CivilDateTime {
         year: -999_999_999,
         month: 1,
         day: 1,
@@ -216,7 +216,7 @@ fn signs_and_civil_dates_follow_the_bolt_layout() {
 #[test]
 fn a_far_year_zoned_datetime_packs_its_wall_clock_once() {
     let time = NaiveTime::from_hms_nano_opt(3, 4, 5, 123_000_000).unwrap();
-    let value = Value::Temporal(Temporal::CivilZoned(Box::new(CivilZonedFields {
+    let value = Value::temporal(Temporal::CivilZoned(Box::new(CivilZonedFields {
         year: -999_999_999,
         month: 1,
         day: 1,
@@ -254,7 +254,7 @@ fn a_far_year_zoned_datetime_packs_its_wall_clock_once() {
 /// A component beyond i64 fails the encode instead of falling back.
 #[test]
 fn an_out_of_range_component_fails_the_encode() {
-    let huge = Value::Temporal(Temporal::Duration {
+    let huge = Value::temporal(Temporal::Duration {
         months: 0,
         days: 0,
         nanos: i128::from(i64::MAX) * 1_000_000_000 * 4,

@@ -21,7 +21,7 @@ fn srid_xyz(v: &Value) -> (i32, f64, f64, Option<f64>) {
 
 /// 2D WGS-84 point through the canonical constructor.
 fn geo(longitude: f64, latitude: f64) -> Value {
-    Value::Point(PointValue::wgs84_2d(longitude, latitude))
+    Value::point(PointValue::wgs84_2d(longitude, latitude))
 }
 
 fn distance_of(a: Value, b: Value) -> Value {
@@ -448,23 +448,23 @@ fn a_geographic_srid_applies_the_geographic_domain_to_cartesian_keys() {
 fn cartesian_distance_survives_coordinates_that_overflow_when_squared() {
     // Spatial [6] @1.6: squaring 2e154 overflows; Neo4j scales first.
     let Value::Float(d) = distance_of(
-        Value::Point(PointValue::cartesian_2d(1.0e154, 0.0)),
-        Value::Point(PointValue::cartesian_2d(-1.0e154, 0.0)),
+        Value::point(PointValue::cartesian_2d(1.0e154, 0.0)),
+        Value::point(PointValue::cartesian_2d(-1.0e154, 0.0)),
     ) else {
         panic!("expected float distance")
     };
     assert_eq!(d, 2.0e154);
     // The plain cases keep their exact answers.
     let Value::Float(d) = distance_of(
-        Value::Point(PointValue::cartesian_2d(0.0, 0.0)),
-        Value::Point(PointValue::cartesian_2d(3.0, 4.0)),
+        Value::point(PointValue::cartesian_2d(0.0, 0.0)),
+        Value::point(PointValue::cartesian_2d(3.0, 4.0)),
     ) else {
         panic!("expected float distance")
     };
     assert_eq!(d, 5.0);
     let Value::Float(d) = distance_of(
-        Value::Point(PointValue::cartesian_3d(0.0, 0.0, 0.0)),
-        Value::Point(PointValue::cartesian_3d(0.0, 0.0, 2.0)),
+        Value::point(PointValue::cartesian_3d(0.0, 0.0, 0.0)),
+        Value::point(PointValue::cartesian_3d(0.0, 0.0, 2.0)),
     ) else {
         panic!("expected float distance")
     };
@@ -476,8 +476,8 @@ fn distance_is_null_for_dimension_and_crs_mismatches() {
     // Spatial [8] @1.4: 2D vs 3D.
     assert_eq!(
         distance_of(
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0)),
-            Value::Point(PointValue::cartesian_3d(1.0, 2.0, 3.0))
+            Value::point(PointValue::cartesian_2d(1.0, 2.0)),
+            Value::point(PointValue::cartesian_3d(1.0, 2.0, 3.0))
         ),
         Value::Null
     );
@@ -485,15 +485,15 @@ fn distance_is_null_for_dimension_and_crs_mismatches() {
     assert_eq!(
         distance_of(
             geo(1.0, 2.0),
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0))
+            Value::point(PointValue::cartesian_2d(1.0, 2.0))
         ),
         Value::Null
     );
     // Same CRS still measures.
     assert_eq!(
         distance_of(
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0)),
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0))
+            Value::point(PointValue::cartesian_2d(1.0, 2.0)),
+            Value::point(PointValue::cartesian_2d(1.0, 2.0))
         ),
         Value::Float(0.0)
     );
@@ -504,16 +504,16 @@ fn geographic_distance_handles_extreme_heights() {
     // Spatial [7] @1.4: the height axis is orthogonal to the surface
     // distance and must not overflow.
     let Value::Float(d) = distance_of(
-        Value::Point(PointValue::wgs84_3d(12.0, 55.0, 1.0e308)),
-        Value::Point(PointValue::wgs84_3d(12.0, 55.0, 0.0)),
+        Value::point(PointValue::wgs84_3d(12.0, 55.0, 1.0e308)),
+        Value::point(PointValue::wgs84_3d(12.0, 55.0, 0.0)),
     ) else {
         panic!("expected float distance")
     };
     assert_eq!(d, 1.0e308);
     // Two equal extreme heights are zero apart, not NaN/Infinity.
     let Value::Float(d) = distance_of(
-        Value::Point(PointValue::wgs84_3d(0.0, 0.0, 1.0e308)),
-        Value::Point(PointValue::wgs84_3d(0.0, 0.0, 1.0e308)),
+        Value::point(PointValue::wgs84_3d(0.0, 0.0, 1.0e308)),
+        Value::point(PointValue::wgs84_3d(0.0, 0.0, 1.0e308)),
     ) else {
         panic!("expected float distance")
     };
@@ -537,9 +537,9 @@ fn bbox_wraps_across_the_antimeridian() {
     // A non-wrapping box still behaves as before.
     assert_eq!(
         point_within_bbox(&[
-            Value::Point(PointValue::cartesian_2d(5.0, 5.0)),
-            Value::Point(PointValue::cartesian_2d(0.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(10.0, 10.0))
+            Value::point(PointValue::cartesian_2d(5.0, 5.0)),
+            Value::point(PointValue::cartesian_2d(0.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(10.0, 10.0))
         ])
         .unwrap(),
         Value::Bool(true)
@@ -551,9 +551,9 @@ fn bbox_is_null_for_dimension_and_crs_mismatches() {
     // Spatial [10] @1.4: 2D point against a 3D box.
     assert_eq!(
         point_within_bbox(&[
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0)),
-            Value::Point(PointValue::cartesian_3d(0.0, 0.0, 0.0)),
-            Value::Point(PointValue::cartesian_3d(10.0, 10.0, 10.0))
+            Value::point(PointValue::cartesian_2d(1.0, 2.0)),
+            Value::point(PointValue::cartesian_3d(0.0, 0.0, 0.0)),
+            Value::point(PointValue::cartesian_3d(10.0, 10.0, 10.0))
         ])
         .unwrap(),
         Value::Null
@@ -562,8 +562,8 @@ fn bbox_is_null_for_dimension_and_crs_mismatches() {
     assert_eq!(
         point_within_bbox(&[
             geo(1.0, 2.0),
-            Value::Point(PointValue::cartesian_2d(0.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(10.0, 10.0))
+            Value::point(PointValue::cartesian_2d(0.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(10.0, 10.0))
         ])
         .unwrap(),
         Value::Null
@@ -572,8 +572,8 @@ fn bbox_is_null_for_dimension_and_crs_mismatches() {
     assert_eq!(
         point_within_bbox(&[
             Value::Null,
-            Value::Point(PointValue::cartesian_2d(0.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(10.0, 10.0))
+            Value::point(PointValue::cartesian_2d(0.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(10.0, 10.0))
         ])
         .unwrap(),
         Value::Null
@@ -596,14 +596,14 @@ fn inconsistent_stored_dimension_is_an_error() {
     // can claim 3D with no height. `point()` never produces this, and the
     // predicates surface it instead of answering as planar or with an
     // unconstrained height axis.
-    let flat_3d = Value::Point(PointValue {
+    let flat_3d = Value::point(PointValue {
         srid: 9157,
         x: 1.0,
         y: 2.0,
         z: None,
     });
-    let origin = Value::Point(PointValue::cartesian_3d(0.0, 0.0, 0.0));
-    let corner = Value::Point(PointValue::cartesian_3d(10.0, 10.0, 10.0));
+    let origin = Value::point(PointValue::cartesian_3d(0.0, 0.0, 0.0));
+    let corner = Value::point(PointValue::cartesian_3d(10.0, 10.0, 10.0));
     let err = point_distance(&[flat_3d.clone(), origin.clone()])
         .unwrap_err()
         .to_string();
@@ -613,13 +613,13 @@ fn inconsistent_stored_dimension_is_an_error() {
         .to_string();
     assert!(err.contains("InvalidPoint"), "unexpected error: {err}");
     // A 2D srid carrying a height is the same violation.
-    let tall_2d = Value::Point(PointValue {
+    let tall_2d = Value::point(PointValue {
         srid: 7203,
         x: 1.0,
         y: 2.0,
         z: Some(3.0),
     });
-    assert!(point_distance(&[tall_2d, Value::Point(PointValue::cartesian_2d(0.0, 0.0))]).is_err());
+    assert!(point_distance(&[tall_2d, Value::point(PointValue::cartesian_2d(0.0, 0.0))]).is_err());
 }
 
 /// Neo4j: a null in any coordinate key makes the whole point null ("If any
@@ -680,9 +680,9 @@ fn a_non_point_argument_yields_null_not_an_error() {
 /// that cannot be a point just fails the predicate.
 #[test]
 fn bbox_answers_null_for_a_non_point_argument() {
-    let origin = Value::Point(PointValue::cartesian_2d(0.0, 0.0));
-    let corner = Value::Point(PointValue::cartesian_2d(2.0, 2.0));
-    let inside = Value::Point(PointValue::cartesian_2d(1.0, 1.0));
+    let origin = Value::point(PointValue::cartesian_2d(0.0, 0.0));
+    let corner = Value::point(PointValue::cartesian_2d(2.0, 2.0));
+    let inside = Value::point(PointValue::cartesian_2d(1.0, 1.0));
     let map = crate::test_support::value_map(&[("foo", Value::Int(42))]);
     let non_points = [
         Value::String("abc".into()),
@@ -716,7 +716,7 @@ fn bbox_answers_null_for_a_non_point_argument() {
 /// point never turns a wrong count into a silent null).
 #[test]
 fn bbox_refuses_a_wrong_argument_count() {
-    let origin = Value::Point(PointValue::cartesian_2d(0.0, 0.0));
+    let origin = Value::point(PointValue::cartesian_2d(0.0, 0.0));
     for args in [
         vec![],
         vec![origin.clone()],

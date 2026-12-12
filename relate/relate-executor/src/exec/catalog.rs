@@ -721,7 +721,8 @@ mod tests {
         let row = &rows[0];
         assert!(matches!(
             row.get("created"),
-            Some(Value::Temporal(relate_core::temporal::Temporal::Date(d))) if *d == date
+            Some(Value::Temporal(t))
+                if matches!(&**t, relate_core::temporal::Temporal::Date(d) if *d == date)
         ));
         assert!(
             matches!(row.get("attrs"), Some(Value::Map(m)) if m.get("nested") == Some(&Value::Int(7)))

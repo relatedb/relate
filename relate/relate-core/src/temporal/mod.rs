@@ -105,8 +105,8 @@ pub use parse::{
 };
 pub use truncate::{truncate, truncate_now};
 pub use zone::{
-    canonical_stored_zone, canonical_zone_id, zone_offset_at, zone_offset_at_utc, zone_region,
-    ZoneError, MAX_OFFSET_SECONDS,
+    canonical_stored_zone, canonical_zone_id, zone_offset_and_id_at, zone_offset_and_id_utc,
+    zone_offset_at, zone_offset_at_utc, zone_region, ZoneError, MAX_OFFSET_SECONDS,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +324,13 @@ impl Temporal {
             Temporal::LocalTime(_) => TemporalKind::LocalTime,
             Temporal::Duration { .. } => TemporalKind::Duration,
         }
+    }
+
+    /// Whether this value is a duration — the one guard the
+    /// arithmetic and aggregate arms match on, derived from the
+    /// canonical variant grouping ([`Temporal::kind`]).
+    pub fn is_duration(&self) -> bool {
+        self.kind() == TemporalKind::Duration
     }
 }
 

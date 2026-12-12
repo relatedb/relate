@@ -287,6 +287,34 @@ pub fn zone_offset_at(zone: &str, local: NaiveDateTime) -> std::result::Result<i
     zone_rules(zone)?.offset_at(IanaAt::Local(local))
 }
 
+/// The zone-id decoders' one classification, wall-clock form: the offset
+/// at the local wall clock and the canonical zone id from the same
+/// resolution (ADR-0177, ADR-0856), so a caller stores what it resolved
+/// instead of re-classifying the spelling. `zone_rules` admits only the
+/// named set, so the id read cannot miss.
+pub fn zone_offset_and_id_at(
+    zone: &str,
+    local: NaiveDateTime,
+) -> std::result::Result<(i32, String), ZoneError> {
+    zone_offset_and_id(zone, IanaAt::Local(local))
+}
+
+/// The UTC-instant twin of [`zone_offset_and_id_at`], as
+/// [`zone_offset_at_utc`] is [`zone_offset_at`]'s.
+pub fn zone_offset_and_id_utc(
+    zone: &str,
+    utc: NaiveDateTime,
+) -> std::result::Result<(i32, String), ZoneError> {
+    zone_offset_and_id(zone, IanaAt::Utc(utc))
+}
+
+/// The one classification both public forms share.
+fn zone_offset_and_id(zone: &str, at: IanaAt) -> std::result::Result<(i32, String), ZoneError> {
+    let rules = zone_rules(zone)?;
+    let id = canonical_zone_id(zone)?.expect("zone_rules admitted a named zone");
+    Ok((rules.offset_at(at)?, id))
+}
+
 /// How a wall clock stands in an IANA zone, before a caller applies its
 /// policy. [`resolve_local`] folds a gap into `None`; construction needs the
 /// two offsets on either side to shift the clock forward (Neo4j's

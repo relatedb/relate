@@ -388,7 +388,7 @@ fn scalar(cell: &Cell, ty: PropType) -> Result<Value, String> {
             .map(|text| Value::String(Arc::from(&*text)))
             .ok_or_else(|| cannot_read(cell, ty)),
         (Cell::Temporal(t), want) if PropType::of_temporal(t) == Some(want) => {
-            Ok(Value::Temporal(t.clone()))
+            Ok(Value::temporal(t.clone()))
         }
         (cell, ty) => Err(cannot_read(cell, ty)),
     }
@@ -403,7 +403,7 @@ fn cannot_read(cell: &Cell, ty: PropType) -> String {
 fn temporal_text(text: &str, kind: &str, ty: PropType) -> Result<Value, String> {
     let parsed =
         parse_iso(kind, text).map_err(|e| format!("'{text}' is not a valid {}: {e}", ty.name()))?;
-    storable(parsed).map(Value::Temporal)
+    storable(parsed).map(Value::temporal)
 }
 
 #[cfg(test)]

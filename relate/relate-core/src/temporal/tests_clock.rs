@@ -82,7 +82,7 @@ fn clock_access_reads_the_pinned_instant_in_the_named_zone() {
     .unwrap();
     assert_eq!(
         date,
-        Value::Temporal(parse_iso("date", "2021-06-02").unwrap())
+        Value::temporal(parse_iso("date", "2021-06-02").unwrap())
     );
 
     let same = construct_clock(
@@ -93,7 +93,7 @@ fn clock_access_reads_the_pinned_instant_in_the_named_zone() {
     .unwrap();
     assert_eq!(
         same,
-        Value::Temporal(parse_iso("date", "2021-06-01").unwrap())
+        Value::temporal(parse_iso("date", "2021-06-01").unwrap())
     );
 
     let time = construct_clock(
@@ -104,7 +104,7 @@ fn clock_access_reads_the_pinned_instant_in_the_named_zone() {
     .unwrap();
     assert_eq!(
         time,
-        Value::Temporal(parse_iso("time", "14:00+02:00").unwrap())
+        Value::temporal(parse_iso("time", "14:00+02:00").unwrap())
     );
 
     let local = construct_clock(
@@ -115,7 +115,7 @@ fn clock_access_reads_the_pinned_instant_in_the_named_zone() {
     .unwrap();
     assert_eq!(
         local,
-        Value::Temporal(parse_iso("localtime", "14:00").unwrap())
+        Value::temporal(parse_iso("localtime", "14:00").unwrap())
     );
 
     let local_dt = construct_clock(
@@ -126,7 +126,7 @@ fn clock_access_reads_the_pinned_instant_in_the_named_zone() {
     .unwrap();
     assert_eq!(
         local_dt,
-        Value::Temporal(parse_iso("localdatetime", "2021-06-01T14:00").unwrap())
+        Value::temporal(parse_iso("localdatetime", "2021-06-01T14:00").unwrap())
     );
 
     let dt = construct_clock(
@@ -157,7 +157,7 @@ fn realtime_reads_the_wall_clock_not_the_pin() {
         panic!("date.realtime() must yield a DATE");
     };
     assert_ne!(
-        reading,
+        *reading,
         parse_iso("date", "2000-01-01").unwrap(),
         "realtime must not read the pinned statement clock"
     );
@@ -363,7 +363,7 @@ fn transaction_mode_reads_the_transaction_instant_not_the_statement_pin() {
     let stmt = naive_utc(2021, 6, 1, 12, 0, 5);
     let _clock = QueryClockGuard::pinned_in_transaction(stmt, began);
     let read = |mode| match construct_clock(ClockKind::LocalDateTime, mode, None).unwrap() {
-        Value::Temporal(t) => t,
+        Value::Temporal(t) => *t,
         other => panic!("expected a temporal, got {other:?}"),
     };
     assert_eq!(read(ClockMode::Transaction), Temporal::LocalDateTime(began));

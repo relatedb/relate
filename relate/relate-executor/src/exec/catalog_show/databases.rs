@@ -134,7 +134,7 @@ fn database_row(ns: relate_core::ListedNamespace, language: u32, address: &Value
         ),
         (
             "creationTime",
-            Value::Temporal(relate_core::Temporal::DateTime {
+            Value::temporal(relate_core::Temporal::DateTime {
                 utc: chrono::Utc::now().naive_utc() - chrono::Duration::hours(1),
                 offset: 0,
                 zone: None,
@@ -142,7 +142,7 @@ fn database_row(ns: relate_core::ListedNamespace, language: u32, address: &Value
         ),
         (
             "lastStartTime",
-            Value::Temporal(relate_core::Temporal::DateTime {
+            Value::temporal(relate_core::Temporal::DateTime {
                 utc: chrono::Utc::now().naive_utc() - chrono::Duration::minutes(30),
                 offset: 0,
                 zone: None,

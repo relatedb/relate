@@ -152,15 +152,17 @@ fn logical_graph_size_limit_delete_then_create_recovers() {
 
 #[test]
 fn logical_graph_size_limit_delete_then_create_recovers_text_index() {
-    // Width-3 postings on `xxxxxxxx` (6 trigrams): 158 fit in 50_000, the
-    // 159th does not. The first :Person create charges its
-    // LABEL_COUNT_ENTRY_BYTES entry. Past 128 nodes the id array's ladder
-    // reservation (ADR-0617) holds 139 slots, and that smaller spare — the
-    // old doubling held 256 — is why the count rose from the old 140.
+    // Width-3 postings on `xxxxxxxx` (6 trigrams): 171 fit in 50_000, the
+    // 172nd does not — the 32-byte `Value` (ADR-0904) shrinks the per-node
+    // property slot, so the count rose from 158. The first :Person create
+    // charges its LABEL_COUNT_ENTRY_BYTES entry. Past 128 nodes the id
+    // array's ladder reservation (ADR-0617) holds 139 slots, and that
+    // smaller spare — the old doubling held 256 — is why the count rose
+    // from the old 140.
     logical_graph_size_limit_delete_then_create_recovers_with(
         50_000,
         Some("CREATE TEXT INDEX person_name FOR (n:Person) ON (n.name)"),
-        158,
+        171,
     );
 }
 

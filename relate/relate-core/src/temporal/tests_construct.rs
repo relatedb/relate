@@ -226,7 +226,7 @@ fn temporal_map_quarter_components_are_validated() {
 /// month while the read contributed nothing).
 #[test]
 fn temporal_map_null_day_of_quarter_does_not_shift_the_quarter() {
-    let date = Value::Temporal(parse_iso("date", "2020-09-15").unwrap());
+    let date = Value::temporal(parse_iso("date", "2020-09-15").unwrap());
     let with_null = construct_date(Some(&component_map(&[
         ("date", date.clone()),
         ("quarter", Value::Int(3)),
@@ -247,8 +247,8 @@ fn temporal_map_null_day_of_quarter_does_not_shift_the_quarter() {
 /// typed rejection.
 #[test]
 fn datetime_kinds_need_a_time_bearing_source() {
-    let date = Value::Temporal(parse_iso("date", "1984-02-11").unwrap());
-    let time = Value::Temporal(parse_iso("localtime", "12:00").unwrap());
+    let date = Value::temporal(parse_iso("date", "1984-02-11").unwrap());
+    let time = Value::temporal(parse_iso("localtime", "12:00").unwrap());
     for rejected in [
         construct_datetime(Some(&date)),
         construct_localdatetime(Some(&date)),
@@ -258,7 +258,7 @@ fn datetime_kinds_need_a_time_bearing_source() {
         let err = rejected.expect_err("a time-incompatible source must be rejected");
         assert!(matches!(err, Error::Type(_)), "{err}");
     }
-    let local = Value::Temporal(parse_iso("localdatetime", "1984-02-11T12:00").unwrap());
+    let local = Value::temporal(parse_iso("localdatetime", "1984-02-11T12:00").unwrap());
     assert!(construct_datetime(Some(&local)).is_ok());
 }
 
@@ -269,7 +269,7 @@ fn datetime_kinds_need_a_time_bearing_source() {
 #[test]
 fn datetime_from_a_datetime_source_keeps_its_offset() {
     let x = parse_iso("datetime", "2025-10-26T02:30:00+01:00[Europe/Stockholm]").unwrap();
-    let source = || Value::Temporal(x.clone());
+    let source = || Value::temporal(x.clone());
     assert_eq!(
         construct_datetime(Some(&component_map(&[("datetime", source())])))
             .unwrap()
@@ -432,7 +432,7 @@ fn subsecond_fields_replace_the_epoch_subsecond_part() {
 /// whole sub-second part, never an increment on it.
 #[test]
 fn subsecond_fields_replace_a_source_subsecond_part() {
-    let source = || Value::Temporal(parse_iso("localdatetime", "2020-01-01T12:30:30.5").unwrap());
+    let source = || Value::temporal(parse_iso("localdatetime", "2020-01-01T12:30:30.5").unwrap());
     assert_eq!(
         construct_localdatetime(Some(&component_map(&[
             ("datetime", source()),
@@ -508,7 +508,7 @@ fn epoch_fields_must_be_integers() {
 /// the clock reading.
 #[test]
 fn datetime_rejects_a_null_time_source() {
-    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    let date = Value::temporal(parse_iso("date", "2024-02-29").unwrap());
     for entries in [
         vec![("date", date.clone()), ("time", Value::Null)],
         vec![("year", Value::Int(2024)), ("time", Value::Null)],
@@ -543,14 +543,14 @@ fn datetime_rejects_a_null_time_source() {
 /// rule.
 #[test]
 fn datetime_null_time_rejection_is_present_key_only() {
-    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    let date = Value::temporal(parse_iso("date", "2024-02-29").unwrap());
     let absent = construct_datetime(Some(&component_map(&[("date", date.clone())]))).unwrap();
     assert_eq!(absent.iso_string(), "2024-02-29T00:00Z");
     let timed = construct_datetime(Some(&component_map(&[
         ("date", date),
         (
             "time",
-            Value::Temporal(parse_iso("localtime", "12:30").unwrap()),
+            Value::temporal(parse_iso("localtime", "12:30").unwrap()),
         ),
     ])))
     .unwrap();
@@ -573,7 +573,7 @@ fn datetime_null_time_rejection_is_present_key_only() {
 /// `duration({days: null})` keeps naming no unit.
 #[test]
 fn sibling_kinds_keep_ignoring_a_null_time_source() {
-    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    let date = Value::temporal(parse_iso("date", "2024-02-29").unwrap());
     let ldt = construct_localdatetime(Some(&component_map(&[
         ("date", date),
         ("time", Value::Null),

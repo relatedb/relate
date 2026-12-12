@@ -377,7 +377,7 @@ pub fn padded_iso_date_value(s: &str) -> Option<Value> {
     let year: i32 = s[..4].parse().ok()?;
     let month: u32 = s[5..7].parse().ok()?;
     let day: u32 = s[8..].parse().ok()?;
-    NaiveDate::from_ymd_opt(year, month, day).map(|d| Value::Temporal(Temporal::Date(d)))
+    NaiveDate::from_ymd_opt(year, month, day).map(|d| Value::temporal(Temporal::Date(d)))
 }
 
 fn parse_localdatetime_str(s: &str, year_rule: YearRule) -> Result<Temporal> {

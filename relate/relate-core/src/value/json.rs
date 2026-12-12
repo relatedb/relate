@@ -155,7 +155,7 @@ impl Value {
                     .get("v")
                     .and_then(|x| x.as_object())
                     .ok_or_else(|| malformed("\"point\" with an object \"v\""))?;
-                Value::Point(PointValue {
+                Value::point(PointValue {
                     srid: p
                         .get("srid")
                         .and_then(|x| x.as_i64())
@@ -191,7 +191,7 @@ impl Value {
                 // The stored-value decode entry: replays what a write seam
                 // accepted, never re-applies the Cypher literal's
                 // acceptance gate (a stored prefixed zone id reads back).
-                Value::Temporal(crate::temporal::parse_stored_iso(kind, s)?)
+                Value::temporal(crate::temporal::parse_stored_iso(kind, s)?)
             }
         })
     }
@@ -317,7 +317,7 @@ impl Value {
                         }));
                     }
                     Some("point") => {
-                        return Value::Point(PointValue {
+                        return Value::point(PointValue {
                             srid: o
                                 .get("srid")
                                 .and_then(|x| x.as_i64())

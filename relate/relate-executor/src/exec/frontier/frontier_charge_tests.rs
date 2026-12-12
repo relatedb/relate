@@ -163,13 +163,15 @@ fn a_capped_emission_refuses_at_a_cap_the_slot_only_figure_fits() {
 
 /// LABS-1077: the capped consumer's rows charge as they land inside the
 /// served loop. A `RETURN p LIMIT` over forty seeds' trails crosses a
-/// 64 KB cap mid-emission — the same typed refusal with the crossing
+/// 55 KB cap mid-emission — the same typed refusal with the crossing
 /// row's own figure, and the walk stopped before the last seed served.
-/// One landed row: a two-hop trail's own path value — its node and rel
-/// list buffers — plus a generous 4-slot row figure.
+/// (55 KB, was 64 KB: ADR-0904's 32-byte `Value` moves the 64 KB
+/// crossing onto a path-buffer reserve step.) One landed row: a two-hop
+/// trail's own path value — its node and rel list buffers — plus a
+/// generous 4-slot row figure.
 #[test]
 fn a_kernel_served_capped_emission_container_is_capped_while_rows_land() {
-    refused_mid_emission(layered_fan, CAPPED_FAN_QUERY, 64_000, fan_landing());
+    refused_mid_emission(layered_fan, CAPPED_FAN_QUERY, 55_000, fan_landing());
 }
 
 /// The no-false-positive form: the same capped statement under a cap

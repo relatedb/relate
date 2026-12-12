@@ -344,7 +344,7 @@ mod tests {
     fn duration_range_filter_excludes_the_candidate() {
         use relate_core::Temporal;
         let duration = || {
-            Value::Temporal(Temporal::Duration {
+            Value::temporal(Temporal::Duration {
                 months: 0,
                 days: 1,
                 nanos: 0,

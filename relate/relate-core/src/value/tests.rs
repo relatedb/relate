@@ -41,15 +41,15 @@ fn to_display_string_matches_neo4j_2026_09() {
         // A point renders the CRS name and float coordinates (the harness's
         // `toString(point())` and `'hi' + point(...)` pins).
         (
-            Value::Point(PointValue::cartesian_2d(1.0, 2.5)),
+            Value::point(PointValue::cartesian_2d(1.0, 2.5)),
             "point({x: 1.0, y: 2.5, crs: 'cartesian'})",
         ),
         (
-            Value::Point(PointValue::cartesian_3d(0.0, 4.0, 1.5)),
+            Value::point(PointValue::cartesian_3d(0.0, 4.0, 1.5)),
             "point({x: 0.0, y: 4.0, z: 1.5, crs: 'cartesian-3d'})",
         ),
         (
-            Value::Point(PointValue::wgs84_2d(-73.9857, 40.7484)),
+            Value::point(PointValue::wgs84_2d(-73.9857, 40.7484)),
             "point({x: -73.9857, y: 40.7484, crs: 'wgs-84'})",
         ),
         (Value::Null, "null"),
@@ -585,16 +585,16 @@ fn order_by_temporal_kind_ranks() {
     let date = NaiveDate::from_ymd_opt(2023, 5, 24).unwrap();
     let time = NaiveTime::from_hms_opt(2, 2, 2).unwrap();
     let ordered = [
-        Value::Temporal(Temporal::DateTime {
+        Value::temporal(Temporal::DateTime {
             utc: NaiveDateTime::new(date, time),
             offset: 0,
             zone: None,
         }),
-        Value::Temporal(Temporal::LocalDateTime(NaiveDateTime::new(date, time))),
-        Value::Temporal(Temporal::Date(date)),
-        Value::Temporal(Temporal::Time { time, offset: 0 }),
-        Value::Temporal(Temporal::LocalTime(time)),
-        Value::Temporal(Temporal::Duration {
+        Value::temporal(Temporal::LocalDateTime(NaiveDateTime::new(date, time))),
+        Value::temporal(Temporal::Date(date)),
+        Value::temporal(Temporal::Time { time, offset: 0 }),
+        Value::temporal(Temporal::LocalTime(time)),
+        Value::temporal(Temporal::Duration {
             months: 0,
             days: 0,
             nanos: 3 * 3_600 * 1_000_000_000,
@@ -611,7 +611,7 @@ fn order_by_temporal_kind_ranks() {
         assert_eq!(pair[1].order_by_cmp(&pair[0]), Ordering::Greater);
     }
     // The whole block still sits between POINT and STRING.
-    let point = Value::Point(PointValue::cartesian_2d(0.5, 0.5));
+    let point = Value::point(PointValue::cartesian_2d(0.5, 0.5));
     assert_eq!(point.order_by_cmp(&ordered[0]), Ordering::Less);
     assert_eq!(
         ordered[ordered.len() - 1].order_by_cmp(&Value::String("a".into())),
@@ -795,4 +795,15 @@ fn an_empty_path_renders_the_empty_chain() {
         rels: vec![],
     });
     assert_eq!(empty.to_display_string(), "");
+}
+
+/// ADR-0904: `Temporal` and `Point` are boxed so `Value` is 32 bytes —
+/// `Vector`'s 32-byte payload is the pinning variant. Every property
+/// slot, row slot and relationship payload pays this size; the
+/// memory-calibration tests (`relate::tests::processing_limits`,
+/// `memory`) charge it, so a change here is a change there and fails
+/// loudly instead.
+#[test]
+fn the_enum_stays_at_the_vector_variant_footprint() {
+    assert_eq!(std::mem::size_of::<Value>(), 32);
 }

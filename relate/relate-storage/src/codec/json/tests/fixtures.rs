@@ -8,7 +8,7 @@ fn spatial_and_vector_properties() -> BTreeMap<String, Value> {
     BTreeMap::from([
         (
             "point".into(),
-            Value::Point(PointValue {
+            Value::point(PointValue {
                 srid: 4326,
                 x: 1.5,
                 y: -2.25,
@@ -81,7 +81,7 @@ pub(super) fn graph_with_typed_and_user_maps() -> Graph {
                 ("nested".into(), Value::List(vec![point_like_map].into())),
                 (
                     "duration".into(),
-                    Value::Temporal(Temporal::Duration {
+                    Value::temporal(Temporal::Duration {
                         months: 2,
                         days: 3,
                         nanos: 4_000_000_005,
@@ -93,7 +93,7 @@ pub(super) fn graph_with_typed_and_user_maps() -> Graph {
 }
 
 fn temporal(kind: &str, value: &str) -> Value {
-    Value::Temporal(parse_iso(kind, value).unwrap())
+    Value::temporal(parse_iso(kind, value).unwrap())
 }
 
 pub(super) fn graph_with_lossless_temporals() -> Graph {
@@ -112,7 +112,7 @@ pub(super) fn graph_with_lossless_temporals() -> Graph {
             ),
             (
                 "duration".into(),
-                Value::Temporal(Temporal::Duration {
+                Value::temporal(Temporal::Duration {
                     months: 2,
                     days: -3,
                     nanos: -4_000_000_005,
@@ -120,7 +120,7 @@ pub(super) fn graph_with_lossless_temporals() -> Graph {
             ),
             (
                 "duration_high".into(),
-                Value::Temporal(Temporal::Duration {
+                Value::temporal(Temporal::Duration {
                     months: 0,
                     days: 0,
                     nanos: i64::MAX as i128 * 1_000_000_000 + 42,
@@ -128,7 +128,7 @@ pub(super) fn graph_with_lossless_temporals() -> Graph {
             ),
             (
                 "duration_low".into(),
-                Value::Temporal(Temporal::Duration {
+                Value::temporal(Temporal::Duration {
                     months: 0,
                     days: 0,
                     nanos: i64::MIN as i128 * 1_000_000_000 - 42,

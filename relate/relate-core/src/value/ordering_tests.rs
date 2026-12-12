@@ -75,7 +75,7 @@ fn list(values: &[Value]) -> Value {
 }
 
 fn temporal(t: Temporal) -> Value {
-    Value::Temporal(t)
+    Value::temporal(t)
 }
 
 /// `a` sorts before `b` under the one total order the tests read.
@@ -120,7 +120,7 @@ fn sample() -> Vec<Value> {
         map(&[("a", Value::String("x".into()))]),
         map(&[("a", Value::Null)]),
         map(&[("a", Value::Int(1)), ("b", Value::Int(2))]),
-        map(&[("a", Value::Point(point()))]),
+        map(&[("a", Value::point(point()))]),
         node(1),
         node(2),
         relationship(1),
@@ -158,10 +158,10 @@ fn sample() -> Vec<Value> {
             days: 0,
             nanos: 0,
         }),
-        Value::Point(PointValue::cartesian_2d(1.0, 0.0)),
-        Value::Point(PointValue::cartesian_2d(2.0, 0.0)),
-        Value::Point(PointValue::wgs84_2d(1.0, 0.0)),
-        Value::Point(PointValue::cartesian_3d(1.0, 0.0, 0.0)),
+        Value::point(PointValue::cartesian_2d(1.0, 0.0)),
+        Value::point(PointValue::cartesian_2d(2.0, 0.0)),
+        Value::point(PointValue::wgs84_2d(1.0, 0.0)),
+        Value::point(PointValue::cartesian_3d(1.0, 0.0, 0.0)),
         Value::vector(VectorCoordKind::Float64, VectorCoords::from_f64(vec![1.0])),
         Value::vector(
             VectorCoordKind::Float64,
@@ -271,9 +271,9 @@ fn maps_and_points_order_by_their_parts() {
 
     let points = || {
         vec![
-            Value::Point(PointValue::cartesian_2d(2.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(1.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(0.0, 5.0)),
+            Value::point(PointValue::cartesian_2d(2.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(1.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(0.0, 5.0)),
         ]
     };
     let mut sorted = points();
@@ -281,16 +281,16 @@ fn maps_and_points_order_by_their_parts() {
     assert_eq!(
         sorted,
         vec![
-            Value::Point(PointValue::cartesian_2d(0.0, 5.0)),
-            Value::Point(PointValue::cartesian_2d(1.0, 0.0)),
-            Value::Point(PointValue::cartesian_2d(2.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(0.0, 5.0)),
+            Value::point(PointValue::cartesian_2d(1.0, 0.0)),
+            Value::point(PointValue::cartesian_2d(2.0, 0.0)),
         ]
     );
     // The SRID decides before the coordinates (wgs-84 4326 < cartesian
     // 7203 < cartesian-3d 9157), whatever the x values.
     assert!(less(
-        &Value::Point(PointValue::wgs84_2d(9.0, 9.0)),
-        &Value::Point(PointValue::cartesian_2d(0.0, 0.0))
+        &Value::point(PointValue::wgs84_2d(9.0, 9.0)),
+        &Value::point(PointValue::cartesian_2d(0.0, 0.0))
     ));
     // And `min`/`max` read the same relation.
     let points = points();
@@ -300,7 +300,7 @@ fn maps_and_points_order_by_their_parts() {
             .min_by(|x, y| x.order_by_cmp(y))
             .unwrap()
             .clone(),
-        Value::Point(PointValue::cartesian_2d(0.0, 5.0))
+        Value::point(PointValue::cartesian_2d(0.0, 5.0))
     );
 }
 

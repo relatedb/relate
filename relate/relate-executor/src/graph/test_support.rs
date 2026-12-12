@@ -288,7 +288,7 @@ pub(crate) fn range_index(g: &Graph, label: &str, property: &str) {
 /// order key's window (`dt_nanos` cannot represent it), the one fixture
 /// statement they share.
 pub(crate) fn out_of_window_local_datetime() -> Value {
-    Value::Temporal(Temporal::LocalDateTime(
+    Value::temporal(Temporal::LocalDateTime(
         chrono::NaiveDate::from_ymd_opt(9999, 1, 1)
             .unwrap()
             .and_hms_opt(0, 0, 0)

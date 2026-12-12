@@ -52,7 +52,7 @@ fn date_decodes_worked_example() {
     let v = decode(0x44, vec![Pack::Int(0)]).unwrap();
     assert_eq!(
         v,
-        Value::Temporal(Temporal::Date(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()))
+        Value::temporal(Temporal::Date(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()))
     );
     assert_eq!(temporal(&v).iso_string(), "1970-01-01");
 }
@@ -74,7 +74,7 @@ fn local_time_decodes_worked_example() {
     let v = decode(0x74, vec![Pack::Int(45_000_000_000_000)]).unwrap();
     assert_eq!(
         v,
-        Value::Temporal(Temporal::LocalTime(
+        Value::temporal(Temporal::LocalTime(
             NaiveTime::from_hms_opt(12, 30, 0).unwrap()
         ))
     );
@@ -214,7 +214,7 @@ fn local_datetime_decodes_worked_example() {
     let v = decode(0x64, vec![Pack::Int(86_400), Pack::Int(42)]).unwrap();
     assert_eq!(
         v,
-        Value::Temporal(Temporal::LocalDateTime(dt("1970-01-02T00:00:00.000000042")))
+        Value::temporal(Temporal::LocalDateTime(dt("1970-01-02T00:00:00.000000042")))
     );
 }
 
@@ -249,7 +249,7 @@ fn point_2d_decodes_worked_example() {
     .unwrap();
     assert_eq!(
         v,
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 7203,
             x: 1.0,
             y: 2.0,
@@ -272,7 +272,7 @@ fn point_3d_decodes_worked_example() {
     .unwrap();
     assert_eq!(
         v,
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 9157,
             x: 1.0,
             y: 2.0,

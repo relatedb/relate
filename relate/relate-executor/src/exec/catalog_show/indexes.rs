@@ -246,7 +246,7 @@ fn index_row(
         ("readCount", Value::Int(0)),
         (
             "trackedSince",
-            Value::Temporal(relate_core::Temporal::DateTime {
+            Value::temporal(relate_core::Temporal::DateTime {
                 utc: chrono::Utc::now().naive_utc() - chrono::Duration::minutes(1),
                 offset: 0,
                 zone: None,

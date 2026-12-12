@@ -262,10 +262,10 @@ mod class_tests {
                 })),
                 General,
             ),
-            ("Temporal", Value::Temporal(Temporal::Date(date)), General),
+            ("Temporal", Value::temporal(Temporal::Date(date)), General),
             (
                 "Point",
-                Value::Point(PointValue {
+                Value::point(PointValue {
                     srid: 7203,
                     x: 1.0,
                     y: 2.0,

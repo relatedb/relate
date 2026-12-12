@@ -165,7 +165,7 @@ impl SumAcc {
         match v {
             Value::Int(i) => self.offer_int(*i, name),
             Value::Float(f) => self.offer_float(*f, name),
-            Value::Temporal(t @ Temporal::Duration { .. }) => self.offer_duration(t, name),
+            Value::Temporal(t) if t.is_duration() => self.offer_duration(t, name),
             Value::Null => Ok(()),
             _ => Err(needs_numbers(name)),
         }
@@ -260,7 +260,7 @@ impl SumAcc {
     /// violation, reported typed like every sibling guard.
     pub(crate) fn finish_sum(self) -> Result<Value> {
         match self.state {
-            SumState::DurSum { acc } => Ok(Value::Temporal(acc)),
+            SumState::DurSum { acc } => Ok(Value::temporal(acc)),
             SumState::Empty(_) => Ok(Value::Int(0)),
             SumState::Num {
                 sum: NumSum::Exact(int),
@@ -294,7 +294,7 @@ impl SumAcc {
     /// engine.
     pub(crate) fn finish_avg(self) -> Result<Value> {
         match self.state {
-            SumState::DurAvg { avg, .. } => Ok(Value::Temporal(temporal::average_duration(avg)?)),
+            SumState::DurAvg { avg, .. } => Ok(Value::temporal(temporal::average_duration(avg)?)),
             SumState::Empty(_) => Ok(Value::Null),
             // The exact integer arm: no float ever entered and the
             // integer sum never left the i64 range, so the division is

@@ -260,7 +260,7 @@ fn exact_float(i: i64) -> Option<f64> {
 /// model holds.
 fn temporal(kind: TemporalKind, text: &str) -> Option<CypherValue> {
     let parsed = parse_stored_iso(kind, text).ok()?;
-    let value = value_to_cypher(&Value::Temporal(parsed));
+    let value = value_to_cypher(&Value::temporal(parsed));
     cypher_to_value(&value)
         .as_temporal()
         .is_some_and(|t| t.kind() == kind)

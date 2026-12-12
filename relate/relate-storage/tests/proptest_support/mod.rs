@@ -577,7 +577,7 @@ fn temporal_value() -> impl Strategy<Value = Value> {
     ];
     let values: Vec<Value> = SAMPLES
         .iter()
-        .map(|(kind, text)| Value::Temporal(parse_iso(kind, text).expect("temporal sample parses")))
+        .map(|(kind, text)| Value::temporal(parse_iso(kind, text).expect("temporal sample parses")))
         .collect();
     prop::sample::select(values)
 }
@@ -586,9 +586,9 @@ fn temporal_value() -> impl Strategy<Value = Value> {
 fn point_value() -> impl Strategy<Value = Value> {
     prop_oneof![
         (any::<f64>(), any::<f64>())
-            .prop_map(|(x, y)| Value::Point(PointValue::cartesian_2d(x, y))),
+            .prop_map(|(x, y)| Value::point(PointValue::cartesian_2d(x, y))),
         (any::<f64>(), any::<f64>(), any::<f64>())
-            .prop_map(|(x, y, z)| Value::Point(PointValue::cartesian_3d(x, y, z))),
+            .prop_map(|(x, y, z)| Value::point(PointValue::cartesian_3d(x, y, z))),
     ]
 }
 

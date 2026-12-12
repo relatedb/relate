@@ -368,18 +368,26 @@ pub(in crate::graph) fn order_key(v: &Value) -> Option<OrderKey> {
             None => OrderKey::Float(ord_f64(*f)),
         }),
         Value::String(s) => Some(OrderKey::String(Arc::clone(s))),
-        Value::Temporal(Temporal::Date(d)) => Some(OrderKey::Date(d.num_days_from_ce())),
-        Value::Temporal(Temporal::LocalTime(t)) => Some(OrderKey::LocalTime(time_nanos(*t))),
-        Value::Temporal(Temporal::Time { time, offset }) => Some(OrderKey::Time(
-            time_nanos(*time) - i64::from(*offset) * 1_000_000_000,
-        )),
-        Value::Temporal(Temporal::LocalDateTime(dt)) => dt_nanos(*dt).map(OrderKey::LocalDateTime),
-        Value::Temporal(Temporal::DateTime { utc, .. }) => dt_nanos(*utc).map(OrderKey::DateTime),
-        Value::Temporal(Temporal::Duration {
-            months,
-            days,
-            nanos,
-        }) => Some(OrderKey::Duration(*months, *days, *nanos)),
+        Value::Temporal(t) => match &**t {
+            Temporal::Date(d) => Some(OrderKey::Date(d.num_days_from_ce())),
+            Temporal::LocalTime(t) => Some(OrderKey::LocalTime(time_nanos(*t))),
+            Temporal::Time { time, offset } => Some(OrderKey::Time(
+                time_nanos(*time) - i64::from(*offset) * 1_000_000_000,
+            )),
+            Temporal::LocalDateTime(dt) => dt_nanos(*dt).map(OrderKey::LocalDateTime),
+            Temporal::DateTime { utc, .. } => dt_nanos(*utc).map(OrderKey::DateTime),
+            Temporal::Duration {
+                months,
+                days,
+                nanos,
+            } => Some(OrderKey::Duration(*months, *days, *nanos)),
+            // The civil out-of-range forms carry no order key (the wide
+            // day arithmetic is out of the key window); named so a new
+            // `Temporal` variant is a compile error here.
+            Temporal::CivilDate { .. }
+            | Temporal::CivilDateTime { .. }
+            | Temporal::CivilZoned(_) => None,
+        },
         _ => None,
     }
 }
@@ -665,7 +673,7 @@ pub(super) fn equality_count(st: &RangeIndex, value: &Value) -> usize {
 /// it cannot answer an indexed seek or a uniqueness probe, and the value
 /// gets an `eq_only` entry keyed by the identity instead.
 fn order_key_finer_than_equality(value: &Value) -> bool {
-    matches!(value, Value::Temporal(Temporal::DateTime { .. }))
+    matches!(value, Value::Temporal(t) if matches!(&**t, Temporal::DateTime { .. }))
 }
 
 fn equality_postings<'a>(st: &'a RangeIndex, value: &Value) -> Option<&'a Postings> {

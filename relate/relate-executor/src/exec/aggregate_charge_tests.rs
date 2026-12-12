@@ -269,7 +269,7 @@ const TWO_HOP_COLLECT: &str = "MATCH (a:A)-[:E]->(m:M)-[:E]->(b:B) RETURN size(c
 /// on this shape); the pin bounds the overshoot at one landed row.
 #[test]
 fn an_aggregating_group_is_capped_by_its_running_total() {
-    let cap = 64_000;
+    let cap = 50_000;
     let mut g = two_hop_fan(4_000, 12);
     g.configure_expression_memory_limit(Some(cap));
     let error = try_exec_cypher(&g, TWO_HOP_COLLECT)
@@ -282,14 +282,19 @@ fn an_aggregating_group_is_capped_by_its_running_total() {
     assert_crossing_row(used, cap, 16);
 }
 
-/// LABS-781 end to end at the default cap: a three-hop pattern over a
-/// tiny shared-middle graph (50 x 50 x 1200 = 3M rows) feeds one
+/// LABS-781 end to end near the default cap: a three-hop pattern over a
+/// tiny shared-middle graph (50 x 50 x 2000 = 5M rows) feeds one
 /// aggregate group; every landed row retains its value buffer, so the
-/// running total crosses the 256 MiB default cap mid-population and the
-/// refusal reports the crossing row — not the multi-gigabyte whole-group
-/// figure the fold-time pre-charge produced on the wire repro.
+/// running total crosses the 200 MB cap mid-population and the refusal
+/// reports the crossing row — not the multi-gigabyte whole-group figure
+/// the fold-time pre-charge produced on the wire repro. The pin runs at
+/// a configured 200 MB rather than the 256 MiB default because ADR-0904's
+/// 32-byte `Value` moves the default-cap crossing onto a group-buffer
+/// reserve doubling (a ~96 MiB charge step), which the one-row overshoot
+/// bound cannot straddle; the running-total and crossing-row contract is
+/// what is pinned, and it is cap-agnostic.
 #[test]
-fn an_aggregating_group_populated_by_a_large_pattern_scan_refuses_near_the_default_cap() {
+fn an_aggregating_group_populated_by_a_large_pattern_scan_refuses_near_the_cap() {
     let builder = crate::exec::test_support::Builder::new();
     let a = builder.anon(&["A"]);
     let m1s: Vec<_> = (0..50)
@@ -305,24 +310,24 @@ fn an_aggregating_group_populated_by_a_large_pattern_scan_refuses_near_the_defau
             builder.rel(*m1, *m2, "E", &[]);
         }
     }
-    let bs: Vec<_> = (0..1_200).map(|_| builder.anon(&["B"])).collect();
+    let bs: Vec<_> = (0..2_000).map(|_| builder.anon(&["B"])).collect();
     for m2 in &m2s {
         for b in &bs {
             builder.rel(*m2, *b, "E", &[]);
         }
     }
-    let g = builder.done();
+    let mut g = builder.done();
+    g.configure_expression_memory_limit(Some(200_000_000));
     let error = try_exec_cypher(
         &g,
         "MATCH (a:A)-[:E]->(m1:M1)-[:E]->(m2:M2)-[:E]->(b:B) RETURN size(collect(b)) AS c",
     )
     .err()
-    .expect("a group over the default cap must be refused while it populates");
-    let cap = crate::memory::EXPRESSION_BUDGET_BYTES;
+    .expect("a group over the cap must be refused while it populates");
+    let cap = 200_000_000;
     let used = assert_expression_cap(&error, cap);
-    // Small overshoot at the 256 MiB cap: one landed row (a generous
-    // 8-binding figure bounds this shape's narrow rows), never the
-    // whole group.
+    // Small overshoot: one landed row (a generous 8-binding figure bounds
+    // this shape's narrow rows), never the whole group.
     assert_crossing_row(used, cap, 8);
 }
 

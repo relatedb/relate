@@ -107,7 +107,7 @@ fn point_to_string_text_renders_java_coordinates_and_display_stays_plain() {
         "point({x: 1.0E10, y: 3.0, crs: 'cartesian'})"
     );
     assert_eq!(
-        Value::Point(p).to_display_string(),
+        Value::point(p).to_display_string(),
         "point({x: 10000000000.0, y: 3.0, crs: 'cartesian'})"
     );
     assert_eq!(
@@ -128,7 +128,7 @@ fn point_text_spells_the_srid_when_no_crs_names_the_pair() {
         z: None,
     };
     assert_eq!(
-        Value::Point(undeclared_2d).to_display_string(),
+        Value::point(undeclared_2d).to_display_string(),
         "point({srid: 4979, x: 1.0, y: 2.0})"
     );
     let undeclared_3d = PointValue {
@@ -142,7 +142,7 @@ fn point_text_spells_the_srid_when_no_crs_names_the_pair() {
         "point({srid: 7203, x: 1.0, y: 2.0, z: 1.0E10})"
     );
     assert_eq!(
-        Value::Point(PointValue::cartesian_3d(1.0, 2.0, 3.0)).to_display_string(),
+        Value::point(PointValue::cartesian_3d(1.0, 2.0, 3.0)).to_display_string(),
         "point({x: 1.0, y: 2.0, z: 3.0, crs: 'cartesian-3d'})"
     );
 }
@@ -170,7 +170,7 @@ fn point_component_crs_follows_the_frame_the_text_prints() {
         Value::Int(7203)
     );
     assert_eq!(
-        Value::Point(wrong_dimension).to_display_string(),
+        Value::point(wrong_dimension).to_display_string(),
         "point({srid: 7203, x: 1.0, y: 2.0, z: 3.0})"
     );
     assert_eq!(

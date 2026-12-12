@@ -328,7 +328,7 @@ mod tests {
     /// type spelling this module's type-name source produces.
     #[test]
     fn wrong_type_detail_renders_the_temporal_spelling() {
-        let duration = Value::Temporal(Temporal::Duration {
+        let duration = Value::temporal(Temporal::Duration {
             months: 0,
             days: 0,
             nanos: 0,
@@ -338,7 +338,7 @@ mod tests {
             "Invalid input 'DURATION' for node or relationship property key. \
              Expected to be STRING."
         );
-        let date = Value::Temporal(Temporal::CivilDate {
+        let date = Value::temporal(Temporal::CivilDate {
             year: 2020,
             month: 1,
             day: 1,

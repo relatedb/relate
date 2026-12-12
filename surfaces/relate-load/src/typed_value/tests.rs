@@ -82,7 +82,7 @@ fn mappable_property_cells_decode_to_engine_values() {
     );
     assert_eq!(
         properties["point_wgs84"],
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 4326,
             x: -0.1278,
             y: 51.5074,
@@ -91,7 +91,7 @@ fn mappable_property_cells_decode_to_engine_values() {
     );
     assert_eq!(
         properties["point_wgs84_3d"],
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 4979,
             x: -0.1278,
             y: 51.5074,
@@ -100,7 +100,7 @@ fn mappable_property_cells_decode_to_engine_values() {
     );
     assert_eq!(
         properties["point_cartesian_3d"],
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 9157,
             x: 1.0,
             y: 2.0,
@@ -109,7 +109,7 @@ fn mappable_property_cells_decode_to_engine_values() {
     );
     assert_eq!(
         properties["at"],
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 4326,
             x: 10.0,
             y: 20.0,
@@ -147,7 +147,7 @@ fn mappable_property_cells_decode_to_engine_values() {
     assert_eq!(dates.len(), 2);
     assert!(dates
         .iter()
-        .all(|v| matches!(v, Value::Temporal(Temporal::Date(_)))));
+        .all(|v| matches!(v, Value::Temporal(t) if matches!(&**t, Temporal::Date(_)))));
 
     // The remaining list properties are lists of their element types.
     for (key, is_temporal) in [
@@ -209,7 +209,7 @@ fn numeric_payloads_are_json_strings() {
 fn point_payloads_follow_the_ewkt_grammar() {
     assert_eq!(
         decode("Point", json!("SRID=4326;POINT (100.0 60.0)")).unwrap(),
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 4326,
             x: 100.0,
             y: 60.0,
@@ -218,7 +218,7 @@ fn point_payloads_follow_the_ewkt_grammar() {
     );
     assert_eq!(
         decode("Point", json!("SRID=9157;POINT Z (1.0 2.0 3.0)")).unwrap(),
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 9157,
             x: 1.0,
             y: 2.0,
@@ -274,7 +274,7 @@ fn geographic_longitudes_wrap_into_the_stored_domain() {
     ] {
         assert_eq!(
             decode("Point", json!(spelling)).unwrap(),
-            Value::Point(expected),
+            Value::point(expected),
             "{spelling}"
         );
     }
@@ -288,7 +288,7 @@ fn geographic_longitudes_wrap_into_the_stored_domain() {
     };
     assert_eq!(
         &zeroed,
-        &Value::Point(PointValue {
+        &Value::point(PointValue {
             srid: 4326,
             x: 0.0,
             y: 60.0,
@@ -299,7 +299,7 @@ fn geographic_longitudes_wrap_into_the_stored_domain() {
     // A Cartesian point's x is its own coordinate — no domain wrap.
     assert_eq!(
         decode("Point", json!("SRID=7203;POINT (370.0 60.0)")).unwrap(),
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 7203,
             x: 370.0,
             y: 60.0,
@@ -449,7 +449,7 @@ fn an_out_of_range_latitude_errors() {
     // A cartesian point has no latitude rule.
     assert_eq!(
         decode("Point", json!("SRID=7203;POINT (10 91)")).unwrap(),
-        Value::Point(PointValue::cartesian_2d(10.0, 91.0))
+        Value::point(PointValue::cartesian_2d(10.0, 91.0))
     );
 }
 
@@ -475,7 +475,7 @@ fn a_coordinate_count_that_disagrees_with_the_srid_errors() {
     }
     assert_eq!(
         decode("Point", json!("SRID=12345;POINT Z (1 2 3)")).unwrap(),
-        Value::Point(PointValue {
+        Value::point(PointValue {
             srid: 12345,
             x: 1.0,
             y: 2.0,

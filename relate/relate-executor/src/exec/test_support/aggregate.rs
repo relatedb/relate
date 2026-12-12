@@ -178,7 +178,7 @@ pub(crate) fn assert_charge_partition(label: &str, cap: u64, build: fn(&str) -> 
 /// A duration value for the aggregation test modules (one definition,
 /// three call sites: aggregate_tests, pushdown_tests, match_clause).
 pub(crate) fn duration(months: i64, days: i64, nanos: i128) -> Value {
-    Value::Temporal(relate_core::temporal::Temporal::Duration {
+    Value::temporal(relate_core::temporal::Temporal::Duration {
         months,
         days,
         nanos,

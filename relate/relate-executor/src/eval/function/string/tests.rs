@@ -50,10 +50,10 @@ fn string_interp_renders_every_scalar_kind_in_order() {
     let interp = |vals: Vec<Value>| bi_string_interp(&graph, "string.interp", vals);
     let s = |v: &str| Value::String(v.into());
     let uuid = Value::Uuid(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-    let date = Value::Temporal(Temporal::Date(
+    let date = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(2024, 2, 29).unwrap(),
     ));
-    let point = Value::Point(PointValue::cartesian_2d(1.5, -2.0));
+    let point = Value::point(PointValue::cartesian_2d(1.5, -2.0));
     let vector = Value::vector(VectorCoordKind::Int64, VectorCoords::from_int(vec![1, 2]));
 
     // Each part renders as its toString() form.

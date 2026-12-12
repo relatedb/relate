@@ -108,6 +108,59 @@ pub fn vec_heap(len: usize, elem: u64) -> u64 {
     reserved_len(len) as u64 * elem
 }
 
+/// Heap a temporal value owns beyond its enum slot: the boxed payload
+/// (ADR-0904) plus the owned zone spellings (`DateTime::zone`, and
+/// `CivilZoned`'s fields box and its zone), each string at the crate's
+/// one ADR-0042 figure ([`relate_core::str_logical_bytes`]). Beside
+/// [`vec_heap`] in the sizing-policy home: the statement walks
+/// (`workspace::owned_heap`, the retained-set walk, the construct memo)
+/// and the store's record account all read this one figure.
+pub(crate) fn temporal_heap(t: &relate_core::Temporal) -> u64 {
+    use relate_core::Temporal;
+    size_of::<Temporal>() as u64
+        + match t {
+            Temporal::DateTime { zone, .. } => {
+                zone.as_deref().map_or(0, relate_core::str_logical_bytes)
+            }
+            Temporal::CivilZoned(fields) => {
+                size_of::<relate_core::temporal::CivilZonedFields>() as u64
+                    + fields
+                        .zone
+                        .as_deref()
+                        .map_or(0, relate_core::str_logical_bytes)
+            }
+            // The no-heap variants, named so a future `Temporal` variant is
+            // a compile error here exactly as in the sibling matches.
+            Temporal::Date(_)
+            | Temporal::CivilDate { .. }
+            | Temporal::LocalTime(_)
+            | Temporal::Time { .. }
+            | Temporal::LocalDateTime(_)
+            | Temporal::CivilDateTime { .. }
+            | Temporal::Duration { .. } => 0,
+        }
+}
+
+/// Heap a point value owns beyond its enum slot: the boxed payload
+/// (ADR-0904). Beside [`temporal_heap`], one figure for every reader.
+pub(crate) fn point_heap() -> u64 {
+    size_of::<relate_core::PointValue>() as u64
+}
+
+/// The one boxed-payload dispatch (ADR-0904): every `Value` variant whose
+/// payload sits behind a `Box` reads its figure above; everything else is
+/// inline. A newly boxed variant adds its arm here — the 32-byte `Value`
+/// pin (`value::tests`) is the guard that sends a layout change looking
+/// for one.
+pub(crate) fn boxed_payload_heap(v: &relate_core::Value) -> u64 {
+    use relate_core::Value;
+    match v {
+        Value::Temporal(t) => temporal_heap(t),
+        Value::Point(_) => point_heap(),
+        _ => 0,
+    }
+}
+
 /// Heap bytes a `Vec<T>` of length `len` gains from `added` more elements:
 /// the reservation model's own difference — `reserved_len(len + added) *
 /// elem - reserved_len(len) * elem` — the one spelling of the reserved-vec

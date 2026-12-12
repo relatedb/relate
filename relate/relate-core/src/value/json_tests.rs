@@ -14,7 +14,7 @@ fn tagged_roundtrip() {
     let j = v.to_json_tagged();
     assert_eq!(Value::from_json_tagged(&j).unwrap(), v);
 
-    let point = Value::Point(PointValue::cartesian_3d(1.0, 2.0, 3.0));
+    let point = Value::point(PointValue::cartesian_3d(1.0, 2.0, 3.0));
     assert_eq!(
         Value::from_json_tagged(&point.to_json_tagged()).unwrap(),
         point

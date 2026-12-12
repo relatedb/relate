@@ -73,10 +73,10 @@ fn every_encodable_value_round_trips_through_the_decoder() {
         ("datetime", "2026-01-15T12:34:56[Europe/Berlin]"),
         ("duration", "P1Y2M3DT4H5M6.5S"),
     ] {
-        round_trips(Value::Temporal(temporal(iso.0, iso.1)));
+        round_trips(Value::temporal(temporal(iso.0, iso.1)));
     }
-    round_trips(Value::Point(PointValue::cartesian_2d(1.0, 2.5)));
-    round_trips(Value::Point(PointValue::cartesian_3d(1.0, 2.5, -3.0)));
+    round_trips(Value::point(PointValue::cartesian_2d(1.0, 2.5)));
+    round_trips(Value::point(PointValue::cartesian_3d(1.0, 2.5, -3.0)));
     round_trips(Value::Uuid(0x1234u128));
 }
 
@@ -100,12 +100,12 @@ fn the_encoder_gates_each_tags_dialect() {
         ),
         (
             "Temporal",
-            Value::Temporal(temporal("date", "2024-05-06")),
+            Value::temporal(temporal("date", "2024-05-06")),
             TypedRequestVersion::V1_0,
         ),
         (
             "Point",
-            Value::Point(PointValue::cartesian_2d(1.0, 2.5)),
+            Value::point(PointValue::cartesian_2d(1.0, 2.5)),
             TypedRequestVersion::V1_0,
         ),
         (
@@ -372,39 +372,39 @@ fn every_kind_encodes_to_the_query_api_dialect() {
             }}),
         ),
         (
-            Value::Temporal(temporal("date", "2024-05-06")),
+            Value::temporal(temporal("date", "2024-05-06")),
             serde_json::json!({"$type": "Date", "_value": "2024-05-06"}),
         ),
         (
-            Value::Temporal(temporal("localtime", "12:34:56")),
+            Value::temporal(temporal("localtime", "12:34:56")),
             serde_json::json!({"$type": "LocalTime", "_value": "12:34:56"}),
         ),
         (
-            Value::Temporal(temporal("time", "12:34:56+01:00")),
+            Value::temporal(temporal("time", "12:34:56+01:00")),
             serde_json::json!({"$type": "Time", "_value": "12:34:56+01:00"}),
         ),
         (
-            Value::Temporal(temporal("localdatetime", "2024-05-06T12:34:56")),
+            Value::temporal(temporal("localdatetime", "2024-05-06T12:34:56")),
             serde_json::json!({"$type": "LocalDateTime", "_value": "2024-05-06T12:34:56"}),
         ),
         (
-            Value::Temporal(temporal("datetime", "2024-05-06T12:34:56+01:00")),
+            Value::temporal(temporal("datetime", "2024-05-06T12:34:56+01:00")),
             serde_json::json!({"$type": "OffsetDateTime", "_value": "2024-05-06T12:34:56+01:00"}),
         ),
         (
-            Value::Temporal(temporal("datetime", "2026-01-15T12:34:56[Europe/Berlin]")),
+            Value::temporal(temporal("datetime", "2026-01-15T12:34:56[Europe/Berlin]")),
             serde_json::json!({"$type": "ZonedDateTime", "_value": "2026-01-15T12:34:56+01:00[Europe/Berlin]"}),
         ),
         (
-            Value::Temporal(temporal("duration", "P1Y2M3DT4H5M6.5S")),
+            Value::temporal(temporal("duration", "P1Y2M3DT4H5M6.5S")),
             serde_json::json!({"$type": "Duration", "_value": "P1Y2M3DT4H5M6.5S"}),
         ),
         (
-            Value::Point(PointValue::cartesian_2d(1.2, 3.4)),
+            Value::point(PointValue::cartesian_2d(1.2, 3.4)),
             serde_json::json!({"$type": "Point", "_value": "SRID=7203;POINT (1.2 3.4)"}),
         ),
         (
-            Value::Point(PointValue::cartesian_3d(1.0, 2.0, -3.0)),
+            Value::point(PointValue::cartesian_3d(1.0, 2.0, -3.0)),
             serde_json::json!({"$type": "Point", "_value": "SRID=9157;POINT Z (1.0 2.0 -3.0)"}),
         ),
         (
@@ -442,14 +442,14 @@ fn every_kind_encodes_to_the_query_api_dialect() {
 /// round-trips.
 #[test]
 fn zoned_datetime_envelopes_match_the_payload_shape() {
-    let offset_only = Value::Temporal(temporal("datetime", "2026-01-15T12:34:56Z"));
+    let offset_only = Value::temporal(temporal("datetime", "2026-01-15T12:34:56Z"));
     let (envelope, _) = encoded(&offset_only);
     assert_eq!(
         envelope,
         serde_json::json!({"$type": "OffsetDateTime", "_value": "2026-01-15T12:34:56Z"}),
         "an offset-only spelling stays OffsetDateTime"
     );
-    let utc_named = Value::Temporal(temporal("datetime", "2026-01-15T12:34:56[UTC]"));
+    let utc_named = Value::temporal(temporal("datetime", "2026-01-15T12:34:56[UTC]"));
     let (envelope, _) = encoded(&utc_named);
     assert_eq!(
         envelope,

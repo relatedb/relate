@@ -288,7 +288,7 @@ fn point_from_map(map: &relate_core::ValueMap) -> Result<Value> {
                 )
             }
         })?;
-    Ok(Value::Point(point))
+    Ok(Value::point(point))
 }
 
 /// Resolve the map's CRS specification: `srid` is the code spelling and

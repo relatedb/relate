@@ -134,9 +134,11 @@ pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
         // `temporal + duration` and `duration + temporal` (the duration
         // operand is the one added); any other temporal pair falls through
         // to the shared `+` type mismatch.
-        (Value::Temporal(t), Value::Temporal(d @ temporal::Temporal::Duration { .. }))
-        | (Value::Temporal(d @ temporal::Temporal::Duration { .. }), Value::Temporal(t)) => {
-            Value::Temporal(temporal::add_duration(&t, &d)?)
+        (Value::Temporal(t), Value::Temporal(d)) if d.is_duration() => {
+            Value::temporal(temporal::add_duration(&t, &d)?)
+        }
+        (Value::Temporal(d), Value::Temporal(t)) if d.is_duration() => {
+            Value::temporal(temporal::add_duration(&t, &d)?)
         }
         (Value::Int(a), Value::Int(b)) => Value::Int(
             // Checked like Sub/Mul/Div/Mod: integer overflow is an honest
@@ -191,8 +193,8 @@ pub(crate) fn sub(l: Value, r: Value) -> Result<Value> {
         // One arm covers both operands, like `add`'s, so the right operand is
         // read from the pattern rather than re-extracted.
         (Value::Temporal(a), Value::Temporal(b)) => {
-            if matches!(b, temporal::Temporal::Duration { .. }) {
-                Ok(Value::Temporal(temporal::sub_duration(a, b)?))
+            if b.is_duration() {
+                Ok(Value::temporal(temporal::sub_duration(a, b)?))
             } else {
                 Err(Error::ty("- type mismatch"))
             }
@@ -201,15 +203,24 @@ pub(crate) fn sub(l: Value, r: Value) -> Result<Value> {
     }
 }
 
+/// The one "is either operand a duration" probe the scaling operators
+/// read: the duration and the other operand, either order (duration *
+/// number is commutative).
+fn duration_operand<'v>(l: &'v Value, r: &'v Value) -> Option<(&'v temporal::Temporal, &'v Value)> {
+    match (l, r) {
+        (Value::Temporal(d), other) | (other, Value::Temporal(d)) if d.is_duration() => {
+            Some((d, other))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn mul(l: Value, r: Value) -> Result<Value> {
-    // Duration * number is commutative, so one or-pattern covers both
-    // operand orders; a non-number other operand (including duration *
-    // duration) takes the one numeric fall-through below.
-    if let (Value::Temporal(d @ temporal::Temporal::Duration { .. }), b)
-    | (b, Value::Temporal(d @ temporal::Temporal::Duration { .. })) = (&l, &r)
-    {
-        if let Some(n) = temporal::DurationFactor::of(b) {
-            return Ok(Value::Temporal(temporal::scale_duration(
+    // Duration * number is commutative; a non-number other operand
+    // (including duration * duration) takes the one numeric fall-through.
+    if let Some((d, other)) = duration_operand(&l, &r) {
+        if let Some(n) = temporal::DurationFactor::of(other) {
+            return Ok(Value::temporal(temporal::scale_duration(
                 d,
                 temporal::DurationScaling::Multiply,
                 n,
@@ -222,7 +233,7 @@ pub(crate) fn mul(l: Value, r: Value) -> Result<Value> {
 pub(crate) fn div(l: Value, r: Value) -> Result<Value> {
     Ok(match (&l, &r) {
         (Value::Null, _) | (_, Value::Null) => Value::Null,
-        (Value::Temporal(d @ temporal::Temporal::Duration { .. }), b) => {
+        (Value::Temporal(d), b) if d.is_duration() => {
             let n = temporal::DurationFactor::of(b).ok_or_else(|| Error::ty("/ needs numbers"))?;
             // Only an integer zero divisor is a division by zero; a float
             // zero divides each lane by IEEE rules and the scaling's
@@ -231,7 +242,7 @@ pub(crate) fn div(l: Value, r: Value) -> Result<Value> {
             if n == temporal::DurationFactor::Integer(0) {
                 return Err(Error::arithmetic(ArithmeticFailure::DivisionByZero));
             }
-            Value::Temporal(temporal::scale_duration(
+            Value::temporal(temporal::scale_duration(
                 d,
                 temporal::DurationScaling::Divide,
                 n,

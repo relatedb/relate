@@ -215,7 +215,7 @@ fn the_pending_flag_tracks_requests_for_the_seams_fast_path() {
 #[test]
 fn the_gate_admits_structured_values_and_short_strings_only() {
     let s = |n: usize| Value::String("x".repeat(n).into());
-    let date = Value::Temporal(Temporal::Date(NaiveDate::from_ymd_opt(2020, 1, 2).unwrap()));
+    let date = Value::temporal(Temporal::Date(NaiveDate::from_ymd_opt(2020, 1, 2).unwrap()));
     let table = [
         (Value::Bool(true), Admission::Structured),
         (Value::Int(3), Admission::Structured),
@@ -435,7 +435,7 @@ fn mixed_numbers_compare_by_value() {
 #[test]
 fn temporals_report_a_minimum_and_a_maximum() {
     let date =
-        |d: u32| Value::Temporal(Temporal::Date(NaiveDate::from_ymd_opt(2020, 1, d).unwrap()));
+        |d: u32| Value::temporal(Temporal::Date(NaiveDate::from_ymd_opt(2020, 1, d).unwrap()));
     let g = Graph::default();
     g.begin_write().unwrap();
     for d in [9, 3, 27, 14] {

@@ -85,7 +85,7 @@ pub(crate) fn encode(value: &Value, out: &mut Vec<u8>) {
         Value::Temporal(t) => {
             // tag, epoch seconds, nanos, and for an instant its offset
             // (header `storable` admits only these three forms)
-            let (tag, at, offset) = match t {
+            let (tag, at, offset) = match &**t {
                 Temporal::Date(d) => (
                     TAG_DATE,
                     d.and_hms_opt(0, 0, 0).expect("midnight exists"),
@@ -186,7 +186,7 @@ pub(crate) fn decode(c: &mut Cursor<'_>) -> Option<Value> {
             let Ok(Temporal::DateTime { utc, .. }) = datetime_from_epoch(secs, nanos.into()) else {
                 return None;
             };
-            Value::Temporal(match tag {
+            Value::temporal(match tag {
                 TAG_DATE => Temporal::Date(utc.date()),
                 TAG_LOCAL_DATETIME => Temporal::LocalDateTime(utc),
                 _ => Temporal::DateTime {

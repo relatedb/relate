@@ -51,24 +51,35 @@ fn validate_persistable(value: &Value, path: &str) -> Result<()> {
         // Statement-scoped (ADR-0327): the executor rejects it as a property
         // with a typed TypeError first; never persist it as a list.
         Value::Bytes(_) => Some("byte array is not a persistence property"),
-        Value::Temporal(Temporal::CivilDate { .. }) => Some("unsupported CivilDate"),
-        Value::Temporal(Temporal::CivilDateTime { .. }) => Some("unsupported CivilDateTime"),
-        // The far-year zoned twin (ADR-0683) joins the civil forms here:
-        // the JSON checkpoint bridge is chrono-bound (ADR-0087); the WAL
-        // carries it natively.
-        Value::Temporal(Temporal::CivilZoned(_)) => Some("unsupported CivilZoned"),
-        Value::Temporal(Temporal::Duration { nanos, .. })
-            if i64::try_from(nanos / 1_000_000_000).is_err() =>
-        {
-            Some("Duration seconds out of range")
-        }
-        Value::Temporal(Temporal::Time { offset, .. } | Temporal::DateTime { offset, .. })
-            // Chrono's FixedOffset::east_opt accepts only (-86400, 86400).
-            // The JSON writer represents offsets to minute precision.
-            if *offset % 60 != 0 || !(-86_399..=86_399).contains(offset) =>
-        {
-            Some("invalid temporal offset")
-        }
+        Value::Temporal(t) => match &**t {
+            Temporal::CivilDate { .. } => Some("unsupported CivilDate"),
+            Temporal::CivilDateTime { .. } => Some("unsupported CivilDateTime"),
+            // The far-year zoned twin (ADR-0683) joins the civil forms here:
+            // the JSON checkpoint bridge is chrono-bound (ADR-0087); the WAL
+            // carries it natively.
+            Temporal::CivilZoned(_) => Some("unsupported CivilZoned"),
+            Temporal::Duration { nanos, .. }
+                if i64::try_from(nanos / 1_000_000_000).is_err() =>
+            {
+                Some("Duration seconds out of range")
+            }
+            Temporal::Time { offset, .. } | Temporal::DateTime { offset, .. }
+                // Chrono's FixedOffset::east_opt accepts only (-86400, 86400).
+                // The JSON writer represents offsets to minute precision.
+                if *offset % 60 != 0 || !(-86_399..=86_399).contains(offset) =>
+            {
+                Some("invalid temporal offset")
+            }
+            // The persistable set, named so a new `Temporal` variant is a
+            // compile error here: the chrono-range forms, plus Duration and
+            // the zoned forms whose guards above passed.
+            Temporal::Date(_)
+            | Temporal::LocalTime(_)
+            | Temporal::LocalDateTime(_)
+            | Temporal::Duration { .. }
+            | Temporal::Time { .. }
+            | Temporal::DateTime { .. } => None,
+        },
         Value::List(items) => {
             for (index, item) in items.iter().enumerate() {
                 validate_persistable(item, &format!("{path}[{index}]"))?;

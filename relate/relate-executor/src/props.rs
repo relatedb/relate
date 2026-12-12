@@ -303,13 +303,13 @@ mod tests {
         let scalar = Value::Int(1);
         assert!(check_property_value(&scalar).is_ok());
         assert!(check_property_value(&Value::Null).is_ok());
-        assert!(check_property_value(&Value::Temporal(Temporal::Duration {
+        assert!(check_property_value(&Value::temporal(Temporal::Duration {
             months: 1,
             days: 0,
             nanos: 0
         }))
         .is_ok());
-        assert!(check_property_value(&Value::Point(PointValue::cartesian_2d(1.0, 2.0))).is_ok());
+        assert!(check_property_value(&Value::point(PointValue::cartesian_2d(1.0, 2.0))).is_ok());
         assert!(check_property_value(&Value::vector(
             VectorCoordKind::Int8,
             VectorCoords::from_int(vec![1]),
@@ -377,8 +377,8 @@ mod tests {
     /// whichever position each item sits in.
     #[test]
     fn property_value_invalidity_classifies_mixed_point_crs() {
-        let point = || Value::Point(PointValue::cartesian_2d(1.0, 2.0));
-        let other_point = || Value::Point(PointValue::wgs84_2d(1.0, 2.0));
+        let point = || Value::point(PointValue::cartesian_2d(1.0, 2.0));
+        let other_point = || Value::point(PointValue::wgs84_2d(1.0, 2.0));
         let list = |xs: Vec<Value>| Value::List(xs.into());
         let stores = || Ok(());
         let mixed_crs = || Err(Error::type_error(MIXED_POINT_CRS_DETAIL));
@@ -387,7 +387,7 @@ mod tests {
             (
                 list(vec![
                     point(),
-                    Value::Point(PointValue::cartesian_2d(3.0, 4.0)),
+                    Value::point(PointValue::cartesian_2d(3.0, 4.0)),
                 ]),
                 stores(),
             ),
@@ -395,14 +395,14 @@ mod tests {
             (
                 list(vec![
                     point(),
-                    Value::Point(PointValue::cartesian_3d(1.0, 2.0, 3.0)),
+                    Value::point(PointValue::cartesian_3d(1.0, 2.0, 3.0)),
                 ]),
                 mixed_crs(),
             ),
             (
                 list(vec![
-                    Value::Point(PointValue::wgs84_2d(1.0, 2.0)),
-                    Value::Point(PointValue::wgs84_3d(1.0, 2.0, 3.0)),
+                    Value::point(PointValue::wgs84_2d(1.0, 2.0)),
+                    Value::point(PointValue::wgs84_3d(1.0, 2.0, 3.0)),
                 ]),
                 mixed_crs(),
             ),
@@ -432,14 +432,14 @@ mod tests {
     #[test]
     fn property_value_temporal_lists_partition_by_kind() {
         let date = || {
-            Value::Temporal(Temporal::CivilDate {
+            Value::temporal(Temporal::CivilDate {
                 year: 2020,
                 month: 1,
                 day: 1,
             })
         };
         let duration = || {
-            Value::Temporal(Temporal::Duration {
+            Value::temporal(Temporal::Duration {
                 months: 1,
                 days: 0,
                 nanos: 0,

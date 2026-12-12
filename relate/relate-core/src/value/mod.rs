@@ -66,8 +66,17 @@ pub enum Value {
     Node(Arc<Node>),
     Relationship(Arc<Relationship>),
     Path(Arc<Path>),
-    Temporal(Temporal),
-    Point(PointValue),
+    /// Boxed so `Value` does not pay `Temporal`'s 48-byte footprint in
+    /// every property slot, row slot and relationship payload (ADR-0904;
+    /// the `CivilZoned` boxing inside `Temporal` is the ADR-0683
+    /// precedent). Temporal values are a small share of stored
+    /// properties, so the one allocation and indirection are cheaper than
+    /// the 8 bytes every slot would otherwise reserve.
+    Temporal(Box<Temporal>),
+    /// Boxed like `Temporal` (ADR-0904): `PointValue`'s 40 bytes would
+    /// otherwise pin `Value` at 40; boxed, `Vector` (32) is the pinning
+    /// variant and `Value` is 32 bytes.
+    Point(Box<PointValue>),
     /// CIP-246 UUID: 128-bit value, rendered as the canonical lowercase
     /// hyphenated string (`to_display_string`/`iso`-style bare form) and
     /// constructible from a string or two 64-bit halves.
@@ -290,6 +299,19 @@ impl Value {
     /// [`ValueMap`] or a `BTreeMap`) in its shared, fitted payload.
     pub fn map(entries: impl Into<ValueMap>) -> Value {
         Value::Map(Arc::new(entries.into()))
+    }
+
+    /// The one constructor for a temporal value: boxes the payload
+    /// (ADR-0904), so the allocation layout stays inside `Value` and no
+    /// call site spells the `Box`.
+    pub fn temporal(t: Temporal) -> Value {
+        Value::Temporal(Box::new(t))
+    }
+
+    /// The one constructor for a point value: boxes the payload
+    /// (ADR-0904), like [`Value::temporal`].
+    pub fn point(p: PointValue) -> Value {
+        Value::Point(Box::new(p))
     }
 
     /// Construct a `Value::Vector`, checking the family/kind pairing and

@@ -367,23 +367,23 @@ fn golden_values() -> Vec<(&'static str, Value)> {
         ("neg_zero", Value::Float(-0.0)),
         (
             "date",
-            Value::Temporal(relate_core::temporal::parse_iso("date", "2020-01-02").unwrap()),
+            Value::temporal(relate_core::temporal::parse_iso("date", "2020-01-02").unwrap()),
         ),
         (
             "datetime",
-            Value::Temporal(
+            Value::temporal(
                 relate_core::temporal::parse_iso("datetime", "2020-01-02T03:04:05Z").unwrap(),
             ),
         ),
         (
             "duration",
-            Value::Temporal(
+            Value::temporal(
                 relate_core::temporal::parse_iso("duration", "P1Y2M3DT4H5M6S").unwrap(),
             ),
         ),
         (
             "point",
-            Value::Point(relate_core::PointValue::cartesian_3d(1.0, 2.0, 3.0)),
+            Value::point(relate_core::PointValue::cartesian_3d(1.0, 2.0, 3.0)),
         ),
         ("bool", Value::Bool(true)),
         ("null", Value::Null),
@@ -540,25 +540,25 @@ fn tagged_encodings_are_byte_pinned() {
         r#"{"op":"SetNodeProp","id":7,"key":"k","value":{"t":"float","v":-0.0}}"#
     );
     assert_eq!(
-        pinned(Value::Temporal(
+        pinned(Value::temporal(
             relate_core::temporal::parse_iso("date", "2020-01-02").unwrap()
         )),
         r#"{"op":"SetNodeProp","id":7,"key":"k","value":{"t":"date","v":"2020-01-02"}}"#
     );
     assert_eq!(
-        pinned(Value::Temporal(
+        pinned(Value::temporal(
             relate_core::temporal::parse_iso("datetime", "2020-01-02T03:04:05Z").unwrap()
         )),
         r#"{"op":"SetNodeProp","id":7,"key":"k","value":{"t":"datetime","v":"2020-01-02T03:04:05Z"}}"#
     );
     assert_eq!(
-        pinned(Value::Temporal(
+        pinned(Value::temporal(
             relate_core::temporal::parse_iso("duration", "P1Y2M3DT4H5M6S").unwrap()
         )),
         r#"{"op":"SetNodeProp","id":7,"key":"k","value":{"t":"duration","v":"P1Y2M3DT4H5M6S"}}"#
     );
     assert_eq!(
-        pinned(Value::Point(relate_core::PointValue::cartesian_3d(
+        pinned(Value::point(relate_core::PointValue::cartesian_3d(
             1.0, 2.0, 3.0
         ))),
         r#"{"op":"SetNodeProp","id":7,"key":"k","value":{"t":"point","v":{"srid":9157,"x":1.0,"y":2.0,"z":3.0}}}"#

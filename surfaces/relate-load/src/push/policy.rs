@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn updated_at_temporals_and_incomparables() {
         fn date(s: &str) -> Value {
-            Value::Temporal(
+            Value::temporal(
                 relate_core::temporal::parse_iso("date", s)
                     .unwrap_or_else(|e| panic!("{s:?}: {e}")),
             )
