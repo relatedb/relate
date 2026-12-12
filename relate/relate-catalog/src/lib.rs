@@ -66,6 +66,13 @@ impl ConstraintDef {
         constraint_kind_is_index_backed(&self.kind)
     }
 
+    /// Whether this constraint enforces key uniqueness (`unique` or `key`),
+    /// parsed through [`relate_model::ConstraintType::enforces_uniqueness`].
+    pub fn enforces_uniqueness(&self) -> bool {
+        relate_model::ConstraintType::from_str(&self.kind)
+            .is_ok_and(|kind| kind.enforces_uniqueness())
+    }
+
     /// The catalog definition a derived model constraint describes — the
     /// one model→def crossing (its inverse is [`to_model`](Self::to_model)).
     /// The caller passes the typed entity fact, so the relationship bit is
