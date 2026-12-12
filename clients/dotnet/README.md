@@ -82,7 +82,8 @@ parallel work.
 
 Results are fully materialized and survive connection disposal. Bound large
 answers with Cypher `LIMIT`. Async methods schedule synchronous native calls;
-cancellation can prevent a queued operation but cannot interrupt a running one.
+a cancelled token prevents a queued operation and ends a running statement
+(ADR-0906; `OperationCanceledException`), and `connection.Cancel()` does the same from another thread.
 Temporal BCL mappings have 100 ns precision and years 1–9999. C-string arguments
 reject embedded NUL; string parameter **values** preserve it.
 

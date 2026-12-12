@@ -218,16 +218,19 @@ public sealed class RelateDatabase : IDisposable, IAsyncDisposable
             ThrowIfDisposed();
             nint err = 0;
             RelateStatus status = relate_connect_namespace(_handle, resolved, out ConnectionHandle handle, &err);
+            CancelHandle? cancel = null;
             try
             {
                 Native.Check(status, err, "connect");
                 handle.AttachTo(_handle);
-                var connection = new RelateConnection(this, handle, RelateConnection.NormalizeNamespace(resolved));
+                cancel = CancelHandle.Acquire(handle);
+                var connection = new RelateConnection(this, handle, cancel, RelateConnection.NormalizeNamespace(resolved));
                 _connections.TryAdd(connection, 0);
                 return connection;
             }
             catch
             {
+                cancel?.Dispose();
                 handle.Dispose();
                 throw;
             }

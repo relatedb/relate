@@ -15,15 +15,17 @@ namespace Relate.Net;
 public sealed class RelateConnection : IDisposable, IAsyncDisposable
 {
     private readonly ConnectionHandle _handle;
+    private readonly CancelHandle _cancel;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private string _namespace;
     private volatile RelateTransaction? _transaction;
     private volatile bool _disposed;
 
-    internal RelateConnection(RelateDatabase database, ConnectionHandle handle, string @namespace)
+    internal RelateConnection(RelateDatabase database, ConnectionHandle handle, CancelHandle cancel, string @namespace)
     {
         Database = database;
         _handle = handle;
+        _cancel = cancel;
         _namespace = @namespace;
     }
 
@@ -58,8 +60,9 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs a Cypher statement on a thread-pool thread. Cancellation is honoured until the statement
-    /// starts; a running statement completes.
+    /// Runs a Cypher statement on a thread-pool thread. A cancelled token prevents a queued call and
+    /// ends a running statement (ADR-0906): the call throws <see cref="OperationCanceledException"/>
+    /// carrying the engine's cancellation <see cref="RelateException"/>.
     /// </summary>
     /// <inheritdoc cref="Query" />
     public Task<QueryResult> QueryAsync(string cypher, object? parameters = null, CancellationToken cancellationToken = default)
@@ -93,8 +96,10 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Classifies a Cypher statement on a thread-pool thread. Cancellation is honoured until the
-    /// call starts; a running classification completes.
+    /// Classifies a Cypher statement on a thread-pool thread. A cancelled token prevents a queued call
+    /// and ends a running classification (ADR-0906): the call throws
+    /// <see cref="OperationCanceledException"/> carrying the engine's cancellation
+    /// <see cref="RelateException"/>.
     /// </summary>
     /// <inheritdoc cref="Classify" />
     public Task<QueryResult> ClassifyAsync(string cypher, object? parameters = null, CancellationToken cancellationToken = default)
@@ -138,6 +143,20 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
             Native.Check(relate_conn_set_statement_timeout(_handle, milliseconds, &err), err, "set statement timeout");
         });
     }
+
+    /// <summary>
+    /// Ends the statement running on this connection from another thread (ADR-0906). The running
+    /// call throws <see cref="RelateException"/> with code
+    /// <c>Neo.ClientError.Transaction.TransactionTimedOut</c> and message <c>query cancelled</c>
+    /// (never a timeout); the connection stays usable. It never waits for the statement and never
+    /// takes the connection's call gate. With no statement running it does nothing — a cancel is
+    /// neither queued nor sticky, so a late cancel cannot abort the next statement — and after
+    /// disposal it does nothing. A cancelled statement fails like a timed-out one: inside an explicit
+    /// transaction it fails the transaction. A <see cref="CancellationToken"/> passed to
+    /// <c>QueryAsync</c> (or <c>ClassifyAsync</c>) cancels its statement the same way and surfaces as an
+    /// <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public void Cancel() => _cancel.Cancel();
 
     /// <summary>
     /// Runs <paramref name="body"/> with this connection armed read-only (ADR-0887) and then restores
@@ -272,6 +291,7 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
 
             _disposed = true;
             _transaction = null;
+            _cancel.Dispose();
             _handle.Dispose();
         }
         finally
@@ -393,7 +413,7 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
         Native.ValidateCString(cypher, nameof(cypher));
         ObjectDisposedException.ThrowIf(_disposed, this);
         using var builder = await Task.Run(() => ParameterWriter.Build(parameters), cancellationToken).ConfigureAwait(false);
-        return await ExclusiveAsync(() => StatementCore(kind, cypher, builder, transaction), cancellationToken).ConfigureAwait(false);
+        return await ExclusiveAsync(() => StatementCore(kind, cypher, builder, transaction, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The ABI's two statement entry points share their exact signature; this enum
@@ -406,16 +426,30 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     /// check / result read has one home, parameterized over the entry <paramref name="kind"/>
     /// (whose label it derives, so the pairing is stated once).
     /// </summary>
-    private unsafe QueryResult StatementCore(StatementKind kind, string cypher, ParametersHandle builder, RelateTransaction? transaction)
+    private unsafe QueryResult StatementCore(StatementKind kind, string cypher, ParametersHandle builder, RelateTransaction? transaction, CancellationToken cancellationToken = default)
     {
         EnsureCurrent(transaction);
         nint err = 0;
         nint result = 0;
-        RelateStatus status = kind == StatementKind.Query
-            ? relate_query_params(_handle, cypher, builder, out result, &err)
-            : relate_classify_params(_handle, cypher, builder, out result, &err);
-        Native.Check(status, err, Label(kind));
-        return ResultReader.Read(result, Label(kind));
+        RelateStatus status;
+        // The watcher lives exactly as long as the native call, with the gate held (ADR-0906): a
+        // cancelled token ends this statement and no other.
+        using (new CancelWatcher(_cancel, cancellationToken))
+        {
+            status = kind == StatementKind.Query
+                ? relate_query_params(_handle, cypher, builder, out result, &err)
+                : relate_classify_params(_handle, cypher, builder, out result, &err);
+        }
+
+        try
+        {
+            Native.Check(status, err, Label(kind));
+            return ResultReader.Read(result, Label(kind));
+        }
+        catch (RelateException failure) when (cancellationToken.IsCancellationRequested && failure.Code == CancelHandle.CancelledCode)
+        {
+            throw new OperationCanceledException(failure.Message, failure, cancellationToken);
+        }
     }
 
     private static string Label(StatementKind kind) => kind == StatementKind.Query ? "query" : "classify";

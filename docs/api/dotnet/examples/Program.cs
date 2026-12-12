@@ -96,4 +96,48 @@ using (var grower = cloned.Connect())
     grower.Query("CREATE (:Grown)");
 }
 File.Delete(clonePath);
+// Cancel a running statement (ADR-0906): a CancellationToken ends it through the connection's cancel
+// handle, and Cancel() ends it from another thread. The connection stays usable after either.
+using (var cancelDb = RelateDatabase.OpenInMemory())
+using (var cancelConn = cancelDb.Connect())
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+    try
+    {
+        await cancelConn.QueryAsync("UNWIND range(1, 10000000000) AS i RETURN count(i)", cancellationToken: deadline.Token);
+        throw new Exception("Expected the statement to be cancelled.");
+    }
+    catch (OperationCanceledException cancelled) when (cancelled.InnerException is RelateException inner
+        && inner.Code == "Neo.ClientError.Transaction.TransactionTimedOut")
+    {
+        // The statement ended with the cancellation error.
+    }
+
+    using var stop = new CancellationTokenSource();
+    var canceller = Task.Run(async () =>
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            cancelConn.Cancel();
+            await Task.Delay(10);
+        }
+    });
+    try
+    {
+        cancelConn.Query("UNWIND range(1, 10000000000) AS i RETURN count(i)");
+        throw new Exception("Expected the statement to be cancelled.");
+    }
+    catch (RelateException cancelled) when (cancelled.Code == "Neo.ClientError.Transaction.TransactionTimedOut")
+    {
+        // Cancelled from the other thread.
+    }
+    finally
+    {
+        await stop.CancelAsync();
+        await canceller;
+    }
+
+    if (cancelConn.Query("RETURN 1 AS n").Scalar<long>() != 1)
+        throw new Exception("The connection must stay usable after a cancel.");
+}
 Console.WriteLine("Ada — .NET client example passed");
