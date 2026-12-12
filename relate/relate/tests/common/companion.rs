@@ -19,6 +19,7 @@ pub const LABELS: &[&str] = &[
     "FfCompClusterDoc",
     "FfCompUniformDoc",
     "FfCompPerturbDoc",
+    "FfCompProfileDoc",
     "FfCompDeclineDoc",
     "FfCompRecallClusterDoc",
     "FfCompRecallUniformDoc",

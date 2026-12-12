@@ -34,6 +34,12 @@ const DIM: usize = 128;
 const CLUSTERED: &str = "FfCompClusterDoc";
 const UNIFORM: &str = "FfCompUniformDoc";
 const PERTURB: &str = "FfCompPerturbDoc";
+/// The PROFILE test's own label. The filter-first deny-list is one
+/// process-wide list, and `spelling_perturbations_engage_and_agree` pins
+/// [`PERTURB`] to score-first through it for each oracle run, so a test
+/// that asserts engagement must never share that label: the deny window
+/// would read as a decline under parallel load.
+const PROFILE: &str = "FfCompProfileDoc";
 const DECLINE: &str = "FfCompDeclineDoc";
 const RECALL_CLUSTERED: &str = "FfCompRecallClusterDoc";
 const RECALL_UNIFORM: &str = "FfCompRecallUniformDoc";
@@ -288,13 +294,13 @@ fn the_unselective_and_label_stream_filters_decline_to_score_first() {
 #[test]
 fn profile_reports_the_masked_companion_engagement() {
     let mut rng = Rng(0xff02_c0de_0006);
-    let mut c = store(PERTURB, 4_000, true, 0x5eed);
+    let mut c = store(PROFILE, 4_000, true, 0x5eed);
     let q = query(&mut rng);
 
     // Engaged: the 1% equality.
     let engaged = c
         .query_with_params(
-            &format!("PROFILE {}", search(PERTURB, "n.u1 = $u")),
+            &format!("PROFILE {}", search(PROFILE, "n.u1 = $u")),
             params(&q, 7),
         )
         .unwrap();
@@ -311,7 +317,7 @@ fn profile_reports_the_masked_companion_engagement() {
     // Declined: the 50% equality stays score-first.
     let declined = c
         .query_with_params(
-            &format!("PROFILE {}", search(PERTURB, "n.u50 = $u")),
+            &format!("PROFILE {}", search(PROFILE, "n.u50 = $u")),
             params(&q, 1),
         )
         .unwrap();
