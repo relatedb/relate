@@ -583,6 +583,25 @@ pub(crate) fn resolve_preflight_preview(opts: &OpenOptions) -> Result<PreflightP
     })
 }
 
+/// Pre-open preview features known before opening `uri` (ADR-0371, ADR-0719):
+/// resolves `RELATE_PREVIEW` (failing loud on unknown names or non-UTF-8
+/// values), joins `opts.preview`, and peeks any directory-store `relate.yaml`
+/// through [`relate_storage::peek_preflight_config`]. Returns `Ok(None)` when
+/// `uri` names a `.rl` bundle or a remote scheme (both may carry store config
+/// that only open reads), and `Ok(Some(features))` for existing directory
+/// stores, memory URIs, or nonexistent local paths.
+#[doc(hidden)]
+pub fn preflight_preview_features(
+    uri: &str,
+    opts: &OpenOptions,
+) -> Result<Option<PreviewFeatures>> {
+    let preflight = resolve_preflight_preview(opts)?;
+    let Some(declared) = relate_storage::peek_preflight_config(uri)? else {
+        return Ok(None);
+    };
+    Ok(Some(preflight.complete(declared.preview()).union()))
+}
+
 /// The diagnostic pattern-engine switch (ADR-0519) from an already-read
 /// `RELATE_PATTERN_ENGINE` value. Unset, blank, and whitespace are
 /// [`PatternEngine::Auto`] (today's routing exactly); a present value

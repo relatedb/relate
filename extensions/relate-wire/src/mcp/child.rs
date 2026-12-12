@@ -390,11 +390,13 @@ impl<I: BufRead, O: Write> McpChild<I, O> {
         statement: &str,
         chunk: Vec<Value>,
     ) -> Result<(), McpChildError> {
-        self.call(
-            WRITE_CYPHER,
-            json!({"statement": statement, "parameters": {"rows": chunk}}),
-        )
-        .map(|_| ())
+        let mut params = serde_json::Map::new();
+        params.insert(super::ARG_ROWS.into(), Value::Array(chunk));
+        let mut arguments = serde_json::Map::new();
+        arguments.insert(super::ARG_STATEMENT.into(), json!(statement));
+        arguments.insert(super::ARG_PARAMETERS.into(), Value::Object(params));
+        self.call(WRITE_CYPHER, Value::Object(arguments))
+            .map(|_| ())
     }
 
     /// Execute one DDL statement (an index or a constraint) through the
@@ -407,12 +409,11 @@ impl<I: BufRead, O: Write> McpChild<I, O> {
     /// Report the run's summary (text plus optional starters) through the
     /// `report_output` tool.
     pub fn report_output(&mut self, text: &str, starters: &[String]) -> Result<(), McpChildError> {
-        let arguments = if starters.is_empty() {
-            json!({"text": text})
-        } else {
-            json!({"text": text, "starters": starters})
-        };
-        self.call(REPORT_OUTPUT, arguments).map(|_| ())
+        let mut arguments = serde_json::Map::new();
+        arguments.insert(super::ARG_TEXT.into(), json!(text));
+        arguments.insert(super::ARG_STARTERS.into(), json!(starters));
+        self.call(REPORT_OUTPUT, Value::Object(arguments))
+            .map(|_| ())
     }
 
     /// The next correlation id (the handshake took id 1).
@@ -461,13 +462,7 @@ impl<I: BufRead, O: Write> McpChild<I, O> {
     /// Send one notification: a request-shaped message without an id, which
     /// the host never answers.
     fn notify(&mut self, method: &str) -> Result<(), McpChildError> {
-        let request = Request {
-            jsonrpc: JSONRPC_VERSION.to_string(),
-            id: None,
-            method: method.to_string(),
-            params: None,
-        };
-        self.send(&request)
+        self.send(&super::protocol::notification(method))
     }
 
     /// Write one request line, charging the whole-run stream budget

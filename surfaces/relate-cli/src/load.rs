@@ -21,9 +21,11 @@
 //! [`memory_turn_into`] is the one derivation of the ephemeral fact,
 //! [`access_mode`] the one open-mode resolution ([`Flags::open_mode`] and
 //! serve's access build both delegate), [`parse_conflict`] the one
-//! parse-time conflict policy, [`resolve`] the one open plan — the target
-//! refusal, `--snapshot-format` (a built-in codec, or a folder codec
-//! extension, ADR-0834) and the target/source resolution, in that order —
+//! parse-time conflict policy, [`source_uri`] the pre-open source axis,
+//! [`resolve`] the one open plan — the target refusal, `--snapshot-format` (a
+//! built-in codec, or a folder codec extension, ADR-0834) and the
+//! target/source resolution, in that order — [`CreatedTarget`] the rollback
+//! guard when a post-open startup step refuses a newly created durable target,
 //! and [`release_source_after_open`] the one post-open release rule. Each
 //! surface reports the errors through its own exit contract
 //! ([`ClassedError::code`]).
@@ -31,6 +33,65 @@
 use relate::{CloneOptions, Database, OpenMode};
 
 use crate::exit_class::ClassedError;
+
+/// The store URI whose committed configuration (`relate.yaml`) governs a run
+/// before open: the `--load` source when present, else `--database`.
+#[cfg(feature = "mcp")]
+pub(crate) fn source_uri<'a>(database: &'a str, load: Option<&'a str>) -> &'a str {
+    load.unwrap_or(database)
+}
+
+/// RAII rollback guard for a durable target store created by [`resolve`]:
+/// removes the target on [`Drop`] unless [`Self::disarm`]ed once startup
+/// succeeds, so no post-open refusal (such as `--tools` preview gating after
+/// an unpeekable `.rl` bundle or remote source, auth failure, or server config
+/// refusal) leaves behind a broken target that poisons the user's retry.
+/// Declare before the opened [`Database`] handle so the handle drops and
+/// releases file locks before rollback runs.
+#[cfg(feature = "serve")]
+pub(crate) struct CreatedTarget(Option<std::path::PathBuf>);
+
+#[cfg(feature = "serve")]
+impl CreatedTarget {
+    /// Arm rollback when `load_given` created a durable local target (no-op
+    /// when `--load` was absent or targeted `:memory:`).
+    pub(crate) fn arm(database: &str, load_given: bool) -> Self {
+        if !load_given || memory_turn_into(database, true) {
+            return Self(None);
+        }
+        let local = relate_storage::local_uri_path(database)
+            .expect("durable --load target already validated as a local URI")
+            .expect("durable --load target is not a memory URI");
+        Self(Some(std::path::PathBuf::from(local)))
+    }
+
+    /// Commit the created target once startup succeeds.
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(feature = "serve")]
+impl Drop for CreatedTarget {
+    fn drop(&mut self) {
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else if path.is_file() {
+            std::fs::remove_file(&path)
+        } else {
+            Ok(())
+        };
+        if let Err(err) = result {
+            crate::print_error(format_args!(
+                "Error: could not remove created target {}: {err}",
+                path.display()
+            ));
+        }
+    }
+}
 
 /// Whether a `--load` with this target is the memory turn-into — the one
 /// derivation of the ephemeral fact, consulted by [`access_mode`],

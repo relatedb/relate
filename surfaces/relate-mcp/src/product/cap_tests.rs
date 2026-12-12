@@ -3,35 +3,27 @@
 //! a rendering bound only (aggregates and writes run in full), and a call's
 //! own `max_rows` can only lower it.
 
+use serde_json::{Map, Value as Json};
+
 use super::*;
 use crate::result_cap::ResultCap;
-use crate::server::McpServerConfig;
+use crate::server::{McpServer, McpServerConfig};
+use crate::tools::{READ_CYPHER, WRITE_CYPHER};
 
-macro_rules! args {
-    ($($json:tt)*) => {
-        serde_json::json!($($json)*)
-            .as_object()
-            .expect("an object literal")
-    };
-}
-
-fn server_with(cap: ResultCap) -> McpServer {
-    McpServer::new(
-        Database::open(":memory:").unwrap(),
-        McpServerConfig {
-            result_cap: cap,
-            ..McpServerConfig::default()
-        },
-    )
+fn capped_server(cap: ResultCap) -> McpServer {
+    server_with(McpServerConfig {
+        result_cap: cap,
+        ..McpServerConfig::default()
+    })
 }
 
 fn read(server: &McpServer, arguments: &Map<String, Json>) -> Json {
-    serde_json::from_str(&call_tool(server, READ_CYPHER, arguments).unwrap()).unwrap()
+    call_json(server, READ_CYPHER, arguments)
 }
 
 #[test]
 fn a_result_over_the_default_cap_returns_the_cap_and_the_marker() {
-    let server = server_with(ResultCap::shipped());
+    let server = capped_server(ResultCap::shipped());
     let envelope = read(
         &server,
         args!({"statement": "UNWIND range(1, 5000) AS i RETURN i"}),
@@ -46,7 +38,7 @@ fn a_result_over_the_default_cap_returns_the_cap_and_the_marker() {
 
 #[test]
 fn a_result_within_the_cap_carries_no_marker() {
-    let server = server_with(ResultCap::shipped());
+    let server = capped_server(ResultCap::shipped());
     let envelope = read(
         &server,
         args!({"statement": "UNWIND range(1, 100) AS i RETURN i"}),
@@ -58,7 +50,7 @@ fn a_result_within_the_cap_carries_no_marker() {
 
 #[test]
 fn the_cap_bounds_rendering_never_execution() {
-    let server = server_with(ResultCap::shipped());
+    let server = capped_server(ResultCap::shipped());
     // An aggregate over the whole input is one row and unchanged.
     let count = read(
         &server,
@@ -77,14 +69,12 @@ fn the_cap_bounds_rendering_never_execution() {
 
 #[test]
 fn a_write_applies_in_full_when_its_return_rows_are_cut() {
-    let server = server_with(ResultCap::shipped());
-    let written = call_tool(
+    let server = capped_server(ResultCap::shipped());
+    let written = call_json(
         &server,
         WRITE_CYPHER,
         args!({"statement": "UNWIND range(1, 300) AS i CREATE (n:Item {i: i}) RETURN n.i AS i"}),
-    )
-    .unwrap();
-    let written: Json = serde_json::from_str(&written).unwrap();
+    );
     assert_eq!(written["stats"]["nodes_created"], serde_json::json!(300));
     assert_eq!(written["rows"].as_array().unwrap().len(), 100);
     assert_eq!(
@@ -100,7 +90,7 @@ fn a_write_applies_in_full_when_its_return_rows_are_cut() {
 
 #[test]
 fn a_per_call_max_rows_only_lowers_the_server_cap() {
-    let server = server_with(ResultCap::shipped());
+    let server = capped_server(ResultCap::shipped());
     let lower = read(
         &server,
         args!({"statement": "UNWIND range(1, 500) AS i RETURN i", "max_rows": 7}),
@@ -119,19 +109,21 @@ fn a_per_call_max_rows_only_lowers_the_server_cap() {
 
 #[test]
 fn a_bad_per_call_max_rows_is_a_tool_error() {
-    let server = server_with(ResultCap::shipped());
+    let server = capped_server(ResultCap::shipped());
     for bad in [
         serde_json::json!(0),
         serde_json::json!(-3),
         serde_json::json!("ten"),
         serde_json::json!(1.5),
     ] {
-        let error = call_tool(
-            &server,
-            READ_CYPHER,
-            args!({"statement": "RETURN 1", "max_rows": bad}),
-        )
-        .unwrap_err();
+        let error = product_tool_text(
+            &call_tool(
+                &server,
+                READ_CYPHER,
+                args!({"statement": "RETURN 1", "max_rows": bad}),
+            )
+            .unwrap_err(),
+        );
         assert!(
             error.contains("\"max_rows\" must be a positive integer"),
             "{error}"
@@ -141,7 +133,7 @@ fn a_bad_per_call_max_rows_is_a_tool_error() {
 
 #[test]
 fn an_unlimited_server_returns_every_row_and_a_call_may_still_lower_it() {
-    let server = server_with(ResultCap::unlimited());
+    let server = capped_server(ResultCap::unlimited());
     let all = read(
         &server,
         args!({"statement": "UNWIND range(1, 5000) AS i RETURN i"}),
@@ -157,7 +149,7 @@ fn an_unlimited_server_returns_every_row_and_a_call_may_still_lower_it() {
 
 #[test]
 fn the_byte_budget_cuts_wide_rows_and_names_it() {
-    let server = server_with(ResultCap {
+    let server = capped_server(ResultCap {
         max_rows: Some(100),
         max_bytes: Some(2_000),
     });
@@ -174,10 +166,13 @@ fn the_byte_budget_cuts_wide_rows_and_names_it() {
 
 #[test]
 fn the_cypher_tools_advertise_max_rows_and_the_others_do_not() {
-    let specs = tool_specs(&server_with(ResultCap::shipped()));
-    for tool in specs["tools"].as_array().unwrap() {
-        let name = tool["name"].as_str().unwrap();
-        let has = tool["inputSchema"]["properties"].get("max_rows").is_some();
-        assert_eq!(has, name == READ_CYPHER || name == WRITE_CYPHER, "{name}");
-    }
+    let specs = tool_specs(&capped_server(ResultCap::shipped())).unwrap();
+    let advertised: Vec<&str> = specs["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tool| tool["inputSchema"]["properties"].get("max_rows").is_some())
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(advertised, vec!["write_cypher", "read_cypher"]);
 }

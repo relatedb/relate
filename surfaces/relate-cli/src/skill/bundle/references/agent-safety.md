@@ -60,11 +60,18 @@ transaction. `--read-only` is the fence for that.
   constructor, ADR-0637, ADR-0872), `varlen-param-bounds` (a parameter as a
   variable-length bound: `[:R*1..$n]`, `*$n`, `*$lo..$hi` — an extension,
   Neo4j rejects it; off, the parameter keeps its floor refusal, ADR-0869), and
-  `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
-  disabled they fail with
+  `ontology` — the four `db.ontology.*` procedures (ADR-0378) plus MCP's
+  `get_ontology` (ADR-0912); while it is disabled the procedures fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits
-  them, and `dbms.listCapabilities` lists no `ontology.supported_version`
-  row (ADR-0741).
+  them, `dbms.listCapabilities` lists no `ontology.supported_version`
+  row (ADR-0741), and MCP hides `get_ontology` — and `ontology-tools`
+  (ADR-0912), which independently gates MCP's `--tools list|search` ontology
+  tool exposure (catalog tools and discovery meta-tools); while
+  `ontology-tools` is disabled, MCP hides all ontology catalog and discovery
+  tools and explicit `relate serve --mcp … --tools list|search` fails closed
+  at startup. Under `--read-only`, MCP also hides `CANONICAL_WRITE_QUERY`
+  tools and `run_write_tool`, and `CANONICAL_READ_QUERY` tools are always
+  runtime-gated against mutations.
 - The engine caps the live graph and indexes with
   `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` / `--logical-graph-size-limit`
   (logical bytes; 0/unset = unlimited) — set it for untrusted

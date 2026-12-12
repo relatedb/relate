@@ -300,7 +300,7 @@ pub fn carry(source: &StoreTarget, dest: &StoreTarget) -> Result<()> {
 /// refusal, earlier.
 #[doc(hidden)]
 pub fn peek_directory_config(uri: &str) -> Result<StoreConfig> {
-    peek_directory(uri).map_or_else(|| Ok(StoreConfig::default()), |vfs| peek_vfs_config(&vfs))
+    Ok(peek_preflight_config(uri)?.unwrap_or_default())
 }
 
 /// The codec name the sidecar of the directory store at `uri` records
@@ -312,15 +312,62 @@ pub fn peek_directory_codec_name(uri: &str) -> Result<Option<String>> {
     peek_directory(uri).map_or(Ok(None), |vfs| crate::recorded_codec_name(&vfs))
 }
 
-/// The directory store at `uri`, `None` where [`peek_directory_config`]
-/// reads the default.
+/// Pre-open classification of `uri` shared by [`peek_preflight_config`],
+/// [`peek_directory_config`], and [`peek_directory_codec_name`].
+enum PeekTarget {
+    /// Remote scheme or `.rl` bundle: store config lives inside the bundle or
+    /// remote artifact and can only be read at open time.
+    Unpeekable,
+    /// Memory URI or nonexistent local directory (or any non-bundle path on
+    /// `wasm32`, which has no native filesystem directories): cannot carry a
+    /// committed directory `relate.yaml`, so pre-open defaults apply.
+    MissingOrMemory,
+    /// Existing local directory store whose root VFS can be peeked directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    Directory(crate::vfs::NativeVfs),
+}
+
+fn classify_peek_target(uri: &str) -> PeekTarget {
+    match crate::local_uri_path(uri) {
+        Err(_) => PeekTarget::Unpeekable,
+        Ok(None) => PeekTarget::MissingOrMemory,
+        Ok(Some(path)) => {
+            let path = std::path::Path::new(path);
+            if crate::is_bundle_path(path) {
+                return PeekTarget::Unpeekable;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if path.is_dir() {
+                return PeekTarget::Directory(crate::vfs::NativeVfs::new(path));
+            }
+            PeekTarget::MissingOrMemory
+        }
+    }
+}
+
+/// Pre-open store configuration peek for `uri`: returns `Ok(None)` when `uri`
+/// names a `.rl` bundle or a remote scheme (both may carry store config that
+/// only open reads), `Ok(Some(config))` for an existing directory store, and
+/// `Ok(Some(StoreConfig::default()))` for memory URIs or nonexistent local
+/// paths (which cannot carry a committed `relate.yaml`).
+#[doc(hidden)]
+pub fn peek_preflight_config(uri: &str) -> Result<Option<StoreConfig>> {
+    match classify_peek_target(uri) {
+        PeekTarget::Unpeekable => Ok(None),
+        PeekTarget::MissingOrMemory => Ok(Some(StoreConfig::default())),
+        #[cfg(not(target_arch = "wasm32"))]
+        PeekTarget::Directory(vfs) => peek_vfs_config(&vfs).map(Some),
+    }
+}
+
+/// The directory store at `uri`, `None` where [`peek_directory_codec_name`]
+/// has no native directory sidecar to inspect.
 #[cfg(not(target_arch = "wasm32"))]
 fn peek_directory(uri: &str) -> Option<crate::vfs::NativeVfs> {
-    let Ok(Some(path)) = crate::local_uri_path(uri) else {
-        return None;
-    };
-    let path = std::path::Path::new(path);
-    (!crate::is_bundle_path(path) && path.is_dir()).then(|| crate::vfs::NativeVfs::new(path))
+    match classify_peek_target(uri) {
+        PeekTarget::Directory(vfs) => Some(vfs),
+        PeekTarget::Unpeekable | PeekTarget::MissingOrMemory => None,
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

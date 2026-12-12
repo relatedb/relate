@@ -83,7 +83,7 @@ impl StdioSession {
             read_only: db.is_read_only(),
             ..McpServerConfig::default()
         };
-        let server = McpServer::new(db, config);
+        let server = McpServer::new(db, config).unwrap();
         let (client, server_end) = duplex();
         let serve = std::thread::spawn(move || {
             let reader = BufReader::new(server_end.try_clone().expect("clone the server stream"));

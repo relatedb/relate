@@ -12,7 +12,7 @@ use serde_json::json;
 
 fn main() {
     let db = Database::open(":memory:").expect("open :memory:");
-    let server = McpServer::new(db, McpServerConfig::default());
+    let server = McpServer::new(db, McpServerConfig::default()).expect("valid MCP config");
 
     let ask = |request: serde_json::Value| {
         let response = server

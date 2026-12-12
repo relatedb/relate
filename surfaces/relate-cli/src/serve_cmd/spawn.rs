@@ -38,29 +38,14 @@ pub(super) struct HttpSurface {
 
 /// The MCP surface's (streamable-HTTP transport) startup data: the
 /// **bound** `(port, listener)` pair (for the port flag 0 that is the
-/// ephemeral port the OS assigned, so the banner never announces `:0`).
-/// One bound-surface value, the same shape as the sibling spawners'
-/// (round 6, F-6-8).
+/// ephemeral port the OS assigned, so the banner never announces `:0`) plus
+/// the pre-validated [`relate_mcp::McpServer`] built in `setup` before any
+/// listener spawns (making [`spawn_mcp`] infallible like the sibling spawners).
 #[cfg(feature = "mcp")]
 pub(super) struct McpSurface {
     pub(super) port: u16,
     pub(super) listener: TcpListener,
-}
-
-/// The MCP role of one serve run (round 1, F-1-5): the three states the
-/// `--mcp` fold can produce, so run dispatches on the typed role
-/// instead of re-combining an `Option<McpSurface>` with a separate stdio
-/// flag — a listener and a foreground stdio transport are mutually
-/// exclusive by construction.
-#[cfg(feature = "mcp")]
-pub(super) enum McpRole {
-    /// No `--mcp` flag: this run serves no MCP surface.
-    Absent,
-    /// `--mcp PORT`: the streamable-HTTP listener, bound in setup.
-    Listener(McpSurface),
-    /// `--mcp stdio`: the foreground stdio transport, run on the main
-    /// thread after every listener (LABS-381, ADR-0368).
-    StdioForeground,
+    pub(super) server: relate_mcp::McpServer,
 }
 
 /// The Bolt surface's startup data: the **bound** `(port, listener)` pair
@@ -127,50 +112,22 @@ pub(super) fn spawn_http(
     });
 }
 
-/// The MCP surface's config from the opened handle (ADR-0306 §3): the
-/// surface advertises the handle's mode — `read_only` follows
-/// `Database::is_read_only`, so `write_cypher` is listed exactly when the
-/// store accepts writes (an always-failing tool would be a dead end for
-/// hosts that auto-approve `readOnlyHint` tools). `admission` supplies the
-/// two ADR-0451 HTTP admission deadlines.
-#[cfg(feature = "mcp")]
-pub(super) fn mcp_config(
-    db: &Arc<relate::Database>,
-    auth: &relate_auth::AuthConfig,
-    admission: &Admission,
-) -> relate_mcp::McpServerConfig {
-    relate_mcp::McpServerConfig {
-        auth: auth.clone(),
-        read_only: db.is_read_only(),
-        connection_cap: Some(Arc::clone(&admission.connection_cap)),
-        header_deadline: admission.header_deadline,
-        body_deadline: admission.body_deadline,
-        statement_timeout: admission.statement_timeout,
-        result_cap: admission.result_cap,
-        ..Default::default()
-    }
-}
-
 /// Spawn the MCP surface (streamable HTTP transport) on its own thread.
 /// `surface` is the bound surface setup composed — the **bound**
-/// `(port, listener)` pair, one bound-surface value like the sibling
-/// spawners (round 6, F-6-8). `admission` supplies the shared connection
-/// cap (ADR-0333) and both ADR-0451 deadlines.
+/// `(port, listener)` pair plus the validated [`relate_mcp::McpServer`],
+/// keeping this spawner infallible like the sibling spawners.
 #[cfg(feature = "mcp")]
-pub(super) fn spawn_mcp(
-    db: &Arc<relate::Database>,
-    surface: McpSurface,
-    auth: &relate_auth::AuthConfig,
-    host: &str,
-    admission: &Admission,
-) {
-    let McpSurface { port, listener } = surface;
+pub(super) fn spawn_mcp(surface: McpSurface, host: &str) {
+    let McpSurface {
+        port,
+        listener,
+        server,
+    } = surface;
     crate::print_notice(format_args!(
         "serve: MCP (streamable HTTP) listening on http://{} (auth: {})",
         endpoint(host, port),
-        auth.banner_label()
+        server.auth().banner_label()
     ));
-    let server = relate_mcp::McpServer::new_shared(Arc::clone(db), mcp_config(db, auth, admission));
     spawn_logged("MCP surface", move || {
         relate_mcp::serve_http_on(server, listener)
     });

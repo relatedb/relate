@@ -342,23 +342,24 @@ pub fn golden_row() -> (Vec<String>, IndexMap<String, CypherValue>, Value) {
     // member order included (ADR-0634: a hand-assembled twin could drift
     // on order where `Value` equality, which the surface round-trips
     // compare, is order-insensitive).
-    let envelope = response_envelope(
-        &columns,
+    let envelope = response_envelope(ResponseEnvelope {
+        columns: &columns,
         // ADR-0224: the engine stamps each column from the first row; the
         // golden row IS the first row, so callers reproduce the fixture
         // by passing `column_types(&row)` to `response_envelope`.
-        &column_types(&row),
-        vec![Value::Object(row_json)],
-        stats_expected,
+        column_types: &column_types(&row),
+        rows: vec![Value::Object(row_json)],
+        stats: stats_expected,
         // ADR-0363 decision 9: the success envelope always carries the list;
         // this fixture is a plain run, so it is empty.
-        &[],
+        notifications: &[],
         // ADR-0221 + ADR-0491: the fixed stamp's total and split, together.
-        FIXTURE_TIMING_STAMP,
+        timings: FIXTURE_TIMING_STAMP,
         // LABS-418: the structured plan document is always present, `null`
         // on a plain run.
-        None,
-    );
+        plan: None,
+        row_cap: None,
+    });
 
     (columns, row, envelope)
 }
@@ -396,19 +397,20 @@ pub fn envelope_write_only() -> (
     // (`rows: []`, never `[{}]`; zeros-inclusive counters) stays pinned
     // by the `rows_for_result` and `stats` tests against their own
     // inputs.
-    let expected = response_envelope(
-        &columns,
+    let expected = response_envelope(ResponseEnvelope {
+        columns: &columns,
         // ADR-0224: no columns, so no column types.
-        &[],
-        rows_for_result(&columns, &rows),
-        stats_to_wire_json(&stats),
+        column_types: &[],
+        rows: rows_for_result(&columns, &rows),
+        stats: stats_to_wire_json(&stats),
         // ADR-0363 decision 9: always present, empty on a plain run.
-        &[],
+        notifications: &[],
         // ADR-0221 + ADR-0491: the fixed stamp's total and split, together.
-        FIXTURE_TIMING_STAMP,
+        timings: FIXTURE_TIMING_STAMP,
         // LABS-418: always present, null on a plain run.
-        None,
-    );
+        plan: None,
+        row_cap: None,
+    });
     (columns, rows, stats, expected)
 }
 

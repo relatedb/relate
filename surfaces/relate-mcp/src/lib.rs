@@ -9,7 +9,10 @@
 //! - `read_cypher` — runs a read-only statement; a write statement is
 //!   rejected with `"Only MATCH queries are allowed for read-query"`,
 //! - `write_cypher` — runs a write statement and returns the mutation
-//!   counters in the snake_case wire vocabulary (ADR-0223).
+//!   counters in the snake_case wire vocabulary (ADR-0223),
+//! - `get_ontology` when the `ontology` preview opt-in is enabled, and
+//!   Ontology Graph Spec 2.0.0 tools (`--tools off|list|search`, ADR-0912)
+//!   when the `ontology-tools` preview opt-in is enabled.
 //!
 //! Transports: **stdio** (newline-delimited JSON-RPC, for MCP hosts that
 //! spawn the server as a child process) and **streamable HTTP** (`POST` of
@@ -37,7 +40,7 @@
 //! use relate_mcp::{McpServer, McpServerConfig};
 //!
 //! let db = Database::open(":memory:").unwrap();
-//! let server = McpServer::new(db, McpServerConfig::default());
+//! let server = McpServer::new(db, McpServerConfig::default()).unwrap();
 //!
 //! // The initialize handshake answers with capabilities and serverInfo.
 //! let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize",
@@ -52,14 +55,28 @@
 //! assert!(server.handle_message(note).is_none());
 //! ```
 
+#[cfg(test)]
+macro_rules! args {
+    ($($json:tt)*) => {
+        serde_json::json!($($json)*)
+            .as_object()
+            .expect("an object literal")
+    };
+}
+
 mod errors;
+mod exposure;
 mod http;
+mod product;
 mod result_cap;
-mod schema;
 mod server;
 mod stdio;
 pub mod tools;
 
+pub use exposure::{
+    resolve_ontology_tools_mode, OntologyToolsMode, OntologyToolsPreviewError,
+    ParseOntologyToolsModeError,
+};
 pub use http::{handle_http, serve_http_on, HttpResponse};
 pub use result_cap::{ResultCap, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS};
 pub use server::{

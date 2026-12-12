@@ -154,6 +154,9 @@ pub use relate_executor::sol;
 #[cfg(feature = "research")]
 #[doc(hidden)]
 pub use relate_executor::HeapCensus;
+// Pre-open preview resolution for CLI preflight gates (`serve --tools`).
+#[doc(hidden)]
+pub use open_config::preflight_preview_features;
 // The ADR-0463 default per-allocation expression cap, for the surfaces that
 // render or calibrate against it (`serve --help`, the budget fixtures).
 pub use open_config::{
@@ -192,9 +195,9 @@ pub use relate_model::wire::{
     NotificationKind, NotificationSeverity,
 };
 pub use relate_ontology::{
-    CatalogWarning, NameAdjustment, OntologyToolCatalog, ParseToolScopeError,
-    ReservedNameCollision, ReservedToolNameError, ResolvedTool, ToolArgError, ToolParameter,
-    ToolParameterType, ToolScope, ToolScopeKind, ToolSearchQuery, ToolType,
+    parse_tool_type, CatalogWarning, NameAdjustment, OntologyToolCatalog, ParseToolScopeError,
+    ParseToolTypeError, ReservedNameCollision, ReservedToolNameError, ResolvedTool, ToolArgError,
+    ToolParameter, ToolParameterType, ToolScope, ToolScopeKind, ToolSearchQuery, ToolType,
 };
 pub use relate_planner::QueryType;
 // LABS-1120: the plan-cache outcome rides the result header — the one
@@ -788,6 +791,27 @@ impl Database {
     /// `--safe` / `RELATE_SAFE_MODE=1`) asked for it.
     pub fn is_safe_mode(&self) -> bool {
         self.inner.resolved.safe_mode
+    }
+
+    /// Preview features enabled on this database handle (resolved once at open
+    /// as the union of `RELATE_PREVIEW`, `relate.yaml`, and
+    /// `OpenOptions::preview`).
+    ///
+    /// ```
+    /// use relate::{Database, OpenOptions, PreviewFeature, PreviewFeatures};
+    ///
+    /// let db = Database::open_with(
+    ///     ":memory:",
+    ///     OpenOptions {
+    ///         preview: PreviewFeatures::none().with_feature(PreviewFeature::Ontology),
+    ///         ..Default::default()
+    ///     },
+    /// )
+    /// .unwrap();
+    /// assert!(db.preview_features().enabled(PreviewFeature::Ontology));
+    /// ```
+    pub fn preview_features(&self) -> PreviewFeatures {
+        self.inner.system.preview()
     }
 
     /// Whether a [`FollowGapPolicy::Yield`] follower has hit a gap or a torn

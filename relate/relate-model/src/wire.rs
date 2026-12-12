@@ -375,6 +375,16 @@ pub fn row_to_wire_json(columns: &[String], row: &IndexMap<String, CypherValue>)
     Value::Object(obj)
 }
 
+/// Write-only rule slice projection: statements with no result columns report
+/// zero wire rows even when the engine emits driving rows.
+pub fn reported_rows<'a, T>(columns: &[String], rows: &'a [T]) -> &'a [T] {
+    if columns.is_empty() {
+        &[]
+    } else {
+        rows
+    }
+}
+
 /// Build the canonical wire `rows` array for a query result.
 ///
 /// This is the single, shared assembly point for the row container so the
@@ -391,13 +401,16 @@ pub fn row_to_wire_json(columns: &[String], row: &IndexMap<String, CypherValue>)
 /// makes that drift structurally impossible (pinned by
 /// [`golden::envelope_write_only`]).
 pub fn rows_for_result(columns: &[String], rows: &[IndexMap<String, CypherValue>]) -> Vec<Value> {
-    if columns.is_empty() {
-        Vec::new()
-    } else {
-        rows.iter()
-            .map(|row| row_to_wire_json(columns, row))
-            .collect()
-    }
+    reported_rows(columns, rows)
+        .iter()
+        .map(|row| row_to_wire_json(columns, row))
+        .collect()
+}
+
+/// The number of wire rows a statement reports, sharing [`reported_rows`] with
+/// [`rows_for_result`].
+pub fn reported_row_count<T>(columns: &[String], rows: &[T]) -> usize {
+    reported_rows(columns, rows).len()
 }
 
 /// The 11 canonical mutation counters, read as `u64`.
@@ -822,6 +835,6 @@ pub use notification_wire::{
 mod envelope;
 
 pub use envelope::{
-    error_envelope, rendered_row_bytes, response_envelope, row_cap_wire_json, RowCapBy,
-    TimingStampMs, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS, ROW_CAP_KEY,
+    error_envelope, rendered_row_bytes, response_envelope, ResponseEnvelope, RowCapBy,
+    RowCapRecord, TimingStampMs, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS, ROW_CAP_KEY,
 };

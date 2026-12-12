@@ -33,8 +33,9 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 /// `tools/call` payload.
 pub const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC 2.0 `Internal error`: the codec wire answers it in place of
-/// a result past the message cap.
-pub(crate) const INTERNAL_ERROR: i64 = -32603;
+/// a result past the message cap, and the product MCP server uses it for
+/// server-side failures on `tools/list`.
+pub const INTERNAL_ERROR: i64 = -32603;
 
 /// One JSON-RPC 2.0 request (or notification, when `id` is absent), its
 /// `params` read as `P`.

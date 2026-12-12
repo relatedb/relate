@@ -212,39 +212,15 @@ pub struct Formatter {
     pub width: Option<usize>,
 }
 
-/// The row-cap cut (ADR-0196/0403): the one count a renderer cannot
-/// derive — the rows the statement returned in full. The kept count is
-/// the rendered `rows` themselves (`rows.len()` at every emit site),
-/// never a second carrier here, and every machine mode renders the
-/// record in-band so a capped result never reads as complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RowCap {
-    /// The rows the statement returned.
-    pub total: usize,
-    /// What made the cut: the row cap, or the byte budget (ADR-0880).
-    pub by: RowCapBy,
-}
-
-impl RowCap {
-    /// The record's wire key (ADR-0403) — the `envelope` key, the `jsonl`
-    /// terminal line's, the `json` wrapper's, toon's entry header: one
-    /// spelling beside the value it names, consulted at every emit site.
-    pub(crate) const WIRE_KEY: &str = relate_model::wire::ROW_CAP_KEY;
-    /// The record's one wire shape (ADR-0403): `{"kept": N, "total": M}`,
-    /// built from the cut's own total and the caller's kept count (its
-    /// rendered rows) — one spelling for the `envelope` mode's
-    /// `"rowCap"` value and the `jsonl` terminal line's payload. The
-    /// total rides the receiver, so a call site cannot transpose the two
-    /// counts it renders.
-    pub(crate) fn to_wire_json(self, kept: usize) -> serde_json::Value {
-        relate_model::wire::row_cap_wire_json(kept, self.total, self.by)
-    }
-}
+/// The row-cap cut (ADR-0196/0403): re-exported directly from `relate-model`
+/// so every machine mode and MCP envelope shares one wire type (`total` +
+/// `by`, with `kept` supplied by the rendered rows at emit time).
+pub use relate_model::wire::RowCapRecord as RowCap;
 
 /// The plan-derived query type's wire key (ADR-0162/ADR-0332, REL8-2806):
 /// the `json`/`jsonl` plan object's, the `envelope` key, toon's entry
 /// header — one spelling consulted at every emit site, the
-/// [`RowCap::WIRE_KEY`] pattern, so a rename can never diverge between
+/// [`relate_model::wire::ROW_CAP_KEY`] pattern, so a rename can never diverge between
 /// modes.
 pub(crate) const QUERY_TYPE_KEY: &str = "queryType";
 

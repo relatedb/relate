@@ -15,4 +15,7 @@ pub use catalog::{
     OntologyToolCatalog, ReservedNameCollision, ReservedToolNameError, MAX_TOOL_NAME_LEN,
 };
 pub use search::ToolSearchQuery;
-pub use types::{ParseToolScopeError, ResolvedTool, ToolScope, ToolScopeKind};
+pub use types::{
+    parse_tool_type, ParseToolScopeError, ParseToolTypeError, ResolvedTool, ToolScope,
+    ToolScopeKind,
+};

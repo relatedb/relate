@@ -6,7 +6,7 @@
 
 use super::banner::*;
 #[cfg(feature = "mcp")]
-use super::spawn::mcp_config;
+use super::mcp::{mcp_config, McpOptions};
 use super::*;
 #[cfg(feature = "surface")]
 use crate::args;
@@ -146,7 +146,7 @@ fn setup_opens_the_store_with_the_parsed_access_mode() {
         let (db, banner) = match setup_with(extra) {
             Ok(ready) => match ready.kind {
                 #[cfg(feature = "mcp")]
-                ReadyKind::StdioOnly { .. } => {
+                ReadyKind::StdioOnly(_) => {
                     panic!("{extra:?}: a listener serve is not StdioOnly")
                 }
                 ReadyKind::Listening { .. } => (ready.db, ready.banner),
@@ -275,13 +275,116 @@ fn mcp_config_advertises_the_opened_handles_mode() {
         header_deadline: relate_serve::DEFAULT_HEADER_DEADLINE,
         body_deadline: relate_serve::DEFAULT_BODY_DEADLINE,
         statement_timeout: relate::TimeoutPolicy::SERVED,
+    };
+    let options = McpOptions {
         result_cap: relate_mcp::ResultCap::shipped(),
+        ontology_tools: relate_mcp::OntologyToolsMode::Off,
     };
     let writable = Arc::new(relate::Database::open(":memory:").expect("memory open"));
-    assert!(!mcp_config(&writable, &auth, &admission).read_only);
+    let http_cfg = mcp_config(
+        &writable,
+        relate_mcp::Transport::Http {
+            host: "127.0.0.1".to_owned(),
+            port: 8000,
+        },
+        &auth,
+        &admission,
+        options,
+    );
+    assert!(!http_cfg.read_only);
+    assert!(matches!(
+        http_cfg.transport,
+        relate_mcp::Transport::Http { port: 8000, .. }
+    ));
     let read_only =
         Arc::new(relate::Database::open_read_only(":memory:").expect("read-only memory open"));
-    assert!(mcp_config(&read_only, &auth, &admission).read_only);
+    assert!(
+        mcp_config(
+            &read_only,
+            relate_mcp::Transport::Stdio,
+            &auth,
+            &admission,
+            options,
+        )
+        .read_only
+    );
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn tools_flag_setup_requires_ontology_tools_preview() {
+    relate::test_opts::assert_preview_unset();
+    for mode in relate_mcp::OntologyToolsMode::ALL {
+        let expected_ok =
+            relate_mcp::resolve_ontology_tools_mode(relate::PreviewFeatures::none(), Some(mode))
+                .is_ok();
+        for extra in [&[][..], &["--preview", "ontology"][..]] {
+            let mut argv = vec![
+                "--database",
+                ":memory:",
+                "--mcp",
+                "stdio",
+                "--tools",
+                mode.as_str(),
+            ];
+            argv.extend_from_slice(extra);
+            let cmd = crate::serve_args::parse_serve_args(&crate::args(&argv)).expect("parses");
+            if expected_ok {
+                assert!(crate::serve_cmd::setup(&cmd).is_ok());
+            } else {
+                let code = crate::serve_cmd::setup(&cmd)
+                    .err()
+                    .expect("setup must fail without ontology-tools preview");
+                assert_eq!(code, 2);
+            }
+        }
+    }
+
+    let with_preview = crate::serve_args::parse_serve_args(&crate::args(&[
+        "--database",
+        ":memory:",
+        "--mcp",
+        "stdio",
+        "--preview",
+        "ontology-tools",
+        "--tools",
+        "search",
+    ]))
+    .expect("parses");
+    assert!(crate::serve_cmd::setup(&with_preview).is_ok());
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn tools_flag_refusal_rolls_back_durable_target_loaded_from_bundle() {
+    relate::test_opts::assert_preview_unset();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bundle = dir.path().join("source.rl");
+    let target = dir.path().join("fresh-target");
+    {
+        let db = relate::Database::open(bundle.to_str().unwrap()).expect("create bundle");
+        db.checkpoint().expect("checkpoint bundle");
+    }
+    let cmd = crate::serve_args::parse_serve_args(&crate::args(&[
+        "--database",
+        target.to_str().unwrap(),
+        "--load",
+        bundle.to_str().unwrap(),
+        "--mcp",
+        "stdio",
+        "--tools",
+        "list",
+    ]))
+    .expect("parses");
+    let code = crate::serve_cmd::setup(&cmd)
+        .err()
+        .expect("bundle without ontology-tools must fail --tools list");
+    assert_eq!(code, 2);
+    assert!(
+        !target.exists(),
+        "failed post-open --tools gate must remove the newly created target {}",
+        target.display()
+    );
 }
 
 #[cfg(feature = "mcp")]

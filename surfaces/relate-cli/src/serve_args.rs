@@ -154,6 +154,11 @@ pub(crate) struct ServeCmd {
     /// default; `Some(0)` is unlimited.
     #[cfg(feature = "mcp")]
     pub max_output_bytes: Option<u64>,
+    /// `--tools off|list|search`: how Ontology Graph Spec 2.0.0 tools are
+    /// exposed on MCP (ADR-0912). `None` defaults to `list` when
+    /// `ontology-tools` preview is enabled and `off` otherwise.
+    #[cfg(feature = "mcp")]
+    pub tools: Option<relate_mcp::OntologyToolsMode>,
     /// `--tx-idle-timeout-secs N`: how long an HTTP managed transaction
     /// may sit idle before the next registry operation expires it
     /// (ADR-0435 §4). `None` reads `RELATE_TX_IDLE_TIMEOUT_SECS`, then
@@ -274,6 +279,12 @@ impl ServeCmd {
         matches!(self.mcp, Some(McpMode::Http(_)))
     }
 
+    /// True when `--mcp` was given on either transport (`PORT` or `stdio`).
+    #[cfg(feature = "mcp")]
+    pub(crate) fn serves_mcp(&self) -> bool {
+        self.mcp.is_some()
+    }
+
     /// True when this run binds a listener with an HTTP request phase — the
     /// HTTP Query API or the MCP streamable-HTTP transport. The admission
     /// deadlines' binding fact (ADR-0451): `--mcp stdio` and a bolt-only run
@@ -290,14 +301,14 @@ impl ServeCmd {
 
     /// True when the command serves any surface at all — the any-surface
     /// fold (round 8, F-8-1): [`has_listener`]'s listener half extended
-    /// with the stdio transport (`mcp.is_some()`, either transport).
+    /// with [`serves_mcp`](Self::serves_mcp) (either MCP transport).
     /// The parse's nothing-to-serve validation consults it; never
     /// re-derive the fold at a use site.
     pub(crate) fn has_surface(&self) -> bool {
         #[cfg(feature = "mcp")]
-        let serves_stdio = self.is_mcp_stdio();
+        let serves_mcp = self.serves_mcp();
         #[cfg(not(feature = "mcp"))]
-        let serves_stdio = false;
+        let serves_mcp = false;
         // the listener half folds the compiled-surfaces table; a build
         // with no surface (which also has no stdio transport) serves
         // nothing, so the nothing-to-serve parse rejects every run
@@ -305,7 +316,7 @@ impl ServeCmd {
         let listener = self.has_listener();
         #[cfg(not(feature = "surface"))]
         let listener = false;
-        listener || serves_stdio
+        listener || serves_mcp
     }
 
     /// True when the mcp stdio transport is selected — the foreground
@@ -368,6 +379,8 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
     let mut max_rows = None;
     #[cfg(feature = "mcp")]
     let mut max_output_bytes = None;
+    #[cfg(feature = "mcp")]
+    let mut tools = None;
     #[cfg(feature = "http")]
     let mut tx_idle_timeout_secs = None;
     #[cfg(feature = "http")]
@@ -534,6 +547,18 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
                     parse_count,
                 )?;
             }
+            #[cfg(feature = "mcp")]
+            "--tools" => {
+                let expected =
+                    format!("a value ({})", relate_mcp::OntologyToolsMode::names(" or "));
+                value_flag(
+                    &mut tools,
+                    "--tools",
+                    &mut args,
+                    &expected,
+                    parse_ontology_tools_mode,
+                )?;
+            }
             #[cfg(feature = "http")]
             "--tx-idle-timeout-secs" => {
                 value_flag(
@@ -698,6 +723,8 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
         max_rows,
         #[cfg(feature = "mcp")]
         max_output_bytes,
+        #[cfg(feature = "mcp")]
+        tools,
         #[cfg(feature = "http")]
         tx_idle_timeout_secs,
         #[cfg(feature = "http")]

@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use relate_model::wire;
 use relate_model::CypherValue;
 
-use crate::{cell, Formatter, RowCap, StatementMeta};
+use crate::{cell, Formatter, StatementMeta};
 
 impl Formatter {
     /// TOON tabular-array rendering (ADR-0239): one header line
@@ -82,8 +82,9 @@ impl Formatter {
         if let Some(cap) = meta.row_cap {
             entry(
                 w,
-                RowCap::WIRE_KEY,
-                serde_json::to_string(&cap.to_wire_json(rows.len())).map_err(io::Error::other),
+                relate_model::wire::ROW_CAP_KEY,
+                serde_json::to_string(&cap.to_wire_json(wire::reported_rows(columns, rows)))
+                    .map_err(io::Error::other),
             )?;
         }
         // LABS-1120: the timing block as terminal entries — `timings:`

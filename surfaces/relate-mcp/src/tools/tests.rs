@@ -2,6 +2,8 @@
 //! one implementation, one gate, one vocabulary — asserted here so both
 //! surfaces' suites can stay about their own transport and lifecycle.
 
+use relate::Database;
+
 use super::*;
 
 /// A fresh in-memory store and the connection the tool layer runs over.
@@ -9,15 +11,6 @@ fn store() -> (Database, Connection) {
     let db = Database::open(":memory:").unwrap();
     let conn = db.connect().unwrap();
     (db, conn)
-}
-
-/// The object of one inline arguments literal, as the tool layer takes it.
-macro_rules! args {
-    ($($json:tt)*) => {
-        serde_json::json!($($json)*)
-            .as_object()
-            .expect("an object literal")
-    };
 }
 
 /// Run one tool call over a fresh store, returning the outcome.
@@ -333,11 +326,7 @@ fn call_parts_reads_the_name_and_arguments() {
             detail: "\"arguments\" must be an object".to_string()
         }
     );
-    for params in [
-        Json::Null,
-        serde_json::json!({}),
-        serde_json::json!({"name": 4}),
-    ] {
+    for params in [Json::Null, serde_json::json!({})] {
         assert_eq!(
             call_parts(Some(&params)).unwrap_err(),
             ToolError::InvalidParams {
@@ -345,6 +334,12 @@ fn call_parts_reads_the_name_and_arguments() {
             }
         );
     }
+    assert_eq!(
+        call_parts(Some(&serde_json::json!({"name": 4}))).unwrap_err(),
+        ToolError::InvalidParams {
+            detail: "\"name\" must be a string".to_string()
+        }
+    );
     assert_eq!(
         call_parts(Some(&serde_json::json!([1]))).unwrap_err(),
         ToolError::InvalidParams {
@@ -405,226 +400,6 @@ fn the_shipped_limits_are_the_kit_numbers() {
     assert_eq!(Limits::default(), limits);
 }
 
-#[test]
-fn get_schema_lists_a_labels_properties() {
-    let (db, mut conn) = store();
-    conn.query("CREATE (n:Person {name: 'Ada'})").unwrap();
-    let schema: Json =
-        serde_json::from_str(&get_schema_json(&db, Some(100)).unwrap()).expect("a schema map");
-    assert!(
-        schema.to_string().contains("Person"),
-        "the schema names the label: {schema}"
-    );
-    // An explicit full scan is the same shape.
-    assert!(get_schema_json(&db, None).is_ok());
-}
-
-// ---------------------------------------------------------------------
-// The product server's face: the same table, its two policies on top
-// ---------------------------------------------------------------------
-
-/// A server over a fresh in-memory store.
-fn server() -> McpServer {
-    McpServer::new(
-        Database::open(":memory:").unwrap(),
-        crate::server::McpServerConfig::default(),
-    )
-}
-
-fn tool_names(specs: &Json) -> Vec<&str> {
-    specs["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect()
-}
-
-#[test]
-fn the_server_lists_the_product_rows_under_its_namespace() {
-    let specs = tool_specs(&server());
-    assert_eq!(tool_names(&specs), [WRITE_CYPHER, READ_CYPHER, GET_SCHEMA]);
-    // The kit's annotations, not a per-surface copy.
-    assert_eq!(
-        specs["tools"][1]["annotations"]["readOnlyHint"],
-        serde_json::json!(true)
-    );
-    assert_eq!(
-        specs["tools"][0]["annotations"]["destructiveHint"],
-        serde_json::json!(true)
-    );
-    // The read tool's input schema is the shared one: a statement and its
-    // parameters.
-    assert_eq!(
-        specs["tools"][1]["inputSchema"]["required"],
-        serde_json::json!(["statement"])
-    );
-
-    let namespaced = McpServer::new(
-        Database::open(":memory:").unwrap(),
-        crate::server::McpServerConfig {
-            namespace: "db1".to_string(),
-            ..crate::server::McpServerConfig::default()
-        },
-    );
-    assert_eq!(
-        tool_names(&tool_specs(&namespaced)),
-        [
-            format!("db1-{WRITE_CYPHER}"),
-            format!("db1-{READ_CYPHER}"),
-            format!("db1-{GET_SCHEMA}")
-        ]
-    );
-}
-
-#[test]
-fn a_read_only_server_hides_and_rejects_the_writing_tool() {
-    let read_only = McpServer::new(
-        Database::open(":memory:").unwrap(),
-        crate::server::McpServerConfig {
-            read_only: true,
-            ..crate::server::McpServerConfig::default()
-        },
-    );
-    assert_eq!(
-        tool_names(&tool_specs(&read_only)),
-        [READ_CYPHER, GET_SCHEMA]
-    );
-    assert_eq!(
-        call_tool(&read_only, WRITE_CYPHER, args!({"statement": "CREATE (n)"}),).unwrap_err(),
-        format!("unknown tool '{WRITE_CYPHER}'")
-    );
-}
-
-/// The tool results keep the product server's envelope contract: rows under
-/// `rows` with the engine's column types for a read, the counters under
-/// `stats` for a write; a write's `RETURN` rows ride `rows` beside them.
-#[test]
-fn the_tool_results_carry_the_canonical_envelope() {
-    let server = server();
-    let counters = call_tool(
-        &server,
-        WRITE_CYPHER,
-        args!({
-            "statement": "CREATE (n:Person {name: $name})",
-            "parameters": {"name": "Ada"},
-        }),
-    )
-    .unwrap();
-    let counters: Json = serde_json::from_str(&counters).unwrap();
-    assert_eq!(counters["stats"]["nodes_created"], serde_json::json!(1));
-    assert_eq!(counters["rows"], serde_json::json!([]));
-    assert_eq!(counters["columns"], serde_json::json!([]));
-
-    let rows = call_tool(
-        &server,
-        READ_CYPHER,
-        args!({"statement": "MATCH (n:Person) RETURN n.name AS name"}),
-    )
-    .unwrap();
-    let rows: Json = serde_json::from_str(&rows).unwrap();
-    assert_eq!(rows["rows"], serde_json::json!([{"name": "Ada"}]));
-    assert_eq!(rows["columnTypes"], serde_json::json!(["STRING"]));
-    // The classification plan rides the result (LABS-418, ADR-0381).
-    assert_eq!(rows["plan"]["schema"], serde_json::json!("relate.plan/v1"));
-}
-
-/// Virtual plan operators: the classification plan an index-seek-started
-/// MATCH rides lists its fused children — the seek step and one step per
-/// hop — each naming the fused parent operator's id.
-#[test]
-fn the_plan_lists_the_fused_children_of_an_index_seek_match() {
-    let server = server();
-    for statement in relate_test_support::fused_seek::FUSED_SEEK_SEED {
-        call_tool(&server, WRITE_CYPHER, args!({ "statement": statement })).unwrap();
-    }
-    let rows = call_tool(
-        &server,
-        READ_CYPHER,
-        args!({
-            "statement": relate_test_support::fused_seek::FUSED_SEEK_MATCH
-        }),
-    )
-    .unwrap();
-    let rows: Json = serde_json::from_str(&rows).unwrap();
-    let seek = &rows["plan"]["root"]["children"][0];
-    assert!(
-        seek["fused_into"].is_null(),
-        "the parent is a real operator"
-    );
-    let fused = seek["children"].as_array().expect("fused children");
-    assert_eq!(fused.len(), 2, "the seek step plus one hop: {seek:?}");
-    let parent_id = seek["children"][0]["fused_into"]
-        .as_i64()
-        .expect("parent id");
-    assert!(fused.iter().all(|c| c["fused_into"] == parent_id));
-}
-
-/// ADR-0491: both cypher tools carry the executed statement's phase split —
-/// `parse_ms` / `plan_ms` / `execute_ms` beside the envelope's
-/// `elapsed_ms` — as non-negative milliseconds whose sum never exceeds
-/// the total (§4: the phases partition the window the total spans).
-#[test]
-fn the_tool_results_carry_the_phase_split_beside_elapsed_ms() {
-    let server = server();
-    let rows = call_tool(&server, READ_CYPHER, args!({"statement": "RETURN 1 AS n"})).unwrap();
-    let envelope: Json = serde_json::from_str(&rows).unwrap();
-    let elapsed = envelope["elapsed_ms"].as_f64().expect("elapsed_ms");
-    let mut sum = 0.0;
-    for key in ["parse_ms", "plan_ms", "execute_ms"] {
-        let ms = envelope[key]
-            .as_f64()
-            .unwrap_or_else(|| panic!("{key} must be a JSON number: {envelope}"));
-        assert!(ms >= 0.0, "{key} is a non-negative duration: {ms}");
-        sum += ms;
-    }
-    assert!(
-        sum <= elapsed,
-        "the phases partition the total's window (ADR-0491 §4): {sum} > {elapsed}"
-    );
-}
-
-/// A guard refusal reaches the client as the shared text, and an engine
-/// failure keeps the server's `Error:` convention.
-#[test]
-fn the_guard_and_engine_refusals_keep_their_texts() {
-    let server = server();
-    assert_eq!(
-        call_tool(&server, READ_CYPHER, args!({"statement": "CREATE (n)"}),).unwrap_err(),
-        READ_ONLY_REJECTION
-    );
-    assert_eq!(
-        call_tool(
-            &server,
-            WRITE_CYPHER,
-            args!({"statement": "MATCH (n) RETURN n"}),
-        )
-        .unwrap_err(),
-        WRITE_ONLY_REJECTION
-    );
-    let engine = call_tool(
-        &server,
-        READ_CYPHER,
-        args!({"statement": "MATCH (n RETURN n"}),
-    )
-    .unwrap_err();
-    assert!(engine.starts_with("Error: "), "{engine}");
-}
-
-/// `get_schema` answers the schema map, and an unknown prefix is an unknown
-/// tool.
-#[test]
-fn get_schema_answers_the_map_and_unknown_names_are_refused() {
-    let server = server();
-    assert_eq!(
-        call_tool(&server, "drop_everything", args!({})).unwrap_err(),
-        "unknown tool 'drop_everything'"
-    );
-    let schema: Json = serde_json::from_str(&call_tool(&server, GET_SCHEMA, args!({})).unwrap())
-        .expect("the schema map is JSON");
-    assert!(schema.is_object());
-}
-
 /// Null is absent for every optional member: `parameters.rows: null` is not
 /// a shape error, exactly like a null `parameters` or `arguments`.
 #[test]
@@ -683,31 +458,4 @@ fn a_bad_timeout_seconds_is_invalid_params() {
             "{error:?}"
         );
     }
-}
-
-/// A writing statement ending in `RETURN` answers its rows beside the
-/// mutation counters (ADR-0819), and the write is committed.
-#[test]
-fn write_cypher_returns_the_rows_of_a_returning_write_with_its_stats() {
-    let server = server();
-    let out = call_tool(
-        &server,
-        WRITE_CYPHER,
-        args!({"statement": "CREATE (n:X {k: 1}) RETURN n.k AS k"}),
-    )
-    .unwrap();
-    let out: Json = serde_json::from_str(&out).unwrap();
-    assert_eq!(out["columns"], serde_json::json!(["k"]));
-    assert_eq!(out["columnTypes"], serde_json::json!(["INTEGER"]));
-    assert_eq!(out["rows"], serde_json::json!([{"k": 1}]));
-    assert_eq!(out["stats"]["nodes_created"], serde_json::json!(1));
-
-    let read = call_tool(
-        &server,
-        READ_CYPHER,
-        args!({"statement": "MATCH (n:X) RETURN n.k AS k"}),
-    )
-    .unwrap();
-    let read: Json = serde_json::from_str(&read).unwrap();
-    assert_eq!(read["rows"], serde_json::json!([{"k": 1}]));
 }

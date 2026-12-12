@@ -66,10 +66,16 @@ impl ToolScopeKind {
     }
 
     fn expected_names() -> String {
-        Self::ALL
-            .map(|kind| format!("'{}'", kind.as_str()))
-            .join(", ")
+        quoted_names(Self::ALL.into_iter().map(ToolScopeKind::as_str))
     }
+}
+
+fn quoted_names(names: impl IntoIterator<Item = &'static str>) -> String {
+    names
+        .into_iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl fmt::Display for ToolScopeKind {
@@ -97,6 +103,31 @@ impl FromStr for ToolScopeKind {
             .find(|kind| kind.as_str() == s)
             .ok_or_else(|| ParseToolScopeError { raw: s.to_owned() })
     }
+}
+
+fn expected_tool_type_names() -> String {
+    quoted_names(relate_model::mcp_tools::ONTOLOGY_TOOL_TYPES.iter().copied())
+}
+
+/// Typed parse failure returned by [`parse_tool_type`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "invalid tool type '{raw}': expected one of {}",
+    expected_tool_type_names()
+)]
+pub struct ParseToolTypeError {
+    pub raw: String,
+}
+
+/// Parse an Ontology Graph Spec 2.0.0 [`ToolType`] from its canonical wire name
+/// by delegating directly to `ontology_graph_spec`'s own serde vocabulary.
+pub fn parse_tool_type(raw: &str) -> Result<ToolType, ParseToolTypeError> {
+    use serde::de::value::{Error as DeError, StrDeserializer};
+    use serde::Deserialize;
+
+    ToolType::deserialize(StrDeserializer::<DeError>::new(raw)).map_err(|_| ParseToolTypeError {
+        raw: raw.to_owned(),
+    })
 }
 
 /// One resolved ontology tool in [`super::OntologyToolCatalog`].

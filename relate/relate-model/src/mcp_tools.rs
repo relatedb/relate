@@ -31,3 +31,18 @@ pub const RESERVED_PRODUCT_MCP_TOOL_NAMES: &[&str] = &[
 pub fn is_reserved_product_mcp_tool_name(name: &str) -> bool {
     RESERVED_PRODUCT_MCP_TOOL_NAMES.contains(&name)
 }
+
+/// Default wire format for `get_ontology`'s `format` argument.
+pub const DEFAULT_ONTOLOGY_DOCUMENT_FORMAT: &str = "yaml";
+
+/// Canonical wire names for `get_ontology`'s `format` argument, shared by the
+/// wire JSON Schema (`relate-wire`) and `relate-ontology::DocumentFormat`.
+pub const ONTOLOGY_DOCUMENT_FORMATS: &[&str] = &[DEFAULT_ONTOLOGY_DOCUMENT_FORMAT, "json"];
+
+/// Canonical wire names for `search_tools`'s `scope` filter, shared by the
+/// wire JSON Schema (`relate-wire`) and `relate-ontology::ToolScopeKind`.
+pub const ONTOLOGY_TOOL_SCOPES: &[&str] = &["model", "node", "relationship"];
+
+/// Canonical wire names for `search_tools`'s `type` filter, shared by the
+/// wire JSON Schema (`relate-wire`) and `relate-ontology::ToolType`.
+pub const ONTOLOGY_TOOL_TYPES: &[&str] = &["CANONICAL_READ_QUERY", "CANONICAL_WRITE_QUERY"];
