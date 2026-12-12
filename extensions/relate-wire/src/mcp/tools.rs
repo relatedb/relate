@@ -17,21 +17,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// `write_cypher` — execute one writing statement, optionally with a
-/// `rows` array the statement's `$rows` parameter takes.
-pub const WRITE_CYPHER: &str = "write_cypher";
-/// `read_cypher` — execute one read statement and return its columns and
-/// rows.
-pub const READ_CYPHER: &str = "read_cypher";
-/// `get_schema` — the graph's labels, their property types, and the
-/// relationship types between them.
-pub const GET_SCHEMA: &str = "get_schema";
-/// `update_schema` — execute one DDL statement (indexes, constraints).
-pub const UPDATE_SCHEMA: &str = "update_schema";
-/// `batch_cypher` — execute several statements in one transaction.
-pub const BATCH_CYPHER: &str = "batch_cypher";
-/// `report_output` — the child's summary text and starter queries.
-pub const REPORT_OUTPUT: &str = "report_output";
+pub use relate_model::mcp_tools::{
+    BATCH_CYPHER, GET_SCHEMA, READ_CYPHER, REPORT_OUTPUT, UPDATE_SCHEMA, WRITE_CYPHER,
+};
 
 /// The read guard's pinned rejection text — the reference `mtp-neo4j-cypher`
 /// server's wording, kept verbatim so a client keying on it behaves the
@@ -441,6 +429,12 @@ mod tests {
         );
         let product: Vec<&str> = tools_for(Mount::Product).map(|spec| spec.name).collect();
         assert_eq!(product, [WRITE_CYPHER, READ_CYPHER, GET_SCHEMA]);
+        for name in &product {
+            assert!(
+                relate_model::mcp_tools::is_reserved_product_mcp_tool_name(name),
+                "every product-mount MCP tool must be reserved: {name}"
+            );
+        }
     }
 
     #[test]

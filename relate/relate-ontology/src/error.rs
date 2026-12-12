@@ -220,6 +220,17 @@ impl OntologyError {
             | Self::CanonicalEncode { .. } => false,
         }
     }
+
+    /// Canonical message for a failure while decoding or validating a stored
+    /// ontology document (ADR-0667): document-shaped failures carry the
+    /// stored-document prefix; validation envelopes render verbatim.
+    pub fn stored_document_message(&self) -> String {
+        if self.is_document_shaped() {
+            format!("The stored ontology is not a valid ontology document: {self}")
+        } else {
+            self.to_string()
+        }
+    }
 }
 
 /// How many validation issues the

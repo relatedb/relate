@@ -8,10 +8,11 @@
 //! namespace is hidden (ADR-0830), and the document is reachable only
 //! through the procedures.
 
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use relate_executor::{ExecGraph, OntologyOp, RedoOp};
+use relate_ontology::OntologyToolCatalog;
 use relate_storage::Wal;
 
 use crate::commit::try_wal_commit;
@@ -21,32 +22,94 @@ use crate::{CancelToken, Database, Error, Result, Shared};
 /// The database every stored ontology belongs to (ADR-0121 §2).
 const ONTOLOGY_DATABASE: &str = "neo4j";
 
-/// The store's ontology document slot (ADR-0120 §1): the verbatim document
-/// behind a lock, shared as an `Arc<str>` handle so the per-statement
-/// admission capture (`Connection::dispatch`, `commit_optimistic`,
-/// `Connection::begin`) is a pointer clone, never a document-sized copy.
-/// Written under the commit's publication boundary (after the record is
-/// durable and applied) and at open; read by `Database::ontology_document`
-/// and checkpoints.
-pub(crate) struct OntologySlot(RwLock<Option<Arc<str>>>);
+struct DocumentCache {
+    doc: Arc<str>,
+    /// Memoized catalog resolution outcome (`Ok(catalog)` or the ADR-0667
+    /// stored-document message) so repeated readers parse the stored bytes at
+    /// most once.
+    catalog: OnceLock<std::result::Result<Arc<OntologyToolCatalog>, String>>,
+}
+
+impl DocumentCache {
+    fn from_doc(doc: Option<String>) -> Option<Arc<Self>> {
+        doc.map(|doc| {
+            Arc::new(Self {
+                doc: Arc::from(doc),
+                catalog: OnceLock::new(),
+            })
+        })
+    }
+}
+
+/// The store's ontology document slot (ADR-0120 §1, ADR-0912): the verbatim
+/// document and its lazily cached [`OntologyToolCatalog`] live together inside
+/// one `Option<Arc<DocumentCache>>` behind a single `RwLock`, while `revision`
+/// is a monotonic document-change counter bumped whenever a committed set,
+/// drop, or follower reload installs a different document (re-setting identical
+/// bytes or dropping when already absent is a no-op that preserves the cached
+/// catalog and revision). Lock poisoning is recovered in place because doc and
+/// cached catalog always swap together under the write lock.
+pub(crate) struct OntologySlot {
+    state: RwLock<Option<Arc<DocumentCache>>>,
+    revision: AtomicU64,
+}
 
 impl OntologySlot {
     pub(crate) fn new(doc: Option<String>) -> Self {
-        Self(RwLock::new(doc.map(Arc::from)))
+        Self {
+            state: RwLock::new(DocumentCache::from_doc(doc)),
+            revision: AtomicU64::new(0),
+        }
     }
 
-    /// The current document handle (a cheap `Arc` clone). A poisoned lock
-    /// is recovered, not propagated: the slot always holds a complete
-    /// document state (the swap is a single atomic store).
+    /// Snapshot the current document cache handle (a cheap `Arc` clone).
+    fn cache(&self) -> Option<Arc<DocumentCache>> {
+        self.state.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The current document handle (a cheap `Arc` clone).
     pub(crate) fn get(&self) -> Option<Arc<str>> {
-        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.cache().map(|cache| Arc::clone(&cache.doc))
     }
 
     /// Record a committed ontology document state (ADR-0120 §1). Called
     /// from the commit pipeline after the record is durable and applied,
-    /// and from the open path with the loaded state.
+    /// and from the open path with the loaded state. When `doc` matches the
+    /// currently installed document (including `None == None`), returns
+    /// without swapping the cached catalog or bumping `revision`.
     pub(crate) fn set(&self, doc: Option<String>) {
-        *self.0.write().unwrap_or_else(|p| p.into_inner()) = doc.map(Arc::from);
+        let mut guard = self.state.write().unwrap_or_else(|p| p.into_inner());
+        if guard.as_ref().map(|cache| cache.doc.as_ref()) == doc.as_deref() {
+            return;
+        }
+        *guard = DocumentCache::from_doc(doc);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    /// Resolve and memoize the [`OntologyToolCatalog`] for the currently
+    /// stored document. A stored-bytes decode or validation failure uses the
+    /// same ADR-0667 stored-document class (`Error::procedure_call` +
+    /// [`relate_ontology::OntologyError::stored_document_message`]) as
+    /// `db.ontology.get` / `db.ontology.apply` (distinct from open's
+    /// `validate_stored_document`, which reports syntax corruption as
+    /// `Error::internal`).
+    pub(crate) fn tool_catalog(&self) -> Result<Arc<OntologyToolCatalog>> {
+        let Some(cache) = self.cache() else {
+            return Ok(Arc::new(OntologyToolCatalog::default()));
+        };
+        cache
+            .catalog
+            .get_or_init(|| {
+                relate_ontology::parse_stored_ontology_document(cache.doc.as_bytes())
+                    .map(|model| Arc::new(OntologyToolCatalog::from_model(&model)))
+                    .map_err(|err| err.stored_document_message())
+            })
+            .clone()
+            .map_err(Error::procedure_call)
     }
 }
 
@@ -86,6 +149,36 @@ impl Database {
     pub fn ontology_document(&self) -> Result<Option<String>> {
         let _read = self.inner.read_guard()?;
         Ok(self.inner.ontology.get().map(|doc| doc.to_string()))
+    }
+
+    /// Resolved [`OntologyToolCatalog`] extracted from the store's committed
+    /// ontology document (empty when no ontology is stored).
+    ///
+    /// ```
+    /// use relate::Database;
+    ///
+    /// let db = Database::open(":memory:").unwrap();
+    /// let catalog = db.ontology_tool_catalog().unwrap();
+    /// assert!(catalog.is_empty());
+    /// ```
+    pub fn ontology_tool_catalog(&self) -> Result<Arc<OntologyToolCatalog>> {
+        let _read = self.inner.read_guard()?;
+        self.inner.ontology.tool_catalog()
+    }
+
+    /// Monotonically increasing revision bumped whenever a committed
+    /// `db.ontology.set`, `db.ontology.drop`, direct facade set/drop, or
+    /// follower reload changes the stored ontology document (identical re-sets
+    /// and redundant drops leave the revision unchanged).
+    ///
+    /// ```
+    /// use relate::Database;
+    ///
+    /// let db = Database::open(":memory:").unwrap();
+    /// assert_eq!(db.ontology_revision(), 0);
+    /// ```
+    pub fn ontology_revision(&self) -> u64 {
+        self.inner.ontology.revision()
     }
 
     /// Validate `document` and commit it as the store's ontology for
@@ -173,8 +266,10 @@ impl Database {
 /// procedure caller. (ADR-0229 §3: only the derived-graph build check is
 /// gone; no graph is derived from a set.)
 fn validate_ontology_document(doc: &str) -> Result<()> {
-    relate_ontology::parse_ontology_document(doc.as_bytes())
+    let model = relate_ontology::parse_ontology_document(doc.as_bytes())
         .map_err(|err| Error::semantic(err.to_string()))?;
+    relate_ontology::validate_tool_names(&model)
+        .map_err(|err| Error::argument_error(err.to_string()))?;
     Ok(())
 }
 

@@ -408,6 +408,61 @@ const EXPECTED: &[(NotificationKind, Cells)] = &[
             remedy: "Drop `OPTIONAL`: the subquery projects no columns, so the call yields the same single row either way.",
         },
     ),
+    (
+        NotificationKind::OntologyToolInvalidQuery,
+        Cells {
+            code: "Relate.Notification.Ontology.ToolInvalidQuery",
+            gql_status: "01C10",
+            severity: NotificationSeverity::Warning,
+            category: NotificationCategory::Schema,
+            title: "Ontology tool query failed validation",
+            remedy: "Fix the tool's Cypher query syntax or references in the ontology document.",
+        },
+    ),
+    (
+        NotificationKind::OntologyToolReadQueryMutates,
+        Cells {
+            code: "Relate.Notification.Ontology.ToolReadQueryMutates",
+            gql_status: "01C11",
+            severity: NotificationSeverity::Warning,
+            category: NotificationCategory::Schema,
+            title: "Read-only ontology tool query is not read-only",
+            remedy: "Use a read-only Cypher query or declare the tool type as `CANONICAL_WRITE_QUERY`.",
+        },
+    ),
+    (
+        NotificationKind::OntologyToolParameterMismatch,
+        Cells {
+            code: "Relate.Notification.Ontology.ToolParameterMismatch",
+            gql_status: "01C12",
+            severity: NotificationSeverity::Warning,
+            category: NotificationCategory::Schema,
+            title: "Ontology tool parameter mismatch",
+            remedy: "Ensure every `$parameter` in the tool's query is declared in `parameters` and every declared parameter is referenced.",
+        },
+    ),
+    (
+        NotificationKind::OntologyToolNameCollision,
+        Cells {
+            code: "Relate.Notification.Ontology.ToolNameCollision",
+            gql_status: "01C13",
+            severity: NotificationSeverity::Warning,
+            category: NotificationCategory::Schema,
+            title: "Ontology tool name collision",
+            remedy: "Rename one of the colliding tools or entities so resolved MCP tool names are unique.",
+        },
+    ),
+    (
+        NotificationKind::OntologyToolNameSanitized,
+        Cells {
+            code: "Relate.Notification.Ontology.ToolNameSanitized",
+            gql_status: "01C14",
+            severity: NotificationSeverity::Warning,
+            category: NotificationCategory::Schema,
+            title: "Ontology tool name sanitized or truncated",
+            remedy: "Use `[a-zA-Z0-9_-]` characters and keep resolved tool names within 64 characters.",
+        },
+    ),
 ];
 
 /// A drift in any cell of any vocabulary row fails here.

@@ -20,8 +20,9 @@ use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed
 mod walk;
 
 pub use walk::{
-    plan_any_clause, plan_missing_parameters, plan_parameter_names, query_any_clause,
-    try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts, walk_query_parts,
+    plan_any_clause, plan_missing_parameters, plan_missing_parameters_where, plan_parameter_names,
+    query_any_clause, try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts,
+    walk_query_parts,
 };
 pub(crate) use walk::{
     plan_any_expr, plan_any_part_level_clause, plan_terminal_return_exprs, query_any_expr,

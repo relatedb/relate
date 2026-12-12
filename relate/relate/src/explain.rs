@@ -132,10 +132,10 @@ pub(crate) fn explain_result(
 pub(crate) fn profile_result(
     plan: &LogicalPlan,
     metrics: &crate::profile::ProfileMetrics,
-    result: QueryResult,
+    mut result: QueryResult,
     stats: &crate::stats::GraphPatternStats,
     statement_echo: String,
-    statement: Vec<Notification>,
+    mut statement: Vec<Notification>,
 ) -> QueryResult {
     // ADR-0344/0345 phase 2: the structured tree with per-operator
     // metrics rides the result beside the statement's own rows — the
@@ -145,6 +145,7 @@ pub(crate) fn profile_result(
         .with_statement_echo(statement_echo)
         .with_statement_memos(metrics.statement_memos())
         .with_statement_peak(relate_core::tokens::current_statement_peak_working_set_bytes());
+    statement.extend(result.take_run_notifications());
     // ADR-0363: the list derives from the same profiled tree, so the
     // PROFILE-only `EstimationMiss` (stamped beside the metrics) rides it;
     // the caller settled the statement-scoped half from the same plan.

@@ -70,18 +70,20 @@ use crate::value::Value;
 /// attempts ride the unparsable envelope: neither attempt can read such
 /// bytes, so each attempt's line carries the same message.
 pub fn canonicalize_ontology_document(bytes: &[u8]) -> Result<String, OntologyError> {
+    canonicalize_ontology_document_with_model(bytes).map(|(canonical, _)| canonical)
+}
+
+/// Parse, validate, and canonicalize an ontology document, returning both its
+/// canonical JSON bytes and decoded [`GraphModel`] from a single decode pass.
+pub fn canonicalize_ontology_document_with_model(
+    bytes: &[u8],
+) -> Result<(String, GraphModel), OntologyError> {
     let source = codec_root(bytes)?;
-    // The Drop policy (ADR-0667): decode is lenient — unknown members
-    // are dropped — so this path runs no structural schema gate. The
-    // issue list renders through this path's envelope policy (capped);
-    // the stored reader renders the same list whole.
     let model = decode_validated(&source).map_err(|issues| OntologyError::ValidationFailed {
         rendered: render_issues(&issues),
     })?;
-    // The canonical form is the library's own compact encode — the same
-    // bytes its reference implementation writes, through the one helper
-    // that owns the encode's error form.
-    canonical_json(&model)
+    let canonical = canonical_json(&model)?;
+    Ok((canonical, model))
 }
 
 /// Parse and validate an already-stored document (ADR-0667): the codec's

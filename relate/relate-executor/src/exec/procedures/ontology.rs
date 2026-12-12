@@ -176,7 +176,11 @@ fn exec_ontology_write(
     let pending = match write {
         OntologyWrite::Drop => None,
         OntologyWrite::Set => set_argument(ctx, row, source, name)?
-            .map(|document| canonicalize_argument(&document))
+            .map(|document| {
+                let (canonical, model) = canonicalize_argument(&document)?;
+                super::ontology_tools_lint::validate_and_lint_ontology_tools(graph, &model)?;
+                Ok::<String, Error>(canonical)
+            })
             .transpose()?,
     };
     // One construction of each redo: the set with a document, the clear
@@ -193,11 +197,11 @@ fn exec_ontology_write(
     Ok(())
 }
 
-/// The canonical storage form of `set`'s argument (ADR-0667): the crate
-/// codec's canonical JSON, each failure rendered as its user-facing
+/// The canonical storage form and decoded model of `set`'s argument (ADR-0667):
+/// the crate codec's canonical JSON, each failure rendered as its user-facing
 /// envelope in the argument-error class.
-fn canonicalize_argument(document: &str) -> Result<String> {
-    relate_ontology::canonicalize_ontology_document(document.as_bytes())
+fn canonicalize_argument(document: &str) -> Result<(String, relate_ontology::GraphModel)> {
+    relate_ontology::canonicalize_ontology_document_with_model(document.as_bytes())
         .map_err(|err| Error::argument_error(err.to_string()))
 }
 
@@ -324,13 +328,7 @@ fn exec_ontology_apply(graph: &ExecGraph<'_>) -> Result<ApplyOutcome> {
 /// ([`OntologyError::is_document_shaped`], exhaustive over the
 /// variants).
 fn stored_document_error(err: OntologyError) -> Error {
-    if err.is_document_shaped() {
-        Error::procedure_call(format!(
-            "The stored ontology is not a valid ontology document: {err}"
-        ))
-    } else {
-        Error::procedure_call(err.to_string())
-    }
+    Error::procedure_call(err.stored_document_message())
 }
 
 /// `db.ontology.get(format = "yaml") :: (ontology :: STRING)` (ADR-0227
