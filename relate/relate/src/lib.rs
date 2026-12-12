@@ -163,6 +163,38 @@ pub use relate_executor::{
 /// # Ok::<(), relate::Error>(())
 /// ```
 pub use relate_splitter::split_executable_statements;
+/// The cold metadata read behind `relate info` (ADR-0165): what a store
+/// holds — its layout, snapshot metadata, size and WAL segment count —
+/// answered without opening it, so no WAL replay, no shard load and no
+/// lock, and a fleet view can list stores beside their writers.
+/// [`store_info_uri`] takes a store URI (a `file://` prefix is stripped;
+/// `:memory:` and remote schemes are `Error::Storage`), [`store_info`] a
+/// path; both return a [`StoreInfo`] whose [`StoreSnapshot`] is the
+/// snapshot's [`Manifest`], the codec envelope, or none for a store that
+/// has not checkpointed yet. Not available on wasm32 (no filesystem).
+///
+/// ```
+/// use relate::{store_info_uri, Database, StoreLayout, StoreSnapshot};
+///
+/// let dir = tempfile::tempdir()?;
+/// let path = dir.path().join("demo");
+/// let uri = path.to_str().unwrap();
+/// {
+///     let db = Database::open(uri)?;
+///     db.connect()?.execute("CREATE (:Person {name: 'Ada'})")?;
+///     db.checkpoint()?;
+/// }
+/// // The cold read: the store is not open.
+/// let info = store_info_uri(uri)?;
+/// assert_eq!(info.layout, StoreLayout::NativeDir);
+/// assert!(!matches!(info.snapshot, StoreSnapshot::None));
+/// assert!(store_info_uri(":memory:").is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+pub use relate_storage::{
+    store_info, store_info_uri, Manifest, StoreInfo, StoreLayout, StoreSnapshot,
+};
 pub use typed_value::{typed_param_value, typed_response_value, TypedValueError};
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): this re-export and the
