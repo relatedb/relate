@@ -138,6 +138,28 @@ fn collect_element_refs(elements: &[PatternElement], out: &mut HashSet<String>) 
     }
 }
 
+/// Collect all variable names referenced by inline predicates on `path`
+/// (node/relationship property maps, inline `WHERE` clauses, dynamic label
+/// expressions, quantified group `WHERE` clauses, and path-level `WHERE`),
+/// excluding each element's own variable from its own inline predicates.
+pub(super) fn pattern_inline_refs(path: &PathPattern) -> HashSet<String> {
+    let mut refs = HashSet::new();
+    if !path.nodes.is_empty() {
+        for node in &path.nodes {
+            collect_node_refs(node, &mut refs);
+        }
+        for rel in &path.rels {
+            collect_rel_refs(rel, &mut refs);
+        }
+    } else {
+        collect_element_refs(&path.elements, &mut refs);
+    }
+    if let Some(w) = &path.where_clause {
+        relate_ir::expr_vars(w, &mut refs);
+    }
+    refs
+}
+
 /// The reversal's evaluation-order gate — the planner-side twin of the
 /// executor's `pattern_self_contained` (ADR-0350): the forward walk binds a
 /// pattern's elements left to right, so an element's predicate may legally
@@ -159,17 +181,7 @@ pub(super) fn reversal_safe(path: &PathPattern, bound: Bound<'_>) -> bool {
                 hit
             })
     };
-    let mut refs = HashSet::new();
-    if !path.nodes.is_empty() {
-        for node in &path.nodes {
-            collect_node_refs(node, &mut refs);
-        }
-        for rel in &path.rels {
-            collect_rel_refs(rel, &mut refs);
-        }
-    } else {
-        collect_element_refs(&path.elements, &mut refs);
-    }
+    let refs = pattern_inline_refs(path);
     !refs.iter().any(|var| own(var) && !bound(var.as_str()))
 }
 

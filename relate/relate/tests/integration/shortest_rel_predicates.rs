@@ -156,3 +156,43 @@ fn the_rel_property_map_spelling_answers_by_search() {
         0
     );
 }
+
+/// Regression test for REL8-3480: undirected `ANY SHORTEST` with an inline
+/// quantified relationship predicate (`-[e:E WHERE e.w IS NOT NULL]-{1,100}`)
+/// on a 5x5 grid must execute via per-relationship search admission (ADR-0776)
+/// with bounded db hits and memory instead of exponential trail enumeration.
+#[test]
+fn any_shortest_undirected_quantified_rel_predicate_on_grid_stays_bounded() {
+    let mut c = connection();
+    common::rows::run(
+        &mut c,
+        "UNWIND range(0, 4) AS r UNWIND range(0, 4) AS col CREATE (:Cell {r: r, c: col})",
+    );
+    common::rows::run(
+        &mut c,
+        "MATCH (a:Cell), (b:Cell) \
+         WHERE (b.r = a.r AND b.c = a.c + 1) OR (b.r = a.r + 1 AND b.c = a.c) \
+         CREATE (a)-[:E {w: 1}]->(b)",
+    );
+
+    let res = c
+        .query(
+            "PROFILE MATCH (s:Cell {r: 0, c: 0}), (t:Cell {r: 4, c: 4}) \
+             MATCH p = ANY SHORTEST (s)-[e:E WHERE e.w IS NOT NULL]-{1,100}(t) \
+             RETURN size(relationships(p)) AS hops",
+        )
+        .unwrap();
+    assert_eq!(res.rows, vec![vec![Value::Int(8)]]);
+
+    let tree = common::plan::plan(&res);
+    let db_hits = common::plan::tree_metric(tree, |m| m.db_hits);
+    let mem_bytes = common::plan::tree_metric(tree, |m| m.memory_bytes);
+    assert!(
+        db_hits < 10_000,
+        "5x5 grid ANY SHORTEST with rel predicate must stay search-bounded, got {db_hits} db_hits"
+    );
+    assert!(
+        mem_bytes < 1_000_000,
+        "5x5 grid ANY SHORTEST with rel predicate must stay memory-bounded, got {mem_bytes} bytes"
+    );
+}

@@ -39,7 +39,8 @@ pub use junction::{
 };
 pub use reverse::{can_reverse_path, reverse_path};
 use reverse::{
-    compact_hops, element_hops, has_reversible_quantified_elements, path_endpoints, reversal_safe,
+    compact_hops, element_hops, has_reversible_quantified_elements, path_endpoints,
+    pattern_inline_refs, reversal_safe,
 };
 pub use selectivity::SelectivityBucket;
 pub use strategy::{
@@ -466,8 +467,41 @@ fn choose_orientation(
     }
 }
 
-fn pattern_touches(path: &PathPattern, bound: Bound<'_>) -> bool {
+fn pattern_touches(path: &PathPattern, inline_refs: &HashSet<String>, bound: Bound<'_>) -> bool {
     relate_ir::path_pattern_vars(path).any(|var| var.with_str(|text| bound(text)))
+        || inline_refs.iter().any(|var| bound(var.as_str()))
+}
+
+struct PendingPattern {
+    written: usize,
+    path: PathPattern,
+    inline_refs: HashSet<String>,
+    own_vars: HashSet<String>,
+}
+
+/// True when every variable referenced by `candidate`'s inline predicates that
+/// is introduced by another pending pattern (and not by `candidate` itself) is
+/// already in `bound`. Prevents cost-based reordering from scheduling a pattern
+/// like `(r:R {i: x.room})` ahead of `(x:C)` in the same `MATCH` clause.
+fn pattern_inline_deps_ready(
+    candidate_idx: usize,
+    pending: &[PendingPattern],
+    bound: &HashSet<String>,
+) -> bool {
+    let candidate = &pending[candidate_idx];
+    for var in &candidate.inline_refs {
+        if bound.contains(var) || candidate.own_vars.contains(var) {
+            continue;
+        }
+        let defined_by_peer = pending
+            .iter()
+            .enumerate()
+            .any(|(j, other)| j != candidate_idx && other.own_vars.contains(var));
+        if defined_by_peer {
+            return false;
+        }
+    }
+    true
 }
 
 /// Greedy seed plus connected expansion: the cheapest pattern seeds, then
@@ -489,38 +523,71 @@ pub(crate) fn order_patterns(
     // candidate's `choose_orientation` reads this slice instead of
     // re-flattening the `AND` tree per call.
     let where_conjuncts = where_conjuncts_of(where_clause);
-    let mut pending: Vec<(usize, PathPattern)> =
-        std::mem::take(patterns).into_iter().enumerate().collect();
+    let multi = patterns.len() > 1;
+    let mut pending: Vec<PendingPattern> = std::mem::take(patterns)
+        .into_iter()
+        .enumerate()
+        .map(|(written, path)| {
+            let (inline_refs, own_vars) = if multi {
+                let refs = pattern_inline_refs(&path);
+                let own = relate_ir::pattern_anchor_variables(&path)
+                    .into_iter()
+                    .map(|name| name.to_string())
+                    .collect();
+                (refs, own)
+            } else {
+                (HashSet::new(), HashSet::new())
+            };
+            PendingPattern {
+                written,
+                path,
+                inline_refs,
+                own_vars,
+            }
+        })
+        .collect();
     let mut chosen = Vec::with_capacity(pending.len());
     while !pending.is_empty() {
         // The bound set stays the loop's mutable state; the ladder reads
         // it through the membership predicate (one view per iteration,
         // re-created after each chosen pattern extends the set).
         let bound_view = |name: &str| bound.contains(name);
+        // Gate candidates on cross-pattern inline dependencies so a pattern
+        // whose property map or inline `WHERE` reads a variable bound by a
+        // peer pattern in the same `MATCH` is never scheduled ahead of it.
+        // Fall back to all pending patterns only if a cyclic inline reference
+        // leaves none ready (invalid Cypher; executor reports UndefinedVariable).
+        let any_ready =
+            (0..pending.len()).any(|idx| pattern_inline_deps_ready(idx, &pending, &bound));
         // The greedy candidate rule without the collected index `Vec`s
         // this used to build per iteration: when a pattern is already
-        // chosen and some pending pattern connects to the bound set, the
-        // connected patterns are the candidates, otherwise every pending
-        // pattern is (the first choice is unmade or nothing connects).
+        // chosen and some ready pending pattern connects to the bound set,
+        // the connected ready patterns are the candidates, otherwise every
+        // ready pending pattern is.
         let connected_exists = !chosen.is_empty()
-            && pending
-                .iter()
-                .any(|(_, path)| pattern_touches(path, &bound_view));
+            && pending.iter().enumerate().any(|(idx, item)| {
+                (!any_ready || pattern_inline_deps_ready(idx, &pending, &bound))
+                    && pattern_touches(&item.path, &item.inline_refs, &bound_view)
+            });
         // The first (cost, written) minimum wins — `min_by_key` settles
         // it over the filtered candidates without collecting them.
         let (index, (reversed, _)) = pending
             .iter()
             .enumerate()
-            .filter(|(_, (_, path))| !connected_exists || pattern_touches(path, &bound_view))
-            .map(|(index, (_, path))| {
+            .filter(|(idx, item)| {
+                (!any_ready || pattern_inline_deps_ready(*idx, &pending, &bound))
+                    && (!connected_exists
+                        || pattern_touches(&item.path, &item.inline_refs, &bound_view))
+            })
+            .map(|(index, item)| {
                 (
                     index,
-                    choose_orientation(path, &bound_view, &where_conjuncts, stats),
+                    choose_orientation(&item.path, &bound_view, &where_conjuncts, stats),
                 )
             })
-            .min_by_key(|&(index, (_, cost))| (cost, pending[index].0))
+            .min_by_key(|&(index, (_, cost))| (cost, pending[index].written))
             .expect("candidate set is non-empty");
-        let (_, mut path) = pending.remove(index);
+        let mut path = pending.remove(index).path;
         if reversed {
             reverse_path(&mut path);
         }

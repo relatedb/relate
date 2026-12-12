@@ -666,6 +666,24 @@ fn two_pattern_hash_join_pays(
     if a_rels.intersection(&b_rels).next().is_some() {
         return false;
     }
+    // HashJoinTwoPattern evaluates each side independently, so decline when
+    // either pattern's inline predicates reference a variable bound only by
+    // the peer pattern (not already in `bound`).
+    let a_inline_refs = super::pattern_inline_refs(&patterns[0]);
+    let b_inline_refs = super::pattern_inline_refs(&patterns[1]);
+    if a_inline_refs.iter().any(|v| {
+        !bound.contains(v)
+            && !a_nodes.iter().any(|n| n.with_str(|s| s == v))
+            && (b_nodes.iter().any(|n| n.with_str(|s| s == v))
+                || b_rels.iter().any(|r| r.with_str(|s| s == v)))
+    }) || b_inline_refs.iter().any(|v| {
+        !bound.contains(v)
+            && !b_nodes.iter().any(|n| n.with_str(|s| s == v))
+            && (a_nodes.iter().any(|n| n.with_str(|s| s == v))
+                || a_rels.iter().any(|r| r.with_str(|s| s == v)))
+    }) {
+        return false;
+    }
     shared_nodes.sort();
 
     let unbound = |_: &str| false;

@@ -262,6 +262,7 @@ mod return_item_column_names;
 mod return_sharing;
 mod round_precision;
 mod run_script;
+mod same_match_inline_refs;
 mod scalar_function_arity;
 mod scalar_function_live_parity;
 mod scan_agg_working_set;
