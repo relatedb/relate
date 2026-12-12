@@ -17,6 +17,7 @@ use crate::agg::{
 };
 use crate::ast::collect::{clause_node_names, projected_node_scope};
 use crate::ast::naming::effective_expr;
+use crate::validate::UniqueNodeKey;
 
 /// The opt-in safe-mode shape rules (LABS-680, ADR-0477).
 ///
@@ -45,6 +46,7 @@ use crate::ast::naming::effective_expr;
 pub(crate) fn validate_statement_shape(
     clauses: &[Clause],
     safe_mode: bool,
+    unique_keys: &[UniqueNodeKey],
 ) -> Result<(), EngineError> {
     // The bool resolves to the default feature set carried on the one
     // registry. The `SafetyFeature` vocabulary and its default flag are the
@@ -52,7 +54,7 @@ pub(crate) fn validate_statement_shape(
     // selects a subset of these rows without moving any guardrail code.
     for (_, check, default_on) in SAFETY_CHECKS {
         if safe_mode && *default_on {
-            check(clauses)?;
+            check(clauses, unique_keys)?;
         }
     }
     Ok(())
@@ -68,7 +70,7 @@ pub(crate) enum SafetyFeature {
 }
 
 /// The per-guardrail check signature.
-type ShapeCheck = fn(&[Clause]) -> Result<(), EngineError>;
+type ShapeCheck = fn(&[Clause], &[UniqueNodeKey]) -> Result<(), EngineError>;
 
 /// The feature-to-check table: one row per guardrail, in error-precedence
 /// order (the historical label check runs before the read check). The third
@@ -110,7 +112,10 @@ fn safe_mode_violation(shape: &str, remedy: &str) -> EngineError {
 /// existing node (a `CREATE` over it stays subject to the guardrail). `WITH *`
 /// keeps the current scope and adds its other projections, via
 /// [`projected_node_scope`]'s star handling.
-fn validate_labeled_writes(clauses: &[Clause]) -> Result<(), EngineError> {
+fn validate_labeled_writes(
+    clauses: &[Clause],
+    _unique_keys: &[UniqueNodeKey],
+) -> Result<(), EngineError> {
     let mut scope: IdentHashSet<SmallName> = IdentHashSet::default();
     for clause in clauses {
         match clause {
@@ -218,7 +223,10 @@ fn check_element_labeled(
 }
 
 /// Guardrail 2: a read that starts with MATCH must bound its result.
-fn validate_bounded_reads(clauses: &[Clause]) -> Result<(), EngineError> {
+fn validate_bounded_reads(
+    clauses: &[Clause],
+    unique_keys: &[UniqueNodeKey],
+) -> Result<(), EngineError> {
     // The body's own final projection drives the write-tail check.
     if let Some((position, _, _)) = last_projection(clauses) {
         // A write tail (`WITH … SET`/`CREATE`/`DELETE`) is the point of the
@@ -261,13 +269,18 @@ fn validate_bounded_reads(clauses: &[Clause]) -> Result<(), EngineError> {
     }
     // A pattern comprehension reads the whole graph wherever it sits (a
     // projection item, a `WHERE`/`ORDER BY`); only a `LIMIT` bounds it, so no
-    // aggregate exemption applies.
+    // aggregate or unique-key exemption applies.
     if has_pattern_comprehension_read(clauses) {
         return Err(safe_mode_violation(
             UNBOUNDED_READ_SHAPE,
             "add `LIMIT <n>` — a pattern comprehension reads the whole graph, so an \
              aggregate does not bound it",
         ));
+    }
+    // A single-node lookup pinned by equality on every property of an active
+    // node uniqueness or node-key constraint returns at most one row.
+    if is_unique_key_lookup(clauses, unique_keys) {
+        return Ok(());
     }
     // The projection *immediately* before the final one bounds the stream:
     // its own `LIMIT` caps it, or it reduces every item (`WITH count(n) AS c`)
@@ -465,6 +478,149 @@ fn last_projection(clauses: &[Clause]) -> Option<(usize, &Option<Expr>, &[Return
             _ => {}
         }
     }
+    found
+}
+
+/// Whether `clauses` is a single-node lookup pinned by equality on every
+/// property of at least one active node uniqueness or node-key constraint.
+/// Any row-multiplying clause (`UNWIND`, `LOAD CSV`, `CALL`, second `MATCH`),
+/// relationship pattern, or disjunction declines so the exemption stays
+/// strictly bounded to at most one row.
+fn is_unique_key_lookup(clauses: &[Clause], unique_keys: &[UniqueNodeKey]) -> bool {
+    if unique_keys.is_empty() {
+        return false;
+    }
+    let mut single_match = None;
+    for clause in clauses {
+        match clause {
+            Clause::Match(mc) => {
+                if single_match.is_some() {
+                    return false;
+                }
+                single_match = Some(mc);
+            }
+            Clause::Unwind(_)
+            | Clause::LoadCSV(_)
+            | Clause::CallProcedure(_)
+            | Clause::CallSubquery(_) => return false,
+            _ => {}
+        }
+    }
+    let Some(mc) = single_match else {
+        return false;
+    };
+    if mc.search.is_some() || mc.pattern.len() != 1 {
+        return false;
+    }
+    let path = &mc.pattern[0].node;
+    if path.elements.len() != 1 {
+        return false;
+    }
+    let PatternElement::Node(node) = &path.elements[0] else {
+        return false;
+    };
+    let mut required_labels = IdentHashSet::<SmallName>::default();
+    if let Some(le) = &node.label_expr {
+        collect_required_labels(&le.node, &mut required_labels);
+    }
+    if required_labels.is_empty() {
+        return false;
+    }
+    let mut pinned_props = IdentHashSet::<SmallName>::default();
+    let var = node.variable.as_ref();
+    for (prop, rhs) in &node.properties {
+        if !expr_mentions_var(rhs, var) {
+            pinned_props.insert(prop.clone());
+        }
+    }
+    if let Some(var) = var {
+        for where_expr in [
+            node.where_expr.as_ref(),
+            path.where_expr.as_ref(),
+            mc.where_expr.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            collect_equality_pinned_props(where_expr, var, &mut pinned_props);
+        }
+    }
+    unique_keys.iter().any(|uk| {
+        !uk.properties.is_empty()
+            && required_labels
+                .iter()
+                .any(|l| l.with_str(|s| s == uk.label))
+            && uk
+                .properties
+                .iter()
+                .all(|prop| pinned_props.iter().any(|p| p.with_str(|s| s == prop)))
+    })
+}
+
+fn collect_required_labels(expr: &relate_parser::LabelExpr, out: &mut IdentHashSet<SmallName>) {
+    match expr {
+        relate_parser::LabelExpr::Label(name) => {
+            out.insert(name.clone());
+        }
+        relate_parser::LabelExpr::And(terms) => {
+            for term in terms {
+                collect_required_labels(term, out);
+            }
+        }
+        relate_parser::LabelExpr::Wildcard
+        | relate_parser::LabelExpr::Dynamic(_)
+        | relate_parser::LabelExpr::Not(_)
+        | relate_parser::LabelExpr::Or(_) => {}
+    }
+}
+
+fn collect_equality_pinned_props(expr: &Expr, var: &SmallName, out: &mut IdentHashSet<SmallName>) {
+    match &expr.unparen().kind {
+        ExprKind::Binary(bin) if bin.op.eq_ignore_ascii_case("AND") => {
+            collect_equality_pinned_props(&bin.left, var, out);
+            collect_equality_pinned_props(&bin.right, var, out);
+        }
+        ExprKind::Comparison(cmp) if cmp.op == "=" => {
+            if let Some(prop) = var_static_property(&cmp.left, var) {
+                if !expr_mentions_var(&cmp.right, Some(var)) {
+                    out.insert(prop.clone());
+                }
+            } else if let Some(prop) = var_static_property(&cmp.right, var) {
+                if !expr_mentions_var(&cmp.left, Some(var)) {
+                    out.insert(prop.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn var_static_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<&'a SmallName> {
+    let ExprKind::Property(prop) = &expr.unparen().kind else {
+        return None;
+    };
+    if prop.key_expr.is_some() {
+        return None;
+    }
+    match &prop.expr.unparen().kind {
+        ExprKind::Variable(name) if name == var => Some(&prop.property),
+        _ => None,
+    }
+}
+
+fn expr_mentions_var(expr: &Expr, var: Option<&SmallName>) -> bool {
+    let Some(target) = var else {
+        return false;
+    };
+    let mut found = false;
+    let _ = crate::ast::tree::walk_expr(expr, &mut |e| {
+        if let ExprKind::Variable(name) = &e.kind {
+            if name == target {
+                found = true;
+            }
+        }
+        Ok(())
+    });
     found
 }
 

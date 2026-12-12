@@ -176,16 +176,27 @@ pub(crate) struct ValidateOptions {
     pub preview: PreviewFeatures,
 }
 
+/// One active node uniqueness or node-key constraint (`label`, `properties`)
+/// consulted by safe mode's unbounded-read guardrail (ADR-0477).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueNodeKey {
+    pub label: String,
+    pub properties: Vec<String>,
+}
+
 /// The admission policy a statement is parsed and lowered under (LABS-680,
-/// ADR-0477): the traversal-depth limit (LABS-610) plus the opt-in safe
-/// mode's shape rules. One `Copy` carrier, so adding a policy knob does not
-/// grow the lowering entry-point signature again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ADR-0477): the traversal-depth limit (LABS-610), the opt-in safe mode's
+/// shape rules, and (when safe mode is active) the store's active node
+/// uniqueness / node-key constraints.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementPolicy {
     /// Refuse the agent-typical dangerous shapes safe mode bans.
     pub safe_mode: bool,
     /// The largest explicit traversal hop bound the statement may ask for.
     pub max_traversal_depth: u32,
+    /// Active node uniqueness and node-key constraints for safe-mode
+    /// single-node key lookups (empty when safe mode is off).
+    pub unique_node_keys: std::sync::Arc<[UniqueNodeKey]>,
 }
 
 impl StatementPolicy {
@@ -194,6 +205,7 @@ impl StatementPolicy {
         Self {
             safe_mode: false,
             max_traversal_depth,
+            unique_node_keys: std::sync::Arc::from([]),
         }
     }
 }

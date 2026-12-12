@@ -181,3 +181,78 @@ fn explain_is_never_refused_but_profile_and_plain_runs_are() {
     let count = conn.execute("MATCH (n) RETURN count(n) AS n").unwrap();
     assert_eq!(count.rows[0][0].as_int(), Some(0));
 }
+
+/// REL8-3443 (GitHub #1814): a single-node lookup pinned by equality on every
+/// property of an active node uniqueness or node-key constraint returns at most
+/// one row, so safe mode admits it without requiring `LIMIT 1`.
+#[test]
+fn safe_mode_admits_single_node_unique_key_lookups_and_refuses_unbounded_shapes() {
+    let db = safe_db();
+    let mut conn = db.connect().unwrap();
+
+    conn.execute("CREATE CONSTRAINT p_code FOR (p:Plant) REQUIRE p.code IS UNIQUE")
+        .unwrap();
+    conn.execute("CREATE CONSTRAINT p_comp FOR (p:Part) REQUIRE (p.org, p.code) IS UNIQUE")
+        .unwrap();
+    conn.execute("UNWIND ['A', 'B', 'C'] AS c CREATE (:Plant {code: c, name: 'n-' + c})")
+        .unwrap();
+    conn.execute("CREATE (:Part {org: 'acme', code: 'X1'})")
+        .unwrap();
+
+    // Exact reported single-property lookup shapes (inline map, WHERE, mirrored
+    // equality, inline node WHERE, extra AND conjunct, and $param).
+    for query in [
+        "MATCH (p:Plant {code: 'A'}) RETURN p.code",
+        "MATCH (p:Plant) WHERE p.code = 'A' RETURN p.code",
+        "MATCH (p:Plant) WHERE 'A' = p.code RETURN p.code",
+        "MATCH (p:Plant WHERE p.code = 'A') RETURN p.code",
+        "MATCH (p:Plant) WHERE p.code = 'A' AND p.name = 'n-A' RETURN p.code",
+    ] {
+        let res = conn.execute(query).unwrap_or_else(|e| {
+            panic!("unique lookup must be admitted in safe mode: {query}: {e}")
+        });
+        assert_eq!(res.rows.len(), 1, "{query}");
+        assert_eq!(res.rows[0][0].as_string(), Some("A"), "{query}");
+    }
+
+    // Parameterized lookup.
+    let param_res = conn
+        .query_with_params(
+            "MATCH (p:Plant {code: $code}) RETURN p.code",
+            std::collections::BTreeMap::from([(
+                "code".to_string(),
+                relate::Value::String("B".into()),
+            )]),
+        )
+        .unwrap();
+    assert_eq!(param_res.rows[0][0].as_string(), Some("B"));
+
+    // Composite unique key: pinning all key properties is admitted; pinning only
+    // a subset stays refused.
+    let comp = conn
+        .execute("MATCH (p:Part {org: 'acme', code: 'X1'}) RETURN p.code")
+        .unwrap();
+    assert_eq!(comp.rows[0][0].as_string(), Some("X1"));
+
+    for refused in [
+        "MATCH (p:Part {org: 'acme'}) RETURN p.code",
+        "MATCH (p:Plant {name: 'n-A'}) RETURN p.code",
+        "MATCH (p:Plant) WHERE p.code = 'A' OR p.code = 'B' RETURN p.code",
+        "MATCH (p:Plant) WHERE p.code = p.name RETURN p.code",
+        "MATCH (p:Plant {code: 'A'})-[:SUPPLIES]->(q) RETURN q",
+        "MATCH (p:Plant {code: 'A'}) MATCH (q:Plant) RETURN p, q",
+        "MATCH (p:Plant {code: 'A'}) UNWIND [1, 2] AS x RETURN p.code, x",
+    ] {
+        let err = query_error(&db, refused);
+        assert!(err.contains("SafeModeViolation"), "{refused}: {err}");
+    }
+
+    // Dropping the uniqueness constraint re-refuses the previously-admitted
+    // query (verifying plan cache invalidation).
+    conn.execute("DROP CONSTRAINT p_code").unwrap();
+    let after_drop = query_error(&db, "MATCH (p:Plant {code: 'A'}) RETURN p.code");
+    assert!(
+        after_drop.contains("SafeModeViolation"),
+        "after DROP CONSTRAINT: {after_drop}"
+    );
+}

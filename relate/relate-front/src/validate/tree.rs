@@ -241,7 +241,7 @@ pub(crate) fn validate_statement_tree_with_policy(
     walk_statement_tree_with_operands(
         stmt,
         &mut |node| {
-            features.has_show |= validate_statement_node(node, policy, options)?;
+            features.has_show |= validate_statement_node(node, &policy, options)?;
             Ok(())
         },
         // A subquery body is its own statement, so `validate_statement_node`
@@ -318,7 +318,7 @@ pub(crate) fn validate_statement_tree_with_policy(
 /// redundant (and quadratic on long chains).
 fn validate_statement_node(
     stmt: StmtRef<'_>,
-    policy: StatementPolicy,
+    policy: &StatementPolicy,
     options: ValidateOptions,
 ) -> Result<bool, EngineError> {
     let clauses = stmt.clauses();
@@ -371,7 +371,7 @@ fn validate_statement_node(
     // per-statement battery, so every nested body — UNION arms, NEXT
     // stages, CALL/WHEN/ELSE/FOREACH bodies, and expression-embedded
     // subqueries — is checked. A no-op when safe mode is off.
-    validate_statement_shape(clauses, policy.safe_mode)?;
+    validate_statement_shape(clauses, policy.safe_mode, &policy.unique_node_keys)?;
     // Last, so a body violating two rules keeps the historical first error:
     // before this rule existed, the battery's earlier validators fired and
     // the RETURN-in-FOREACH rejection happened only at execution. A FOREACH
