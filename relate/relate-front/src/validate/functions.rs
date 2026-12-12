@@ -310,13 +310,6 @@ fn gated_function(name: &str) -> Option<&'static PreviewFunction> {
         .find(|gated| gated.name.eq_ignore_ascii_case(name))
 }
 
-/// The preview feature gating function `name` (ADR-0497 §4): `Some(feature)`
-/// when the name is one of [`PREVIEW_FUNCTIONS`], `None` for every
-/// default-dialect built-in. This is the admission side of the table.
-pub(crate) fn function_preview_feature(name: &str) -> Option<PreviewFeature> {
-    gated_function(name).map(|gated| gated.feature)
-}
-
 /// Whether `name` passes the preview-name gate under `preview` (ADR-0497
 /// §4): every name that is not preview-gated does; a gated name does only
 /// while its feature is enabled. This is the listing side of the same table
@@ -351,6 +344,12 @@ pub(crate) fn contains_closed_gated_call(expr: &Expr, preview: PreviewFeatures) 
 /// name past it; the aggregate alias table therefore needs no gate of its
 /// own.
 ///
+/// A call whose name is no registered function at all
+/// ([`is_known_function`]) is rejected the same way, at the call's span:
+/// the planner's binder keeps the same check as a backstop, but its IR
+/// carries no span, so this is the layer that can locate the error
+/// (ADR-0800).
+///
 /// The disabled form is deliberately not [`preview_feature_disabled_text`]'s
 /// authored "set RELATE_PREVIEW" error: a name that must not exist
 /// cannot be named in an error without advertising it, and 42N48 is what a
@@ -364,13 +363,19 @@ pub(crate) fn validate_function_admission(
         &mut |_| Ok(()),
         &mut |_| Ok(()),
         &mut |expr| match &expr.kind {
-            ExprKind::FunctionCall(call) => match call.name.with_str(function_preview_feature) {
-                Some(feature) if !preview.enabled(feature) => Err(call
+            ExprKind::FunctionCall(call) => {
+                let rejected = call
                     .name
-                    .with_str(unknown_function_error)
-                    .located(expr.span)),
-                _ => Ok(()),
-            },
+                    .with_str(|n| !function_passes_name_gate(n, preview) || !is_known_function(n));
+                if rejected {
+                    Err(call
+                        .name
+                        .with_str(unknown_function_error)
+                        .located(expr.span))
+                } else {
+                    Ok(())
+                }
+            }
             _ => Ok(()),
         },
     )
@@ -514,16 +519,16 @@ mod tests {
         ] {
             assert!(KNOWN_FUNCTIONS.contains(&name), "{name}");
             assert!(is_known_function(name), "{name}");
-            assert_eq!(function_preview_feature(name), None, "{name}");
+            assert!(gated_function(name).is_none(), "{name}");
             assert!(
                 function_passes_name_gate(name, PreviewFeatures::none()),
                 "{name} must be listed with no opt-in"
             );
         }
-        assert_eq!(function_preview_feature("stdev_samp"), None);
-        assert_eq!(function_preview_feature("stddev_samp"), None);
-        assert_eq!(function_preview_feature("stddev_pop"), None);
-        assert_eq!(function_preview_feature("db.labels"), None);
+        assert!(gated_function("stdev_samp").is_none());
+        assert!(gated_function("stddev_samp").is_none());
+        assert!(gated_function("stddev_pop").is_none());
+        assert!(gated_function("db.labels").is_none());
     }
 
     /// The admission gate admits every call while the table is empty — at
@@ -567,5 +572,34 @@ mod tests {
             "KNOWN_FUNCTIONS entries must be lowercase (the validator lowercases \
              the call name before lookup); unreachable entries: {offenders:?}"
         );
+    }
+
+    /// An unregistered function name is rejected at the call's span with the
+    /// pinned text and class, in a nested subquery as well as at the top.
+    #[test]
+    fn an_unregistered_function_is_rejected_at_its_call() {
+        for (query, start) in [
+            ("RETURN nonexistentFn(1)", 7),
+            ("RETURN 1 AS a, nonexistentfn(2) AS b", 15),
+            ("CALL { RETURN nonexistentFn(1) AS z } RETURN z", 14),
+        ] {
+            let stmt = relate_parser::parse(query).expect("the statement parses");
+            let error =
+                validate_function_admission(&stmt, PreviewFeatures::none()).expect_err(query);
+            assert_eq!(error.kind(), ErrorKind::UnknownFunction, "{query}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "UnknownFunction: unknown function {}()",
+                    query[start..].split('(').next().unwrap()
+                ),
+                "{query}"
+            );
+            assert_eq!(
+                error.span().map(|s| s.start()),
+                Some(start as u32),
+                "{query}"
+            );
+        }
     }
 }
