@@ -73,8 +73,10 @@ impl KernelRungWire {
 /// (ADR-0708): one variant per planner `Estimate` variant, so the
 /// reader can tell a measurement from a default. [`Self::as_str`] is the
 /// vocabulary's one spelling; [`Self::NAMES`] is derived
-/// from it. Not the key statistics' own trust label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// from it. Not the key statistics' own trust label. The derived order is
+/// trust order, most trusted first: a larger variant is the weaker
+/// provenance, so `a.max(b)` is the weaker of two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EstimateProvenance {
     /// A count the store measured: a bound variable, an index equality
     /// or window, label rows.

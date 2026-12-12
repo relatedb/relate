@@ -12,8 +12,10 @@ use std::sync::Arc;
 use relate_ir::{BinaryOp, Expr};
 use relate_names::{NamedToken, SmallName};
 
+mod groups;
 mod key_stats;
 
+pub use groups::{distinct_after_filter, group_count};
 pub use key_stats::{HeavyValue, KeyStats, Provenance, RowEstimate};
 
 /// Provenance of a plan-time `CONTAINS` candidate count (LABS-643): the
