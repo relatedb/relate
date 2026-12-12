@@ -29,10 +29,10 @@ use relate::{BatchFlow, CancelToken, Error, Namespace, QueryResult, StreamEvent,
 
 use crate::content_encoding;
 use crate::reply::{
-    collected, engine_error, errors_member, run_error, success_tail, PendingStatement, Reply,
+    collected_raw, engine_error, errors_member, run_error, success_tail, PendingStatement, Reply,
     ResponseMediaType,
 };
-use crate::stream::{write_chunked_head, ByteCount, ChunkedBody, STREAM_THRESHOLD_BYTES};
+use crate::stream::{write_chunked_head, ChunkedBody, STREAM_THRESHOLD_BYTES};
 use crate::v2_envelope::streamed as envelope;
 use crate::v2_json::RowView;
 use crate::v2_json::{refuse_entities_without_element_ids, Form};
@@ -72,8 +72,8 @@ pub(crate) fn serve<W: Write + Send>(
     let mut gate = Gate {
         state: Some(State::Buffering {
             writer,
-            rows: Vec::new(),
-            bytes: 0,
+            buffered: vec![b'['],
+            wrote_row: false,
         }),
         columns: Vec::new(),
         namespace,
@@ -110,9 +110,9 @@ struct Head<'a> {
 enum State<'a, W: Write> {
     Buffering {
         writer: &'a mut W,
-        rows: Vec<Vec<Value>>,
-        /// The v2 encoding's size of the rows held so far.
-        bytes: usize,
+        /// The JSON array bytes held so far, starting with `[` and comma-separated rows.
+        buffered: Vec<u8>,
+        wrote_row: bool,
     },
     Streaming {
         body: ChunkedBody<&'a mut W>,
@@ -199,29 +199,33 @@ impl<'a, W: Write> Gate<'a, W> {
         match state {
             State::Buffering {
                 writer,
-                rows: mut held,
-                bytes,
+                mut buffered,
+                mut wrote_row,
             } => {
-                let bytes = match encoded_len(&rows, form) {
-                    Ok(len) => bytes + len,
-                    Err(failure) => {
+                for row in &rows {
+                    if wrote_row {
+                        buffered.push(b',');
+                    }
+                    if let Err(error) =
+                        serde_json::to_writer(&mut buffered, &RowView::new(row, form))
+                    {
                         let state = State::Buffering {
                             writer,
-                            rows: held,
-                            bytes,
+                            buffered,
+                            wrote_row,
                         };
-                        return self.failed(state, failure);
+                        return self.failed(state, error.into());
                     }
-                };
-                held.extend(rows);
-                if bytes < STREAM_THRESHOLD_BYTES {
+                    wrote_row = true;
+                }
+                if buffered.len() < STREAM_THRESHOLD_BYTES {
                     return State::Buffering {
                         writer,
-                        rows: held,
-                        bytes,
+                        buffered,
+                        wrote_row,
                     };
                 }
-                self.switch(writer, &held)
+                self.switch(writer, &buffered[1..])
             }
             State::Streaming {
                 mut body,
@@ -236,7 +240,7 @@ impl<'a, W: Write> Gate<'a, W> {
 
     /// The framing decision: the buffered rows reached the threshold, so the
     /// chunked head goes out with the envelope's opening and the rows held.
-    fn switch(&mut self, writer: &'a mut W, rows: &[Vec<Value>]) -> State<'a, W> {
+    fn switch(&mut self, writer: &'a mut W, buffered_rows: &[u8]) -> State<'a, W> {
         let mut headers = self.head.extra_headers.to_vec();
         content_encoding::push_vary(&mut headers);
         let encoding = match write_chunked_head(
@@ -250,9 +254,9 @@ impl<'a, W: Write> Gate<'a, W> {
             Err(error) => return State::Broken(error),
         };
         let mut body = ChunkedBody::new(writer, encoding);
-        let mut wrote_row = false;
         let written = envelope::open(&mut body, &self.columns)
-            .and_then(|()| envelope::rows(&mut body, &mut wrote_row, rows, self.form));
+            .and_then(|()| body.write_all(buffered_rows).map_err(serde_json::Error::io));
+        let wrote_row = !buffered_rows.is_empty();
         self.settle(State::Streaming { body, wrote_row }, written)
     }
 
@@ -292,12 +296,21 @@ impl<'a, W: Write> Gate<'a, W> {
         };
         match (self.state.expect(STATE_HELD), result) {
             (State::Broken(error), _) => Err(error),
-            (State::Buffering { rows, .. }, Ok(mut result)) => {
-                result.rows = rows;
-                Ok(Streamed::Buffered(collected(
+            (State::Buffering { mut buffered, .. }, Ok(result)) => {
+                buffered.push(b']');
+                let json_str = match String::from_utf8(buffered) {
+                    Ok(s) => s,
+                    Err(e) => return Err(io::Error::other(format!("invalid UTF-8 in reply: {e}"))),
+                };
+                let raw_values = match serde_json::value::RawValue::from_string(json_str) {
+                    Ok(r) => r,
+                    Err(e) => return Err(io::Error::other(format!("invalid JSON in reply: {e}"))),
+                };
+                Ok(Streamed::Buffered(collected_raw(
                     result,
                     include_counters,
                     media_type,
+                    raw_values,
                 )))
             }
             (State::Buffering { .. }, Err(error)) => Ok(Streamed::Buffered(run_error(&error))),
@@ -314,13 +327,4 @@ impl<'a, W: Write> Gate<'a, W> {
             }
         }
     }
-}
-
-/// The v2 encoding's size of `rows`, counted as they are written.
-fn encoded_len(rows: &[Vec<Value>], form: Form) -> Result<usize, Failure> {
-    let mut count = ByteCount::default();
-    for row in rows {
-        serde_json::to_writer(&mut count, &RowView::new(row, form))?;
-    }
-    Ok(count.bytes())
 }

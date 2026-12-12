@@ -213,30 +213,6 @@ pub(crate) fn for_each_frame(
     Ok(buf.len())
 }
 
-/// A [`Write`] that only counts the bytes written to it: the encoded size of
-/// a value, measured without keeping it (the statement streamer's
-/// buffered-rows measure, `crate::streamed`). [`CountingWriter`] is the
-/// keeping, bounded form the one-shot framing decision needs.
-#[derive(Default)]
-pub(crate) struct ByteCount(usize);
-
-impl ByteCount {
-    pub(crate) fn bytes(&self) -> usize {
-        self.0
-    }
-}
-
-impl Write for ByteCount {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// The counting pass's writer (ADR-0386 §5): it keeps the body's bytes while
 /// they stay under `limit` and records [`Self::exceeded`] on the byte that
 /// would cross it, so the serializer stops at the threshold instead of

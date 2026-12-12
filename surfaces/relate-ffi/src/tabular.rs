@@ -38,8 +38,8 @@ use std::sync::{Mutex, Once};
 use relate::{AccessMode, CancelHandle, CloneOptions, Connection, Database, OpenMode, OpenOptions};
 
 use crate::abi::{
-    boundary_error_json, engine_error_json, panic_message, read_bytes, read_cstr, relate_status,
-    report, RenderedError,
+    boundary_error_json, engine_error_json, panic_message, read_bytes, read_cstr,
+    read_cstr_borrowed, relate_status, report, RenderedError,
 };
 use crate::params::{self, relate_params};
 use crate::result::{pack_error_result, pack_result, relate_query_result};
@@ -635,10 +635,10 @@ unsafe fn statement_boundary(
     let result = unsafe {
         guard_conn(conn, |c| {
             // SAFETY: `cypher` is null or a valid C string per the caller contract.
-            let cypher = read_cstr(cypher).map_err(|m| boundary_error_json(&m))?;
+            let cypher = read_cstr_borrowed(cypher).map_err(|m| boundary_error_json(&m))?;
             // SAFETY: `params` is null or a live builder per the caller contract.
             let params = params::statement_params(params).map_err(|m| boundary_error_json(&m))?;
-            match run(c, &cypher, params) {
+            match run(c, cypher, params) {
                 // SAFETY: `out` is non-null (checked above) and writable per
                 // the caller contract; both halves install exactly one
                 // result the caller destroys.

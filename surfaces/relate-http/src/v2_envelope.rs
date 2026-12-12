@@ -49,23 +49,44 @@ impl Serialize for Member {
 }
 
 /// The success envelope's `data` object (ADR-0386 §3): `fields`, then
-/// `values`. The rows are the engine's materialized values, encoded per
+/// `values`. The rows are either the engine's materialized values, encoded per
 /// value inside [`Serialize`], so the transient JSON a row needs lives for
-/// that row alone (ADR-0675). Member order is fixed here — `fields` first —
+/// that row alone (ADR-0675), or pre-encoded raw JSON values already serialized
+/// during the streaming threshold check. Member order is fixed here — `fields` first —
 /// not by a map's insertion order.
 pub(crate) struct DataBlock {
     fields: Vec<String>,
-    rows: Vec<Vec<relate::Value>>,
-    /// The negotiated form and the statement's routed namespace, the same
-    /// [`Form`] the encoder entry takes: every encoded entity's element id
-    /// comes from the namespace (ADR-0554), and a namespace without an
-    /// element-id segment has already been refused before the writer starts.
-    form: Form,
+    rows: DataRows,
+}
+
+pub(crate) enum DataRows {
+    Lazy {
+        rows: Vec<Vec<relate::Value>>,
+        /// The negotiated form and the statement's routed namespace, the same
+        /// [`Form`] the encoder entry takes: every encoded entity's element id
+        /// comes from the namespace (ADR-0554), and a namespace without an
+        /// element-id segment has already been refused before the writer starts.
+        form: Form,
+    },
+    PreEncoded(Box<serde_json::value::RawValue>),
 }
 
 impl DataBlock {
     pub(crate) fn new(fields: Vec<String>, rows: Vec<Vec<relate::Value>>, form: Form) -> Self {
-        Self { fields, rows, form }
+        Self {
+            fields,
+            rows: DataRows::Lazy { rows, form },
+        }
+    }
+
+    pub(crate) fn pre_encoded(
+        fields: Vec<String>,
+        raw_values: Box<serde_json::value::RawValue>,
+    ) -> Self {
+        Self {
+            fields,
+            rows: DataRows::PreEncoded(raw_values),
+        }
     }
 }
 
@@ -73,13 +94,14 @@ impl Serialize for DataBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut data = serializer.serialize_map(Some(2))?;
         data.serialize_entry("fields", &self.fields)?;
-        data.serialize_entry(
-            "values",
-            &RowsView {
-                rows: &self.rows,
-                form: self.form,
-            },
-        )?;
+        match &self.rows {
+            DataRows::Lazy { rows, form } => {
+                data.serialize_entry("values", &RowsView { rows, form: *form })?;
+            }
+            DataRows::PreEncoded(raw) => {
+                data.serialize_entry("values", raw)?;
+            }
+        }
         data.end()
     }
 }
@@ -296,5 +318,33 @@ pub(crate) mod tests {
             serde_json::to_string(&body).unwrap(),
             r#"{"second":2,"first":1,"third":3}"#
         );
+    }
+
+    /// A pre-encoded `DataBlock` serializes identically to a lazy one without
+    /// re-serializing row values.
+    #[test]
+    fn pre_encoded_data_block_matches_lazy_data_block() {
+        let rows = vec![vec![
+            relate::Value::Int(42),
+            relate::Value::String("x".into()),
+        ]];
+        let form = Form {
+            media_type: ResponseMediaType::Json,
+            namespace: Some(relate::Namespace::Neo4j),
+        };
+        let lazy = ReplyBody::new([(
+            "data",
+            Member::Data(DataBlock::new(vec!["n".into(), "s".into()], rows, form)),
+        )]);
+        let lazy_json = serde_json::to_string(&lazy).unwrap();
+
+        let raw = serde_json::value::RawValue::from_string(r#"[[42,"x"]]"#.into()).unwrap();
+        let pre = ReplyBody::new([(
+            "data",
+            Member::Data(DataBlock::pre_encoded(vec!["n".into(), "s".into()], raw)),
+        )]);
+        let pre_json = serde_json::to_string(&pre).unwrap();
+
+        assert_eq!(lazy_json, pre_json);
     }
 }

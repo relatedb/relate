@@ -333,3 +333,36 @@ fn ffi_result_plan_json_lists_the_fused_children() {
         relate_destroy_result(result);
     }
 }
+
+/// `relate_result_stats` reports the canonical 11 mutation counters as JSON:
+/// statements with zero mutations return the static zero JSON, while mutating
+/// statements lazily serialize the actual counts.
+#[test]
+fn ffi_result_stats_zero_and_nonzero() {
+    // SAFETY: test drives the FFI with handles, strings and out-params it owns.
+    unsafe {
+        let session = Session::open();
+        let (_, conn) = session.handles();
+
+        // Zero mutation counters on a read query.
+        let result = run(conn, "RETURN 1 AS n");
+        let stats_ptr = relate_result_stats(result);
+        assert!(!stats_ptr.is_null());
+        let stats_str = CStr::from_ptr(stats_ptr).to_str().unwrap();
+        let val: serde_json::Value = serde_json::from_str(stats_str).unwrap();
+        assert_eq!(val["nodes_created"], 0);
+        assert_eq!(val["properties_set"], 0);
+        relate_destroy_result(result);
+
+        // Non-zero mutation counters on a write query.
+        let write_result = run(conn, "CREATE (n:Test {x: 42})");
+        let write_stats_ptr = relate_result_stats(write_result);
+        assert!(!write_stats_ptr.is_null());
+        let write_stats_str = CStr::from_ptr(write_stats_ptr).to_str().unwrap();
+        let write_val: serde_json::Value = serde_json::from_str(write_stats_str).unwrap();
+        assert_eq!(write_val["nodes_created"], 1);
+        assert_eq!(write_val["properties_set"], 1);
+        assert_eq!(write_val["labels_added"], 1);
+        relate_destroy_result(write_result);
+    }
+}

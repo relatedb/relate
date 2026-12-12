@@ -133,6 +133,47 @@ fn a_spent_budget_after_the_head_is_the_in_band_errors_member() {
 }
 
 #[test]
+fn a_below_threshold_auto_commit_statement_buffers_and_matches_collected_reply() {
+    let db = Database::open(":memory:").unwrap();
+    let pending = PendingStatement {
+        conn: db.connect().unwrap(),
+        statement: "UNWIND [1, 2, 3] AS n RETURN n, n * 2 AS double".to_string(),
+        params: Default::default(),
+        include_counters: false,
+        media_type: ResponseMediaType::Json,
+        limit: None,
+    };
+    let mut sink = Vec::new();
+    let streamed =
+        crate::streamed::serve(&mut sink, pending, Vec::new(), None).expect("serve succeeds");
+    let reply = match streamed {
+        crate::streamed::Streamed::Buffered(reply) => reply,
+        crate::streamed::Streamed::Done => panic!("below threshold query should be buffered"),
+    };
+    assert_eq!(reply.status, 200);
+    assert!(
+        sink.is_empty(),
+        "below threshold query writes nothing to sink before framing"
+    );
+
+    let streamed_body = crate::v2_envelope::tests::body_json(&reply);
+
+    let pending_collect = PendingStatement {
+        conn: db.connect().unwrap(),
+        statement: "UNWIND [1, 2, 3] AS n RETURN n, n * 2 AS double".to_string(),
+        params: Default::default(),
+        include_counters: false,
+        media_type: ResponseMediaType::Json,
+        limit: None,
+    };
+    let collected_reply = pending_collect.collect();
+    let collected_body = crate::v2_envelope::tests::body_json(&collected_reply);
+
+    assert_eq!(streamed_body["data"], collected_body["data"]);
+    assert_eq!(streamed_body["bookmarks"], collected_body["bookmarks"]);
+}
+
+#[test]
 fn an_error_before_any_row_keeps_its_status() {
     let port = start(
         Database::open(":memory:").unwrap(),

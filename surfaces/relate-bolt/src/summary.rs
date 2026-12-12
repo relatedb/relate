@@ -172,9 +172,16 @@ pub(crate) fn ending(
     // before any metadata is assembled.
     let plan = plan_summary_pair(result.plan_root(), codec)?;
     let notifications = notifications_summary_pair(result.notifications(), notification_config);
-    let mut metadata = Vec::new();
-    metadata.extend(bookmark_entry(result.bookmark.as_deref()));
-    if let Some(stats) = stats(&result.stats) {
+    let bookmark = bookmark_entry(result.bookmark.as_deref());
+    let stats = stats(&result.stats);
+    let capacity = 12
+        + usize::from(bookmark.is_some())
+        + usize::from(stats.is_some())
+        + usize::from(notifications.is_some())
+        + usize::from(plan.is_some());
+    let mut metadata = Vec::with_capacity(capacity);
+    metadata.extend(bookmark);
+    if let Some(stats) = stats {
         metadata.push(entry("stats", stats));
     }
     metadata.push(entry(
@@ -279,14 +286,21 @@ pub fn routing_table(self_address: &str, db: &str) -> Pack {
 /// `StatCounter::bolt_key()`, the Neo4j kebab-case wire spelling.
 pub(crate) fn stats(stats: &QueryStats) -> Option<Pack> {
     let snapshot = relate::query_stats_to_wire(stats);
-    let mut counters: Metadata = STAT_COUNTERS
-        .iter()
-        .map(|counter| (counter.bolt_key(), (counter.count)(&snapshot)))
-        .filter(|(_, count)| *count != 0)
-        .map(|(key, count)| entry(&key, exact_int(count.into())))
-        .collect();
-    if counters.is_empty() {
+    let mut non_zero = [(&STAT_COUNTERS[0], 0u64); STAT_COUNTERS.len()];
+    let mut len = 0;
+    for counter in &STAT_COUNTERS {
+        let count = (counter.count)(&snapshot);
+        if count != 0 {
+            non_zero[len] = (counter, count);
+            len += 1;
+        }
+    }
+    if len == 0 {
         return None;
+    }
+    let mut counters = Vec::with_capacity(len + 1);
+    for (counter, count) in &non_zero[..len] {
+        counters.push(entry(&counter.bolt_key(), exact_int((*count).into())));
     }
     counters.push(entry("contains-updates", Pack::Bool(true)));
     Some(Pack::Map(counters))

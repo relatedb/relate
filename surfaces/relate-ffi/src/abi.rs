@@ -193,6 +193,22 @@ pub(crate) unsafe fn read_cstr(p: *const c_char) -> Result<String, String> {
         .map_err(|_| "invalid utf-8".to_string())
 }
 
+/// Read a C string argument as a borrowed `&str`, mapping null/invalid-UTF-8 to
+/// an error message.
+///
+/// # Safety
+/// `p` must be null or point to a valid NUL-terminated C string valid for the
+/// lifetime `'a`.
+pub(crate) unsafe fn read_cstr_borrowed<'a>(p: *const c_char) -> Result<&'a str, String> {
+    if p.is_null() {
+        return Err("null pointer".to_string());
+    }
+    // SAFETY: `p` is non-null and valid per this function's contract.
+    unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .map_err(|_| "invalid utf-8".to_string())
+}
+
 /// Read a NUL-terminated C string, refusing when it runs past `cap` —
 /// one walk: the scan that finds the limit is the decode, so an
 /// over-cap name is refused before its bytes are copied and the length

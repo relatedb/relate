@@ -118,20 +118,29 @@ impl OpenResults {
         };
         // The rows the body holds now: the whole buffered result, or the
         // first batch of a streamed one (later batches are held to the same
-        // cap as they arrive).
-        let held = match &body {
-            Body::Rows { result, .. } => {
-                relate_core::logical_bytes_within(result.rows.iter().flatten(), rows_budget)
+        // cap as they arrive). When limit == 0 (the cap is disabled),
+        // walking rows with logical_bytes_within is skipped.
+        let held = if limit == 0 {
+            Some(0)
+        } else {
+            match &body {
+                Body::Rows { result, .. } => {
+                    relate_core::logical_bytes_within(result.rows.iter().flatten(), rows_budget)
+                }
+                Body::Stream(stream) => {
+                    relate_core::logical_bytes_within(stream.rows.iter().flatten(), rows_budget)
+                }
+                Body::Failed(_) => Some(0),
             }
-            Body::Stream(stream) => {
-                relate_core::logical_bytes_within(stream.rows.iter().flatten(), rows_budget)
-            }
-            Body::Failed(_) => Some(0),
         };
         let Some(held) = held else {
             return Err(OverCap(body));
         };
-        let bytes = statement_bytes + held;
+        let bytes = if limit == 0 {
+            0
+        } else {
+            statement_bytes + held
+        };
         let qid = self.next_qid;
         self.next_qid += 1;
         self.open.push(OpenResult {

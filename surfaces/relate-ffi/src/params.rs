@@ -38,7 +38,7 @@ use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
 use chrono::{TimeZone, Utc};
-use relate::{cypher_to_value, Value, MAX_VALUE_DEPTH};
+use relate::{cypher_to_value, Value, ValueMap, MAX_VALUE_DEPTH};
 use relate_core::temporal::{canonical_zone_id, zone_offset_at, zone_offset_at_utc};
 use relate_model::value::{IsoDuration, PointValue, VectorCoordKind};
 use relate_model::{CypherValue, IndexMap, VectorCoords};
@@ -132,15 +132,17 @@ impl Container {
     }
 
     /// The container as the engine value it stands for.
-    fn lower(&self) -> CypherValue {
+    fn lower(&self) -> Value {
         match self {
-            Container::Map(entries) => CypherValue::Map(
+            Container::Map(entries) => Value::map(
                 entries
                     .iter()
                     .map(|(name, entry)| (name.clone(), entry.lower()))
-                    .collect(),
+                    .collect::<ValueMap>(),
             ),
-            Container::List(items) => CypherValue::List(items.iter().map(Entry::lower).collect()),
+            Container::List(items) => {
+                Value::List(items.iter().map(Entry::lower).collect::<Vec<_>>().into())
+            }
         }
     }
 }
@@ -234,9 +236,9 @@ impl relate_params {
 }
 
 impl Entry {
-    fn lower(&self) -> CypherValue {
+    fn lower(&self) -> Value {
         match self {
-            Entry::Value(v) => v.clone(),
+            Entry::Value(v) => cypher_to_value(v),
             // SAFETY: a child pointer is live for as long as its entry
             // (see `Child`).
             Entry::Child(child) => unsafe { child.0.as_ref() }.container.lower(),
@@ -263,7 +265,7 @@ pub(crate) unsafe fn statement_params(
     match &builder.container {
         Container::Map(entries) => Ok(entries
             .iter()
-            .map(|(name, entry)| (name.clone(), cypher_to_value(&entry.lower())))
+            .map(|(name, entry)| (name.clone(), entry.lower()))
             .collect()),
         Container::List(_) => Err("params must be a map builder, not a list builder".to_string()),
     }

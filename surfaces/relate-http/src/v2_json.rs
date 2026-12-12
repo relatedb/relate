@@ -491,13 +491,137 @@ impl Serialize for RowView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut values = serializer.serialize_seq(Some(self.row.len()))?;
         for value in self.row {
-            // A value the wire cannot carry was refused before the writer
-            // started (`success_envelope`); reaching it here is a
-            // serialization failure, never a silent fallback.
-            let encoded = v2_value_json(&relate::value_to_cypher(value), self.form)
-                .map_err(serde::ser::Error::custom)?;
-            values.serialize_element(&encoded)?;
+            values.serialize_element(&CellView {
+                value,
+                form: self.form,
+            })?;
         }
         values.end()
+    }
+}
+
+/// One cell as a v2-encoded value: serializes scalars directly via
+/// [`serde::Serialize`] without converting to [`CypherValue`] or allocating
+/// an intermediate [`serde_json::Value`] DOM, falling back to [`v2_value_json`]
+/// for non-scalars.
+pub(crate) struct CellView<'a> {
+    pub(crate) value: &'a relate::Value,
+    pub(crate) form: Form,
+}
+
+impl Serialize for CellView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.value {
+            relate::Value::Null => {
+                if self.form.typed() {
+                    serialize_tagged(serializer, "Null", &())
+                } else {
+                    serializer.serialize_unit()
+                }
+            }
+            relate::Value::Bool(b) => {
+                if self.form.typed() {
+                    serialize_tagged(serializer, "Boolean", b)
+                } else {
+                    serializer.serialize_bool(*b)
+                }
+            }
+            relate::Value::Int(i) => {
+                if self.form.typed() {
+                    serialize_tagged(serializer, "Integer", &i.to_string())
+                } else {
+                    serializer.serialize_i64(*i)
+                }
+            }
+            relate::Value::Float(f) => {
+                if self.form.typed() {
+                    serialize_tagged(serializer, "Float", &float_text(*f))
+                } else if let Some(non_finite) = relate_model::value::non_finite_float_text_of(*f) {
+                    serializer.serialize_str(non_finite)
+                } else {
+                    serializer.serialize_f64(*f)
+                }
+            }
+            relate::Value::String(s) => {
+                if self.form.typed() {
+                    serialize_tagged(serializer, "String", s.as_ref())
+                } else {
+                    serializer.serialize_str(s)
+                }
+            }
+            other => {
+                let encoded = v2_value_json(&relate::value_to_cypher(other), self.form)
+                    .map_err(serde::ser::Error::custom)?;
+                encoded.serialize(serializer)
+            }
+        }
+    }
+}
+
+fn serialize_tagged<S: Serializer, T: ?Sized + Serialize>(
+    serializer: S,
+    tag: &str,
+    value: &T,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(2))?;
+    map.serialize_entry("$type", tag)?;
+    map.serialize_entry("_value", value)?;
+    map.end()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn cell_view_matches_v2_value_json_differentially() {
+        let test_values = vec![
+            relate::Value::Null,
+            relate::Value::Bool(true),
+            relate::Value::Bool(false),
+            relate::Value::Int(0),
+            relate::Value::Int(42),
+            relate::Value::Int(-123456789),
+            relate::Value::Int(i64::MAX),
+            relate::Value::Int(i64::MIN),
+            relate::Value::Float(0.0),
+            relate::Value::Float(-0.0),
+            relate::Value::Float(1.0),
+            relate::Value::Float(std::f64::consts::PI),
+            relate::Value::Float(1e20),
+            relate::Value::Float(-1e-15),
+            relate::Value::Float(f64::NAN),
+            relate::Value::Float(f64::INFINITY),
+            relate::Value::Float(f64::NEG_INFINITY),
+            relate::Value::String(Arc::from("")),
+            relate::Value::String(Arc::from("hello world")),
+            relate::Value::String(Arc::from("quote: \" and newline: \n and tab: \t")),
+            relate::Value::String(Arc::from("unicode: 🦀 and emoji: \u{1F600}")),
+            // Non-scalar fallback check:
+            relate::Value::List(Arc::new(vec![relate::Value::Int(1), relate::Value::Int(2)])),
+        ];
+
+        for media_type in [ResponseMediaType::Json, ResponseMediaType::Neo4jQuery] {
+            let form = Form {
+                media_type,
+                namespace: Some(Namespace::Neo4j),
+            };
+            for value in &test_values {
+                let cell_json = serde_json::to_string(&CellView { value, form })
+                    .expect("CellView serializes to JSON");
+                let dom_json = serde_json::to_string(
+                    &v2_value_json(&relate::value_to_cypher(value), form)
+                        .expect("v2_value_json encodes value"),
+                )
+                .expect("DOM serializes to JSON");
+                assert_eq!(
+                    cell_json, dom_json,
+                    "differential mismatch for {value:?} under media_type={media_type:?}"
+                );
+            }
+        }
     }
 }

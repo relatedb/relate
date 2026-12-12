@@ -167,6 +167,28 @@ pub(crate) fn collected(
     success_envelope(result, include_counters, media_type, 200).unwrap_or_else(|reply| reply)
 }
 
+/// A finished statement's collected reply whose `data.values` rows were
+/// already serialized into valid raw JSON during the streaming threshold check.
+pub(crate) fn collected_raw(
+    result: QueryResult,
+    include_counters: bool,
+    media_type: ResponseMediaType,
+    raw_values: Box<serde_json::value::RawValue>,
+) -> Reply {
+    let mut members = match success_tail(&result, include_counters, media_type) {
+        Ok(members) => members,
+        Err(e) => return run_error(&e),
+    };
+    members.insert(
+        0,
+        (
+            "data".to_string(),
+            Member::Data(DataBlock::pre_encoded(result.header.columns, raw_values)),
+        ),
+    );
+    Reply::json_as(200, ReplyBody::new(members), media_type)
+}
+
 /// The GQLSTATUS code for an unauthenticated request (Neo4j's unauthorized
 /// code).
 const UNAUTHORIZED_CODE: &str = "42NFF";

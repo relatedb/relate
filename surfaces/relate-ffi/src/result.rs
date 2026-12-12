@@ -7,16 +7,47 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use std::sync::OnceLock;
 
-use relate::{value_to_cypher, Error, QueryResult};
+use relate::{value_to_cypher, Error, Namespace, QueryResult, QueryStats, QueryType};
 use relate_model::wire;
 
 use crate::abi::engine_error_json;
 use crate::value::{self, relate_value};
+
+/// The canonical zero-counter JSON object string for statements that made no
+/// mutations (ADR-0216), matching byte-for-byte what
+/// `serde_json::to_string(&wire::stats_to_wire_json(&query_stats_to_wire(&QueryStats::default())))`
+/// produces.
+pub(crate) const DEFAULT_STATS_JSON: &CStr = c"{\"nodes_created\":0,\"nodes_deleted\":0,\"relationships_created\":0,\"relationships_deleted\":0,\"properties_set\":0,\"labels_added\":0,\"labels_removed\":0,\"indexes_added\":0,\"indexes_removed\":0,\"constraints_added\":0,\"constraints_removed\":0}";
+
+fn is_all_zero_stats(stats: &QueryStats) -> bool {
+    let wire_stats = relate::query_stats_to_wire(stats);
+    wire::STAT_COUNTERS
+        .iter()
+        .all(|counter| (counter.count)(&wire_stats) == 0)
+}
+
+fn namespace_to_cstr(ns: Namespace) -> &'static CStr {
+    match ns {
+        Namespace::Neo4j => c"neo4j",
+        Namespace::System => c"system",
+        Namespace::SystemOntologies => c"system_ontologies",
+    }
+}
+
+fn query_type_to_cstr(qt: QueryType) -> &'static CStr {
+    match qt {
+        QueryType::Read => c"r",
+        QueryType::Write => c"w",
+        QueryType::ReadWrite => c"rw",
+        QueryType::Schema => c"s",
+    }
+}
 
 /// The result handle (ADR-0502 §2) models its two modes as one fact: a
 /// statement either produced a rows frame or failed with the one error
@@ -26,6 +57,7 @@ pub struct relate_query_result {
     body: ResultBody,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum ResultBody {
     Rows(Rows),
     /// The ADR-0502 §2 error shape when the statement failed:
@@ -45,15 +77,19 @@ struct Rows {
     cells: Vec<Vec<relate_value>>,
     /// The statement's resolved namespace (ADR-0117 §7), stamped at
     /// construction: `"neo4j"` or `"system"`.
-    namespace: CString,
+    namespace: &'static CStr,
     /// The statement's query type (ADR-0162), stamped at construction:
     /// `"r"` (read), `"w"` (a write with no returned columns), `"rw"` (a
     /// write with returned columns) or `"s"` (schema), the split per
     /// ADR-0332.
-    query_type: CString,
+    query_type: &'static CStr,
+    /// The statement's query stats (ADR-0216), held inline to avoid heap
+    /// allocation on statement pack.
+    stats: QueryStats,
     /// The canonical 11 mutation counters as a JSON object string
-    /// (`stats_to_wire_json`), stamped at construction (ADR-0216).
-    stats_json: CString,
+    /// (`stats_to_wire_json`), lazily serialized on first accessor read
+    /// for non-zero mutation counters.
+    stats_json: OnceLock<CString>,
     /// The statement's structured plan as a `relate.plan/v1` JSON
     /// document (LABS-370), stamped at construction: `None` when the
     /// statement carried no plan (a plain run — the accessor then returns
@@ -61,10 +97,13 @@ struct Rows {
     /// projection of the plan tree — the schema our own bindings hand out,
     /// distinct from the Neo4j-facing Bolt/HTTP shape.
     plan_json: Option<CString>,
-    /// The statement's query notifications (ADR-0363) as a JSON array string
-    /// in the engine-native shape (`notifications_to_wire_json`), stamped at
-    /// construction: `[]` on a plain run, populated by `EXPLAIN`/`PROFILE`.
-    notifications_json: CString,
+    /// The statement's query notifications (ADR-0363) held inline; empty
+    /// on plain runs (0 allocs).
+    notifications: Vec<relate::Notification>,
+    /// The statement's query notifications as a JSON array string in the
+    /// engine-native shape (`notifications_to_wire_json`), lazily serialized
+    /// on first accessor read when notifications are present.
+    notifications_json: OnceLock<CString>,
     /// The statement's commit bookmark (ADR-0502 §7): the engine's
     /// `relate:<n>` string verbatim, stamped at construction for an
     /// auto-commit write. `None` on every statement that committed nothing
@@ -155,15 +194,8 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
                 .collect()
         })
         .collect();
-    // `Namespace::as_str` and `QueryType::as_str` are fixed strings with no
-    // interior NUL; construction is the stamp (ADR-0285).
-    let namespace =
-        CString::new(r.header.namespace.as_str()).expect("namespace contains an interior NUL");
-    let query_type =
-        CString::new(r.header.query_type.as_str()).expect("query type contains an interior NUL");
-    let stats_json =
-        CString::new(wire::stats_to_wire_json(&relate::query_stats_to_wire(&r.stats)).to_string())
-            .expect("wire JSON contains an interior NUL");
+    let namespace = namespace_to_cstr(r.header.namespace);
+    let query_type = query_type_to_cstr(r.header.query_type);
     // The agent-native plan document (LABS-370): projected here, at the
     // one result-construction boundary, from the engine's plan tree through
     // the shared model projection — empty when the statement planned none.
@@ -180,11 +212,12 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
         }),
         Err(e) => return pack_error_result(&e),
     };
-    // ADR-0363 decision 9: serialized once here, through the shared
-    // engine-native serializer every surface projects from.
-    let notifications_json =
-        CString::new(wire::notifications_to_wire_json(r.notifications()).to_string())
-            .expect("wire JSON contains an interior NUL");
+    let notifications = if r.notifications().is_empty() {
+        Vec::new()
+    } else {
+        r.notifications().to_vec()
+    };
+    let notifications_json = OnceLock::new();
     let elapsed_ms = r.elapsed_ms();
     // The ADR-0491 phase split, stamped at the same construction boundary
     // from the same engine result.
@@ -196,14 +229,18 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
     let bookmark = r
         .bookmark
         .map(|b| CString::new(b).expect("bookmark contains no interior NUL"));
+    let stats = r.stats;
+    let stats_json = OnceLock::new();
     Box::into_raw(Box::new(relate_query_result {
         body: ResultBody::Rows(Rows {
             columns,
             cells,
             namespace,
             query_type,
+            stats,
             stats_json,
             plan_json,
+            notifications,
             notifications_json,
             bookmark,
             elapsed_ms,
@@ -320,7 +357,23 @@ pub unsafe extern "C" fn relate_result_namespace(
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
 pub unsafe extern "C" fn relate_result_stats(result: *mut relate_query_result) -> *const c_char {
-    unsafe { guard_rows(result, ptr::null(), |r| r.stats_json.as_ptr()) }
+    unsafe {
+        guard_rows(result, ptr::null(), |r| {
+            if is_all_zero_stats(&r.stats) {
+                DEFAULT_STATS_JSON.as_ptr()
+            } else {
+                r.stats_json
+                    .get_or_init(|| {
+                        CString::new(
+                            wire::stats_to_wire_json(&relate::query_stats_to_wire(&r.stats))
+                                .to_string(),
+                        )
+                        .expect("wire JSON contains an interior NUL")
+                    })
+                    .as_ptr()
+            }
+        })
+    }
 }
 
 /// # Safety
@@ -329,7 +382,20 @@ pub unsafe extern "C" fn relate_result_stats(result: *mut relate_query_result) -
 pub unsafe extern "C" fn relate_result_notifications(
     result: *mut relate_query_result,
 ) -> *const c_char {
-    unsafe { guard_rows(result, ptr::null(), |r| r.notifications_json.as_ptr()) }
+    unsafe {
+        guard_rows(result, ptr::null(), |r| {
+            if r.notifications.is_empty() {
+                c"[]".as_ptr()
+            } else {
+                r.notifications_json
+                    .get_or_init(|| {
+                        CString::new(wire::notifications_to_wire_json(&r.notifications).to_string())
+                            .expect("wire JSON contains an interior NUL")
+                    })
+                    .as_ptr()
+            }
+        })
+    }
 }
 
 /// # Safety
@@ -427,4 +493,21 @@ pub unsafe extern "C" fn relate_destroy_result(result: *mut relate_query_result)
     // SAFETY: `result` is non-null (checked above) and uniquely owned from a query call.
     let boxed = unsafe { Box::from_raw(result) };
     let _ = catch_unwind(AssertUnwindSafe(move || drop(boxed)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_stats_json_literal_matches_canonical_wire_json() {
+        let canonical = serde_json::to_string(&wire::stats_to_wire_json(
+            &relate::query_stats_to_wire(&QueryStats::default()),
+        ))
+        .expect("serializing default query stats to JSON cannot fail");
+        assert_eq!(
+            DEFAULT_STATS_JSON.to_str().expect("valid UTF-8"),
+            canonical.as_str()
+        );
+    }
 }
