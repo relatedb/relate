@@ -402,6 +402,19 @@ impl<'a> ClassSlots<'a> {
         }
     }
 
+    /// Allocate per-clause slots only when the part contains a `MATCH` clause
+    /// that can index into them; parts without `MATCH` (e.g. scalar `CALL {}`
+    /// or `WHEN` bodies) pay zero heap allocation.
+    pub(crate) fn for_clauses(clauses: &[Clause]) -> Self {
+        if clauses.iter().any(|c| matches!(c, Clause::Match { .. })) {
+            Self::for_part(clauses.len())
+        } else {
+            Self {
+                slots: Box::default(),
+            }
+        }
+    }
+
     pub(crate) fn slot(&self, clause_idx: usize) -> &OnceCell<ProjectionClass<'a>> {
         &self.slots[clause_idx]
     }

@@ -346,20 +346,10 @@ pub(crate) struct ProjectionClass<'a> {
     /// tail; a reader of this field on a star row must read
     /// [`Self::shape`] first.
     pub(crate) out_names: Vec<String>,
-    /// The explicit items with the output name each resolves to — the
-    /// clause's `*` split and its names, resolved once here rather than
-    /// re-asked or re-rendered per row: the row-assembly closures iterate
-    /// this and never test [`is_star_item`] or call
-    /// [`relate_ir::Projection::output_name`] themselves.
-    ///
-    /// Each item carries its run-owned [`ClosedSlot`] (which holds the
-    /// item's expression): a closed item evaluates once and every row
-    /// clones the answer (ADR-0768). The class lives as long as the run, so
-    /// a caller projecting in batches builds it once and reuses it. Only the
-    /// row-at-a-time shapes read the slots; the aggregating shape holds only
-    /// open slots (it names its columns from them and evaluates its keys and
-    /// folds itself), so a closed aggregate item is not yet cached.
-    pub(crate) value_items: Vec<(String, ClosedSlot<'a>)>,
+    /// The explicit items' run-owned [`ClosedSlot`]s, index-aligned with
+    /// [`Self::out_names`] — sharing the one `out_names` vector avoids cloning
+    /// every column name a second time per projection pass.
+    value_slots: Vec<ClosedSlot<'a>>,
     /// The star-excluded VALUE bindings — the names a `*` item does not
     /// expand. Star-projection state the class already answers for
     /// ([`ProjectionShape::star`] gates every read), owned here so the
@@ -433,22 +423,22 @@ impl<'a> ProjectionClass<'a> {
             Some(w) => Some(WhereMode::Plain(w)),
             None => None,
         };
-        let value_items: Vec<(String, ClosedSlot<'a>)> = fields
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !is_star_item(item))
-            .map(|(index, item)| {
-                // The aggregating shape evaluates its keys and folds itself
-                // and never reads a slot, so its items are never cached.
-                let slot = if aggregating {
-                    ClosedSlot::Open(&item.expr)
-                } else {
-                    ClosedSlot::new(&item.expr)
-                };
-                (item.output_name(index), slot)
-            })
-            .collect();
+        let mut out_names = Vec::with_capacity(fields.items.len());
+        let mut value_slots = Vec::with_capacity(fields.items.len());
+        for (index, item) in fields.items.iter().enumerate() {
+            if is_star_item(item) {
+                continue;
+            }
+            // The aggregating shape evaluates its keys and folds itself
+            // and never reads a slot, so its items are never cached.
+            let slot = if aggregating {
+                ClosedSlot::Open(&item.expr)
+            } else {
+                ClosedSlot::new(&item.expr)
+            };
+            out_names.push(item.output_name(index));
+            value_slots.push(slot);
+        }
         Self {
             fields: *fields,
             shape,
@@ -460,10 +450,15 @@ impl<'a> ProjectionClass<'a> {
                 fields.items,
                 fields.group_by.is_some(),
             ),
-            out_names: value_items.iter().map(|(name, _)| name.clone()).collect(),
-            value_items,
+            out_names,
+            value_slots,
             star_excluded: star_excluded.clone(),
         }
+    }
+
+    /// Explicit `(output_name, ClosedSlot)` pairs in item order.
+    pub(crate) fn value_items(&self) -> impl ExactSizeIterator<Item = (&String, &ClosedSlot<'a>)> {
+        self.out_names.iter().zip(&self.value_slots)
     }
 
     /// The projection's per-group subclause bundle over this plan: the

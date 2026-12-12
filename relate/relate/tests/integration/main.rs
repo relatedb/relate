@@ -191,6 +191,7 @@ mod mixed_chain_reverse_plan_shape;
 mod morsel_agg_driving_plan_shape;
 mod namespace;
 mod nested_aggregate_validation;
+mod nested_pass_setup_parity;
 mod not_parenthesized_operand;
 mod notifications;
 mod number_literal_chain_regroup;

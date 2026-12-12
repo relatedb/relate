@@ -177,7 +177,23 @@ pub fn naked_leading_import_names<'q>(
     imported
 }
 
-impl LeadingWith<'_> {
+impl<'a> LeadingWith<'a> {
+    /// Visit each explicit imported variable name in item order and report
+    /// whether this importing `WITH` also carries a `*` wildcard — the one
+    /// home for the import policy shared by [`Self::imports`] and the
+    /// executor's naked-`CALL` seed builder.
+    pub fn visit_imports(&self, mut on_name: impl FnMut(&'a SmallName)) -> bool {
+        let mut has_star = false;
+        for item in self.items {
+            if matches!(item.expr, Expr::Star) {
+                has_star = true;
+            } else if let Some(name) = item.imported_name() {
+                on_name(name);
+            }
+        }
+        has_star
+    }
+
     /// The names this importing `WITH` pulls in from `outer` — the one home
     /// for the import policy: a bare item imports its variable
     /// ([`Projection::imported_name`]), a `*` imports the whole outer
@@ -190,17 +206,14 @@ impl LeadingWith<'_> {
     ) -> std::collections::BTreeSet<String> {
         use std::collections::BTreeSet;
         let mut imports = BTreeSet::new();
-        for item in self.items {
-            if matches!(item.expr, Expr::Star) {
-                imports.extend(outer.iter().cloned());
-            } else if let Some(name) = item.imported_name() {
-                // Map-bridge: the import sets stay String-keyed because
-                // their consumer, the notification layer's import-set
-                // analysis (`statement_notifications/shape.rs`), is a
-                // String scope-domain sink; the typed sink switch is
-                // tracked as LABS-936.
-                imports.insert(name.to_string());
-            }
+        // Map-bridge: the import sets stay String-keyed because their consumer,
+        // the notification layer's import-set analysis
+        // (`statement_notifications/shape.rs`), is a String scope-domain sink;
+        // the typed sink switch is tracked as LABS-936.
+        if self.visit_imports(|name| {
+            imports.insert(name.to_string());
+        }) {
+            imports.extend(outer.iter().cloned());
         }
         imports
     }

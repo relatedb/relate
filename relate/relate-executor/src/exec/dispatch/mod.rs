@@ -294,7 +294,7 @@ pub(super) fn run_clause_loop(
     let _value_guard = scope.publish(ctx.graph);
     // `slots` outlives `state.folded`, which borrows the projection class
     // cached inside it.
-    let slots = ClassSlots::for_part(clauses.len());
+    let slots = ClassSlots::for_clauses(clauses);
     let mut state = ClauseLoop {
         ctx,
         clauses,

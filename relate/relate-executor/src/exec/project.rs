@@ -768,7 +768,7 @@ fn star_output_row(
         }
     }
     carry_position_keys(&r, &mut n);
-    for (name, slot) in &class.value_items {
+    for (name, slot) in class.value_items() {
         let value = slot.eval(graph, &r, params)?;
         n.insert(name.clone(), refresh.apply(graph, value));
     }
@@ -917,8 +917,8 @@ fn plain_output_row(
     // Reserved to the item count: `collect::<Result<Vec<_>>>()` reports a
     // size hint of 0, and the first push would allocate spare slots the
     // ledger does not charge.
-    let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.value_items.len());
-    for (name, slot) in &class.value_items {
+    let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.out_names.len());
+    for (name, slot) in class.value_items() {
         let val = slot.eval(graph, &row, params)?;
         projected.push((name.clone(), refresh.apply(graph, val)));
     }

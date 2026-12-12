@@ -38,8 +38,13 @@ enum ClauseRole {
 pub(super) struct ZeroRowSkipPlan(Vec<Option<usize>>);
 
 impl ZeroRowSkipPlan {
-    /// Classify `clauses` in one O(N) backward pass.
+    /// Classify `clauses` in one O(N) backward pass. Returns an empty plan
+    /// without allocating when no clause can be a barrier (no `WITH`/`RETURN`
+    /// with a `LIMIT` expression).
     pub(super) fn compute(ctx: ExecCtx<'_>, clauses: &[Clause]) -> Self {
+        if !clauses.iter().any(can_be_barrier) {
+            return Self(Vec::new());
+        }
         let mut targets = vec![None; clauses.len()];
         let mut active_barrier = None;
         for (idx, clause) in clauses.iter().enumerate().rev() {
@@ -56,6 +61,16 @@ impl ZeroRowSkipPlan {
     pub(super) fn target(&self, clause_i: usize) -> Option<usize> {
         self.0.get(clause_i).copied().flatten()
     }
+}
+
+/// Whether `clause` can ever classify as [`ClauseRole::Barrier`]: only a
+/// `WITH` or `RETURN` carrying a `LIMIT` expression can answer nothing via
+/// [`page_bounds_role`].
+fn can_be_barrier(clause: &Clause) -> bool {
+    matches!(
+        clause,
+        Clause::Return { limit: Some(_), .. } | Clause::With { limit: Some(_), .. }
+    )
 }
 
 /// Classify a `WITH`/`RETURN` clause's `SKIP`/`LIMIT` bounds in one resolution:

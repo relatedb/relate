@@ -31,6 +31,9 @@ use crate::row::Row;
 /// Whether `expr` is closed in ADR-0768's sense: row-invariant and not a
 /// leaf the evaluator already answers without work.
 pub(crate) fn is_closed(expr: &Expr) -> bool {
+    if matches!(expr, Expr::Variable(_)) {
+        return false;
+    }
     row_independent_leaf(expr, &BTreeMap::new()).is_none() && bound_is_row_invariant(expr)
 }
 

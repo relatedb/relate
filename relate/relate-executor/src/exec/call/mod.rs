@@ -118,16 +118,42 @@ fn naked_import_row<'q>(
     parts: impl IntoIterator<Item = &'q relate_ir::SingleQuery>,
     source: &BodySeed,
 ) -> Result<BodySeed> {
-    // `visible` is the key set of whatever row seeds this call — the stage
-    // seed's caller passes the stripped outer row, the per-arm restriction
-    // passes the stage seed — i.e. exactly the names an import may name at
-    // that site.
     let source_bindings = source.bindings();
-    let visible: Vec<String> = source_bindings.keys().cloned().collect();
     let mut bindings = Row::new();
-    for name in relate_ir::naked_leading_import_names(parts, &visible) {
-        let value = import_value(&name, "the naked CALL import", source_bindings.get(&name))?;
-        bindings.insert(name, value);
+    let mut has_star = false;
+    let mut first_err: Option<Error> = None;
+    for part in parts {
+        let Some(with) = part.leading_importing_with() else {
+            continue;
+        };
+        if with.visit_imports(|name| {
+            if first_err.is_some() {
+                return;
+            }
+            name.with_str(|s| {
+                if bindings.contains_key(s) {
+                    return;
+                }
+                match import_value(s, "the naked CALL import", source_bindings.get(s)) {
+                    Ok(value) => {
+                        bindings.insert(s.to_string(), value);
+                    }
+                    Err(err) => first_err = Some(err),
+                }
+            });
+        }) {
+            has_star = true;
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+    }
+    if has_star {
+        for (name, value) in source_bindings.iter() {
+            if !bindings.contains_key(name) {
+                bindings.insert(name.clone(), value.clone());
+            }
+        }
     }
     Ok(source.with_bindings(bindings))
 }
