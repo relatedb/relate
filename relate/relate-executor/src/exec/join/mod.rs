@@ -191,6 +191,13 @@ fn hash_join_applies<'p>(
     if a_rels.intersection(&b_rels).next().is_some() {
         return None;
     }
+    // Hash join evaluates each side independently, so decline when either
+    // pattern's inline predicates reference an unbound variable introduced
+    // only by the peer pattern.
+    let bound_view = |name: &str| row.get(name).is_some();
+    if relate_planner::patterns_have_cross_inline_refs(&patterns[0], &patterns[1], &bound_view) {
+        return None;
+    }
 
     shared_nodes.sort();
     Some(shared_nodes)

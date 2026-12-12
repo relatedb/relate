@@ -85,79 +85,75 @@ pub fn can_reverse_path(path: &PathPattern, bound: Bound<'_>) -> bool {
     !orientation_locked(path) && reversal_safe(path, bound)
 }
 
-fn collect_node_refs(node: &NodePattern, out: &mut HashSet<String>) {
-    let mut node_refs = HashSet::new();
-    if let Some(e) = &node.properties {
-        relate_ir::expr_vars(e, &mut node_refs);
-    }
-    if let Some(e) = &node.where_clause {
-        relate_ir::expr_vars(e, &mut node_refs);
-    }
-    if let Some(le) = &node.label_expr {
-        relate_ir::label_expr_vars(le, &mut node_refs);
-    }
-    // An inline predicate on `node` naturally names `node`'s own variable,
-    // which is bound when `node` is visited in either direction; only
-    // references to *other* pattern variables depend on walk order.
-    if let Some(self_var) = &node.variable {
-        self_var.with_str(|s| {
-            node_refs.remove(s);
-        });
-    }
-    out.extend(node_refs);
-}
-
-fn collect_rel_refs(rel: &RelPattern, out: &mut HashSet<String>) {
-    let mut rel_refs = HashSet::new();
-    if let Some(e) = &rel.properties {
-        relate_ir::expr_vars(e, &mut rel_refs);
-    }
-    if let Some(e) = &rel.where_clause {
-        relate_ir::expr_vars(e, &mut rel_refs);
-    }
-    if let Some(self_var) = &rel.variable {
-        self_var.with_str(|s| {
-            rel_refs.remove(s);
-        });
-    }
-    out.extend(rel_refs);
-}
-
-fn collect_element_refs(elements: &[PatternElement], out: &mut HashSet<String>) {
-    for el in elements {
-        match el {
-            PatternElement::Node(n) => collect_node_refs(n, out),
-            PatternElement::Relationship(r) => collect_rel_refs(r, out),
-            PatternElement::Quantified(qpp) => {
-                if let Some(e) = &qpp.where_clause {
-                    relate_ir::expr_vars(e, out);
-                }
-                collect_element_refs(&qpp.elements, out);
-            }
-        }
-    }
-}
-
 /// Collect all variable names referenced by inline predicates on `path`
-/// (node/relationship property maps, inline `WHERE` clauses, dynamic label
+/// (node/relationship property maps, inline `WHERE` clauses, dynamic label/type
 /// expressions, quantified group `WHERE` clauses, and path-level `WHERE`),
-/// excluding each element's own variable from its own inline predicates.
+/// excluding each payload's own variable from its own inline predicates.
+///
+/// Built on [`relate_ir::walk_pattern_payloads`] and
+/// [`relate_ir::for_each_payload_field`] so one post-rewrite view precedence
+/// and payload field list serves the planner.
 pub(super) fn pattern_inline_refs(path: &PathPattern) -> HashSet<String> {
     let mut refs = HashSet::new();
-    if !path.nodes.is_empty() {
-        for node in &path.nodes {
-            collect_node_refs(node, &mut refs);
+    relate_ir::walk_pattern_payloads(path, &mut |payload| {
+        let mut local = HashSet::new();
+        relate_ir::for_each_payload_field(payload, &mut |expr| {
+            relate_ir::expr_vars(expr, &mut local);
+        });
+        // An inline predicate on a payload naturally names its own variable,
+        // which is bound when the payload is visited in either direction; only
+        // references to *other* variables depend on evaluation order.
+        if let Some(self_var) = payload.variable() {
+            self_var.with_str(|s| {
+                local.remove(s);
+            });
         }
-        for rel in &path.rels {
-            collect_rel_refs(rel, &mut refs);
-        }
-    } else {
-        collect_element_refs(&path.elements, &mut refs);
-    }
+        refs.extend(local);
+    });
     if let Some(w) = &path.where_clause {
         relate_ir::expr_vars(w, &mut refs);
     }
     refs
+}
+
+/// The set of anchor variables introduced by `path`.
+pub(super) fn pattern_own_vars(path: &PathPattern) -> HashSet<String> {
+    relate_ir::pattern_anchor_variables(path)
+        .into_iter()
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// True when `refs` names an unbound variable not owned by this pattern (`own`)
+/// that is introduced by a peer pattern (`peer_own`).
+pub(super) fn inline_refs_need_peer(
+    refs: &HashSet<String>,
+    own: &HashSet<String>,
+    peer_own: &HashSet<String>,
+    bound: Bound<'_>,
+) -> bool {
+    refs.iter()
+        .any(|var| !bound(var.as_str()) && !own.contains(var) && peer_own.contains(var))
+}
+
+/// True when either `left` or `right` has an inline predicate referencing a
+/// variable that is neither already `bound` nor owned by itself, and is
+/// introduced by the peer pattern — meaning the two patterns cannot be
+/// evaluated independently (e.g. as build/probe sides of a hash join).
+pub fn patterns_have_cross_inline_refs(
+    left: &PathPattern,
+    right: &PathPattern,
+    bound: Bound<'_>,
+) -> bool {
+    let left_refs = pattern_inline_refs(left);
+    let right_refs = pattern_inline_refs(right);
+    if left_refs.is_empty() && right_refs.is_empty() {
+        return false;
+    }
+    let left_own = pattern_own_vars(left);
+    let right_own = pattern_own_vars(right);
+    inline_refs_need_peer(&left_refs, &left_own, &right_own, bound)
+        || inline_refs_need_peer(&right_refs, &right_own, &left_own, bound)
 }
 
 /// The reversal's evaluation-order gate — the planner-side twin of the

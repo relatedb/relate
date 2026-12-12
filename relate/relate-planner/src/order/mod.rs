@@ -37,10 +37,10 @@ pub use junction::{
     can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
     reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
 };
-pub use reverse::{can_reverse_path, reverse_path};
+pub use reverse::{can_reverse_path, patterns_have_cross_inline_refs, reverse_path};
 use reverse::{
-    compact_hops, element_hops, has_reversible_quantified_elements, path_endpoints,
-    pattern_inline_refs, reversal_safe,
+    compact_hops, element_hops, has_reversible_quantified_elements, inline_refs_need_peer,
+    path_endpoints, pattern_inline_refs, pattern_own_vars, reversal_safe,
 };
 pub use selectivity::SelectivityBucket;
 pub use strategy::{
@@ -467,11 +467,6 @@ fn choose_orientation(
     }
 }
 
-fn pattern_touches(path: &PathPattern, inline_refs: &HashSet<String>, bound: Bound<'_>) -> bool {
-    relate_ir::path_pattern_vars(path).any(|var| var.with_str(|text| bound(text)))
-        || inline_refs.iter().any(|var| bound(var.as_str()))
-}
-
 struct PendingPattern {
     written: usize,
     path: PathPattern,
@@ -479,65 +474,68 @@ struct PendingPattern {
     own_vars: HashSet<String>,
 }
 
-/// True when every variable referenced by `candidate`'s inline predicates that
-/// is introduced by another pending pattern (and not by `candidate` itself) is
-/// already in `bound`. Prevents cost-based reordering from scheduling a pattern
-/// like `(r:R {i: x.room})` ahead of `(x:C)` in the same `MATCH` clause.
-fn pattern_inline_deps_ready(
-    candidate_idx: usize,
-    pending: &[PendingPattern],
-    bound: &HashSet<String>,
-) -> bool {
-    let candidate = &pending[candidate_idx];
-    for var in &candidate.inline_refs {
-        if bound.contains(var) || candidate.own_vars.contains(var) {
-            continue;
-        }
-        let defined_by_peer = pending
-            .iter()
-            .enumerate()
-            .any(|(j, other)| j != candidate_idx && other.own_vars.contains(var));
-        if defined_by_peer {
-            return false;
-        }
+impl PendingPattern {
+    fn touches(&self, bound: Bound<'_>) -> bool {
+        relate_ir::path_pattern_vars(&self.path).any(|var| var.with_str(|text| bound(text)))
+            || self.inline_refs.iter().any(|var| bound(var.as_str()))
     }
-    true
 }
 
-/// Greedy seed plus connected expansion: the cheapest pattern seeds, then
-/// each next pattern that shares a variable already bound (LABS-157), or
-/// the cheapest remaining one when none is connected. Orientation and the
-/// bound set advance with every chosen pattern; the grown set stays
-/// internal (connectivity/orientation state — the caller's binding set is
-/// `rewrite.rs`'s `advance_bound` fold, the one spelling of what a clause
-/// binds). Equal costs keep written order.
+/// Indices in `pending` whose inline predicates do not depend on an unbound
+/// variable introduced by another pending pattern. Falls back to every pending
+/// index only on a cyclic cross-pattern inline reference (invalid Cypher; the
+/// executor reports `UndefinedVariable`).
+fn ready_pending_indices(pending: &[PendingPattern], bound: Bound<'_>) -> Vec<usize> {
+    let ready: Vec<usize> = (0..pending.len())
+        .filter(|&i| {
+            let item = &pending[i];
+            !pending.iter().enumerate().any(|(j, peer)| {
+                j != i
+                    && inline_refs_need_peer(
+                        &item.inline_refs,
+                        &item.own_vars,
+                        &peer.own_vars,
+                        bound,
+                    )
+            })
+        })
+        .collect();
+    if ready.is_empty() {
+        (0..pending.len()).collect()
+    } else {
+        ready
+    }
+}
+
+/// Greedy seed plus connected expansion: the cheapest ready pattern seeds, then
+/// each next ready pattern that shares a variable already bound (LABS-157), or
+/// the cheapest remaining ready one when none is connected. Orientation and the
+/// bound set advance with every chosen pattern; equal costs keep written order.
 pub(crate) fn order_patterns(
     patterns: &mut Vec<PathPattern>,
     prebound: &HashSet<String>,
     where_clause: Option<&Expr>,
     stats: &dyn PatternStats,
 ) {
-    let mut bound = prebound.clone();
-    // The MATCH's conjunct view, derived once for every orientation this
-    // MATCH prices: the where clause is loop-invariant, so each
-    // candidate's `choose_orientation` reads this slice instead of
-    // re-flattening the `AND` tree per call.
     let where_conjuncts = where_conjuncts_of(where_clause);
-    let multi = patterns.len() > 1;
+    if patterns.len() <= 1 {
+        if let Some(path) = patterns.first_mut() {
+            let bound_view = |name: &str| prebound.contains(name);
+            let (reversed, _) = choose_orientation(path, &bound_view, &where_conjuncts, stats);
+            if reversed {
+                reverse_path(path);
+            }
+        }
+        return;
+    }
+
+    let mut bound = prebound.clone();
     let mut pending: Vec<PendingPattern> = std::mem::take(patterns)
         .into_iter()
         .enumerate()
         .map(|(written, path)| {
-            let (inline_refs, own_vars) = if multi {
-                let refs = pattern_inline_refs(&path);
-                let own = relate_ir::pattern_anchor_variables(&path)
-                    .into_iter()
-                    .map(|name| name.to_string())
-                    .collect();
-                (refs, own)
-            } else {
-                (HashSet::new(), HashSet::new())
-            };
+            let inline_refs = pattern_inline_refs(&path);
+            let own_vars = pattern_own_vars(&path);
             PendingPattern {
                 written,
                 path,
@@ -548,41 +546,29 @@ pub(crate) fn order_patterns(
         .collect();
     let mut chosen = Vec::with_capacity(pending.len());
     while !pending.is_empty() {
-        // The bound set stays the loop's mutable state; the ladder reads
-        // it through the membership predicate (one view per iteration,
-        // re-created after each chosen pattern extends the set).
         let bound_view = |name: &str| bound.contains(name);
-        // Gate candidates on cross-pattern inline dependencies so a pattern
-        // whose property map or inline `WHERE` reads a variable bound by a
-        // peer pattern in the same `MATCH` is never scheduled ahead of it.
-        // Fall back to all pending patterns only if a cyclic inline reference
-        // leaves none ready (invalid Cypher; executor reports UndefinedVariable).
-        let any_ready =
-            (0..pending.len()).any(|idx| pattern_inline_deps_ready(idx, &pending, &bound));
-        // The greedy candidate rule without the collected index `Vec`s
-        // this used to build per iteration: when a pattern is already
-        // chosen and some ready pending pattern connects to the bound set,
-        // the connected ready patterns are the candidates, otherwise every
-        // ready pending pattern is.
-        let connected_exists = !chosen.is_empty()
-            && pending.iter().enumerate().any(|(idx, item)| {
-                (!any_ready || pattern_inline_deps_ready(idx, &pending, &bound))
-                    && pattern_touches(&item.path, &item.inline_refs, &bound_view)
-            });
-        // The first (cost, written) minimum wins — `min_by_key` settles
-        // it over the filtered candidates without collecting them.
-        let (index, (reversed, _)) = pending
+        let ready = ready_pending_indices(&pending, &bound_view);
+        let connected: Vec<usize> = if chosen.is_empty() {
+            Vec::new()
+        } else {
+            ready
+                .iter()
+                .copied()
+                .filter(|&idx| pending[idx].touches(&bound_view))
+                .collect()
+        };
+        let candidates = if connected.is_empty() {
+            &ready
+        } else {
+            &connected
+        };
+        let (index, (reversed, _)) = candidates
             .iter()
-            .enumerate()
-            .filter(|(idx, item)| {
-                (!any_ready || pattern_inline_deps_ready(*idx, &pending, &bound))
-                    && (!connected_exists
-                        || pattern_touches(&item.path, &item.inline_refs, &bound_view))
-            })
-            .map(|(index, item)| {
+            .copied()
+            .map(|index| {
                 (
                     index,
-                    choose_orientation(&item.path, &bound_view, &where_conjuncts, stats),
+                    choose_orientation(&pending[index].path, &bound_view, &where_conjuncts, stats),
                 )
             })
             .min_by_key(|&(index, (_, cost))| (cost, pending[index].written))
