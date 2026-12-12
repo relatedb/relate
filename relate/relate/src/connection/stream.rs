@@ -8,9 +8,10 @@
 //! [`Connection::query_streaming`]: crate::Connection::query_streaming
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use relate_core::tokens::WorkspaceCharge;
+use relate_core::tokens::{workspace_accounting, WorkspaceCharge};
 use relate_executor::{BatchFlow, RowConsumer, StreamSink};
 
 use super::{Connection, Executed};
@@ -48,13 +49,51 @@ enum Charge {
     Consumer,
 }
 
+/// Whether an [`EventSink`] delivers [`StreamEvent::Columns`] to its
+/// consumer. A collecting consumer drops the announcement — its result
+/// header already carries the names — so it skips building and dispatching
+/// the column vector. A streaming consumer emits the announcement once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnsDelivery {
+    Emit,
+    Skip,
+}
+
 /// A streamed statement's authored column spellings (ADR-0663, ADR-0682),
 /// by planned-column position: `None` when no column is renamed, else one
 /// entry per announced column (`Some` where the spelling changed). The
 /// admission that knows the plan writes it; the [`EventSink`] that owns
 /// the consumer reads it at the columns announcement — a slot both share
 /// because the engine holds the sink exclusively for the run.
-type ColumnRenames = Mutex<Option<Vec<Option<String>>>>;
+struct ColumnRenames {
+    has_renames: AtomicBool,
+    slot: Mutex<Option<Vec<Option<String>>>>,
+}
+
+impl ColumnRenames {
+    fn new() -> Self {
+        Self {
+            has_renames: AtomicBool::new(false),
+            slot: Mutex::new(None),
+        }
+    }
+
+    fn set(&self, renames: Option<Vec<Option<String>>>) {
+        if renames.is_none() && !self.has_renames.load(Ordering::Acquire) {
+            return;
+        }
+        let has = renames.is_some();
+        *self
+            .slot
+            .lock()
+            .expect("the column renames slot is never poisoned: no holder panics") = renames;
+        self.has_renames.store(has, Ordering::Release);
+    }
+
+    fn has_renames(&self) -> bool {
+        self.has_renames.load(Ordering::Acquire)
+    }
+}
 
 /// The connection's handle on a streamed statement (ADR-0682): the
 /// engine's [`StreamSink`] plus the renames slot its consumer reads, so
@@ -79,10 +118,7 @@ impl<'a> ConsumerStream<'a> {
     /// Set this attempt's renames — a retried attempt re-admits, so each
     /// attempt overwrites the slot with its own plan's spellings.
     pub(super) fn rename_columns(&self, renames: Option<Vec<Option<String>>>) {
-        *self
-            .renames
-            .lock()
-            .expect("the column renames slot is never poisoned: no holder panics") = renames;
+        self.renames.set(renames);
     }
 }
 
@@ -103,6 +139,7 @@ struct EventSink<'a> {
     /// collecting consumer keeps every row, so the counted allocations
     /// outlive the meter.
     meter: relate_executor::ResultRowsMeter,
+    delivery: ColumnsDelivery,
     renames: &'a ColumnRenames,
 }
 
@@ -110,6 +147,7 @@ impl<'a> EventSink<'a> {
     fn new(
         on_event: &'a mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
         charge: Charge,
+        delivery: ColumnsDelivery,
         renames: &'a ColumnRenames,
     ) -> Self {
         Self {
@@ -121,6 +159,7 @@ impl<'a> EventSink<'a> {
             },
             charged_bytes: 0,
             meter: relate_executor::ResultRowsMeter::default(),
+            delivery,
             renames,
         }
     }
@@ -167,13 +206,20 @@ impl<'a> EventSink<'a> {
 
 impl RowConsumer for EventSink<'_> {
     fn columns(&mut self, columns: &[String]) -> Result<()> {
+        if matches!(self.delivery, ColumnsDelivery::Skip) {
+            return Ok(());
+        }
+        if !self.renames.has_renames() {
+            return self.announce(columns.to_vec());
+        }
         // The authored spellings (ADR-0663) replace the plan's names here,
         // before the caller sees the announcement.
-        let announced = match &*self
+        let guard = self
             .renames
+            .slot
             .lock()
-            .expect("the column renames slot is never poisoned: no holder panics")
-        {
+            .expect("the column renames slot is never poisoned: no holder panics");
+        let announced = match &*guard {
             None => columns.to_vec(),
             Some(renames) => {
                 if renames.len() != columns.len() {
@@ -190,19 +236,22 @@ impl RowConsumer for EventSink<'_> {
                     .collect()
             }
         };
+        drop(guard);
         self.announce(announced)
     }
 
     fn batch(&mut self, rows: Vec<Vec<Value>>) -> Result<BatchFlow> {
-        if self.first_row.is_none() {
+        if matches!(self.delivery, ColumnsDelivery::Emit) && self.first_row.is_none() {
             self.first_row = rows.first().cloned();
         }
-        if let Some(charge) = &mut self.charge {
-            // The cumulative measure of what the collector holds: each
-            // batch's bytes as it lands, the same per-batch rule the
-            // inter-clause drain follows.
-            self.charged_bytes += self.meter.add(&rows);
-            charge.resize(self.charged_bytes)?;
+        if workspace_accounting() {
+            if let Some(charge) = &mut self.charge {
+                // The cumulative measure of what the collector holds: each
+                // batch's bytes as it lands, the same per-batch rule the
+                // inter-clause drain follows.
+                self.charged_bytes += self.meter.add(&rows);
+                charge.resize(self.charged_bytes)?;
+            }
         }
         (self.on_event)(StreamEvent::Batch(rows))
     }
@@ -214,7 +263,9 @@ impl RowConsumer for EventSink<'_> {
 /// [`BatchFlow::Stop`] cancels the statement, the same answer the
 /// streaming terminal gives.
 fn replay_result(sink: &mut EventSink<'_>, result: &mut QueryResult) -> Result<()> {
-    sink.announce(result.header.columns.clone())?;
+    if matches!(sink.delivery, ColumnsDelivery::Emit) {
+        sink.announce(result.header.columns.clone())?;
+    }
     let rows = std::mem::take(&mut result.rows);
     let mut rows = rows.into_iter();
     loop {
@@ -248,12 +299,21 @@ impl Connection {
             token,
             &mut |event| {
                 if let StreamEvent::Batch(batch) = event {
-                    rows.extend(batch);
+                    if rows.is_empty() {
+                        rows = batch;
+                    } else {
+                        rows.extend(batch);
+                    }
                 }
                 Ok(BatchFlow::Continue)
             },
             Charge::Collect,
+            ColumnsDelivery::Skip,
         )?;
+        if let Some(first) = rows.first() {
+            result.header.column_types =
+                crate::result::stamp_column_types(result.header.columns.len(), Some(first));
+        }
         result.rows = rows;
         Ok(result)
     }
@@ -321,7 +381,14 @@ impl Connection {
         token: CancelToken,
         mut on_batch: impl FnMut(StreamEvent) -> Result<BatchFlow> + Send,
     ) -> Result<QueryResult> {
-        self.query_streaming_impl(cypher, params, &token, &mut on_batch, Charge::Consumer)
+        self.query_streaming_impl(
+            cypher,
+            params,
+            &token,
+            &mut on_batch,
+            Charge::Consumer,
+            ColumnsDelivery::Emit,
+        )
     }
 
     /// The unstaged form of [`Self::query_streaming_staged_impl`]: the
@@ -334,8 +401,9 @@ impl Connection {
         token: &CancelToken,
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
         charge: Charge,
+        delivery: ColumnsDelivery,
     ) -> Result<QueryResult> {
-        self.query_streaming_staged_impl(cypher, params, token, on_event, charge)?
+        self.query_streaming_staged_impl(cypher, params, token, on_event, charge, delivery)?
             .into_result()
     }
 
@@ -372,7 +440,14 @@ impl Connection {
         token: CancelToken,
         mut on_batch: impl FnMut(StreamEvent) -> Result<BatchFlow> + Send,
     ) -> Result<Executed> {
-        self.query_streaming_staged_impl(cypher, params, &token, &mut on_batch, Charge::Consumer)
+        self.query_streaming_staged_impl(
+            cypher,
+            params,
+            &token,
+            &mut on_batch,
+            Charge::Consumer,
+            ColumnsDelivery::Emit,
+        )
     }
 
     /// The one streaming body behind [`Self::query_streaming`],
@@ -390,9 +465,10 @@ impl Connection {
         token: &CancelToken,
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
         charge: Charge,
+        delivery: ColumnsDelivery,
     ) -> Result<Executed> {
-        let renames = ColumnRenames::new(None);
-        let mut sink = EventSink::new(on_event, charge, &renames);
+        let renames = ColumnRenames::new();
+        let mut sink = EventSink::new(on_event, charge, delivery, &renames);
         // The block ends the stream's borrow of the sink once the run's
         // outcome and the engagement fact are out.
         let (outcome, engaged) = {

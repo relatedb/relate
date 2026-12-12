@@ -12,13 +12,16 @@
 //! admission check that reads the table holds the publication read guard —
 //! the same guard a plan is stamped under.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use relate_executor::AppliedTokenChanges;
 
 /// The store's per-token change record (ADR-0687): the generation every
 /// interned token last changed at, and the full-invalidation epoch. Both are
 /// read under the publication read guard, so an entry's footprint check and
 /// its epoch check see one coherent pair.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TokenChanges {
     /// One generation slot per interned token id. A slot past the vector's
     /// end, or a zero, means the token has never changed in this table's
@@ -30,9 +33,26 @@ pub(crate) struct TokenChanges {
     /// type) and on graph replacement (a replaced graph's interner ids are
     /// unrelated to the installed one's). Data commits never move it.
     epoch: u64,
+    /// Lock-free mirror of `epoch`, updated with `Release` on every epoch
+    /// change so readers can read it without locking the `TokenChanges` mutex.
+    token_epoch: Arc<AtomicU64>,
+}
+
+impl Default for TokenChanges {
+    fn default() -> Self {
+        Self::new(Arc::new(AtomicU64::new(0)))
+    }
 }
 
 impl TokenChanges {
+    pub(crate) fn new(token_epoch: Arc<AtomicU64>) -> Self {
+        token_epoch.store(0, Ordering::Release);
+        Self {
+            last_changed: Vec::new(),
+            epoch: 0,
+            token_epoch,
+        }
+    }
     /// Fold one published commit's changed-token set in at `generation`: a
     /// schema op among them is the wholesale change no footprint describes, so
     /// the epoch moves instead — an entry planned before it re-plans whatever
@@ -63,6 +83,7 @@ impl TokenChanges {
     /// re-plans whatever its footprint says.
     pub(crate) fn advance_epoch(&mut self) {
         self.epoch += 1;
+        self.token_epoch.store(self.epoch, Ordering::Release);
     }
 
     /// A graph replacement is the wholesale change no footprint describes:
@@ -81,6 +102,7 @@ impl TokenChanges {
 
     /// The epoch a plan records and the admission check re-reads; a mismatch
     /// re-plans regardless of footprint (ADR-0687 decision 4).
+    #[cfg(test)]
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }
@@ -145,5 +167,16 @@ mod tests {
         assert_eq!(table.epoch(), 2);
         assert_eq!(table.last_changed(2), 0, "the replacement drops the slots");
         assert!(table.stamped_tokens().is_empty());
+    }
+
+    #[test]
+    fn epoch_atomic_mirror_is_updated_on_advance() {
+        let mirror = Arc::new(AtomicU64::new(0));
+        let mut table = TokenChanges::new(Arc::clone(&mirror));
+        assert_eq!(mirror.load(Ordering::Acquire), 0);
+        table.advance_epoch();
+        assert_eq!(mirror.load(Ordering::Acquire), 1);
+        table.on_graph_replacement();
+        assert_eq!(mirror.load(Ordering::Acquire), 2);
     }
 }

@@ -103,6 +103,9 @@ pub(crate) struct Shared {
     /// the recovery reload, which `read_guard`'s health check would refuse,
     /// can still reach the bundle.
     pub(crate) system: LiveQuery,
+    /// The store's resolved preview set (ADR-0371, ADR-0378), frozen at open.
+    /// Immutable for the store's whole life: reads need no publication read guard.
+    pub(crate) preview: relate_core::PreviewFeatures,
     /// The resolved open-time knobs.
     pub(crate) resolved: OpenResolved,
     /// The live writable/follower fact (ADR-0440). Starts at
@@ -185,6 +188,10 @@ pub(crate) struct Shared {
     /// poison recovery, which may run under a read guard). Monotonic and
     /// never reset on reload.
     pub(crate) stats_generation: plan_cache::StatsGeneration,
+    /// ADR-0687: lock-free mirror of the full-invalidation epoch in
+    /// `token_changes`, read with `Acquire` by `PlanStamps::read_under_guard`
+    /// without taking the `token_changes` mutex on cache hits.
+    pub(crate) token_epoch: Arc<AtomicU64>,
     /// ADR-0687: the per-token last-changed table and the full-invalidation
     /// epoch. Mutated by [`Shared::publish_data_state`] (drains the graph's
     /// changed-token set, stamps it at the new generation, and bumps the
@@ -224,6 +231,12 @@ pub(crate) struct Shared {
     /// statistics epoch is driven through this seam.
     #[cfg(test)]
     pub(crate) test_plan_consult: Mutex<Option<(String, String)>>,
+    /// Statement-completion seam flag for pending per-key statistics builds
+    /// (ADR-0696 §3): fast-path checked with `Acquire` by `Connection::serve_key_statistics`
+    /// before taking the publication read guard. Set to `true` on store open,
+    /// graph commit/publish, reload, and uncached admissions; cleared to `false`
+    /// under guard when `graph.has_pending_key_stats()` is `false`.
+    pub(crate) has_pending_key_stats: AtomicBool,
 }
 
 /// The loaded graph's next node/relationship ids as the store's `u64`
@@ -284,15 +297,19 @@ impl Shared {
         let mut system = engines::in_memory(Graph::default());
         system.set_namespace(Namespace::System);
         system.share_services_from(&graph);
+        let preview = graph.preview();
         let writable = !open.resolved.mode.is_read_only();
         let safe_lsn = wal.lsn;
         let safe_ts = graph.commit_ts();
         let next_txn_id = AtomicU64::new(graph.commit_ts().saturating_add(1));
         let (next_node_id, next_rel_id) = loaded_graph_counters(&graph)?;
         let wal = engines::local_write(store.clone(), wal);
+        let token_epoch = Arc::new(AtomicU64::new(0));
+        let token_changes = Mutex::new(token_changes::TokenChanges::new(Arc::clone(&token_epoch)));
         Ok(Self {
             graph: GraphCell::new(graph),
             system,
+            preview,
             resolved: open.resolved,
             writable: AtomicBool::new(writable),
             draining: AtomicBool::new(false),
@@ -331,7 +348,8 @@ impl Shared {
             durability_error: Mutex::new(None),
             plan_cache: Mutex::new(plan_cache::PlanCache::default()),
             stats_generation: plan_cache::StatsGeneration::default(),
-            token_changes: Mutex::new(token_changes::TokenChanges::default()),
+            token_epoch,
+            token_changes,
             ontology: ontology::OntologySlot::new(open.ontology),
             follow_health: Mutex::new(FollowHealth::healthy()),
             follow_ctl: BgWorker::new("relate-follow"),
@@ -343,6 +361,7 @@ impl Shared {
             follow_test_cv: Condvar::new(),
             #[cfg(test)]
             test_plan_consult: Mutex::new(None),
+            has_pending_key_stats: AtomicBool::new(true),
         })
     }
 
@@ -404,6 +423,7 @@ impl Shared {
         let changes = self.graph.take_applied_token_changes();
         self.lock_token_changes()
             .record(&changes, self.stats_generation.current());
+        self.has_pending_key_stats.store(true, Ordering::Release);
     }
 
     /// Lock the store's per-token change table (ADR-0687), recovering from a

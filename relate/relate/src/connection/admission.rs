@@ -190,14 +190,9 @@ impl Connection {
         // ADR-0371: the store's RELATE_PREVIEW-resolved set threads
         // into the parse -- a gated preview construct (CIP-278 COMBINE)
         // fails closed with the authored disabled-feature error here,
-        // before anything of it plans or executes. ADR-0378: the set has one
-        // owner, the store-level `StoreServices` bundle, so admission reads
-        // it from the graph under a read guard rather than keeping a second
-        // copy on `Shared`.
-        let preview = {
-            let _read = self.inner.read_guard()?;
-            self.inner.graph.preview()
-        };
+        // before anything of it plans or executes. Frozen on `Shared` at open,
+        // so admission reads it directly without acquiring a publication read guard.
+        let preview = self.inner.preview;
         // LABS-832: the PARSE phase — the cache lookup stages (ADR-0503),
         // then on everything but a hit the front-end parse and lowering,
         // measured always-on (the admission's own `timing_on` flag above
@@ -323,6 +318,11 @@ impl Connection {
         else {
             return Ok(None);
         };
+        if outcome != hit.stage {
+            self.inner
+                .has_pending_key_stats
+                .store(true, Ordering::Release);
+        }
         if hit.stage != crate::PlanCacheOutcome::HitRawFastPath {
             crate::plan_cache::lock(&self.inner).note_raw(
                 &template,
@@ -396,6 +396,9 @@ impl Connection {
         tail: UncachedTail,
         clocks: AdmitClocks,
     ) -> Result<Admission> {
+        self.inner
+            .has_pending_key_stats
+            .store(true, Ordering::Release);
         let cache = tail.outcome();
         let (unique_node_keys, safe_epoch) = if self.inner.resolved.safe_mode {
             let read = self.inner.read_guard()?;

@@ -84,11 +84,17 @@ impl RowSchema {
     /// names/index invariant.
     fn swap_remove(&mut self, slot: usize) {
         let name = self.names.swap_remove(slot);
-        self.index.remove(&name);
-        // `slot` was the last name unless another name moved into it.
-        if slot != self.names.len() {
-            let swapped = self.names[slot].clone();
-            self.index.insert(swapped, slot);
+        if self.names.len() <= LINEAR_SLOTS {
+            if !self.index.is_empty() {
+                self.index = HashMap::new();
+            }
+        } else {
+            self.index.remove(&name);
+            // `slot` was the last name unless another name moved into it.
+            if slot != self.names.len() {
+                let swapped = self.names[slot].clone();
+                self.index.insert(swapped, slot);
+            }
         }
     }
 
@@ -104,15 +110,51 @@ impl RowSchema {
     }
 
     fn from_names(names: &[String]) -> Arc<Self> {
-        let mut index = HashMap::with_capacity(names.len());
-        for (slot, name) in names.iter().enumerate() {
-            index.insert(name.clone(), slot);
-        }
+        let index = if names.len() > LINEAR_SLOTS {
+            let mut index = HashMap::with_capacity(names.len());
+            for (slot, name) in names.iter().enumerate() {
+                index.insert(name.clone(), slot);
+            }
+            index
+        } else {
+            HashMap::new()
+        };
         Arc::new(Self {
             names: names.to_vec(),
             index,
             appended: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Return a new schema with `name` appended, maintaining the lazy index invariant.
+    #[allow(dead_code)]
+    fn with_appended(&self, name: impl AsRef<str>) -> Arc<Self> {
+        let mut child = Self {
+            names: self.names.clone(),
+            index: self.index.clone(),
+            appended: Mutex::new(Vec::new()),
+        };
+        child.push(name.as_ref().to_string());
+        Arc::new(child)
+    }
+
+    /// Append a column name, populating `index` only when crossing beyond `LINEAR_SLOTS`.
+    #[allow(dead_code)]
+    fn push(&mut self, name: String) {
+        self.names.push(name);
+        if self.names.len() <= LINEAR_SLOTS {
+            // Index stays empty (zero allocation, zero String clone)
+        } else if self.index.is_empty() {
+            // Just crossed from LINEAR_SLOTS to LINEAR_SLOTS + 1: populate index from all names.
+            let mut index = HashMap::with_capacity(self.names.len());
+            for (slot, n) in self.names.iter().enumerate() {
+                index.insert(n.clone(), slot);
+            }
+            self.index = index;
+        } else {
+            let slot = self.names.len() - 1;
+            self.index.insert(self.names[slot].clone(), slot);
+        }
     }
 
     /// Whether this schema may carry append links: the empty schema is one
@@ -736,6 +778,169 @@ mod tests {
             }
             let shared = stamped[0].schema_ptr();
             prop_assert!(stamped.iter().all(|row| row.schema_ptr() == shared));
+        }
+    }
+
+    #[test]
+    fn row_schema_lazy_index_invariants() {
+        // 1. from_names with <= 8 columns has index.is_empty() and slot() finds every column.
+        for width in 0..=LINEAR_SLOTS {
+            let names: Vec<String> = (0..width).map(|i| format!("col_{i}")).collect();
+            let schema = RowSchema::from_names(&names);
+            assert!(
+                schema.index.is_empty(),
+                "width {width} <= {LINEAR_SLOTS} must have empty index"
+            );
+            assert_eq!(schema.names.len(), width);
+            for (slot, name) in names.iter().enumerate() {
+                assert_eq!(schema.slot(name), Some(slot));
+            }
+            assert_eq!(schema.slot("nonexistent"), None);
+        }
+
+        // Verify width > LINEAR_SLOTS has populated index in from_names.
+        for width in (LINEAR_SLOTS + 1)..=12 {
+            let names: Vec<String> = (0..width).map(|i| format!("col_{i}")).collect();
+            let schema = RowSchema::from_names(&names);
+            assert!(
+                !schema.index.is_empty(),
+                "width {width} > {LINEAR_SLOTS} must have populated index"
+            );
+            assert_eq!(schema.index.len(), width);
+            for (slot, name) in names.iter().enumerate() {
+                assert_eq!(schema.slot(name), Some(slot));
+            }
+            assert_eq!(schema.slot("nonexistent"), None);
+        }
+
+        // 2. Appending from 1 -> 8 -> 9 -> 10 columns transitions seamlessly to index
+        // and slot() finds every column.
+        let mut schema = RowSchema::empty();
+        for i in 1..=10 {
+            let name = format!("c{i}");
+            schema = schema.with_appended(&name);
+            assert_eq!(schema.names.len(), i);
+            if i <= LINEAR_SLOTS {
+                assert!(
+                    schema.index.is_empty(),
+                    "appended column count {i} <= {LINEAR_SLOTS} must have empty index"
+                );
+            } else {
+                assert!(
+                    !schema.index.is_empty(),
+                    "appended column count {i} > {LINEAR_SLOTS} must have populated index"
+                );
+                assert_eq!(schema.index.len(), i);
+            }
+            for j in 1..=i {
+                assert_eq!(schema.slot(&format!("c{j}")), Some(j - 1));
+            }
+            assert_eq!(schema.slot("missing"), None);
+        }
+
+        // Also test appending via Row::insert:
+        let mut row = Row::new();
+        for i in 1..=10 {
+            let name = format!("rc{i}");
+            row.insert(name.clone(), Value::Int(i as i64));
+            assert_eq!(row.len(), i);
+            if i <= LINEAR_SLOTS {
+                assert!(row.schema.index.is_empty());
+            } else {
+                assert!(!row.schema.index.is_empty());
+                assert_eq!(row.schema.index.len(), i);
+            }
+            for j in 1..=i {
+                assert_eq!(row.schema.slot(&format!("rc{j}")), Some(j - 1));
+                assert_eq!(row.get(&format!("rc{j}")), Some(&Value::Int(j as i64)));
+            }
+        }
+
+        // 3. swap_remove across the 9 -> 8 boundary and within <= 8 columns works identically.
+        let names10: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
+        let mut s = (*RowSchema::from_names(&names10)).clone();
+        assert_eq!(s.names.len(), 10);
+        assert!(!s.index.is_empty());
+
+        // Remove slot 4 (10 -> 9 columns, still > LINEAR_SLOTS):
+        s.swap_remove(4);
+        assert_eq!(s.names.len(), 9);
+        assert!(!s.index.is_empty());
+        assert_eq!(s.index.len(), 9);
+        assert_eq!(s.slot("f4"), None);
+        for (slot, name) in s.names.iter().enumerate() {
+            assert_eq!(s.slot(name), Some(slot));
+        }
+
+        // Remove slot 2 (9 -> 8 columns, crossing the boundary to <= LINEAR_SLOTS):
+        let removed_name = s.names[2].clone();
+        s.swap_remove(2);
+        assert_eq!(s.names.len(), 8);
+        assert!(
+            s.index.is_empty(),
+            "index must be cleared when crossing 9 -> 8 boundary"
+        );
+        assert_eq!(s.slot(&removed_name), None);
+        for (slot, name) in s.names.iter().enumerate() {
+            assert_eq!(s.slot(name), Some(slot));
+        }
+
+        // Remove slot 0 (8 -> 7 columns, within <= LINEAR_SLOTS):
+        let removed_name = s.names[0].clone();
+        s.swap_remove(0);
+        assert_eq!(s.names.len(), 7);
+        assert!(
+            s.index.is_empty(),
+            "index must remain empty when <= LINEAR_SLOTS"
+        );
+        assert_eq!(s.slot(&removed_name), None);
+        for (slot, name) in s.names.iter().enumerate() {
+            assert_eq!(s.slot(name), Some(slot));
+        }
+
+        // Also test Row::swap_remove:
+        let mut row = Row::new();
+        for i in 0..10 {
+            row.insert(format!("v{i}"), Value::Int(i as i64));
+        }
+        assert_eq!(row.len(), 10);
+        assert!(!row.schema.index.is_empty());
+
+        // 10 -> 9
+        assert_eq!(row.swap_remove("v4"), Some(Value::Int(4)));
+        assert_eq!(row.len(), 9);
+        assert!(!row.schema.index.is_empty());
+        assert_eq!(row.get("v4"), None);
+        for name in row.keys() {
+            assert!(row.get(name).is_some());
+        }
+
+        // 9 -> 8 (crosses boundary)
+        let removed_key = row.schema.names[2].clone();
+        let expected_val = row.get(&removed_key).cloned().unwrap();
+        assert_eq!(row.swap_remove(&removed_key), Some(expected_val));
+        assert_eq!(row.len(), 8);
+        assert!(
+            row.schema.index.is_empty(),
+            "Row schema index must be empty after dropping to 8 columns"
+        );
+        assert_eq!(row.get(&removed_key), None);
+        for name in row.keys() {
+            assert!(row.get(name).is_some());
+        }
+
+        // 8 -> 7 (within <= 8 columns)
+        let removed_key = row.schema.names[0].clone();
+        let expected_val = row.get(&removed_key).cloned().unwrap();
+        assert_eq!(row.swap_remove(&removed_key), Some(expected_val));
+        assert_eq!(row.len(), 7);
+        assert!(
+            row.schema.index.is_empty(),
+            "Row schema index must remain empty at 7 columns"
+        );
+        assert_eq!(row.get(&removed_key), None);
+        for name in row.keys() {
+            assert!(row.get(name).is_some());
         }
     }
 }

@@ -2,6 +2,7 @@
 //! with the store stamps it was resolved against so execution verifies
 //! freshness under the same publication read guard that pins the snapshot.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use relate_planner::LogicalPlan;
@@ -45,10 +46,11 @@ pub(crate) struct PlanStamps {
 impl PlanStamps {
     /// Read the store's generation and full-invalidation epoch together under
     /// the caller's publication read guard so both belong to one coherent state.
+    /// The epoch is read lock-free via `shared.token_epoch`.
     pub(crate) fn read_under_guard(shared: &Shared, _guard: &ReadGuard<'_>) -> Self {
         Self {
             generation: shared.stats_generation.current(),
-            epoch: shared.lock_token_changes().epoch(),
+            epoch: shared.token_epoch.load(Ordering::Acquire),
         }
     }
 

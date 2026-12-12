@@ -15,6 +15,8 @@
 //! pin is dropped: the pin keeps the graph cell alive across a follow reload
 //! (ADR-0137), and a build needs nothing else from the store.
 
+use std::sync::atomic::Ordering;
+
 use super::Connection;
 use crate::CancelToken;
 
@@ -31,6 +33,11 @@ impl Connection {
         if token.is_cancelled() {
             return;
         }
+        // Lock-free fast path: on steady-state reads, no key statistics are
+        // pending, avoiding the publication read guard acquisition entirely.
+        if !self.inner.has_pending_key_stats.load(Ordering::Acquire) {
+            return;
+        }
         // The cell is dereferenced only under the publication read guard
         // (`GraphCell`'s contract: a follow reload may replace it otherwise),
         // and the pin is taken, under that guard, only when a label waits:
@@ -41,6 +48,9 @@ impl Connection {
             let target: &crate::engines::LiveQuery = &self.inner.graph;
             let graph: &relate_executor::Graph = target;
             if !graph.has_pending_key_stats() {
+                self.inner
+                    .has_pending_key_stats
+                    .store(false, Ordering::Release);
                 return Ok(None);
             }
             let pin = target.pin_now()?;
@@ -51,6 +61,11 @@ impl Connection {
         };
         let graph: &relate_executor::Graph = target;
         graph.build_pending_key_stats(LABELS_PER_STATEMENT, || !token.is_cancelled());
+        if !graph.has_pending_key_stats() {
+            self.inner
+                .has_pending_key_stats
+                .store(false, Ordering::Release);
+        }
         drop(pin);
     }
 }
@@ -58,6 +73,7 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering;
 
     use relate_names::SmallName;
     use relate_planner::PatternStats;
@@ -77,7 +93,13 @@ mod tests {
         let params = BTreeMap::new();
         let stats = crate::stats::GraphPatternStats::new(graph, &params);
         let named = |name: &str| relate_names::unresolved(SmallName::from_name(name));
-        stats.key_stats(&named(label), &named("k")).is_some()
+        let result = stats.key_stats(&named(label), &named("k")).is_some();
+        if !result {
+            conn.inner
+                .has_pending_key_stats
+                .store(true, Ordering::Release);
+        }
+        result
     }
 
     fn load(conn: &mut Connection, labels: &[&str]) {
