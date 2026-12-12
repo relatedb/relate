@@ -141,13 +141,31 @@ pub(crate) const DEFAULT_MAX_HOPS: u32 = 32;
 /// walkers alike) before refusing with `ErrorKind::WalkBudgetExceeded`.
 pub(crate) const WALK_BUDGET: u64 = 10_000_000;
 
-/// Authored refusal when a DFS trail walk crosses [`WALK_BUDGET`] edge visits
-/// (e.g. an unbounded trail count on a branching cyclic graph).
-pub(crate) fn trail_walk_budget_exceeded() -> relate_core::Error {
-    relate_core::Error::execution(format!(
-        "WalkBudgetExceeded: trail walk exceeds {WALK_BUDGET} edge visits per run; \
-         bound the hop window or use RETURN DISTINCT for pair-bounded reachability."
-    ))
+/// Per-walk edge-visit counter enforcing [`WALK_BUDGET`] across DFS trail
+/// walkers (`gpm::WalkMachine` and `pattern_walk::walk_var_length`).
+#[derive(Default)]
+pub(crate) struct TrailWalkBudget {
+    visits: u64,
+}
+
+impl TrailWalkBudget {
+    /// Reset the counter at the start of a new start-state walk.
+    pub(crate) fn reset(&mut self) {
+        self.visits = 0;
+    }
+
+    /// Charge one candidate edge visit and refuse with `WalkBudgetExceeded`
+    /// once the walk crosses [`WALK_BUDGET`].
+    pub(crate) fn charge(&mut self) -> relate_core::Result<()> {
+        self.visits += 1;
+        if self.visits > WALK_BUDGET {
+            return Err(relate_core::Error::execution(format!(
+                "WalkBudgetExceeded: trail walk exceeds {WALK_BUDGET} edge visits per run; \
+                 bound the hop window or use RETURN DISTINCT for pair-bounded reachability."
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// What a pattern variable is bound to in a row: the one canonical
