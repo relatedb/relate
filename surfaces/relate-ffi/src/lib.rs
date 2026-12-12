@@ -136,6 +136,10 @@ mod tabular_access_mode_tests;
 mod tabular_timeout_tests;
 
 #[cfg(test)]
+#[path = "tests/tabular_cancel.rs"]
+mod tabular_cancel_tests;
+
+#[cfg(test)]
 #[path = "tests/tabular_result_metadata.rs"]
 mod tabular_result_metadata_tests;
 

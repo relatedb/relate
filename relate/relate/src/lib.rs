@@ -80,7 +80,9 @@ pub use binding::{
     query_stats_to_wire, run_script_wire, timing_stamp_ms, INTERNAL_ERROR_KIND,
 };
 pub use clone::CloneOptions;
-pub use connection::{AccessMode, Connection, Executed, ExecutionFailure, StreamEvent};
+pub use connection::{
+    AccessMode, CancelHandle, Connection, Executed, ExecutionFailure, StreamEvent,
+};
 pub use execute_options::execute_wire_with_options;
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,

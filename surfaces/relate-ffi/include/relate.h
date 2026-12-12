@@ -70,6 +70,11 @@
  *   connections may be used from distinct threads. Because every failure
  *   travels with the call that produced it, the error channel is
  *   async-safe: a call run on a worker thread reports its own error.
+ *   The one exception is the cancel handle: relate_cancel_handle_cancel
+ *   may be called from any thread, concurrently with a call running on
+ *   the handle's connection (that is its purpose). Taking the handle with
+ *   relate_conn_cancel_handle follows the connection rule above, so take
+ *   it before the connection is shared with the canceller's thread.
  *
  * Panic safety:
  *   Every entry point catches Rust panics at the FFI boundary (an unwind
@@ -110,12 +115,12 @@ void relate_free_string(char *s);
  * RELATE_OK = 0, RELATE_ERROR = 1.
  *
  * Handle ownership: close the database with relate_database_close(),
- * disconnect the connection with relate_disconnect(), and destroy
- * every query result with relate_destroy_result(). Only
- * relate_destroy_result() accepts NULL as a no-op; passing NULL to
- * relate_database_close() or relate_disconnect() returns
- * RELATE_ERROR (no detail — the error_json channel belongs to the
- * fallible calls below).
+ * disconnect the connection with relate_disconnect(), free every
+ * cancel handle with relate_cancel_handle_free(), and destroy every
+ * query result with relate_destroy_result(). relate_cancel_handle_free()
+ * and relate_destroy_result() accept NULL as a no-op; passing NULL to relate_database_close() or
+ * relate_disconnect() returns RELATE_ERROR (no detail — the
+ * error_json channel belongs to the fallible calls below).
  *
  * Values: result cells are read through the typed value walker below
  * (ADR-0502 §1) — relate_value_at() and the relate_value_*
@@ -131,6 +136,7 @@ void relate_free_string(char *s);
  */
 typedef struct relate_database_s *relate_database;
 typedef struct relate_connection_s *relate_connection;
+typedef struct relate_cancel_handle_s *relate_cancel_handle;
 typedef struct relate_query_result_s *relate_query_result;
 typedef struct relate_params_s *relate_params;
 typedef enum relate_status {
@@ -273,6 +279,27 @@ relate_status relate_conn_set_access_mode(relate_connection conn, int32_t mode, 
  * connection.
  */
 int relate_conn_access_mode(relate_connection conn);
+
+/*
+ * Cancel handle (ADR-0906): ends the statement running on a connection from
+ * another thread. Each relate_conn_cancel_handle call (serialized with the
+ * connection's other calls, like any call on it) returns a fresh handle onto
+ * the same connection, which the caller frees with relate_cancel_handle_free
+ * (NULL is a no-op). relate_cancel_handle_cancel is safe from any thread,
+ * concurrently with a running statement, and takes no connection lock: the running statement ends at its next poll with
+ * an ordinary cancellation (the same error result a cancelled statement
+ * always carries, never a timeout), and the connection stays usable. A
+ * cancel while no statement is running is dropped, not remembered, so a
+ * late cancel never aborts the next statement; the caller learns the
+ * outcome from the statement's own result. A cancelled statement inside an
+ * explicit transaction fails it like any failed statement (roll it back).
+ * A handle may outlive relate_disconnect of its connection, where cancelling
+ * it does nothing. Freeing a handle twice, or using it after freeing it, is
+ * undefined behaviour.
+ */
+relate_status relate_conn_cancel_handle(relate_connection conn, relate_cancel_handle *out, char **error_json);
+void relate_cancel_handle_cancel(relate_cancel_handle handle);
+void relate_cancel_handle_free(relate_cancel_handle handle);
 
 relate_status relate_disconnect(relate_connection conn);
 

@@ -61,7 +61,7 @@ pub(in crate::connection) struct DrainedTxn<'s> {
     /// open and the commit retryable.
     ledger: Option<TokenLedger>,
     pin: SnapshotPin<'s>,
-    _deadline: relate_core::deadline::Armed,
+    _polled: crate::connection::cancel_handle::PolledSources,
 }
 
 impl Connection {
@@ -212,7 +212,7 @@ impl Connection {
             ops,
             ledger,
             pin,
-            _deadline: deadline,
+            _polled: deadline,
         }))
     }
 
@@ -238,7 +238,7 @@ impl Connection {
             ops,
             mut ledger,
             pin,
-            _deadline,
+            _polled,
         } = drained;
         let snapshot_ts = scratch.borrow().snapshot_ts();
         let ticket = self.rewriting_deadline(token, || self.inner.commit_gate.enter(token))?;
@@ -249,9 +249,9 @@ impl Connection {
                 ticket.admit(&self.inner, &pin, &view, snapshot_ts, ops)
             })?
         };
-        // The pin, the reservation and the deadline cover the check only:
+        // The pin, the reservation and the polled sources (deadline, cancel slot) cover the check only:
         // the flush is the commit's point of no return.
-        drop((pin, ledger, _deadline));
+        drop((pin, ledger, _polled));
         // The assigned commit timestamp is the commit's bookmark (ADR-0502
         // §7), threaded out instead of dropped. `CommitTiming::default()`
         // attributes no PROFILE phases and `None` advances no pin.

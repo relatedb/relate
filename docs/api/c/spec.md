@@ -91,7 +91,7 @@ Where a failure comes back:
 | --- | --- | --- |
 | a statement fails (syntax, type, arithmetic, constraint, conflict, missing parameter, …) | `relate_query_params` / `relate_classify_params` returns **`RELATE_OK`**, `*out` is an **error result** | `relate_result_is_error(r) == 1` and `relate_result_error_json(r)` — result-owned, **do not free**; destroy the result as usual |
 | `relate_query_params` / `relate_classify_params` itself fails (NULL/poisoned connection, caught panic, an argument that failed to decode such as invalid UTF-8, a list builder passed as params) | `RELATE_ERROR`, `*out` is NULL | the trailing `char **error_json` out-param — caller-owned, free with `relate_free_string` |
-| any other fallible status call: `database_open`, `database_open_read_only`, `connect_namespace`, `conn_set_namespace`, `conn_set_statement_timeout`, `conn_set_access_mode`, `conn_begin`, `conn_commit`, `conn_rollback`, `checkpoint`, every params putter | `RELATE_ERROR` | the trailing `error_json` out-param — caller-owned |
+| any other fallible status call: `database_open`, `database_open_read_only`, `connect_namespace`, `conn_set_namespace`, `conn_set_statement_timeout`, `conn_cancel_handle`, `conn_set_access_mode`, `conn_begin`, `conn_commit`, `conn_rollback`, `checkpoint`, every params putter | `RELATE_ERROR` | the trailing `error_json` out-param — caller-owned |
 | a walker accessor refuses | NULL / -1 / `RELATE_ERROR` | none — the return value is the whole report (see the walker) |
 | `relate_database_close(NULL)` / `relate_disconnect(NULL)` | `RELATE_ERROR` | none — these two calls have no `error_json` out-param |
 
@@ -121,6 +121,7 @@ handle is destroyed).
 | --- | --- | --- |
 | `relate_database` | caller | `relate_database_close` (NULL ⇒ `RELATE_ERROR`, no detail) |
 | `relate_connection` | caller | `relate_disconnect` (NULL ⇒ `RELATE_ERROR`, no detail) |
+| `relate_cancel_handle` | caller | `relate_cancel_handle_free` (NULL is a no-op); may outlive its connection |
 | `relate_query_result` | caller | `relate_destroy_result` (NULL is a no-op) |
 | every `relate_value` handle (roots and children) | **the result** | nothing — `relate_destroy_result` frees them all; no per-value free exists |
 | `char *` from `error_json` out-params | caller | `relate_free_string` |
@@ -160,6 +161,9 @@ Every function the header declares. `relate_status` is
 | `relate_conn_set_statement_timeout(relate_connection conn, uint64_t timeout_ms, char **error_json)` | status | bounds each following statement on the connection to `timeout_ms` milliseconds (ADR-0692); `0` clears the bound (the default — the embedded library applies no default timeout). A statement past its budget is cancelled and answers an **error result** (a statement failure, not a failed call) with the code `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and the message `query timed out after <N>s\|<N>ms`; the connection stays usable |
 | `relate_conn_set_access_mode(relate_connection conn, int32_t mode, char **error_json)` | status | sets the connection's access mode (ADR-0742, ADR-0887): `RELATE_ACCESS_READ` (`1`) arms the read mode, `RELATE_ACCESS_WRITE` (`0`, the default) restores writing. Sticky until set again. An unknown `mode` is `RELATE_ERROR`. A statement the read mode refuses is an **error result** (a statement failure, not a failed call) with the code `Neo.ClientError.Statement.AccessMode` (GQLSTATUS `42N02`), raised at admission before any work |
 | `relate_conn_access_mode(relate_connection conn)` | `int` | the armed mode: `0` write, `1` read, `-1` for a `NULL` or poisoned connection. A scoped helper reads it first and restores it |
+| `relate_conn_cancel_handle(relate_connection conn, relate_cancel_handle *out, char **error_json)` | status | hands out the connection's cancel handle (ADR-0906) into `*out`; follows the connection's own serialization rule (take it before sharing the connection with the canceller's thread). Each call returns a fresh handle onto the same connection; NULL `conn` or `out` is `RELATE_ERROR` |
+| `relate_cancel_handle_cancel(relate_cancel_handle handle)` | `void` | ends the statement running on the handle's connection at its next poll (ADR-0906); safe from **any thread**, lock-free against the connection. A NULL handle, a cancel with no statement running, and a cancel after `relate_disconnect` are all no-ops |
+| `relate_cancel_handle_free(relate_cancel_handle handle)` | `void` | releases the handle; NULL is a no-op. Freeing twice, or using a handle after freeing it, is undefined behaviour |
 | `relate_disconnect(relate_connection conn)` | status | frees the connection (also when poisoned); `RELATE_ERROR` on NULL |
 | `relate_checkpoint(relate_database db, char **error_json)` | status | Parquet snapshot + WAL recycle; not the commit durability boundary (autocommit fsyncs its WAL record before the call returns) |
 
@@ -431,6 +435,40 @@ library applies no default; the network surfaces default to 30 s.
 
 See [`examples/statement_timeout.c`](examples/statement_timeout.c).
 
+### Cancel handle (ADR-0906)
+
+`relate_conn_cancel_handle(conn, &handle, &err)` returns a handle that ends
+the statement running on `conn` from another thread, where the statement
+timeout needs its budget chosen in advance. Take it once, outside any
+statement, and hand it to the thread that decides to stop work.
+
+- **Lock-free.** A statement call holds the connection for its whole run, so
+  the cancel does not go through it: `relate_cancel_handle_cancel(handle)`
+  reads a slot the connection and its handles share and takes no connection
+  lock. It is safe from any thread and returns at once; it does not wait for
+  the statement to stop.
+- **What a cancel does.** The running statement ends at its next poll. The
+  call that ran it returns `RELATE_OK` with an **error result** (a statement
+  failure, not a failed call) carrying the ordinary cancellation: code
+  `Neo.ClientError.Transaction.TransactionTimedOut` (Neo4j's code for a
+  terminated statement), message `query cancelled` — distinct from a
+  statement timeout, whose message names its budget. The connection stays usable.
+- **Between statements it does nothing.** A cancel is neither queued nor
+  sticky, so a late cancel never aborts the next statement. The caller learns
+  the outcome from the statement's own result: a statement that finished
+  first answers its own result, never an error.
+- **Transactions.** A cancelled statement fails like a timed-out one. Inside
+  an explicit transaction it fails the transaction, which must be rolled back
+  (`relate_conn_rollback`); a statement in a write batch is undone and the
+  batch stays. A cancel during `relate_conn_commit`'s deferred re-check ends
+  the commit with nothing durable decided.
+- **Lifetime.** Each call returns its own handle; free each with
+  `relate_cancel_handle_free`. A handle keeps working after
+  `relate_disconnect(conn)` as a no-op, so a canceller thread never races the
+  connection's lifetime. It must not be used after it is freed.
+
+See [`examples/cancel_handle.c`](examples/cancel_handle.c).
+
 ### Access mode (ADR-0887)
 
 `relate_conn_set_access_mode(conn, RELATE_ACCESS_READ, &err)` arms the
@@ -490,6 +528,12 @@ must be serialized by the caller (one call at a time). Distinct connections
 may be used from distinct threads. Because every failure travels with the
 call that produced it, the error channel is async-safe: a call run on a
 worker thread reports its own error.
+
+The one exception is the cancel handle (ADR-0906):
+`relate_cancel_handle_cancel` may be called from any thread, concurrently
+with a call running on the handle's connection — that is its purpose.
+`relate_conn_cancel_handle` itself follows the connection rule, so take the
+handle before the canceller's thread can reach the connection.
 
 ## Panic safety
 

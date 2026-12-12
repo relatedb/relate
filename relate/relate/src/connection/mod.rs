@@ -16,6 +16,7 @@ use crate::{CancelToken, PullKind, QueryResult, Result, Shared, Value};
 mod admission;
 mod attempt;
 mod cache;
+mod cancel_handle;
 mod columns;
 mod outcome;
 mod plan;
@@ -29,6 +30,7 @@ mod test_seams;
 mod txn;
 mod worker;
 
+pub use cancel_handle::CancelHandle;
 pub use outcome::{Executed, ExecutionFailure};
 pub use stream::StreamEvent;
 use txn::OpenTxn;
@@ -125,6 +127,9 @@ pub struct Connection {
     /// (ADR-0692); `None` (the default) is no bound. The surfaces set it
     /// per statement from their policy and the request.
     statement_timeout: Option<relate_core::deadline::Limit>,
+    /// The slot the running statement's token sits in, shared with every
+    /// [`CancelHandle`] this connection handed out (ADR-0906).
+    cancel_slot: cancel_handle::CancelSlot,
     /// The host's cancel flag, handed to every statement's token
     /// (ADR-0870). wasm32 only: a native caller holds the statement's
     /// `CancelToken` itself.
@@ -166,6 +171,7 @@ pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connectio
         #[cfg(not(target_arch = "wasm32"))]
         caller_stack_asserted: false,
         statement_timeout: None,
+        cancel_slot: cancel_handle::CancelSlot::default(),
         #[cfg(target_arch = "wasm32")]
         cancel_signal: None,
         access_mode: AccessMode::Write,
@@ -356,13 +362,26 @@ impl Connection {
     }
 
     /// Arm everything that can end a statement from outside its poll: the
-    /// host's cancel flag (ADR-0870) and the statement deadline (ADR-0692).
+    /// host's cancel flag (ADR-0870), the statement deadline (ADR-0692) and the
+    /// cancel handle's slot (ADR-0906).
     /// The one spelling every statement path calls — a query and a
     /// commit's deferred re-check alike — so a new source lands in one place.
     /// Hold the guard for the statement.
-    pub(super) fn arm_polled_sources(&self, token: &CancelToken) -> relate_core::deadline::Armed {
+    pub(super) fn arm_polled_sources(&self, token: &CancelToken) -> cancel_handle::PolledSources {
         self.arm_cancel_signal(token);
-        relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget))
+        cancel_handle::PolledSources::new(
+            relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget)),
+            self.cancel_slot.arm(token),
+        )
+    }
+
+    /// A handle that ends the statement running on this connection from
+    /// any thread (ADR-0906). It shares a slot with the connection, so
+    /// cancelling never takes the connection; clone it freely. See
+    /// [`CancelHandle::cancel`] for what a cancel does and when it does
+    /// nothing.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        CancelHandle::new(self.cancel_slot.clone())
     }
 
     /// No host flag on a native build.

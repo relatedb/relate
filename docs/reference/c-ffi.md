@@ -97,7 +97,8 @@ refusal conventions is
   `relate_database_close`,
   `relate_connect_namespace`, `relate_conn_set_namespace`,
   `relate_conn_set_statement_timeout`, `relate_conn_set_access_mode`,
-  `relate_conn_access_mode`,
+  `relate_conn_access_mode`, `relate_conn_cancel_handle` (ADR-0906),
+  `relate_cancel_handle_cancel`, `relate_cancel_handle_free`,
   `relate_disconnect`, `relate_checkpoint`
 - **Statement / transaction** — `relate_query_params`,
   `relate_conn_begin`, `relate_conn_commit` (the bookmark rides its

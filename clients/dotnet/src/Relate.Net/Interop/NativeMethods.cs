@@ -83,6 +83,17 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     internal static partial int relate_conn_access_mode(ConnectionHandle conn);
 
+    // Cancel handle (ADR-0906): the client wiring lands with the clients' PR; the
+    // bindings ride the C ABI change so the header-coverage contract test stays exact.
+    [LibraryImport(LibraryName)]
+    internal static partial RelateStatus relate_conn_cancel_handle(ConnectionHandle conn, out nint handle, nint* errorJson);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void relate_cancel_handle_cancel(nint handle);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void relate_cancel_handle_free(nint handle);
+
     [LibraryImport(LibraryName)]
     internal static partial RelateStatus relate_disconnect(nint conn);
 
