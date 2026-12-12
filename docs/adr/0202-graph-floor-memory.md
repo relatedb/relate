@@ -97,3 +97,5 @@ makes room for a write until a checkpoint has collected the tombstones.
 - [ADR-0617](./0617-dense-slot-reservation-ladder.md) moves the dense span arrays' reservation and charge to a 1.5
   growth ladder; the power-of-two charge above stands for every other
   reserved vector.
+- [ADR-0908](./0908-node-property-vectors-charge-real-capacity.md) charges a node's property vectors for their real
+  allocated capacity rather than the length-only reserved model.

@@ -5,7 +5,7 @@ claim: 4971980e8bc7c123ec21b1a872f147202e46fc05
 date: 2026-12-12
 deciders: Relate maintainers
 name: 0908-node-property-vectors-charge-real-capacity
-status: proposed
+status: accepted
 tags:
   - memory
   - storage
@@ -143,6 +143,4 @@ next power of two.
 
 ## Later references
 
-None yet. Amend [ADR-0042](./0042-graph-memory-limit.md) and
-[ADR-0202](./0202-graph-floor-memory.md) with a note pointing here when this
-is accepted.
+None yet.

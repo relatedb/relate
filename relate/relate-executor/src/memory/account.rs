@@ -18,7 +18,7 @@ use super::{
     SpanPlacement, OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING, OVERHEAD_VERSION,
 };
 
-fn prop_vec_heap(count: usize) -> u64 {
+pub(crate) fn prop_vec_heap(count: usize) -> u64 {
     vec_heap(count, size_of::<u32>() as u64) + vec_heap(count, size_of::<Value>() as u64)
 }
 

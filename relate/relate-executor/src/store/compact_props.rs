@@ -11,10 +11,37 @@ use relate_core::{Error, PropertyMap, Result, Value};
 use super::{Interner, NameCache};
 use crate::props::is_stored_property;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct CompactProps {
     keys: Vec<u32>,
     vals: Vec<Value>,
+}
+
+/// Copy one vector at its policy capacity (ADR-0908): an exactly sized
+/// source (capacity == length, the restore shape) stays exact; any other
+/// source is refitted to the reserved ladder, the capacity the byte account
+/// prices. A derived `Vec` clone would allocate capacity == length for
+/// both, drifting a grown record off the ladder on copy-on-write.
+fn clone_at_policy<T: Clone>(src: &Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(src.len());
+    out.extend_from_slice(src);
+    if src.capacity() != src.len() {
+        crate::memory::fit_reserved(&mut out);
+    }
+    out
+}
+
+impl Clone for CompactProps {
+    /// The clone preserves capacity == policy (ADR-0908): the version chain
+    /// clones the live record on copy-on-write, and an overwrite of an
+    /// existing key never refits, so the source's capacity is the record's
+    /// state: exact stays exact, everything else lands on the ladder.
+    fn clone(&self) -> Self {
+        Self {
+            keys: clone_at_policy(&self.keys),
+            vals: clone_at_policy(&self.vals),
+        }
+    }
 }
 
 impl CompactProps {
@@ -245,6 +272,68 @@ mod tests {
                 "n = {n}"
             );
         }
+    }
+
+    #[test]
+    fn a_clone_of_a_grown_record_stays_on_the_ladder_and_matches_the_account() {
+        let interner = Interner::default();
+        for n in COUNTS {
+            let p = CompactProps::from_map_ref(&interner, &mut NameCache::default(), &row(n));
+            let c = p.clone();
+            assert_eq!(c, p);
+            assert_ladder(&c);
+            assert_eq!(c.heap_bytes(), p.heap_bytes(), "n = {n}");
+            assert_eq!(c.heap_bytes(), crate::memory::prop_vec_heap(n), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn a_clone_of_an_exactly_restored_record_stays_exact() {
+        let interner = Interner::default();
+        for n in COUNTS {
+            let p = restored(&interner, n);
+            let c = p.clone();
+            assert_eq!(c, p);
+            assert_eq!((c.key_capacity(), c.val_capacity()), (n, n), "n = {n}");
+            assert_eq!(c.heap_bytes(), p.heap_bytes(), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn a_clone_after_overwriting_an_existing_key_keeps_the_policy_capacity() {
+        let interner = Interner::default();
+        for n in COUNTS.into_iter().filter(|n| *n > 0) {
+            let mut p = CompactProps::from_map_ref(&interner, &mut NameCache::default(), &row(n));
+            let key = p
+                .iter()
+                .next()
+                .map(|(k, _)| k)
+                .expect("a row-built record holds at least one property");
+            p.set(key, Value::Int(-7));
+            let c = p.clone();
+            assert_eq!(c.get(key), Some(&Value::Int(-7)));
+            assert_ladder(&c);
+            assert_eq!(c.heap_bytes(), crate::memory::prop_vec_heap(n), "n = {n}");
+            // Cloning twice (a version chain of copies) does not drift.
+            assert_eq!(
+                c.clone().heap_bytes(),
+                crate::memory::prop_vec_heap(n),
+                "n = {n}"
+            );
+
+            let mut r = restored(&interner, n);
+            r.set(key, Value::Int(-7));
+            let rc = r.clone();
+            assert_eq!((rc.key_capacity(), rc.val_capacity()), (n, n), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn a_clone_that_grows_lands_on_the_ladder() {
+        let interner = Interner::default();
+        let mut c = restored(&interner, 9).clone();
+        c.set(interner.intern("extra"), Value::Int(1));
+        assert_ladder(&c);
     }
 
     #[test]
