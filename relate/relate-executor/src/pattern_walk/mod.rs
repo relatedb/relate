@@ -137,11 +137,19 @@ pub(crate) use probe::resolved_endpoints_exist;
 /// must not desynchronize them.
 pub(crate) const DEFAULT_MAX_HOPS: u32 = 32;
 
-/// Maximum edge visits allowed per pattern walk (frontier BFS and DFS trail
-/// walkers alike) before refusing with `ErrorKind::WalkBudgetExceeded`.
+/// Maximum edge visits allowed per pair-bounded frontier BFS walk before
+/// refusing with `ErrorKind::WalkBudgetExceeded`.
 pub(crate) const WALK_BUDGET: u64 = 10_000_000;
 
-/// Per-walk edge-visit counter enforcing [`WALK_BUDGET`] across DFS trail
+/// Maximum candidate edge visits allowed per DFS trail-enumeration walk
+/// (`gpm::WalkMachine` and `pattern_walk::walk_var_length`) before refusing
+/// with `ErrorKind::WalkBudgetExceeded`. Sized above `WALK_BUDGET` so
+/// legitimate trail-enumerating queries and memory-capped `RETURN p` queries
+/// keep their existing behavior while cyclic `count { ... }` explosions
+/// terminate promptly.
+pub(crate) const TRAIL_WALK_BUDGET: u64 = 50_000_000;
+
+/// Per-walk edge-visit counter enforcing [`TRAIL_WALK_BUDGET`] across DFS trail
 /// walkers (`gpm::WalkMachine` and `pattern_walk::walk_var_length`).
 #[derive(Default)]
 pub(crate) struct TrailWalkBudget {
@@ -155,12 +163,12 @@ impl TrailWalkBudget {
     }
 
     /// Charge one candidate edge visit and refuse with `WalkBudgetExceeded`
-    /// once the walk crosses [`WALK_BUDGET`].
+    /// once the walk crosses [`TRAIL_WALK_BUDGET`].
     pub(crate) fn charge(&mut self) -> relate_core::Result<()> {
         self.visits += 1;
-        if self.visits > WALK_BUDGET {
+        if self.visits > TRAIL_WALK_BUDGET {
             return Err(relate_core::Error::execution(format!(
-                "WalkBudgetExceeded: trail walk exceeds {WALK_BUDGET} edge visits per run; \
+                "WalkBudgetExceeded: trail walk exceeds {TRAIL_WALK_BUDGET} edge visits per run; \
                  bound the hop window or use RETURN DISTINCT for pair-bounded reachability."
             )));
         }
