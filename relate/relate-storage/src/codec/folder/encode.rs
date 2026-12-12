@@ -370,9 +370,9 @@ fn stable_ids(contents: &SnapshotContents, keys: &BTreeMap<i64, String>) -> Resu
         .map(|rel| {
             RelKey::new(
                 key_of(rel.start),
-                &rel.rel_type,
+                rel.rel_type(),
                 key_of(rel.end),
-                &rel.properties,
+                rel.properties(),
             )
         })
         .collect::<Result<Vec<_>>>()?;

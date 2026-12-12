@@ -218,16 +218,16 @@ fn node_from_fields(
     labels: &[String],
     properties: &IndexMap<String, CypherValue>,
 ) -> Node {
-    Node {
+    Node::new(
         id,
-        labels: Arc::new(labels.to_vec()),
-        properties: crate::PropertyMap::share(
+        Arc::new(labels.to_vec()),
+        crate::PropertyMap::share(
             properties
                 .iter()
                 .map(|(k, v)| (k.clone(), cypher_to_value(v)))
                 .collect::<std::collections::BTreeMap<_, _>>(),
         ),
-    }
+    )
 }
 
 /// Typed conversion of a `CypherValue::Path` node element: errors on any
@@ -255,18 +255,18 @@ fn rel_from_fields(
     rel_type: &str,
     properties: &IndexMap<String, CypherValue>,
 ) -> Relationship {
-    Relationship {
+    Relationship::new(
         id,
         start,
         end,
-        rel_type: rel_type.to_string(),
-        properties: crate::PropertyMap::share(
+        rel_type.to_string(),
+        crate::PropertyMap::share(
             properties
                 .iter()
                 .map(|(k, v)| (k.clone(), cypher_to_value(v)))
                 .collect::<std::collections::BTreeMap<_, _>>(),
         ),
-    }
+    )
 }
 
 /// Typed conversion of a `CypherValue::Path` relationship element: errors
@@ -372,27 +372,24 @@ mod tests {
     use crate::Error;
     use std::collections::BTreeMap;
     fn node(id: i64) -> Node {
-        Node {
+        Node::new(
             id,
-            labels: Arc::new(vec!["L".into()]),
-            properties: crate::PropertyMap::share(BTreeMap::from([(
+            Arc::new(vec!["L".into()]),
+            crate::PropertyMap::share(BTreeMap::from([(
                 "name".to_string(),
                 Value::String("x".into()),
             )])),
-        }
+        )
     }
 
     fn rel(id: i64, start: i64, end: i64) -> Relationship {
-        Relationship {
+        Relationship::new(
             id,
             start,
             end,
-            rel_type: "R".into(),
-            properties: crate::PropertyMap::share(BTreeMap::from([(
-                "w".to_string(),
-                Value::Float(0.5),
-            )])),
-        }
+            "R".into(),
+            crate::PropertyMap::share(BTreeMap::from([("w".to_string(), Value::Float(0.5))])),
+        )
     }
 
     // The Path arm converts each element directly through the extracted

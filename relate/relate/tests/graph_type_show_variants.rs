@@ -66,8 +66,8 @@ fn show_graph(c: &mut relate::Connection, variant: &str) -> (Vec<String>, Vec<St
         let Value::Node(entity) = node else {
             panic!("expected a node, got {node:?}")
         };
-        let kind = &entity.labels[0];
-        let label = match entity.properties.get("label") {
+        let kind = &entity.labels()[0];
+        let label = match entity.properties().get("label") {
             Some(value) => graph_text(value),
             None => "*".to_string(),
         };
@@ -77,13 +77,13 @@ fn show_graph(c: &mut relate::Connection, variant: &str) -> (Vec<String>, Vec<St
         } else if kind == "NodeElementType" {
             format!(
                 "NodeElementType {label} props=[{}] constraints=[{}]",
-                text_list(entity.properties.get("properties")),
-                text_list(entity.properties.get("constraints"))
+                text_list(entity.properties().get("properties")),
+                text_list(entity.properties().get("constraints"))
             )
         } else {
             format!(
                 "{kind} {label} constraints=[{}]",
-                text_list(entity.properties.get("constraints"))
+                text_list(entity.properties().get("constraints"))
             )
         };
         node_lines.push(line);
@@ -94,12 +94,12 @@ fn show_graph(c: &mut relate::Connection, variant: &str) -> (Vec<String>, Vec<St
             panic!("expected a relationship, got {rel:?}")
         };
         let (start, end) = (&names[&entity.start], &names[&entity.end]);
-        let line = match entity.rel_type.as_str() {
+        let line = match entity.rel_type() {
             "IMPLIES" => format!("IMPLIES {start}->{end}"),
             kind => {
-                let label = graph_text(&entity.properties["relationshipType"]);
-                let constraints = text_list(entity.properties.get("constraints"));
-                match entity.properties.get("properties") {
+                let label = graph_text(&entity.properties()["relationshipType"]);
+                let constraints = text_list(entity.properties().get("constraints"));
+                match entity.properties().get("properties") {
                     Some(props) => format!(
                         "{kind} {label} {start}->{end} props=[{}] constraints=[{constraints}]",
                         text_list(Some(props))

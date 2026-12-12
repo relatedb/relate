@@ -149,16 +149,16 @@ fn result_value_heap(value: &Value, seen: &mut IdSet<usize>) -> u64 {
 }
 
 fn result_node_heap(node: &Node, seen: &mut IdSet<usize>) -> u64 {
-    let labels = if mark_arc(&node.labels, seen) {
-        created_label_bytes(&node.labels)
+    let labels = if mark_arc(node.labels_arc(), seen) {
+        created_label_bytes(node.labels())
     } else {
         0
     };
-    labels + result_property_heap(&node.properties, seen)
+    labels + result_property_heap(node.properties_arc(), seen)
 }
 
 fn result_rel_heap(rel: &Relationship, seen: &mut IdSet<usize>) -> u64 {
-    str_logical_bytes(&rel.rel_type) + result_property_heap(&rel.properties, seen)
+    str_logical_bytes(rel.rel_type()) + result_property_heap(rel.properties_arc(), seen)
 }
 
 fn result_property_heap(entries: &Arc<relate_core::PropertyMap>, seen: &mut IdSet<usize>) -> u64 {

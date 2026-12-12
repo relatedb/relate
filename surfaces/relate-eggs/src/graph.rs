@@ -99,13 +99,13 @@ impl Collector {
 /// A short, terminal-safe label: the first of the usual name properties
 /// that is a string or number, else the first label, else the id.
 fn short_label(n: &Node) -> String {
-    let named = NAME_KEYS.iter().find_map(|k| match n.properties.get(k)? {
+    let named = NAME_KEYS.iter().find_map(|k| match n.properties().get(k)? {
         Value::String(s) => Some(s.to_string()),
         Value::Int(i) => Some(i.to_string()),
         _ => None,
     });
     let raw = named
-        .or_else(|| n.labels.first().cloned())
+        .or_else(|| n.labels().first().cloned())
         .unwrap_or_else(|| format!("#{}", n.id));
     let clean: String = raw.chars().filter(|c| !c.is_control()).collect();
     let clean = clean.trim();

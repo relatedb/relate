@@ -364,11 +364,11 @@ fn system_session_element_id_on_procedure_node_is_a_typed_error_not_a_panic() {
         yield_names: vec!["n".to_string()],
         rows: vec![BTreeMap::from([(
             "n".to_string(),
-            Value::from_node(relate::Node {
-                id: 42,
-                labels: Arc::new(vec!["Thing".to_string()]),
-                properties: relate_core::PropertyMap::share(BTreeMap::new()),
-            }),
+            Value::from_node(relate::Node::new(
+                42,
+                Arc::new(vec!["Thing".to_string()]),
+                relate_core::PropertyMap::share(BTreeMap::new()),
+            )),
         )])],
     })
     .unwrap();

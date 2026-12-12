@@ -464,13 +464,13 @@ fn collect_index_keys(
     labels: &mut HashSet<String>,
     props: &mut HashSet<(String, String, GroupKey)>,
 ) {
-    if n.labels.is_empty() {
+    if n.labels().is_empty() {
         labels.insert(String::new());
     }
-    labels.extend(n.labels.iter().cloned());
-    for (k, v) in &*n.properties {
+    labels.extend(n.labels().iter().cloned());
+    for (k, v) in n.properties() {
         if let Some(gk) = GroupKey::for_property_index(v) {
-            for l in &*n.labels {
+            for l in n.labels() {
                 props.insert((l.clone(), k.clone(), gk.clone()));
             }
             props.insert(("*".into(), k.clone(), gk));

@@ -213,21 +213,21 @@ mod class_tests {
     }
 
     fn node(id: i64) -> Node {
-        Node {
+        Node::new(
             id,
-            labels: Arc::new(Vec::new()),
-            properties: PropertyMap::share(BTreeMap::new()),
-        }
+            Arc::new(Vec::new()),
+            PropertyMap::share(BTreeMap::new()),
+        )
     }
 
     fn rel(id: i64) -> Relationship {
-        Relationship {
+        Relationship::new(
             id,
-            start: 1,
-            end: 2,
-            rel_type: "R".to_string(),
-            properties: PropertyMap::share(BTreeMap::new()),
-        }
+            1,
+            2,
+            "R".to_string(),
+            PropertyMap::share(BTreeMap::new()),
+        )
     }
 
     #[test]

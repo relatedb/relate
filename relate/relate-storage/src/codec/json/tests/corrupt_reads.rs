@@ -21,7 +21,8 @@ fn assert_corrupt_snapshots_fail_open(store: &StoreTarget, reopened: &StoreTarge
             let bytes = serde_json::to_vec(&baseline).unwrap();
             put_object(store, GRAPH_JSON, &bytes).unwrap();
             let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
-            let Value::Map(map) = &loaded.node(2).unwrap().properties["payload"] else {
+            let node = loaded.node(2).unwrap();
+            let Value::Map(map) = &node.properties()["payload"] else {
                 panic!("legacy map tag must remain ordinary data")
             };
             assert_eq!(map["__type"], Value::String("map".into()));
@@ -30,15 +31,15 @@ fn assert_corrupt_snapshots_fail_open(store: &StoreTarget, reopened: &StoreTarge
                 Value::map(BTreeMap::from([("x".into(), Value::Int(1))]))
             );
             assert_eq!(
-                loaded.node(1).unwrap().properties["point"],
-                graph.node(1).unwrap().properties["point"]
+                loaded.node(1).unwrap().properties()["point"],
+                graph.node(1).unwrap().properties()["point"]
             );
             let loaded_rel = loaded.rel(3).unwrap();
             let original_rel = graph.rel(3).unwrap();
-            let Value::Map(loaded_map) = &loaded_rel.properties["payload"] else {
+            let Value::Map(loaded_map) = &loaded_rel.properties()["payload"] else {
                 panic!("legacy relationship payload must be a map")
             };
-            let Value::Map(original_map) = &original_rel.properties["payload"] else {
+            let Value::Map(original_map) = &original_rel.properties()["payload"] else {
                 panic!("original relationship payload must be a map")
             };
             assert_eq!(loaded_map["duration"], original_map["duration"]);
@@ -125,20 +126,20 @@ fn assert_geometry_snapshots_fail_open(store: &StoreTarget, reopened: &StoreTarg
         put_object(store, GRAPH_JSON, &baseline_bytes).unwrap();
         let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
         assert_eq!(
-            loaded.node(1).unwrap().properties,
-            graph.node(1).unwrap().properties,
+            loaded.node(1).unwrap().properties(),
+            graph.node(1).unwrap().properties(),
             "Point and Vector must remain readable in both versions"
         );
         if legacy {
             assert_eq!(
-                loaded.node(2).unwrap().properties["payload"],
+                loaded.node(2).unwrap().properties()["payload"],
                 Value::map(BTreeMap::from([(
                     "safe".into(),
                     Value::List(vec![Value::Int(1)].into())
                 )]))
             );
             assert_eq!(
-                loaded.rel(3).unwrap().properties["payload"],
+                loaded.rel(3).unwrap().properties()["payload"],
                 Value::map(BTreeMap::from([
                     ("__type".into(), Value::String("custom".into())),
                     ("items".into(), Value::List(vec![Value::Int(1)].into())),
@@ -146,12 +147,12 @@ fn assert_geometry_snapshots_fail_open(store: &StoreTarget, reopened: &StoreTarg
             );
         } else {
             assert_eq!(
-                loaded.node(2).unwrap().properties,
-                graph.node(2).unwrap().properties
+                loaded.node(2).unwrap().properties(),
+                graph.node(2).unwrap().properties()
             );
             assert_eq!(
-                loaded.rel(3).unwrap().properties,
-                graph.rel(3).unwrap().properties
+                loaded.rel(3).unwrap().properties(),
+                graph.rel(3).unwrap().properties()
             );
         }
 

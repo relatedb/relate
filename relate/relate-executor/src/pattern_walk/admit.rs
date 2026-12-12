@@ -295,14 +295,7 @@ pub(crate) fn rel_edge_ok(
             let Some(rel) = graph.rel_stub(rid) else {
                 return Ok(false);
             };
-            if !label_expr_matches(
-                graph,
-                row,
-                params,
-                type_expr,
-                std::slice::from_ref(&rel.rel_type),
-                true,
-            )? {
+            if !label_expr_matches(graph, row, params, type_expr, &[rel.rel_type()], true)? {
                 return Ok(false);
             }
         }

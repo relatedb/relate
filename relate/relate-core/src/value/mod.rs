@@ -11,9 +11,10 @@ pub use relate_model::{Coord, VectorCoords};
 use relate_model::identifier::quote_identifier_shaped;
 
 use crate::temporal::Temporal;
-use crate::{NodeId, RelId};
+use crate::NodeId;
 
 mod depth;
+mod entity;
 mod json;
 pub(crate) mod map;
 mod ordering;
@@ -24,33 +25,12 @@ pub use depth::{
     crosses_uuid, next_depth, value_depth_exceeded, SharedDepthScope, MAX_VALUE_DEPTH,
 };
 pub(crate) use depth::{descends, DEPTH_LIMIT_MARKER};
+pub use entity::{Node, Path, Relationship};
 pub use json::{pack_decoded_values, tagged_str, TaggedStr};
 pub use map::ValueMap;
 use point::point_display;
 pub use point::{point_component, point_to_string_text};
 pub use props::PropertyMap;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Node {
-    pub id: NodeId,
-    pub labels: Arc<Vec<String>>,
-    pub properties: Arc<PropertyMap>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Relationship {
-    pub id: RelId,
-    pub start: NodeId,
-    pub end: NodeId,
-    pub rel_type: String,
-    pub properties: Arc<PropertyMap>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Path {
-    pub nodes: Vec<Node>,
-    pub rels: Vec<Relationship>,
-}
 
 /// OpenCypher runtime value.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -560,142 +540,6 @@ impl Value {
                 coords.value_text(*coord)
             }
         }
-    }
-}
-
-/// The logical size (ADR-0042) `add` sums for one entity standing alone,
-/// as the value holding it counts it.
-fn entity_logical_bytes(
-    add: impl FnOnce(&mut u64, u64, u32, &mut ExpansionMemo) -> ControlFlow<()>,
-) -> u64 {
-    let mut total = 0;
-    let next = next_depth(0).expect("one container is within the ADR-0462 depth cap");
-    let flow = add(&mut total, u64::MAX, next, &mut ExpansionMemo::off());
-    debug_assert!(flow.is_continue(), "an entity's logical bytes broke");
-    total
-}
-
-impl Node {
-    /// Documented logical size (ADR-0042) — its labels and properties,
-    /// exactly as a [`Value::Node`] holding it counts them.
-    pub fn logical_bytes(&self) -> u64 {
-        entity_logical_bytes(|acc, budget, depth, memo| {
-            add_node_bytes(self, acc, budget, depth, memo)
-        })
-    }
-
-    pub fn to_cypher_literal(&self) -> String {
-        self.to_cypher_literal_at(0)
-    }
-
-    /// [`Node::to_cypher_literal`] with the ADR-0462 `depth` (the number of
-    /// containers enclosing this node).
-    fn to_cypher_literal_at(&self, depth: u32) -> String {
-        let Some(next) = next_depth(depth) else {
-            return DEPTH_LIMIT_MARKER.into();
-        };
-        let labels: String = self.labels.iter().map(|l| format!(":{l}")).collect();
-        let props = props_suffix(&self.properties, next);
-        format!("({labels}{props})")
-    }
-}
-
-impl Relationship {
-    /// Documented logical size (ADR-0042) — its type and properties,
-    /// exactly as a [`Value::Relationship`] holding it counts them.
-    pub fn logical_bytes(&self) -> u64 {
-        entity_logical_bytes(|acc, budget, depth, memo| {
-            add_rel_bytes(self, acc, budget, depth, memo)
-        })
-    }
-
-    pub fn to_cypher_literal(&self) -> String {
-        self.to_cypher_literal_at(0)
-    }
-
-    /// [`Relationship::to_cypher_literal`] with the ADR-0462 `depth`.
-    fn to_cypher_literal_at(&self, depth: u32) -> String {
-        let Some(next) = next_depth(depth) else {
-            return DEPTH_LIMIT_MARKER.into();
-        };
-        let props = props_suffix(&self.properties, next);
-        format!("[:{}{}]", self.rel_type, props)
-    }
-}
-
-impl Path {
-    pub fn to_cypher_literal(&self) -> String {
-        self.to_cypher_literal_at(0)
-    }
-
-    /// [`Path::to_cypher_literal`] with the ADR-0462 `depth`.
-    fn to_cypher_literal_at(&self, depth: u32) -> String {
-        // The path itself is the container (`depth + 1`); its embedded
-        // entities are not an extra level, so they get `depth`.
-        if next_depth(depth).is_none() {
-            return DEPTH_LIMIT_MARKER.into();
-        }
-        format!(
-            "<{}>",
-            self.walk(
-                |n| n.to_cypher_literal_at(depth),
-                |r, current| directed(direction_arrows(r, current), r.to_cypher_literal_at(depth))
-            )
-        )
-    }
-
-    /// The CIP-271 `toString()` form of a path: no enclosing `<…>` and no
-    /// properties — the same label-only / type-only element rendering a
-    /// standalone node or relationship gets (Neo4j 2026.10.1 renders
-    /// `toString(path)` as `(:A)-[:FIRST]->(:B)<-[:SECOND]-(:C)`). The
-    /// display walk renders no properties, so nothing recurses and no
-    /// depth budget applies — the literal twin's guard bounds its own
-    /// property-rendering recursion, not this walk.
-    fn display_string(&self) -> String {
-        self.walk(node_display, |r, current| {
-            directed(direction_arrows(r, current), relationship_display(r))
-        })
-    }
-
-    /// The path's element chain — one node then, if the path continues
-    /// past it, the relationship traversed from it. `node` renders one
-    /// node; `rel` renders one relationship and receives the current
-    /// node's id, the one bit of direction that is always defined: the
-    /// literal and display walks compose their [`direction_arrows`] from
-    /// it, the pretty walk ignores it for its self-dashed form.
-    ///
-    /// The shape — a path is nothing, or a node followed by
-    /// node–relationship–node links — is a **debug** assertion: the
-    /// engine's own constructors always produce it (a violation is an
-    /// engine bug and fails loudly in debug and test builds), while
-    /// `Path`'s public fields let a foreign value (a wire decoder, an
-    /// external binding) carry any shape — and rendering is infallible,
-    /// so a malformed foreign path renders its well-formed prefix
-    /// instead of panicking the library.
-    fn walk(
-        &self,
-        node: impl Fn(&Node) -> String,
-        rel: impl Fn(&Relationship, NodeId) -> String,
-    ) -> String {
-        debug_assert!(
-            self.nodes.len() == self.rels.len() + 1
-                || (self.nodes.is_empty() && self.rels.is_empty()),
-            "a path is a node, then node-relationship-node links - or empty"
-        );
-        let mut s = String::new();
-        if let Some(first) = self.nodes.first() {
-            s.push_str(&node(first));
-            for (i, r) in self.rels.iter().enumerate() {
-                let (Some(current), Some(next)) = (self.nodes.get(i), self.nodes.get(i + 1)) else {
-                    // A relationship beyond the nodes it connects — the
-                    // malformed shape the debug assertion above names.
-                    break;
-                };
-                s.push_str(&rel(r, current.id));
-                s.push_str(&node(next));
-            }
-        }
-        s
     }
 }
 

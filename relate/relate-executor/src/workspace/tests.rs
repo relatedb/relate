@@ -21,14 +21,14 @@ fn shared_string_adds_no_deep_heap_and_a_unique_string_does() {
 
 #[test]
 fn shared_node_wrapper_adds_no_payload() {
-    let node = Value::from_node(Node {
-        id: 1,
-        labels: Arc::new(vec!["Person".into()]),
-        properties: relate_core::PropertyMap::share(BTreeMap::from([(
+    let node = Value::from_node(Node::new(
+        1,
+        Arc::new(vec!["Person".into()]),
+        relate_core::PropertyMap::share(BTreeMap::from([(
             "name".into(),
             Value::String(Arc::from("ada")),
         )])),
-    });
+    ));
     let cloned = node.clone();
     assert_eq!(owned_heap(&node), 0);
     assert_eq!(owned_heap(&cloned), 0);
@@ -232,14 +232,11 @@ fn scratch_deltas_match_the_created_walk() {
     let mut in_adj: HashMap<NodeId, Vec<RelId>> = HashMap::new();
     let mut total = 0;
     for i in 0..12 {
-        let node = Node {
-            id: i,
-            labels: Arc::new(vec!["N".into()]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
-                "i".into(),
-                Value::Int(i),
-            )])),
-        };
+        let node = Node::new(
+            i,
+            Arc::new(vec!["N".into()]),
+            relate_core::PropertyMap::share(BTreeMap::from([("i".into(), Value::Int(i))])),
+        );
         total += created_node_insert_delta(created_nodes.len(), &node);
         nodes.insert(i, node);
         created_nodes.insert(i);
@@ -257,16 +254,16 @@ fn scratch_deltas_match_the_created_walk() {
         );
     }
     for i in 0..8 {
-        let rel = Relationship {
-            id: i,
-            start: i,
-            end: i + 1,
-            rel_type: "R".into(),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        let rel = Relationship::new(
+            i,
+            i,
+            i + 1,
+            "R".into(),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "name".into(),
                 Value::String(Arc::from("edge")),
             )])),
-        };
+        );
         total += created_rel_insert_delta(
             created_rels.len(),
             &rel,
@@ -292,13 +289,13 @@ fn scratch_deltas_match_the_created_walk() {
             )
         );
     }
-    let loop_rel = Relationship {
-        id: 100,
-        start: 0,
-        end: 0,
-        rel_type: "L".into(),
-        properties: relate_core::PropertyMap::share(BTreeMap::new()),
-    };
+    let loop_rel = Relationship::new(
+        100,
+        0,
+        0,
+        "L".into(),
+        relate_core::PropertyMap::share(BTreeMap::new()),
+    );
     total += created_rel_insert_delta(
         created_rels.len(),
         &loop_rel,
@@ -322,10 +319,10 @@ fn scratch_deltas_match_the_created_walk() {
         )
     );
 
-    let before_props = created_property_delta(&nodes[&0].properties);
-    std::sync::Arc::make_mut(&mut nodes.get_mut(&0).unwrap().properties)
+    let before_props = created_property_delta(nodes[&0].properties());
+    std::sync::Arc::make_mut(nodes.get_mut(&0).unwrap().properties_arc_mut())
         .insert("extra".into(), Value::String(Arc::from("created-here")));
-    let after_props = created_property_delta(&nodes[&0].properties);
+    let after_props = created_property_delta(nodes[&0].properties());
     total = total - before_props + after_props;
     assert_eq!(
         total,
@@ -340,9 +337,9 @@ fn scratch_deltas_match_the_created_walk() {
         )
     );
 
-    let before_labels = created_label_bytes(&nodes[&1].labels);
-    std::sync::Arc::make_mut(&mut nodes.get_mut(&1).unwrap().labels).push("M".into());
-    let after_labels = created_label_bytes(&nodes[&1].labels);
+    let before_labels = created_label_bytes(nodes[&1].labels());
+    std::sync::Arc::make_mut(nodes.get_mut(&1).unwrap().labels_arc_mut()).push("M".into());
+    let after_labels = created_label_bytes(nodes[&1].labels());
     total = total - before_labels + after_labels;
     assert_eq!(
         total,

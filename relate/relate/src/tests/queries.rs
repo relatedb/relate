@@ -492,7 +492,7 @@ fn match9_var_length_rel_list() {
             let nums: Vec<_> = xs
                 .iter()
                 .map(|v| match v {
-                    Value::Relationship(rel) => rel.properties.get("num").cloned(),
+                    Value::Relationship(rel) => rel.properties().get("num").cloned(),
                     other => panic!("not a rel: {other:?}"),
                 })
                 .collect();
@@ -692,8 +692,8 @@ fn deleted_node_binding_remains_as_empty_tombstone() {
     let Value::Node(node) = &result.rows[0][0] else {
         panic!("deleted binding should remain a node value");
     };
-    assert!(node.labels.is_empty());
-    assert!(node.properties.is_empty());
+    assert!(node.labels().is_empty());
+    assert!(node.properties().is_empty());
 }
 
 /// A later `MATCH` on the deleted-but-bound variable still matches it: the

@@ -34,22 +34,22 @@ impl ExecGraph<'_> {
         let labels = std::sync::Arc::new(labels);
         let properties = std::sync::Arc::new(relate_core::PropertyMap::from(properties));
         let (labels_added, labels_removed) = self.label_deltas(&s, &labels, LabelChange::Gain);
-        s.reserve_new_node(&Node {
-            id: 0,
-            labels: std::sync::Arc::clone(&labels),
-            properties: std::sync::Arc::clone(&properties),
-        })?;
+        s.reserve_new_node(&Node::new(
+            0,
+            std::sync::Arc::clone(&labels),
+            std::sync::Arc::clone(&properties),
+        ))?;
         let id = s.alloc_node()?;
         s.statement.stats.nodes_created += 1;
         s.net_label_stats(labels_added, labels_removed);
         s.statement.stats.properties_set += properties.len() as i64;
         s.batch.nodes.insert(
             id,
-            Node {
+            Node::new(
                 id,
-                labels: std::sync::Arc::clone(&labels),
-                properties: std::sync::Arc::clone(&properties),
-            },
+                std::sync::Arc::clone(&labels),
+                std::sync::Arc::clone(&properties),
+            ),
         );
         s.batch.bump_live_labels(&labels, 1);
         self.push_write(
@@ -76,25 +76,25 @@ impl ExecGraph<'_> {
         }
         let properties = std::sync::Arc::new(relate_core::PropertyMap::from(properties));
         let mut s = self.scratch_mut();
-        s.reserve_new_rel(&Relationship {
-            id: 0,
+        s.reserve_new_rel(&Relationship::new(
+            0,
             start,
             end,
-            rel_type: rel_type.clone(),
-            properties: std::sync::Arc::clone(&properties),
-        })?;
+            rel_type.clone(),
+            std::sync::Arc::clone(&properties),
+        ))?;
         let id = s.alloc_rel()?;
         s.statement.stats.relationships_created += 1;
         s.statement.stats.properties_set += properties.len() as i64;
         s.batch.rels.insert(
             id,
-            Relationship {
+            Relationship::new(
                 id,
                 start,
                 end,
-                rel_type: rel_type.clone(),
-                properties: std::sync::Arc::clone(&properties),
-            },
+                rel_type.clone(),
+                std::sync::Arc::clone(&properties),
+            ),
         );
         s.batch.out_adj.entry(start).or_default().push(id);
         s.batch.in_adj.entry(end).or_default().push(id);
@@ -126,8 +126,8 @@ impl ExecGraph<'_> {
             // (MERGE's match arm) silently misses the node and creates
             // a duplicate. Set/label ops on the copy post on top;
             // postings are sets, so a double post is harmless.
-            for (key, value) in &*n.properties {
-                s.batch.prop_ix.post_value(id, &n.labels, key, value);
+            for (key, value) in n.properties() {
+                s.batch.prop_ix.post_value(id, n.labels(), key, value);
             }
             s.batch.nodes.insert(id, n);
         }
@@ -145,8 +145,8 @@ impl ExecGraph<'_> {
         if !s.batch.rels.contains_key(&id) {
             let r = base.rel_at(id, s.snapshot_ts())?;
             // The node cow's posting contract (above), on the rel index.
-            for (key, value) in &*r.properties {
-                s.batch.rel_prop_ix.post_value(id, &r.rel_type, key, value);
+            for (key, value) in r.properties() {
+                s.batch.rel_prop_ix.post_value(id, r.rel_type(), key, value);
             }
             s.batch.rels.insert(id, r);
         }
@@ -173,7 +173,7 @@ impl ExecGraph<'_> {
         let shift = CreatedShift::begin(&s, created, node_label_bytes(id));
         let mut added = Vec::new();
         if let Some(n) = Self::cow_node(&mut s, self.base, id) {
-            std::sync::Arc::make_mut(&mut n.labels).extend(fresh.iter().cloned());
+            std::sync::Arc::make_mut(n.labels_arc_mut()).extend(fresh.iter().cloned());
             added = fresh;
         }
         shift.finish(&mut s);
@@ -202,7 +202,7 @@ impl ExecGraph<'_> {
         let shift = CreatedShift::begin(&s, created, node_label_bytes(id));
         let mut actually: Vec<String> = Vec::new();
         if let Some(n) = Self::cow_node(&mut s, self.base, id) {
-            actually = std::sync::Arc::make_mut(&mut n.labels)
+            actually = std::sync::Arc::make_mut(n.labels_arc_mut())
                 .extract_if(.., |l| requested.contains(l.as_str()))
                 .collect();
         }
@@ -269,7 +269,7 @@ impl ExecGraph<'_> {
     pub fn replace_properties_node(&self, id: NodeId, map: BTreeMap<String, Value>) {
         let keys: Vec<String> = self
             .node(id)
-            .map(|n| n.properties.keys().cloned().collect())
+            .map(|n| n.properties().keys().cloned().collect())
             .unwrap_or_default();
         self.with_grouped_writes(EntityId::Node(id), || {
             replace_props(keys, map, |k, v| self.set_property_node(id, k, v));
@@ -279,7 +279,7 @@ impl ExecGraph<'_> {
     pub fn replace_properties_rel(&self, id: RelId, map: BTreeMap<String, Value>) {
         let keys: Vec<String> = self
             .rel(id)
-            .map(|r| r.properties.keys().cloned().collect())
+            .map(|r| r.properties().keys().cloned().collect())
             .unwrap_or_default();
         self.with_grouped_writes(EntityId::Rel(id), || {
             replace_props(keys, map, |k, v| self.set_property_rel(id, k, v));
@@ -312,8 +312,8 @@ impl ExecGraph<'_> {
         entity: EntityId,
     ) -> Option<&'b mut std::sync::Arc<relate_core::PropertyMap>> {
         match entity {
-            EntityId::Node(id) => Self::cow_node(s, base, id).map(|n| &mut n.properties),
-            EntityId::Rel(id) => Self::cow_rel(s, base, id).map(|r| &mut r.properties),
+            EntityId::Node(id) => Self::cow_node(s, base, id).map(|n| n.properties_arc_mut()),
+            EntityId::Rel(id) => Self::cow_rel(s, base, id).map(|r| r.properties_arc_mut()),
         }
     }
 
@@ -338,7 +338,7 @@ impl ExecGraph<'_> {
         // a missing rel has nothing to delete (the `let … else` twin of
         // `delete_node`'s form).
         let Some(r) = self.rel(id) else { return };
-        let nprops = r.properties.len() as i64;
+        let nprops = r.properties().len() as i64;
         let mut s = self.scratch_mut();
         release_created(&mut s, EntityId::Rel(id));
         s.batch.deleted_rels.insert(id);
@@ -365,16 +365,16 @@ impl ExecGraph<'_> {
             return;
         };
         let still_connected = !detach && self.has_relationship(id);
-        let nprops = node.properties.len() as i64;
-        let labels = node.labels;
+        let nprops = node.properties().len() as i64;
+        let labels = node.labels();
         let mut s = self.scratch_mut();
         if still_connected {
             s.batch.connected_deletes.insert(id);
         }
-        let (labels_added, labels_removed) = self.label_deltas(&s, &labels, LabelChange::Loss);
+        let (labels_added, labels_removed) = self.label_deltas(&s, labels, LabelChange::Loss);
         release_created(&mut s, EntityId::Node(id));
         s.batch.deleted_nodes.insert(id);
-        s.batch.bump_live_labels(&labels, -1);
+        s.batch.bump_live_labels(labels, -1);
         s.net_label_stats(labels_added, labels_removed);
         net_or_count_delete(&mut s, EntityId::Node(id), nprops);
         self.push_write(s, RedoOp::delete_node(id));
@@ -521,7 +521,7 @@ fn node_label_bytes(id: NodeId) -> impl Fn(&WriteScratch) -> Option<u64> {
         s.batch
             .nodes
             .get(&id)
-            .map(|node| crate::workspace::created_label_bytes(&node.labels))
+            .map(|node| crate::workspace::created_label_bytes(node.labels()))
     }
 }
 
@@ -529,8 +529,8 @@ fn node_label_bytes(id: NodeId) -> impl Fn(&WriteScratch) -> Option<u64> {
 fn property_bytes(entity: EntityId) -> impl Fn(&WriteScratch) -> Option<u64> {
     move |s| {
         let properties = match entity {
-            EntityId::Node(id) => &s.batch.nodes.get(&id)?.properties,
-            EntityId::Rel(id) => &s.batch.rels.get(&id)?.properties,
+            EntityId::Node(id) => s.batch.nodes.get(&id)?.properties(),
+            EntityId::Rel(id) => s.batch.rels.get(&id)?.properties(),
         };
         Some(crate::workspace::created_property_delta(properties))
     }

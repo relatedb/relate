@@ -54,13 +54,13 @@ pub(super) fn schema_node_type_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<Strin
         let Some(node) = graph.node(id) else {
             continue;
         };
-        let mut labels = (*node.labels).clone();
+        let mut labels = node.labels().to_vec();
         labels.sort();
         labels.dedup();
         categories
             .entry(labels)
             .or_default()
-            .observe(&node.properties);
+            .observe(node.properties());
     }
     let mut rows = Vec::new();
     for (labels, category) in categories {
@@ -86,9 +86,9 @@ pub(super) fn schema_rel_type_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<String
             continue;
         };
         categories
-            .entry(rel.rel_type)
+            .entry(rel.rel_type().to_string())
             .or_default()
-            .observe(&rel.properties);
+            .observe(rel.properties());
     }
     let mut rows = Vec::new();
     for (rel_type, category) in categories {

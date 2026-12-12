@@ -96,8 +96,8 @@ fn other_rel_that_gains_triple_keys_stays_on_the_floor() {
     g.apply_redo(created, g.commit_ts() + 1).unwrap();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
     assert_eq!(g.used_bytes() as i64 - before as i64, estimate);
-    assert_eq!(g.rel(1).unwrap().properties.len(), 4);
-    assert_eq!(g.rel(2).unwrap().properties.len(), 3);
+    assert_eq!(g.rel(1).unwrap().properties().len(), 4);
+    assert_eq!(g.rel(2).unwrap().properties().len(), 3);
 }
 
 /// The once-per-walk seeded-mate protocol, stated once for every

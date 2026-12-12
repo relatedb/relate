@@ -114,10 +114,10 @@ fn clear_key(value: &mut Value, key: &str) {
         // Shared with another row (the value is an `Arc`). Copy the entity
         // only when this removal is not the sole owner.
         Value::Node(node) => {
-            Arc::make_mut(&mut Arc::make_mut(node).properties).remove(key);
+            Arc::make_mut(Arc::make_mut(node).properties_arc_mut()).remove(key);
         }
         Value::Relationship(rel) => {
-            Arc::make_mut(&mut Arc::make_mut(rel).properties).remove(key);
+            Arc::make_mut(Arc::make_mut(rel).properties_arc_mut()).remove(key);
         }
         _ => {}
     }

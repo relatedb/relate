@@ -421,11 +421,11 @@ mod tests {
     #[test]
     fn entity_set_ids_filter_by_candidate_kind() {
         let node = |id| {
-            Value::Node(std::sync::Arc::new(relate_core::Node {
+            Value::Node(std::sync::Arc::new(relate_core::Node::new(
                 id,
-                labels: std::sync::Arc::new(Vec::new()),
-                properties: std::sync::Arc::new(PropertyMap::new()),
-            }))
+                std::sync::Arc::new(Vec::new()),
+                std::sync::Arc::new(PropertyMap::new()),
+            )))
         };
         let value = Value::List(vec![node(1), Value::Null, Value::Int(3)].into());
         assert_eq!(

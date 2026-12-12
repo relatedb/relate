@@ -39,7 +39,7 @@ fn query_ids(c: &mut relate::Connection, statement: &str) -> Vec<String> {
         .rows
         .iter()
         .map(|row| match &row[0] {
-            Value::Node(node) => match node.properties.get("id") {
+            Value::Node(node) => match node.properties().get("id") {
                 Some(Value::String(id)) => id.to_string(),
                 other => panic!("the node carries a string id, got {other:?}"),
             },

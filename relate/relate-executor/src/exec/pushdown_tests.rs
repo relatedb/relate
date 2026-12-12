@@ -269,7 +269,7 @@ fn fold_projects_node_with_properties() {
         panic!("expected a node");
     };
     assert_eq!(
-        n.properties.get("title"),
+        n.properties().get("title"),
         Some(&Value::String("oversight".into())),
         "folded projection clipped the node to its labels"
     );

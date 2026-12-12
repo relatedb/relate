@@ -155,25 +155,25 @@ fn offline_adoption_recovers_pre_adr_snapshot_and_wal_without_lock_files() {
     assert_eq!(restored.live_node_count(), 2);
     assert_eq!(
         restored.node(0).unwrap(),
-        relate_core::Node {
-            id: 0,
-            labels: vec!["Person".into()].into(),
-            properties: relate_core::PropertyMap::share(std::collections::BTreeMap::from([
+        relate_core::Node::new(
+            0,
+            vec!["Person".into()].into(),
+            relate_core::PropertyMap::share(std::collections::BTreeMap::from([
                 ("age".into(), relate_core::Value::Int(37)),
                 ("name".into(), relate_core::Value::String("Ada".into())),
-            ])),
-        }
+            ]))
+        )
     );
     assert_eq!(
         restored.node(1).unwrap(),
-        relate_core::Node {
-            id: 1,
-            labels: vec!["Person".into()].into(),
-            properties: relate_core::PropertyMap::share(std::collections::BTreeMap::from([
+        relate_core::Node::new(
+            1,
+            vec!["Person".into()].into(),
+            relate_core::PropertyMap::share(std::collections::BTreeMap::from([
                 ("age".into(), relate_core::Value::Int(42)),
                 ("name".into(), relate_core::Value::String("Bob".into())),
-            ])),
-        }
+            ]))
+        )
     );
     drop((restored, replayed, target));
     // Migration rewrote the snapshot at the current format: graph.json

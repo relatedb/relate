@@ -220,11 +220,11 @@ pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
                     } else if graph.is_deleted_node(n.id) {
                         row.insert(
                             k,
-                            Value::from_node(relate_core::Node {
-                                id: n.id,
-                                labels: Arc::new(Vec::new()),
-                                properties: relate_core::PropertyMap::share(BTreeMap::new()),
-                            }),
+                            Value::from_node(relate_core::Node::new(
+                                n.id,
+                                Arc::new(Vec::new()),
+                                relate_core::PropertyMap::share(BTreeMap::new()),
+                            )),
                         );
                     }
                 }
@@ -241,13 +241,13 @@ pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
                         // map and never a silent `{}`.
                         row.insert(
                             k,
-                            Value::from_relationship(relate_core::Relationship {
-                                id: r.id,
-                                start: r.start,
-                                end: r.end,
-                                rel_type: r.rel_type.clone(),
-                                properties: relate_core::PropertyMap::share(BTreeMap::new()),
-                            }),
+                            Value::from_relationship(relate_core::Relationship::new(
+                                r.id,
+                                r.start,
+                                r.end,
+                                r.rel_type().to_string(),
+                                relate_core::PropertyMap::share(BTreeMap::new()),
+                            )),
                         );
                     }
                 }

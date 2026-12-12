@@ -589,7 +589,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                 let Some(entity) = graph.rel(id) else {
                     continue;
                 };
-                if entity.rel_type != constraint.label {
+                if entity.rel_type() != constraint.label {
                     continue;
                 }
                 if let Some(label) = &enforced_label {
@@ -619,7 +619,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                 let values: Vec<_> = constraint
                     .properties
                     .iter()
-                    .map(|key| entity.properties.get(key).cloned().unwrap_or(Value::Null))
+                    .map(|key| entity.properties().get(key).cloned().unwrap_or(Value::Null))
                     .collect();
                 oracle_values(
                     &constraint,
@@ -635,7 +635,11 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                 let Some(entity) = graph.node(id) else {
                     continue;
                 };
-                if !entity.labels.iter().any(|label| label == &constraint.label) {
+                if !entity
+                    .labels()
+                    .iter()
+                    .any(|label| label == &constraint.label)
+                {
                     continue;
                 }
                 if matches!(
@@ -643,7 +647,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                     Some(ConstraintType::LabelExistence | ConstraintType::NodeLabelExistence)
                 ) && enforced_label
                     .as_ref()
-                    .is_some_and(|label| !entity.labels.contains(label))
+                    .is_some_and(|label| !entity.labels().contains(label))
                 {
                     return Err(Error::execution(format!(
                         "ConstraintValidationFailed: node with label {} must also have label {}",
@@ -654,7 +658,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                 let values: Vec<_> = constraint
                     .properties
                     .iter()
-                    .map(|key| entity.properties.get(key).cloned().unwrap_or(Value::Null))
+                    .map(|key| entity.properties().get(key).cloned().unwrap_or(Value::Null))
                     .collect();
                 oracle_values(
                     &constraint,

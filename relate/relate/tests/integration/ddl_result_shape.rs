@@ -241,12 +241,8 @@ fn ddl_stage_seeds_next_chain() {
         let Value::Node(node) = &result.rows[0][0] else {
             panic!("`{statement}`: expected a node, got {:?}", result.rows[0]);
         };
-        assert_eq!(
-            node.labels.as_slice(),
-            ["N".to_string()].as_slice(),
-            "`{statement}`"
-        );
-        assert_eq!(node.properties["p"], Value::Int(1), "`{statement}`");
+        assert_eq!(node.labels(), ["N".to_string()].as_slice(), "`{statement}`");
+        assert_eq!(node.properties()["p"], Value::Int(1), "`{statement}`");
     }
 }
 

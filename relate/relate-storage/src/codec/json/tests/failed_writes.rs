@@ -8,17 +8,17 @@ use std::sync::Arc;
 fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTarget) {
     let empty = Graph::default();
     empty
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "bad".into(),
                 Value::map(BTreeMap::from([(
                     "nested".into(),
                     Value::List(vec![Value::Float(f64::NAN)].into()),
                 )])),
             )])),
-        })
+        ))
         .unwrap();
     empty.set_commit_ts(1);
     let error = crate::checkpoint(store, &empty, None).unwrap_err();
@@ -39,20 +39,17 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
 
     let invalid = Graph::default();
     invalid
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["N".into()]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
-                "ok".into(),
-                Value::Int(1),
-            )])),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["N".into()]),
+            relate_core::PropertyMap::share(BTreeMap::from([("ok".into(), Value::Int(1))])),
+        ))
         .unwrap();
     invalid
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["N".into()]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["N".into()]),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "point".into(),
                 Value::Point(PointValue {
                     srid: 4326,
@@ -61,7 +58,7 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
                     z: None,
                 }),
             )])),
-        })
+        ))
         .unwrap();
     invalid.set_commit_ts(1);
     let error = crate::checkpoint(store, &invalid, None).unwrap_err();
@@ -76,30 +73,30 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
     // A nested non-finite scalar in a relationship also fails the entire write.
     let nested = Graph::default();
     nested
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::new()),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        ))
         .unwrap();
     nested
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::new()),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        ))
         .unwrap();
     nested
-        .load_checkpoint_rel(Relationship {
-            id: 3,
-            start: 1,
-            end: 2,
-            rel_type: "R".into(),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_rel(Relationship::new(
+            3,
+            1,
+            2,
+            "R".into(),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "payload".into(),
                 Value::List(vec![Value::Float(f64::INFINITY)].into()),
             )])),
-        })
+        ))
         .unwrap();
     nested.set_commit_ts(1);
     let error = crate::checkpoint(store, &nested, None).unwrap_err();
@@ -127,12 +124,12 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
     );
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
     assert_eq!(
-        loaded.node(1).unwrap().properties,
-        baseline.node(1).unwrap().properties
+        loaded.node(1).unwrap().properties(),
+        baseline.node(1).unwrap().properties()
     );
     assert_eq!(
-        loaded.rel(3).unwrap().properties,
-        baseline.rel(3).unwrap().properties
+        loaded.rel(3).unwrap().properties(),
+        baseline.rel(3).unwrap().properties()
     );
 }
 
@@ -333,14 +330,14 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
                 let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
                 for id in [1, 2] {
                     assert_eq!(
-                        loaded.node(id).unwrap().properties,
-                        baseline.node(id).unwrap().properties,
+                        loaded.node(id).unwrap().properties(),
+                        baseline.node(id).unwrap().properties(),
                         "{name}"
                     );
                 }
                 assert_eq!(
-                    loaded.rel(3).unwrap().properties,
-                    baseline.rel(3).unwrap().properties,
+                    loaded.rel(3).unwrap().properties(),
+                    baseline.rel(3).unwrap().properties(),
                     "{name}"
                 );
             } else {
@@ -391,33 +388,33 @@ fn assert_local_datetime_range_checkpoint(store: &StoreTarget, reopened: &StoreT
     ];
     let baseline = Graph::default();
     baseline
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "upper".into(),
                 fixed_offset_datetime("+262142-12-31T22:59:59.999999999", 3600),
             )])),
-        })
+        ))
         .unwrap();
     baseline
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::new()),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        ))
         .unwrap();
     baseline
-        .load_checkpoint_rel(Relationship {
-            id: 3,
-            start: 1,
-            end: 2,
-            rel_type: "R".into(),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_rel(Relationship::new(
+            3,
+            1,
+            2,
+            "R".into(),
+            relate_core::PropertyMap::share(BTreeMap::from([(
                 "lower".into(),
                 fixed_offset_datetime("-262143-01-01T01:00:00", -3600),
             )])),
-        })
+        ))
         .unwrap();
     baseline.set_commit_ts(1);
 
@@ -461,12 +458,12 @@ fn assert_local_datetime_range_checkpoint(store: &StoreTarget, reopened: &StoreT
                 );
                 let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(reopened).unwrap();
                 assert_eq!(
-                    loaded.node(1).unwrap().properties,
-                    baseline.node(1).unwrap().properties
+                    loaded.node(1).unwrap().properties(),
+                    baseline.node(1).unwrap().properties()
                 );
                 assert_eq!(
-                    loaded.rel(3).unwrap().properties,
-                    baseline.rel(3).unwrap().properties
+                    loaded.rel(3).unwrap().properties(),
+                    baseline.rel(3).unwrap().properties()
                 );
             } else {
                 assert!(!object_exists(store, GRAPH_JSON).unwrap());

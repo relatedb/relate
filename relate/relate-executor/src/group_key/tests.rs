@@ -147,16 +147,16 @@ fn map_key_order_does_not_matter() {
 
 #[test]
 fn nodes_key_by_id() {
-    let n1 = Node {
-        id: 1,
-        labels: Arc::new(vec!["P".to_string()]),
-        properties: relate_core::PropertyMap::share(BTreeMap::new()),
-    };
-    let n2 = Node {
-        id: 2,
-        labels: Arc::new(vec!["P".to_string()]),
-        properties: relate_core::PropertyMap::share(BTreeMap::new()),
-    };
+    let n1 = Node::new(
+        1,
+        Arc::new(vec!["P".to_string()]),
+        relate_core::PropertyMap::share(BTreeMap::new()),
+    );
+    let n2 = Node::new(
+        2,
+        Arc::new(vec!["P".to_string()]),
+        relate_core::PropertyMap::share(BTreeMap::new()),
+    );
     // Structurally identical but different ids -> distinct.
     assert_ne!(key(Value::from_node(n1.clone())), key(Value::from_node(n2)));
     assert_eq!(key(Value::from_node(n1.clone())), key(Value::from_node(n1)));

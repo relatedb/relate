@@ -68,8 +68,8 @@ fn real_page_and_decoded_envelopes_split_into_reopenable_parts() {
             let cut = wal.rotate().unwrap();
             wal.recycle(cut).unwrap();
             let (reopened, _) = open_store::<relate_executor::Graph>(&store).unwrap();
-            assert_eq!(reopened.node(0).unwrap().labels.as_ref(), &labels[0]);
-            assert_eq!(reopened.node(1).unwrap().labels.as_ref(), &labels[1]);
+            assert_eq!(reopened.node(0).unwrap().labels(), &labels[0]);
+            assert_eq!(reopened.node(1).unwrap().labels(), &labels[1]);
         });
     };
 
@@ -158,8 +158,8 @@ fn late_numeric_collections_preflight_before_encoding_and_split_reopen() {
         assert!(manifest.node_parts.len() > 1);
         assert!(manifest.rel_parts.len() > 1);
         let (reopened, _) = open_store::<relate_executor::Graph>(&store).unwrap();
-        assert_eq!(reopened.node(70).unwrap().properties.as_ref(), &rich);
-        assert_eq!(reopened.rel_at(70, ts).unwrap().properties.as_ref(), &rich);
+        assert_eq!(reopened.node(70).unwrap().properties(), &rich);
+        assert_eq!(reopened.rel_at(70, ts).unwrap().properties(), &rich);
     });
 }
 
@@ -267,7 +267,7 @@ fn single_row_over_target_reopens_and_hard_page_or_row_failure_keeps_wal() {
                     .0
                     .node(0)
                     .unwrap()
-                    .properties["big"],
+                    .properties()["big"],
                 relate_core::Value::String("x".repeat(payload_len).into())
             );
         });
@@ -290,8 +290,5 @@ fn single_row_over_target_reopens_and_hard_page_or_row_failure_keeps_wal() {
     checkpoint_at(&store, &graph, 0, ts, 1).unwrap();
     let part = &manifest(&store).node_parts[0];
     assert!(part.bytes > 1);
-    assert_eq!(
-        load(&store).unwrap().node(0).unwrap().labels.as_slice(),
-        ["A"]
-    );
+    assert_eq!(load(&store).unwrap().node(0).unwrap().labels(), ["A"]);
 }

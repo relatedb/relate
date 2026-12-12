@@ -42,11 +42,11 @@ pub(crate) fn prop(graph: &ExecGraph<'_>, v: &Value, key: &NamedToken) -> Result
             // through its single-key sibling — the map is never materialized.
             Value::Node(n) => graph
                 .node_prop_resolved(n.id, key)
-                .or_else(|| virtual_own_prop(n.id, &n.properties, text))
+                .or_else(|| virtual_own_prop(n.id, n.properties(), text))
                 .unwrap_or(Value::Null),
             Value::Relationship(r) => graph
                 .rel_prop_resolved(r.id, key)
-                .or_else(|| virtual_own_prop(r.id, &r.properties, text))
+                .or_else(|| virtual_own_prop(r.id, r.properties(), text))
                 .unwrap_or(Value::Null),
             Value::Map(m) => m.get(text).cloned().unwrap_or(Value::Null),
             Value::Temporal(t) => t.component(text)?,

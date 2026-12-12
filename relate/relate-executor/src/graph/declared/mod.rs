@@ -495,7 +495,7 @@ mod tests {
                 .filter(|id| {
                     g.node_at(*id, ts).is_some_and(|n| {
                         Graph::node_carries_labels(&n, &labels)
-                            && n.properties
+                            && n.properties()
                                 .get("x")
                                 .is_some_and(|v| super::range_seek::cmp_holds(v, op, &bound))
                     })

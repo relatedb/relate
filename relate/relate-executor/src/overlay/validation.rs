@@ -96,7 +96,7 @@ impl<'a> ExecGraph<'a> {
                 return None;
             }
             if let Some(n) = s.batch.nodes.get(&id) {
-                return Some(n.labels.iter().any(|l| l == label));
+                return Some(n.labels().iter().any(|l| l == label));
             }
         }
         match lid {
@@ -137,7 +137,7 @@ impl<'a> ExecGraph<'a> {
                     .nodes
                     .iter()
                     .filter(|(id, n)| {
-                        !s.batch.deleted_nodes.contains(id) && n.labels.iter().any(|l| l == label)
+                        !s.batch.deleted_nodes.contains(id) && n.labels().iter().any(|l| l == label)
                     })
                     .map(|(id, _)| *id),
             );
@@ -162,7 +162,9 @@ impl<'a> ExecGraph<'a> {
                 s.batch
                     .rels
                     .iter()
-                    .filter(|(id, r)| !s.batch.deleted_rels.contains(id) && r.rel_type == rel_type)
+                    .filter(|(id, r)| {
+                        !s.batch.deleted_rels.contains(id) && r.rel_type() == rel_type
+                    })
                     .map(|(id, _)| *id),
             );
             ids.sort_unstable();

@@ -72,13 +72,13 @@ fn a_root_level_wal_label_directory_is_user_content_not_the_direct_wal_slot() {
     .unwrap();
     let (graph, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let x = node_by_name(&graph, "x");
-    assert_eq!(x.properties.get("name"), Some(&string("x")));
+    assert_eq!(x.properties().get("name"), Some(&string("x")));
     // The engine re-writes the layout it just loaded: the round-trip
     // keeps the label directory and reopens over it.
     crate::checkpoint(&store, &graph, None).unwrap();
     let (reloaded, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     assert_eq!(
-        node_by_name(&reloaded, "x").properties.get("name"),
+        node_by_name(&reloaded, "x").properties().get("name"),
         Some(&string("x"))
     );
 }
@@ -114,12 +114,12 @@ fn bootstrap_loads_an_external_vault() {
     );
     // `records` is not a rel type (no bare-link evidence): a property.
     let grace = node_by_name(&graph, "Grace");
-    assert!(grace.properties.contains_key("records"));
+    assert!(grace.properties().contains_key("records"));
     // The body became the body property; the `title` label inferred its
     // key from the 1:1 property (no `name` on Book).
     let ada = node_by_name(&graph, "Ada");
     assert_eq!(
-        ada.properties.get("body").and_then(Value::as_string),
+        ada.properties().get("body").and_then(Value::as_string),
         Some("The wanderer.")
     );
 }
@@ -252,7 +252,7 @@ fn external_edits_land_with_an_empty_wal() {
     let (graph, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let ada = node_by_name(&graph, "Ada");
     assert_eq!(
-        ada.properties.get("age"),
+        ada.properties().get("age"),
         Some(&Value::Int(37)),
         "closed-engine vault edits are picked up at open"
     );
@@ -342,28 +342,28 @@ fn a_case_only_duplicate_key_loads_the_first_spelling_and_folds_the_loser() {
 fn parallel_identical_relationships_refuse_the_checkpoint() {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("Ada"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("Ada"))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("Grace"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("Grace"))]),
+        ))
         .unwrap();
     for id in 1..=2 {
         graph
-            .load_checkpoint_rel(Relationship {
+            .load_checkpoint_rel(Relationship::new(
                 id,
-                start: 1,
-                end: 2,
-                rel_type: "KNOWS".into(),
-                properties: props(&[("since", int(1833))]),
-            })
+                1,
+                2,
+                "KNOWS".into(),
+                props(&[("since", int(1833))]),
+            ))
             .unwrap();
     }
     graph.set_next_node_id(3);

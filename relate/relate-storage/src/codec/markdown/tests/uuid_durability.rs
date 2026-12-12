@@ -12,11 +12,11 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
     // One UUID property, beside the temporal ones the main round-trip
     // already covers.
     graph
-        .load_checkpoint_node(Node {
-            id: 90,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("U")), ("id", Value::Uuid(BITS))]),
-        })
+        .load_checkpoint_node(Node::new(
+            90,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("U")), ("id", Value::Uuid(BITS))]),
+        ))
         .unwrap();
     crate::checkpoint(&store, &graph, None).unwrap();
 
@@ -32,5 +32,5 @@ fn uuid_property_roundtrips_at_value_encoding_6() {
     // The property reloads as the UUID kind, not a string.
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let node = loaded.node(90).unwrap();
-    assert_eq!(node.properties.get("id"), Some(&Value::Uuid(BITS)));
+    assert_eq!(node.properties().get("id"), Some(&Value::Uuid(BITS)));
 }

@@ -364,23 +364,23 @@ fn snapshot_from_contents(
     for n in &contents.nodes {
         snapshot.node_ids.push(n.id);
         snapshot.node_label_ids.push(
-            n.labels
+            n.labels()
                 .iter()
                 .map(|label| labels.intern(label))
                 .collect::<Result<Vec<_>>>()?,
         );
         snapshot
             .node_props
-            .push(encode_props(&n.properties, &mut keys, &mut values, n.id)?);
+            .push(encode_props(n.properties(), &mut keys, &mut values, n.id)?);
     }
     for r in &contents.relationships {
         snapshot.rel_ids.push(r.id);
-        snapshot.rel_type_ids.push(labels.intern(&r.rel_type)?);
+        snapshot.rel_type_ids.push(labels.intern(r.rel_type())?);
         snapshot.rel_starts.push(r.start);
         snapshot.rel_ends.push(r.end);
         snapshot
             .rel_props
-            .push(encode_props(&r.properties, &mut keys, &mut values, r.id)?);
+            .push(encode_props(r.properties(), &mut keys, &mut values, r.id)?);
     }
     snapshot.key_dict = keys.into_names();
     snapshot.label_dict = labels.into_names();
@@ -551,10 +551,10 @@ fn decode_contents(snapshot: &ArchivedSnapshot, value_encoding: u64) -> Result<S
             })
             .collect::<Result<Vec<_>>>()?;
         let props = column(&snapshot.node_props, row, "node property")?;
-        nodes.push(Node {
+        nodes.push(Node::new(
             id,
-            labels: Arc::new(labels),
-            properties: decode_props(
+            Arc::new(labels),
+            decode_props(
                 props,
                 &snapshot.key_dict,
                 &snapshot.values,
@@ -562,7 +562,7 @@ fn decode_contents(snapshot: &ArchivedSnapshot, value_encoding: u64) -> Result<S
                 value_encoding,
                 &mut budget,
             )?,
-        });
+        ));
     }
     let mut relationships = Vec::with_capacity(snapshot.rel_ids.len());
     for (row, id) in snapshot.rel_ids.iter().enumerate() {
@@ -574,12 +574,12 @@ fn decode_contents(snapshot: &ArchivedSnapshot, value_encoding: u64) -> Result<S
             .as_str()
             .to_owned();
         let props = column(&snapshot.rel_props, row, "rel property")?;
-        relationships.push(Relationship {
+        relationships.push(Relationship::new(
             id,
-            start: column(&snapshot.rel_starts, row, "rel start")?.to_native(),
-            end: column(&snapshot.rel_ends, row, "rel end")?.to_native(),
+            column(&snapshot.rel_starts, row, "rel start")?.to_native(),
+            column(&snapshot.rel_ends, row, "rel end")?.to_native(),
             rel_type,
-            properties: decode_props(
+            decode_props(
                 props,
                 &snapshot.key_dict,
                 &snapshot.values,
@@ -587,7 +587,7 @@ fn decode_contents(snapshot: &ArchivedSnapshot, value_encoding: u64) -> Result<S
                 value_encoding,
                 &mut budget,
             )?,
-        });
+        ));
     }
     // The catalog rides the manifest to `into_graph` (the rows carry the
     // engine's row models, the manifest the catalog wire).

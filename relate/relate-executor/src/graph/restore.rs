@@ -172,7 +172,7 @@ impl Graph {
         self.catalog
             .lock()
             .unwrap()
-            .record_labels(nodes.iter().flat_map(|node| node.labels.iter().cloned()));
+            .record_labels(nodes.iter().flat_map(|node| node.labels().iter().cloned()));
         let mut names = NameCache::default();
         let rows = nodes
             .iter()
@@ -180,8 +180,8 @@ impl Graph {
                 let live = LiveNode::from_parts_cached(
                     &self.interner,
                     &mut names,
-                    &node.labels,
-                    &node.properties,
+                    node.labels(),
+                    node.properties(),
                 );
                 (node.id, live)
             })
@@ -211,7 +211,7 @@ impl Graph {
         {
             let mut catalog = self.catalog.lock().unwrap();
             for rel in rels {
-                catalog.record_rel_type(rel.rel_type.clone());
+                catalog.record_rel_type(rel.rel_type().to_string());
             }
         }
         let mut names = NameCache::default();
@@ -223,8 +223,8 @@ impl Graph {
                     &mut names,
                     rel.start,
                     rel.end,
-                    &rel.rel_type,
-                    &rel.properties,
+                    rel.rel_type(),
+                    rel.properties(),
                 );
                 (rel.id, live)
             })

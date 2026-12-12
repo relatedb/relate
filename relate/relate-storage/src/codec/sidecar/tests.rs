@@ -25,14 +25,14 @@ use crate::vfs::NativeVfs;
 fn ada_graph() -> Graph {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".to_string()]),
-            properties: PropertyMap::share(BTreeMap::from([(
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".to_string()]),
+            PropertyMap::share(BTreeMap::from([(
                 "name".to_string(),
                 Value::String(Arc::from("Ada")),
             )])),
-        })
+        ))
         .unwrap();
     graph.set_next_node_id(2);
     graph.set_next_rel_id(1);

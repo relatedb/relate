@@ -183,10 +183,10 @@ fn label_entries(graph: &ExecGraph<'_>) -> BTreeMap<String, LabelEntry> {
         let Some(node) = graph.node(id) else {
             continue;
         };
-        for label in node.labels.iter() {
+        for label in node.labels().iter() {
             let entry = labels.entry(label.clone()).or_default();
             entry.count += 1;
-            for (key, value) in node.properties.iter() {
+            for (key, value) in node.properties().iter() {
                 entry
                     .properties
                     .entry(key.clone())
@@ -209,9 +209,9 @@ fn rel_type_entries(
         let Some(rel) = graph.rel(id) else {
             continue;
         };
-        let type_entry = rel_types.entry(rel.rel_type.clone()).or_default();
+        let type_entry = rel_types.entry(rel.rel_type().to_string()).or_default();
         type_entry.count += 1;
-        for (key, value) in rel.properties.iter() {
+        for (key, value) in rel.properties().iter() {
             type_entry
                 .properties
                 .entry(key.clone())
@@ -225,7 +225,7 @@ fn rel_type_entries(
                 .entry(label.clone())
                 .or_default()
                 .relationships
-                .entry(rel.rel_type.clone())
+                .entry(rel.rel_type().to_string())
                 .or_default()
                 .out
                 .record(&end_labels);
@@ -235,7 +235,7 @@ fn rel_type_entries(
                 .entry(label.clone())
                 .or_default()
                 .relationships
-                .entry(rel.rel_type.clone())
+                .entry(rel.rel_type().to_string())
                 .or_default()
                 .incoming
                 .record(&start_labels);
