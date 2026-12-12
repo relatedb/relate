@@ -137,6 +137,19 @@ pub(crate) use probe::resolved_endpoints_exist;
 /// must not desynchronize them.
 pub(crate) const DEFAULT_MAX_HOPS: u32 = 32;
 
+/// Maximum edge visits allowed per pattern walk (frontier BFS and DFS trail
+/// walkers alike) before refusing with `ErrorKind::WalkBudgetExceeded`.
+pub(crate) const WALK_BUDGET: u64 = 10_000_000;
+
+/// Authored refusal when a DFS trail walk crosses [`WALK_BUDGET`] edge visits
+/// (e.g. an unbounded trail count on a branching cyclic graph).
+pub(crate) fn trail_walk_budget_exceeded() -> relate_core::Error {
+    relate_core::Error::execution(format!(
+        "WalkBudgetExceeded: trail walk exceeds {WALK_BUDGET} edge visits per run; \
+         bound the hop window or use RETURN DISTINCT for pair-bounded reachability."
+    ))
+}
+
 /// What a pattern variable is bound to in a row: the one canonical
 /// vocabulary of the four states every binding-aware site distinguishes —
 /// candidacy (exec/candidates, eval_walk/pattern), the fold's bound start, and

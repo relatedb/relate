@@ -108,7 +108,7 @@ use super::rearival::{RearivalRule, RuleBuffers, Verdict};
 /// projects to ~2.5M at the same bound, so 10M leaves ~4x headroom over
 /// the largest legitimate single-seed run while a pathological shape
 /// (huge diameter × states) still fails in well under a second.
-pub(crate) const FRONTIER_WALK_BUDGET: u64 = 10_000_000;
+pub(crate) const FRONTIER_WALK_BUDGET: u64 = crate::pattern_walk::WALK_BUDGET;
 
 /// The budget a frontier run is held to: [`WalkBudget::standard`] is the
 /// only production constructor — there is no ambient knob to turn — and
