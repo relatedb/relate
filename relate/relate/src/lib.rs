@@ -142,6 +142,27 @@ pub use relate_executor::{
     RemoteFailure, StartReason, StatementEffect, StoreReads, VectorScanCounters, WalkStart,
     DEFAULT_LOAD_CSV_MAX_BYTES, LOAD_CSV_MAX_BYTES_CEILING,
 };
+/// The splitter [`run_script_wire`] runs a script through, so an embedder
+/// that wants to know which statement failed can split the script the same
+/// way and run the statements itself. Comment-only pieces are skipped.
+///
+/// ```
+/// use relate::{execute_wire, split_executable_statements, Database};
+///
+/// let db = Database::open(":memory:")?;
+/// let mut conn = db.connect()?;
+/// let script = "CREATE (:A);\nMATCH (x) RETURN y;\nCREATE (:C)";
+/// let mut failed = None;
+/// for (number, statement) in split_executable_statements(script).iter().enumerate() {
+///     if !execute_wire(&mut conn, statement, None)["error"].is_null() {
+///         failed = Some((number + 1, statement.clone()));
+///         break;
+///     }
+/// }
+/// assert_eq!(failed, Some((2, "MATCH (x) RETURN y".to_string())));
+/// # Ok::<(), relate::Error>(())
+/// ```
+pub use relate_splitter::split_executable_statements;
 pub use typed_value::{typed_param_value, typed_response_value, TypedValueError};
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): this re-export and the
