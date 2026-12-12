@@ -60,6 +60,9 @@ final class NativeLib {
         int relate_conn_set_statement_timeout(Pointer conn, long timeoutMs, PointerByReference errorJson);
         int relate_conn_set_access_mode(Pointer conn, int mode, PointerByReference errorJson);
         int relate_conn_access_mode(Pointer conn);
+        int relate_conn_cancel_handle(Pointer conn, PointerByReference out, PointerByReference errorJson);
+        void relate_cancel_handle_cancel(Pointer handle);
+        void relate_cancel_handle_free(Pointer handle);
         int relate_disconnect(Pointer conn);
         int relate_query_params(Pointer conn, String cypher, Pointer params,
                 PointerByReference out, PointerByReference errorJson);

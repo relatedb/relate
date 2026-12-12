@@ -8,6 +8,7 @@ package relate
 */
 import "C"
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -117,6 +118,9 @@ type Connection struct {
 	lifecycle
 	ptr   C.relate_connection
 	scope readScope // the ReadOnly scopes open on this connection (ADR-0887)
+	// cancelHandle ends the running statement from another goroutine
+	// (ADR-0906); it has its own lock, outside the call guard above.
+	cancelHandle *cancelHandle
 }
 
 // cString mints one NUL-terminated C string from a Go string — the one
@@ -279,7 +283,12 @@ func (d *Database) connect(cName *C.char) (*Connection, error) {
 		if err := statusErr(st, errJSON); err != nil {
 			return nil, err
 		}
-		c := &Connection{lifecycle: newLifecycle(callsSerialize), ptr: conn}
+		handle, err := takeCancelHandle(conn)
+		if err != nil {
+			C.relate_disconnect(conn)
+			return nil, err
+		}
+		c := &Connection{lifecycle: newLifecycle(callsSerialize), ptr: conn, cancelHandle: handle}
 		runtime.SetFinalizer(c, (*Connection).Close)
 		return c, nil
 	})
@@ -296,7 +305,10 @@ func (d *Database) Checkpoint() error {
 // Close frees the connection (an open transaction is rolled back). It is
 // idempotent: a second Close is a no-op.
 func (c *Connection) Close() {
-	c.shut(func() { C.relate_disconnect(c.ptr) })
+	c.shut(func() {
+		c.cancelHandle.free()
+		C.relate_disconnect(c.ptr)
+	})
 }
 
 // SetNamespace changes the session namespace (ADR-0117), matched
@@ -383,7 +395,7 @@ func (c *Connection) Classify(cypher string) (*Result, error) {
 // included) returns a *Error from the result's error channel, echoing the
 // caller's own statement — the same text QueryParams reports for it.
 func (c *Connection) ClassifyParams(cypher string, params map[string]any) (*Result, error) {
-	return c.callStatement(cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
+	return c.callStatement(context.Background(), cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
 		return C.relate_classify_params(c.ptr, q, root, res, errJSON)
 	})
 }
@@ -402,7 +414,7 @@ func (c *Connection) Query(cypher string) (*Result, error) {
 // returns a *Error from the result's error channel. A connection-level
 // failure returns a *Error from the call's own out-param.
 func (c *Connection) QueryParams(cypher string, params map[string]any) (*Result, error) {
-	return c.callStatement(cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
+	return c.callStatement(context.Background(), cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
 		return C.relate_query_params(c.ptr, q, root, res, errJSON)
 	})
 }
@@ -411,7 +423,7 @@ func (c *Connection) QueryParams(cypher string, params map[string]any) (*Result,
 // ClassifyParams): the ABI's two statement entry points share their exact
 // signature, so the guard / CString / params-build / status / free / read
 // sequence has one home, parameterized over the entry call alone.
-func (c *Connection) callStatement(cypher string, params map[string]any, entry func(*C.char, C.relate_params, *C.relate_query_result, **C.char) C.relate_status) (*Result, error) {
+func (c *Connection) callStatement(ctx context.Context, cypher string, params map[string]any, entry func(*C.char, C.relate_params, *C.relate_query_result, **C.char) C.relate_status) (*Result, error) {
 	return guarded(&c.lifecycle, func() (*Result, error) {
 		return withCString("statement", cypher, func(q *C.char) (*Result, error) {
 			var root C.relate_params
@@ -424,7 +436,14 @@ func (c *Connection) callStatement(cypher string, params map[string]any, entry f
 			}
 			var res C.relate_query_result
 			var errJSON *C.char
+			// The context watcher starts only now, with the call guard
+			// held, so its cancel can reach no statement but this one.
+			stop, err := c.watchContext(ctx)
+			if err != nil {
+				return nil, err
+			}
 			st := entry(q, root, &res, &errJSON)
+			stop()
 			if err := statusErr(st, errJSON); err != nil {
 				return nil, err
 			}

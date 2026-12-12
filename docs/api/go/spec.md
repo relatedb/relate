@@ -11,6 +11,8 @@ conn, err := db.Connect()
 conn, err := db.ConnectNamespace("system") // ADR-0117; Connect is ConnectNamespace("neo4j")
 err = conn.SetNamespace("neo4j")           // case-insensitive; only between transactions
 err = conn.SetStatementTimeout(5 * time.Second) // ADR-0692; 0 clears; a statement past it returns an *Error (TransactionTimedOutClientConfiguration)
+conn.Cancel()                                    // ADR-0906; from another goroutine: ends the running statement (an *Error "query cancelled"); a no-op between statements and after Close
+res, err = conn.QueryContext(ctx, stmt)          // ADR-0906; ctx ending cancels the statement; the error wraps ctx.Err() and the engine's *Error
 err = conn.ReadOnly(func() error { _, err := conn.Query(stored); return err }) // ADR-0887; read-only scope, restores the previous mode; a write returns an *Error (Statement.AccessMode)
 err = db.Checkpoint()
 err = conn.Begin()
@@ -403,3 +405,20 @@ build tree. `clients/go/include/relate.h` is a copy of
 Fraud and identity load-test binaries (`cmd/fraud-loadtest`,
 `cmd/identity-loadtest`) wrap this client. Flags, mix, and report JSON are
 documented in [`docs/datasets.md`](../../datasets.md).
+
+## Cancellation (ADR-0906)
+
+`QueryContext(ctx, cypher)` and `QueryParamsContext(ctx, cypher, params)` run
+a statement bound to `ctx`. A `ctx` that has already ended returns
+`ctx.Err()` without running the statement. When `ctx` ends while the
+statement runs, the statement is cancelled and the returned error wraps both
+`ctx.Err()` and the engine's `*Error` (message `query cancelled`), so
+`errors.Is(err, context.DeadlineExceeded)` and `errors.As(err, &*relate.Error)`
+both hold. `Cancel()` ends the running statement from another goroutine with
+the same `*Error`; it never takes the connection's call guard, so it is not
+queued behind the statement it stops. With no statement running, and after
+`Close`, `Cancel` does nothing: a cancel is neither queued nor sticky, so a
+late one never aborts the next statement. A cancelled statement fails like a
+timed-out one — inside an explicit transaction it fails the transaction
+(`Rollback`). The connection stays usable. See
+[`examples/cancel.go`](examples/cancel.go).

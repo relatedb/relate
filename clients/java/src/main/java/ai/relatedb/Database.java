@@ -116,7 +116,17 @@ public class Database implements AutoCloseable {
         PointerByReference err = new PointerByReference();
         NativeLib.check(NativeLib.connectNamespace(handle, namespace, out, err),
                 "relate_connect_namespace", err);
-        return new Connection(out.getValue());
+        Pointer connection = out.getValue();
+        PointerByReference cancel = new PointerByReference();
+        PointerByReference cancelErr = new PointerByReference();
+        try {
+            NativeLib.check(NativeLib.lib().relate_conn_cancel_handle(connection, cancel, cancelErr),
+                    "relate_conn_cancel_handle", cancelErr);
+        } catch (RuntimeException e) {
+            NativeLib.lib().relate_disconnect(connection);
+            throw e;
+        }
+        return new Connection(connection, cancel.getValue());
     }
 
     /** Fold the WAL into a checkpoint (refused on a read-only database). */
@@ -151,15 +161,46 @@ public class Database implements AutoCloseable {
 
     /**
      * One session on the database. A connection serves one thread at a
-     * time (the ABI's contract); every method is synchronized to keep
-     * that true. Because every failure travels with its call (ADR-0502
+     * time (the ABI's contract); every method but {@link #cancel} is
+     * synchronized on the connection to keep that true, and {@link #cancel}
+     * alone takes the separate {@code cancelLock}, which guards only the
+     * cancel handle, so it can run while a statement holds the monitor.
+     * Because every failure travels with its call (ADR-0502
      * §2), a query on any executor thread reports its own error.
      */
     public static class Connection implements AutoCloseable {
         private Pointer handle;
+        /**
+         * The C cancel handle (ADR-0906), under its own lock: every other
+         * method here is synchronized and a statement holds the monitor for
+         * its whole run, so {@link #cancel} must not use it.
+         */
+        private final Object cancelLock = new Object();
+        private Pointer cancelHandle;
 
-        Connection(Pointer handle) {
+        Connection(Pointer handle, Pointer cancelHandle) {
             this.handle = handle;
+            this.cancelHandle = cancelHandle;
+        }
+
+        /**
+         * End the statement running on this connection from another thread
+         * (ADR-0906): the running {@link #query} throws a
+         * {@link RelateException} whose message is {@code query cancelled}
+         * (never a timeout), and the connection stays usable. Safe to call
+         * from any thread; it never waits for the statement and never takes
+         * the connection's monitor. With no statement running it does
+         * nothing — a cancel is neither queued nor sticky, so a late one
+         * never aborts the next statement — and after {@link #close} it does
+         * nothing. A cancelled statement fails like a timed-out one: inside
+         * an explicit transaction it fails the transaction ({@link #rollback}).
+         */
+        public void cancel() {
+            synchronized (cancelLock) {
+                if (cancelHandle != null) {
+                    NativeLib.lib().relate_cancel_handle_cancel(cancelHandle);
+                }
+            }
         }
 
         /** Run a statement with no parameters (auto-commit outside an explicit transaction). */
@@ -398,6 +439,10 @@ public class Database implements AutoCloseable {
                 return;
             }
             handle = null;
+            synchronized (cancelLock) {
+                NativeLib.lib().relate_cancel_handle_free(cancelHandle);
+                cancelHandle = null;
+            }
             NativeLib.lib().relate_disconnect(open);
         }
 

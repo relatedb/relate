@@ -596,5 +596,15 @@ conn.setNamespace("NEO4J");             // names match case-insensitively
   `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration`); the
   connection stays usable. `Duration.ZERO` clears the bound (the default:
   none); a negative duration throws `IllegalArgumentException`.
+- `Connection.cancel()` → `relate_conn_cancel_handle` / `relate_cancel_handle_cancel`
+  (ADR-0906): ends the statement running on the connection from another
+  thread; the running `query` throws `RelateException` with the message
+  `query cancelled` (never a timeout) and the connection stays usable.
+  `cancel()` is not synchronized on the connection, so it is never queued
+  behind the statement it stops, and it does nothing between statements
+  (a cancel is neither queued nor sticky) and after `close()`. A cancelled
+  statement fails like a timed-out one: inside an explicit transaction it
+  fails the transaction (`rollback()`). See
+  [`examples/Cancel.java`](examples/Cancel.java).
 - `setNamespace` is refused while an explicit transaction is open, with a
   message ending `Cannot change the namespace while a transaction is open.`
