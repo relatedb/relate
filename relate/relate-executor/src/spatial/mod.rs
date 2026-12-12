@@ -41,9 +41,7 @@ pub(crate) fn point_construct(vals: &[Value]) -> Result<Value> {
         // SyntaxError` ("Type mismatch: expected Map, Node or
         // Relationship but was <type>"); the class is the SyntaxError
         // family, unlike every in-map rejection below.
-        _ => Err(Error::syntax(
-            "InvalidArgumentType: point() requires a map, node, or relationship",
-        )),
+        _ => Err(Error::point_requires_a_map()),
     }
 }
 

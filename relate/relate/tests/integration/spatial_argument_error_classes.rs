@@ -8,7 +8,9 @@
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{error_class, error_class_literal};
+use common::rows::{
+    assert_syntax_error, error_class, error_class_literal, refused, refused_literal,
+};
 use common::values::{map, params};
 use relate::Value;
 
@@ -113,6 +115,25 @@ fn point_non_map_argument_is_a_syntax_error() {
             "{statement}"
         );
     }
+}
+
+/// The planner's compile-time rule (a literal) and the executor's runtime
+/// backstop (a parameter) report the non-map argument through the one
+/// `Error::point_requires_a_map`: same class, same text.
+#[test]
+fn point_non_map_rejection_has_one_text_in_both_layers() {
+    let mut conn = connection();
+    let planner = refused_literal(&mut conn, "RETURN point(5) AS p");
+    let runtime = refused(
+        &mut conn,
+        "RETURN point($v) AS p",
+        params(&[("v", Value::Int(5))]),
+    );
+    let one_home = relate::Error::point_requires_a_map().to_string();
+    assert_eq!(planner.to_string(), one_home);
+    assert_eq!(runtime.to_string(), one_home);
+    assert_syntax_error(&planner);
+    assert_syntax_error(&runtime);
 }
 
 /// A *literal* map with an incomplete key set is the planner's static

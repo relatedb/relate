@@ -449,13 +449,11 @@ fn reject_invalid_point_literals(args: &[Expr]) -> Result<()> {
                 ))
             }
         }
-        // The detail text is shared with the executor's runtime backstop
-        // (`spatial::point_construct`); the two spellings are kept equal by
-        // the class-pin tests. A shared core constant is the follow-up
-        // (LABS-1102).
-        Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::List(_) => Err(
-            Error::syntax("InvalidArgumentType: point() requires a map, node, or relationship"),
-        ),
+        // The rejection is the one `Error::point_requires_a_map`, shared
+        // with the executor's runtime backstop (`spatial::point_construct`).
+        Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::List(_) => {
+            Err(Error::point_requires_a_map())
+        }
         _ => Ok(()),
     }
 }
