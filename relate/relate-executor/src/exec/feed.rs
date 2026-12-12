@@ -86,6 +86,11 @@ struct MappedBatches<'a> {
     input: Box<RowStream<'a>>,
     map: Box<dyn FnMut(Vec<Row>) -> Result<Vec<Row>> + 'a>,
     pending: std::vec::IntoIter<Row>,
+    /// Input batch cap for the next upstream pull. Starts at `BATCH_ROWS` for
+    /// unbounded consumers, or at `1` (doubling up to `BATCH_ROWS`) when a
+    /// downstream `LIMIT` may stop early after a few passing rows.
+    batch_size: usize,
+    adaptive: bool,
     /// The batch the transform last handed back, charged for as long as the
     /// consumer holds it.
     retained: WorkspaceCharge,
@@ -99,9 +104,12 @@ impl MappedBatches<'_> {
             if let Some(row) = self.pending.next() {
                 return Ok(Some(row));
             }
-            let Some(batch) = self.input.next_batch()? else {
+            let Some(batch) = self.input.next_batch_up_to(self.batch_size)? else {
                 return Ok(None);
             };
+            if self.adaptive && self.batch_size < BATCH_ROWS {
+                self.batch_size = self.batch_size.saturating_mul(2).min(BATCH_ROWS);
+            }
             let mapped = (self.map)(batch.into_vec())?;
             self.retained
                 .resize_with(|| crate::workspace::retained_rows_of(&mapped))?;
@@ -293,15 +301,44 @@ impl<'a> RowStream<'a> {
     where
         'a: 'b,
     {
+        self.map_batches_mode(map, record, BATCH_ROWS, false)
+    }
+
+    /// Adaptive variant of [`Self::map_batches`] for row-mapping filters
+    /// followed by a `LIMIT`: starts pulling 1 row at a time and doubles up to
+    /// `BATCH_ROWS`, so a small `LIMIT` stops immediately once enough passing
+    /// rows are found without evaluating the filter on a full 1024-row batch.
+    pub(crate) fn map_batches_adaptive<'b>(
+        self,
+        map: impl FnMut(Vec<Row>) -> Result<Vec<Row>> + 'b,
+        record: Option<ParkedRecord<'a>>,
+    ) -> RowStream<'b>
+    where
+        'a: 'b,
+    {
+        self.map_batches_mode(map, record, 1, true)
+    }
+
+    fn map_batches_mode<'b>(
+        mut self,
+        map: impl FnMut(Vec<Row>) -> Result<Vec<Row>> + 'b,
+        record: Option<ParkedRecord<'a>>,
+        batch_size: usize,
+        adaptive: bool,
+    ) -> RowStream<'b>
+    where
+        'a: 'b,
+    {
         // The mapping pulls its input as the consumer pulls it, so the
         // input's pending work stays pending through this layer.
-        let mut input = self;
-        let inherited = input.take_pending();
+        let inherited = self.take_pending();
         RowStream::from_source(
             Source::Mapped(MappedBatches {
-                input: Box::new(input),
+                input: Box::new(self),
                 map: Box::new(map),
                 pending: Vec::new().into_iter(),
+                batch_size,
+                adaptive,
                 retained: WorkspaceCharge::empty(),
             }),
             ParkedFacts::new(record),
@@ -313,6 +350,13 @@ impl<'a> RowStream<'a> {
     /// stream; a stopped stream yields nothing further. Exhaustion and an
     /// error both report a fused generator's facts.
     pub(crate) fn next_batch(&mut self) -> Result<Option<RowBatch>> {
+        self.next_batch_up_to(BATCH_ROWS)
+    }
+
+    /// Pull up to `max_rows` (at least 1, capped at `BATCH_ROWS`) into the
+    /// next batch.
+    pub(crate) fn next_batch_up_to(&mut self, max_rows: usize) -> Result<Option<RowBatch>> {
+        let cap = max_rows.clamp(1, BATCH_ROWS);
         let mut batch: Vec<Row> = Vec::new();
         // The batch under construction is on the workspace ledger while it
         // fills — the same per-batch rule the drain and the write barrier
@@ -326,7 +370,7 @@ impl<'a> RowStream<'a> {
         // one-batch allowance: at most one batch of input rows rides
         // unpriced beside that state.
         let mut charge = WorkspaceCharge::empty();
-        while batch.len() < BATCH_ROWS {
+        while batch.len() < cap {
             match self.next_row()? {
                 Some(row) => {
                     batch.push(row);

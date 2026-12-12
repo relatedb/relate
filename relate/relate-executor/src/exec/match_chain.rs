@@ -606,7 +606,7 @@ impl<'a> Stage<'a> {
                 // classification-time snapshot of the same set: the one
                 // scoped-batch seam ([`super::project::project_scoped_batch`])
                 // states it.
-                project_scoped_batch(self.ctx, class, Scope::from(scope.as_ref()), batch)?
+                project_scoped_batch(self.ctx, class, Scope::from(scope.as_ref()), batch, false)?
             }
         };
         rows.into_iter()

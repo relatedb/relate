@@ -159,13 +159,28 @@ pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
     else {
         return;
     };
-    if ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
+    let is_empty_filter = matches!(
+        &clauses[len - 2],
+        Clause::With {
+            origin: relate_ir::WithOrigin::Filter,
+            where_clause: None,
+            distinct: false,
+            group_by: None,
+            order,
+            skip: None,
+            limit: None,
+            ..
+        } if order.is_empty()
+    );
+    if !is_empty_filter && ret_items.iter().any(|item| matches!(item.expr, Expr::Star)) {
         return;
     }
-    if !matches!(
-        passthrough_with_projection(&clauses[len - 2]),
-        Some(p) if !p.has_where
-    ) {
+    if !is_empty_filter
+        && !matches!(
+            passthrough_with_projection(&clauses[len - 2]),
+            Some(p) if !p.has_where
+        )
+    {
         return;
     }
     if matches!(&clauses[len - 3], Clause::Match { .. }) {
