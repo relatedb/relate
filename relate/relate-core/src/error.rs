@@ -380,6 +380,17 @@ impl Error {
         Self::Syntax(msg.into())
     }
 
+    /// The rejection of a non-map `point()` argument — one spelling for the
+    /// planner's compile-time shape rule and the executor's runtime backstop
+    /// (`spatial::point_construct`), which report the same SyntaxError class
+    /// with the same text, so the two layers cannot drift.
+    pub fn point_requires_a_map() -> Self {
+        Self::syntax(kind_prefixed(
+            ErrorKind::InvalidArgumentType,
+            "point() requires a map, node, or relationship",
+        ))
+    }
+
     pub fn semantic(msg: impl Into<String>) -> Self {
         Self::Semantic(msg.into())
     }
