@@ -140,3 +140,9 @@ against 4.86 / 4.75 / 5.08 s — parity within that spread, best-of-three
 - Confluence and idempotence are unchanged: the guard moves when a fold
   fires, never its result. A fold the arena walls refuse keeps the
   baseline, so the next pass compares the same length.
+
+## Later references
+
+- [ADR-0910](./0910-short-adjacency-chunks-stay-delta-at-restore.md)
+  re-derives this record's break-even for the restore gate with the sealed
+  chunk's per-chunk fixed costs priced in, and keeps the gate at 4.
