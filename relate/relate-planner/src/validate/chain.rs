@@ -317,7 +317,7 @@ fn validate_stage_with_env(
 /// columns — the query's export set.
 ///
 /// The seed's `names` and `excluded_imports` are the pair
-/// [`crate::names::call_body_names`] derives — its doc owns the invariant
+/// [`crate::names::call_import_exclusions`] derives — its doc owns the invariant
 /// (the seed is the caller-derived incoming names a body-level `RETURN *`
 /// expands; the exclusion set is the scope clause's imports, empty for a
 /// naked body) — and this walk threads them through the chain, whose

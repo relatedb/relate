@@ -8,7 +8,7 @@
 use relate_core::Result;
 
 use super::in_tx_batch::{land_batch, BatchOutcome, ChargedRows};
-use super::{call_export_columns_from_pre_call, pad_null_columns, SubquerySpec};
+use super::{pad_null_columns, SubquerySpec};
 use crate::exec::feed::RowStream;
 use crate::exec::scope::visible_keys;
 use crate::overlay::ExecGraph;
@@ -83,7 +83,7 @@ impl ResidualDrain {
         };
         if stale {
             let columns =
-                call_export_columns_from_pre_call(spec.query, spec.scope, pre_call.clone())?;
+                relate_planner::call_subquery_export_columns(spec.query, spec.scope, &pre_call)?;
             self.shape = Some(ResidualShape { columns, pre_call });
         }
         let shape = self

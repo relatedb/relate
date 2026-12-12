@@ -284,25 +284,10 @@ pub(crate) fn call_export_columns(
     graph: &ExecGraph<'_>,
     query: &Query,
     scope: &relate_ir::CallScope,
-    outer: Option<&Row>,
+    outer: &Row,
 ) -> Result<Vec<String>> {
-    let pre_call = outer
-        .map(|row| visible_keys(graph, row))
-        .unwrap_or_default();
-    call_export_columns_from_pre_call(query, scope, pre_call)
-}
-
-/// Shared `CallScope` → planner-incoming mapping for both
-/// [`call_export_columns`] (from an outer row) and
-/// [`concluding_call_columns`] (from the clauses preceding the CALL) —
-/// the one per-scope home, [`CallScope::body_incoming_names`].
-fn call_export_columns_from_pre_call(
-    query: &Query,
-    scope: &relate_ir::CallScope,
-    pre_call: Vec<String>,
-) -> Result<Vec<String>> {
-    let incoming = scope.body_incoming_names(&query.parts, &pre_call);
-    relate_planner::call_subquery_export_columns(query, scope, &incoming)
+    let pre_call = visible_keys(graph, outer);
+    relate_planner::call_subquery_export_columns(query, scope, &pre_call)
 }
 
 /// A body's final-stage terminal `RETURN` projection — read by the `IN
@@ -333,7 +318,7 @@ fn null_pad_call_row(
     query: &Query,
     scope: &relate_ir::CallScope,
 ) -> Result<Row> {
-    let columns = call_export_columns(graph, query, scope, Some(&row))?;
+    let columns = call_export_columns(graph, query, scope, &row)?;
     pad_null_columns(&mut row, &columns);
     Ok(row)
 }
@@ -385,7 +370,7 @@ fn concluding_call_columns(
             )?;
             // A unit/write-only body exports nothing (empty vec): pass-through
             // outer rows must not leak as column-less result rows.
-            call_export_columns_from_pre_call(query, scope, pre_call)
+            relate_planner::call_subquery_export_columns(query, scope, &pre_call)
         }
         Some(Clause::Call { yield_items, .. }) => {
             // The procedure call must CONCLUDE the part: a call an update

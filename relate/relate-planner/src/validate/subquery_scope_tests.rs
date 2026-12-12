@@ -160,7 +160,7 @@ fn a_naked_body_leading_import_pass_through_still_collides() {
 fn a_scope_clause_body_star_exports_only_its_own_names() {
     let scope = CallScope::Vars(vec![SmallName::from_name("a")]);
     // The seed/exclusion derivation itself is pinned once, in
-    // `names_tests` (`call_body_names_seeds_the_star_fold_and_excludes_scope_clause_imports`);
+    // `names_tests` (`call_import_exclusions_excludes_scope_clause_imports`);
     // this validate-level half pins what the derived lists yield through
     // the chain walk.
     let seed = vec!["a".to_string()];
