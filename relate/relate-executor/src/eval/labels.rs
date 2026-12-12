@@ -33,21 +33,21 @@ pub(crate) fn label_expr_matches(
     row: &Row,
     params: &BTreeMap<String, Value>,
     expr: &LabelExpr,
-    labels: &[String],
+    labels: &[impl AsRef<str>],
     is_rel: bool,
 ) -> Result<bool> {
     Ok(match expr {
-        LabelExpr::Label(name) => labels.iter().any(|label| name == label.as_str()),
+        LabelExpr::Label(name) => labels.iter().any(|label| name == label.as_ref()),
         LabelExpr::Wildcard => is_rel || !labels.is_empty(),
         LabelExpr::Dynamic { expr, quantifier } => {
             let names = dynamic_label_names(graph, row, params, expr)?;
             match quantifier {
                 DynamicLabelQuantifier::Any => names
                     .iter()
-                    .any(|name| labels.iter().any(|label| label == name)),
+                    .any(|name| labels.iter().any(|label| label.as_ref() == name.as_str())),
                 DynamicLabelQuantifier::Default | DynamicLabelQuantifier::All => names
                     .iter()
-                    .all(|name| labels.iter().any(|label| label == name)),
+                    .all(|name| labels.iter().any(|label| label.as_ref() == name.as_str())),
             }
         }
         LabelExpr::Not(inner) => !label_expr_matches(graph, row, params, inner, labels, is_rel)?,

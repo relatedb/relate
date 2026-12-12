@@ -55,7 +55,7 @@ fn adr_vault(root: &Path) -> (PathBuf, usize) {
 /// keys (`name` first; a missing name can name only the id, the name
 /// is what is missing).
 fn string_property<'n>(node: &'n Node, key: &str) -> &'n str {
-    node.properties
+    node.properties()
         .get(key)
         .and_then(Value::as_string)
         .unwrap_or_else(|| {

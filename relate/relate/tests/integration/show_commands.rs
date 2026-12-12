@@ -161,15 +161,15 @@ fn store_constraints_render_by_property_then_kind() {
     let Value::Node(node) = &nodes[0] else {
         panic!("expected a virtual node, got {:?}", nodes[0]);
     };
-    assert_eq!(node.labels.as_slice(), &["NodeLabel".to_string()]);
+    assert_eq!(node.labels(), &["NodeLabel".to_string()]);
     assert_eq!(
-        node.properties.get("label"),
+        node.properties().get("label"),
         Some(&string("L")),
         "{:?}",
-        node.properties
+        node.properties()
     );
-    let Some(Value::List(constraints)) = node.properties.get("constraints") else {
-        panic!("expected a constraints list, got {:?}", node.properties);
+    let Some(Value::List(constraints)) = node.properties().get("constraints") else {
+        panic!("expected a constraints list, got {:?}", node.properties());
     };
     let texts: Vec<&str> = constraints
         .iter()

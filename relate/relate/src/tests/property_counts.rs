@@ -26,12 +26,12 @@ fn walked(db: &Database) -> (GlobalCounts, GlobalCounts) {
     let (mut nodes, mut rels) = (GlobalCounts::default(), GlobalCounts::default());
     for id in graph.all_node_ids_at(ts) {
         if let Some(node) = graph.node_at(id, ts) {
-            nodes.observe_row(node.properties.iter());
+            nodes.observe_row(node.properties().iter());
         }
     }
     for id in graph.all_rel_ids_at(ts) {
         if let Some(rel) = graph.rel_at(id, ts) {
-            rels.observe_row(rel.properties.iter());
+            rels.observe_row(rel.properties().iter());
         }
     }
     (nodes, rels)

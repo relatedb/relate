@@ -80,7 +80,7 @@ fn failed_batch_restores_the_pre_batch_scratch() {
             .get(id)
             .expect("create installs the scratch node");
         assert!(
-            Arc::ptr_eq(&node.properties, properties),
+            Arc::ptr_eq(node.properties_arc(), properties),
             "the scratch node and its redo op share the property map"
         );
         assert_eq!(

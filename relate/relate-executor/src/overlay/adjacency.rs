@@ -275,7 +275,7 @@ impl ExecGraph<'_> {
                 let Some(rel) = s.batch.rels.get(&rid) else {
                     continue;
                 };
-                if !types.matches_name(&rel.rel_type) {
+                if !types.matches_name(rel.rel_type()) {
                     continue;
                 }
                 // Scratch adjacency is written only by `create_rel` under the

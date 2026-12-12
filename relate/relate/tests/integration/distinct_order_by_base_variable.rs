@@ -45,7 +45,7 @@ fn p1_column(result: &QueryResult, column: usize) -> Vec<String> {
         .iter()
         .map(|row| match &row[column] {
             Value::Node(node) => text(
-                node.properties
+                node.properties()
                     .get("p1")
                     .unwrap_or_else(|| panic!("node without p1: {:?}", row[column])),
             ),

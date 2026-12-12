@@ -513,7 +513,11 @@ pub(super) fn id_of(graph: &Graph, name: &str) -> i64 {
         .all_node_ids_at(u64::MAX)
         .into_iter()
         .find(|id| {
-            graph.node_at(*id, u64::MAX).unwrap().properties.get("name")
+            graph
+                .node_at(*id, u64::MAX)
+                .unwrap()
+                .properties()
+                .get("name")
                 == Some(&Value::String(name.into()))
         })
         .unwrap_or_else(|| panic!("no node named {name}"))
@@ -525,7 +529,7 @@ pub(super) fn names_by_id(graph: &Graph) -> BTreeMap<i64, String> {
         .into_iter()
         .map(|id| {
             let node = graph.node_at(id, u64::MAX).unwrap();
-            let name = node.properties.get("name").unwrap().as_string().unwrap();
+            let name = node.properties().get("name").unwrap().as_string().unwrap();
             (id, name.to_string())
         })
         .collect()

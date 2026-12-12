@@ -347,12 +347,12 @@ fn current_properties(graph: &ExecGraph<'_>, value: &Value) -> Option<BTreeMap<S
             // The live node is freshly built, so its property map is uniquely
             // owned and moves out. A deleted node's snapshot map is shared.
             // `SET n = map` still wants the Cypher map type.
-            Some(live) => Arc::unwrap_or_clone(live.properties).into(),
-            None => (*n.properties).clone().into(),
+            Some(live) => Arc::unwrap_or_clone(live.into_properties()).into(),
+            None => (*n.properties()).clone().into(),
         }),
         Value::Relationship(r) => Some(match graph.rel(r.id) {
-            Some(live) => Arc::unwrap_or_clone(live.properties).into(),
-            None => (*r.properties).clone().into(),
+            Some(live) => Arc::unwrap_or_clone(live.into_properties()).into(),
+            None => (*r.properties()).clone().into(),
         }),
         _ => None,
     }

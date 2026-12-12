@@ -28,7 +28,7 @@ fn roundtrip(vfs: Arc<dyn Vfs>) {
     let graph = open(&target);
     assert_eq!(graph.all_node_ids_at(u64::MAX).len(), 3);
     let ada = graph.node_at(id_of(&graph, "Ada"), u64::MAX).unwrap();
-    assert_eq!(ada.labels.as_ref(), &vec!["Person".to_string()]);
+    assert_eq!(ada.labels(), &vec!["Person".to_string()]);
     let rels = graph.all_rel_ids_at(u64::MAX);
     assert_eq!(rels.len(), 1);
     let knows = graph.rel_at(rels[0], u64::MAX).unwrap();

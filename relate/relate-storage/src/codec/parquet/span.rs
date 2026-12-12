@@ -252,13 +252,13 @@ mod tests {
         assert_eq!(loaded_ids(b, n), ids);
         for id in ids {
             let (x, y) = (a.node_at(*id, 1).unwrap(), b.node_at(*id, 1).unwrap());
-            assert_eq!(x.labels, y.labels, "node {id}");
-            assert_eq!(x.properties, y.properties, "node {id}");
+            assert_eq!(x.labels(), y.labels(), "node {id}");
+            assert_eq!(x.properties(), y.properties(), "node {id}");
             let (x, y) = (a.rel_at(*id, 1).unwrap(), b.rel_at(*id, 1).unwrap());
             assert_eq!(x.start, y.start, "rel {id}");
             assert_eq!(x.end, y.end, "rel {id}");
-            assert_eq!(x.rel_type, y.rel_type, "rel {id}");
-            assert_eq!(x.properties, y.properties, "rel {id}");
+            assert_eq!(x.rel_type(), y.rel_type(), "rel {id}");
+            assert_eq!(x.properties(), y.properties(), "rel {id}");
         }
     }
 

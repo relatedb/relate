@@ -408,14 +408,19 @@ pub fn eval(
             let v = eval(graph, row, expr, params)?;
             Ok(match v {
                 Value::Node(n) => Value::Bool(label_expr_matches(
-                    graph, row, params, label_expr, &n.labels, false,
+                    graph,
+                    row,
+                    params,
+                    label_expr,
+                    n.labels(),
+                    false,
                 )?),
                 Value::Relationship(r) => Value::Bool(label_expr_matches(
                     graph,
                     row,
                     params,
                     label_expr,
-                    std::slice::from_ref(&r.rel_type),
+                    &[r.rel_type()],
                     true,
                 )?),
                 Value::Null => Value::Null,

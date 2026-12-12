@@ -160,11 +160,7 @@ fn group_label_sets(
     let mut groups = CountedGroups::new();
     let var_name = shape.var.to_string();
     for (labels, count) in sets {
-        let node = relate_core::Node {
-            id: STAND_IN_NODE_ID,
-            labels,
-            properties: empty_properties(),
-        };
+        let node = relate_core::Node::new(STAND_IN_NODE_ID, labels, empty_properties());
         let mut row = Row::new();
         row.insert(var_name.clone(), Value::from_node(node));
         let mut keys = Vec::with_capacity(shape.key_items.len());

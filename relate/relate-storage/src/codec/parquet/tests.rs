@@ -36,8 +36,8 @@ fn load_rels_roundtrip() {
     let loaded = Graph::default();
     load_part(load_rels, &loaded, &bytes).unwrap();
     let rel = loaded.rel_at(rid, 1).unwrap();
-    assert_eq!(rel.rel_type, "KNOWS");
-    assert_eq!(rel.properties["since"], Value::Int(1843));
+    assert_eq!(rel.rel_type(), "KNOWS");
+    assert_eq!(rel.properties()["since"], Value::Int(1843));
     drop(g);
 }
 
@@ -48,9 +48,9 @@ fn node_and_relationship_shards_roundtrip() {
     let loaded = Graph::default();
     load_part(load_nodes, &loaded, &node_bytes).unwrap();
     load_part(load_rels, &loaded, &rel_bytes).unwrap();
-    assert_eq!(loaded.node_at(0, 1).unwrap().labels.as_slice(), ["A"]);
-    assert_eq!(loaded.node_at(1, 1).unwrap().labels.as_slice(), ["B"]);
-    assert_eq!(loaded.rel_at(rid, 1).unwrap().rel_type, "KNOWS");
+    assert_eq!(loaded.node_at(0, 1).unwrap().labels(), ["A"]);
+    assert_eq!(loaded.node_at(1, 1).unwrap().labels(), ["B"]);
+    assert_eq!(loaded.rel_at(rid, 1).unwrap().rel_type(), "KNOWS");
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn large_property_shard_omits_page_statistics() {
     let loaded = Graph::default();
     load_part(load_nodes, &loaded, &bytes).unwrap();
     assert_eq!(
-        loaded.node_at(0, ts).unwrap().properties["content"],
+        loaded.node_at(0, ts).unwrap().properties()["content"],
         Value::String(content.into())
     );
 }

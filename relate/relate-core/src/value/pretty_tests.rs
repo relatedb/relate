@@ -18,20 +18,20 @@ fn pretty_print_matches_neo4j_2026_10() {
         )
     };
     let bare_node = |id| {
-        Value::from_node(Node {
+        Value::from_node(Node::new(
             id,
-            labels: Arc::new(vec!["L".into()]),
-            properties: crate::PropertyMap::share(BTreeMap::from([("p".into(), Value::Int(1))])),
-        })
+            Arc::new(vec!["L".into()]),
+            crate::PropertyMap::share(BTreeMap::from([("p".into(), Value::Int(1))])),
+        ))
     };
     let rel = |id, start, end| {
-        Value::from_relationship(Relationship {
+        Value::from_relationship(Relationship::new(
             id,
             start,
             end,
-            rel_type: "T".into(),
-            properties: crate::PropertyMap::share(BTreeMap::new()),
-        })
+            "T".into(),
+            crate::PropertyMap::share(BTreeMap::new()),
+        ))
     };
     let temporal = |kind, text| Value::Temporal(crate::temporal::parse_iso(kind, text).unwrap());
     let cases: Vec<(Value, &str)> = vec![
@@ -88,24 +88,24 @@ fn pretty_print_matches_neo4j_2026_10() {
         (
             Value::from_path(Path {
                 nodes: vec![
-                    Node {
-                        id: 0,
-                        labels: Arc::new(vec![]),
-                        properties: crate::PropertyMap::share(BTreeMap::new()),
-                    },
-                    Node {
-                        id: 1,
-                        labels: Arc::new(vec![]),
-                        properties: crate::PropertyMap::share(BTreeMap::new()),
-                    },
+                    Node::new(
+                        0,
+                        Arc::new(vec![]),
+                        crate::PropertyMap::share(BTreeMap::new()),
+                    ),
+                    Node::new(
+                        1,
+                        Arc::new(vec![]),
+                        crate::PropertyMap::share(BTreeMap::new()),
+                    ),
                 ],
-                rels: vec![Relationship {
-                    id: 1152921504606846976,
-                    start: 0,
-                    end: 1,
-                    rel_type: "R".into(),
-                    properties: crate::PropertyMap::share(BTreeMap::new()),
-                }],
+                rels: vec![Relationship::new(
+                    1152921504606846976,
+                    0,
+                    1,
+                    "R".into(),
+                    crate::PropertyMap::share(BTreeMap::new()),
+                )],
             }),
             "Path{(0)-[1152921504606846976]-(1)}",
         ),

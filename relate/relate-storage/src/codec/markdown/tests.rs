@@ -86,11 +86,11 @@ pub(super) fn graph_of(nodes: &[(i64, Vec<String>, Arc<PropertyMap>)]) -> Graph 
     let graph = Graph::default();
     for (id, labels, properties) in nodes {
         graph
-            .load_checkpoint_node(Node {
-                id: *id,
-                labels: Arc::new(labels.clone()),
-                properties: Arc::clone(properties),
-            })
+            .load_checkpoint_node(Node::new(
+                *id,
+                Arc::new(labels.clone()),
+                Arc::clone(properties),
+            ))
             .unwrap();
     }
     graph.set_next_node_id(nodes.iter().map(|(id, _, _)| *id).max().unwrap_or(0) + 1);
@@ -158,10 +158,10 @@ pub(super) fn refused_at_the_open(store: &StoreTarget, needle: &str) {
 pub(super) fn person_graph() -> Graph {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            props(&[
                 ("name", string("Ada")),
                 ("age", int(36)),
                 ("tags", list(vec![string("pioneer"), string("math")])),
@@ -175,39 +175,33 @@ pub(super) fn person_graph() -> Graph {
                 ),
                 ("body", string("Analytical engine pioneer.")),
             ]),
-        })
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("Grace"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("Grace"))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 3,
-            labels: Arc::new(vec!["Company".into(), "Org".into()]),
-            properties: props(&[("name", string("X")), ("founded", int(1911))]),
-        })
+        .load_checkpoint_node(Node::new(
+            3,
+            Arc::new(vec!["Company".into(), "Org".into()]),
+            props(&[("name", string("X")), ("founded", int(1911))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_rel(Relationship {
-            id: 1,
-            start: 1,
-            end: 2,
-            rel_type: "KNOWS".into(),
-            properties: props(&[("since", int(1833))]),
-        })
+        .load_checkpoint_rel(Relationship::new(
+            1,
+            1,
+            2,
+            "KNOWS".into(),
+            props(&[("since", int(1833))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_rel(Relationship {
-            id: 2,
-            start: 1,
-            end: 3,
-            rel_type: "PARTNERS".into(),
-            properties: no_props(),
-        })
+        .load_checkpoint_rel(Relationship::new(2, 1, 3, "PARTNERS".into(), no_props()))
         .unwrap();
     graph.set_next_node_id(4);
     graph.set_next_rel_id(3);
@@ -231,12 +225,12 @@ pub(super) fn signature(graph: &Graph) -> GraphSignature {
         // oracle's honest fallback, not a fabricated default over an
         // invariant-bound value.
         let name = node
-            .properties
+            .properties()
             .get("name")
             .and_then(Value::as_string)
             .unwrap_or_default()
             .to_string();
-        let mut labels: Vec<String> = node.labels.as_ref().clone();
+        let mut labels: Vec<String> = node.labels().to_vec();
         labels.sort();
         let key = format!("{}/{}", labels[0], name);
         key_by_id.insert(id, key.clone());
@@ -251,7 +245,11 @@ pub(super) fn signature(graph: &Graph) -> GraphSignature {
                 .expect("every relationship endpoint is a walked node")
                 .clone()
         };
-        rels.push((endpoint(rel.start), rel.rel_type.clone(), endpoint(rel.end)));
+        rels.push((
+            endpoint(rel.start),
+            rel.rel_type().to_string(),
+            endpoint(rel.end),
+        ));
     }
     rels.sort();
     (nodes, rels)
@@ -282,7 +280,7 @@ pub(super) fn node_by_name(graph: &Graph, name: &str) -> Node {
         .into_iter()
         .map(|id| graph.node_at(id, u64::MAX).unwrap())
         .find(|node| {
-            node.properties
+            node.properties()
                 .get("name")
                 .and_then(Value::as_string)
                 .is_some_and(|key| key == name)
@@ -314,8 +312,14 @@ fn assert_markdown_roundtrip(store: &StoreTarget) {
     // (looked up by name: load assigns ids in path order, Company first).
     let ada = node_by_name(&loaded, "Ada");
     let original = node_by_name(&graph, "Ada");
-    assert_eq!(ada.properties.get("tags"), original.properties.get("tags"));
-    assert_eq!(ada.properties.get("born"), original.properties.get("born"));
+    assert_eq!(
+        ada.properties().get("tags"),
+        original.properties().get("tags")
+    );
+    assert_eq!(
+        ada.properties().get("born"),
+        original.properties().get("born")
+    );
 
     // Idempotence: a second checkpoint of the reloaded graph changes no
     // guarded vault byte (formatting is stable, not churning). log.md is
@@ -384,7 +388,7 @@ fn a_case_only_key_rename_survives_checkpoint() {
     assert!(text.contains("name: Ada"), "{text}");
     let (reloaded, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let ada = node_by_name(&reloaded, "Ada");
-    assert_eq!(ada.properties.get("name"), Some(&string("Ada")));
+    assert_eq!(ada.properties().get("name"), Some(&string("Ada")));
 }
 
 #[test]
@@ -422,15 +426,15 @@ fn an_open_engine_write_survives_its_own_checkpoint_and_reopen() {
 fn type_and_labels_properties_round_trip_through_demotion() {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Book".into(), "Read".into()]),
-            properties: props(&[
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Book".into(), "Read".into()]),
+            props(&[
                 ("name", string("Dune")),
                 ("type", string("novel")),
                 ("labels", string("meta")),
             ]),
-        })
+        ))
         .unwrap();
     graph.set_next_node_id(2);
     graph.set_commit_ts(1);
@@ -447,15 +451,15 @@ fn type_and_labels_properties_round_trip_through_demotion() {
     let (loaded, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let node = loaded.node_at(1, u64::MAX).unwrap();
     assert_eq!(
-        node.properties.get("type").and_then(Value::as_string),
+        node.properties().get("type").and_then(Value::as_string),
         Some("novel")
     );
     assert_eq!(
-        node.properties.get("labels").and_then(Value::as_string),
+        node.properties().get("labels").and_then(Value::as_string),
         Some("meta")
     );
     assert_eq!(
-        node.labels.as_ref().clone(),
+        node.labels().to_vec(),
         vec!["Book".to_string(), "Read".to_string()]
     );
 }
@@ -481,18 +485,18 @@ fn an_in_session_vault_node_never_writes_to_the_vault_root() {
     .unwrap();
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![VAULT_LABEL.to_string()]),
-            properties: props(&[("name", string("readme"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![VAULT_LABEL.to_string()]),
+            props(&[("name", string("readme"))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec![VAULT_LABEL.to_string()]),
-            properties: props(&[("name", string("Fresh"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec![VAULT_LABEL.to_string()]),
+            props(&[("name", string("Fresh"))]),
+        ))
         .unwrap();
     graph.set_commit_ts(1);
     let err = crate::checkpoint(&store, &graph, None).unwrap_err();

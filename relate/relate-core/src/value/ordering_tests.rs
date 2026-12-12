@@ -12,21 +12,11 @@ use crate::value::PropertyMap;
 use crate::{Node, NodeId, Path, RelId, Relationship};
 
 fn node_with(id: NodeId, props: &Arc<PropertyMap>) -> Node {
-    Node {
-        id,
-        labels: Arc::new(Vec::new()),
-        properties: Arc::clone(props),
-    }
+    Node::new(id, Arc::new(Vec::new()), Arc::clone(props))
 }
 
 fn rel_with(id: RelId, start: NodeId, end: NodeId, props: &Arc<PropertyMap>) -> Relationship {
-    Relationship {
-        id,
-        start,
-        end,
-        rel_type: "R".into(),
-        properties: Arc::clone(props),
-    }
+    Relationship::new(id, start, end, "R".into(), Arc::clone(props))
 }
 
 fn node(id: NodeId) -> Value {

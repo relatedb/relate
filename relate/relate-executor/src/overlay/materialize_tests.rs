@@ -73,11 +73,11 @@ fn materialize_rebuilds_only_entity_holding_containers() {
         )
         .unwrap();
     g.commit_write();
-    let stale = Value::from_node(Node {
+    let stale = Value::from_node(Node::new(
         id,
-        labels: Arc::new(vec!["T".into()]),
-        properties: relate_core::PropertyMap::share(BTreeMap::from([("v".into(), Value::Int(1))])),
-    });
+        Arc::new(vec!["T".into()]),
+        relate_core::PropertyMap::share(BTreeMap::from([("v".into(), Value::Int(1))])),
+    ));
     let ns: Arc<Vec<Value>> = Arc::new(vec![Value::Int(1), Value::Int(2)]);
     let inner: Arc<relate_core::ValueMap> = Arc::new(relate_core::ValueMap::from([
         ("node".into(), stale.clone()),
@@ -97,7 +97,7 @@ fn materialize_rebuilds_only_entity_holding_containers() {
     };
     assert!(!Arc::ptr_eq(&out, &held));
     let assert_fresh = |v: &Value| match v {
-        Value::Node(n) => assert_eq!(n.properties.get("v"), Some(&Value::Int(2))),
+        Value::Node(n) => assert_eq!(n.properties().get("v"), Some(&Value::Int(2))),
         other => panic!("expected a node, got {other:?}"),
     };
     let Value::List(first) = &out[0] else {
@@ -150,11 +150,11 @@ fn materialize_walks_each_shared_payload_once_per_cache() {
     // `ns` on the first row, `m` once; the walk of `m` meets `ns` cached.
     assert_eq!(cache.walked(), 2);
 
-    let stale = Value::from_node(Node {
+    let stale = Value::from_node(Node::new(
         id,
-        labels: Arc::new(vec!["T".into()]),
-        properties: relate_core::PropertyMap::share(BTreeMap::from([("v".into(), Value::Int(1))])),
-    });
+        Arc::new(vec!["T".into()]),
+        relate_core::PropertyMap::share(BTreeMap::from([("v".into(), Value::Int(1))])),
+    ));
     let held: Arc<Vec<Value>> = Arc::new(vec![stale, Value::List(Arc::clone(&ns))]);
     let mut cache = MaterializeCache::default();
     let outs: Vec<Arc<Vec<Value>>> = (0..1000)
@@ -169,7 +169,7 @@ fn materialize_walks_each_shared_payload_once_per_cache() {
     assert_eq!(cache.walked(), 2);
     assert!(!Arc::ptr_eq(&outs[0], &held));
     match &outs[0][0] {
-        Value::Node(n) => assert_eq!(n.properties.get("v"), Some(&Value::Int(2))),
+        Value::Node(n) => assert_eq!(n.properties().get("v"), Some(&Value::Int(2))),
         other => panic!("expected a node, got {other:?}"),
     }
     let Value::List(first_ns) = &outs[0][1] else {

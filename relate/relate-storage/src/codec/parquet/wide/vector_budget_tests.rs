@@ -194,11 +194,11 @@ fn derive_and_merge_columns_cap_at_vector_row_budget_and_overflow_survives_resid
     assert_eq!(merged, carried);
 
     // 3. Write nodes and ensure overflow v3 survives losslessly through residual JSON
-    let nodes = vec![Node {
-        id: 0,
-        labels: Arc::new(vec!["Doc".to_string()]),
-        properties: Arc::clone(&props),
-    }];
+    let nodes = vec![Node::new(
+        0,
+        Arc::new(vec!["Doc".to_string()]),
+        Arc::clone(&props),
+    )];
     let (bytes, ()) = with_wide_shard_writer(Kind::Node, &cols, MAX_FILE, |w| {
         w.write_rows(&node_wide_batch(&cols, &nodes)?)
     })
@@ -207,9 +207,9 @@ fn derive_and_merge_columns_cap_at_vector_row_budget_and_overflow_survives_resid
     let graph = Graph::default();
     load_nodes(&graph, bytes.to_vec(), Origin::Part(0..1)).unwrap();
     let loaded = graph.node_at(0, 1).unwrap();
-    assert_eq!(loaded.properties.get("v1"), Some(&make_vec(1.0)));
-    assert_eq!(loaded.properties.get("v2"), Some(&make_vec(2.0)));
-    assert_eq!(loaded.properties.get("v3"), Some(&make_vec(3.0)));
+    assert_eq!(loaded.properties().get("v1"), Some(&make_vec(1.0)));
+    assert_eq!(loaded.properties().get("v2"), Some(&make_vec(2.0)));
+    assert_eq!(loaded.properties().get("v3"), Some(&make_vec(3.0)));
 }
 
 #[test]

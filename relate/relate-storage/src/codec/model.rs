@@ -95,8 +95,8 @@ impl SnapshotContents {
         let crosses = |props: &relate_core::PropertyMap| {
             props.iter().any(|(_, v)| relate_core::crosses_uuid(v))
         };
-        let has_uuid = self.nodes.iter().any(|n| crosses(&n.properties))
-            || self.relationships.iter().any(|r| crosses(&r.properties));
+        let has_uuid = self.nodes.iter().any(|n| crosses(n.properties()))
+            || self.relationships.iter().any(|r| crosses(r.properties()));
         crate::version::value_encoding::version_for_write(
             crate::version::value_encoding::WriteContent {
                 has_ontology,
@@ -437,8 +437,8 @@ impl NodeRow {
             // spelling pre-cloned the Arc, so unwrap_or_clone's try_unwrap
             // could never win and every node's labels deep-copied per
             // checkpoint write.
-            labels: node.labels.clone(),
-            properties: props_to_cypher_json(&node.properties)
+            labels: node.labels_arc().clone(),
+            properties: props_to_cypher_json(node.properties())
                 .map_err(|e| storage_context(e, format_args!("node {}", node.id)))?,
         })
     }
@@ -446,11 +446,11 @@ impl NodeRow {
     pub(crate) fn decode(self, value_encoding: u64) -> Result<Node> {
         let properties = props_from_cypher_json(&self.properties, value_encoding)
             .map_err(|e| storage_context(e, format_args!("node {}", self.id)))?;
-        Ok(Node {
-            id: self.id,
-            labels: self.labels,
-            properties: relate_core::PropertyMap::share(properties),
-        })
+        Ok(Node::new(
+            self.id,
+            self.labels,
+            relate_core::PropertyMap::share(properties),
+        ))
     }
 }
 
@@ -458,10 +458,10 @@ impl RelRow {
     pub(crate) fn encode(rel: &Relationship) -> Result<Self> {
         Ok(Self {
             id: rel.id,
-            rel_type: rel.rel_type.clone(),
+            rel_type: rel.rel_type().to_string(),
             start_node: rel.start,
             end_node: rel.end,
-            properties: props_to_cypher_json(&rel.properties)
+            properties: props_to_cypher_json(rel.properties())
                 .map_err(|e| storage_context(e, format_args!("relationship {}", rel.id)))?,
         })
     }
@@ -469,13 +469,13 @@ impl RelRow {
     pub(crate) fn decode(self, value_encoding: u64) -> Result<Relationship> {
         let properties = props_from_cypher_json(&self.properties, value_encoding)
             .map_err(|e| storage_context(e, format_args!("relationship {}", self.id)))?;
-        Ok(Relationship {
-            id: self.id,
-            start: self.start_node,
-            end: self.end_node,
-            rel_type: self.rel_type,
-            properties: relate_core::PropertyMap::share(properties),
-        })
+        Ok(Relationship::new(
+            self.id,
+            self.start_node,
+            self.end_node,
+            self.rel_type,
+            relate_core::PropertyMap::share(properties),
+        ))
     }
 }
 
@@ -493,27 +493,27 @@ mod tests {
         let mut properties = BTreeMap::new();
         properties.insert("name".into(), Value::String("Ada".into()));
         graph
-            .load_checkpoint_node(Node {
-                id: 1,
-                labels: Arc::new(vec!["Person".into()]),
-                properties: relate_core::PropertyMap::share(properties),
-            })
+            .load_checkpoint_node(Node::new(
+                1,
+                Arc::new(vec!["Person".into()]),
+                relate_core::PropertyMap::share(properties),
+            ))
             .unwrap();
         graph
-            .load_checkpoint_node(Node {
-                id: 2,
-                labels: Arc::new(vec!["Person".into()]),
-                properties: relate_core::PropertyMap::share(BTreeMap::new()),
-            })
+            .load_checkpoint_node(Node::new(
+                2,
+                Arc::new(vec!["Person".into()]),
+                relate_core::PropertyMap::share(BTreeMap::new()),
+            ))
             .unwrap();
         graph
-            .load_checkpoint_rel(Relationship {
-                id: 1,
-                start: 1,
-                end: 2,
-                rel_type: "KNOWS".into(),
-                properties: relate_core::PropertyMap::share(BTreeMap::new()),
-            })
+            .load_checkpoint_rel(Relationship::new(
+                1,
+                1,
+                2,
+                "KNOWS".into(),
+                relate_core::PropertyMap::share(BTreeMap::new()),
+            ))
             .unwrap();
         graph.set_next_node_id(3);
         graph.set_next_rel_id(2);
@@ -527,11 +527,17 @@ mod tests {
         let mut rows = Vec::new();
         for id in graph.all_node_ids_at(graph.commit_ts()) {
             let n = graph.node_at(id, graph.commit_ts()).unwrap();
-            rows.push((n.id, n.labels.as_ref().clone(), 0, 0, String::new()));
+            rows.push((n.id, n.labels().to_vec(), 0, 0, String::new()));
         }
         for id in graph.all_rel_ids_at(graph.commit_ts()) {
             let r = graph.rel_at(id, graph.commit_ts()).unwrap();
-            rows.push((r.id, vec![r.rel_type], r.start, r.end, "rel".into()));
+            rows.push((
+                r.id,
+                vec![r.rel_type().to_string()],
+                r.start,
+                r.end,
+                "rel".into(),
+            ));
         }
         rows
     }

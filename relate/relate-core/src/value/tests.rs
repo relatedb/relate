@@ -55,21 +55,21 @@ fn to_display_string_matches_neo4j_2026_09() {
         (Value::Null, "null"),
         (Value::Bool(true), "true"),
         (
-            Value::from_node(Node {
-                id: 1,
-                labels: Arc::new(vec!["X".into()]),
-                properties: crate::PropertyMap::share(BTreeMap::new()),
-            }),
+            Value::from_node(Node::new(
+                1,
+                Arc::new(vec!["X".into()]),
+                crate::PropertyMap::share(BTreeMap::new()),
+            )),
             "(:X)",
         ),
         (
-            Value::from_relationship(Relationship {
-                id: 1,
-                start: 1,
-                end: 2,
-                rel_type: "REL".into(),
-                properties: crate::PropertyMap::share(BTreeMap::new()),
-            }),
+            Value::from_relationship(Relationship::new(
+                1,
+                1,
+                2,
+                "REL".into(),
+                crate::PropertyMap::share(BTreeMap::new()),
+            )),
             "[:REL]",
         ),
         // A vector renders as its value constructor: the coordinate type is
@@ -196,11 +196,11 @@ fn float_literal_policy_is_shared_by_scalars_and_vector_coordinates() {
 #[test]
 fn to_display_string_quotes_special_names_and_sorts_labels() {
     let node = |labels: &[&str]| {
-        Value::from_node(Node {
-            id: 1,
-            labels: Arc::new(labels.iter().map(|l| (*l).to_string()).collect()),
-            properties: crate::PropertyMap::share(BTreeMap::new()),
-        })
+        Value::from_node(Node::new(
+            1,
+            Arc::new(labels.iter().map(|l| (*l).to_string()).collect()),
+            crate::PropertyMap::share(BTreeMap::new()),
+        ))
     };
     // A node created as (:B:A:`special label`) renders sorted, with only the
     // name that needs escaping quoted.
@@ -209,13 +209,13 @@ fn to_display_string_quotes_special_names_and_sorts_labels() {
         "(:A:B:`special label`)"
     );
     assert_eq!(node(&["X"]).to_display_string(), "(:X)");
-    let rel = Value::from_relationship(Relationship {
-        id: 2,
-        start: 1,
-        end: 3,
-        rel_type: "REL TYPE".into(),
-        properties: crate::PropertyMap::share(BTreeMap::new()),
-    });
+    let rel = Value::from_relationship(Relationship::new(
+        2,
+        1,
+        3,
+        "REL TYPE".into(),
+        crate::PropertyMap::share(BTreeMap::new()),
+    ));
     assert_eq!(rel.to_display_string(), "[:`REL TYPE`]");
     // A map prints sorted, and only the keys outside the plain identifier
     // shape are backticked.
@@ -242,20 +242,24 @@ fn to_display_string_quotes_special_names_and_sorts_labels() {
 // `(:A)-[:FIRST]->(:B)<-[:SECOND]-(:C)`.
 #[test]
 fn to_display_string_of_a_path_is_the_bare_traversal_chain() {
-    let node = |id, label: &str| Node {
-        id,
-        labels: Arc::new(vec![label.into()]),
-        properties: crate::PropertyMap::share(BTreeMap::from([(
-            "name".into(),
-            Value::String(label.to_ascii_lowercase().into()),
-        )])),
+    let node = |id, label: &str| {
+        Node::new(
+            id,
+            Arc::new(vec![label.into()]),
+            crate::PropertyMap::share(BTreeMap::from([(
+                "name".into(),
+                Value::String(label.to_ascii_lowercase().into()),
+            )])),
+        )
     };
-    let rel = |id, start, end, ty: &str| Relationship {
-        id,
-        start,
-        end,
-        rel_type: ty.into(),
-        properties: crate::PropertyMap::share(BTreeMap::from([("w".into(), Value::Int(1))])),
+    let rel = |id, start, end, ty: &str| {
+        Relationship::new(
+            id,
+            start,
+            end,
+            ty.into(),
+            crate::PropertyMap::share(BTreeMap::from([("w".into(), Value::Int(1))])),
+        )
     };
     // The second relationship is traversed backwards.
     let path = Value::from_path(Path {
@@ -395,21 +399,18 @@ fn logical_bytes_string_header() {
 }
 
 fn logical_bytes_cases() -> Vec<(Value, u64)> {
-    let node = Node {
-        id: 1,
-        labels: Arc::new(vec!["L".into()]),
-        properties: crate::PropertyMap::share(BTreeMap::from([(
-            "name".into(),
-            Value::String("x".into()),
-        )])),
-    };
-    let rel = Relationship {
-        id: 2,
-        start: 1,
-        end: 1,
-        rel_type: "R".into(),
-        properties: crate::PropertyMap::share(BTreeMap::from([("w".into(), Value::Float(0.5))])),
-    };
+    let node = Node::new(
+        1,
+        Arc::new(vec!["L".into()]),
+        crate::PropertyMap::share(BTreeMap::from([("name".into(), Value::String("x".into()))])),
+    );
+    let rel = Relationship::new(
+        2,
+        1,
+        1,
+        "R".into(),
+        crate::PropertyMap::share(BTreeMap::from([("w".into(), Value::Float(0.5))])),
+    );
     vec![
         (Value::Null, 1),
         (Value::Bool(true), 1),

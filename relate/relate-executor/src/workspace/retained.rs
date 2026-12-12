@@ -203,7 +203,7 @@ impl<'a> RowWalk<'a> {
             Value::Relationship(rel) => {
                 let (id, first) = self.note(
                     rel,
-                    size_of::<Relationship>() as u64 + str_logical_bytes(&rel.rel_type),
+                    size_of::<Relationship>() as u64 + str_logical_bytes(rel.rel_type()),
                 );
                 if first {
                     self.expandable.insert(id, Expandable::Rel(rel));
@@ -263,14 +263,16 @@ impl<'a> RowWalk<'a> {
                         self.note_value(value);
                     }
                 }
-                Expandable::Node(node) => self.note_innards(&node.labels, &node.properties),
-                Expandable::Rel(rel) => self.note_properties(&rel.properties),
+                Expandable::Node(node) => {
+                    self.note_innards(node.labels_arc(), node.properties_arc())
+                }
+                Expandable::Rel(rel) => self.note_properties(rel.properties_arc()),
                 Expandable::Path(path) => {
                     for node in &path.nodes {
-                        self.note_innards(&node.labels, &node.properties);
+                        self.note_innards(node.labels_arc(), node.properties_arc());
                     }
                     for rel in &path.rels {
-                        self.note_properties(&rel.properties);
+                        self.note_properties(rel.properties_arc());
                     }
                 }
             }
@@ -341,7 +343,7 @@ fn path_rel_type_figure(path: &relate_core::Path) -> u64 {
     NOTE_OPS.with(|ops| ops.set(ops.get() + 1));
     path.rels
         .iter()
-        .map(|rel| str_logical_bytes(&rel.rel_type))
+        .map(|rel| str_logical_bytes(rel.rel_type()))
         .sum()
 }
 

@@ -34,21 +34,21 @@ fn rows_from(names: &[&str], cells: &[Vec<Value>]) -> Vec<Row> {
 }
 
 fn node(id: i64) -> Node {
-    Node {
+    Node::new(
         id,
-        labels: Arc::new(vec!["L".to_string()]),
-        properties: Arc::new(PropertyMap::new()),
-    }
+        Arc::new(vec!["L".to_string()]),
+        Arc::new(PropertyMap::new()),
+    )
 }
 
 fn rel(id: i64, start: i64, end: i64) -> Relationship {
-    Relationship {
+    Relationship::new(
         id,
         start,
         end,
-        rel_type: "R".to_string(),
-        properties: Arc::new(PropertyMap::new()),
-    }
+        "R".to_string(),
+        Arc::new(PropertyMap::new()),
+    )
 }
 
 #[test]
@@ -394,15 +394,17 @@ fn node_strategy() -> BoxedStrategy<Node> {
         "[A-L]{0,2}",
         vec(("[a-z]{1,3}", scalar()), 0..3),
     )
-        .prop_map(|(id, label, props)| Node {
-            id,
-            labels: Arc::new(vec![label]),
-            properties: Arc::new(
-                props
-                    .into_iter()
-                    .collect::<BTreeMap<String, Value>>()
-                    .into(),
-            ),
+        .prop_map(|(id, label, props)| {
+            Node::new(
+                id,
+                Arc::new(vec![label]),
+                Arc::new(
+                    props
+                        .into_iter()
+                        .collect::<BTreeMap<String, Value>>()
+                        .into(),
+                ),
+            )
         })
         .boxed()
 }
@@ -415,17 +417,19 @@ fn rel_strategy() -> BoxedStrategy<Relationship> {
         "[A-Z]{1,3}",
         vec(("[a-z]{1,3}", scalar()), 0..3),
     )
-        .prop_map(|(id, start, end, rel_type, props)| Relationship {
-            id,
-            start,
-            end,
-            rel_type,
-            properties: Arc::new(
-                props
-                    .into_iter()
-                    .collect::<BTreeMap<String, Value>>()
-                    .into(),
-            ),
+        .prop_map(|(id, start, end, rel_type, props)| {
+            Relationship::new(
+                id,
+                start,
+                end,
+                rel_type,
+                Arc::new(
+                    props
+                        .into_iter()
+                        .collect::<BTreeMap<String, Value>>()
+                        .into(),
+                ),
+            )
         })
         .boxed()
 }

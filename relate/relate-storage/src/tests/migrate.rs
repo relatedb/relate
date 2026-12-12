@@ -384,7 +384,7 @@ fn a_legacy_json_value_encoding_upgrades_at_its_first_checkpoint_then_takes_zero
         );
         assert_eq!(graph.live_node_count(), 1);
         assert_eq!(
-            graph.node(1).unwrap().properties["name"],
+            graph.node(1).unwrap().properties()["name"],
             relate_core::Value::String("Ada".into())
         );
         checkpoint_with_lsn(&target, &graph, wal.lsn, None).unwrap();

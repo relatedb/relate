@@ -87,7 +87,7 @@ impl PerBatchState {
             .nodes
             .remove(&id)
             .expect("a batched CREATE's node is live in the batch");
-        self.bump_live_labels(&node.labels, -1);
+        self.bump_live_labels(node.labels(), -1);
         self.created_nodes.remove(&id);
     }
 
@@ -694,31 +694,31 @@ impl WriteScratch {
         match op {
             RedoOp::CreateNode { id, .. } => {
                 let n = Self::scratch_node(&self.batch.nodes, *id);
-                for (key, value) in &*n.properties {
-                    self.batch.prop_ix.post_value(*id, &n.labels, key, value);
+                for (key, value) in n.properties() {
+                    self.batch.prop_ix.post_value(*id, n.labels(), key, value);
                 }
             }
             RedoOp::CreateRel { id, .. } => {
                 let r = Self::scratch_rel(&self.batch.rels, *id);
-                for (key, value) in &*r.properties {
+                for (key, value) in r.properties() {
                     self.batch
                         .rel_prop_ix
-                        .post_value(*id, &r.rel_type, key, value);
+                        .post_value(*id, r.rel_type(), key, value);
                 }
             }
             RedoOp::SetNodeProp { id, key, value } => {
                 let n = Self::scratch_node(&self.batch.nodes, *id);
-                self.batch.prop_ix.post_value(*id, &n.labels, key, value);
+                self.batch.prop_ix.post_value(*id, n.labels(), key, value);
             }
             RedoOp::AddLabels { id, labels } => {
                 let n = Self::scratch_node(&self.batch.nodes, *id);
-                self.batch.prop_ix.post_labels(*id, labels, &n.properties);
+                self.batch.prop_ix.post_labels(*id, labels, n.properties());
             }
             RedoOp::SetRelProp { id, key, value } => {
                 let r = Self::scratch_rel(&self.batch.rels, *id);
                 self.batch
                     .rel_prop_ix
-                    .post_value(*id, &r.rel_type, key, value);
+                    .post_value(*id, r.rel_type(), key, value);
             }
             RedoOp::DeleteNode { .. }
             | RedoOp::DeleteRel { .. }

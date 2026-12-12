@@ -86,11 +86,11 @@ fn classify_prop<'a>(
 }
 
 pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
-    let labels: Vec<&str> = n.labels.iter().map(String::as_str).collect();
+    let labels: Vec<&str> = n.labels().iter().map(String::as_str).collect();
     account_parts(
         &labels,
-        n.properties.iter().map(|(k, v)| (k.as_str(), v)),
-        n.properties.len(),
+        n.properties().iter().map(|(k, v)| (k.as_str(), v)),
+        n.properties().len(),
         charge,
     )
 }
@@ -475,11 +475,7 @@ where
                 labels,
                 properties,
             } => {
-                let n = Node {
-                    id: *id,
-                    labels: labels.clone(),
-                    properties: properties.clone(),
-                };
+                let n = Node::new(*id, labels.clone(), properties.clone());
                 self.delta += live_node_account(&n, self.charge) as i64
                     + self.node_shapes.note_span(*id)
                     + self.node_shapes.step(*id, ChainShape::after_install);
@@ -509,10 +505,10 @@ where
                 }
             }
             RedoOp::SetNodeProp { id, key, value } => self.edit_node(*id, |n| {
-                Arc::make_mut(&mut n.properties).insert(key.clone(), value.clone());
+                Arc::make_mut(n.properties_arc_mut()).insert(key.clone(), value.clone());
             }),
             RedoOp::RemoveNodeProp { id, key } => self.edit_node(*id, |n| {
-                Arc::make_mut(&mut n.properties).remove(key);
+                Arc::make_mut(n.properties_arc_mut()).remove(key);
             }),
             RedoOp::SetRelProp { id, key, value } => {
                 let interner = self.interner;
@@ -524,13 +520,13 @@ where
             }
             RedoOp::AddLabels { id, labels } => self.edit_node(*id, |n| {
                 for l in labels {
-                    if !n.labels.iter().any(|x| x == l) {
-                        Arc::make_mut(&mut n.labels).push(l.clone());
+                    if !n.labels().iter().any(|x| x == l) {
+                        Arc::make_mut(n.labels_arc_mut()).push(l.clone());
                     }
                 }
             }),
             RedoOp::RemoveLabels { id, labels } => self.edit_node(*id, |n| {
-                Arc::make_mut(&mut n.labels).retain(|l| !labels.contains(l));
+                Arc::make_mut(n.labels_arc_mut()).retain(|l| !labels.contains(l));
             }),
             RedoOp::CreateIndex { .. }
             | RedoOp::DropIndex { .. }
@@ -652,12 +648,13 @@ mod tests {
 
     #[test]
     fn long_string_index_exceeds_payload() {
-        let mut n = Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: relate_core::PropertyMap::share(BTreeMap::new()),
-        };
-        Arc::make_mut(&mut n.properties).insert("name".into(), Value::String("abcdefghij".into()));
+        let mut n = Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        );
+        Arc::make_mut(n.properties_arc_mut())
+            .insert("name".into(), Value::String("abcdefghij".into()));
         let plain = live_node_account(&n, &IndexCharge::default());
         let mut indexed = IndexCharge::default();
         indexed
@@ -703,16 +700,16 @@ mod tests {
             (vec!["*"], vec![("s", Value::String("abc".into()))]),
         ];
         for (labels, props) in cases {
-            let n = Node {
-                id: 1,
-                labels: Arc::new(labels.iter().map(|l| l.to_string()).collect()),
-                properties: relate_core::PropertyMap::share(
+            let n = Node::new(
+                1,
+                Arc::new(labels.iter().map(|l| l.to_string()).collect()),
+                relate_core::PropertyMap::share(
                     props
                         .iter()
                         .map(|(k, v)| (k.to_string(), v.clone()))
                         .collect::<std::collections::BTreeMap<_, _>>(),
                 ),
-            };
+            );
             let live = LiveNode::from_parts(
                 &interner,
                 labels.iter().map(|l| l.to_string()).collect(),
