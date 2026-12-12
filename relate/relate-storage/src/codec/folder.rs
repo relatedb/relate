@@ -688,8 +688,8 @@ fn encode_graph(
             Ok(EncodeNode {
                 id: node.id,
                 key: keys.get(&node.id).cloned(),
-                labels: sorted_labels(&node.labels),
-                props: props_to_exchange(&node.properties)
+                labels: sorted_labels(node.labels()),
+                props: props_to_exchange(node.properties())
                     .map_err(|e| crate::storage_context(e, format_args!("node {}", node.id)))?,
             })
         })
@@ -699,10 +699,10 @@ fn encode_graph(
         .map(|rel| {
             Ok(EncodeRel {
                 id: rel.id,
-                rel_type: rel.rel_type.clone(),
+                rel_type: rel.rel_type().to_string(),
                 start: rel.start,
                 end: rel.end,
-                props: props_to_exchange(&rel.properties).map_err(|e| {
+                props: props_to_exchange(rel.properties()).map_err(|e| {
                     crate::storage_context(e, format_args!("relationship {}", rel.id))
                 })?,
             })

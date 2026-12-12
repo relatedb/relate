@@ -242,11 +242,11 @@ fn no_rows_derive_no_columns() {
 }
 
 fn node(id: i64, labels: &[&str], pairs: &[(&str, Value)]) -> Node {
-    Node {
+    Node::new(
         id,
-        labels: Arc::new(labels.iter().map(|l| l.to_string()).collect()),
-        properties: props(pairs),
-    }
+        Arc::new(labels.iter().map(|l| l.to_string()).collect()),
+        props(pairs),
+    )
 }
 
 fn field_names(schema: &Schema) -> Vec<&str> {

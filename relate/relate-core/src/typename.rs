@@ -595,13 +595,7 @@ mod tests {
         use std::sync::Arc;
 
         let props = || PropertyMap::share(BTreeMap::new());
-        let node = || {
-            Value::from_node(Node {
-                id: -1,
-                labels: Arc::new(vec![]),
-                properties: props(),
-            })
-        };
+        let node = || Value::from_node(Node::new(-1, Arc::new(vec![]), props()));
         let temporal = |name: &str, text: &str| {
             crate::temporal::construct_named(name, &[Value::String(text.into())])
                 .expect("the fixture text parses")
@@ -616,13 +610,7 @@ mod tests {
             (Value::map(BTreeMap::new()), "Map"),
             (node(), "Node"),
             (
-                Value::from_relationship(Relationship {
-                    id: -2,
-                    start: -1,
-                    end: -1,
-                    rel_type: "T".to_string(),
-                    properties: props(),
-                }),
+                Value::from_relationship(Relationship::new(-2, -1, -1, "T".to_string(), props())),
                 "Relationship",
             ),
             (

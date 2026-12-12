@@ -236,20 +236,20 @@ fn property_heap(entries: &relate_core::PropertyMap) -> u64 {
 #[inline]
 fn node_heap(node: &Node) -> u64 {
     let mut bytes = 0;
-    if Arc::strong_count(&node.labels) == 1 {
-        bytes += created_label_bytes(&node.labels);
+    if Arc::strong_count(node.labels_arc()) == 1 {
+        bytes += created_label_bytes(node.labels());
     }
-    if Arc::strong_count(&node.properties) == 1 {
-        bytes += property_heap(&node.properties);
+    if Arc::strong_count(node.properties_arc()) == 1 {
+        bytes += property_heap(node.properties());
     }
     bytes
 }
 
 #[inline]
 fn rel_heap(rel: &Relationship) -> u64 {
-    let mut bytes = str_logical_bytes(&rel.rel_type);
-    if Arc::strong_count(&rel.properties) == 1 {
-        bytes += property_heap(&rel.properties);
+    let mut bytes = str_logical_bytes(rel.rel_type());
+    if Arc::strong_count(rel.properties_arc()) == 1 {
+        bytes += property_heap(rel.properties());
     }
     bytes
 }
@@ -489,15 +489,15 @@ pub(crate) fn scratch_created_bytes(
 fn created_node_bytes(node: &Node) -> u64 {
     OVERHEAD_MAP_ENTRY
         + size_of::<Node>() as u64
-        + created_label_bytes(&node.labels)
-        + created_property_bytes(&node.properties)
+        + created_label_bytes(node.labels())
+        + created_property_bytes(node.properties())
 }
 
 fn created_rel_bytes(rel: &Relationship) -> u64 {
     OVERHEAD_MAP_ENTRY
         + size_of::<Relationship>() as u64
-        + str_logical_bytes(&rel.rel_type)
-        + created_property_bytes(&rel.properties)
+        + str_logical_bytes(rel.rel_type())
+        + created_property_bytes(rel.properties())
 }
 
 /// The slot buffer a property map reserves: nothing for an empty map, a

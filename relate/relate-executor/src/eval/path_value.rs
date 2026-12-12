@@ -100,21 +100,21 @@ mod tests {
     use crate::row::Row;
 
     fn node(id: i64) -> Value {
-        Value::Node(Arc::new(Node {
+        Value::Node(Arc::new(Node::new(
             id,
-            labels: Default::default(),
-            properties: Default::default(),
-        }))
+            Default::default(),
+            Default::default(),
+        )))
     }
 
     fn rel(id: i64, start: i64, end: i64) -> Value {
-        Value::Relationship(Arc::new(Relationship {
+        Value::Relationship(Arc::new(Relationship::new(
             id,
             start,
             end,
-            rel_type: "R".into(),
-            properties: Default::default(),
-        }))
+            "R".into(),
+            Default::default(),
+        )))
     }
 
     /// A graph with the given preview set configured: the one fixture every

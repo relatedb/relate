@@ -8,7 +8,7 @@ pub(super) fn props(n: i64) -> BTreeMap<String, Value> {
 }
 
 fn node_n(g: &Graph, id: NodeId, ts: u64) -> Option<Value> {
-    g.node_at(id, ts).map(|n| n.properties["n"].clone())
+    g.node_at(id, ts).map(|n| n.properties()["n"].clone())
 }
 
 fn node_versions(g: &Graph, id: NodeId) -> Vec<(u64, u64)> {

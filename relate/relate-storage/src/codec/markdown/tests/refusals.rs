@@ -80,11 +80,11 @@ fn a_reserved_view_name_is_refused_at_checkpoint_not_silently_overwritten() {
     let store = crate::memory_store_with_codec(SnapshotCodecKind::Markdown).unwrap();
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("index"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("index"))]),
+        ))
         .unwrap();
     graph.set_commit_ts(1);
     let err = crate::checkpoint(&store, &graph, None).unwrap_err();
@@ -101,11 +101,11 @@ fn a_nested_reserved_view_name_is_refused_at_checkpoint() {
     let store = crate::memory_store_with_codec(SnapshotCodecKind::Markdown).unwrap();
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("sub/index"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("sub/index"))]),
+        ))
         .unwrap();
     graph.set_commit_ts(1);
     let err = crate::checkpoint(&store, &graph, None).unwrap_err();
@@ -126,11 +126,11 @@ fn a_case_only_duplicate_key_is_refused_at_checkpoint() {
     let graph = Graph::default();
     for (id, name) in [(1, "Ada"), (2, "ada")] {
         graph
-            .load_checkpoint_node(Node {
+            .load_checkpoint_node(Node::new(
                 id,
-                labels: Arc::new(vec!["Person".into()]),
-                properties: props(&[("name", string(name))]),
-            })
+                Arc::new(vec!["Person".into()]),
+                props(&[("name", string(name))]),
+            ))
             .unwrap();
     }
     graph.set_commit_ts(1);
@@ -144,11 +144,11 @@ fn fail_closed_rules() {
     // Label-less node.
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![]),
-            properties: props(&[("name", string("Ada"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![]),
+            props(&[("name", string("Ada"))]),
+        ))
         .unwrap();
     graph.set_next_node_id(2);
     graph.set_commit_ts(1);
@@ -160,11 +160,7 @@ fn fail_closed_rules() {
     // Missing key property.
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: no_props(),
-        })
+        .load_checkpoint_node(Node::new(1, Arc::new(vec!["Person".into()]), no_props()))
         .unwrap();
     graph.set_next_node_id(2);
     graph.set_commit_ts(1);
@@ -180,11 +176,11 @@ fn fail_closed_rules() {
     let graph = Graph::default();
     for id in 1..=2 {
         graph
-            .load_checkpoint_node(Node {
+            .load_checkpoint_node(Node::new(
                 id,
-                labels: Arc::new(vec!["Person".into()]),
-                properties: props(&[("name", string("Ada"))]),
-            })
+                Arc::new(vec!["Person".into()]),
+                props(&[("name", string("Ada"))]),
+            ))
             .unwrap();
     }
     graph.set_next_node_id(3);

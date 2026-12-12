@@ -341,7 +341,7 @@ fn a_returned_entity_carries_every_batchs_writes() {
         panic!("a node, got {row:?}");
     };
     assert_eq!(
-        node.properties.get("v"),
+        node.properties().get("v"),
         Some(&relate_core::Value::Int(N as i64))
     );
 }

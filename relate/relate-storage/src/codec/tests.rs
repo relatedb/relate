@@ -57,8 +57,8 @@ fn cl_bundle_roundtrips_with_json_codec() {
     let (loaded, reopened) = crate::open_store::<relate_executor::Graph>(&target).unwrap();
     assert_eq!(reopened.lsn, 2);
     assert_eq!(loaded.live_node_count(), 2);
-    assert_eq!(loaded.node(0).unwrap().labels.as_slice(), ["Checkpointed"]);
-    assert_eq!(loaded.node(1).unwrap().labels.as_slice(), ["Replayed"]);
+    assert_eq!(loaded.node(0).unwrap().labels(), ["Checkpointed"]);
+    assert_eq!(loaded.node(1).unwrap().labels(), ["Replayed"]);
 }
 
 #[test]

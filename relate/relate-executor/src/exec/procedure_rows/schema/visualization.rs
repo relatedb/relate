@@ -105,15 +105,15 @@ fn label_nodes(
 
         let (indexes, constraints) =
             label_catalog_details(label, &catalog_indexes, &catalog_constraints);
-        let node = Value::from_node(Node {
+        let node = Value::from_node(Node::new(
             id,
-            labels: Arc::new(vec![label.clone()]),
-            properties: relate_core::PropertyMap::share(BTreeMap::from([
+            Arc::new(vec![label.clone()]),
+            relate_core::PropertyMap::share(BTreeMap::from([
                 ("name".into(), Value::String(label.as_str().into())),
                 ("indexes".into(), string_list(indexes)),
                 ("constraints".into(), string_list(constraints)),
             ])),
-        });
+        ));
         crate::overlay::register_virtual_node(id, value_to_cypher(&node));
         nodes.push(node);
     }
@@ -203,13 +203,13 @@ fn relationship_values(
         *counter -= 1;
         // Build the value before `rel_type` moves into the struct.
         let name = Value::String(rel_type.as_str().into());
-        relationships.push(Value::from_relationship(Relationship {
+        relationships.push(Value::from_relationship(Relationship::new(
             id,
             start,
             end,
             rel_type,
-            properties: relate_core::PropertyMap::share(BTreeMap::from([("name".into(), name)])),
-        }));
+            relate_core::PropertyMap::share(BTreeMap::from([("name".into(), name)])),
+        )));
     }
     relationships
 }
@@ -373,19 +373,16 @@ mod tests {
             let Value::Node(node) = &nodes[index] else {
                 panic!("virtual node, got {:?}", nodes[index]);
             };
-            assert_eq!(
-                node.labels.as_slice(),
-                [expected_label.to_string()].as_slice()
-            );
+            assert_eq!(node.labels(), [expected_label.to_string()].as_slice());
             assert_eq!(node.id, -(index as i64) - 1);
             assert_eq!(
-                node.properties["name"],
+                node.properties()["name"],
                 Value::String((*expected_label).into())
             );
             // ADR-0166: with an empty catalog the populated lists stay empty.
-            assert_eq!(node.properties["indexes"], Value::List(Vec::new().into()));
+            assert_eq!(node.properties()["indexes"], Value::List(Vec::new().into()));
             assert_eq!(
-                node.properties["constraints"],
+                node.properties()["constraints"],
                 Value::List(Vec::new().into())
             );
             node_ids.insert(expected_label.to_string(), node.id);
@@ -405,13 +402,13 @@ mod tests {
             let Value::Relationship(rel) = &rels[index] else {
                 panic!("virtual relationship, got {:?}", rels[index]);
             };
-            assert_eq!(rel.rel_type, *rel_type);
+            assert_eq!(rel.rel_type(), *rel_type);
             assert_eq!(rel.start, node_ids[*start_label]);
             assert_eq!(rel.end, node_ids[*end_label]);
             assert!(rel.id < 0, "virtual relationship id, got {}", rel.id);
             // ADR-0187: the property map is exactly `{name: <relType>}`.
             assert_eq!(
-                rel.properties.as_ref(),
+                rel.properties(),
                 &BTreeMap::from([("name".into(), string(rel_type))])
             );
             // Registered for startNode()/endNode() fallback resolution:
@@ -490,13 +487,13 @@ mod tests {
         let Value::Node(node) = &nodes[0] else {
             panic!("virtual node, got {:?}", nodes[0]);
         };
-        assert_eq!(node.labels.as_slice(), ["Client".to_string()].as_slice());
+        assert_eq!(node.labels(), ["Client".to_string()].as_slice());
         assert_eq!(
-            node.properties["indexes"],
+            node.properties()["indexes"],
             Value::List(vec![string("name")].into())
         );
         assert_eq!(
-            node.properties["constraints"],
+            node.properties()["constraints"],
             Value::List(
                 vec![
                     string(
@@ -555,10 +552,10 @@ mod tests {
         let Value::Node(node) = &nodes[0] else {
             panic!("virtual node, got {:?}", nodes[0]);
         };
-        assert_eq!(node.labels.as_slice(), ["Client".to_string()].as_slice());
-        assert_eq!(node.properties["indexes"], Value::List(Vec::new().into()));
+        assert_eq!(node.labels(), ["Client".to_string()].as_slice());
+        assert_eq!(node.properties()["indexes"], Value::List(Vec::new().into()));
         assert_eq!(
-            node.properties["constraints"],
+            node.properties()["constraints"],
             Value::List(
                 vec![string(
                     "Constraint( name='client_id_unique', \
@@ -601,7 +598,7 @@ mod tests {
             panic!("virtual node, got {:?}", nodes[0]);
         };
         assert_eq!(
-            node.properties["constraints"],
+            node.properties()["constraints"],
             Value::List(
                 vec![string(
                     "Constraint( name='weird'} {name', \
@@ -649,9 +646,9 @@ mod tests {
         let Value::Node(node) = &nodes[0] else {
             panic!("virtual node, got {:?}", nodes[0]);
         };
-        assert_eq!(node.properties["indexes"], Value::List(Vec::new().into()));
+        assert_eq!(node.properties()["indexes"], Value::List(Vec::new().into()));
         assert_eq!(
-            node.properties["constraints"],
+            node.properties()["constraints"],
             Value::List(Vec::new().into())
         );
         let Value::List(rels) = &rows[0]["relationships"] else {
@@ -664,10 +661,10 @@ mod tests {
         let Value::Relationship(rel) = &rels[0] else {
             panic!("virtual relationship, got {:?}", rels[0]);
         };
-        assert_eq!(rel.rel_type, "TRANSFER_TO");
+        assert_eq!(rel.rel_type(), "TRANSFER_TO");
         // ADR-0187: the property map is exactly `{name: <relType>}`.
         assert_eq!(
-            rel.properties.as_ref(),
+            rel.properties(),
             &BTreeMap::from([("name".into(), string("TRANSFER_TO"))])
         );
     }

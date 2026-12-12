@@ -555,6 +555,22 @@ offending element's element id). There is no privilege check
 
 `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `String(Arc<str>)`, `List(Arc<Vec<Value>>)`, `Map(Arc<ValueMap>)`, `Node`, `Relationship`, `Path`, `Temporal` (openCypher date/time/localtime/datetime/localdatetime/duration; ADR-0021), `Point`, `Uuid(u128)` (CIP-246), `Vector { coord: VectorCoordKind, coords: VectorCoords }` (packed per coordinate family — `Arc<[u16]>` binary16 / bfloat16 bit patterns for FLOAT16 / BFLOAT16 at two bytes per coordinate, `Arc<[f32]>` for FLOAT32, `Arc<[f64]>` for FLOAT, `Arc<[i64]>` for the integer kinds; ADR-0706, ADR-0736), `Bytes(Arc<[u8]>)`. Core `Value` has no `Geometry` variant.
 
+`Node` and `Relationship` are built through constructors and read through
+accessors ([ADR-0903](../../adr/0903-node-relationship-accessors.md)):
+`Node::new(id, labels, properties)` with `Node::labels() -> &[String]`,
+`Node::labels_arc() -> &Arc<Vec<String>>`, `Node::properties() -> &PropertyMap`
+and `Node::properties_arc() -> &Arc<PropertyMap>`; and
+`Relationship::new(id, start, end, rel_type, properties)` with
+`Relationship::rel_type() -> &str`, `Relationship::properties() -> &PropertyMap`
+and `Relationship::properties_arc() -> &Arc<PropertyMap>`. The `*_arc`
+accessors return the shared handle for callers that clone it; the plain
+accessors borrow. `id` (and `start`/`end` on a relationship) stay public
+fields. `Node::labels_arc_mut()`/`Node::properties_arc_mut()` and
+`Relationship::properties_arc_mut()` expose the shared handle for in-place
+copy-on-write edits the engine's write path performs; `Node::into_properties()` /
+`Relationship::into_properties()` consume the value and yield the shared map
+without a refcount bump.
+
 `Bytes` is a statement-scoped byte array ([ADR-0327](../../adr/0327-engine-statement-scoped-bytes-value.md)).
 No Cypher expression creates one: it enters as a parameter (`Value::Bytes`
 passed to `query_with_params`, or a PackStream Bytes parameter over Bolt)

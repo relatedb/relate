@@ -52,8 +52,8 @@ impl From<&relate::Node> for LocalNode {
     fn from(node: &relate::Node) -> Self {
         LocalNode {
             id: node.id,
-            labels: node.labels.to_vec(),
-            properties: props_of(&node.properties),
+            labels: node.labels().to_vec(),
+            properties: props_of(node.properties()),
         }
     }
 }
@@ -61,10 +61,10 @@ impl From<&relate::Node> for LocalNode {
 impl From<&relate::Relationship> for LocalRel {
     fn from(rel: &relate::Relationship) -> Self {
         LocalRel {
-            rel_type: rel.rel_type.clone(),
+            rel_type: rel.rel_type().to_string(),
             start: rel.start,
             end: rel.end,
-            properties: props_of(&rel.properties),
+            properties: props_of(rel.properties()),
         }
     }
 }

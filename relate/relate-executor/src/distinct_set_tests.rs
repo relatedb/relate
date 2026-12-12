@@ -27,21 +27,21 @@ fn nan() -> Value {
 }
 
 fn node(id: i64) -> Value {
-    Value::from_node(Node {
+    Value::from_node(Node::new(
         id,
-        labels: Arc::new(vec!["N".to_string()]),
-        properties: PropertyMap::share(BTreeMap::new()),
-    })
+        Arc::new(vec!["N".to_string()]),
+        PropertyMap::share(BTreeMap::new()),
+    ))
 }
 
 fn rel(id: i64) -> Value {
-    Value::from_relationship(Relationship {
+    Value::from_relationship(Relationship::new(
         id,
-        start: 0,
-        end: 0,
-        rel_type: "R".to_string(),
-        properties: PropertyMap::share(BTreeMap::new()),
-    })
+        0,
+        0,
+        "R".to_string(),
+        PropertyMap::share(BTreeMap::new()),
+    ))
 }
 
 fn list(items: Vec<Value>) -> Value {

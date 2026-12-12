@@ -530,11 +530,11 @@ mod tests {
         }
         assert_eq!(
             StaticArgKind::Node.camel_name(),
-            crate::camel_value_name(&Value::from_node(crate::Node {
-                id: -1,
-                labels: std::sync::Arc::new(vec![]),
-                properties: crate::PropertyMap::share(std::collections::BTreeMap::new()),
-            }))
+            crate::camel_value_name(&Value::from_node(crate::Node::new(
+                -1,
+                std::sync::Arc::new(vec![]),
+                crate::PropertyMap::share(std::collections::BTreeMap::new()),
+            )))
         );
         // Pin the rendered spellings for the runtime-only kinds and path
         // slots; agreement with `camel_value_name` is structural via the

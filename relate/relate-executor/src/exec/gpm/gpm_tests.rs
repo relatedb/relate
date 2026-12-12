@@ -520,8 +520,8 @@ fn lazy_chain_graph() -> Graph {
 /// The property map a node or relationship value carries.
 fn carried_prop(value: &Value, key: &str) -> Option<Value> {
     match value {
-        Value::Node(node) => node.properties.get(key).cloned(),
-        Value::Relationship(rel) => rel.properties.get(key).cloned(),
+        Value::Node(node) => node.properties().get(key).cloned(),
+        Value::Relationship(rel) => rel.properties().get(key).cloned(),
         other => panic!("not an entity: {other:?}"),
     }
 }
@@ -545,7 +545,7 @@ fn var_length_observed_values_carry_full_records() {
             .nodes
             .iter()
             .map(|node| {
-                node.properties
+                node.properties()
                     .get("name")
                     .cloned()
                     .expect("path node name")
@@ -554,7 +554,7 @@ fn var_length_observed_values_carry_full_records() {
         assert_eq!(path_names.len(), path.rels.len() + 1);
         assert_eq!(path_names.last(), Some(&Value::String(end_name.into())));
         for rel in &path.rels {
-            assert!(rel.properties.get("w").is_some(), "path rel carries w");
+            assert!(rel.properties().get("w").is_some(), "path rel carries w");
         }
         let Value::List(rels) = &row[1] else {
             panic!("r is a list: {:?}", row[1]);

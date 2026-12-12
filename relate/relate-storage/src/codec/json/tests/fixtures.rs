@@ -36,27 +36,27 @@ pub(super) fn graph_with(
 ) -> Graph {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["N".into()]),
-            properties: relate_core::PropertyMap::share(node1),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["N".into()]),
+            relate_core::PropertyMap::share(node1),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["N".into()]),
-            properties: relate_core::PropertyMap::share(node2),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["N".into()]),
+            relate_core::PropertyMap::share(node2),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_rel(Relationship {
-            id: 3,
-            start: 1,
-            end: 2,
-            rel_type: "R".into(),
-            properties: relate_core::PropertyMap::share(rel),
-        })
+        .load_checkpoint_rel(Relationship::new(
+            3,
+            1,
+            2,
+            "R".into(),
+            relate_core::PropertyMap::share(rel),
+        ))
         .unwrap();
     graph.set_commit_ts(1);
     graph
@@ -160,32 +160,32 @@ pub(super) fn graph_with_invalid_temporal(value: Value, relationship: bool, nest
         BTreeMap::from([("bad".into(), value)])
     };
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(if relationship {
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(if relationship {
                 BTreeMap::new()
             } else {
                 properties.clone()
             }),
-        })
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec![]),
-            properties: relate_core::PropertyMap::share(BTreeMap::new()),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec![]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        ))
         .unwrap();
     if relationship {
         graph
-            .load_checkpoint_rel(Relationship {
-                id: 3,
-                start: 1,
-                end: 2,
-                rel_type: "R".into(),
-                properties: relate_core::PropertyMap::share(properties),
-            })
+            .load_checkpoint_rel(Relationship::new(
+                3,
+                1,
+                2,
+                "R".into(),
+                relate_core::PropertyMap::share(properties),
+            ))
             .unwrap();
     }
     graph.set_commit_ts(1);

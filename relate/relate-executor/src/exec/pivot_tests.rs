@@ -80,8 +80,8 @@ fn pivot_pairs_match_the_index_zero_expansion() {
     let ids: Vec<_> = p2.nodes.iter().map(|n| n.id).collect();
     assert_eq!((ids[0], ids[2]), (i2, iq));
     assert_eq!(p2.rels.len(), 2);
-    assert_eq!(p2.rels[0].rel_type, "COMMENTED");
-    assert_eq!(p2.rels[1].rel_type, "COMMENTED_ON");
+    assert_eq!(p2.rels[0].rel_type(), "COMMENTED");
+    assert_eq!(p2.rels[1].rel_type(), "COMMENTED_ON");
     // The path is contiguous: each rel links its neighboring nodes.
     for (r, (a, b)) in p2.rels.iter().zip(ids.iter().zip(ids.iter().skip(1))) {
         assert!((r.start == *a && r.end == *b) || (r.start == *b && r.end == *a));

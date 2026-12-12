@@ -332,11 +332,11 @@ pub(super) fn wide_node_rows(
             props: &props,
         };
         let (properties, row_bytes) = row.properties(Kind::Node, decoded, row_bytes)?;
-        let node = Node {
-            id: ids.value(i),
-            labels: std::sync::Arc::new(row_labels),
-            properties: relate_core::PropertyMap::share(properties),
-        };
+        let node = Node::new(
+            ids.value(i),
+            std::sync::Arc::new(row_labels),
+            relate_core::PropertyMap::share(properties),
+        );
         nodes.push(node, row_bytes)?;
     }
     nodes.flush()
@@ -410,13 +410,13 @@ fn wide_rel_rows(
         // The bulk installer checks the id and both endpoints, so the
         // decode does not re-validate them.
         let (properties, row_bytes) = row.properties(Kind::Rel, decoded, row_bytes)?;
-        let rel = Relationship {
-            id: ids.value(i),
-            start: starts.value(i),
-            end: ends.value(i),
+        let rel = Relationship::new(
+            ids.value(i),
+            starts.value(i),
+            ends.value(i),
             rel_type,
-            properties: relate_core::PropertyMap::share(properties),
-        };
+            relate_core::PropertyMap::share(properties),
+        );
         rels.push(rel, row_bytes)?;
     }
     rels.flush()

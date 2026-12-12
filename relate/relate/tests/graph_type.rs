@@ -167,11 +167,8 @@ fn show_current_graph_type_as_graph_returns_elements() {
             let Value::Node(n) = v else {
                 panic!("expected a node, got {v:?}");
             };
-            assert_eq!(
-                n.labels.as_slice(),
-                ["NodeElementType".to_string()].as_slice()
-            );
-            let Some(Value::String(label)) = n.properties.get("label") else {
+            assert_eq!(n.labels(), ["NodeElementType".to_string()].as_slice());
+            let Some(Value::String(label)) = n.properties().get("label") else {
                 panic!("node misses its label property: {n:?}");
             };
             label.to_string()
@@ -185,12 +182,12 @@ fn show_current_graph_type_as_graph_returns_elements() {
     let Value::Relationship(r) = &rels[0] else {
         panic!("expected a relationship, got {:?}", rels[0]);
     };
-    assert_eq!(r.rel_type, "RELATIONSHIP_ELEMENT_TYPE");
+    assert_eq!(r.rel_type(), "RELATIONSHIP_ELEMENT_TYPE");
     assert_eq!(
-        r.properties.get("relationshipType"),
+        r.properties().get("relationshipType"),
         Some(&string("TAGGED"))
     );
-    assert_eq!(r.properties.get("properties"), Some(&list(vec![])));
+    assert_eq!(r.properties().get("properties"), Some(&list(vec![])));
 }
 
 #[test]
@@ -243,7 +240,7 @@ fn show_current_graph_type_as_graph_quotes_by_shape_not_keyword() {
         panic!("expected a node, got {:?}", nodes[0]);
     };
     assert_eq!(
-        node.properties.get("properties"),
+        node.properties().get("properties"),
         Some(&list(vec![
             string("when :: STRING"),
             string("`prop-3` :: STRING"),

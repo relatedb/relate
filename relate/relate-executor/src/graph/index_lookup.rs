@@ -424,7 +424,7 @@ impl Graph {
     /// of `labels`. The overlay's scratch merge asks it too, so one
     /// containment rule serves the committed and the scratch side.
     pub(crate) fn node_carries_labels(n: &Node, labels: &[String]) -> bool {
-        labels.iter().all(|l| n.labels.iter().any(|x| x == l))
+        labels.iter().all(|l| n.labels().iter().any(|x| x == l))
     }
 
     /// The canonical node-predicate for a label/property seek: every
@@ -443,9 +443,11 @@ impl Graph {
         // Property comparison is Cypher equality (`1 = 1.0`), matching the
         // normalized index key that produced the candidate.
         Self::node_carries_labels(n, labels)
-            && props
-                .iter()
-                .all(|(k, v)| n.properties.get(k).is_some_and(|have| have.eq_non_null(v)))
+            && props.iter().all(|(k, v)| {
+                n.properties()
+                    .get(k)
+                    .is_some_and(|have| have.eq_non_null(v))
+            })
     }
 
     /// Begin one equality re-check walk over `spec` — the shared

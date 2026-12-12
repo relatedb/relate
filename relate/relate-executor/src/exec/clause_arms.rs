@@ -226,7 +226,7 @@ fn merge_create_label_anchors(
             // `Expected to find a node but found … instead` error,
             // REL8-2781); the anchor scan skips what is not a node.
             match binding {
-                Value::Node(node) => Some((node.id, Arc::clone(&node.labels))),
+                Value::Node(node) => Some((node.id, Arc::clone(node.labels_arc()))),
                 _ => None,
             }
         })

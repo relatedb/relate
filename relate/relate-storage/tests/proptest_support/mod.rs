@@ -272,8 +272,8 @@ pub fn state_json(graph: &Graph) -> JsonValue {
         .map(|n| {
             json!({
                 "id": n.id,
-                "labels": n.labels,
-                "props": Value::map((*n.properties).clone()).to_json_tagged(),
+                "labels": n.labels(),
+                "props": Value::map((*n.properties()).clone()).to_json_tagged(),
             })
         })
         .collect();
@@ -286,8 +286,8 @@ pub fn state_json(graph: &Graph) -> JsonValue {
                 "id": r.id,
                 "start": r.start,
                 "end": r.end,
-                "type": r.rel_type,
-                "props": Value::map((*r.properties).clone()).to_json_tagged(),
+                "type": r.rel_type(),
+                "props": Value::map((*r.properties()).clone()).to_json_tagged(),
             })
         })
         .collect();

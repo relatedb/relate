@@ -143,11 +143,11 @@ impl LiveNode {
     }
 
     pub(crate) fn to_node(&self, id: NodeId, interner: &Interner) -> Node {
-        Node {
+        Node::new(
             id,
-            labels: Arc::new(self.label_strings(interner)),
-            properties: relate_core::PropertyMap::share(self.props.to_map(interner)),
-        }
+            Arc::new(self.label_strings(interner)),
+            relate_core::PropertyMap::share(self.props.to_map(interner)),
+        )
     }
 
     pub(crate) fn has_label(&self, label: u32) -> bool {
@@ -183,11 +183,7 @@ impl LiveNode {
     }
 
     pub(crate) fn stub(&self, id: NodeId, interner: &Interner) -> Node {
-        Node {
-            id,
-            labels: interner.cached_labels(&self.labels),
-            properties: empty_properties(),
-        }
+        Node::new(id, interner.cached_labels(&self.labels), empty_properties())
     }
 }
 
@@ -259,13 +255,13 @@ impl LiveRel {
     }
 
     pub(crate) fn to_rel(&self, id: RelId, interner: &Interner) -> Relationship {
-        Relationship {
+        Relationship::new(
             id,
-            start: self.start,
-            end: self.end,
-            rel_type: String::from(&*self.type_name),
-            properties: relate_core::PropertyMap::share(self.payload.to_map(interner)),
-        }
+            self.start,
+            self.end,
+            String::from(&*self.type_name),
+            relate_core::PropertyMap::share(self.payload.to_map(interner)),
+        )
     }
 
     /// The type's interned name, shared — one refcount bump (the
@@ -275,13 +271,13 @@ impl LiveRel {
     }
 
     pub(crate) fn stub(&self, id: RelId) -> Relationship {
-        Relationship {
+        Relationship::new(
             id,
-            start: self.start,
-            end: self.end,
-            rel_type: String::from(&*self.type_name),
-            properties: empty_properties(),
-        }
+            self.start,
+            self.end,
+            String::from(&*self.type_name),
+            empty_properties(),
+        )
     }
 
     /// Type-name bytes plus tagged property JSON. The Parquet codec adds the

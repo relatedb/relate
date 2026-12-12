@@ -160,8 +160,8 @@ pub(in crate::snapshot::native) fn walk_counts(
     let chunks: Vec<&[i64]> = all_ids.chunks(COUNT_CHUNK).collect();
     let parts = pool::map_all(chunks.len(), |chunk| {
         count_rows(chunks[chunk], |id| match kind {
-            Kind::Node => graph.node_at(id, ts).map(|node| node.properties),
-            Kind::Rel => graph.rel_at(id, ts).map(|rel| rel.properties),
+            Kind::Node => graph.node_at(id, ts).map(|node| node.into_properties()),
+            Kind::Rel => graph.rel_at(id, ts).map(|rel| rel.into_properties()),
         })
     });
     let mut total = GlobalCounts::default();

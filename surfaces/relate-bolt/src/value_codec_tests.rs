@@ -80,21 +80,21 @@ fn nested_value(depth: usize) -> relate::Value {
 }
 
 fn test_node(id: i64) -> relate::Node {
-    relate::Node {
+    relate::Node::new(
         id,
-        labels: vec![format!("L{id}")].into(),
-        properties: relate_core::PropertyMap::share(std::collections::BTreeMap::new()),
-    }
+        vec![format!("L{id}")].into(),
+        relate_core::PropertyMap::share(std::collections::BTreeMap::new()),
+    )
 }
 
 fn test_rel(id: i64, start: i64, end: i64) -> relate::Relationship {
-    relate::Relationship {
+    relate::Relationship::new(
         id,
         start,
         end,
-        rel_type: format!("T{id}"),
-        properties: relate_core::PropertyMap::share(std::collections::BTreeMap::new()),
-    }
+        format!("T{id}"),
+        relate_core::PropertyMap::share(std::collections::BTreeMap::new()),
+    )
 }
 
 fn test_path(nodes: Vec<relate::Node>, rels: Vec<relate::Relationship>) -> relate::Value {

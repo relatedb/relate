@@ -19,14 +19,14 @@ fn walk(g: &Graph, kind: EntityKind) -> GlobalCounts {
         EntityKind::Node => {
             for id in g.all_node_ids_at(ts) {
                 if let Some(node) = g.node_at(id, ts) {
-                    counts.observe_row(node.properties.iter());
+                    counts.observe_row(node.properties().iter());
                 }
             }
         }
         EntityKind::Relationship => {
             for id in g.all_rel_ids_at(ts) {
                 if let Some(rel) = g.rel_at(id, ts) {
-                    counts.observe_row(rel.properties.iter());
+                    counts.observe_row(rel.properties().iter());
                 }
             }
         }
@@ -280,10 +280,12 @@ fn a_commit_and_a_replay_move_the_counts_identically() {
 #[test]
 fn a_load_counts_its_rows_and_a_replaced_id_counts_once() {
     let g = Graph::default();
-    let node = |id, p: &[(&str, Value)]| Node {
-        id,
-        labels: vec![].into(),
-        properties: PropertyMap::share(PropertyMap::from(props(p))),
+    let node = |id, p: &[(&str, Value)]| {
+        Node::new(
+            id,
+            vec![].into(),
+            PropertyMap::share(PropertyMap::from(props(p))),
+        )
     };
     g.load_checkpoint_nodes(&[
         node(0, &[("a", Value::Int(1))]),
@@ -306,13 +308,13 @@ fn a_load_counts_its_rows_and_a_replaced_id_counts_once() {
         node(7, &[("dup", Value::Bool(true))]),
     ])
     .unwrap();
-    g.load_checkpoint_rels(&[Relationship {
-        id: 0,
-        start: 0,
-        end: 1,
-        rel_type: "T".into(),
-        properties: PropertyMap::share(PropertyMap::from(triple("t", 1, 2))),
-    }])
+    g.load_checkpoint_rels(&[Relationship::new(
+        0,
+        0,
+        1,
+        "T".into(),
+        PropertyMap::share(PropertyMap::from(triple("t", 1, 2))),
+    )])
     .unwrap();
     g.finish_restore();
     // A restored row is born at timestamp 1: the walk reads at the commit

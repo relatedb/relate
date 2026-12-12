@@ -32,21 +32,11 @@ fn props(pairs: &[(&str, Value)]) -> Arc<PropertyMap> {
 }
 
 fn node(id: i64, pairs: &[(&str, Value)]) -> Node {
-    Node {
-        id,
-        labels: Arc::new(vec!["Doc".to_string()]),
-        properties: props(pairs),
-    }
+    Node::new(id, Arc::new(vec!["Doc".to_string()]), props(pairs))
 }
 
 fn rel(id: i64, start: i64, end: i64, pairs: &[(&str, Value)]) -> Relationship {
-    Relationship {
-        id,
-        start,
-        end,
-        rel_type: "SIMILAR".to_string(),
-        properties: props(pairs),
-    }
+    Relationship::new(id, start, end, "SIMILAR".to_string(), props(pairs))
 }
 
 /// Every `(coord, family)` combination legal in Relate, including exact `Int`
@@ -185,7 +175,9 @@ fn every_vector_family_and_int_under_float_round_trips_bit_exact_with_nulls() {
             node(2, &[("emb", vec_val.clone())]),
         ];
         let ids = [0i64, 1, 2];
-        let cols = derive_columns(&ids, |id| Some(Arc::clone(&nodes[id as usize].properties)));
+        let cols = derive_columns(&ids, |id| {
+            Some(Arc::clone(nodes[id as usize].properties_arc()))
+        });
         assert_eq!(cols.len(), 1, "{label}: key must promote");
         assert_eq!(cols[0].0, "emb", "{label}");
 
@@ -233,16 +225,31 @@ fn every_vector_family_and_int_under_float_round_trips_bit_exact_with_nulls() {
         let graph = Graph::default();
         load_nodes(&graph, bytes.to_vec(), Origin::Part(0..3)).unwrap();
         assert_vector_bit_exact(
-            graph.node_at(0, 1).unwrap().properties.get("emb").unwrap(),
+            graph
+                .node_at(0, 1)
+                .unwrap()
+                .properties()
+                .get("emb")
+                .unwrap(),
             &vec_val,
             label,
         );
         assert!(
-            graph.node_at(1, 1).unwrap().properties.get("emb").is_none(),
+            graph
+                .node_at(1, 1)
+                .unwrap()
+                .properties()
+                .get("emb")
+                .is_none(),
             "{label}: absent row stays absent"
         );
         assert_vector_bit_exact(
-            graph.node_at(2, 1).unwrap().properties.get("emb").unwrap(),
+            graph
+                .node_at(2, 1)
+                .unwrap()
+                .properties()
+                .get("emb")
+                .unwrap(),
             &vec_val,
             label,
         );
@@ -255,11 +262,16 @@ fn every_vector_family_and_int_under_float_round_trips_bit_exact_with_nulls() {
         .unwrap();
         load_rels(&graph, rel_bytes.to_vec(), Origin::Part(0..2)).unwrap();
         assert_vector_bit_exact(
-            graph.rel_at(0, 1).unwrap().properties.get("emb").unwrap(),
+            graph.rel_at(0, 1).unwrap().properties().get("emb").unwrap(),
             &vec_val,
             label,
         );
-        assert!(graph.rel_at(1, 1).unwrap().properties.get("emb").is_none());
+        assert!(graph
+            .rel_at(1, 1)
+            .unwrap()
+            .properties()
+            .get("emb")
+            .is_none());
     }
 }
 
@@ -365,30 +377,30 @@ fn carried_vector_column_reroutes_mismatched_values_to_residual_and_round_trips(
     load_nodes(&graph, bytes.to_vec(), Origin::Part(0..6)).unwrap();
 
     assert_vector_bit_exact(
-        graph.node_at(0, 1).unwrap().properties.get("v").unwrap(),
+        graph.node_at(0, 1).unwrap().properties().get("v").unwrap(),
         &f32_2,
         "matching row",
     );
     assert_vector_bit_exact(
-        graph.node_at(1, 1).unwrap().properties.get("v").unwrap(),
+        graph.node_at(1, 1).unwrap().properties().get("v").unwrap(),
         &f32_3,
         "rerouted dim mismatch",
     );
     assert_vector_bit_exact(
-        graph.node_at(2, 1).unwrap().properties.get("v").unwrap(),
+        graph.node_at(2, 1).unwrap().properties().get("v").unwrap(),
         &int_f32_2,
         "rerouted int-under-float",
     );
     assert_vector_bit_exact(
-        graph.node_at(3, 1).unwrap().properties.get("v").unwrap(),
+        graph.node_at(3, 1).unwrap().properties().get("v").unwrap(),
         &f16_2,
         "rerouted kind mismatch",
     );
     assert_eq!(
-        graph.node_at(4, 1).unwrap().properties.get("v"),
+        graph.node_at(4, 1).unwrap().properties().get("v"),
         Some(&str_val)
     );
-    assert_eq!(graph.node_at(5, 1).unwrap().properties.get("v"), None);
+    assert_eq!(graph.node_at(5, 1).unwrap().properties().get("v"), None);
 }
 
 #[test]
@@ -445,19 +457,19 @@ fn copy_forward_and_adapt_copied_batch_handle_promoted_and_absent_vector_columns
     let graph = Graph::default();
     load_nodes(&graph, dst_bytes.to_vec(), Origin::Part(1..5)).unwrap();
     assert_vector_bit_exact(
-        graph.node_at(1, 1).unwrap().properties.get("a").unwrap(),
+        graph.node_at(1, 1).unwrap().properties().get("a").unwrap(),
         &f16_a,
         "copied sliced row 1",
     );
-    assert!(graph.node_at(1, 1).unwrap().properties.get("b").is_none());
-    assert!(graph.node_at(2, 1).unwrap().properties.get("a").is_none());
+    assert!(graph.node_at(1, 1).unwrap().properties().get("b").is_none());
+    assert!(graph.node_at(2, 1).unwrap().properties().get("a").is_none());
     assert_vector_bit_exact(
-        graph.node_at(3, 1).unwrap().properties.get("a").unwrap(),
+        graph.node_at(3, 1).unwrap().properties().get("a").unwrap(),
         &f16_a,
         "copied sliced row 3",
     );
     assert_vector_bit_exact(
-        graph.node_at(4, 1).unwrap().properties.get("b").unwrap(),
+        graph.node_at(4, 1).unwrap().properties().get("b").unwrap(),
         &bf16_b,
         "encoded row 4",
     );
@@ -685,7 +697,9 @@ fn high_dim_4096_vector_passes_preflight_and_round_trips() {
         })
         .collect();
     let ids: Vec<i64> = (0..16).collect();
-    let cols = derive_columns(&ids, |id| Some(Arc::clone(&nodes[id as usize].properties)));
+    let cols = derive_columns(&ids, |id| {
+        Some(Arc::clone(nodes[id as usize].properties_arc()))
+    });
     assert_eq!(
         cols,
         vec![(
@@ -703,8 +717,13 @@ fn high_dim_4096_vector_passes_preflight_and_round_trips() {
     load_nodes(&graph, bytes.to_vec(), Origin::Part(0..16)).unwrap();
     for i in 0..16 {
         assert_vector_bit_exact(
-            graph.node_at(i, 1).unwrap().properties.get("emb").unwrap(),
-            nodes[i as usize].properties.get("emb").unwrap(),
+            graph
+                .node_at(i, 1)
+                .unwrap()
+                .properties()
+                .get("emb")
+                .unwrap(),
+            nodes[i as usize].properties().get("emb").unwrap(),
             "dim 4096",
         );
     }

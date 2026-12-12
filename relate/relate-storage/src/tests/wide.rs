@@ -114,7 +114,7 @@ fn a_legacy_store_upgrades_wide_at_its_next_checkpoint_and_sticks() {
         let keys: Vec<&str> = columns.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, ["age", "name"], "the promoted keys in key order");
         assert_eq!(
-            opened.node(0).unwrap().properties.get("rare"),
+            opened.node(0).unwrap().properties().get("rare"),
             Some(&relate_core::Value::Bool(true)),
             "the unpromoted key survives through the residual column"
         );
@@ -159,7 +159,7 @@ fn node_properties(opened: &Graph, i: i64) -> Vec<(String, relate_core::Value)> 
     opened
         .node(i)
         .unwrap()
-        .properties
+        .properties()
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
@@ -321,7 +321,7 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
         .unwrap();
     assert!(report.migrations.migration().is_none());
     for i in 0..6i64 {
-        let got = reopened.node(i).unwrap().properties.get("emb").cloned();
+        let got = reopened.node(i).unwrap().properties().get("emb").cloned();
         assert_eq!(got, expected(i), "row {i}");
     }
 }

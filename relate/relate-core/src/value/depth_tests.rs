@@ -84,11 +84,11 @@ fn path_walkers_agree_on_the_depth_boundary() {
         let prop = nested(n);
         let mut props = BTreeMap::new();
         props.insert("p".to_string(), prop);
-        let node = Node {
-            id: 1,
-            labels: Arc::new(vec!["N".to_string()]),
-            properties: PropertyMap::share(props),
-        };
+        let node = Node::new(
+            1,
+            Arc::new(vec!["N".to_string()]),
+            PropertyMap::share(props),
+        );
         Value::from_path(Path {
             nodes: vec![node],
             rels: Vec::new(),

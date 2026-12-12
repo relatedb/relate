@@ -111,18 +111,18 @@ fn from_json_scalars_keeps_type_tags_as_map_keys() {
 // error to Null.
 #[test]
 fn tagged_encoder_rejects_graph_entities() {
-    let node = Value::from_node(Node {
-        id: 1,
-        labels: Arc::new(vec!["L".into()]),
-        properties: crate::PropertyMap::share(BTreeMap::new()),
-    });
-    let rel = Value::from_relationship(Relationship {
-        id: 2,
-        start: 1,
-        end: 1,
-        rel_type: "R".into(),
-        properties: crate::PropertyMap::share(BTreeMap::new()),
-    });
+    let node = Value::from_node(Node::new(
+        1,
+        Arc::new(vec!["L".into()]),
+        crate::PropertyMap::share(BTreeMap::new()),
+    ));
+    let rel = Value::from_relationship(Relationship::new(
+        2,
+        1,
+        1,
+        "R".into(),
+        crate::PropertyMap::share(BTreeMap::new()),
+    ));
     let path = Value::from_path(Path {
         nodes: vec![],
         rels: vec![],
@@ -144,21 +144,18 @@ fn tagged_encoder_rejects_graph_entities() {
 // helpers directly; the output shape is unchanged.
 #[test]
 fn to_json_plain_path_renders_elements_directly() {
-    let node = Node {
-        id: 1,
-        labels: Arc::new(vec!["L".into()]),
-        properties: crate::PropertyMap::share(BTreeMap::from([(
-            "name".into(),
-            Value::String("x".into()),
-        )])),
-    };
-    let rel = Relationship {
-        id: 2,
-        start: 1,
-        end: 1,
-        rel_type: "R".into(),
-        properties: crate::PropertyMap::share(BTreeMap::new()),
-    };
+    let node = Node::new(
+        1,
+        Arc::new(vec!["L".into()]),
+        crate::PropertyMap::share(BTreeMap::from([("name".into(), Value::String("x".into()))])),
+    );
+    let rel = Relationship::new(
+        2,
+        1,
+        1,
+        "R".into(),
+        crate::PropertyMap::share(BTreeMap::new()),
+    );
     let path = Value::from_path(Path {
         nodes: vec![node],
         rels: vec![rel],

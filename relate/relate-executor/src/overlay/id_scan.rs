@@ -118,7 +118,7 @@ impl ExecGraph<'_> {
                 for (&id, node) in &s.batch.nodes {
                     if !s.batch.deleted_nodes.contains(&id)
                         && range.contains(id)
-                        && node.labels.iter().any(|l| l == label)
+                        && node.labels().iter().any(|l| l == label)
                     {
                         created.push(id);
                     }
@@ -216,7 +216,7 @@ impl ExecGraph<'_> {
                         && id_in_scan_range(id, range, span)
                         && label_name
                             .as_deref()
-                            .is_none_or(|name| node.labels.iter().any(|l| l == name))
+                            .is_none_or(|name| node.labels().iter().any(|l| l == name))
                     {
                         overlay.push(id);
                     }
@@ -253,7 +253,9 @@ impl ExecGraph<'_> {
                 for (&id, rel) in &s.batch.rels {
                     if !s.batch.deleted_rels.contains(&id)
                         && id_in_scan_range(id, range, span)
-                        && type_name.as_deref().is_none_or(|name| rel.rel_type == name)
+                        && type_name
+                            .as_deref()
+                            .is_none_or(|name| rel.rel_type() == name)
                     {
                         overlay.push(id);
                     }

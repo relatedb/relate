@@ -18,10 +18,10 @@ use crate::{checkpoint, load, memory_store_with_codec, SnapshotCodecKind};
 fn rich() -> Graph {
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Person".into(), "Employee".into()]),
-            properties: props(vec![
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Person".into(), "Employee".into()]),
+            props(vec![
                 ("name", Value::String("Ada".into())),
                 ("age", Value::Int(36)),
                 ("score", Value::Float(1.5)),
@@ -46,23 +46,23 @@ fn rich() -> Graph {
                     )])),
                 ),
             ]),
-        })
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(vec![("name", Value::String("Grace".into()))]),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["Person".into()]),
+            props(vec![("name", Value::String("Grace".into()))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_rel(Relationship {
-            id: 1,
-            start: 1,
-            end: 2,
-            rel_type: "KNOWS".into(),
-            properties: props(vec![("since", Value::Int(2020))]),
-        })
+        .load_checkpoint_rel(Relationship::new(
+            1,
+            1,
+            2,
+            "KNOWS".into(),
+            props(vec![("since", Value::Int(2020))]),
+        ))
         .unwrap();
     graph.set_next_node_id(3);
     graph.set_next_rel_id(2);
@@ -104,7 +104,7 @@ fn rkyv_uuid_checkpoint_stamps_the_payload_marker_4() {
     let reloaded: Graph = load(&store).unwrap();
     let node = reloaded.node(1).unwrap();
     assert_eq!(
-        node.properties.get("uid"),
+        node.properties().get("uid"),
         Some(&Value::Uuid(0x550e_8400_e29b_41d4_a716_4466_5544_0000))
     );
 }

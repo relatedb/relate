@@ -102,7 +102,7 @@ fn label_entry(
     let node_col = column(&nodes, "node")?;
     for row in &nodes.rows {
         if let Some(Value::Node(node)) = row.get(node_col) {
-            for (key, value) in &*node.properties {
+            for (key, value) in node.properties() {
                 if let Some(ty) = value_type(value) {
                     merge_property(&mut properties, key, ty);
                 }

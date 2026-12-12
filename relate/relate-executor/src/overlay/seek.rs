@@ -265,7 +265,7 @@ impl<'a> ExecGraph<'a> {
             // re-sort. `node_exists` keeps the one visibility prologue (a
             // scratch deletion hides the copy).
             let mut adds = scratch_adds(cell, |n| {
-                Graph::node_carries_labels(n, labels) && n.properties.get(key).is_some_and(&pred)
+                Graph::node_carries_labels(n, labels) && n.properties().get(key).is_some_and(&pred)
             });
             adds.retain(|id| self.node_exists(*id));
             ids = union_ids(ids, adds);

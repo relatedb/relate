@@ -261,11 +261,11 @@ fn install_nodes(
             let id = ids.assign(manifest.node_ids.get(&node.key).copied(), &node.key)?;
             let props = props_from_cypher(&node.props)
                 .map_err(|e| folder_context(name, format_args!("node '{}'", node.key), e))?;
-            rows.push(Node {
+            rows.push(Node::new(
                 id,
-                labels: Arc::new(sorted_labels(&node.labels)),
-                properties: PropertyMap::share(props),
-            });
+                Arc::new(sorted_labels(&node.labels)),
+                PropertyMap::share(props),
+            ));
         }
         graph
             .load_checkpoint_nodes(&rows)
@@ -335,13 +335,13 @@ fn install_rels(
             .zip(identities)
             .zip(restored)
             .map(|((rel, identity), restored)| {
-                Ok(Relationship {
-                    id: ids.assign(*restored, identity)?,
-                    start: rel.start,
-                    end: rel.end,
-                    rel_type: rel.key.rel_type().to_string(),
-                    properties: Arc::clone(&rel.properties),
-                })
+                Ok(Relationship::new(
+                    ids.assign(*restored, identity)?,
+                    rel.start,
+                    rel.end,
+                    rel.key.rel_type().to_string(),
+                    Arc::clone(&rel.properties),
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
         graph

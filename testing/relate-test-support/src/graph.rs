@@ -40,17 +40,20 @@ pub fn signature(graph: &Graph) -> String {
     let mut rows = Vec::new();
     for id in graph.all_node_ids_at(ts) {
         let n = graph.node_at(id, ts).unwrap();
-        let mut labels = n.labels.as_ref().clone();
+        let mut labels = n.labels().to_vec();
         labels.sort();
-        let props = prop_text(&n.properties);
+        let props = prop_text(n.properties());
         rows.push(format!("node {id} {labels:?} {props:?}"));
     }
     for id in graph.all_rel_ids_at(ts) {
         let r = graph.rel_at(id, ts).unwrap();
-        let props = prop_text(&r.properties);
+        let props = prop_text(r.properties());
         rows.push(format!(
             "rel {id} {} {}->{} {:?}",
-            r.rel_type, r.start, r.end, props
+            r.rel_type(),
+            r.start,
+            r.end,
+            props
         ));
     }
     rows.push(format!(

@@ -81,14 +81,14 @@ impl<'v> MapOperand<'v> {
             Kind::Map(map) => return Ok(BackingMap(Resolved::Own(map))),
             Kind::Node(node) => (
                 node.id,
-                &node.properties,
-                graph.node(node.id).map(|fresh| fresh.properties),
+                node.properties_arc(),
+                graph.node(node.id).map(|fresh| fresh.into_properties()),
                 "node",
             ),
             Kind::Relationship(rel) => (
                 rel.id,
-                &rel.properties,
-                graph.rel(rel.id).map(|fresh| fresh.properties),
+                rel.properties_arc(),
+                graph.rel(rel.id).map(|fresh| fresh.into_properties()),
                 "relationship",
             ),
         };

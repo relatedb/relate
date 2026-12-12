@@ -736,8 +736,8 @@ fn show_as_graph_targets_the_parent_element_type_node() {
         let Value::Node(entity) = node else {
             panic!("expected a node, got {node:?}")
         };
-        if entity.labels.iter().any(|l| l == "NodeElementType") {
-            let Some(Value::String(label)) = entity.properties.get("label") else {
+        if entity.labels().iter().any(|l| l == "NodeElementType") {
+            let Some(Value::String(label)) = entity.properties().get("label") else {
                 panic!("element-type node misses its label: {entity:?}");
             };
             element_labels.push(label.to_string());

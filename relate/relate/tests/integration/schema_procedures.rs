@@ -270,18 +270,15 @@ fn visualization_reports_one_virtual_node_per_label_and_rel_per_triple() {
         let Value::Node(node) = &nodes[index] else {
             panic!("virtual node, got {:?}", nodes[index]);
         };
-        assert_eq!(
-            node.labels.as_slice(),
-            [expected_label.to_string()].as_slice()
-        );
+        assert_eq!(node.labels(), [expected_label.to_string()].as_slice());
         assert!(node.id < 0, "virtual node id, got {}", node.id);
         assert_eq!(
-            node.properties["name"],
+            node.properties()["name"],
             Value::String((*expected_label).into())
         );
-        assert_eq!(node.properties["indexes"], Value::List(Vec::new().into()));
+        assert_eq!(node.properties()["indexes"], Value::List(Vec::new().into()));
         assert_eq!(
-            node.properties["constraints"],
+            node.properties()["constraints"],
             Value::List(Vec::new().into())
         );
         node_ids.insert(expected_label.to_string(), node.id);
@@ -301,13 +298,13 @@ fn visualization_reports_one_virtual_node_per_label_and_rel_per_triple() {
         let Value::Relationship(rel) = rel else {
             panic!("virtual relationship, got {rel:?}");
         };
-        assert_eq!(rel.rel_type, *rel_type);
+        assert_eq!(rel.rel_type(), *rel_type);
         assert_eq!(rel.start, node_ids[*start_label]);
         assert_eq!(rel.end, node_ids[*end_label]);
         assert!(rel.id < 0, "virtual relationship id, got {}", rel.id);
         // ADR-0187: the property map is exactly `{name: <relType>}`.
         assert_eq!(
-            rel.properties.as_ref(),
+            rel.properties(),
             &std::collections::BTreeMap::from([("name".into(), string(rel_type))])
         );
     }
@@ -402,10 +399,10 @@ fn visualization_populates_indexes_and_constraints_from_catalog() {
     let Value::Node(node) = &nodes[0] else {
         panic!("virtual node, got {:?}", nodes[0]);
     };
-    assert_eq!(node.labels.as_slice(), ["Client".to_string()].as_slice());
-    assert_eq!(node.properties["indexes"], strings(&["name"]));
+    assert_eq!(node.labels(), ["Client".to_string()].as_slice());
+    assert_eq!(node.properties()["indexes"], strings(&["name"]));
     assert_eq!(
-        node.properties["constraints"],
+        node.properties()["constraints"],
         strings(&[
             "Constraint( name='client_id_unique', type='NODE PROPERTY UNIQUENESS', schema=(:Client {id}) )"
         ])

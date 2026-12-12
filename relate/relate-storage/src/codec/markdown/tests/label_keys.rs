@@ -154,12 +154,12 @@ fn a_declared_extra_label_key_mismatch_refuses_and_a_missing_one_takes_the_name_
         let graph = open(dir.path()).unwrap();
         let x = node_by_name(&graph, "x");
         assert_eq!(
-            x.labels.as_ref(),
+            x.labels(),
             &["log".to_string(), "wiki".to_string()],
             "{case}: the claim loads the label"
         );
         assert_eq!(
-            x.properties.get("slug").and_then(Value::as_string),
+            x.properties().get("slug").and_then(Value::as_string),
             Some("x"),
             "{case}: the claimed label's key mirrors the name segment"
         );
@@ -246,18 +246,18 @@ fn checkpoint_refusal(claiming: &[(&str, Value)]) -> String {
     let store = crate::memory_store_with_codec(SnapshotCodecKind::Markdown).unwrap();
     let graph = Graph::default();
     graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Wiki".into()]),
-            properties: props(&[("slug", string("transformer"))]),
-        })
+        .load_checkpoint_node(Node::new(
+            1,
+            Arc::new(vec!["Wiki".into()]),
+            props(&[("slug", string("transformer"))]),
+        ))
         .unwrap();
     graph
-        .load_checkpoint_node(Node {
-            id: 2,
-            labels: Arc::new(vec!["Log".into(), "Wiki".into()]),
-            properties: props(claiming),
-        })
+        .load_checkpoint_node(Node::new(
+            2,
+            Arc::new(vec!["Log".into(), "Wiki".into()]),
+            props(claiming),
+        ))
         .unwrap();
     graph.set_next_node_id(3);
     graph.set_commit_ts(1);
@@ -340,12 +340,12 @@ fn an_honest_log_wiki_claim_round_trips() {
     let (store, graph) = open_markdown(root).unwrap();
     let x = node_by_name(&graph, "x");
     assert_eq!(
-        x.labels.as_ref(),
+        x.labels(),
         &["log".to_string(), "wiki".to_string()],
         "the claim loads the label"
     );
     assert_eq!(
-        x.properties.get("slug").and_then(Value::as_string),
+        x.properties().get("slug").and_then(Value::as_string),
         Some("x"),
         "the load inserts the claimed label's key from the name segment"
     );
@@ -360,12 +360,12 @@ fn an_honest_log_wiki_claim_round_trips() {
     let (reloaded, _) = crate::open_store::<Graph>(&store).unwrap();
     let x = node_by_name(&reloaded, "x");
     assert_eq!(
-        x.labels.as_ref(),
+        x.labels(),
         &["log".to_string(), "wiki".to_string()],
         "the claim survives the reload"
     );
     assert_eq!(
-        x.properties.get("slug").and_then(Value::as_string),
+        x.properties().get("slug").and_then(Value::as_string),
         Some("x"),
         "the claimed key survives the reload"
     );
@@ -469,12 +469,12 @@ fn an_honest_claim_on_a_link_stubbed_label_round_trips_through_the_stub_director
         let (store, graph) = open_markdown(dir.path()).unwrap();
         let x = node_by_name(&graph, "x");
         assert_eq!(
-            x.labels.as_ref(),
+            x.labels(),
             &["log".to_string(), "wiki".to_string()],
             "{case}: the stub-carried claim loads the label"
         );
         assert_eq!(
-            x.properties.get("name").and_then(Value::as_string),
+            x.properties().get("name").and_then(Value::as_string),
             Some("x"),
             "{case}: the claim carries the stub label's key"
         );
@@ -494,12 +494,12 @@ fn an_honest_claim_on_a_link_stubbed_label_round_trips_through_the_stub_director
         let (reloaded, _) = crate::open_store::<Graph>(&store).unwrap();
         let x = node_by_name(&reloaded, "x");
         assert_eq!(
-            x.labels.as_ref(),
+            x.labels(),
             &["log".to_string(), "wiki".to_string()],
             "{case}: the claim survives the reload, now walked-label enforced"
         );
         assert_eq!(
-            x.properties.get("name").and_then(Value::as_string),
+            x.properties().get("name").and_then(Value::as_string),
             Some("x"),
             "{case}: the claimed key survives the reload"
         );

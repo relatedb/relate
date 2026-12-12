@@ -51,7 +51,7 @@ pub(crate) fn check_loaded_folder(keys: Option<&FolderKeys>, graph: &Graph) -> R
             format!(
                 "relationship '({})-[:{}]->({})'",
                 node(rel.start),
-                rel.rel_type,
+                rel.rel_type(),
                 node(rel.end)
             )
         }

@@ -123,16 +123,19 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     let (loaded, _) = crate::open_store::<relate_executor::Graph>(&fresh).unwrap();
     let ada = node_by_name(&loaded, "Ada");
     assert_eq!(
-        ada.properties.get("summary"),
+        ada.properties().get("summary"),
         Some(&string("The primary text."))
     );
     assert_eq!(
-        ada.properties.get("notes"),
+        ada.properties().get("notes"),
         Some(&string("Scratch thoughts."))
     );
     let grace = node_by_name(&loaded, "Grace");
-    assert_eq!(grace.properties.get("summary"), None);
-    assert_eq!(grace.properties.get("notes"), Some(&string("Only notes.")));
+    assert_eq!(grace.properties().get("summary"), None);
+    assert_eq!(
+        grace.properties().get("notes"),
+        Some(&string("Only notes."))
+    );
     assert_eq!(signature(&loaded), signature(&body_graph()));
     // The config-free checkpoint re-renders the identical node bytes
     // (the idempotence contract, through the sidecar-carried config).
@@ -164,12 +167,12 @@ fn an_explicit_body_property_config_replaces_the_recorded_one() {
     let ada = node_by_name(&loaded, "Ada");
     // The whole body is the single configured property's text now.
     assert_eq!(
-        ada.properties.get("summary"),
+        ada.properties().get("summary"),
         Some(&string(
             "The primary text.\n\n## notes\n\nScratch thoughts."
         ))
     );
-    assert_eq!(ada.properties.get("notes"), None);
+    assert_eq!(ada.properties().get("notes"), None);
     crate::checkpoint(&replacement, &loaded, None).unwrap();
     let recorded = record(&read_manifest(&replacement).unwrap().unwrap()).bodies;
     assert_eq!(recorded, MarkdownBodyProperties::parse("summary").unwrap());
@@ -188,11 +191,11 @@ fn a_body_property_named_like_a_rel_type_fails_closed_at_checkpoint() {
         .unwrap();
     let graph = person_graph();
     graph
-        .load_checkpoint_node(Node {
-            id: 4,
-            labels: Arc::new(vec!["Person".into()]),
-            properties: props(&[("name", string("X")), ("summary", string("S."))]),
-        })
+        .load_checkpoint_node(Node::new(
+            4,
+            Arc::new(vec!["Person".into()]),
+            props(&[("name", string("X")), ("summary", string("S."))]),
+        ))
         .unwrap();
     let err = crate::checkpoint(&store, &graph, None).unwrap_err();
     assert!(
@@ -252,11 +255,11 @@ fn the_key_inference_skips_the_labels_body_properties() {
         .all_node_ids_at(u64::MAX)
         .into_iter()
         .map(|id| loaded.node_at(id, u64::MAX).unwrap())
-        .find(|node| node.labels.as_ref().first().is_some_and(|l| l == "Design"))
+        .find(|node| node.labels().first().is_some_and(|l| l == "Design"))
         .expect("the reopen loaded the Design node");
-    assert_eq!(design.properties.get("id"), Some(&string("d1")));
+    assert_eq!(design.properties().get("id"), Some(&string("d1")));
     assert_eq!(
-        design.properties.get("architecture"),
+        design.properties().get("architecture"),
         Some(&string("A layered design with many concerns."))
     );
 }

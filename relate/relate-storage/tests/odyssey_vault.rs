@@ -234,7 +234,7 @@ fn node_by(graph: &relate_executor::Graph, key: &str, value: &str) -> relate_cor
 }
 
 fn prop(node: &relate_core::Node, key: &str) -> Option<String> {
-    node.properties
+    node.properties()
         .get(key)
         .and_then(relate_core::Value::as_string)
         .map(str::to_string)

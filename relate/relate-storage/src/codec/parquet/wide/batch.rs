@@ -139,7 +139,7 @@ impl serde::Serialize for Residual<'_> {
 fn labels_column(nodes: &[Node]) -> ArrayRef {
     let mut list = ListBuilder::new(StringBuilder::new());
     for node in nodes {
-        for label in node.labels.iter() {
+        for label in node.labels().iter() {
             list.values().append_value(label);
         }
         list.append(true);
@@ -192,7 +192,7 @@ pub(crate) fn node_wide_batch(
             )),
             labels_column(nodes),
         ],
-        nodes.iter().map(|node| node.properties.as_ref()),
+        nodes.iter().map(|node| node.properties()),
     )
 }
 
@@ -215,10 +215,10 @@ pub(crate) fn rel_wide_batch(
                 rels.iter().map(|r| r.end).collect::<Vec<_>>(),
             )),
             Arc::new(StringArray::from(
-                rels.iter().map(|r| r.rel_type.as_str()).collect::<Vec<_>>(),
+                rels.iter().map(|r| r.rel_type()).collect::<Vec<_>>(),
             )),
         ],
-        rels.iter().map(|rel| rel.properties.as_ref()),
+        rels.iter().map(|rel| rel.properties()),
     )
 }
 

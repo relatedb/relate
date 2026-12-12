@@ -354,7 +354,7 @@ fn apply_op(
                 (
                     rel.start,
                     rel.end,
-                    g.interner.get_id(&rel.rel_type).unwrap(),
+                    g.interner.get_id(rel.rel_type()).unwrap(),
                 )
             };
             let value = match ts {

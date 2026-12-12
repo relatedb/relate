@@ -500,14 +500,14 @@ mod tests {
         let mut walked = GlobalCounts::default();
         for id in cut.all_node_ids_at(ts) {
             if let Some(node) = cut.node_at(id, ts) {
-                walked.observe_row(node.properties.iter());
+                walked.observe_row(node.properties().iter());
             }
         }
         assert_eq!(walked, frozen_nodes);
         let mut walked = GlobalCounts::default();
         for id in cut.all_rel_ids_at(ts) {
             if let Some(rel) = cut.rel_at(id, ts) {
-                walked.observe_row(rel.properties.iter());
+                walked.observe_row(rel.properties().iter());
             }
         }
         assert_eq!(walked, frozen_rels);

@@ -241,8 +241,8 @@ pub(crate) fn candidate_properties(
         graph,
         kind,
         id,
-        |node| node.properties,
-        |rel| rel.properties,
+        |node| node.into_properties(),
+        |rel| rel.into_properties(),
     )
 }
 
@@ -332,7 +332,7 @@ pub(crate) fn index_population(
                     return None;
                 }
                 let rel = expect_enumerated_candidate(graph.rel(id), id);
-                Some((id, Arc::clone(&rel.properties)))
+                Some((id, Arc::clone(rel.properties_arc())))
             })
             .collect()
     } else {
@@ -340,7 +340,7 @@ pub(crate) fn index_population(
             .into_iter()
             .map(|id| {
                 let node = expect_enumerated_candidate(graph.node(id), id);
-                (id, Arc::clone(&node.properties))
+                (id, Arc::clone(node.properties_arc()))
             })
             .collect()
     }
@@ -633,7 +633,7 @@ impl<'a> ReadView<'a> {
     /// check exactly like an absent label.
     fn has_label(&self, graph: &ExecGraph<'_>, id: NodeId, want: &SmallName, token: Token) -> bool {
         match self {
-            Self::Tombstone(node) => node.labels.iter().any(|have| want == have.as_str()),
+            Self::Tombstone(node) => node.labels().iter().any(|have| want == have.as_str()),
             // Plan-resolved ids skip the lookup; an unresolved plan keeps the
             // string check. A name the store had not interned at planning
             // fails without a store read unless a write overlay may carry
@@ -654,7 +654,7 @@ impl<'a> ReadView<'a> {
     /// node) the caller reads as "matches nothing".
     fn labels(&self, graph: &ExecGraph<'_>, id: NodeId) -> Option<Vec<String>> {
         match self {
-            Self::Tombstone(node) => Some((*node.labels).clone()),
+            Self::Tombstone(node) => Some(node.labels().to_vec()),
             Self::Store => graph.node_labels(id),
         }
     }
@@ -672,7 +672,7 @@ impl<'a> ReadView<'a> {
     /// plan-resolved read.
     fn prop(&self, graph: &ExecGraph<'_>, id: NodeId, key: &NamedToken) -> Option<Value> {
         match self {
-            Self::Tombstone(node) => key.0.with_str(|text| node.properties.get(text).cloned()),
+            Self::Tombstone(node) => key.0.with_str(|text| node.properties().get(text).cloned()),
             Self::Store => graph.node_prop_resolved(id, key),
         }
     }

@@ -181,8 +181,8 @@ impl ValueCodec {
         let next = child_depth_mdb(depth)?;
         let mut fields = vec![
             Pack::Int(n.id),
-            Pack::List(n.labels.iter().cloned().map(Pack::String).collect()),
-            self.map(n.properties.iter(), next)?,
+            Pack::List(n.labels().iter().cloned().map(Pack::String).collect()),
+            self.map(n.properties().iter(), next)?,
         ];
         if self.dialect.element_ids() {
             fields.push(Pack::String(self.node_element_id(n.id)?));
@@ -197,8 +197,8 @@ impl ValueCodec {
         let next = child_depth_mdb(depth)?;
         let mut fields = vec![
             Pack::Int(r.id),
-            Pack::String(r.rel_type.clone()),
-            self.map(r.properties.iter(), next)?,
+            Pack::String(r.rel_type().to_string()),
+            self.map(r.properties().iter(), next)?,
         ];
         if self.dialect.element_ids() {
             fields.push(Pack::String(self.rel_element_id(r.id)?));
@@ -215,8 +215,8 @@ impl ValueCodec {
             Pack::Int(r.id),
             Pack::Int(r.start),
             Pack::Int(r.end),
-            Pack::String(r.rel_type.clone()),
-            self.map(r.properties.iter(), next)?,
+            Pack::String(r.rel_type().to_string()),
+            self.map(r.properties().iter(), next)?,
         ];
         if self.dialect.element_ids() {
             fields.push(Pack::String(self.rel_element_id(r.id)?));

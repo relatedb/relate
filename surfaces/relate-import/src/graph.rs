@@ -353,11 +353,7 @@ impl GraphExport for ImportGraph {
         };
         let labels = Arc::clone(labels);
         let properties = self.decode_props(&self.node_props, u64_at(&rec, 8))?;
-        Some(Node {
-            id,
-            labels,
-            properties,
-        })
+        Some(Node::new(id, labels, properties))
     }
     fn rel_at(&self, id: RelId, _ts: u64) -> Option<Relationship> {
         if !(0..self.rels).contains(&id) {
@@ -374,13 +370,13 @@ impl GraphExport for ImportGraph {
             return self.fail(format!("relationship {id} names an unknown type"));
         };
         let properties = self.decode_props(&self.rel_props, u64_at(&rec, 24))?;
-        Some(Relationship {
+        Some(Relationship::new(
             id,
-            start: i64_at(&rec, 0),
-            end: i64_at(&rec, 8),
+            i64_at(&rec, 0),
+            i64_at(&rec, 8),
             rel_type,
             properties,
-        })
+        ))
     }
     fn node_checkpoint_bytes(&self, _id: NodeId, _ts: u64) -> Result<Option<u64>> {
         Ok(None)
@@ -476,8 +472,8 @@ mod tests {
         let mut out = GlobalCounts::default();
         for id in 0..count {
             let props = match kind {
-                EntityKind::Node => g.node_at(id, 0).map(|n| n.properties),
-                EntityKind::Relationship => g.rel_at(id, 0).map(|r| r.properties),
+                EntityKind::Node => g.node_at(id, 0).map(|n| n.into_properties()),
+                EntityKind::Relationship => g.rel_at(id, 0).map(|r| r.into_properties()),
             };
             if let Some(props) = props {
                 out.observe_row(props.iter());

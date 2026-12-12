@@ -265,14 +265,14 @@ impl<'a> Frame<'a> {
             Frame::Map { out, .. } => CypherValue::Map(out),
             Frame::Node { node, out, .. } => CypherValue::Node {
                 id: node.id,
-                labels: (*node.labels).clone(),
+                labels: node.labels().to_vec(),
                 properties: out,
             },
             Frame::Rel { rel, out, .. } => CypherValue::Relationship {
                 id: rel.id,
                 start_id: rel.start,
                 end_id: rel.end,
-                rel_type: rel.rel_type.clone(),
+                rel_type: rel.rel_type().to_string(),
                 properties: out,
             },
             Frame::Path {
@@ -411,20 +411,20 @@ pub(crate) fn value_to_cypher_walk(
             Input::Value(Value::Node(n)) => {
                 admit_or(&mut stack, policy, enclosing, || Frame::Node {
                     node: n,
-                    entries: n.properties.entries().iter(),
+                    entries: n.properties().entries().iter(),
                     pending: None,
                     child_depth: enclosing + 1,
-                    out: IndexMap::with_capacity(n.properties.entries().len()),
+                    out: IndexMap::with_capacity(n.properties().entries().len()),
                 })?;
                 None
             }
             Input::Value(Value::Relationship(r)) => {
                 admit_or(&mut stack, policy, enclosing, || Frame::Rel {
                     rel: r,
-                    entries: r.properties.entries().iter(),
+                    entries: r.properties().entries().iter(),
                     pending: None,
                     child_depth: enclosing + 1,
-                    out: IndexMap::with_capacity(r.properties.entries().len()),
+                    out: IndexMap::with_capacity(r.properties().entries().len()),
                 })?;
                 None
             }
@@ -449,20 +449,20 @@ pub(crate) fn value_to_cypher_walk(
             Input::Node(n) => {
                 admit_or(&mut stack, policy, enclosing, || Frame::Node {
                     node: n,
-                    entries: n.properties.entries().iter(),
+                    entries: n.properties().entries().iter(),
                     pending: None,
                     child_depth: enclosing + 1,
-                    out: IndexMap::with_capacity(n.properties.entries().len()),
+                    out: IndexMap::with_capacity(n.properties().entries().len()),
                 })?;
                 None
             }
             Input::Rel(r) => {
                 admit_or(&mut stack, policy, enclosing, || Frame::Rel {
                     rel: r,
-                    entries: r.properties.entries().iter(),
+                    entries: r.properties().entries().iter(),
                     pending: None,
                     child_depth: enclosing + 1,
-                    out: IndexMap::with_capacity(r.properties.entries().len()),
+                    out: IndexMap::with_capacity(r.properties().entries().len()),
                 })?;
                 None
             }

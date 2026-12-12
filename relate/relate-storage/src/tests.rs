@@ -279,7 +279,7 @@ fn snapshot_is_wal_applied_state() {
     let loaded = load_with_wal::<relate_executor::Graph>(&store, &wal).unwrap();
     assert_eq!(loaded.live_node_count(), 1);
     assert_eq!(
-        loaded.node(0).unwrap().properties["name"],
+        loaded.node(0).unwrap().properties()["name"],
         relate_core::Value::String("Ada".into())
     );
 }
@@ -746,7 +746,7 @@ fn json_codec_full_rewrite_roundtrip() {
     let loaded = load_with_wal::<relate_executor::Graph>(&store, &wal).unwrap();
     assert_eq!(loaded.live_node_count(), 1);
     assert_eq!(
-        loaded.node(0).unwrap().properties["name"],
+        loaded.node(0).unwrap().properties()["name"],
         relate_core::Value::String("Ada".into())
     );
     let raw = snapshot::get_object(&store, "graph.json").unwrap();
@@ -787,7 +787,7 @@ fn json_codec_mixed_types_match_relate_graphdata() {
     assert_eq!(props["pt"]["__type"], "point");
     let loaded = load::<relate_executor::Graph>(&store).unwrap();
     assert_eq!(
-        loaded.node(0).unwrap().properties["n"],
+        loaded.node(0).unwrap().properties()["n"],
         relate_core::Value::Int(7)
     );
 }
@@ -802,7 +802,7 @@ fn json_import_graphdata_without_manifest() {
     let (g, _wal) = open_store::<relate_executor::Graph>(&target).unwrap();
     assert_eq!(g.live_node_count(), 1);
     assert_eq!(
-        g.node(1).unwrap().properties["name"],
+        g.node(1).unwrap().properties()["name"],
         relate_core::Value::String("Ada".into())
     );
 }

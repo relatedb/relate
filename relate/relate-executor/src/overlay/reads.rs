@@ -25,7 +25,7 @@ impl ScanNode<'_> {
     /// live record and by the string on the scratch copy.
     pub(crate) fn has_label(&self, label: &str, lid: Option<u32>) -> bool {
         match self {
-            Self::Scratch(n) => n.labels.iter().any(|l| l == label),
+            Self::Scratch(n) => n.labels().iter().any(|l| l == label),
             Self::Live(live) => lid.is_some_and(|lid| live.has_label(lid)),
         }
     }
@@ -35,7 +35,7 @@ impl ScanNode<'_> {
     /// `kid` on the live record and the string on the scratch copy.
     pub(crate) fn prop(&self, key: &str, kid: Option<u32>) -> Value {
         match self {
-            Self::Scratch(n) => n.properties.get(key).cloned().unwrap_or(Value::Null),
+            Self::Scratch(n) => n.properties().get(key).cloned().unwrap_or(Value::Null),
             Self::Live(live) => kid
                 .and_then(|kid| live.props.get(kid))
                 .cloned()
@@ -52,7 +52,7 @@ impl ScanNode<'_> {
     /// outlives the check.
     pub(crate) fn prop_value(&self, key: &str, kid: Option<u32>) -> Option<&Value> {
         match self {
-            Self::Scratch(n) => n.properties.get(key),
+            Self::Scratch(n) => n.properties().get(key),
             Self::Live(live) => kid.and_then(|kid| live.props.get(kid)),
         }
     }
@@ -136,7 +136,7 @@ impl ExecGraph<'_> {
     /// Label ids without materializing properties. Returns owned label
     /// strings; callers that only compare labels pay no property map clone.
     pub fn node_labels(&self, id: NodeId) -> Option<Vec<String>> {
-        self.node_prologue(id, |n| Some((*n.labels).clone()))
+        self.node_prologue(id, |n| Some(n.labels().to_vec()))
             .resolve(None, || self.base.node_labels_at(id, self.snapshot_ts()))
     }
 
@@ -219,7 +219,7 @@ impl ExecGraph<'_> {
     /// allocation, and only when the rel is scratch). The selector's
     /// per-walk type reads ride this, never the `String` clone.
     pub fn rel_type_shared(&self, id: RelId) -> Option<Arc<str>> {
-        self.rel_prologue(id, |r| Some(Arc::from(r.rel_type.as_str())))
+        self.rel_prologue(id, |r| Some(Arc::from(r.rel_type())))
             .resolve(None, || {
                 self.base.rel_type_name_shared(id, self.snapshot_ts())
             })
@@ -227,40 +227,40 @@ impl ExecGraph<'_> {
 
     /// Type name without materializing the relationship's property map.
     pub fn rel_type(&self, id: RelId) -> Option<String> {
-        self.rel_prologue(id, |r| Some(r.rel_type.clone()))
+        self.rel_prologue(id, |r| Some(r.rel_type().to_string()))
             .resolve(None, || {
                 self.base
                     .rel_stub_at(id, self.snapshot_ts())
-                    .map(|r| r.rel_type)
+                    .map(|r| r.rel_type().to_string())
             })
     }
 
     pub fn node_stub(&self, id: NodeId) -> Option<Node> {
         self.node_prologue(id, |n| {
-            Some(Node {
-                id: n.id,
-                labels: n.labels.clone(),
-                properties: crate::store::empty_properties(),
-            })
+            Some(Node::new(
+                n.id,
+                n.labels_arc().clone(),
+                crate::store::empty_properties(),
+            ))
         })
         .resolve(None, || self.base.node_stub_at(id, self.snapshot_ts()))
     }
 
     pub fn rel_stub(&self, id: RelId) -> Option<Relationship> {
         self.rel_prologue(id, |r| {
-            Some(Relationship {
-                id: r.id,
-                start: r.start,
-                end: r.end,
-                rel_type: r.rel_type.clone(),
-                properties: crate::store::empty_properties(),
-            })
+            Some(Relationship::new(
+                r.id,
+                r.start,
+                r.end,
+                r.rel_type().to_string(),
+                crate::store::empty_properties(),
+            ))
         })
         .resolve(None, || self.base.rel_stub_at(id, self.snapshot_ts()))
     }
 
     pub fn node_prop(&self, id: NodeId, key: &str) -> Option<Value> {
-        self.node_prologue(id, |n| n.properties.get(key).cloned())
+        self.node_prologue(id, |n| n.properties().get(key).cloned())
             .resolve(None, || self.base.node_prop_at(id, self.snapshot_ts(), key))
     }
 
@@ -306,7 +306,7 @@ impl ExecGraph<'_> {
         (name, token): &relate_names::NamedToken,
     ) -> Option<Value> {
         name.with_str(|text| {
-            self.node_prologue(id, |n| n.properties.get(text).cloned())
+            self.node_prologue(id, |n| n.properties().get(text).cloned())
                 .resolve(None, || {
                     self.prop_key_id_resolved(text, *token)
                         .and_then(|kid| self.node_prop_snapshot(id, kid))
@@ -477,7 +477,7 @@ impl ExecGraph<'_> {
         (name, token): &relate_names::NamedToken,
     ) -> Option<Value> {
         name.with_str(|text| {
-            self.rel_prologue(id, |r| r.properties.get(text).cloned())
+            self.rel_prologue(id, |r| r.properties().get(text).cloned())
                 .resolve(None, || {
                     self.prop_key_id_resolved(text, *token)
                         .and_then(|kid| self.base.rel_prop_id_at(id, self.snapshot_ts(), text, kid))
@@ -516,19 +516,19 @@ impl ExecGraph<'_> {
     }
 
     pub fn rel_prop(&self, id: RelId, key: &str) -> Option<Value> {
-        self.rel_prologue(id, |r| r.properties.get(key).cloned())
+        self.rel_prologue(id, |r| r.properties().get(key).cloned())
             .resolve(None, || self.base.rel_prop_at(id, self.snapshot_ts(), key))
     }
 
     pub fn node_prop_keys(&self, id: NodeId) -> Vec<String> {
-        self.node_prologue(id, |n| n.properties.keys().cloned().collect())
+        self.node_prologue(id, |n| n.properties().keys().cloned().collect())
             .resolve(Vec::new(), || {
                 self.base.node_prop_keys_at(id, self.snapshot_ts())
             })
     }
 
     pub fn rel_prop_keys(&self, id: RelId) -> Vec<String> {
-        self.rel_prologue(id, |r| r.properties.keys().cloned().collect())
+        self.rel_prologue(id, |r| r.properties().keys().cloned().collect())
             .resolve(Vec::new(), || {
                 self.base.rel_prop_keys_at(id, self.snapshot_ts())
             })
