@@ -15,7 +15,7 @@ fn prefix_without_successor_scans_to_string_variant_end() {
     insert_order(&mut st, &Value::String("\u{10FFFF}".into()), 10);
     insert_order(&mut st, &Value::String("\u{10FFFF}z".into()), 11);
     insert_order(&mut st, &Value::String("abc".into()), 12);
-    let date = Value::Temporal(Temporal::Date(
+    let date = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
     ));
     insert_order(&mut st, &date, 13);
@@ -58,11 +58,11 @@ fn strict_temporal_seek_includes_the_key_tie_group() {
     // than 11:00. A strict `>` seek must still collect it — the
     // boundary is inclusive and `cmp_holds` rejects what it should.
     let mut st = RangeIndex::default();
-    let plus_one = Value::Temporal(Temporal::Time {
+    let plus_one = Value::temporal(Temporal::Time {
         time: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
         offset: 3600,
     });
-    let zulu = Value::Temporal(Temporal::Time {
+    let zulu = Value::temporal(Temporal::Time {
         time: chrono::NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
         offset: 0,
     });
@@ -205,7 +205,7 @@ fn zoned_datetime_equality_bucket_keeps_the_instant() {
     // hours is the offset east of UTC; the UTC instant and the stored
     // offset both derive from it, so no incoherent half is expressible.
     let half = |hours: i64| {
-        Value::Temporal(Temporal::DateTime {
+        Value::temporal(Temporal::DateTime {
             utc: local - chrono::Duration::hours(hours),
             offset: (hours * 3600) as i32,
             zone: Some("Europe/Stockholm".into()),
@@ -219,7 +219,7 @@ fn zoned_datetime_equality_bucket_keeps_the_instant() {
     // The `=`-equal other half is a different instant, hence a miss.
     assert!(equality_ids(&st, &second).is_empty());
     // A different zone identity never joins the bucket.
-    let other_zone = Value::Temporal(Temporal::DateTime {
+    let other_zone = Value::temporal(Temporal::DateTime {
         utc: local - chrono::Duration::hours(1),
         offset: 3600,
         zone: Some("Europe/Berlin".into()),
@@ -318,10 +318,10 @@ fn the_seek_gate_keeps_its_superset_while_the_mark_clears() {
 #[test]
 fn a_far_year_date_has_no_order_key_and_declines_the_seek() {
     let mut st = RangeIndex::default();
-    let in_range = Value::Temporal(Temporal::Date(
+    let in_range = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
     ));
-    let far = Value::Temporal(Temporal::CivilDate {
+    let far = Value::temporal(Temporal::CivilDate {
         year: 300_000,
         month: 6,
         day: 15,

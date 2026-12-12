@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration as ChronoDur, NaiveDateTime, NaiveTime};
 use relate::{Temporal, Value};
-use relate_core::temporal::{canonical_zone_id, zone_offset_at, zone_offset_at_utc, ZoneError};
+use relate_core::temporal::{zone_offset_and_id_at, zone_offset_and_id_utc, ZoneError};
 use relate_core::PointValue;
 
 use crate::dialect::Dialect;
@@ -395,7 +395,7 @@ fn date_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Result<
     let date = DateTime::from_timestamp(seconds, 0)
         .map(|dt| dt.date_naive())
         .ok_or_else(|| f.out_of_range(0, days))?;
-    Ok(Value::Temporal(Temporal::Date(date)))
+    Ok(Value::temporal(Temporal::Date(date)))
 }
 
 // 0x54 Time: [nanoseconds: Int, tz_offset_seconds: Int] — nanoseconds since
@@ -404,7 +404,7 @@ fn time_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Result<
     let f = Fields::new(TIME, fields, path, 2)?;
     let time = f.nanos_to_time(0)?;
     let offset = f.i32_offset(1)?;
-    Ok(Value::Temporal(Temporal::Time { time, offset }))
+    Ok(Value::temporal(Temporal::Time { time, offset }))
 }
 
 // 0x74 LocalTime: [nanoseconds: Int].
@@ -414,7 +414,7 @@ fn local_time_to_value<'a, 'p>(
 ) -> Result<Value, String> {
     let f = Fields::new(LOCAL_TIME, fields, path, 1)?;
     let time = f.nanos_to_time(0)?;
-    Ok(Value::Temporal(Temporal::LocalTime(time)))
+    Ok(Value::temporal(Temporal::LocalTime(time)))
 }
 
 // 0x46 legacy DateTime: [seconds: Int, nanoseconds: Int,
@@ -430,7 +430,7 @@ fn datetime_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Res
         .checked_sub(i64::from(offset))
         .ok_or_else(|| f.out_of_range(0, seconds))?;
     let utc = f.epoch_to_naive(utc_seconds, nanos)?;
-    Ok(Value::Temporal(Temporal::DateTime {
+    Ok(Value::temporal(Temporal::DateTime {
         utc,
         offset,
         zone: None,
@@ -453,16 +453,12 @@ fn datetime_zone_id_to_value<'a, 'p>(
     let nanos = f.subsecond(1)?;
     let zone_id = f.string(2)?;
     let wall = f.epoch_to_naive(seconds, nanos)?;
-    let offset =
-        zone_offset_at(zone_id, wall).map_err(|e| zone_resolution_error(path, zone_id, wall, e))?;
+    let (offset, zone) = zone_offset_and_id_at(zone_id, wall)
+        .map_err(|e| zone_resolution_error(path, zone_id, wall, e))?;
     let utc = wall
         .checked_sub_signed(ChronoDur::seconds(i64::from(offset)))
         .ok_or_else(|| f.out_of_range(0, seconds))?;
-    // The resolver proved the named set, so the canonicalizer answers.
-    let zone = canonical_zone_id(zone_id)
-        .map_err(|e| zone_resolution_error(path, zone_id, wall, e))?
-        .expect("the resolver proved a named zone");
-    Ok(Value::Temporal(Temporal::DateTime {
+    Ok(Value::temporal(Temporal::DateTime {
         utc,
         offset,
         zone: Some(zone),
@@ -482,7 +478,7 @@ fn datetime_utc_to_value<'a, 'p>(
     let nanos = f.subsecond(1)?;
     let offset = f.i32_offset(2)?;
     let utc = f.epoch_to_naive(seconds, nanos)?;
-    Ok(Value::Temporal(Temporal::DateTime {
+    Ok(Value::temporal(Temporal::DateTime {
         utc,
         offset,
         zone: None,
@@ -503,13 +499,9 @@ fn datetime_zone_id_utc_to_value<'a, 'p>(
     let nanos = f.subsecond(1)?;
     let zone_id = f.string(2)?;
     let utc = f.epoch_to_naive(seconds, nanos)?;
-    let offset = zone_offset_at_utc(zone_id, utc)
+    let (offset, zone) = zone_offset_and_id_utc(zone_id, utc)
         .map_err(|e| zone_resolution_error(path, zone_id, utc, e))?;
-    // The resolver proved the named set, so the canonicalizer answers.
-    let zone = canonical_zone_id(zone_id)
-        .map_err(|e| zone_resolution_error(path, zone_id, utc, e))?
-        .expect("the resolver proved a named zone");
-    Ok(Value::Temporal(Temporal::DateTime {
+    Ok(Value::temporal(Temporal::DateTime {
         utc,
         offset,
         zone: Some(zone),
@@ -526,7 +518,7 @@ fn local_datetime_to_value<'a, 'p>(
     let seconds = f.int(0)?;
     let nanos = f.subsecond(1)?;
     let local = f.epoch_to_naive(seconds, nanos)?;
-    Ok(Value::Temporal(Temporal::LocalDateTime(local)))
+    Ok(Value::temporal(Temporal::LocalDateTime(local)))
 }
 
 // 0x45 Duration: [months: Int, days: Int, seconds: Int, nanoseconds: Int].
@@ -539,7 +531,7 @@ fn duration_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Res
     let seconds = f.int(2)?;
     let nanoseconds = f.int(3)?;
     let nanos = i128::from(seconds) * i128::from(NANOS_PER_SECOND) + i128::from(nanoseconds);
-    Ok(Value::Temporal(Temporal::Duration {
+    Ok(Value::temporal(Temporal::Duration {
         months,
         days,
         nanos,
@@ -562,7 +554,7 @@ fn point_2d_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Res
     let srid = f.point_srid(f.int(0)?, 2)?;
     let x = f.float(1)?;
     let y = f.float(2)?;
-    Ok(Value::Point(PointValue {
+    Ok(Value::point(PointValue {
         srid,
         x,
         y,
@@ -578,7 +570,7 @@ fn point_3d_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Res
     let x = f.float(1)?;
     let y = f.float(2)?;
     let z = f.float(3)?;
-    Ok(Value::Point(PointValue {
+    Ok(Value::point(PointValue {
         srid,
         x,
         y,

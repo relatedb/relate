@@ -175,8 +175,8 @@ fn time_keys_by_local_time_and_offset() {
         offset: 7200,
     };
     assert_ne!(
-        key(Value::Temporal(a.clone())),
-        key(Value::Temporal(b.clone()))
+        key(Value::temporal(a.clone())),
+        key(Value::temporal(b.clone()))
     );
     assert_ne!(a.compare(&b), Some(std::cmp::Ordering::Equal));
 }
@@ -198,7 +198,7 @@ fn datetime_keys_by_instant_and_zone_identity() {
         zone: Some("Europe/Stockholm".to_string()),
     };
     // A named zone is never the offset it denotes.
-    assert_ne!(key(Value::Temporal(a)), key(Value::Temporal(b)));
+    assert_ne!(key(Value::temporal(a)), key(Value::temporal(b)));
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn property_index_key_shares_the_grouping_tree() {
     // Times the two relations agree on: equal times share the bucket,
     // the same instant in a different offset does not.
     let time = |h, m, offset| {
-        Value::Temporal(Temporal::Time {
+        Value::temporal(Temporal::Time {
             time: NaiveTime::from_hms_opt(h, m, 0).unwrap(),
             offset,
         })
@@ -247,7 +247,7 @@ fn property_index_key_shares_the_grouping_tree() {
         .unwrap()
         .and_hms_opt(12, 0, 0)
         .unwrap();
-    let value = Value::Temporal(Temporal::LocalDateTime(local));
+    let value = Value::temporal(Temporal::LocalDateTime(local));
     assert_eq!(
         key(value.clone()),
         GroupKey::for_property_index(&value).unwrap()
@@ -266,20 +266,20 @@ fn vector_elements_normalize_numerically() {
 
 #[test]
 fn points_equivalent_by_coordinate_value() {
-    let p1 = Value::Point(PointValue {
+    let p1 = Value::point(PointValue {
         srid: 7203,
         x: 1.0,
         y: 2.0,
         z: None,
     });
-    let p2 = Value::Point(PointValue {
+    let p2 = Value::point(PointValue {
         srid: 7203,
         x: 1.0,
         y: 2.0,
         z: None,
     });
     assert_eq!(key(p1), key(p2.clone()));
-    let p3 = Value::Point(PointValue {
+    let p3 = Value::point(PointValue {
         srid: 7203,
         x: 1.0,
         y: 2.5,
@@ -340,7 +340,7 @@ fn property_index_rejects_nan_anywhere() {
     let mut m = BTreeMap::new();
     m.insert("a".to_string(), nan());
     assert_eq!(GroupKey::for_property_index(&Value::map(m)), None);
-    let p = Value::Point(PointValue {
+    let p = Value::point(PointValue {
         srid: 7203,
         x: f64::NAN,
         y: 2.0,
@@ -358,7 +358,7 @@ fn property_index_rejects_nan_anywhere() {
 
 #[test]
 fn identity_narrower_than_eq_exactly_for_named_zone_datetimes() {
-    let zoned = Value::Temporal(Temporal::DateTime {
+    let zoned = Value::temporal(Temporal::DateTime {
         utc: NaiveDate::from_ymd_opt(2026, 1, 1)
             .unwrap()
             .and_hms_opt(12, 0, 0)
@@ -381,7 +381,7 @@ fn identity_narrower_than_eq_exactly_for_named_zone_datetimes() {
     // (instant, offset) identity is a bijection of its `=` class
     // (wall clock, offset) — the identity bucket answers `=` exactly.
     let offset_only = |zone: Option<&str>, offset: i32| {
-        Value::Temporal(Temporal::DateTime {
+        Value::temporal(Temporal::DateTime {
             utc: NaiveDate::from_ymd_opt(2026, 1, 1)
                 .unwrap()
                 .and_hms_opt(12, 0, 0)
@@ -403,13 +403,13 @@ fn identity_narrower_than_eq_exactly_for_named_zone_datetimes() {
     }
     // Everything else: identity is the `=` class, so an identity
     // bucket answers a `=` lookup exactly.
-    let local = Value::Temporal(Temporal::LocalDateTime(
+    let local = Value::temporal(Temporal::LocalDateTime(
         NaiveDate::from_ymd_opt(2026, 1, 1)
             .unwrap()
             .and_hms_opt(12, 0, 0)
             .unwrap(),
     ));
-    let time = Value::Temporal(Temporal::Time {
+    let time = Value::temporal(Temporal::Time {
         time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
         offset: 3600,
     });

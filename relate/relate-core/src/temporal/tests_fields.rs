@@ -134,7 +134,7 @@ fn the_classifier_names_the_selected_form() {
     );
     // A null-valued form field is absent, not a selection: the answer is
     // the source-supplied date, so no form shifts it.
-    let source = Value::Temporal(Temporal::Date(
+    let source = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(2021, 1, 1).unwrap(),
     ));
     assert_eq!(
@@ -206,7 +206,7 @@ fn a_time_field_requires_a_complete_date() {
         "ok"
     );
     // A `date` source supplies the missing components.
-    let source = Value::Temporal(Temporal::Date(
+    let source = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(1984, 2, 11).unwrap(),
     ));
     assert_eq!(
@@ -293,10 +293,10 @@ fn timezone_is_a_clock_reading_on_zoneless_kinds() {
 /// same typed rejection — never a silently absent field.
 #[test]
 fn source_fields_select_a_part() {
-    let date_value = Value::Temporal(Temporal::Date(
+    let date_value = Value::temporal(Temporal::Date(
         chrono::NaiveDate::from_ymd_opt(1984, 2, 11).unwrap(),
     ));
-    let time_value = Value::Temporal(Temporal::LocalTime(
+    let time_value = Value::temporal(Temporal::LocalTime(
         chrono::NaiveTime::from_hms_opt(12, 30, 0).unwrap(),
     ));
     assert_eq!(localtime(&[("time", date_value.clone())]), "TypeError");
@@ -364,7 +364,7 @@ fn epoch_form_exclusions() {
         ]),
         "ArgumentError"
     );
-    let at = Value::Temporal(Temporal::DateTime {
+    let at = Value::temporal(Temporal::DateTime {
         utc: chrono::NaiveDate::from_ymd_opt(2025, 1, 1)
             .unwrap()
             .and_hms_opt(0, 0, 0)

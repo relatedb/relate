@@ -19,12 +19,12 @@
 
 use std::cell::RefCell;
 
-use relate_core::temporal::{self, ClockKind, Temporal};
+use relate_core::temporal::{self, ClockKind};
 use relate_core::{Result, Value};
 use relate_model::wire::MemoKindWire;
 
 use super::memo::{Memo, MemoMeter, MemoPolicy};
-use super::value_hash::{hash_value, HashedValues, RetainedHeap};
+use super::value_hash::{hash_value, HashedValues};
 use crate::metrics::StatementMemoRecord;
 use crate::overlay::MemoLive;
 
@@ -59,26 +59,15 @@ fn policy(live: &MemoLive) -> MemoPolicy {
 ///
 /// **Retained-bytes invariant.** A parsed zoned datetime owns its zone id
 /// (`Temporal::DateTime::zone`, a `String`; even `Z` is one), so the table
-/// charges each stored answer's [`RetainedHeap`] beside the map's own
+/// charges each stored answer's [`RetainedHeap`](super::value_hash::RetainedHeap) beside the map's own
 /// allocation: the byte ceiling, the ADR-0463 meter and the query's memo
 /// budget see the whole retained size. A one-string-argument
 /// `datetime` answers a temporal or an error (errors are never stored), so
-/// the table holds temporals only and [`RetainedHeap`] charges nothing for
-/// any other shape.
+/// the table holds temporals only — the general [`RetainedHeap`](super::value_hash::RetainedHeap) impl
+/// (beside the trait in `value_hash`) reads its temporal arm here and its
+/// other arms never.
 pub(crate) struct ConstructMemos {
     datetime: RefCell<Table>,
-}
-
-/// Only temporals reach the table, so the non-temporal arm is never charged.
-impl RetainedHeap for Value {
-    fn retained_heap(&self) -> usize {
-        match self {
-            Value::Temporal(Temporal::DateTime { zone, .. }) => {
-                zone.as_ref().map_or(0, String::capacity)
-            }
-            _ => 0,
-        }
-    }
 }
 
 impl ConstructMemos {
@@ -128,6 +117,7 @@ impl ConstructMemos {
 mod tests {
     use std::cell::Cell;
 
+    use super::super::value_hash::RetainedHeap;
     use super::*;
     use crate::exec::kernels::value_hash::HASH_CALLS;
 

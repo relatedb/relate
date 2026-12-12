@@ -305,10 +305,10 @@ fn to_string_renders_temporals_at_full_precision() {
     let t = relate_core::temporal::datetime_from_epoch(1_709_164_800, 0).unwrap();
     let full = t.full_seconds_string();
     assert_eq!(
-        to_string_value(Some(&Value::Temporal(t.clone()))),
+        to_string_value(Some(&Value::temporal(t.clone()))),
         Ok(Value::String(full.clone().into()))
     );
-    let nested = Value::map(BTreeMap::from([("at".to_string(), Value::Temporal(t))]));
+    let nested = Value::map(BTreeMap::from([("at".to_string(), Value::temporal(t))]));
     assert_eq!(
         to_string_value(Some(&nested)),
         Ok(Value::String(format!("{{at: {full}}}").into()))

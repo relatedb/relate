@@ -22,6 +22,19 @@ fn prop_vec_heap(count: usize) -> u64 {
     vec_heap(count, size_of::<u32>() as u64) + vec_heap(count, size_of::<Value>() as u64)
 }
 
+/// The heap a stored property's boxed payloads (ADR-0904) own — the
+/// sizing policy's one dispatch ([`super::boxed_payload_heap`]), so the
+/// store's account and the statement's charges cannot disagree. The
+/// record owns its values outright (no sharing gate), so the walk
+/// recurses into containers: a list of dates owns every element's box.
+fn boxed_prop_heap(v: &Value) -> u64 {
+    match v {
+        Value::List(items) => items.iter().map(boxed_prop_heap).sum(),
+        Value::Map(entries) => entries.values().map(boxed_prop_heap).sum(),
+        _ => super::boxed_payload_heap(v),
+    }
+}
+
 /// `(label, property)` pairs that currently have a TEXT, RANGE, or POINT
 /// index. Gram, prefix/equality, and point bytes are charged only for these
 /// pairs — an unindexed string adds no gram bytes.
@@ -73,7 +86,10 @@ fn classify_prop<'a>(
     points: &mut Vec<(&'a str, u64)>,
 ) {
     let klen = key.len() as u64;
-    *record_props += 4 + v.logical_bytes();
+    // The logical figure plus the boxed payload's heap (ADR-0904): the
+    // `Temporal`/`Point` box is physical heap the stored record owns, like
+    // the property vectors' reservation.
+    *record_props += 4 + v.logical_bytes() + boxed_prop_heap(v);
     if let Some(gk) = GroupKey::for_property_index(v) {
         indexable.push((key, klen, gk.logical_bytes()));
     }
@@ -191,13 +207,18 @@ fn rel_record_account(props: u64, heaps: u64) -> u64 {
 /// estimate charge [`crate::adjacency::adjacency_bytes`] from the out/in
 /// maps.
 pub(crate) fn payload_form_account(form: &PayloadForm) -> u64 {
-    // Value::logical_bytes: String = 16 + len, Int/Float = 8.
+    // Value::logical_bytes: String = 16 + len, Int/Float = 8; the boxed
+    // payloads (ADR-0904) add their heap beside it, as on the node side.
     let (props, heaps) = match form {
-        PayloadForm::Triple { id, amount, .. } => {
-            (str_logical_bytes(id) + amount.logical_bytes() + 8, 0)
-        }
+        PayloadForm::Triple { id, amount, .. } => (
+            str_logical_bytes(id) + amount.logical_bytes() + boxed_prop_heap(amount) + 8,
+            0,
+        ),
         PayloadForm::Other(props) => (
-            props.values().map(Value::logical_bytes).sum(),
+            props
+                .values()
+                .map(|v| v.logical_bytes() + boxed_prop_heap(v))
+                .sum(),
             prop_vec_heap(props.len()),
         ),
     };
@@ -207,11 +228,14 @@ pub(crate) fn payload_form_account(form: &PayloadForm) -> u64 {
 /// [`payload_form_account`] from the compact live record.
 pub fn live_rel_account_live(r: &LiveRel) -> u64 {
     let (props, heaps) = match &r.payload {
-        RelPayload::Triple { id, amount, .. } => {
-            (str_logical_bytes(id) + amount.logical_bytes() + 8, 0)
-        }
+        RelPayload::Triple { id, amount, .. } => (
+            str_logical_bytes(id) + amount.logical_bytes() + boxed_prop_heap(amount) + 8,
+            0,
+        ),
         RelPayload::Other(p) => (
-            p.iter().map(|(_, v)| v.logical_bytes()).sum(),
+            p.iter()
+                .map(|(_, v)| v.logical_bytes() + boxed_prop_heap(v))
+                .sum(),
             prop_vec_heap(p.len()),
         ),
     };

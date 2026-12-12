@@ -240,7 +240,7 @@ fn merged_partial_means_answer_the_sequential_recurrence() {
 fn dur_values(rows: &[DurRow]) -> Vec<Value> {
     rows.iter()
         .map(|(months, days, nanos)| {
-            Value::Temporal(Temporal::Duration {
+            Value::temporal(Temporal::Duration {
                 months: *months,
                 days: *days,
                 nanos: *nanos,

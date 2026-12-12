@@ -281,7 +281,7 @@ fn load_user_roles(conn: &mut Connection, graph: &IdentityGraph) -> Result<()> {
 fn date_value(iso: &str) -> Value {
     let d = NaiveDate::parse_from_str(iso, "%Y-%m-%d")
         .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2020, 1, 1).expect("fallback date"));
-    Value::Temporal(Temporal::Date(d))
+    Value::temporal(Temporal::Date(d))
 }
 
 fn unwind_create(conn: &mut Connection, rows: &[Value], cypher: &str) -> Result<()> {

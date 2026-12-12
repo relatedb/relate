@@ -767,7 +767,7 @@ fn json_codec_mixed_types_match_relate_graphdata() {
             ("n".into(), relate_core::Value::Int(7)),
             (
                 "pt".into(),
-                relate_core::Value::Point(relate_core::PointValue {
+                relate_core::Value::point(relate_core::PointValue {
                     srid: 4326,
                     x: 1.5,
                     y: 2.5,

@@ -63,13 +63,24 @@ fn mark_ptr(addr: *const u8, seen: &mut IdSet<usize>) -> bool {
 
 fn result_value_heap(value: &Value, seen: &mut IdSet<usize>) -> u64 {
     match value {
-        Value::Null
-        | Value::Bool(_)
-        | Value::Int(_)
-        | Value::Float(_)
-        | Value::Temporal(_)
-        | Value::Point(_)
-        | Value::Uuid(_) => 0,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Uuid(_) => 0,
+        // The boxed payloads (ADR-0904) are one allocation each, uniquely
+        // owned by the value — marked by address like every other
+        // allocation, at the sizing policy's one figure.
+        Value::Temporal(t) => {
+            if mark_ptr(&**t as *const relate_core::Temporal as *const u8, seen) {
+                crate::memory::temporal_heap(t)
+            } else {
+                0
+            }
+        }
+        Value::Point(p) => {
+            if mark_ptr(&**p as *const relate_core::PointValue as *const u8, seen) {
+                crate::memory::point_heap()
+            } else {
+                0
+            }
+        }
         Value::String(text) => {
             if mark_arc(text, seen) {
                 str_logical_bytes(text)

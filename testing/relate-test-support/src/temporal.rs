@@ -179,7 +179,7 @@ pub fn dst_overlap_half(second: bool) -> Value {
         .and_then(|d| d.and_hms_opt(2, 30, 0))
         .expect("a valid wall clock");
     let offset = if second { 3600 } else { 7200 };
-    Value::Temporal(Temporal::DateTime {
+    Value::temporal(Temporal::DateTime {
         utc: local - chrono::Duration::seconds(i64::from(offset)),
         offset,
         zone: Some("Europe/Stockholm".to_string()),

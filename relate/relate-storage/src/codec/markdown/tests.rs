@@ -167,7 +167,7 @@ pub(super) fn person_graph() -> Graph {
                 ("tags", list(vec![string("pioneer"), string("math")])),
                 (
                     "born",
-                    Value::Temporal(Temporal::Duration {
+                    Value::temporal(Temporal::Duration {
                         months: 0,
                         days: 1,
                         nanos: 0,

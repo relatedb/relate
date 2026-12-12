@@ -251,10 +251,10 @@ fn the_constructor_readers_answer_for_the_civil_form() {
     // `time(<zoned>)` reads its wall clock and offset — the parity the
     // chrono twins have (the ADR's identity-surfaces bullet).
     let far = zoned("-999999999-01-01T05:00+18:00");
-    let kept = super::construct_datetime(Some(&crate::Value::Temporal(far.clone())))
+    let kept = super::construct_datetime(Some(&crate::Value::temporal(far.clone())))
         .expect("a zoned source is kept verbatim");
     assert!(kept.equals(&far));
-    let read = super::construct_time(Some(&crate::Value::Temporal(far)))
+    let read = super::construct_time(Some(&crate::Value::temporal(far)))
         .expect("the wall clock and offset read");
     assert!(matches!(read, Temporal::Time { offset: 64_800, .. }));
 }

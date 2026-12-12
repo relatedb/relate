@@ -99,7 +99,7 @@ impl TypedValueError {
 /// // A Date parameter is a DATE, not its ISO string.
 /// let d = typed_param_value(&serde_json::json!(
 ///     {"$type": "Date", "_value": "2024-01-01"})).unwrap();
-/// assert!(matches!(d, Value::Temporal(Temporal::Date(_))), "{d:?}");
+/// assert!(matches!(&d, Value::Temporal(t) if matches!(&**t, Temporal::Date(_))), "{d:?}");
 /// // A plain value beside it folds plain; a user map stays a map.
 /// assert_eq!(
 ///     typed_param_value(&serde_json::json!(5)).unwrap(),
@@ -317,7 +317,7 @@ fn float(tag: &str, payload: &Json) -> Result<Value, TypedValueError> {
 fn temporal(tag: &str, kind: TemporalKind, payload: &Json) -> Result<Value, TypedValueError> {
     let s = expect_str(tag, payload)?;
     parse_stored_iso(kind, s)
-        .map(Value::Temporal)
+        .map(Value::temporal)
         .map_err(|e| TypedValueError::malformed(tag, format!("{s:?}: {e}")))
 }
 
@@ -327,7 +327,7 @@ fn temporal(tag: &str, kind: TemporalKind, payload: &Json) -> Result<Value, Type
 fn point(tag: &str, payload: &Json) -> Result<Value, TypedValueError> {
     let s = expect_str(tag, payload)?;
     parse_ewkt(s)
-        .map(Value::Point)
+        .map(Value::point)
         .map_err(|detail| TypedValueError::malformed(tag, detail.to_string()))
 }
 

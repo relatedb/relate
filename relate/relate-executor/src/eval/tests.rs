@@ -271,12 +271,14 @@ fn a_retaining_projection_result_is_capped_by_its_running_total() {
 
 /// ADR-0463 round 4: a retaining container's running total is enforced,
 /// even when every element and the slot buffer are individually small.
-/// One million ~200-byte strings in a comprehension cross 256 MiB of
+/// 1.2 million ~200-byte strings in a comprehension cross 256 MiB of
 /// retained payload and must hit the typed refusal, not the allocator.
+/// (The count rose from one million when ADR-0904's 32-byte `Value`
+/// shrank the slot buffer's share of the total.)
 #[test]
 fn a_retaining_comprehension_is_capped_by_its_running_total() {
     let pad = "p".repeat(200);
-    let query = format!("RETURN [x IN range(1, 1000000) | x + '{pad}'] AS v");
+    let query = format!("RETURN [x IN range(1, 1200000) | x + '{pad}'] AS v");
     let error = crate::exec::test_support::try_exec_cypher(&Graph::default(), &query)
         .err()
         .expect("the retaining comprehension must be refused");
@@ -290,7 +292,7 @@ fn a_retaining_comprehension_is_capped_by_its_running_total() {
 #[test]
 fn a_retaining_collect_is_capped_by_its_running_total() {
     let pad = "p".repeat(200);
-    let query = format!("UNWIND range(1, 1000000) AS x RETURN size(collect(x + '{pad}')) AS n");
+    let query = format!("UNWIND range(1, 1200000) AS x RETURN size(collect(x + '{pad}')) AS n");
     let error = crate::exec::test_support::try_exec_cypher(&Graph::default(), &query)
         .err()
         .expect("the retaining collect must be refused");

@@ -123,8 +123,10 @@ pub(crate) fn map_entries_bytes(len: usize) -> u64 {
     (len as u64).saturating_mul(OVERHEAD_MAP_ENTRY)
 }
 
-/// Heap this value owns. Inline values sit in their enum slot. A shared
-/// `Arc` is borrowed from the graph or from another row and adds nothing.
+/// Heap this value owns. Inline values sit in their enum slot; the boxed
+/// `Temporal`/`Point` payloads (ADR-0904) are one allocation the value
+/// owns outright. A shared `Arc` is borrowed from the graph or from
+/// another row and adds nothing.
 ///
 /// `#[inline]` here and on the helpers below is ADR-0499's fix, not
 /// decoration: the aggregate fold charges this walk per row, and when the
@@ -137,13 +139,11 @@ pub(crate) fn map_entries_bytes(len: usize) -> u64 {
 #[inline]
 pub(crate) fn owned_heap(value: &Value) -> u64 {
     match value {
-        Value::Null
-        | Value::Bool(_)
-        | Value::Int(_)
-        | Value::Float(_)
-        | Value::Temporal(_)
-        | Value::Point(_)
-        | Value::Uuid(_) => 0,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Uuid(_) => 0,
+        // The boxed payloads (ADR-0904) read the one sizing-policy figure
+        // (`crate::memory::boxed_payload_heap`), shared with the store's
+        // record account.
+        Value::Temporal(_) | Value::Point(_) => crate::memory::boxed_payload_heap(value),
         Value::String(text) => {
             if Arc::strong_count(text) == 1 {
                 str_logical_bytes(text)

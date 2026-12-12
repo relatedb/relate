@@ -464,7 +464,7 @@ mod tests {
             ),
             (temporal("datetime", "2024-02-29T10:00:00"), "DateTime"),
             (temporal("duration", "P14DT16H12M"), "Duration"),
-            (Value::Point(PointValue::cartesian_2d(1.0, 2.0)), "Point"),
+            (Value::point(PointValue::cartesian_2d(1.0, 2.0)), "Point"),
             (Value::Uuid(1), "UUID"),
             (
                 Value::vector(VectorCoordKind::Float64, VectorCoords::from_f64(vec![1.0])),

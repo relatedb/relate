@@ -400,7 +400,7 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
                 ),
                 ("fval", Value::Float(f)),
                 ("fclean", Value::Float((i % 50) as f64 + 0.5)),
-                ("dur", Value::Temporal(dur)),
+                ("dur", Value::temporal(dur)),
             ],
         );
         b.rel(item, hubs[(i as usize) % hubs.len()], "IN_HUB", &[]);
@@ -434,18 +434,22 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
         }
         assert_eq!(sr[5], pr[5]);
         match (&sr[6], &pr[6]) {
-            (
-                Value::Temporal(relate_core::Temporal::Duration {
-                    months: ma,
-                    days: da,
-                    nanos: na,
-                }),
-                Value::Temporal(relate_core::Temporal::Duration {
-                    months: mb,
-                    days: db,
-                    nanos: nb,
-                }),
-            ) => {
+            (Value::Temporal(a), Value::Temporal(b)) => {
+                let (
+                    relate_core::Temporal::Duration {
+                        months: ma,
+                        days: da,
+                        nanos: na,
+                    },
+                    relate_core::Temporal::Duration {
+                        months: mb,
+                        days: db,
+                        nanos: nb,
+                    },
+                ) = (&**a, &**b)
+                else {
+                    panic!("expected Duration avg, got {a:?} vs {b:?}")
+                };
                 assert_eq!(ma, mb);
                 assert_eq!(da, db);
                 assert!((na - nb).abs() <= 2, "avg duration drift: {na} vs {nb}");

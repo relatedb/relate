@@ -264,6 +264,18 @@ pub(crate) trait RetainedHeap {
     fn retained_heap(&self) -> usize;
 }
 
+/// The crate's one `Value` impl: the per-value payload figure
+/// ([`crate::workspace::owned_heap`], whose temporal arm is
+/// `temporal_heap` — the boxed payload ADR-0904 moved behind a `Box`, plus
+/// the owned zone spellings). The one caller is the datetime construct
+/// memo, whose table holds temporals only; the impl stays general so no
+/// variant's charge is re-spelled at a call site.
+impl RetainedHeap for Value {
+    fn retained_heap(&self) -> usize {
+        crate::workspace::owned_heap(self) as usize
+    }
+}
+
 /// Any `Clone` value per [`Hash128`] key, in the sparse node map: the low 64
 /// bits index it and the high 64 are stored beside the value, so a hit
 /// matches all 128 bits and a low-half clash is a miss, never a wrong hit.

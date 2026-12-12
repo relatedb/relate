@@ -5,6 +5,7 @@
 //! and the equality-tolerant ordering operators.
 
 use super::*;
+use relate_core::temporal;
 
 fn s(x: &str) -> Value {
     Value::String(x.into())
@@ -187,7 +188,7 @@ fn float_slice_bounds_saturate_into_the_int32_range() {
 fn add_concatenates_a_string_with_temporal_and_point_scalars() {
     let g = crate::graph::Graph::default();
     let graph = ExecGraph::read(&g);
-    let point = Value::Point(relate_core::PointValue::cartesian_2d(1.0, 0.0));
+    let point = Value::point(relate_core::PointValue::cartesian_2d(1.0, 0.0));
     let point_text = "point({x: 1.0, y: 0.0, crs: 'cartesian'})";
     let cases: Vec<(Value, Value, String)> = vec![
         (s("hi"), duration(0, 1), "hiP1D".to_string()),
@@ -316,7 +317,7 @@ fn regex_anchors_at_both_ends() {
 }
 
 fn duration(months: i64, days: i64) -> Value {
-    Value::Temporal(relate_core::Temporal::Duration {
+    Value::temporal(relate_core::Temporal::Duration {
         months,
         days,
         nanos: 0,
@@ -432,14 +433,14 @@ fn equal_durations_satisfy_the_equality_tolerant_operators() {
 #[test]
 fn subtracting_two_temporals_is_a_type_mismatch() {
     // One 2020-01-01 fixture serves both assertions.
-    let date = Value::Temporal(temporal::parse_iso("date", "2020-01-01").unwrap());
+    let date = Value::temporal(temporal::parse_iso("date", "2020-01-01").unwrap());
     let error = sub(date.clone(), date.clone()).unwrap_err();
     assert_eq!(error.to_string(), ty_err("- type mismatch"));
 
     // A temporal minus a duration is still arithmetic.
     assert_eq!(
         sub(date, duration(0, 1)).unwrap(),
-        Value::Temporal(temporal::parse_iso("date", "2019-12-31").unwrap())
+        Value::temporal(temporal::parse_iso("date", "2019-12-31").unwrap())
     );
 }
 

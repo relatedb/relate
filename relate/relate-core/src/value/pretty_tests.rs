@@ -33,7 +33,7 @@ fn pretty_print_matches_neo4j_2026_10() {
             properties: crate::PropertyMap::share(BTreeMap::new()),
         })
     };
-    let temporal = |kind, text| Value::Temporal(crate::temporal::parse_iso(kind, text).unwrap());
+    let temporal = |kind, text| Value::temporal(crate::temporal::parse_iso(kind, text).unwrap());
     let cases: Vec<(Value, &str)> = vec![
         (Value::String("abc".into()), "String(\"abc\")"),
         // Live does not escape the payload (probed).
@@ -128,7 +128,7 @@ fn pretty_print_matches_neo4j_2026_10() {
         (temporal("duration", "P1Y2M"), "P1Y2M"),
         (temporal("duration", "PT1M30S"), "PT1M30S"),
         (
-            Value::Point(PointValue::cartesian_2d(1.0, 2.0)),
+            Value::point(PointValue::cartesian_2d(1.0, 2.0)),
             "point({x: 1.0, y: 2.0, crs: 'cartesian'})",
         ),
         // A UUID wraps its bare hyphenated form (probed).

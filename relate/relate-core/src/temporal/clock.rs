@@ -342,7 +342,7 @@ pub(super) fn clock_from_map(kind: ClockKind, m: &crate::value::ValueMap) -> Res
 pub fn construct_clock(kind: ClockKind, mode: ClockMode, arg: Option<&Value>) -> Result<Value> {
     let reading = clock_reading(mode);
     match arg {
-        None => Ok(Value::Temporal(clock_temporal(
+        None => Ok(Value::temporal(clock_temporal(
             kind,
             reading.utc,
             default_zone(kind, reading),
@@ -350,7 +350,7 @@ pub fn construct_clock(kind: ClockKind, mode: ClockMode, arg: Option<&Value>) ->
         Some(Value::Null) => Ok(Value::Null),
         Some(Value::String(zone)) => {
             let resolved = offset_for_zone(zone, IanaAt::Utc(reading.utc))?;
-            Ok(Value::Temporal(clock_temporal(
+            Ok(Value::temporal(clock_temporal(
                 kind,
                 reading.utc,
                 resolved,
