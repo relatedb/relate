@@ -629,7 +629,7 @@ fn call_export_and_concluding_columns_derive_pre_call_scope() {
         panic!("expected CallSubquery clause");
     };
     assert_eq!(
-        super::call_export_columns(&graph, query, scope, Some(&outer)).unwrap(),
+        super::call_export_columns(&graph, query, scope, &outer).unwrap(),
         vec!["m".to_string()]
     );
 

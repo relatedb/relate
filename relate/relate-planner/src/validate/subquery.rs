@@ -161,20 +161,16 @@ pub(super) fn check_call_subquery_clause(
             scope.body_incoming_names(&query.parts, &visible),
         )
     };
-    let (seed_names, import_names) = crate::names::call_body_names(scope, &incoming);
-    let declared_imports: Vec<String> = import_names.iter().cloned().collect();
-    crate::expr_check::shadowing::reject_shadowing_projections(query, &declared_imports)?;
+    let persistent_imports = crate::names::call_import_exclusions(scope, &incoming);
+    let import_names: HashSet<String> = persistent_imports.iter().cloned().collect();
+    let seed_names = incoming;
+    crate::expr_check::shadowing::reject_shadowing_projections(query, &persistent_imports)?;
     if !scope.has_scope_clause() {
         let imported_names: HashSet<String> = imported.keys().cloned().collect();
         for part in &query.parts {
             reject_invalid_importing_with(part, &imported_names)?;
         }
     }
-    let persistent_imports: Vec<String> = if scope.has_scope_clause() {
-        seed_names.clone()
-    } else {
-        Vec::new()
-    };
     let scoped_query = query_with_persistent_imports(query, &persistent_imports);
     let output_names = validate_query_with_env(
         &scoped_query,

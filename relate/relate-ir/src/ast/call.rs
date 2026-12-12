@@ -99,16 +99,18 @@ impl CallScope {
     /// from, given the enclosing scope's visible names: the arms'
     /// leading importing `WITH` imports for a naked body (a bare body
     /// with none of them starts with no outer variables in scope), the
-    /// whole visible list for `CALL (*)`, and nothing for
-    /// `CALL (a, b)` — its seed is the declared variables themselves.
-    /// The one home of the per-scope mapping, read by the planner's
-    /// export-fold checker and the executor's export-column derivation
-    /// alike.
+    /// whole visible list for `CALL (*)`, and the declared variables
+    /// themselves for `CALL (a, b)` — total over the three scope forms,
+    /// so a consumer never special-cases one. The one home of the
+    /// per-scope mapping, read by the planner's export-fold checker and
+    /// the executor's export-column derivation alike.
     pub fn body_incoming_names(&self, parts: &[SingleQuery], visible: &[String]) -> Vec<String> {
         match self {
             Self::None => super::naked_leading_import_names(parts, visible),
             Self::Wildcard => visible.to_vec(),
-            Self::Vars(_) => Vec::new(),
+            // Output names are the String rendering domain; the scope vars
+            // ride the IR's name representation and render once, here.
+            Self::Vars(vars) => vars.iter().map(|name| name.to_string()).collect(),
         }
     }
 }
