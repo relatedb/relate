@@ -93,6 +93,8 @@ pub(super) fn exec_match_arm<'a>(
     // validation entry point.
     if !rows.is_empty() {
         super::validate_match_patterns(patterns, params)?;
+        // ADR-0895: the filters that start when an outer row enters.
+        super::closed_conjuncts::check_entering_row_closed_conjuncts(ctx, &clauses[i], i)?;
     }
     let mut out = MatchArm {
         rows: Vec::new(),

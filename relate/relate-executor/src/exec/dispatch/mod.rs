@@ -35,6 +35,7 @@ use super::catalog::{catalog_result, execute_catalog};
 use super::catalog_show::show_indexes_result;
 use super::classification::ProjectionFields;
 use super::clause_arms::{create_from_stream, exec_delete, exec_merge, exec_remove, exec_set};
+use super::closed_conjuncts::check_part_closed_conjuncts;
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
 use super::feed::RowStream;
@@ -163,6 +164,11 @@ fn run_clauses_mode(
         .with_principal(qctx.principal)
         .with_strategies(strategies)
         .with_scope_consts(&value_consts);
+    // ADR-0895: a closed `WHERE` conjunct that must fail fails the statement
+    // when its filter starts, before any row is read, and whichever route
+    // runs the part; a filter a closed `false` conjunct kills runs as
+    // `WHERE false`. Judged once per part, ahead of every dispatch branch.
+    let clauses = &*check_part_closed_conjuncts(ctx, clauses)?;
     if profile.is_none() {
         if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
             return Ok((Vec::new(), Some(result)));
