@@ -75,10 +75,7 @@ impl CompactProps {
     /// first `set` or `remove` re-fits to the ladder ([`Self::fit`]), so
     /// live growth keeps its policy. Scope is node property vectors: the
     /// relationship restore keeps [`Self::from_map_ref`]. The byte account
-    /// still charges the ladder
-    /// ([`crate::memory::live_node_account_live`] reads the length), so a
-    /// restored record is over-charged by its slack; [`Self::heap_bytes`]
-    /// is the physical figure.
+    /// charges what the record holds ([`Self::heap_bytes`], ADR-0908).
     pub(crate) fn from_map_ref_exact(
         interner: &Interner,
         names: &mut NameCache,
@@ -105,9 +102,10 @@ impl CompactProps {
         props
     }
 
-    /// Physical heap of the two vectors, from their real capacities — not
-    /// the length-only model the byte account charges.
-    #[cfg(any(test, feature = "research"))]
+    /// Heap of the two vectors, from their real capacities (ADR-0908): the
+    /// one figure the node account, the census and the live-size oracle
+    /// read. A grown record sits on the reserved ladder, so it equals the
+    /// reserved-length model; an exactly restored record is smaller.
     pub(crate) fn heap_bytes(&self) -> u64 {
         use crate::memory::vec_heap_exact;
         use std::mem::size_of;

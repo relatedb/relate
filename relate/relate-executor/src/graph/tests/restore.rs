@@ -687,8 +687,8 @@ fn install_graph_type_refuses_an_empty_or_unparseable_spec() {
 }
 
 /// The physical census reads real capacity: a restored node holds exactly
-/// its properties, a live-created one the reserved ladder, while the
-/// logical record account (a length-only model) is the same for both.
+/// its properties, a live-created one the reserved ladder, and the node
+/// record account reads that same capacity (ADR-0908).
 #[cfg(feature = "research")]
 #[test]
 fn restored_node_prop_vectors_are_exact_fit_in_the_physical_census() {
@@ -730,8 +730,11 @@ fn restored_node_prop_vectors_are_exact_fit_in_the_physical_census() {
             .map(|&n| (crate::memory::reserved_len(n) - n) as u64 * slot)
             .sum::<u64>()
     );
-    // The account model is unchanged: restored records are charged reserved.
-    assert_eq!(r.node_record_bytes, l.node_record_bytes);
+    // The account follows the same capacity (ADR-0908): the restored
+    // records are charged what they hold, and the census record sum moves
+    // with the property-vector reading by the one slack.
+    let slack = l.node_prop_heap_bytes - r.node_prop_heap_bytes;
+    assert_eq!(l.node_record_bytes - r.node_record_bytes, slack);
     assert_eq!(r.node_props, l.node_props);
 }
 

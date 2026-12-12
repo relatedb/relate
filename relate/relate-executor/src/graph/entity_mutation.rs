@@ -265,11 +265,11 @@ impl Graph {
     }
 
     pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) {
-        let before = self.node(id);
-        if before.is_none() {
+        if !self.node_exists(id) {
             // No live entity: there is nothing to edit or to hand off.
             return;
         }
+        let before = self.visible_node_account(id);
         let before_shape = self.node_chain_shape(id);
         // ADR-0439: capture the before-image only when a uniqueness
         // constraint reads this key; a SET of an unconstrained property
@@ -330,7 +330,7 @@ impl Graph {
         if key_id.is_some() {
             self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
         }
-        self.charge_node_after_edit(id, before.as_ref(), before_shape);
+        self.charge_node_after_edit(id, before, before_shape);
     }
 
     pub fn set_property_rel(&self, id: RelId, key: &str, value: Value) {

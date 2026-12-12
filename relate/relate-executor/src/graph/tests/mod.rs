@@ -14,6 +14,7 @@ mod label_set_counts;
 mod pattern_stats;
 mod point;
 mod poisoned;
+mod prop_capacity;
 mod prop_store;
 mod property_counts;
 mod range;

@@ -295,3 +295,62 @@ fn invalid_replicated_ids_are_refused_under_a_size_limit() {
         assert!(matches!(err, Error::Storage(_)), "{name}: {err}");
     }
 }
+
+/// ADR-0908: a store restored from a checkpoint is charged what it holds
+/// (exactly sized property vectors), so a ceiling the same data built live
+/// would already exceed still admits a write after the restore.
+#[test]
+fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
+    const NODES: usize = 12;
+    // Nine properties: a power-of-two ladder reserves sixteen slots.
+    let create = "CREATE (:N {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9})";
+    let seed = |path: &str| {
+        let db = Database::open(path).unwrap();
+        let mut c = db.connect().unwrap();
+        for _ in 0..NODES {
+            c.query(create).unwrap();
+        }
+        db
+    };
+    let reopen = |path: &str, limit: Option<u64>| {
+        Database::open_with(
+            path,
+            OpenOptions {
+                logical_graph_size_limit: limit,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap()
+    };
+
+    // Built live (the reserved ladder): measured through the same session.
+    let live_used = {
+        let dir = tempfile::tempdir().unwrap();
+        let db = seed(dir.path().to_str().unwrap());
+        db.memory_usage().unwrap().0
+    };
+    // Restored from a checkpoint (exact fit).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    seed(path).checkpoint().unwrap();
+    let restored_used = reopen(path, None).memory_usage().unwrap().0;
+    assert!(
+        restored_used < live_used,
+        "a restored store must read below the live-built one"
+    );
+
+    // A ceiling halfway through the gap: the restored store admits one more
+    // node, the live-built figure would already be over it.
+    let limit = restored_used + (live_used - restored_used) / 2;
+    let db = reopen(path, Some(limit));
+    let before = db.memory_usage().unwrap().0;
+    assert_eq!(before, restored_used);
+    let mut c = db.connect().unwrap();
+    c.query(create).expect("admitted at the restored footprint");
+    let after = db.memory_usage().unwrap().0;
+    assert!(after <= limit, "the admitted write stays under the ceiling");
+    assert!(
+        live_used + (after - before) > limit,
+        "the live-built figure plus the same write exceeds the ceiling"
+    );
+}

@@ -143,4 +143,13 @@ next power of two.
 
 ## Later references
 
-None yet.
+- The byte figures above (56 bytes per value, 60 per slot, 420 at n=9) were
+  taken before [ADR-0904](./0904-value-boxes-temporal-and-point.md) shrank
+  the value to 32 bytes; a slot is now `size_of::<u32>() + size_of::<Value>()`
+  and the implementation and its tests read it from the types. The shapes
+  of the decisions are unchanged.
+- Decision 4's pre-apply gap did not materialize in the paths that reach a
+  restored record: the first edit of a committed record spills a copy that
+  is priced whole, and a later statement of the same transaction is priced as
+  a spill too, so an in-place rewrite is only ever over-estimated. The tests
+  pin that the estimate is never short and the counter exact once applied.

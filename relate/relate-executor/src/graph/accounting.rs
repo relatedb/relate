@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use relate_core::{Node, NodeId, RelId};
+use relate_core::{NodeId, RelId};
 
 use super::*;
 use crate::store::NameCache;
@@ -329,15 +329,23 @@ impl Graph {
             .expect("the saturating-add closure never rejects");
     }
 
-    pub(super) fn charge_node_swap(&self, before: Option<&Node>, after: Option<&Node>) {
+    /// The account of the node version visible at the read timestamp, from
+    /// the stored record (its property vectors by real capacity, ADR-0908) —
+    /// the figure the oracle sums, so a before/after pair of it moves the
+    /// counter exactly as the oracle moves.
+    ///
+    /// The caller has established the node is visible ([`Self::node_exists`],
+    /// or the edit it just made): a missing node is an invariant breach, not
+    /// a zero account.
+    pub(super) fn visible_node_account(&self, id: NodeId) -> u64 {
+        let ts = self.read_ts();
         let charge = self.index_charge();
-        let b = before
-            .map(|n| crate::memory::live_node_account(n, &charge))
-            .unwrap_or(0);
-        let a = after
-            .map(|n| crate::memory::live_node_account(n, &charge))
-            .unwrap_or(0);
-        self.charge(a as i64 - b as i64);
+        let vers = self
+            .nodes
+            .get(&id)
+            .expect("a node account is read only for an existing node");
+        let v = visible_version(&vers, ts).expect("a node account is read only for a visible node");
+        crate::memory::live_node_account_live(v.live, &self.interner, &charge)
     }
 
     pub(super) fn charge_rel_after_edit(
@@ -373,25 +381,15 @@ impl Graph {
     }
 
     /// Copy-on-write keeps the previous version. An in-place edit replaces it.
-    pub(super) fn charge_node_after_edit(
-        &self,
-        id: NodeId,
-        before: Option<&Node>,
-        before_shape: ChainShape,
-    ) {
-        let after = self.node(id);
+    pub(super) fn charge_node_after_edit(&self, id: NodeId, before: u64, before_shape: ChainShape) {
+        let after = self.visible_node_account(id);
         let after_shape = self.node_chain_shape(id);
         if after_shape != before_shape {
-            let charge = self.index_charge();
-            let added = after
-                .as_ref()
-                .map(|n| crate::memory::live_node_account(n, &charge))
-                .unwrap_or(0);
             let growth =
                 crate::memory::chain_growth(before_shape, after_shape, node_version_stride());
-            self.charge(added as i64 + growth);
+            self.charge(after as i64 + growth);
         } else {
-            self.charge_node_swap(before, after.as_ref());
+            self.charge(after as i64 - before as i64);
         }
     }
 }

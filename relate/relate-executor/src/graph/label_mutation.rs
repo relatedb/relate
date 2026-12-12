@@ -17,11 +17,9 @@ use super::*;
 
 impl Graph {
     pub fn add_labels(&self, id: NodeId, labels: &[String]) {
-        let before = self.node(id);
-        if before.is_none() {
+        if !self.node_exists(id) {
             return;
         }
-        let before_shape = self.node_chain_shape(id);
         // The effect, not the request: the ids the node does not already
         // carry. ADD mints a name it has never seen (unlike REMOVE, whose
         // drop set is lookups only), so each request label is interned here
@@ -39,6 +37,8 @@ impl Graph {
         if added_ids.is_empty() {
             return;
         }
+        let before = self.visible_node_account(id);
+        let before_shape = self.node_chain_shape(id);
         // ADR-0687: the added label ids are the footprint tokens whose row
         // counts just moved.
         self.note_changed_tokens(added_ids.iter().copied());
@@ -91,7 +91,7 @@ impl Graph {
                 self.declared_dirty(lid, kid, id);
             }
         }
-        self.charge_node_after_edit(id, before.as_ref(), before_shape);
+        self.charge_node_after_edit(id, before, before_shape);
         // The one count-family entry: the degree rebucket (LABS-351), the
         // incident pair counts and the exact label counts (LABS-370).
         self.apply_label_delta_stats(id, &live, &added_ids, CountDelta::Add);
@@ -123,7 +123,7 @@ impl Graph {
         if !drop.iter().any(|l| live.contains(l)) {
             return;
         }
-        let before = self.node(id);
+        let before = self.visible_node_account(id);
         let before_shape = self.node_chain_shape(id);
         // ADR-0439: a removed constraint label frees the node's constrained
         // tuple; a label no constraint carries cannot change any tuple. The
@@ -175,7 +175,7 @@ impl Graph {
             );
         }
         self.index_add(id);
-        self.charge_node_after_edit(id, before.as_ref(), before_shape);
+        self.charge_node_after_edit(id, before, before_shape);
         // The one count-family entry, in the removal direction (the ids are
         // the labels ACTUALLY removed, never the requested list).
         self.apply_label_delta_stats(id, &live, &actually_removed, CountDelta::Remove);

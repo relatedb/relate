@@ -101,12 +101,16 @@ fn classify_prop<'a>(
     }
 }
 
+/// The admission estimators' node account: a materialized [`Node`] has no
+/// vector capacity, so its property vectors are priced by the reserved
+/// length ([`prop_vec_heap`]) — ADR-0908 decision 4. Records already in the
+/// store are priced by [`live_node_account_live`], from their real capacity.
 pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
     let labels: Vec<&str> = n.labels().iter().map(String::as_str).collect();
     account_parts(
         &labels,
         n.properties().iter().map(|(k, v)| (k.as_str(), v)),
-        n.properties().len(),
+        prop_vec_heap(n.properties().len()),
         charge,
     )
 }
@@ -117,7 +121,7 @@ pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
 fn account_parts<'a>(
     labels: &[&str],
     props: impl Iterator<Item = (&'a str, &'a Value)>,
-    prop_count: usize,
+    prop_heap: u64,
     charge: &IndexCharge,
 ) -> u64 {
     let mut record_props = 0u64;
@@ -136,7 +140,7 @@ fn account_parts<'a>(
     }
     node_account(
         labels,
-        prop_count,
+        prop_heap,
         record_props,
         &indexable,
         &strings,
@@ -148,7 +152,8 @@ fn account_parts<'a>(
 /// The same account computed from the compact live record (ADR-0063): the
 /// bulk-create path charges straight from parts without materializing a
 /// `Node`. Kept numerically identical to [`live_node_account`] by
-/// construction — both end in [`account_parts`].
+/// construction — both end in [`account_parts`] — except for the property
+/// vectors, which this form prices by their real capacity (ADR-0908).
 pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &IndexCharge) -> u64 {
     // Hold the interned arcs so the `&str` slices below stay valid. Cloning
     // an `Arc<str>` bumps a refcount; it does not copy the bytes.
@@ -162,7 +167,7 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
     account_parts(
         &labels,
         prop_arcs.iter().map(|(k, v)| (k.as_ref(), *v)),
-        live.props.len(),
+        live.props.heap_bytes(),
         charge,
     )
 }
@@ -189,7 +194,7 @@ pub(crate) fn live_node_account_named(
     account_parts(
         &labels,
         live.props.iter().map(|(kid, v)| (names.name(kid), v)),
-        live.props.len(),
+        live.props.heap_bytes(),
         charge,
     )
 }
@@ -252,7 +257,7 @@ pub fn live_rel_account_live(r: &LiveRel) -> u64 {
 /// or property.
 fn node_account(
     labels: &[&str],
-    prop_count: usize,
+    prop_heap: u64,
     record_props: u64,
     indexable: &[(&str, u64, u64)],
     strings: &[(&str, u64, u64, u64)],
@@ -288,9 +293,11 @@ fn node_account(
         }
     }
     // Label-id and property vectors. Their headers live inside the version
-    // stride; this is only the reserved heap.
+    // stride; this is only the heap: the labels' reservation, and the
+    // property vectors as the caller priced them (ADR-0908: a stored record
+    // by its real capacity, a materialized node by its reserved length).
     cost += vec_heap(labels.len(), size_of::<u32>() as u64);
-    cost += prop_vec_heap(prop_count);
+    cost += prop_heap;
     cost
 }
 

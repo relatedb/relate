@@ -32,11 +32,11 @@ pub struct HeapCensus {
     pub node_slot_bytes: u64,
     pub node_chain_bytes: u64,
     pub node_record_bytes: u64,
-    /// Physical heap of the node property vectors, from their real
-    /// capacities — a reading beside `node_record_bytes` (already in
-    /// `physical_total`), not an addend. `node_record_bytes` charges the
-    /// length-only reserved model, so a restored (exact-fit) node reads
-    /// lower here.
+    /// Heap of the node property vectors, from their real capacities
+    /// (`CompactProps::heap_bytes`, the figure the node account charges) —
+    /// the share of `node_record_bytes` that is vector heap, a reading
+    /// beside it, not an addend. A restored (exact-fit) node reads lower
+    /// than a live-built one with the same properties.
     pub node_prop_heap_bytes: u64,
     // ---- relationships ----
     pub rel_ids: usize,
