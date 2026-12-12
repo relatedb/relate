@@ -173,7 +173,7 @@ public final class Database: Sendable {
     /// A caller-made connection on the namespace named `name`: it keeps this
     /// database alive.
     func connect(namespaceNamed name: String) throws(RelateError) -> Connection {
-        Connection(handle: try core.openSession(namespaceNamed: name), core: core, database: self, keeping: self)
+        try Connection(handle: try core.openSession(namespaceNamed: name), core: core, database: self, keeping: self)
     }
 
     /// A connection for the managed pool, on the default namespace. It
@@ -181,7 +181,7 @@ public final class Database: Sendable {
     /// owns the pool, so a pool connection that owned the database would
     /// keep both alive for ever.
     func connectManaged() throws(RelateError) -> Connection {
-        Connection(
+        try Connection(
             handle: try core.openSession(namespaceNamed: DatabaseNamespace.neo4j.rawValue), core: core,
             database: self, keeping: nil)
     }
@@ -252,7 +252,19 @@ public final class Connection {
     /// total, `commit` and `rollback` end it.
     private var uncommittedStats = QueryStats.zero
 
-    fileprivate init(handle: OpaquePointer, core: DatabaseCore, database: Database, keeping owner: Database?) {
+    /// Ends the statement running on this connection from any thread
+    /// (ADR-0906). A ``Connection`` is not `Sendable`, so the canceller is
+    /// the one piece of it another thread may hold: hand it to the code
+    /// that decides to stop the statement.
+    public let canceller: ConnectionCanceller
+
+    fileprivate init(handle: OpaquePointer, core: DatabaseCore, database: Database, keeping owner: Database?) throws(RelateError) {
+        do {
+            self.canceller = try ConnectionCanceller(taking: handle)
+        } catch {
+            _ = relate_disconnect(handle)
+            throw error
+        }
         self.handle = handle
         self.core = core
         self.database = database
