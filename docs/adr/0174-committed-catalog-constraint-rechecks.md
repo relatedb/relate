@@ -139,3 +139,4 @@ A review of the branch found three gaps:
   map rejects the later writer with `Error::Conflict` before the WAL append,
   and the client's retry then sees the winner and reports the uniqueness
   violation. Item 1's fingerprint recheck and its semantics are unchanged.
+- [ADR-0913](./0913-uniqueness-violation-names-label-and-properties.md): the uniqueness-violation text this ADR pins gains a suffix naming the constraint's label and property keys; the prefix, class and codes are unchanged.

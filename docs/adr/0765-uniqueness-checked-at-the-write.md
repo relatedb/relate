@@ -123,3 +123,7 @@ commit-time check in Neo4j — is
 - Each constrained write pays one bucket probe in addition to the
   boundary validation's probe of the touched entity; unconstrained writes
   pay a cached empty-list read.
+
+## Later references
+
+- [ADR-0913](./0913-uniqueness-violation-names-label-and-properties.md): the uniqueness-violation text this ADR pins gains a suffix naming the constraint's label and property keys; the prefix, class and codes are unchanged.

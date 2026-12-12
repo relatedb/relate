@@ -663,3 +663,4 @@ statement boundary's incremental check still reads the statement's slice but
 records a violation instead of raising it, and the commit re-validates. An
 auto-commit statement, and every other constraint kind, keeps this ADR's
 statement-boundary check unchanged.
+- [ADR-0913](./0913-uniqueness-violation-names-label-and-properties.md): the uniqueness-violation text this ADR pins gains a suffix naming the constraint's label and property keys; the prefix, class and codes are unchanged.
