@@ -13,6 +13,12 @@ use relate_datasets::shapes::{
 // Property slots use `size_of::<Value>()`. `Node`, `Relationship`, and
 // `Path` live behind `Arc`, so that slot is 32 bytes smaller than when
 // those payloads were inline in the enum.
+// ADR-0904: `Value` boxes its `Temporal` and `Point` variants and is 32
+// bytes, not 48, so every property slot is 16 bytes smaller: flat -16,000
+// (1,000 nodes), ring and fanout -32,384 (1,000 nodes and 1,000 relationship
+// records over a 1,024-slot id vector), dense ring -145,440 and mid-degree
+// -1,490,688 (the relationship record is 16 bytes smaller over each
+// reserved slot).
 // The stub label cache is charged once per distinct label-id list.
 // The rel-bearing shapes' bytes include the (label, rel-type) degree
 // histograms' accounting term (+288 at Small scale, LABS-351) and the
@@ -48,23 +54,24 @@ const BASE: u64 = 258;
 // 288 -> 504, +216 per entry) and incoming endpoints mint their own
 // (end-label, rel-type) entry — ring, dense ring, and mid-degree +216 (1 entry
 // each), fanout +720 (2 entries × 504 vs 1 × 288).
-const RING: u64 = 576_000;
-const FANOUT: u64 = 512_606;
-const FLAT: u64 = 222_688;
-const DENSE_RING: u64 = 2_130_514;
+const RING: u64 = 543_616;
+const FANOUT: u64 = 480_222;
+const FLAT: u64 = 206_688;
+const DENSE_RING: u64 = 1_985_074;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 21_170_866;
+const MID_DEGREE: u64 = 19_680_178;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
-const FLAT_RANGE: u64 = 284_688;
+const FLAT_RANGE: u64 = 268_688;
 /// Flat, one attribute, plus one text, one point, and one range index.
 /// The text term is 14 width-3 postings on `abcdefghijklmnop` (ADR-0207).
 /// The index term is unchanged by the id vector, so this is the previous
-/// pin minus flat's 22,080.
-const FLAT_INDEXED: u64 = 688_822;
+/// pin minus flat's 22,080. ADR-0904 moves it a further -24,000: three
+/// property slots are 48,000 smaller, the boxed point payload adds 24,000.
+const FLAT_INDEXED: u64 = 664_822;
 
 fn apply(
     db: &Database,
@@ -140,7 +147,7 @@ fn small_shapes_pin_logical_bytes() {
 fn a_second_attribute_grows_the_property_vectors() {
     let one = load(GraphShape::Ring);
     let two = load_with(GraphShape::Ring, IndexCounts::NONE, 2);
-    assert_eq!(two - one, 64 * 1_000 + 66);
+    assert_eq!(two - one, 48 * 1_000 + 66);
 }
 
 /// A range index on `id` adds one posting per node. Text and point add

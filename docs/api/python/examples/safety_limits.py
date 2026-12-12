@@ -9,7 +9,9 @@ import os
 
 import relate
 
-ELEMENTS = 5_592_404  # the most one range() builds under the 256 MiB default
+# The most one range() builds under the 256 MiB default: 2**28 bytes at 32 B
+# per element is 8_388_608, and the cap refuses a value of exactly that size.
+ELEMENTS = 8_388_607
 QUERY = f"RETURN size(range(1, {ELEMENTS + 1})) AS n"
 
 
