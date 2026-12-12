@@ -40,6 +40,7 @@ impl Frame {
     fn from_plan(node: &relate::PlanNode) -> Frame {
         let (rows, db_hits, time_ns) = node
             .metrics
+            .as_ref()
             .map_or((None, 0, 0), |m| (m.rows, m.db_hits, m.time_ns));
         Frame {
             label: node.operator.clone(),

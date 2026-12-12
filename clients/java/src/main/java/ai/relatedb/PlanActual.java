@@ -53,6 +53,11 @@ public class PlanActual {
     /** The vector scans by serving path (ADR-0424); null when no vector scan ran on the operator. */
     @JsonProperty("vector_scan")
     public PlanVectorScan vectorScan;
+    /** The fulltext scans' work facts (ADR-0897); null when no fulltext scan ran on the operator. */
+    @JsonProperty("fulltext_scan")
+    public PlanFulltextScan fulltextScan;
+    /** The COMBINE clause's per-source records and fused-stage facts (ADR-0897); null on every other operator. */
+    public PlanCombine combine;
     /** The ExpandInto probe counters; null when no probe ran on the operator. */
     @JsonProperty("expand_into")
     public PlanExpandInto expandInto;

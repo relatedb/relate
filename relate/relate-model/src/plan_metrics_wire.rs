@@ -128,7 +128,7 @@ impl EstimateProvenance {
 /// fields: which number is rows, nanoseconds, store accesses, or
 /// row-materialization bytes is stated by the names, not by a position
 /// convention.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlanMetricsWire {
     /// `None` when the engine did not count the operator's rows (ADR-0866).
     pub rows: Option<i64>,
@@ -193,6 +193,12 @@ pub struct PlanMetricsWire {
     /// Vector scans by serving path (ADR-0705), `Default` = no vector scan
     /// ran on this operator.
     pub vector_scan: PlanVectorScanWire,
+    /// Fulltext scans by their work facts (ADR-0897 §9), `Default` = no
+    /// fulltext scan ran on this operator.
+    pub fulltext_scan: PlanFulltextScanWire,
+    /// The `COMBINE` clause's per-source records and fused-stage facts
+    /// (ADR-0897 §9), `Default` = the operator ran no COMBINE.
+    pub combine: super::plan_combine::PlanCombineWire,
 }
 
 impl PlanMetricsWire {
@@ -245,6 +251,28 @@ impl PlanVectorScanWire {
     /// paths'.
     pub(crate) fn ran(&self) -> bool {
         self.value_scan + self.companion > 0
+    }
+}
+
+/// The fulltext scans a PROFILE node ran, by their work facts (ADR-0897
+/// §9): the posting entries the scan read, the documents it scored, and
+/// its corpus resolves by outcome (served warm from the shared cache or
+/// the clause memo, or built fresh).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanFulltextScanWire {
+    pub postings_read: u64,
+    pub docs_scored: u64,
+    pub corpus_warm: u64,
+    pub corpus_built: u64,
+}
+
+impl PlanFulltextScanWire {
+    /// Whether a fulltext scan ran on the operator — the group's one
+    /// presence rule (the executor twin is `FulltextScanCounters::ran`):
+    /// the wire emits the `FulltextScan*` group together only when it
+    /// holds.
+    pub(crate) fn ran(&self) -> bool {
+        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_built > 0
     }
 }
 
@@ -340,7 +368,7 @@ impl PlanInTxWire {
 /// travels with the metrics it sums, present together or not at all, so
 /// no presentation can render a total beside unavailable metrics or a
 /// metric set without one.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlanProfiledFacts {
     /// The node's PROFILE metric set.
     pub metrics: PlanMetricsWire,

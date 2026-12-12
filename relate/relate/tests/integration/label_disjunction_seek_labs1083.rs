@@ -193,7 +193,10 @@ fn the_folded_map_equality_serves_per_arm_as_narrated() {
         .unwrap();
     let tree = plan(&profiled);
     let seek = find_node(tree, "NodeByLabelSeek").expect("the narrated seek");
-    let metrics = seek.metrics.expect("PROFILE stamps the seek's metrics");
+    let metrics = seek
+        .metrics
+        .clone()
+        .expect("PROFILE stamps the seek's metrics");
     // Index postings read, per arm (ADR-0567): the both-labels node is
     // posted under both arms, so four postings are read for the union's
     // three distinct candidates (it was 3 when only returned candidates
@@ -229,7 +232,10 @@ fn the_unserved_and_disjunction_scans_the_conjunction_base() {
         "no equality to key on, no seek narrated: {tree:?}"
     );
     let scan = find_node(tree, "NodeByLabelScan").expect("the fused label scan narration");
-    let metrics = scan.metrics.expect("PROFILE stamps the scan's metrics");
+    let metrics = scan
+        .metrics
+        .clone()
+        .expect("PROFILE stamps the scan's metrics");
     assert_eq!(
         metrics.db_hits, 3,
         "the :C population, never the store's five nodes: {metrics:?}"

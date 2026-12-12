@@ -262,6 +262,29 @@ pub fn vector_scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
     .expect("an operator reports the vector scan")
 }
 
+/// The operator carrying the `COMBINE` clause's per-source records
+/// (ADR-0897 §9) — the node a source-record probe and a wire-arg read
+/// share.
+pub fn combining_node(result: &relate::QueryResult) -> &relate::PlanNode {
+    find_node_where(plan(result), |node| {
+        metrics(node).is_some_and(|m| m.combine.ran())
+    })
+    .expect("an operator reports the COMBINE profile")
+}
+
+/// The COMBINE profile of the plan's combining operator.
+pub fn combine_profile(result: &relate::QueryResult) -> &relate::CombineProfile {
+    &metrics(combining_node(result))
+        .expect("the combining operator carries metrics")
+        .combine
+}
+
+/// The `combine` object the `relate.plan/v1` document carries under the
+/// combining operator's `actual`, at any depth.
+pub fn plan_wire_combine(result: &relate::QueryResult) -> serde_json::Value {
+    plan_wire_group(result, "combine")
+}
+
 /// Assert a sequence of spellings all landed on the same operator: the first
 /// node fills `first`, every later one must match it. The one first-vs-rest
 /// fold the vector path suites share.
@@ -289,12 +312,23 @@ pub fn assert_same_shape(a: &relate::PlanNode, b: &relate::PlanNode) {
 /// The `vector_scan` group the `relate.plan/v1` document carries under a
 /// served operator's `actual`, at any depth.
 pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value {
-    fn group(doc: &serde_json::Value) -> Option<serde_json::Value> {
-        let own = doc["actual"].get("vector_scan").cloned();
-        own.or_else(|| doc["children"].as_array()?.iter().find_map(group))
+    plan_wire_group(result, "vector_scan")
+}
+
+/// The first `actual.<key>` group of the `relate.plan/v1` document, found
+/// by one descent — the reader every wire-group accessor shares.
+fn plan_wire_group(result: &relate::QueryResult, key: &str) -> serde_json::Value {
+    fn group(doc: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        let own = doc["actual"].get(key).cloned();
+        own.or_else(|| {
+            doc["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| group(child, key))
+        })
     }
     let doc = relate::plan_wire_json(result).unwrap().expect("a plan");
-    group(&doc["root"]).expect("a served operator names its vector-scan group")
+    group(&doc["root"], key).unwrap_or_else(|| panic!("a served operator names its {key} group"))
 }
 
 /// One root arg out of a plan's wire value map, the one unpack both wire

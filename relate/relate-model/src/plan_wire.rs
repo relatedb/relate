@@ -11,8 +11,8 @@ use super::plan_args::{
 };
 use super::plan_keys;
 use super::plan_metrics_wire::{
-    KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanHashJoinWire, PlanInTxWire,
-    PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
+    KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanFulltextScanWire, PlanHashJoinWire,
+    PlanInTxWire, PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
     PlanVectorScanWire,
 };
 use super::plan_warning::PlanWarning;
@@ -440,6 +440,20 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             filter_first: metric_u64(filter_first),
         },
     );
+    // ADR-0897 §9: the fulltext scans' work facts and the COMBINE clause's
+    // per-source records ride the same all-or-none, PROFILE-only policy.
+    let fulltext_scan = decode_metric_group(
+        args,
+        has_metrics,
+        plan_keys::FULLTEXT_SCAN_GROUP_KEYS,
+        |[postings_read, docs_scored, corpus_warm, corpus_built]| PlanFulltextScanWire {
+            postings_read: metric_u64(postings_read),
+            docs_scored: metric_u64(docs_scored),
+            corpus_warm: metric_u64(corpus_warm),
+            corpus_built: metric_u64(corpus_built),
+        },
+    );
+    let combine = super::plan_combine::combine_group(args, has_metrics);
     // The frontier family's run counters (ADR-0478) with the NFA rung's
     // own facts: the producer emits the ten integers and the budget
     // fraction together, only when the family ran the clause, and only
@@ -552,6 +566,8 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
                 expand_into,
                 hash_join,
                 vector_scan,
+                fulltext_scan,
+                combine,
             },
         );
     let children = match node.get(plan_keys::CHILDREN) {

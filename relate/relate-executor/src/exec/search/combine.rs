@@ -6,7 +6,7 @@
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{expected_type_detail, value_type_name, Error, Result, Value};
-use relate_ir::{Expr, SearchCombineSpec};
+use relate_ir::{Expr, SearchCombineSpec, SearchKind, SearchSpec};
 use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
@@ -14,6 +14,9 @@ use crate::eval::eval;
 use crate::exec::candidates::{ranked_candidates, TopWindow};
 use crate::hash_seed::IdMap;
 use crate::memory::id_map_heap;
+use crate::metrics::{
+    CombineSourceRecord, CombineSourceScan, FulltextScanCounters, VectorScanCounters,
+};
 use crate::row::Row;
 
 use super::{
@@ -71,7 +74,11 @@ pub(super) fn combine_candidates(
     // at most one source's contribution, the fulltext resolve loop's own
     // incremental shape.
     let mut fused_charge = WorkspaceCharge::empty();
-    for source in &combine.sources {
+    for (ordinal, source) in combine.sources.iter().enumerate() {
+        // The PROFILE attribution scope of this source's fetch (ADR-0897
+        // §9): armed only under a PROFILE arm, so a plain statement pays
+        // one flag read per source.
+        let probe = SourceProbe::start(ordinal);
         // An absent source query contributes no ranks -- the CIP's
         // "missing from a source" rule (zero contribution).
         // Each source's own window, stated once for this row (see
@@ -79,15 +86,21 @@ pub(super) fn combine_candidates(
         // SKIP and LIMIT, so the clause-level statement does not reach
         // inside.
         let source_window = spec_window(env, input, &source.spec)?;
-        let Some(fetched) = search_spec_candidates(
+        let fetched = search_spec_candidates(
             env,
             input,
             &source.spec,
             source_window,
             Growth::Fixed,
             binding_var,
-        )?
-        else {
+        )?;
+        if let Some(probe) = probe {
+            probe.finish(
+                &source.spec,
+                fetched.as_ref().map_or(0, |f| f.candidates.len()),
+            );
+        }
+        let Some(fetched) = fetched else {
             continue;
         };
         // "Compatibility of indexes": the first source's kind becomes the
@@ -124,6 +137,9 @@ pub(super) fn combine_candidates(
         }
         fused_charge.resize_with(|| id_map_heap(fused.len(), FUSED_BUCKET_BYTES))?;
     }
+    // The fused stage's PROFILE facts (ADR-0897 §9): the set's size and the
+    // bytes the workspace charge holds (zero when no ledger is installed).
+    crate::exec::note_combine_fused(fused.len() as u64, fused_charge.bytes());
     let Some(kind) = kind else {
         return Ok(None);
     };
@@ -147,6 +163,58 @@ pub(super) fn combine_candidates(
         // fused results), not a fetched slice, so it never widens.
         may_widen: false,
     }))
+}
+
+/// One COMBINE source fetch's PROFILE attribution scope (ADR-0897 §9): the
+/// path guard that prefixes a nested COMBINE's records with their enclosing
+/// ordinals, and the scan-counter snapshots the fetch's delta is read
+/// against. Built only while a PROFILE arm is armed (`start` answers `None`
+/// otherwise), and read on the coordinator thread after the source's own
+/// pool joins, so a scan's counts attribute to exactly the source that ran
+/// it. No allocation happens per candidate: the record is one per source
+/// fetch.
+struct SourceProbe {
+    _path: crate::exec::CombinePathGuard,
+    vector: VectorScanCounters,
+    fulltext: FulltextScanCounters,
+}
+
+impl SourceProbe {
+    fn start(ordinal: usize) -> Option<Self> {
+        let path = crate::exec::combine_path_guard(ordinal)?;
+        Some(Self {
+            _path: path,
+            vector: crate::exec::vector_scan_counters(),
+            fulltext: crate::exec::fulltext_scan_counters(),
+        })
+    }
+
+    /// Fold this source's record into the clause's COMBINE profile. An
+    /// index source attributes the delta of its own kind's counters; a
+    /// nested COMBINE carries the fused list's length alone — its inner
+    /// sources' records carry the scans, so no scan counts twice.
+    fn finish(self, spec: &SearchSpec, candidates: usize) {
+        let (index, scan) = match spec {
+            SearchSpec::Index(index) => {
+                let scan = match index.kind {
+                    SearchKind::Vector => CombineSourceScan::Vector(
+                        crate::exec::vector_scan_counters().since(self.vector),
+                    ),
+                    SearchKind::Fulltext => CombineSourceScan::Fulltext(
+                        crate::exec::fulltext_scan_counters().since(self.fulltext),
+                    ),
+                };
+                (Some(index.index_name.clone()), scan)
+            }
+            SearchSpec::Combine(_) => (None, CombineSourceScan::Combine),
+        };
+        crate::exec::note_combine_source(CombineSourceRecord {
+            path: crate::exec::combine_path(),
+            index,
+            candidates: candidates as u64,
+            scan,
+        });
+    }
 }
 
 /// Evaluates a combined specification's control expression (a WEIGHT or

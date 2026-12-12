@@ -281,7 +281,16 @@ fn rank(
     // MUST exists, minus every MUST NOT's, ascending by document, the
     // walk's own order.
     let candidates = clause_combine(graph, &resolved)?;
-    note_docs_scored(candidates.len());
+    // The scan's work facts (ADR-0897 §9): the posting entries the
+    // resolved clauses carried and the documents the combination admitted
+    // for scoring. Computed only while a PROFILE arm is armed (the
+    // closure rule of [`crate::exec::count_fulltext_scan`]); the
+    // corpus-resolve half counts at the memo.
+    crate::exec::count_fulltext_scan(|| crate::metrics::FulltextScanCounters {
+        postings_read: retained as u64,
+        docs_scored: candidates.len() as u64,
+        ..crate::metrics::FulltextScanCounters::default()
+    });
     // The corpus keeps ids only: the gate reads a surviving candidate's
     // record lazily (the vector scan's own policy), the kind the detail
     // derives once.
@@ -303,33 +312,11 @@ fn rank(
     Ok(window.into_sorted_rows())
 }
 
-/// The scan's scored-documents count — the differential suite's work pin:
-/// the walk the posting scan replaced scored the whole population per
-/// query, so the count proves the selectivity (absent term 0, `df = k`
-/// term `k`) without wall-clock in CI. Test-only seam, same-thread (the
-/// canonical [`crate::graph::BuildCounter`] — in-crate
-/// tests call the scan on their own thread, so a thread-local count needs
-/// no key and no lock).
-#[cfg(test)]
-fn note_docs_scored(docs: usize) {
-    DOCS_SCORED.with(|counter| counter.bump_by(docs as u64));
-}
-
-#[cfg(not(test))]
-fn note_docs_scored(_docs: usize) {}
-
-#[cfg(test)]
-thread_local! {
-    static DOCS_SCORED: crate::graph::BuildCounter =
-        const { crate::graph::BuildCounter::new() };
-}
-
 /// The documents scans on this thread have scored since the last take —
-/// the work pin's read.
+/// the differential suite's work pin (`rank_tests`), the production
+/// counter's `docs_scored` read.
 #[cfg(test)]
-fn take_docs_scored() -> u64 {
-    DOCS_SCORED.with(crate::graph::BuildCounter::take)
-}
+use crate::exec::profiling::take_fulltext_docs_scored as take_docs_scored;
 
 /// The boolean combination of one query's clauses, each beside its
 /// resolved match set — the query semantics the scoring kernel does not

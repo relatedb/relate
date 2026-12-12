@@ -632,7 +632,17 @@ plan.
   the exact sweep's fused arm or the companion's survivor-mask arm
   (ADR-0893) — `0` beside a nonzero `value_scan` or `companion` being the
   score-first decline; the packed
-  matrix was deleted, ADR-0786), `expand_into` (`{probes, reversed}`) and `hash_join`
+  matrix was deleted, ADR-0786), `fulltext_scan` (`{postings_read,
+  docs_scored, corpus_warm, corpus_built}` — the fulltext scans' work facts,
+  ADR-0897), `combine` (`{fused_entries, fused_bytes, sources: [{source,
+  kind, index, candidates, vector_scan | fulltext_scan}]}` — on a `COMBINE`
+  operator, one entry per source: `source` is the dot-joined 0-based path
+  (`"1.0"` for the first source of the nested `COMBINE` that is the outer
+  one's second), `kind` is `vector`, `fulltext` or `combine`, `index` is
+  `null` on a nested combine, and the entry carries the scan object of its
+  kind — a nested combine carries none, its inner sources do;
+  `fused_bytes` is the workspace charge of the fused maps, ADR-0897),
+  `expand_into` (`{probes, reversed}`) and `hash_join`
   (`{build_rows, probe_rows, semi_mask_rejected}`).
 - Field names are `snake_case` and numbers are numbers; there is no nested
   `args` map and no rendered text to parse. A breaking change bumps the

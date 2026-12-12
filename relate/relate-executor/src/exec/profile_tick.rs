@@ -104,6 +104,11 @@ pub(super) fn profile_tick<'a>(
     // PROFILE statement's first walking clause would drop its own fresh
     // start and report the earlier statement's walk.
     let _ = super::take_walk_start();
+    // The same clearing boundary for the arm-local COMBINE facts
+    // (ADR-0897 §9): a non-PROFILE statement's combine records nothing
+    // (the append is armed-gated), so the drain is a cheap empty take —
+    // and a PROFILE arm never inherits a stray.
+    let _ = super::take_combine_profile();
     // LABS-448: arm the phase stamps for this arm — the only site that
     // does, so the stamps' `Instant` reads happen exclusively inside a
     // profiled clause arm. LABS-805: arm the store-read counters beside
@@ -161,7 +166,7 @@ impl ProfileTick<'_> {
             .working_set_scope
             .take()
             .map_or(0, relate_core::tokens::WorkingSetScope::finish);
-        self.site.sink.record_clause(clause_record(
+        let mut record = clause_record(
             &self.site,
             clause,
             own,
@@ -172,7 +177,11 @@ impl ProfileTick<'_> {
             },
             super::take_walk_start(),
             ladder,
-        ));
+        );
+        // ADR-0897 §9: the COMBINE facts this arm ran land on its own
+        // record, drained here — the one site that stamps them.
+        record.combine = super::take_combine_profile();
+        self.site.sink.record_clause(record);
     }
 }
 

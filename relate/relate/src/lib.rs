@@ -132,8 +132,9 @@ pub use relate_error::{
     INTERNAL_ERROR_INFO, INTERNAL_MESSAGE,
 };
 pub use relate_executor::{
-    parse_load_csv_max_bytes, require_load_csv_max_bytes, BatchFlow, CsvRemote, ExpandIntoCounters,
-    FrontierCounters, FrontierDecline, FrontierDeclineReason, FrontierRunDecline, InTxBatches,
+    parse_load_csv_max_bytes, require_load_csv_max_bytes, BatchFlow, CombineProfile,
+    CombineSourceRecord, CombineSourceScan, CsvRemote, ExpandIntoCounters, FrontierCounters,
+    FrontierDecline, FrontierDeclineReason, FrontierRunDecline, FulltextScanCounters, InTxBatches,
     KernelRung, MemoCounters, PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats,
     RemoteFailure, StartReason, StatementEffect, StoreReads, VectorScanCounters, WalkStart,
     DEFAULT_LOAD_CSV_MAX_BYTES, LOAD_CSV_MAX_BYTES_CEILING,

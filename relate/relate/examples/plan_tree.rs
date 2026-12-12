@@ -98,7 +98,7 @@ fn main() -> Result<()> {
     let profiled_tree = profiled.plan_root().expect("PROFILE stamps the plan");
     assert!(profiled_tree.is_profiled());
     let scan = &profiled_tree.children[0];
-    let scan_metrics = scan.metrics.expect("the scan operator's metrics");
+    let scan_metrics = scan.metrics.as_ref().expect("the scan operator's metrics");
     assert_eq!(scan_metrics.rows, Some(1), "{scan_metrics:?}");
     assert!(scan_metrics.time_ns > 0, "{scan_metrics:?}");
     // LABS-375: a node scan counts one store read per candidate it
@@ -107,7 +107,10 @@ fn main() -> Result<()> {
         scan_metrics.db_hits > 0,
         "a scan of an indexed label reads the store: {scan_metrics:?}"
     );
-    let projection = profiled_tree.metrics.expect("the projection's metrics");
+    let projection = profiled_tree
+        .metrics
+        .as_ref()
+        .expect("the projection's metrics");
     assert_eq!(projection.db_hits, 0, "{projection:?}");
     assert_eq!(
         scan.warnings,

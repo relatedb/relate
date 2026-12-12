@@ -131,7 +131,7 @@ fn fused_breakdown_children_carry_only_measured_metrics() {
             &parent.children[2],
         );
         if mode == Mode::Profile {
-            let parent_metrics = parent.metrics.expect("PROFILE stamps the clause");
+            let parent_metrics = parent.metrics.clone().expect("PROFILE stamps the clause");
             assert!(parent_metrics.rows.is_some_and(|rows| rows > 0), "{tree:?}");
             let seek_metrics = step_metrics(seek).expect("the seek step's pair");
             assert!(seek_metrics.node_reads >= 1, "{tree:?}");

@@ -222,7 +222,7 @@ fn profile_plan(conn: &mut Connection, text: &str) {
 }
 
 fn print_node(node: &PlanNode, depth: usize) {
-    let metrics = node.metrics.map(|m| {
+    let metrics = node.metrics.as_ref().map(|m| {
         format!(
             "rows={} db_hits={} time={:.3} ms start={:?}",
             m.rows,

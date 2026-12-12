@@ -35,7 +35,7 @@ try (Database db = Database.open(":memory:");          // or "./mydata" / "./tas
     // result.getPlan(): PlanDocument | null — EXPLAIN / PROFILE only
     // a seek-started MATCH nests display-only fused children (ADR-0622) — ordinary `children` entries; the wire plan marks them with `FusedInto`; this document adds `fused_into`/`fused_metrics` (null on a real operator)
     // PlanActual.memo: PlanMemo | null — expression-memo counters (probes, hits, inserts, refused, bytes, disabledCount; kinds on the root), null when no memo was probed (ADR-0654)
-    // PlanActual.vectorScan: PlanVectorScan | null — {valueScan, companion, filterFirst}, the vector scans by serving path (ADR-0424) plus the sweep's filter-first engagements (ADR-0894), null when none ran; expandInto / hashJoin likewise (null unless that operator ran)
+    // PlanActual.vectorScan: PlanVectorScan | null — {valueScan, companion, filterFirst}, the vector scans by serving path (ADR-0424) plus the sweep's filter-first engagements (ADR-0894), null when none ran; fulltextScan: PlanFulltextScan | null — {postingsRead, docsScored, corpusWarm, corpusBuilt}; combine: PlanCombine | null — {fusedEntries, fusedBytes, sources: PlanCombineSource[]} on a COMBINE operator, each source {source, kind, index, candidates, vectorScan | fulltextScan} (ADR-0897); expandInto / hashJoin likewise (null unless that operator ran)
 }
 ```
 

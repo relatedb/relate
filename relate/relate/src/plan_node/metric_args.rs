@@ -119,6 +119,8 @@ pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMe
     put_expand_into(args, metrics);
     put_hash_join(args, metrics);
     put_vector_scan(args, metrics);
+    put_fulltext_scan(args, metrics);
+    put_combine(args, &metrics.combine);
 }
 
 /// LABS-369: the read-kind mix behind the one `DbHits` total — the
@@ -281,10 +283,76 @@ fn put_hash_join(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
 fn put_vector_scan(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
     let scans = metrics.vector_scan;
     if scans.ran() {
-        put_group_values(
-            args,
-            plan_keys::VECTOR_SCAN_GROUP_KEYS,
-            [scans.value_scan, scans.companion, scans.filter_first],
-        );
+        put_group_values(args, plan_keys::VECTOR_SCAN_GROUP_KEYS, scans.counters());
     }
+}
+
+/// Fulltext scans by their work facts (ADR-0897 §9) — emitted as a group
+/// only when a scan ran on the clause, the vector group's presence rule.
+fn put_fulltext_scan(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
+    let scans = metrics.fulltext_scan;
+    if scans.ran() {
+        put_group_values(args, plan_keys::FULLTEXT_SCAN_GROUP_KEYS, scans.counters());
+    }
+}
+
+/// The `COMBINE` clause's fused-stage pair and `CombineSources` list
+/// (ADR-0897 §9): each source entry is a map of its own four keys plus the
+/// scan group of its kind, written with the same group emitters and key
+/// tables as the node level, so the two spellings cannot drift.
+fn put_combine(args: &mut BTreeMap<String, Value>, combine: &relate_executor::CombineProfile) {
+    use relate_executor::CombineSourceScan;
+    if !combine.ran() {
+        return;
+    }
+    put_group_values(
+        args,
+        plan_keys::COMBINE_FUSED_GROUP_KEYS,
+        [combine.fused_entries, combine.fused_bytes],
+    );
+    let sources = combine
+        .sources
+        .iter()
+        .map(|record| {
+            let mut entry = BTreeMap::new();
+            let path: Vec<String> = record.path.iter().map(usize::to_string).collect();
+            entry.insert(
+                plan_keys::COMBINE_SOURCE_PATH.to_string(),
+                Value::String(path.join(".").into()),
+            );
+            entry.insert(
+                plan_keys::COMBINE_SOURCE_KIND.to_string(),
+                Value::String(record.scan.kind().as_str().into()),
+            );
+            if let Some(index) = &record.index {
+                entry.insert(
+                    plan_keys::COMBINE_SOURCE_INDEX.to_string(),
+                    Value::String(index.as_str().into()),
+                );
+            }
+            put_metric(
+                &mut entry,
+                plan_keys::COMBINE_SOURCE_CANDIDATES,
+                u128::from(record.candidates),
+            );
+            match record.scan {
+                CombineSourceScan::Vector(scans) => put_group_values(
+                    &mut entry,
+                    plan_keys::VECTOR_SCAN_GROUP_KEYS,
+                    scans.counters(),
+                ),
+                CombineSourceScan::Fulltext(scans) => put_group_values(
+                    &mut entry,
+                    plan_keys::FULLTEXT_SCAN_GROUP_KEYS,
+                    scans.counters(),
+                ),
+                CombineSourceScan::Combine => {}
+            }
+            Value::map(entry)
+        })
+        .collect::<Vec<_>>();
+    args.insert(
+        plan_keys::COMBINE_SOURCES.to_string(),
+        Value::List(sources.into()),
+    );
 }

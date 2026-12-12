@@ -2046,7 +2046,30 @@ The plan representation is the `PlanNode` tree:
   wire emits `VectorScanValue`, `VectorScanCompanion` and
   `VectorScanFilterFirst` together with the metric set when any is nonzero.
   EXPLAIN states the static half: an eligible filtered search's MATCH
-  operator carries `filter-first: eligible` in its details (ADR-0894). `PlanNode::pattern_engine`
+  operator carries `filter-first: eligible` in its details (ADR-0894), and
+  a `COMBINE` marks each eligible vector source `(filter-first: eligible)`
+  inside its own `COMBINE (…)` details text (ADR-0897). `fulltext_scan`
+  (`relate::FulltextScanCounters`, ADR-0897) counts the fulltext scans the
+  clause ran by their work facts — `postings_read`, `docs_scored`,
+  `corpus_warm` (a cache or memo hit) and `corpus_built` — all zero when none
+  ran, the wire emitting `FulltextScanPostingsRead`, `FulltextScanDocsScored`,
+  `FulltextScanCorpusWarm` and `FulltextScanCorpusBuilt` together when any is
+  nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md)) is the `COMBINE`
+  clause's record: `sources` holds one `CombineSourceRecord` per source in
+  first-seen order — `path` (the 0-based ordinal, prefixed by every enclosing
+  source's ordinal for a nested `COMBINE`), `index` (absent on a nested
+  combine), `candidates` (the fetched list's length summed over input rows)
+  and `scan`, a `CombineSourceScan` — `Vector(VectorScanCounters)` (the
+  serving path of that source's scans), `Fulltext(FulltextScanCounters)` or
+  `Combine` (a nested combine carries no scan; its inner sources do), with
+  `kind()` naming `vector`, `fulltext` or `combine` — beside `fused_entries` (the fused set's size) and
+  `fused_bytes` (the bytes the fused maps charged to the workspace, `0` when
+  no memory ledger is installed), both summed over input rows; empty on every
+  clause that ran no `COMBINE`. The wire emits `CombineFusedEntries`,
+  `CombineFusedBytes` and a `CombineSources` list of maps together when a
+  `COMBINE` ran; each entry carries `Source` (dot-joined path, `"1.0"`),
+  `Kind`, `Index`, `Candidates` and the `VectorScan*` or `FulltextScan*`
+  group of its kind, spelled with the node-level keys. `PlanNode::pattern_engine`
   (`Option<relate_executor::PatternEngine>`, LABS-1117) carries the
   store's static `RELATE_PATTERN_ENGINE` mode on every `MATCH` operator,
   EXPLAIN included (the wire `PatternEngine` arg) — the runtime rungs

@@ -100,7 +100,12 @@ BINARY-quantized index; `RELATE_VECTOR_COMPANION=off` sends it back to the
 exact paths); `filter_first: 1` beside `value_scan: 1` or `companion: 1` marks a
 filtered search the filter-first pre-filter served (ADR-0894) — the exact
 sweep's fused arm or the companion's survivor-mask arm (ADR-0893) —
-`expand_into` and `hash_join`) and the
+`fulltext_scan` (`{postings_read, docs_scored, corpus_warm, corpus_built}`,
+ADR-0897), `combine` on a `COMBINE` operator (`{fused_entries, fused_bytes,
+sources: [{source, kind, index, candidates, vector_scan | fulltext_scan}]}`:
+each source's own serving path and counts; EXPLAIN marks a
+filter-first-eligible vector source `(filter-first: eligible)` inside the
+`COMBINE (…)` details), `expand_into` and `hash_join`) and the
 operator's remedy-bearing warnings. Reach for `summary.plan` when a query is slow:
 the `actual` numbers and the warnings name the operator to fix.
 `cursor.description` type codes come from the engine-reported column

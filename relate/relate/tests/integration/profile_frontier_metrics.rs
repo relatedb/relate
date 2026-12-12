@@ -65,7 +65,11 @@ fn profile_reports_the_frontier_rung_counters_on_a_served_run() {
     assert_eq!(served.rows.len(), 1, "the distinct-endpoint count");
     let tree = plan(&served);
     let run = frontier_run(tree).expect("the frontier served the ring");
-    let counters = &run.metrics.expect("the served operator's metrics").frontier;
+    let counters = &run
+        .metrics
+        .clone()
+        .expect("the served operator's metrics")
+        .frontier;
     assert_eq!(counters.edge_visits, 24, "the ring's incident-edge visits");
     assert_eq!(counters.levels, 5, "the levels the BFS completed");
     assert_eq!(counters.endpoints, 6, "the endpoints the run accepted");
@@ -93,6 +97,7 @@ fn profile_reports_the_frontier_rung_counters_on_a_served_run() {
     );
     assert_eq!(
         run.metrics
+            .clone()
             .expect("the served operator's metrics")
             .frontier_decline
             .map(|reason| reason.as_str()),
@@ -170,7 +175,10 @@ fn profile_reports_the_frontier_rung_counters_on_a_declined_run() {
     );
     let tree = plan(&declined);
     let run = frontier_run(tree).expect("the frontier ran before it declined");
-    let metrics = run.metrics.expect("the declined operator's metrics");
+    let metrics = run
+        .metrics
+        .clone()
+        .expect("the declined operator's metrics");
     let counters = &metrics.frontier;
     assert_eq!(counters.edge_visits, 788, "the clique's edge visits");
     assert_eq!(counters.levels, 4, "the levels the BFS completed");
@@ -278,7 +286,7 @@ fn profile_names_the_plan_time_decline_on_a_walker_served_run() {
         let result = conn.query(query).unwrap();
         let tree = plan(&result);
         let node = declined_node(tree).unwrap_or_else(|| panic!("a decline is recorded: {query}"));
-        let metrics = node.metrics.expect("the walker's operator metrics");
+        let metrics = node.metrics.clone().expect("the walker's operator metrics");
         assert_eq!(
             metrics.frontier_decline.map(|reason| reason.as_str()),
             Some(reason),
@@ -302,7 +310,8 @@ fn profile_names_the_plan_time_decline_on_a_walker_served_run() {
 }
 
 fn total_db_hits(node: &relate::PlanNode) -> u64 {
-    node.metrics.map_or(0, |m| m.db_hits) + node.children.iter().map(total_db_hits).sum::<u64>()
+    node.metrics.clone().map_or(0, |m| m.db_hits)
+        + node.children.iter().map(total_db_hits).sum::<u64>()
 }
 
 /// GH #1339 / #1370: right-bound postfixed QPP (`->{0,3}`) and var-length

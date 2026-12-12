@@ -162,7 +162,7 @@ fn node_json(
                 // The bundle — the one pairing helper in wire, the same
                 // spelling the table's walk reads, never a second fold or
                 // a re-stated contract here.
-                let facts = crate::wire::profiled_facts(*metrics, totals, node.id);
+                let facts = crate::wire::profiled_facts(metrics.clone(), totals, node.id);
                 actual_json(&facts.metrics, facts.total_time_ns, loops)
             }
             None => Value::Null,
@@ -386,20 +386,20 @@ fn actual_in_tx(metrics: &PlanMetricsWire) -> Option<Value> {
 /// The operator-specific counter groups, each present only when its
 /// operator ran on the node (the memo and `in_tx` presence rule, one
 /// `ran()` per wire group): the vector scans by serving path (ADR-0705,
-/// ADR-0424),
-/// the bound-both-ends ExpandInto probes, and the HashJoin / SemiMasker
-/// SIP facts. A node that ran none carries none of the three keys.
+/// ADR-0424), the fulltext scans' work facts and the `COMBINE` clause's
+/// per-source records (ADR-0897), the bound-both-ends ExpandInto probes,
+/// and the HashJoin / SemiMasker SIP facts. A node that ran none carries
+/// none of the five keys.
 fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsWire) {
     let (scan, probe, join) = (metrics.vector_scan, metrics.expand_into, metrics.hash_join);
+    let text = metrics.fulltext_scan;
     let groups = [
+        ("vector_scan", scan.ran(), vector_scan_json(&scan)),
+        ("fulltext_scan", text.ran(), fulltext_scan_json(&text)),
         (
-            "vector_scan",
-            scan.ran(),
-            json!({
-                "value_scan": scan.value_scan,
-                "companion": scan.companion,
-                "filter_first": scan.filter_first,
-            }),
+            "combine",
+            metrics.combine.ran(),
+            combine_json(&metrics.combine),
         ),
         (
             "expand_into",
@@ -421,6 +421,58 @@ fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsW
             out.insert(key.to_string(), group);
         }
     }
+}
+
+/// The `vector_scan` object — the one spelling the operator-level group
+/// and a COMBINE source entry share.
+fn vector_scan_json(scan: &crate::wire::PlanVectorScanWire) -> Value {
+    json!({
+        "value_scan": scan.value_scan,
+        "companion": scan.companion,
+        "filter_first": scan.filter_first,
+    })
+}
+
+/// The `fulltext_scan` object (ADR-0897 §9), shared the same way.
+fn fulltext_scan_json(scan: &crate::wire::PlanFulltextScanWire) -> Value {
+    json!({
+        "postings_read": scan.postings_read,
+        "docs_scored": scan.docs_scored,
+        "corpus_warm": scan.corpus_warm,
+        "corpus_built": scan.corpus_built,
+    })
+}
+
+/// The `combine` object (ADR-0897 §9): the fused stage's figures and one
+/// entry per source, each carrying the scan object of its kind (a nested
+/// combine carries none — its inner sources do).
+fn combine_json(combine: &crate::wire::PlanCombineWire) -> Value {
+    let sources: Vec<Value> = combine
+        .sources
+        .iter()
+        .map(|source| {
+            let mut entry = Map::new();
+            entry.insert("source".to_string(), json!(source.source));
+            entry.insert("kind".to_string(), json!(source.scan.kind().as_str()));
+            entry.insert("index".to_string(), json!(source.index));
+            entry.insert("candidates".to_string(), json!(source.candidates));
+            match &source.scan {
+                crate::wire::PlanCombineSourceScan::Vector(scan) => {
+                    entry.insert("vector_scan".to_string(), vector_scan_json(scan));
+                }
+                crate::wire::PlanCombineSourceScan::Fulltext(scan) => {
+                    entry.insert("fulltext_scan".to_string(), fulltext_scan_json(scan));
+                }
+                crate::wire::PlanCombineSourceScan::Combine => {}
+            }
+            Value::Object(entry)
+        })
+        .collect();
+    json!({
+        "fused_entries": combine.fused_entries,
+        "fused_bytes": combine.fused_bytes,
+        "sources": sources,
+    })
 }
 
 /// The walk's chosen start (always present, `null` when the operator
@@ -489,6 +541,29 @@ mod tests {
                 companion: 8,
                 filter_first: 6,
             },
+            fulltext_scan: crate::wire::PlanFulltextScanWire {
+                postings_read: 9,
+                docs_scored: 10,
+                corpus_warm: 11,
+                corpus_built: 12,
+            },
+            combine: crate::wire::PlanCombineWire {
+                fused_entries: 13,
+                fused_bytes: 14,
+                sources: vec![crate::wire::PlanCombineSourceWire {
+                    source: "1.0".to_string(),
+                    index: Some("ft".to_string()),
+                    candidates: 15,
+                    scan: crate::wire::PlanCombineSourceScan::Fulltext(
+                        crate::wire::PlanFulltextScanWire {
+                            postings_read: 1,
+                            docs_scored: 2,
+                            corpus_warm: 3,
+                            corpus_built: 4,
+                        },
+                    ),
+                }],
+            },
             ..PlanMetricsWire::default()
         };
         // Every wire field, named: a new one is a compile error here.
@@ -512,6 +587,8 @@ mod tests {
             expand_into: _,
             hash_join: _,
             vector_scan: _,
+            fulltext_scan: _,
+            combine: _,
         } = metrics;
         let actual = actual_json(&metrics, 0, None);
         let mut keys: Vec<&str> = actual
@@ -543,6 +620,8 @@ mod tests {
             "memo",
             "in_tx",
             "vector_scan",
+            "fulltext_scan",
+            "combine",
             "expand_into",
             "hash_join",
         ];
@@ -552,6 +631,29 @@ mod tests {
             actual["vector_scan"],
             json!({"value_scan": 7, "companion": 8, "filter_first": 6})
         );
+        assert_eq!(
+            actual["fulltext_scan"],
+            json!({"postings_read": 9, "docs_scored": 10, "corpus_warm": 11, "corpus_built": 12})
+        );
+        assert_eq!(
+            actual["combine"],
+            json!({
+                "fused_entries": 13,
+                "fused_bytes": 14,
+                "sources": [{
+                    "source": "1.0",
+                    "kind": "fulltext",
+                    "index": "ft",
+                    "candidates": 15,
+                    "fulltext_scan": {
+                        "postings_read": 1,
+                        "docs_scored": 2,
+                        "corpus_warm": 3,
+                        "corpus_built": 4,
+                    },
+                }],
+            })
+        );
         assert_eq!(actual["expand_into"], json!({"probes": 2, "reversed": 1}));
         assert_eq!(
             actual["hash_join"],
@@ -559,7 +661,15 @@ mod tests {
         );
         // Presence rule: a node that ran none of the three carries none.
         let bare = actual_json(&PlanMetricsWire::default(), 0, None);
-        for key in ["vector_scan", "expand_into", "hash_join", "memo", "in_tx"] {
+        for key in [
+            "vector_scan",
+            "fulltext_scan",
+            "combine",
+            "expand_into",
+            "hash_join",
+            "memo",
+            "in_tx",
+        ] {
             assert!(bare.get(key).is_none(), "{key} is presence-only");
         }
     }

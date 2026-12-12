@@ -2443,6 +2443,27 @@ minimum 0.95); unstructured and degenerate data recall is
 lower. Raise the factor for more recall. This is the one place the serving
 path is visible.
 
+A `COMBINE` (ADR-0897) adds three PROFILE facts and one EXPLAIN marker.
+EXPLAIN's `Details` renders each source inside `SEARCH COMBINE (…)` and marks
+every vector source the filter-first gate accepts `(filter-first: eligible)`
+— nested sources included, a fulltext source never. PROFILE carries
+`FulltextScanPostingsRead`, `FulltextScanDocsScored`, `FulltextScanCorpusWarm`
+and `FulltextScanCorpusBuilt` (together, on an operator that ran a fulltext
+scan: posting entries read, documents scored, corpus resolves served warm
+versus built), and on the `COMBINE` operator `CombineFusedEntries` and
+`CombineFusedBytes` (the fused set's size and the workspace bytes the fused
+maps charged, summed over input rows) with a `CombineSources` list: one map
+per source in first-seen order carrying `Source` (the 0-based ordinal path,
+`"1.0"` for the first source of the nested `COMBINE` that is the outer one's
+second), `Kind` (`vector`, `fulltext`, `combine`), `Index` (absent on a
+nested combine), `Candidates` (the fetched list's length summed over input
+rows) and the group of its kind spelled as above — `VectorScanValue`,
+`VectorScanCompanion`, `VectorScanFilterFirst` for a vector source (the path
+that served that source), the four `FulltextScan*` keys for a fulltext source,
+neither for a nested combine (its inner sources carry the scans). The
+operator's own `VectorScan*` group stays the sum over its sources. None of it
+changes rows, order, scores or errors.
+
 The deprecated `_profile_plan`/`_profile_time`/`_profile_rows`/
 `_profile_mutations` columns are **removed** (ADR-0345's sanctioned
 phase-2 removal — a breaking change recorded in the CHANGELOG): the

@@ -354,6 +354,119 @@ pub(crate) fn vector_scan_counters() -> crate::metrics::VectorScanCounters {
     VECTOR_SCAN.with(Cell::get)
 }
 
+thread_local! {
+    /// Fulltext scans by their work facts (ADR-0897 §9), accumulated at
+    /// the scan and read per clause like the vector-scan mix.
+    static FULLTEXT_SCAN: Cell<crate::metrics::FulltextScanCounters> = const {
+        Cell::new(crate::metrics::FulltextScanCounters {
+            postings_read: 0,
+            docs_scored: 0,
+            corpus_warm: 0,
+            corpus_built: 0,
+        })
+    };
+}
+
+/// Add one fulltext scan's facts (ADR-0897 §9) — the memo fold's idiom:
+/// `read` runs **only** while a PROFILE arm is armed, so a non-PROFILEd
+/// statement pays this one flag read per scan and never computes the
+/// counts (the postings figure is a sum the scan does not otherwise
+/// need). The scan and the corpus memo call this on the thread that ran
+/// them — the coordinator, after any pool join.
+pub(crate) fn count_fulltext_scan(read: impl FnOnce() -> crate::metrics::FulltextScanCounters) {
+    if STORE_PROFILING.with(Cell::get) {
+        let run = read();
+        if run.ran() {
+            FULLTEXT_SCAN.with(|c| {
+                let mut current = c.get();
+                current += run;
+                c.set(current);
+            });
+        }
+    }
+}
+
+/// The fulltext-scan counters right now, snapshotted at the clause tick
+/// the way [`vector_scan_counters`] is.
+pub(crate) fn fulltext_scan_counters() -> crate::metrics::FulltextScanCounters {
+    FULLTEXT_SCAN.with(Cell::get)
+}
+
+thread_local! {
+    /// The running clause's COMBINE facts (ADR-0897 §9): the per-source
+    /// records and the fused stage's sums, appended by `combine_candidates`
+    /// while a PROFILE arm is armed and drained into the clause's record
+    /// at its tick — arm-local like the `IN TRANSACTIONS` batch facts, not
+    /// a snapshot delta (the records are a list, not a monotone counter).
+    static COMBINE_PROFILE: std::cell::RefCell<crate::metrics::CombineProfile> =
+        const { std::cell::RefCell::new(crate::metrics::CombineProfile {
+            sources: Vec::new(),
+            fused_entries: 0,
+            fused_bytes: 0,
+        }) };
+    /// The enclosing COMBINE sources' ordinals, outermost first — a
+    /// source record's path prefix, so a nested COMBINE's sources
+    /// attribute under their enclosing source. Pushed for a source fetch
+    /// only while armed (the guard is `None` otherwise, and the fetch
+    /// pays one flag read).
+    static COMBINE_PATH: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fold one COMBINE source fetch's record into the running clause's
+/// profile (ADR-0897 §9) — a no-op outside a PROFILE arm.
+pub(crate) fn note_combine_source(record: crate::metrics::CombineSourceRecord) {
+    if STORE_PROFILING.with(Cell::get) {
+        COMBINE_PROFILE.with(|c| c.borrow_mut().note_source(record));
+    }
+}
+
+/// Fold one row's fused facts (set size, charged bytes) into the running
+/// clause's COMBINE profile — a no-op outside a PROFILE arm.
+pub(crate) fn note_combine_fused(entries: u64, bytes: u64) {
+    if STORE_PROFILING.with(Cell::get) {
+        COMBINE_PROFILE.with(|c| c.borrow_mut().note_fused(entries, bytes));
+    }
+}
+
+/// Drain the accumulated COMBINE facts — the clause tick's read, once per
+/// clause record, so a clause's record carries exactly the combines its
+/// own arm ran (a nested clause's tick drains its own first) and no
+/// record leaks into a later statement.
+pub(crate) fn take_combine_profile() -> crate::metrics::CombineProfile {
+    COMBINE_PROFILE.with(|c| c.take())
+}
+
+/// Push one source ordinal onto the COMBINE path for the duration of its
+/// fetch — the guard drops (pops) however the fetch ends. `None` outside
+/// a PROFILE arm: the path exists only to attribute records.
+pub(crate) fn combine_path_guard(ordinal: usize) -> Option<CombinePathGuard> {
+    STORE_PROFILING.with(Cell::get).then(|| {
+        COMBINE_PATH.with(|path| path.borrow_mut().push(ordinal));
+        CombinePathGuard
+    })
+}
+
+/// [`combine_path_guard`]'s pop-on-drop half — the `WalkTallies` idiom,
+/// so a source fetch's error path unwinds the path exactly like its
+/// success path.
+pub(crate) struct CombinePathGuard;
+
+impl Drop for CombinePathGuard {
+    fn drop(&mut self) {
+        COMBINE_PATH.with(|path| {
+            path.borrow_mut()
+                .pop()
+                .expect("the path guard pops its own push");
+        });
+    }
+}
+
+/// The current COMBINE source path — the prefix a source record carries.
+pub(crate) fn combine_path() -> Vec<usize> {
+    COMBINE_PATH.with(|path| path.borrow().clone())
+}
+
 /// The ExpandInto counters right now.
 pub(crate) fn expand_into_counters() -> crate::metrics::ExpandIntoCounters {
     EXPAND_INTO.with(Cell::get)
@@ -450,6 +563,20 @@ pub(crate) fn take_hop_expands() -> u64 {
 #[cfg(test)]
 pub(crate) fn take_neighbor_walks() -> u64 {
     NEIGHBOR_WALKS.with(|c| c.replace(0))
+}
+
+/// The documents fulltext scans on this thread scored since the last
+/// take — the differential suite's work pin (the walk the posting scan
+/// replaced scored the whole population per query, so the count proves
+/// the selectivity: absent term 0, `df = k` term `k`) without wall-clock
+/// in CI. Read from the production counter (ADR-0897 §9) the tests'
+/// default-armed arm accumulates, so the take needs no key and no lock.
+#[cfg(test)]
+pub(crate) fn take_fulltext_docs_scored() -> u64 {
+    FULLTEXT_SCAN.with(|c| {
+        c.replace(crate::metrics::FulltextScanCounters::default())
+            .docs_scored
+    })
 }
 
 #[cfg(test)]
@@ -598,7 +725,8 @@ profile_family! {
     /// LABS-448's phase times, LABS-645's zone skips, ADR-0478's frontier
     /// counters, ADR-0654's memo counters, ADR-0463's expression meter,
     /// bound-both-ends ExpandInto counters, the HashJoin counters, the
-    /// vector-scan path counts (ADR-0705), and the clock — the one
+    /// vector-scan path counts (ADR-0705), the fulltext-scan work facts
+    /// (ADR-0897 §9), and the clock — the one
     /// snapshot family the clause tick (`profile_tick.rs`) and the
     /// streamed stage windows (`profile_chain.rs`) both take.
     DeltaSnapshot / StageDelta {
@@ -611,6 +739,7 @@ profile_family! {
         expand_into: crate::metrics::ExpandIntoCounters,
         hash_join: crate::metrics::HashJoinCounters,
         vector_scan: crate::metrics::VectorScanCounters,
+        fulltext_scan: crate::metrics::FulltextScanCounters,
     }
 }
 
@@ -628,6 +757,7 @@ impl DeltaSnapshot {
             expand_into: expand_into_counters(),
             hash_join: hash_join_counters(),
             vector_scan: vector_scan_counters(),
+            fulltext_scan: fulltext_scan_counters(),
         }
     }
 }

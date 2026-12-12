@@ -22,9 +22,11 @@ use crate::overlay::ExecGraph;
 use crate::procedure_registry::call_writes_store;
 use crate::StatementEffect;
 pub(crate) use profiling::{
-    arm_store_profiling, count_frontier, count_hop_expands, count_neighbor_walks,
-    count_vector_scan, count_zone_skip, record_memos, record_walk_start, restore_store_profiling,
-    take_walk_start, DeltaSnapshot, StageDelta, WalkStartSwap, WalkTallies,
+    arm_store_profiling, combine_path, combine_path_guard, count_frontier, count_fulltext_scan,
+    count_hop_expands, count_neighbor_walks, count_vector_scan, count_zone_skip,
+    fulltext_scan_counters, note_combine_fused, note_combine_source, record_memos,
+    record_walk_start, restore_store_profiling, take_combine_profile, take_walk_start,
+    vector_scan_counters, CombinePathGuard, DeltaSnapshot, StageDelta, WalkStartSwap, WalkTallies,
 };
 #[cfg(test)]
 pub(crate) use profiling::{

@@ -5,7 +5,7 @@ claim: 8a9c869c257443fc0453bb905a9725bfec077358
 date: 2026-12-11
 deciders: Relate maintainers
 name: 0897-parallel-and-batched-hybrid-combine
-status: proposed
+status: accepted
 tags:
   - executor
   - observability
@@ -95,12 +95,32 @@ scan parallelism only if the benchmarks call for it.
    a benchmark shows fulltext dominates a COMBINE, then lands under
    its own ADR.
 9. **Observability.** EXPLAIN carries the per-source filter-first
-   eligibility marker inside a COMBINE (the
-   [ADR-0894](./0894-filter-first-plan-visibility.md) detail token
-   extended to each eligible source); PROFILE gains a per-source
-   record (source ordinal, kind, candidates fetched, the vector path
-   that served) and production fulltext scan counters beside the
-   existing test-only ones.
+   eligibility marker inside a COMBINE: each vector source the one
+   eligibility predicate of [ADR-0894](./0894-filter-first-plan-visibility.md)
+   accepts reads `VECTOR INDEX <name> (filter-first: eligible)` in the
+   COMBINE's details text, nested sources included; a fulltext source never
+   carries one (the parser rejects its property filter). PROFILE gains one
+   record per source and the fused stage's figures, on one key scheme every
+   surface shares: `CombineFusedEntries` and `CombineFusedBytes` (the fused
+   set's size and the bytes its maps charged to the workspace, summed over
+   input rows) and a `CombineSources` list of maps, one per source in
+   first-seen order. An entry carries `Source` (the 0-based ordinal path,
+   dot-joined, so a nested COMBINE's sources read `1.0`, `1.1`), `Kind`
+   (`vector`, `fulltext`, `combine`), `Index` (absent on a nested combine),
+   `Candidates` (the fetched list's length, summed over input rows), and the
+   scan group of its kind spelled with the node-level keys — the
+   `VectorScan*` serving-path group on a vector source (value scan,
+   companion, filter-first), the new `FulltextScan*` group on a fulltext one
+   (postings read, documents scored, corpus warm, corpus built), neither on
+   a nested combine, whose inner sources carry the scans so none counts
+   twice. The fulltext group is also emitted at node level for a plain
+   fulltext `SEARCH`; it is the production form of the test-only scored-
+   documents pin. The records are counted on the coordinator after any pool
+   join, accumulate only while a PROFILE arm is armed (one flag read per
+   source fetch otherwise), allocate once per source fetch and never per
+   candidate, and change no row, order, score or error. The `relate.plan/v1`
+   document spells the same facts as `actual.fulltext_scan` and
+   `actual.combine`.
 10. **One diagnostic switch.** `RELATE_COMBINE_PARALLEL`, on by
     default, reads the shared off-spelling vocabulary (`off`, `0`,
     `false`, `no`, case-insensitive; unset, empty and unrecognized

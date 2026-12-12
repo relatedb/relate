@@ -64,7 +64,7 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         )
         .unwrap();
     let tree = plan(&result);
-    let stage1 = tree.metrics.expect("stage 1 root metrics");
+    let stage1 = tree.metrics.clone().expect("stage 1 root metrics");
     assert_eq!(stage1.rows, Some(2), "stage 1 produced the two UNWIND rows");
     assert!(stage1.time_ns > 0, "{stage1:?}");
     let next = tree
@@ -73,7 +73,7 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         .find(|c| c.operator == "Next")
         .expect("the Next stage link");
     let stage2_node = &next.children[0];
-    let stage2 = stage2_node.metrics.expect("stage 2 root metrics");
+    let stage2 = stage2_node.metrics.clone().expect("stage 2 root metrics");
     assert_eq!(
         stage2.rows,
         Some(1),
@@ -86,7 +86,7 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
         + stage2_node
             .children
             .iter()
-            .filter_map(|c| c.metrics.map(|m| m.time_ns))
+            .filter_map(|c| c.metrics.clone().map(|m| m.time_ns))
             .sum::<u128>();
     assert!(stage2_total_ns > 0, "{stage2_node:?}");
 }
@@ -167,7 +167,7 @@ fn a_node_scan_reports_its_store_reads() {
         .iter()
         .find(|c| c.operator == "NodeByLabelScan" || c.operator == "AllNodesScan")
         .expect("the scan operator");
-    let metrics = scan.metrics.expect("the scan's metrics");
+    let metrics = scan.metrics.clone().expect("the scan's metrics");
     assert_eq!(metrics.rows, Some(2), "{metrics:?}");
     assert!(
         metrics.db_hits >= 2,
@@ -204,7 +204,10 @@ fn profile_metrics_carry_db_hits_and_memory_bytes() {
     // projection.
     let expand = &tree.children[0];
     assert_eq!(expand.operator, "Expand");
-    let expand_metrics = expand.metrics.expect("the expand operator's metrics");
+    let expand_metrics = expand
+        .metrics
+        .clone()
+        .expect("the expand operator's metrics");
     assert_eq!(
         expand_metrics.rows,
         Some(1),
@@ -217,7 +220,7 @@ fn profile_metrics_carry_db_hits_and_memory_bytes() {
     // The projection's memory bytes are the rows it produced: one row,
     // one binding `b.name`, an ADR-0042 string ('Bob': 16 + 3) beside the
     // key's own string bytes ('b.name': 16 + 6) — the deterministic sum.
-    let root = tree.metrics.expect("the projection's metrics");
+    let root = tree.metrics.clone().expect("the projection's metrics");
     assert_eq!(root.rows, Some(1));
     assert_eq!(root.memory_bytes, 16 + 6 + 16 + 3, "{root:?}");
     // The projection touches no store — an honestly counted zero.
@@ -256,10 +259,13 @@ fn profile_marks_a_starved_operator_with_zero_metrics() {
     // it produced none either — the collected facts behind the marker.
     let starved = &tree.children[0].children[0];
     assert_eq!(starved.operator, "NodeByLabelScan");
-    let metrics = starved.metrics.expect("the starved MATCH's metrics");
+    let metrics = starved
+        .metrics
+        .clone()
+        .expect("the starved MATCH's metrics");
     assert_eq!(metrics.rows, Some(0), "{metrics:?}");
     // The root always executes — the projection that produced the answer.
-    let root = tree.metrics.expect("the projection's metrics");
+    let root = tree.metrics.clone().expect("the projection's metrics");
     assert_eq!(root.rows, Some(0), "{root:?}");
     assert!(root.time_ns > 0, "the root executed: {root:?}");
 }
@@ -283,7 +289,7 @@ fn profile_flags_a_ten_x_estimate_skew_with_the_typed_warning() {
     // 25.0x overshoot flagged by the typed warning.
     let scan = common::plan::find_node(tree, "NodeByLabelScan").expect("the scan");
     assert_eq!(scan.estimated_rows(), Some(25), "{tree:?}");
-    let scan_metrics = scan.metrics.expect("the scan's metrics");
+    let scan_metrics = scan.metrics.clone().expect("the scan's metrics");
     assert_eq!(scan_metrics.rows, Some(1), "{scan_metrics:?}");
     assert_eq!(
         scan.warnings,
@@ -324,7 +330,7 @@ fn profile_names_the_walks_start_and_the_read_kinds() {
         .unwrap();
     let tree = plan(&result);
     let expand = common::plan::find_node(tree, "Expand").expect("the expansion");
-    let metrics = expand.metrics.expect("PROFILE metrics");
+    let metrics = expand.metrics.clone().expect("PROFILE metrics");
     let start = metrics.start.expect("a walk ran: its start is named");
     assert!(
         matches!(start.reason, relate_executor::StartReason::BoundPivot),
@@ -419,7 +425,7 @@ fn profile_reports_the_seek_and_walk_phase_times() {
         .iter()
         .find(|c| c.operator.contains("Expand"))
         .expect("the pattern's expand operator");
-    let metrics = expand.metrics.expect("the PROFILE metrics");
+    let metrics = expand.metrics.clone().expect("the PROFILE metrics");
     assert!(
         metrics.phases.seek_ns > 0,
         "the expand resolved node candidates: {metrics:?}"
@@ -437,7 +443,7 @@ fn profile_reports_the_seek_and_walk_phase_times() {
     );
     // A non-walking clause (the projection) reports zeros, never missing
     // values — the stamps exist for every profiled clause.
-    let root = tree.metrics.expect("the root's metrics");
+    let root = tree.metrics.clone().expect("the root's metrics");
     assert_eq!(
         root.phases,
         Default::default(),
@@ -464,7 +470,7 @@ fn profile_shortest_path_reports_its_resolution_as_seek_time() {
         .find(|c| c.operator.to_lowercase().contains("shortest"))
         .or_else(|| tree.children.first())
         .expect("the shortest operator");
-    let metrics = shortest.metrics.expect("the PROFILE metrics");
+    let metrics = shortest.metrics.clone().expect("the PROFILE metrics");
     assert!(
         metrics.reads.node_reads > 0,
         "the resolver read its start candidates: {metrics:?}"
@@ -558,7 +564,7 @@ fn profile_marks_the_batch_scan_filter_chain() {
     );
     let tree = plan(&result);
     let scan = common::plan::find_node(tree, "NodeByLabelScan").expect("the scan operator");
-    let metrics = scan.metrics.expect("the scan's metrics");
+    let metrics = scan.metrics.clone().expect("the scan's metrics");
     assert!(metrics.batched, "the scan ran the batch chain: {metrics:?}");
     // The walk-start fact keeps naming itself (LABS-369): the chain's
     // scan starts at the pattern's only element, forward, the default.
@@ -569,7 +575,7 @@ fn profile_marks_the_batch_scan_filter_chain() {
     ));
     assert!(!start.backward);
     // Every other operator declined: the aggregation's node says so.
-    let root = tree.metrics.expect("the root's metrics");
+    let root = tree.metrics.clone().expect("the root's metrics");
     assert!(!root.batched, "the projection never batches: {root:?}");
     // The wire emits the fact with the metric set, only when true.
     assert_eq!(
@@ -608,12 +614,12 @@ fn profile_counts_the_batch_filters_zone_skips() {
     );
     let tree = plan(&result);
     let scan = common::plan::find_node(tree, "NodeByLabelScan").expect("the scan operator");
-    let metrics = scan.metrics.expect("the scan's metrics");
+    let metrics = scan.metrics.clone().expect("the scan's metrics");
     assert!(metrics.batched, "the scan ran the batch chain: {metrics:?}");
     assert_eq!(metrics.zone_skips, 2, "two chunks skipped: {metrics:?}");
     // Every operator that skipped nothing reports zero — the count's own
     // node included.
-    let root = tree.metrics.expect("the root's metrics");
+    let root = tree.metrics.clone().expect("the root's metrics");
     assert_eq!(root.zone_skips, 0, "the projection never skips: {root:?}");
     // The wire emits the count with the metric set, only when nonzero.
     assert_eq!(
@@ -751,7 +757,7 @@ fn profile_reports_expression_allocation_bytes_beside_memory_bytes() {
     let mut conn = connection();
     let result = conn.query("PROFILE RETURN range(1, 100) AS r").unwrap();
     let tree = plan(&result);
-    let root = tree.metrics.expect("the projection's metrics");
+    let root = tree.metrics.clone().expect("the projection's metrics");
     assert!(
         root.expression_built_bytes > 0,
         "the range buffer was charged: {root:?}"
@@ -916,7 +922,7 @@ fn profile_qpp_where_anchors_use_shortest_route() {
         assert_eq!(result.rows, expected_rows, "{label}: rows mismatch");
         let tree = plan(&result);
         let shortest = common::plan::find_node(tree, "Expand").expect("the expand operator");
-        let metrics = shortest.metrics.expect("the PROFILE metrics");
+        let metrics = shortest.metrics.clone().expect("the PROFILE metrics");
         assert!(
             metrics.reads.node_reads > 0,
             "{label}: expected node reads on shortest operator: {metrics:?}"
