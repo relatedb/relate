@@ -648,7 +648,12 @@ Process, not code shape:
 - **Use gbuild for larger features** — a feature decomposing into
   multiple nodes or spanning multiple PRs goes through the gbuild plugin,
   not one hand-rolled branch; small changes go on a single branch
-  straight. Loop: `plan` → `run` → `review` → `pr`
+  straight. Loop: `plan` → `run` → `review` → `pr`. gbuild is an external
+  Claude Code plugin, not shipped in this repository; install it with
+  `claude plugin marketplace add oskarhane/oskars.ai` then
+  `claude plugin install gbuild@oskars.ai`. Without it, plan the same way by
+  hand: list the pieces and their order in the first PR's description, and
+  stack one small PR per piece (`gh stack`, above)
   - `/gbuild:plan <feature>` — chart the plan as a dependency graph in
     the Relate store: nodes with typed `INPUT`/`OUTPUT` fields +
     **mandatory concrete acceptance** (checkable by a fresh context),
