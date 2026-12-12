@@ -7,9 +7,9 @@
 //!    zero-row filtered variants on `K_16` refuse promptly with
 //!    `WalkBudgetExceeded` instead of hanging indefinitely.
 
-use crate::common::fixtures::connection;
-use crate::common::plan::{plan, tree_metric};
-use crate::common::rows::{assert_rejected, run};
+use super::common::fixtures::connection;
+use super::common::plan::{plan, tree_metric};
+use super::common::rows::{assert_rejected, run};
 use relate::Value;
 
 /// Build a directed `K_16` clique (16 nodes, 240 directed `:R` edges):
