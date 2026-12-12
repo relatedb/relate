@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::fixtures::connection;
-use crate::common::plan::{plan, tree_metric};
-use crate::common::rows::{count, run, run_with_params};
+use super::common::fixtures::connection;
+use super::common::plan::{plan, tree_metric};
+use super::common::rows::{count, run, run_with_params};
 use relate::Value;
 
 #[test]
