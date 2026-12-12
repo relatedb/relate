@@ -3,6 +3,44 @@
 import copy
 from typing import Any, Dict, List, Optional
 
+# All 11 mutation counters, always present on ``Cursor.stats``. The native
+# module already emits all 11 (zeros included); this is a defensive pad.
+_STAT_KEYS = (
+    "nodes_created",
+    "nodes_deleted",
+    "relationships_created",
+    "relationships_deleted",
+    "properties_set",
+    "labels_added",
+    "labels_removed",
+    "indexes_added",
+    "indexes_removed",
+    "constraints_added",
+    "constraints_removed",
+)
+
+
+def _summary_of(result: Any) -> "ResultSummary":
+    """The :class:`ResultSummary` of one native result — the one assembly
+    every result-bearing native call (`execute`, `classify`) shares. The
+    engine stamps every result with the statement's elapsed (ADR-0221) and
+    its PARSE / PLAN / EXECUTE split (ADR-0491); the native module is
+    co-packaged in the same wheel, so the stamps are always present."""
+    stats = dict.fromkeys(_STAT_KEYS, 0)
+    stats.update(result.stats)
+    return ResultSummary(
+        counters=stats,
+        namespace=result.namespace,
+        query_type=result.query_type,
+        elapsed_ms=result.elapsed_ms,
+        parse_ms=result.parse_ms,
+        plan_ms=result.plan_ms,
+        execute_ms=result.execute_ms,
+        notifications=result.notifications,
+        plan=result.plan,
+        bookmark=result.bookmark,
+    )
+
 
 class ResultSummary:
     """The metadata of one executed statement (ADR-0215).

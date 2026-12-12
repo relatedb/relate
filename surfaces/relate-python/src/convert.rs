@@ -25,6 +25,8 @@ use relate::{node_element_id, rel_element_id, Namespace};
 use relate_core::temporal::zone_region;
 use relate_model::value::{IsoDuration, PointValue};
 use relate_model::CypherValue;
+use std::collections::BTreeMap;
+#[cfg(test)]
 use std::collections::HashMap;
 
 // ============================================================
@@ -257,6 +259,9 @@ pub(super) fn notifications_to_py(
     py: Python<'_>,
     notifications: &[relate::Notification],
 ) -> PyResult<Vec<Py<PyDict>>> {
+    if notifications.is_empty() {
+        return Ok(Vec::new());
+    }
     let wire = relate_model::wire::notifications_to_wire_json(notifications);
     json_to_py(py, &wire)?.bind(py).extract()
 }
@@ -298,6 +303,23 @@ pub(super) fn json_to_py(py: Python<'_>, v: &serde_json::Value) -> PyResult<Py<P
             }
             Ok(dict.into_any().unbind())
         }
+    }
+}
+
+/// Convert one engine value to its Python object, fast-pathing scalars directly
+/// to Python without intermediate `CypherValue` allocations.
+pub(super) fn engine_value_to_py(
+    py: Python<'_>,
+    val: &relate::Value,
+    ns: Namespace,
+) -> PyResult<Py<PyAny>> {
+    match val {
+        relate::Value::Null => Ok(py.None()),
+        relate::Value::Bool(b) => Ok(b.into_pyobject(py).unwrap().to_owned().into_any().unbind()),
+        relate::Value::Int(i) => Ok(i.into_pyobject(py).unwrap().into_any().unbind()),
+        relate::Value::Float(f) => Ok(f.into_pyobject(py).unwrap().into_any().unbind()),
+        relate::Value::String(s) => Ok(s.as_ref().into_pyobject(py).unwrap().into_any().unbind()),
+        _ => cypher_value_to_py(py, &relate::value_to_cypher(val), ns),
     }
 }
 
@@ -399,6 +421,7 @@ fn py_string_key(key: &Bound<'_, PyAny>, kind: &str) -> PyResult<String> {
 /// `execute_arrow` (ADR-0219): it must be a dict with string keys. Errors
 /// are worded for DB-API callers (the Python layer maps `TypeError` to
 /// `ProgrammingError`), not in pyo3's internal conversion terms.
+#[cfg(test)]
 pub(super) fn py_params_to_cypher(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<HashMap<String, CypherValue>> {
@@ -412,6 +435,50 @@ pub(super) fn py_params_to_cypher(
     for (key, value) in dict.iter() {
         let k = py_string_key(&key, "query parameter")?;
         let v = py_to_cypher_value(&value)?;
+        params.insert(k, v);
+    }
+    Ok(params)
+}
+
+fn py_to_value_fast(obj: &Bound<'_, PyAny>) -> PyResult<relate::Value> {
+    if obj.is_none() {
+        return Ok(relate::Value::Null);
+    }
+    if let Ok(b) = obj.cast::<PyBool>() {
+        return Ok(relate::Value::Bool(b.is_true()));
+    }
+    if let Ok(i) = obj.cast::<PyInt>() {
+        let v = i.extract::<i64>().map_err(|_| {
+            PyOverflowError::new_err(
+                "integer parameter is out of range for a 64-bit Relate integer",
+            )
+        })?;
+        return Ok(relate::Value::Int(v));
+    }
+    if let Ok(f) = obj.cast::<PyFloat>() {
+        return Ok(relate::Value::Float(f.extract::<f64>()?));
+    }
+    if let Ok(s) = obj.cast::<PyString>() {
+        return Ok(relate::Value::String(s.to_cow()?.into_owned().into()));
+    }
+    Ok(relate::cypher_to_value(&py_to_cypher_value(obj)?))
+}
+
+/// Convert query parameters directly into an engine parameter map, using
+/// fast scalar conversions to avoid intermediate `CypherValue` allocations.
+pub(super) fn py_params_to_values(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<BTreeMap<String, relate::Value>> {
+    let dict = obj.cast::<PyDict>().map_err(|_| {
+        PyTypeError::new_err(format!(
+            "query parameters must be a dict mapping string keys to values, got '{}'",
+            py_type_name(obj)
+        ))
+    })?;
+    let mut params = BTreeMap::new();
+    for (key, value) in dict.iter() {
+        let k = py_string_key(&key, "query parameter")?;
+        let v = py_to_value_fast(&value)?;
         params.insert(k, v);
     }
     Ok(params)
@@ -547,14 +614,14 @@ pub(super) fn py_time_to_cypher(obj: &Bound<'_, PyAny>) -> PyResult<CypherValue>
     Ok(CypherValue::Time(nt, py_utc_offset(obj, "time")?))
 }
 
-/// The `params` argument of `execute` / `execute_arrow`: `None` means no
-/// parameters; anything else must be a valid dict (ADR-0219).
-pub(super) fn optional_params_to_cypher(
+/// The `params` argument of `execute` / `execute_arrow`: `None` or Python `None`
+/// means no parameters; anything else must be a valid dict (ADR-0219).
+pub(super) fn optional_params_to_values(
     params: Option<&Bound<'_, PyAny>>,
-) -> PyResult<HashMap<String, CypherValue>> {
+) -> PyResult<BTreeMap<String, relate::Value>> {
     match params {
-        Some(obj) => py_params_to_cypher(obj),
-        None => Ok(HashMap::new()),
+        Some(obj) if !obj.is_none() => py_params_to_values(obj),
+        _ => Ok(BTreeMap::new()),
     }
 }
 

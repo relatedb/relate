@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 from relate.exceptions import ProgrammingError, ResultNotSingleError
 from relate.record import Record
 from relate.result_graph import ResultGraph, collect_graph_entities
-from relate.result_summary import ResultSummary
+from relate.result_summary import ResultSummary, _summary_of
 from relate.types import engine_type_code
 
 if TYPE_CHECKING:
@@ -32,31 +32,69 @@ class Cursor:
         self._connection = connection
         self._stats = dict(stats) if stats else {}  # pre-filled path only
         # _apply_result is the single write site for _columns/_column_types/
-        # _rows/_summary/_position; None summary = no statement ran.
+        # _rows/_summary/_native_result/_position; None summary = no statement ran.
         self._apply_result(
             list(columns) if columns else [],
             [],
             list(rows) if rows else [],
             None,
+            native_result=None,
         )
         #: DB-API: default number of rows ``fetchmany`` returns.
         self.arraysize = 1
 
+    @classmethod
+    def _from_raw(
+        cls,
+        connection: "Connection",
+        columns: List[str],
+        column_types: List[str],
+        rows: List[Dict[str, Any]],
+        native_result: Any,
+    ) -> "Cursor":
+        """Construct a bound Cursor directly from raw execution results without
+        the overhead of checking closed connection or initial empty state allocation."""
+        cur = cls.__new__(cls)
+        cur._connection = connection
+        cur._stats = {}
+        cur.arraysize = 1
+        cur._apply_result(
+            columns, column_types, rows, None, native_result=native_result
+        )
+        return cur
+
     # --- Execution (bound cursors) ---------------------------------------
 
-    def _apply_result(self, columns, column_types, rows, summary):
+    def _apply_result(
+        self,
+        columns: List[str],
+        column_types: List[str],
+        rows: List[Dict[str, Any]],
+        summary: Optional[ResultSummary],
+        native_result: Any = None,
+    ) -> None:
         """Install one execution's result state — the single write site for
-        ``_columns`` / ``_column_types`` / ``_rows`` / ``_summary`` / the
-        fetch position. A short ``column_types`` (the pre-filled path passes
-        none) is padded with ``None`` here so ``_columns`` and
-        ``_column_types`` are always the same length."""
+        ``_columns`` / ``_column_types`` / ``_rows`` / ``_summary`` /
+        ``_native_result`` / the fetch position. A short ``column_types`` (the
+        pre-filled path passes none) is padded with ``None`` here so
+        ``_columns`` and ``_column_types`` are always the same length."""
         self._columns = columns
-        self._column_types = list(column_types) + [None] * (
-            len(columns) - len(column_types)
+        self._column_types = (
+            column_types
+            if len(column_types) == len(columns)
+            else list(column_types) + [None] * (len(columns) - len(column_types))
         )
         self._rows = rows
         self._summary = summary
+        self._native_result = native_result
         self._position = 0
+
+    def _ensure_summary(self) -> Optional[ResultSummary]:
+        """Lazily materialize ResultSummary from the native result snapshot."""
+        if self._summary is None and self._native_result is not None:
+            self._summary = _summary_of(self._native_result)
+            self._native_result = None
+        return self._summary
 
     def execute(
         self,
@@ -80,10 +118,12 @@ class Cursor:
             raise ProgrammingError(
                 "cursor is not bound to a connection; use connection.cursor()"
             )
-        columns, column_types, rows, summary = self._connection._raw_execute(
+        columns, column_types, rows, native_result = self._connection._raw_execute(
             query, params, read_only=read_only
         )
-        self._apply_result(columns, column_types, rows, summary)
+        self._apply_result(
+            columns, column_types, rows, None, native_result=native_result
+        )
         return self
 
     def executemany(
@@ -141,8 +181,9 @@ class Cursor:
     @property
     def stats(self) -> Dict[str, int]:
         """Mutation statistics from the last executed query (all 11 counters)."""
-        if self._summary is not None:
-            return self._summary.counters
+        summary = self._ensure_summary()
+        if summary is not None:
+            return summary.counters
         return dict(self._stats)  # pre-filled cursor (no statement ran)
 
     # --- Fetching --------------------------------------------------------
@@ -170,7 +211,7 @@ class Cursor:
 
     def fetchall(self) -> List[Record]:
         """Fetch all remaining rows."""
-        rows = self._rows[self._position :]
+        rows = self._rows if self._position == 0 else self._rows[self._position :]
         self._position = len(self._rows)
         return [self._wrap(r) for r in rows]
 
@@ -222,10 +263,11 @@ class Cursor:
         call returns the same summary. Raises ``ProgrammingError`` when
         no statement has run on this cursor.
         """
-        if self._summary is None:
+        summary = self._ensure_summary()
+        if summary is None:
             raise ProgrammingError("no statement has been executed on this cursor")
         self._position = len(self._rows)
-        return self._summary
+        return summary
 
     def graph(self) -> "ResultGraph":
         """The unique graph entities of this result as a

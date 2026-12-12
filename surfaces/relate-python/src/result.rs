@@ -4,11 +4,10 @@
 //! The value conversions themselves live in [`crate::convert`]; this module
 //! only arranges its output on the result object.
 
-use super::convert::{cypher_value_to_py, json_to_py, notifications_to_py};
+use super::convert::{engine_value_to_py, json_to_py, notifications_to_py};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
-use relate::{query_stats_to_wire, value_to_cypher};
-use std::collections::HashMap;
+use pyo3::types::{PyDict, PyString};
+use relate::query_stats_to_wire;
 
 /// A Relate query result.
 ///
@@ -19,19 +18,18 @@ use std::collections::HashMap;
 /// its Neo4j Query API v2 wire code: `"r"` (read), `"w"` (a write with no
 /// returned columns), `"rw"` (a write with returned columns) or `"s"`
 /// (schema), the split per ADR-0332.
-#[pyclass(unsendable)]
+#[pyclass]
 #[derive(Debug)]
 pub(super) struct QueryResult {
     #[pyo3(get)]
     pub(super) columns: Vec<String>,
     #[pyo3(get)]
     pub(super) data: Vec<Py<PyDict>>,
+    stats: relate::QueryStats,
     #[pyo3(get)]
-    pub(super) stats: HashMap<String, i64>,
+    pub(super) namespace: &'static str,
     #[pyo3(get)]
-    pub(super) namespace: String,
-    #[pyo3(get)]
-    pub(super) query_type: String,
+    pub(super) query_type: &'static str,
     /// The statement's bookmark (ADR-0502 §7): an auto-commit write's
     /// commit sequence spelled `relate:<n>` (ADR-0310), monotonic per
     /// store; `None` when the statement committed nothing — a read, or any
@@ -86,17 +84,24 @@ impl QueryResult {
         // the namespace `elementId()` reads (ADR-0116 §7).
         let ns = result.header.namespace;
         let mut data: Vec<Py<PyDict>> = Vec::with_capacity(result.rows.len());
-        for row in &result.rows {
-            let dict = PyDict::new(py);
-            for (col, val) in result.header.columns.iter().zip(row) {
-                dict.set_item(col, cypher_value_to_py(py, &value_to_cypher(val), ns)?)?;
+        if !result.rows.is_empty() {
+            let py_cols: Vec<Bound<'_, PyString>> = result
+                .header
+                .columns
+                .iter()
+                .map(|c| PyString::new(py, c))
+                .collect();
+            for row in &result.rows {
+                let dict = PyDict::new(py);
+                for (col, val) in py_cols.iter().zip(row) {
+                    dict.set_item(col, engine_value_to_py(py, val, ns)?)?;
+                }
+                data.push(dict.unbind());
             }
-            data.push(dict.unbind());
         }
 
-        let stats = stats_to_map(&result.stats);
-        let namespace = result.header.namespace.as_str().to_string();
-        let query_type = result.header.query_type.as_str().to_string();
+        let namespace = result.header.namespace.as_str();
+        let query_type = result.header.query_type.as_str();
         let elapsed_ms = result.elapsed_ms();
         // The ADR-0491 phase split, read from the same engine result before
         // its header fields are moved out below.
@@ -117,6 +122,7 @@ impl QueryResult {
             Err(e) => return Err(crate::relate_err_to_py(py, &e)),
         };
         let column_types = result.header.column_types;
+        let stats = result.stats;
         Ok(QueryResult {
             columns: result.header.columns,
             data,
@@ -137,6 +143,24 @@ impl QueryResult {
 
 #[pymethods]
 impl QueryResult {
+    #[getter]
+    pub(super) fn stats(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let stats = query_stats_to_wire(&self.stats);
+        let dict = PyDict::new(py);
+        dict.set_item("nodes_created", stats.nodes_created as i64)?;
+        dict.set_item("nodes_deleted", stats.nodes_deleted as i64)?;
+        dict.set_item("relationships_created", stats.relationships_created as i64)?;
+        dict.set_item("relationships_deleted", stats.relationships_deleted as i64)?;
+        dict.set_item("properties_set", stats.properties_set as i64)?;
+        dict.set_item("labels_added", stats.labels_added as i64)?;
+        dict.set_item("labels_removed", stats.labels_removed as i64)?;
+        dict.set_item("indexes_added", stats.indexes_added as i64)?;
+        dict.set_item("indexes_removed", stats.indexes_removed as i64)?;
+        dict.set_item("constraints_added", stats.constraints_added as i64)?;
+        dict.set_item("constraints_removed", stats.constraints_removed as i64)?;
+        Ok(dict.unbind())
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "QueryResult(columns={:?}, rows={})",
@@ -144,34 +168,4 @@ impl QueryResult {
             self.data.len()
         )
     }
-}
-
-/// All 11 mutation counters as an `i64` map (zeros included).
-pub(super) fn stats_to_map(stats: &relate::QueryStats) -> HashMap<String, i64> {
-    let stats = query_stats_to_wire(stats);
-    let mut out = HashMap::with_capacity(11);
-    out.insert("nodes_created".to_string(), stats.nodes_created as i64);
-    out.insert("nodes_deleted".to_string(), stats.nodes_deleted as i64);
-    out.insert(
-        "relationships_created".to_string(),
-        stats.relationships_created as i64,
-    );
-    out.insert(
-        "relationships_deleted".to_string(),
-        stats.relationships_deleted as i64,
-    );
-    out.insert("properties_set".to_string(), stats.properties_set as i64);
-    out.insert("labels_added".to_string(), stats.labels_added as i64);
-    out.insert("labels_removed".to_string(), stats.labels_removed as i64);
-    out.insert("indexes_added".to_string(), stats.indexes_added as i64);
-    out.insert("indexes_removed".to_string(), stats.indexes_removed as i64);
-    out.insert(
-        "constraints_added".to_string(),
-        stats.constraints_added as i64,
-    );
-    out.insert(
-        "constraints_removed".to_string(),
-        stats.constraints_removed as i64,
-    );
-    out
 }

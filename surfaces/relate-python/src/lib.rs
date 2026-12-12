@@ -58,7 +58,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use relate::{
-    cypher_to_value, query_result_to_cypher_rows, CloneOptions, Connection as RelateConnection,
+    query_result_to_cypher_rows, CloneOptions, Connection as RelateConnection,
     Database as RelateDatabase, Error as RelateError, SnapshotCodecKind, Value,
 };
 use relate_arrow::record_batch::result_to_record_batch;
@@ -74,7 +74,7 @@ mod temporal_values;
 mod vector_values;
 mod walk;
 
-use convert::optional_params_to_cypher;
+use convert::optional_params_to_values;
 use errors::{binding_err_to_py, relate_err_to_py, BindingErrorKind, RelateNativeError};
 use graph_values::{Node, Path, Point, Relationship};
 use open::{bundle_bytes_from_py, OpenSource, Origin};
@@ -271,6 +271,7 @@ impl Database {
     /// is `Send` (pyo3's `detach` takes any `Send` capture — the
     /// engine connection carries no Python/GIL-bound state), so no unsafe
     /// pointer is needed to cross the GIL-release boundary.
+    #[allow(clippy::type_complexity)]
     fn run_engine_off_gil<T: Send>(
         &self,
         py: Python<'_>,
@@ -283,15 +284,11 @@ impl Database {
         params: Option<&Bound<'_, PyAny>>,
         tail: impl FnOnce(relate::QueryResult) -> Result<T, ExecError> + Send,
     ) -> PyResult<T> {
-        let rust_params = optional_params_to_cypher(params)?;
+        let rust_params = optional_params_to_values(params)?;
         let mut conn = self.lock_conn(py)?;
         let connection: &mut RelateConnection = &mut conn;
         let out = py.detach(move || {
-            let params = rust_params
-                .into_iter()
-                .map(|(key, value)| (key, cypher_to_value(&value)))
-                .collect();
-            let result = run(connection, query, params).map_err(ExecError::Relate)?;
+            let result = run(connection, query, rust_params).map_err(ExecError::Relate)?;
             tail(result)
         });
         // Binding-level failures (the Arrow conversion path) carry the

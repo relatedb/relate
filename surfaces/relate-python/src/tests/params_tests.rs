@@ -328,3 +328,62 @@ fn test_lone_surrogate_str_param_raises_unicode_encode_error() {
         }
     });
 }
+
+#[test]
+fn test_py_params_to_values_scalars_and_fallbacks() {
+    with_py(|py| {
+        let dict = PyDict::new(py);
+        dict.set_item("none_val", py.None()).unwrap();
+        dict.set_item("bool_val", true).unwrap();
+        dict.set_item("int_val", 42i64).unwrap();
+        dict.set_item("float_val", 2.5f64).unwrap();
+        dict.set_item("str_val", "hello").unwrap();
+        dict.set_item("bytes_val", PyBytes::new(py, b"xyz"))
+            .unwrap();
+        dict.set_item("list_val", PyList::new(py, [1, 2, 3]).unwrap())
+            .unwrap();
+
+        let values = py_params_to_values(dict.as_any()).unwrap();
+        assert_eq!(values.get("none_val"), Some(&relate::Value::Null));
+        assert_eq!(values.get("bool_val"), Some(&relate::Value::Bool(true)));
+        assert_eq!(values.get("int_val"), Some(&relate::Value::Int(42)));
+        assert_eq!(values.get("float_val"), Some(&relate::Value::Float(2.5)));
+        assert_eq!(
+            values.get("str_val"),
+            Some(&relate::Value::String("hello".into()))
+        );
+        assert_eq!(
+            values.get("bytes_val"),
+            Some(&relate::Value::List(
+                vec![
+                    relate::Value::Int(b'x' as i64),
+                    relate::Value::Int(b'y' as i64),
+                    relate::Value::Int(b'z' as i64),
+                ]
+                .into()
+            ))
+        );
+        assert!(matches!(
+            values.get("list_val"),
+            Some(relate::Value::List(_))
+        ));
+
+        // Integer overflow raises OverflowError
+        let big = PyDict::new(py);
+        big.set_item("toobig", py.eval(c"2**63", None, None).unwrap())
+            .unwrap();
+        let err = py_params_to_values(big.as_any()).unwrap_err();
+        assert!(err.is_instance_of::<PyOverflowError>(py));
+
+        // Non-dict raises TypeError
+        let list = PyList::empty(py).into_any();
+        let err = py_params_to_values(&list).unwrap_err();
+        assert!(err.is_instance_of::<PyTypeError>(py));
+
+        // Non-string key raises TypeError
+        let bad_key = PyDict::new(py);
+        bad_key.set_item(123, "v").unwrap();
+        let err = py_params_to_values(bad_key.as_any()).unwrap_err();
+        assert!(err.is_instance_of::<PyTypeError>(py));
+    });
+}

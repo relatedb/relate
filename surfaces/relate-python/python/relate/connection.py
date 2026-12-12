@@ -4,7 +4,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from relate._native import RelateNativeError, Database
 from relate.cursor import Cursor
-from relate.result_summary import ResultSummary
+from relate.result_summary import ResultSummary, _STAT_KEYS, _summary_of
 from relate.exceptions import (
     NATIVE_ERROR_ATTRS,
     DataError,
@@ -13,23 +13,6 @@ from relate.exceptions import (
     ProgrammingError,
     exception_for,
 )
-
-# All 11 mutation counters, always present on ``Cursor.stats``. The native
-# module already emits all 11 (zeros included); this is a defensive pad.
-_STAT_KEYS = (
-    "nodes_created",
-    "nodes_deleted",
-    "relationships_created",
-    "relationships_deleted",
-    "properties_set",
-    "labels_added",
-    "labels_removed",
-    "indexes_added",
-    "indexes_removed",
-    "constraints_added",
-    "constraints_removed",
-)
-
 
 # The native error-fact vocabulary lives in ``exceptions`` (one source:
 # ``NATIVE_ERROR_ATTRS`` also derives the ``Error`` class defaults there).
@@ -99,28 +82,6 @@ def _capture_native_error(op: Callable[[], Any]) -> Optional[Error]:
     except Error as e:
         return e
     return None
-
-
-def _summary_of(result: Any) -> ResultSummary:
-    """The :class:`ResultSummary` of one native result — the one assembly
-    every result-bearing native call (`execute`, `classify`) shares. The
-    engine stamps every result with the statement's elapsed (ADR-0221) and
-    its PARSE / PLAN / EXECUTE split (ADR-0491); the native module is
-    co-packaged in the same wheel, so the stamps are always present."""
-    stats = dict.fromkeys(_STAT_KEYS, 0)
-    stats.update(result.stats)
-    return ResultSummary(
-        counters=stats,
-        namespace=result.namespace,
-        query_type=result.query_type,
-        elapsed_ms=result.elapsed_ms,
-        parse_ms=result.parse_ms,
-        plan_ms=result.plan_ms,
-        execute_ms=result.execute_ms,
-        notifications=result.notifications,
-        plan=result.plan,
-        bookmark=result.bookmark,
-    )
 
 
 class MemoryUsage(NamedTuple):
@@ -286,12 +247,12 @@ class Connection:
         params: Optional[Dict[str, Any]] = None,
         *,
         read_only: bool = False,
-    ) -> Tuple[List[str], List[str], List[Dict[str, Any]], ResultSummary]:
+    ) -> Tuple[List[str], List[str], List[Dict[str, Any]], Any]:
         """Run a query, opening a transaction first if needed, and return
-        ``(columns, column_types, rows, summary)`` — the column types are the
-        engine-reported per-column names (ADR-0224) and feed
-        ``Cursor.description``; the summary feeds
-        ``Cursor.consume()`` (ADR-0215; its ``elapsed_ms`` is the
+        ``(columns, column_types, rows, native_result)`` — the column types are
+        the engine-reported per-column names (ADR-0224) and feed
+        ``Cursor.description``; the native result lazily feeds
+        ``Cursor.consume()`` / ``Cursor.stats`` (ADR-0215; its ``elapsed_ms`` is the
         engine-reported value, ADR-0221, and ``parse_ms``/``plan_ms``/
         ``execute_ms`` its phase split, ADR-0491). Native errors are mapped
         to the DB-API exception tree. Internal; used by :class:`Cursor`."""
@@ -306,12 +267,11 @@ class Connection:
         result = _native_statement(
             lambda: self._db.execute(query, params, read_only=read_only)
         )
-        summary = _summary_of(result)
         return (
-            list(result.columns),
-            list(result.column_types),
-            list(result.data),
-            summary,
+            result.columns,
+            result.column_types,
+            result.data,
+            result,
         )
 
     def execute(
@@ -324,9 +284,10 @@ class Connection:
         """Execute a Cypher query and return a result-bearing cursor
         (sqlite3-style convenience). ``read_only=True`` arms the read access
         mode for this statement alone (see :meth:`Cursor.execute`)."""
-        cursor = self.cursor()
-        cursor.execute(query, params, read_only=read_only)
-        return cursor
+        columns, column_types, rows, native_result = self._raw_execute(
+            query, params, read_only=read_only
+        )
+        return Cursor._from_raw(self, columns, column_types, rows, native_result)
 
     def executemany(
         self, query: str, params_list: List[Dict[str, Any]]

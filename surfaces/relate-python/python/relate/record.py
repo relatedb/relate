@@ -79,6 +79,7 @@ class Record(dict):
     @classmethod
     def _wrap(cls, columns, row):
         """Wrap one engine row (a plain dict) without changing its values."""
-        rec = cls(columns)
+        rec = dict.__new__(cls)
         dict.update(rec, row)
+        rec._columns = columns
         return rec

@@ -2,7 +2,6 @@
 //! Python conversion (nodes, relationships, points, ordered maps).
 
 use super::*;
-use crate::result::stats_to_map;
 
 /// The keys of a Python dict, in iteration order.
 fn dict_keys(dict: &Bound<'_, PyAny>) -> Vec<String> {
@@ -24,26 +23,31 @@ fn test_write_query_has_no_columns() {
 
 #[test]
 fn test_stats_map_has_all_eleven() {
-    let mut db = new_database(":memory:");
-    let result = raw_query(&mut db, "CREATE (:Person {name: 'Alice'})");
-    let map = stats_to_map(&result.stats);
-    assert_eq!(map.len(), 11);
-    for key in [
-        "nodes_created",
-        "nodes_deleted",
-        "relationships_created",
-        "relationships_deleted",
-        "properties_set",
-        "labels_added",
-        "labels_removed",
-        "indexes_added",
-        "indexes_removed",
-        "constraints_added",
-        "constraints_removed",
-    ] {
-        assert!(map.contains_key(key), "missing stat {key}");
-    }
-    assert_eq!(map["nodes_created"], 1);
+    with_py(|py| {
+        let db = new_database(":memory:");
+        let res = db
+            .execute(py, "CREATE (:Person {name: 'Alice'})", None, false)
+            .unwrap();
+        let py_dict = res.stats(py).unwrap();
+        let map: std::collections::HashMap<String, i64> = py_dict.bind(py).extract().unwrap();
+        assert_eq!(map.len(), 11);
+        for key in [
+            "nodes_created",
+            "nodes_deleted",
+            "relationships_created",
+            "relationships_deleted",
+            "properties_set",
+            "labels_added",
+            "labels_removed",
+            "indexes_added",
+            "indexes_removed",
+            "constraints_added",
+            "constraints_removed",
+        ] {
+            assert!(map.contains_key(key), "missing stat {key}");
+        }
+        assert_eq!(map["nodes_created"], 1);
+    });
 }
 
 #[test]
@@ -130,8 +134,10 @@ fn database_execute_and_introspection() {
         let created = db
             .execute(py, "CREATE (:Person)-[:KNOWS]->(:Person)", None, false)
             .unwrap();
-        assert_eq!(created.stats["nodes_created"], 2);
-        assert_eq!(created.stats.len(), 11);
+        let stats_dict = created.stats(py).unwrap();
+        let stats: std::collections::HashMap<String, i64> = stats_dict.bind(py).extract().unwrap();
+        assert_eq!(stats["nodes_created"], 2);
+        assert_eq!(stats.len(), 11);
         assert_eq!(db.node_count(py).unwrap(), 2);
         assert_eq!(db.relationship_count(py).unwrap(), 1);
         assert_eq!(db.labels(py).unwrap(), vec!["Person"]);

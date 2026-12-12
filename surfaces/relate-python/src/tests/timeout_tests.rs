@@ -16,8 +16,7 @@ fn a_statement_past_its_budget_raises_the_timeout_kind_and_the_connection_surviv
                 None,
                 false,
             )
-            .err()
-            .expect("the long statement times out");
+            .expect_err("the long statement times out");
         assert_eq!(err_attr(&err, py, "kind"), "StatementTimeout");
         assert!(
             err.to_string().contains("query timed out after 200ms"),
