@@ -107,6 +107,7 @@ mod existence_constraint_commit_deferred;
 mod explain_fused_breakdown;
 mod explain_language_version;
 mod explain_profile;
+mod filter_limit_early_stop;
 mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;
 mod folder_codec;

@@ -719,23 +719,31 @@ pub(crate) fn land_feed(
     mut build: impl FnMut(Row) -> Result<Row>,
 ) -> Result<Landed> {
     let mut landing = OutputContainer::feed_landing(graph, class, bounds, feed.is_held())?;
-    'batches: while let Some(batch) = feed.next_batch()? {
-        for row in batch {
-            // The row-assembly closure builds the output row only; the
-            // clause's parked sort keys are the surface every merge path
-            // shares, so the funnel parks them — one spelling of the park
-            // step, and it runs after the closure has dropped the source
-            // row.
-            let mut row = build(row)?;
-            park_order_keys(&class.order_keys, &mut row, |expr, scope| {
-                eval(graph, scope, expr, params)
-            })?;
-            landing.land(graph, params, row)?;
-            if landing.is_full() {
-                // The page is satisfied: stop the producer, so it generates
-                // nothing further.
+    let mut land_row = |row: Row, landing: &mut OutputContainer<'_, '_>| -> Result<bool> {
+        let mut row = build(row)?;
+        park_order_keys(&class.order_keys, &mut row, |expr, scope| {
+            eval(graph, scope, expr, params)
+        })?;
+        landing.land(graph, params, row)?;
+        Ok(landing.is_full())
+    };
+    if matches!(landing.tail(), LandedTail::Page) {
+        // A paged LIMIT consumer pulls one row at a time so an upstream
+        // streaming filter stops as soon as the page is full instead of
+        // filling a full 1024-row batch of passing rows first (REL8-2878).
+        while let Some(row) = feed.next_row()? {
+            if land_row(row, &mut landing)? {
                 feed.stop()?;
-                break 'batches;
+                break;
+            }
+        }
+    } else {
+        'batches: while let Some(batch) = feed.next_batch()? {
+            for row in batch {
+                if land_row(row, &mut landing)? {
+                    feed.stop()?;
+                    break 'batches;
+                }
             }
         }
     }

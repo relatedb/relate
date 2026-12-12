@@ -730,7 +730,14 @@ impl<'a> ClauseLoop<'a, '_, '_> {
             }
             Clause::With { .. } => {
                 let spec = ProjectionFields::of_projection(clause)?;
-                if streams_mapping_with(rows_from, self.folded.is_some(), &stream, &spec) {
+                let downstream_limit = downstream_has_limit(&clauses[i + 1..]);
+                if streams_mapping_with(
+                    rows_from,
+                    self.folded.is_some(),
+                    &stream,
+                    &spec,
+                    downstream_limit,
+                ) {
                     defer_produced(
                         stream_with(
                             ctx,
@@ -738,6 +745,8 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                             &spec,
                             current_scope(&self.working, self.base_scope),
                             record,
+                            rows_from,
+                            downstream_limit,
                         )?,
                         metrics_tick,
                     )
@@ -887,4 +896,28 @@ fn expr_has_order_sensitive_aggregate(expr: &relate_ir::Expr) -> bool {
                     == Some(relate_ir::AggregateKind::Collect)
         )
     })
+}
+
+/// Whether `tail` reaches a non-sorting, non-aggregating `WITH`/`RETURN` with
+/// `LIMIT` through zero or more row-mapping `WITH` clauses, so an upstream
+/// streaming `WITH`/`FILTER` can stop early once that page is full (REL8-2878).
+fn downstream_has_limit(tail: &[Clause]) -> bool {
+    for clause in tail {
+        let Some(fields) = ProjectionFields::from_clause(clause) else {
+            return false;
+        };
+        if fields.order.is_empty()
+            && fields.group_by.is_none()
+            && !fields.items_aggregate()
+            && !fields.subclause_aggregates()
+            && fields.limit.is_some()
+        {
+            return true;
+        }
+        if matches!(clause, Clause::With { .. }) && crate::exec::project::maps_each_row(&fields) {
+            continue;
+        }
+        return false;
+    }
+    false
 }
