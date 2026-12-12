@@ -47,6 +47,15 @@ module.exports = {
   ),
   conn_access_mode: lib.func("int relate_conn_access_mode(void *conn)"),
   disconnect: lib.func("int relate_disconnect(void *conn)"),
+  // The cancel handle (ADR-0906): taken once per connection, then
+  // relate_cancel_handle_cancel from the main thread ends the statement
+  // a koffi worker thread is running. The cancel call takes no
+  // connection lock and returns nothing.
+  conn_cancel_handle: lib.func(
+    "int relate_conn_cancel_handle(void *conn, _Out_ void **out, _Out_ void **err)"
+  ),
+  cancel_handle_cancel: lib.func("void relate_cancel_handle_cancel(void *h)"),
+  cancel_handle_free: lib.func("void relate_cancel_handle_free(void *h)"),
   query_params: lib.func(
     "int relate_query_params(void *conn, str cypher, void *params, _Out_ void **out, _Out_ void **err)"
   ),

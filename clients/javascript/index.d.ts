@@ -580,6 +580,14 @@ export class Connection {
    */
   setStatementTimeout(milliseconds: number): void;
   /**
+   * End the statement running on this connection (ADR-0906) — the
+   * `queryAsync` running on the worker thread rejects with a
+   * `RelateError` (code `Neo.ClientError.Transaction.TransactionTimedOut`,
+   * message `query cancelled`). A cancel with no statement running is
+   * dropped; a no-op after `close()`.
+   */
+  cancel(): void;
+  /**
    * Run `fn` with the connection armed read-only (ADR-0887) and restore the
    * mode the connection had afterwards, whatever the outcome; resolves with
    * `fn`'s result (a synchronous or async `fn`). Inside it the engine

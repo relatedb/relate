@@ -983,6 +983,7 @@ bmConn.rollback();
 
 const { asyncSuite } = require("./async_test.js");
 const { accessModeSuite } = require("./access_mode_test.js");
+const { cancelSuite } = require("./cancel_test.js");
 
 asyncSuite()
   .then(() => {
@@ -991,6 +992,10 @@ asyncSuite()
   })
   .then(() => {
     console.log("access mode ok");
+    return cancelSuite();
+  })
+  .then(() => {
+    console.log("cancel ok");
     console.log("v2 ok");
   })
   .catch((e) => {

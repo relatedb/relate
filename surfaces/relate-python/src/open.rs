@@ -112,6 +112,7 @@ impl Database {
             let conn = connect(&db)?;
             Ok(EngineHandles {
                 db,
+                cancel: conn.cancel_handle(),
                 conn: std::sync::Mutex::new(conn),
             })
         })

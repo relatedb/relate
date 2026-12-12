@@ -404,7 +404,7 @@ is planned twice, and nothing stops the second plan from differing if the
 catalog changed in between), and it does not by itself bound what the query can
 consume — a pathological read still runs. An engine-level read-only transaction
 on a writable connection, which would replace this pattern with one guarantee,
-is tracked as LABS-692; query timeouts and cancellation as LABS-195.
+is tracked as LABS-692. `conn.statement_timeout` bounds a statement, and `conn.cancel()` (callable from another thread) ends a running one (ADR-0906).
 
 ## Threading
 

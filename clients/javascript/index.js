@@ -12,6 +12,9 @@ const {
   connect_namespace,
   conn_set_namespace,
   conn_set_statement_timeout,
+  conn_cancel_handle,
+  cancel_handle_cancel,
+  cancel_handle_free,
   conn_set_access_mode,
   conn_access_mode,
   disconnect,
@@ -436,7 +439,14 @@ class Database {
       err
     );
     if (rc !== 0) throw takeError("connect_namespace", err);
-    return new Connection(out[0]);
+    const conn = out[0];
+    // The connection's cancel handle (ADR-0906), taken once at connect.
+    const cancelOut = [null];
+    if (conn_cancel_handle(conn, cancelOut, err) !== 0) {
+      disconnect(conn);
+      throw takeError("conn_cancel_handle", err);
+    }
+    return new Connection(conn, cancelOut[0]);
   }
   checkpoint() {
     refuseIfClosed(this.handle, "database");
@@ -565,8 +575,13 @@ class SerialExecutor {
 }
 
 class Connection {
-  constructor(handle) {
+  constructor(handle, cancelHandle) {
     this.handle = handle;
+    // The cancel handle (ADR-0906) outlives no close(): cancel() reaches
+    // the native handle only while it is non-null, and close() frees it
+    // before the disconnect. JS is single-threaded and close() refuses
+    // while an async query is in flight, so no lock is needed.
+    this.cancelHandle = cancelHandle;
     // The readOnly scopes open on this connection (ADR-0887): the mode is
     // connection-wide, so overlapping scopes share one arm.
     this._readDepth = 0;
@@ -590,6 +605,7 @@ class Connection {
       this,
       () => {
         void serial; // the retention itself — see the comment above
+        cancel_handle_free(cancelHandle);
         disconnect(handle);
       },
       this
@@ -862,6 +878,22 @@ class Connection {
     }
   }
 
+  // cancel() — end the statement running on this connection at its next
+  // poll (ADR-0906). The running call is a queryAsync on koffi's worker
+  // thread, and cancel() is the one method that is safe beside it: it takes
+  // no connection lock and no sync guard. The statement's promise rejects
+  // with a RelateError whose code is
+  // Neo.ClientError.Transaction.TransactionTimedOut and message "query
+  // cancelled"; the connection stays usable. A cancel with no statement
+  // running is dropped, never queued, so a late cancel cannot abort the
+  // next statement — a caller that must be sure keeps calling until its
+  // promise settles. A no-op after close(). Inside an explicit
+  // transaction the cancelled statement fails the transaction, as a
+  // timed-out one does.
+  cancel() {
+    if (this.cancelHandle !== null) cancel_handle_cancel(this.cancelHandle);
+  }
+
   // close() disconnects the session: an open transaction is rolled back
   // first (the engine's behavior on disconnect). Idempotent; every
   // method but close() itself on a closed connection refuses with
@@ -871,6 +903,11 @@ class Connection {
   // — so await the query, then close.
   close() {
     this._refuseWhileAsyncInFlight("close");
+    const cancelHandle = this.cancelHandle;
+    if (cancelHandle !== null) {
+      this.cancelHandle = null;
+      cancel_handle_free(cancelHandle);
+    }
     releaseHandle(this, disconnect);
   }
 }

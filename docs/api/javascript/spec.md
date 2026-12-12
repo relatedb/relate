@@ -353,7 +353,7 @@ every other synchronous call — so `await` the query, then `close()`.
 
 Every method but `close()` itself on a closed handle — `connect`,
 `checkpoint`, `query`, `queryAsync`, `begin`, `commit`, `rollback`,
-`setNamespace`, `setStatementTimeout` — throws `ClosedError`: a
+`setNamespace`, `setStatementTimeout` — throws `ClosedError` (`cancel` is the exception: a no-op): a
 `RelateError` carrying no engine classification (`code`, `gqlStatus`,
 `stage`, `kind` `null`, `retryable` `false`), its own type so a caller
 ends a loop with `instanceof ClosedError` (the Go client's `ErrClosed`,
@@ -447,6 +447,27 @@ not found: <name>`.
   try { conn.query("UNWIND range(1, 2000000000) AS x RETURN count(x)"); }
   catch (e) { console.log(e.message); }   // query timed out after 200ms
   conn.setStatementTimeout(0);
+  ```
+
+- `conn.cancel()` — end the statement running on this connection at its next
+  poll (ADR-0906). The running call is a `queryAsync` on the worker thread;
+  `cancel()` is the one method safe beside it — it takes no connection lock,
+  is never refused as a synchronous call, and returns nothing. The statement's
+  promise rejects with a `RelateError` with the code
+  `Neo.ClientError.Transaction.TransactionTimedOut` and the message
+  `query cancelled`; the connection stays usable. A cancel with no statement
+  running is dropped, not queued, so a late cancel never aborts the next
+  statement: a caller that must be sure keeps calling until its promise
+  settles. A no-op after `close()`. In an explicit transaction a cancelled
+  statement fails the transaction, as a timed-out one does. Wraps
+  `relate_conn_cancel_handle` (taken at connect) and
+  `relate_cancel_handle_cancel`.
+
+  ```js
+  const run = conn.queryAsync("UNWIND range(1, 10000000000) AS i RETURN count(i)");
+  const t = setInterval(() => conn.cancel(), 10);
+  await run.catch((e) => console.log(e.message)); // query cancelled
+  clearInterval(t);
   ```
 
 - `await conn.readOnly(fn)` — run `fn` (synchronous or async) with the connection armed read-only (ADR-0887) and restore the previous mode whatever the outcome; resolves with `fn`'s result. A write inside throws a `RelateError` with code `Neo.ClientError.Statement.AccessMode` (`42N02`). Inside the scope the engine's plan gate refuses every statement that would change the graph or the catalog at admission (code `Neo.ClientError.Statement.AccessMode`, GQLSTATUS `42N02`, never retryable); nothing is written and the connection stays usable. Reads, `SHOW` and `EXPLAIN` of a read run. A transaction whose begin and commit/rollback are both inside the scope is read-only. Arming only narrows: an already-read connection stays read, the mode restored is exactly the one read on entry, and a read-only open keeps its own refusal (`42N18`) whatever the mode. The raw `relate_conn_set_access_mode` is never exposed by the client. Wraps `relate_conn_set_access_mode` / `relate_conn_access_mode`.

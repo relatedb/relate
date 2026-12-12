@@ -45,6 +45,7 @@
 //! threads make progress while any of them runs. Transaction control and
 //! the introspection calls still hold it (`commit` fsyncs the WAL under
 //! the GIL).
+//! `Database.cancel()` is the one exception to the affinity rule (ADR-0906).
 //! A `Database` is thread-affine (the DB-API `threadsafety` level is 1: module
 //! shareable, connections not): it records the thread that opened it and every
 //! engine access from another thread fails with a typed
@@ -131,6 +132,10 @@ struct Database {
 /// [`Database::open_handles_off_gil`].
 struct EngineHandles {
     db: RelateDatabase,
+    /// The connection's cancel handle (ADR-0906): `Send + Sync`, never
+    /// behind `conn`'s mutex, so [`Database::cancel`] reaches a running
+    /// statement from any thread without the affinity check or the lock.
+    cancel: relate::CancelHandle,
     /// The engine connection is `Send` but not `Sync` (it owns a write-scratch
     /// `RefCell` and interior `Cell`s), while a sendable pyclass must be
     /// `Sync`. The `Mutex` supplies the missing bound; it is structurally
@@ -483,6 +488,19 @@ impl Database {
         };
         self.lock_conn(py)?.set_statement_timeout(limit);
         Ok(())
+    }
+
+    /// End the statement running on this connection at its next poll
+    /// (ADR-0906). The one method callable from any thread: it skips the
+    /// thread-affinity check and takes no connection lock, so it reaches a
+    /// statement another thread is running (the GIL is released around it).
+    /// The cancelled statement raises with the cancellation error
+    /// (`query cancelled`); a cancel with no statement running is dropped,
+    /// never queued, and a closed database ignores it.
+    fn cancel(&self) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.cancel.cancel();
+        }
     }
 
     /// Execute a Cypher query and return the result. With `read_only` the

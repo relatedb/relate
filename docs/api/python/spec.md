@@ -285,6 +285,36 @@ used, limit = conn.memory_usage()
 assert used > before and limit is None
 ```
 
+## Cancel (ADR-0906)
+
+- `Connection.cancel()` — end the statement running on the connection at its
+  next poll. The one connection method callable from any thread: it takes no
+  connection lock and skips the thread-affinity check (every other method
+  still raises `ProgrammingError` off the opening thread). The cancelled
+  statement raises `OperationalError` with the message `query cancelled`; the
+  connection stays usable. A cancel with no statement running is dropped, not
+  queued, so a late cancel never aborts the next statement: a caller that must
+  be sure repeats it until the statement returns. A no-op after `close()`. In
+  an open transaction a cancelled statement fails the transaction
+  (`rollback()` ends it), as a timed-out one does. The engine releases the GIL
+  while a statement runs, so a second thread can call `cancel()` meanwhile.
+
+```python
+import threading, time
+done = threading.Event()
+def canceller():
+    while not done.is_set():
+        conn.cancel()
+        time.sleep(0.01)
+threading.Thread(target=canceller).start()
+try:
+    conn.cursor().execute("UNWIND range(1, 10000000000) AS x RETURN count(x)")
+except relate.OperationalError as e:
+    print(e)                       # query cancelled
+finally:
+    done.set()
+```
+
 ## Statement timeout (ADR-0692)
 
 - `Connection.statement_timeout` — the per-statement budget in seconds

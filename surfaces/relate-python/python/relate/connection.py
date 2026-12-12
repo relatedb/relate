@@ -253,6 +253,24 @@ class Connection:
         self._check_closed()
         _native(lambda: self._db.begin_transaction(read_only=read_only))
 
+    # --- Cancellation (ADR-0906) -----------------------------------------
+
+    def cancel(self) -> None:
+        """End the statement running on this connection, from any thread.
+
+        The one connection method that is safe to call from a thread other
+        than the one that opened it (``threadsafety`` stays 1 for
+        everything else): it takes no connection lock and skips the
+        thread-affinity check. The running statement raises
+        ``OperationalError`` (``query cancelled``) and the connection stays
+        usable. A cancel with no statement running is dropped, not queued,
+        so a late cancel never aborts the next statement -- a caller that
+        must be sure repeats it until the statement returns. A no-op once
+        the connection is closed. In an open transaction a cancelled
+        statement fails the transaction (``rollback()`` ends it), as a
+        timed-out one does."""
+        self._db.cancel()
+
     def commit(self) -> Optional[str]:
         """Commit the open transaction (a no-op in autocommit mode).
 
