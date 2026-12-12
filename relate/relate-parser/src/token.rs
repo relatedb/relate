@@ -685,25 +685,70 @@ macro_rules! declare_keywords {
             longest
         };
 
+        const SHORTEST_KEYWORD_BYTES: usize = {
+            let lengths = [$($spelling.len()),+];
+            let mut shortest = usize::MAX;
+            let mut i = 0;
+            while i < lengths.len() {
+                if lengths[i] < shortest {
+                    shortest = lengths[i];
+                }
+                i += 1;
+            }
+            shortest
+        };
+
+        const _: () = assert!(LONGEST_KEYWORD_BYTES < 32);
+
+        /// Per-first-letter bitmask of valid keyword byte lengths, derived
+        /// from the one vocabulary declaration below: bit `len` of
+        /// `KEYWORD_LEN_MASK[first_upper - b'A']` is set iff a keyword
+        /// begins with `first_upper` and has byte length `len`. Rejects
+        /// non-keyword identifiers (variables, labels, property keys) in
+        /// one shift-and-mask before copying or uppercasing into the stack
+        /// buffer.
+        const KEYWORD_LEN_MASK: [u32; 26] = {
+            let spellings: &[&[u8]] = &[$($spelling),+];
+            let mut masks = [0u32; 26];
+            let mut i = 0;
+            while i < spellings.len() {
+                let s = spellings[i];
+                let first = s[0];
+                assert!(first >= b'A' && first <= b'Z');
+                masks[(first - b'A') as usize] |= 1u32 << s.len();
+                i += 1;
+            }
+            masks
+        };
+
         /// Look up a keyword from an identifier string (case-insensitive
         /// uppercase).
         ///
-        /// No heap copy (ADR-0505): identifiers longer than
-        /// [`LONGEST_KEYWORD_BYTES`] short-circuit to `Identifier`; shorter
-        /// ones are ASCII-uppercased into a fixed stack buffer and matched
-        /// against byte literals. Non-ASCII bytes pass through untouched
-        /// (only `make_ascii_uppercase` is applied), so a Unicode
-        /// identifier (ADR-0182) never matches a keyword — the same
-        /// behavior `to_ascii_uppercase` gave.
+        /// No heap copy (ADR-0505): identifiers outside
+        /// `[SHORTEST_KEYWORD_BYTES, LONGEST_KEYWORD_BYTES]` or whose
+        /// `(first_ascii_letter, len)` bit is unset in [`KEYWORD_LEN_MASK`]
+        /// short-circuit to `Identifier`; remaining candidates are
+        /// ASCII-uppercased into a fixed stack buffer and matched against
+        /// byte literals. Non-ASCII bytes pass through untouched (only
+        /// `make_ascii_uppercase` is applied), so a Unicode identifier
+        /// (ADR-0182) never matches a keyword — the same behavior
+        /// `to_ascii_uppercase` gave.
         pub fn lookup_keyword(ident: &str) -> TokenType {
-            if ident.len() > LONGEST_KEYWORD_BYTES {
+            let bytes = ident.as_bytes();
+            let len = bytes.len();
+            if !(SHORTEST_KEYWORD_BYTES..=LONGEST_KEYWORD_BYTES).contains(&len) {
+                return TokenType::Identifier;
+            }
+            let first = bytes[0].to_ascii_uppercase();
+            if !first.is_ascii_uppercase()
+                || (KEYWORD_LEN_MASK[(first - b'A') as usize] & (1u32 << len)) == 0
+            {
                 return TokenType::Identifier;
             }
             let mut buf = [0u8; LONGEST_KEYWORD_BYTES];
-            let bytes = ident.as_bytes();
-            buf[..bytes.len()].copy_from_slice(bytes);
-            buf[..bytes.len()].make_ascii_uppercase();
-            match &buf[..bytes.len()] {
+            buf[..len].copy_from_slice(bytes);
+            buf[..len].make_ascii_uppercase();
+            match &buf[..len] {
                 $( $spelling => $variant, )+
                 _ => TokenType::Identifier,
             }

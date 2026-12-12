@@ -463,7 +463,7 @@ impl Connection {
                     stages: compiled.stages,
                     plan_cache: crate::PlanCacheOutcome::Miss,
                 },
-                EffectiveParams::Merged(compiled.effective),
+                compiled.effective,
                 seed_spellings,
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),

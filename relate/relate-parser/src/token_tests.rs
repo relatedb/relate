@@ -89,6 +89,35 @@ fn test_every_keyword_spelling_classifies_case_insensitively() {
             ty,
             "{spelling}"
         );
+        // Mixed case exercises both upper/lower paths of the first-letter
+        // bitmask fast-reject and the stack-buffer uppercase pass.
+        let mixed: String = spelling
+            .bytes()
+            .enumerate()
+            .map(|(i, b)| {
+                if i % 2 == 0 {
+                    (b as char).to_ascii_lowercase()
+                } else {
+                    b as char
+                }
+            })
+            .collect();
+        assert_eq!(lookup_keyword(&mixed), ty, "{spelling} ({mixed})");
+    }
+    // Fast-reject negative cases: empty, 1-byte variables, non-ASCII starts,
+    // length-mismatched labels/identifiers, and over-long identifiers.
+    for ident in [
+        "",
+        "n",
+        "a",
+        "r",
+        "_x",
+        "αβ",
+        "User",
+        "Person",
+        "very_long_identifier_name",
+    ] {
+        assert_eq!(lookup_keyword(ident), TokenType::Identifier, "{ident:?}");
     }
 }
 

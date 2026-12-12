@@ -358,10 +358,10 @@ fn parse_timed(
 /// participation is decided where it must be, in the cache's own lookup
 /// before any stage runs; a statement *referencing* an `__AUTO_*` name
 /// still bails inside the normalizer, for the same reserved-name reason.
-pub fn normalize_statement(
-    src: &str,
+pub fn normalize_statement<'a>(
+    src: &'a str,
     preview: relate_core::PreviewFeatures,
-) -> relate_parser::NormalizeOutcome {
+) -> relate_parser::NormalizeOutcome<'a> {
     relate_parser::normalize_statement(src, parse_options(preview))
 }
 

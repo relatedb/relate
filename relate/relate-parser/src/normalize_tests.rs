@@ -3,26 +3,25 @@
 
 use super::*;
 use crate::auto_parameter::{
-    authored_spellings, auto_parameter_number_kind, substitute_auto_parameters, AuthoredSpellings,
-    NumberKind,
+    auto_parameter_number_kind, substitute_auto_parameters, AuthoredSpellings, NumberKind,
 };
 use NormalizedValue::Int;
 
 /// Normalize with every preview gate closed (the dialect floor).
-fn norm(src: &str) -> NormalizeOutcome {
+fn norm(src: &str) -> NormalizeOutcome<'_> {
     normalize_statement(src, ParseOptions::default())
 }
 
 /// [`normalized`] under explicit options — the one gated-outcome unwrap,
 /// so a preview-gated scenario never re-spells the match and its panic.
-fn normalized_with(src: &str, options: ParseOptions) -> Normalized {
+fn normalized_with(src: &str, options: ParseOptions) -> Normalized<'_> {
     match normalize_statement(src, options) {
         NormalizeOutcome::Normalized(n) => n,
         NormalizeOutcome::NotCacheable => panic!("expected {src:?} to normalize"),
     }
 }
 
-fn normalized(src: &str) -> Normalized {
+fn normalized(src: &str) -> Normalized<'_> {
     normalized_with(src, ParseOptions::default())
 }
 
@@ -31,7 +30,7 @@ fn template(src: &str) -> String {
 }
 
 fn values(src: &str) -> Vec<(String, NormalizedValue)> {
-    normalized(src).values
+    normalized(src).values()
 }
 
 /// Keyword case is deliberately NOT folded: the dialect keeps keyword
@@ -144,17 +143,18 @@ fn lists_collapse_to_one_param() {
 #[test]
 fn subscripts_keep_their_brackets() {
     // Function result subscripted — the sqlite-gate PR mix's `kinds` shape.
-    let n = normalized("MATCH (n) RETURN labels(n)[0] AS kind");
+    let src = "MATCH (n) RETURN labels(n)[0] AS kind";
+    let n = normalized(src);
     assert_eq!(
         n.template,
         "MATCH ( n ) RETURN labels ( n ) [ $__AUTO_INT_0__ ] AS kind"
     );
     assert_eq!(
-        n.rewritten,
+        n.splice_rewritten(),
         "MATCH (n) RETURN labels(n)[$__AUTO_INT_0__] AS kind"
     );
-    assert_eq!(n.values, vec![("__AUTO_INT_0__".into(), Int(0))]);
-    assert_eq!(n.spellings, vec!["0".to_string()]);
+    assert_eq!(n.values(), vec![("__AUTO_INT_0__".into(), Int(0))]);
+    assert_eq!(n.authored_spellings()[0].authored, "0");
 
     // A variable, a property, and a list literal subscripted — all postfix.
     assert_eq!(template("RETURN xs[0]"), "RETURN xs [ $__AUTO_INT_0__ ]");
@@ -618,8 +618,9 @@ fn rewritten_statement_parses() {
     ] {
         crate::parser::parse(src).expect("the original parses");
         let n = normalized(src);
-        crate::parser::parse(&n.rewritten)
-            .unwrap_or_else(|e| panic!("rewritten of {src:?} parses: {e}\n{}", n.rewritten));
+        let rewritten = n.splice_rewritten();
+        crate::parser::parse(&rewritten)
+            .unwrap_or_else(|e| panic!("rewritten of {src:?} parses: {e}\n{rewritten}"));
     }
 }
 
@@ -628,13 +629,14 @@ fn rewritten_statement_parses() {
 /// stays uncached.
 #[test]
 fn cypher_preamble_integer_fails_closed() {
-    let n = normalized("CYPHER 25 MATCH (n) RETURN n");
+    let src = "CYPHER 25 MATCH (n) RETURN n";
+    let n = normalized(src);
+    let rewritten = n.splice_rewritten();
     assert!(
-        n.rewritten.contains("$__AUTO_INT_0__"),
-        "the version became a placeholder: {}",
-        n.rewritten
+        rewritten.contains("$__AUTO_INT_0__"),
+        "the version became a placeholder: {rewritten}",
     );
-    assert!(crate::parser::parse(&n.rewritten).is_err());
+    assert!(crate::parser::parse(&rewritten).is_err());
 }
 
 /// Whitespace and comments never affect the template. A placeholder keeps
@@ -647,20 +649,22 @@ fn whitespace_and_comments_do_not_affect_the_template() {
         template("MATCH (n:User {id: 42}) RETURN n"),
         template("MATCH\n ( n : User { id: 42 } )\n// find\n RETURN n")
     );
-    let n = normalized("MATCH (n:User {id: 42}) RETURN n LIMIT 3");
-    crate::parser::parse(&n.rewritten)
-        .unwrap_or_else(|e| panic!("the spliced form parses: {e}\n{}", n.rewritten));
-    let limited = normalized("RETURN 1 LIMIT 2");
+    let src = "MATCH (n:User {id: 42}) RETURN n LIMIT 3";
+    let n = normalized(src);
+    let rewritten = n.splice_rewritten();
+    crate::parser::parse(&rewritten)
+        .unwrap_or_else(|e| panic!("the spliced form parses: {e}\n{rewritten}"));
+    let limited_src = "RETURN 1 LIMIT 2";
+    let limited = normalized(limited_src).splice_rewritten();
     assert!(
-        limited.rewritten.contains("$__AUTO_INT_0__ LIMIT"),
-        "keyword stays a separate token: {}",
-        limited.rewritten
+        limited.contains("$__AUTO_INT_0__ LIMIT"),
+        "keyword stays a separate token: {limited}",
     );
-    let added = normalized("RETURN 1+2");
+    let added_src = "RETURN 1+2";
+    let added = normalized(added_src).splice_rewritten();
     assert!(
-        added.rewritten.contains("$__AUTO_INT_0__+$__AUTO_INT_1__"),
-        "operator stays glued: {}",
-        added.rewritten
+        added.contains("$__AUTO_INT_0__+$__AUTO_INT_1__"),
+        "operator stays glued: {added}",
     );
 }
 
@@ -717,7 +721,7 @@ mod substitute {
         let NormalizeOutcome::Normalized(normalized) = norm(src) else {
             panic!("expected {src:?} to normalize");
         };
-        authored_spellings(&normalized.values, &normalized.spellings)
+        normalized.authored_spellings()
     }
 
     /// Every extracted literal's placeholder substitutes back to its
@@ -893,4 +897,16 @@ fn number_placeholders_read_back_as_their_kind() {
     ] {
         assert_eq!(auto_parameter_number_kind(name), None, "{name}");
     }
+}
+
+/// A statement without literals produces an empty replacements list and
+/// lazy splicing returns the input verbatim.
+#[test]
+fn no_literals_lazy_splice_returns_source_verbatim() {
+    let src = "MATCH (n:Person)-[:KNOWS]->(m:Person) RETURN n.name, m.name";
+    let n = normalized(src);
+    assert!(!n.has_replacements());
+    assert!(n.values().is_empty());
+    assert!(n.authored_spellings().is_empty());
+    assert_eq!(n.splice_rewritten(), src);
 }

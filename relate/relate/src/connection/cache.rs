@@ -71,13 +71,15 @@ pub(super) enum Lookup {
 }
 
 /// The insert seed a seed-bearing miss hands the uncached tail
-/// (ADR-0503): the lookup's template triple — everything
-/// [`Connection::insert_cache_entry`] needs beyond the admission's own
+/// (ADR-0503): the lookup's template, optional spliced statement text
+/// (`None` when no literals were replaced and the caller's original text
+/// parses directly), extracted values, and authored spellings — everything
+/// [`Connection::publish_cache_entry`] needs beyond the admission's own
 /// facts. A bypass or a skip carries no seed (`None`): no insert.
 #[derive(Debug)]
 pub(super) struct InsertSeed {
     pub(super) template: String,
-    pub(super) rewritten: String,
+    pub(super) rewritten: Option<String>,
     pub(super) values: Vec<(String, Value)>,
     /// The `(placeholder, authored spelling)` pairs, parallel to `values`
     /// (ADR-0718): the insert's raw record remembers them so its raw hits
@@ -97,6 +99,14 @@ pub(super) enum EffectiveParams {
 }
 
 impl EffectiveParams {
+    fn from_caller(params: &BTreeMap<String, Value>, values: &[(String, Value)]) -> Self {
+        if values.is_empty() {
+            Self::Caller
+        } else {
+            Self::Merged(effective_params(params, values))
+        }
+    }
+
     pub(super) fn as_map<'a>(
         &'a self,
         caller: &'a BTreeMap<String, Value>,
@@ -228,15 +238,18 @@ impl Connection {
         else {
             return Lookup::Skip;
         };
-        // The authored spellings, zipped once from the normalization's
-        // two parallel vectors (ADR-0718): both lookup arms share them.
-        // Zipped before the values move out of the normalization below.
-        let spellings =
-            relate_parser::authored_spellings(&normalized.values, &normalized.spellings);
-        let Some(values) = crate::plan_cache::engine_values(normalized.values) else {
+        // Release the plan-cache mutex immediately after probing the map,
+        // before splicing or converting extracted literal values.
+        let hit = crate::plan_cache::lock(&self.inner).find_template(&normalized.template);
+        let rewritten = match (&hit, normalized.has_replacements()) {
+            (None, true) => Some(normalized.splice_rewritten()),
+            _ => None,
+        };
+        let (template, raw_values, spellings) = normalized.into_parts();
+        let Some(values) = crate::plan_cache::engine_values(raw_values) else {
             return Lookup::Skip;
         };
-        match crate::plan_cache::lock(&self.inner).find_template(&normalized.template) {
+        match hit {
             Some(handles) => Lookup::Hit(HitPayload {
                 handles,
                 values: Arc::new(values),
@@ -244,8 +257,8 @@ impl Connection {
                 stage: crate::PlanCacheOutcome::HitTemplate,
             }),
             None => Lookup::Miss(InsertSeed {
-                template: normalized.template,
-                rewritten: normalized.rewritten,
+                template,
+                rewritten,
                 values,
                 spellings: Arc::new(spellings),
             }),
@@ -282,11 +295,7 @@ impl Connection {
         // The effective parameters: the caller's map plus this statement's
         // extracted literal values (Caller when no auto-parameters were extracted,
         // avoiding a BTreeMap clone on the hit path).
-        let effective = if values.is_empty() {
-            EffectiveParams::Caller
-        } else {
-            EffectiveParams::Merged(effective_params(params, values))
-        };
+        let effective = EffectiveParams::from_caller(params, values);
         let effective_ref = effective.as_map(params);
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
         let current = stamps.generation;
@@ -461,14 +470,16 @@ impl Connection {
             values,
             spellings,
         } = seed;
-        let effective = effective_params(params, &values);
+        let effective = EffectiveParams::from_caller(params, &values);
+        let effective_ref = effective.as_map(params);
+        let source = rewritten.as_deref().unwrap_or(cypher);
         // ADR-0699: the guarded front-end parse, the same helper the
         // uncached admission tail uses — a store-registered procedure
         // (ADR-0116 §10) is never shadowed by a compat-callables table
         // entry in the cached compile either. A failed compile (including
         // a guard health error) declines the cache: the uncached tail
         // re-runs every stage and reports the error there.
-        let Ok(parsed) = self.parse_with_store_predicate(&rewritten, preview, policy, &effective)
+        let Ok(parsed) = self.parse_with_store_predicate(source, preview, policy, effective_ref)
         else {
             return Ok(None);
         };
@@ -482,19 +493,19 @@ impl Connection {
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
         let Ok((plan, key_stats_epoch)) = self.plan_stamped_under_guard(
             parsed.query.clone(),
-            &effective,
+            effective_ref,
             crate::stats::ValuePricing::FromValues,
         ) else {
             return Ok(None);
         };
-        let Ok(stamp) = self.gates_classify_under_guard(&plan, &effective) else {
+        let Ok(stamp) = self.gates_classify_under_guard(&plan, effective_ref) else {
             return Ok(None);
         };
         // ADR-0687: the footprint is captured under the same guard the
         // plan was compiled under, so its counts are the plan's own.
         let footprint = Arc::new(self.footprint_under_guard(
             &plan,
-            &effective,
+            effective_ref,
             crate::stats::ValuePricing::FromValues,
         ));
         let coherence = crate::plan_coherence::PlanCoherence {
@@ -583,7 +594,7 @@ pub(super) struct ParameterizedCompile {
     /// A hop bound was read from a parameter (ADR-0869): the plan holds
     /// that value, so it never inserts.
     pub(super) plan_depends_on_params: bool,
-    pub(super) effective: BTreeMap<String, Value>,
+    pub(super) effective: EffectiveParams,
     pub(super) pending: PendingCache,
 }
 
