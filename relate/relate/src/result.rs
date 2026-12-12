@@ -224,11 +224,10 @@ pub struct QueryResult {
     /// # Ok::<(), relate::Error>(())
     /// ```
     pub plan: Option<Box<crate::PlanArtifacts>>,
-    /// The notifications a plain schema statement raised (ADR-0876's
-    /// exception to ADR-0363 for schema DDL): a `CREATE ... IF NOT EXISTS` the schema
-    /// already satisfied, a `DROP ... IF EXISTS` of a missing object. Empty
-    /// on every other plain run and on `EXPLAIN`/`PROFILE`, whose list rides
-    /// the plan artifact; [`Self::notifications`] is the one reader.
+    /// Execution-time notifications raised on a plain run (schema DDL skip
+    /// notes under ADR-0876 and ontology tool lint warnings under ADR-0912).
+    /// Merged into the plan artifact on `PROFILE`; [`Self::notifications`] is
+    /// the one reader.
     run_notifications: Vec<Notification>,
     /// Peak logical workspace, in bytes, when admission is on. `None` when
     /// it is off, and on `EXPLAIN` (the peak rides
@@ -266,7 +265,7 @@ impl QueryResult {
             effect: r.effect,
             bookmark: None,
             plan: None,
-            run_notifications: Vec::new(),
+            run_notifications: r.notifications,
             receipt: None,
             _retained_ledger: None,
         }
@@ -344,12 +343,16 @@ impl QueryResult {
             })
     }
 
-    /// Stamp the notifications a plain schema statement raised — the one
-    /// construction of a run-notification-carrying result, so a plan-less
-    /// result's list is only ever the schema derivation's.
+    /// Append plain-run notifications (schema DDL skip notes under ADR-0876)
+    /// without discarding execution-time notifications already attached to the
+    /// result.
     pub(crate) fn with_run_notifications(mut self, notifications: Vec<Notification>) -> Self {
-        self.run_notifications = notifications;
+        self.run_notifications.extend(notifications);
         self
+    }
+
+    pub(crate) fn take_run_notifications(&mut self) -> Vec<Notification> {
+        std::mem::take(&mut self.run_notifications)
     }
 
     /// The engine-reported statement elapsed in wall-clock milliseconds

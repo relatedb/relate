@@ -131,3 +131,10 @@ nothing. No Relate-side validation, no converter change.
   [ADR-0487](./0487-ontology-graph-spec-1-1-0-bump.md)'s,
   [ADR-0744](./0744-ontology-spec-read-range-gate.md)'s and
   [ADR-0810](./0810-ontology-graph-spec-1-2-0-bump.md)'s line.
+
+## Later references
+
+- [ADR-0912](./0912-ontology-tools-catalog-and-mcp-exposure.md) adds
+  Relate-side catalog extraction, reserved-name rejection, set-time tool lint
+  notifications, Cypher discovery, and MCP exposure for the `tools` extension
+  map introduced here. Everything else in this decision stands.

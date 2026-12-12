@@ -140,22 +140,28 @@ pub fn plan_parameter_names(plan: &LogicalPlan) -> Vec<&str> {
     names.into_inner()
 }
 
-/// The parameters `plan` references but `params` does not supply — the
-/// ADR-0308 predicate, in one place. Two consumers read it: the facade's
-/// admission gate, which refuses the statement (`connection::dispatch::
-/// post_explain_gates`), and the `01N60` notice the notification derivation
-/// raises under `EXPLAIN` (ADR-0363), so the refusal and the notice can
-/// never disagree about which names are unbound.
+/// The parameters `plan` references that `is_declared` rejects — the
+/// ADR-0308 missing-parameter predicate in one place (used by admission
+/// gating, `01N60` notifications, and `db.ontology.set` tool linting).
 ///
 /// The order is [`plan_parameter_names`]' — first appearance, each once.
+pub fn plan_missing_parameters_where(
+    plan: &LogicalPlan,
+    is_declared: impl Fn(&str) -> bool,
+) -> Vec<&str> {
+    plan_parameter_names(plan)
+        .into_iter()
+        .filter(|name| !is_declared(name))
+        .collect()
+}
+
+/// The parameters `plan` references but `params` does not supply — the
+/// `BTreeMap` specialization of [`plan_missing_parameters_where`].
 pub fn plan_missing_parameters<'a>(
     plan: &'a LogicalPlan,
     params: &std::collections::BTreeMap<String, relate_core::Value>,
 ) -> Vec<&'a str> {
-    plan_parameter_names(plan)
-        .into_iter()
-        .filter(|name| !params.contains_key(*name))
-        .collect()
+    plan_missing_parameters_where(plan, |name| params.contains_key(name))
 }
 
 /// The canonical way to visit a [`LogicalPlan`] PART BY PART: each part's

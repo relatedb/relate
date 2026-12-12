@@ -363,6 +363,9 @@ pub struct QueryResult {
     /// the one place that names it. See [`StatementEffect`] for why neither
     /// the plan's query type nor the mutation counters can answer this.
     pub effect: StatementEffect,
+    /// Execution-time notifications emitted during the statement (e.g.
+    /// `db.ontology.set` tool validation warnings).
+    pub notifications: Vec<relate_model::wire::Notification>,
 }
 
 impl QueryResult {
@@ -383,6 +386,7 @@ impl QueryResult {
             rows,
             stats,
             effect,
+            notifications: Vec::new(),
         }
     }
 
@@ -610,8 +614,9 @@ fn begin_statement_entry<'q>(
     })
 }
 
-/// Name the statement's effect and finish the result — the one assignment to
-/// [`QueryResult::effect`], and the one token-ledger poll. Every entry into a
+/// Name the statement's effect, drain execution-time notifications, and finish
+/// the result — the one assignment to [`QueryResult::effect`], the one
+/// notification drain, and the one token-ledger poll. Every entry into a
 /// statement (the write path, the unvalidated path, a read admission) runs
 /// the un-finished runner and ends here exactly once, so no entry can return
 /// a fabricated effect for a statement that wrote, and none stamps twice.
@@ -626,6 +631,7 @@ pub(crate) fn finish_statement(
     attempted: bool,
 ) -> Result<QueryResult> {
     result.effect = StatementEffect::from_facts(attempted, graph.applied_ops() > 0);
+    result.notifications = graph.take_notifications();
     let result = finish_tokens(result)?;
     // ADR-0691: last, so the effect stamp and the token poll stay the
     // boundary's exactly-once steps and a refusal is only ever the cap's.

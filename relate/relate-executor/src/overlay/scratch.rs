@@ -13,6 +13,7 @@ use crate::graph::{EntityId, LabelProbe, QueryStats};
 use crate::redo::RedoOp;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Node, NodeId, RelId, Relationship, Result};
+use relate_model::wire::Notification;
 
 use super::distinct_labels;
 use super::prop_ix::ScratchPropIndex;
@@ -188,6 +189,9 @@ pub(super) struct StatementState {
     /// ([`ExecGraph::with_grouped_writes`](super::ExecGraph::with_grouped_writes)):
     /// open only for the span of one SET's writes on that entity.
     pub(super) grouped_writes: Option<GroupedWrites>,
+    /// Execution-time query notifications emitted by this statement (e.g.
+    /// `db.ontology.set` tool lint warnings).
+    pub(super) notifications: Vec<Notification>,
 }
 
 /// Per-attempt write buffer. The shared `Graph` is not mutated until `apply_redo`.
@@ -590,6 +594,14 @@ impl WriteScratch {
     /// through the redo funnel, across ADR-0210 batch drains too.
     pub(crate) fn applied_ops(&self) -> u64 {
         self.statement.applied_ops
+    }
+
+    pub(crate) fn push_notification(&mut self, notification: Notification) {
+        self.statement.notifications.push(notification);
+    }
+
+    pub(crate) fn take_notifications(&mut self) -> Vec<Notification> {
+        std::mem::take(&mut self.statement.notifications)
     }
 
     /// The statement-entry reset of the statement-spanning state: the

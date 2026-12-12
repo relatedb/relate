@@ -637,6 +637,26 @@ impl<'a> ExecGraph<'a> {
         self.scratch.map(|s| s.borrow().applied_ops()).unwrap_or(0)
     }
 
+    /// Record an execution-time notification on this write view.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a read-only view without a write overlay.
+    pub(crate) fn push_notification(&self, notification: relate_model::wire::Notification) {
+        self.scratch
+            .expect("execution-time notifications require a write overlay")
+            .borrow_mut()
+            .push_notification(notification);
+    }
+
+    /// Drain execution-time notifications recorded on this view (empty for a
+    /// read-only view with no write overlay).
+    pub(crate) fn take_notifications(&self) -> Vec<relate_model::wire::Notification> {
+        self.scratch
+            .map(|s| s.borrow_mut().take_notifications())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn scratch_snapshot(&self) -> Option<ScratchCheckpoint> {
         self.scratch.map(|scratch| scratch.borrow().checkpoint())
     }

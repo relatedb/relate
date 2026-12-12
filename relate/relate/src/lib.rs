@@ -230,6 +230,9 @@ pub use relate_executor::EXPRESSION_BUDGET_BYTES;
 // single-sourced denominator, never re-spelled by a consumer).
 #[doc(hidden)]
 pub use relate_executor::REARRIVAL_WORK_BUDGET;
+pub use relate_model::mcp_tools::{
+    is_reserved_product_mcp_tool_name, RESERVED_PRODUCT_MCP_TOOL_NAMES,
+};
 /// The query-notification record and vocabulary (ADR-0363), with the three
 /// wire serializers re-exported beside it so a consumer imports one crate:
 /// [`notification_to_wire_json`], [`notifications_to_wire_json`] and
@@ -240,6 +243,11 @@ pub use relate_model::wire::{
     error_envelope, notification_to_neo4j_json, notification_to_wire_json,
     notifications_to_wire_json, EstimateProvenance, Notification, NotificationCategory,
     NotificationKind, NotificationSeverity,
+};
+pub use relate_ontology::{
+    CatalogWarning, NameAdjustment, OntologyToolCatalog, ParseToolScopeError,
+    ReservedNameCollision, ReservedToolNameError, ResolvedTool, ToolArgError, ToolParameter,
+    ToolParameterType, ToolScope, ToolScopeKind, ToolSearchQuery, ToolType,
 };
 pub use relate_planner::QueryType;
 // LABS-1120: the plan-cache outcome rides the result header — the one

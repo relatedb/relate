@@ -199,6 +199,7 @@ mod not_parenthesized_operand;
 mod notifications;
 mod number_literal_chain_regroup;
 mod ontology_file_open_tail;
+mod ontology_tools;
 mod optional_degree_count_and_union_profile;
 mod order_by_function_case_match;
 mod order_by_id_scan_order;

@@ -108,10 +108,10 @@ pub use crate::order::{
 pub use crate::order::{crossover_scan_rows, plain_limit_declines_mixed_union, range_seek_gated};
 pub use crate::plan::{
     plan, plan_any_clause, plan_contains_dynamic_operands, plan_contains_in_transactions,
-    plan_is_create_only, plan_missing_parameters, plan_output_names, plan_output_names_expect,
-    plan_parameter_names, plan_with_stats, plan_with_tokens, query_any_clause, try_walk_plan_exprs,
-    walk_plan, walk_plan_clauses, walk_plan_parts, walk_query_parts, LogicalPlan, MatchStrategyMap,
-    PlanPart,
+    plan_is_create_only, plan_missing_parameters, plan_missing_parameters_where, plan_output_names,
+    plan_output_names_expect, plan_parameter_names, plan_with_stats, plan_with_tokens,
+    query_any_clause, try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts,
+    walk_query_parts, LogicalPlan, MatchStrategyMap, PlanPart,
 };
 pub use crate::query_type::{query_type, QueryType};
 pub use crate::stats::{

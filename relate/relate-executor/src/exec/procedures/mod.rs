@@ -21,6 +21,7 @@
 
 mod contract;
 mod ontology;
+mod ontology_tools_lint;
 mod resolve;
 mod scans;
 

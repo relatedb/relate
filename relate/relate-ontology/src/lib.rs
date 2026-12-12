@@ -90,11 +90,12 @@ mod serialize;
 mod spec;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod value;
 
 pub use canonical::{
-    canonical_json, canonicalize_ontology_document, parse_stored_ontology_document,
-    render_ontology_document,
+    canonical_json, canonicalize_ontology_document, canonicalize_ontology_document_with_model,
+    parse_stored_ontology_document, render_ontology_document,
 };
 pub use document::parse_ontology_document;
 pub use error::{Construct, OntologyError};
@@ -112,11 +113,19 @@ pub use ontology_graph_spec::model::property::{Neo4jType, Property};
 pub use ontology_graph_spec::model::relationship::{
     Relationship, RelationshipIndex, RelationshipTarget,
 };
-pub use ontology_graph_spec::model::types::{ConstraintType, IndexType};
+pub use ontology_graph_spec::model::tool::{Tool, ToolParameter};
+pub use ontology_graph_spec::model::types::{
+    ConstraintType, IndexType, ToolParameterType, ToolType,
+};
 pub use ontology_graph_spec::model::GraphModel;
 pub use parse::{detect_format, parse_document_value, ParsedSource};
 pub use serialize::{to_json_sorted_string, to_json_string, to_yaml_string};
 pub use spec::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI};
+pub use tools::{
+    is_valid_tool_name_char, validate_tool_names, CatalogWarning, NameAdjustment,
+    OntologyToolCatalog, ParseToolScopeError, ReservedNameCollision, ReservedToolNameError,
+    ResolvedTool, ToolArgError, ToolScope, ToolScopeKind, ToolSearchQuery, MAX_TOOL_NAME_LEN,
+};
 pub use value::Value;
 
 // The map behind `Value::Object` — the enum already publishes the
