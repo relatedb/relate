@@ -70,6 +70,7 @@ use super::match_arm::hash_join_disabled;
 
 use super::aggregate::Aggregation;
 use super::classification::{ProjectionClass, ProjectionFields};
+use super::closed_conjuncts::judge_entering_filter;
 use super::ladder_facts::MatchClauseInputs;
 use super::match_clause::{charge_and_fold, run_match_operator_ladder, LadderRun};
 use super::match_consumer::{open_sink, Sink};
@@ -544,6 +545,7 @@ impl<'a> Stage<'a> {
     fn run_batch(&self, graph: &ExecGraph<'_>) -> Result<()> {
         let mut batch = std::mem::take(&mut *self.buffer.borrow_mut());
         graph.check_cancelled()?;
+        let entering = !self.ran.get() && !batch.is_empty();
         self.ran.set(true);
         self.rows_in.set(self.rows_in.get() + batch.len() as u64);
         let stats = self.observed.as_ref().map(|observed| &observed.stats);
@@ -569,6 +571,12 @@ impl<'a> Stage<'a> {
                 tail,
                 cache,
             } => {
+                // ADR-0895: an `OPTIONAL MATCH` stage's filter starts when
+                // the first outer row enters it, whether or not its pattern
+                // matches anything for that row.
+                if let (true, true, Some(where_expr)) = (entering, *optional, where_clause) {
+                    judge_entering_filter(self.ctx, where_expr)?;
+                }
                 if let Some(live) = live_in {
                     trim_rows(graph, &mut batch, live);
                 }

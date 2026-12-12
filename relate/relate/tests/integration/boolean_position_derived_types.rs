@@ -184,8 +184,7 @@ fn derived_non_boolean_predicates_reject_on_a_zero_row_match() {
 
 /// The controls: boolean predicates answer, and the shapes the reference
 /// engine accepts statically (an undeclared return, a property read, a
-/// `+` over an unknown operand, `reverse(1)` behind a zero-row match)
-/// keep their row answers.
+/// `+` over an unknown operand) keep their row answers.
 #[test]
 fn boolean_and_statically_undecided_predicates_keep_their_answers() {
     let mut conn = connection();
@@ -201,10 +200,6 @@ fn boolean_and_statically_undecided_predicates_keep_their_answers() {
         ("MATCH (n:Movie) WHERE timestamp() RETURN n", 0),
         ("MATCH (n:Movie) WHERE null + 2 RETURN n", 0),
         ("MATCH (n:Movie) WHERE n.x + 1 RETURN n", 0),
-        (
-            "MATCH (n:Person {name:'nobody'}) WHERE reverse(1) IN ['x'] RETURN n",
-            0,
-        ),
     ] {
         assert_eq!(rows(&mut conn, statement).len(), count, "`{statement}`");
     }

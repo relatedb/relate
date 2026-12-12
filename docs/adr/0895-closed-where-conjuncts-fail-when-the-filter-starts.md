@@ -5,7 +5,7 @@ claim: 8288ad7f6084cc0e424fc2ddb3314902e9bc485a
 date: 2026-12-11
 deciders: Relate maintainers
 name: 0895-closed-where-conjuncts-fail-when-the-filter-starts
-status: proposed
+status: accepted
 tags:
   - dialect
   - errors
@@ -19,8 +19,6 @@ REFERENCES:
 ---
 
 # ADR-0895: A closed WHERE conjunct that must fail fails the statement when its filter starts
-
-A proposal: nothing is implemented until the maintainer rules.
 
 ## Context
 
@@ -54,6 +52,7 @@ What the reference raises before any row, with no row needed:
 | `WHERE 1 <= 1999/0`, `(1/0) IS NULL`, `abs(1/0) = 1`, `1 % 0 = 0` | 22012 division by zero | `[]` |
 | `WHERE 9223372036854775807 + 1 > 0`, `toInteger('99999999999999999999') = 1` | 22003 out of range | `[]` |
 | `WHERE left('Memento', -1) = 'x'`, `right('abc', -1)`, `substring('abc', -1)`, `size(range(1,5,0)) > 0` | 22N38 invalid argument | `[]` |
+| `WHERE reverse(1) IN ['x']`, `size(1) > 0`, `toUpper(1) = 'A'` | 22N01 / 22N27 invalid type | `[]` |
 | `WHERE datetime({timezone:'Nope/Zone'}) IS NOT NULL`, `date('bad')` | 22000 / 22007 | `[]` / the same error |
 | `WHERE 1999 / $z`, `$z` bound to `0` | 22012: a parameter is a plan-time constant | `[]` |
 | `WHERE n.name = 'x' AND 1/0 > 0`, `n.f AND 1/0 = 1`, `true AND 1/0 > 0`, `false OR 1/0 > 0`, `null AND 1/0 > 0` | 22012: the closed conjunct is judged on its own | `[]` |
@@ -93,7 +92,7 @@ both raise 22012, while their `OR` twins (`b OR (1/0 = 1)`, `n.t OR 1/0 =
 division by zero and out-of-range arguments all carry a row (`CREATE (n
 {p: 1 / 0})`, `RETURN left('abcd', -1)`) and are unaffected.
 
-## Decision (proposed)
+## Decision
 
 1. **The unit is the closed conjunct.** A top-level conjunct of a
    `MATCH`, `OPTIONAL MATCH` or `WITH … WHERE` predicate (the predicate
@@ -103,13 +102,22 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    reads its first input row, and an error it raises fails the statement.
    For a pattern's own `WHERE` that is before any row; for a subquery body
    or an `OPTIONAL MATCH` that follows other clauses it is when the body is
-   entered, so a body no outer row reaches raises nothing.
+   entered, so a body no outer row reaches raises nothing. A plain `MATCH`
+   and a `WITH … WHERE` start whether or not an earlier clause produced a
+   row (the reference raises for `MATCH (a:Person {name:'nobody'}) MATCH (m)
+   WHERE 1/0 > 0`), so the clause loop judges them when the part is
+   entered, ahead of the clauses' own rows, and every executor route that
+   runs the clause (fused chains included) is covered by the one check.
 2. **Constant booleans decide first.** Before a conjunct is judged, a
    constant `false` or `true` operand of `AND`/`OR` and a constant `NOT`
    are simplified (`false AND x` is `false`, `true OR x` is `true`,
    `true AND x` is `x`, `false OR x` is `x`), so the "does not raise" rows
-   above hold; `null` decides nothing. `CASE` and `coalesce` evaluate with
-   the engine's evaluator, so only the taken branch / the first non-null
+   above hold; `null` decides nothing. The same holds for a closed conjunct
+   that *evaluates* to `false` (`NOT true`, `1 > 2`): it decides the
+   conjunction in either operand order, as the reference does (probed on
+   2026.09: `1 > 2 AND 1/0 > 0`, `1/0 > 0 AND 1 > 2` and `NOT true AND 1/0
+   > 0` all answer no rows). `CASE` and `coalesce` evaluate with the
+   engine's evaluator, so only the taken branch / the first non-null
    argument is evaluated.
 3. **The evaluation point is execution, not planning.** The conjunct is
    evaluated after the parameters are bound, when the operator starts, so a
@@ -124,7 +132,11 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    ones the statement already raises with a row
    ([ADR-0307](./0307-bolt-failure-carries-neo4j-status-codes.md)). No new
    error text. A closed conjunct that evaluates to `false` or `null`
-   leaves the statement answering as before: no row.
+   leaves the statement answering as before: no row. A conjunct that names
+   an aggregate is not closed (a `WITH … WHERE count(*) > 2` reads the
+   group). An argument of the wrong type (`reverse(1) IN ['x']`) is an
+   error like any other: the reference raises it when the filter starts
+   (probed on 2026.09), so Relate does too.
 5. **Nothing else is evaluated early.** Projections, `ORDER BY`, `SET`,
    property maps and every non-closed subexpression keep lazy evaluation,
    as in the reference.
@@ -132,6 +144,12 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    empty before any filter starts (an absent label or key, `UNWIND []`),
    Relate has no such proof and would raise for a closed conjunct on that
    source. That direction of the divergence is accepted, not copied.
+   A filter a closed `false` conjunct kills beside other conjuncts runs
+   as `WHERE false`, so a row reaching `1/0 > 0 AND 1 > 2` answers no
+   rows, as the reference does, instead of raising per row. The one
+   exception: an `OPTIONAL MATCH` that follows other clauses judges its
+   closed conjuncts when an outer row enters it, and a row that then
+   reaches it still evaluates left to right.
 
 ## Alternatives considered
 

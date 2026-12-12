@@ -45,6 +45,7 @@ pub(crate) mod catalog_show;
 pub(crate) mod chain_dp;
 #[cfg(test)]
 mod chain_dp_tests;
+mod closed_conjuncts;
 pub(crate) mod create_admission;
 mod cross_filter_prepared;
 // ADR-0468's SoA chunk type layer: the types, the conversion, and the
