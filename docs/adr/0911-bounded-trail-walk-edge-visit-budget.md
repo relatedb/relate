@@ -59,20 +59,19 @@ The trail-enumerating pattern walkers (`gpm::WalkMachine` and
    that want distinct reachable endpoints express that explicitly via
    `count { MATCH (a)-[:R]->+(c) RETURN DISTINCT c }`, which executes in
    pair-bounded frontier BFS.
-2. **Single canonical trail-walk budget (`TRAIL_WALK_BUDGET = 50_000_000`).**
-   Define `TRAIL_WALK_BUDGET = 50_000_000` and `TrailWalkBudget` in
-   `pattern_walk` alongside `WALK_BUDGET = 10_000_000` (which continues to
-   govern pair-bounded frontier BFS and MS-BFS). Both `gpm::WalkMachine`
-   (quantified path patterns and general GPM walks) and
-   `pattern_walk::walk_var_length` (legacy variable-length expansions) enforce
-   `TrailWalkBudget` per start-state walk, resetting the counter at the start
-   of each walk (`WalkMachine::run`).
+2. **Single canonical walk budget (`WALK_BUDGET = 10_000_000`).**
+   Define `WALK_BUDGET = 10_000_000` and `TrailWalkBudget` in `pattern_walk`
+   (shared with `FRONTIER_WALK_BUDGET` for pair-bounded frontier BFS and
+   MS-BFS). Both `gpm::WalkMachine` (quantified path patterns and general GPM
+   walks) and `pattern_walk::walk_var_length` (legacy variable-length
+   expansions) enforce `TrailWalkBudget` per start-state walk, resetting the
+   counter at the start of each walk (`WalkMachine::run`).
 3. **Authored refusal on budget exhaustion.** Each candidate edge inspected in
    `gpm::WalkMachine` (`RelPhase::Loop`) and `pattern_walk::walk_var_length`
-   charges `TrailWalkBudget`. When the counter exceeds `TRAIL_WALK_BUDGET`,
-   the walker aborts immediately with `ErrorKind::WalkBudgetExceeded`, naming
-   the budget and directing callers toward an upper hop bound or
-   `RETURN DISTINCT` when only distinct endpoints are needed.
+   charges `TrailWalkBudget`. When the counter exceeds `WALK_BUDGET`, the
+   walker aborts immediately with `ErrorKind::WalkBudgetExceeded`, naming the
+   budget and directing callers toward an upper hop bound or `RETURN DISTINCT`
+   when only distinct endpoints are needed.
 
 ## Consequences
 
@@ -84,6 +83,6 @@ The trail-enumerating pattern walkers (`gpm::WalkMachine` and
   filtered walks (`WHERE ...`) where memory limits never trigger — terminates
   deterministically in seconds with `ErrorKind::WalkBudgetExceeded` instead of
   hanging indefinitely.
-- One carrier (`pattern_walk::TrailWalkBudget` / `TRAIL_WALK_BUDGET`) governs
+- One carrier (`pattern_walk::TrailWalkBudget` / `WALK_BUDGET`) governs
   DFS trail-enumeration budgeting across both trail-walking engines; raising or
   configuring it later requires changing only one definition.

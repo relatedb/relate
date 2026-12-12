@@ -42,8 +42,9 @@ pub(super) fn select_k(
             None => {
                 let mut emitted = 0usize;
                 walk.each_trail(length, |trail, _| {
-                    emitted += 1;
-                    route.offer_trail(s, e, trail, srow, out)?;
+                    if route.offer_trail(s, e, trail, srow, out)? {
+                        emitted += 1;
+                    }
                     Ok(route.halted())
                 })?;
                 emitted
@@ -51,17 +52,23 @@ pub(super) fn select_k(
             Some(remaining) => {
                 let mut heap = Retained::new(remaining);
                 walk.each_trail(length, |trail, nodes| {
+                    if !route.passes_path_filter(s, e, trail, srow)? {
+                        return Ok(false);
+                    }
                     heap.offer(route, trail, nodes)?;
                     Ok(false)
                 })?;
                 let members = heap.drain_sorted();
+                let mut emitted = 0usize;
                 for member in &members {
                     if route.halted() {
                         break;
                     }
-                    route.offer_trail(s, e, &member.trail, srow, out)?;
+                    if route.offer_verified_trail(s, e, &member.trail, srow, out)? {
+                        emitted += 1;
+                    }
                 }
-                members.len()
+                emitted
             }
         };
         Ok(super::ladder::ClassStep::Tally(class_trails as u128))

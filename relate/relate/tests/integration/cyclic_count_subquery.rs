@@ -102,3 +102,38 @@ fn cyclic_unbounded_trail_explosion_refuses_with_walk_budget_exceeded() {
         "WalkBudgetExceeded",
     );
 }
+
+#[test]
+fn filtered_counted_shortest_selectors_route_by_length_on_dense_self_loops() {
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "CREATE (m:M) WITH m UNWIND range(1, 10) AS i CREATE (m)-[:B {i: i}]->(m)",
+    );
+
+    // Whole-path filter `WHERE size(bs) = 1` on `SHORTEST 2` / `ANY 2` must
+    // select by length class (10 hops) instead of falling back to DFS over
+    // all ~10M trails on the 10-self-loop node.
+    for query in [
+        "MATCH p = SHORTEST 2 (m:M)-[bs:B]->*(m WHERE size(bs) = 1) \
+         RETURN count(*) AS n, min(size(bs)) AS len",
+        "MATCH p = ANY 2 (m:M)-[bs:B]->*(m WHERE size(bs) = 1) \
+         RETURN count(*) AS n, min(size(bs)) AS len",
+    ] {
+        let res = conn.query(query).unwrap();
+        assert_eq!(res.rows, vec![vec![Value::Int(2), Value::Int(1)]]);
+    }
+
+    // `SHORTEST 2 GROUPS` with a filter that skips length 0 and admits lengths
+    // 1 (10 trails) and 2 (90 trails) returns both groups = 100 trails.
+    let groups = conn
+        .query(
+            "MATCH p = SHORTEST 2 GROUPS (m:M)-[bs:B]->*(m WHERE size(bs) >= 1) \
+             RETURN count(*) AS n, min(size(bs)) AS min_len, max(size(bs)) AS max_len",
+        )
+        .unwrap();
+    assert_eq!(
+        groups.rows,
+        vec![vec![Value::Int(100), Value::Int(1), Value::Int(2)]]
+    );
+}

@@ -96,7 +96,8 @@ impl PartitionArm {
     ///
     /// Declines:
     /// - any QPP shape carrying an unlowered whole-path filter;
-    /// - any count selector under an unlowered whole-path filter;
+    /// - a trail-free count selector under an unlowered whole-path filter
+    ///   (trail-free counting cannot evaluate per-trail predicates);
     /// - a trail-materializing count selector under `Growth::Forward`
     ///   (`SHORTEST 1` / `ANY 1` normalized to `Count(Paths(1))`, which would
     ///   otherwise enter `ClassWalk`'s reversed end ball; `k > 1` is already
@@ -107,13 +108,13 @@ impl PartitionArm {
             return None;
         }
         match (shape.selection.counted(), has_path_filter) {
-            (Some(_), true) => None,
-            (Some(_), false)
+            (Some(_), true) if feed == TrailFeed::TrailFree => None,
+            (Some(_), _)
                 if feed == TrailFeed::Materialized && !shape.growth().allows_backward() =>
             {
                 None
             }
-            (Some(keep), false) => Some(Self::Counted(keep)),
+            (Some(keep), _) => Some(Self::Counted(keep)),
             (None, true) => Some(Self::Filtered),
             (None, false) => Some(Self::Plain),
         }
@@ -247,12 +248,12 @@ impl<'a> Route<'a> {
     }
 
     /// Whether an inline predicate filters this route's search — the
-    /// arm's own fact ([`PartitionArm::Filtered`]), read through it so the
-    /// selector+filter decision keeps its one home ([`Self::try_new`]'s
-    /// match) and the fan drivers never re-derive it from the filter
-    /// object.
+    /// Whether this route evaluates an unlowered whole-path filter (either
+    /// [`PartitionArm::Filtered`] or a filtered [`PartitionArm::Counted`]).
+    /// Fan drivers read this so filtered routes never retire far nodes early
+    /// on the first-layer spelling or enter the unfiltered batched sweep.
     pub(super) fn filtered(&self) -> bool {
-        matches!(self.arm, PartitionArm::Filtered)
+        self.filters.path.is_some()
     }
 
     /// The fan drivers' productivity fact, the one home of the rule
@@ -625,6 +626,46 @@ impl<'a> Route<'a> {
             Value::from_path(path_from_trail(graph, s, trail))
         });
         Some(row)
+    }
+
+    /// Whether `trail` passes this route's whole-path filter (`Ok(true)` when
+    /// the route carries no whole-path filter). Used by [`super::k_select`]
+    /// so counted selectors filter candidates before top-`k` retention.
+    pub(super) fn passes_path_filter(
+        &self,
+        s: NodeId,
+        e: NodeId,
+        trail: &[RelId],
+        srow: &Row,
+    ) -> Result<bool> {
+        let Some(filter) = &self.filters.path else {
+            return Ok(true);
+        };
+        self.ctx.graph.cancel_tick()?;
+        let Some(row) = self.bind_trail(s, e, trail, srow) else {
+            return Ok(false);
+        };
+        filter.holds(self.ctx, &row)
+    }
+
+    /// Bind and push a trail whose whole-path filter has already been checked
+    /// (for [`super::k_select`]'s retained heap winners, avoiding a second
+    /// filter evaluation).
+    pub(super) fn offer_verified_trail(
+        &self,
+        s: NodeId,
+        e: NodeId,
+        trail: &[RelId],
+        srow: &Row,
+        out: &mut MatchedSink<'_, '_>,
+    ) -> Result<bool> {
+        self.ctx.graph.cancel_tick()?;
+        let Some(row) = self.bind_trail(s, e, trail, srow) else {
+            return Ok(false);
+        };
+        out.offer(self.ctx, row, || trail.iter().copied().collect())?;
+        self.note_emitted();
+        Ok(true)
     }
 
     /// Bind one selected trail and push it onto the result — the one

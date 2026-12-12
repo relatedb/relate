@@ -182,14 +182,24 @@ fn a_count_parameter_and_a_limit_ride_the_route() {
 #[test]
 fn shapes_the_class_walk_does_not_answer_stay_on_enumeration() {
     let g = tied();
+    // an explicit WALK mode
+    let q = "MATCH p = SHORTEST 2 WALK (a {id: 0})-[*..3]-(b {id: 3}) RETURN length(p) AS len";
+    let (rows, counts) = run(&g, q);
+    assert_eq!(counts.route_runs, 0, "{q} took the route");
+    assert_eq!(sorted(rows), gpm(&g, q), "{q}");
+}
+
+#[test]
+fn filtered_counted_selectors_take_the_route_and_match_gpm() {
+    let g = tied();
     for q in [
-        // an explicit WALK mode
-        "MATCH p = SHORTEST 2 WALK (a {id: 0})-[*..3]-(b {id: 3}) RETURN length(p) AS len",
-        // an inline predicate filters the search
         "MATCH p = SHORTEST 2 (a {id: 0})-[*..3]-(b {id: 3} WHERE b.id = 3) RETURN length(p) AS len",
+        "MATCH p = SHORTEST 2 (a {id: 0})-[rs*..5]-(b {id: 3} WHERE size(rs) >= 2) RETURN length(p) AS len",
+        "MATCH p = SHORTEST 2 GROUPS (a {id: 0})-[rs*..5]-(b {id: 3} WHERE size(rs) >= 2) RETURN length(p) AS len",
+        "MATCH p = ANY 2 (a {id: 0})-[rs*..5]-(b {id: 3} WHERE size(rs) >= 2) RETURN length(p) AS len",
     ] {
         let (rows, counts) = run(&g, q);
-        assert_eq!(counts.route_runs, 0, "{q} took the route");
+        assert!(counts.route_runs > 0, "{q} declined the route");
         assert_eq!(sorted(rows), gpm(&g, q), "{q}");
     }
 }
