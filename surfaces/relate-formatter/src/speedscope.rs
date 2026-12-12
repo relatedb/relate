@@ -96,6 +96,7 @@ struct TimedNode {
 fn collect_timed(node: &PlanNodeWire<'_>) -> io::Result<TimedNode> {
     let own_time = node
         .metrics
+        .as_ref()
         .ok_or_else(|| no_profile_times("an operator carries no PROFILE metrics"))?
         .time_ns;
     // A fused virtual child is a display-only breakdown step: its measured

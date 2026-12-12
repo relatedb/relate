@@ -160,6 +160,51 @@ pub const VECTOR_SCAN_GROUP_KEYS: [&str; 3] = [
     VECTOR_SCAN_COMPANION,
     VECTOR_SCAN_FILTER_FIRST,
 ];
+/// Posting entries a fulltext scan's resolved clauses carried (ADR-0897 §9).
+/// Emitted with the group whenever a fulltext scan ran (including when 0).
+pub const FULLTEXT_SCAN_POSTINGS_READ: &str = "FulltextScanPostingsRead";
+/// Documents a fulltext scan's boolean combination admitted and scored.
+pub const FULLTEXT_SCAN_DOCS_SCORED: &str = "FulltextScanDocsScored";
+/// Fulltext corpus resolves a cache or memo hit served (no build ran).
+pub const FULLTEXT_SCAN_CORPUS_WARM: &str = "FulltextScanCorpusWarm";
+/// Fulltext corpus resolves that built the corpus.
+pub const FULLTEXT_SCAN_CORPUS_BUILT: &str = "FulltextScanCorpusBuilt";
+/// The fulltext-scan group keys, in canonical wire order (postings read,
+/// docs scored, corpus warm, corpus built).
+pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 4] = [
+    FULLTEXT_SCAN_POSTINGS_READ,
+    FULLTEXT_SCAN_DOCS_SCORED,
+    FULLTEXT_SCAN_CORPUS_WARM,
+    FULLTEXT_SCAN_CORPUS_BUILT,
+];
+/// The fused stage's set size of a `COMBINE` clause (ADR-0897 §9), summed
+/// over the clause's input rows. Emitted with `CombineSources`.
+pub const COMBINE_FUSED_ENTRIES: &str = "CombineFusedEntries";
+/// The bytes the fused maps charged to the workspace (ADR-0463), summed
+/// over the clause's input rows (`0` when no memory ledger is installed).
+pub const COMBINE_FUSED_BYTES: &str = "CombineFusedBytes";
+/// The fused-stage group keys, in canonical wire order (entries, bytes).
+pub const COMBINE_FUSED_GROUP_KEYS: [&str; 2] = [COMBINE_FUSED_ENTRIES, COMBINE_FUSED_BYTES];
+/// The per-source records of a `COMBINE` clause (ADR-0897 §9): a list of
+/// maps, one per source in first-seen order (the outermost COMBINE's
+/// source order, a nested COMBINE's sources following their enclosing
+/// source). Each entry carries [`COMBINE_SOURCE_PATH`],
+/// [`COMBINE_SOURCE_KIND`], [`COMBINE_SOURCE_CANDIDATES`], an
+/// [`COMBINE_SOURCE_INDEX`] on an index source, and the scan group of its
+/// kind — `VectorScan*` ([`VECTOR_SCAN_GROUP_KEYS`]) on a vector source,
+/// `FulltextScan*` ([`FULLTEXT_SCAN_GROUP_KEYS`]) on a fulltext one,
+/// neither on a nested combine — spelled with the node-level keys.
+pub const COMBINE_SOURCES: &str = "CombineSources";
+/// A source entry's ordinal path from the outermost COMBINE, dot-joined
+/// and 0-based (`"1"`, or `"1.0"` for the first source of the COMBINE
+/// that is the outer one's second source).
+pub const COMBINE_SOURCE_PATH: &str = "Source";
+/// A source entry's kind, one of `CombineSourceKind`'s wire names.
+pub const COMBINE_SOURCE_KIND: &str = "Kind";
+/// A source entry's index name (absent on a nested combine entry).
+pub const COMBINE_SOURCE_INDEX: &str = "Index";
+/// Candidates a source's fetched lists held, summed over input rows.
+pub const COMBINE_SOURCE_CANDIDATES: &str = "Candidates";
 /// The frontier family's run counters (ADR-0478): the BFS's edge
 /// visits, completed levels, and accepted endpoints — emitted only
 /// when the family ran the clause (`levels > 0`), the three together

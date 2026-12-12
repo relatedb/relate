@@ -101,7 +101,11 @@ const EAGER_AGGREGATION_OPERATOR: &str = "EagerAggregation";
 /// search. The operator keeps the fused scan's name; this text is what tells
 /// a reader the candidates come from the named index, not a label scan. The
 /// leaves come from the IR's one canonical walk ([`SearchSpec::indexes`]).
-fn search_source_text(spec: &SearchSpec) -> String {
+/// Inside a `COMBINE`, each leaf the filter-first gate accepts carries its
+/// own `(filter-first: eligible)` marker (ADR-0897 §9, ADR-0894's marker
+/// per source): the one eligibility function [`filter_first_eligible_index`]
+/// answers for it, the same the plain `SEARCH`'s clause-level marker reads.
+fn search_source_text(spec: &SearchSpec, stats: &dyn PlanStats) -> String {
     let sources: Vec<String> = spec
         .indexes()
         .into_iter()
@@ -110,7 +114,13 @@ fn search_source_text(spec: &SearchSpec) -> String {
                 SearchKind::Vector => "VECTOR",
                 SearchKind::Fulltext => "FULLTEXT",
             };
-            format!("{kind} INDEX {}", index.index_name)
+            let marker = match spec {
+                SearchSpec::Combine(_) if filter_first_eligible_index(index, stats) => {
+                    " (filter-first: eligible)"
+                }
+                _ => "",
+            };
+            format!("{kind} INDEX {}{marker}", index.index_name)
         })
         .collect();
     match spec {
@@ -159,7 +169,7 @@ pub(super) fn clause_node(
             }
             if let Some(search) = search {
                 details += ", SEARCH ";
-                details += &search_source_text(&search.spec);
+                details += &search_source_text(&search.spec, stats);
                 // ADR-0894: the filter-first marker states static
                 // eligibility (ADR-0892 §6's plan-time half), never
                 // engagement — the runtime declines (a pre-bound binding,
@@ -386,12 +396,21 @@ pub(super) fn clause_node(
 /// identity filter, the engine switch on) — the executor's
 /// [`relate_executor::filter_first_plan_eligible`] reads the catalog facts
 /// through [`PlanStats`], so the marker and the runtime gate share every
-/// eligibility fact. A `COMBINE` spec or a fulltext index never carries
-/// the marker.
+/// eligibility fact. A `COMBINE` spec carries no clause-level marker
+/// (each of its sources does, [`search_source_text`]); a fulltext index
+/// never carries one.
 fn filter_first_eligible(search: &relate_ir::SearchClause, stats: &dyn PlanStats) -> bool {
     let relate_ir::SearchSpec::Index(spec) = &search.spec else {
         return false;
     };
+    filter_first_eligible_index(spec, stats)
+}
+
+/// The one eligibility predicate over one index source — the plain
+/// `SEARCH` clause's marker and each `COMBINE` source's marker both read
+/// it (ADR-0897 §9). A fulltext source never qualifies: the parser rejects
+/// a property filter on it, and the gate is the vector scan's.
+fn filter_first_eligible_index(spec: &relate_ir::SearchIndexSpec, stats: &dyn PlanStats) -> bool {
     spec.kind == relate_ir::SearchKind::Vector && stats.vector_filter_first_eligible(spec)
 }
 

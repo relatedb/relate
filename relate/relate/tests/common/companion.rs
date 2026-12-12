@@ -23,6 +23,7 @@ pub const LABELS: &[&str] = &[
     "FfCompRecallClusterDoc",
     "FfCompRecallUniformDoc",
     "FfCompMeasureDoc",
+    "CombObsCompDoc",
 ];
 
 /// Enable the companion for [`LABELS`] (idempotent).

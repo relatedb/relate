@@ -79,7 +79,7 @@ fn a_guarded_traversal_carries_the_memo_group_on_its_operator() {
     assert_eq!(profiled.rows, plain.rows, "PROFILE changes no answer");
     let tree = plan(&profiled);
     let owner = find(tree, &|m| m.memo.probes > 0).expect("a stage ran guard memos");
-    let memo = owner.metrics.unwrap().memo;
+    let memo = owner.metrics.clone().unwrap().memo;
     assert!(memo.hits > 0 && memo.hits <= memo.probes, "{memo:?}");
     assert!(memo.bytes > 0, "{memo:?}");
     // The wire carries the same numbers, presence-only, bytes apart from
@@ -89,7 +89,7 @@ fn a_guarded_traversal_carries_the_memo_group_on_its_operator() {
     assert_eq!(int(owner, plan_keys::MEMO_BYTES), memo.bytes as i64);
     assert_eq!(
         int(owner, plan_keys::MEMORY_BYTES),
-        owner.metrics.unwrap().memory_bytes as i64,
+        owner.metrics.clone().unwrap().memory_bytes as i64,
         "memo bytes are not memory bytes"
     );
     // The document the surfaces hand out reads the same group.
@@ -134,7 +134,7 @@ fn repeated_datetime_strings_report_a_datetime_memo_at_the_root() {
              RETURN count(datetime(s)) AS n";
     let profiled = conn.query(&format!("PROFILE {q}")).unwrap();
     let root = plan(&profiled);
-    let memo = root.metrics.unwrap().memo;
+    let memo = root.metrics.clone().unwrap().memo;
     assert!(memo.probes > 0 && memo.hits > 0, "{memo:?}");
     assert_eq!(int(root, plan_keys::MEMO_HITS), memo.hits as i64);
     let Some(relate::Value::List(kinds)) = wire_arg(root, plan_keys::MEMO_KINDS) else {

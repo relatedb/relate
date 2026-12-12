@@ -254,7 +254,7 @@ impl PlanTree {
 /// rows produced, store accesses, row-materialization bytes, and elapsed
 /// time, collected by the executor's dispatch loop and stamped onto the
 /// node the plan tree builds from the same clause.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClauseMetrics {
     /// Rows the operator produced (the rows flowing out of the clause);
     /// `None` when the engine did not count them, which `PROFILE` leaves
@@ -364,6 +364,12 @@ pub struct ClauseMetrics {
     /// the exact `Value` sweep), ADR-0424, with the sweep's filter-first
     /// engagements counted beside them (ADR-0894).
     pub vector_scan: relate_executor::VectorScanCounters,
+    /// Fulltext scans by their work facts (ADR-0897 §9): postings read,
+    /// documents scored, corpus resolves warm vs built.
+    pub fulltext_scan: relate_executor::FulltextScanCounters,
+    /// The `COMBINE` clause's per-source records and fused-stage facts
+    /// (ADR-0897 §9); empty on every clause that ran no COMBINE.
+    pub combine: relate_executor::CombineProfile,
 }
 
 /// The one record→metric conversion: destructured, so a new
@@ -393,6 +399,8 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             expand_into,
             hash_join,
             vector_scan,
+            fulltext_scan,
+            combine,
         } = record;
         ClauseMetrics {
             rows,
@@ -415,6 +423,8 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             expand_into,
             hash_join,
             vector_scan,
+            fulltext_scan,
+            combine,
         }
     }
 }

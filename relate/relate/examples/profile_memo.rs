@@ -22,7 +22,11 @@ fn main() -> Result<()> {
     let profiled = conn.query(&format!("PROFILE {REPEATED}"))?;
     assert_eq!(profiled.rows[0][0], Value::Int(2000));
     let root = profiled.plan_root().expect("PROFILE stamps the plan");
-    let memo = root.metrics.expect("a PROFILE root has metrics").memo;
+    let memo = root
+        .metrics
+        .clone()
+        .expect("a PROFILE root has metrics")
+        .memo;
     assert!(memo.probes > 0 && memo.hits > 0 && memo.hits <= memo.probes);
     assert_eq!(memo.inserts, 2, "two distinct texts were stored");
     assert!(
@@ -45,7 +49,7 @@ fn main() -> Result<()> {
     // A statement that used no memo carries no group at all.
     let plain = conn.query("PROFILE RETURN 1 AS one")?;
     let root = plain.plan_root().expect("PROFILE stamps the plan");
-    assert_eq!(root.metrics.expect("metrics").memo.probes, 0);
+    assert_eq!(root.metrics.clone().expect("metrics").memo.probes, 0);
     let Value::Map(wire) = root.to_value() else {
         panic!("the machine-native plan value is a map");
     };

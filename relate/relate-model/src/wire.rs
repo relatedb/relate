@@ -754,17 +754,25 @@ mod plan_fused;
 #[path = "plan_memo.rs"]
 mod plan_memo;
 
+// The COMBINE clause's PROFILE wire shapes and decoder (ADR-0897 §9).
+#[path = "plan_combine.rs"]
+mod plan_combine;
+
 // The plan wire form's key vocabulary, its own module beside the types and
 // decoder it names (`plan_keys.rs`); `wire::plan_keys` stays the one public
 // path.
 #[path = "plan_keys.rs"]
 pub mod plan_keys;
 
+pub use plan_combine::{
+    CombineSourceKind, PlanCombineSourceScan, PlanCombineSourceWire, PlanCombineWire,
+};
 pub use plan_fused::{FusedChildWire, PlanFusedMetricsWire};
 pub use plan_memo::{MemoKindWire, MemoKindsWire, PlanMemoWire};
 pub use plan_metrics_wire::{
-    EstimateProvenance, KernelRungWire, PlanExpandIntoWire, PlanHashJoinWire, PlanInTxWire,
-    PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanVectorScanWire,
+    EstimateProvenance, KernelRungWire, PlanExpandIntoWire, PlanFulltextScanWire, PlanHashJoinWire,
+    PlanInTxWire, PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire,
+    PlanVectorScanWire,
 };
 pub use plan_wire::{
     metric_i64, metric_u64, plan_node_wire, plan_subtree_totals, profiled_facts, time_ns_ms,

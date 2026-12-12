@@ -59,7 +59,7 @@ impl PlanNode {
         // Neo4j's root carries `Memory`; this engine's root metric is the
         // row-materialization bytes — the same number the `Memory (Bytes)`
         // column renders, mirrored under Neo4j's arg name.
-        if let Some(metrics) = self.metrics {
+        if let Some(metrics) = &self.metrics {
             args.insert(
                 plan_keys::MEMORY.to_string(),
                 Value::Int(wire::metric_i64(u128::from(metrics.memory_bytes))),
@@ -229,8 +229,8 @@ impl PlanNode {
         // PROFILE metrics (ADR-0344 phase 2 + metric fields): present
         // only on PROFILE trees, emitted together — through the one
         // emission helper every metrics feature extends.
-        if let Some(metrics) = self.metrics {
-            put_metrics(&mut args, &metrics);
+        if let Some(metrics) = &self.metrics {
+            put_metrics(&mut args, metrics);
         }
         args
     }
@@ -397,7 +397,10 @@ mod tests {
         };
         let base = zeroed_metrics();
         let mut node = PlanNode::new("CallSubquery", String::new(), Vec::new(), Vec::new());
-        node.metrics = Some(ClauseMetrics { intx, ..base });
+        node.metrics = Some(ClauseMetrics {
+            intx,
+            ..base.clone()
+        });
         let wire_value = relate_core::value_to_cypher(&node.to_value());
         let parsed = wire::plan_node_wire(&wire_value);
         assert_eq!(

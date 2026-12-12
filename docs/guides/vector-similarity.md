@@ -152,6 +152,16 @@ reciprocal rank fusion rather than intersecting them), see Neo4j's
 [hybrid search guide](https://neo4j.com/developer/genai-ecosystem/hybrid-search/) --
 the same WRRF pattern composes over the `SEARCH` clause's `SCORE AS` output.
 
+The `COMBINE` source specification (preview `hybrid-search`, ADR-0379) fuses
+the lists inside one `SEARCH`. Its plan shows what each source did: `EXPLAIN`
+marks every vector source the filter-first gate accepts
+`(filter-first: eligible)` inside the `COMBINE (…)` details, and `PROFILE`
+reports one record per source — its path, kind, index, candidates fetched
+and the scan facts of its kind (a vector source's serving path including
+`filter_first`; a fulltext source's postings read, documents scored and
+corpus warm or built) — beside the fused set's size and workspace charge
+(ADR-0897). Nothing about rows, order or scores changes with `PROFILE`.
+
 ## Hybrid: vector search + graph traversal
 
 Find similar articles, then traverse to find their authors:

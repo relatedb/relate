@@ -11,6 +11,17 @@ use relate_core::Value;
 use super::test_support::{build, exec_cypher, profiled};
 use super::{arm_store_profiling, disarm_store_profiling, take_hop_expands, take_neighbor_walks};
 
+/// Re-arms the store-read counters on drop, panics included: under a
+/// serialized run the tests share one thread, and a failing assert must
+/// not leave the flag disarmed for the tests after it.
+struct Rearm;
+
+impl Drop for Rearm {
+    fn drop(&mut self) {
+        arm_store_profiling();
+    }
+}
+
 /// A two-hop count over a three-node chain — the LABS-780 fold's shape,
 /// the hot path the per-edge TLS bump taxed.
 const TWO_HOP_COUNT: &str = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N) RETURN count(*) AS n";
@@ -22,12 +33,6 @@ fn non_profile_runs_never_bump_the_walk_counters() {
     // Re-arm on every exit, panics included: under a serialized run the
     // tests share one thread, and a failing assert must not leave the
     // flag disarmed for the tests after this one.
-    struct Rearm;
-    impl Drop for Rearm {
-        fn drop(&mut self) {
-            arm_store_profiling();
-        }
-    }
     let _rearm = Rearm;
     let _ = take_hop_expands();
     let _ = take_neighbor_walks();
@@ -74,12 +79,6 @@ fn profiled_statement_restores_the_prior_arm_state() {
     // restores the disarmed state — a following plain statement moves
     // nothing.
     disarm_store_profiling();
-    struct Rearm;
-    impl Drop for Rearm {
-        fn drop(&mut self) {
-            arm_store_profiling();
-        }
-    }
     let _rearm = Rearm;
     let _ = take_neighbor_walks();
     let records = profiled(&built.graph, TWO_HOP_COUNT);
@@ -113,4 +112,40 @@ fn armed_runs_tally_the_same_totals_the_per_edge_bumps_did() {
         5,
         "the degree-product pass performed five degree lookups"
     );
+}
+
+/// ADR-0897 §9: the COMBINE and fulltext-scan facts are PROFILE-only like
+/// the walk counters — a disarmed (non-PROFILE) statement never computes
+/// a scan's facts (the closure is not called), appends no source record
+/// and no fused figure, and opens no path guard, so the production fetch
+/// path pays one flag read per scan and per source.
+#[test]
+fn non_profile_runs_never_record_combine_or_fulltext_facts() {
+    use crate::metrics::{CombineSourceRecord, CombineSourceScan, FulltextScanCounters};
+
+    disarm_store_profiling();
+    let _rearm = Rearm;
+    let _ = super::take_combine_profile();
+    let before = super::fulltext_scan_counters();
+
+    super::count_fulltext_scan(|| panic!("a disarmed run never computes the scan's facts"));
+    super::note_combine_source(CombineSourceRecord {
+        path: vec![0],
+        index: Some("ft".into()),
+        candidates: 3,
+        scan: CombineSourceScan::Fulltext(FulltextScanCounters {
+            docs_scored: 3,
+            ..Default::default()
+        }),
+    });
+    super::note_combine_fused(3, 96);
+    assert!(
+        super::combine_path_guard(0).is_none(),
+        "a disarmed run opens no path scope"
+    );
+
+    assert_eq!(super::fulltext_scan_counters(), before);
+    let drained = super::take_combine_profile();
+    assert!(!drained.ran(), "{drained:?}");
+    assert_eq!((drained.fused_entries, drained.fused_bytes), (0, 0));
 }

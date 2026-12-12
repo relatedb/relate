@@ -274,7 +274,7 @@ fn profile_returns_data_plus_statistics() {
     assert!(scan.details.contains("(n:Person)"), "{tree:?}");
     // The per-operator metrics: rows produced and elapsed time, > 0 for
     // an operator that did work.
-    let metrics = scan.metrics.expect("the scan operator's metrics");
+    let metrics = scan.metrics.clone().expect("the scan operator's metrics");
     assert_eq!(
         metrics.rows,
         Some(2),
@@ -295,7 +295,7 @@ fn profile_write_executes_and_reports_mutations() {
     // A bare `CREATE` with no RETURN: the plan's own shape — the Create
     // operator is the root (the projection is synthetic).
     assert_eq!(tree.operator, "Create");
-    let metrics = tree.metrics.expect("the Create operator's metrics");
+    let metrics = tree.metrics.clone().expect("the Create operator's metrics");
     assert!(metrics.time_ns > 0, "{metrics:?}");
     assert_eq!(result.stats.nodes_created, 1);
 }
@@ -311,7 +311,10 @@ fn profile_read_reports_no_mutations() {
     assert_eq!(result.rows[0][0], Value::Int(1));
     assert_eq!(result.header.columns, ["n"]);
     let tree = plan(&result);
-    let metrics = tree.metrics.expect("the projection operator's metrics");
+    let metrics = tree
+        .metrics
+        .clone()
+        .expect("the projection operator's metrics");
     assert_eq!(metrics.rows, Some(1));
     assert_eq!(result.stats.nodes_created, 0);
 }
@@ -331,7 +334,10 @@ fn profile_conditional_reports_the_memory_of_its_output_rows() {
         .unwrap();
     assert_eq!(result.rows.len(), 2, "the WHEN projects both driving rows");
     let conditional = find_node(plan(&result), "Conditional").expect("the WHEN operator");
-    let metrics = conditional.metrics.expect("the WHEN operator's metrics");
+    let metrics = conditional
+        .metrics
+        .clone()
+        .expect("the WHEN operator's metrics");
     assert_eq!(metrics.rows, Some(2));
     assert!(
         metrics.memory_bytes >= value.len() as u64,

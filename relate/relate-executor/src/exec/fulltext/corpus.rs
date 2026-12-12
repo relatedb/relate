@@ -5,7 +5,7 @@
 //! the graph cache declines an older snapshot. The corpus builder lives in the
 //! sibling `corpus_build` module (ADR-0832).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -106,15 +106,42 @@ impl CorpusMemo {
         index: Analyzer,
     ) -> relate_core::Result<Arc<Corpus>> {
         let key = FulltextCorpusKey::from_detail(detail, index);
+        let (corpus, source) = self.resolve(graph, detail, index, key)?;
+        // The one PROFILE fact (ADR-0897 §9) of this resolve, from the
+        // typed provenance the resolver returned.
+        crate::exec::count_fulltext_scan(|| match source {
+            CorpusSource::Warm => crate::metrics::FulltextScanCounters {
+                corpus_warm: 1,
+                ..Default::default()
+            },
+            CorpusSource::Built => crate::metrics::FulltextScanCounters {
+                corpus_built: 1,
+                ..Default::default()
+            },
+        });
+        Ok(corpus)
+    }
+
+    fn resolve(
+        &self,
+        graph: &ExecGraph<'_>,
+        detail: &IndexDetailSpec,
+        index: Analyzer,
+        key: FulltextCorpusKey,
+    ) -> relate_core::Result<(Arc<Corpus>, CorpusSource)> {
         if graph.has_no_pending_writes() {
+            // Whether the graph cache's build closure ran: local to this
+            // call, read once the cache answers.
+            let built = Cell::new(false);
             if let Some(corpus) =
                 graph
                     .base()
                     .cached_fulltext_corpus(&key, graph.snapshot_ts(), || {
+                        built.set(true);
                         build_corpus(graph, detail, index)
                     })?
             {
-                return Ok(corpus);
+                return Ok((corpus, CorpusSource::of_build(built.get())));
             }
         }
         self.statement_corpus(graph, detail, index, key)
@@ -126,12 +153,12 @@ impl CorpusMemo {
         detail: &IndexDetailSpec,
         index: Analyzer,
         key: FulltextCorpusKey,
-    ) -> relate_core::Result<Arc<Corpus>> {
+    ) -> relate_core::Result<(Arc<Corpus>, CorpusSource)> {
         let mut state = self.state.borrow_mut();
         // The one recency policy (the shared `RecencySlots`): a hit
         // refreshes its slot to the back.
         if let Some(slot) = state.slots.hit(|slot| slot.key == key) {
-            return Ok(Arc::clone(&slot.corpus));
+            return Ok((Arc::clone(&slot.corpus), CorpusSource::Warm));
         }
         // The kernel memo's own freeze gate
         // (`exec::kernels::memo::Memo::remember`): the scan's corpus is
@@ -146,7 +173,7 @@ impl CorpusMemo {
             .ledger
             .admits(state.ledger.charged(), state.ledger.table_ceiling())
         {
-            return Ok(corpus);
+            return Ok((corpus, CorpusSource::Built));
         }
         let bytes = corpus.heap_bytes() as u64;
         let refund = state
@@ -160,7 +187,26 @@ impl CorpusMemo {
         // The one settle (`MemoLedger::settle`): both meters move by the
         // net of the new corpus over the evicted refund.
         state.ledger.settle(graph, bytes, refund);
-        Ok(corpus)
+        Ok((corpus, CorpusSource::Built))
+    }
+}
+
+/// How one corpus resolve was served: from a cache or memo (`Warm`) or by
+/// building the corpus (`Built`) — the provenance PROFILE counts
+/// (ADR-0897 §9).
+#[derive(Clone, Copy)]
+enum CorpusSource {
+    Warm,
+    Built,
+}
+
+impl CorpusSource {
+    fn of_build(built: bool) -> Self {
+        if built {
+            Self::Built
+        } else {
+            Self::Warm
+        }
     }
 }
 

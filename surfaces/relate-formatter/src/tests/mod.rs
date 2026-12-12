@@ -196,7 +196,7 @@ impl PlanFixture {
             value: relate::plan_value_to_cypher(&node.to_value())
                 .expect("a fixture's plan tree sits far under the budget"),
             profiled: node.is_profiled(),
-            metrics: node.metrics,
+            metrics: node.metrics.clone(),
         }
     }
 }

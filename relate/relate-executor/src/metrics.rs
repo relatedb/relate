@@ -8,6 +8,7 @@
 //! [`crate::exec::profiling`].
 
 use crate::frontier_decline::FrontierDeclineReason;
+use relate_model::wire::CombineSourceKind;
 
 /// Declares a counter struct of same-typed monotonic fields together with
 /// the field-wise delta `since` — a decrease is a broken invariant, so the
@@ -242,6 +243,163 @@ impl VectorScanCounters {
     /// paths'.
     pub fn ran(&self) -> bool {
         self.value_scan + self.companion > 0
+    }
+
+    /// The group's three counts in `plan_keys::VECTOR_SCAN_GROUP_KEYS`'
+    /// order (value scan, companion, filter-first) — the one list the
+    /// node-level group and a COMBINE source entry both emit through.
+    pub fn counters(&self) -> [u64; 3] {
+        [self.value_scan, self.companion, self.filter_first]
+    }
+}
+
+delta_counters! {
+    merge
+    /// The fulltext scans one clause ran (ADR-0897 §9): the posting
+    /// entries the scan read, the documents it scored, and its corpus
+    /// resolves by outcome (served warm from the shared cache or the
+    /// clause memo, or built fresh). The production form of the
+    /// differential suite's scored-documents pin, counted at the scan so
+    /// a COMBINE's fulltext source is as observable as its vector ones.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FulltextScanCounters: u64 {
+        /// Posting entries the scan's resolved clauses carried — the
+        /// posting-scan work (ADR-0778), summed over the query's clauses.
+        postings_read,
+        /// Documents the boolean combination admitted and the scan scored.
+        docs_scored,
+        /// Corpus resolves a cache or memo hit served (no build ran).
+        corpus_warm,
+        /// Corpus resolves that built the corpus (a shared-cache miss that
+        /// built, a memo miss, an at-ceiling memo's uncached build).
+        corpus_built,
+    }
+}
+
+impl FulltextScanCounters {
+    /// Whether any fulltext scan ran — the group's one presence rule (the
+    /// vector group's twin): the wire emits its keys only when it holds.
+    /// A scan that resolved a corpus, read a posting, or scored a
+    /// document reports; a query that parsed to no clauses did no work
+    /// and reports nothing.
+    pub fn ran(&self) -> bool {
+        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_built > 0
+    }
+
+    /// The group's four counts in `plan_keys::FULLTEXT_SCAN_GROUP_KEYS`'
+    /// order (postings read, docs scored, corpus warm, corpus built) —
+    /// the values the wire emitter pairs with that one key table.
+    pub fn counters(&self) -> [u64; 4] {
+        [
+            self.postings_read,
+            self.docs_scored,
+            self.corpus_warm,
+            self.corpus_built,
+        ]
+    }
+}
+
+/// The kind-typed scan facts of one COMBINE source record (ADR-0897 §9):
+/// the vector paths that served an index source of that kind, the fulltext
+/// work facts of a fulltext source, or nothing for a nested combine (its
+/// inner sources carry the scans, so no scan counts twice). One sum type,
+/// so a record cannot pair a kind with the other kind's counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombineSourceScan {
+    Vector(VectorScanCounters),
+    Fulltext(FulltextScanCounters),
+    Combine,
+}
+
+impl CombineSourceScan {
+    /// The source kind this scan variant records.
+    pub fn kind(&self) -> CombineSourceKind {
+        match self {
+            Self::Vector(_) => CombineSourceKind::Vector,
+            Self::Fulltext(_) => CombineSourceKind::Fulltext,
+            Self::Combine => CombineSourceKind::Combine,
+        }
+    }
+
+    /// Fold a later fetch of the same source in. A path names one source
+    /// spec for the whole clause, so a kind mismatch is a broken invariant.
+    fn merge(&mut self, later: Self) {
+        match (self, later) {
+            (Self::Vector(sum), Self::Vector(run)) => *sum += run,
+            (Self::Fulltext(sum), Self::Fulltext(run)) => *sum += run,
+            (Self::Combine, Self::Combine) => {}
+            (kept, other) => panic!(
+                "a COMBINE source path keeps one kind: {:?} then {:?}",
+                kept.kind(),
+                other.kind()
+            ),
+        }
+    }
+}
+
+/// One COMBINE source's PROFILE record (ADR-0897 §9): the source's path
+/// (its ordinal within its own COMBINE, prefixed by every enclosing
+/// source's ordinal, so a nested COMBINE's sources read `1.0`, `1.1`
+/// beside the outer `0`, `1`), its index, the candidates its fetched list
+/// held (summed over the clause's input rows), and the kind-typed scan
+/// facts the fetch attributed to it. A nested-combine record carries its
+/// fused list's length and no scan counters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CombineSourceRecord {
+    /// The source's ordinal path from the outermost COMBINE.
+    pub path: Vec<usize>,
+    /// The source index's name — `None` on a nested-combine record (its
+    /// sources name their own indexes).
+    pub index: Option<String>,
+    /// Candidates the source's fetched lists held, summed over rows.
+    pub candidates: u64,
+    /// The kind and the scan facts of that kind.
+    pub scan: CombineSourceScan,
+}
+
+/// One COMBINE clause's PROFILE facts (ADR-0897 §9): the per-source
+/// records beside the fused stage's own figures — the fused set's size
+/// and the bytes the fused maps charged to the workspace (ADR-0463), both
+/// summed over the clause's input rows, so a refused or heavy COMBINE is
+/// diagnosable from the plan. Accumulated in a thread-local over the
+/// clause's arm and drained into the clause's record, so a non-PROFILEd
+/// statement pays one flag read per source fetch.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CombineProfile {
+    /// The per-source records, one per distinct source path, in first-seen
+    /// order (the source order of the outermost COMBINE).
+    pub sources: Vec<CombineSourceRecord>,
+    /// Fused-set entries, summed over input rows.
+    pub fused_entries: u64,
+    /// Bytes the fused maps charged to the workspace, summed over rows.
+    pub fused_bytes: u64,
+}
+
+impl CombineProfile {
+    /// Whether a COMBINE ran on the clause — the emission's one presence
+    /// rule: the wire carries the keys only when a combine fused.
+    pub fn ran(&self) -> bool {
+        !self.sources.is_empty()
+    }
+
+    /// Fold one source fetch's record in, merging by path: a multi-row
+    /// clause fetches each source once per row, and the record is the
+    /// source's sum, never one entry per row.
+    pub(crate) fn note_source(&mut self, record: CombineSourceRecord) {
+        match self.sources.iter_mut().find(|r| r.path == record.path) {
+            Some(existing) => {
+                existing.candidates += record.candidates;
+                existing.scan.merge(record.scan);
+            }
+            None => self.sources.push(record),
+        }
+    }
+
+    /// Fold one row's fused facts in: the fused set's size and the charge
+    /// its map held.
+    pub(crate) fn note_fused(&mut self, entries: u64, bytes: u64) {
+        self.fused_entries += entries;
+        self.fused_bytes += bytes;
     }
 }
 
@@ -754,6 +912,14 @@ pub struct ClauseMetricsRecord {
     pub hash_join: HashJoinCounters,
     /// Vector scans by serving path (ADR-0705).
     pub vector_scan: VectorScanCounters,
+    /// Fulltext scans by their work facts (ADR-0897 §9): postings read,
+    /// docs scored, corpus resolves warm vs built.
+    pub fulltext_scan: FulltextScanCounters,
+    /// The COMBINE clause's per-source records and fused-stage facts
+    /// (ADR-0897 §9) — arm-local, drained into the record like the `intx`
+    /// facts, never a counter-snapshot delta (the records are a list, not
+    /// a monotone counter). Empty on every clause that ran no COMBINE.
+    pub combine: CombineProfile,
 }
 
 /// Per-clause PROFILE metrics sink (ADR-0344 phase 2): the dispatch loop

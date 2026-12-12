@@ -70,6 +70,14 @@ saying which path served it (`value_scan: 1` means the companion declined to the
 exact sweep; `companion: 1` is the binary companion, ADR-0424) and, beside the
 sweep, whether the filter-first pre-filter engaged (`filter_first: 1`, ADR-0894; the exact sweep's arm or the companion's survivor-mask arm, ADR-0893;
 EXPLAIN marks an eligible filtered search `filter-first: eligible`);
+`fulltext_scan` — `{postings_read, docs_scored, corpus_warm, corpus_built}` — is
+the fulltext twin (ADR-0897). A `COMBINE` operator also carries `combine` —
+`{fused_entries, fused_bytes, sources}`, one `{source, kind, index, candidates}`
+entry per source (`source` is the dot-joined 0-based path, `"1.0"` inside a
+nested `COMBINE`) plus that source's own `vector_scan` or `fulltext_scan`, so
+two vector sources are told apart by the path that served each; EXPLAIN marks a
+filter-first-eligible vector source `(filter-first: eligible)` inside the
+`COMBINE (…)` details.
 `expand_into` and `hash_join` appear the same way, only when that operator ran.
 
 ## Gotchas

@@ -352,6 +352,14 @@ public class DatabaseTest {
                 + "\"memo\":{\"probes\":20,\"hits\":18,\"inserts\":2,\"refused\":1,"
                 + "\"bytes\":4096,\"disabled_count\":1,\"kinds\":[\"datetime\"]},"
                 + "\"vector_scan\":{\"value_scan\":22,\"companion\":28,\"filter_first\":29},"
+                + "\"fulltext_scan\":{\"postings_read\":30,\"docs_scored\":31,"
+                + "\"corpus_warm\":32,\"corpus_built\":33},"
+                + "\"combine\":{\"fused_entries\":34,\"fused_bytes\":35,\"sources\":["
+                + "{\"source\":\"0\",\"kind\":\"vector\",\"index\":\"v\",\"candidates\":36,"
+                + "\"vector_scan\":{\"value_scan\":1,\"companion\":0,\"filter_first\":1}},"
+                + "{\"source\":\"1\",\"kind\":\"fulltext\",\"index\":\"f\",\"candidates\":37,"
+                + "\"fulltext_scan\":{\"postings_read\":2,\"docs_scored\":3,"
+                + "\"corpus_warm\":1,\"corpus_built\":0}}]},"
                 + "\"expand_into\":{\"probes\":23,\"reversed\":24},"
                 + "\"hash_join\":{\"build_rows\":25,\"probe_rows\":26,"
                 + "\"semi_mask_rejected\":27},"
@@ -375,6 +383,17 @@ public class DatabaseTest {
         assertEquals(22, a.vectorScan.valueScan);
         assertEquals(28, a.vectorScan.companion);
         assertEquals(29, a.vectorScan.filterFirst);
+        assertEquals(31, a.fulltextScan.docsScored);
+        assertEquals(33, a.fulltextScan.corpusBuilt);
+        assertEquals(34, a.combine.fusedEntries);
+        assertEquals(35, a.combine.fusedBytes);
+        assertEquals(2, a.combine.sources.size());
+        assertEquals("vector", a.combine.sources.get(0).kind);
+        assertEquals(1, a.combine.sources.get(0).vectorScan.filterFirst);
+        assertNull(a.combine.sources.get(0).fulltextScan);
+        assertEquals("f", a.combine.sources.get(1).index);
+        assertEquals(3, a.combine.sources.get(1).fulltextScan.docsScored);
+        assertNull(a.combine.sources.get(1).vectorScan);
         assertEquals(23, a.expandInto.probes);
         assertEquals(24, a.expandInto.reversed);
         assertEquals(25, a.hashJoin.buildRows);

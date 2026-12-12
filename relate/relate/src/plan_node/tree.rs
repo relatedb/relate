@@ -396,7 +396,7 @@ pub(super) fn part_tree(
         .with_metrics(
             metrics
                 .and_then(|m| m.get(&(pos.stage, pos.part_index, clause_index)))
-                .copied(),
+                .cloned(),
         );
         node.id = base + (part.clauses.len() - 1 - clause_index);
         // LABS-1117: the store's static pattern-engine rung, stamped on a
@@ -407,7 +407,7 @@ pub(super) fn part_tree(
         // policy the ratio cell's warning marker reads.
         if let Some(miss) = warning::estimation_miss_warning(
             node.estimated_rows(),
-            node.metrics.and_then(|m| m.rows),
+            node.metrics.as_ref().and_then(|m| m.rows),
         ) {
             node.warnings.push(miss);
         }
@@ -466,7 +466,7 @@ fn attach_clause_children(
             breakdown,
             cursor,
             node.id,
-            node.metrics,
+            node.metrics.clone(),
         ));
     }
     // ADR-0681 and ADR-0901: a `CALL { … }` body's operators and a

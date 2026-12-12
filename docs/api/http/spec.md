@@ -760,7 +760,13 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   exact `Value` sweep and the binary companion each served, and the sweeps
   the filter-first pre-filter engaged, ADR-0894 — the companion's ids are approximate and its
   scores exact, recall set by the expansion factor, ADR-0801; the packed
-  matrix was deleted, ADR-0786), and on the root the
+  matrix was deleted, ADR-0786), the ADR-0897 entries (`FulltextScanPostingsRead`,
+  `FulltextScanDocsScored`, `FulltextScanCorpusWarm` and
+  `FulltextScanCorpusBuilt` together on an operator that ran a fulltext scan;
+  on a `COMBINE` operator `CombineFusedEntries`, `CombineFusedBytes` and a
+  `CombineSources` list of per-source maps — `Source`, `Kind`, `Index`,
+  `Candidates` and the `VectorScan*` or `FulltextScan*` keys of the source's
+  kind), and on the root the
   Neo4j-facing args (`version`, `planner*`, `runtime*`, `Memory`,
   `GlobalMemory`, `string-representation`). The metric fields above are
   projected from the same values, so both carry the metric (Neo4j's own
