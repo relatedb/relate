@@ -310,22 +310,16 @@ impl Connection {
         // admission below, never echoed through the CacheHit (the caller
         // already owned what the echo would return).
         let spellings = Arc::clone(&hit.spellings);
-        let CacheHit {
+        let Some(CacheHit {
             plan,
             stamp,
             effective,
             outcome,
             template,
-        } = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?;
-        // Under safe mode, a schema change that triggers `Replan` may have
-        // dropped a uniqueness constraint that admitted a single-node lookup
-        // (REL8-3443). Clear the cache so the worker's fallback admission (and
-        // any later hit) re-runs front-end safe-mode validation against the
-        // live constraints instead of reusing the pre-DDL parsed query.
-        if self.inner.resolved.safe_mode && outcome == crate::PlanCacheOutcome::Replan {
-            crate::plan_cache::lock(&self.inner).clear();
+        }) = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?
+        else {
             return Ok(None);
-        }
+        };
         if hit.stage != crate::PlanCacheOutcome::HitRawFastPath {
             crate::plan_cache::lock(&self.inner).note_raw(
                 &template,
@@ -403,13 +397,7 @@ impl Connection {
                 .graph
                 .named_constraints()
                 .into_iter()
-                .filter(|c| {
-                    !c.relationship
-                        && !c.properties.is_empty()
-                        && c.kind
-                            .parse::<relate_model::ConstraintType>()
-                            .is_ok_and(|k| k.enforces_uniqueness())
-                })
+                .filter(|c| !c.relationship && !c.properties.is_empty() && c.is_index_backed())
                 .map(|c| relate_front::validate::UniqueNodeKey {
                     label: c.label,
                     properties: c.properties,

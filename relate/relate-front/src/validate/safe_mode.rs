@@ -529,7 +529,7 @@ fn is_unique_key_lookup(clauses: &[Clause], unique_keys: &[UniqueNodeKey]) -> bo
     let mut pinned_props = IdentHashSet::<SmallName>::default();
     let var = node.variable.as_ref();
     for (prop, rhs) in &node.properties {
-        if !expr_mentions_var(rhs, var) {
+        if !rhs_disqualifies_unique_key(rhs, var) {
             pinned_props.insert(prop.clone());
         }
     }
@@ -582,11 +582,11 @@ fn collect_equality_pinned_props(expr: &Expr, var: &SmallName, out: &mut IdentHa
         }
         ExprKind::Comparison(cmp) if cmp.op == "=" => {
             if let Some(prop) = var_static_property(&cmp.left, var) {
-                if !expr_mentions_var(&cmp.right, Some(var)) {
+                if !rhs_disqualifies_unique_key(&cmp.right, Some(var)) {
                     out.insert(prop.clone());
                 }
             } else if let Some(prop) = var_static_property(&cmp.right, var) {
-                if !expr_mentions_var(&cmp.left, Some(var)) {
+                if !rhs_disqualifies_unique_key(&cmp.left, Some(var)) {
                     out.insert(prop.clone());
                 }
             }
@@ -608,20 +608,30 @@ fn var_static_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<&'a SmallN
     }
 }
 
-fn expr_mentions_var(expr: &Expr, var: Option<&SmallName>) -> bool {
-    let Some(target) = var else {
-        return false;
-    };
-    let mut found = false;
-    let _ = crate::ast::tree::walk_expr(expr, &mut |e| {
-        if let ExprKind::Variable(name) = &e.kind {
-            if name == target {
-                found = true;
+/// True when a unique-key equality RHS cannot be treated as a single scalar key:
+/// it references the matched node variable itself (`p.code = p.other`), embeds
+/// a graph-reading expression (pattern comprehension, pattern predicate, or
+/// `EXISTS`/`COUNT`/`COLLECT` subquery), or fails the expression walk.
+fn rhs_disqualifies_unique_key(expr: &Expr, var: Option<&SmallName>) -> bool {
+    let mut disqualified = false;
+    let walked = crate::ast::tree::walk_expr(expr, &mut |e| {
+        match &e.kind {
+            ExprKind::Variable(name) if var.is_some_and(|target| name == target) => {
+                disqualified = true;
             }
+            ExprKind::PatternComprehension(_)
+            | ExprKind::PatternPredicate(_)
+            | ExprKind::ExistsSubquery(_)
+            | ExprKind::CountSubquery(_)
+            | ExprKind::CollectSubquery(_) => {
+                disqualified = true;
+            }
+            _ => {}
         }
         Ok(())
     });
-    found
+    // Fail closed if the expression walk itself errors (e.g. depth cap).
+    walked.is_err() || disqualified
 }
 
 /// The clauses whose presence after a projection makes the tail a write.

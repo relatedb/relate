@@ -277,7 +277,7 @@ impl Connection {
         stage: crate::PlanCacheOutcome,
         values: &[(String, Value)],
         params: &BTreeMap<String, Value>,
-    ) -> Result<CacheHit> {
+    ) -> Result<Option<CacheHit>> {
         let read = self.inner.read_guard()?;
         // The effective parameters: the caller's map plus this statement's
         // extracted literal values (Caller when no auto-parameters were extracted,
@@ -335,6 +335,15 @@ impl Connection {
         // no planning. Checked after the two unconditional causes (they
         // re-plan whatever the buckets say) and never for a value-volatile
         // entry (decision 5: it was priced for no value in particular).
+        // Under safe mode, a schema-DDL epoch advance may have dropped a
+        // uniqueness constraint that admitted a single-node lookup (REL8-3443).
+        // Evict the cache and fall back to uncached admission so front-end
+        // safe-mode validation re-runs against the live constraints; non-DDL
+        // replans (cardinality drift, stats refresh) keep the cache intact.
+        if self.inner.resolved.safe_mode && entry_stamps.epoch != epoch_now {
+            crate::plan_cache::lock(&self.inner).clear();
+            return Ok(None);
+        }
         let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, effective_ref);
         let values_moved = entry_stamps.epoch == epoch_now
             && stats_fresh
@@ -427,7 +436,7 @@ impl Connection {
         // nothing, clones nothing — the one derivation happened here. The
         // template rides out too: the execution that follows records its
         // plan grade against this entry (ADR-0687 decision 6).
-        Ok(CacheHit {
+        Ok(Some(CacheHit {
             plan: crate::plan_coherence::AdmittedPlan::new(
                 plan,
                 crate::plan_coherence::PlanCoherence {
@@ -439,7 +448,7 @@ impl Connection {
             effective,
             outcome,
             template,
-        })
+        }))
     }
 
     /// Compile the rewritten statement once (ADR-0503). `None` when that

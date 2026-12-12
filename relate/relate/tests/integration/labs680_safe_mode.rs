@@ -242,6 +242,8 @@ fn safe_mode_admits_single_node_unique_key_lookups_and_refuses_unbounded_shapes(
         "MATCH (p:Plant {code: 'A'})-[:SUPPLIES]->(q) RETURN q",
         "MATCH (p:Plant {code: 'A'}) MATCH (q:Plant) RETURN p, q",
         "MATCH (p:Plant {code: 'A'}) UNWIND [1, 2] AS x RETURN p.code, x",
+        "MATCH (p:Plant) WHERE p.code = [(x:Plant)-[:R]->(y) | x.code][0] RETURN p.code",
+        "MATCH (p:Plant {code: count { (x:Plant) }}) RETURN p.code",
     ] {
         let err = query_error(&db, refused);
         assert!(err.contains("SafeModeViolation"), "{refused}: {err}");
