@@ -6,8 +6,8 @@
 //! independent two-pattern hash-join execution must keep the producer pattern
 //! ahead of the consumer regardless of label cardinalities.
 
-use crate::common::fixtures::connection;
-use crate::common::rows::{assert_rejected, count, run};
+use super::common::fixtures::connection;
+use super::common::rows::{assert_rejected, count, run};
 
 #[test]
 fn same_match_property_map_referencing_earlier_node_survives_smaller_second_label() {
