@@ -29,7 +29,7 @@ use super::plain_where_holds;
 /// bind → gate → project, not gate → project alone.
 pub(in crate::eval) fn bind_element(row: &Row, ident: &SmallName, item: Value) -> Row {
     let mut bound = row.clone();
-    bound.insert(ident.to_string(), item);
+    ident.with_str(|name| bound.insert_name(name, item));
     bound
 }
 

@@ -427,6 +427,18 @@ impl Value {
     /// exceeds [`MAX_DEPTH_WALK_STEPS`], which every caller treats as
     /// over-cap.
     fn depth_capped(&self) -> Option<u32> {
+        // A scalar root is depth 0 and a container whose children are all
+        // scalars is depth 1: the answer needs no worklist, memo or heap
+        // allocation. The common small result (a one-element list, a flat
+        // map) never reaches the walk below, which is for values that nest.
+        match container(self) {
+            None => return Some(0),
+            Some((_, mut children)) => {
+                if children.all(|child| container(child).is_none()) {
+                    return Some(1);
+                }
+            }
+        }
         let mut memo = remembered_memo();
         let mut results: Vec<u32> = Vec::new();
         let mut stack: Vec<Frame<'_>> = vec![Frame::Enter(self, false)];

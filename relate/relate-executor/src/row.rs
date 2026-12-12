@@ -403,16 +403,24 @@ impl Row {
     }
 
     pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
-        if let Some(slot) = self.schema.slot(&key) {
+        self.insert_name(&key, value)
+    }
+
+    /// [`Row::insert`] for a borrowed name: a bind that lands on a known
+    /// slot, or on a schema a prior append already linked, allocates no
+    /// `String` (a comprehension binds its element name per element); only
+    /// the first append of a new shape owns one.
+    pub fn insert_name(&mut self, key: &str, value: Value) -> Option<Value> {
+        if let Some(slot) = self.schema.slot(key) {
             return Some(std::mem::replace(&mut self.values[slot], value));
         }
-        if let Some(child) = self.schema.appended_with(&key) {
+        if let Some(child) = self.schema.appended_with(key) {
             self.schema = child;
             self.values.push(value);
             return None;
         }
         let mut names = self.schema.names.clone();
-        names.push(key);
+        names.push(key.to_string());
         let child = interned_schema(&names);
         let key = names.last().expect("the appended name was just pushed");
         self.schema.record_appended(key, &child);
@@ -638,6 +646,24 @@ mod tests {
         let ptr = rows[0].schema_ptr();
         assert!(rows.iter().all(|row| row.schema_ptr() == ptr));
         assert_eq!(rows[7].get("s"), Some(&Value::Int(7)));
+    }
+
+    /// `insert_name` is `insert` for a borrowed name: a new name appends
+    /// (sharing the schema every other append of it built), a known name
+    /// replaces its slot and answers the old value.
+    #[test]
+    fn insert_name_matches_insert() {
+        let mut owned = Row::new();
+        let mut borrowed = Row::new();
+        for (name, value) in [("a", 1), ("b", 2), ("a", 3)] {
+            let was_owned = owned.insert(name.to_string(), Value::Int(value));
+            let was_borrowed = borrowed.insert_name(name, Value::Int(value));
+            assert_eq!(was_owned, was_borrowed, "{name}");
+        }
+        assert_eq!(owned, borrowed);
+        assert_eq!(borrowed.get("a"), Some(&Value::Int(3)));
+        assert_eq!(borrowed.get("b"), Some(&Value::Int(2)));
+        assert_eq!(owned.schema_ptr(), borrowed.schema_ptr());
     }
 
     proptest! {

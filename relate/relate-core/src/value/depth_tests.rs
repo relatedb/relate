@@ -223,3 +223,58 @@ fn a_remembered_depth_still_enforces_the_cap() {
         assert!(Value::checked_list(vec![carried]).is_err());
     }
 }
+
+/// A container of scalars answers its depth without the walk (a flat list,
+/// a flat map, an entity with scalar properties is depth 1; a scalar is 0),
+/// and the answer is the walk's: wrapping the same value once more reaches
+/// the walk — the wrapper's child is a container — and must read one level
+/// deeper, whichever shape sits inside.
+#[test]
+fn a_flat_container_is_depth_one_and_agrees_with_the_walk() {
+    let mut props = BTreeMap::new();
+    props.insert("p".to_string(), Value::Int(1));
+    props.insert("q".to_string(), Value::String("s".into()));
+    let node = Node::new(
+        1,
+        Arc::new(vec!["N".to_string()]),
+        PropertyMap::share(props.clone()),
+    );
+    let flat: Vec<(&str, Value)> = vec![
+        ("empty list", Value::List(Vec::new().into())),
+        (
+            "scalar list",
+            Value::List(vec![Value::Null, Value::Int(1), Value::Bool(true)].into()),
+        ),
+        ("flat map", Value::map(props)),
+        ("empty map", Value::map(BTreeMap::new())),
+        ("node", Value::from_node(node.clone())),
+        (
+            "path of one node",
+            Value::from_path(Path {
+                nodes: vec![node],
+                rels: Vec::new(),
+            }),
+        ),
+    ];
+    assert_eq!(Value::Int(7).depth(), 0);
+    for (what, value) in flat {
+        // A path's children are its entities' property values, so every
+        // shape here holds scalars only.
+        assert_eq!(value.depth(), 1, "{what}");
+        let wrapped = Value::List(vec![value].into());
+        assert_eq!(wrapped.depth(), 2, "{what}, wrapped");
+    }
+    // One nested child anywhere in the list takes the walk: [1, [2], 3].
+    let mixed = Value::List(
+        vec![
+            Value::Int(1),
+            Value::List(vec![Value::Int(2)].into()),
+            Value::Int(3),
+        ]
+        .into(),
+    );
+    assert_eq!(mixed.depth(), 2);
+    // The checked constructors read the same answer.
+    assert!(Value::checked_list(vec![Value::Int(1)]).is_ok());
+    assert!(Value::checked_map(BTreeMap::from([("a".to_string(), Value::Int(1))])).is_ok());
+}
