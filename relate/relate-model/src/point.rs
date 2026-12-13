@@ -66,6 +66,23 @@ pub fn point_axis(key: &str) -> Option<PointAxis> {
     POINT_AXES.into_iter().find(|axis| axis.names(key))
 }
 
+/// The `point()` map keys Neo4j matches ignoring ASCII case (`Z`, `Height`,
+/// `CRS`, `Srid` all name the key); every other key — the four family
+/// keys `x`, `y`, `longitude`, `latitude` — matches exactly (`X` is not a
+/// coordinate). Live-verified on neo4j:2026.09.
+const CASE_FOLDED_POINT_KEYS: [&str; 4] = ["z", "height", "crs", "srid"];
+
+/// The one `point()` key-matching rule, shared by the planner's literal-map
+/// check and the executor's readers: does the map key `key` name the
+/// canonical (lowercase) `point()` key `canonical`?
+pub fn point_key_matches(canonical: &str, key: &str) -> bool {
+    if CASE_FOLDED_POINT_KEYS.contains(&canonical) {
+        key.eq_ignore_ascii_case(canonical)
+    } else {
+        key == canonical
+    }
+}
+
 /// The three coordinate key spellings a point of the given family uses.
 pub fn point_axis_keys(geographic: bool) -> [&'static str; 3] {
     [

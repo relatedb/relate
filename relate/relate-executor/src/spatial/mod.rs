@@ -232,14 +232,62 @@ const COORDINATE_KEYS: [&str; 6] = {
     keys
 };
 
-/// A null in any coordinate key makes the whole point null (Neo4j-verified:
-/// "If any argument … is null, null will be returned"). Checked before the
-/// family and type rules, so `point({x: 1, y: null})` is null, not a type
-/// error — the same rule the node predicates already apply to null points.
-fn null_coordinate(map: &relate_core::ValueMap) -> bool {
+/// The case-folded `point()` keys (`z`, `height`, `crs`, `srid`).
+const OPTION_KEYS: [&str; 4] = ["z", "height", "crs", "srid"];
+
+/// A `point()` map read by the one key rule
+/// (`relate_model::point::point_key_matches`): the family keys match
+/// exactly (straight map reads); the four option keys ignore ASCII case and
+/// are resolved once, in a single pass over the map. Two spellings of one
+/// option key (`Z` beside `z`) are an error, as in Neo4j.
+struct Keys<'a> {
+    map: &'a relate_core::ValueMap,
+    options: [Option<&'a Value>; 4],
+}
+
+impl<'a> Keys<'a> {
+    fn read(map: &'a relate_core::ValueMap) -> Result<Self> {
+        let mut options = [None; 4];
+        for (key, value) in map.iter() {
+            let Some(slot) = OPTION_KEYS
+                .iter()
+                .position(|canonical| relate_model::point::point_key_matches(canonical, key))
+            else {
+                continue;
+            };
+            if options[slot].replace(value).is_some() {
+                return Err(Error::argument_value_kind(
+                    ErrorKind::InvalidArgumentValue,
+                    format!(
+                        "point() key '{}' is given more than once",
+                        OPTION_KEYS[slot]
+                    ),
+                ));
+            }
+        }
+        Ok(Keys { map, options })
+    }
+
+    /// The value for the canonical key `key` — an option key from the
+    /// resolved slots, any other key by exact match.
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        match OPTION_KEYS.iter().position(|option| *option == key) {
+            Some(slot) => self.options[slot],
+            None => self.map.get(key),
+        }
+    }
+}
+
+/// A null in any key `point()` reads — a coordinate or the `crs`/`srid`
+/// spelling — makes the whole point null (Neo4j-verified: "If any argument
+/// … is null, null will be returned"). Checked before the family and type
+/// rules, so `point({x: 1, y: null})` is null, not a type error — the same
+/// rule the node predicates already apply to null points.
+fn null_coordinate(keys: &Keys) -> bool {
     COORDINATE_KEYS
         .iter()
-        .any(|key| matches!(map.get(key), Some(Value::Null)))
+        .chain(&["crs", "srid"])
+        .any(|key| matches!(keys.get(key), Some(Value::Null)))
 }
 
 /// Neo4j-verified construction rules: cartesian iff both `x` and `y` are
@@ -247,22 +295,23 @@ fn null_coordinate(map: &relate_core::ValueMap) -> bool {
 /// else an error. `crs` names the CRS (the name spelling of `srid`); other
 /// extra properties are ignored.
 fn point_from_map(map: &relate_core::ValueMap) -> Result<Value> {
-    if null_coordinate(map) {
+    let keys = Keys::read(map)?;
+    if null_coordinate(&keys) {
         return Ok(Value::Null);
     }
     let family = family_from_map(map)?;
-    let keys = family.keys();
+    let axes = family.keys();
     // The family's leading two keys are its coordinate pair; only the
     // axis-2 read differs between families (`Family::axis2_keys`).
-    let x = required_coordinate(map, keys[0])?;
-    let y = required_coordinate(map, keys[1])?;
+    let x = required_coordinate(&keys, axes[0])?;
+    let y = required_coordinate(&keys, axes[1])?;
     let (axis2, fallback) = family.axis2_keys();
     let z = match fallback {
-        None => coordinate(map, axis2)?,
+        None => coordinate(&keys, axis2)?,
         // The fallback is type-checked even when the primary wins.
-        Some(fallback) => coordinate(map, axis2)?.or(coordinate(map, fallback)?),
+        Some(fallback) => coordinate(&keys, axis2)?.or(coordinate(&keys, fallback)?),
     };
-    let srid = resolve_srid(map, family, z)?;
+    let srid = resolve_srid(&keys, family, z)?;
     // The stored-domain rule (longitude wrap, geographic latitude range) is
     // `relate_model::point`'s, shared with every wire decoder that reads a
     // point back, and keyed on the resolved SRID so a map and the WKT of the
@@ -294,10 +343,10 @@ fn point_from_map(map: &relate_core::ValueMap) -> Result<Value> {
 /// present when they agree. Absent picks the family/dimension default; a
 /// present value must match the coordinate dimension (3D srid iff `z` is
 /// present), and geographic coordinates reject cartesian srids.
-fn resolve_srid(map: &relate_core::ValueMap, family: Family, z: Option<f64>) -> Result<Srid> {
+fn resolve_srid(keys: &Keys, family: Family, z: Option<f64>) -> Result<Srid> {
     // The named srid carries its own spelling, so the conflict error below
     // reads it from the pair instead of re-deriving it behind an invariant.
-    let named: Option<(Srid, &str)> = match map.get("crs") {
+    let named: Option<(Srid, &str)> = match keys.get("crs") {
         None => None,
         Some(Value::String(name)) => Some((Srid::from_name(name)?, &**name)),
         Some(_) => {
@@ -307,7 +356,7 @@ fn resolve_srid(map: &relate_core::ValueMap, family: Family, z: Option<f64>) -> 
             ))
         }
     };
-    let srid = match map.get("srid") {
+    let srid = match keys.get("srid") {
         None => match named {
             None => return Ok(Srid::default(family, z.is_some())),
             Some((srid, _)) => srid,
@@ -352,8 +401,8 @@ fn resolve_srid(map: &relate_core::ValueMap, family: Family, z: Option<f64>) -> 
 /// A coordinate key that may be absent; present values must be finite
 /// numbers. Neo4j-verified (22N24): NaN and ±Infinity are rejected for
 /// every coordinate key.
-fn coordinate(map: &relate_core::ValueMap, key: &str) -> Result<Option<f64>> {
-    let value = match map.get(key) {
+fn coordinate(keys: &Keys, key: &str) -> Result<Option<f64>> {
+    let value = match keys.get(key) {
         None => return Ok(None),
         Some(Value::Int(i)) => *i as f64,
         Some(Value::Float(f)) => *f,
@@ -384,8 +433,8 @@ fn coordinate_type_error(key: &str) -> Error {
 /// (`family_from_map` returns a family only when both its leading keys
 /// are in the map, and `null_coordinate` has already run); a present
 /// value that is not a number is the one reachable error.
-fn required_coordinate(map: &relate_core::ValueMap, key: &str) -> Result<f64> {
-    coordinate(map, key)?.ok_or_else(|| coordinate_type_error(key))
+fn required_coordinate(keys: &Keys, key: &str) -> Result<f64> {
+    coordinate(keys, key)?.ok_or_else(|| coordinate_type_error(key))
 }
 
 /// A point's two horizontal coordinates, `[x, y]` (longitude, latitude).

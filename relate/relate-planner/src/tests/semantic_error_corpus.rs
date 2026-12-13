@@ -115,6 +115,24 @@ fn literal_point_maps_need_a_coordinate_family() {
     accepted("RETURN point($m)");
 }
 
+/// The family keys match exactly: `X`/`Y`/`LONGITUDE` are not coordinates,
+/// so the planner rejects them as the executor's key rule would (the one
+/// rule is `relate_model::point::point_key_matches`).
+#[test]
+fn literal_point_family_keys_match_exactly() {
+    for src in [
+        "RETURN point({X: 1, Y: 2})",
+        "RETURN point({x: 1, Y: 2})",
+        "RETURN point({latitude: 1, LONGITUDE: 2})",
+        "RETURN point({Latitude: 1, longitude: 2})",
+    ] {
+        let err = rejection(src);
+        assert!(err.contains("InvalidPoint"), "{src}: {err}");
+    }
+    // The option keys fold case and are not part of the family test.
+    accepted("RETURN point({x: 1, y: 2, Z: 3, CRS: 'cartesian-3d'})");
+}
+
 #[test]
 fn graph_selector_arity_is_checked_before_the_composite_refusal() {
     let err = rejection("USE graph.byElementId() RETURN 1");

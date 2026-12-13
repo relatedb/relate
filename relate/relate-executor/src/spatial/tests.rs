@@ -226,6 +226,86 @@ fn cartesian_keys_win_over_geographic_keys() {
     assert_eq!((srid, x, y), (4326, 18.0, 59.0));
 }
 
+/// Neo4j-verified key rule (one rule, `point_key_matches`): the family keys
+/// `x`/`y`/`longitude`/`latitude` match exactly, while `z`, `height`, `crs`
+/// and `srid` ignore ASCII case; two spellings of one key are an error.
+#[test]
+fn family_keys_are_exact_and_option_keys_fold_case() {
+    for pairs in [
+        &[("X", Value::Int(1)), ("Y", Value::Int(2))][..],
+        &[("x", Value::Int(1)), ("Y", Value::Int(2))][..],
+        &[("latitude", Value::Int(1)), ("LONGITUDE", Value::Int(2))][..],
+    ] {
+        assert!(point(pairs).is_err(), "{pairs:?}");
+    }
+    let (srid, x, y, z) = srid_xyz(
+        &point(&[
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            ("Z", Value::Int(3)),
+        ])
+        .unwrap(),
+    );
+    assert_eq!((srid, x, y, z), (9157, 1.0, 2.0, Some(3.0)));
+    let (srid, ..) = srid_xyz(
+        &point(&[
+            ("longitude", Value::Int(2)),
+            ("latitude", Value::Int(1)),
+            ("Height", Value::Int(3)),
+        ])
+        .unwrap(),
+    );
+    assert_eq!(srid, 4979);
+    let (srid, ..) = srid_xyz(
+        &point(&[
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            ("CRS", Value::String("wgs-84".into())),
+        ])
+        .unwrap(),
+    );
+    assert_eq!(srid, 4326);
+    let (srid, ..) = srid_xyz(
+        &point(&[
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            ("Srid", Value::Int(4326)),
+        ])
+        .unwrap(),
+    );
+    assert_eq!(srid, 4326);
+    // A wrong-typed folded key is still type-checked.
+    assert!(point(&[
+        ("x", Value::Int(1)),
+        ("y", Value::Int(2)),
+        ("Srid", Value::String("a".into())),
+    ])
+    .is_err());
+    // Two spellings of one key.
+    assert!(point(&[
+        ("x", Value::Int(1)),
+        ("y", Value::Int(2)),
+        ("Z", Value::Int(3)),
+        ("z", Value::Int(4)),
+    ])
+    .is_err());
+}
+
+/// A null `crs`/`srid`/`z`/`height` (any spelling) nulls the point, as a
+/// null coordinate does.
+#[test]
+fn a_null_option_key_nulls_the_point() {
+    for key in ["crs", "CRS", "srid", "Srid", "z", "Z", "height", "HEIGHT"] {
+        let v = point(&[
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            (key, Value::Null),
+        ])
+        .unwrap();
+        assert!(matches!(v, Value::Null), "{key}");
+    }
+}
+
 #[test]
 fn extra_properties_are_ignored() {
     let (srid, x, y, _) = srid_xyz(

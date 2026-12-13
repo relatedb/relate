@@ -440,7 +440,11 @@ fn reject_invalid_point_literals(args: &[Expr]) -> Result<()> {
     };
     match arg {
         Expr::Map(pairs) => {
-            let has = |key: &str| pairs.iter().any(|(k, _)| k.eq_ignore_ascii_case(key));
+            let has = |key: &str| {
+                pairs
+                    .iter()
+                    .any(|(k, _)| relate_model::point::point_key_matches(key, k))
+            };
             if (has("x") && has("y")) || (has("latitude") && has("longitude")) {
                 Ok(())
             } else {
