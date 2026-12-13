@@ -1699,12 +1699,15 @@ and listed by `SHOW FUNCTIONS`.
 Build a path value from alternating node and relationship expressions with
 `PATH [n1, r1, n2, ...]` behind the `path-construction` preview gate
 (`RELATE_PREVIEW=path-construction`, `--preview path-construction`,
-`OpenOptions.preview`, or `relate.yaml`; ADR-0637, ADR-0872), and join two
-paths with `||` behind `path-concatenation`
-(`RELATE_PREVIEW=path-concatenation`, ADR-0637). Without `path-construction`,
-a statement using `PATH [ ... ]` fails closed with the authored preview error;
-without `path-concatenation`, `||` on paths keeps the existing `||` operand
-type error (`||` on strings and lists is never gated).
+`OpenOptions.preview`, or `relate.yaml`; ADR-0637, ADR-0872). Without
+`path-construction`, a statement using `PATH [ ... ]` fails closed with the
+authored preview error.
+
+Join two paths with `||` — default dialect, no opt-in (ADR-0637, ADR-0919):
+two paths that share a boundary node concatenate with the node kept once,
+single-node paths on either side leave the other path unchanged, chains
+concatenate left to right, and a `null` operand propagates. `||` on strings
+and lists is unchanged.
 
 ```cypher
 MATCH (a:Person)-[r:KNOWS]->(b:Person)
@@ -1724,7 +1727,16 @@ relationships are accepted. Any `null` element or a relationship that does not
 connect its neighbouring nodes raises a malformed-path error (`22G0Z`), and a
 non-node or non-relationship element raises a type mismatch. Path concatenation
 joins two paths at their shared boundary node (raising a malformed-path error
-`22G0Z` when boundaries do not match) and propagates `null`.
+`22G0Z` when boundaries do not match — including two single-node paths of
+different nodes) and propagates `null`.
+
+`||` is typed during semantic analysis wherever an operand's kind is
+statically known (ADR-0919): a decided operand outside `PATH, STRING or LIST`
+is a compile-time type mismatch; a path, string or list left narrows the right
+to its own kind; a property read narrows the right to `STRING or LIST`; and a
+bound parameter of the wrong kind is rejected before the operator runs with a
+sentence naming the parameter. Operands no static rule can see (a dynamic map
+lookup, a runtime-typed variable) answer the runtime type mismatch per row.
 
 ### Scope note
 

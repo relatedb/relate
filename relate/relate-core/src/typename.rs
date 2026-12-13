@@ -25,7 +25,11 @@ use relate_model::wire::ColumnTypeKind;
 const NOT_NULL_SUFFIX: &str = " NOT NULL";
 
 /// `name` as the `valueType()` surface renders a non-null type.
-fn suffixed(name: &str) -> String {
+/// `format!("{name}{NOT_NULL_SUFFIX}")`, the one suffixing helper —
+/// `value_type_name`'s rows and any other crate-internal caller (the
+/// `||` runtime classification's expected kinds) read it, so the
+/// nullability spelling has one home.
+pub(crate) fn suffixed(name: &str) -> String {
     format!("{name}{NOT_NULL_SUFFIX}")
 }
 
@@ -56,11 +60,41 @@ pub fn value_type_name(value: &Value) -> String {
         // drift apart.
         Value::Temporal(t) => suffixed(t.kind().wire_name()),
         Value::Vector { coord, coords } => format!(
-            "VECTOR<{}{NOT_NULL_SUFFIX}>({}){NOT_NULL_SUFFIX}",
+            "{VECTOR_WIRE_NAME}<{}{NOT_NULL_SUFFIX}>({}){NOT_NULL_SUFFIX}",
             coord.canonical_name(),
             coords.len()
         ),
         Value::List(values) => list_type_name(values),
+    }
+}
+
+/// The sentence disjunction join — members joined `, `, the last by
+/// ` or ` — the one spelling of the `A, B or C` form for the sentences
+/// this change renders from member tables: the property-domain
+/// candidates listing, the `||` rows' expected sets, a type union's
+/// members, the parameter-map union's names. Older hand-rolled copies
+/// elsewhere in the workspace pre-date the helper and are recorded on
+/// the PR's review-tasks ticket. The first member is the
+/// caller's own, so no call is representable without a member and the
+/// rest arrive as whatever the caller already holds — an array tail, an
+/// iterator of computed names — never a vector built just to be joined.
+pub fn sentence_disjunction<D: std::fmt::Display>(
+    first: D,
+    rest: impl IntoIterator<Item = D>,
+) -> String {
+    let mut middles: Vec<String> = rest.into_iter().map(|member| member.to_string()).collect();
+    match middles.pop() {
+        None => first.to_string(),
+        Some(last) => {
+            let mut head = first.to_string();
+            for middle in &middles {
+                head.push_str(", ");
+                head.push_str(middle);
+            }
+            head.push_str(" or ");
+            head.push_str(&last);
+            head
+        }
     }
 }
 
@@ -99,6 +133,19 @@ pub(crate) const PATH_WIRE_NAME: &str = ColumnTypeKind::Path.name();
 pub(crate) const POINT_WIRE_NAME: &str = ColumnTypeKind::Point.name();
 pub(crate) const UUID_WIRE_NAME: &str = ColumnTypeKind::Uuid.name();
 pub(crate) const VECTOR_WIRE_NAME: &str = ColumnTypeKind::Vector.name();
+
+/// The parameter-map union's members — the kinds a map-valued parameter
+/// may carry — one table beside the kind constants, read by the
+/// membership question ([`StaticArgKind::admitted_by`]'s union row in
+/// `static_input_types`) and by the sentence renderers (the union's wire
+/// name composes from the members' names through
+/// [`sentence_disjunction`]), so the membership and the names cannot
+/// drift apart.
+pub(crate) const MAP_LIKE_PARAM_MEMBERS: [crate::StaticArgKind; 3] = [
+    crate::StaticArgKind::Map,
+    crate::StaticArgKind::Node,
+    crate::StaticArgKind::Relationship,
+];
 
 /// The CamelCase type name live's `Type mismatch: … but was <Type>`
 /// sentences render for any value — [`LiteralValueKind::camel_name`]'s one

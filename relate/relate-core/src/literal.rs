@@ -64,7 +64,9 @@ impl LiteralValueKind {
 
     /// The kind's two spellings — the UPPER wire name and live's CamelCase
     /// mismatch-text name — from one table, so a variant is named once.
-    fn spellings(self) -> (&'static str, &'static str) {
+    /// `pub(crate)`: `StaticArgKind::spellings`'s literal arms delegate
+    /// here, the one literal-kind table both kind vocabularies read.
+    pub(crate) fn spellings(self) -> (&'static str, &'static str) {
         match self {
             Self::Null => ("NULL", "Null"),
             Self::Boolean => ("BOOLEAN", "Boolean"),

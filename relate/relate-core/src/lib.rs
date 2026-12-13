@@ -44,6 +44,7 @@ mod plan_sample;
 mod presence_bits;
 mod preview;
 mod query_threads;
+mod static_concat;
 mod static_input_table;
 mod static_input_types;
 pub mod temporal;
@@ -118,6 +119,10 @@ pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS
 /// The source span an [`Error::Located`] carries (ADR-0800), and its
 /// resolved position (ADR-0824).
 pub use relate_model::{Position, Span};
+pub use static_concat::{
+    concat_pair, concat_runtime_pair, ConcatOperand, ConcatPair, ConcatRow, ConcatRuntime,
+    ConcatSide,
+};
 pub use static_input_types::{
     static_input_rejection, static_input_signature, static_input_signatures,
     static_path_element_rejection, StaticArgKind, StaticInputSignature,
@@ -128,6 +133,7 @@ pub use traversal::{
     require_traversal_depth, traversal_depth_exceeded_message, MAX_TRAVERSAL_DEPTH,
     MAX_TRAVERSAL_DEPTH_CEILING,
 };
+pub use typename::sentence_disjunction;
 pub use typename::{bare_type_name, camel_value_name, expected_value_type_detail, value_type_name};
 pub use value::{
     bytes_logical_bytes, crosses_uuid, logical_bytes_within, logical_bytes_within_memo, next_depth,

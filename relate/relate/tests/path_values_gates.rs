@@ -1,11 +1,14 @@
-//! `PATH [ ... ]` construction and `p1 || p2` path concatenation through
-//! `relate::Database`, under every enabled-set combination of the
-//! `path-construction` and `path-concatenation` gates (ADR-0371, ADR-0637,
-//! ADR-0872).
+//! `PATH [ ... ]` construction through `relate::Database`, under every
+//! enabled-set combination of the `path-construction` gate (ADR-0371,
+//! ADR-0637, ADR-0872), plus the gate facts of the graduated `p1 || p2`
+//! path concatenation (ADR-0919: default dialect, no opt-in — the rows
+//! here pin that no preview source is needed). The concatenation
+//! semantics live in `tests/integration/path_concatenation.rs`.
+//! `path-construction` is a listed preview scope whose opt-in name
+//! resolves through every preview source.
 //!
-//! Both `path-construction` (ADR-0872) and `path-concatenation` (ADR-0637)
-//! are listed preview scopes whose opt-in names resolve through every preview
-//! source.
+//! This file is its own test binary: the preview opt-in is process
+//! global, and the construction rows pin both sides of that gate.
 
 mod common;
 
@@ -14,8 +17,9 @@ use relate_core::PreviewFeature;
 use serde_json::json;
 
 use common::rows::{
-    assert_error_class, assert_preview_closed_on, assert_rejected, refused_literal, run, scalar_one,
+    assert_error_class, assert_preview_closed_on, assert_rejected, run, scalar_one,
 };
+use common::values::path_shape;
 
 const SEED: &str = "CREATE (a:A {n: 1})-[:R {w: 5}]->(b:B {n: 2})-[:S]->(c:C {n: 3}), (:D {n: 4})";
 const CONSTRUCT: &str = "MATCH (a:A)-[r]->(b:B) RETURN PATH [a, r, b] AS p";
@@ -33,13 +37,6 @@ fn construction_only() -> relate::Connection {
     open_with(&[PreviewFeature::PathConstruction])
 }
 
-fn both() -> relate::Connection {
-    open_with(&[
-        PreviewFeature::PathConstruction,
-        PreviewFeature::PathConcatenation,
-    ])
-}
-
 fn closed_construction(conn: &mut relate::Connection) {
     let text = assert_preview_closed_on(conn, PreviewFeature::PathConstruction, CONSTRUCT);
     assert!(
@@ -48,43 +45,19 @@ fn closed_construction(conn: &mut relate::Connection) {
     );
 }
 
-/// `||` on paths keeps the pre-existing operator error while its gate is
-/// off (the gate admits path operands; nothing authored replaces the error).
-fn closed_concatenation(conn: &mut relate::Connection) {
-    assert_rejected(conn, CONCAT, "|| requires two strings or two lists");
-}
-
-/// The `(node count, relationship count)` of a path value.
-fn path_shape(p: &Value) -> (usize, usize) {
-    let Value::Path(path) = p else {
-        panic!("expected a path value, got {p:?}")
-    };
-    (path.nodes.len(), path.rels.len())
-}
-
 #[test]
-fn unset_fails_closed_for_both_forms() {
+fn unset_fails_closed_for_the_constructor_only() {
     let mut c = open_with(&[]);
     closed_construction(&mut c);
-    closed_concatenation(&mut c);
+    // Path concatenation is default dialect: no opt-in, no gate.
+    let joined = scalar_one(&mut c, CONCAT);
+    assert_eq!(path_shape(&joined), (3, 2));
 }
 
 #[test]
-fn each_flag_opens_only_its_own_form() {
+fn the_construction_flag_opens_only_the_constructor() {
     let mut c = construction_only();
     scalar_one(&mut c, CONSTRUCT);
-    closed_concatenation(&mut c);
-
-    let mut c = open_with(&[PreviewFeature::PathConcatenation]);
-    scalar_one(&mut c, CONCAT);
-    closed_construction(&mut c);
-}
-
-#[test]
-fn both_flags_open_both_forms() {
-    let mut c = both();
-    let built = scalar_one(&mut c, CONSTRUCT);
-    assert_eq!(path_shape(&built), (2, 1));
     let joined = scalar_one(&mut c, CONCAT);
     assert_eq!(path_shape(&joined), (3, 2));
 }
@@ -293,22 +266,6 @@ fn the_wire_encoding_of_a_built_path_matches_a_matched_one() {
 }
 
 #[test]
-fn a_concatenated_path_shares_the_boundary_node_once() {
-    let mut c = both();
-    let wire = query_result_to_wire(&run(&mut c, CONCAT)).unwrap();
-    let kinds: Vec<_> = wire["rows"][0]["p"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["kind"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(
-        kinds,
-        ["node", "relationship", "node", "relationship", "node"]
-    );
-}
-
-#[test]
 fn one_element_path_bracket_is_always_a_subscript() {
     for mut conn in [open_with(&[]), construction_only()] {
         // Bound list: subscript returns the element.
@@ -341,131 +298,27 @@ fn one_element_path_bracket_is_always_a_subscript() {
 }
 
 #[test]
-fn each_listed_opt_in_name_enables_only_its_own_scope_and_shows_in_settings() {
-    for (name, setting, query, expected_shape, close_other) in [
-        (
-            "path-construction",
-            "relate.preview.path-construction",
-            CONSTRUCT,
-            (2, 1),
-            closed_concatenation as fn(&mut relate::Connection),
-        ),
-        (
-            "path-concatenation",
-            "relate.preview.path-concatenation",
-            CONCAT,
-            (3, 2),
-            closed_construction as fn(&mut relate::Connection),
-        ),
-    ] {
-        let mut conn = common::fixtures::connection_with(OpenOptions {
-            preview: PreviewFeatures::parse(name).expect("listed preview scope"),
-            ..Default::default()
-        });
-        run(&mut conn, SEED);
+fn the_construction_opt_in_name_enables_only_its_own_scope_and_shows_in_settings() {
+    let mut conn = common::fixtures::connection_with(OpenOptions {
+        preview: PreviewFeatures::parse("path-construction").expect("listed preview scope"),
+        ..Default::default()
+    });
+    run(&mut conn, SEED);
 
-        let result = scalar_one(&mut conn, query);
-        assert_eq!(path_shape(&result), expected_shape, "{name}");
-        close_other(&mut conn);
+    let built = scalar_one(&mut conn, CONSTRUCT);
+    assert_eq!(path_shape(&built), (2, 1));
+    // Concatenation stays default dialect under the opt-in.
+    let joined = scalar_one(&mut conn, CONCAT);
+    assert_eq!(path_shape(&joined), (3, 2));
 
-        let settings = run(
-            &mut conn,
-            &format!("SHOW SETTINGS '{setting}' YIELD name, value RETURN name, value"),
-        );
-        assert_eq!(settings.rows.len(), 1, "{name}");
-        assert_eq!(settings.rows[0][0], Value::String(setting.into()), "{name}");
-        assert_eq!(settings.rows[0][1], Value::String("true".into()), "{name}");
-    }
-}
-
-#[test]
-fn mismatched_path_boundaries_report_gqlstatus_22g0z_without_leaking_properties() {
-    let mut conn = common::fixtures::gated_connection(&[PreviewFeature::PathConcatenation]);
-    run(
+    let settings = run(
         &mut conn,
-        "CREATE (:City {name: 'Malmo'})-[:IS_IN]->(:Country {name: 'Sweden'}), \
-         (:City {name: 'Atlantis'})",
+        "SHOW SETTINGS 'relate.preview.path-construction' YIELD name, value RETURN name, value",
     );
-
-    for query in [
-        "MATCH p1 = (:City {name: 'Malmo'})-[:IS_IN]->(:Country), \
-         p2 = (:City {name: 'Atlantis'}) RETURN p1 || p2 AS p",
-        "MATCH p1 = (:City {name: 'Malmo'}), p2 = (:City {name: 'Atlantis'}) RETURN p1 || p2 AS p",
-    ] {
-        let err = conn.query(query).expect_err(query);
-        let info = relate_error::error_info(&err);
-        assert_eq!(info.gql_status, "22G0Z", "{query}: {err}");
-        assert_eq!(info.stage, relate_error::ErrorStage::Runtime, "{query}");
-        let msg = err.to_string();
-        for leaked in ["Malmo", "Atlantis", "Sweden"] {
-            assert!(!msg.contains(leaked), "{query} leaked {leaked}: {msg}");
-        }
-    }
-}
-
-#[test]
-fn single_node_chaining_and_list_extraction() {
-    let mut conn = common::fixtures::gated_connection(&[PreviewFeature::PathConcatenation]);
-    run(
-        &mut conn,
-        "CREATE (a:A)-[:R]->(b:B)-[:S]->(c:C)-[:T]->(d:D)",
+    assert_eq!(settings.rows.len(), 1);
+    assert_eq!(
+        settings.rows[0][0],
+        Value::String("relate.preview.path-construction".into())
     );
-
-    // Single-node path on left, right, and both sides.
-    let left_single = scalar_one(
-        &mut conn,
-        "MATCH p1 = (a:A), p2 = (a)-[:R]->(:B)-[:S]->(:C) RETURN p1 || p2 AS p",
-    );
-    assert_eq!(path_shape(&left_single), (3, 2));
-
-    let right_single = scalar_one(
-        &mut conn,
-        "MATCH p1 = (:A)-[:R]->(:B)-[:S]->(c:C), p2 = (c) RETURN p1 || p2 AS p",
-    );
-    assert_eq!(path_shape(&right_single), (3, 2));
-
-    let both_single = scalar_one(&mut conn, "MATCH p1 = (b:B), p2 = (b) RETURN p1 || p2 AS p");
-    assert_eq!(path_shape(&both_single), (1, 0));
-
-    // Chained concatenation across three paths.
-    let chained = scalar_one(
-        &mut conn,
-        "MATCH p1 = (:A)-[:R]->(b:B), p2 = (b)-[:S]->(c:C), p3 = (c)-[:T]->(:D) \
-         RETURN p1 || p2 || p3 AS p",
-    );
-    assert_eq!(path_shape(&chained), (4, 3));
-
-    // Path extracted from a list.
-    let from_list = scalar_one(
-        &mut conn,
-        "MATCH p0 = (a:A)-[:R]->(b:B) WITH [a, b, p0] AS x \
-         MATCH p1 = (b2:B)-[:S]->(:C) WHERE b2 = x[1] RETURN x[2] || p1 AS p",
-    );
-    assert_eq!(path_shape(&from_list), (3, 2));
-
-    // Addition of two paths is the reference's compile-time operand
-    // sentence — pinned in plus_operand_types.rs (REL8-2891 item 4),
-    // the `+` rule's one home.
-}
-
-#[test]
-fn path_concatenation_null_propagation_and_errors() {
-    let mut c = open_with(&[PreviewFeature::PathConcatenation]);
-    // Path concatenation null propagation stays unchanged.
-    for query in [
-        "MATCH p = (:A)-[]->(:B) RETURN p || null AS p",
-        "MATCH p = (:A)-[]->(:B) RETURN null || p AS p",
-    ] {
-        assert_eq!(scalar_one(&mut c, query), Value::Null, "{query}");
-    }
-    // Concatenation boundary and type errors remain intact.
-    let mismatch = "MATCH p1 = (:A)-[]->(:B), p2 = (:B)-[]->(:C) RETURN p2 || p1 AS p";
-    let err = refused_literal(&mut c, mismatch);
-    assert_eq!(relate_error::error_info(&err).gql_status, "22G0Z");
-    assert!(!err.to_string().contains("preview feature"), "{err}");
-
-    let bad_type = "MATCH p = (:A)-[]->(:B) RETURN p || 1 AS x";
-    let err = refused_literal(&mut c, bad_type);
-    assert_error_class(&err, "TypeError", bad_type);
-    assert!(!err.to_string().contains("preview feature"), "{err}");
+    assert_eq!(settings.rows[0][1], Value::String("true".into()));
 }

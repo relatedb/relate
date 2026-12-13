@@ -244,7 +244,8 @@ impl TemporalKind {
     /// The kind's lowercase name — the `Temporal::kind_name` spelling,
     /// owned by the kind so the variant partition has one owner.
     pub(crate) fn name(self) -> &'static str {
-        self.spellings().0
+        let (name, _, _, _) = self.spellings();
+        name
     }
 
     /// The kind's CamelCase sentence name — the spelling live's
@@ -252,7 +253,8 @@ impl TemporalKind {
     /// which `typename.rs::camel_value_name` and the static validation
     /// layer's operand-mismatch sentences read.
     pub fn camel_name(self) -> &'static str {
-        self.spellings().1
+        let (_, camel, _, _) = self.spellings();
+        camel
     }
 
     /// The kind's `valueType()` UPPER wire name — the spelling
@@ -265,7 +267,8 @@ impl TemporalKind {
     /// kind-level wire rendering crosses as
     /// [`StaticArgKind::wire_name`](crate::StaticArgKind::wire_name).
     pub(crate) fn wire_name(self) -> &'static str {
-        self.spellings().2
+        let (_, _, wire, _) = self.spellings();
+        wire
     }
 
     /// The kind the lowercase name spelling names — the inverse of
@@ -295,7 +298,8 @@ impl TemporalKind {
     /// carry — read from the kind's one [`Self::spellings`] row, so the
     /// accepted set derives from the kind and cannot drift from it.
     pub(super) fn designator_spellings(self) -> &'static [char] {
-        self.spellings().3
+        let (_, _, _, designators) = self.spellings();
+        designators
     }
 
     /// The reference engine's per-type temporal-text rejection sentence —

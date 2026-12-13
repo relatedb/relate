@@ -119,9 +119,7 @@ pub(super) fn pinned_fold_kinds(expr: &Expr, pins: &[ValuePin]) -> Vec<LiteralVa
     }
     deduped(match expr {
         // A variable's candidates: every decided kind its pins carry.
-        Expr::Variable(name) => pins
-            .iter()
-            .filter(|pin| pin.name == *name)
+        Expr::Variable(name) => ValuePin::pins_named(pins, name)
             .filter_map(|pin| pin.arg_kind.as_ref().and_then(StaticArgKind::literal_kind))
             .collect::<Vec<_>>(),
         // The parameter rung — the one owner of the parameter's own
@@ -250,9 +248,7 @@ pub(super) fn pinned_arg_kinds(
         return vec![StaticArgKind::of_literal_value(&value)];
     }
     deduped(match expr {
-        Expr::Variable(name) => pins
-            .iter()
-            .filter(|pin| pin.name == *name)
+        Expr::Variable(name) => ValuePin::pins_named(pins, name)
             .filter_map(|pin| pin.arg_kind.clone())
             .collect::<Vec<_>>(),
         Expr::Parameter(name) => parameter_kind(name, params).into_iter().collect::<Vec<_>>(),
@@ -498,9 +494,7 @@ pub(super) fn map_key_read_kinds(
             Some(entries) => map_entry_kinds(&entries, key),
             None => Vec::new(),
         },
-        Expr::Variable(name) => pins
-            .iter()
-            .filter(|pin| pin.name == *name)
+        Expr::Variable(name) => ValuePin::pins_named(pins, name)
             .filter_map(|pin| pin.entries.as_ref())
             .flat_map(|entries| map_entry_kinds(entries, key))
             .collect(),

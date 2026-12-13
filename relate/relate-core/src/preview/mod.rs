@@ -500,15 +500,6 @@ preview_feature_registry! {
         [GateSite::AstDetector(DetectorKind::PathConstruction)]
     ),
     (
-        PathConcatenation,
-        "The `p1 || p2` path concatenation: joins two paths that share a boundary \
-         node (ADR-0637). Gates the `||` operator over path operands at evaluation; \
-         the disabled form is the existing `||` operand type error, never an \
-         authored error.",
-        "path-concatenation",
-        [GateSite::GatedElsewhere]
-    ),
-    (
         VortexStore,
         "The Vortex columnar property store (ADR-0665), experimental: an \
          alternative storage representation behind the executor's PropStore \

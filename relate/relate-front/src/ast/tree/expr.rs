@@ -141,6 +141,27 @@ pub(crate) fn call_named<'a>(e: &'a Expr, names: &[&str]) -> Option<&'a [Expr]> 
     }
 }
 
+/// The statement of an expression-embedded subquery
+/// (`EXISTS`/`COUNT`/`COLLECT { … }`), `None` for every other
+/// expression — the one classification of which expression kinds carry
+/// a body, read from the parser's exhaustive edge table
+/// ([`ExprEdge::Subquery`]'s macro rows) rather than re-matched over
+/// `ExprKind`: a new subquery-bearing variant lands in that table, so
+/// this classification covers it with no wildcard of its own. The
+/// scoped validators read it to run each body as its own statement, the
+/// coverage the opaque-leaf walker withholds.
+pub(crate) fn expression_subquery_statement(expr: &Expr) -> Option<&relate_parser::Statement> {
+    let mut body = None;
+    expr.try_for_each_edge(|edge| {
+        if let ExprEdge::Subquery(statement) = edge {
+            body = Some(statement);
+        }
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .expect("the classification visitor is infallible");
+    body
+}
+
 /// The one expression-walker core: a pre-order walk where `walk.expr` runs
 /// on every node before its children and an `Err` stops the walk.
 /// `walk.descend` selects between the two historical walkers that each

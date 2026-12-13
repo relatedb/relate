@@ -372,16 +372,9 @@ pub(super) const LIST_OR_NULL: &[LiteralValueKind] =
 pub(super) const MAP_OR_NULL: &[LiteralValueKind] =
     &[LiteralValueKind::Map, LiteralValueKind::Null];
 
-/// `||`'s operand set: a STRING or a LIST, plus NULL.
-pub(super) const STRING_OR_LIST_OR_NULL: &[LiteralValueKind] = &[
-    LiteralValueKind::String,
-    LiteralValueKind::List,
-    LiteralValueKind::Null,
-];
-
 /// The types a boolean position admits: BOOLEAN, plus NULL (three-valued
 /// logic). The one table the boolean-position policy's derived types
-/// read (`static_result`'s `may_be_boolean`).
+/// read (`static_derived`'s `may_be_boolean`).
 pub(super) const BOOLEAN_OR_NULL: &[LiteralValueKind] =
     &[LiteralValueKind::Boolean, LiteralValueKind::Null];
 
@@ -501,7 +494,7 @@ impl ArithmeticOp {
     /// Whether the operator also concatenates and appends: `+` alone.
     /// Only two decided scalars give its result a type (the
     /// strict-arithmetic readers' row); its operand mismatch is the
-    /// `+` rule in `static_result::operand` (REL8-2891 item 4), not the
+    /// `+` rule in `static_derived::operand` (REL8-2891 item 4), not the
     /// pairwise signature the other operators read.
     pub(super) fn is_concatenating(self) -> bool {
         self == Self::Add

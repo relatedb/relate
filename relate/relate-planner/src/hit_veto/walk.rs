@@ -61,6 +61,31 @@ pub(super) struct ValuePin {
     pub(super) source: PinSource,
 }
 
+impl ValuePin {
+    /// Every pin bound to `name` — the one by-name scan the module
+    /// family's probes read (the pin list is name-scoped and flat, so
+    /// each reader spells the same filter; this is its one home).
+    pub(super) fn pins_named<'a>(
+        pins: &'a [ValuePin],
+        name: &'a SmallName,
+    ) -> impl Iterator<Item = &'a ValuePin> + 'a {
+        pins.iter().filter(move |pin| pin.name == *name)
+    }
+
+    /// Whether the hit's values can decide this pin's kind — the one
+    /// projection of the kind-carrying payloads ([`Self::arg_kind`]'s
+    /// resolution, a map literal's [`Self::entries`]) the veto's
+    /// safe-direction probes read. Deliberately over-approximate: a
+    /// kind the template text alone decided (a call's declared return)
+    /// answers true too, because the probe's consumer takes the veto's
+    /// safe direction — a wasted re-compile, never a served plan the
+    /// fresh compile rejects. `value` alone (a resolved literal's own
+    /// value) is not the question.
+    pub(super) fn kind_is_value_decided(&self) -> bool {
+        self.arg_kind.is_some() || self.entries.is_some()
+    }
+}
+
 /// A pin's provenance — which binding event produced it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum PinSource {
@@ -337,6 +362,6 @@ fn resolved_payloads(
 
 /// The LAST pin for `name` — the scope rule a later projection rebinding
 /// follows (F-1-4's one lookup: every payload reader consults it).
-pub(super) fn last_pin<'a>(pins: &'a [ValuePin], name: &SmallName) -> Option<&'a ValuePin> {
-    pins.iter().rev().find(|pin| pin.name == *name)
+pub(super) fn last_pin<'a>(pins: &'a [ValuePin], name: &'a SmallName) -> Option<&'a ValuePin> {
+    ValuePin::pins_named(pins, name).last()
 }

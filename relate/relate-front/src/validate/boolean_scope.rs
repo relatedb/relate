@@ -21,7 +21,7 @@
 //! second scope-ordered walk.
 //!
 //! The scope model is not this module's: [`BooleanScopeVisit`] supplies
-//! the derived-type payload ([`super::static_result::DerivedType`]) to
+//! the derived-type payload ([`super::static_derived::DerivedType`]) to
 //! the one scope-ordered clause walk ([`super::scope::ordered`]), the
 //! pattern positions' kinds come from the canonical pattern walk's
 //! argument-kind fold, and the payload derivations resolve through the
@@ -59,7 +59,7 @@ use super::boolean_position::{reject_operand_at, reject_predicate_at};
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::{shadowed_scope_kind, walk_scope_ordered, ScopeOrderedVisit};
 use super::static_arithmetic::reject_arithmetic_node;
-use super::static_result::{derived_type_in, element_type, DerivedType};
+use super::static_derived::{derived_type_in, element_type, DerivedType};
 
 /// The scope-ordered boolean-position pass's payload visitor: the
 /// derived type each binding shape carries, and the boolean-position

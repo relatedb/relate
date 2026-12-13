@@ -88,10 +88,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use relate_core::{
-        ArgumentFault, Error, Node, PreviewFeature, PreviewFeatures, PreviewSources, Relationship,
-        Value,
-    };
+    use relate_core::{ArgumentFault, Error, Node, Relationship, Value};
     use relate_ir::{BinaryOp, Expr};
 
     use crate::exec::test_support::path_value;
@@ -117,17 +114,6 @@ mod tests {
         )))
     }
 
-    /// A graph with the given preview set configured: the one fixture every
-    /// evaluation below runs against.
-    fn graph_with(preview: PreviewFeatures) -> Graph {
-        let mut g = Graph::default();
-        g.configure_preview(PreviewSources {
-            env: preview,
-            ..PreviewSources::default()
-        });
-        g
-    }
-
     fn eval_on(g: &Graph, expr: &Expr) -> relate_core::Result<Value> {
         super::super::eval(&ExecGraph::read(g), &Row::new(), expr, &BTreeMap::new())
     }
@@ -142,17 +128,13 @@ mod tests {
         eval_on(&Graph::default(), &construct_expr(items))
     }
 
-    fn concat(l: Value, r: Value, preview: PreviewFeatures) -> relate_core::Result<Value> {
+    fn concat(l: Value, r: Value) -> relate_core::Result<Value> {
         let expr = Expr::Binary {
             op: BinaryOp::Concat,
             left: Box::new(Expr::RuntimeValue(l)),
             right: Box::new(Expr::RuntimeValue(r)),
         };
-        eval_on(&graph_with(preview), &expr)
-    }
-
-    fn concat_on() -> PreviewFeatures {
-        PreviewFeatures::none().with_feature(PreviewFeature::PathConcatenation)
+        eval_on(&Graph::default(), &expr)
     }
 
     fn path_of(v: Value) -> Arc<relate_core::Path> {
@@ -213,7 +195,7 @@ mod tests {
 
     #[test]
     fn path_construct_and_join_over_the_cap_error_as_capacity() {
-        let mut g = graph_with(concat_on());
+        let mut g = Graph::default();
         g.configure_expression_memory_limit(Some(1));
         let graph = ExecGraph::read(&g);
         let p = path_of(construct(vec![node(1), rel(9, 1, 2), node(2)]).unwrap());
@@ -237,7 +219,7 @@ mod tests {
             (empty.clone(), empty.clone()),
         ] {
             assert!(matches!(
-                concat(l, r, concat_on()),
+                concat(l, r),
                 Err(Error::ArgumentValue {
                     fault: ArgumentFault::MalformedPath,
                     ..
@@ -250,23 +232,32 @@ mod tests {
     fn path_concat_joins_at_the_shared_node() {
         let a = construct(vec![node(1), rel(9, 1, 2), node(2)]).unwrap();
         let b = construct(vec![node(2), rel(8, 2, 3), node(3)]).unwrap();
-        let joined = path_of(concat(a.clone(), b.clone(), concat_on()).unwrap());
+        let joined = path_of(concat(a.clone(), b.clone()).unwrap());
         assert_eq!((joined.nodes.len(), joined.rels.len()), (3, 2));
         assert!(matches!(
-            concat(b.clone(), a.clone(), concat_on()),
+            concat(b.clone(), a.clone()),
             Err(Error::ArgumentValue {
                 fault: ArgumentFault::MalformedPath,
                 ..
             })
         ));
-        assert_eq!(
-            concat(a.clone(), Value::Null, concat_on()).unwrap(),
-            Value::Null
+        assert_eq!(concat(a.clone(), Value::Null).unwrap(), Value::Null);
+        // A non-path right operand is the runtime expected/actual
+        // mismatch naming the path left's kind.
+        let bad_type = concat(a.clone(), Value::Int(1)).unwrap_err();
+        assert!(
+            bad_type.to_string().contains(
+                "Expected the value to be of type PATH NOT NULL, but was of type INTEGER NOT NULL"
+            ),
+            "{bad_type}"
         );
-        assert!(concat(a.clone(), Value::Int(1), concat_on()).is_err());
-        let off = concat(a, b, PreviewFeatures::none()).unwrap_err();
-        assert!(off
-            .to_string()
-            .ends_with("|| requires two strings or two lists"));
+        // An off-signature left is named against the full signature.
+        let off_left = concat(Value::Bool(true), a).unwrap_err();
+        assert!(
+            off_left
+                .to_string()
+                .contains("Expected the value to be of type STRING, LIST or PATH"),
+            "{off_left}"
+        );
     }
 }

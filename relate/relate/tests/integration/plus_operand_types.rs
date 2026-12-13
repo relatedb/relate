@@ -12,8 +12,8 @@
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{assert_ce_rejection, assert_error_class, assert_rejected, rows};
-use common::values::{int, list, map, string};
+use common::rows::{assert_ce_rejection, assert_error_class, assert_rejected, refused, rows};
+use common::values::{int, list, map, params, string};
 
 /// `+`'s own operand rule (REL8-2891 item 4; probed against live
 /// Enterprise 2026.10.2, 2026-12-10): only the right operand is judged,
@@ -126,4 +126,28 @@ fn plus_union_left_declines_statically() {
     // The compile-time sentence is the SyntaxError class; the TypeError
     // pin excludes it (no substring read needed).
     assert_error_class(&err, "TypeError", "the union-left refusal");
+}
+
+/// A dynamic addition over a path and a boolean — the shapes no static
+/// rule can see — answers the runtime expected/actual sentence naming
+/// `LIST` (the `+` entity row's runtime twin, ADR-0919): the map's
+/// dynamic keys hide the value types from the semantic checker.
+#[test]
+fn a_dynamic_addition_of_a_path_answers_the_runtime_list_sentence() {
+    let mut conn = connection();
+    rows(&mut conn, "CREATE (:A)-[:R]->(:B)-[:S]->(:C)");
+    let statement = "MATCH p1 = (:A)-[:R]->(:B) \
+                     WITH {path: p1, other: true} AS m \
+                     RETURN m[$a] + m[$b] AS p";
+    let err = refused(
+        &mut conn,
+        statement,
+        params(&[("a", string("path")), ("b", string("other"))]),
+    );
+    assert!(
+        err.to_string()
+            .contains("Expected the value to be of type LIST, but was of type BOOLEAN NOT NULL"),
+        "{err}"
+    );
+    assert_error_class(&err, "TypeError", statement);
 }

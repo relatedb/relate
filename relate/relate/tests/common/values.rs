@@ -147,3 +147,13 @@ pub fn creation_failure(violation: String) -> String {
         .unwrap_or(&violation);
     format!("semantic error: ConstraintCreationFailed: {detail}")
 }
+
+/// The `(node count, relationship count)` of a path value — the shape
+/// assertion the path-construction gate suite and the `||`
+/// concatenation suite share, so the two binaries read one extractor.
+pub fn path_shape(p: &relate::Value) -> (usize, usize) {
+    let relate::Value::Path(path) = p else {
+        panic!("expected a path value, got {p:?}")
+    };
+    (path.nodes.len(), path.rels.len())
+}

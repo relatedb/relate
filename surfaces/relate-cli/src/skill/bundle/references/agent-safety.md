@@ -50,9 +50,6 @@ transaction. `--read-only` is the fence for that.
   `chronological-comparisons` (Cypher 25's `IS [NOT] BEFORE | AFTER |
   SAME INSTANT | SAME REPRESENTATION` temporal comparisons — ADR-0467,
   reopened per ADR-0756),
-  `path-concatenation` (`p1 || p2` path
-  concatenation joining two paths at a shared boundary node, ADR-0637 —
-  while off, `||` on paths keeps the existing `||` operand type error),
   `gql-value` (`VALUE x = 1, y = 2` constant
   bindings at the head of a statement block, ADR-0811), `simple-path-mode`
   (the GQL `SIMPLE` path mode; `WALK`/`TRAIL`/`ACYCLIC` stay ungated,

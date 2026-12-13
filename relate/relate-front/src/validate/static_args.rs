@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 use relate_core::{StaticArgKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, ExprKind, LiteralValue, Statement};
+use relate_parser::{Clause, Expr, ExprKind, Statement};
 
 use crate::ast::collect::binder_names;
 use crate::ast::tree::{unparen, walk_expr};
@@ -54,7 +54,8 @@ use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::walk_scope_ordered;
 use super::scope::ScopeOrderedVisit;
-use super::static_literal::static_type_in;
+use super::static_literal::{is_concat_operator, static_literal_type, static_type_in};
+use super::static_resolve::{resolve_parameter, ResolvedArg};
 
 /// The scope-ordered pass's payload visitor: the statement's bound
 /// parameters (the caller's own plus the plan cache's `$__AUTO_*__`
@@ -125,25 +126,6 @@ impl<'a> ScopeOrderedVisit<StaticArgKind> for ArgTypeVisit<'a> {
         bindings: &IdentHashMap<SmallName, StaticArgKind>,
     ) -> Result<(), EngineError> {
         check_expr_tree(expr, bindings, self.params)
-    }
-}
-
-/// One resolved argument: its statically-known kind, and the caller
-/// parameter it *is* when it is one — live's sentence for a parameter
-/// argument names the parameter (`Type mismatch for parameter 'p': …`),
-/// while a parameter's value reaching the call through a variable keeps
-/// the plain sentence.
-struct ResolvedArg {
-    kind: StaticArgKind,
-    parameter: Option<String>,
-}
-
-impl ResolvedArg {
-    fn of(kind: StaticArgKind) -> Self {
-        Self {
-            kind,
-            parameter: None,
-        }
     }
 }
 
@@ -226,13 +208,10 @@ fn resolve_arg(
     shadowed: &IdentHashSet<SmallName>,
 ) -> Option<ResolvedArg> {
     match &unparen(expr).kind {
-        ExprKind::Literal(LiteralValue::Null) => Some(ResolvedArg::of(StaticArgKind::Null)),
-        ExprKind::Literal(LiteralValue::Bool(_)) => Some(ResolvedArg::of(StaticArgKind::Boolean)),
-        ExprKind::Literal(LiteralValue::Integer(_)) => {
-            Some(ResolvedArg::of(StaticArgKind::Integer))
-        }
-        ExprKind::Literal(LiteralValue::Float(_)) => Some(ResolvedArg::of(StaticArgKind::Float)),
-        ExprKind::Literal(LiteralValue::String(_)) => Some(ResolvedArg::of(StaticArgKind::String)),
+        // A literal reads the one literal-kind correspondence
+        // (relate-core's), never a per-variant re-mapping.
+        ExprKind::Literal(_) => static_literal_type(expr)
+            .map(|literal| ResolvedArg::of_kind(StaticArgKind::from(literal))),
         ExprKind::List(items) => {
             // The one uniform-element fold (relate-core's), over this
             // pass's per-item resolutions: uniformly one decided kind
@@ -240,25 +219,17 @@ fn resolve_arg(
             let element = StaticArgKind::uniform_element(items.iter().map(|item| {
                 resolve_arg(item, bindings, params, shadowed).map(|resolved| resolved.kind)
             }));
-            Some(ResolvedArg::of(StaticArgKind::List(element)))
+            Some(ResolvedArg::of_kind(StaticArgKind::List(element)))
         }
-        ExprKind::Map(_) => Some(ResolvedArg::of(StaticArgKind::Map)),
-        ExprKind::PathConstruct(_) => Some(ResolvedArg::of(StaticArgKind::Path)),
+        ExprKind::Map(_) => Some(ResolvedArg::of_kind(StaticArgKind::Map)),
+        ExprKind::PathConstruct(_) => Some(ResolvedArg::of_kind(StaticArgKind::Path)),
         // A plan-cache placeholder stands for the literal it replaced
         // (ADR-0503): its value's kind, the plain sentence. Any other
         // name is a caller's parameter: its value's kind under the
         // parameter typing — no static kind for a byte array (live
         // answers it per row), elements dropped for a list, a map the
         // reference's union — the sentence naming it.
-        ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
-            Some(value) => Some(ResolvedArg::of(StaticArgKind::of_literal_value(&value))),
-            None => params.get(name.as_str()).and_then(|value| {
-                StaticArgKind::of_param_value(value).map(|kind| ResolvedArg {
-                    kind,
-                    parameter: Some(name.clone()),
-                })
-            }),
-        },
+        ExprKind::Parameter(name) => resolve_parameter(name, params),
         // A reference to an expression-local binder's variable reads the
         // bound element — the module's documented gap — never the
         // clause-scope binding of the same name it shadows (the
@@ -266,12 +237,12 @@ fn resolve_arg(
         // …)` with an outer path `p`), through the one clause-scope
         // lookup the operator lattice's operand resolution follows too.
         ExprKind::Variable(name) => super::scope::shadowed_scope_kind(bindings, shadowed, name)
-            .map(|kind| ResolvedArg::of(kind.clone())),
+            .map(|kind| ResolvedArg::of_kind(kind.clone())),
         ExprKind::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
-            relate_core::static_call_return(&name).map(ResolvedArg::of)
+            relate_core::static_call_return(&name).map(ResolvedArg::of_kind)
         }
-        ExprKind::CountStar => Some(ResolvedArg::of(StaticArgKind::Integer)),
+        ExprKind::CountStar => Some(ResolvedArg::of_kind(StaticArgKind::Integer)),
         // The operator lattice over the same bindings, through the same
         // clause-scope lookup: a decided constant expression keeps its
         // type (`toUpper(x + 1)` with an integer `x`), a shadowed binder
@@ -284,7 +255,7 @@ fn resolve_arg(
                 super::scope::shadowed_scope_kind(bindings, shadowed, name)
                     .and_then(StaticArgKind::literal_kind)
             })?;
-            Some(ResolvedArg::of(StaticArgKind::from(literal)))
+            Some(ResolvedArg::of_kind(StaticArgKind::from(literal)))
         }
         _ => None,
     }
@@ -310,11 +281,17 @@ pub(crate) fn envless_static_kind(expr: &Expr) -> Option<StaticArgKind> {
     .map(|resolved| resolved.kind)
 }
 
-/// The scope-ordered pass: [`check_static_input_call`] over every
-/// expression of every clause, against the bindings the one scope-ordered
-/// clause walk holds at that point. Scope-sensitive, so it runs per
-/// top-level statement body — the [`super::dynamic`] module's entry
-/// shape.
+/// The scope-ordered pass: [`check_static_input_call`] and the `||`
+/// operand rule over every expression of every clause, against the
+/// bindings the one scope-ordered clause walk holds at that point.
+/// The expression-embedded subquery bodies — `EXISTS`/`COUNT`/`COLLECT`
+/// — are opaque leaves to that walk (its walker leaves the descent to
+/// the consumer), so each runs here as its own statement with the
+/// incoming bindings empty, exactly the coverage level the env-less
+/// battery's statement-node visit gave them: the body's own bindings
+/// resolve, the enclosing scope's stay invisible. Scope-sensitive, so
+/// it runs per top-level statement body — the [`super::dynamic`]
+/// module's entry shape.
 pub(super) fn validate_scoped_static_arguments(
     stmt: &Statement,
     params: &BTreeMap<String, Value>,
@@ -322,11 +299,21 @@ pub(super) fn validate_scoped_static_arguments(
     let visit = ArgTypeVisit { params };
     let bindings = IdentHashMap::default();
     walk_scope_ordered(stmt, &bindings, &visit)?;
-    Ok(())
+    // Every expression-embedded subquery body at any depth — the tree
+    // walk enters each body's clauses, so a body's own embedded
+    // subqueries surface here too.
+    crate::ast::tree::walk_statement_tree(stmt, &mut |_| Ok(()), &mut |_| Ok(()), &mut |expr| {
+        let Some(body) = crate::ast::tree::expression_subquery_statement(expr) else {
+            return Ok(());
+        };
+        let bindings = IdentHashMap::default();
+        walk_scope_ordered(body, &bindings, &visit).map(|_| ())
+    })
 }
 
-/// Every expression node of one root: the typed-builtin calls and `PATH [...]`
-/// constructors are judged against the bindings the surrounding clause walk
+/// Every expression node of one root: the typed-builtin calls, the
+/// `PATH [...]` constructors, and the `||` operand rule are judged
+/// against the bindings the surrounding clause walk
 /// carries, with the root's expression-local binder names shadowing their
 /// clause-scope twins inside their bodies.
 fn check_expr_tree(
@@ -349,6 +336,13 @@ fn check_expr_tree(
                     &shadowed,
                     relate_core::static_path_element_rejection,
                 )?;
+            }
+            // The `||` operand rule rides the same parameter-aware walk:
+            // its verdicts count bindings and caller parameters alike,
+            // and the plan-cache hit veto re-derives them through this
+            // pass's admission shape.
+            ExprKind::Binary(b) if is_concat_operator(b.op) => {
+                super::static_concat::check_concat_operands(b, bindings, params, &shadowed)?;
             }
             _ => {}
         }

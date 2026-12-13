@@ -36,10 +36,6 @@ use super::scope::{ExprScope, VarType};
 use super::static_literal::{at_node, static_literal_type, static_type_outside, MAP_OR_NULL};
 use crate::ast::tree::{unparen, var_property};
 
-/// The type name live renders for a stored property value read off an
-/// entity: its static type is the unconstrained `ANY`, minus the map.
-const ENTITY_PROPERTY_TYPE: &str = "ANY";
-
 /// The one rejection, live's 22NB1 sentence.
 fn non_map_source(type_name: &str) -> EngineError {
     EngineError::semantic(
@@ -77,7 +73,7 @@ fn check_source(value: &Expr, scope: &ExprScope) -> Result<(), EngineError> {
     }
     let is_entity = |name: &SmallName| scope.kind_of(name).is_some_and(VarType::is_entity);
     if entity_property_base(value).is_some_and(is_entity) {
-        return Err(non_map_source(ENTITY_PROPERTY_TYPE));
+        return Err(non_map_source(super::static_derived::PROPERTY_DOMAIN_NAME));
     }
     Ok(())
 }

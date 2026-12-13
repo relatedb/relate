@@ -1,7 +1,7 @@
 //! The boolean-position policy: which rule, if any, an operand in a
 //! boolean position (a predicate root, a boolean operator's operand, the
 //! `allReduce()` predicate) violates — ADR-0566's literal rule, ADR-0715's
-//! list rule, and the derived-type rule ([`super::static_result`]: a
+//! list rule, and the derived-type rule ([`super::static_derived`]: a
 //! builtin call's declared return, an arithmetic result) — and each
 //! answer's rejection through the position's own sentence binding. It
 //! sits above the literal vocabulary ([`super::static_literal`]) and the
@@ -17,10 +17,10 @@ use crate::ast::tree::unparen;
 
 use super::aggregation::AggregateOperands;
 use super::functions::contains_closed_gated_call;
-use super::static_literal::{at_node, is_literal_spelling, list_construction};
-use super::static_result::{
+use super::static_derived::{
     derived_type_in, judges_arity, operand::arithmetic_operand_mismatch, DerivedType, TypeEnv,
 };
+use super::static_literal::{at_node, is_literal_spelling, list_construction};
 
 /// The operand-slot rejection one position reads: the classifier
 /// through the position's aggregate policy ([`AggregateOperands`]), the
@@ -67,7 +67,7 @@ pub(super) enum BooleanOperandCheck {
     /// never in the outcome type.
     ListCoercion,
     /// An operand whose type semantic analysis decides and that can never
-    /// be a boolean ([`super::static_result`]): ADR-0566's literal rule (a
+    /// be a boolean ([`super::static_derived`]): ADR-0566's literal rule (a
     /// literal of another kind) and the derived-type rule — a builtin
     /// call's declared or argument-decided return (`head([1])`,
     /// `coalesce(1, 2)`), an aggregating call's kind-decided return

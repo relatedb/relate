@@ -127,7 +127,7 @@ fn check_non_constant_in_aggregation(expr: &Expr) -> Result<(), EngineError> {
 }
 
 /// Whether the position being checked types an aggregating call's
-/// return (`static_result::aggregate_return`) or leaves every
+/// return (`static_derived::aggregate_return`) or leaves every
 /// aggregate-bearing operand to the aggregation-placement rules that own
 /// it. The reference engine (2026.10.2, probed 2026-12-05) types a
 /// projection item's boolean operands — `RETURN count(*) OR true` is the

@@ -655,6 +655,15 @@ fn check_binary(
     Ok(())
 }
 
+/// Whether `expr` reads a parameter anywhere — the one spelling of the
+/// question the constant-WITH extraction (a `$param` binding must be
+/// substituted or the `WITH` kept), the structured-constant guard and
+/// the hit veto's `||` classifier (a pair the pin model cannot judge
+/// takes the safe direction wherever a parameter rides it) all ask.
+pub(crate) fn mentions_parameter(expr: &Expr) -> bool {
+    expr.any(&mut |e| matches!(e, Expr::Parameter(_)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

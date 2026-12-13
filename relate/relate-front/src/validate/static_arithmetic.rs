@@ -18,9 +18,9 @@ use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 use crate::ast::tree::unparen;
 
 use super::aggregation::AggregateOperands;
+use super::static_derived::operand::arithmetic_node_mismatch;
+use super::static_derived::TypeEnv;
 use super::static_literal::{non_numeric_leaf_class, static_list_element_kinds, ArithmeticOp};
-use super::static_result::operand::arithmetic_node_mismatch;
-use super::static_result::TypeEnv;
 
 /// One expression node's arithmetic operand rule, wherever the node sits
 /// ([`arithmetic_node_mismatch`]): a decided operand no valid pair admits

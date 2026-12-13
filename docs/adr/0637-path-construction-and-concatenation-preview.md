@@ -99,3 +99,10 @@ Assumptions for the maintainers to rule on:
   `ParseOption::PathConstruction` is removed, and null or disconnected elements
   raise a malformed-path error (`ArgumentFault::MalformedPath`, GQLSTATUS `22G0Z`)
   rather than returning `null`.
+- [ADR-0919](./0919-graduate-path-concatenation.md) graduates the concatenation
+  half into the default dialect: the `path-concatenation` row is deleted, `p1 || p2`
+  works with no opt-in, and the operator gains the reference's complete static
+  and runtime operand typing. Assumptions 6 and 7 stand as written; assumption
+  7's "invalid-argument-type error" is now the compile-time mismatch wherever
+  the operand's kind is statically known and the shared expected/actual detail
+  for the dynamic shapes. `path-construction` stays gated.

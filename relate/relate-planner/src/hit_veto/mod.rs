@@ -4,7 +4,7 @@
 //! the parameter *values* in a way the template text does not capture, so
 //! a hit under different values must fall to an uncached compile — which
 //! re-derives the class under those parameters and reports the compile
-//! error itself. Four classes, one classifier each, all run under the
+//! error itself. Five classes, one classifier each, all run under the
 //! one installed auto-literal guard:
 //!
 //! - the bound float/integer site (LABS-1120): a slice bound or list
@@ -20,9 +20,12 @@
 //!   whose uniform element kind the values decide (a comprehension, a
 //!   `tail()` call or a map-literal key read as the base included),
 //!   anywhere but as a terminal `RETURN` item — the cold compile types
-//!   the read.
+//!   the read;
+//! - the `||` operand verdict (ADR-0919): a concatenation node whose
+//!   operand kinds the values decide — a parameter either side, or a
+//!   pair the pin model cannot judge with a parameter riding it.
 //!
-//! The last three read ONE pinned-scope walk ([`collect_value_pins`]):
+//! The pinned-scope classes read ONE pinned-scope walk ([`collect_value_pins`]):
 //! one pass over the plan's VALUE definitions and clauses collecting
 //! every alias whose kind the values decide, each pin carrying its
 //! payload derivations — the
@@ -66,8 +69,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use relate_core::{StaticArgKind, Value};
-use relate_ir::Expr;
+use relate_core::{concat_pair, ConcatOperand, ConcatPair, StaticArgKind, Value};
+use relate_ir::{BinaryOp, Expr};
 use relate_names::SmallName;
 
 use crate::plan::{plan_any_expr, plan_terminal_return_exprs, LogicalPlan};
@@ -101,6 +104,8 @@ pub struct HitVetoSites {
     has_function: bool,
     /// Plan has `ListComp` expressions (comprehension fold budget).
     has_list_comp: bool,
+    /// Plan has `||` concatenation nodes (concat operand veto).
+    has_concat: bool,
 }
 
 impl HitVetoSites {
@@ -133,6 +138,7 @@ impl HitVetoSites {
         let mut has_subscript = false;
         let mut has_function = false;
         let mut has_list_comp = false;
+        let mut has_concat = false;
         crate::plan::walk_plan(
             plan,
             &mut |clause| match clause {
@@ -151,6 +157,10 @@ impl HitVetoSites {
                 Expr::Subscript { .. } | Expr::Slice { .. } => has_subscript = true,
                 Expr::Function { .. } => has_function = true,
                 Expr::ListComp { .. } => has_list_comp = true,
+                Expr::Binary {
+                    op: BinaryOp::Concat,
+                    ..
+                } => has_concat = true,
                 _ => {}
             },
             &mut |_| {
@@ -162,12 +172,15 @@ impl HitVetoSites {
             has_subscript,
             has_function,
             has_list_comp,
+            has_concat,
         }
     }
 
-    /// Whether `plan` carries no hit-veto candidate sites at all.
+    /// Whether `plan` carries no hit-veto candidate sites at all —
+    /// exactly the all-clear default, so the empty test cannot drift
+    /// from the field set.
     pub fn is_empty(self) -> bool {
-        !self.has_pins && !self.has_subscript && !self.has_function && !self.has_list_comp
+        self == Self::default()
     }
 }
 
@@ -203,6 +216,7 @@ pub fn plan_has_bound_value_dependent_site_with_sites(
         || (sites.has_pins && plan_has_bound_unwind_element_access(plan, &pins))
         || (sites.has_function && plan_has_bound_typed_argument(plan, &pins, params, &mut budget))
         || (sites.has_subscript && plan_has_bound_list_subscript(plan, &pins, params, &mut budget))
+        || (sites.has_concat && plan_has_bound_concat_operand(plan, &pins, params, &mut budget))
         || budget.is_exhausted()
 }
 
@@ -290,6 +304,113 @@ fn bound_list_subscript(
             .any(|kind| matches!(kind, StaticArgKind::List(Some(_)) | StaticArgKind::Map)))
 }
 
+/// Whether `plan`'s `||` nodes carry a verdict the parameter values
+/// decide: the scoped `||` operand rule (relate-front's `static_concat`)
+/// re-derives per compile over bindings and caller parameters, so a
+/// template hit whose parameters would flip that verdict must re-compile
+/// — the same admission shape the typed-builtin-argument veto holds. The
+/// mirror resolves each operand through the pin model's candidate set
+/// ([`pinned_arg_kinds`]: a placeholder, a caller parameter, a literal,
+/// a pin-derived alias, a call's declared return), with one extension —
+/// an unresolved property read marks the property value domain, the
+/// front model's row a property operand carries. A left the model
+/// cannot resolve at all may still be decided at cold compile (a
+/// pattern-bound entity the pin walk never pins), so wherever a
+/// parameter rides such a pair the hit takes the safe direction and
+/// re-compiles.
+fn plan_has_bound_concat_operand(
+    plan: &LogicalPlan,
+    pins: &Pins,
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> bool {
+    plan_any_expr(plan, &mut |expr| {
+        bound_concat_operand(expr, &pins.pins, params, budget)
+    })
+}
+
+/// One `||` operand's mirror resolution: the pin model's decided
+/// candidate kinds, a property read's value domain, or nothing —
+/// relate-core's [`ConcatOperand`] classification, the same shape the
+/// front rule resolves to.
+fn concat_mirror(
+    expr: &Expr,
+    pins: &[ValuePin],
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> ConcatOperand {
+    let kinds = pinned_arg_kinds(expr, pins, params, budget);
+    if !kinds.is_empty() {
+        return ConcatOperand::Decided(kinds);
+    }
+    // A property read the fold did not resolve (the map-literal key
+    // reads did): the property value domain — the front rule's row for
+    // a property operand, whether or not the model could see its base.
+    match expr {
+        Expr::Property { .. } => ConcatOperand::Property,
+        _ => ConcatOperand::Undecided,
+    }
+}
+
+/// One `||` node's mirrored verdict: relate-core's one pair rule over
+/// the same operand classification the front rule reads, so the mirror
+/// and the cold compile cannot disagree about a row. A LEFT the pin
+/// model cannot resolve may still be decided at cold compile (a
+/// pattern-bound entity the pin walk never pins), so a parameter
+/// riding such a pair could flip the verdict and the hit re-compiles —
+/// the same forced re-compile the off-signature and narrowed
+/// rejections produce. An unresolved RIGHT never flips a verdict (the
+/// cold rule leaves undecided rights to the runtime whatever the
+/// values), so it carries no safe-direction check.
+fn bound_concat_operand(
+    expr: &Expr,
+    pins: &[ValuePin],
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> bool {
+    let Expr::Binary {
+        op: BinaryOp::Concat,
+        left,
+        right,
+    } = expr
+    else {
+        return false;
+    };
+    // Each arm states one reason for a re-compile: an unresolved left
+    // the mirror cannot see (a pattern binding the pin walk never pins)
+    // beside a right the values could decide — a parameter in the
+    // pair's own text, or one reaching an operand through a value-decided
+    // pin (the right's own safe-direction check: the pair rule leaves an
+    // unresolved right to the runtime, while a right that resolves
+    // through the hit's values flips the verdict); or the pair rule's
+    // rejection under the hit's candidate kinds.
+    match concat_mirror(left, pins, params, budget) {
+        ConcatOperand::Undecided => {
+            crate::expr_check::mentions_parameter(expr) || right_mentions_value_pin(right, pins)
+        }
+        left => matches!(
+            concat_pair(&left, &concat_mirror(right, pins, params, budget)),
+            ConcatPair::Rejects { .. }
+        ),
+    }
+}
+
+/// Whether an operand's resolution reads a pin the hit's values decided
+/// — the pinned-alias route a parameter takes when the pair's own text
+/// spells only variable names: the cold compile judges the left the
+/// mirror cannot see against that value-decided right, so the verdict
+/// flips with the values and the hit re-compiles. The value-decided
+/// question is [`ValuePin::kind_is_value_decided`], the one projection
+/// beside the payloads that carry it.
+fn right_mentions_value_pin(operand: &Expr, pins: &[ValuePin]) -> bool {
+    operand.any(&mut |expr| {
+        let Expr::Variable(name) = expr else {
+            return false;
+        };
+        ValuePin::pins_named(pins, name).any(|pin| pin.kind_is_value_decided())
+    })
+}
+
 /// Whether executing `plan` with these parameters would accept a float
 /// where the original literal is rejected at plan time (a slice bound or
 /// a list index). Runs under the caller's auto-literal guard
@@ -308,8 +429,7 @@ fn plan_has_bound_float_integer_site(plan: &LogicalPlan) -> bool {
 /// reads resolve the entry (the map-key-read class's own), so the
 /// property rules stay the runtime's.
 fn any_non_map_pin(pins: &[ValuePin], name: &SmallName) -> bool {
-    pins.iter()
-        .any(|pin| pin.name == *name && pin.binding.is_statically_non_map())
+    ValuePin::pins_named(pins, name).any(|pin| pin.binding.is_statically_non_map())
 }
 
 /// Whether `plan` holds an UNWIND/FOR whose verdict turns on the source
@@ -353,9 +473,7 @@ fn plan_has_bound_unwind_element_access(plan: &LogicalPlan, pins: &Pins) -> bool
         }
         if let Expr::Function { name, args, .. } = expr {
             if let Some(Expr::Variable(v)) = args.first() {
-                return pinned
-                    .iter()
-                    .filter(|pin| pin.name == *v)
+                return ValuePin::pins_named(pinned, v)
                     .any(|pin| crate::expr_check::call_rejects_first_arg(name, args, pin.binding));
             }
         }

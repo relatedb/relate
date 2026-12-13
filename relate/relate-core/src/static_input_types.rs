@@ -360,10 +360,10 @@ impl StaticArgKind {
     /// (probed live 2026.10.2: `collect(n.x) * 2` answers with this
     /// listing, `collect($p)` with `List<T>`).
     pub fn property_domain_candidates() -> String {
-        match Self::PROPERTY_DOMAIN_CANDIDATES.split_last() {
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => unreachable!("the candidates enumeration is never empty"),
-        }
+        crate::typename::sentence_disjunction(
+            Self::PROPERTY_DOMAIN_CANDIDATES[0],
+            Self::PROPERTY_DOMAIN_CANDIDATES[1..].iter().copied(),
+        )
     }
 
     /// Whether `accepts` admits this kind — the one membership rule every
@@ -379,7 +379,7 @@ impl StaticArgKind {
             Self::List(_) => accepts.iter().any(|a| matches!(a, Self::List(_))),
             Self::MapLikeParam => accepts
                 .iter()
-                .any(|a| matches!(a, Self::Map | Self::Node | Self::Relationship)),
+                .any(|a| crate::typename::MAP_LIKE_PARAM_MEMBERS.contains(a)),
             other => accepts.contains(other),
         }
     }
@@ -606,16 +606,24 @@ mod tests {
         // Pin the rendered spellings for the runtime-only kinds and path
         // slots; agreement with `camel_value_name` is structural via the
         // shared constants in `typename`.
-        for (kind, expected) in [
-            (StaticArgKind::Node, "Node"),
-            (StaticArgKind::Relationship, "Relationship"),
-            (StaticArgKind::Path, "Path"),
-            (StaticArgKind::Point, "Point"),
-            (StaticArgKind::Vector, "Vector"),
-            (StaticArgKind::Uuid, "UUID"),
+        for (kind, camel, wire) in [
+            (StaticArgKind::Node, "Node", "NODE"),
+            (StaticArgKind::Relationship, "Relationship", "RELATIONSHIP"),
+            (StaticArgKind::Path, "Path", "PATH"),
+            (StaticArgKind::Point, "Point", "POINT"),
+            (StaticArgKind::Vector, "Vector", "VECTOR"),
+            (StaticArgKind::Uuid, "UUID", "UUID"),
         ] {
-            assert_eq!(kind.camel_name(), expected, "{kind:?}");
+            assert_eq!(kind.camel_name(), camel, "{kind:?}");
+            // The wire casing renders beside its CamelCase twin — the
+            // same one-table pin, so neither spelling is unpinned.
+            assert_eq!(kind.wire_name(), wire, "{kind:?}");
         }
+        assert_eq!(StaticArgKind::List(None).wire_name(), "LIST");
+        assert_eq!(
+            kind_of(&list(vec![Value::Int(1)])).wire_name(),
+            "LIST<INTEGER>"
+        );
         assert_eq!(crate::path_element_expected_name(0), "Node");
         assert_eq!(crate::path_element_expected_name(1), "Relationship");
     }

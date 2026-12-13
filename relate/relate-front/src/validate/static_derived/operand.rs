@@ -1,7 +1,7 @@
 //! The arithmetic-operand half of the derived-type model: one
 //! operand's resolved type ([`OperandType`], the lattice and the
 //! expression resolver staying the parent
-//! [`static_result`](super::)'s), the operators' result domains over
+//! [`static_derived`](super::)'s), the operators' result domains over
 //! operand pairs ([`arithmetic_type`], [`pair_result`]), and the
 //! operand-level mismatch a decided operand that admits no valid pair
 //! raises ([`arithmetic_operand_mismatch`],

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use relate_core::{temporal, ArithmeticFailure, Error, PreviewFeature, Result, Value};
+use relate_core::{temporal, value_type_name, ArithmeticFailure, Error, Result, Value};
 
 use crate::overlay::ExecGraph;
 
@@ -146,6 +146,13 @@ pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
             a.checked_add(b)
                 .ok_or_else(|| Error::ty("integer out of range"))?,
         ),
+        // A path left appends nothing and stringifies nothing: only a
+        // List right pairs (the prepend arm above), and every other
+        // right answers the 22N01 expected/actual detail naming `LIST` —
+        // the runtime twin of `+`'s scoped entity row (a path left and
+        // a path right that reach here are dynamic both-sides shapes;
+        // the statically-known `p1 + p2` is rejected at compile time).
+        (Value::Path(_), other) => return Err(add_path_mismatch(&other)),
         (l, r) => {
             if let (Some(a), Some(b)) = (l.as_number(), r.as_number()) {
                 // Both-integer addition is handled by the `(Int, Int)` arm
@@ -158,28 +165,33 @@ pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
     })
 }
 
-/// `||`. `path-concatenation` is gated here, at run time, rather than by a
-/// lowering detector: the operand types are only known once evaluated, so
-/// the disabled form is the ordinary operand-type rejection, never the
-/// authored preview error. The gate is read once.
+/// `+`'s path-left refusal — the runtime twin of the scoped rule's
+/// entity row (only a list right pairs, the prepend arm above): every
+/// other right answers the 22N01 expected/actual detail naming `LIST`.
+fn add_path_mismatch(right: &Value) -> Error {
+    Error::invalid_argument_type_expected("LIST", &value_type_name(right))
+}
+
+/// `||`. Two paths join at their shared boundary node, and a null beside
+/// a path operand is null exactly as a null beside a string or a list.
+/// The statically-known mismatches are the scoped `||` rule's
+/// (relate-front's `static_concat`); the sentence below belongs to the
+/// dynamic shapes alone — relate-core's one runtime classification
+/// (`concat_runtime_pair`), the 22N01 expected/actual detail the
+/// reference answers where the semantic checker could not type the
+/// operand.
 pub(crate) fn concat(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
-    let paths = graph.preview().enabled(PreviewFeature::PathConcatenation);
     match (&l, &r) {
         // `+` on two strings or two lists IS `||`: delegate so the
         // charge-and-build policy has one spelling.
         (Value::String(_), Value::String(_)) | (Value::List(_), Value::List(_)) => add(graph, l, r),
-        (Value::Path(a), Value::Path(b)) if paths => super::path_value::join(graph, a, b),
-        // A null beside a string or list operand (or another null) is null;
-        // a path operand joins them only under `path-concatenation`.
-        (Value::Null, other) | (other, Value::Null)
-            if matches!(other, Value::String(_) | Value::List(_) | Value::Null)
-                || (paths && matches!(other, Value::Path(_))) =>
-        {
-            Ok(Value::Null)
-        }
-        _ => Err(Error::invalid_argument_type(
-            "|| requires two strings or two lists",
-        )),
+        (Value::Path(a), Value::Path(b)) => super::path_value::join(graph, a, b),
+        _ => match relate_core::concat_runtime_pair(&l, &r) {
+            relate_core::ConcatRuntime::Null => Ok(Value::Null),
+            relate_core::ConcatRuntime::Mismatch { expected, actual } => {
+                Err(Error::invalid_argument_type_expected(&expected, &actual))
+            }
+        },
     }
 }
 

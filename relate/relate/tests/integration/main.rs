@@ -213,6 +213,7 @@ mod parallel_morsels;
 mod parameter_missing;
 mod parquet_wide_format_facade;
 mod parser_syntax_gap_regressions;
+mod path_concatenation;
 mod path_entity_identity_equality;
 mod path_length_and_orderby_stream;
 mod pattern_comprehension_collect_equivalence;

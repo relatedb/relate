@@ -1,5 +1,7 @@
-//! The derived result type of an expression the boolean-position policy
-//! reads beyond its literal rule: a builtin call's declared return
+//! The derived result type of an expression — the one shared model the
+//! scoped typing rules read beyond their literal rules (the
+//! boolean-position policy, the boolean-scope walk, the `+`/`||`
+//! operand rules): a builtin call's declared return
 //! ([`relate_core::static_call_return`]) or argument-decided return
 //! (`head()`/`last()`'s element, `tail()`'s element-decorated list,
 //! `coalesce()`'s union), an aggregating call's kind-decided return
@@ -46,6 +48,13 @@
 //! the operators' result domains over operand pairs, and the mismatch
 //! sentences a decided operand that admits no valid pair raises — live
 //! in the [`operand`] sibling.
+
+/// The property value domain's name in the operand sentences — the
+/// reference renders a property read's undecided domain as `ANY` (the
+/// UPPER sentence family; the CamelCase rendering above is this model's
+/// own). One home at the domain's owner, read by the `||` operand
+/// rule's and the SET map-source rule's sentences.
+pub(super) const PROPERTY_DOMAIN_NAME: &str = "ANY";
 
 use std::num::NonZeroU16;
 
@@ -245,15 +254,10 @@ impl TypeUnion {
     /// The reference's union spelling: members joined by `, `, the last
     /// by ` or ` — the rendering order [`TypeMember::ALL`] pins.
     fn camel_name(self) -> String {
-        let names: Vec<String> = self
-            .members()
-            .map(|member| member.kind().camel_name())
-            .collect();
-        match names.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => unreachable!("a type union is never empty"),
-        }
+        let mut members = self.members().map(|member| member.kind().camel_name());
+        // A type union is never empty (the bitset's non-zero invariant).
+        let first = members.next().expect("a type union is never empty");
+        relate_core::sentence_disjunction(first, members)
     }
 
     /// Every member of the union, in rendering order.
@@ -691,7 +695,10 @@ pub(super) fn element_type(list: &Expr, env: TypeEnv<'_>) -> Option<Box<StaticAr
 /// one kind — a single-member union (an arithmetic result over one
 /// decided pair, `1 * 2`) is its member's kind (live 2026.10.2:
 /// `collect(1 * 2)` is a `List<Integer>`, `[1 * 2][0]` an Integer).
-fn kind_of(ty: DerivedType) -> Option<StaticArgKind> {
+/// `pub(super)`: the `||` operand rule (static_concat) resolves its
+/// operands through this projection, so a single-member union narrows
+/// there exactly as it does everywhere else the model speaks.
+pub(super) fn kind_of(ty: DerivedType) -> Option<StaticArgKind> {
     match ty {
         DerivedType::Kind(kind) => Some(kind),
         DerivedType::Union(union) => Some(union.single_member()?.kind()),

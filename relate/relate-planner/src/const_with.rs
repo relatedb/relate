@@ -166,7 +166,7 @@ fn extract_leading_const_with(
     for item in items {
         let alias = item.alias.as_ref()?;
         let nodes = const_expr_size(&item.expr)?;
-        if mentions_parameter(&item.expr) {
+        if crate::expr_check::mentions_parameter(&item.expr) {
             param_bindings.insert(alias.clone());
         }
         let binding = ConstBinding::new(item.expr.clone(), nodes);
@@ -175,13 +175,6 @@ fn extract_leading_const_with(
         }
     }
     Some((bindings, param_bindings))
-}
-
-/// Whether `expr` reads a parameter anywhere — the one spelling of the
-/// question both the extraction (a `$param` binding must be substituted or
-/// the `WITH` kept) and the structured-constant guard ask.
-fn mentions_parameter(expr: &Expr) -> bool {
-    expr.any(&mut |e| matches!(e, Expr::Parameter(_)))
 }
 
 /// AST node count of a pure row-invariant constant, or `None` if `expr` is
@@ -205,7 +198,7 @@ fn const_expr_size(expr: &Expr) -> Option<usize> {
             op: UnaryOp::Plus | UnaryOp::Minus,
             expr: inner,
         } if matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_)) => Some(2),
-        Expr::List(_) | Expr::Map(_) if mentions_parameter(expr) => None,
+        Expr::List(_) | Expr::Map(_) if crate::expr_check::mentions_parameter(expr) => None,
         Expr::List(items) => sum_const_sizes(items.iter()),
         Expr::Map(entries) => sum_const_sizes(entries.iter().map(|(_, value)| value)),
         _ => None,

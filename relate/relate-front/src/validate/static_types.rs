@@ -1,6 +1,6 @@
 //! Compile-time checks decidable from *literal* operand types — plus the
 //! temporal-returning builtin family's declared result domain and, in
-//! boolean positions, the derived result types of [`super::static_result`]
+//! boolean positions, the derived result types of [`super::static_derived`]
 //! — and the
 //! literal-type vocabulary ([`super::static_literal`]) they share:
 //! boolean-operator operands, unary-minus temporal operands, `IN` list
@@ -23,9 +23,9 @@ use crate::ast::tree::{walk_clause_list_tree_with_clauses, walk_value_def_exprs,
 use super::boolean_position::{reject_boolean_operand, reject_boolean_predicate};
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
-    at_node, is_concat_operator, is_negate_operator, is_regex_operator, reject_static_type_in,
-    reject_temporal_operand, require_list_operand, require_static_type_kind, string_type_mismatch,
-    STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    at_node, is_negate_operator, is_regex_operator, reject_static_type_in, reject_temporal_operand,
+    require_list_operand, require_static_type_kind, string_type_mismatch, STRING_DENIED,
+    STRING_OR_NULL,
 };
 use super::static_reduce::{
     check_all_reduce_accumulator_type, check_reduce_accumulator_type,
@@ -44,23 +44,6 @@ use super::static_reduce::{
 /// dispatcher directly.
 fn require_boolean_operand(operand: &Expr, preview: PreviewFeatures) -> Result<(), EngineError> {
     reject_boolean_operand(operand, preview, &|_| None)
-}
-
-/// `||` admits strings and lists, plus NULL. Its rejection carries the
-/// `TypeError` class Neo4j reports for the concatenation mismatch,
-/// not the `SyntaxError` the other static operand checks use.
-fn require_string_or_list_literal_operand(operand: &Expr) -> Result<(), EngineError> {
-    require_static_type_kind(
-        operand,
-        STRING_OR_LIST_OR_NULL,
-        ErrorKind::InvalidConcatenationOperand,
-        |ty| {
-            format!(
-                "Type mismatch: expected String or List but was {}",
-                ty.name()
-            )
-        },
-    )
 }
 
 /// `=~` compares strings; a statically-known non-string operand is the
@@ -143,7 +126,7 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///   call's declared return (`WHERE size(n.name)`), an arithmetic result
 ///   — a union over operands of unknown type (`WHERE null * 2`: `Float,
 ///   Integer or Duration`) — whatever the row count
-///   ([`super::static_result`]).
+///   ([`super::static_derived`]).
 ///
 /// Apply this module's static operator checks to one statement node: the
 /// VALUE-definition binding expressions and the node's clauses — the
@@ -242,14 +225,11 @@ fn check_static_operator_types(e: &Expr, preview: PreviewFeatures) -> Result<(),
                 relate_core::negate_mismatch_detail(kind.camel_name())
             })?
         }
-        // `||` concatenates strings or lists; any other statically-known
-        // literal operand is the compile-time type mismatch live Neo4j
-        // reports (42001 with cause 22NB1: "expected to be STRING or LIST
-        // but was 'INTEGER'").
-        ExprKind::Binary(b) if is_concat_operator(b.op) => {
-            require_string_or_list_literal_operand(&b.left)?;
-            require_string_or_list_literal_operand(&b.right)?;
-        }
+        // `||`'s operand rule is not this battery's: it judges operands
+        // through bindings and caller parameters as well as literals, so
+        // it lives in the scoped parameter-aware walk
+        // ([`super::static_concat`], riding `super::static_args`), never
+        // here.
         // `=~` compares strings; a statically-known non-string operand is
         // the compile-time 42001 live Neo4j reports
         // (`WHERE a.age =~ 13`, cause 22NB1).

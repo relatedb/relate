@@ -35,7 +35,7 @@
 //!   set).
 //! - [`boolean_position`]: the boolean-position policy (the literal,
 //!   list and derived-type rules) every boolean position reads.
-//! - [`static_result`]: the derived result type a boolean position reads
+//! - [`static_derived`]: the derived result type a boolean position reads
 //!   beyond the literal rule (a builtin call's declared return, the
 //!   arithmetic operators' result domain).
 //! - [`boolean_scope`]: the scope-ordered boolean-position pass — the
@@ -106,9 +106,11 @@ mod show;
 mod static_args;
 mod static_arithmetic;
 mod static_calls;
+mod static_concat;
+mod static_derived;
 mod static_literal;
 mod static_reduce;
-mod static_result;
+mod static_resolve;
 mod static_types;
 mod structure;
 mod tree;
