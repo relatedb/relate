@@ -66,6 +66,19 @@ fn projects_name_text(items: &[Projection], name: &str) -> bool {
 /// Every sink — null-binding, scope-set insertion, ordered column push —
 /// differs only in what it does with the name.
 pub(crate) fn for_each_pattern_bound_name(pattern: &PathPattern, sink: &mut impl FnMut(&str)) {
+    if pattern.path_names().next().is_none()
+        && pattern.length_variable.is_none()
+        && pattern.rels.is_empty()
+        && pattern.elements.is_empty()
+        && pattern.nodes.len() <= 1
+    {
+        if let Some(node) = pattern.nodes.first() {
+            if let Some(variable) = &node.variable {
+                variable.with_str(sink);
+            }
+        }
+        return;
+    }
     let mut seen = HashSet::new();
     let mut emit = |text: &str| {
         if seen.insert(text.to_string()) {
@@ -180,19 +193,23 @@ pub(crate) fn projection_collides_with_internal_names(items: &[Projection]) -> b
         .any(|(index, item)| is_internal_column(&item.output_name(index)))
 }
 
-/// Whether two items resolve to the same output column name.
-///
-/// The front-end's `ColumnNameConflict` check compares parser-level names
-/// (verbatim source text), while [`Projection::output_name`] canonicalizes —
-/// so `n.name` and `` n.`name` `` pass that check yet resolve alike. A path
-/// that writes items over one row by name would collapse them; the match sink
-/// declines such a projection and leaves it to the ordinary projection.
-pub(crate) fn projection_repeats_output_name(items: &[Projection]) -> bool {
-    let mut seen = HashSet::new();
-    items
-        .iter()
-        .enumerate()
-        .any(|(index, item)| !seen.insert(item.output_name(index)))
+/// Whether a slice of names contains any duplicate names.
+pub(crate) fn has_duplicate_names(names: &[String]) -> bool {
+    if names.len() <= 1 {
+        return false;
+    }
+    if names.len() <= 8 {
+        for i in 0..names.len() {
+            for j in (i + 1)..names.len() {
+                if names[i] == names[j] {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    let mut seen = HashSet::with_capacity(names.len());
+    names.iter().any(|name| !seen.insert(name.as_str()))
 }
 
 /// The result columns of a `RETURN`/`WITH` item list: the names its `*`

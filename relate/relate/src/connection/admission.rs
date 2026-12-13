@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use web_time::Instant;
 
@@ -193,22 +194,13 @@ impl Connection {
         // before anything of it plans or executes. Frozen on `Shared` at open,
         // so admission reads it directly without acquiring a publication read guard.
         let preview = self.inner.preview;
-        // LABS-832: the PARSE phase — the cache lookup stages (ADR-0503),
-        // then on everything but a hit the front-end parse and lowering,
-        // measured always-on (the admission's own `timing_on` flag above
-        // serves the separate commit-timing policy).
-        let parse_started = Instant::now();
         // ADR-0503: the lookup decides only the uncached tail's seed —
         // every variant named, so a variant added later fails to compile
         // here instead of silently falling into a catch-all. A hit stages
         // its admission directly in [`Self::admit_hit`] and returns it; a
         // miss seeds the insert; a skip enters the tail with no seed. One
         // tail call serves the last two alike.
-        let clocks = AdmitClocks {
-            started,
-            timing_on,
-            parse_started,
-        };
+        let clocks = AdmitClocks { started, timing_on };
         let tail = match self.cache_lookup(cypher, params, cache, preview) {
             Lookup::Hit(hit) => {
                 // The cache-hit inline route's containment rule
@@ -298,11 +290,12 @@ impl Connection {
         hit: HitPayload,
         clocks: AdmitClocks,
     ) -> Result<Option<Admission>> {
-        let parse = clocks.parse_started.elapsed();
-        // LABS-832: the PLAN phase — the freshness admission (footprint,
-        // epoch and grade), a possible replan from the carried AST, the
-        // hit verification, and the admission gates.
-        let plan_started = Instant::now();
+        let (parse, plan_started) = if hit.stage == crate::PlanCacheOutcome::HitRawFastPath {
+            (Duration::ZERO, clocks.started)
+        } else {
+            let after_parse = Instant::now();
+            (after_parse.duration_since(clocks.started), after_parse)
+        };
         // The spellings stay the hit payload's own Arc — handed to the
         // admission below, never echoed through the CacheHit (the caller
         // already owned what the echo would return).
@@ -441,11 +434,12 @@ impl Connection {
         // the helper's, so a store-registered procedure is never shadowed
         // by a compat-callables table entry.
         let parsed = self.parse_with_store_predicate(cypher, preview, policy, params)?;
-        let parse = clocks.parse_started.elapsed();
+        let after_parse = Instant::now();
+        let parse = after_parse.duration_since(clocks.started);
+        let plan_started = after_parse;
         let mode = parsed.preamble;
         // LABS-832: the PLAN phase — binding, logical planning and the
         // admission classification, measured always-on.
-        let plan_started = Instant::now();
         let (admitted_plan, stamp) = self.plan_gate_classify(parsed.query, params)?;
         let plan_dur = plan_started.elapsed();
         let bytes = plan_bytes(&admitted_plan.logical);
@@ -481,14 +475,8 @@ impl Connection {
         clocks: AdmitClocks,
         safe_epoch: Option<u64>,
     ) -> Result<Option<Admission>> {
-        let Some(compiled) = self.compile_parameterized(
-            cypher,
-            preview,
-            policy,
-            params,
-            seed,
-            clocks.parse_started,
-        )?
+        let Some(compiled) =
+            self.compile_parameterized(cypher, preview, policy, params, seed, clocks.started)?
         else {
             return Ok(None);
         };
@@ -565,11 +553,6 @@ impl Connection {
 struct AdmitClocks {
     started: Instant,
     timing_on: bool,
-    /// The PARSE window's own clock (ADR-0491's coarse split): opened at
-    /// `admit_statement`'s entry, closed where the front's parse ran —
-    /// riding the bundle so no admission seam carries a bare `Instant`
-    /// beside it (REL8-1946).
-    parse_started: Instant,
 }
 
 /// The admission prefix's resolution (ADR-0663): a hit that admitted —

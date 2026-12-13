@@ -365,6 +365,12 @@ impl WalkSpec {
                 settled: Vec::new(),
             };
         }
+        if conjuncts.is_empty() {
+            return Self {
+                vars: HashMap::new(),
+                settled: Vec::new(),
+            };
+        }
         // The pattern's own names, split by element kind — the one
         // readiness fact the per-variable order-safety gate consults:
         // node binds run the residual pass (a conjunct over already-bound

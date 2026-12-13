@@ -924,9 +924,11 @@ fn plain_output_row(
     }
     let mut row2 = Row::new();
     carry_position_keys(&row, &mut row2);
-    for (name, value) in row.iter_mut() {
-        if keep.contains(name.as_str()) {
-            row2.insert(name.clone(), std::mem::replace(value, Value::Null));
+    if !keep.is_empty() {
+        for (name, value) in row.iter_mut() {
+            if keep.contains(name.as_str()) {
+                row2.insert(name.clone(), std::mem::replace(value, Value::Null));
+            }
         }
     }
     for (name, value) in projected {

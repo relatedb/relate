@@ -185,7 +185,8 @@ pub(crate) struct TimingStamp {
 impl TimingStamp {
     /// The one spelling of the LABS-832 stamping policy (ADR-0491,
     /// extended by LABS-1120): the total is measured from the statement's
-    /// start instant (`started.elapsed()`), PARSE and PLAN (with the fine
+    /// start instant to the tail instant (`tail.duration_since(started)`),
+    /// PARSE and PLAN (with the fine
     /// sub-split and the plan-cache outcome) are the admission's measured
     /// facts, and EXECUTE is the duration the dispatch stage closed at its
     /// own boundary — with `result_generation` the window the result build
@@ -196,11 +197,12 @@ impl TimingStamp {
     /// being re-spelled per tail.
     pub(crate) fn stamped(
         started: Instant,
+        tail: Instant,
         windows: DispatchWindows,
         admission: AdmissionTiming,
     ) -> Self {
         Self {
-            elapsed: started.elapsed(),
+            elapsed: tail.duration_since(started),
             phases: PhaseTimings::complete(admission, windows),
             plan_cache: admission.plan_cache,
         }

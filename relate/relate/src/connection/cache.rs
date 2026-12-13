@@ -493,7 +493,7 @@ impl Connection {
         policy: StatementPolicy,
         params: &BTreeMap<String, Value>,
         seed: InsertSeed,
-        parse_started: Instant,
+        started: Instant,
     ) -> Result<Option<ParameterizedCompile>> {
         let InsertSeed {
             template,
@@ -514,8 +514,9 @@ impl Connection {
         else {
             return Ok(None);
         };
-        let parse = parse_started.elapsed();
-        let plan_started = Instant::now();
+        let after_parse = Instant::now();
+        let parse = after_parse.duration_since(started);
+        let plan_started = after_parse;
         let read = self.inner.read_guard()?;
         // ADR-0687: the generation and the epoch are read together under
         // one guard, so the entry records one coherent pair. ADR-0700: the

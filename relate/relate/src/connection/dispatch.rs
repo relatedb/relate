@@ -117,6 +117,7 @@ impl Connection {
             let tail = Instant::now();
             TimingStamp::stamped(
                 facts.started,
+                tail,
                 crate::phase_timing::DispatchWindows {
                     execute: tail.duration_since(execute_started),
                     result_generation: tail.duration_since(result_gen_started),

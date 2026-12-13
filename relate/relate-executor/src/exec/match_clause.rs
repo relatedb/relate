@@ -678,10 +678,15 @@ pub(crate) fn match_clause(
         if let Some(tracked) = &tracked {
             tracked.emitted.set(false);
         }
-        let scope = scopes.get_or_insert(graph, &row, patterns);
-        let residual = Residual {
-            conjuncts,
-            scope: &scope,
+        let scope;
+        let residual = if conjuncts.is_empty() {
+            Residual::empty()
+        } else {
+            scope = scopes.get_or_insert(graph, &row, patterns);
+            Residual {
+                conjuncts,
+                scope: &scope,
+            }
         };
         let mut matched = if binds_a_null_in_any(patterns, &row) {
             Vec::new()

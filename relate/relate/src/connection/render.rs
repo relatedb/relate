@@ -124,10 +124,12 @@ impl Connection {
             // the true zero, and the fine parse sub-split and the
             // plan-cache outcome ride from the admission like every
             // other path's.
+            let tail = Instant::now();
             TimingStamp::stamped(
                 facts.started,
+                tail,
                 crate::phase_timing::DispatchWindows {
-                    execute: execute_started.elapsed(),
+                    execute: tail.duration_since(execute_started),
                     result_generation: Duration::ZERO,
                 },
                 facts.timing,

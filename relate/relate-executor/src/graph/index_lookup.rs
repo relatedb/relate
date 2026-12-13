@@ -23,6 +23,11 @@ pub(in crate::graph) struct RecheckSpec<'a> {
     pub(in crate::graph) cap: Option<usize>,
 }
 
+/// Resolved interned pattern half of an equality re-check: interned label ids
+/// and property key-value pairs (`(kid, value)`). `None` when any sought label
+/// or property key is absent from the interner (fail-closed).
+type ResolvedRecheck<'a> = (Vec<u32>, Vec<(u32, &'a Value)>);
+
 /// One equality re-check walk over an id stream: the hits and the
 /// examined count, carrying the shared per-candidate body (count the
 /// read, re-verify the snapshot with the canonical node predicate,
@@ -33,6 +38,7 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 pub(in crate::graph) struct RecheckWalk<'a, 'g> {
     graph: &'g Graph,
     spec: &'a RecheckSpec<'a>,
+    resolved: Option<ResolvedRecheck<'a>>,
     matched: Vec<NodeId>,
     examined: u64,
 }
@@ -41,10 +47,9 @@ impl RecheckWalk<'_, '_> {
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = self
-            .graph
-            .node_at(id, self.spec.ts)
-            .is_some_and(|n| Graph::node_matches(&n, self.spec.labels, self.spec.props));
+        let hit = self.resolved.as_ref().is_some_and(|(lids, kvs)| {
+            self.graph.raw_node_matches_kvs(id, lids, kvs, self.spec.ts)
+        });
         if hit {
             self.matched.push(id);
         }
@@ -459,9 +464,17 @@ impl Graph {
         &self,
         spec: &'a RecheckSpec<'a>,
     ) -> RecheckWalk<'a, '_> {
+        let lids = self.intern_labels(spec.labels);
+        let kvs: Option<Vec<(u32, &'a Value)>> = spec
+            .props
+            .iter()
+            .map(|(k, v)| self.interner.get_id(k).map(|kid| (kid, v)))
+            .collect();
+        let resolved = lids.zip(kvs);
         RecheckWalk {
             graph: self,
             spec,
+            resolved,
             matched: Vec::new(),
             examined: 0,
         }
@@ -504,6 +517,29 @@ impl Graph {
     /// and `finish_ids`' re-check all read.
     pub(in crate::graph) fn intern_labels(&self, labels: &[String]) -> Option<Vec<u32>> {
         labels.iter().map(|l| self.interner.get_id(l)).collect()
+    }
+
+    /// Raw-version per-candidate re-check against multiple properties: true when
+    /// `id` has a visible version at `ts` carrying every label in `lids` and every
+    /// property in `kvs` passing `have.eq_non_null(v)`.
+    pub(in crate::graph) fn raw_node_matches_kvs(
+        &self,
+        id: NodeId,
+        lids: &[u32],
+        kvs: &[(u32, &Value)],
+        ts: u64,
+    ) -> bool {
+        self.nodes.get(&id).is_some_and(|vers| {
+            visible_version(&vers, ts).is_some_and(|ver| {
+                ver.live.has_labels(lids)
+                    && kvs.iter().all(|(kid, v)| {
+                        ver.live
+                            .props
+                            .get(*kid)
+                            .is_some_and(|have| have.eq_non_null(v))
+                    })
+            })
+        })
     }
 
     /// Raw-version per-candidate re-check shared by [`Self::finish_ids`] and
@@ -623,5 +659,155 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         self.lookup_text_prefix(labels, key, prefix, ts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use relate_core::Value;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn recheck_walk_matches_node_matches_identically() {
+        let g = Graph::default();
+        g.begin_write().unwrap();
+        // Matching node
+        let n_match = g
+            .create_node(
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Int(1)),
+                    ("name".into(), Value::String("alice".into())),
+                    ("extra".into(), Value::Int(99)),
+                ]),
+            )
+            .unwrap();
+        // Matching node with float 1.0 (numeric equivalence: 1 == 1.0)
+        let n_float = g
+            .create_node(
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Float(1.0)),
+                    ("name".into(), Value::String("alice".into())),
+                ]),
+            )
+            .unwrap();
+        // Missing label ("B")
+        let n_miss_label = g
+            .create_node(
+                vec!["A".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Int(1)),
+                    ("name".into(), Value::String("alice".into())),
+                ]),
+            )
+            .unwrap();
+        // Missing property ("name")
+        let n_miss_prop = g
+            .create_node(
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([("num".into(), Value::Int(1))]),
+            )
+            .unwrap();
+        // Non-matching property value
+        let n_wrong_val = g
+            .create_node(
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Int(2)),
+                    ("name".into(), Value::String("alice".into())),
+                ]),
+            )
+            .unwrap();
+        // Deleted node
+        let n_deleted = g
+            .create_node(
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Int(1)),
+                    ("name".into(), Value::String("alice".into())),
+                ]),
+            )
+            .unwrap();
+        g.commit_write();
+
+        g.begin_write().unwrap();
+        g.delete_node(n_deleted, true).unwrap();
+        g.commit_write();
+
+        let ts = g.commit_ts();
+        let all_candidates = vec![
+            n_match,
+            n_float,
+            n_miss_label,
+            n_miss_prop,
+            n_wrong_val,
+            n_deleted,
+        ];
+
+        let test_cases: Vec<(Vec<String>, BTreeMap<String, Value>)> = vec![
+            (
+                vec!["A".into(), "B".into()],
+                BTreeMap::from([
+                    ("num".into(), Value::Int(1)),
+                    ("name".into(), Value::String("alice".into())),
+                ]),
+            ),
+            // Pattern has label never interned in graph
+            (
+                vec!["UnknownLabel".into()],
+                BTreeMap::from([("num".into(), Value::Int(1))]),
+            ),
+            // Pattern has property key never interned in graph
+            (
+                vec!["A".into()],
+                BTreeMap::from([("unknown_key".into(), Value::Int(1))]),
+            ),
+            // Empty labels and empty properties (matches all live nodes)
+            (vec![], BTreeMap::new()),
+            // Only labels
+            (vec!["A".into()], BTreeMap::new()),
+            // Only properties
+            (
+                vec![],
+                BTreeMap::from([("name".into(), Value::String("alice".into()))]),
+            ),
+            // Property with Null sought (should match nothing since null is never eq_non_null)
+            (
+                vec!["A".into()],
+                BTreeMap::from([("num".into(), Value::Null)]),
+            ),
+        ];
+
+        for (labels, props) in test_cases {
+            let spec = RecheckSpec {
+                labels: &labels,
+                props: &props,
+                ts,
+                cap: None,
+            };
+            let mut walk = g.recheck_walk(&spec);
+            for &id in &all_candidates {
+                let _ = walk.visit(id);
+            }
+            let walk_hits = walk.finish();
+
+            let mut eager_hits = Vec::new();
+            for &id in &all_candidates {
+                if let Some(n) = g.node_at(id, ts) {
+                    if Graph::node_matches(&n, &labels, &props) {
+                        eager_hits.push(id);
+                    }
+                }
+            }
+            eager_hits.sort_unstable();
+
+            assert_eq!(
+                walk_hits, eager_hits,
+                "mismatch for labels={:?}, props={:?}",
+                labels, props
+            );
+        }
     }
 }

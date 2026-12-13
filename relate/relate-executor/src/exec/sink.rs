@@ -12,17 +12,14 @@ use relate_core::{Result, Value};
 use relate_ir::{Clause, Expr};
 
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
-use crate::overlay::ExecGraph;
+use crate::overlay::{is_internal_column, ExecGraph};
 use crate::row::{Row, RowNames};
 
 use super::classification::{pages_eagerly, ProjectionFields};
 use super::expr_safety::cannot_fail_on;
 use super::order::{parked_values, OrderKeys};
 use super::order_basis::{order_basis_of, OrderBasis};
-use super::scope::{
-    is_star_item, projection_collides_with_internal_names, projection_names,
-    projection_repeats_output_name,
-};
+use super::scope::{has_duplicate_names, is_star_item, projection_names};
 
 /// A following `RETURN`/`WITH` the match sink can evaluate per path.
 ///
@@ -115,13 +112,12 @@ impl<'a> SinkProjection<'a> {
         &self.fields
     }
 
-    fn new(graph: &ExecGraph<'_>, fields: ProjectionFields<'a>) -> Self {
+    fn new(graph: &ExecGraph<'_>, fields: ProjectionFields<'a>, item_names: Vec<String>) -> Self {
         let items = fields.items;
         let order_items = fields.order;
         // The sink declines a `*` item and any repeated resolved name, so the
         // filtered name list aligns with `items` index for index and the
         // output schema opens with the items' columns in that order.
-        let item_names = projection_names(items);
         let order = OrderKeys::new(graph, order_items, items, false);
         let analysis = OrderAnalysis::derive(&fields, &item_names, &order);
         Self {
@@ -243,38 +239,29 @@ pub(crate) fn sinkable_projection<'c>(
         || items
             .iter()
             .any(|item| is_star_item(item) || is_agg_expr(&item.expr))
-        // The `__` namespace reservation: an alias the sink would park
-        // beside cannot be told apart from engine-internal state, so the
-        // sink declines and the ordinary projection keeps the column.
-        || projection_collides_with_internal_names(items)
-        // Two items may resolve to one output name even though the
-        // front-end's conflict check (which compares verbatim names) passed
-        // them — writing them over one row would collapse them. Decline.
-        || projection_repeats_output_name(items)
         // ADR-0453: an aggregating subclause (ORDER BY key or WHERE
         // predicate) recomputes over a group — the sink parks keys per
         // incoming row, so it declines and the aggregation path answers.
         || order.iter().any(|o| is_agg_expr(&o.expr))
         || where_clause.is_some_and(is_agg_expr)
+        || pages_eagerly(&fields)
     {
+        return None;
+    }
+    let item_names = projection_names(items);
+    if item_names.iter().any(|n| is_internal_column(n)) || has_duplicate_names(&item_names) {
         return None;
     }
     // A `WITH` filter runs later, on the projected row. When it names a
     // variable the projection does not produce, the ordinary path has to
     // keep that binding (pre-projection scope).
     if let Some(predicate) = where_clause {
-        let produced: HashSet<String> = projection_names(items).into_iter().collect();
+        let produced: HashSet<String> = item_names.iter().cloned().collect();
         if !expr_within(predicate, &produced) {
             return None;
         }
     }
-    // The decline chain above has already rejected every aggregating form
-    // (an explicit `GROUP BY`, any aggregate item or subclause) and every
-    // `*` item, so only `pages_eagerly`'s paging half is left to ask.
-    if pages_eagerly(&fields) {
-        return None;
-    }
-    Some(SinkProjection::new(graph, fields))
+    Some(SinkProjection::new(graph, fields, item_names))
 }
 
 /// Evaluate `projection` against `row` and keep only those values, plus the
