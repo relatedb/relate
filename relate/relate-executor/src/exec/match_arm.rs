@@ -218,7 +218,7 @@ pub(super) fn exec_match_arm<'a>(
         let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
             && !super::join::intersect::wcoj_disabled();
         let wcoj_folded = if !optional && wcoj_planned {
-            super::join::wcoj_entry::try_fold_wcoj_count(ctx, &rows, &clauses[i..])?
+            super::join::wcoj_entry::try_fold_wcoj_count(ctx, &rows, &clauses[i..], scope)?
         } else {
             None
         };
@@ -240,6 +240,10 @@ pub(super) fn exec_match_arm<'a>(
         match folded {
             Some((folded, rung)) => {
                 rows = folded.rows;
+                let returned_row_count = match &folded.result {
+                    FoldedResult::Returned(result) => Some(result.rows.len() as u64),
+                    FoldedResult::IntermediateWith => None,
+                };
                 match folded.result {
                     FoldedResult::Returned(result) => {
                         out.last_result = Some(result);
@@ -257,7 +261,7 @@ pub(super) fn exec_match_arm<'a>(
                     });
                 }
                 if folded.consumed_after > 0 {
-                    let row_count = rows.len() as u64;
+                    let row_count = returned_row_count.unwrap_or(rows.len() as u64);
                     // The fold never materialized intermediate MATCH rows:
                     // only the terminal folded clause retains the output rows.
                     // The MATCH itself streamed what the fold counted, when

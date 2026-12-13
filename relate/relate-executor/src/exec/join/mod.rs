@@ -15,6 +15,7 @@ pub(crate) mod intersect;
 pub(crate) mod semi_mask;
 pub(crate) mod varlen;
 pub(crate) mod wcoj_entry;
+mod wcoj_grouped;
 
 #[cfg(test)]
 mod cross_tests;

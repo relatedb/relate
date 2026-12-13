@@ -696,3 +696,64 @@ fn wcoj_cross_vertex_predicates_respect_uncommitted_overlay() {
     assert_eq!(wcoj.rows, baseline.rows);
     assert_eq!(wcoj.rows, vec![vec![Value::Int(0)]]);
 }
+
+#[test]
+fn wcoj_grouped_count_fold_root_and_deeper_levels_parity_and_profile() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let mut nodes = Vec::new();
+    for i in 0..14i64 {
+        let mut props = BTreeMap::new();
+        props.insert("id".into(), Value::Int(i));
+        // Non-unique property to verify multi-node group merging in CountedGroups.
+        props.insert("bucket".into(), Value::Int(i % 3));
+        nodes.push(g.create_node(vec!["N".into()], props).unwrap());
+    }
+    // Dense symmetric graph on 0..10 plus smaller cliques on 10..14.
+    for u in 0..10 {
+        for v in (u + 1)..10 {
+            if (u + v) % 3 != 0 || u < 5 {
+                g.create_rel(nodes[u], nodes[v], "E".into(), BTreeMap::new())
+                    .unwrap();
+                g.create_rel(nodes[v], nodes[u], "E".into(), BTreeMap::new())
+                    .unwrap();
+            }
+        }
+    }
+    for (u, v) in [(10, 11), (11, 12), (10, 12), (12, 13), (11, 13)] {
+        g.create_rel(nodes[u], nodes[v], "E".into(), BTreeMap::new())
+            .unwrap();
+        g.create_rel(nodes[v], nodes[u], "E".into(), BTreeMap::new())
+            .unwrap();
+    }
+    g.commit_write();
+
+    for q in [
+        // SNAP q12 verbatim shape: root-level grouped count + ORDER BY + LIMIT.
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE b.id < c.id \
+         RETURN a.id AS id, count(*) AS triangles ORDER BY triangles DESC, id LIMIT 5",
+        // Deeper-level grouping (b.id and c.id) + SKIP + LIMIT.
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE b.id < c.id \
+         RETURN b.id AS id, count(*) AS triangles ORDER BY triangles DESC, id SKIP 1 LIMIT 4",
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE b.id < c.id \
+         RETURN c.id AS id, count(*) AS triangles ORDER BY triangles DESC, id LIMIT 4",
+        // Non-unique property grouping (multiple nodes share the same bucket).
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE a.id < b.id AND b.id < c.id \
+         RETURN a.bucket AS bucket, count(*) AS triangles ORDER BY bucket",
+        // Internal id() grouping + count(c) variant.
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE b.id < c.id \
+         RETURN id(a) AS nid, count(c) AS triangles ORDER BY triangles DESC, nid LIMIT 5",
+        // Zero-match grouped query returns 0 rows.
+        "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) WHERE a.id > 1000 \
+         RETURN a.id AS id, count(*) AS triangles ORDER BY triangles DESC LIMIT 5",
+    ] {
+        assert_wcoj_parity(&g, q);
+        let records = profiled(&g, q);
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r.kernel, Some(crate::KernelRung::Walker))),
+            "grouped WCOJ query fell back to Walker: {q}"
+        );
+    }
+}

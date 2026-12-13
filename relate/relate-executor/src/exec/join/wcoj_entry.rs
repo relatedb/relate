@@ -23,6 +23,7 @@ use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::profiling::count_neighbor_walks;
 use crate::exec::pushdown::{match_scope_refs, MatchCap};
+use crate::exec::scope::Scope;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
 use crate::UsedSet;
@@ -107,11 +108,13 @@ fn run_counted_chunks<'a>(
 }
 
 /// Counting-mode WCOJ entry point for one or more consecutive plain `MATCH`
-/// clauses followed by `RETURN count(*)` / `RETURN count(v)`.
+/// clauses followed by ungrouped `RETURN count(*)` / `RETURN count(v)` or
+/// grouped `RETURN <keys>, count(*) [ORDER BY ...] [SKIP ...] [LIMIT ...]`.
 pub(crate) fn try_fold_wcoj_count(
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clauses: &[Clause],
+    scope: Scope<'_>,
 ) -> Result<Option<FoldedReturn>> {
     if wcoj_disabled() {
         return Ok(None);
@@ -130,7 +133,9 @@ pub(crate) fn try_fold_wcoj_count(
     };
     let k = run.clause_count;
     let Some(item) = wcoj_counted_return(clauses.get(k), &run.patterns) else {
-        return Ok(None);
+        return super::wcoj_grouped::try_fold_wcoj_grouped(
+            ctx, entering, clauses, &run, &plan, scope,
+        );
     };
     let Some(program) = CompiledWcoj::compile(ctx, &run.patterns, &run.where_clauses, &plan)?
     else {

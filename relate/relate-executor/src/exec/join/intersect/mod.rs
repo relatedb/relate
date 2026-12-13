@@ -11,7 +11,7 @@
 //! `RowFold`).
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use relate_core::{CancelToken, NodeId, RelId, Result, Value};
@@ -74,12 +74,35 @@ pub(super) enum WcojSink<'a, 'c, 'cap> {
     Count {
         total: &'c mut u128,
     },
+    /// Zero-hash-table per-root counting when the grouping key belongs to
+    /// level 0: each root candidate accumulates into `current`, then emits
+    /// `(cand, current)` once after its subtree finishes.
+    PerRootCount {
+        counts: &'c mut Vec<(NodeId, u128)>,
+        current: u128,
+    },
+    /// Zero-`Row` per-node counting when the grouping key belongs to a deeper
+    /// WCOJ level (`group_level > 0`).
+    GroupedByLevel {
+        group_level: usize,
+        counts: &'c mut HashMap<NodeId, u128>,
+    },
     Rows {
         entering: &'a Row,
         tail: MatchTail<'a>,
         cap: Option<&'c mut MatchCap<'cap>>,
         on_row: &'c mut dyn FnMut(Row) -> Result<ControlFlow<()>>,
     },
+}
+
+impl WcojSink<'_, '_, '_> {
+    #[inline]
+    fn is_counting(&self) -> bool {
+        matches!(
+            self,
+            Self::Count { .. } | Self::PerRootCount { .. } | Self::GroupedByLevel { .. }
+        )
+    }
 }
 
 pub(super) struct WcojState<'a, 'c, 'cap> {
@@ -340,7 +363,16 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
                 continue;
             }
             self.state.bound_nodes[0] = cand;
-            if self.enter_with_self_loops(0, cand, &[])?.is_break() {
+            if let WcojSink::PerRootCount { current, .. } = &mut self.state.sink {
+                *current = 0;
+            }
+            let flow = self.enter_with_self_loops(0, cand, &[])?;
+            if let WcojSink::PerRootCount { counts, current } = &mut self.state.sink {
+                if *current > 0 {
+                    counts.push((cand, *current));
+                }
+            }
+            if flow.is_break() {
                 break;
             }
         }
@@ -467,7 +499,7 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
         let last_level = self.state.program.levels.len() - 1;
         if level == last_level
             && self.state.program.residual_conjuncts.is_empty()
-            && matches!(self.state.sink, WcojSink::Count { .. })
+            && self.state.sink.is_counting()
         {
             let mult = if self_runs.is_empty() {
                 count_valid_rel_tuples(
@@ -486,8 +518,24 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
                     &self.state.used_rels,
                 )
             };
-            if let WcojSink::Count { total } = &mut self.state.sink {
-                **total = total.saturating_add(mult);
+            if mult > 0 {
+                match &mut self.state.sink {
+                    WcojSink::Count { total } => {
+                        **total = total.saturating_add(mult);
+                    }
+                    WcojSink::PerRootCount { current, .. } => {
+                        *current = current.saturating_add(mult);
+                    }
+                    WcojSink::GroupedByLevel {
+                        group_level,
+                        counts,
+                    } => {
+                        let key_node = self.state.bound_nodes[*group_level];
+                        let entry = counts.entry(key_node).or_insert(0);
+                        *entry = entry.saturating_add(mult);
+                    }
+                    WcojSink::Rows { .. } => unreachable!("guarded by is_counting"),
+                }
             }
             return Ok(ControlFlow::Continue(()));
         }
@@ -626,7 +674,9 @@ impl WcojState<'_, '_, '_> {
     fn emit_leaf(&mut self) -> Result<ControlFlow<()>> {
         let has_residual = !self.program.residual_conjuncts.is_empty();
         let row_opt = match &self.sink {
-            WcojSink::Count { .. } => has_residual.then(|| self.build_bound_row(None)),
+            WcojSink::Count { .. }
+            | WcojSink::PerRootCount { .. }
+            | WcojSink::GroupedByLevel { .. } => has_residual.then(|| self.build_bound_row(None)),
             WcojSink::Rows { entering, .. } => Some(self.build_bound_row(Some(entering))),
         };
         if has_residual {
@@ -642,6 +692,19 @@ impl WcojState<'_, '_, '_> {
         match &mut self.sink {
             WcojSink::Count { total } => {
                 **total = total.saturating_add(1);
+                Ok(ControlFlow::Continue(()))
+            }
+            WcojSink::PerRootCount { current, .. } => {
+                *current = current.saturating_add(1);
+                Ok(ControlFlow::Continue(()))
+            }
+            WcojSink::GroupedByLevel {
+                group_level,
+                counts,
+            } => {
+                let key_node = self.bound_nodes[*group_level];
+                let entry = counts.entry(key_node).or_insert(0);
+                *entry = entry.saturating_add(1);
                 Ok(ControlFlow::Continue(()))
             }
             WcojSink::Rows {
