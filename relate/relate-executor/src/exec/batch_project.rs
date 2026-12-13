@@ -21,7 +21,7 @@ use crate::row::Row;
 
 use super::batch::prepare_zero_hop_batch;
 use super::dispatch::Terminal;
-use super::order::resolve_page_bounds;
+use super::order::{resolve_page_bounds, PageCursor};
 use super::pushdown::flatten_and_owned;
 use super::scope::{has_star_item, return_columns};
 use super::QueryResult;
@@ -229,8 +229,7 @@ fn run_direct_return(
         }));
     }
 
-    let mut skip_left = bounds.skip;
-    let mut limit_left = bounds.limit;
+    let mut cursor = PageCursor::new(bounds);
     let mut matched_rows: u64 = 0;
     let mut returned_rows: u64 = 0;
     let mut data: Vec<Vec<Value>> = Vec::new();
@@ -239,14 +238,7 @@ fn run_direct_return(
 
     batch_plan.run_bounded(want, |survivors| {
         matched_rows += survivors.len() as u64;
-        let drop_n = skip_left.min(survivors.len());
-        skip_left -= drop_n;
-        let slice = &survivors[drop_n..];
-        let take_n = limit_left.map_or(slice.len(), |left| slice.len().min(left));
-        if let Some(left) = limit_left.as_mut() {
-            *left -= take_n;
-        }
-        let slice = &slice[..take_n];
+        let slice = &survivors[cursor.take_range(survivors.len())];
         if slice.is_empty() {
             return Ok(());
         }
