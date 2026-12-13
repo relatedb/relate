@@ -107,16 +107,23 @@ impl Database {
         open: impl FnOnce() -> Result<RelateDatabase, RelateError> + Send,
         connect: impl FnOnce(&RelateDatabase) -> Result<RelateConnection, RelateError> + Send,
     ) -> PyResult<EngineHandles> {
-        py.detach(move || {
+        super::off_gil(py, move || {
             let db = open()?;
             let conn = connect(&db)?;
-            Ok(EngineHandles {
+            Ok::<_, RelateError>(EngineHandles {
                 db,
                 cancel: conn.cancel_handle(),
                 conn: std::sync::Mutex::new(conn),
             })
         })
-        .map_err(|e| relate_err_to_py(py, &e))
+    }
+
+    /// Test seam: assemble the handle around an engine pair a test opened
+    /// itself (a VFS fixture), with the same owner-thread record the open
+    /// path keeps, so the handle has the one construction body.
+    #[cfg(test)]
+    pub(super) fn from_engine_handles(engine: EngineHandles, origin: Origin) -> Self {
+        Self::assemble(engine, origin)
     }
 
     /// The one open-construction path both public constructors share —
@@ -143,10 +150,14 @@ impl Database {
             move || source.open(open_options),
             |db: &RelateDatabase| db.connect_namespace(namespace),
         )?;
-        Ok(Database {
+        Ok(Self::assemble(engine, origin))
+    }
+
+    fn assemble(engine: EngineHandles, origin: Origin) -> Self {
+        Database {
             engine: Some(engine),
             origin,
             owner: std::thread::current().id(),
-        })
+        }
     }
 }

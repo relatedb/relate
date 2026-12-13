@@ -35,4 +35,5 @@ serde_json = { workspace = true }
 arrow-ipc = { workspace = true }
 
 [dev-dependencies]
+relate-storage = { workspace = true }
 tempfile = { workspace = true }

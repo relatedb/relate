@@ -89,7 +89,7 @@ from relate.types import (
 apilevel = "2.0"
 
 #: Threads may share the module, but not connections (a ``Database`` is
-#: single-threaded / GIL-bound). Level 1 per PEP 249.
+#: thread-affine). Level 1 per PEP 249.
 threadsafety = 1
 
 #: Parameter marker style. Relate/Cypher uses ``$name`` -- a named style

@@ -3887,6 +3887,7 @@ dependencies = [
  "relate-codec-host",
  "relate-core",
  "relate-model",
+ "relate-storage",
  "serde_json",
  "tempfile",
 ]

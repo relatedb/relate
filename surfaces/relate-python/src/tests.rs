@@ -141,6 +141,7 @@ where
 }
 
 mod bundle_bytes_tests;
+mod commit_gil_tests;
 mod duration_tests;
 mod lifecycle_tests;
 mod namespace_tests;

@@ -38,13 +38,10 @@
 //!
 //! # Threading
 //!
-//! The GIL is released (`py.detach`) around the engine calls that move a
-//! whole store — the query engine call (`execute` / `execute_arrow`), the
-//! store open behind `connect` / `reset`, the checkpoint behind `flush` /
-//! `close`, and the in-memory-graph teardown at `close` — so other Python
-//! threads make progress while any of them runs. Transaction control and
-//! the introspection calls still hold it (`commit` fsyncs the WAL under
-//! the GIL).
+//! The GIL is released (`py.detach`) for queries (including introspection),
+//! transaction control, the memory-usage read, store open and clone,
+//! checkpoint, and explicit teardown. Other Python threads can make
+//! progress even during a blocking engine call such as a commit's WAL sync.
 //! `Database.cancel()` is the one exception to the affinity rule (ADR-0906).
 //! A `Database` is thread-affine (the DB-API `threadsafety` level is 1: module
 //! shareable, connections not): it records the thread that opened it and every
@@ -169,6 +166,28 @@ enum ExecError {
     Other(String),
 }
 
+impl From<RelateError> for ExecError {
+    fn from(e: RelateError) -> Self {
+        ExecError::Relate(e)
+    }
+}
+
+/// The one off-GIL engine hand-off: release the GIL around `run` (which
+/// touches no Python state), then map its error to a `PyErr` once the GIL
+/// is back. Binding-level failures (the Arrow conversion path) carry the
+/// `InternalError` kind so the Python package maps them onto the DB-API
+/// tree instead of degrading to the generic `DatabaseError` fallback.
+fn off_gil<T: Send, E: Into<ExecError>>(
+    py: Python<'_>,
+    run: impl FnOnce() -> Result<T, E> + Send,
+) -> PyResult<T> {
+    py.detach(|| run().map_err(Into::into))
+        .map_err(|e: ExecError| match e {
+            ExecError::Relate(e) => relate_err_to_py(py, &e),
+            ExecError::Other(msg) => binding_err_to_py(py, BindingErrorKind::InternalError, msg),
+        })
+}
+
 impl Database {
     /// Refuse an engine access from any thread other than the opening one
     /// (DB-API `threadsafety = 1`). Typed, never a panic: the error carries
@@ -242,12 +261,10 @@ impl Database {
 
     /// Checkpoint one engine handle, mapping the engine error — the one
     /// spelling of the explicit checkpoint call, used by `flush` and `reset`.
-    /// The engine itself no-ops read-only stores; `Drop` is the exception
-    /// (no GIL, so no error mapping). The snapshot write runs with the GIL
-    /// released (GH #1017): it touches no Python state.
+    /// The engine itself no-ops read-only stores. The snapshot write runs
+    /// with the GIL released (GH #1017): it touches no Python state.
     fn checkpoint_of(engine: &EngineHandles, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| engine.db.checkpoint_if_writable())
-            .map_err(|e| relate_err_to_py(py, &e))
+        off_gil(py, || engine.db.checkpoint_if_writable())
     }
 
     /// The close-shape sibling of [`Self::checkpoint_of`] (ADR-0646): a
@@ -255,8 +272,7 @@ impl Database {
     /// byte, so a writable open + close leaves the store file untouched.
     /// `flush` and `reset` stay the explicit always-write spellings.
     fn close_checkpoint_of(engine: &EngineHandles, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| engine.db.checkpoint_if_pending())
-            .map_err(|e| relate_err_to_py(py, &e))
+        off_gil(py, || engine.db.checkpoint_if_pending())
     }
 
     /// Checkpoint the live store after the affinity and closed checks — the
@@ -265,17 +281,26 @@ impl Database {
         Self::checkpoint_of(self.engine(py)?, py)
     }
 
+    /// After the affinity and closed checks, run Rust work on the calling
+    /// thread without holding the GIL. The guard stays here; only the `Send`
+    /// reborrow enters the closure; [`off_gil`] maps the error once the GIL
+    /// is back.
+    fn with_conn_off_gil<T: Send, E: Into<ExecError>>(
+        &self,
+        py: Python<'_>,
+        run: impl FnOnce(&mut RelateConnection) -> Result<T, E> + Send,
+    ) -> PyResult<T> {
+        let mut conn = self.lock_conn(py)?;
+        let connection: &mut RelateConnection = &mut conn;
+        off_gil(py, move || run(connection))
+    }
+
     /// The one off-GIL engine hand-off behind `execute`, `execute_arrow`
     /// and `classify`: convert the Python params, release the GIL, run the
     /// statement call (`run` — `query_with_params` or `classify`, the two
     /// `(&mut Connection, &str, BTreeMap<String, Value>) -> Result<QueryResult>`
     /// entry points), and feed the result to `tail` — all in one GIL-release
-    /// window, with the `ExecError` mapped to a `PyErr` once the GIL is
-    /// back. The connection guard stays on this thread for the window's
-    /// whole duration; the closure captures a `&mut` reborrow of it, which
-    /// is `Send` (pyo3's `detach` takes any `Send` capture — the
-    /// engine connection carries no Python/GIL-bound state), so no unsafe
-    /// pointer is needed to cross the GIL-release boundary.
+    /// window, with the error mapped to a `PyErr` once the GIL is back.
     #[allow(clippy::type_complexity)]
     fn run_engine_off_gil<T: Send>(
         &self,
@@ -290,26 +315,13 @@ impl Database {
         tail: impl FnOnce(relate::QueryResult) -> Result<T, ExecError> + Send,
     ) -> PyResult<T> {
         let rust_params = optional_params_to_values(params)?;
-        let mut conn = self.lock_conn(py)?;
-        let connection: &mut RelateConnection = &mut conn;
-        let out = py.detach(move || {
-            let result = run(connection, query, rust_params).map_err(ExecError::Relate)?;
-            tail(result)
-        });
-        // Binding-level failures (the Arrow conversion path) carry the
-        // `InternalError` kind so the Python package maps them onto the DB-API
-        // tree instead of degrading to the generic `DatabaseError` fallback.
-        out.map_err(|e| match e {
-            ExecError::Relate(e) => relate_err_to_py(py, &e),
-            ExecError::Other(msg) => binding_err_to_py(py, BindingErrorKind::InternalError, msg),
+        self.with_conn_off_gil(py, move |connection| {
+            tail(run(connection, query, rust_params)?)
         })
     }
 
     fn scalar_count(&self, py: Python<'_>, query: &str) -> PyResult<usize> {
-        let result = self
-            .lock_conn(py)?
-            .query(query)
-            .map_err(|e| relate_err_to_py(py, &e))?;
+        let result = self.with_conn_off_gil(py, |conn| conn.query(query))?;
         match result.rows.first().and_then(|row| row.first()) {
             Some(Value::Int(value)) => usize::try_from(*value).map_err(|_| {
                 binding_err_to_py(
@@ -327,10 +339,7 @@ impl Database {
     }
 
     fn string_column(&self, py: Python<'_>, query: &str) -> PyResult<Vec<String>> {
-        let result = self
-            .lock_conn(py)?
-            .query(query)
-            .map_err(|e| relate_err_to_py(py, &e))?;
+        let result = self.with_conn_off_gil(py, |conn| conn.query(query))?;
         result
             .rows
             .iter()
@@ -602,10 +611,8 @@ impl Database {
     /// configured limit (`None` when unlimited). A closed or poisoned
     /// store is a typed error.
     fn memory_usage(&self, py: Python<'_>) -> PyResult<(u64, Option<u64>)> {
-        self.engine(py)?
-            .db
-            .memory_usage()
-            .map_err(|e| relate_err_to_py(py, &e))
+        let db = &self.engine(py)?.db;
+        off_gil(py, || db.memory_usage())
     }
 
     /// Whether a transaction is currently active on the backing store.
@@ -617,13 +624,13 @@ impl Database {
     /// statement of it runs under the read access mode (ADR-0887).
     #[pyo3(signature = (read_only=false))]
     fn begin_transaction(&self, py: Python<'_>, read_only: bool) -> PyResult<()> {
-        let mut conn = self.lock_conn(py)?;
-        let started = if read_only {
-            conn.begin_read_only()
-        } else {
-            conn.begin()
-        };
-        started.map_err(|e| relate_err_to_py(py, &e))
+        self.with_conn_off_gil(py, |conn| {
+            if read_only {
+                conn.begin_read_only()
+            } else {
+                conn.begin()
+            }
+        })
     }
 
     /// Durably commit the active transaction and return its bookmark
@@ -631,16 +638,12 @@ impl Database {
     /// (ADR-0310), monotonic per store, or `None` when the transaction
     /// committed nothing (it wrote nothing).
     fn commit_transaction(&self, py: Python<'_>) -> PyResult<Option<String>> {
-        self.lock_conn(py)?
-            .commit()
-            .map_err(|e| relate_err_to_py(py, &e))
+        self.with_conn_off_gil(py, RelateConnection::commit)
     }
 
     /// Roll back the active transaction, discarding its changes.
     fn rollback_transaction(&self, py: Python<'_>) -> PyResult<()> {
-        self.lock_conn(py)?
-            .rollback()
-            .map_err(|e| relate_err_to_py(py, &e))
+        self.with_conn_off_gil(py, RelateConnection::rollback)
     }
 
     /// Flush pending changes to disk (no-op for in-memory and read-only
