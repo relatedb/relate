@@ -180,37 +180,6 @@ pub(super) fn exec_match_arm<'a>(
             charge_finished_container(graph, &rows)?;
         }
     } else {
-        // Zero-`Row` direct projection for 0-hop `[MATCH, RETURN]` under
-        // PROFILE (non-PROFILE runs the identical operator in
-        // `dispatch::run_clauses_mode` ahead of the clause loop).
-        if !optional && profile.is_some() && i == 0 && clauses.len() == 2 {
-            if let Some(direct) = super::batch_project::try_zero_hop_direct_return_profiled(
-                ctx,
-                &clauses[i..],
-                &rows,
-            )? {
-                out.last_result = Some(direct.result);
-                out.skip = 1;
-                out.ladder = Some(LadderFacts {
-                    operator: MatchOperator::BatchChain,
-                    frontier_decline: None,
-                });
-                out.streamed = Some(StreamedClause {
-                    rows: Some(direct.matched_rows),
-                    downstream: StageDelta::default(),
-                });
-                if let Some(site) = profile {
-                    record_fused_clauses(
-                        site,
-                        i + 1,
-                        i + 1,
-                        Some(direct.returned_rows),
-                        direct.returned_bytes,
-                    );
-                }
-                return Ok(out);
-            }
-        }
         // ADR-0749: when the planner selected WcojIntersect, try its zero-row
         // counting fold first; if declined (non-count RETURN, grouped agg, LIMIT),
         // skip the single-pattern aggregate folds so execution enters

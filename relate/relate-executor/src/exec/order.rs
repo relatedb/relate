@@ -566,22 +566,6 @@ impl PageCursor {
         self.skip_left -= jumped;
         jumped
     }
-
-    /// Consume a batch of `available` incoming rows against `SKIP` and `LIMIT`,
-    /// returning the sub-slice range of rows admitted from this batch.
-    pub(crate) fn take_range(&mut self, available: usize) -> std::ops::Range<usize> {
-        let drop_n = self.jump_skip(available);
-        let rest = available - drop_n;
-        let take_n = match self.limit_left.as_mut() {
-            Some(left) => {
-                let n = rest.min(*left);
-                *left -= n;
-                n
-            }
-            None => rest,
-        };
-        drop_n..drop_n + take_n
-    }
 }
 
 /// The clause's page bounds: how many leading rows `SKIP` drops and how

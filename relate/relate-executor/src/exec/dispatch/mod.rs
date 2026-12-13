@@ -140,7 +140,7 @@ pub(crate) fn run_nested_clauses(
 /// [`read_parts::streamable_part`] admitted, with no PROFILE site and no
 /// enclosing scope — so the loop's remaining question is the per-run one:
 /// whether the RETURN's input can take the per-batch form.
-pub(crate) enum Terminal<'s, 'a> {
+pub(super) enum Terminal<'s, 'a> {
     Land,
     Stream(&'s mut StreamSink<'a>),
 }
@@ -155,7 +155,7 @@ fn run_clauses_mode(
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
     scope: Scope<'_>,
-    mut terminal: Terminal<'_, '_>,
+    terminal: Terminal<'_, '_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     let scope = if scope.is_empty() { Scope::None } else { scope };
@@ -171,11 +171,6 @@ fn run_clauses_mode(
     let clauses = &*check_part_closed_conjuncts(ctx, clauses)?;
     if profile.is_none() {
         if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
-            return Ok((Vec::new(), Some(result)));
-        }
-        if let Some(result) =
-            super::batch_project::try_zero_hop_direct_return(ctx, clauses, &rows, &mut terminal)?
-        {
             return Ok((Vec::new(), Some(result)));
         }
         if let Some(head) = generator_seeded_tail(clauses) {

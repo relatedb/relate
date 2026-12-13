@@ -313,10 +313,10 @@ fn node_scan_with_predicate_bytecode_filter() {
     let schema = g.schema_snapshot();
     let pin = g.pin_now().unwrap();
 
-    // Label scan with WHERE predicate (no index on val or tag)
-    let lp = plan_query("MATCH (n:Item) WHERE n.val > 15 AND n.tag = 'x' RETURN n.val AS v");
-    let phys = try_compile_physical(&lp, &g, &schema).expect("must compile");
-    match &phys.root {
+    // Label scan with range WHERE predicate (no equality -> NodeScan + Filter)
+    let lp_range = plan_query("MATCH (n:Item) WHERE n.val > 15 AND n.val < 35 RETURN n.val AS v");
+    let phys_range = try_compile_physical(&lp_range, &g, &schema).expect("must compile");
+    match &phys_range.root {
         PhysicalOp::Project { input, .. } => match input.as_ref() {
             PhysicalOp::Filter { input, slot, .. } => {
                 assert_eq!(*slot, 0);
@@ -324,7 +324,24 @@ fn node_scan_with_predicate_bytecode_filter() {
                     matches!(input.as_ref(), PhysicalOp::NodeScan { label: Some(l), .. } if &**l == "Item")
                 );
             }
-            other => panic!("expected Filter, got {other:?}"),
+            other => panic!("expected Filter over NodeScan, got {other:?}"),
+        },
+        other => panic!("expected Project, got {other:?}"),
+    }
+
+    // Labelled equality predicate without a declared index routes to NodeIndexSeek
+    // (served via lazy property postings) with residual range predicate in Filter.
+    let lp = plan_query("MATCH (n:Item) WHERE n.val > 15 AND n.tag = 'x' RETURN n.val AS v");
+    let phys = try_compile_physical(&lp, &g, &schema).expect("must compile");
+    match &phys.root {
+        PhysicalOp::Project { input, .. } => match input.as_ref() {
+            PhysicalOp::Filter { input, slot, .. } => {
+                assert_eq!(*slot, 0);
+                assert!(
+                    matches!(input.as_ref(), PhysicalOp::NodeIndexSeek { label, key, .. } if &**label == "Item" && &**key == "tag")
+                );
+            }
+            other => panic!("expected Filter over NodeIndexSeek, got {other:?}"),
         },
         other => panic!("expected Project, got {other:?}"),
     }
@@ -564,4 +581,83 @@ fn lookup_single_prop_at_parity_with_lookup_nodes_at() {
     let unindexed_matches = check_parity("Person", "unindexed", &Value::String("match_me".into()));
     assert_eq!(unindexed_matches.len(), 2);
     assert_eq!(unindexed_matches, vec![alice[0], multiple[2]]);
+}
+
+#[test]
+fn node_id_element_id_labels_and_limit_zero_parity() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE INDEX FOR (u:User) ON (u.id)").unwrap();
+    exec_autocommit(
+        &g,
+        "CREATE (:User:Active {id: 1, name: 'Alice'}), (:User {id: 2, name: 'Bob'})",
+    )
+    .unwrap();
+    let schema = g.schema_snapshot();
+    let params = BTreeMap::from([("id".to_string(), Value::Int(1))]);
+
+    for q in [
+        "MATCH (u:User {id: $id}) RETURN u.name, id(u), elementId(u), labels(u)",
+        "MATCH (u:User) WHERE u.id = $id RETURN u.name, id(u), elementId(u), labels(u)",
+        "MATCH (u:User WHERE u.id = $id) RETURN u.name, id(u), elementId(u), labels(u)",
+        "MATCH (u:User) RETURN u.name LIMIT 0",
+    ] {
+        let lp = plan_query(q);
+        let phys = try_compile_physical(&lp, &g, &schema).expect("must lower to physical plan");
+        let pin = g.pin_now().unwrap();
+        let admission = ReadAdmission {
+            graph: &g,
+            snapshot_ts: pin.ts(),
+            schema: &schema,
+            request: ExecRequest {
+                plan: &lp,
+                params: &params,
+                query_text: q,
+                principal: None,
+                batch_commit: None,
+                plan_metrics: None,
+                physical: Some(&phys),
+            },
+            cancel: None,
+            ontology_document: None,
+        };
+        let phys_res = execute_read_at(&admission).unwrap();
+        let interp_res = crate::exec::test_support::try_exec_cypher_params(&g, q, &params).unwrap();
+        assert_eq!(phys_res.columns, interp_res.columns, "columns for {q}");
+        assert_eq!(phys_res.rows, interp_res.rows, "rows for {q}");
+    }
+}
+
+#[test]
+fn pattern_prop_param_rejects_non_storable_value() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE (:User {id: 1, name: 'Alice'})").unwrap();
+    let schema = g.schema_snapshot();
+    let q = "MATCH (u:User {id: $v}) RETURN u.name";
+    let lp = plan_query(q);
+    let phys = try_compile_physical(&lp, &g, &schema).expect("must lower to physical plan");
+    let pin = g.pin_now().unwrap();
+    let nested_list = Value::List(vec![Value::List(vec![Value::Int(1)].into())].into());
+    let params = BTreeMap::from([("v".to_string(), nested_list)]);
+    let Err(err) = execute_read_at(&ReadAdmission {
+        graph: &g,
+        snapshot_ts: pin.ts(),
+        schema: &schema,
+        request: ExecRequest {
+            plan: &lp,
+            params: &params,
+            query_text: q,
+            principal: None,
+            batch_commit: None,
+            plan_metrics: None,
+            physical: Some(&phys),
+        },
+        cancel: None,
+        ontology_document: None,
+    }) else {
+        panic!("expected InvalidPropertyType error");
+    };
+    assert!(
+        err.to_string().contains("InvalidPropertyType"),
+        "expected InvalidPropertyType, got {err}"
+    );
 }

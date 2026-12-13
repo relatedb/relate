@@ -21,6 +21,12 @@ pub(crate) fn execute_physical_read(
 ) -> Result<QueryResult> {
     debug_assert!(view.has_no_pending_writes());
     view.check_cancelled()?;
+    for name in plan.pattern_prop_params.iter() {
+        let val = params
+            .get(name.as_ref())
+            .ok_or_else(|| Error::parameters_missing([name.as_ref()]))?;
+        crate::props::check_property_value(val)?;
+    }
     let _clock = QueryClockGuard::within(view.transaction_clock());
     let _membership_index = MembershipIndexGuard::enter();
 
@@ -51,7 +57,9 @@ pub(crate) fn execute_physical_read(
         crate::exec::finish_statement(result, view, false)
     } else {
         let mut rows = Vec::new();
+        let mut retained = view.retain_bytes(0)?;
         let mut on_row = |row: Vec<Value>| -> Result<BatchFlow> {
+            retained.add_row(view, &row)?;
             rows.push(row);
             Ok(BatchFlow::Continue)
         };
@@ -98,6 +106,9 @@ fn emit_rows(
             }
         }
         PhysicalOp::Limit { input, skip, limit } => {
+            if *limit == Some(0) {
+                return Ok(BatchFlow::Stop);
+            }
             let mut skipped = 0;
             let mut taken = 0;
             let mut on_inner = |row: Vec<Value>| -> Result<BatchFlow> {
@@ -136,22 +147,44 @@ fn emit_slots(
 ) -> Result<BatchFlow> {
     match op {
         PhysicalOp::NodeScan { label, out_slot } => {
-            let node_ids = match label {
-                Some(lbl) => view
-                    .base()
-                    .node_ids_with_label_at(lbl.as_ref(), view.snapshot_ts()),
-                None => view.all_node_ids(),
-            };
-            for (idx, id) in node_ids.into_iter().enumerate() {
-                if idx & 0x3ff == 0 {
-                    view.check_cancelled()?;
+            use std::ops::ControlFlow;
+            let mut stopped = false;
+            let mut emit_chunk = |chunk: &[relate_core::NodeId]| -> Result<ControlFlow<()>> {
+                crate::ctx::count_node_reads(chunk.len() as u64);
+                for &id in chunk {
+                    frame[*out_slot as usize] = SlotValue::Node(id);
+                    if matches!(on_slot(frame)?, BatchFlow::Stop) {
+                        stopped = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
-                frame[*out_slot as usize] = SlotValue::Node(id);
-                if matches!(on_slot(frame)?, BatchFlow::Stop) {
-                    return Ok(BatchFlow::Stop);
+                Ok(ControlFlow::Continue(()))
+            };
+            match label {
+                Some(lbl) => {
+                    let lid = view.base().label_id(lbl.as_ref());
+                    let range = crate::graph::LabelIdRange {
+                        min: None,
+                        max: None,
+                        direction: crate::graph::Extremum::Min,
+                    };
+                    view.for_each_label_chunk_in_bounds(
+                        lid,
+                        lbl.as_ref(),
+                        range,
+                        BATCH_ROWS,
+                        &mut emit_chunk,
+                    )?;
+                }
+                None => {
+                    view.for_each_node_chunk(BATCH_ROWS, &mut emit_chunk)?;
                 }
             }
-            Ok(BatchFlow::Continue)
+            Ok(if stopped {
+                BatchFlow::Stop
+            } else {
+                BatchFlow::Continue
+            })
         }
         PhysicalOp::NodeIndexSeek {
             label,

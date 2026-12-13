@@ -391,16 +391,10 @@ impl Connection {
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
-                let replanned_physical = if self
-                    .inner
-                    .preview
-                    .enabled(relate_core::PreviewFeature::PhysicalPlan)
-                {
+                let replanned_physical = {
                     let graph: &relate_executor::Graph = &self.inner.graph;
                     let schema = graph.schema_snapshot_arc();
                     relate_executor::try_compile_physical(&replanned, graph, &schema).map(Arc::new)
-                } else {
-                    None
                 };
                 plan_facts = crate::plan_cache::lock(&self.inner)
                     .update_plan(
@@ -572,16 +566,10 @@ impl Connection {
             has_absent_tokens: footprint.absent,
         };
         let plan_dur = plan_started.elapsed();
-        let physical = if self
-            .inner
-            .preview
-            .enabled(relate_core::PreviewFeature::PhysicalPlan)
-        {
+        let physical = {
             let graph: &relate_executor::Graph = &self.inner.graph;
             let schema = graph.schema_snapshot_arc();
             relate_executor::try_compile_physical(&plan, graph, &schema).map(Arc::new)
-        } else {
-            None
         };
         // The entry's handles, built once here: the template converted, a
         // fresh plan's dirty/grade defaults set (a re-plan or an insert

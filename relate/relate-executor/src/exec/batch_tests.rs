@@ -238,7 +238,8 @@ fn the_gate_declines_every_unsupported_shape() {
         "MATCH (c:Comment) WHERE size(c.id) > 3 RETURN count(c.id)",
         // Bindings carried into the clause: not the unbound seed row.
         "UNWIND [1000, 3000] AS min MATCH (c:Comment) WHERE c.length > min RETURN count(c.id)",
-        // ORDER BY runs in the match sink's ordered projection.
+        // A sink projection runs in the match sink.
+        "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id",
         "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id ORDER BY c.id",
         // A second pattern in the same MATCH.
         "MATCH (c:Comment), (r:Root) WHERE c.length > 1000 RETURN count(c.id)",
@@ -247,14 +248,13 @@ fn the_gate_declines_every_unsupported_shape() {
     ] {
         differential(&g, cypher, false).unwrap();
     }
-    // Shapes newly admitted by ZeroHopBatchPlan + direct projection: inline
-    // scope-invariant property maps and unpaged direct `RETURN` projections.
-    for cypher in [
+    // Inline scope-invariant property maps are admitted by ZeroHopBatchPlan.
+    differential(
+        &g,
         "MATCH (c:Comment {length: 2000}) RETURN count(c.id)",
-        "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id",
-    ] {
-        differential(&g, cypher, true).unwrap();
-    }
+        true,
+    )
+    .unwrap();
 }
 
 /// A named `DISTINCT` feeds the clause's first-seen pass (ADR-0555 §3,

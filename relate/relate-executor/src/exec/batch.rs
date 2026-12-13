@@ -383,11 +383,6 @@ pub(super) fn prepare_zero_hop_batch<'a>(
 }
 
 impl ZeroHopBatchPlan<'_> {
-    /// Bound variable name for this 0-hop node pattern.
-    pub(super) fn var(&self) -> &SmallName {
-        &self.plan.var_name
-    }
-
     /// Run a single-candidate indexed point read without allocating chunk
     /// scratch buffers.
     fn run_single_candidate(
@@ -461,68 +456,6 @@ impl ZeroHopBatchPlan<'_> {
         flush(&mut batch)?;
         Ok(())
     }
-
-    /// Stream surviving [`NodeId`] batches bounded by a plain `SKIP + LIMIT`
-    /// `want` cap, stopping early as soon as `want` survivors have been
-    /// delivered. When `want` is `None`, delegates to the streaming [`Self::run`]
-    /// path so unbounded scans never materialize the full candidate id list.
-    pub(super) fn run_bounded(
-        self,
-        want: Option<usize>,
-        mut on_survivors: impl FnMut(&[NodeId]) -> Result<()>,
-    ) -> Result<()> {
-        #[cfg(test)]
-        let want = if pushdown_disabled() { None } else { want };
-        let Some(limit) = want else {
-            return self.run(on_survivors);
-        };
-        if limit == 0 {
-            return Ok(());
-        }
-        #[cfg(test)]
-        batch_engaged();
-        super::record_walk_start(WalkStart::seed_side_forward());
-
-        let ExecCtx { graph, params, .. } = self.ctx;
-        let seek_conjuncts = seek_conjuncts_for(self.plan.node, self.conjuncts);
-        let candidates = node_candidates_for_want(
-            graph,
-            self.plan.node,
-            self.seed,
-            params,
-            &seek_conjuncts,
-            Some(limit),
-        )?;
-        let props = LazyNodeProps::new();
-        if let [id] = candidates.as_slice() {
-            return self.run_single_candidate(*id, &props, &mut on_survivors);
-        }
-
-        let cap = candidates.len().min(CHUNK_ROWS);
-        let mut candidates = candidates.into_iter();
-        let mut want = Want::new(Some(limit));
-        let mut batch: Vec<NodeId> = Vec::with_capacity(cap);
-        let mut surviving: Vec<NodeId> = Vec::with_capacity(cap);
-        while !want.met() {
-            let size = self.plan.batch_size(want.remaining());
-            batch.clear();
-            while batch.len() < size {
-                let Some(id) = candidates.next() else { break };
-                if props.admit(graph, id, self.plan.node, self.seed, params)? {
-                    batch.push(id);
-                }
-            }
-            if batch.is_empty() {
-                break;
-            }
-            filter_batch(self.ctx, self.seed, &self.plan, &batch, &mut surviving)?;
-            let take = want.take(surviving.len());
-            if take > 0 {
-                on_survivors(&surviving[..take])?;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Borrow `conjuncts` directly when the node has no inline `WHERE`, or combine
@@ -549,9 +482,7 @@ struct BatchPlan<'a> {
     /// The lone node pattern — the scan operator's subject (its label
     /// conjunction drives [`node_candidates_for_want`] and [`node_ok`]).
     node: &'a NodePattern,
-    /// The variable the pattern binds (both `SmallName` for zero-alloc IR
-    /// comparisons and `String` for `RowNames`).
-    var_name: SmallName,
+    /// The variable the pattern binds.
     var: String,
     /// Distinct properties read by [`BatchPred`] (indexed 0-based by each
     /// predicate's `slot`).
@@ -648,7 +579,6 @@ fn compile<'a>(
     }
     let mut plan = BatchPlan {
         node,
-        var_name: var.clone(),
         var: var.to_string(),
         keys: Vec::new(),
         preds: Vec::new(),

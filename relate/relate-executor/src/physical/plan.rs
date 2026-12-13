@@ -56,6 +56,9 @@ pub(crate) enum PhysicalExpr {
         slot: u16,
         key: NamedToken,
     },
+    NodeId(u16),
+    ElementId(u16),
+    Labels(u16),
     NodeSlot(u16),
     General {
         expr: relate_ir::Expr,
@@ -82,6 +85,34 @@ impl PhysicalExpr {
                     _ => return Ok(Value::Null),
                 };
                 Ok(view.node_prop_resolved(nid, key).unwrap_or(Value::Null))
+            }
+            Self::NodeId(slot) => match frame.get(*slot as usize) {
+                Some(SlotValue::Node(nid)) => Ok(Value::Int(*nid)),
+                _ => Ok(Value::Null),
+            },
+            Self::ElementId(slot) => {
+                let nid = match frame.get(*slot as usize) {
+                    Some(SlotValue::Node(nid)) => *nid,
+                    _ => return Ok(Value::Null),
+                };
+                let eid = relate_core::node_element_id(nid, view.namespace()).ok_or_else(|| {
+                    Error::execution("elements of this namespace have no element ids")
+                })?;
+                Ok(Value::String(eid.into()))
+            }
+            Self::Labels(slot) => {
+                let nid = match frame.get(*slot as usize) {
+                    Some(SlotValue::Node(nid)) => *nid,
+                    _ => return Ok(Value::Null),
+                };
+                let labels = view.node_labels(nid).unwrap_or_default();
+                Ok(Value::List(
+                    labels
+                        .into_iter()
+                        .map(|l| Value::String(l.into()))
+                        .collect::<Vec<_>>()
+                        .into(),
+                ))
             }
             Self::NodeSlot(slot) => {
                 let nid = match frame.get(*slot as usize) {
@@ -117,7 +148,7 @@ impl PhysicalExpr {
                 Self::Literal(v) => usize::try_from(v.logical_bytes()).unwrap_or(usize::MAX),
                 Self::Param(p) => p.len(),
                 Self::NodeProp { key, .. } => key.0.with_str(|text| text.len()),
-                Self::NodeSlot(_) => 0,
+                Self::NodeId(_) | Self::ElementId(_) | Self::Labels(_) | Self::NodeSlot(_) => 0,
                 Self::General { bindings, .. } => bindings
                     .iter()
                     .map(|(b, _)| b.len() + std::mem::size_of::<(Box<str>, u16)>())
@@ -189,6 +220,10 @@ impl PhysicalOp {
 pub struct PhysicalPlan {
     pub columns: Arc<[String]>,
     pub(crate) root: PhysicalOp,
+    /// Parameters referenced inside inline node pattern property maps
+    /// (`MATCH (n:L {p: $x})`) that must satisfy [`crate::props::check_property_value`]
+    /// at execution entry (LABS-668).
+    pub(crate) pattern_prop_params: Box<[Box<str>]>,
 }
 
 impl PhysicalPlan {
@@ -198,6 +233,11 @@ impl PhysicalPlan {
             .iter()
             .map(|c| c.len() + std::mem::size_of::<String>())
             .sum::<usize>();
-        std::mem::size_of::<Self>() + col_bytes + self.root.estimated_bytes()
+        let param_bytes = self
+            .pattern_prop_params
+            .iter()
+            .map(|p| p.len() + std::mem::size_of::<Box<str>>())
+            .sum::<usize>();
+        std::mem::size_of::<Self>() + col_bytes + param_bytes + self.root.estimated_bytes()
     }
 }

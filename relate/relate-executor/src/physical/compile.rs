@@ -92,6 +92,7 @@ fn compile_case_a(ret: &Clause) -> Option<PhysicalPlan> {
     Some(PhysicalPlan {
         columns: columns.into(),
         root,
+        pattern_prop_params: Box::new([]),
     })
 }
 
@@ -149,13 +150,33 @@ fn compile_case_b(
 
     let (skip_cnt, limit_cnt) = parse_page_bounds(skip.as_ref(), limit.as_ref())?;
 
-    // Extract property map entries
+    // Extract property map entries, enforcing the canonical pattern-property
+    // policy (LABS-668 / ADR-0327): literals are validated statically;
+    // parameters are recorded for entry-time `check_property_value`; any
+    // other expression (e.g. nested list constructors `[[1]]`) declines to
+    // the general evaluator so one canonical error path handles it.
     let mut prop_entries: Vec<(NamedToken, &Expr)> = Vec::new();
+    let mut pattern_prop_params: Vec<Box<str>> = Vec::new();
     if let Some(props) = &node.properties {
         let Expr::Map(kvs) = props else {
             return None;
         };
         for (k, v) in kvs {
+            match v {
+                Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) => {}
+                Expr::RuntimeValue(val) => {
+                    crate::props::check_property_value(val).ok()?;
+                }
+                Expr::Parameter(name) => {
+                    if !pattern_prop_params
+                        .iter()
+                        .any(|p| p.as_ref() == name.as_str())
+                    {
+                        pattern_prop_params.push(name.as_str().into());
+                    }
+                }
+                _ => return None,
+            }
             prop_entries.push((relate_ir::pattern_prop_key(&node.prop_keys, k), v));
         }
     }
@@ -169,32 +190,36 @@ fn compile_case_b(
         collect_conjuncts(w, &mut where_conjuncts);
     }
 
-    // Check if schema has a committed index matching (label, prop_key)
+    // Select a single-property equality seek for a labelled node: prefer a
+    // declared DDL index first, then fall back to any equality predicate so
+    // `lookup_single_prop_at` can serve it through lazy property postings
+    // (ADR-0614) instead of scanning the whole label.
     let mut indexed_seek: Option<(Box<str>, Box<str>, LookupKey)> = None;
     if let Some(lbl) = label_box.as_deref() {
-        // Try inline property entries first
-        if let Some(pos) = prop_entries.iter().position(|(k, v)| {
-            k.0.with_str(|prop| schema_has_index(schema, lbl, prop))
-                && extract_lookup_key(v).is_some()
-        }) {
-            let (k, v) = prop_entries.remove(pos);
-            let lookup = extract_lookup_key(v).expect("already checked Some");
-            let key_str: Box<str> = k.0.to_string().into_boxed_str();
-            indexed_seek = Some((lbl.into(), key_str, lookup));
-        } else if let Some(var) = node_var {
-            // Try top-level WHERE var.prop = literal / $param
-            let var_name = var.to_string();
-            if let Some(pos) = where_conjuncts.iter().position(|c| {
-                if let Some((prop, _)) = is_var_prop_equality(c, &var_name) {
-                    schema_has_index(schema, lbl, &prop)
-                } else {
-                    false
-                }
+        let var_name = node_var.map(|v| v.to_string());
+        for require_declared in [true, false] {
+            if let Some(pos) = prop_entries.iter().position(|(k, v)| {
+                (!require_declared || k.0.with_str(|prop| schema_has_index(schema, lbl, prop)))
+                    && extract_lookup_key(v).is_some()
             }) {
-                let conjunct = where_conjuncts.remove(pos);
-                let (prop, lookup) =
-                    is_var_prop_equality(conjunct, &var_name).expect("already checked");
-                indexed_seek = Some((lbl.into(), prop.into_boxed_str(), lookup));
+                let (k, v) = prop_entries.remove(pos);
+                let lookup = extract_lookup_key(v).expect("already checked Some");
+                let key_str: Box<str> = k.0.to_string().into_boxed_str();
+                indexed_seek = Some((lbl.into(), key_str, lookup));
+                break;
+            }
+            if let Some(var_name) = var_name.as_deref() {
+                if let Some(pos) = where_conjuncts.iter().position(|c| {
+                    is_var_prop_equality(c, var_name).is_some_and(|(prop, _)| {
+                        !require_declared || schema_has_index(schema, lbl, &prop)
+                    })
+                }) {
+                    let conjunct = where_conjuncts.remove(pos);
+                    let (prop, lookup) =
+                        is_var_prop_equality(conjunct, var_name).expect("already checked");
+                    indexed_seek = Some((lbl.into(), prop.into_boxed_str(), lookup));
+                    break;
+                }
             }
         }
     }
@@ -260,6 +285,7 @@ fn compile_case_b(
     Some(PhysicalPlan {
         columns: columns.into(),
         root,
+        pattern_prop_params: pattern_prop_params.into_boxed_slice(),
     })
 }
 
@@ -378,6 +404,23 @@ fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
         Expr::String(s) => PhysicalExpr::Literal(Value::String(s.as_str().into())),
         Expr::Parameter(name) => PhysicalExpr::Param(name.as_str().into()),
         Expr::Variable(v) if node_var.is_some_and(|nv| nv == v) => PhysicalExpr::NodeSlot(0),
+        Expr::Function {
+            name,
+            distinct: false,
+            args,
+        } if matches!(
+            args.as_slice(),
+            [Expr::Variable(v)] if node_var.is_some_and(|nv| nv == v)
+        ) && (*name == "id" || *name == "elementid" || *name == "labels") =>
+        {
+            if *name == "id" {
+                PhysicalExpr::NodeId(0)
+            } else if *name == "elementid" {
+                PhysicalExpr::ElementId(0)
+            } else {
+                PhysicalExpr::Labels(0)
+            }
+        }
         Expr::Property {
             expr: inner,
             key,
