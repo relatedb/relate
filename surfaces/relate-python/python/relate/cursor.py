@@ -79,7 +79,7 @@ class Cursor:
     # --- Execution (bound cursors) ---------------------------------------
 
     def _apply_native_result(self, native_result: Any) -> None:
-        """Install a native QueryResult lazily (rows are already ``Record``s)."""
+        """Install a native QueryResult lazily."""
         self._native_result = native_result
         self._summary = None
         self._rows = native_result.data
@@ -95,15 +95,11 @@ class Cursor:
         summary: Optional[ResultSummary],
         native_result: Any = None,
     ) -> None:
-        """Install a pre-filled or empty result set; rows are normalized to
-        :class:`~relate.Record` once here so every fetch method reads a uniform
-        ``List[Record]``."""
+        """Install a pre-filled or empty result set."""
         cols = list(columns)
         self._columns = cols
         self._column_types = _pad_column_types(list(column_types), len(cols))
-        self._rows = [
-            r if isinstance(r, Record) else Record._wrap(cols, r) for r in rows
-        ]
+        self._rows = list(rows)
         self._summary = summary
         self._native_result = native_result
         self._position = 0
@@ -235,13 +231,17 @@ class Cursor:
 
     # --- Fetching --------------------------------------------------------
 
+    def _wrap(self, row: Dict[str, Any]) -> Record:
+        """One engine row as a :class:`~relate.Record` (dict subclass)."""
+        return Record._wrap(self._get_columns(), row)
+
     def fetchone(self) -> Optional[Record]:
         """Fetch the next row, or ``None`` if exhausted."""
         if self._position >= len(self._rows):
             return None
         row = self._rows[self._position]
         self._position += 1
-        return row
+        return self._wrap(row)
 
     def fetchmany(self, size: Optional[int] = None) -> List[Record]:
         """Fetch up to ``size`` rows (default :attr:`arraysize`)."""
@@ -250,13 +250,15 @@ class Cursor:
         end = min(self._position + size, len(self._rows))
         rows = self._rows[self._position : end]
         self._position = end
-        return rows
+        cols = self._get_columns()
+        return [Record._wrap(cols, r) for r in rows]
 
     def fetchall(self) -> List[Record]:
         """Fetch all remaining rows."""
-        rows = self._rows[self._position :]
+        rows = self._rows if self._position == 0 else self._rows[self._position :]
         self._position = len(self._rows)
-        return rows
+        cols = self._get_columns()
+        return [Record._wrap(cols, r) for r in rows]
 
     # --- Driver-style conveniences (ADR-0213) ---------------------------
 
@@ -273,7 +275,7 @@ class Cursor:
         """The next row without advancing the fetch position, or ``None``."""
         if self._position >= len(self._rows):
             return None
-        return self._rows[self._position]
+        return self._wrap(self._rows[self._position])
 
     def single(self) -> Record:
         """The one remaining row; raises :class:`~relate.ResultNotSingleError`
@@ -281,7 +283,7 @@ class Cursor:
         if self._position + 1 == len(self._rows):
             row = self._rows[self._position]
             self._position += 1
-            return row
+            return self._wrap(row)
         raise ResultNotSingleError(
             f"expected exactly one row, got {len(self._rows) - self._position}"
         )

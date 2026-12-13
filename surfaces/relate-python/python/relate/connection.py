@@ -2,9 +2,8 @@
 
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from relate._native import Database, RelateNativeError, _register_record_class
+from relate._native import Database, RelateNativeError
 from relate.cursor import Cursor
-from relate.record import Record
 from relate.result_summary import ResultSummary, _STAT_KEYS, _summary_of
 from relate.exceptions import (
     NATIVE_ERROR_ATTRS,
@@ -14,8 +13,6 @@ from relate.exceptions import (
     ProgrammingError,
     exception_for,
 )
-
-_register_record_class(Record)
 
 # The native error-fact vocabulary lives in ``exceptions`` (one source:
 # ``NATIVE_ERROR_ATTRS`` also derives the ``Error`` class defaults there).
@@ -66,7 +63,9 @@ def _native_statement(fn: Callable[..., Any], *args: Any) -> Any:
     ``ProgrammingError`` — one home, so the wording and the exception
     choice cannot drift between the two."""
     try:
-        return _native(fn, *args)
+        return fn(*args)
+    except (RelateNativeError, RuntimeError) as e:
+        raise _map_call_error(e) from None
     except OverflowError as e:
         # A parameter integer out of 64-bit range.
         raise DataError(str(e)) from None

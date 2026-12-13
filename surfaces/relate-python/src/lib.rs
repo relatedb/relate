@@ -781,7 +781,6 @@ impl Database {
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     relate_codec_host::register(|_| None);
-    m.add_function(wrap_pyfunction!(result::_register_record_class, m)?)?;
     m.add_class::<Database>()?;
     m.add_class::<QueryResult>()?;
     m.add_class::<Node>()?;
