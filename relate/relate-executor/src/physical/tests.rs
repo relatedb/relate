@@ -486,3 +486,82 @@ fn fallback_none_for_unsupported_shapes() {
     let lp_opt = plan_query("OPTIONAL MATCH (n:Person) RETURN n");
     assert!(try_compile_physical(&lp_opt, &g, &schema).is_none());
 }
+
+#[test]
+fn lookup_single_prop_at_parity_with_lookup_nodes_at() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE INDEX FOR (p:Person) ON (p.id)").unwrap();
+    exec_autocommit(&g, "CREATE INDEX FOR (p:Person) ON (p.name)").unwrap();
+    exec_autocommit(&g, "CREATE INDEX FOR (p:Person) ON (p.val)").unwrap();
+
+    exec_autocommit(
+        &g,
+        "CREATE (:Person {id: 1, name: 'Alice', val: 1.0, unindexed: 'match_me'}),
+                (:Person {id: 2, name: 'Bob', val: 1, unindexed: 'other'}),
+                (:Person {id: 3, name: 'Charlie', val: 1.0, unindexed: 'match_me'}),
+                (:Person {id: 4, name: 'Dave', val: 2})",
+    )
+    .unwrap();
+
+    let pin = g.pin_now().unwrap();
+    let ts = pin.ts();
+
+    let check_parity = |label: &str, key: &str, val: &Value| {
+        let single = g.lookup_single_prop_at(label, key, val, ts);
+        let multi = g
+            .lookup_nodes_at(
+                &[label.to_string()],
+                &BTreeMap::from([(key.to_string(), val.clone())]),
+                ts,
+            )
+            .unwrap_or_default();
+        assert_eq!(
+            single, multi,
+            "parity mismatch for label={label}, key={key}, val={val:?}"
+        );
+        single
+    };
+
+    // 1. exact int/string match
+    let alice = check_parity("Person", "id", &Value::Int(1));
+    assert_eq!(alice.len(), 1);
+    let bob = check_parity("Person", "name", &Value::String("Bob".into()));
+    assert_eq!(bob.len(), 1);
+
+    // 2. miss
+    let miss_id = check_parity("Person", "id", &Value::Int(999));
+    assert!(miss_id.is_empty());
+    let miss_name = check_parity("Person", "name", &Value::String("NonExistent".into()));
+    assert!(miss_name.is_empty());
+
+    // 3. multiple matches (ascending order)
+    let multiple = check_parity("Person", "val", &Value::Int(1));
+    assert_eq!(multiple.len(), 3);
+    assert!(
+        multiple.windows(2).all(|w| w[0] < w[1]),
+        "must be in strictly ascending order: {multiple:?}"
+    );
+
+    // 4. Cypher cross-type equality (1 vs 1.0)
+    let by_int = check_parity("Person", "val", &Value::Int(1));
+    let by_float = check_parity("Person", "val", &Value::Float(1.0));
+    assert_eq!(by_int, by_float);
+    assert_eq!(by_int.len(), 3);
+
+    // 5. Value::Null and f64::NAN returning empty
+    let null_res = check_parity("Person", "id", &Value::Null);
+    assert!(null_res.is_empty());
+    let nan_res = check_parity("Person", "val", &Value::Float(f64::NAN));
+    assert!(nan_res.is_empty());
+
+    // 6. uninterned label or key returning empty
+    let uninterned_label = check_parity("NeverInternedLabel", "id", &Value::Int(1));
+    assert!(uninterned_label.is_empty());
+    let uninterned_key = check_parity("Person", "neverInternedKey", &Value::Int(1));
+    assert!(uninterned_key.is_empty());
+
+    // 7. unindexed fallback returning exact matches
+    let unindexed_matches = check_parity("Person", "unindexed", &Value::String("match_me".into()));
+    assert_eq!(unindexed_matches.len(), 2);
+    assert_eq!(unindexed_matches, vec![alice[0], multiple[2]]);
+}

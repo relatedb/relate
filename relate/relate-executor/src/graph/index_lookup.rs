@@ -120,6 +120,52 @@ impl Graph {
         self.lookup_nodes_upto_at(labels, props, ts, None)
     }
 
+    /// Single-property index lookup at `ts`, ascending and deduplicated: fast
+    /// path for a 1-label 1-property point seek that avoids `BTreeMap`,
+    /// `HashSet`, and `String` allocations when a declared range index covers
+    /// the pair.
+    pub(crate) fn lookup_single_prop_at(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+    ) -> Vec<NodeId> {
+        if value.is_null() || matches!(value, Value::Float(f) if f.is_nan()) {
+            return Vec::new();
+        }
+
+        let (Some(lid), Some(kid)) = (self.interner.get_id(label), self.interner.get_id(key))
+        else {
+            return Vec::new();
+        };
+
+        if !crate::group_key::identity_narrower_than_eq(value)
+            && GroupKey::for_property_index(value).is_some()
+            && self.indexes.range_pairs.contains_key(&(lid, kid))
+        {
+            if let Some(ids) = self.range_equality_ids(lid, kid, value) {
+                crate::ctx::count_node_reads(ids.len() as u64);
+                let mut out: Vec<NodeId> = ids
+                    .into_iter()
+                    .filter(|&id| self.raw_node_matches_kvs(id, &[lid], &[(kid, value)], ts))
+                    .collect();
+                if out.len() > 1 {
+                    out.sort_unstable();
+                    out.dedup();
+                }
+                return out;
+            }
+        }
+
+        self.lookup_nodes_at(
+            &[label.to_string()],
+            &BTreeMap::from([(key.to_string(), value.clone())]),
+            ts,
+        )
+        .unwrap_or_default()
+    }
+
     /// [`Graph::lookup_nodes_at`] for a caller that only needs to know
     /// whether more than `cap` nodes match: a residual scan stops once it
     /// has `cap + 1` matches. An answer of at most `cap` ids is complete,

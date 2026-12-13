@@ -19,6 +19,7 @@ pub(crate) fn execute_physical_read(
     params: &BTreeMap<String, Value>,
     sink: Option<&mut StreamSink<'_>>,
 ) -> Result<QueryResult> {
+    debug_assert!(view.has_no_pending_writes());
     view.check_cancelled()?;
     let _clock = QueryClockGuard::within(view.transaction_clock());
     let _membership_index = MembershipIndexGuard::enter();
@@ -162,11 +163,13 @@ fn emit_slots(
             if matches!(val, Value::Null) || matches!(val, Value::Float(f) if f.is_nan()) {
                 return Ok(BatchFlow::Continue);
             }
-            let props = BTreeMap::from([(key.to_string(), val)]);
-            let labels = [label.to_string()];
-            let node_ids = view
-                .lookup_nodes(&labels, &props)
-                .ok_or_else(|| Error::internal("physical index seek returned unindexed"))?;
+            debug_assert!(view.has_no_pending_writes());
+            let node_ids = view.base().lookup_single_prop_at(
+                label.as_ref(),
+                key.as_ref(),
+                &val,
+                view.snapshot_ts(),
+            );
             for (idx, id) in node_ids.into_iter().enumerate() {
                 if idx & 0x3ff == 0 {
                     view.check_cancelled()?;
