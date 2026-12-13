@@ -27,7 +27,7 @@ pub(crate) const EVENT_NAME: &str = "RELATE-CLI_AGENT_FEEDBACK";
 /// `RELATE_FEEDBACK_TOKEN` — the migration path if feedback later moves to
 /// its own project. This is the one home of the literal: the CLI's
 /// usage-metrics token re-exports it, so no second spelling can drift.
-pub const PROJECT_TOKEN: &str = "4bfb2414ab973c741b6f067bf06d5575";
+pub const PROJECT_TOKEN: &str = "a44e3f7a07254ba1eaae5674e2f8d71c";
 
 /// The hosts a report may be sent to over `https` (ADR-0588 §3).
 const MIXPANEL_HOSTS: [&str; 3] = [
