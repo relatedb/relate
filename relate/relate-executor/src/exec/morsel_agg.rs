@@ -799,7 +799,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 .elements
                 .iter()
                 .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)));
-            if quantified && has_distinct {
+            if quantified && (has_distinct || super::kernels::kernels_stood_down(graph.base())) {
                 None
             } else {
                 matcher::chain_spelling(patterns).first().cloned()
