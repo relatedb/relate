@@ -357,14 +357,27 @@ where
         return Ok(false);
     }
 
+    let hop0_types = ctx.graph.rel_types_of(chain.hops[0].rel);
+    let hop0_dir = chain.hops[0].traverse;
+    // Fast pre-check for pre-resolved `Ids` streams (e.g. index-sought starts):
+    // if no candidate meets `MIN_HUB_SPLIT_EDGES`, decline without touching
+    // `starts` so downstream fast paths like `try_two_hop_intersect` engage.
+    if let CandidateStream::Ids(ids) = starts {
+        let guards = ctx.graph.base().adj_read_guards();
+        if !ids
+            .iter()
+            .any(|&node| guards.typed_adj_len(node, hop0_dir, &hop0_types) >= MIN_HUB_SPLIT_EDGES)
+        {
+            return Ok(false);
+        }
+    }
+
     let mut runner = PipelineRunner::new(ctx, chain)?;
     let surviving = runner.collect_filtered_starts(starts, &chain.start)?;
     if surviving.is_empty() {
         return Ok(true);
     }
 
-    let hop0_types = ctx.graph.rel_types_of(chain.hops[0].rel);
-    let hop0_dir = chain.hops[0].traverse;
     let mut hubs: Vec<(NodeId, usize)> = Vec::new();
     let mut regular: Vec<NodeId> = Vec::new();
     {
