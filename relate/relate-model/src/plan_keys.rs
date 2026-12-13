@@ -376,6 +376,9 @@ pub const START_REASON_INDEX_ZERO: &str = "index-0";
 pub const WARNINGS: &str = "warnings";
 /// The warning map's name field (typed node warnings).
 pub const WARNING_NAME: &str = "name";
+/// The warning map's severity field (ADR-0916): `INFORMATION` or
+/// `WARNING`, the severity of the notification kind the warning projects to.
+pub const WARNING_SEVERITY: &str = "severity";
 /// The warning map's payload field (typed node warnings): the
 /// `LabelDisjunctionScan` warning's index-pair text.
 pub const WARNING_INDEX: &str = "index";

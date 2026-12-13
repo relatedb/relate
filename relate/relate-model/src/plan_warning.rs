@@ -8,7 +8,7 @@
 //! detection, the wire parse, and every surface's rendering cannot drift
 //! (not three review-coordinated layers).
 
-use super::notification_wire::NotificationKind;
+use super::notification_wire::{NotificationKind, NotificationSeverity};
 use super::plan_keys;
 
 /// The typed warnings vocabulary's wire name, by variant — the one
@@ -193,6 +193,23 @@ impl PlanWarning {
         self.identity().1
     }
 
+    /// The warning's severity (ADR-0916): the severity of the
+    /// notification kind it projects to, read from that kind's row — the
+    /// plan entry and the notification cannot disagree, and there is no
+    /// second severity table.
+    ///
+    /// ```rust
+    /// # use relate_model::wire::PlanWarning;
+    /// # use relate_model::wire::NotificationSeverity;
+    /// assert_eq!(
+    ///     PlanWarning::CartesianProduct.severity(),
+    ///     NotificationSeverity::Information
+    /// );
+    /// ```
+    pub fn severity(&self) -> NotificationSeverity {
+        self.notification_kind().severity()
+    }
+
     /// The warning's message text — the vocabulary's base text
     /// ([`Self::base_text`]'s one spelling), with the payload appended in
     /// parentheses when the warning carries one (the `LabelDisjunctionScan`
@@ -252,7 +269,7 @@ pub fn estimation_miss(estimated: u64, actual: u64) -> bool {
     ratio_defined(actual) && estimated / ESTIMATION_MISS_FACTOR >= actual
 }
 
-/// The wire shape of one typed warning: `{name, index?}`, built from
+/// The wire shape of one typed warning: `{name, severity, index?}`, built from
 /// the one [`PlanWarning`] vocabulary — the spelling the plan-wire
 /// warning projections read (the HTTP v2 plan), never a re-assembled
 /// `{name, index}` at each site. The agent-native document does not read
@@ -264,6 +281,10 @@ pub fn warning_wire_json(warning: &PlanWarning) -> serde_json::Value {
         plan_keys::WARNING_NAME.to_string(),
         serde_json::Value::String(warning.name().to_string()),
     );
+    out.insert(
+        plan_keys::WARNING_SEVERITY.to_string(),
+        serde_json::Value::String(warning.severity().as_str().to_string()),
+    );
     if let Some(index) = warning.suggested_index() {
         out.insert(
             plan_keys::WARNING_INDEX.to_string(),
@@ -271,4 +292,35 @@ pub fn warning_wire_json(warning: &PlanWarning) -> serde_json::Value {
         );
     }
     serde_json::Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::Notification;
+
+    /// ADR-0916: for every warning the plan's wire entry carries the severity
+    /// of the notification the same warning projects to — the plan and the
+    /// notification list cannot disagree on how serious a finding is.
+    #[test]
+    fn every_warning_wire_severity_equals_its_notification_severity() {
+        let every = [
+            PlanWarning::EstimationMiss,
+            PlanWarning::CartesianProduct,
+            PlanWarning::AllNodesScan,
+            PlanWarning::LabelDisjunctionScan {
+                indexes: ":Model(id)".to_string(),
+            },
+        ];
+        for warning in every {
+            let notification = Notification::new(warning.notification_kind(), "x");
+            let wire = warning_wire_json(&warning);
+            assert_eq!(
+                wire[plan_keys::WARNING_SEVERITY],
+                notification.severity().as_str(),
+                "{warning:?}: {wire}"
+            );
+            assert_eq!(wire[plan_keys::WARNING_NAME], warning.name());
+        }
+    }
 }

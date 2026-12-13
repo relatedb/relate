@@ -2260,9 +2260,14 @@ noted):
 
 The warning rides beside the affected operator's row (a node without one
 renders `-` in the column) and, in the machine modes, the structured
-plan's nodes carry a `warnings` list of the warning names — `EstimationMiss`,
+plan's nodes carry a `warnings` list — `EstimationMiss`,
 `CartesianProduct`, `AllNodesScan`, `LabelDisjunctionScan` — present only on the nodes that carry
-one.
+one. Each entry is `{"name": …, "severity": …}` plus the `index` payload when
+the warning has one (ADR-0916). `warnings` means the findings attached to an
+operator, of any severity: `severity` (`INFORMATION` or `WARNING`) is the
+severity of the matching notification, read from the same row, so the plan
+and the notifications agree (all four kinds are `INFORMATION`, as in
+ADR-0363). The text table carries the message only.
 
 ### Query notifications (ADR-0363)
 

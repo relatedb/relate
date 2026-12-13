@@ -773,9 +773,10 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   response does exactly this). Each node also carries `identifiers` (list
   of strings, possibly empty), `children` (a list of child nodes; a
   childless node carries the empty list, matching Neo4j 5.26's own
-  response), and `warnings` (the warning maps — `{"name": …}` plus the
+  response), and `warnings` (the warning maps — `{"name": …, "severity": …}` plus the
   `index` payload when the warning has one — on warned nodes, absent
-  otherwise). The node is read from the engine's
+  otherwise; `severity` is the matching notification's severity,
+  ADR-0916). The node is read from the engine's
   own wire form (`PlanNode::to_value`) through the canonical typed accessor
   (`wire::plan_node_wire`) and encoded through the same `v2_value_json`
   the row values use; the root's Neo4j-facing args (ADR-0357) come from

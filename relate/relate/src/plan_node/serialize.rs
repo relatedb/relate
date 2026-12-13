@@ -293,15 +293,22 @@ impl PlanNode {
     }
 }
 
-/// One warning's wire map (ADR-0345): the shared vocabulary's `name` plus
+/// One warning's wire map (ADR-0345, ADR-0916): the shared vocabulary's `name`,
+/// its `severity`, plus
 /// the warning's payload — the `LabelDisjunctionScan` warning's index pairs —
 /// when the typed warning carries one. The one spelling of the warning
 /// wire shape, beside [`PlanNode::node_map`] which assembles it.
 fn warning_value(warning: &PlanWarning) -> Value {
-    let mut fields: BTreeMap<String, Value> = [(
-        plan_keys::WARNING_NAME.to_string(),
-        Value::String(warning.name().into()),
-    )]
+    let mut fields: BTreeMap<String, Value> = [
+        (
+            plan_keys::WARNING_NAME.to_string(),
+            Value::String(warning.name().into()),
+        ),
+        (
+            plan_keys::WARNING_SEVERITY.to_string(),
+            Value::String(warning.severity().as_str().into()),
+        ),
+    ]
     .into_iter()
     .collect();
     if let Some(index) = warning.suggested_index() {

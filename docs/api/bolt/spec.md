@@ -184,9 +184,10 @@ of its kind (none on a nested combine); EXPLAIN's `COMBINE (…)` details text
 marks each filter-first-eligible vector source `(filter-first: eligible)`,
 `identifiers` (list of strings, possibly empty), `children` (list of child
 dicts, absent when the operator has none), and `warnings` (list of warning
-names — `EstimationMiss`, `CartesianProduct`, `AllNodesScan`,
-`LabelDisjunctionScan` — on warned
-nodes, absent otherwise).
+maps — `{"name": …, "severity": …}` plus `index` when the warning has one;
+the names are `EstimationMiss`, `CartesianProduct`, `AllNodesScan`,
+`LabelDisjunctionScan`, and `severity` is the matching notification's
+severity, ADR-0916 — on warned nodes, absent otherwise).
 
 The plan root's `args` additionally carry the Neo4j-facing args
 (ADR-0357): `string-representation` — the plan text rendered at this

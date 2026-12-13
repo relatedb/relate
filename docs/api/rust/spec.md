@@ -2118,7 +2118,10 @@ The plan representation is the `PlanNode` tree:
   `PROFILE` only — `PlanWarning::EstimationMiss` (an operator whose
   estimate overshoots its actual rows by 10x or more, the same policy that
   flags the `Est/Actual` cell with `!`). A hand-built tree attaches its
-  own with `PlanNode::with_warnings`. `PlanWarning::notification_kind()`
+  own with `PlanNode::with_warnings`. `PlanWarning::severity()`
+  is the severity of that notification kind (ADR-0916), the value the wire
+  entry's `severity` carries, so the plan and the notification list agree.
+  `PlanWarning::notification_kind()`
   names the `NotificationKind` each variant projects to — the one mapping
   the EXPLAIN/PROFILE derivation reads, and the three kinds are exactly
   the `PlanWarning` side of `NotificationKind::is_plan_warning()`.
@@ -2253,9 +2256,9 @@ The plan representation is the `PlanNode` tree:
   `ExpressionBuiltBytes` emitted together (plus `PeakWorkingSetBytes` when
   nonzero, ADR-0871),
   `identifiers`, `children`, and — on warned nodes — a `warnings` list
-  of the warning names, `EstimationMiss`/`CartesianProduct`/`AllNodesScan`/
-  `LabelDisjunctionScan`,
-  serialized by name), numbered pre-order globally, the same ids the
+  of the warning maps, `EstimationMiss`/`CartesianProduct`/`AllNodesScan`/
+  `LabelDisjunctionScan`, each `{name, severity}` plus `index` when it
+  carries a payload — `severity` is the matching notification's, ADR-0916), numbered pre-order globally, the same ids the
   plan table's `Id` column shows — so consumers that already read
   Neo4j plans read this engine's plans unmodified. `PlanNode::is_profiled()`
   classifies the tree: `true` exactly on `PROFILE` trees — `EXPLAIN` never

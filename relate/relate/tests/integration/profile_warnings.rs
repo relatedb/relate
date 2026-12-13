@@ -138,3 +138,68 @@ fn missing_index_notification_never_joins_the_plan_warnings_column() {
          plan table's Warnings column never renders it"
     );
 }
+
+/// Every `{name, severity}` warning entry in a serialized plan, any depth.
+fn wire_warnings(node: &serde_json::Value, out: &mut Vec<(String, String)>) {
+    for warning in node["warnings"].as_array().into_iter().flatten() {
+        out.push((
+            warning["name"]
+                .as_str()
+                .expect("a warning names itself")
+                .to_string(),
+            warning["severity"]
+                .as_str()
+                .expect("a warning carries its severity")
+                .to_string(),
+        ));
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        wire_warnings(child, out);
+    }
+}
+
+/// ADR-0916: the plan node's serialized `warnings` entry and the statement's
+/// serialized notification for the same finding name the same severity —
+/// compared on the two wire outputs an application reads, not on the typed
+/// values they share.
+#[test]
+fn a_plan_warning_and_its_notification_agree_on_severity_on_the_wire() {
+    let mut conn = connection();
+    conn.query("CREATE INDEX person_name FOR (n:Person) ON (n.name)")
+        .unwrap();
+    for query in [
+        "EXPLAIN MATCH (a:Person), (b:City) RETURN a.name, b.name",
+        "EXPLAIN MATCH (n) RETURN n",
+    ] {
+        let result = conn.query(query).unwrap();
+        let root = result.plan_root().expect("a plan");
+        let plan = relate_model::serde_value::cypher_value_to_json(&relate_core::value_to_cypher(
+            &root.to_value(),
+        ))
+        .unwrap();
+        let envelope = relate::query_result_to_wire(&result).unwrap();
+        let mut warnings = Vec::new();
+        wire_warnings(&plan, &mut warnings);
+        assert!(
+            !warnings.is_empty(),
+            "{query} carries a plan warning: {plan}"
+        );
+        for (name, severity) in warnings {
+            let notification = envelope["notifications"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|n| {
+                    n["code"]
+                        .as_str()
+                        .is_some_and(|c| c.ends_with(&format!(".{name}")))
+                })
+                .unwrap_or_else(|| panic!("{query}: no {name} notification: {envelope}"));
+            assert_eq!(
+                notification["severity"],
+                severity.as_str(),
+                "{query}: {name}"
+            );
+        }
+    }
+}
