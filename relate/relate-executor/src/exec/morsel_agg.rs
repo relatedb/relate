@@ -887,12 +887,14 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    // Standalone ungrouped `k >= 2` pure-count chains belong to
+    // Standalone single-pattern ungrouped `k >= 2` pure-count chains belong to
     // `morsel_pipeline_count`, which layers `TwoHopDegreePlan` + `chain_dp` +
     // `BothEndDegreePlan` + `HeadHopDegreePlan` (including 2-hop tail-to-head
-    // flip) + `TerminalHopCount` + parallel morsel count.
+    // flip) + `TerminalHopCount` + parallel morsel count. Comma-spelled chains
+    // (`is_comma`) stay here because `CountEntry` only opens single patterns.
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
-    if !super::kernels::kernels_stood_down(graph.base())
+    if !is_comma
+        && !super::kernels::kernels_stood_down(graph.base())
         && key_specs.is_empty()
         && agg_specs.len() == 1
         && agg_specs[0].is_pure_count()
