@@ -1141,7 +1141,8 @@ checks both a Map and an incompatible `Int`/`Str` column in CI.
   unsupported JSON snapshot `value_encoding` during `Database::open`; also
   an unsupported version marker, validated before WAL recovery
   (ADR-0114): `unsupported snapshot version {v}` (Parquet `format_version`
-  outside 1 to 4), `unsupported graph value encoding: {v}` (JSON
+  outside the readable range, 1 to 10; the message names that range, and for a
+  version above it says the store was written by a newer release), `unsupported graph value encoding: {v}` (JSON
   `value_encoding` not absent, 2 or 3) and `read-only snapshot not
   supported` (JSON `read_only` true), each leaving every WAL segment
   unchanged; `invalid WAL magic: {path}` (a WAL segment whose magic is

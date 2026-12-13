@@ -334,3 +334,48 @@ fn version_context_preserves_the_error_variant_without_a_doubled_prefix() {
     let conflict = with_version_context(Error::Conflict, format_args!("manifest version 2"));
     assert_eq!(conflict, Error::Conflict);
 }
+
+/// The unsupported-version refusal names what the store holds and what this
+/// binary reads, and tells a too-new store from an unreadable one: a store
+/// past the readable range was written by a newer release (open it with
+/// one), a value below it is no version this binary ever read.
+#[test]
+fn unsupported_manifest_version_names_the_readable_range() {
+    let (oldest, newest) = (
+        *manifest::READABLE_RANGE.start(),
+        *manifest::READABLE_RANGE.end(),
+    );
+    let range = manifest::readable_range_text();
+    assert_eq!(range, format!("format versions {oldest} to {newest}"));
+
+    let too_new = manifest::gate(newest + 1, false).unwrap_err();
+    assert!(matches!(&too_new, Error::Storage(_)), "{too_new}");
+    assert_eq!(
+        too_new.to_string(),
+        format!(
+            "storage error: unsupported snapshot version {}: this store was written by a \
+             newer release (this one reads {range}); open it with a newer release",
+            newest + 1
+        )
+    );
+
+    let below = manifest::gate(oldest - 1, false).unwrap_err();
+    assert!(matches!(&below, Error::Storage(_)), "{below}");
+    assert_eq!(
+        below.to_string(),
+        format!(
+            "storage error: unsupported snapshot version {} (this release reads {range})",
+            oldest - 1
+        )
+    );
+}
+
+/// The stated range is the readable set: the set is ascending and gap-free, so
+/// the range derived from its ends names exactly what the gate reads.
+#[test]
+fn the_readable_range_is_exactly_the_readable_set() {
+    assert_eq!(
+        manifest::READABLE.to_vec(),
+        manifest::READABLE_RANGE.collect::<Vec<u32>>()
+    );
+}

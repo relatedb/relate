@@ -157,10 +157,41 @@ pub(crate) mod manifest {
                     from: u64::from(version),
                 }))
             }
-            Classification::Unreadable(version) => Err(relate_core::Error::storage(format!(
-                "unsupported snapshot version {version}"
-            ))),
+            Classification::Unreadable(version) => Err(unsupported(version)),
         }
+    }
+
+    /// The bounds of [`READABLE`] as one value, derived from it (the set is
+    /// ascending, and a test pins it contiguous), so the refusal states the
+    /// range the gate honors without a second declaration.
+    pub(crate) const READABLE_RANGE: std::ops::RangeInclusive<u32> =
+        READABLE[0]..=READABLE[READABLE.len() - 1];
+
+    /// The readable range as the refusal states it — the one rendering of
+    /// [`READABLE_RANGE`], so the message and its test name the same bounds.
+    pub(crate) fn readable_range_text() -> String {
+        format!(
+            "format versions {} to {}",
+            READABLE_RANGE.start(),
+            READABLE_RANGE.end()
+        )
+    }
+
+    /// The one unsupported-version refusal (ADR-0114): the version the
+    /// manifest holds and the readable range. A version past the range was
+    /// written by a newer release, and the message says so; a version
+    /// below it is no version this binary ever read.
+    fn unsupported(version: u32) -> relate_core::Error {
+        let newest = *READABLE_RANGE.end();
+        let range = readable_range_text();
+        relate_core::Error::storage(if version > newest {
+            format!(
+                "unsupported snapshot version {version}: this store was written by a \
+                 newer release (this one reads {range}); open it with a newer release"
+            )
+        } else {
+            format!("unsupported snapshot version {version} (this release reads {range})")
+        })
     }
 }
 
