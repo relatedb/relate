@@ -160,6 +160,9 @@ fn match_grouped_return<'a>(
     })
 }
 
+const NODE_COUNT_ENTRY_BYTES: u64 = std::mem::size_of::<(NodeId, u128)>() as u64;
+const HASH_COUNT_ENTRY_BYTES: u64 = 32;
+
 fn run_per_root_chunks<'a>(
     ctx: ExecCtx<'a>,
     program: CompiledWcoj<'a>,
@@ -170,6 +173,8 @@ fn run_per_root_chunks<'a>(
     let n_edges = program.edge_vars.len();
     let cache = CsrCache::new(ctx.graph)?;
     let mut counts: Vec<(NodeId, u128)> = Vec::new();
+    let mut retained = ctx.graph.retain_bytes(0)?;
+    let mut charged_len: usize = 0;
     let store_reads = {
         let mut state = WcojState {
             ctx,
@@ -187,7 +192,18 @@ fn run_per_root_chunks<'a>(
         };
         for_each_chunk(&mut |chunk| {
             let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
-            state.run_chunk(chunk, access)
+            state.run_chunk(chunk, access)?;
+            if let WcojSink::PerRootCount { counts, .. } = &state.sink {
+                let added = counts.len().saturating_sub(charged_len);
+                if added > 0 {
+                    retained.add_bytes(
+                        ctx.graph,
+                        (added as u64).saturating_mul(NODE_COUNT_ENTRY_BYTES),
+                    )?;
+                    charged_len = counts.len();
+                }
+            }
+            Ok(())
         })?;
         state.cache.store_reads
     };
@@ -206,6 +222,8 @@ fn run_grouped_level_chunks<'a>(
     let n_edges = program.edge_vars.len();
     let cache = CsrCache::new(ctx.graph)?;
     let mut counts: HashMap<NodeId, u128> = HashMap::new();
+    let mut retained = ctx.graph.retain_bytes(0)?;
+    let mut charged_len: usize = 0;
     let store_reads = {
         let mut state = WcojState {
             ctx,
@@ -223,7 +241,18 @@ fn run_grouped_level_chunks<'a>(
         };
         for_each_chunk(&mut |chunk| {
             let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
-            state.run_chunk(chunk, access)
+            state.run_chunk(chunk, access)?;
+            if let WcojSink::GroupedByLevel { counts, .. } = &state.sink {
+                let added = counts.len().saturating_sub(charged_len);
+                if added > 0 {
+                    retained.add_bytes(
+                        ctx.graph,
+                        (added as u64).saturating_mul(HASH_COUNT_ENTRY_BYTES),
+                    )?;
+                    charged_len = counts.len();
+                }
+            }
+            Ok(())
         })?;
         state.cache.store_reads
     };
@@ -285,7 +314,8 @@ pub(super) fn try_fold_wcoj_grouped(
     let per_worker_bytes = super::csr_intersect::max_csr_cache_retained_bytes();
     const SERIAL_CHUNK_SIZE: usize = 128;
 
-    let node_counts: Vec<(NodeId, u128)> = if shape.group_level == 0 {
+    let mut retained = ctx.graph.retain_bytes(0)?;
+    let mut node_counts: Vec<(NodeId, u128)> = if shape.group_level == 0 {
         if let Some(merged) = run_chunks_parallel(
             ctx,
             &candidates,
@@ -306,6 +336,10 @@ pub(super) fn try_fold_wcoj_grouped(
                 )
             },
             |acc, part| {
+                retained.add_bytes(
+                    ctx.graph,
+                    (part.len() as u64).saturating_mul(NODE_COUNT_ENTRY_BYTES),
+                )?;
                 acc.extend(part);
                 Ok(())
             },
@@ -342,9 +376,17 @@ pub(super) fn try_fold_wcoj_grouped(
                 )
             },
             |acc, part| {
+                let before = acc.len();
                 for (nid, c) in part {
                     let e = acc.entry(nid).or_insert(0);
                     *e = e.saturating_add(c);
+                }
+                let added = acc.len().saturating_sub(before);
+                if added > 0 {
+                    retained.add_bytes(
+                        ctx.graph,
+                        (added as u64).saturating_mul(HASH_COUNT_ENTRY_BYTES),
+                    )?;
                 }
                 Ok(())
             },
@@ -361,8 +403,11 @@ pub(super) fn try_fold_wcoj_grouped(
         merged.into_iter().collect()
     };
 
+    // Canonical node-id order so grouped row emission is independent of
+    // parallel worker scheduling and HashMap iteration order.
+    node_counts.sort_unstable_by_key(|&(nid, _)| nid);
+
     let mut groups = CountedGroups::new();
-    let mut retained = ctx.graph.retain_bytes(0)?;
     let mut total_matched: u64 = 0;
     for (nid, count) in node_counts {
         let count_u64 = u64::try_from(count).unwrap_or(u64::MAX);
