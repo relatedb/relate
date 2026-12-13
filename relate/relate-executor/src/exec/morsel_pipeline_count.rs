@@ -303,8 +303,13 @@ fn terminal_folded_drive<'a>(
 const MAX_HUB_SPLIT_STARTS: usize = 64;
 
 /// Minimum visible first-hop edges on a single hub start to split into
-/// contiguous batch-aligned worker spans (at least 2 full `BATCH_ROWS` batches).
-const MIN_HUB_SPLIT_EDGES: usize = 2 * BATCH_ROWS;
+/// contiguous batch-aligned worker spans (16 full `BATCH_ROWS` batches = 4
+/// batches per worker on 4 threads).
+const MIN_HUB_SPLIT_EDGES: usize = 16 * BATCH_ROWS;
+
+/// Bounded per-window edge buffer ceiling (ADR-0555: peak workspace memory
+/// stays O(1) independent of hub degree even on multi-million-edge supernodes).
+const MAX_HUB_EDGE_WINDOW: usize = 64 * BATCH_ROWS;
 
 #[cfg(test)]
 thread_local! {
@@ -388,9 +393,11 @@ where
     let mut seen = crate::UsedSet::default();
     for (hub_node, deg) in hubs {
         ctx.graph.cancel_tick()?;
-        let edge_bytes = (deg as u64).saturating_mul(std::mem::size_of::<(RelId, NodeId)>() as u64);
-        // Reserve the shared first-hop edge buffer only when workspace headroom
-        // comfortably covers both the buffer and at least 2 parallel workers;
+        let window_cap = deg.min(MAX_HUB_EDGE_WINDOW);
+        let edge_bytes =
+            (window_cap as u64).saturating_mul(std::mem::size_of::<(RelId, NodeId)>() as u64);
+        // Reserve the bounded first-hop edge window only when workspace headroom
+        // comfortably covers both the window and at least 2 parallel workers;
         // otherwise fall back to the bounded-scratch serial path cleanly.
         let can_fit = available_headroom().is_none_or(|headroom| {
             rounded_logical_bytes(edge_bytes)
@@ -407,44 +414,95 @@ where
             continue;
         };
 
-        let mut edges: Vec<(RelId, NodeId)> = Vec::with_capacity(deg);
-        {
-            let guards = ctx.graph.base().adj_read_guards();
-            let rels = ctx.graph.base().rels_read_guard();
-            guards.for_each_hop_at(
-                &rels,
-                hub_node,
-                hop0_dir,
-                ts,
-                &hop0_types,
-                &mut seen,
-                |rid, peer| {
-                    edges.push((rid, peer));
-                },
-            );
-        }
+        let mut edges: Vec<(RelId, NodeId)> = Vec::with_capacity(window_cap);
+        let mut dispatch_window = |buf: &mut Vec<(RelId, NodeId)>| -> Result<()> {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            if buf.len() >= 2 * BATCH_ROWS
+                && parallel::run_spans_parallel(
+                    ctx,
+                    buf,
+                    BATCH_ROWS,
+                    per_worker,
+                    (),
+                    |worker_ctx, span| {
+                        let mut worker_runner = PipelineRunner::new_unmemoized(worker_ctx, chain)?;
+                        run_worker(worker_ctx, &mut worker_runner, hub_node, span)
+                    },
+                    |_, out| merge(coord_sink, out),
+                )?
+                .is_some()
+            {
+                #[cfg(test)]
+                HUB_SPLIT_ENGAGED.with(|c| c.set(c.get() + 1));
+                buf.clear();
+                return Ok(());
+            }
+            runner.execute_first_hop_edges(hub_node, buf, coord_sink)?;
+            buf.clear();
+            Ok(())
+        };
 
-        if edges.len() >= MIN_HUB_SPLIT_EDGES
-            && parallel::run_spans_parallel(
-                ctx,
-                &edges,
-                BATCH_ROWS,
-                per_worker,
-                (),
-                |worker_ctx, span| {
-                    let mut worker_runner = PipelineRunner::new_unmemoized(worker_ctx, chain)?;
-                    run_worker(worker_ctx, &mut worker_runner, hub_node, span)
-                },
-                |_, out| merge(coord_sink, out),
-            )?
-            .is_some()
-        {
-            #[cfg(test)]
-            HUB_SPLIT_ENGAGED.with(|c| c.set(c.get() + 1));
-            continue;
+        // Stream the hub's adjacency in O(1)-bounded windows of at most
+        // `MAX_HUB_EDGE_WINDOW` edges so peak memory never scales with degree.
+        let mut cursor = 0usize;
+        if deg <= MAX_HUB_EDGE_WINDOW {
+            {
+                let guards = ctx.graph.base().adj_read_guards();
+                let rels = ctx.graph.base().rels_read_guard();
+                guards.for_each_hop_at(
+                    &rels,
+                    hub_node,
+                    hop0_dir,
+                    ts,
+                    &hop0_types,
+                    &mut seen,
+                    |rid, peer| {
+                        edges.push((rid, peer));
+                    },
+                );
+            }
+            dispatch_window(&mut edges)?;
+        } else {
+            // For hubs exceeding `MAX_HUB_EDGE_WINDOW`, flush each full window
+            // before collecting the next (releasing adjacency guards around
+            // parallel worker execution).
+            loop {
+                ctx.graph.cancel_tick()?;
+                let mut skipped = 0usize;
+                let mut hit_end = true;
+                {
+                    let guards = ctx.graph.base().adj_read_guards();
+                    let rels = ctx.graph.base().rels_read_guard();
+                    seen.clear();
+                    guards.for_each_hop_at(
+                        &rels,
+                        hub_node,
+                        hop0_dir,
+                        ts,
+                        &hop0_types,
+                        &mut seen,
+                        |rid, peer| {
+                            if skipped < cursor {
+                                skipped += 1;
+                                return;
+                            }
+                            if edges.len() < window_cap {
+                                edges.push((rid, peer));
+                            } else {
+                                hit_end = false;
+                            }
+                        },
+                    );
+                }
+                cursor += edges.len();
+                dispatch_window(&mut edges)?;
+                if hit_end {
+                    break;
+                }
+            }
         }
-
-        runner.execute_first_hop_edges(hub_node, &edges, coord_sink)?;
     }
 
     Ok(true)

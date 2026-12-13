@@ -903,13 +903,13 @@ fn parallel_hub_row_edge_span_split_parity_profile_and_fallbacks() {
     let hub = b.prop_node("hub", &["Seed", "Mid"], &[("id", Value::Int(0))]);
     let small = b.prop_node("small", &["Seed"], &[("id", Value::Int(1))]);
     let end = b.prop_node("end", &["End"], &[("id", Value::Int(9999))]);
-    // Self-loop on hub + parallel edges + > 2 * BATCH_ROWS (2048) first-hop edges.
+    // Self-loop on hub + parallel edges + >= 16 * BATCH_ROWS (16384) first-hop edges.
     b.rel(hub, hub, "E", &[]);
     b.rel(hub, end, "F", &[]);
-    for i in 0..2_600usize {
+    for i in 0..17_000usize {
         let mid = b.prop_node(&format!("m{i}"), &["Mid"], &[("id", Value::Int(i as i64))]);
         b.rel(hub, mid, "E", &[]);
-        if i % 50 == 0 {
+        if i % 500 == 0 {
             b.rel(hub, mid, "E", &[]);
         }
         b.rel(mid, end, "F", &[]);
