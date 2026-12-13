@@ -555,3 +555,79 @@ fn the_fold_counts_per_arm_not_its_base() {
         "the base-only decoy stays out of the per-arm count"
     );
 }
+
+#[test]
+fn zero_copy_guarded_single_scalar_group_by_equivalence_and_overlay_parity() {
+    use crate::exec::test_support::{exec_autocommit, exec_cypher};
+
+    let g = Graph::default();
+    // Mix ints, integral floats (1.0 ≡ 1, -0.0 ≡ 0), non-integral floats,
+    // NaNs (each distinct), strings, booleans, and nulls.
+    exec_autocommit(
+        &g,
+        "CREATE
+            (:Item {k: 1, v: 10}),
+            (:Item {k: 1.0, v: 20}),
+            (:Item {k: 0, v: 3}),
+            (:Item {k: -0.0, v: 4}),
+            (:Item {k: 1.5, v: 5}),
+            (:Item {k: 1.5, v: 6}),
+            (:Item {k: 0.0 / 0.0, v: 1}),
+            (:Item {k: 0.0 / 0.0, v: 2}),
+            (:Item {k: 'a', v: 7}),
+            (:Item {k: 'a', v: 8}),
+            (:Item {k: true, v: 9}),
+            (:Item {k: false, v: 11}),
+            (:Item {v: 12}),
+            (:Item {v: 13})",
+    )
+    .unwrap();
+
+    let res = exec_cypher(
+        &g,
+        "MATCH (n:Item) RETURN n.k AS k, count(*) AS c, sum(n.v) AS s",
+    );
+    // Groups expected:
+    // - 1 / 1.0 (c=2, s=30)
+    // - 0 / -0.0 (c=2, s=7)
+    // - 1.5 (c=2, s=11)
+    // - NaN #1 (c=1, s=1)
+    // - NaN #2 (c=1, s=2)
+    // - 'a' (c=2, s=15)
+    // - true (c=1, s=9)
+    // - false (c=1, s=11)
+    // - null (c=2, s=25)
+    assert_eq!(res.rows.len(), 9, "rows: {:?}", res.rows);
+    let total_count: i64 = res
+        .rows
+        .iter()
+        .map(|r| r[1].as_int().expect("count int"))
+        .sum();
+    let total_sum: i64 = res
+        .rows
+        .iter()
+        .map(|r| r[2].as_int().expect("sum int"))
+        .sum();
+    assert_eq!(total_count, 14);
+    assert_eq!(
+        total_sum,
+        10 + 20 + 3 + 4 + 5 + 6 + 1 + 2 + 7 + 8 + 9 + 11 + 12 + 13
+    );
+
+    // Verify uncommitted write overlay falls back cleanly and sees the new node.
+    let scratch = write_scratch(&g);
+    exec_write(&g, &scratch, "CREATE (:Item {k: 'a', v: 100})").unwrap();
+    let eg = ExecGraph::write(&g, &scratch);
+    let overlay_res = exec_cypher_on(
+        &eg,
+        "MATCH (n:Item) WHERE n.k = 'a' RETURN n.k AS k, count(*) AS c, sum(n.v) AS s",
+    );
+    assert_eq!(
+        overlay_res.rows,
+        vec![vec![
+            Value::String("a".into()),
+            Value::Int(3),
+            Value::Int(115)
+        ]]
+    );
+}

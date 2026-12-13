@@ -10,7 +10,8 @@
 //! strict `RetainedTotal` + `WorkspaceCharge` accounting, and merging on the
 //! coordinator via [`AggAccum::merge_from`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use indexmap::map::Entry;
 use indexmap::IndexMap;
@@ -18,12 +19,14 @@ use indexmap::IndexMap;
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, PathPattern};
+use relate_model::canonical_key::f64_exact_i64;
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
 use crate::group_key::GroupKey;
+use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
@@ -159,9 +162,69 @@ fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<
     }
 }
 
+/// Bounded borrowed-lookup side index for single-column `GROUP BY` on scalar
+/// values (`Int` / integral `Float`, `String`, `Bool`, `Null`), matching
+/// [`GroupKey`]'s exact equivalence relation (`1 ≡ 1.0`, `-0.0 ≡ 0`,
+/// `null ≡ null`) without cloning `Value` or allocating `Vec<GroupKey>` on
+/// cache hits.
+///
+/// Capped at `MAX_SCALAR_INDEX_GROUPS` entries so high-cardinality grouping
+/// (e.g. grouping by unique IDs) pays zero extra memory beyond a small fixed
+/// bound while every low/medium-cardinality `GROUP BY` (`age`, `gender`,
+/// `region`, `year`, ...) hits 100% allocation-free.
+const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
+
+#[derive(Default)]
+struct SingleScalarIndex {
+    ints: IdMap<i64, usize>,
+    strings: HashMap<Arc<str>, usize>,
+    bools: [Option<usize>; 2],
+    null_slot: Option<usize>,
+    entries: usize,
+}
+
+impl SingleScalarIndex {
+    #[inline]
+    fn get(&self, val: &Value) -> Option<usize> {
+        match val {
+            Value::Null => self.null_slot,
+            Value::Bool(b) => self.bools[usize::from(*b)],
+            Value::Int(i) => self.ints.get(i).copied(),
+            Value::Float(f) if !f.is_nan() => {
+                f64_exact_i64(*f).and_then(|i| self.ints.get(&i).copied())
+            }
+            Value::String(s) => self.strings.get(s.as_ref()).copied(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, val: &Value, idx: usize) {
+        if self.entries >= MAX_SCALAR_INDEX_GROUPS {
+            return;
+        }
+        let inserted = match val {
+            Value::Null => self.null_slot.replace(idx).is_none(),
+            Value::Bool(b) => self.bools[usize::from(*b)].replace(idx).is_none(),
+            Value::Int(i) => self.ints.insert(*i, idx).is_none(),
+            Value::Float(f) if !f.is_nan() => {
+                f64_exact_i64(*f).is_some_and(|i| self.ints.insert(i, idx).is_none())
+            }
+            Value::String(s) => self.strings.insert(s.clone(), idx).is_none(),
+            _ => false,
+        };
+        if inserted {
+            self.entries += 1;
+        }
+    }
+}
+
 enum TableStorage {
     Ungrouped(Vec<AggAccum>),
-    Grouped(IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
+    Grouped {
+        groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+        scalar_idx: Option<SingleScalarIndex>,
+    },
 }
 
 enum TableGroups {
@@ -191,7 +254,7 @@ impl TableStorage {
     fn into_group_rows(self) -> TableGroups {
         match self {
             Self::Ungrouped(accs) => TableGroups::Ungrouped(Some((Vec::new(), accs)).into_iter()),
-            Self::Grouped(groups) => TableGroups::Grouped(groups.into_values()),
+            Self::Grouped { groups, .. } => TableGroups::Grouped(groups.into_values()),
         }
     }
 }
@@ -213,7 +276,10 @@ impl PartialTable {
     ) -> Result<Self> {
         let mut retained = graph.retain_bytes(0)?;
         let storage = if !keys.is_empty() {
-            TableStorage::Grouped(IndexMap::new())
+            TableStorage::Grouped {
+                groups: IndexMap::new(),
+                scalar_idx: (keys.len() == 1).then(SingleScalarIndex::default),
+            }
         } else {
             retained.add_group_landing(graph, 0, &[], 0, SeatShape::of::<AggAccum>(aggs.len()))?;
             TableStorage::Ungrouped(aggs.iter().map(ZeroHopAgg::new_accum).collect())
@@ -241,7 +307,10 @@ impl PartialTable {
                     a.merge_from(b, &mut self.retained, graph)?;
                 }
             }
-            (TableStorage::Grouped(dst), TableStorage::Grouped(src)) => {
+            (
+                TableStorage::Grouped { groups: dst, .. },
+                TableStorage::Grouped { groups: src, .. },
+            ) => {
                 for (group_keys, (key_vals, src_accs)) in src {
                     let map_slots = dst.len();
                     match dst.entry(group_keys) {
@@ -301,22 +370,18 @@ impl WorkerScratch {
     fn new(keys: &[ZeroHopOperand<'_>], aggs: &[ZeroHopAgg<'_>], entering: &Row) -> Result<Self> {
         let buf_bytes = Self::byte_size(keys, aggs);
         let _charge = WorkspaceCharge::retain(buf_bytes)?;
-        let key_bufs = keys
-            .iter()
-            .map(|k| k.prop_token().map(|_| vec![None; BATCH_ROWS]))
-            .collect();
-        let agg_bufs = aggs
-            .iter()
-            .map(|a| a.operand.prop_token().map(|_| vec![None; BATCH_ROWS]))
-            .collect();
         let needs_row = keys.iter().any(ZeroHopOperand::needs_row)
             || aggs.iter().any(|a| a.operand.needs_row());
         Ok(Self {
-            key_bufs,
-            agg_bufs,
+            key_bufs: vec![None; keys.len()],
+            agg_bufs: vec![None; aggs.len()],
             key_vals: Vec::with_capacity(keys.len()),
             group_keys: Vec::with_capacity(keys.len()),
-            row: entering.clone(),
+            row: if needs_row {
+                entering.clone()
+            } else {
+                Row::new()
+            },
             needs_row,
             _charge,
         })
@@ -324,14 +389,59 @@ impl WorkerScratch {
 
     fn key_buf(&mut self, idx: usize) -> &mut [Option<Value>] {
         self.key_bufs[idx]
-            .as_mut()
-            .expect("ZeroHopOperand::Prop allocates a key buffer in WorkerScratch::new")
+            .get_or_insert_with(|| vec![None; BATCH_ROWS])
+            .as_mut_slice()
     }
 
     fn agg_buf(&mut self, idx: usize) -> &mut [Option<Value>] {
         self.agg_bufs[idx]
-            .as_mut()
-            .expect("ZeroHopOperand::Prop allocates an agg buffer in WorkerScratch::new")
+            .get_or_insert_with(|| vec![None; BATCH_ROWS])
+            .as_mut_slice()
+    }
+}
+
+#[inline]
+fn slot_for_borrowed_single<'t>(
+    graph: &ExecGraph<'_>,
+    val: &Value,
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    storage: &'t mut TableStorage,
+    retained: &mut RetainedTotal,
+) -> Result<&'t mut [AggAccum]> {
+    match storage {
+        TableStorage::Ungrouped(accs) => Ok(accs.as_mut_slice()),
+        TableStorage::Grouped { groups, scalar_idx } => {
+            if let Some(sidx) = scalar_idx.as_ref() {
+                if let Some(idx) = sidx.get(val) {
+                    return Ok(groups[idx].1.as_mut_slice());
+                }
+            }
+            scratch.group_keys.clear();
+            scratch.group_keys.push(GroupKey::new(val));
+            if let Some(idx) = groups.get_index_of(scratch.group_keys.as_slice()) {
+                if let Some(sidx) = scalar_idx.as_mut() {
+                    sidx.insert(val, idx);
+                }
+                return Ok(groups[idx].1.as_mut_slice());
+            }
+            let map_slots = groups.len();
+            let gk = std::mem::replace(&mut scratch.group_keys, Vec::with_capacity(1));
+            retained.add_group_landing(
+                graph,
+                map_slots,
+                &gk,
+                1,
+                SeatShape::of::<AggAccum>(aggs.len()),
+            )?;
+            let kv = vec![val.clone()];
+            let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
+            let (idx, _) = groups.insert_full(gk, (kv, new_accs));
+            if let Some(sidx) = scalar_idx.as_mut() {
+                sidx.insert(val, idx);
+            }
+            Ok(groups[idx].1.as_mut_slice())
+        }
     }
 }
 
@@ -349,7 +459,7 @@ fn slot_for_row<'t>(
 ) -> Result<&'t mut [AggAccum]> {
     match storage {
         TableStorage::Ungrouped(accs) => Ok(accs.as_mut_slice()),
-        TableStorage::Grouped(groups) => {
+        TableStorage::Grouped { groups, scalar_idx } => {
             scratch.key_vals.clear();
             scratch.group_keys.clear();
             for (k_idx, key) in keys.iter().enumerate() {
@@ -362,10 +472,24 @@ fn slot_for_row<'t>(
                     ZeroHopOperand::Expr(expr) => eval(graph, &scratch.row, expr, params)?,
                     ZeroHopOperand::Star => unreachable!("keys never hold Star"),
                 };
-                scratch.group_keys.push(GroupKey::new(&val));
                 scratch.key_vals.push(val);
             }
+            if keys.len() == 1 {
+                if let Some(sidx) = scalar_idx.as_ref() {
+                    if let Some(idx) = sidx.get(&scratch.key_vals[0]) {
+                        return Ok(groups[idx].1.as_mut_slice());
+                    }
+                }
+            }
+            for val in &scratch.key_vals {
+                scratch.group_keys.push(GroupKey::new(val));
+            }
             if let Some(idx) = groups.get_index_of(scratch.group_keys.as_slice()) {
+                if keys.len() == 1 {
+                    if let Some(sidx) = scalar_idx.as_mut() {
+                        sidx.insert(&scratch.key_vals[0], idx);
+                    }
+                }
                 return Ok(groups[idx].1.as_mut_slice());
             }
             let map_slots = groups.len();
@@ -379,9 +503,105 @@ fn slot_for_row<'t>(
             )?;
             let kv = std::mem::replace(&mut scratch.key_vals, Vec::with_capacity(keys.len()));
             let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
-            Ok(groups.entry(gk).or_insert((kv, new_accs)).1.as_mut_slice())
+            let (idx, _) = groups.insert_full(gk, (kv, new_accs));
+            if keys.len() == 1 {
+                if let Some(sidx) = scalar_idx.as_mut() {
+                    sidx.insert(&groups[idx].0[0], idx);
+                }
+            }
+            Ok(groups[idx].1.as_mut_slice())
         }
     }
+}
+
+/// Zero-copy guarded batch evaluation for clean MVCC snapshots when every key
+/// and aggregate operand is a direct node property, `id(n)`, or `*` (no
+/// `Expr`/`Node` re-entering store locks). Acquires [`NodeReadGuard`] once per
+/// morsel and probes [`SingleScalarIndex`] directly on `&Value` with zero
+/// per-row `Value` clones or `GroupKey` allocations.
+fn try_eval_surviving_batch_guarded(
+    graph: &ExecGraph<'_>,
+    surviving: &[NodeId],
+    keys: &[ZeroHopOperand<'_>],
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    table: &mut PartialTable,
+) -> Result<bool> {
+    if graph.has_write_overlay() || scratch.needs_row || keys.len() > 1 {
+        return Ok(false);
+    }
+    let key_is_guarded = |op: &ZeroHopOperand<'_>| {
+        matches!(
+            op,
+            ZeroHopOperand::Star | ZeroHopOperand::NodeId | ZeroHopOperand::Prop(_)
+        )
+    };
+    if !keys.iter().all(key_is_guarded) || !aggs.iter().all(|a| key_is_guarded(&a.operand)) {
+        return Ok(false);
+    }
+    let resolve_prop = |(name, tok): &NamedToken| -> Option<u32> {
+        name.with_str(|text| graph.prop_key_id_resolved(text, *tok))
+    };
+    let key_kid = keys.first().and_then(|k| k.prop_token()).map(resolve_prop);
+    let agg_kids: Vec<Option<u32>> = aggs
+        .iter()
+        .map(|a| a.operand.prop_token().and_then(resolve_prop))
+        .collect();
+
+    let ts = graph.snapshot_ts();
+    let nodes = graph.base().nodes_read_guard();
+    for &id in surviving {
+        let accs = match keys.first() {
+            None => match &mut table.storage {
+                TableStorage::Ungrouped(accs) => accs.as_mut_slice(),
+                TableStorage::Grouped { .. } => unreachable!("empty keys use Ungrouped"),
+            },
+            Some(ZeroHopOperand::NodeId) => {
+                let val = Value::Int(id);
+                slot_for_borrowed_single(
+                    graph,
+                    &val,
+                    aggs,
+                    scratch,
+                    &mut table.storage,
+                    &mut table.retained,
+                )?
+            }
+            Some(ZeroHopOperand::Prop(_)) => {
+                let val = key_kid
+                    .flatten()
+                    .and_then(|kid| nodes.prop_ref_at(id, kid, ts))
+                    .unwrap_or(&Value::Null);
+                slot_for_borrowed_single(
+                    graph,
+                    val,
+                    aggs,
+                    scratch,
+                    &mut table.storage,
+                    &mut table.retained,
+                )?
+            }
+            Some(_) => unreachable!("guarded check admits only NodeId/Prop keys"),
+        };
+        for (a_idx, agg) in aggs.iter().enumerate() {
+            match &agg.operand {
+                ZeroHopOperand::Star => accs[a_idx].add_count(1)?,
+                ZeroHopOperand::NodeId => {
+                    accs[a_idx].offer_val(graph, &Value::Int(id), &mut table.retained)?;
+                }
+                ZeroHopOperand::Prop(_) => {
+                    let val = agg_kids[a_idx]
+                        .and_then(|kid| nodes.prop_ref_at(id, kid, ts))
+                        .unwrap_or(&Value::Null);
+                    accs[a_idx].offer_val(graph, val, &mut table.retained)?;
+                }
+                _ => unreachable!("guarded check admits only Star/NodeId/Prop aggs"),
+            }
+        }
+    }
+    drop(nodes);
+    sync_group_charge(&table.retained, &mut table.charge)?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -401,6 +621,9 @@ fn eval_surviving_batch(
     table.matched = table.matched.saturating_add(n as u64);
 
     let graph = ctx.graph;
+    if try_eval_surviving_batch_guarded(graph, surviving, keys, aggs, scratch, table)? {
+        return Ok(());
+    }
     let params = ctx.params;
     for (k_idx, key) in keys.iter().enumerate() {
         if let Some(prop) = key.prop_token() {
