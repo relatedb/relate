@@ -139,9 +139,10 @@ fn every_engine_variant_maps_to_its_neo4j_status_code() {
             "semantic error: DatabaseNotFound: Graph not found: nosuchdb",
         ),
         (
-            E::uniqueness_violation("p_id"),
+            E::uniqueness_violation("p_id", "P", ["id"]),
             "Neo.ClientError.Schema.ConstraintValidationFailed",
-            "semantic error: ConstraintValidationFailed: `p_id` uniqueness",
+            "semantic error: ConstraintValidationFailed: `p_id` uniqueness \
+             (label `P`, properties `id`)",
         ),
         (
             E::cancelled(),

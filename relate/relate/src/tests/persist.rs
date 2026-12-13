@@ -54,14 +54,14 @@ fn constraint_validation_survives_reopen_on_a_shared_memory_vfs() {
         conn.query("CREATE ()-[:R {id: 1}]->()")
             .expect_err("the relationship duplicate must be rejected after reopen")
             .to_string(),
-        "semantic error: ConstraintValidationFailed: `r_id` uniqueness"
+        "semantic error: ConstraintValidationFailed: `r_id` uniqueness (label `R`, properties `id`)"
     );
     conn.query("CREATE ()-[:R {id: 2}]->()").unwrap();
     assert_eq!(
         conn.query("CREATE (:P {a: 10, b: 10})")
             .expect_err("the duplicate tuple must be rejected after reopen")
             .to_string(),
-        "semantic error: ConstraintValidationFailed: `p_abk` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_abk` uniqueness (label `P`, properties `a`, `b`)"
     );
     conn.query("CREATE (:P {a: 10, b: 11})").unwrap();
 }

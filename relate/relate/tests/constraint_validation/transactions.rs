@@ -14,7 +14,7 @@ use crate::support::{dump, setup, PERSON_EMAIL};
 // below.
 violations! {
     duplicate_created_twice_by_one_statement_fails: [PERSON_EMAIL]
-        => "UNWIND [1, 1] AS i CREATE (:Person {email: 'dup'})", uniqueness("person_email");
+        => "UNWIND [1, 1] AS i CREATE (:Person {email: 'dup'})", uniqueness("person_email", "Person", &["email"]);
 }
 
 // ADR-0210: under `IN TRANSACTIONS` each batch is a real commit, so the
@@ -31,7 +31,7 @@ fn duplicate_created_inside_call_in_transactions_fails() {
         )
         .expect_err("second batch must violate the uniqueness constraint")
         .to_string();
-    assert_eq!(error, uniqueness("person_email"));
+    assert_eq!(error, uniqueness("person_email", "Person", &["email"]));
     assert_eq!(
         scalar(&mut c, "MATCH (n:Person {email: 'dup3'}) RETURN count(n)"),
         Value::Int(1),
@@ -47,7 +47,7 @@ fn duplicate_across_statements_of_one_explicit_transaction_fails() {
     c.query("CREATE (:Person {email: 'dup2'})").unwrap();
     assert_eq!(
         err_text(c.query("CREATE (:Person {email: 'dup2'})")),
-        uniqueness("person_email")
+        uniqueness("person_email", "Person", &["email"])
     );
     assert!(c.commit().is_err(), "a failed transaction cannot commit");
     c.rollback().unwrap();

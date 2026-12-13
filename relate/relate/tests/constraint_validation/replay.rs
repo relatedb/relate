@@ -73,10 +73,10 @@ fn pre_existing_violation_fails_only_writes_that_touch_it() {
     // violation.
     assert_eq!(
         err_text(c.query("MATCH (n:P {id: 77}) SET n.touched = true")),
-        uniqueness("p_id")
+        uniqueness("p_id", "P", &["id"])
     );
     assert_eq!(
         err_text(c.query("CREATE (:P {id: 77})")),
-        uniqueness("p_id")
+        uniqueness("p_id", "P", &["id"])
     );
 }

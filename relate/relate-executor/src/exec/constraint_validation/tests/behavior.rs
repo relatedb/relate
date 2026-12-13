@@ -46,7 +46,7 @@ fn each_statement_of_a_transaction_validates_its_own_writes() {
         .expect("a duplicate of an earlier statement's value");
     assert_eq!(
         error.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
     );
 }
 
@@ -63,7 +63,7 @@ fn duplicates_stop_probing_once_the_first_conflict_is_settled() {
         .expect("a statement of duplicates fails");
     assert_eq!(
         error.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
     );
     let count = take_constraint_inspects();
     assert!(count < 5 * 1_000, "linear in the statement, got {count}");
@@ -80,7 +80,7 @@ fn a_failed_validation_leaves_its_slice_unvalidated() {
     let scratch = write_scratch(&g);
     exec_write_unvalidated(&g, &scratch, "CREATE (:P {id: 1})").unwrap();
     let view = ExecGraph::write(&g, &scratch);
-    let uniqueness = "semantic error: ConstraintValidationFailed: `p_id` uniqueness";
+    let uniqueness = "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)";
     for attempt in 1..=2 {
         let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
         let error = validate_constraints(&view, &slice, end).unwrap_err();
@@ -118,7 +118,7 @@ fn a_constraint_committed_mid_transaction_joins_the_recheck_set() {
         .expect("the next statement re-checks the new constraint");
     assert_eq!(
         error.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
     );
     // A constraint the earlier writes satisfy passes the same recheck.
     let g = Graph::default();
@@ -144,7 +144,7 @@ fn a_constraint_changed_mid_transaction_joins_the_recheck_set() {
         .expect("the next statement re-checks the changed constraint");
     assert_eq!(
         error.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_x` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_x` uniqueness (label `P`, properties `id`)"
     );
 }
 
@@ -162,7 +162,7 @@ fn a_committed_catalog_change_is_rechecked_without_new_writes() {
         .expect_err("an empty slice still re-checks a new constraint");
     assert_eq!(
         error.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+        "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
     );
 }
 
@@ -216,7 +216,11 @@ fn a_cancelled_recheck_surfaces_query_cancelled() {
 fn a_rule_failure_takes_the_creation_condition() {
     use super::super::{node_label_error, requires_error, RuleFailure};
     for failure in [
-        RuleFailure::Unique("c".into()),
+        RuleFailure::Unique {
+            name: "c".into(),
+            label: "A".into(),
+            properties: vec!["x".into()],
+        },
         requires_error("c"),
         node_label_error("A", "B"),
     ] {

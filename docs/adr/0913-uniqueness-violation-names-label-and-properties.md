@@ -5,7 +5,7 @@ claim: 973407ec58d1eca60ba7461e546e955c777d0ece
 date: 2026-12-12
 deciders: Relate maintainers
 name: 0913-uniqueness-violation-names-label-and-properties
-status: proposed
+status: accepted
 tags:
   - catalog
   - semantics

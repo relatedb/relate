@@ -314,17 +314,35 @@ enum RuleFailure {
     Semantic(String),
     /// A rule raised in the execution class, with its message.
     Execution(String),
-    /// A uniqueness conflict of the named constraint.
-    Unique(String),
+    /// A uniqueness conflict of the named constraint, with the label and
+    /// property keys its message names (ADR-0913).
+    Unique {
+        name: String,
+        label: String,
+        properties: Vec<String>,
+    },
 }
 
 impl RuleFailure {
+    /// A uniqueness conflict of `def`.
+    fn unique(def: &ConstraintDef) -> Self {
+        RuleFailure::Unique {
+            name: def.name.clone(),
+            label: def.label.clone(),
+            properties: def.properties.clone(),
+        }
+    }
+
     /// The failure as the statement raises it.
     fn into_error(self) -> Error {
         match self {
             RuleFailure::Semantic(message) => Error::semantic(message),
             RuleFailure::Execution(message) => Error::execution(message),
-            RuleFailure::Unique(name) => Error::uniqueness_violation(name),
+            RuleFailure::Unique {
+                name,
+                label,
+                properties,
+            } => Error::uniqueness_violation(name, label, properties),
         }
     }
 
@@ -333,7 +351,11 @@ impl RuleFailure {
     fn detail(&self) -> String {
         match self {
             RuleFailure::Semantic(message) | RuleFailure::Execution(message) => message.clone(),
-            RuleFailure::Unique(name) => relate_core::uniqueness_violation_detail(name),
+            RuleFailure::Unique {
+                name,
+                label,
+                properties,
+            } => relate_core::uniqueness_violation_detail(name, label, properties),
         }
     }
 
@@ -353,7 +375,15 @@ impl RuleFailure {
         match error {
             Error::Semantic(message) => Some(RuleFailure::Semantic(message.clone())),
             Error::Execution(message) => Some(RuleFailure::Execution(message.clone())),
-            Error::UniquenessViolation { name } => Some(RuleFailure::Unique(name.clone())),
+            Error::UniquenessViolation {
+                name,
+                label,
+                properties,
+            } => Some(RuleFailure::Unique {
+                name: name.clone(),
+                label: label.clone(),
+                properties: properties.clone(),
+            }),
             _ => None,
         }
     }
@@ -470,11 +500,7 @@ impl<'c> ConstraintCheck<'c> {
                 break;
             }
             if let Some(position) = conflict_position(id, partner) {
-                first.offer(
-                    position,
-                    Rank::Conflict,
-                    RuleFailure::Unique(self.def.name.clone()),
-                );
+                first.offer(position, Rank::Conflict, RuleFailure::unique(self.def));
             }
         }
         first.into_result()
@@ -716,7 +742,7 @@ impl<'c> ConstraintCheck<'c> {
             // never `eq_non_null`) can join it, so this is no label scan.
             let bucket = buckets.entry(key).or_default();
             if bucket.iter().any(|earlier| tuples_equal(earlier, &values)) {
-                return Ok(Some((id, RuleFailure::Unique(self.def.name.clone()))));
+                return Ok(Some((id, RuleFailure::unique(self.def))));
             }
             bucket.push(values);
         }

@@ -180,8 +180,10 @@ pub(super) struct StatementState {
     /// The first uniqueness constraint a write of this statement violated
     /// when it landed (ADR-0765): raised at the write boundary whatever a
     /// later write did, and part of the rollback image, so a rolled-back
-    /// batch or statement takes its violation with it.
-    pub(super) unique_violation: Option<String>,
+    /// batch or statement takes its violation with it. Held as the typed
+    /// error itself (name, label and property keys), built once when the
+    /// violation is recorded.
+    pub(super) unique_violation: Option<relate_core::Error>,
     /// The entity whose grouped property change is open, if any
     /// ([`ExecGraph::with_grouped_writes`](super::ExecGraph::with_grouped_writes)):
     /// open only for the span of one SET's writes on that entity.

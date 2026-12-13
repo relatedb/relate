@@ -40,7 +40,7 @@ fn concurrent_duplicate_commit_is_rejected_at_admission() {
     // The retry reports the precise violation (ADR-0439's Conflict reply).
     assert_eq!(
         err_text(c.query("CREATE (:P {id: 77})")),
-        uniqueness("p_id")
+        uniqueness("p_id", "P", &["id"])
     );
     // Unrelated writes still succeed.
     c.query("CREATE (:Other)").unwrap();

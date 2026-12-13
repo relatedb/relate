@@ -66,14 +66,22 @@ pub enum Error {
         detail: String,
     },
     /// A uniqueness-constraint violation raised by constraint validation,
-    /// carrying the violated constraint's name typed, so consumers match the
-    /// class and read the name without parsing the rendered message. The
-    /// Display text is byte-identical to the historical
-    /// `Semantic("ConstraintValidationFailed: `<name>` uniqueness")`
-    /// rendering — stored text, bindings classification and pinned messages
-    /// do not move.
-    #[error("semantic error: {}", uniqueness_violation_detail(name))]
-    UniquenessViolation { name: String },
+    /// carrying the violated constraint's name, label (the relationship type
+    /// for a relationship constraint) and property keys typed, so consumers
+    /// match the class and read them without parsing the rendered message.
+    /// The Display text keeps the pinned
+    /// `ConstraintValidationFailed: `<name>` uniqueness` prefix and appends
+    /// `(label `L`, properties `p`, …)` (ADR-0913). It never carries a
+    /// property value.
+    #[error(
+        "semantic error: {}",
+        uniqueness_violation_detail(name, label, properties)
+    )]
+    UniquenessViolation {
+        name: String,
+        label: String,
+        properties: Vec<String>,
+    },
     /// A constraint the statement created (or re-derived) failed its data
     /// check, carrying the wrapped rule failure's bare detail. The creation
     /// condition is a documented GQLSTATUS (`50N11`) of its own and outranks
@@ -439,10 +447,19 @@ impl Error {
         Self::argument_value_fault(ArgumentFault::Overflow, detail)
     }
 
-    /// A uniqueness violation naming the violated constraint — the typed
-    /// counterpart of the pinned `ConstraintValidationFailed` message text.
-    pub fn uniqueness_violation(name: impl Into<String>) -> Self {
-        Self::UniquenessViolation { name: name.into() }
+    /// A uniqueness violation naming the violated constraint, its label and
+    /// its property keys — the typed counterpart of the pinned
+    /// `ConstraintValidationFailed` message text (ADR-0913).
+    pub fn uniqueness_violation(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        properties: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self::UniquenessViolation {
+            name: name.into(),
+            label: label.into(),
+            properties: properties.into_iter().map(Into::into).collect(),
+        }
     }
 
     /// A constraint a statement created failed its data check, carrying the
@@ -786,7 +803,7 @@ impl Error {
     /// classify and re-render the legacy bare text without re-spelling
     /// them. The detail borrows where the variant stores it verbatim and is
     /// owned where Display composes it (the uniqueness violation's
-    /// `` `<name>` uniqueness ``, the CE `Graph not found: <name>`).
+    /// `` `<name>` uniqueness (label …, properties …) ``, the CE `Graph not found: <name>`).
     /// [`Error::ArgumentValue`] and [`Error::TruncationUnit`] are the two
     /// exceptions to the first element being a class: their token is the
     /// *kind* the variant's typed condition carries (the argument
@@ -796,9 +813,13 @@ impl Error {
     /// `None` for every other class.
     pub fn typed_detail(&self) -> Option<(&'static str, Cow<'_, str>)> {
         match self.unlocated() {
-            Error::UniquenessViolation { name } => Some((
+            Error::UniquenessViolation {
+                name,
+                label,
+                properties,
+            } => Some((
                 CONSTRAINT_VALIDATION_FAILED,
-                Cow::Owned(uniqueness_detail(name)),
+                Cow::Owned(uniqueness_detail(name, label, properties)),
             )),
             Error::ArgumentValue { fault, detail } => {
                 Some((fault.kind().as_str(), Cow::Borrowed(detail.as_str())))

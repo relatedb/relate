@@ -718,7 +718,7 @@ mod tests {
         // kind, so every member gets the override — not just `Semantic`.
         let family = [
             E::semantic("invalid RELATE_PREVIEW value"),
-            E::uniqueness_violation("u"),
+            E::uniqueness_violation("u", "U", ["k"]),
             E::parameter_missing("x"),
             E::database_not_found("nope"),
         ];

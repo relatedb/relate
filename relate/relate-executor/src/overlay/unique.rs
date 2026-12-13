@@ -251,7 +251,11 @@ impl ExecGraph<'_> {
                 })
         });
         if let Some(def) = violated {
-            self.scratch_mut().statement.unique_violation = Some(def.name.clone());
+            self.scratch_mut().statement.unique_violation = Some(Error::uniqueness_violation(
+                &def.name,
+                &def.label,
+                &def.properties,
+            ));
         }
     }
 
@@ -265,7 +269,7 @@ impl ExecGraph<'_> {
             return Ok(());
         };
         match &cell.borrow().statement.unique_violation {
-            Some(name) => Err(Error::uniqueness_violation(name)),
+            Some(error) => Err(error.clone()),
             None => Ok(()),
         }
     }

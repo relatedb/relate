@@ -8,29 +8,29 @@ use crate::support::*;
 // `unique`, node form.
 violations! {
     unique_create_node: [PERSON_EMAIL, "CREATE (:Person {email: 'a@x'})"]
-        => "CREATE (:Person {email: 'a@x'})", uniqueness("person_email");
+        => "CREATE (:Person {email: 'a@x'})", uniqueness("person_email", "Person", &["email"]);
     unique_merge_create_branch: [UNIQUE, "CREATE (:P {id: 1})"]
-        => "MERGE (:P {id: 1, tag: 'new'})", uniqueness("p_id");
+        => "MERGE (:P {id: 1, tag: 'new'})", uniqueness("p_id", "P", &["id"]);
     unique_set_property:
         [PERSON_EMAIL, "CREATE (:Person {email: 'a@x'}), (:Person {email: 'b@x'})"]
-        => "MATCH (n:Person {email: 'b@x'}) SET n.email = 'a@x'", uniqueness("person_email");
+        => "MATCH (n:Person {email: 'b@x'}) SET n.email = 'a@x'", uniqueness("person_email", "Person", &["email"]);
     unique_set_map: [UNIQUE, "CREATE (:P {id: 1}), (:P {id: 2})"]
-        => "MATCH (n:P {id: 2}) SET n = {id: 1}", uniqueness("p_id");
+        => "MATCH (n:P {id: 2}) SET n = {id: 1}", uniqueness("p_id", "P", &["id"]);
     unique_set_map_plus: [UNIQUE, "CREATE (:P {id: 1}), (:P {id: 2})"]
-        => "MATCH (n:P {id: 2}) SET n += {id: 1}", uniqueness("p_id");
+        => "MATCH (n:P {id: 2}) SET n += {id: 1}", uniqueness("p_id", "P", &["id"]);
     unique_set_label: [PERSON_EMAIL, "CREATE (:Person {email: 'a@x'}), ({email: 'a@x'})"]
-        => "MATCH (n) WHERE NOT n:Person SET n:Person", uniqueness("person_email");
+        => "MATCH (n) WHERE NOT n:Person SET n:Person", uniqueness("person_email", "Person", &["email"]);
     unique_set_dynamic_label: [UNIQUE, "CREATE (:P {id: 1}), (:X {id: 1})"]
-        => "MATCH (n:X) SET n:$('P')", uniqueness("p_id");
+        => "MATCH (n:X) SET n:$('P')", uniqueness("p_id", "P", &["id"]);
     unique_on_create_set: [UNIQUE, "CREATE (:P {id: 1})"]
-        => "MERGE (n:P {id: 3}) ON CREATE SET n.id = 1", uniqueness("p_id");
+        => "MERGE (n:P {id: 3}) ON CREATE SET n.id = 1", uniqueness("p_id", "P", &["id"]);
     unique_on_match_set: [UNIQUE, "CREATE (:P {id: 1}), (:P {id: 2})"]
-        => "MERGE (n:P {id: 2}) ON MATCH SET n.id = 1", uniqueness("p_id");
+        => "MERGE (n:P {id: 2}) ON MATCH SET n.id = 1", uniqueness("p_id", "P", &["id"]);
     unique_recheck_create_constraint: ["CREATE (:P {id: 1}), (:P {id: 1.0})"]
-        => UNIQUE, creation_failure(uniqueness("p_id"));
+        => UNIQUE, creation_failure(uniqueness("p_id", "P", &["id"]));
     unique_recheck_alter_graph_type: ["CREATE (:P {id: 1}), (:P {id: 1})"]
         => "ALTER CURRENT GRAPH TYPE SET { CONSTRAINT p_id FOR (n:P) REQUIRE n.id IS UNIQUE }",
-           creation_failure(uniqueness("p_id"));
+           creation_failure(uniqueness("p_id", "P", &["id"]));
 }
 
 // `unique`, relationship form. `SET n:L` has no relationship form in any
@@ -38,25 +38,25 @@ violations! {
 // relationship` and the property writes bring one under a constraint.
 violations! {
     unique_create_relationship: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->()"]
-        => "CREATE ()-[:R {id: 1}]->()", uniqueness("r_id");
+        => "CREATE ()-[:R {id: 1}]->()", uniqueness("r_id", "R", &["id"]);
     unique_rel_merge_create_branch: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->()"]
-        => "MERGE (:A)-[:R {id: 1}]->(:B)", uniqueness("r_id");
+        => "MERGE (:A)-[:R {id: 1}]->(:B)", uniqueness("r_id", "R", &["id"]);
     unique_rel_set_property: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->(), ()-[:R {id: 2}]->()"]
-        => "MATCH ()-[r:R {id: 2}]->() SET r.id = 1", uniqueness("r_id");
+        => "MATCH ()-[r:R {id: 2}]->() SET r.id = 1", uniqueness("r_id", "R", &["id"]);
     unique_rel_set_map: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->(), ()-[:R {id: 2}]->()"]
-        => "MATCH ()-[r:R {id: 2}]->() SET r = {id: 1}", uniqueness("r_id");
+        => "MATCH ()-[r:R {id: 2}]->() SET r = {id: 1}", uniqueness("r_id", "R", &["id"]);
     unique_rel_set_map_plus: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->(), ()-[:R {id: 2}]->()"]
-        => "MATCH ()-[r:R {id: 2}]->() SET r += {id: 1}", uniqueness("r_id");
+        => "MATCH ()-[r:R {id: 2}]->() SET r += {id: 1}", uniqueness("r_id", "R", &["id"]);
     unique_rel_on_create_set: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->()"]
-        => "MERGE (:A)-[r:R {id: 3}]->(:B) ON CREATE SET r.id = 1", uniqueness("r_id");
+        => "MERGE (:A)-[r:R {id: 3}]->(:B) ON CREATE SET r.id = 1", uniqueness("r_id", "R", &["id"]);
     unique_rel_on_match_set: [REL_UNIQUE, "CREATE ()-[:R {id: 1}]->(), (:A)-[:R {id: 2}]->(:B)"]
         => "MATCH (a:A), (b:B) MERGE (a)-[r:R {id: 2}]->(b) ON MATCH SET r.id = 1",
-           uniqueness("r_id");
+           uniqueness("r_id", "R", &["id"]);
     unique_rel_recheck_create_constraint: ["CREATE ()-[:R {id: 1}]->(), ()-[:R {id: 1}]->()"]
-        => REL_UNIQUE, creation_failure(uniqueness("r_id"));
+        => REL_UNIQUE, creation_failure(uniqueness("r_id", "R", &["id"]));
     unique_rel_recheck_alter_graph_type: ["CREATE ()-[:R {id: 1}]->(), ()-[:R {id: 1}]->()"]
         => "ALTER CURRENT GRAPH TYPE SET { CONSTRAINT r_id FOR ()-[r:R]->() REQUIRE r.id IS UNIQUE }",
-           creation_failure(uniqueness("r_id"));
+           creation_failure(uniqueness("r_id", "R", &["id"]));
 }
 
 // `key`, node form.
@@ -64,11 +64,11 @@ violations! {
     key_create_node_missing: [KEY]
         => "CREATE (:P)", requires("p_key");
     key_create_node_duplicate: [KEY, "CREATE (:P {k: 1})"]
-        => "CREATE (:P {k: 1})", uniqueness("p_key");
+        => "CREATE (:P {k: 1})", uniqueness("p_key", "P", &["k"]);
     key_merge_create_branch: [KEY, "CREATE (:P {k: 1})"]
-        => "MERGE (:P {k: 1, tag: 'new'})", uniqueness("p_key");
+        => "MERGE (:P {k: 1, tag: 'new'})", uniqueness("p_key", "P", &["k"]);
     key_set_property: [KEY, "CREATE (:P {k: 1}), (:P {k: 2})"]
-        => "MATCH (n:P {k: 2}) SET n.k = 1", uniqueness("p_key");
+        => "MATCH (n:P {k: 2}) SET n.k = 1", uniqueness("p_key", "P", &["k"]);
     key_set_property_null: [KEY, "CREATE (:P {k: 1})"]
         => "MATCH (n:P) SET n.k = null", requires("p_key");
     key_remove_property: [KEY, "CREATE (:P {k: 1})"]
@@ -76,7 +76,7 @@ violations! {
     key_set_map: [KEY, "CREATE (:P {k: 1})"]
         => "MATCH (n:P) SET n = {other: 1}", requires("p_key");
     key_set_map_plus: [KEY, "CREATE (:P {k: 1}), (:P {k: 2})"]
-        => "MATCH (n:P {k: 2}) SET n += {k: 1}", uniqueness("p_key");
+        => "MATCH (n:P {k: 2}) SET n += {k: 1}", uniqueness("p_key", "P", &["k"]);
     key_set_label: [KEY, "CREATE (:X {other: 1})"]
         => "MATCH (n:X) SET n:P", requires("p_key");
     key_on_create_set: [KEY]
@@ -87,7 +87,7 @@ violations! {
         => KEY, creation_failure(requires("p_key"));
     key_recheck_alter_graph_type: ["CREATE (:P {k: 1}), (:P {k: 1})"]
         => "ALTER CURRENT GRAPH TYPE SET { CONSTRAINT p_key FOR (n:P) REQUIRE n.k IS KEY }",
-           creation_failure(uniqueness("p_key"));
+           creation_failure(uniqueness("p_key", "P", &["k"]));
 }
 
 // `key`, relationship form.
@@ -95,11 +95,11 @@ violations! {
     key_create_relationship_missing: [REL_KEY]
         => "CREATE ()-[:R]->()", requires("r_key");
     key_create_relationship_duplicate: [REL_KEY, "CREATE ()-[:R {k: 1}]->()"]
-        => "CREATE ()-[:R {k: 1}]->()", uniqueness("r_key");
+        => "CREATE ()-[:R {k: 1}]->()", uniqueness("r_key", "R", &["k"]);
     key_rel_merge_create_branch: [REL_KEY, "CREATE ()-[:R {k: 1}]->()"]
-        => "MERGE (:A)-[:R {k: 1}]->(:B)", uniqueness("r_key");
+        => "MERGE (:A)-[:R {k: 1}]->(:B)", uniqueness("r_key", "R", &["k"]);
     key_rel_set_property: [REL_KEY, "CREATE ()-[:R {k: 1}]->(), ()-[:R {k: 2}]->()"]
-        => "MATCH ()-[r:R {k: 2}]->() SET r.k = 1", uniqueness("r_key");
+        => "MATCH ()-[r:R {k: 2}]->() SET r.k = 1", uniqueness("r_key", "R", &["k"]);
     key_rel_set_property_null: [REL_KEY, "CREATE ()-[:R {k: 1}]->()"]
         => "MATCH ()-[r:R]->() SET r.k = null", requires("r_key");
     key_rel_remove_property: [REL_KEY, "CREATE ()-[:R {k: 1}]->()"]
@@ -107,7 +107,7 @@ violations! {
     key_rel_set_map: [REL_KEY, "CREATE ()-[:R {k: 1}]->()"]
         => "MATCH ()-[r:R]->() SET r = {other: 1}", requires("r_key");
     key_rel_set_map_plus: [REL_KEY, "CREATE ()-[:R {k: 1}]->(), ()-[:R {k: 2}]->()"]
-        => "MATCH ()-[r:R {k: 2}]->() SET r += {k: 1}", uniqueness("r_key");
+        => "MATCH ()-[r:R {k: 2}]->() SET r += {k: 1}", uniqueness("r_key", "R", &["k"]);
     key_rel_on_create_set: [REL_KEY]
         => "MERGE (:A)-[r:R {k: 1}]->(:B) ON CREATE SET r.k = null", requires("r_key");
     key_rel_on_match_set: [REL_KEY, "CREATE (:A)-[:R {k: 1}]->(:B)"]
@@ -117,7 +117,7 @@ violations! {
         => REL_KEY, creation_failure(requires("r_key"));
     key_rel_recheck_alter_graph_type: ["CREATE ()-[:R {k: 1}]->(), ()-[:R {k: 1}]->()"]
         => "ALTER CURRENT GRAPH TYPE SET { CONSTRAINT r_key FOR ()-[r:R]->() REQUIRE r.k IS KEY }",
-           creation_failure(uniqueness("r_key"));
+           creation_failure(uniqueness("r_key", "R", &["k"]));
 }
 
 // `exists`, node form.
@@ -304,7 +304,7 @@ violations! {
 violations! {
     key_reports_the_duplicate_at_its_write_before_a_missing_property:
         ["CREATE CONSTRAINT k FOR (n:K) REQUIRE n.x IS NODE KEY"]
-        => "CREATE (:K {x: 5}), (:K), (:K {x: 5})", uniqueness("k");
+        => "CREATE (:K {x: 5}), (:K), (:K {x: 5})", uniqueness("k", "K", &["x"]);
     key_reports_a_missing_property_without_a_duplicate:
         ["CREATE CONSTRAINT k FOR (n:K) REQUIRE n.x IS NODE KEY"]
         => "CREATE (:K {x: 5}), (:K), (:K {x: 6})", requires("k");
@@ -312,7 +312,7 @@ violations! {
         ["CREATE CONSTRAINT b_unique FOR (n:P) REQUIRE n.id IS UNIQUE",
          "CREATE CONSTRAINT a_exists FOR (n:P) REQUIRE n.name IS NOT NULL",
          "CREATE (:P {id: 1, name: 'x'})"]
-        => "CREATE (:P {id: 1})", uniqueness("b_unique");
+        => "CREATE (:P {id: 1})", uniqueness("b_unique", "P", &["id"]);
     first_constraint_in_name_order_wins:
         ["CREATE CONSTRAINT b_exists FOR (n:P) REQUIRE n.id IS NOT NULL",
          "CREATE CONSTRAINT a_exists FOR (n:P) REQUIRE n.name IS NOT NULL"]
@@ -324,18 +324,18 @@ violations! {
          "CREATE (:K {x: 1}), (:K {x: 2}), (:K {x: 3})"]
         => "MATCH (a:K {x: 1}) SET a.x = 3 WITH count(*) AS c \
             MATCH (b:K {x: 2}) REMOVE b.x",
-           uniqueness("k");
+           uniqueness("k", "K", &["x"]);
     uniqueness_before_a_later_missing_property:
         ["CREATE CONSTRAINT k FOR (n:K) REQUIRE n.x IS NODE KEY",
          "CREATE (:K {x: 1}), (:K {x: 2}), (:K {x: 3})"]
         => "MATCH (a:K {x: 1}) SET a.x = 2 WITH count(*) AS c \
             MATCH (b:K {x: 3}) REMOVE b.x",
-           uniqueness("k");
+           uniqueness("k", "K", &["x"]);
     // Two values swapped in one SET: the first write duplicates the second
     // node's value when it lands (ADR-0765).
     swapping_two_values_in_one_set_fails_at_the_first_write:
         ["CREATE CONSTRAINT person_email FOR (n:Person) REQUIRE n.email IS UNIQUE",
          "CREATE (:Person {email: 'a'}), (:Person {email: 'b'})"]
         => "MATCH (x:Person {email: 'a'}), (y:Person {email: 'b'}) SET x.email = 'b', y.email = 'a'",
-           uniqueness("person_email");
+           uniqueness("person_email", "Person", &["email"]);
 }

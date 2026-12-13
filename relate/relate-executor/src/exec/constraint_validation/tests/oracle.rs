@@ -707,9 +707,10 @@ fn oracle_values(
                     .zip(values)
                     .all(|(left, right)| left.eq_non_null(right))
         }) {
-            return Err(Error::semantic(format!(
-                "ConstraintValidationFailed: `{}` uniqueness",
-                constraint.name
+            return Err(Error::semantic(relate_core::uniqueness_violation_detail(
+                &constraint.name,
+                &constraint.label,
+                &constraint.properties,
             )));
         }
         seen.push(values.to_vec());

@@ -108,9 +108,19 @@ pub fn floats(values: &[f64]) -> relate::Value {
 }
 
 /// The error text of a `unique` or `key` violation of constraint `name`
-/// (ADR-0172).
-pub fn uniqueness(name: &str) -> String {
-    format!("semantic error: ConstraintValidationFailed: `{name}` uniqueness")
+/// over `label` and `properties` (ADR-0172, ADR-0913). The layout is spelled
+/// here as a literal on purpose: the tests pin the public text independently
+/// of the engine's own rendering.
+pub fn uniqueness(name: &str, label: &str, properties: &[&str]) -> String {
+    let properties = properties
+        .iter()
+        .map(|property| format!("`{property}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "semantic error: ConstraintValidationFailed: `{name}` uniqueness \
+         (label `{label}`, properties {properties})"
+    )
 }
 
 /// The error text of a missing `key` or `exists` property of constraint

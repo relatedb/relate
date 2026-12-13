@@ -21,7 +21,7 @@ fn equivalent_pairs_conflict(pairs: &[(&str, &str)]) {
         let mut c = unique_constrained("p_id", "P", "id");
         c.query(&format!("CREATE (:P {{id: {first}}})")).unwrap();
         let err = err_text(c.query(&format!("CREATE (:P {{id: {second}}})")));
-        assert_eq!(err, uniqueness("p_id"), "{first} vs {second}");
+        assert_eq!(err, uniqueness("p_id", "P", &["id"]), "{first} vs {second}");
         assert_eq!(
             scalar(&mut c, COUNT_P),
             Value::Int(1),
@@ -44,7 +44,7 @@ fn int_and_float_denoting_the_same_number_conflict() {
 fn int_and_float_conflict_within_one_statement() {
     let mut c = unique_constrained("p_id", "P", "id");
     let err = err_text(c.query("CREATE (:P {id: 1}), (:P {id: 1.0})"));
-    assert_eq!(err, uniqueness("p_id"));
+    assert_eq!(err, uniqueness("p_id", "P", &["id"]));
     assert_eq!(scalar(&mut c, COUNT_P), Value::Int(0));
 }
 
@@ -56,7 +56,7 @@ fn int_and_nearby_float_past_2_pow_53_do_not_conflict() {
     assert_eq!(scalar(&mut c, COUNT_P), Value::Int(2));
     // The float does conflict with the integer it exactly denotes.
     let err = err_text(c.query("CREATE (:P {id: 9007199254740992})"));
-    assert_eq!(err, uniqueness("p_id"));
+    assert_eq!(err, uniqueness("p_id", "P", &["id"]));
     assert_eq!(scalar(&mut c, COUNT_P), Value::Int(2));
 }
 
@@ -78,7 +78,7 @@ fn composite_tuples_with_a_missing_property_never_conflict() {
     c.query("CREATE (:P {a: 1})").unwrap();
     c.query("CREATE (:P {a: 1, b: 2})").unwrap();
     let err = err_text(c.query("CREATE (:P {a: 1.0, b: 2.0})"));
-    assert_eq!(err, uniqueness("p_ab"));
+    assert_eq!(err, uniqueness("p_ab", "P", &["a", "b"]));
     assert_eq!(scalar(&mut c, COUNT_P), Value::Int(4));
 }
 
@@ -103,7 +103,7 @@ fn points_with_negative_zero_coordinates_conflict() {
     c.query("CREATE (:P {id: point({x: 0.0, y: 0.0})})")
         .unwrap();
     let err = err_text(c.query("CREATE (:P {id: point({x: -0.0, y: 0.0})})"));
-    assert_eq!(err, uniqueness("p_id"));
+    assert_eq!(err, uniqueness("p_id", "P", &["id"]));
     // A genuinely different point is accepted.
     c.query("CREATE (:P {id: point({x: 0.0, y: 1.0})})")
         .unwrap();

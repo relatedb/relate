@@ -114,23 +114,34 @@ fn seek_candidates_cap_renders_the_capacity_line() {
 }
 
 #[test]
-fn uniqueness_violation_display_matches_the_legacy_semantic_rendering() {
-    let typed = Error::uniqueness_violation("p_id");
+fn uniqueness_violation_display_names_the_constraint_label_and_properties() {
+    let typed = Error::uniqueness_violation("p_id", "P", ["id"]);
     assert_eq!(
         typed.to_string(),
-        Error::semantic("ConstraintValidationFailed: `p_id` uniqueness").to_string()
+        "semantic error: ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
     );
     assert_eq!(
         typed.to_string(),
-        "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+        Error::semantic(
+            "ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
+        )
+        .to_string()
     );
     assert!(matches!(
         &typed,
-        Error::UniquenessViolation { name } if name == "p_id"
+        Error::UniquenessViolation { name, label, properties }
+            if name == "p_id" && label == "P" && properties == &["id".to_string()]
     ));
     assert_eq!(
-        uniqueness_violation_detail("p_id"),
-        "ConstraintValidationFailed: `p_id` uniqueness"
+        uniqueness_violation_detail("p_id", "P", &["id".to_string()]),
+        "ConstraintValidationFailed: `p_id` uniqueness (label `P`, properties `id`)"
+    );
+    // A composite key lists every property, in declaration order; no value
+    // is ever rendered.
+    assert_eq!(
+        Error::uniqueness_violation("k", "Person", ["first", "last"]).to_string(),
+        "semantic error: ConstraintValidationFailed: `k` uniqueness \
+         (label `Person`, properties `first`, `last`)"
     );
 }
 
@@ -438,17 +449,17 @@ fn typed_detail_single_sources_the_class_tokens() {
         typed.typed_detail_text().as_deref(),
         Some("ProcedureNotFound: dbms.noSuchProc")
     );
-    let typed = Error::uniqueness_violation("p_id");
+    let typed = Error::uniqueness_violation("p_id", "P", ["id"]);
     assert_eq!(
         detail_text(&typed),
         Some((
             "ConstraintValidationFailed".to_string(),
-            "`p_id` uniqueness".to_string()
+            "`p_id` uniqueness (label `P`, properties `id`)".to_string()
         ))
     );
     assert_eq!(
         typed.typed_detail_text().as_deref(),
-        Some(uniqueness_violation_detail("p_id").as_str())
+        Some(uniqueness_violation_detail("p_id", "P", &["id".to_string()]).as_str())
     );
     assert_eq!(Error::ty("anything").typed_detail(), None);
     assert_eq!(Error::syntax("anything").typed_detail_text(), None);
@@ -494,7 +505,7 @@ fn the_first_span_raised_wins() {
 #[test]
 fn a_located_error_reads_through_in_the_typed_accessors() {
     let span = relate_model::Span::new(1, 2);
-    let named = Error::UniquenessViolation { name: "u".into() };
+    let named = Error::uniqueness_violation("u", "U", ["k"]);
     assert_eq!(
         named.clone().at(span).typed_detail_text(),
         named.typed_detail_text()

@@ -14,11 +14,12 @@ use crate::{ExecGraph, Graph};
 fn transaction_error_message_keeps_the_pinned_uniqueness_wrapper() {
     // ADR-0172 pins the REPORT STATUS text byte-identical: the typed-detail
     // hand-over must not intercept the uniqueness violation's wrapper.
-    let error = Error::uniqueness_violation("p_id");
+    let error = Error::uniqueness_violation("p_id", "P", ["id"]);
     assert_eq!(
         super::transaction_error_message(&error),
         "A value already exists and violates a uniqueness constraint: \
-         semantic error: ConstraintValidationFailed: `p_id` uniqueness"
+         semantic error: ConstraintValidationFailed: `p_id` uniqueness \
+         (label `P`, properties `id`)"
     );
     // The other typed detail variants hand over the legacy bare inner text.
     let error = Error::type_error("schema name must be STRING");

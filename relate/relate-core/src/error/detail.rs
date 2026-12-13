@@ -141,11 +141,18 @@ pub(super) fn arithmetic_detail(failure: &ArithmeticFailure) -> String {
     }
 }
 
-/// The pinned `` `<name>` uniqueness `` detail of a uniqueness violation,
-/// shared by the Display composition and
-/// [`Error::typed_detail`](super::Error::typed_detail).
-pub(super) fn uniqueness_detail(name: &str) -> String {
-    format!("`{name}` uniqueness")
+/// The `` `<name>` uniqueness (label `<L>`, properties `<p1>`, `<p2>`) ``
+/// detail of a uniqueness violation (ADR-0913): the pinned prefix, then the
+/// constraint's label and property keys. Shared by the Display composition
+/// and [`Error::typed_detail`](super::Error::typed_detail); no property
+/// value is ever rendered.
+pub(super) fn uniqueness_detail(name: &str, label: &str, properties: &[String]) -> String {
+    let properties = properties
+        .iter()
+        .map(|property| format!("`{property}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("`{name}` uniqueness (label `{label}`, properties {properties})")
 }
 
 /// The one `"<token>: <detail>"` join — the composition every pinned
@@ -162,8 +169,11 @@ pub(super) fn token_prefixed(token: &str, detail: impl Into<String>) -> String {
 /// [`Error::UniquenessViolation`](super::Error::UniquenessViolation)'s
 /// Display without the `semantic error: ` prefix, for error composition
 /// that embeds the violation's message.
-pub fn uniqueness_violation_detail(name: &str) -> String {
-    token_prefixed(CONSTRAINT_VALIDATION_FAILED, uniqueness_detail(name))
+pub fn uniqueness_violation_detail(name: &str, label: &str, properties: &[String]) -> String {
+    token_prefixed(
+        CONSTRAINT_VALIDATION_FAILED,
+        uniqueness_detail(name, label, properties),
+    )
 }
 
 /// The CE text of an unknown graph, `Graph not found: <name>` — the one

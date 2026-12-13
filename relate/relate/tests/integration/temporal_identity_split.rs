@@ -92,7 +92,7 @@ fn datetimes_at_the_same_instant_with_different_offsets_do_not_conflict() {
     c.query("CREATE (:X {dt: datetime('2024-01-01T12:00:00+02:00')})")
         .unwrap();
     let err = err_text(c.query("CREATE (:X {dt: datetime('2024-01-01T12:00:00+02:00')})"));
-    assert_eq!(err, uniqueness("x_dt"));
+    assert_eq!(err, uniqueness("x_dt", "X", &["dt"]));
     assert_eq!(scalar(&mut c, COUNT_X), Value::Int(3));
 }
 
@@ -166,7 +166,7 @@ fn times_at_the_same_instant_with_different_offsets_do_not_conflict() {
     // `Z` and `+00:00` spell one time, so the second spelling conflicts.
     c.query("CREATE (:X {dt: time('12:00+00:00')})").unwrap();
     let err = err_text(c.query("CREATE (:X {dt: time('12:00Z')})"));
-    assert_eq!(err, uniqueness("x_dt"));
+    assert_eq!(err, uniqueness("x_dt", "X", &["dt"]));
     assert_eq!(scalar(&mut c, COUNT_X), Value::Int(3));
 }
 

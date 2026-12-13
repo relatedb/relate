@@ -39,7 +39,7 @@ fn text(s: &str) -> Value {
 fn violation(view: &ExecGraph<'_>) -> Option<String> {
     match view.check_unique_writes() {
         Ok(()) => None,
-        Err(Error::UniquenessViolation { name }) => Some(name),
+        Err(Error::UniquenessViolation { name, .. }) => Some(name),
         Err(other) => panic!("unexpected error: {other}"),
     }
 }
@@ -303,5 +303,42 @@ fn a_grouped_change_is_judged_after_its_last_write() {
         violation(&view).as_deref(),
         Some("l_k"),
         "ungrouped writes are judged one by one"
+    );
+}
+
+/// The recorded violation carries the constraint's label and property keys
+/// beside its name (a relationship constraint names its type as the label),
+/// rendered once, with no value in the text.
+#[test]
+fn the_recorded_violation_names_the_label_and_property_keys() {
+    let g = Graph::default();
+    let scratch = write_scratch(&g);
+    let view = ExecGraph::write(&g, &scratch);
+    unique(&view, "c_name", false, "City", &["name", "country"]);
+    for _ in 0..2 {
+        view.create_node(
+            vec!["City".into()],
+            props(&[("name", text("Paris")), ("country", text("FR"))]),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        view.check_unique_writes().unwrap_err().to_string(),
+        "semantic error: ConstraintValidationFailed: `c_name` uniqueness \
+         (label `City`, properties `name`, `country`)"
+    );
+
+    let rels = write_scratch(&g);
+    let view = ExecGraph::write(&g, &rels);
+    unique(&view, "r_k", true, "R", &["k"]);
+    let a = view.create_node(vec![], BTreeMap::new()).unwrap();
+    for _ in 0..2 {
+        view.create_rel(a, a, "R".into(), props(&[("k", Value::Int(7))]))
+            .unwrap();
+    }
+    assert_eq!(
+        view.check_unique_writes().unwrap_err().to_string(),
+        "semantic error: ConstraintValidationFailed: `r_k` uniqueness \
+         (label `R`, properties `k`)"
     );
 }
