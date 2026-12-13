@@ -161,7 +161,7 @@ fn direct_fold_counts_distinct_employees_from_organisation() {
 }
 
 #[test]
-fn both_end_predicate_stays_on_the_scratch_fold() {
+fn both_end_predicate_engages_morsel_slot_pred() {
     let g = Graph::default();
     g.begin_write().unwrap();
     let matching = g
@@ -207,7 +207,7 @@ fn both_end_predicate_stays_on_the_scratch_fold() {
          RETURN o.name AS name, count(*) AS n";
     let _ = take_path_fold_bindings();
     let folded = exec_cypher(&g, query);
-    assert_eq!(take_path_fold_bindings(), 0);
+    assert_eq!(take_path_fold_bindings(), 1);
     let grouped = exec_cypher(&g, &format!("{query} GROUP BY o.name"));
     let mut folded_rows = folded.rows.clone();
     let mut grouped_rows = grouped.rows.clone();
