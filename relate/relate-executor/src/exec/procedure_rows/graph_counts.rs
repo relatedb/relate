@@ -135,12 +135,43 @@ fn key_statistics_entry(published: &crate::graph::PublishedKeyStats) -> Value {
     ]))
 }
 
+/// One entity-count entry list (Neo4j's GRAPH COUNTS shape): a first total
+/// entry carrying only `count` — no name key, Neo4j's spelling — then one
+/// `{token_key, count}` entry per token with live entities, in the
+/// snapshot's name order. The per-token counts are exact (a multi-labeled
+/// node counts once per label entry), so they may sum above the total
+/// entry; the total entry is the exact whole-population count, not the sum.
+fn entity_count_entries(
+    token_key: &'static str,
+    counts: &crate::graph::TokenCounts<String>,
+) -> Value {
+    let mut entries = Vec::with_capacity(1 + counts.per_token.len());
+    entries.push(Value::map(BTreeMap::from([(
+        "count".to_string(),
+        count_value(counts.total),
+    )])));
+    entries.extend(counts.per_token.iter().map(|(token, count)| {
+        Value::map(BTreeMap::from([
+            (token_key.to_string(), Value::String(token.clone().into())),
+            ("count".to_string(), count_value(*count)),
+        ]))
+    }));
+    Value::List(entries.into())
+}
+
 /// The GRAPH COUNTS row: the requested `section` echoed back and `data`
-/// carrying the `constraints`, `indexes` and `keyStatistics` lists.
+/// carrying the `constraints`, `indexes`, `keyStatistics`, `nodes` and
+/// `relationships` lists.
 /// `keyStatistics` lists the per-key value statistics that are currently
 /// BUILT and nothing else: reading it never builds or requests a build, so a
 /// label no statement has consulted is absent, not empty-statistics.
-/// Node/relationship counts, `TOKENS`, `QUERIES` and `META` are not served —
+/// `nodes` and `relationships` (one bare `{count}` total entry, then one
+/// entry per label/type carrying live entities — Neo4j's GRAPH COUNTS
+/// shape) come from the maintained count state in one guarded snapshot;
+/// a commit that stays mid-apply past the read budget fails the call with
+/// a typed execution error — torn counts are never reported, and the
+/// payload's shape does not vary.
+/// `TOKENS`, `QUERIES` and `META` are not served —
 /// no scenario projects them, and an empty list would be a fabricated answer.
 pub(crate) fn graph_counts_row(
     graph: &ExecGraph<'_>,
@@ -175,6 +206,15 @@ pub(crate) fn graph_counts_row(
         "keyStatistics".to_string(),
         Value::List(key_statistics.into()),
     );
+    let counts = graph.base().graph_entity_counts(graph.cancel_token())?;
+    data.insert(
+        "nodes".to_string(),
+        entity_count_entries("label", &counts.nodes),
+    );
+    data.insert(
+        "relationships".to_string(),
+        entity_count_entries("relationshipType", &counts.relationships),
+    );
     Ok(BTreeMap::from([
         ("section".to_string(), Value::String(section.into())),
         ("data".to_string(), Value::map(data)),
@@ -206,7 +246,7 @@ mod tests {
 
     /// The entries of a `data.constraints`/`data.indexes` payload; a
     /// non-list cell is a fixture failure, never a silent skip.
-    fn entries_of(value: &Value) -> &[Value] {
+    pub(crate) fn entries_of(value: &Value) -> &[Value] {
         let Value::List(entries) = value else {
             panic!("payload is not a list: {value:?}");
         };
@@ -216,7 +256,7 @@ mod tests {
     /// Exactly one entry matches every `expected` cell, and that entry's key
     /// set is exactly `expected` — the one row-shape assertion both the
     /// single-entry corpus pins and the graph-type multi-entry test read.
-    fn assert_entry(entries: &[Value], expected: &[(&str, Value)]) {
+    pub(crate) fn assert_entry(entries: &[Value], expected: &[(&str, Value)]) {
         let matching: Vec<&relate_core::ValueMap> = entries
             .iter()
             .map(|value| match value {
@@ -383,5 +423,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod entity_counts_tests;
 #[cfg(test)]
 mod key_statistics_tests;

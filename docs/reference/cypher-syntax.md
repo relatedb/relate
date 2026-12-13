@@ -950,11 +950,35 @@ CALL apoc.meta.schema({sample: 1000}) YIELD value RETURN value;
 ```
 
 `db.stats.retrieve('GRAPH COUNTS')` (ADR-0497, ADR-0696) returns one row of
-`section` (the argument echoed back) and `data`, a map with three lists:
+`section` (the argument echoed back) and `data`, a map with five lists:
 `constraints` and `indexes` (one entry per named constraint or index, the
-rows `SHOW CONSTRAINTS` and `SHOW INDEXES` render) and `keyStatistics`, the
-per-key value statistics the engine has built. Any other section name is an
-`InvalidArgumentValue` error, and a `null` section is rejected the same way.
+rows `SHOW CONSTRAINTS` and `SHOW INDEXES` render), `keyStatistics`, the
+per-key value statistics the engine has built, and `nodes` and
+`relationships`, the live entity counts the engine maintains. Any other
+section name is an `InvalidArgumentValue` error, and a `null` section is
+rejected the same way.
+
+`nodes` and `relationships` carry the exact live counts the counting
+operator itself answers from — read in one consistent snapshot, never a
+scan. Each list leads with a total entry carrying only `count` (the exact
+whole-population count, label-less nodes and every type included), then one
+entry per label (`{label, count}`) or relationship type
+(`{relationshipType, count}`) carrying live entities, ordered by name. A
+multi-labeled node counts once per label entry, so the per-label counts may
+sum above the total entry. A label or type with no live entity has no
+entry. The counts describe the last committed state; a concurrent commit
+that stays in flight for the whole read window fails the call with an
+execution error instead of reporting torn numbers — issuing the call again
+after the commit lands is the caller's choice, not a driver-managed retry.
+
+```cypher
+CREATE (:Person {name: 'Alice'})-[:KNOWS {since: 2020}]->(:Person {name: 'Bob'});
+CALL db.stats.retrieve('GRAPH COUNTS')
+YIELD data
+RETURN data.nodes AS nodeCounts, data.relationships AS relCounts;
+-- nodeCounts: [{count: 2}, {label: 'Person', count: 2}]
+-- relCounts: [{count: 1}, {relationshipType: 'KNOWS', count: 1}]
+```
 
 `keyStatistics` lists one entry per `(label, property)` whose statistics are
 **currently built**, ordered by label then property. The engine builds a

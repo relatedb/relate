@@ -6,7 +6,10 @@
 //! readers, and the windowed consistency read (ADR-0387's Decision 1
 //! put the count family in one module; the degree histograms stay in
 //! `degree_stats.rs` — estimate state the counting operator never
-//! reads, charged and rebuilt on its own seams).
+//! reads, charged and rebuilt on its own seams — and the GRAPH COUNTS
+//! whole-population snapshot is collected, resolved and ordered by the
+//! `count_snapshot.rs` sibling, which owns no state of its own and
+//! reads through this module's one window).
 
 use std::collections::{HashMap, HashSet};
 
@@ -903,8 +906,11 @@ impl Graph {
 
     /// The probe read under the held bundle guard — no re-locking: the
     /// public `pattern_*` readers lock again and must not be called
-    /// from inside the window.
-    fn probe_count_under(&self, probe: CountProbe, stats: &CountStats) -> u64 {
+    /// from inside the window. Sibling-visible for the GRAPH COUNTS
+    /// snapshot (`count_snapshot.rs`), whose guarded collection reads
+    /// both whole-population totals through the probe family's one
+    /// spelling rather than a second.
+    pub(super) fn probe_count_under(&self, probe: CountProbe, stats: &CountStats) -> u64 {
         match probe {
             CountProbe::Label(label) => self.interned_count(&stats.label_counts, label.as_str()),
             CountProbe::Pair(s, t, e) => {
