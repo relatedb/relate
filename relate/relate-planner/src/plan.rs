@@ -46,6 +46,10 @@ pub struct PlanPart {
 /// tree's per-part strategies) borrows.
 pub type MatchStrategyMap = BTreeMap<(usize, usize), MatchStrategy>;
 
+/// Planner-cached WCOJ plans per `(part_idx, clause_idx)` for `MATCH` clauses
+/// selected as [`MatchStrategy::WcojIntersect`].
+pub type WcojPlanMap = BTreeMap<(usize, usize), crate::order::CachedWcojPlan>;
+
 /// Logical plan is a pipeline of clauses (plus UNION).
 ///
 /// Built by `plan`, which consumes the lowered `Query`: the plan owns the
@@ -69,6 +73,9 @@ pub struct LogicalPlan {
     /// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
     /// for `MATCH` clauses in this stage (ADR-0737).
     pub match_strategies: MatchStrategyMap,
+    /// Planner-cached WCOJ vertex orderings per `(part_idx, clause_idx)` for
+    /// `MATCH` clauses planned as `MatchStrategy::WcojIntersect`.
+    pub wcoj_plans: WcojPlanMap,
 }
 
 impl LogicalPlan {
@@ -103,6 +110,16 @@ impl LogicalPlan {
     /// this stage, if one was selected.
     pub fn match_strategy(&self, part_idx: usize, clause_idx: usize) -> Option<MatchStrategy> {
         self.match_strategies.get(&(part_idx, clause_idx)).copied()
+    }
+
+    /// Look up the cached [`crate::order::CachedWcojPlan`] for `clause_idx` in
+    /// `part_idx` of this stage, if WCOJ was selected.
+    pub fn wcoj_plan(
+        &self,
+        part_idx: usize,
+        clause_idx: usize,
+    ) -> Option<&crate::order::CachedWcojPlan> {
+        self.wcoj_plans.get(&(part_idx, clause_idx))
     }
 
     /// Every stage of this plan, top-level first: the plan itself, then each
@@ -390,7 +407,7 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
             stats,
         );
     }
-    let match_strategies = plan_match_strategies(&parts, stats);
+    let (match_strategies, wcoj_plans) = plan_match_strategies(&parts, stats);
     let next = next.map(|next| Box::new(plan_stages(*next, stats, true)));
     LogicalPlan {
         value_defs,
@@ -399,6 +416,7 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
         next,
         use_target: None,
         match_strategies,
+        wcoj_plans,
     }
 }
 

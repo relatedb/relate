@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 
 use relate_core::Result;
 use relate_ir::Clause;
-use relate_planner::{collect_fused_wcoj_run, MatchStrategy};
+use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
 use crate::eval::rows_logical_bytes;
@@ -18,7 +18,6 @@ use crate::row::Row;
 
 use super::agg_fold::FoldedResult;
 use super::aggregate::Aggregation;
-use super::graph_stats::GraphStats;
 use super::ladder_facts::{LadderFacts, MatchClauseInputs, MatchOperator};
 use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
 use super::match_clause::{charge_finished_container, run_match_operator_ladder, LadderRun};
@@ -505,8 +504,8 @@ fn try_fused_wcoj_arm<'a>(
     };
     let ExecCtx { graph, params, .. } = ctx;
     let bound: HashSet<String> = entering.iter().map(|(k, _)| k.to_string()).collect();
-    let stats = GraphStats::new(graph.base(), params);
-    let Some((run, plan)) = collect_fused_wcoj_run(&clauses[i..], &bound, &stats) else {
+    let Some((run, plan)) = super::join::wcoj_entry::resolve_fused_wcoj(ctx, clauses, i, &bound)
+    else {
         return Ok(None);
     };
     let k = run.clause_count;

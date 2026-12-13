@@ -20,6 +20,7 @@ use relate_names::Token;
 
 use crate::ctx::ExecCtx;
 use crate::eval::binary_pure;
+use crate::eval::bytecode::PreparedBytecode;
 use crate::exec::pattern_policies::MatchTail;
 use crate::exec::pushdown::{residual_ok, MatchCap, Residual};
 use crate::graph::{AdjReadGuards, MorselReadGuards, NodeReadGuard, PeerHop, RelReadGuard};
@@ -105,9 +106,10 @@ impl WcojSink<'_, '_, '_> {
     }
 }
 
-pub(super) struct WcojState<'a, 'c, 'cap> {
+pub(super) struct WcojState<'a, 'p, 'c, 'cap> {
     pub(super) ctx: ExecCtx<'a>,
-    pub(super) program: CompiledWcoj<'a>,
+    pub(super) program: &'p CompiledWcoj<'a>,
+    pub(super) prepared_bytecodes: Vec<Option<PreparedBytecode<'p>>>,
     pub(super) cache: CsrCache,
     pub(super) seen_scratch: UsedSet,
     pub(super) bound_nodes: Vec<NodeId>,
@@ -144,7 +146,7 @@ impl<'g> WcojReadAccess<'g> {
     }
 }
 
-impl WcojState<'_, '_, '_> {
+impl WcojState<'_, '_, '_, '_> {
     pub(super) fn run(&mut self, patterns: &[&PathPattern]) -> Result<()> {
         let (pi, ni) = self.program.start_occ;
         let seed = self.ctx.scope_seed();
@@ -171,8 +173,8 @@ impl WcojState<'_, '_, '_> {
     }
 }
 
-struct WcojWalk<'s, 'a, 'c, 'cap, 'g> {
-    state: &'s mut WcojState<'a, 'c, 'cap>,
+struct WcojWalk<'s, 'a, 'p, 'c, 'cap, 'g> {
+    state: &'s mut WcojState<'a, 'p, 'c, 'cap>,
     access: WcojReadAccess<'g>,
 }
 
@@ -293,7 +295,7 @@ fn eval_cross_pred_owned(
     eval_value_cmp(graph.cancel_token(), pred.op, &lhs, &rhs)
 }
 
-impl WcojWalk<'_, '_, '_, '_, '_> {
+impl WcojWalk<'_, '_, '_, '_, '_, '_> {
     #[inline]
     fn admit(&mut self, level: usize, cand: NodeId, ts: u64) -> Result<bool> {
         match &self.access {
@@ -314,10 +316,16 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
                 Ok(true)
             }
             WcojReadAccess::Owned => {
-                if !self.state.program.levels[level]
-                    .filter
-                    .admits(self.state.ctx, cand)?
-                {
+                let prepared = self
+                    .state
+                    .prepared_bytecodes
+                    .get_mut(level)
+                    .and_then(Option::as_mut);
+                if !self.state.program.levels[level].filter.admits(
+                    self.state.ctx,
+                    prepared,
+                    cand,
+                )? {
                     return Ok(false);
                 }
                 let n_preds = self.state.program.levels[level].cross_preds.len();
@@ -338,7 +346,10 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
     /// guards on clean read snapshots, else fall back to overlay reads (`None`).
     fn with_adj_rel_guards<R>(
         &mut self,
-        f: impl FnOnce(&mut WcojState<'_, '_, '_>, Option<(&AdjReadGuards<'_>, &RelReadGuard<'_>)>) -> R,
+        f: impl FnOnce(
+            &mut WcojState<'_, '_, '_, '_>,
+            Option<(&AdjReadGuards<'_>, &RelReadGuard<'_>)>,
+        ) -> R,
     ) -> R {
         match &self.access {
             WcojReadAccess::Guarded(g) => f(self.state, Some((&g.adj, &g.rels))),
@@ -649,7 +660,7 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
     }
 }
 
-impl WcojState<'_, '_, '_> {
+impl WcojState<'_, '_, '_, '_> {
     fn build_bound_row(&self, base: Option<&Row>) -> Row {
         let mut row = base.cloned().unwrap_or_default();
         for (lvl, spec) in self.program.levels.iter().enumerate() {

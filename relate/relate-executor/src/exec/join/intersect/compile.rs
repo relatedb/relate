@@ -19,20 +19,27 @@ use crate::graph::NodeReadGuard;
 
 use super::super::csr_intersect::TypeTable;
 
-/// Prepared per-vertex static label checks and compiled `NodeBytecode`.
+/// Immutable per-vertex static label checks and compiled `NodeBytecode`.
+/// Prepared per-worker bytecode scratch lives in [`WcojState::prepared_bytecodes`]
+/// so one [`CompiledWcoj`] is shared (`Sync`) across all parallel workers.
 pub(super) struct VertexFilter<'a> {
     labels: Vec<InternedLabels<'a>>,
-    bytecode: Option<PreparedBytecode<'static>>,
+    bytecode: Option<NodeBytecode>,
 }
 
 impl VertexFilter<'_> {
-    pub(super) fn admits(&mut self, ctx: ExecCtx<'_>, node: NodeId) -> Result<bool> {
+    pub(super) fn admits(
+        &self,
+        ctx: ExecCtx<'_>,
+        prepared: Option<&mut PreparedBytecode<'_>>,
+        node: NodeId,
+    ) -> Result<bool> {
         for lbl in &self.labels {
             if !lbl.admits(ctx.graph, node) {
                 return Ok(false);
             }
         }
-        if let Some(bc) = &mut self.bytecode {
+        if let Some(bc) = prepared {
             return bc.admits(ctx, node);
         }
         Ok(true)
@@ -250,6 +257,28 @@ pub(in crate::exec::join) struct CompiledWcoj<'a> {
 }
 
 impl<'a> CompiledWcoj<'a> {
+    /// Prepare per-worker mutable bytecode scratch for levels that carry a
+    /// `NodeBytecode` filter. Returns an empty `Vec` (zero allocations) when
+    /// no level carries bytecode.
+    pub(in crate::exec::join) fn prepare_bytecodes(
+        &self,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Vec<Option<PreparedBytecode<'_>>>> {
+        if self.levels.iter().all(|l| l.filter.bytecode.is_none()) {
+            return Ok(Vec::new());
+        }
+        self.levels
+            .iter()
+            .map(|l| {
+                l.filter
+                    .bytecode
+                    .as_ref()
+                    .map(|bc| bc.prepare(ctx))
+                    .transpose()
+            })
+            .collect()
+    }
+
     /// Whether this WCOJ program evaluates only static label checks and
     /// guard-ready cross-vertex comparisons (no `PreparedBytecode` property
     /// filters and no residual `WHERE` conjuncts), allowing per-morsel
@@ -381,7 +410,7 @@ impl<'a> CompiledWcoj<'a> {
                 ) else {
                     return Ok(None);
                 };
-                Some(code.prepare_owned(ctx)?)
+                Some(code)
             } else {
                 None
             };

@@ -214,18 +214,25 @@ fn per_row_expand_cost(
     apply_hop_bound(1, start_node, rel, seed_is_start, stats).max(1)
 }
 
-/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` map for one
-/// stage's parts — [`crate::plan::MatchStrategyMap`], the table's one
-/// type spelling, on the producing side too.
+/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` and cached
+/// `WcojPlan` maps for one stage's parts — [`crate::plan::MatchStrategyMap`]
+/// and [`crate::plan::WcojPlanMap`].
 pub(crate) fn plan_match_strategies(
     parts: &[crate::plan::PlanPart],
     stats: &dyn PatternStats,
-) -> crate::plan::MatchStrategyMap {
+) -> (crate::plan::MatchStrategyMap, crate::plan::WcojPlanMap) {
     let mut strategies = crate::plan::MatchStrategyMap::new();
+    let mut wcoj_plans = crate::plan::WcojPlanMap::new();
     for (part_idx, part) in parts.iter().enumerate() {
-        plan_part_strategies(part_idx, &part.clauses, stats, &mut strategies);
+        let _ = plan_part_strategies_with_bounds(
+            part_idx,
+            &part.clauses,
+            stats,
+            &mut strategies,
+            Some(&mut wcoj_plans),
+        );
     }
-    strategies
+    (strategies, wcoj_plans)
 }
 
 struct ClauseScope<'a> {
@@ -326,7 +333,7 @@ pub(crate) fn plan_clause_strategies(
     stats: &dyn PatternStats,
 ) -> Vec<ClausePlan> {
     let mut map = crate::plan::MatchStrategyMap::new();
-    let bounds = plan_part_strategies_with_bounds(0, clauses, stats, &mut map);
+    let bounds = plan_part_strategies_with_bounds(0, clauses, stats, &mut map, None);
     bounds
         .into_iter()
         .enumerate()
@@ -337,20 +344,12 @@ pub(crate) fn plan_clause_strategies(
         .collect()
 }
 
-fn plan_part_strategies(
-    part_idx: usize,
-    clauses: &[Clause],
-    stats: &dyn PatternStats,
-    out: &mut crate::plan::MatchStrategyMap,
-) {
-    let _ = plan_part_strategies_with_bounds(part_idx, clauses, stats, out);
-}
-
 fn plan_part_strategies_with_bounds(
     part_idx: usize,
     clauses: &[Clause],
     stats: &dyn PatternStats,
     out: &mut crate::plan::MatchStrategyMap,
+    mut wcoj_out: Option<&mut crate::plan::WcojPlanMap>,
 ) -> Vec<HashSet<String>> {
     let mut scope: Vec<String> = Vec::new();
     let mut bound: HashSet<String> = HashSet::new();
@@ -369,10 +368,18 @@ fn plan_part_strategies_with_bounds(
                 ..
             }
         ) {
-            if let Some((run, _plan)) =
-                collect_fused_wcoj_run(&clauses[clause_idx..], &bound, stats)
+            if let Some((run, plan)) = collect_fused_wcoj_run(&clauses[clause_idx..], &bound, stats)
             {
                 out.insert((part_idx, clause_idx), MatchStrategy::WcojIntersect);
+                if let Some(wcoj_map) = wcoj_out.as_deref_mut() {
+                    wcoj_map.insert(
+                        (part_idx, clause_idx),
+                        super::wcoj::CachedWcojPlan {
+                            clause_count: run.clause_count,
+                            plan,
+                        },
+                    );
+                }
                 bounds_out.push(bound.clone());
                 advance_clause_state(
                     &mut scope,

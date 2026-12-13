@@ -165,12 +165,13 @@ const HASH_COUNT_ENTRY_BYTES: u64 = 32;
 
 fn run_per_root_chunks<'a>(
     ctx: ExecCtx<'a>,
-    program: CompiledWcoj<'a>,
+    program: &CompiledWcoj<'a>,
     residual_scope: HashSet<String>,
     for_each_chunk: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
 ) -> Result<Vec<(NodeId, u128)>> {
     let n_verts = program.levels.len();
     let n_edges = program.edge_vars.len();
+    let prepared_bytecodes = program.prepare_bytecodes(ctx)?;
     let cache = CsrCache::new(ctx.graph)?;
     let mut counts: Vec<(NodeId, u128)> = Vec::new();
     let mut retained = ctx.graph.retain_bytes(0)?;
@@ -179,6 +180,7 @@ fn run_per_root_chunks<'a>(
         let mut state = WcojState {
             ctx,
             program,
+            prepared_bytecodes,
             cache,
             seen_scratch: UsedSet::default(),
             bound_nodes: vec![0; n_verts],
@@ -191,7 +193,7 @@ fn run_per_root_chunks<'a>(
             },
         };
         for_each_chunk(&mut |chunk| {
-            let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
+            let access = WcojReadAccess::for_chunk(ctx.graph, state.program);
             state.run_chunk(chunk, access)?;
             if let WcojSink::PerRootCount { counts, .. } = &state.sink {
                 let added = counts.len().saturating_sub(charged_len);
@@ -213,13 +215,14 @@ fn run_per_root_chunks<'a>(
 
 fn run_grouped_level_chunks<'a>(
     ctx: ExecCtx<'a>,
-    program: CompiledWcoj<'a>,
+    program: &CompiledWcoj<'a>,
     residual_scope: HashSet<String>,
     group_level: usize,
     for_each_chunk: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
 ) -> Result<HashMap<NodeId, u128>> {
     let n_verts = program.levels.len();
     let n_edges = program.edge_vars.len();
+    let prepared_bytecodes = program.prepare_bytecodes(ctx)?;
     let cache = CsrCache::new(ctx.graph)?;
     let mut counts: HashMap<NodeId, u128> = HashMap::new();
     let mut retained = ctx.graph.retain_bytes(0)?;
@@ -228,6 +231,7 @@ fn run_grouped_level_chunks<'a>(
         let mut state = WcojState {
             ctx,
             program,
+            prepared_bytecodes,
             cache,
             seen_scratch: UsedSet::default(),
             bound_nodes: vec![0; n_verts],
@@ -240,7 +244,7 @@ fn run_grouped_level_chunks<'a>(
             },
         };
         for_each_chunk(&mut |chunk| {
-            let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
+            let access = WcojReadAccess::for_chunk(ctx.graph, state.program);
             state.run_chunk(chunk, access)?;
             if let WcojSink::GroupedByLevel { counts, .. } = &state.sink {
                 let added = counts.len().saturating_sub(charged_len);
@@ -325,15 +329,9 @@ pub(super) fn try_fold_wcoj_grouped(
             |worker_ctx, source| {
                 let _worker_charge =
                     relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-                let worker_program =
-                    CompiledWcoj::compile(worker_ctx, &run.patterns, &run.where_clauses, plan)?
-                        .expect("WCOJ program already compiled on coordinator");
-                run_per_root_chunks(
-                    worker_ctx,
-                    worker_program,
-                    residual_scope.clone(),
-                    |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
-                )
+                run_per_root_chunks(worker_ctx, &program, residual_scope.clone(), |on_chunk| {
+                    source.for_each_chunk(worker_ctx.graph, on_chunk)
+                })
             },
             |acc, part| {
                 retained.add_bytes(
@@ -346,7 +344,7 @@ pub(super) fn try_fold_wcoj_grouped(
         )? {
             merged
         } else {
-            run_per_root_chunks(ctx, program, residual_scope, |on_chunk| {
+            run_per_root_chunks(ctx, &program, residual_scope, |on_chunk| {
                 for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
                     on_chunk(chunk)?;
                 }
@@ -364,12 +362,9 @@ pub(super) fn try_fold_wcoj_grouped(
             |worker_ctx, source| {
                 let _worker_charge =
                     relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-                let worker_program =
-                    CompiledWcoj::compile(worker_ctx, &run.patterns, &run.where_clauses, plan)?
-                        .expect("WCOJ program already compiled on coordinator");
                 run_grouped_level_chunks(
                     worker_ctx,
-                    worker_program,
+                    &program,
                     residual_scope.clone(),
                     group_level,
                     |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
@@ -393,7 +388,7 @@ pub(super) fn try_fold_wcoj_grouped(
         )? {
             merged
         } else {
-            run_grouped_level_chunks(ctx, program, residual_scope, group_level, |on_chunk| {
+            run_grouped_level_chunks(ctx, &program, residual_scope, group_level, |on_chunk| {
                 for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
                     on_chunk(chunk)?;
                 }

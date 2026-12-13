@@ -783,3 +783,47 @@ fn wcoj_clamps_post_delete_high_water_sum_sq_to_max_degree() {
         "clamped SPARSE (max_degree=2) must still start from a before DENSE (50), got: {names:?}"
     );
 }
+
+#[test]
+fn logical_plan_caches_wcoj_plan_for_single_and_fused_cycles() {
+    let stats = DirectedStubStats::new().label("N", 1_000).rel("E", 5_000);
+    let mut no_writes = |_: &str| false;
+
+    let single = crate::plan_with_stats(
+        relate_front::parse_and_lower(
+            "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) RETURN count(*)",
+        )
+        .unwrap(),
+        &mut no_writes,
+        &stats,
+    )
+    .unwrap();
+    let cached_single = single
+        .wcoj_plan(0, 0)
+        .expect("single-MATCH cycle must cache WcojPlan on LogicalPlan");
+    assert_eq!(cached_single.clause_count, 1);
+    assert_eq!(cached_single.plan.vertices.len(), 3);
+
+    let fused = crate::plan_with_stats(
+        relate_front::parse_and_lower(
+            "MATCH (a:N)-[:E]->(b:N) MATCH (b)-[:E]->(c:N) MATCH (a)-[:E]->(c) RETURN count(*)",
+        )
+        .unwrap(),
+        &mut no_writes,
+        &stats,
+    )
+    .unwrap();
+    let cached_fused = fused
+        .wcoj_plan(0, 0)
+        .expect("fused 3-MATCH cycle must cache WcojPlan on LogicalPlan");
+    assert_eq!(cached_fused.clause_count, 3);
+    assert_eq!(cached_fused.plan.vertices.len(), 3);
+
+    let acyclic = crate::plan_with_stats(
+        relate_front::parse_and_lower("MATCH (a:N)-[:E]->(b:N) RETURN count(*)").unwrap(),
+        &mut no_writes,
+        &stats,
+    )
+    .unwrap();
+    assert!(acyclic.wcoj_plan(0, 0).is_none());
+}

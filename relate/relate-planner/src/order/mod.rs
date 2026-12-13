@@ -51,8 +51,8 @@ pub(crate) use strategy::{plan_clause_strategies, plan_match_strategies, ClauseP
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
 use walk_cost::{scale_rate, score_multi_hop_work, score_output_walk, RelTypes, WalkCost};
 pub use wcoj::{
-    collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
-    WcojPlan, WcojVertexPlan,
+    collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, CachedWcojPlan, FusedWcojRun, WcojBackEdge,
+    WcojEdgeRef, WcojPlan, WcojVertexPlan,
 };
 
 /// Total-ordered `f64` wrapper using `f64::total_cmp` for deterministic,

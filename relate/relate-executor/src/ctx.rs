@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 use relate_core::{Result, Value};
-use relate_planner::{LogicalPlan, MatchStrategy, MatchStrategyMap};
+use relate_planner::{CachedWcojPlan, LogicalPlan, MatchStrategy, MatchStrategyMap, WcojPlanMap};
 use web_time::Instant;
 
 use crate::metrics::PhaseTimes;
@@ -215,6 +215,7 @@ impl<'a> QueryCtx<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct PartStrategies<'p> {
     map: &'p MatchStrategyMap,
+    wcoj_plans: &'p WcojPlanMap,
     part_idx: usize,
     clause_offset: usize,
 }
@@ -223,6 +224,7 @@ impl<'p> PartStrategies<'p> {
     pub(crate) fn for_part(plan: &'p LogicalPlan, part_idx: usize) -> Self {
         Self {
             map: &plan.match_strategies,
+            wcoj_plans: &plan.wcoj_plans,
             part_idx,
             clause_offset: 0,
         }
@@ -232,6 +234,11 @@ impl<'p> PartStrategies<'p> {
         self.map
             .get(&(self.part_idx, self.clause_offset + clause_idx))
             .copied()
+    }
+
+    pub(crate) fn wcoj_plan(self, clause_idx: usize) -> Option<&'p CachedWcojPlan> {
+        self.wcoj_plans
+            .get(&(self.part_idx, self.clause_offset + clause_idx))
     }
 
     pub(crate) fn at_clause_offset(self, offset: usize) -> Self {
@@ -375,6 +382,12 @@ impl<'a> ExecCtx<'a> {
     /// context's clause base, if planned.
     pub(crate) fn strategy(self, clause_idx: usize) -> Option<MatchStrategy> {
         self.strategies.and_then(|s| s.get(clause_idx))
+    }
+
+    /// Planner-cached WCOJ plan for `clause_idx` relative to this context's
+    /// clause base, if WCOJ was selected.
+    pub(crate) fn wcoj_plan(self, clause_idx: usize) -> Option<&'a CachedWcojPlan> {
+        self.strategies.and_then(|s| s.wcoj_plan(clause_idx))
     }
 }
 

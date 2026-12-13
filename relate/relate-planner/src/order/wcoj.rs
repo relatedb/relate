@@ -58,6 +58,15 @@ pub struct WcojPlan {
     pub edge_count: usize,
 }
 
+/// Planner-cached WCOJ plan attached to a `(part_idx, clause_idx)` slot on
+/// [`crate::LogicalPlan`], recording the number of fused consecutive `MATCH`
+/// clauses alongside the precomputed [`WcojPlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedWcojPlan {
+    pub clause_count: usize,
+    pub plan: WcojPlan,
+}
+
 /// Maximal fused prefix of consecutive plain `MATCH` clauses admitted by WCOJ,
 /// flattened into one pattern list with per-pattern edge uniqueness groups.
 #[derive(Debug)]
@@ -70,6 +79,52 @@ pub struct FusedWcojRun<'a> {
     pub pattern_groups: Vec<Option<u16>>,
     /// Non-`None` clause-level `WHERE` expressions in clause order.
     pub where_clauses: Vec<&'a Expr>,
+}
+
+impl<'a> FusedWcojRun<'a> {
+    /// Reconstruct the borrowed pattern/WHERE slices for a previously planned
+    /// prefix of `clause_count` consecutive plain `MATCH` clauses without
+    /// re-running WCOJ cycle/cost planning.
+    pub fn from_clauses(clauses: &'a [Clause], clause_count: usize) -> Option<Self> {
+        if clause_count == 0 || clauses.len() < clause_count {
+            return None;
+        }
+        let mut patterns = Vec::new();
+        let mut pattern_groups = Vec::new();
+        let mut where_clauses = Vec::new();
+        for (clause_idx, clause) in clauses[..clause_count].iter().enumerate() {
+            let Clause::Match {
+                optional: false,
+                search: None,
+                match_mode,
+                patterns: clause_pats,
+                where_clause,
+                ..
+            } = clause
+            else {
+                return None;
+            };
+            let clause_edges: usize = clause_pats.iter().map(|p| p.rels.len()).sum();
+            let group = match match_mode {
+                MatchMode::RepeatableElements => None,
+                MatchMode::DifferentRelationships if clause_edges <= 1 => None,
+                MatchMode::DifferentRelationships => Some(u16::try_from(clause_idx).ok()?),
+            };
+            for p in clause_pats {
+                patterns.push(p);
+                pattern_groups.push(group);
+            }
+            if let Some(w) = where_clause {
+                where_clauses.push(w);
+            }
+        }
+        Some(Self {
+            clause_count,
+            patterns,
+            pattern_groups,
+            where_clauses,
+        })
+    }
 }
 
 pub(super) struct RawEdge {
@@ -123,57 +178,17 @@ pub fn collect_fused_wcoj_run<'a>(
     }
 
     for k in (1..=run_len).rev() {
-        let mut patterns: Vec<&'a PathPattern> = Vec::new();
-        let mut pattern_groups: Vec<Option<u16>> = Vec::new();
-        let mut where_clauses: Vec<&'a Expr> = Vec::new();
-        let mut overflow = false;
-
-        for (clause_idx, clause) in clauses[..k].iter().enumerate() {
-            let Clause::Match {
-                match_mode,
-                patterns: clause_pats,
-                where_clause,
-                ..
-            } = clause
-            else {
-                unreachable!("run_len only spans plain MATCH clauses");
-            };
-            let clause_edges: usize = clause_pats.iter().map(|p| p.rels.len()).sum();
-            let group = match match_mode {
-                MatchMode::RepeatableElements => None,
-                MatchMode::DifferentRelationships if clause_edges <= 1 => None,
-                MatchMode::DifferentRelationships => {
-                    let Ok(gid) = u16::try_from(clause_idx) else {
-                        overflow = true;
-                        break;
-                    };
-                    Some(gid)
-                }
-            };
-            for p in clause_pats {
-                patterns.push(p);
-                pattern_groups.push(group);
-            }
-            if let Some(w) = where_clause {
-                where_clauses.push(w);
-            }
-        }
-        if overflow {
+        let Some(run) = FusedWcojRun::from_clauses(clauses, k) else {
             continue;
-        }
-
-        if let Some(plan) =
-            plan_wcoj_fused(&patterns, &pattern_groups, &where_clauses, bound, stats)
-        {
-            return Some((
-                FusedWcojRun {
-                    clause_count: k,
-                    patterns,
-                    pattern_groups,
-                    where_clauses,
-                },
-                plan,
-            ));
+        };
+        if let Some(plan) = plan_wcoj_fused(
+            &run.patterns,
+            &run.pattern_groups,
+            &run.where_clauses,
+            bound,
+            stats,
+        ) {
+            return Some((run, plan));
         }
     }
 

@@ -98,8 +98,8 @@ pub use crate::order::{
     evaluate_cross_clause_cost, hop_extension, junction_legs_have_cross_inline_refs,
     patterns_have_cross_inline_refs, plan_value_buckets, plan_wcoj, plan_wcoj_fused, reverse_path,
     reverse_varlen_leg, seed_on_rel_start, seed_rows, split_junction_legs, walk_cost,
-    where_conjuncts_of, Basis, Bound, CrossClauseCost, CrossClauseSearchEnd, Estimate,
-    FusedWcojRun, Hop, HopExtension, JunctionSplitPoint, MatchStrategy, SeekPick,
+    where_conjuncts_of, Basis, Bound, CachedWcojPlan, CrossClauseCost, CrossClauseSearchEnd,
+    Estimate, FusedWcojRun, Hop, HopExtension, JunctionSplitPoint, MatchStrategy, SeekPick,
     SelectivityBucket, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan,
     HASH_JOIN_MIN_SIDE_ROWS,
 };
@@ -111,7 +111,7 @@ pub use crate::plan::{
     plan_is_create_only, plan_missing_parameters, plan_missing_parameters_where, plan_output_names,
     plan_output_names_expect, plan_parameter_names, plan_with_stats, plan_with_tokens,
     query_any_clause, try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts,
-    walk_query_parts, LogicalPlan, MatchStrategyMap, PlanPart,
+    walk_query_parts, LogicalPlan, MatchStrategyMap, PlanPart, WcojPlanMap,
 };
 pub use crate::query_type::{query_type, QueryType};
 pub use crate::stats::{
