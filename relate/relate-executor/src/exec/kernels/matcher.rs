@@ -395,7 +395,7 @@ fn try_compile_cross_filter<'a>(
     node_var_slots: &BTreeMap<&SmallName, usize>,
     scope: ValueScope<'_>,
 ) -> Option<CrossSlotFilter<'a>> {
-    if let Some(pred) = crate::eval::slot_pred::SlotPred::compile(conjunct, false, |var| {
+    if let Some(pred) = crate::eval::slot_pred::SlotPred::compile(conjunct, true, |var| {
         node_var_slots.get(var).copied()
     }) {
         return Some(CrossSlotFilter::SlotPred(pred));

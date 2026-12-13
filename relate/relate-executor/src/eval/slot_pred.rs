@@ -78,15 +78,21 @@ impl SlotCmpOp {
     }
 
     #[inline]
-    pub(crate) const fn matches_id(self, a: NodeId, b: NodeId) -> bool {
+    pub(crate) const fn matches_ord(self, ord: std::cmp::Ordering) -> bool {
+        use std::cmp::Ordering;
         match self {
-            Self::Eq => a == b,
-            Self::Neq => a != b,
-            Self::Lt => a < b,
-            Self::Lte => a <= b,
-            Self::Gt => a > b,
-            Self::Gte => a >= b,
+            Self::Eq => matches!(ord, Ordering::Equal),
+            Self::Neq => !matches!(ord, Ordering::Equal),
+            Self::Lt => matches!(ord, Ordering::Less),
+            Self::Lte => !matches!(ord, Ordering::Greater),
+            Self::Gt => matches!(ord, Ordering::Greater),
+            Self::Gte => !matches!(ord, Ordering::Less),
         }
+    }
+
+    #[inline]
+    pub(crate) fn matches_id(self, a: NodeId, b: NodeId) -> bool {
+        self.matches_ord(a.cmp(&b))
     }
 }
 
@@ -358,15 +364,8 @@ fn eval_value_cmp(
         return Ok(false);
     }
     match (lhs, rhs) {
-        (Value::Int(a), Value::Int(b)) => Ok(op.matches_id(*a, *b)),
-        (Value::String(a), Value::String(b)) => Ok(match op {
-            SlotCmpOp::Eq => a == b,
-            SlotCmpOp::Neq => a != b,
-            SlotCmpOp::Lt => a < b,
-            SlotCmpOp::Lte => a <= b,
-            SlotCmpOp::Gt => a > b,
-            SlotCmpOp::Gte => a >= b,
-        }),
+        (Value::Int(a), Value::Int(b)) => Ok(op.matches_ord(a.cmp(b))),
+        (Value::String(a), Value::String(b)) => Ok(op.matches_ord(a.cmp(b))),
         _ => Ok(
             binary_pure(cancel, op.as_binary(), lhs.clone(), rhs.clone())?.truthy() == Some(true),
         ),
@@ -398,6 +397,20 @@ mod tests {
             let fast = exec_cypher(&g, q);
             let walk = with_kernels_disabled(|| exec_cypher(&g, q));
             assert_eq!(fast.rows, walk.rows, "parity mismatch for: {q}");
+        }
+        // Plan-shape engagement assertion: cross-slot property comparisons must
+        // stay off `KernelRung::Walker` in `PROFILE`.
+        for q in [
+            "MATCH (a:P)-[:K]->(b:P) WHERE a.age > b.age RETURN count(*)",
+            "MATCH (a:P)-[:K]->(b:P)-[:K]->(c:P) WHERE a.age > c.age RETURN count(*)",
+        ] {
+            let records = crate::exec::test_support::profiled(&g, q);
+            assert!(
+                !records
+                    .iter()
+                    .any(|r| matches!(r.kernel, Some(crate::metrics::KernelRung::Walker))),
+                "expected non-Walker PROFILE plan for: {q}"
+            );
         }
     }
 }
