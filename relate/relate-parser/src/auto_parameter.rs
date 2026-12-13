@@ -93,10 +93,15 @@ pub type AuthoredSpellings = Vec<AuthoredSpelling>;
 /// answers `1  +  2`); a template hit's plan was compiled from the
 /// FIRST statement's rewritten text, so the name inherits that
 /// statement's spacing — the one recorded divergence.
-pub fn substitute_auto_parameters(text: &str, spellings: &[AuthoredSpelling]) -> String {
+pub fn substitute_auto_parameters<'a, I>(text: &str, spellings: I) -> String
+where
+    I: IntoIterator<Item = &'a AuthoredSpelling>,
+    I::IntoIter: Clone,
+{
+    let spellings = spellings.into_iter();
     // The fast path: nothing carried, nothing to substitute (the common
     // statement — no literals extracted, no placeholders in any column).
-    if spellings.is_empty() {
+    if spellings.clone().next().is_none() {
         return text.to_string();
     }
     // Byte-wise accumulation over valid UTF-8 copied in order and valid
@@ -136,7 +141,10 @@ pub fn substitute_auto_parameters(text: &str, spellings: &[AuthoredSpelling]) ->
                     // try to read one whole name and match it exactly.
                     match read_auto_parameter_name(&bytes[index + 1..]) {
                         Some(ParsedName { name, .. }) => {
-                            match spellings.iter().find(|carried| carried.placeholder == name) {
+                            match spellings
+                                .clone()
+                                .find(|carried| carried.placeholder == name)
+                            {
                                 Some(carried) => {
                                     out.extend_from_slice(carried.authored.as_bytes());
                                 }

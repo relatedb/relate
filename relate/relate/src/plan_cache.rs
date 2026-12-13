@@ -132,21 +132,36 @@ pub(crate) struct PlanCacheEntry {
     pub(crate) hold: Option<PlanHold>,
 }
 
-/// The raw-string fast path's memory: one exact statement text, the
-/// values its literals extracted, and each extracted literal's authored
-/// spelling (ADR-0718 — the naming path's substitution input, recorded
-/// once so a raw hit never normalizes). The same text always extracts
-/// the same values and spellings, so the triple stays valid for as long
-/// as the entry does.
+/// One literal the normalizer extracted from a statement: the engine
+/// value it parameterizes and its authored spelling (ADR-0718 — the
+/// placeholder the compiled plan names it by, and the source text the
+/// naming path substitutes back). One record per literal on every cache
+/// channel, so the value and its spelling cannot drift apart; the
+/// effective-parameter map, the substitution lookup and the byte charge
+/// are all derived from it at their consumers.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Extracted {
+    pub(crate) value: Value,
+    pub(crate) spelling: relate_parser::AuthoredSpelling,
+}
+
+impl Extracted {
+    /// The placeholder name (`__AUTO_INT_0__`) the plan carries it as.
+    pub(crate) fn placeholder(&self) -> &str {
+        &self.spelling.placeholder
+    }
+}
+
+/// The raw-string fast path's memory: one exact statement text and the
+/// literals it extracted (ADR-0718 — recorded once so a raw hit never
+/// normalizes). The same text always extracts the same literals, so the
+/// pair stays valid for as long as the entry does.
 pub(crate) struct RawStatement {
     pub(crate) text: Box<str>,
-    /// Shared so a raw hit hands the values out as a pointer clone: the
+    /// Shared so a raw hit hands the literals out as a pointer clone: the
     /// hit path's only copy is the one it must make anyway, into the
     /// statement's effective parameter map.
-    pub(crate) values: Arc<Vec<(String, Value)>>,
-    /// The `(placeholder, authored spelling)` pairs, parallel to
-    /// `values` — shared for the same reason.
-    pub(crate) spellings: Arc<relate_parser::AuthoredSpellings>,
+    pub(crate) extracted: Arc<[Extracted]>,
 }
 
 /// The entry's shared handles a lookup hit carries (ADR-0503): its
@@ -406,11 +421,10 @@ impl PlanCacheEntry {
 #[derive(Debug)]
 pub(crate) struct HitPayload {
     pub(crate) handles: EntryHandles,
-    pub(crate) values: Arc<Vec<(String, Value)>>,
-    /// The statement's authored spellings (ADR-0718): stage 1's come from
-    /// the entry's recorded triple, stage 2's from the normalization that
-    /// just ran — either way, one pointer clone beside the values.
-    pub(crate) spellings: Arc<relate_parser::AuthoredSpellings>,
+    /// The statement's extracted literals (ADR-0718): stage 1's come from
+    /// the entry's recorded raw statement, stage 2's from the
+    /// normalization that just ran — either way, one pointer clone.
+    pub(crate) extracted: Arc<[Extracted]>,
     /// Which lookup stage produced the hit (LABS-1120), typed as the
     /// outcome it becomes when admission serves it as carried — the hit
     /// flavor itself, never a second vocabulary it converts into.
@@ -556,12 +570,10 @@ impl PlanCache {
             entry.raw.text.as_ref() == cypher && hop_bounds_match(&entry.handles.hop_bounds, params)
         })?;
         let handles = self.entries[index].handles();
-        let values = Arc::clone(&self.entries[index].raw.values);
-        let spellings = Arc::clone(&self.entries[index].raw.spellings);
+        let extracted = Arc::clone(&self.entries[index].raw.extracted);
         let hit = HitPayload {
             handles,
-            values,
-            spellings,
+            extracted,
             stage: PlanCacheOutcome::HitRawFastPath,
         };
         self.touch_at(index);
@@ -617,8 +629,7 @@ impl PlanCache {
             &plan,
             physical.as_deref(),
             &entry.raw.text,
-            &entry.raw.values,
-            &entry.raw.spellings,
+            &entry.raw.extracted,
             &footprint,
         );
         // A re-plan must land even when the pool cannot grow the hold:
@@ -699,15 +710,13 @@ impl PlanCache {
     /// stage-1 hit found the entry *by* exactly this text, so its
     /// re-record compares equal and skips with no allocation — the values
     /// a raw hit carries are, by construction, the ones the entry already
-    /// remembers. Ownership is taken only in the record arm, where the
-    /// slice is cloned into the entry.
+    /// remembers. The record arm shares the caller's `Arc`, copying nothing.
     pub(crate) fn note_raw(
         &mut self,
         template: &str,
         hop_bounds: &[ResolvedHopParam],
         text: &str,
-        values: &[(String, Value)],
-        spellings: &relate_parser::AuthoredSpellings,
+        extracted: &Arc<[Extracted]>,
     ) {
         // The same memory bound the insert enforces: a template hit can
         // carry a text far larger than the one the entry was built from
@@ -720,10 +729,7 @@ impl PlanCache {
         }
         if let Some(index) = self.position_of(template, hop_bounds) {
             let entry = &mut self.entries[index];
-            if entry.raw.text.as_ref() == text
-                && entry.raw.values.as_slice() == values
-                && entry.raw.spellings.as_slice() == spellings
-            {
+            if entry.raw.text.as_ref() == text && entry.raw.extracted == *extracted {
                 return;
             }
             let logical = entry_bytes(
@@ -733,8 +739,7 @@ impl PlanCache {
                 &entry.handles.plan,
                 entry.handles.physical.as_deref(),
                 text,
-                values,
-                spellings,
+                extracted,
                 &entry.handles.footprint,
             );
             // A larger raw text is remembered only when the cache hold can
@@ -746,8 +751,7 @@ impl PlanCache {
             }
             entry.raw = RawStatement {
                 text: text.into(),
-                values: Arc::new(values.to_vec()),
-                spellings: Arc::new(spellings.to_vec()),
+                extracted: Arc::clone(extracted),
             };
         }
     }
@@ -861,19 +865,27 @@ pub(crate) fn lock(shared: &Shared) -> MutexGuard<'_, PlanCache> {
     }
 }
 
-/// Convert the normalizer's extracted values into the engine's parameter
-/// values, at the one boundary where both vocabularies exist. `None` is
-/// the depth refusal (ADR-0462, [`Value::checked_list`]): a literal list
-/// nested past the value-depth bound fails here, exactly where the
-/// uncached run's evaluation would fail it — the lookup then declines the
-/// cache for the statement, whose own compile reports the error (REL8-1120:
-/// the one value-dependent literal class the hit path must still catch).
-pub(crate) fn engine_values(
-    values: Vec<(String, NormalizedValue)>,
-) -> Option<Vec<(String, Value)>> {
-    values
+/// The statement's [`Extracted`] literals: each normalizer literal's value
+/// converted to the engine's parameter value, at the one boundary where
+/// both vocabularies exist, beside its authored spelling — one entry per
+/// replaced literal, in creation order, out of one
+/// `Normalized::into_parts`. `None` is the depth refusal (ADR-0462,
+/// [`Value::checked_list`]): a literal list nested past the value-depth
+/// bound fails here, exactly where the uncached run's evaluation would
+/// fail it — the lookup then declines the cache for the statement, whose
+/// own compile reports the error (REL8-1120: the one value-dependent
+/// literal class the hit path must still catch).
+pub(crate) fn extracted(
+    literals: Vec<relate_parser::NormalizedLiteral>,
+) -> Option<Arc<[Extracted]>> {
+    literals
         .into_iter()
-        .map(|(name, value)| engine_value(value).map(|value| (name, value)))
+        .map(|literal| {
+            engine_value(literal.value).map(|value| Extracted {
+                value,
+                spelling: literal.spelling,
+            })
+        })
         .collect()
 }
 

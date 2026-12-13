@@ -24,7 +24,7 @@ use super::reservation::PlanOrigin;
 use super::Connection;
 use crate::gate::ResultStamp;
 use crate::plan_bytes::plan_bytes;
-use crate::plan_cache::{HitPayload, MAX_CACHED_STATEMENT_BYTES};
+use crate::plan_cache::{Extracted, HitPayload, MAX_CACHED_STATEMENT_BYTES};
 use crate::{Error, Result, Value};
 
 /// What [`Connection::admit_statement`] resolves: the parsed preamble
@@ -80,13 +80,14 @@ pub(super) struct AdmittedFacts {
     /// ADR-0503: the statement's effective parameters — either borrowing
     /// the caller's own map or holding the merged auto-parameter map.
     pub(super) effective: EffectiveParams,
-    /// The statement's authored spellings (ADR-0718), one per extracted
-    /// literal, empty on every original-text compile (such a plan never
-    /// carries a placeholder — the reserved-prefix caller check excludes
-    /// the one spelling that could, and an empty list substitutes
-    /// nothing, so no `None` variant is needed). Shared from the cache
-    /// channel that already carried the values.
-    pub(super) spellings: Arc<relate_parser::AuthoredSpellings>,
+    /// The statement's extracted literals (ADR-0718), whose authored
+    /// spellings the naming path substitutes; empty on every
+    /// original-text compile (such a plan never carries a placeholder —
+    /// the reserved-prefix caller check excludes the one spelling that
+    /// could, and an empty list substitutes nothing, so no `None` variant
+    /// is needed). Shared from the cache channel that already carried
+    /// them.
+    pub(super) extracted: Arc<[Extracted]>,
     /// Precomputed post-explain gates facts for the admitted plan.
     pub(super) post_explain: crate::plan_cache::PostExplainFacts,
 }
@@ -103,7 +104,7 @@ impl AdmittedFacts {
         stamp: ResultStamp,
         timing: crate::phase_timing::AdmissionTiming,
         effective: EffectiveParams,
-        spellings: Arc<relate_parser::AuthoredSpellings>,
+        extracted: Arc<[Extracted]>,
         post_explain: crate::plan_cache::PostExplainFacts,
     ) -> Self {
         let admin = is_database_admin_command(&plan.logical);
@@ -116,7 +117,7 @@ impl AdmittedFacts {
             stamp,
             timing,
             effective,
-            spellings,
+            extracted,
             post_explain,
         }
     }
@@ -321,10 +322,10 @@ impl Connection {
             let after_parse = Instant::now();
             (after_parse.duration_since(clocks.started), after_parse)
         };
-        // The spellings stay the hit payload's own Arc — handed to the
-        // admission below, never echoed through the CacheHit (the caller
-        // already owned what the echo would return).
-        let spellings = Arc::clone(&hit.spellings);
+        // The extracted literals stay the hit payload's own Arc — handed
+        // to the admission below, never echoed through the CacheHit (the
+        // caller already owned what the echo would return).
+        let extracted = Arc::clone(&hit.extracted);
         let Some(CacheHit {
             plan,
             stamp,
@@ -333,7 +334,7 @@ impl Connection {
             template,
             hop_bounds,
             plan_facts,
-        }) = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?
+        }) = self.admit_from_cache(hit.handles, hit.stage, &extracted, params)?
         else {
             return Ok(None);
         };
@@ -347,8 +348,7 @@ impl Connection {
                 &template,
                 &hop_bounds,
                 cypher,
-                &hit.values,
-                &spellings,
+                &extracted,
             );
         }
         // A shared plan was compiled for one literal value. The five
@@ -394,7 +394,7 @@ impl Connection {
                     plan_cache: outcome,
                 },
                 effective,
-                spellings,
+                extracted,
                 plan_facts.post_explain,
             ),
             origin: PlanOrigin::Hit {
@@ -493,7 +493,7 @@ impl Connection {
                     plan_cache: cache,
                 },
                 EffectiveParams::Caller,
-                Arc::new(Vec::new()),
+                Arc::from([]),
                 post_explain,
             ),
             origin: PlanOrigin::Statement(bytes),
@@ -528,7 +528,7 @@ impl Connection {
             .hop_bounds
             .iter()
             .any(|b| relate_parser::name_is_auto_parameter(&b.name));
-        let seed_spellings = Arc::clone(&compiled.pending.spellings);
+        let seed_extracted = Arc::clone(&compiled.pending.extracted);
         let post_explain = compiled.pending.handles.plan_facts.post_explain.clone();
         let admission = Admission {
             facts: AdmittedFacts::stage(
@@ -543,7 +543,7 @@ impl Connection {
                     plan_cache: crate::PlanCacheOutcome::Miss,
                 },
                 compiled.effective,
-                seed_spellings,
+                seed_extracted,
                 post_explain,
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),

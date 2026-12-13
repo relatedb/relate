@@ -207,7 +207,7 @@ impl Connection {
         let stream = run.stream.as_deref_mut().map(|stream| {
             stream.rename_columns(super::columns::authored_renames(
                 logical,
-                &prepared.facts.spellings,
+                &prepared.facts.extracted,
             ));
             stream.sink()
         });
@@ -236,7 +236,7 @@ impl Connection {
             super::columns::restore_authored_column_names(
                 prepared.facts.plan.logical.as_ref(),
                 &mut executed.header_mut().columns,
-                &prepared.facts.spellings,
+                &prepared.facts.extracted,
             );
         }
         match prepared.charge {

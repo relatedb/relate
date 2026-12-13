@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 
-use relate_core::{str_logical_bytes, Value};
+use relate_core::str_logical_bytes;
 use relate_ir::{
     walk_pattern_payloads, walk_query, Clause, Expr, MapProjectionItem, PathPattern,
     PatternPayload, Query,
@@ -15,6 +15,7 @@ use relate_ir::{
 use relate_names::{SmallName, Token, TokenId};
 use relate_planner::LogicalPlan;
 
+use crate::plan_cache::Extracted;
 use crate::plan_footprint::{PlanFootprint, SeekRecord};
 
 /// Heap overhead charged for one visited clause or expression node.
@@ -22,7 +23,7 @@ const NODE_BYTES: u64 = 64;
 
 /// Logical bytes of one cache entry: template, resolved hop-bound parameters,
 /// lowered query, plan, optional physical plan (ADR-0914), raw text, extracted
-/// values, authored spellings, and the plan's token footprint.
+/// literals (values and authored spellings), and the plan's token footprint.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn entry_bytes(
     template: &str,
@@ -31,8 +32,7 @@ pub(crate) fn entry_bytes(
     plan: &LogicalPlan,
     physical: Option<&relate_executor::PhysicalPlan>,
     text: &str,
-    values: &[(String, Value)],
-    spellings: &[relate_parser::AuthoredSpelling],
+    extracted: &[Extracted],
     footprint: &PlanFootprint,
 ) -> u64 {
     str_logical_bytes(template)
@@ -41,8 +41,7 @@ pub(crate) fn entry_bytes(
         .saturating_add(plan_bytes(plan))
         .saturating_add(physical.map_or(0, |p| p.estimated_bytes() as u64))
         .saturating_add(str_logical_bytes(text))
-        .saturating_add(values_bytes(values))
-        .saturating_add(spellings_bytes(spellings))
+        .saturating_add(extracted_bytes(extracted))
         .saturating_add(footprint_bytes(footprint))
 }
 
@@ -55,26 +54,30 @@ fn hop_bounds_bytes(bounds: &[relate_parser::parser::ResolvedHopParam]) -> u64 {
     })
 }
 
-/// Logical bytes of the raw record's authored spellings (ADR-0718): each
-/// pair's two strings — the same charge `values_bytes` makes of the
-/// values they parallel, so the stored naming input is never free.
-fn spellings_bytes(spellings: &[relate_parser::AuthoredSpelling]) -> u64 {
-    pairs_bytes(spellings, |spelling| {
-        (
-            str_logical_bytes(&spelling.placeholder),
-            str_logical_bytes(&spelling.authored),
-        )
+/// Logical bytes of the raw record's extracted literals (ADR-0718): the
+/// sum of each literal's own charge — the stored naming input is never
+/// free.
+fn extracted_bytes(extracted: &[Extracted]) -> u64 {
+    extracted.iter().fold(0u64, |total, literal| {
+        total.saturating_add(literal.logical_bytes())
     })
 }
 
-/// The one pairs fold `values_bytes` and `spellings_bytes` share: each
-/// entry's name charge and its payload charge, saturated — the name
-/// charge has one home, never two folds.
-fn pairs_bytes<T>(items: &[T], charge: impl Fn(&T) -> (u64, u64)) -> u64 {
-    items.iter().fold(0u64, |total, item| {
-        let (name, payload) = charge(item);
-        total.saturating_add(name).saturating_add(payload)
-    })
+impl Extracted {
+    /// What one literal charges: its value under the placeholder name (the
+    /// effective-parameter key), plus its authored spelling (the placeholder
+    /// again and the source text). The placeholder is charged on both sides
+    /// because the entry's cost has always counted the parameter key and
+    /// the spelling record separately; the charge is kept exactly so the
+    /// pool accounting does not move. A field added to the record is added
+    /// here, in the one place that prices it.
+    fn logical_bytes(&self) -> u64 {
+        let placeholder = str_logical_bytes(self.placeholder());
+        placeholder
+            .saturating_add(self.value.logical_bytes())
+            .saturating_add(placeholder)
+            .saturating_add(str_logical_bytes(&self.spelling.authored))
+    }
 }
 
 /// Logical bytes of a plan's token footprint (ADR-0687): the property-key
@@ -154,12 +157,6 @@ fn charge_binding(bytes: &Cell<u64>, name: &SmallName) {
 
 fn add(bytes: &Cell<u64>, more: u64) {
     bytes.set(bytes.get().saturating_add(more));
-}
-
-fn values_bytes(values: &[(String, Value)]) -> u64 {
-    pairs_bytes(values, |(name, value)| {
-        (str_logical_bytes(name), value.logical_bytes())
-    })
 }
 
 fn name_bytes(name: &SmallName) -> u64 {
@@ -369,7 +366,6 @@ mod tests {
             None,
             "RETURN 1 AS one",
             &[],
-            &[],
             &PlanFootprint::default(),
         );
         let seek = |planned: u64, bound: i64| SeekRecord {
@@ -395,7 +391,6 @@ mod tests {
             None,
             "RETURN 1 AS one",
             &[],
-            &[],
             &footprint,
         );
         assert_eq!(
@@ -419,7 +414,6 @@ mod tests {
             None,
             "RETURN 1 AS one",
             &[],
-            &[],
             &PlanFootprint::default(),
         );
         let g = relate_executor::Graph::default();
@@ -433,7 +427,6 @@ mod tests {
             &plan,
             Some(&physical),
             "RETURN 1 AS one",
-            &[],
             &[],
             &PlanFootprint::default(),
         );

@@ -19,7 +19,7 @@ use relate_parser::PreambleMode;
 use super::Connection;
 use crate::gate::ResultStamp;
 use crate::plan_bytes::entry_bytes;
-use crate::plan_cache::{EntryHandles, HitPayload};
+use crate::plan_cache::{EntryHandles, Extracted, HitPayload};
 use crate::token_budget::PlanHold;
 use crate::{Result, Value};
 
@@ -73,20 +73,20 @@ pub(super) enum Lookup {
 /// The insert seed a seed-bearing miss hands the uncached tail
 /// (ADR-0503): the lookup's template, optional spliced statement text
 /// (`None` when no literals were replaced and the caller's original text
-/// parses directly), extracted values, and authored spellings — everything
+/// parses directly), and the extracted literals (values and authored
+/// spellings) — everything
 /// [`Connection::publish_cache_entry`] needs beyond the admission's own
 /// facts. A bypass or a skip carries no seed (`None`): no insert.
 #[derive(Debug)]
 pub(super) struct InsertSeed {
     pub(super) template: String,
     pub(super) rewritten: Option<String>,
-    pub(super) values: Vec<(String, Value)>,
-    /// The `(placeholder, authored spelling)` pairs, parallel to `values`
-    /// (ADR-0718): the insert's raw record remembers them so its raw hits
-    /// never normalize. Shared: the compiled plan this seed produces runs
-    /// with them too (its columns carry the placeholders), so the
-    /// admission and the pending insert clone one Arc, not the Vec.
-    pub(super) spellings: Arc<relate_parser::AuthoredSpellings>,
+    /// The extracted literals (ADR-0718): the insert's raw record
+    /// remembers them so its raw hits never normalize. Shared: the
+    /// compiled plan this seed produces runs with them too (its columns
+    /// carry the placeholders), so the admission and the pending insert
+    /// clone one Arc, not the slice.
+    pub(super) extracted: Arc<[Extracted]>,
 }
 
 /// The effective parameters of a statement (ADR-0503): either borrowing
@@ -99,11 +99,11 @@ pub(super) enum EffectiveParams {
 }
 
 impl EffectiveParams {
-    fn from_caller(params: &BTreeMap<String, Value>, values: &[(String, Value)]) -> Self {
-        if values.is_empty() {
+    fn from_caller(params: &BTreeMap<String, Value>, extracted: &[Extracted]) -> Self {
+        if extracted.is_empty() {
             Self::Caller
         } else {
-            Self::Merged(effective_params(params, values))
+            Self::Merged(effective_params(params, extracted))
         }
     }
 
@@ -143,10 +143,9 @@ pub(super) struct CacheHit {
 pub(super) struct PendingCache {
     pub(super) handles: EntryHandles,
     pub(super) text: String,
-    pub(super) values: Vec<(String, Value)>,
-    /// Parallel to `values` (ADR-0718): the raw record the publish
-    /// builds remembers the authored spellings — the seed's Arc, moved.
-    pub(super) spellings: Arc<relate_parser::AuthoredSpellings>,
+    /// The seed's extracted literals (ADR-0718), moved: the raw record
+    /// the publish builds remembers them.
+    pub(super) extracted: Arc<[Extracted]>,
     pub(super) bytes: u64,
 }
 
@@ -263,22 +262,20 @@ impl Connection {
             (None, true) => Some(normalized.splice_rewritten()),
             _ => None,
         };
-        let (template, raw_values, spellings) = normalized.into_parts();
-        let Some(values) = crate::plan_cache::engine_values(raw_values) else {
+        let (template, literals) = normalized.into_parts();
+        let Some(extracted) = crate::plan_cache::extracted(literals) else {
             return Lookup::Skip;
         };
         match hit {
             Some(handles) => Lookup::Hit(HitPayload {
                 handles,
-                values: Arc::new(values),
-                spellings: Arc::new(spellings),
+                extracted,
                 stage: crate::PlanCacheOutcome::HitTemplate,
             }),
             None => Lookup::Miss(InsertSeed {
                 template,
                 rewritten,
-                values,
-                spellings: Arc::new(spellings),
+                extracted,
             }),
         }
     }
@@ -306,14 +303,14 @@ impl Connection {
         &self,
         handles: EntryHandles,
         stage: crate::PlanCacheOutcome,
-        values: &[(String, Value)],
+        extracted: &[Extracted],
         params: &BTreeMap<String, Value>,
     ) -> Result<Option<CacheHit>> {
         let read = self.inner.read_guard()?;
         // The effective parameters: the caller's map plus this statement's
         // extracted literal values (Caller when no auto-parameters were extracted,
         // avoiding a BTreeMap clone on the hit path).
-        let effective = EffectiveParams::from_caller(params, values);
+        let effective = EffectiveParams::from_caller(params, extracted);
         let effective_ref = effective.as_map(params);
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
         let current = stamps.generation;
@@ -528,10 +525,9 @@ impl Connection {
         let InsertSeed {
             template,
             rewritten,
-            values,
-            spellings,
+            extracted,
         } = seed;
-        let effective = EffectiveParams::from_caller(params, &values);
+        let effective = EffectiveParams::from_caller(params, &extracted);
         let effective_ref = effective.as_map(params);
         let source = rewritten.as_deref().unwrap_or(cypher);
         // ADR-0699: the guarded front-end parse, the same helper the
@@ -613,8 +609,7 @@ impl Connection {
             &handles.plan,
             handles.physical.as_deref(),
             cypher,
-            &values,
-            &spellings,
+            &extracted,
             &handles.footprint,
         );
         let admitted_plan = crate::plan_coherence::AdmittedPlan::with_physical(
@@ -633,8 +628,7 @@ impl Connection {
             pending: PendingCache {
                 handles,
                 text: cypher.to_owned(),
-                values,
-                spellings,
+                extracted,
                 bytes,
             },
         }))
@@ -647,8 +641,7 @@ impl Connection {
         let PendingCache {
             handles,
             text,
-            values,
-            spellings,
+            extracted,
             bytes: _,
         } = pending;
         let mut cache = crate::plan_cache::lock(&self.inner);
@@ -656,8 +649,7 @@ impl Connection {
             handles,
             raw: crate::plan_cache::RawStatement {
                 text: text.into(),
-                values: Arc::new(values),
-                spellings,
+                extracted,
             },
             hold,
         });
@@ -685,9 +677,13 @@ pub(super) struct ParameterizedCompile {
 /// gates, replan and dispatch must reconstruct exactly that set).
 fn effective_params(
     params: &BTreeMap<String, Value>,
-    values: &[(String, Value)],
+    extracted: &[Extracted],
 ) -> BTreeMap<String, Value> {
     let mut effective = params.clone();
-    effective.extend(values.iter().cloned());
+    effective.extend(
+        extracted
+            .iter()
+            .map(|literal| (literal.placeholder().to_owned(), literal.value.clone())),
+    );
     effective
 }

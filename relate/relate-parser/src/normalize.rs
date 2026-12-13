@@ -87,6 +87,15 @@ pub enum NormalizedValue {
     List(Vec<NormalizedValue>),
 }
 
+/// One replaced literal as [`Normalized::into_parts`] yields it: the
+/// extracted value and its authored spelling, which carries the
+/// placeholder name — the one source of that name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormalizedLiteral {
+    pub value: NormalizedValue,
+    pub spelling: crate::auto_parameter::AuthoredSpelling,
+}
+
 /// What [`normalize_statement`] produced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NormalizeOutcome<'a> {
@@ -160,40 +169,48 @@ impl<'a> Normalized<'a> {
         out
     }
 
-    /// Consume `self` into `(template, values, authored_spellings)` in one
-    /// pass without cloning literal values.
-    pub fn into_parts(
-        self,
-    ) -> (
-        String,
-        Vec<(String, NormalizedValue)>,
-        crate::auto_parameter::AuthoredSpellings,
-    ) {
-        if self.replacements.is_empty() {
-            return (self.template, Vec::new(), Vec::new());
-        }
-        let mut values = Vec::with_capacity(self.replacements.len());
-        let mut spellings = Vec::with_capacity(self.replacements.len());
-        for r in self.replacements {
-            spellings.push(crate::auto_parameter::AuthoredSpelling {
-                placeholder: r.name.clone(),
-                authored: self.src[r.start..r.end].to_string(),
-            });
-            values.push((r.name, r.value));
-        }
-        (self.template, values, spellings)
+    /// Consume `self` into `(template, literals)` in one pass without
+    /// cloning literal values: one `(value, authored spelling)` record per
+    /// replaced literal, in creation order. The spelling carries the
+    /// placeholder name, so the name has one source.
+    pub fn into_parts(self) -> (String, Vec<NormalizedLiteral>) {
+        let literals = self
+            .replacements
+            .into_iter()
+            .map(|r| {
+                let spelling = crate::auto_parameter::AuthoredSpelling {
+                    placeholder: r.name,
+                    authored: self.src[r.start..r.end].to_string(),
+                };
+                NormalizedLiteral {
+                    value: r.value,
+                    spelling,
+                }
+            })
+            .collect();
+        (self.template, literals)
     }
 
     /// The authored spellings of normalized literals, in creation order.
     #[cfg(test)]
     pub fn authored_spellings(&self) -> crate::auto_parameter::AuthoredSpellings {
-        self.clone().into_parts().2
+        self.clone()
+            .into_parts()
+            .1
+            .into_iter()
+            .map(|literal| literal.spelling)
+            .collect()
     }
 
     /// The extracted `(placeholder, value)` pairs, in token order.
     #[cfg(test)]
     pub fn values(&self) -> Vec<(String, NormalizedValue)> {
-        self.clone().into_parts().1
+        self.clone()
+            .into_parts()
+            .1
+            .into_iter()
+            .map(|literal| (literal.spelling.placeholder, literal.value))
+            .collect()
     }
 }
 

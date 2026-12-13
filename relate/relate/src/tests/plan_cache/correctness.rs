@@ -74,7 +74,7 @@ fn in_lists_bind_this_statements_values() {
 }
 
 /// REL8-1120: a deeply nested literal list rides the payload boundary
-/// (`plan_cache::engine_values`), whose depth guard is the hit path's one
+/// (`plan_cache::extracted`), whose depth guard is the hit path's one
 /// value-dependent literal check beside the normalizer's aligned nesting
 /// cap (`MAX_NESTING_DEPTH` == `MAX_VALUE_DEPTH`). A list well under both
 /// caps caches and serves each same-template statement's own value; the

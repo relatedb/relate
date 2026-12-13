@@ -104,8 +104,7 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
         ),
         raw: RawStatement {
             text: raw.into(),
-            values: Arc::new(Vec::new()),
-            spellings: Arc::new(Vec::new()),
+            extracted: Arc::from([]),
         },
         hold: None,
     }
@@ -332,52 +331,87 @@ fn note_raw_remembers_the_latest_text_and_values() {
         "t",
         &[],
         "RETURN 41 AS one",
-        &[("__AUTO_INT_0__".into(), Value::Int(41))],
-        &vec![relate_parser::AuthoredSpelling {
-            placeholder: "__AUTO_INT_0__".to_string(),
-            authored: "41".to_string(),
-        }],
+        &Arc::from([Extracted {
+            value: Value::Int(41),
+            spelling: relate_parser::AuthoredSpelling {
+                placeholder: "__AUTO_INT_0__".to_string(),
+                authored: "41".to_string(),
+            },
+        }]),
     );
     let hit = cache
         .lookup_raw("RETURN 41 AS one", &no_params())
         .expect("the noted text hits");
+    // The recorded literals ride with the raw hit (ADR-0718): the value
+    // and the naming path's authored spelling, remembered once.
     assert_eq!(
-        hit.values.as_ref(),
-        &[("__AUTO_INT_0__".into(), Value::Int(41))]
-    );
-    // The recorded spellings ride with the raw hit (ADR-0718): the
-    // naming path's substitution input, remembered once.
-    assert_eq!(
-        hit.spellings.as_ref(),
-        &[relate_parser::AuthoredSpelling {
-            placeholder: "__AUTO_INT_0__".to_string(),
-            authored: "41".to_string(),
+        hit.extracted.as_ref(),
+        &[Extracted {
+            value: Value::Int(41),
+            spelling: relate_parser::AuthoredSpelling {
+                placeholder: "__AUTO_INT_0__".to_string(),
+                authored: "41".to_string(),
+            },
         }]
     );
+}
+
+/// One normalizer literal as `into_parts` yields it: the value and its
+/// authored spelling, which carries the placeholder.
+fn literal(
+    placeholder: &str,
+    value: NormalizedValue,
+    authored: &str,
+) -> relate_parser::NormalizedLiteral {
+    relate_parser::NormalizedLiteral {
+        value,
+        spelling: relate_parser::AuthoredSpelling {
+            placeholder: placeholder.into(),
+            authored: authored.into(),
+        },
+    }
 }
 
 /// The normalizer's values convert to the engine's parameter values,
 /// lists included.
 #[test]
-fn engine_values_convert_lists() {
-    let values = engine_values(vec![
-        ("a".into(), NormalizedValue::Int(1)),
-        (
-            "b".into(),
+fn extracted_converts_lists() {
+    let literals = extracted(vec![
+        literal("a", NormalizedValue::Int(1), "1"),
+        literal(
+            "b",
             NormalizedValue::List(vec![
                 NormalizedValue::Str("x".into()),
                 NormalizedValue::Float(2.5),
             ]),
+            "['x', 2.5]",
         ),
     ])
     .expect("in-bound literals convert");
-    assert_eq!(values[0].1, Value::Int(1));
+    assert_eq!(literals[0].value, Value::Int(1));
     assert_eq!(
-        values[1].1,
+        literals[1].value,
         Value::List(Arc::new(
             vec![Value::String("x".into()), Value::Float(2.5),]
         ))
     );
+}
+
+/// The extracted record pairs each converted value with its authored
+/// spelling, in creation order.
+#[test]
+fn extracted_pairs_each_value_with_its_authored_spelling() {
+    let literals = extracted(vec![
+        literal("__AUTO_INT_0__", NormalizedValue::Int(1), "01"),
+        literal("__AUTO_STR_1__", NormalizedValue::Str("x".into()), "'x'"),
+    ])
+    .expect("in-bound literals convert");
+    assert_eq!(literals.len(), 2);
+    assert_eq!(literals[0].placeholder(), "__AUTO_INT_0__");
+    assert_eq!(literals[0].value, Value::Int(1));
+    assert_eq!(literals[0].spelling.authored, "01");
+    assert_eq!(literals[1].value, Value::String("x".into()));
+    assert_eq!(literals[1].spelling.authored, "'x'");
 }
 
 /// REL8-1120: a literal list nested past the value-depth bound
@@ -385,7 +419,7 @@ fn engine_values_convert_lists() {
 /// hit path catches the one value-dependent literal class the plan
 /// itself cannot, so an over-deep literal never rides a cached plan.
 #[test]
-fn engine_values_refuse_over_depth_list() {
+fn extracted_refuses_over_depth_list() {
     let nested = |depth: u32| -> NormalizedValue {
         let mut value = NormalizedValue::Int(0);
         for _ in 0..depth {
@@ -396,9 +430,9 @@ fn engine_values_refuse_over_depth_list() {
     // A scalar is depth 0 and each list wrap adds one (ADR-0462), so
     // `bound` wraps sit exactly at the cap and one more refuses.
     let bound = relate_core::MAX_VALUE_DEPTH;
-    let in_bound = engine_values(vec![("a".into(), nested(bound))]);
+    let in_bound = extracted(vec![literal("a", nested(bound), "[]")]);
     assert!(in_bound.is_some(), "a list at the bound converts");
-    let over_bound = engine_values(vec![("a".into(), nested(bound + 1))]);
+    let over_bound = extracted(vec![literal("a", nested(bound + 1), "[]")]);
     assert!(over_bound.is_none(), "a list past the bound refuses");
 }
 

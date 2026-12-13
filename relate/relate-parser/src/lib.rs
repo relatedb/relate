@@ -27,7 +27,9 @@ pub use auto_parameter::{
     NumberKind,
 };
 pub use error::{ParseError, ParseResult};
-pub use normalize::{normalize_statement, NormalizeOutcome, Normalized, NormalizedValue};
+pub use normalize::{
+    normalize_statement, NormalizeOutcome, Normalized, NormalizedLiteral, NormalizedValue,
+};
 pub use parser::{
     literal_argument_mismatch, parse, parse_graph_type_body, parse_with_options,
     selector_is_selective,
