@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use relate_core::{CancelToken, NodeId, RelId, Result, Value};
-use relate_ir::{BinaryOp, Direction, PathPattern};
+use relate_ir::{Direction, PathPattern};
 use relate_names::Token;
 
 use crate::ctx::ExecCtx;
@@ -68,7 +68,7 @@ pub(super) fn note_wcoj_engaged() {
 mod compile;
 
 pub(super) use compile::CompiledWcoj;
-use compile::{CrossLevelPred, CrossOperand};
+use compile::{CrossCmpOp, CrossLevelPred, CrossOperand};
 
 pub(super) enum WcojSink<'a, 'c, 'cap> {
     Count {
@@ -156,7 +156,7 @@ struct WcojWalk<'s, 'a, 'c, 'cap, 'g> {
 #[inline]
 fn eval_value_cmp(
     cancel: Option<&CancelToken>,
-    op: BinaryOp,
+    op: CrossCmpOp,
     lhs: &Value,
     rhs: &Value,
 ) -> Result<bool> {
@@ -165,24 +165,24 @@ fn eval_value_cmp(
     }
     match (lhs, rhs) {
         (Value::Int(a), Value::Int(b)) => Ok(match op {
-            BinaryOp::Eq => a == b,
-            BinaryOp::Neq => a != b,
-            BinaryOp::Lt => a < b,
-            BinaryOp::Lte => a <= b,
-            BinaryOp::Gt => a > b,
-            BinaryOp::Gte => a >= b,
-            _ => unreachable!("is_pred_op"),
+            CrossCmpOp::Eq => a == b,
+            CrossCmpOp::Neq => a != b,
+            CrossCmpOp::Lt => a < b,
+            CrossCmpOp::Lte => a <= b,
+            CrossCmpOp::Gt => a > b,
+            CrossCmpOp::Gte => a >= b,
         }),
         (Value::String(a), Value::String(b)) => Ok(match op {
-            BinaryOp::Eq => a == b,
-            BinaryOp::Neq => a != b,
-            BinaryOp::Lt => a < b,
-            BinaryOp::Lte => a <= b,
-            BinaryOp::Gt => a > b,
-            BinaryOp::Gte => a >= b,
-            _ => unreachable!("is_pred_op"),
+            CrossCmpOp::Eq => a == b,
+            CrossCmpOp::Neq => a != b,
+            CrossCmpOp::Lt => a < b,
+            CrossCmpOp::Lte => a <= b,
+            CrossCmpOp::Gt => a > b,
+            CrossCmpOp::Gte => a >= b,
         }),
-        _ => Ok(binary_pure(cancel, op, lhs.clone(), rhs.clone())?.truthy() == Some(true)),
+        _ => Ok(
+            binary_pure(cancel, op.as_binary(), lhs.clone(), rhs.clone())?.truthy() == Some(true),
+        ),
     }
 }
 
@@ -230,8 +230,8 @@ fn eval_cross_pred_guarded(
         (CrossOperand::Node, CrossOperand::Node)
     ) {
         return Ok(match pred.op {
-            BinaryOp::Eq => outer_id == inner_id,
-            BinaryOp::Neq => outer_id != inner_id,
+            CrossCmpOp::Eq => outer_id == inner_id,
+            CrossCmpOp::Neq => outer_id != inner_id,
             _ => false,
         });
     }
@@ -256,8 +256,8 @@ fn eval_cross_pred_owned(
         (CrossOperand::Node, CrossOperand::Node)
     ) {
         return Ok(match pred.op {
-            BinaryOp::Eq => outer_id == inner_id,
-            BinaryOp::Neq => outer_id != inner_id,
+            CrossCmpOp::Eq => outer_id == inner_id,
+            CrossCmpOp::Neq => outer_id != inner_id,
             _ => false,
         });
     }

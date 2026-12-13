@@ -7,9 +7,7 @@
 //! reaches the program through the module's re-export.
 
 use relate_core::{NodeId, Result};
-use relate_ir::{
-    is_pred_op, pattern_prop_key, var_prop_named, BinaryOp, Direction, Expr, PathPattern,
-};
+use relate_ir::{pattern_prop_key, var_prop_named, BinaryOp, Direction, Expr, PathPattern};
 use relate_names::{NamedToken, SmallName, Token};
 use relate_planner::WcojPlan;
 
@@ -91,24 +89,63 @@ impl CrossOperand {
     }
 }
 
+/// The 6 comparison operators supported by cross-vertex WCOJ pushdown.
+/// Non-comparison predicates (`IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`,
+/// `=~`) are declined at compile time to `residual_conjuncts`.
+#[derive(Clone, Copy)]
+pub(super) enum CrossCmpOp {
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+
+impl CrossCmpOp {
+    fn from_binary(op: BinaryOp) -> Option<Self> {
+        match op {
+            BinaryOp::Eq => Some(Self::Eq),
+            BinaryOp::Neq => Some(Self::Neq),
+            BinaryOp::Lt => Some(Self::Lt),
+            BinaryOp::Lte => Some(Self::Lte),
+            BinaryOp::Gt => Some(Self::Gt),
+            BinaryOp::Gte => Some(Self::Gte),
+            _ => None,
+        }
+    }
+
+    fn flip(self) -> Self {
+        match self {
+            Self::Eq => Self::Eq,
+            Self::Neq => Self::Neq,
+            Self::Lt => Self::Gt,
+            Self::Lte => Self::Gte,
+            Self::Gt => Self::Lt,
+            Self::Gte => Self::Lte,
+        }
+    }
+
+    pub(super) fn as_binary(self) -> BinaryOp {
+        match self {
+            Self::Eq => BinaryOp::Eq,
+            Self::Neq => BinaryOp::Neq,
+            Self::Lt => BinaryOp::Lt,
+            Self::Lte => BinaryOp::Lte,
+            Self::Gt => BinaryOp::Gt,
+            Self::Gte => BinaryOp::Gte,
+        }
+    }
+}
+
 /// Binary comparison between an already-bound outer vertex (`outer_level < level`)
 /// and the candidate vertex at `level`, normalized so `outer` is on the LHS and
 /// `inner` is on the RHS (`outer <op> inner`).
 pub(super) struct CrossLevelPred {
     pub(super) outer_level: usize,
     pub(super) outer: CrossOperand,
-    pub(super) op: BinaryOp,
+    pub(super) op: CrossCmpOp,
     pub(super) inner: CrossOperand,
-}
-
-fn flip_pred_op(op: BinaryOp) -> BinaryOp {
-    match op {
-        BinaryOp::Lt => BinaryOp::Gt,
-        BinaryOp::Lte => BinaryOp::Gte,
-        BinaryOp::Gt => BinaryOp::Lt,
-        BinaryOp::Gte => BinaryOp::Lte,
-        other => other,
-    }
 }
 
 fn parse_cross_operand(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossOperand)> {
@@ -145,9 +182,7 @@ fn compile_cross_pred(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossLevel
     let Expr::Binary { op, left, right } = expr else {
         return None;
     };
-    if !is_pred_op(*op) {
-        return None;
-    }
+    let cmp_op = CrossCmpOp::from_binary(*op)?;
     let (l_lvl, l_op) = parse_cross_operand(left, plan)?;
     let (r_lvl, r_op) = parse_cross_operand(right, plan)?;
     if l_lvl == r_lvl {
@@ -158,7 +193,7 @@ fn compile_cross_pred(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossLevel
     // residual_ok for exact 3VL semantics.
     match (&l_op, &r_op) {
         (CrossOperand::Node, CrossOperand::Node) => {
-            if !matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
+            if !matches!(cmp_op, CrossCmpOp::Eq | CrossCmpOp::Neq) {
                 return None;
             }
         }
@@ -171,7 +206,7 @@ fn compile_cross_pred(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossLevel
             CrossLevelPred {
                 outer_level: l_lvl,
                 outer: l_op,
-                op: *op,
+                op: cmp_op,
                 inner: r_op,
             },
         ))
@@ -181,7 +216,7 @@ fn compile_cross_pred(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossLevel
             CrossLevelPred {
                 outer_level: r_lvl,
                 outer: r_op,
-                op: flip_pred_op(*op),
+                op: cmp_op.flip(),
                 inner: l_op,
             },
         ))

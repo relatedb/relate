@@ -619,12 +619,16 @@ fn wcoj_cross_vertex_predicates_parity_and_profile_perturbations() {
                      WHERE a.name < b.name AND b.name < c.name RETURN count(*) AS triangles";
     let node_neq = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
                     WHERE a <> b AND b <> c AND a <> c RETURN count(*) AS triangles";
+    // Non-comparison binary predicates (STARTS WITH, CONTAINS, etc.) must decline
+    // cleanly to residual_conjuncts without panicking.
+    let non_cmp = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                   WHERE a.name STARTS WITH b.name RETURN count(*) AS triangles";
 
     let base_res = exec_cypher(&g, base);
     let mirrored_res = exec_cypher(&g, mirrored);
     assert_eq!(base_res.rows, mirrored_res.rows);
 
-    for q in [base, mirrored, by_internal_id, by_string, node_neq] {
+    for q in [base, mirrored, by_internal_id, by_string, node_neq, non_cmp] {
         assert_wcoj_parity(&g, q);
         let records = profiled(&g, q);
         assert!(
