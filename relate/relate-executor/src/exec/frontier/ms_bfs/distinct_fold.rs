@@ -24,9 +24,7 @@ use relate_names::SmallName;
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::{FoldedResult, FoldedReturn};
 use crate::exec::graph_stats::GraphStats;
-use crate::exec::kernels::matcher::{
-    compile_chain_in_scope, Chain, CrossSlotFilter, NodeSlotCmpOp,
-};
+use crate::exec::kernels::matcher::{compile_chain_in_scope, Chain, CrossSlotFilter};
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::{NodePred, NodeTarget};
 use crate::exec::match_folds::FoldCtx;
@@ -592,11 +590,7 @@ fn try_fold_fixed_chain(
     let last_slot = chain.hops.len();
     let pair = match chain.cross_filters.as_slice() {
         [] => BoundaryPair::Unconstrained,
-        [CrossSlotFilter::NodeSlotCmp {
-            slot_a,
-            slot_b,
-            op: NodeSlotCmpOp::Neq,
-        }] if (*slot_a == 0 && *slot_b == last_slot) || (*slot_a == last_slot && *slot_b == 0) => {
+        [CrossSlotFilter::SlotPred(pred)] if pred.is_node_neq_pair(0, last_slot) => {
             BoundaryPair::Distinct
         }
         _ => return Ok(None),

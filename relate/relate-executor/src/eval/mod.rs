@@ -46,6 +46,7 @@ mod predicates;
 mod quantifier;
 mod regex_cache;
 mod regex_dialect;
+pub(crate) mod slot_pred;
 mod string;
 mod temporal;
 #[cfg(test)]

@@ -10,7 +10,8 @@ use relate_core::Result;
 use relate_ir::{Direction, NodePattern};
 
 use crate::ctx::ExecCtx;
-use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
+use crate::eval::slot_pred::SlotPred;
+use crate::exec::kernels::matcher::CrossSlotFilter;
 use crate::exec::kernels::program::InternedLabels;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::store::RelTypes;
@@ -18,11 +19,7 @@ use crate::store::RelTypes;
 /// One cross-slot filter prepared with resolved labels, relationship types,
 /// and a deduplicated [`CsrCache`] type slot.
 pub(super) enum PreparedCrossFilter<'a> {
-    NodeSlotCmp {
-        slot_a: usize,
-        slot_b: usize,
-        op: NodeSlotCmpOp,
-    },
+    SlotPred(SlotPred),
     EdgeExists {
         slot_a: usize,
         slot_b: usize,
@@ -45,9 +42,15 @@ pub(super) enum PreparedCrossFilter<'a> {
 }
 
 impl<'a> PreparedCrossFilter<'a> {
+    /// Ordering priority inside a stage: pure node-id comparisons run first
+    /// (zero store reads), then property-reading `SlotPred`s, then CSR probes.
     #[inline]
-    pub(super) fn is_node_cmp(&self) -> bool {
-        matches!(self, Self::NodeSlotCmp { .. })
+    pub(super) fn eval_priority(&self) -> u8 {
+        match self {
+            Self::SlotPred(pred) if pred.is_id_only() => 0,
+            Self::SlotPred(_) => 1,
+            Self::EdgeExists { .. } | Self::HopExists { .. } => 2,
+        }
     }
 
     /// Prepare one raw cross-slot filter for the pipeline window whose
@@ -85,11 +88,7 @@ impl<'a> PreparedCrossFilter<'a> {
             })
         };
         match raw {
-            CrossSlotFilter::NodeSlotCmp { slot_a, slot_b, op } => Ok(Self::NodeSlotCmp {
-                slot_a: shift(*slot_a)?,
-                slot_b: shift(*slot_b)?,
-                op: *op,
-            }),
+            CrossSlotFilter::SlotPred(pred) => Ok(Self::SlotPred(pred.shift_slots(shift)?)),
             CrossSlotFilter::EdgeExists {
                 slot_a,
                 slot_b,

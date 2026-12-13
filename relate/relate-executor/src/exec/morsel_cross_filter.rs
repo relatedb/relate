@@ -70,10 +70,10 @@ impl<'a> StageCrossFilters<'a> {
             }
         }
 
-        // Run cheap NodeSlotCmp filters before CSR EdgeExists/HopExists probes at every stage.
-        start.sort_by_key(|f| !f.is_node_cmp());
+        // Run cheap pure-id SlotPreds, then property SlotPreds, before CSR EdgeExists/HopExists probes.
+        start.sort_by_key(PreparedCrossFilter::eval_priority);
         for stage in &mut hops {
-            stage.sort_by_key(|f| !f.is_node_cmp());
+            stage.sort_by_key(PreparedCrossFilter::eval_priority);
         }
 
         Ok(Self {
@@ -491,12 +491,35 @@ fn eval_filters(
             break;
         }
         match filter {
-            PreparedCrossFilter::NodeSlotCmp { slot_a, slot_b, op } => {
-                let col_a = &chunk.nodes[*slot_a];
-                let col_b = &chunk.nodes[*slot_b];
-                for i in 0..count {
-                    if mask.is_set(i) && !op.matches(col_a[i], col_b[i]) {
-                        mask.clear(i);
+            PreparedCrossFilter::SlotPred(pred) => {
+                let col_a = &chunk.nodes[pred.slot_a];
+                let col_b = &chunk.nodes[pred.slot_b];
+                if pred.is_id_only() {
+                    for i in 0..count {
+                        if mask.is_set(i) && !pred.op.matches_id(col_a[i], col_b[i]) {
+                            mask.clear(i);
+                        }
+                    }
+                } else if batched_read
+                    && pred.prop_guard_ready()
+                    && graph.base().serving_store(graph.snapshot_ts()).is_none()
+                {
+                    let g = guards.get_or_insert_with(|| graph.base().morsel_read_guards());
+                    let ts = graph.snapshot_ts();
+                    let cancel = graph.cancel_token();
+                    for i in 0..count {
+                        if mask.is_set(i)
+                            && !pred.admits_guarded(cancel, &g.nodes, ts, col_a[i], col_b[i])?
+                        {
+                            mask.clear(i);
+                        }
+                    }
+                } else {
+                    guards = None;
+                    for i in 0..count {
+                        if mask.is_set(i) && !pred.admits_owned(graph, col_a[i], col_b[i])? {
+                            mask.clear(i);
+                        }
                     }
                 }
             }
