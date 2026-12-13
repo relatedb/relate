@@ -391,11 +391,7 @@ impl Connection {
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
-                let replanned_physical = {
-                    let graph: &relate_executor::Graph = &self.inner.graph;
-                    let schema = graph.schema_snapshot_arc();
-                    relate_executor::try_compile_physical(&replanned, graph, &schema).map(Arc::new)
-                };
+                let replanned_physical = self.compile_physical(&replanned);
                 plan_facts = crate::plan_cache::lock(&self.inner)
                     .update_plan(
                         &template,
@@ -441,6 +437,17 @@ impl Connection {
 
     /// Composed freshness and drift decision for one cache hit (ADR-0687,
     /// ADR-0700, ADR-0712), under the caller's publication read guard.
+    /// Compile a cached [`relate_executor::PhysicalPlan`] against the current
+    /// committed schema snapshot for the fresh-compile and re-plan paths.
+    fn compile_physical(
+        &self,
+        plan: &relate_planner::LogicalPlan,
+    ) -> Option<Arc<relate_executor::PhysicalPlan>> {
+        let graph: &relate_executor::Graph = &self.inner.graph;
+        let schema = graph.schema_snapshot_arc();
+        relate_executor::try_compile_physical(plan, graph, &schema).map(Arc::new)
+    }
+
     /// Evaluates the unconditional epoch/stats/grade checks first, serves
     /// immediately when no commit landed since compile and no value buckets
     /// are recorded (skipping `GraphPatternStats::new` and
@@ -566,11 +573,7 @@ impl Connection {
             has_absent_tokens: footprint.absent,
         };
         let plan_dur = plan_started.elapsed();
-        let physical = {
-            let graph: &relate_executor::Graph = &self.inner.graph;
-            let schema = graph.schema_snapshot_arc();
-            relate_executor::try_compile_physical(&plan, graph, &schema).map(Arc::new)
-        };
+        let physical = self.compile_physical(&plan);
         // The entry's handles, built once here: the template converted, a
         // fresh plan's dirty/grade defaults set (a re-plan or an insert
         // starts the grade over — ADR-0687 decision 6: the first graded

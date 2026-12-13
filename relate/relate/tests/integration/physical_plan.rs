@@ -30,8 +30,23 @@ impl DifferentialPair {
         self.on.query(cypher).expect("setup on preview-on");
     }
 
+    fn interpreter_oracle(cypher: &str) -> String {
+        let head = cypher.trim_start();
+        if head.len() >= 7
+            && (head[..7].eq_ignore_ascii_case("EXPLAIN")
+                || head[..7].eq_ignore_ascii_case("PROFILE"))
+        {
+            cypher.to_string()
+        } else {
+            format!("PROFILE {cypher}")
+        }
+    }
+
     fn assert_query(&mut self, cypher: &str) {
-        let res_off = self.off.query(cypher);
+        // `PROFILE` attaches a metrics sink and always runs through the
+        // interpreter, giving a real differential oracle against the default
+        // cached `PhysicalPlan` execution path.
+        let res_off = self.off.query(&Self::interpreter_oracle(cypher));
         let res_on = self.on.query(cypher);
         match (res_off, res_on) {
             (Ok(off), Ok(on)) => {
@@ -58,7 +73,9 @@ impl DifferentialPair {
     }
 
     fn assert_query_params(&mut self, cypher: &str, params: BTreeMap<String, Value>) {
-        let res_off = self.off.query_with_params(cypher, params.clone());
+        let res_off = self
+            .off
+            .query_with_params(&Self::interpreter_oracle(cypher), params.clone());
         let res_on = self.on.query_with_params(cypher, params);
         match (res_off, res_on) {
             (Ok(off), Ok(on)) => {

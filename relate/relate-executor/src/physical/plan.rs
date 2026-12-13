@@ -66,6 +66,14 @@ pub(crate) enum PhysicalExpr {
     },
 }
 
+#[inline]
+fn frame_node(frame: &[SlotValue], slot: u16) -> Option<NodeId> {
+    match frame.get(slot as usize) {
+        Some(SlotValue::Node(nid)) => Some(*nid),
+        _ => None,
+    }
+}
+
 impl PhysicalExpr {
     pub(crate) fn eval(
         &self,
@@ -80,20 +88,15 @@ impl PhysicalExpr {
                 .cloned()
                 .ok_or_else(|| Error::parameters_missing([name.as_ref()])),
             Self::NodeProp { slot, key } => {
-                let nid = match frame.get(*slot as usize) {
-                    Some(SlotValue::Node(nid)) => *nid,
-                    _ => return Ok(Value::Null),
+                let Some(nid) = frame_node(frame, *slot) else {
+                    return Ok(Value::Null);
                 };
                 Ok(view.node_prop_resolved(nid, key).unwrap_or(Value::Null))
             }
-            Self::NodeId(slot) => match frame.get(*slot as usize) {
-                Some(SlotValue::Node(nid)) => Ok(Value::Int(*nid)),
-                _ => Ok(Value::Null),
-            },
+            Self::NodeId(slot) => Ok(frame_node(frame, *slot).map_or(Value::Null, Value::Int)),
             Self::ElementId(slot) => {
-                let nid = match frame.get(*slot as usize) {
-                    Some(SlotValue::Node(nid)) => *nid,
-                    _ => return Ok(Value::Null),
+                let Some(nid) = frame_node(frame, *slot) else {
+                    return Ok(Value::Null);
                 };
                 let eid = relate_core::node_element_id(nid, view.namespace()).ok_or_else(|| {
                     Error::execution("elements of this namespace have no element ids")
@@ -101,11 +104,12 @@ impl PhysicalExpr {
                 Ok(Value::String(eid.into()))
             }
             Self::Labels(slot) => {
-                let nid = match frame.get(*slot as usize) {
-                    Some(SlotValue::Node(nid)) => *nid,
-                    _ => return Ok(Value::Null),
+                let Some(nid) = frame_node(frame, *slot) else {
+                    return Ok(Value::Null);
                 };
-                let labels = view.node_labels(nid).unwrap_or_default();
+                let Some(labels) = view.node_labels(nid) else {
+                    return Ok(Value::Null);
+                };
                 Ok(Value::List(
                     labels
                         .into_iter()
@@ -115,23 +119,16 @@ impl PhysicalExpr {
                 ))
             }
             Self::NodeSlot(slot) => {
-                let nid = match frame.get(*slot as usize) {
-                    Some(SlotValue::Node(nid)) => *nid,
-                    _ => return Ok(Value::Null),
+                let Some(nid) = frame_node(frame, *slot) else {
+                    return Ok(Value::Null);
                 };
-                Ok(view
-                    .node(nid)
-                    .map(|n| Value::Node(Arc::new(n)))
-                    .unwrap_or(Value::Null))
+                Ok(view.node_value(nid))
             }
             Self::General { expr, bindings } => {
                 let mut row = Row::new();
                 for (name, slot) in bindings.iter() {
                     let val = match frame.get(*slot as usize) {
-                        Some(SlotValue::Node(nid)) => view
-                            .node(*nid)
-                            .map(|n| Value::Node(Arc::new(n)))
-                            .unwrap_or(Value::Null),
+                        Some(SlotValue::Node(nid)) => view.node_value(*nid),
                         Some(SlotValue::Value(v)) => v.clone(),
                         _ => Value::Null,
                     };

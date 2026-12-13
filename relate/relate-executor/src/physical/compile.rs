@@ -149,37 +149,10 @@ fn compile_case_b(
     let node_var = node.variable.as_ref();
 
     let (skip_cnt, limit_cnt) = parse_page_bounds(skip.as_ref(), limit.as_ref())?;
-
-    // Extract property map entries, enforcing the canonical pattern-property
-    // policy (LABS-668 / ADR-0327): literals are validated statically;
-    // parameters are recorded for entry-time `check_property_value`; any
-    // other expression (e.g. nested list constructors `[[1]]`) declines to
-    // the general evaluator so one canonical error path handles it.
-    let mut prop_entries: Vec<(NamedToken, &Expr)> = Vec::new();
-    let mut pattern_prop_params: Vec<Box<str>> = Vec::new();
-    if let Some(props) = &node.properties {
-        let Expr::Map(kvs) = props else {
-            return None;
-        };
-        for (k, v) in kvs {
-            match v {
-                Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) => {}
-                Expr::RuntimeValue(val) => {
-                    crate::props::check_property_value(val).ok()?;
-                }
-                Expr::Parameter(name) => {
-                    if !pattern_prop_params
-                        .iter()
-                        .any(|p| p.as_ref() == name.as_str())
-                    {
-                        pattern_prop_params.push(name.as_str().into());
-                    }
-                }
-                _ => return None,
-            }
-            prop_entries.push((relate_ir::pattern_prop_key(&node.prop_keys, k), v));
-        }
-    }
+    let PatternProps {
+        mut entries,
+        params: pattern_prop_params,
+    } = extract_pattern_props(node)?;
 
     // Collect WHERE conjuncts from node.where_clause and match_where
     let mut where_conjuncts: Vec<&Expr> = Vec::new();
@@ -190,39 +163,9 @@ fn compile_case_b(
         collect_conjuncts(w, &mut where_conjuncts);
     }
 
-    // Select a single-property equality seek for a labelled node: prefer a
-    // declared DDL index first, then fall back to any equality predicate so
-    // `lookup_single_prop_at` can serve it through lazy property postings
-    // (ADR-0614) instead of scanning the whole label.
-    let mut indexed_seek: Option<(Box<str>, Box<str>, LookupKey)> = None;
-    if let Some(lbl) = label_box.as_deref() {
-        let var_name = node_var.map(|v| v.to_string());
-        for require_declared in [true, false] {
-            if let Some(pos) = prop_entries.iter().position(|(k, v)| {
-                (!require_declared || k.0.with_str(|prop| schema_has_index(schema, lbl, prop)))
-                    && extract_lookup_key(v).is_some()
-            }) {
-                let (k, v) = prop_entries.remove(pos);
-                let lookup = extract_lookup_key(v).expect("already checked Some");
-                let key_str: Box<str> = k.0.to_string().into_boxed_str();
-                indexed_seek = Some((lbl.into(), key_str, lookup));
-                break;
-            }
-            if let Some(var_name) = var_name.as_deref() {
-                if let Some(pos) = where_conjuncts.iter().position(|c| {
-                    is_var_prop_equality(c, var_name).is_some_and(|(prop, _)| {
-                        !require_declared || schema_has_index(schema, lbl, &prop)
-                    })
-                }) {
-                    let conjunct = where_conjuncts.remove(pos);
-                    let (prop, lookup) =
-                        is_var_prop_equality(conjunct, var_name).expect("already checked");
-                    indexed_seek = Some((lbl.into(), prop.into_boxed_str(), lookup));
-                    break;
-                }
-            }
-        }
-    }
+    let indexed_seek = label_box.as_deref().and_then(|lbl| {
+        select_indexed_seek(lbl, node_var, &mut entries, &mut where_conjuncts, schema)
+    });
 
     let base_op = if let Some((lbl, key, lookup)) = indexed_seek {
         PhysicalOp::NodeIndexSeek {
@@ -238,10 +181,10 @@ fn compile_case_b(
         }
     };
 
-    let filtered_op = if !prop_entries.is_empty() || !where_conjuncts.is_empty() {
+    let filtered_op = if !entries.is_empty() || !where_conjuncts.is_empty() {
         let code = NodeBytecode::compile_entries_and_exprs_in_scope(
             node_var,
-            prop_entries,
+            entries,
             where_conjuncts,
             ValueScope::none(),
         )?;
@@ -287,6 +230,114 @@ fn compile_case_b(
         root,
         pattern_prop_params: pattern_prop_params.into_boxed_slice(),
     })
+}
+
+struct PatternProps<'a> {
+    entries: Vec<(NamedToken, &'a Expr)>,
+    params: Vec<Box<str>>,
+}
+
+/// Extract inline node pattern property entries, enforcing the canonical
+/// pattern-property policy (LABS-668 / ADR-0327): literals are validated
+/// statically, parameters are recorded for entry-time `check_property_value`,
+/// and any other expression declines to the general evaluator.
+fn extract_pattern_props(node: &relate_ir::NodePattern) -> Option<PatternProps<'_>> {
+    let mut entries = Vec::new();
+    let mut params: Vec<Box<str>> = Vec::new();
+    if let Some(props) = &node.properties {
+        let Expr::Map(kvs) = props else {
+            return None;
+        };
+        for (k, v) in kvs {
+            match v {
+                Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) => {}
+                Expr::RuntimeValue(val) => {
+                    crate::props::check_property_value(val).ok()?;
+                }
+                Expr::Parameter(name) => {
+                    if !params.iter().any(|p| p.as_ref() == name.as_str()) {
+                        params.push(name.as_str().into());
+                    }
+                }
+                _ => return None,
+            }
+            entries.push((relate_ir::pattern_prop_key(&node.prop_keys, k), v));
+        }
+    }
+    Some(PatternProps { entries, params })
+}
+
+#[derive(Clone, Copy)]
+enum SeekSource {
+    PropEntry(usize),
+    WhereConjunct(usize),
+}
+
+struct SeekCandidate {
+    rank: (bool, bool),
+    src: SeekSource,
+    key: Box<str>,
+    lookup: LookupKey,
+}
+
+/// Rank all single-property equality seek candidates in one pass: declared DDL
+/// indexes outrank undeclared (lazy-postings) equalities, and inline property
+/// entries break ties ahead of `WHERE` conjuncts.
+fn select_indexed_seek(
+    lbl: &str,
+    node_var: Option<&SmallName>,
+    prop_entries: &mut Vec<(NamedToken, &Expr)>,
+    where_conjuncts: &mut Vec<&Expr>,
+    schema: &SchemaSnapshot,
+) -> Option<(Box<str>, Box<str>, LookupKey)> {
+    let mut best: Option<SeekCandidate> = None;
+    let mut consider = |cand: SeekCandidate| {
+        if best.as_ref().is_none_or(|b| cand.rank > b.rank) {
+            best = Some(cand);
+        }
+    };
+
+    for (idx, (k, v)) in prop_entries.iter().enumerate() {
+        let Some(lookup) = extract_lookup_key(v) else {
+            continue;
+        };
+        let declared = k.0.with_str(|prop| schema_has_index(schema, lbl, prop));
+        consider(SeekCandidate {
+            rank: (declared, true),
+            src: SeekSource::PropEntry(idx),
+            key: k.0.to_string().into_boxed_str(),
+            lookup,
+        });
+    }
+
+    if let Some(var) = node_var {
+        let var_name = var.to_string();
+        for (idx, c) in where_conjuncts.iter().enumerate() {
+            let Some((prop, lookup)) = is_var_prop_equality(c, &var_name) else {
+                continue;
+            };
+            let declared = schema_has_index(schema, lbl, &prop);
+            consider(SeekCandidate {
+                rank: (declared, false),
+                src: SeekSource::WhereConjunct(idx),
+                key: prop.into_boxed_str(),
+                lookup,
+            });
+        }
+    }
+
+    let SeekCandidate {
+        src, key, lookup, ..
+    } = best?;
+    match src {
+        SeekSource::PropEntry(idx) => {
+            prop_entries.remove(idx);
+        }
+        SeekSource::WhereConjunct(idx) => {
+            where_conjuncts.remove(idx);
+        }
+    }
+    Some((lbl.into(), key, lookup))
 }
 
 fn parse_page_bounds(skip: Option<&Expr>, limit: Option<&Expr>) -> Option<(usize, Option<usize>)> {
@@ -394,7 +445,50 @@ fn lower_constant_expr(expr: &Expr) -> Option<PhysicalExpr> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NodeAccessor {
+    Id,
+    ElementId,
+    Labels,
+}
+
+impl NodeAccessor {
+    fn from_builtin(name: &relate_names::FunctionName) -> Option<Self> {
+        if *name == "id" {
+            Some(Self::Id)
+        } else if *name == "elementid" {
+            Some(Self::ElementId)
+        } else if *name == "labels" {
+            Some(Self::Labels)
+        } else {
+            None
+        }
+    }
+
+    fn into_expr(self, slot: u16) -> PhysicalExpr {
+        match self {
+            Self::Id => PhysicalExpr::NodeId(slot),
+            Self::ElementId => PhysicalExpr::ElementId(slot),
+            Self::Labels => PhysicalExpr::Labels(slot),
+        }
+    }
+}
+
+fn slot_bindings(node_var: Option<&SmallName>) -> Box<[(Box<str>, u16)]> {
+    node_var.map_or_else(
+        || Box::new([]) as Box<[(Box<str>, u16)]>,
+        |nv| Box::new([(nv.to_string().into_boxed_str(), 0)]),
+    )
+}
+
 fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
+    if let Some((name, Expr::Variable(v))) = crate::eval::unary_plain_call(expr) {
+        if node_var.is_some_and(|nv| nv == v) {
+            if let Some(acc) = NodeAccessor::from_builtin(name) {
+                return acc.into_expr(0);
+            }
+        }
+    }
     match expr {
         Expr::RuntimeValue(val) => PhysicalExpr::Literal(val.clone()),
         Expr::Null => PhysicalExpr::Literal(Value::Null),
@@ -404,23 +498,6 @@ fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
         Expr::String(s) => PhysicalExpr::Literal(Value::String(s.as_str().into())),
         Expr::Parameter(name) => PhysicalExpr::Param(name.as_str().into()),
         Expr::Variable(v) if node_var.is_some_and(|nv| nv == v) => PhysicalExpr::NodeSlot(0),
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if matches!(
-            args.as_slice(),
-            [Expr::Variable(v)] if node_var.is_some_and(|nv| nv == v)
-        ) && (*name == "id" || *name == "elementid" || *name == "labels") =>
-        {
-            if *name == "id" {
-                PhysicalExpr::NodeId(0)
-            } else if *name == "elementid" {
-                PhysicalExpr::ElementId(0)
-            } else {
-                PhysicalExpr::Labels(0)
-            }
-        }
         Expr::Property {
             expr: inner,
             key,
@@ -434,24 +511,14 @@ fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
                     };
                 }
             }
-            let bindings = node_var.map_or_else(
-                || Box::new([]) as Box<[(Box<str>, u16)]>,
-                |nv| Box::new([(nv.to_string().into_boxed_str(), 0)]),
-            );
             PhysicalExpr::General {
                 expr: expr.clone(),
-                bindings,
+                bindings: slot_bindings(node_var),
             }
         }
-        other => {
-            let bindings = node_var.map_or_else(
-                || Box::new([]) as Box<[(Box<str>, u16)]>,
-                |nv| Box::new([(nv.to_string().into_boxed_str(), 0)]),
-            );
-            PhysicalExpr::General {
-                expr: other.clone(),
-                bindings,
-            }
-        }
+        other => PhysicalExpr::General {
+            expr: other.clone(),
+            bindings: slot_bindings(node_var),
+        },
     }
 }
