@@ -477,11 +477,12 @@ const ENGAGING: &[&str] = &[
 /// statement still matches the walker, forced routing equals natural
 /// routing, and the rung never engages. The untyped hop used to sit here
 /// for the NFA compile's empty-type-list decline; it now compiles and moved
-/// to [`ENGAGING`]. Node-identity `a <> b` at `k == 1` now engages the
-/// morsel cross-slot filter, so this uses a two-variable property comparison
-/// (`a.id <> b.id`) that neither rung compiles.
+/// to [`ENGAGING`]. Node-identity `a <> b` and direct two-variable property
+/// comparisons (`a.id <> b.id`) at `k == 1` now engage the unified `SlotPred`
+/// morsel cross-slot filter, so this uses an arithmetic cross-variable
+/// expression (`a.id + b.id > 0`) that neither rung compiles.
 const DECLINING: &[&str] =
-    &["MATCH (a:File)-[:T*1..{k}]-(b:File) WHERE a.id <> b.id RETURN count(*) AS paths"];
+    &["MATCH (a:File)-[:T*1..{k}]-(b:File) WHERE a.id + b.id > 0 RETURN count(*) AS paths"];
 
 proptest! {
     #![proptest_config(config_with_floor(192))]
