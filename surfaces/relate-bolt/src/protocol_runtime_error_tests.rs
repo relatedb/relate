@@ -101,6 +101,8 @@ fn compile_class_variants_fail_the_run_and_the_rest_defer() {
     use relate::Error;
     for e in [
         Error::syntax("x"),
+        // A safe-mode refusal is semantic but raised before planning.
+        Error::semantic("SafeModeViolation: x"),
         Error::procedure_not_found("p"),
         Error::parameter_missing("x"),
         // ADR-0489: a DDL argument rejection is validated before any write.

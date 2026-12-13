@@ -257,6 +257,11 @@ nested_error_classes! {
     /// never absorbs it (REL8-2692). Its code and GQLSTATUS stay the
     /// `Execution` family's.
     NestedEvaluationBudgetExceeded,
+    /// A statement shape `--safe` refuses (ADR-0477): a policy refusal
+    /// raised at the lowering boundary, so it stays a compile-stage
+    /// failure (a Bolt RUN fails on it) although the payload is a
+    /// `Semantic` one.
+    SafeModeViolation,
 }
 
 /// One nested class's wire-code row — the one per-class table every
@@ -284,6 +289,10 @@ enum ClassRow {
     /// the failure belongs to the whole statement rather than one batch of
     /// it (see [`NestedErrorClass::ends_the_statement`]).
     StatementCondition(&'static str),
+    /// A **compile-stage condition**: like [`ClassRow::Condition`], and the
+    /// refusal is raised before the statement plans (see
+    /// [`NestedErrorClass::fails_at_compile`]).
+    CompileCondition(&'static str),
 }
 
 impl ClassRow {
@@ -292,7 +301,8 @@ impl ClassRow {
         match self {
             ClassRow::Token(gql_status)
             | ClassRow::Condition(gql_status)
-            | ClassRow::StatementCondition(gql_status) => gql_status,
+            | ClassRow::StatementCondition(gql_status)
+            | ClassRow::CompileCondition(gql_status) => gql_status,
             ClassRow::Coded { gql_status, .. } => gql_status,
         }
     }
@@ -352,6 +362,7 @@ impl NestedErrorClass {
             // Unchanged from before it had a token: the `Execution`
             // family's general status.
             NestedEvaluationBudgetExceeded => ClassRow::StatementCondition(GQLSTATUS_GENERAL),
+            SafeModeViolation => ClassRow::CompileCondition(GQLSTATUS_GENERAL),
             ElementIdUnexpectedFormat | UnsupportedTemporalUnit => {
                 ClassRow::Condition(GQLSTATUS_EXECUTION_FAILED)
             }
@@ -367,6 +378,13 @@ impl NestedErrorClass {
         matches!(self.row(), ClassRow::StatementCondition(_))
     }
 
+    /// Whether a refusal of this class is raised before the statement
+    /// plans, so it keeps the compile stage a `Semantic` payload would
+    /// otherwise lose (a Bolt RUN fails on it, not the first PULL).
+    pub fn fails_at_compile(self) -> bool {
+        matches!(self.row(), ClassRow::CompileCondition(_))
+    }
+
     /// The openCypher class the language bindings report for this token, or
     /// `None` for a condition token — those are classified for
     /// their GQLSTATUS while the bindings keep the class they had before
@@ -375,7 +393,9 @@ impl NestedErrorClass {
     pub fn binding_class(self) -> Option<&'static str> {
         match self.row() {
             ClassRow::Token(_) | ClassRow::Coded { .. } => Some(self.as_str()),
-            ClassRow::Condition(_) | ClassRow::StatementCondition(_) => None,
+            ClassRow::Condition(_)
+            | ClassRow::StatementCondition(_)
+            | ClassRow::CompileCondition(_) => None,
         }
     }
 }
@@ -440,7 +460,10 @@ pub(crate) fn stringly_gql_status(
 pub(crate) fn nested_own_code(nested: NestedErrorClass) -> Option<&'static str> {
     match nested.row() {
         ClassRow::Coded { own_code, .. } => Some(own_code),
-        ClassRow::Token(_) | ClassRow::Condition(_) | ClassRow::StatementCondition(_) => None,
+        ClassRow::Token(_)
+        | ClassRow::Condition(_)
+        | ClassRow::StatementCondition(_)
+        | ClassRow::CompileCondition(_) => None,
     }
 }
 

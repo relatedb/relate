@@ -58,20 +58,21 @@ pub(crate) fn lower_statement_with_options_and_policy(
     lower_statement_impl(stmt)
 }
 
-/// One front-validation rejection as the engine's typed [`Error`]: the
-/// concatenation operand mismatch alone keeps the validator's
-/// [`ErrorKind`](relate_error::ErrorKind) class (a `TypeError`, matching
-/// its runtime twin); every other kind, a statically-known type mismatch
-/// included, keeps the historical `Syntax` rendering.
+/// One front-validation rejection as the engine's typed [`Error`]: two
+/// kinds keep their own [`ErrorKind`](relate_error::ErrorKind) class — the
+/// concatenation operand mismatch (a `TypeError`, matching its runtime
+/// twin) and a safe-mode refusal (a `Semantic` error: a policy the store
+/// was opened under, not a grammar failure); every other kind, a
+/// statically-known type mismatch included, keeps the historical `Syntax`
+/// rendering.
 fn front_validation_error(error: relate_error::EngineError) -> Error {
     let text = error.to_string();
-    // The concatenation operand mismatch is the one front check whose class
-    // differs from the historical `SyntaxError` flattening (CIP-144 expects
-    // `TypeError`); every other kind keeps its rendered syntax error.
-    let typed = if error.kind() == relate_error::ErrorKind::InvalidConcatenationOperand {
-        Error::ty(text)
-    } else {
-        Error::syntax(text)
+    let typed = match error.kind() {
+        // CIP-144 expects `TypeError` for the concatenation operand
+        // mismatch.
+        relate_error::ErrorKind::InvalidConcatenationOperand => Error::ty(text),
+        relate_error::ErrorKind::SafeModeViolation => Error::semantic(text),
+        _ => Error::syntax(text),
     };
     // The check's source span rides the error as data (ADR-0800); the text
     // above is unchanged.

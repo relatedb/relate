@@ -264,8 +264,8 @@ watermarks (a 1M-row `UNWIND` materializes 48 MB in its row buffer).
 Safe mode ([ADR-0477](https://github.com/relatedb/relate/blob/main/docs/adr/0477-safe-mode.md))
 is an opt-in policy for agent-driven use. It refuses two statement shapes
 an agent commonly gets wrong, at admission and before anything runs, as the
-syntax error `SafeModeViolation` (CLI exit 6, HTTP 400/`42N06`, Bolt
-`Neo.ClientError.Statement.SyntaxError`):
+semantic error `SafeModeViolation` (CLI exit 6, HTTP 400/`42000`, Bolt
+`Neo.ClientError.Statement.SemanticError`):
 
 | Refused shape | Exemptions | Remedy |
 |---|---|---|

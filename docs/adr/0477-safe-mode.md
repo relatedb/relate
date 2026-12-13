@@ -3,7 +3,7 @@ type: adr
 area: cli
 claim: ee39c36ba0ca5b0e6d7355115310d92e9b6da65e
 name: 0477-safe-mode
-status: proposed
+status: accepted
 tags:
   - agents
   - security
@@ -103,10 +103,15 @@ the checks.
 
 ### 3. Error taxonomy
 
-`ErrorKind::SafeModeViolation` (SyntaxError class) is raised by the front
-validator as an `EngineError`, then mapped by the existing lowering path to
-`Error::syntax`. No surface needs a new mapping: CLI exit 6, HTTP 400 with
-`42N06`, Bolt `Neo.ClientError.Statement.SyntaxError`. The message names
+`ErrorKind::SafeModeViolation` (SemanticError class) is raised by the front
+validator as an `EngineError`, then mapped by the lowering path to
+`Error::Semantic`: a safe-mode refusal is a policy the store was opened
+under, not a grammar failure, so it is not a syntax error. No surface needs
+a new mapping: CLI kind `semantic` and exit 6, HTTP 400 with the semantic
+default `42000`, Bolt `Neo.ClientError.Statement.SemanticError`. The token
+`SafeModeViolation` stays the discriminator. (The first implementation
+surfaced it as a syntax error; the class changed once a read-only session's
+write refusal, which is semantic, exposed the inconsistency.) The message names
 the shape, the remedy, and that this is a policy rather than a database
 limit:
 

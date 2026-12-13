@@ -16,9 +16,9 @@
 //! [`ErrorInfo`] cannot change what that surface sends today.
 
 use crate::nested_class::{
-    nested_error_class, nested_own_code, stringly_gql_status, GQLSTATUS_CONSTRAINT_CREATION_FAILED,
-    GQLSTATUS_DATABASE_NOT_FOUND, GQLSTATUS_GENERAL, GQLSTATUS_INTERNAL,
-    GQLSTATUS_PARAMETER_MISSING, GQLSTATUS_PROCEDURE_CALL, GQLSTATUS_SYNTAX,
+    nested_error_class, nested_own_code, stringly_gql_status, NestedErrorClass,
+    GQLSTATUS_CONSTRAINT_CREATION_FAILED, GQLSTATUS_DATABASE_NOT_FOUND, GQLSTATUS_GENERAL,
+    GQLSTATUS_INTERNAL, GQLSTATUS_PARAMETER_MISSING, GQLSTATUS_PROCEDURE_CALL, GQLSTATUS_SYNTAX,
     GQLSTATUS_TRUNCATION_UNIT_TOO_LARGE, GQLSTATUS_TRUNCATION_UNIT_TOO_SMALL, GQLSTATUS_TYPE,
 };
 use relate_core::{ArgumentFault, ArithmeticFailure, Error, TruncationCondition};
@@ -531,7 +531,14 @@ pub fn error_info(e: &Error) -> ErrorInfo {
                     .and_then(nested_own_code)
                     .unwrap_or(SEMANTIC_ERROR_CODE),
                 gql_status: stringly_gql_status(nested, GQLSTATUS_GENERAL),
-                stage: Runtime,
+                // A refusal raised before the statement plans (a safe-mode
+                // rejection) is a compile-stage failure whatever its
+                // payload's family, so a Bolt RUN still fails on it.
+                stage: if nested.is_some_and(NestedErrorClass::fails_at_compile) {
+                    Compile
+                } else {
+                    Runtime
+                },
                 retryable: false,
             }
         }

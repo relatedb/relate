@@ -199,12 +199,14 @@ error_kinds! {
     // invalid before the walker ever runs (Bolt
     // `Neo.ClientError.Statement.SyntaxError`, HTTP 400/42N06).
     TraversalDepthExceeded => SyntaxError,
-    // LABS-680 (ADR-0477): a statement shape `--safe` refuses. Like
-    // `TraversalDepthExceeded` it is raised at the lowering boundary and
-    // surfaces as a syntax error (Bolt `Neo.ClientError.Statement.SyntaxError`,
-    // HTTP 400/42N06, CLI exit 6). The message states that it is a policy,
-    // not a database limit.
-    SafeModeViolation => SyntaxError,
+    // LABS-680 (ADR-0477): a statement shape `--safe` refuses. Raised at the
+    // lowering boundary, but a policy the store was opened under, not a
+    // grammar failure, so it is a semantic error (Bolt
+    // `Neo.ClientError.Statement.SemanticError`, CLI kind `semantic`, exit
+    // 6), the class of the other refusals a session's configuration earns
+    // (`WriteOnReadOnlyAccessDatabase`). The message states that it is a
+    // policy, not a database limit.
+    SafeModeViolation => SemanticError,
     // Literal-lexing / literal-range failures raised by the parser and surfaced
     // through `EngineError::Syntax`'s `ParseError::detail` tag. All are
     // `SyntaxError`-class compile-time failures in the TCK error grammar

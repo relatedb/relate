@@ -439,10 +439,10 @@ fn traversal_depth_exceeded_is_a_syntax_error_envelope() {
     assert!(!message.contains("--max-traversal-depth"), "{message}");
 }
 
-/// LABS-680 (ADR-0477): a safe-mode refusal is the same syntax-error
-/// envelope (HTTP 400 / `42N06`), with no new surface mapping.
+/// LABS-680 (ADR-0477): a safe-mode refusal is a semantic-error
+/// envelope (HTTP 400), not a syntax one, with no new surface mapping.
 #[test]
-fn safe_mode_violation_is_a_syntax_error_envelope() {
+fn safe_mode_violation_is_a_semantic_error_envelope() {
     let db = Database::open_with(
         ":memory:",
         relate::OpenOptions {
@@ -459,7 +459,7 @@ fn safe_mode_violation_is_a_syntax_error_envelope() {
     );
     assert_eq!(reply.status, 400);
     let body = body_json(&reply);
-    assert_eq!(body["errors"][0]["code"], "42N06");
+    assert_eq!(body["errors"][0]["code"], "42000");
     let message = body["errors"][0]["message"].as_str().unwrap();
     assert!(message.contains("SafeModeViolation"), "{message}");
     assert!(

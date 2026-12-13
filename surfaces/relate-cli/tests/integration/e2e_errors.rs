@@ -53,7 +53,7 @@ fn test_read_only_write_is_a_rejected_statement() {
 
 /// A write on a read-only session is the access-mode refusal whether or not
 /// `--safe` would also refuse the statement's shape; a read shape `--safe`
-/// refuses stays the policy's own syntax-class refusal.
+/// refuses stays the policy's own refusal, a semantic error and never a syntax one.
 #[test]
 fn test_read_only_write_outranks_safe_mode_and_a_policy_refusal_stays_its_own() {
     let access = format!(
@@ -89,12 +89,13 @@ fn test_read_only_write_outranks_safe_mode_and_a_policy_refusal_stays_its_own() 
     ]));
     assert_eq!(status.code(), Some(6), "{stderr}");
     let v = envelope(&stdout);
-    assert_eq!(v["error"]["kind"], "syntax");
+    assert_eq!(v["error"]["kind"], "semantic");
+    assert_eq!(v["error"]["code"], "validation_error");
     assert!(
         v["error"]["message"]
             .as_str()
             .unwrap()
-            .starts_with("syntax error: SafeModeViolation: "),
+            .starts_with("semantic error: SafeModeViolation: "),
         "{v}"
     );
 }

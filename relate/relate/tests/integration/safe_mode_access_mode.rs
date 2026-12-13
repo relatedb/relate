@@ -61,7 +61,7 @@ fn a_read_shape_safe_mode_refuses_stays_a_safe_mode_refusal_on_a_read_only_store
     let (_dir, db) = read_only_store(true);
     let mut conn = db.connect().unwrap();
     let error = assert_rejected(&mut conn, "MATCH (n) RETURN n", "SafeModeViolation");
-    assert!(matches!(error, Error::Syntax(_)), "{error:?}");
+    assert!(matches!(error, Error::Semantic(_)), "{error:?}");
     // The bounded form reads.
     let rows = conn.query("MATCH (n) RETURN n LIMIT 1").unwrap().rows;
     assert_eq!(rows.len(), 1);
@@ -72,7 +72,7 @@ fn a_label_less_write_on_a_writable_store_is_still_a_safe_mode_refusal() {
     let db = safe_db();
     let mut conn = db.connect().unwrap();
     let error = assert_rejected(&mut conn, "CREATE (n)", "SafeModeViolation");
-    assert!(matches!(error, Error::Syntax(_)), "{error:?}");
+    assert!(matches!(error, Error::Semantic(_)), "{error:?}");
 }
 
 #[test]

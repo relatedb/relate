@@ -28,6 +28,13 @@ fn internal_error_info_is_error_infos_internal_row() {
 fn every_engine_variant_carries_its_adr_0307_code_and_stage() {
     let rows: Vec<(Error, &str, ErrorStage)> = vec![
         (Error::syntax("parse error"), SYNTAX_ERROR_CODE, Compile),
+        // A safe-mode refusal is a `Semantic` payload that keeps the compile
+        // stage: raised before the statement plans.
+        (
+            Error::semantic("SafeModeViolation: shape"),
+            SEMANTIC_ERROR_CODE,
+            Compile,
+        ),
         (
             Error::procedure_not_found("dbms.noSuchProc"),
             PROCEDURE_NOT_FOUND_CODE,

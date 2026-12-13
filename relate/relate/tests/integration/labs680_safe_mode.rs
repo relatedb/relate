@@ -23,7 +23,7 @@ fn a_new_named_node_without_a_label_is_refused_in_safe_mode() {
     let db = safe_db();
     let error = query_error(&db, "CREATE (n)");
     assert!(
-        error.starts_with("syntax error: SafeModeViolation: "),
+        error.starts_with("semantic error: SafeModeViolation: "),
         "{error}"
     );
     assert!(error.contains("without a label"), "{error}");
