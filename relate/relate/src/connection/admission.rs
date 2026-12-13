@@ -25,7 +25,7 @@ use super::Connection;
 use crate::gate::ResultStamp;
 use crate::plan_bytes::plan_bytes;
 use crate::plan_cache::{HitPayload, MAX_CACHED_STATEMENT_BYTES};
-use crate::{Result, Value};
+use crate::{Error, Result, Value};
 
 /// What [`Connection::admit_statement`] resolves: the parsed preamble
 /// mode plus the gated, classified logical plan — one bundle so
@@ -147,13 +147,38 @@ impl Connection {
         cache: CacheUse,
         started: Instant,
     ) -> Result<Admission> {
+        self.admit_under(cypher, params, cache, started, SafeRules::Enforce)
+    }
+
+    /// [`Self::admit_statement`] with safe mode's shape rules waived, for
+    /// the plan-only caller that never runs the statement
+    /// ([`Self::classify`]): the rules govern what runs, so a shape they
+    /// refuse still plans, gates and classifies.
+    pub(super) fn admit_waiving_safe_mode(
+        &mut self,
+        cypher: &str,
+        params: &BTreeMap<String, Value>,
+        cache: CacheUse,
+        started: Instant,
+    ) -> Result<Admission> {
+        self.admit_under(cypher, params, cache, started, SafeRules::Waive)
+    }
+
+    fn admit_under(
+        &mut self,
+        cypher: &str,
+        params: &BTreeMap<String, Value>,
+        cache: CacheUse,
+        started: Instant,
+        rules: SafeRules,
+    ) -> Result<Admission> {
         match self.admit_prefix(cypher, params, cache, started)? {
             Prefix::Hit(admission) => Ok(admission),
             Prefix::Cold {
                 preview,
                 tail,
                 clocks,
-            } => self.admit_uncached(cypher, params, preview, tail, clocks),
+            } => self.admit_uncached(cypher, params, preview, tail, clocks, rules),
         }
     }
 
@@ -393,12 +418,14 @@ impl Connection {
         preview: relate_core::PreviewFeatures,
         tail: UncachedTail,
         clocks: AdmitClocks,
+        rules: SafeRules,
     ) -> Result<Admission> {
         self.inner
             .has_pending_key_stats
             .store(true, Ordering::Release);
         let cache = tail.outcome();
-        let (unique_node_keys, safe_epoch) = if self.inner.resolved.safe_mode {
+        let safe_mode = self.inner.resolved.safe_mode && rules == SafeRules::Enforce;
+        let (unique_node_keys, safe_epoch) = if safe_mode {
             let read = self.inner.read_guard()?;
             let epoch =
                 crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read).epoch;
@@ -418,7 +445,7 @@ impl Connection {
             (Arc::from([]), None)
         };
         let policy = StatementPolicy {
-            safe_mode: self.inner.resolved.safe_mode,
+            safe_mode,
             max_traversal_depth: self.inner.resolved.max_traversal_depth,
             unique_node_keys,
         };
@@ -438,7 +465,11 @@ impl Connection {
         // ADR-0699: the guarded front-end parse — the store predicate is
         // the helper's, so a store-registered procedure is never shadowed
         // by a compat-callables table entry.
-        let parsed = self.parse_with_store_predicate(cypher, preview, policy, params)?;
+        let parsed = self
+            .parse_with_store_predicate(cypher, preview, policy, params)
+            .map_err(|refusal| {
+                self.refusal_or_access_mode(cypher, preview, params, safe_mode, refusal)
+            })?;
         let after_parse = Instant::now();
         let parse = after_parse.duration_since(clocks.started);
         let plan_started = after_parse;
@@ -555,6 +586,41 @@ impl Connection {
             relate_front::compat_callables::registered_in(name, snapshot)
         })
     }
+
+    /// The error a failed parse-and-lower answers with. Safe mode's shape
+    /// rules run inside the front, ahead of the plan and its gates, so a
+    /// statement that writes and breaks a rule (`CREATE (n)`) is refused
+    /// by policy before the session's access mode is asked. This asks
+    /// it: when safe mode is on, the statement parses without the rules
+    /// and its plan writes on a session that may not, the access-mode
+    /// refusal replaces the policy's. Every other refusal, a real syntax
+    /// error included, is returned as it came. Error path only: a
+    /// statement that parses pays nothing here.
+    fn refusal_or_access_mode(
+        &self,
+        cypher: &str,
+        preview: relate_core::PreviewFeatures,
+        params: &BTreeMap<String, Value>,
+        safe_mode: bool,
+        refusal: Error,
+    ) -> Error {
+        if !safe_mode {
+            return refusal;
+        }
+        let unsafened = StatementPolicy::unsafened(self.inner.resolved.max_traversal_depth);
+        self.parse_with_store_predicate(cypher, preview, unsafened, params)
+            .ok()
+            .and_then(|parsed| self.write_access_refusal(parsed.query, params))
+            .unwrap_or(refusal)
+    }
+}
+
+/// Whether an admission enforces safe mode's shape rules. Only a statement
+/// that is planned and never run waives them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SafeRules {
+    Enforce,
+    Waive,
 }
 
 /// The clock facts `admit_statement` arms before its first gate, bundled

@@ -157,8 +157,15 @@ impl Connection {
         cypher: &str,
         params: &BTreeMap<String, Value>,
     ) -> Result<QueryResult> {
-        let admission =
-            self.admit_statement(cypher, params, CacheUse::Bypass, web_time::Instant::now())?;
+        // Classification never runs the statement, so safe mode's shape
+        // rules, which govern running, do not bind it: a shape they refuse
+        // still reports its query type.
+        let admission = self.admit_waiving_safe_mode(
+            cypher,
+            params,
+            CacheUse::Bypass,
+            web_time::Instant::now(),
+        )?;
         self.explain_run(cypher, params, &RenderFacts::from(&admission))
     }
 }

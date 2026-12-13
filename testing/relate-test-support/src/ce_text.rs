@@ -31,3 +31,20 @@ pub fn alter_unknown_database(name: &str) -> String {
          Database does not exist."
     )
 }
+
+/// The read-only handle's refusal of a write, as the engine authors it
+/// (`relate-core`'s `ce_messages::read_only_write`), without the class
+/// prefix a surface adds. Raised for a statement whose plan mutates the
+/// store on a store opened read-only, with or without safe mode.
+pub fn write_on_read_only_access_database() -> String {
+    "WriteOnReadOnlyAccessDatabase: No write operations are allowed on this database. \
+     The database is in read-only mode on this Neo4j instance."
+        .to_string()
+}
+
+/// The READ access mode's refusal of a write (ADR-0742), as the engine
+/// authors it (`ce_messages::write_in_read_access_mode`): `database` is the
+/// namespace the statement routed to.
+pub fn read_access_mode_write(database: &str) -> String {
+    format!("AccessMode: Writing in read access mode not allowed. Attempted write to {database}")
+}

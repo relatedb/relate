@@ -1,18 +1,10 @@
 //! Safe mode (LABS-680, ADR-0477): the opt-in policy refuses agent-typical
 //! dangerous statement shapes. Everything is off by default.
 
-use relate::{Database, OpenOptions};
+use crate::common;
 
-fn safe_db() -> Database {
-    Database::open_with(
-        ":memory:",
-        OpenOptions {
-            safe_mode: true,
-            ..Default::default()
-        },
-    )
-    .expect("safe-mode memory open")
-}
+use common::fixtures::safe_db;
+use relate::Database;
 
 fn query_error(db: &Database, query: &str) -> String {
     let mut conn = db.connect().unwrap();

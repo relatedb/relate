@@ -51,6 +51,54 @@ fn test_read_only_write_is_a_rejected_statement() {
     );
 }
 
+/// A write on a read-only session is the access-mode refusal whether or not
+/// `--safe` would also refuse the statement's shape; a read shape `--safe`
+/// refuses stays the policy's own syntax-class refusal.
+#[test]
+fn test_read_only_write_outranks_safe_mode_and_a_policy_refusal_stays_its_own() {
+    let access = format!(
+        "semantic error: {}",
+        relate_test_support::ce_text::write_on_read_only_access_database()
+    );
+    for flags in [&["--read-only"][..], &["--read-only", "--safe"][..]] {
+        for statement in ["CREATE (n)", "CREATE (n:X)"] {
+            let mut args = vec!["--json"];
+            args.extend_from_slice(flags);
+            args.push(statement);
+            let (status, stdout, stderr) = run_cli(Opts::new(&args));
+            assert_eq!(status.code(), Some(6), "{flags:?} {statement}: {stderr}");
+            let v = envelope(&stdout);
+            assert_eq!(v["error"]["kind"], "semantic", "{flags:?} {statement}");
+            assert_eq!(
+                v["error"]["code"], "validation_error",
+                "{flags:?} {statement}"
+            );
+            assert_eq!(
+                v["error"]["message"],
+                access.as_str(),
+                "{flags:?} {statement}"
+            );
+        }
+    }
+
+    let (status, stdout, stderr) = run_cli(Opts::new(&[
+        "--json",
+        "--read-only",
+        "--safe",
+        "MATCH (n) RETURN n",
+    ]));
+    assert_eq!(status.code(), Some(6), "{stderr}");
+    let v = envelope(&stdout);
+    assert_eq!(v["error"]["kind"], "syntax");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("syntax error: SafeModeViolation: "),
+        "{v}"
+    );
+}
+
 /// ADR-0584: `ALTER DATABASE … SET DEFAULT LANGUAGE` accepts exactly the one
 /// admitted Cypher version; every other integer fails the command through
 /// the CLI's public path with the authored unsupported-version error.

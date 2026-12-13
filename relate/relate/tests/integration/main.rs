@@ -266,6 +266,7 @@ mod return_item_column_names;
 mod return_sharing;
 mod round_precision;
 mod run_script;
+mod safe_mode_access_mode;
 mod same_match_inline_refs;
 mod scalar_function_arity;
 mod scalar_function_live_parity;

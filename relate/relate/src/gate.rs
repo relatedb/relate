@@ -299,7 +299,7 @@ impl Connection {
         // the namespace rules it runs under. Derived once here — the one
         // spelling every namespace-consuming gate below takes as input
         // (the §4 gates, the ontology gates and the stamp).
-        let namespace = logical.use_target.unwrap_or(self.namespace);
+        let namespace = self.routed_namespace(logical);
         validate_calls(&self.inner.graph, logical, params)?;
         // Every builtin call resolves against the executor's registry
         // here, not first when a row evaluates it: a call the statement
@@ -373,7 +373,7 @@ impl Connection {
         else {
             return self.gates_classify_under_guard(logical, params);
         };
-        let namespace = logical.use_target.unwrap_or(self.namespace);
+        let namespace = self.routed_namespace(logical);
         if self.in_transaction() && has_in_transactions {
             return Err(ce_messages::call_in_transactions_implicit_only());
         }
@@ -489,6 +489,40 @@ impl Connection {
         (self.effective_access_mode() == crate::AccessMode::Read
             && (plan_mutates_store(logical) || calls_checkpoint))
             .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
+    }
+
+    /// The namespace a planned statement routes to: its `USE` target, or
+    /// the connection's own. The one derivation every gate and refusal
+    /// that names a namespace consults.
+    fn routed_namespace(&self, logical: &LogicalPlan) -> ListedNamespace {
+        logical.use_target.unwrap_or(self.namespace)
+    }
+
+    /// The access-mode refusal a planned statement earns on this session:
+    /// the READ access mode's gate error, or the handle's own write
+    /// refusal (`ensure_writable`), when the statement's plan mutates the
+    /// store (`plan_mutates_store`, the one write-attempt fact). `None` for
+    /// a statement that only reads, on a session that may write, or that
+    /// does not plan: the caller keeps the error it already holds. Safe
+    /// mode's admission refusal asks it, so a write the session may not
+    /// run gets the session's error, which no policy flag lifts, ahead of
+    /// the policy's.
+    pub(crate) fn write_access_refusal(
+        &self,
+        query: Query,
+        params: &BTreeMap<String, Value>,
+    ) -> Option<Error> {
+        let _read = self.inner.read_guard().ok()?;
+        let logical = self.plan_under_guard(query, params).ok()?;
+        let namespace = self.routed_namespace(&logical);
+        if !plan_mutates_store(&logical) {
+            return None;
+        }
+        // `calls_checkpoint` is `false`: this is asked only of a statement
+        // safe mode's shape rules refused, and no rule refuses
+        // `CALL db.checkpoint()`.
+        self.access_mode_gate_error(&logical, namespace, false)
+            .or_else(|| crate::ensure_writable(&self.inner).err())
     }
 
     /// ADR-0667: the transaction-mixing gate — the one gate that reads

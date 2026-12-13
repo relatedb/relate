@@ -344,3 +344,15 @@ pub fn local_file_url(path: &std::path::Path) -> String {
     let path = path.to_str().unwrap().replace('\\', "/");
     format!("file:///{}", path.trim_start_matches('/'))
 }
+
+/// A fresh in-memory database opened with safe mode on (ADR-0477).
+pub fn safe_db() -> relate::Database {
+    relate::Database::open_with(
+        ":memory:",
+        relate::OpenOptions {
+            safe_mode: true,
+            ..Default::default()
+        },
+    )
+    .expect("safe-mode memory open")
+}
