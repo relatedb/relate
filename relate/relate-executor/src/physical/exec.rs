@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use relate_core::{Error, Result, Value};
+use relate_core::{Error, QueryClockGuard, Result, Value};
 
 use super::plan::{PhysicalOp, PhysicalPlan, SlotValue};
 use crate::consumer::{BatchFlow, StreamSink, BATCH_ROWS};
 use crate::ctx::ExecCtx;
+use crate::eval::MembershipIndexGuard;
 use crate::exec::QueryResult;
 use crate::graph::QueryStats;
 use crate::overlay::ExecGraph;
@@ -19,6 +20,8 @@ pub(crate) fn execute_physical_read(
     sink: Option<&mut StreamSink<'_>>,
 ) -> Result<QueryResult> {
     view.check_cancelled()?;
+    let _clock = QueryClockGuard::within(view.transaction_clock());
+    let _membership_index = MembershipIndexGuard::enter();
 
     if let Some(sink) = sink {
         sink.columns(&plan.columns)?;
@@ -28,6 +31,7 @@ pub(crate) fn execute_physical_read(
             if batch.len() >= BATCH_ROWS {
                 view.check_cancelled()?;
                 let chunk = std::mem::take(&mut batch);
+                view.check_result_expansion(&chunk)?;
                 if matches!(sink.batch(chunk)?, BatchFlow::Stop) {
                     return Err(Error::cancelled());
                 }
@@ -37,6 +41,7 @@ pub(crate) fn execute_physical_read(
         emit_rows(&plan.root, view, params, &mut on_row)?;
         if !batch.is_empty() {
             view.check_cancelled()?;
+            view.check_result_expansion(&batch)?;
             if matches!(sink.batch(batch)?, BatchFlow::Stop) {
                 return Err(Error::cancelled());
             }
@@ -159,7 +164,9 @@ fn emit_slots(
             }
             let props = BTreeMap::from([(key.to_string(), val)]);
             let labels = [label.to_string()];
-            let node_ids = view.lookup_nodes(&labels, &props).unwrap_or_default();
+            let node_ids = view
+                .lookup_nodes(&labels, &props)
+                .ok_or_else(|| Error::internal("physical index seek returned unindexed"))?;
             for (idx, id) in node_ids.into_iter().enumerate() {
                 if idx & 0x3ff == 0 {
                     view.check_cancelled()?;

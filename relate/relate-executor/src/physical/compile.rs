@@ -2,7 +2,7 @@
 
 use relate_core::Value;
 use relate_ir::{BinaryOp, Clause, Expr, PatternElement};
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, SmallName};
 use relate_planner::LogicalPlan;
 
 use super::plan::{LookupKey, PhysicalExpr, PhysicalOp, PhysicalPlan};
@@ -72,7 +72,11 @@ fn compile_case_a(ret: &Clause) -> Option<PhysicalPlan> {
         if matches!(it.expr, Expr::Star) || crate::eval::is_agg_expr(&it.expr) {
             return None;
         }
-        columns.push(it.output_name(i));
+        let name = it.output_name(i);
+        if columns.contains(&name) {
+            return None;
+        }
+        columns.push(name);
         phys_items.push(lower_constant_expr(&it.expr)?);
     }
     let mut root = PhysicalOp::ConstantProject {
@@ -152,14 +156,7 @@ fn compile_case_b(
             return None;
         };
         for (k, v) in kvs {
-            let tok = node
-                .prop_keys
-                .iter()
-                .find(|(name, _)| name == k.as_str())
-                .map(|(_, t)| *t)
-                .unwrap_or(Token::Unresolved);
-            let named_tok: NamedToken = (SmallName::from(k.as_str()), tok);
-            prop_entries.push((named_tok, v));
+            prop_entries.push((relate_ir::pattern_prop_key(&node.prop_keys, k), v));
         }
     }
 
@@ -238,7 +235,11 @@ fn compile_case_b(
         if matches!(it.expr, Expr::Star) || crate::eval::is_agg_expr(&it.expr) {
             return None;
         }
-        columns.push(it.output_name(i));
+        let name = it.output_name(i);
+        if columns.contains(&name) {
+            return None;
+        }
+        columns.push(name);
         phys_items.push(lower_node_expr(&it.expr, node_var));
     }
 

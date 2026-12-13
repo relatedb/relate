@@ -400,7 +400,7 @@ impl Connection {
                     .enabled(relate_core::PreviewFeature::PhysicalPlan)
                 {
                     let graph: &relate_executor::Graph = &self.inner.graph;
-                    let schema = graph.schema_snapshot();
+                    let schema = graph.schema_snapshot_arc();
                     relate_executor::try_compile_physical(&replanned, graph, &schema).map(Arc::new)
                 } else {
                     None
@@ -583,7 +583,7 @@ impl Connection {
             .enabled(relate_core::PreviewFeature::PhysicalPlan)
         {
             let graph: &relate_executor::Graph = &self.inner.graph;
-            let schema = graph.schema_snapshot();
+            let schema = graph.schema_snapshot_arc();
             relate_executor::try_compile_physical(&plan, graph, &schema).map(Arc::new)
         } else {
             None
