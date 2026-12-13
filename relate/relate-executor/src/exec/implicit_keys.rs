@@ -1,10 +1,10 @@
 //! The implicit key constraints of a file-backed store whose codec names
 //! every node file by a per-label key property (the markdown vault,
-//! ADR-0406 §2): the redo group that installs one uniqueness constraint
-//! per learned `(label, key)` pair, so the write-time uniqueness check
-//! (ADR-0765) refuses a second node holding a key a vault file name
-//! already carries — the duplicate never commits, instead of failing
-//! every later checkpoint.
+//! ADR-0406 §2): the redo group that installs one node key constraint
+//! (unique and non-null, ADR-0852) per learned `(label, key)` pair, so the
+//! write-time check refuses a second node holding a key a vault file name
+//! already carries and a node that lacks the key — neither ever commits,
+//! instead of failing every later checkpoint.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -29,7 +29,8 @@ fn implicit_key_name(label: &str, key: &str) -> String {
 /// whose key an existing uniqueness constraint already covers — the
 /// vault's committed ontology declares it, or an earlier open installed
 /// this one — adds nothing, so every open re-applies the group
-/// idempotently. Each constraint is followed by its backing index the way
+/// idempotently. An implicit row of an older kind (the uniqueness
+/// constraint of ADR-0841) is replaced by the node key, index included. Each constraint is followed by its backing index the way
 /// `CREATE CONSTRAINT` records it. An implicit row whose label no longer
 /// learns that key is dropped with its backing index first.
 pub fn implicit_key_constraint_ops(
@@ -37,28 +38,40 @@ pub fn implicit_key_constraint_ops(
     held_indexes: &[IndexDef],
     keys: &BTreeMap<String, String>,
 ) -> Result<Vec<RedoOp>> {
+    let key_kind = relate_model::ConstraintType::Key.as_str();
+    let is_old_implicit =
+        |def: &ConstraintDef| def.name.starts_with(IMPLICIT_KEY_PREFIX) && def.kind != key_kind;
     let covered: HashSet<(&str, &str)> = held_constraints
         .iter()
-        .filter(|def| !def.relationship && def.is_index_backed())
+        .filter(|def| !def.relationship && def.is_index_backed() && !is_old_implicit(def))
         .filter_map(|def| match def.properties.as_slice() {
             [property] => Some((def.label.as_str(), property.as_str())),
             _ => None,
         })
         .collect();
-    let held_index_names: HashSet<&str> = held_indexes.iter().map(|ix| ix.name.as_str()).collect();
     let wanted: HashSet<String> = keys
         .iter()
         .map(|(label, key)| implicit_key_name(label, key))
         .collect();
-    let mut ops = Vec::new();
-    for stale in held_constraints
+    let stale_rows: Vec<&ConstraintDef> = held_constraints
         .iter()
-        .filter(|def| def.name.starts_with(IMPLICIT_KEY_PREFIX) && !wanted.contains(&def.name))
-    {
+        .filter(|def| {
+            def.name.starts_with(IMPLICIT_KEY_PREFIX)
+                && (!wanted.contains(&def.name) || is_old_implicit(def))
+        })
+        .collect();
+    let held_index_names: HashSet<&str> = held_indexes
+        .iter()
+        .map(|ix| ix.name.as_str())
+        .filter(|name| !stale_rows.iter().any(|stale| stale.name == *name))
+        .collect();
+    let mut ops = Vec::new();
+    for stale in stale_rows {
+        let had_index = held_indexes.iter().any(|ix| ix.name == stale.name);
         ops.push(RedoOp::DropConstraint {
             name: stale.name.clone(),
         });
-        if held_index_names.contains(stale.name.as_str()) {
+        if had_index {
             ops.push(RedoOp::DropIndex {
                 name: stale.name.clone(),
             });
@@ -74,7 +87,7 @@ pub fn implicit_key_constraint_ops(
             relationship: false,
             label: label.clone(),
             properties: vec![key.clone()],
-            kind: relate_model::ConstraintType::Unique.as_str().to_string(),
+            kind: key_kind.to_string(),
             property_type: None,
             enforced_label: None,
         };
@@ -112,7 +125,7 @@ mod tests {
         assert_eq!(ops.len(), 3, "{ops:?}");
         assert!(
             matches!(&ops[0], RedoOp::CreateConstraint { name, kind, .. }
-            if name == "markdown_key_Person_name" && kind == "unique")
+            if name == "markdown_key_Person_name" && kind == "key")
         );
         assert!(matches!(&ops[1], RedoOp::CatalogIndexDetail { .. }));
         assert!(matches!(&ops[2], RedoOp::CreateIndex { .. }));
@@ -163,5 +176,30 @@ mod tests {
         assert!(
             matches!(&ops[2], RedoOp::CreateConstraint { name, .. } if name == "markdown_key_Person_title")
         );
+    }
+
+    #[test]
+    fn an_old_unique_implicit_row_is_replaced_by_the_node_key_with_its_index() {
+        let mut old = implicit_key_constraint_ops(&[], &[], &keys()).unwrap()[0]
+            .constraint_def()
+            .unwrap();
+        old.kind = "unique".into();
+        let held_index = IndexDef {
+            name: old.name.clone(),
+            label: "Person".into(),
+            property: "name".into(),
+        };
+        let ops = implicit_key_constraint_ops(&[old], &[held_index], &keys()).unwrap();
+        assert!(
+            matches!(&ops[0], RedoOp::DropConstraint { name } if name == "markdown_key_Person_name")
+        );
+        assert!(matches!(&ops[1], RedoOp::DropIndex { .. }));
+        assert!(
+            matches!(&ops[2], RedoOp::CreateConstraint { name, kind, .. }
+            if name == "markdown_key_Person_name" && kind == "key")
+        );
+        assert!(ops
+            .iter()
+            .any(|op| matches!(op, RedoOp::CreateIndex { .. })));
     }
 }

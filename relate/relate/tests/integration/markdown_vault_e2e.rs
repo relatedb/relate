@@ -606,3 +606,41 @@ fn a_key_value_that_needs_sanitization_round_trips_as_written() {
         vec![string("Zenon: Girl of the 21st Century")]
     );
 }
+
+/// ADR-0852: the learned key is a node key — a node created without it,
+/// or one whose key is cleared, is refused at write time, so the final
+/// checkpoint never meets a file-less node and later writes still reach
+/// the vault.
+#[test]
+fn a_node_without_its_label_key_is_refused_at_write_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let uri = relate_test_support::uri(&vault);
+
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("CREATE (:Person {name: 'Ann'})").unwrap();
+    }
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        for refused in [
+            "CREATE (:Person {body: 'no name'})",
+            "MATCH (p:Person {name: 'Ann'}) SET p.name = null",
+            "MATCH (p:Person {name: 'Ann'}) REMOVE p.name",
+        ] {
+            let err = conn.query(refused).unwrap_err();
+            assert!(
+                err.to_string().contains("ConstraintValidationFailed"),
+                "{refused}: {err}"
+            );
+        }
+        conn.query("CREATE (:Person {name: 'Cy'})").unwrap();
+        assert_eq!(
+            row(&mut conn, "MATCH (p:Person) RETURN count(p) AS n"),
+            vec![Value::Int(2)]
+        );
+    }
+    assert!(vault.join("Person").join("Cy.md").exists());
+}

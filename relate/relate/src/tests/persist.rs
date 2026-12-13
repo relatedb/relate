@@ -256,7 +256,7 @@ fn legacy_untyped_label_constraint_survives_checkpoint_and_wal_recycle() {
                 Value::String("Verified".into())
             ]]
         );
-        conn.query("CREATE (:Person)").unwrap();
+        conn.query("CREATE (:Person {name: 'Ann'})").unwrap();
         assert!(matches!(
             conn.query("CREATE (:Known)"),
             Err(crate::Error::Execution(_))
