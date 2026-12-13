@@ -7,12 +7,16 @@
 //! `morsel_pipeline_sink.rs`. Every tally accumulates through the one
 //! overflow-checked add, `checked_add_tally`.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use relate_core::{Error, Result};
+use relate_core::tokens::{available_headroom, rounded_logical_bytes, WorkspaceCharge};
+use relate_core::{Error, NodeId, RelId, Result};
 use relate_ir::MatchMode;
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::BATCH_ROWS;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::chain_dp;
 use crate::exec::degree_count::{BothEndDegreePlan, HeadHopDegreePlan, TerminalHopCount};
@@ -293,6 +297,159 @@ fn terminal_folded_drive<'a>(
     ))
 }
 
+/// Maximum estimated start count inspected for hub-row edge-span splitting
+/// (REL8-3434): above this, seed-level morsel work-stealing already has enough
+/// independent start rows to keep workers busy.
+const MAX_HUB_SPLIT_STARTS: usize = 64;
+
+/// Minimum visible first-hop edges on a single hub start to split into
+/// contiguous batch-aligned worker spans (at least 2 full `BATCH_ROWS` batches).
+const MIN_HUB_SPLIT_EDGES: usize = 2 * BATCH_ROWS;
+
+#[cfg(test)]
+thread_local! {
+    static HUB_SPLIT_ENGAGED: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_hub_split_count() -> usize {
+    HUB_SPLIT_ENGAGED.with(|c| c.replace(0))
+}
+
+/// Split large-degree hub start rows across read-only query workers using one
+/// contiguous `BATCH_ROWS`-aligned first-hop edge span per worker (REL8-3434),
+/// with batched static-label checks (`PipelineRunner::new_unmemoized`) and no
+/// per-batch queue handoffs.
+///
+/// Shared by `morsel_count` (`LenTallySink`) and `morsel_agg_parallel`
+/// (`AggregateSink`). Returns `Ok(true)` once `starts` has been consumed into
+/// `coord_sink`; returns `Ok(false)` without touching `starts` when hub
+/// splitting is ineligible (serial run, pending writes, too many starts, or
+/// `expand_into` on hop 0).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_morsel_hub_split<S, Out, RunWorker, Merge>(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    starts: &CandidateStream,
+    n_starts: usize,
+    per_worker: u64,
+    coord_sink: &mut S,
+    run_worker: RunWorker,
+    mut merge: Merge,
+) -> Result<bool>
+where
+    S: MorselSink,
+    Out: Send,
+    RunWorker:
+        Fn(ExecCtx<'_>, &mut PipelineRunner<'_>, NodeId, &[(RelId, NodeId)]) -> Result<Out> + Sync,
+    Merge: FnMut(&mut S, Out) -> Result<()>,
+{
+    if n_starts == 0
+        || n_starts > MAX_HUB_SPLIT_STARTS
+        || !parallel::can_run_parallel(ctx.graph)
+        || chain.hops[0].expand_into.is_some()
+    {
+        return Ok(false);
+    }
+
+    let mut runner = PipelineRunner::new(ctx, chain)?;
+    let surviving = runner.collect_filtered_starts(starts, &chain.start)?;
+    if surviving.is_empty() {
+        return Ok(true);
+    }
+
+    let hop0_types = ctx.graph.rel_types_of(chain.hops[0].rel);
+    let hop0_dir = chain.hops[0].traverse;
+    let mut hubs: Vec<(NodeId, usize)> = Vec::new();
+    let mut regular: Vec<NodeId> = Vec::new();
+    {
+        let guards = ctx.graph.base().adj_read_guards();
+        for &node in &surviving {
+            let deg = guards.typed_adj_len(node, hop0_dir, &hop0_types);
+            if deg >= MIN_HUB_SPLIT_EDGES {
+                hubs.push((node, deg));
+            } else {
+                regular.push(node);
+            }
+        }
+    }
+
+    // No hub start: run the already-filtered starts once (no double scan).
+    if hubs.is_empty() {
+        runner.execute_filtered_starts(&regular, coord_sink)?;
+        return Ok(true);
+    }
+
+    if !regular.is_empty() {
+        runner.execute_filtered_starts(&regular, coord_sink)?;
+    }
+
+    let ts = ctx.graph.snapshot_ts();
+    let mut seen = crate::UsedSet::default();
+    for (hub_node, deg) in hubs {
+        ctx.graph.cancel_tick()?;
+        let edge_bytes = (deg as u64).saturating_mul(std::mem::size_of::<(RelId, NodeId)>() as u64);
+        // Reserve the shared first-hop edge buffer only when workspace headroom
+        // comfortably covers both the buffer and at least 2 parallel workers;
+        // otherwise fall back to the bounded-scratch serial path cleanly.
+        let can_fit = available_headroom().is_none_or(|headroom| {
+            rounded_logical_bytes(edge_bytes)
+                .saturating_add(rounded_logical_bytes(per_worker.saturating_mul(2)))
+                <= headroom
+        });
+        let charge = if can_fit {
+            WorkspaceCharge::retain(edge_bytes).ok()
+        } else {
+            None
+        };
+        let Some(_edge_charge) = charge else {
+            runner.execute_filtered_starts(&[hub_node], coord_sink)?;
+            continue;
+        };
+
+        let mut edges: Vec<(RelId, NodeId)> = Vec::with_capacity(deg);
+        {
+            let guards = ctx.graph.base().adj_read_guards();
+            let rels = ctx.graph.base().rels_read_guard();
+            guards.for_each_hop_at(
+                &rels,
+                hub_node,
+                hop0_dir,
+                ts,
+                &hop0_types,
+                &mut seen,
+                |rid, peer| {
+                    edges.push((rid, peer));
+                },
+            );
+        }
+
+        if edges.len() >= MIN_HUB_SPLIT_EDGES
+            && parallel::run_spans_parallel(
+                ctx,
+                &edges,
+                BATCH_ROWS,
+                per_worker,
+                (),
+                |worker_ctx, span| {
+                    let mut worker_runner = PipelineRunner::new_unmemoized(worker_ctx, chain)?;
+                    run_worker(worker_ctx, &mut worker_runner, hub_node, span)
+                },
+                |_, out| merge(coord_sink, out),
+            )?
+            .is_some()
+        {
+            #[cfg(test)]
+            HUB_SPLIT_ENGAGED.with(|c| c.set(c.get() + 1));
+            continue;
+        }
+
+        runner.execute_first_hop_edges(hub_node, &edges, coord_sink)?;
+    }
+
+    Ok(true)
+}
+
 /// Execute a chain count fold via the morsel pipeline without materializing rows.
 pub(crate) fn morsel_count(
     ctx: ExecCtx<'_>,
@@ -342,6 +499,23 @@ pub(crate) fn morsel_count(
     }
 
     let per_worker = PipelineRunner::total_stage_bytes(chain.hops.len(), false) as u64;
+    let mut hub_sink = LenTallySink { tally: 0 };
+    if try_morsel_hub_split(
+        ctx,
+        chain,
+        &starts,
+        n_starts,
+        per_worker,
+        &mut hub_sink,
+        |_worker_ctx, worker_runner, hub_node, span| {
+            let mut sink = LenTallySink { tally: 0 };
+            worker_runner.execute_first_hop_edges(hub_node, span, &mut sink)?;
+            Ok(sink.tally)
+        },
+        |dst, part| checked_add_tally(&mut dst.tally, part),
+    )? {
+        return Ok(hub_sink.tally);
+    }
     let budget =
         parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
     if let Some(total) = parallel::run_stream_parallel(

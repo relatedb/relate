@@ -496,7 +496,14 @@ impl<'a> PipelineRunner<'a> {
     }
 
     pub(crate) fn new(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
-        Self::new_window(ctx, chain, 0, chain.hops.len(), false)
+        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, true)
+    }
+
+    /// Construct a pipeline runner using batched static-label checks without
+    /// per-hop `NodeMemo` (used by hub-split parallel workers so large first-hop
+    /// fan-outs avoid per-node memo lookups and atomic `MemoLive` contention).
+    pub(crate) fn new_unmemoized(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
+        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, false)
     }
 
     /// Construct a pipeline runner over the first `prefix_hops` hops of
@@ -507,7 +514,7 @@ impl<'a> PipelineRunner<'a> {
         chain: &'a Chain<'a>,
         prefix_hops: usize,
     ) -> Result<Self> {
-        Self::new_window(ctx, chain, 0, prefix_hops, false)
+        Self::new_window_inner(ctx, chain, 0, prefix_hops, false, true)
     }
 
     /// Construct a pipeline runner over `chain.hops[start_hop..start_hop + hop_count]`,
@@ -518,6 +525,17 @@ impl<'a> PipelineRunner<'a> {
         start_hop: usize,
         hop_count: usize,
         weighted: bool,
+    ) -> Result<Self> {
+        Self::new_window_inner(ctx, chain, start_hop, hop_count, weighted, true)
+    }
+
+    fn new_window_inner(
+        ctx: ExecCtx<'a>,
+        chain: &'a Chain<'a>,
+        start_hop: usize,
+        hop_count: usize,
+        weighted: bool,
+        allow_hop_memo: bool,
     ) -> Result<Self> {
         let k = hop_count;
         if k == 0
@@ -543,12 +561,17 @@ impl<'a> PipelineRunner<'a> {
                     })
                 })
                 .transpose()?;
+            let filter = if allow_hop_memo {
+                PreparedNodeFilter::prepare_hop(ctx, &hop.target)?
+            } else {
+                PreparedNodeFilter::prepare(ctx, &hop.target)?
+            };
             hops.push(PreparedHop {
                 types: ctx.graph.rel_types_of(hop.rel),
                 traverse: hop.traverse,
                 expand_into,
                 both_seen: crate::UsedSet::default(),
-                filter: PreparedNodeFilter::prepare_hop(ctx, &hop.target)?,
+                filter,
                 pattern: hop.target.pattern,
             });
         }
@@ -611,6 +634,86 @@ impl<'a> PipelineRunner<'a> {
                 break;
             }
             self.execute_batch(batch, &mut start_filter, None, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Filter `starts` through `start_target` and any slot-0 cross-filters,
+    /// returning the surviving slot-0 `NodeId`s. Used by hub-row splitting
+    /// when `starts` is small enough to inspect per-start degrees without
+    /// rescanning the stream.
+    pub(crate) fn collect_filtered_starts(
+        &mut self,
+        starts: &CandidateStream,
+        start_target: &'a NodeTarget<'a>,
+    ) -> Result<Vec<NodeId>> {
+        let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
+        let mut out = Vec::new();
+        starts.for_each_batch(self.ctx.graph, BATCH_ROWS, |batch| {
+            self.ctx.graph.cancel_tick()?;
+            let mut mask = SelectionMask::all_set(batch.len());
+            start_filter.filter_batch(self.ctx, batch, &mut mask)?;
+            if mask.count_ones(batch.len()) == 0 {
+                return Ok(ControlFlow::Continue(()));
+            }
+            self.stage_chunks[0].clear();
+            for idx in mask.iter_set(batch.len()) {
+                self.stage_chunks[0].nodes[0].push(batch[idx]);
+            }
+            if !self.stage_chunks[0].is_empty() && self.apply_start_cross_filters()? {
+                out.extend_from_slice(&self.stage_chunks[0].nodes[0]);
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(out)
+    }
+
+    /// Drive an already-filtered slice of slot-0 start nodes (which have
+    /// already passed both `start_filter` and `start_cross_filters`) through
+    /// the pipeline hops in `BATCH_ROWS` chunks.
+    pub(crate) fn execute_filtered_starts(
+        &mut self,
+        starts: &[NodeId],
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
+        for batch in starts.chunks(BATCH_ROWS) {
+            self.ctx.graph.cancel_tick()?;
+            if sink.halted() {
+                break;
+            }
+            self.stage_chunks[0].clear();
+            self.stage_chunks[0].nodes[0].extend_from_slice(batch);
+            self.core
+                .expand_stage(self.ctx, &mut self.stage_chunks, 0, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Drive a contiguous span of pre-collected first-hop `(RelId, NodeId)`
+    /// edges for one already-filtered hub `start` node through hop 0's target
+    /// filter, cross-filters, and all remaining hop stages `1..k`.
+    pub(crate) fn execute_first_hop_edges(
+        &mut self,
+        start: NodeId,
+        edges: &[(RelId, NodeId)],
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
+        for chunk in edges.chunks(BATCH_ROWS) {
+            self.ctx.graph.cancel_tick()?;
+            if sink.halted() {
+                break;
+            }
+            let out = &mut self.stage_chunks[1];
+            out.clear();
+            for &(rid, peer) in chunk {
+                self.core.tallies.walk();
+                self.core.tallies.expansion_hop(0);
+                out.nodes[0].push(start);
+                out.rels[0].push(rid);
+                out.nodes[1].push(peer);
+            }
+            self.core
+                .flush_and_filter_hop(self.ctx, &mut self.stage_chunks[1..], 0, sink)?;
         }
         Ok(())
     }

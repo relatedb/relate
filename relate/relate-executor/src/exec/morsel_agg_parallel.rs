@@ -638,10 +638,35 @@ fn run_morsel_agg_general_on_stream(
     let agg_specs = sink.agg_specs.clone();
     let ran = if can_parallel && bound_nodes[0].is_none() {
         let n_starts = parallel_budget::stream_estimated_len(stream, ctx.graph);
-        let budget =
-            parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
         let per_worker = (PipelineRunner::total_stage_bytes(hops, false) as u64)
             .saturating_add(sink.scratch_bytes);
+        sink.set_bound_nodes(bound_nodes.to_vec());
+        if super::morsel_pipeline_count::try_morsel_hub_split(
+            ctx,
+            chain,
+            stream,
+            n_starts,
+            per_worker,
+            sink,
+            |worker_ctx, worker_runner, hub_node, span| {
+                let mut worker_sink = AggregateSink::new(
+                    worker_ctx.graph,
+                    chain,
+                    worker_ctx.params,
+                    key_specs.clone(),
+                    agg_specs.clone(),
+                    nslots,
+                )?;
+                worker_sink.set_bound_nodes(bound_nodes.to_vec());
+                worker_runner.execute_first_hop_edges(hub_node, span, &mut worker_sink)?;
+                Ok(into_partial(worker_sink))
+            },
+            merge_partial_sink,
+        )? {
+            return Ok(());
+        }
+        let budget =
+            parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
         parallel::run_stream_parallel(
             ctx,
             stream,

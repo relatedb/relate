@@ -690,3 +690,78 @@ where
         Ok(Some(acc))
     }
 }
+
+/// Partition `items` into one contiguous `batch_size`-aligned span per worker
+/// (no per-batch queue handoffs) and execute across read-only MVCC workers.
+///
+/// Returns `Ok(None)` when serial execution should run (threads <= 1, pending
+/// writes, fewer than 2 batches, tight memory pool, or `wasm32`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_spans_parallel<T, Acc, Out, Work, Merge>(
+    ctx: ExecCtx<'_>,
+    items: &[T],
+    batch_size: usize,
+    per_worker_bytes: u64,
+    init_acc: Acc,
+    work: Work,
+    mut merge: Merge,
+) -> Result<Option<Acc>>
+where
+    T: Sync,
+    Out: Send,
+    Work: Fn(ExecCtx<'_>, &[T]) -> Result<Out> + Sync,
+    Merge: FnMut(&mut Acc, Out) -> Result<()>,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (
+            ctx,
+            items,
+            batch_size,
+            per_worker_bytes,
+            init_acc,
+            work,
+            &mut merge,
+        );
+        Ok(None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let configured = relate_core::resolve_query_threads();
+        if configured <= 1 || native::in_parallel_worker() || batch_size == 0 {
+            return Ok(None);
+        }
+        let num_batches = items.len().div_ceil(batch_size);
+        if num_batches < 2 {
+            return Ok(None);
+        }
+        let Some(shared) = ctx.graph.shared_read_view() else {
+            return Ok(None);
+        };
+        let Some(workers) = reserve_workers(configured.min(num_batches), per_worker_bytes) else {
+            return Ok(None);
+        };
+
+        let next_worker = AtomicUsize::new(0);
+        let abort = AtomicBool::new(false);
+        let mut acc = init_acc;
+        spawn_workers(
+            ctx,
+            &shared,
+            workers,
+            &abort,
+            &mut acc,
+            |worker_ctx| {
+                let w = next_worker.fetch_add(1, Ordering::Relaxed);
+                let batch_start = (w * num_batches) / workers;
+                let batch_end = ((w + 1) * num_batches) / workers;
+                let start = (batch_start * batch_size).min(items.len());
+                let end = (batch_end * batch_size).min(items.len());
+                work(worker_ctx, &items[start..end])
+            },
+            &mut merge,
+        )?;
+        Ok(Some(acc))
+    }
+}

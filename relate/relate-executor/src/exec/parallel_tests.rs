@@ -896,3 +896,90 @@ fn parallel_vlp_gpm_and_frontier_walk_count_parity_overlay_and_cancel() {
         "expected Cancelled, got {err:?}"
     );
 }
+
+#[test]
+fn parallel_hub_row_edge_span_split_parity_profile_and_fallbacks() {
+    let b = Builder::new();
+    let hub = b.prop_node("hub", &["Seed", "Mid"], &[("id", Value::Int(0))]);
+    let small = b.prop_node("small", &["Seed"], &[("id", Value::Int(1))]);
+    let end = b.prop_node("end", &["End"], &[("id", Value::Int(9999))]);
+    // Self-loop on hub + parallel edges + > 2 * BATCH_ROWS (2048) first-hop edges.
+    b.rel(hub, hub, "E", &[]);
+    b.rel(hub, end, "F", &[]);
+    for i in 0..2_600usize {
+        let mid = b.prop_node(&format!("m{i}"), &["Mid"], &[("id", Value::Int(i as i64))]);
+        b.rel(hub, mid, "E", &[]);
+        if i % 50 == 0 {
+            b.rel(hub, mid, "E", &[]);
+        }
+        b.rel(mid, end, "F", &[]);
+        if i < 10 {
+            b.rel(small, mid, "E", &[]);
+        }
+    }
+    let graph = b.done();
+    let q = "MATCH (a:Seed)-[:E]->(b:Mid)-[:F]->(c:End) WHERE a <> c RETURN count(*) AS n";
+
+    crate::exec::morsel_pipeline_count::take_hub_split_count();
+    let serial = with_query_threads(1, || exec_cypher(&graph, q));
+    assert_eq!(
+        crate::exec::morsel_pipeline_count::take_hub_split_count(),
+        0
+    );
+
+    let parallel = with_query_threads(4, || exec_cypher(&graph, q));
+    assert!(
+        crate::exec::morsel_pipeline_count::take_hub_split_count() > 0,
+        "expected hub-row edge-span split to engage on 4 threads"
+    );
+    assert_eq!(serial.rows, parallel.rows);
+    assert_profile_parity(&graph, q);
+
+    // Undirected first hop with self-loops and parallel edges.
+    let q_undir = "MATCH (a:Seed)-[:E]-(b:Mid)-[:F]->(c:End) WHERE a <> c RETURN count(*) AS n";
+    assert_serial_parallel_parity(&graph, q_undir);
+
+    // Pending write overlay stays off the parallel hub-split path and preserves parity.
+    let pending = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &pending,
+        "CREATE (:Seed {id: 100})-[:E]->(:Mid {id: -1})-[:F]->(:End {id: -2})",
+    )
+    .unwrap();
+    let params = BTreeMap::new();
+    let ir = parse_and_lower(q).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let req = ExecRequest::new(&logical, &params, q);
+    let write_view = ExecGraph::write(&graph, &pending);
+    assert!(!write_view.has_no_pending_writes());
+    crate::exec::morsel_pipeline_count::take_hub_split_count();
+    let ser_w = with_query_threads(1, || execute(&write_view, &req)).unwrap();
+    let par_w = with_query_threads(4, || execute(&write_view, &req)).unwrap();
+    assert_eq!(
+        crate::exec::morsel_pipeline_count::take_hub_split_count(),
+        0
+    );
+    assert_eq!(ser_w.rows, par_w.rows);
+    assert_ne!(ser_w.rows, serial.rows);
+
+    // Tombstone delete + MVCC visibility parity.
+    let del = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &del,
+        "MATCH (m:Mid) WHERE m.id < 100 DETACH DELETE m",
+    )
+    .unwrap();
+    commit_scratch(&graph, del);
+    assert_serial_parallel_parity(&graph, q);
+
+    // Pre-cancellation propagates Error::Cancelled cleanly.
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let cancelled = ExecGraph::read(&graph).with_cancel(Some(&cancel));
+    let err = with_query_threads(4, || execute(&cancelled, &req))
+        .err()
+        .expect("expected Cancelled");
+    assert!(matches!(err, Error::Cancelled), "got {err:?}");
+}
