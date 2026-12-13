@@ -497,7 +497,7 @@ impl Graph {
 
     /// The attached store when it answers reads at `ts` — the one
     /// attached-store gate every read shape consults.
-    fn serving_store(&self, ts: u64) -> Option<&Arc<dyn PropStore>> {
+    pub(crate) fn serving_store(&self, ts: u64) -> Option<&Arc<dyn PropStore>> {
         self.attached_prop_store()
             .filter(|store| store.serves_at(ts))
     }

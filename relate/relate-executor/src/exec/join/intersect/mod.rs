@@ -10,16 +10,19 @@
 //! allocation), and push-streaming row emission (`MatchTail`, `MatchCap`,
 //! `RowFold`).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use relate_core::{NodeId, RelId, Result};
-use relate_ir::{Direction, PathPattern};
+use relate_core::{CancelToken, NodeId, RelId, Result, Value};
+use relate_ir::{BinaryOp, Direction, PathPattern};
+use relate_names::Token;
 
 use crate::ctx::ExecCtx;
+use crate::eval::binary_pure;
 use crate::exec::pattern_policies::MatchTail;
 use crate::exec::pushdown::{residual_ok, MatchCap, Residual};
-use crate::graph::{AdjReadGuards, MorselReadGuards, PeerHop, RelReadGuard};
+use crate::graph::{AdjReadGuards, MorselReadGuards, NodeReadGuard, PeerHop, RelReadGuard};
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub, node_candidates};
 use crate::row::Row;
 use crate::UsedSet;
@@ -65,6 +68,7 @@ pub(super) fn note_wcoj_engaged() {
 mod compile;
 
 pub(super) use compile::CompiledWcoj;
+use compile::{CrossLevelPred, CrossOperand};
 
 pub(super) enum WcojSink<'a, 'c, 'cap> {
     Count {
@@ -105,7 +109,11 @@ impl<'g> WcojReadAccess<'g> {
         graph: &'g crate::overlay::ExecGraph<'_>,
         program: &CompiledWcoj<'_>,
     ) -> Self {
-        if program.is_label_only() && graph.has_no_pending_writes() {
+        if program.can_use_morsel_guards()
+            && graph.has_no_pending_writes()
+            && (!program.has_cross_prop_preds()
+                || graph.base().serving_store(graph.snapshot_ts()).is_none())
+        {
             Self::Guarded(graph.base().morsel_read_guards())
         } else {
             Self::Owned
@@ -145,16 +153,160 @@ struct WcojWalk<'s, 'a, 'c, 'cap, 'g> {
     access: WcojReadAccess<'g>,
 }
 
+#[inline]
+fn eval_value_cmp(
+    cancel: Option<&CancelToken>,
+    op: BinaryOp,
+    lhs: &Value,
+    rhs: &Value,
+) -> Result<bool> {
+    if lhs.is_null() || rhs.is_null() {
+        return Ok(false);
+    }
+    match (lhs, rhs) {
+        (Value::Int(a), Value::Int(b)) => Ok(match op {
+            BinaryOp::Eq => a == b,
+            BinaryOp::Neq => a != b,
+            BinaryOp::Lt => a < b,
+            BinaryOp::Lte => a <= b,
+            BinaryOp::Gt => a > b,
+            BinaryOp::Gte => a >= b,
+            _ => unreachable!("is_pred_op"),
+        }),
+        (Value::String(a), Value::String(b)) => Ok(match op {
+            BinaryOp::Eq => a == b,
+            BinaryOp::Neq => a != b,
+            BinaryOp::Lt => a < b,
+            BinaryOp::Lte => a <= b,
+            BinaryOp::Gt => a > b,
+            BinaryOp::Gte => a >= b,
+            _ => unreachable!("is_pred_op"),
+        }),
+        _ => Ok(binary_pure(cancel, op, lhs.clone(), rhs.clone())?.truthy() == Some(true)),
+    }
+}
+
+#[inline]
+fn read_cross_guarded<'g>(
+    nodes: &'g NodeReadGuard<'_>,
+    ts: u64,
+    id: NodeId,
+    op: &CrossOperand,
+) -> Option<Cow<'g, Value>> {
+    match op {
+        CrossOperand::Prop((_, Token::Id(tid))) => {
+            nodes.prop_ref_at(id, tid.0, ts).map(Cow::Borrowed)
+        }
+        CrossOperand::Prop((_, Token::Absent | Token::Unresolved)) => None,
+        CrossOperand::Id => Some(Cow::Owned(Value::Int(id))),
+        CrossOperand::Node => None,
+    }
+}
+
+#[inline]
+fn read_cross_owned(
+    graph: &crate::overlay::ExecGraph<'_>,
+    id: NodeId,
+    op: &CrossOperand,
+) -> Option<Value> {
+    match op {
+        CrossOperand::Prop(key) => graph.node_prop_resolved(id, key),
+        CrossOperand::Id => Some(Value::Int(id)),
+        CrossOperand::Node => None,
+    }
+}
+
+#[inline]
+fn eval_cross_pred_guarded(
+    cancel: Option<&CancelToken>,
+    nodes: &NodeReadGuard<'_>,
+    ts: u64,
+    outer_id: NodeId,
+    inner_id: NodeId,
+    pred: &CrossLevelPred,
+) -> Result<bool> {
+    if matches!(
+        (&pred.outer, &pred.inner),
+        (CrossOperand::Node, CrossOperand::Node)
+    ) {
+        return Ok(match pred.op {
+            BinaryOp::Eq => outer_id == inner_id,
+            BinaryOp::Neq => outer_id != inner_id,
+            _ => false,
+        });
+    }
+    let Some(lhs) = read_cross_guarded(nodes, ts, outer_id, &pred.outer) else {
+        return Ok(false);
+    };
+    let Some(rhs) = read_cross_guarded(nodes, ts, inner_id, &pred.inner) else {
+        return Ok(false);
+    };
+    eval_value_cmp(cancel, pred.op, lhs.as_ref(), rhs.as_ref())
+}
+
+#[inline]
+fn eval_cross_pred_owned(
+    graph: &crate::overlay::ExecGraph<'_>,
+    outer_id: NodeId,
+    inner_id: NodeId,
+    pred: &CrossLevelPred,
+) -> Result<bool> {
+    if matches!(
+        (&pred.outer, &pred.inner),
+        (CrossOperand::Node, CrossOperand::Node)
+    ) {
+        return Ok(match pred.op {
+            BinaryOp::Eq => outer_id == inner_id,
+            BinaryOp::Neq => outer_id != inner_id,
+            _ => false,
+        });
+    }
+    let Some(lhs) = read_cross_owned(graph, outer_id, &pred.outer) else {
+        return Ok(false);
+    };
+    let Some(rhs) = read_cross_owned(graph, inner_id, &pred.inner) else {
+        return Ok(false);
+    };
+    eval_value_cmp(graph.cancel_token(), pred.op, &lhs, &rhs)
+}
+
 impl WcojWalk<'_, '_, '_, '_, '_> {
     #[inline]
     fn admit(&mut self, level: usize, cand: NodeId, ts: u64) -> Result<bool> {
         match &self.access {
-            WcojReadAccess::Guarded(g) => Ok(self.state.program.levels[level]
-                .filter
-                .admits_labels_with_guard(&g.nodes, ts, cand)),
-            WcojReadAccess::Owned => self.state.program.levels[level]
-                .filter
-                .admits(self.state.ctx, cand),
+            WcojReadAccess::Guarded(g) => {
+                let spec = &self.state.program.levels[level];
+                if !spec.filter.admits_labels_with_guard(&g.nodes, ts, cand) {
+                    return Ok(false);
+                }
+                if !spec.cross_preds.is_empty() {
+                    let cancel = self.state.ctx.graph.cancel_token();
+                    for pred in &spec.cross_preds {
+                        let outer_id = self.state.bound_nodes[pred.outer_level];
+                        if !eval_cross_pred_guarded(cancel, &g.nodes, ts, outer_id, cand, pred)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            WcojReadAccess::Owned => {
+                if !self.state.program.levels[level]
+                    .filter
+                    .admits(self.state.ctx, cand)?
+                {
+                    return Ok(false);
+                }
+                let n_preds = self.state.program.levels[level].cross_preds.len();
+                for pi in 0..n_preds {
+                    let pred = &self.state.program.levels[level].cross_preds[pi];
+                    let outer_id = self.state.bound_nodes[pred.outer_level];
+                    if !eval_cross_pred_owned(self.state.ctx.graph, outer_id, cand, pred)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
         }
     }
 
@@ -317,21 +469,32 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
             && self.state.program.residual_conjuncts.is_empty()
             && matches!(self.state.sink, WcojSink::Count { .. })
         {
-            let mut all_runs: Vec<&[PeerHop]> =
-                Vec::with_capacity(back_runs.len() + self_runs.len());
-            all_runs.extend_from_slice(back_runs);
-            all_runs.extend_from_slice(self_runs);
-            let mult = count_valid_rel_tuples(
-                &all_runs,
-                &self.state.program.levels[level].run_groups,
-                &self.state.used_rels,
-            );
+            let mult = if self_runs.is_empty() {
+                count_valid_rel_tuples(
+                    back_runs,
+                    &self.state.program.levels[level].run_groups,
+                    &self.state.used_rels,
+                )
+            } else {
+                let mut all_runs: Vec<&[PeerHop]> =
+                    Vec::with_capacity(back_runs.len() + self_runs.len());
+                all_runs.extend_from_slice(back_runs);
+                all_runs.extend_from_slice(self_runs);
+                count_valid_rel_tuples(
+                    &all_runs,
+                    &self.state.program.levels[level].run_groups,
+                    &self.state.used_rels,
+                )
+            };
             if let WcojSink::Count { total } = &mut self.state.sink {
                 **total = total.saturating_add(mult);
             }
             return Ok(ControlFlow::Continue(()));
         }
 
+        if self_runs.is_empty() {
+            return self.assign_edge_rec(level, 0, back_runs);
+        }
         let mut all_runs: Vec<&[PeerHop]> = Vec::with_capacity(back_runs.len() + self_runs.len());
         all_runs.extend_from_slice(back_runs);
         all_runs.extend_from_slice(self_runs);

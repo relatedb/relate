@@ -577,3 +577,118 @@ fn leading_const_with_pokec_q35_verbatim_engages_wcoj_with_walker_parity() {
         "Pokec Q35 verbatim must not fall back to Walker"
     );
 }
+
+#[test]
+fn wcoj_cross_vertex_predicates_parity_and_profile_perturbations() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let mut nodes = Vec::new();
+    for i in 0..12i64 {
+        let mut props = BTreeMap::new();
+        if i != 10 {
+            // Mix Int and Float on one node to exercise cross-kind binary_pure fallback.
+            if i == 11 {
+                props.insert("id".into(), Value::Float(11.0));
+            } else {
+                props.insert("id".into(), Value::Int(i));
+            }
+            props.insert("name".into(), Value::String(format!("n{i:02}").into()));
+        }
+        nodes.push(g.create_node(vec!["N".into()], props).unwrap());
+    }
+    // Undirected-style symmetric clique among 0..8 plus edges to 10 (missing id) and 11 (float id).
+    for u in 0..nodes.len() {
+        for v in (u + 1)..nodes.len() {
+            if (u < 8 && v < 8) || (u < 4 && v >= 10) || (u == 10 && v == 11) {
+                g.create_rel(nodes[u], nodes[v], "E".into(), BTreeMap::new())
+                    .unwrap();
+                g.create_rel(nodes[v], nodes[u], "E".into(), BTreeMap::new())
+                    .unwrap();
+            }
+        }
+    }
+    g.commit_write();
+
+    let base = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                WHERE a.id < b.id AND b.id < c.id RETURN count(*) AS triangles";
+    let mirrored = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                    WHERE b.id > a.id AND c.id > b.id RETURN count(*) AS triangles";
+    let by_internal_id = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                          WHERE id(a) < id(b) AND id(b) < id(c) RETURN count(*) AS triangles";
+    let by_string = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                     WHERE a.name < b.name AND b.name < c.name RETURN count(*) AS triangles";
+    let node_neq = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                    WHERE a <> b AND b <> c AND a <> c RETURN count(*) AS triangles";
+
+    let base_res = exec_cypher(&g, base);
+    let mirrored_res = exec_cypher(&g, mirrored);
+    assert_eq!(base_res.rows, mirrored_res.rows);
+
+    for q in [base, mirrored, by_internal_id, by_string, node_neq] {
+        assert_wcoj_parity(&g, q);
+        let records = profiled(&g, q);
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r.kernel, Some(crate::KernelRung::Walker))),
+            "cross-vertex WCOJ query fell back to Walker: {q}"
+        );
+    }
+}
+
+#[test]
+fn wcoj_cross_vertex_predicates_respect_uncommitted_overlay() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let n0 = g
+        .create_node(
+            vec!["N".into()],
+            BTreeMap::from([("id".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let n1 = g
+        .create_node(
+            vec!["N".into()],
+            BTreeMap::from([("id".into(), Value::Int(2))]),
+        )
+        .unwrap();
+    let n2 = g
+        .create_node(
+            vec!["N".into()],
+            BTreeMap::from([("id".into(), Value::Int(3))]),
+        )
+        .unwrap();
+    for (u, v) in [(n0, n1), (n1, n2), (n0, n2)] {
+        g.create_rel(u, v, "E".into(), BTreeMap::new()).unwrap();
+    }
+    g.commit_write();
+
+    let scratch = RefCell::new(WriteScratch::new(
+        ExecGraph::read(&g).snapshot_ts(),
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
+    ));
+    let view = ExecGraph::write(&g, &scratch);
+    // Flip n1's id above n2 in uncommitted scratch so a.id < b.id < c.id no longer holds.
+    let _ = crate::exec::test_support::exec_cypher_on(&view, "MATCH (n:N {id: 2}) SET n.id = 10");
+
+    let query_str = "MATCH (a:N)-[:E]->(b:N)-[:E]->(c:N), (a)-[:E]->(c) \
+                     WHERE a.id < b.id AND b.id < c.id RETURN count(*) AS triangles";
+    let parsed = relate_front::parse_and_lower(query_str).unwrap();
+    let plan = relate_planner::plan_with_tokens(
+        parsed,
+        &mut |_| false,
+        &relate_planner::NoPatternStats,
+        &g,
+    )
+    .unwrap();
+    let params = BTreeMap::new();
+    let req = crate::exec::ExecRequest::new(&plan, &params, query_str);
+
+    let _ = take_wcoj_engagements();
+    let wcoj = crate::exec::execute(&view, &req).unwrap();
+    assert!(take_wcoj_engagements() >= 1);
+    let baseline = with_wcoj_disabled(|| crate::exec::execute(&view, &req).unwrap());
+    assert_eq!(wcoj.rows, baseline.rows);
+    assert_eq!(wcoj.rows, vec![vec![Value::Int(0)]]);
+}

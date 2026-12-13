@@ -7,8 +7,10 @@
 //! reaches the program through the module's re-export.
 
 use relate_core::{NodeId, Result};
-use relate_ir::{pattern_prop_key, Direction, Expr, PathPattern};
-use relate_names::{NamedToken, SmallName};
+use relate_ir::{
+    is_pred_op, pattern_prop_key, var_prop_named, BinaryOp, Direction, Expr, PathPattern,
+};
+use relate_names::{NamedToken, SmallName, Token};
 use relate_planner::WcojPlan;
 
 use crate::ctx::ExecCtx;
@@ -65,9 +67,134 @@ pub(in crate::exec::join) struct ResolvedSelfLoop {
     pub(super) type_slot: u16,
 }
 
+/// One side of a cross-vertex comparison predicate pushed into a WCOJ level.
+#[derive(Clone)]
+pub(super) enum CrossOperand {
+    /// `<var>.<prop>` — resolved property read.
+    Prop(NamedToken),
+    /// `id(<var>)` — internal node id (`Value::Int(node_id)`).
+    Id,
+    /// `<var>` — node identity (`=` / `<>` only).
+    Node,
+}
+
+impl CrossOperand {
+    fn is_prop(&self) -> bool {
+        matches!(self, Self::Prop(_))
+    }
+
+    fn prop_guard_ready(&self) -> bool {
+        match self {
+            Self::Prop((_, Token::Unresolved)) => false,
+            Self::Prop((_, Token::Id(_) | Token::Absent)) | Self::Id | Self::Node => true,
+        }
+    }
+}
+
+/// Binary comparison between an already-bound outer vertex (`outer_level < level`)
+/// and the candidate vertex at `level`, normalized so `outer` is on the LHS and
+/// `inner` is on the RHS (`outer <op> inner`).
+pub(super) struct CrossLevelPred {
+    pub(super) outer_level: usize,
+    pub(super) outer: CrossOperand,
+    pub(super) op: BinaryOp,
+    pub(super) inner: CrossOperand,
+}
+
+fn flip_pred_op(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::Lte => BinaryOp::Gte,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::Gte => BinaryOp::Lte,
+        other => other,
+    }
+}
+
+fn parse_cross_operand(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossOperand)> {
+    let find_level = |var: &SmallName| {
+        plan.vertices
+            .iter()
+            .position(|v| v.variable.as_ref() == Some(var))
+    };
+    if let Some((var, key)) = var_prop_named(expr) {
+        return find_level(var).map(|lvl| (lvl, CrossOperand::Prop(key)));
+    }
+    if let Expr::Function {
+        name,
+        distinct: false,
+        args,
+    } = expr
+    {
+        if *name == "id" {
+            if let [Expr::Variable(var)] = args.as_slice() {
+                return find_level(var).map(|lvl| (lvl, CrossOperand::Id));
+            }
+        }
+    }
+    if let Expr::Variable(var) = expr {
+        return find_level(var).map(|lvl| (lvl, CrossOperand::Node));
+    }
+    None
+}
+
+/// Compile a 2-vertex comparison conjunct (`a.id < b.id`, `id(a) < id(b)`,
+/// `a <> b`, etc.) into `(inner_level, CrossLevelPred)` so it prunes at the
+/// earliest WCOJ level where both vertices are bound.
+fn compile_cross_pred(expr: &Expr, plan: &WcojPlan) -> Option<(usize, CrossLevelPred)> {
+    let Expr::Binary { op, left, right } = expr else {
+        return None;
+    };
+    if !is_pred_op(*op) {
+        return None;
+    }
+    let (l_lvl, l_op) = parse_cross_operand(left, plan)?;
+    let (r_lvl, r_op) = parse_cross_operand(right, plan)?;
+    if l_lvl == r_lvl {
+        return None;
+    }
+    // Node-vs-node comparisons only admit identity (`=` / `<>`); ordering on
+    // nodes evaluates to null in Cypher. Mixing Node with Prop/Id declines to
+    // residual_ok for exact 3VL semantics.
+    match (&l_op, &r_op) {
+        (CrossOperand::Node, CrossOperand::Node) => {
+            if !matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
+                return None;
+            }
+        }
+        (CrossOperand::Node, _) | (_, CrossOperand::Node) => return None,
+        _ => {}
+    }
+    if l_lvl < r_lvl {
+        Some((
+            r_lvl,
+            CrossLevelPred {
+                outer_level: l_lvl,
+                outer: l_op,
+                op: *op,
+                inner: r_op,
+            },
+        ))
+    } else {
+        Some((
+            l_lvl,
+            CrossLevelPred {
+                outer_level: r_lvl,
+                outer: r_op,
+                op: flip_pred_op(*op),
+                inner: l_op,
+            },
+        ))
+    }
+}
+
 pub(in crate::exec::join) struct LevelSpec<'a> {
     pub(super) variable: Option<SmallName>,
     pub(super) filter: VertexFilter<'a>,
+    /// Cross-vertex comparison predicates whose inner vertex is this level
+    /// (`outer_level < level`), evaluated immediately on candidate admission
+    /// before descending or materializing rows.
+    pub(super) cross_preds: Vec<CrossLevelPred>,
     pub(in crate::exec::join) back_edges: Vec<ResolvedBackEdge>,
     pub(super) self_loops: Vec<ResolvedSelfLoop>,
     /// Precomputed edge slots in `[back_edges..., self_loops...]` order.
@@ -88,14 +215,31 @@ pub(in crate::exec::join) struct CompiledWcoj<'a> {
 }
 
 impl<'a> CompiledWcoj<'a> {
-    /// Whether this WCOJ program evaluates only static label checks (no
-    /// `PreparedBytecode` property filters and no residual `WHERE` conjuncts),
-    /// allowing per-morsel `(AdjReadGuards, RelReadGuard, NodeReadGuard)`
-    /// batching in counting mode with zero risk of lock re-entry.
+    /// Whether this WCOJ program evaluates only static label checks and
+    /// guard-ready cross-vertex comparisons (no `PreparedBytecode` property
+    /// filters and no residual `WHERE` conjuncts), allowing per-morsel
+    /// `(AdjReadGuards, RelReadGuard, NodeReadGuard)` batching in counting
+    /// mode with zero risk of lock re-entry.
     #[inline]
-    pub(super) fn is_label_only(&self) -> bool {
-        self.levels.iter().all(|l| l.filter.bytecode.is_none())
-            && self.residual_conjuncts.is_empty()
+    pub(super) fn can_use_morsel_guards(&self) -> bool {
+        self.levels.iter().all(|l| {
+            l.filter.bytecode.is_none()
+                && l.cross_preds
+                    .iter()
+                    .all(|p| p.outer.prop_guard_ready() && p.inner.prop_guard_ready())
+        }) && self.residual_conjuncts.is_empty()
+    }
+
+    /// Whether any pushed cross-vertex predicate reads a node property (which
+    /// requires `Graph::serving_store(ts).is_none()` to read directly from
+    /// `NodeReadGuard`).
+    #[inline]
+    pub(super) fn has_cross_prop_preds(&self) -> bool {
+        self.levels.iter().any(|l| {
+            l.cross_preds
+                .iter()
+                .any(|p| p.outer.is_prop() || p.inner.is_prop())
+        })
     }
 
     pub(in crate::exec::join) fn compile(
@@ -117,6 +261,8 @@ impl<'a> CompiledWcoj<'a> {
         // single-vertex, never a second hand-rolled `expr_vars` count
         // that would treat the constant as a pattern variable.
         let mut single_var_conjuncts: Vec<Vec<&Expr>> = vec![Vec::new(); plan.vertices.len()];
+        let mut level_cross_preds: Vec<Vec<CrossLevelPred>> =
+            (0..plan.vertices.len()).map(|_| Vec::new()).collect();
         let mut residual_conjuncts: Vec<Expr> = Vec::new();
         let scope = ctx.value_scope();
 
@@ -127,6 +273,10 @@ impl<'a> CompiledWcoj<'a> {
                     .position(|v| v.variable.as_ref() == Some(&var))
             }) {
                 single_var_conjuncts[lvl].push(c);
+                continue;
+            }
+            if let Some((inner_lvl, pred)) = compile_cross_pred(c, plan) {
+                level_cross_preds[inner_lvl].push(pred);
                 continue;
             }
             residual_conjuncts.push(c.clone());
@@ -239,6 +389,7 @@ impl<'a> CompiledWcoj<'a> {
             levels.push(LevelSpec {
                 variable: vp.variable.clone(),
                 filter: VertexFilter { labels, bytecode },
+                cross_preds: std::mem::take(&mut level_cross_preds[lvl]),
                 back_edges,
                 self_loops,
                 edge_slots,

@@ -93,6 +93,19 @@ impl NodeReadGuard<'_> {
                 .iter()
                 .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(l)))
     }
+
+    /// Borrow an interned property value on `id` visible at `ts` under the held
+    /// per-morsel node read guard (zero per-node lock acquisition or cloning).
+    ///
+    /// Callers must only use this when `Graph::serving_store(ts).is_none()`
+    /// (live MVCC records hold the authoritative properties).
+    #[inline]
+    pub(crate) fn prop_ref_at(&self, id: NodeId, kid: u32, ts: u64) -> Option<&relate_core::Value> {
+        self.0
+            .get(&id)
+            .and_then(|vers| visible_version(vers, ts))
+            .and_then(|v| v.live.props.get(kid))
+    }
 }
 
 /// Per-morsel read guards over both directions' delta (`IdVec<TypedAdj>`) and
