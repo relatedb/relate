@@ -79,8 +79,8 @@ const UNDIRECTED: Step = Step {
     hop: "-[:F]-",
     star: "-[:F*{k}]-",
     star_engages: ExpectedEngagement::Engaged,
-    spelled_engages_from: Some(3),
-    tally_shape: false,
+    spelled_engages_from: Some(2),
+    tally_shape: true,
 };
 
 /// A disjunctive static type list: `rel.types` is the complete filter, so
