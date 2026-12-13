@@ -210,14 +210,7 @@ pub(crate) fn schema_statement_notifications(
     params: &BTreeMap<String, relate_core::Value>,
 ) -> relate_core::Result<Vec<Notification>> {
     let mut clauses = Vec::new();
-    relate_planner::walk_plan_parts(plan, &mut |part| {
-        relate_ir::walk_clauses_with_roles(
-            part,
-            &mut |clause, _| clauses.push(clause),
-            &mut |_, _| {},
-            &mut |_| {},
-        );
-    });
+    relate_planner::walk_plan_clauses(plan, &mut |clause| clauses.push(clause));
     let mut notifications = Vec::new();
     for clause in clauses {
         notifications.extend(relate_executor::ddl_notifications(view, clause, params)?);

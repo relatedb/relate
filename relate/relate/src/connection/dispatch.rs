@@ -91,6 +91,7 @@ impl Connection {
             ArmRun::NotAdmitted(Err(e))
         } else if let Some(txn) = self.txn.as_ref() {
             self.txn_arm(txn, facts, params, cypher, token, profile_metrics)
+                .unwrap_or_else(ArmRun::Refused)
         } else if self.auto_commit_write(facts.stamp.write_route) {
             let request = self.exec_request(logical, params, cypher, profile_metrics);
             match commit_write(&self.inner, &request, &facts.plan, parse_plan_ns, token) {
@@ -102,8 +103,9 @@ impl Connection {
             }
         } else {
             match self.query_read(facts, params, cypher, token, profile_metrics, stream) {
-                Coherent::Ready(arm) => arm,
-                Coherent::StalePlan => return Coherent::StalePlan,
+                Ok(Coherent::Ready(arm)) => arm,
+                Ok(Coherent::StalePlan) => return Coherent::StalePlan,
+                Err(e) => ArmRun::Refused(e),
             }
         };
         let (result, admitted) = match arm {
@@ -161,23 +163,22 @@ impl Connection {
         token: &CancelToken,
         profile_metrics: Option<&dyn PlanMetricsSink>,
         stream: Option<&mut relate_executor::StreamSink<'_>>,
-    ) -> Coherent<ArmRun> {
+    ) -> Result<Coherent<ArmRun>> {
         let (admin, namespace) = (facts.admin, facts.stamp.namespace);
         let (target, ontology_document, pin, schema) = match self
             .inner
-            .acquire_coherent_pin(&facts.plan, |_| self.dispatch_target(admin, namespace))
+            .acquire_coherent_pin(&facts.plan, |_| self.dispatch_target(admin, namespace))?
         {
-            Ok(Coherent::Ready(crate::shared::Pinned {
+            Coherent::Ready(crate::shared::Pinned {
                 guard: _read,
                 target,
                 pin,
-            })) => {
+            }) => {
                 let ontology_document = self.inner.ontology.get();
                 let schema = target.schema_snapshot_arc();
                 (target, ontology_document, pin, schema)
             }
-            Ok(Coherent::StalePlan) => return Coherent::StalePlan,
-            Err(e) => return Coherent::Ready(ArmRun::Refused(e)),
+            Coherent::StalePlan => return Ok(Coherent::StalePlan),
         };
         #[cfg(test)]
         self.inner.pause_admitted_read();
@@ -198,7 +199,9 @@ impl Connection {
             Some(stream) => execute_read_streaming_at(&admission, stream),
             None => execute_read_at(&admission),
         };
-        Coherent::Ready(ArmRun::Admitted(result.map(ArmOutput::read)))
+        Ok(Coherent::Ready(ArmRun::Admitted(
+            result.map(ArmOutput::read),
+        )))
     }
 
     fn txn_arm(
@@ -209,26 +212,22 @@ impl Connection {
         cypher: &str,
         token: &CancelToken,
         profile_metrics: Option<&dyn PlanMetricsSink>,
-    ) -> ArmRun {
+    ) -> Result<ArmRun> {
         let logical = facts.plan.logical.as_ref();
         let shared = &self.inner;
         if plan_mutates_store(logical) {
-            if let Err(e) = crate::ensure_writable(shared) {
-                return ArmRun::Refused(e);
-            }
+            crate::ensure_writable(shared)?;
         }
-        let (target, schema) = match shared.read_guard() {
-            Ok(_read) => {
-                let target = self.dispatch_target(facts.admin, facts.stamp.namespace);
-                (target, target.schema_snapshot_arc())
-            }
-            Err(e) => return ArmRun::Refused(e),
+        let (target, schema) = {
+            let _read = shared.read_guard()?;
+            let target = self.dispatch_target(facts.admin, facts.stamp.namespace);
+            (target, target.schema_snapshot_arc())
         };
         #[cfg(test)]
         shared.pause_admitted_read();
         // The transaction's `begin` snapshot pin keeps `target` (the installed
         // graph) alive past `_read`'s drop (ADR-0137).
-        ArmRun::Admitted(
+        Ok(ArmRun::Admitted(
             self.query_in_txn(
                 TxnRun {
                     txn,
@@ -243,7 +242,7 @@ impl Connection {
                 token,
             )
             .map(ArmOutput::read),
-        )
+        ))
     }
 
     pub(super) fn statement_view<'a>(
