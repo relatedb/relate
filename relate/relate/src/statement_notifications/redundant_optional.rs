@@ -54,8 +54,9 @@ pub(super) fn observe_subquery(
             }
         }
         // A synthesized shell is never user-authored and never `OPTIONAL`:
-        // the caller only reaches this entry for an `OPTIONAL` clause.
-        CallOrigin::Synthesized => {
+        // the caller only reaches this entry for an `OPTIONAL` clause — the
+        // parameter-import shell (ADR-0917) is the same fact.
+        CallOrigin::Synthesized | CallOrigin::LocalCallableImport { .. } => {
             debug_assert!(false, "a synthesized call shell is never OPTIONAL");
         }
         CallOrigin::LocalProcedure {

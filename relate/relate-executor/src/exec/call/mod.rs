@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use relate_core::{Error, Result, Value};
+use relate_core::{bare_type_name, Error, Result, Value};
 use relate_ir::{Clause, Projection, Query};
 use relate_names::SmallName;
 
@@ -46,10 +46,22 @@ pub(crate) struct SubquerySpec<'a> {
     pub query: &'a Query,
     pub optional: bool,
     pub scope: &'a relate_ir::CallScope,
+    /// The local-callable parameter-import contract the clause's origin
+    /// carries (empty for every call without typed parameters —
+    /// user-written, plain-synthesized, or a local-callable site whose
+    /// parameters all declare no type): the declared types the import
+    /// binding checks per row.
+    pub typed_imports: &'a [relate_ir::ScopeImport],
 }
 
 /// The seed row of one outer row for a `CALL (vars) { … }` body — the
-/// imported bindings, each read through [`import_value`].
+/// imported bindings, each read through [`import_value`]. A pure binding
+/// derivation: the local-callable parameter contract's per-row type
+/// check ([`check_import_types`]) runs at the one site that owns it —
+/// [`call_subquery_row`], over the seed this builds — so the seed policy
+/// stays scope-only and its other callers (the shared fast path, the
+/// `IN TRANSACTIONS` batch pass, the failed-batch report — which never
+/// carry a typed import) inherit no rejection they cannot trigger.
 fn import_seed(vars: &[SmallName], outer: &Row) -> Result<BodySeed> {
     let bindings = vars
         .iter()
@@ -61,6 +73,36 @@ fn import_seed(vars: &[SmallName], outer: &Row) -> Result<BodySeed> {
         })
         .collect::<Result<Row>>()?;
     Ok(BodySeed::new(bindings, outer))
+}
+
+/// The per-row parameter-type check of a local-callable rewrite's typed
+/// import, run by the one executor path that owns it (the per-row body
+/// invocation, [`call_subquery_row`]): each declared type's value, read
+/// from the seed the import list built (the rewrite guarantees every
+/// typed import names a scope import — a miss is the planner-scope
+/// invariant's internal error, not a silent skip), must satisfy the
+/// declared parameter type — the runtime half of the policy whose
+/// compile-time half (`relate_front`'s call-site check) already refused
+/// the statically-decidable call sites.
+fn check_import_types(typed: &[relate_ir::ScopeImport], bindings: &Row) -> Result<()> {
+    for import in typed {
+        let value = import.name.with_str(|text| {
+            import_value(
+                text,
+                "local callable parameter",
+                bindings.get_name(&import.name),
+            )
+        })?;
+        if !crate::eval::value_admits_param_type(&value, &import.type_expr) {
+            return Err(Error::invalid_argument_type(format!(
+                "local callable parameter `{}` expects {} but was {}",
+                import.param,
+                relate_ir::render_type_expr(&import.type_expr),
+                bare_type_name(&value)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// One import's value out of the row that seeds the body — the one
@@ -78,23 +120,23 @@ fn import_value(name: &str, site: &str, value: Option<&Value>) -> Result<Value> 
 }
 
 /// The seed row one outer row gives a `CALL { … }` body — the one
-/// `CallScope` → seed-row policy. The `(*)` scope hands the body the outer
-/// row minus the enclosing clause engine's internal columns
-/// ([`nested_seed_row`]): a parked `__ord*`/`__agg_*` slot is the enclosing
-/// clause's state, never a binding the body may read as its own. The naked
-/// scope imports only the names its leading importing `WITH` pulls in
-/// ([`naked_import_row`]); a `(vars)` import list names its bindings explicitly,
-/// so it needs no strip ([`import_seed`]). Every form keeps the outer
-/// row's `LOAD CSV` position beside its bindings ([`BodySeed`]).
-fn scope_seed(
-    graph: &ExecGraph<'_>,
-    query: &Query,
-    scope: &relate_ir::CallScope,
-    outer: &Row,
-) -> Result<BodySeed> {
-    match scope {
+/// `CallScope` → seed-row policy, with the local-callable parameter
+/// contract's per-row type check over the `(vars)` form's built
+/// bindings. The `(*)` scope hands the body the outer row minus the
+/// enclosing clause engine's internal columns ([`nested_seed_row`]): a
+/// parked `__ord*`/`__agg_*` slot is the enclosing clause's state,
+/// never a binding the body may read as its own. The naked scope
+/// imports only the names its leading importing `WITH` pulls in
+/// ([`naked_import_row`]); a `(vars)` import list names its bindings
+/// explicitly, so it needs no strip ([`import_seed`]). Every form keeps
+/// the outer row's `LOAD CSV` position beside its bindings
+/// ([`BodySeed`]). The clause's own [`SubquerySpec`] carries the query,
+/// scope and typed-import contract together — the one bundle, so no
+/// caller re-splits it.
+fn scope_seed(graph: &ExecGraph<'_>, spec: &SubquerySpec<'_>, outer: &Row) -> Result<BodySeed> {
+    match spec.scope {
         relate_ir::CallScope::None => {
-            naked_import_row(query.parts.iter(), &nested_seed_row(graph, outer))
+            naked_import_row(spec.query.parts.iter(), &nested_seed_row(graph, outer))
         }
         relate_ir::CallScope::Wildcard => Ok(nested_seed_row(graph, outer)),
         relate_ir::CallScope::Vars(vars) => import_seed(vars, outer),
@@ -191,7 +233,7 @@ fn merge_body_export(
 /// plain `CALL` drops it.
 fn empty_body_row(graph: &ExecGraph<'_>, row: Row, spec: &SubquerySpec<'_>) -> Result<Option<Row>> {
     if spec.optional {
-        Ok(Some(null_pad_call_row(graph, row, spec.query, spec.scope)?))
+        Ok(Some(null_pad_call_row(graph, row, spec)?))
     } else {
         Ok(None)
     }
@@ -200,14 +242,18 @@ fn empty_body_row(graph: &ExecGraph<'_>, row: Row, spec: &SubquerySpec<'_>) -> R
 pub(crate) fn call_subquery_row(
     graph: &ExecGraph<'_>,
     outer: &Row,
-    query: &Query,
-    scope: &relate_ir::CallScope,
+    spec: &SubquerySpec<'_>,
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
     // The seed row is the imported bindings — the one CallScope → seed
-    // policy lives in [`scope_seed`].
-    let seed = scope_seed(graph, query, scope, outer)?;
+    // policy lives in [`scope_seed`] — and, where the clause carries the
+    // local-callable parameter contract, the seed's values are the
+    // contract's per-row type check's input: the one site that owns the
+    // rejection (the seed policy's other callers never carry a typed
+    // import).
+    let seed = scope_seed(graph, spec, outer)?;
+    check_import_types(spec.typed_imports, seed.bindings())?;
     // The seed is the body's importing scope: every binding it carries stays
     // visible to the whole body, even across a `WITH` that does not project
     // it (the scoped clause loop re-attaches a dropped binding after
@@ -222,18 +268,18 @@ pub(crate) fn call_subquery_row(
     // one derivation, not a parallel walk. The naked form's seed carries
     // only its arms' leading imports, so it has no exclusion set either
     // (its arms' exports are never pass-throughs).
-    let imported = scope_imports(scope, &seed);
+    let imported = scope_imports(spec.scope, &seed);
     let imports = CallImports::of(imported.as_ref());
     // The one CALL-body scope construction — the shared fast path
     // (`call/feed.rs`) and the null-pad path take the same one: the
     // import set alone decides the form.
-    let result = execute_query_scoped(graph, query, params, &seed, imports, qctx)?;
+    let result = execute_query_scoped(graph, spec.query, params, &seed, imports, qctx)?;
     // A part merges its rows back only when the body's FINAL stage projects
     // a statement result (`body_projects_rows` — the same trailing-clause
     // classification the conditional branch body and the nested-call
     // refinement use; a schema/admin DDL command's empty result must not
     // suppress the pass-through).
-    if !body_projects_rows(query) {
+    if !body_projects_rows(spec.query) {
         return Ok(vec![outer.clone()]);
     }
     let mut produced = Vec::new();
@@ -259,20 +305,13 @@ pub(crate) fn call_subquery_row(
 pub(crate) fn row_product(
     graph: &ExecGraph<'_>,
     row: &Row,
-    optional: bool,
-    query: &Query,
-    scope: &relate_ir::CallScope,
+    spec: &SubquerySpec<'_>,
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
-    let mut produced = call_subquery_row(graph, row, query, scope, params, qctx)?;
+    let mut produced = call_subquery_row(graph, row, spec, params, qctx)?;
     if produced.is_empty() {
-        let spec = SubquerySpec {
-            query,
-            optional,
-            scope,
-        };
-        produced.extend(empty_body_row(graph, row.clone(), &spec)?);
+        produced.extend(empty_body_row(graph, row.clone(), spec)?);
     }
     Ok(produced)
 }
@@ -338,13 +377,8 @@ fn plain_per_row_projection(items: &[Projection]) -> bool {
     !has_star_item(items) && !items.iter().any(|item| is_agg_expr(&item.expr))
 }
 
-fn null_pad_call_row(
-    graph: &ExecGraph<'_>,
-    mut row: Row,
-    query: &Query,
-    scope: &relate_ir::CallScope,
-) -> Result<Row> {
-    let columns = call_export_columns(graph, query, scope, &row)?;
+fn null_pad_call_row(graph: &ExecGraph<'_>, mut row: Row, spec: &SubquerySpec<'_>) -> Result<Row> {
+    let columns = call_export_columns(graph, spec.query, spec.scope, &row)?;
     pad_null_columns(&mut row, &columns);
     Ok(row)
 }

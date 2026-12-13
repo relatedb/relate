@@ -140,6 +140,7 @@ pub use self::show::{
     validate_show_column_names, validate_show_composability, validate_show_output_uniqueness,
     validate_show_requires_yield_before_return, validate_show_system_graph_reads,
 };
+pub(crate) use self::static_args::envless_static_kind;
 pub use self::static_calls::validate_static_call_types;
 pub use self::static_types::validate_static_operator_types;
 pub(crate) use self::structure::validate_projection_names;

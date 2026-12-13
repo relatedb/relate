@@ -644,8 +644,10 @@ pub enum ColumnTypeKind {
 }
 
 impl ColumnTypeKind {
-    /// The canonical ADR-0224 type-name spelling of this kind.
-    pub fn name(self) -> &'static str {
+    /// The canonical ADR-0224 type-name spelling of this kind — `const` so
+    /// relate-core's kind-level wire constants derive from this one table
+    /// instead of re-spelling the names.
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Any => "ANY",
             Self::String => "STRING",

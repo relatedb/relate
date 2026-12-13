@@ -42,15 +42,21 @@ use super::Resolver;
 use crate::ast::boolean_slot::is_boolean_operator;
 
 /// Whether `body` can be expanded into a call site: every node is an
-/// allow-listed pure scalar form, every variable is a parameter, and there
-/// is no pattern, subquery, aggregate or dynamic label. The allow-list
+/// allow-listed pure scalar form, every variable is a parameter, and
+/// there is no pattern, subquery, aggregate or dynamic label. The allow-list
 /// (not a deny-list) is deliberate: a later `Expr` variant is ineligible
 /// until someone decides otherwise, and an ineligible body keeps the
-/// subquery rewrite, so a miss costs speed, never meaning.
+/// subquery rewrite, so a miss costs speed, never meaning. A parameter
+/// that declares a type is likewise ineligible: the inline expansion has
+/// no scope clause to carry the typed import through, so the call keeps
+/// the subquery rewrite whose import binding enforces the declared type
+/// per row.
 pub(super) fn inlinable(body: &Expr, params: &[LocalParam]) -> bool {
     // Eligibility, use counting and substitution scan the parameter list per
     // variable node: a huge parameter list keeps the subquery rewrite.
-    params.len() <= MAX_INLINE_PARAMS && inlinable_body(body, params)
+    params.len() <= MAX_INLINE_PARAMS
+        && params.iter().all(|param| param.type_expr.is_none())
+        && inlinable_body(body, params)
 }
 
 fn inlinable_body(body: &Expr, params: &[LocalParam]) -> bool {

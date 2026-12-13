@@ -171,3 +171,11 @@ the `head( COLLECT { … } )` subquery: the call expands into the body at the
 call site (arguments substituted or bound once), spending no nested passes
 ([ADR-0813](./0813-inline-expression-bodied-local-functions.md)). Every other
 body, and every procedure, keeps the rewrite above.
+
+Declared parameter types are now enforced, at both stages
+([ADR-0917](./0917-enforce-declared-parameter-types.md)): a statically-known
+argument kind that contradicts the written type is refused at the call site
+(the literal rule above subsumed into it), and the parameter-importing scope
+call of the rewrite carries the declared types so the executor's import
+binding checks each row's values — the "not enforced at runtime" deferral
+recorded above is closed.

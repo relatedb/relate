@@ -47,6 +47,7 @@ mod shared_subquery {
 
     use super::super::shared::{import_invariant_body, shared_execution_plan};
     use super::*;
+    use crate::exec::call::SubquerySpec;
 
     fn call_body(cypher: &str) -> (Query, relate_ir::CallScope) {
         let query = relate_front::parse_and_lower(cypher).unwrap();
@@ -68,7 +69,13 @@ mod shared_subquery {
             ("i".to_string(), Value::Int(1)),
             ("p".to_string(), Value::Int(1)),
         ]);
-        let plan = shared_execution_plan(&graph, &body, &scope, &first)
+        let spec = SubquerySpec {
+            query: &body,
+            optional: false,
+            scope: &scope,
+            typed_imports: &[],
+        };
+        let plan = shared_execution_plan(&graph, &spec, &first)
             .expect("the fixture's imports are all in the outer row");
         let Some(plan) = plan else {
             panic!("fixture must admit the fast path: {cypher}");

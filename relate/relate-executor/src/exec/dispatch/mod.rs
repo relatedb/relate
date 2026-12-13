@@ -501,12 +501,22 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 optional,
                 scope,
                 in_transactions,
+                origin,
                 ..
             } => {
+                let typed_imports = origin.local_callable_imports();
+                // The typed-import contract rides only a `(vars)` scope
+                // clause — the form whose import binding checks it; the
+                // rewrite guarantees the pairing, stated once here.
+                debug_assert!(
+                    typed_imports.is_empty() || matches!(scope, relate_ir::CallScope::Vars(_)),
+                    "a typed parameter import rides only the (vars) scope clause"
+                );
                 let spec = SubquerySpec {
                     query,
                     optional: *optional,
                     scope,
+                    typed_imports,
                 };
                 if let Some(tx) = in_transactions.as_ref() {
                     let out =

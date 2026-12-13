@@ -175,7 +175,7 @@ impl<'a> SubquerySource<'a> {
     /// path when the plan applies and the body is import-invariant, the
     /// per-row path otherwise.
     fn decide(&self, graph: &ExecGraph<'_>, first: &Row) -> Result<Mode> {
-        let plan = shared_execution_plan(graph, self.spec.query, self.spec.scope, first)?;
+        let plan = shared_execution_plan(graph, &self.spec, first)?;
         Ok(match plan {
             Some(plan) if import_invariant_body(self.spec.query, &plan.check()) => {
                 Mode::Shared(SharedBody {
@@ -219,15 +219,9 @@ impl FeedSource for SubquerySource<'_> {
             }
             // The per-row mode, and the shared mode's rows whose schema
             // differs from the first row's. (`Undecided` was decided above.)
-            Mode::Undecided | Mode::PerRow | Mode::Shared(_) => row_product(
-                ctx.graph,
-                &row,
-                self.spec.optional,
-                self.spec.query,
-                self.spec.scope,
-                ctx.params,
-                self.qctx,
-            )?,
+            Mode::Undecided | Mode::PerRow | Mode::Shared(_) => {
+                row_product(ctx.graph, &row, &self.spec, ctx.params, self.qctx)?
+            }
         };
         self.staged = produced.into_iter();
         Ok(!self.staged.as_slice().is_empty())

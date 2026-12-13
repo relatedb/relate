@@ -143,6 +143,19 @@ fn validate_call_clause(
         required_args,
         output_names,
     } = contract;
+    // The metadata's one construction invariant — a declared type per
+    // declared argument — checked here exactly as the executor's per-row
+    // binder checks it (`CallBinding::new`'s internal error): a
+    // caller-supplied registration that breaks the pairing is an engine
+    // bug to report, never a positional skip the zip would take silently
+    // (or a debug panic an assert would raise).
+    if arg_names.len() != arg_types.len() {
+        return Err(Error::internal(format!(
+            "procedure '{name}' declares {} arguments but {} types",
+            arg_names.len(),
+            arg_types.len()
+        )));
+    }
     // A procedure whose parameters all carry defaults is callable
     // paren-less in-query too (LABS-389): only parameters without a
     // default are mandatory, so the implicit-pass guard keys on
@@ -153,8 +166,8 @@ fn validate_call_clause(
     // spelling of either message).
     relate_executor::check_implicit_passing_mode(explicit, required_args, yield_items.has_yield())?;
     if explicit {
-        // Text render (once per call site): the arity check's error text
-        // names the procedure.
+        // Text render (once per call site): the arity check's and the
+        // declared-type guard's error texts name the procedure.
         let name_text = name.to_string();
         relate_executor::check_explicit_arity(
             &name_text,
@@ -162,6 +175,12 @@ fn validate_call_clause(
             arg_names.len(),
             args.len(),
         )?;
+        // The declared-type argument guard, one named check like the
+        // arity beside it: the registry's own type strings judge the
+        // statically-known argument kinds (ADR-0917); everything a row
+        // decides stays the per-row binder's. Positional expressions
+        // exist only in the explicit form, so the guard runs here alone.
+        check_argument_types(&name_text, args, &arg_types, params)?;
     }
     if !explicit && required_args > 0 && !yield_items.has_yield() {
         // Only parameters without a default are mandatory.
@@ -172,19 +191,6 @@ fn validate_call_clause(
         if missing {
             return Err(Error::syntax(format!(
                 "MissingParameter: implicit args for {name}"
-            )));
-        }
-    }
-    for (i, arg) in args.iter().enumerate() {
-        let Some(ty) = arg_types.get(i) else {
-            continue;
-        };
-        let Some(value) = static_expr_value(arg) else {
-            continue;
-        };
-        if !relate_executor::value_matches_proc_type(&value, ty) {
-            return Err(Error::syntax(format!(
-                "InvalidArgumentType: {name} argument expects {ty}"
             )));
         }
     }
@@ -211,21 +217,34 @@ fn validate_call_clause(
     Ok(())
 }
 
-fn static_expr_value(expr: &Expr) -> Option<Value> {
-    Some(match expr {
-        Expr::Null => Value::Null,
-        Expr::Bool(b) => Value::Bool(*b),
-        Expr::Int(i) => Value::Int(*i),
-        Expr::Float(f) => Value::Float(*f),
-        Expr::String(s) => Value::String(s.as_str().into()),
-        Expr::List(xs) => Value::List(
-            xs.iter()
-                .map(static_expr_value)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        ),
-        _ => return None,
-    })
+/// The declared-type argument guard of [`validate_calls`]: every argument
+/// whose statically-known kind ([`relate_ir::static_arg_kind`], the
+/// IR-model resolution over the same core tables) the resolved contract's
+/// declared type string refuses is a compile-time error — the positional
+/// sentence the contradicting literal has always raised, through the one
+/// detail renderer the per-row binder composes its own typed rejection
+/// from ([`relate_executor::proc_argument_type_detail`]). The caller
+/// states the construction invariant once (a declared type per declared
+/// argument, as the binder does); the explicit arity check bounded the
+/// argument list to that same count.
+fn check_argument_types(
+    name: &str,
+    args: &[Expr],
+    arg_types: &[String],
+    params: &BTreeMap<String, Value>,
+) -> Result<()> {
+    for (arg, ty) in args.iter().zip(arg_types) {
+        let Some(kind) = relate_ir::static_arg_kind(arg, params) else {
+            continue;
+        };
+        if !relate_executor::kind_matches_proc_type(&kind, ty) {
+            return Err(Error::syntax(format!(
+                "InvalidArgumentType: {}",
+                relate_executor::proc_argument_type_detail(name, None, ty)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The executor's one write-procedure predicate, re-exported for the
@@ -342,5 +361,74 @@ mod tests {
         ] {
             validate_calls(&graph, &plan_of(cypher), &no_params).unwrap();
         }
+    }
+
+    /// The declared-type argument check's computed half (ADR-0917): a
+    /// statically-known argument kind that contradicts the signature's
+    /// declared type string is refused at compile time — a declared-return
+    /// call, a list literal's element kind, a bound parameter's value —
+    /// while every undecided argument (an unbound parameter, a variable)
+    /// stays the per-row binder's and still validates.
+    #[test]
+    fn validate_calls_refutes_statically_typed_computed_arguments() {
+        let graph = Graph::default();
+        let no_params = BTreeMap::new();
+        for (cypher, expected) in [
+            // A declared-return call: `toString` is a String whatever its
+            // argument spells.
+            (
+                "CALL db.awaitIndexes(toString(1))",
+                "InvalidArgumentType: db.awaitIndexes argument expects INTEGER",
+            ),
+            // A scalar kind against a `LIST<FLOAT>` signature argument (the
+            // registry vocabulary judges the list kind, never the
+            // elements — the procedure body does that).
+            (
+                "CALL db.index.vector.queryNodes('i', 3, 'a')",
+                "InvalidArgumentType: db.index.vector.queryNodes argument expects LIST<FLOAT>",
+            ),
+            // A bound parameter's value decides its kind.
+            (
+                "CALL db.awaitIndexes($t)",
+                "InvalidArgumentType: db.awaitIndexes argument expects INTEGER",
+            ),
+        ] {
+            let mut params = BTreeMap::new();
+            params.insert("t".to_string(), Value::String("x".into()));
+            let error = validate_calls(&graph, &plan_of(cypher), &params).unwrap_err();
+            assert!(error.to_string().contains(expected), "{cypher}: {error}");
+        }
+        // An unbound parameter, a variable, and an argument-decided call
+        // are the runtime's: the plan validates.
+        for cypher in [
+            "CALL db.awaitIndexes($t)",
+            "WITH 'x' AS t CALL db.awaitIndexes(t)",
+            "CALL db.awaitIndexes(coalesce(1, $t))",
+        ] {
+            validate_calls(&graph, &plan_of(cypher), &no_params)
+                .unwrap_or_else(|error| panic!("{cypher}: {error}"));
+        }
+        // A matching computed argument still validates.
+        validate_calls(
+            &graph,
+            &plan_of("CALL db.awaitIndexes(toInteger('300'))"),
+            &no_params,
+        )
+        .unwrap();
+        validate_calls(
+            &graph,
+            &plan_of("CALL db.index.vector.queryNodes('i', 3, [1.0])"),
+            &no_params,
+        )
+        .unwrap();
+        // The registry vocabulary judges the list kind, never the
+        // elements: an integer list into `LIST<FLOAT>` is the body's own
+        // check, not compile-time's.
+        validate_calls(
+            &graph,
+            &plan_of("CALL db.index.vector.queryNodes('i', 3, [1])"),
+            &no_params,
+        )
+        .unwrap();
     }
 }

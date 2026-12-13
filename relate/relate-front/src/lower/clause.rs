@@ -236,7 +236,8 @@ pub(super) fn schema_name(n: &cl::SchemaName) -> Result<String> {
 }
 
 /// The lowering of a `CALL` subquery's origin (parser → IR), one variant
-/// to one variant.
+/// to one variant. The parameter-import contract lowers its types through
+/// the one [`lower_type_expr`] every type expression lowers through.
 fn lower_call_origin(origin: &cl::CallOrigin) -> mdb::CallOrigin {
     match origin {
         cl::CallOrigin::Written => mdb::CallOrigin::Written,
@@ -247,6 +248,16 @@ fn lower_call_origin(origin: &cl::CallOrigin) -> mdb::CallOrigin {
                 cl::ProcedureOutput::Void => mdb::ProcedureOutput::Void,
                 cl::ProcedureOutput::Yields => mdb::ProcedureOutput::Yields,
             },
+        },
+        cl::CallOrigin::LocalCallableImport { imports } => mdb::CallOrigin::LocalCallableImport {
+            imports: imports
+                .iter()
+                .map(|import| mdb::ScopeImport {
+                    name: import.name.clone(),
+                    param: import.param.clone(),
+                    type_expr: lower_type_expr(&import.type_expr),
+                })
+                .collect(),
         },
     }
 }

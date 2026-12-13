@@ -194,7 +194,7 @@ pub(super) fn pass_batch_rows(
     let mut seeds = ChargedRows::from_rows(
         batch
             .iter()
-            .map(|row| scope_seed(graph, spec.query, spec.scope, row).map(BodySeed::into_row))
+            .map(|row| scope_seed(graph, spec, row).map(BodySeed::into_row))
             .collect::<Result<Vec<_>>>()?,
     )?;
     // The seeds are a second copy of the batch, live for the crossing's
@@ -223,15 +223,7 @@ pub(super) fn per_row_batch_rows(
     out: &mut ChargedRows,
 ) -> Result<()> {
     for row in batch {
-        out.extend(row_product(
-            graph,
-            row,
-            spec.optional,
-            spec.query,
-            spec.scope,
-            params,
-            qctx,
-        )?)?;
+        out.extend(row_product(graph, row, spec, params, qctx)?)?;
     }
     Ok(())
 }

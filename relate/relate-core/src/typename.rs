@@ -17,6 +17,7 @@ use std::collections::HashSet;
 
 use crate::literal::LiteralValueKind;
 use crate::Value;
+use relate_model::wire::ColumnTypeKind;
 
 /// The nullability suffix the `valueType()` surface renders on every
 /// non-null type occurrence, nested occurrences included: a list of integers
@@ -40,11 +41,11 @@ pub fn value_type_name(value: &Value) -> String {
         Value::Float(_) => suffixed(LiteralValueKind::Float.name()),
         Value::String(_) => suffixed(LiteralValueKind::String.name()),
         Value::Map(_) => suffixed(LiteralValueKind::Map.name()),
-        Value::Node(_) => suffixed("NODE"),
-        Value::Relationship(_) => suffixed("RELATIONSHIP"),
-        Value::Path(_) => suffixed("PATH"),
-        Value::Point(_) => suffixed("POINT"),
-        Value::Uuid(_) => suffixed("UUID"),
+        Value::Node(_) => suffixed(NODE_WIRE_NAME),
+        Value::Relationship(_) => suffixed(RELATIONSHIP_WIRE_NAME),
+        Value::Path(_) => suffixed(PATH_WIRE_NAME),
+        Value::Point(_) => suffixed(POINT_WIRE_NAME),
+        Value::Uuid(_) => suffixed(UUID_WIRE_NAME),
         // Cypher has no byte-array type: Neo4j types a byte array as a
         // list of integers (ADR-0327), and an empty one as an empty list.
         Value::Bytes(b) if b.is_empty() => format!("LIST<NOTHING>{NOT_NULL_SUFFIX}"),
@@ -84,6 +85,20 @@ pub(crate) const PATH_CAMEL_NAME: &str = "Path";
 pub(crate) const POINT_CAMEL_NAME: &str = "Point";
 pub(crate) const UUID_CAMEL_NAME: &str = "UUID";
 pub(crate) const VECTOR_CAMEL_NAME: &str = "Vector";
+
+/// The UPPER wire spellings for the same non-literal, non-temporal kinds —
+/// each derived from the canonical ADR-0224 spelling table
+/// ([`ColumnTypeKind::name`](relate_model::wire::ColumnTypeKind::name)),
+/// the same names [`value_type_name`](fn@value_type_name)'s arms render
+/// and `StaticArgKind::wire_name` reads, so the CamelCase and wire
+/// vocabularies of one kind live in this one module, beside each other,
+/// and neither re-spells the model's table.
+pub(crate) const NODE_WIRE_NAME: &str = ColumnTypeKind::Node.name();
+pub(crate) const RELATIONSHIP_WIRE_NAME: &str = ColumnTypeKind::Relationship.name();
+pub(crate) const PATH_WIRE_NAME: &str = ColumnTypeKind::Path.name();
+pub(crate) const POINT_WIRE_NAME: &str = ColumnTypeKind::Point.name();
+pub(crate) const UUID_WIRE_NAME: &str = ColumnTypeKind::Uuid.name();
+pub(crate) const VECTOR_WIRE_NAME: &str = ColumnTypeKind::Vector.name();
 
 /// The CamelCase type name live's `Type mismatch: … but was <Type>`
 /// sentences render for any value — [`LiteralValueKind::camel_name`]'s one

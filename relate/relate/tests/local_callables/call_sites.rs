@@ -328,38 +328,6 @@ fn yield_where_filters_the_yielded_rows_and_sees_the_outer_row() {
     assert_eq!(r.rows, vec![vec![Value::Null]]);
 }
 
-#[test]
-fn a_literal_argument_contradicting_the_declared_type_is_rejected() {
-    let mut c = gated_connection();
-    for call in ["CALL typed(true)", "CALL typed(true) YIELD v RETURN v"] {
-        let err = c
-            .query(&format!(
-                "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) {{ RETURN x AS v }} {call}"
-            ))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("Type mismatch: expected to be INTEGER but was BOOLEAN"),
-            "{call}: {err}"
-        );
-    }
-    // NULL fits every (nullable) parameter type and an INTEGER widens to FLOAT.
-    c.query(
-        "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) { RETURN x AS v } CALL typed(null)",
-    )
-    .unwrap();
-    c.query("DEFINE PROCEDURE f(x :: FLOAT) :: (v :: FLOAT) { RETURN x AS v } CALL f(1)")
-        .unwrap();
-    // A matching literal, and a non-literal argument, still run.
-    let r = c
-        .query(
-            "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) { RETURN x AS v } \
-             WITH 3 AS n CALL typed(n) YIELD v RETURN v",
-        )
-        .unwrap();
-    assert_eq!(r.rows[0][0], Value::Int(3));
-}
-
 /// An `OPTIONAL CALL` of a void local procedure is the redundant-optional
 /// procedure notification (`03N61`, naming the procedure), never the
 /// unit-subquery one (`03N62`) its rewritten shell would otherwise be; a

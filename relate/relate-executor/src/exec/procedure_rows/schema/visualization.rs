@@ -43,7 +43,7 @@ pub(crate) fn schema_visualization_rows(
     if options.is_some_and(Value::is_null) {
         return Vec::new();
     }
-    // The CALL contract (`value_matches_proc_type` over the signature's
+    // The CALL contract (`matches_normalized_type` over the signature's
     // `BOOLEAN|MAP`) admits exactly these shapes. `true` (and the omitted
     // argument, and the legacy options MAP whose contents are ignored,
     // ADR-0166) reports the full synthesized schema; `false` reports only

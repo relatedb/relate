@@ -9,6 +9,8 @@ mod call_sites;
 mod common;
 #[path = "local_callables/inline_functions.rs"]
 mod inline_functions;
+#[path = "local_callables/parameter_types.rs"]
+mod parameter_types;
 
 use relate::Value;
 

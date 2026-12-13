@@ -290,6 +290,26 @@ fn resolve_arg(
     }
 }
 
+/// The statically-known kind of one expression with no scope bindings,
+/// no bound parameters and no expression-local shadowing — what the
+/// expression's own text decides (a literal, a list, a map, a call whose
+/// declared return the core table knows, `count(*)`, a constant
+/// expression over those), never what a scope or a parameter value
+/// would. The one env-less resolution, over the same
+/// [`resolve_arg`]: the local-callables rewrite judges a written
+/// parameter type against it at every call site
+/// (`local_callables::rewrite`'s `complete_args`), where no scope walk
+/// runs.
+pub(crate) fn envless_static_kind(expr: &Expr) -> Option<StaticArgKind> {
+    resolve_arg(
+        unparen(expr),
+        &IdentHashMap::default(),
+        &BTreeMap::new(),
+        &IdentHashSet::default(),
+    )
+    .map(|resolved| resolved.kind)
+}
+
 /// The scope-ordered pass: [`check_static_input_call`] over every
 /// expression of every clause, against the bindings the one scope-ordered
 /// clause walk holds at that point. Scope-sensitive, so it runs per

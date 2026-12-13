@@ -22,7 +22,6 @@ use std::collections::BTreeMap;
 use relate_core::integer_args::{range_text, TX_BATCH_SIZE, TX_CONCURRENCY};
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, ErrorKind, Result, Value};
-use relate_ir::Query;
 
 use super::in_tx_batch::{land_batch, BatchOutcome, ChargedRows};
 use super::in_tx_drain::ResidualDrain;
@@ -377,13 +376,7 @@ impl InTransactionsRows<'_> {
         // transaction ever started and nothing was bound.
         let mut failed = ChargedRows::new();
         for row in batch.rows() {
-            failed.push(failed_batch_row(
-                self.graph,
-                row,
-                self.spec.query,
-                self.spec.scope,
-                self.params,
-            )?)?;
+            failed.push(failed_batch_row(self.graph, row, &self.spec, self.params)?)?;
         }
         failed.stamp(
             &BatchOutcome::Failed {
@@ -506,22 +499,21 @@ fn resolve_batch_options(
 fn failed_batch_row(
     graph: &ExecGraph<'_>,
     outer: &Row,
-    query: &Query,
-    scope: &relate_ir::CallScope,
+    spec: &SubquerySpec<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Row> {
     // The body's export shape through the one derivation every
     // export-shape consumer reads (`super::final_export_items`), gated to
     // the plain per-row projections a seed row can evaluate.
-    let projected = super::final_export_items(query.final_stage())
+    let projected = super::final_export_items(spec.query.final_stage())
         .filter(|(_, items)| super::plain_per_row_projection(items));
     let Some((clauses, items)) = projected else {
-        return null_pad_call_row(graph, outer.clone(), query, scope);
+        return null_pad_call_row(graph, outer.clone(), spec);
     };
     // The imports plus, for every other name the body declares before its
     // RETURN, an explicit null: a row miss is an undefined variable, and
     // the failing iteration's bindings are gone with its rolled-back row.
-    let mut seed = scope_seed(graph, query, scope, outer)?.into_row();
+    let mut seed = scope_seed(graph, spec, outer)?.into_row();
     for name in relate_planner::scope_names_before_return(clauses, Vec::new())? {
         seed.entry(name).or_insert(Value::Null);
     }

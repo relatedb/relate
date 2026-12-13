@@ -248,6 +248,73 @@ impl StaticArgKind {
         }
     }
 
+    /// The UPPER wire name of the kind — the casing the 22NB1
+    /// parameter-rejection sentence renders the actual in
+    /// (`… but was STRING`, the local-callable call-site check) and the
+    /// same vocabulary [`crate::value_type_name`] renders a value in:
+    /// the literal kinds through the one correspondence
+    /// ([`Self::literal_kind`]) and its name table, the temporals
+    /// through the kind's own wire table
+    /// ([`crate::temporal::TemporalKind::wire_name`]), the
+    /// element-decorated list, and the remaining kinds through the
+    /// `*_WIRE_NAME` constants — the same one-home-per-name design as
+    /// [`Self::camel_name`], so the two casings cannot diverge.
+    pub fn wire_name(&self) -> String {
+        // A list renders its element decoration; an element-less list
+        // keeps the plain wire name (its elements are no static fact).
+        if let Self::List(element) = self {
+            return match element {
+                Some(element) => format!("LIST<{}>", element.wire_name()),
+                None => "LIST".into(),
+            };
+        }
+        if let Some(literal) = self.literal_kind() {
+            return literal.name().into();
+        }
+        match self {
+            Self::Node => crate::typename::NODE_WIRE_NAME.into(),
+            Self::Relationship => crate::typename::RELATIONSHIP_WIRE_NAME.into(),
+            Self::Path => crate::typename::PATH_WIRE_NAME.into(),
+            Self::Point => crate::typename::POINT_WIRE_NAME.into(),
+            Self::Vector => crate::typename::VECTOR_WIRE_NAME.into(),
+            Self::Uuid => crate::typename::UUID_WIRE_NAME.into(),
+            Self::Temporal(kind) => kind.wire_name().into(),
+            Self::MapLikeParam => "MAP | NODE | RELATIONSHIP".into(),
+            // The literal kinds answered above — the list in the first
+            // arm, the rest through the correspondence; this arm exists
+            // only so a new kind variant fails this match at compile time
+            // instead of silently missing a name.
+            Self::Null
+            | Self::Boolean
+            | Self::Integer
+            | Self::Float
+            | Self::String
+            | Self::Map
+            | Self::List(_) => unreachable!("the literal kinds answer through literal_kind"),
+        }
+    }
+
+    /// Whether this kind is one of the scalar kinds a storable property
+    /// list's element can be — the element-kind membership's one home at
+    /// the kind level, read by the storage walk's own classifier
+    /// (value-level, where the point CRS and the homogeneity live) and by
+    /// the declared-parameter admission's compile-time half alike: the
+    /// numeric, boolean, string, UUID, temporal and point scalars (a
+    /// vector, a nested list, a null, a map or an entity is never a
+    /// storable element).
+    pub fn is_storable_property_element(&self) -> bool {
+        matches!(
+            self,
+            Self::Boolean
+                | Self::Integer
+                | Self::Float
+                | Self::String
+                | Self::Uuid
+                | Self::Temporal(_)
+                | Self::Point
+        )
+    }
+
     /// The property-domain candidates enumeration — the 25 list kinds a
     /// `collect()` over a property read could answer, in the reference's
     /// probed order and spelling (live 2026.10.2): every scalar value

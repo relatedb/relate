@@ -41,6 +41,7 @@ mod map_projection;
 mod map_source;
 mod membership_index;
 mod numeric;
+mod param_type;
 mod path_value;
 mod predicates;
 mod quantifier;
@@ -50,10 +51,12 @@ mod string;
 mod temporal;
 #[cfg(test)]
 mod tests;
+mod type_walks;
 mod typematch;
 mod value_scope;
 mod vector;
 
+pub(crate) use param_type::value_admits_param_type;
 pub(crate) use value_scope::ValueScope;
 
 pub(crate) use aggregate::{

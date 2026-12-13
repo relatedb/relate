@@ -19,8 +19,7 @@ use std::collections::HashSet;
 use relate_core::Result;
 use relate_ir::{expr_vars, Clause, Expr, Projection, Query};
 
-use super::import_seed;
-use crate::exec::scope::{nested_seed_row, terminal_return_items, BodySeed};
+use crate::exec::scope::{terminal_return_items, BodySeed};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -49,43 +48,35 @@ impl SharedExecution {
     }
 }
 
-/// Builds the shared-execution plan for one CALL clause execution from its
-/// first outer row, or `None` when the fast path cannot apply: `Wildcard`
-/// scope (per-row key sets may differ) or a UNION body under the naked form
-/// (its arms can import different sets, which one shared execution cannot
-/// express). The seed comes from the same per-row derivations
-/// (`import_seed` / [`super::naked_import_row`]) as the per-row path, so a
-/// missing import is its internal error here too. The decision needs only
-/// the first row: the naked form's requirement that every outer row share
-/// its schema is checked row by row as the rows open ([`same_schema`]), so
-/// a streamed input is never scanned ahead.
+/// Whether the shared-execution fast path may apply to one CALL clause —
+/// the eligibility half alone, stated once: a `Wildcard` scope never
+/// shares (per-row key sets may differ), a UNION body under the naked
+/// form never shares (its arms can import different sets, which one
+/// shared execution cannot express), and a local-callable typed import
+/// never shares (the declared parameter types are checked per row
+/// against each row's own values, so one shared execution cannot carry
+/// the check). The decision needs only the first row: the naked form's
+/// requirement that every outer row share its schema is checked row by
+/// row as the rows open ([`same_schema`]), so a streamed input is never
+/// scanned ahead. The seed the fast path then runs on is built by the
+/// per-row path's own [`super::scope_seed`] — one seed policy, never a
+/// second spelling of the `CallScope` dispatch.
 pub(super) fn shared_execution_plan(
     graph: &ExecGraph<'_>,
-    query: &relate_ir::Query,
-    scope: &relate_ir::CallScope,
+    spec: &super::SubquerySpec<'_>,
     first: &Row,
 ) -> Result<Option<SharedExecution>> {
-    Ok(match scope {
-        relate_ir::CallScope::Vars(vars) if !vars.is_empty() => Some(SharedExecution {
-            seed: import_seed(vars, first)?,
-        }),
-        relate_ir::CallScope::None => {
-            // The naked scope seeds the body from its arms' leading
-            // importing `WITH` names, exactly like the per-row path
-            // (`call_subquery_row`) — the one derivation
-            // ([`super::naked_import_row`]). A single-arm body needs no
-            // per-arm restriction (its imports *are* the seed); a UNION
-            // body's arms can import different sets, so it runs per row.
-            // Eligibility first: a UNION body never shares, so its seed (an
-            // allocating, fallible walk) is not built for it.
-            if query.parts.len() != 1 {
-                return Ok(None);
-            }
-            let seed = super::naked_import_row(query.parts.iter(), &nested_seed_row(graph, first))?;
-            Some(SharedExecution { seed })
-        }
-        _ => None,
-    })
+    let eligible = match spec.scope {
+        relate_ir::CallScope::Vars(vars) => !vars.is_empty() && spec.typed_imports.is_empty(),
+        relate_ir::CallScope::None => spec.query.parts.len() == 1,
+        relate_ir::CallScope::Wildcard => false,
+    };
+    if !eligible {
+        return Ok(None);
+    }
+    Ok(Some(SharedExecution {
+        seed: super::scope_seed(graph, spec, first)?,
+    }))
 }
 
 /// Whether sharing one body result needs every outer row to have the first

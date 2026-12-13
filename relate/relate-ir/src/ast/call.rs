@@ -5,7 +5,7 @@
 //! concern per file; [`super`] re-exports every item, so the public path
 //! is unchanged.
 
-use super::{Expr, SingleQuery};
+use super::{Expr, SingleQuery, TypeExpr};
 use relate_names::SmallName;
 
 /// Where a `CALL { … }` clause came from (lowered from the parser's
@@ -20,6 +20,42 @@ pub enum CallOrigin {
         name: SmallName,
         output: ProcedureOutput,
     },
+    /// The parameter-importing scope call of a local-callable rewrite
+    /// ([`CallScope::Vars`] importing the argument temps): one import
+    /// per parameter that declares a type — the imported temp, the
+    /// parameter's written name, and its declared type — the contract
+    /// the executor's import binding type-checks per row against each
+    /// row's value (an untyped parameter rides no import). Never
+    /// user-authored, never `OPTIONAL`.
+    LocalCallableImport {
+        imports: Vec<ScopeImport>,
+    },
+}
+
+impl CallOrigin {
+    /// The parameter-import contract this origin carries, or the empty
+    /// slice for every other origin — the one projection the executor's
+    /// import binding reads, so no consumer re-matches the variant. The
+    /// arms are exhaustive (never a wildcard): a future origin variant
+    /// fails this match at compile time and decides its own answer here,
+    /// instead of silently carrying no imports.
+    pub fn local_callable_imports(&self) -> &[ScopeImport] {
+        match self {
+            Self::LocalCallableImport { imports } => imports,
+            Self::Written | Self::Synthesized | Self::LocalProcedure { .. } => &[],
+        }
+    }
+}
+
+/// One import of a local-callable rewrite's parameter-importing scope
+/// call: the fresh internal name the argument is bound to, the written
+/// name of the parameter it materializes (the name a rejection reports),
+/// and the parameter's declared type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopeImport {
+    pub name: SmallName,
+    pub param: SmallName,
+    pub type_expr: TypeExpr,
 }
 
 /// What a local procedure's body outputs: no columns (void) or a column

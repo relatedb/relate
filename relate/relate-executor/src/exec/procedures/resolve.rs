@@ -68,7 +68,7 @@ impl<'a> CallBinding<'a> {
         // own form — the per-row check below then reads
         // `matches_normalized_type` over the precomputed form and never
         // re-trims, re-strips or re-uppercases the same strings (the same
-        // normalization the facade's `value_matches_proc_type` applies,
+        // normalization the one type vocabulary applies,
         // so a lowercase or nullable declared spelling behaves alike on
         // both sides).
         for ty in &mut metadata.arg_types {
@@ -118,10 +118,13 @@ impl<'a> CallBinding<'a> {
                 continue;
             };
             if !crate::procedure_registry::matches_normalized_type(&value, ty) {
-                return Err(Error::syntax(format!(
-                    "InvalidArgumentType: {} argument `{n}` expects {ty}",
-                    self.metadata.name
-                )));
+                return Err(Error::invalid_argument_type(
+                    crate::procedure_registry::proc_argument_type_detail(
+                        &self.metadata.name,
+                        Some(n),
+                        ty,
+                    ),
+                ));
             }
             call_args.insert(n.clone(), value);
         }

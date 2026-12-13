@@ -56,22 +56,24 @@ use relate_core::{Error, Result};
 use relate_model::Spanned;
 use relate_parser::{
     CallScope, Clause, Expr, ExprKind, LocalDefinitionBody, LocalParam, ReturnClause, ReturnItem,
-    Statement, WithClause, WithOrigin,
+    ScopeImport, Statement, WithClause, WithOrigin,
 };
 
 use relate_names::SmallName;
 
 use super::Resolver;
 
-/// One call-site parameter/temp pair: the parameter's written name and
-/// the fresh internal name its argument is materialized as — minted once
-/// per call site ([`Resolver::param_temp_pairs`]) so the bind prelude,
-/// the rebind prelude and the wrapper's import list read the same
-/// pairing, never two index-parallel zips. Named fields, so no consumer
-/// can read the pair positionally backwards.
+/// One call-site parameter/temp pair: the parameter's written name, the
+/// fresh internal name its argument is materialized as, and the
+/// parameter's declared type — minted once per call site
+/// ([`Resolver::param_temp_pairs`]) so the bind prelude, the rebind
+/// prelude, the wrapper's import list and the typed-import contract all
+/// read the same pairing, never two index-parallel zips. Named fields,
+/// so no consumer can read the pair positionally backwards.
 pub(super) struct ParamTemp {
     param: SmallName,
     temp: SmallName,
+    type_expr: Option<relate_parser::TypeExpr>,
 }
 
 /// The weight of a cloned local-callable body: one per visited
@@ -152,16 +154,18 @@ impl Resolver {
     }
 
     /// The parameter/temp pairing of one call site: each parameter's
-    /// name with the fresh internal name its argument is bound to,
-    /// minted once so the bind prelude, the rebind prelude and the
-    /// isolating wrapper's import list all read the same pairs -- no
-    /// site re-zips parameters against temps by index.
+    /// name with the fresh internal name its argument is bound to and
+    /// the parameter's declared type, minted once so the bind prelude,
+    /// the rebind prelude, the isolating wrapper's import list and the
+    /// typed-import contract all read the same pairs — no site re-zips
+    /// parameters against temps by index.
     pub(super) fn param_temp_pairs(&mut self, params: &[LocalParam]) -> Vec<ParamTemp> {
         params
             .iter()
             .map(|param| ParamTemp {
                 param: param.name.clone(),
                 temp: self.next_internal_name(),
+                type_expr: param.type_expr.clone(),
             })
             .collect()
     }
@@ -201,14 +205,23 @@ pub(super) fn shell_statement(clauses: Vec<Clause>) -> Statement {
 /// The isolating `CALL (…) { … }` wrapper both rewrites build: a
 /// synthesized scope-clause call over `statement`, importing exactly
 /// `scope` — the construction the function and procedure paths repeat
-/// around the rebound body.
-pub(super) fn scoped_call(statement: Statement, scope: CallScope) -> Clause {
+/// around the rebound body. `origin` is the typed provenance the clause
+/// carries: [`CallOrigin::Synthesized`] for the plain shells, and the
+/// local-callable parameter-import contract
+/// ([`CallOrigin::LocalCallableImport`]) for the call that imports a
+/// call site's argument temps, so the executor's import binding can
+/// type-check each row's value against the declared parameter types.
+pub(super) fn scoped_call(
+    statement: Statement,
+    scope: CallScope,
+    origin: relate_parser::CallOrigin,
+) -> Clause {
     Clause::CallSubquery(Spanned::synthetic(relate_parser::CallSubqueryClause {
         statement,
         scope,
         optional: false,
         in_transactions: None,
-        origin: relate_parser::CallOrigin::Synthesized,
+        origin,
     }))
 }
 
@@ -261,10 +274,10 @@ pub(super) fn var_return(name: SmallName) -> ReturnClause {
 }
 
 /// Fills omitted optional arguments with their defaults and checks the
-/// call's shape: arity mismatches and a literal argument contradicting the
-/// written parameter type are authored errors. The one argument-completion
-/// policy for every function rewrite (the subquery shape and the inline
-/// shape of [`super::inline`]).
+/// call's shape: arity mismatches and an argument whose statically-known
+/// kind contradicts the written parameter type are authored errors. The
+/// one argument-completion policy for every function rewrite (the
+/// subquery shape and the inline shape of [`super::inline`]).
 pub(super) fn complete_args(
     callable_name: &SmallName,
     params: &[LocalParam],
@@ -284,17 +297,6 @@ pub(super) fn complete_args(
             args.len()
         )));
     }
-    // A literal argument that contradicts the written parameter type is a
-    // compile-time error, as a contradicting literal default is at the
-    // definition (22NB1); a non-literal argument is not judged (ADR-0382:
-    // no static expression type checker).
-    for (param, arg) in params.iter().zip(&args) {
-        if let (Some(type_expr), ExprKind::Literal(lit)) = (&param.type_expr, &arg.kind) {
-            if let Some(message) = relate_parser::literal_argument_mismatch(lit, type_expr) {
-                return Err(Error::syntax(message));
-            }
-        }
-    }
     while args.len() < params.len() {
         // The fill-in default: evaluated once per invocation, per the CIP
         // ("default arguments are evaluated once per argument and
@@ -307,7 +309,41 @@ pub(super) fn complete_args(
                 .expect("the arity check leaves only optional parameters"),
         );
     }
+    check_argument_types(params, &args)?;
     Ok(args)
+}
+
+/// The declared-type check over one call site's completed arguments
+/// (given and defaulted): an argument whose statically-known kind
+/// ([`crate::validate::envless_static_kind`] — what the argument's own
+/// text decides, no bindings, no parameter values) contradicts the
+/// written parameter type is the compile-time error the contradicting
+/// literal has always raised, the same 22NB1 sentence family; an
+/// undecided argument (a variable, a parameter, a runtime-typed
+/// expression) stays the runtime check's — the typed scope import the
+/// rewrite carries beside this one. The written type lowers once and
+/// both the admission check and the rejection's rendering read that one
+/// form — the same renderer the runtime half's rejection reads
+/// ([`relate_ir::render_type_expr`]), so the two halves' sentences
+/// cannot drift.
+fn check_argument_types(params: &[LocalParam], args: &[Expr]) -> Result<()> {
+    for (param, arg) in params.iter().zip(args) {
+        let Some(written) = &param.type_expr else {
+            continue;
+        };
+        let Some(kind) = crate::validate::envless_static_kind(arg) else {
+            continue;
+        };
+        let ty = crate::lower::lower_type_expr(written);
+        if !relate_ir::type_admits_kind(&ty, &kind) {
+            return Err(Error::syntax(format!(
+                "Type mismatch: expected to be {} but was {}",
+                relate_ir::render_type_expr(&ty),
+                kind.wire_name()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Builds the argument-materialization prelude: `WITH a1 AS _t1, …, an AS
@@ -360,6 +396,28 @@ pub(super) fn rebind_params_clause(pairs: &[ParamTemp]) -> Option<WithClause> {
         })
         .collect();
     Some(bare_with(items, None))
+}
+
+/// The typed-import list of a call site's parameter-importing scope
+/// call: one import per parameter that declares a type — the fresh temp
+/// it materializes the argument as, the parameter's written name, and
+/// the declared type — derived from the call site's one pairing
+/// ([`ParamTemp`]), so no consumer re-zips parameters against temps. An
+/// untyped parameter rides no import (nothing to check), so an empty
+/// list is exactly the all-untyped call site and the executor's import
+/// binding checks every entry it carries.
+fn typed_imports(pairs: &[ParamTemp]) -> Vec<ScopeImport> {
+    pairs
+        .iter()
+        .filter_map(|pair| {
+            let type_expr = pair.type_expr.clone()?;
+            Some(ScopeImport {
+                name: pair.temp.clone(),
+                param: pair.param.clone(),
+                type_expr,
+            })
+        })
+        .collect()
 }
 
 /// The head-placement fact the rebind placement reads: whether a rebind
@@ -436,6 +494,7 @@ pub(super) fn isolate_value_body(
     wrapped.push(scoped_call(
         std::mem::take(body),
         CallScope::Vars(param_names),
+        relate_parser::CallOrigin::Synthesized,
     ));
     wrapped.extend(tail);
     *body = shell_statement(wrapped);
@@ -445,10 +504,15 @@ pub(super) fn isolate_value_body(
 /// body's own head ([`place_body_rebind`]), then the
 /// argument-materialization prelude and the scope-clause call importing
 /// exactly the fresh temp names -- the assembly every invocation site
-/// repeats, spelled once. `isolate_tail` rides the placement decision
-/// (consumed only when the body isolates); the caller appends its own
-/// tail clauses (the function's final re-export, the procedure's
-/// `WITH * WHERE` filter and re-exporting `RETURN`).
+/// repeats, spelled once. The importing scope call carries the site's
+/// typed parameter contract ([`typed_imports`], derived from the same
+/// pairs) when any parameter declares a type; the all-untyped site --
+/// the common case -- keeps the plain [`CallOrigin::Synthesized`]
+/// provenance, its empty-import fact expressed by the origin it already
+/// had. `isolate_tail` rides the placement decision (consumed only when
+/// the body isolates); the caller appends its own tail clauses (the
+/// function's final re-export, the procedure's `WITH * WHERE` filter
+/// and re-exporting `RETURN`).
 pub(super) fn call_site_shell(
     bind: WithClause,
     body: &mut Statement,
@@ -457,9 +521,15 @@ pub(super) fn call_site_shell(
 ) -> Vec<Clause> {
     place_body_rebind(body, pairs, isolate_tail);
     let temps = pairs.iter().map(|pair| pair.temp.clone()).collect();
+    let imports = typed_imports(pairs);
+    let origin = if imports.is_empty() {
+        relate_parser::CallOrigin::Synthesized
+    } else {
+        relate_parser::CallOrigin::LocalCallableImport { imports }
+    };
     vec![
         Clause::With(Spanned::synthetic(bind)),
-        scoped_call(std::mem::take(body), CallScope::Vars(temps)),
+        scoped_call(std::mem::take(body), CallScope::Vars(temps), origin),
     ]
 }
 

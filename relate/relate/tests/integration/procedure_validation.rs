@@ -90,6 +90,39 @@ fn nested_valid_call_runs() {
     assert_eq!(result.header.columns, ["x"]);
 }
 
+/// The declared-type argument check's computed half (ADR-0917): a
+/// statically-known argument kind that contradicts the signature's
+/// declared type string is refused at compile time, and everything a row
+/// decides — a variable's value — by the per-row binder's runtime check
+/// under the typed `InvalidArgumentType` class, one stage earlier than
+/// the computed expression the literal rule never judged.
+#[test]
+fn declared_argument_types_are_enforced_both_stages() {
+    let mut c = connection();
+    let error = c
+        .query("CALL db.awaitIndexes(toString(1))")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("InvalidArgumentType: db.awaitIndexes argument expects INTEGER"),
+        "{error}"
+    );
+    let error = c
+        .query("WITH 'x' AS t CALL db.awaitIndexes(t)")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(
+            "InvalidArgumentType: db.awaitIndexes argument `timeOutSeconds` expects INTEGER"
+        ),
+        "{error}"
+    );
+    assert!(
+        error.starts_with("type error"),
+        "the runtime refusal carries the type-error class, got: {error}"
+    );
+}
+
 /// 42N25 inside nested bodies: a non-void call without `YIELD` is the
 /// standalone form only — inside a `CALL { … }` body, a `WHEN`/`ELSE` arm
 /// or an `EXISTS`/`COUNT`/`COLLECT` subquery it names nothing, exactly as

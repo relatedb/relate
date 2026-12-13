@@ -23,11 +23,13 @@ mod label_expr;
 #[cfg(test)]
 mod label_expr_fixtures;
 mod pattern;
+mod type_admit;
 pub use body_descent::*;
 pub use call::*;
 pub use expr::*;
 pub use label_expr::*;
 pub use pattern::*;
+pub use type_admit::*;
 
 /// One `<value initializer>` (`<binding variable> = <value expression>`) inside
 /// a GQL `VALUE` definition.
