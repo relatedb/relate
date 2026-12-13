@@ -50,21 +50,6 @@ def _map_call_error(exc: Exception) -> Error:
     return OperationalError(str(exc))
 
 
-def _map_statement_error(exc: Exception) -> Error:
-    """Map statement execution errors onto the DB-API exception tree:
-    native engine errors (``RelateNativeError``) map by their ``.kind`` /
-    ``.tck_class``, an integer out of 64-bit range is a ``DataError``,
-    an unconvertible parameter type is a ``ProgrammingError``, and
-    pyo3 ``RuntimeError`` is an ``OperationalError``."""
-    if isinstance(exc, RelateNativeError):
-        return _map_native_error(exc)
-    if isinstance(exc, OverflowError):
-        return DataError(str(exc))
-    if isinstance(exc, TypeError):
-        return ProgrammingError(str(exc))
-    return OperationalError(str(exc))
-
-
 def _native(op: Callable[[], Any]) -> Any:
     """Run one native call; a native failure raises mapped onto the DB-API
     tree (see :func:`_map_call_error`). Returns the call's result."""
@@ -74,16 +59,22 @@ def _native(op: Callable[[], Any]) -> Any:
         raise _map_call_error(e) from None
 
 
-def _native_statement(op: Callable[[], Any]) -> Any:
+def _native_statement(fn: Callable[..., Any], *args: Any) -> Any:
     """``_native`` plus the parameter-conversion mapping every
     statement-bearing call (`execute`, `classify`) shares: an integer out
     of 64-bit range is a ``DataError``, an unconvertible parameter type a
     ``ProgrammingError`` — one home, so the wording and the exception
     choice cannot drift between the two."""
     try:
-        return op()
-    except (RelateNativeError, RuntimeError, OverflowError, TypeError) as e:
-        raise _map_statement_error(e) from None
+        return fn(*args)
+    except (RelateNativeError, RuntimeError) as e:
+        raise _map_call_error(e) from None
+    except OverflowError as e:
+        # A parameter integer out of 64-bit range.
+        raise DataError(str(e)) from None
+    except TypeError as e:
+        # An unconvertible parameter type.
+        raise ProgrammingError(str(e)) from None
 
 
 def _capture_native_error(op: Callable[[], Any]) -> Optional[Error]:
@@ -291,10 +282,7 @@ class Connection:
         # call.
         if not self._autocommit and not self._transaction_open():
             _native(lambda: self._db.begin_transaction())
-        try:
-            return self._db.execute(query, params, read_only=read_only)
-        except (RelateNativeError, RuntimeError, OverflowError, TypeError) as e:
-            raise _map_statement_error(e) from None
+        return _native_statement(self._db.execute, query, params, read_only)
 
     def execute(
         self,
@@ -340,7 +328,7 @@ class Connection:
                 statement fails to parse or plan.
         """
         self._check_closed()
-        result = _native_statement(lambda: self._db.classify(statement, parameters))
+        result = _native_statement(self._db.classify, statement, parameters)
         return _summary_of(result)
 
     # --- Memory charge (ADR-0042) -----------------------------------------

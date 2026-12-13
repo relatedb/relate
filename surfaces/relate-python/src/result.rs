@@ -5,26 +5,85 @@
 //! only arranges its output on the result object.
 
 use super::convert::{engine_value_to_py, json_to_py, notifications_to_py};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyDict, PyList, PyString, PyType};
 use pyo3::PyTypeInfo;
 use relate::query_stats_to_wire;
 
-struct RecordFactory {
-    cls: Py<PyAny>,
+pub(crate) struct RecordFactory {
+    cls: Py<PyType>,
     dict_new: Py<PyAny>,
+}
+
+impl RecordFactory {
+    pub(crate) fn new(py: Python<'_>, cls: Bound<'_, PyType>) -> PyResult<Self> {
+        if !cls.is_subclass_of::<PyDict>()? {
+            return Err(PyTypeError::new_err("record class must be a dict subclass"));
+        }
+        let dict_new = PyDict::type_object(py).getattr("__new__")?.unbind();
+        Ok(Self {
+            cls: cls.unbind(),
+            dict_new,
+        })
+    }
 }
 
 static RECORD_FACTORY: PyOnceLock<RecordFactory> = PyOnceLock::new();
 
 /// Register the Python `Record` class used by [`QueryResult`] to construct rows
-/// directly without Python-side post-processing.
+/// directly without Python-side post-processing. Idempotent when re-registered
+/// with the same class; raises `RuntimeError` if a different class is passed.
 #[pyfunction]
-pub(crate) fn _register_record_class(py: Python<'_>, cls: Py<PyAny>) -> PyResult<()> {
-    let dict_new = PyDict::type_object(py).getattr("__new__")?.unbind();
-    let _ = RECORD_FACTORY.set(py, RecordFactory { cls, dict_new });
+pub(crate) fn _register_record_class(py: Python<'_>, cls: Bound<'_, PyType>) -> PyResult<()> {
+    if let Some(existing) = RECORD_FACTORY.get(py) {
+        if existing.cls.bind(py).is(&cls) {
+            return Ok(());
+        }
+        return Err(PyRuntimeError::new_err(
+            "a different record class is already registered",
+        ));
+    }
+    let factory = RecordFactory::new(py, cls)?;
+    if RECORD_FACTORY.set(py, factory).is_err() {
+        return Err(PyRuntimeError::new_err("record class already registered"));
+    }
     Ok(())
+}
+
+/// Assemble engine rows into a `PyList` of `Record` (when `factory` is `Some`)
+/// or plain `PyDict` (when `factory` is `None`, e.g. Rust-only unit tests).
+pub(crate) fn build_rows(
+    py: Python<'_>,
+    columns: &[String],
+    rows: &[Vec<relate::Value>],
+    ns: relate::Namespace,
+    factory: Option<&RecordFactory>,
+) -> PyResult<Py<PyList>> {
+    if rows.is_empty() {
+        return Ok(PyList::empty(py).unbind());
+    }
+    let py_cols: Vec<Bound<'_, PyString>> = columns.iter().map(|c| PyString::new(py, c)).collect();
+    let py_cols_list = factory.map(|_| PyList::new(py, &py_cols)).transpose()?;
+    let col_attr = pyo3::intern!(py, "_columns");
+
+    let mut out: Vec<Py<PyAny>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let row_obj: Bound<'_, PyAny> = match factory {
+            Some(f) => f.dict_new.bind(py).call1((&f.cls,))?,
+            None => PyDict::new(py).into_any(),
+        };
+        let dict = row_obj.cast::<PyDict>()?;
+        for (col, val) in py_cols.iter().zip(row) {
+            dict.set_item(col, engine_value_to_py(py, val, ns)?)?;
+        }
+        if let Some(ref cols_list) = py_cols_list {
+            row_obj.setattr(col_attr, cols_list)?;
+        }
+        out.push(row_obj.unbind());
+    }
+    Ok(PyList::new(py, &out)?.unbind())
 }
 
 /// A Relate query result.
@@ -43,8 +102,6 @@ pub(super) struct QueryResult {
     pub(super) columns: Vec<String>,
     #[pyo3(get)]
     pub(super) data: Py<PyList>,
-    #[pyo3(get)]
-    pub(super) rows_are_records: bool,
     stats: relate::QueryStats,
     #[pyo3(get)]
     pub(super) namespace: &'static str,
@@ -103,41 +160,13 @@ impl QueryResult {
         // Element ids are spelled in the statement's resolved namespace —
         // the namespace `elementId()` reads (ADR-0116 §7).
         let ns = result.header.namespace;
-        let (data, rows_are_records) = if result.rows.is_empty() {
-            (PyList::empty(py).unbind(), RECORD_FACTORY.get(py).is_some())
-        } else {
-            let py_cols: Vec<Bound<'_, PyString>> = result
-                .header
-                .columns
-                .iter()
-                .map(|c| PyString::new(py, c))
-                .collect();
-            if let Some(factory) = RECORD_FACTORY.get(py) {
-                let py_cols_list = PyList::new(py, &py_cols)?;
-                let col_attr = pyo3::intern!(py, "_columns");
-                let mut rows: Vec<Py<PyAny>> = Vec::with_capacity(result.rows.len());
-                for row in &result.rows {
-                    let rec_any = factory.dict_new.bind(py).call1((&factory.cls,))?;
-                    let dict = rec_any.cast::<PyDict>()?;
-                    for (col, val) in py_cols.iter().zip(row) {
-                        dict.set_item(col, engine_value_to_py(py, val, ns)?)?;
-                    }
-                    rec_any.setattr(col_attr, &py_cols_list)?;
-                    rows.push(rec_any.unbind());
-                }
-                (PyList::new(py, &rows)?.unbind(), true)
-            } else {
-                let mut rows: Vec<Py<PyDict>> = Vec::with_capacity(result.rows.len());
-                for row in &result.rows {
-                    let dict = PyDict::new(py);
-                    for (col, val) in py_cols.iter().zip(row) {
-                        dict.set_item(col, engine_value_to_py(py, val, ns)?)?;
-                    }
-                    rows.push(dict.unbind());
-                }
-                (PyList::new(py, &rows)?.unbind(), false)
-            }
-        };
+        let data = build_rows(
+            py,
+            &result.header.columns,
+            &result.rows,
+            ns,
+            RECORD_FACTORY.get(py),
+        )?;
 
         let namespace = result.header.namespace.as_str();
         let query_type = result.header.query_type.as_str();
@@ -165,7 +194,6 @@ impl QueryResult {
         Ok(QueryResult {
             columns: result.header.columns,
             data,
-            rows_are_records,
             stats,
             namespace,
             query_type,

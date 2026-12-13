@@ -199,38 +199,49 @@ fn test_has_columns_and_pylist_data() {
 }
 
 #[test]
-fn test_register_record_class_and_direct_construction() {
+fn test_build_rows_with_record_factory_and_type_validation() {
     with_py(|py| {
+        use pyo3::types::PyType;
+
+        // Non-dict subclass is rejected at RecordFactory::new.
+        let not_a_dict = py
+            .eval(c"type('NotADict', (object,), {})", None, None)
+            .unwrap()
+            .cast_into::<PyType>()
+            .unwrap();
+        assert!(crate::result::RecordFactory::new(py, not_a_dict).is_err());
+
+        // Valid dict subclass constructs Record rows directly without mutating global state.
         let record_cls = py
             .eval(c"type('Record', (dict,), {})", None, None)
             .unwrap()
-            .into_any()
-            .unbind();
-        crate::result::_register_record_class(py, record_cls.clone_ref(py)).unwrap();
-
-        let db = new_database(":memory:");
-        let res = db
-            .execute(py, "RETURN 42 AS num, 'text' AS str", None, false)
+            .cast_into::<PyType>()
             .unwrap();
-        assert!(res.rows_are_records);
-        assert_eq!(res.data.bind(py).len(), 1);
+        let factory = crate::result::RecordFactory::new(py, record_cls.clone()).unwrap();
 
-        let row = res.data.bind(py).get_item(0).unwrap();
-        assert!(row.is_instance(&record_cls.into_bound(py)).unwrap());
+        let cols = vec!["num".to_string(), "str".to_string()];
+        let rows = vec![vec![
+            relate::Value::Int(42),
+            relate::Value::String("text".into()),
+        ]];
+        let built =
+            crate::result::build_rows(py, &cols, &rows, relate::Namespace::Neo4j, Some(&factory))
+                .unwrap();
+        assert_eq!(built.bind(py).len(), 1);
 
-        let cols: Vec<String> = row.getattr("_columns").unwrap().extract().unwrap();
-        assert_eq!(cols, vec!["num", "str"]);
+        let row = built.bind(py).get_item(0).unwrap();
+        assert!(row.is_instance(&record_cls).unwrap());
 
+        let row_cols: Vec<String> = row.getattr("_columns").unwrap().extract().unwrap();
+        assert_eq!(row_cols, vec!["num", "str"]);
         let num: i64 = row.get_item("num").unwrap().extract().unwrap();
         assert_eq!(num, 42);
         let s: String = row.get_item("str").unwrap().extract().unwrap();
         assert_eq!(s, "text");
 
-        // An empty result with record factory active still sets rows_are_records to true
-        let empty_res = db
-            .execute(py, "MATCH (n:NonExistentLabel) RETURN n", None, false)
-            .unwrap();
-        assert!(empty_res.rows_are_records);
-        assert!(empty_res.data.bind(py).is_empty());
+        let empty =
+            crate::result::build_rows(py, &cols, &[], relate::Namespace::Neo4j, Some(&factory))
+                .unwrap();
+        assert!(empty.bind(py).is_empty());
     });
 }
