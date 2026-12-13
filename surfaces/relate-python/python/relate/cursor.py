@@ -110,11 +110,11 @@ class Cursor:
 
     def _has_result_columns(self) -> bool:
         """Whether the statement produced result columns without materializing them."""
-        if self._columns is not None:
-            return bool(self._columns)
-        if self._native_result is not None:
-            return self._native_result.has_columns
-        return False
+        return (
+            self._native_result.has_columns
+            if self._columns is None
+            else bool(self._columns)
+        )
 
     def _get_columns(self) -> List[str]:
         """Return the column names, lazily pulling from native_result on first access."""

@@ -50,11 +50,11 @@ def _map_call_error(exc: Exception) -> Error:
     return OperationalError(str(exc))
 
 
-def _native(op: Callable[[], Any]) -> Any:
+def _native(op: Callable[..., Any], *args: Any) -> Any:
     """Run one native call; a native failure raises mapped onto the DB-API
     tree (see :func:`_map_call_error`). Returns the call's result."""
     try:
-        return op()
+        return op(*args)
     except (RelateNativeError, RuntimeError) as e:
         raise _map_call_error(e) from None
 
@@ -66,9 +66,7 @@ def _native_statement(fn: Callable[..., Any], *args: Any) -> Any:
     ``ProgrammingError`` — one home, so the wording and the exception
     choice cannot drift between the two."""
     try:
-        return fn(*args)
-    except (RelateNativeError, RuntimeError) as e:
-        raise _map_call_error(e) from None
+        return _native(fn, *args)
     except OverflowError as e:
         # A parameter integer out of 64-bit range.
         raise DataError(str(e)) from None

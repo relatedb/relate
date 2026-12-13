@@ -37,19 +37,54 @@ static RECORD_FACTORY: PyOnceLock<RecordFactory> = PyOnceLock::new();
 /// with the same class; raises `RuntimeError` if a different class is passed.
 #[pyfunction]
 pub(crate) fn _register_record_class(py: Python<'_>, cls: Bound<'_, PyType>) -> PyResult<()> {
-    if let Some(existing) = RECORD_FACTORY.get(py) {
-        if existing.cls.bind(py).is(&cls) {
-            return Ok(());
-        }
+    let registered = RECORD_FACTORY.get_or_try_init(py, || RecordFactory::new(py, cls.clone()))?;
+    if !registered.cls.bind(py).is(&cls) {
         return Err(PyRuntimeError::new_err(
             "a different record class is already registered",
         ));
     }
-    let factory = RecordFactory::new(py, cls)?;
-    if RECORD_FACTORY.set(py, factory).is_err() {
-        return Err(PyRuntimeError::new_err("record class already registered"));
-    }
     Ok(())
+}
+
+enum RowCtor<'py> {
+    Record {
+        factory: &'py RecordFactory,
+        cols: Bound<'py, PyList>,
+        col_attr: Bound<'py, PyString>,
+    },
+    Dict,
+}
+
+impl<'py> RowCtor<'py> {
+    fn new(
+        py: Python<'py>,
+        py_cols: &[Bound<'py, PyString>],
+        factory: Option<&'py RecordFactory>,
+    ) -> PyResult<Self> {
+        match factory {
+            Some(factory) => Ok(Self::Record {
+                factory,
+                cols: PyList::new(py, py_cols)?,
+                col_attr: pyo3::intern!(py, "_columns").clone(),
+            }),
+            None => Ok(Self::Dict),
+        }
+    }
+
+    fn build(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self {
+            Self::Record {
+                factory,
+                cols,
+                col_attr,
+            } => {
+                let obj = factory.dict_new.bind(py).call1((&factory.cls,))?;
+                obj.setattr(col_attr, cols)?;
+                Ok(obj)
+            }
+            Self::Dict => Ok(PyDict::new(py).into_any()),
+        }
+    }
 }
 
 /// Assemble engine rows into a `PyList` of `Record` (when `factory` is `Some`)
@@ -65,21 +100,14 @@ pub(crate) fn build_rows(
         return Ok(PyList::empty(py).unbind());
     }
     let py_cols: Vec<Bound<'_, PyString>> = columns.iter().map(|c| PyString::new(py, c)).collect();
-    let py_cols_list = factory.map(|_| PyList::new(py, &py_cols)).transpose()?;
-    let col_attr = pyo3::intern!(py, "_columns");
+    let ctor = RowCtor::new(py, &py_cols, factory)?;
 
     let mut out: Vec<Py<PyAny>> = Vec::with_capacity(rows.len());
     for row in rows {
-        let row_obj: Bound<'_, PyAny> = match factory {
-            Some(f) => f.dict_new.bind(py).call1((&f.cls,))?,
-            None => PyDict::new(py).into_any(),
-        };
+        let row_obj = ctor.build(py)?;
         let dict = row_obj.cast::<PyDict>()?;
         for (col, val) in py_cols.iter().zip(row) {
             dict.set_item(col, engine_value_to_py(py, val, ns)?)?;
-        }
-        if let Some(ref cols_list) = py_cols_list {
-            row_obj.setattr(col_attr, cols_list)?;
         }
         out.push(row_obj.unbind());
     }
@@ -100,6 +128,9 @@ pub(crate) fn build_rows(
 pub(super) struct QueryResult {
     #[pyo3(get)]
     pub(super) columns: Vec<String>,
+    /// Result rows as a Python list of `Record` (`dict` subclass) instances
+    /// once `relate.connection` registers `Record`, or plain `dict`s in
+    /// Rust-only unit tests.
     #[pyo3(get)]
     pub(super) data: Py<PyList>,
     stats: relate::QueryStats,
