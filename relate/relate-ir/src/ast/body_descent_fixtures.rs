@@ -48,6 +48,7 @@ pub fn body(clauses: Vec<Clause>) -> Query {
         parts: vec![single(clauses)],
         union_all: Vec::new(),
         next: None,
+        authored_alias_calls: Vec::new(),
     }
 }
 

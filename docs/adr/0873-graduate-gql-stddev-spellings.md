@@ -81,3 +81,10 @@ has no row.
   open as unknown (the row was hidden); nothing changes for it.
 - The name-admission table drops to the `coll.*` family; the preview
   registry loses one hidden row.
+
+## Later references
+
+- [ADR-0918](./0918-deprecate-misspelled-stdev-aggregate-aliases.md): the
+  spellings this ADR graduated become the replacements the misspelled
+  legacy pair (`stdev_pop`/`stdev_samp`) is deprecated onto — the
+  graduation itself is unchanged.

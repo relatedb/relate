@@ -203,6 +203,58 @@ fn gql_stddev_spellings_are_default_surface() {
     );
 }
 
+/// The misspelled legacy standard-deviation pair is the deprecated half
+/// of the spelling family: `SHOW FUNCTIONS` marks exactly the two
+/// `stdev_*` rows deprecated, each naming its graduated replacement in
+/// the `deprecatedBy` cell, while the canonical names and the graduated
+/// spellings stay non-deprecated.
+#[test]
+fn show_functions_marks_the_misspelled_stdev_pair_deprecated() {
+    let mut c = connection();
+    let mut listed = rows(
+        &mut c,
+        "SHOW FUNCTIONS YIELD name, isDeprecated, deprecatedBy \
+         WHERE name IN ['stDev', 'stDevP', 'stdev_pop', 'stdev_samp', 'stddev_pop', 'stddev_samp'] \
+         RETURN name, isDeprecated, deprecatedBy",
+    );
+    listed.sort_by(|a, b| a[0].as_string().cmp(&b[0].as_string()));
+    assert_eq!(
+        listed,
+        [
+            vec![
+                Value::String("stDev".into()),
+                Value::Bool(false),
+                Value::Null
+            ],
+            vec![
+                Value::String("stDevP".into()),
+                Value::Bool(false),
+                Value::Null
+            ],
+            vec![
+                Value::String("stddev_pop".into()),
+                Value::Bool(false),
+                Value::Null
+            ],
+            vec![
+                Value::String("stddev_samp".into()),
+                Value::Bool(false),
+                Value::Null
+            ],
+            vec![
+                Value::String("stdev_pop".into()),
+                Value::Bool(true),
+                Value::String("stdDev_pop".into())
+            ],
+            vec![
+                Value::String("stdev_samp".into()),
+                Value::Bool(true),
+                Value::String("stdDev_samp".into())
+            ],
+        ]
+    );
+}
+
 /// The catalogue's mixed-case display spellings are callable in their own
 /// casing (ADR-0497 §11): the binder lowercases every call name, so the
 /// rendered spelling is a rendering fact and never a second admission rule.

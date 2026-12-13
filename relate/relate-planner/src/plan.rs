@@ -61,6 +61,16 @@ pub struct LogicalPlan {
     pub parts: Vec<PlanPart>,
     pub union_all: Vec<bool>,
     pub next: Option<Box<LogicalPlan>>,
+    /// The authored spellings of the statement's alias-resolved function
+    /// calls, one entry per call site — carried from the lowered
+    /// statement's top-level `Query` by [`plan_stages`] (the lowering
+    /// fills only a top-level `Query`, so the record lands on exactly the
+    /// top-level plan). The statement-scoped notification derivation
+    /// reads it (the lowering's alias rewrite erases these spellings from
+    /// the clauses); execution never does, and every nested `NEXT`-stage
+    /// plan carries an empty list — the top-level plan holds the whole
+    /// statement's occurrences.
+    pub authored_alias_calls: Vec<relate_names::FunctionName>,
     /// The statement's resolved `USE` target (ADR-0116 §3), lifted into the
     /// plan by [`plan`]: `Some(namespace)` when any `USE` clause is present
     /// (all `USE` clauses in one statement must agree), `None` when the
@@ -383,11 +393,16 @@ struct PartFacts {
 /// first stage's do not — the fact the pipeline's entering-row-free
 /// rewrites read.
 fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> LogicalPlan {
+    // `authored_alias_calls` flows to this stage's plan unchanged: the
+    // lowering fills only a statement's top-level `Query` (every nested
+    // body lowers with an empty list), so the record lands on exactly the
+    // top-level plan with no policy here — a nested stage's stays empty.
     let Query {
         value_defs,
         parts,
         union_all,
         next,
+        authored_alias_calls,
     } = query;
     let stage_has_value_defs = !value_defs.is_empty();
     let mut parts: Vec<PlanPart> = parts
@@ -414,6 +429,7 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
         parts,
         union_all,
         next,
+        authored_alias_calls,
         use_target: None,
         match_strategies,
         wcoj_plans,
@@ -568,5 +584,55 @@ mod create_only_tests {
         ] {
             assert!(!create_only(cypher), "{cypher}");
         }
+    }
+}
+
+/// The plan keeps the statement's alias-rewrite record (the `use_target`
+/// lift's shape): the top-level plan carries the lowered statement's
+/// whole list, a nested `NEXT` stage carries an empty one, and a plan
+/// never invents a record its statement did not lower with.
+#[cfg(test)]
+mod authored_alias_lift_tests {
+    use crate::plan_of;
+
+    fn lifted(cypher: &str) -> Vec<String> {
+        plan_of(cypher)
+            .authored_alias_calls
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn the_top_level_plan_carries_the_statements_record() {
+        assert_eq!(
+            lifted("UNWIND [1.0] AS x RETURN stdev_pop(x), STDEV_SAMP(x)"),
+            ["stdev_pop", "STDEV_SAMP"]
+        );
+        // A subquery body's occurrences ride the statement's one record.
+        assert_eq!(
+            lifted("UNWIND [1.0] AS x CALL () { RETURN stdev_pop(1) AS i } RETURN i"),
+            ["stdev_pop"]
+        );
+        assert_eq!(
+            lifted("UNWIND [1.0] AS x RETURN stDevP(x)"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A kept `NEXT` stage never carries the statement's record: the
+    /// lift lands on the top-level plan alone, so a stage boundary the
+    /// fusion pass leaves in place holds an empty list while the
+    /// statement's occurrences — the nested body's included — stay on
+    /// the top.
+    #[test]
+    fn a_kept_next_stage_carries_no_record_of_its_own() {
+        let plan = plan_of("CALL () { RETURN stdev_pop(1) AS a } NEXT RETURN a");
+        assert_eq!(plan.authored_alias_calls.len(), 1);
+        let nested = plan.next.as_ref().expect("the CALL-ended stage is kept");
+        assert!(
+            nested.authored_alias_calls.is_empty(),
+            "a nested stage never carries the statement's record"
+        );
     }
 }

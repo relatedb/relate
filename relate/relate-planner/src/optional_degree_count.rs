@@ -283,6 +283,7 @@ pub(crate) fn rewrite_optional_match_count_to_subquery(clauses: &mut Vec<Clause>
             }],
             union_all: Vec::new(),
             next: None,
+            authored_alias_calls: Vec::new(),
         },
         origin: SubqueryOrigin::Subquery,
     };

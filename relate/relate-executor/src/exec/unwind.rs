@@ -302,6 +302,7 @@ mod strip_plan_tests {
                 }],
                 union_all: vec![],
                 next: None,
+                authored_alias_calls: Vec::new(),
             }),
             optional: false,
             scope,

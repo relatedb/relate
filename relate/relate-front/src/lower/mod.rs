@@ -55,7 +55,13 @@ pub(crate) fn lower_statement_with_options_and_policy(
     // every (possibly nested, CIP-278) source tree (the CIP-224 SEARCH
     // rules themselves run in the battery above, via
     // `validate_search_clauses`).
-    lower_statement_impl(stmt)
+    let mut query = lower_statement_impl(stmt)?;
+    // The boundary records the alias rewrites the lowering just performed
+    // on the authored spellings: each alias call's name inside `query` is
+    // now the display spelling, and the statement's query notifications
+    // read the authored text from this list instead.
+    query.authored_alias_calls = crate::agg::collect_authored_alias_calls(stmt);
+    Ok(query)
 }
 
 /// One front-validation rejection as the engine's typed [`Error`]: two
@@ -221,6 +227,9 @@ fn lower_statement_stages(stmt: &cl::Statement) -> Result<mdb::Query> {
         parts,
         union_all,
         next: lower_boxed(stmt.next.as_deref(), lower_statement_stages)?,
+        // Filled by the statement-level entry, never here: this literal
+        // serves the top-level statement and every nested stage alike.
+        authored_alias_calls: Vec::new(),
     })
 }
 

@@ -2,24 +2,13 @@
 //! `EXISTS`/`COUNT`/`COLLECT` subquery bodies and the [`SubqueryScopeMode`]
 //! distinction between explicit `GROUP BY` and implicit grouping.
 
+use relate_ir::body_descent_fixtures::{body, return_clause};
 use relate_ir::{
-    BinaryOp, Clause, MatchMode, NodePattern, PathPattern, PatternElement, Query, SingleQuery,
-    SubqueryOrigin, WithOrigin,
+    BinaryOp, Clause, MatchMode, NodePattern, PathPattern, PatternElement, SubqueryOrigin,
+    WithOrigin,
 };
 
 use super::*;
-
-fn single_query(clauses: Vec<Clause>) -> Query {
-    Query {
-        value_defs: Vec::new(),
-        parts: vec![SingleQuery {
-            clauses,
-            value_defs: Vec::new(),
-        }],
-        union_all: Vec::new(),
-        next: None,
-    }
-}
 
 fn match_node(name: &str) -> Clause {
     let node = NodePattern {
@@ -46,24 +35,13 @@ fn match_node(name: &str) -> Clause {
     }
 }
 
-fn return_clause(items: Vec<Projection>) -> Clause {
-    Clause::Return {
-        distinct: false,
-        items,
-        group_by: None,
-        order: Vec::new(),
-        skip: None,
-        limit: None,
-    }
-}
-
 #[test]
 fn subquery_with_where_keeps_local_pre_projection_bindings_until_after_where() {
     // `COUNT { MATCH (b) WITH b.p AS y WHERE b.q > 1 RETURN y }`
     // Under explicit GROUP BY a, `MATCH (b)` binds `b` locally; `WHERE b.q > 1`
     // must still see local `b` (not mistake it for outer `b`) before `WITH`
     // replaces local scope with `y`.
-    let subquery = single_query(vec![
+    let subquery = body(vec![
         match_node("b"),
         Clause::With {
             distinct: false,
@@ -98,7 +76,7 @@ fn subquery_scope_mode_distinguishes_explicit_and_implicit_grouping() {
 
     // `COLLECT { MATCH (n) RETURN n }`: `n` is a pattern anchor inside the subquery.
     let collect_match_n = Expr::CollectSubquery {
-        query: single_query(vec![match_node("n"), return_clause(vec![item(var("n"))])]),
+        query: body(vec![match_node("n"), return_clause(vec![item(var("n"))])]),
         origin: SubqueryOrigin::Subquery,
     };
 
@@ -129,7 +107,7 @@ fn subquery_scope_mode_distinguishes_explicit_and_implicit_grouping() {
     // `COUNT { RETURN a.p }`: inset property `a.p` matches `GROUP BY a.p` under
     // explicit grouping, but reads outer `a` (not `a.p`) under implicit grouping.
     let count_ap = Expr::CountSubquery {
-        query: single_query(vec![return_clause(vec![item(prop("a", "p"))])]),
+        query: body(vec![return_clause(vec![item(prop("a", "p"))])]),
         origin: SubqueryOrigin::Subquery,
     };
     let key_ap = prop("a", "p");

@@ -17,6 +17,7 @@ fn raw_query(value_defs: Vec<ValueClause>, parts: Vec<SingleQuery>) -> Query {
         parts,
         union_all: Vec::new(),
         next: None,
+        authored_alias_calls: Vec::new(),
     }
 }
 
@@ -556,7 +557,9 @@ fn rule5_reexcludes_value_consts_across_multi_stage_next() {
                                     }])],
                                 )],
                             ))),
+                            authored_alias_calls: Vec::new(),
                         })),
+                        authored_alias_calls: Vec::new(),
                     }),
                     optional: false,
                     scope: CallScope::Vars(Vec::new()),
@@ -647,7 +650,9 @@ fn rule5_reexcludes_value_consts_in_subquery_expression_next() {
                                     }])],
                                 )],
                             ))),
+                            authored_alias_calls: Vec::new(),
                         })),
+                        authored_alias_calls: Vec::new(),
                     },
                     origin: relate_ir::SubqueryOrigin::Subquery,
                 },

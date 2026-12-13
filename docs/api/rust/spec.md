@@ -2337,7 +2337,7 @@ The statement-scoped kinds have no operator to attach to, so they carry no
 | `UnknownLabelWarning` | `Neo.ClientNotification.Statement.UnknownLabelWarning` | `01N50` | A **read** node pattern names a label absent from the store catalog. | Check the spelling; the label exists after the first write that creates it. |
 | `UnknownRelationshipTypeWarning` | `Neo.ClientNotification.Statement.UnknownRelationshipTypeWarning` | `01N51` | A **read** relationship pattern names a type absent from the store catalog. | Check the spelling; the type exists after the first write that creates it. |
 | `UnknownPropertyKeyWarning` | `Neo.ClientNotification.Statement.UnknownPropertyKeyWarning` | `01N52` | A **read** property access or a **read** pattern property map names a key the store has never stored. | Check the spelling; the key exists after the first write that sets it. |
-| `DeprecatedFunction` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A function call resolves to a function catalog entry whose `deprecated_by` is `Some` (`id()` today). | The remedy renders the replacement identifier (`id(n)` → `elementId`); the catalog's display prose is never backticked. |
+| `DeprecatedFunction` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A function call resolves to a function catalog entry whose `deprecated_by` is `Some` (`id()`, and the misspelled legacy aggregate pair `stdev_pop`/`stdev_samp`). One notification per call site; an alias-resolved call site is read from the plan's alias-rewrite record, because the lowering rewrote its name to the display spelling (ADR-0918). | The remedy renders the replacement identifier (`id(n)` → `elementId`); the catalog's display prose is never backticked. |
 | `DeprecatedProcedure` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A `CALL` resolves to a procedure registry signature whose `deprecated_by` is `Some` (e.g. `db.index.vector.queryNodes`). A registered procedure of the same name shadows the built-in, as it does for execution. | The remedy names the replacement for what it is: an identifier or a clause (`SEARCH`). |
 | `DeprecatedRelationshipTypeSeparator` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A `MATCH` relationship type list is written with the deprecated `\|:` separator (`[:R\|:T]`); one notification per occurrence, rendering the written and the replacement spelling. | Separate the relationship types with a single bar: `[:R|T]` instead of `[:R\|:T]`. |
 | `CallSubqueryWithoutScope` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N00` | A `CALL { … }` subquery lowers to `CallScope::None`. The scoped forms `CALL (n) { … }` and `CALL () { … }` do not fire. | Add the scope clause the body imports: `CALL (n) { … }`, or `CALL () { … }` when it imports nothing. |
@@ -2362,7 +2362,10 @@ second vocabulary (ADR-0363 decision 5):
   `ProcSignature.deprecated_by` option (`SHOW PROCEDURES`) through the
   typed `builtin_function_deprecation` / `builtin_procedure_deprecation`
   lookups; `None` means not deprecated, and there is no parallel list of
-  deprecated names.
+  deprecated names. An alias-resolved call site never reaches the lookup
+  through the expression walk — the lowering rewrote its name — so those
+  sites are read from the plan's alias-rewrite record and take the same
+  one lookup against their authored spelling (ADR-0918).
 
 **Write-clause scope (ADR-0363 decision 13).** The three `Unknown*Warning`
 kinds are derived only from read-side evidence: the labels, relationship

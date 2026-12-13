@@ -58,6 +58,20 @@ pub(super) fn push(notifications: &mut Vec<Notification>, surface: DeprecationSu
     notifications.extend(surface.notification(name));
 }
 
+/// The alias-resolved call sites' authored spellings — the plan's
+/// alias-rewrite record, the only place those spellings survive the
+/// lowering's name rewrite: one registry lookup per recorded call site
+/// through the same [`push`] policy every other function call-site shape
+/// routes through, so a non-deprecated alias resolves to nothing.
+pub(super) fn observe_authored_alias_calls(
+    calls: &[relate_names::FunctionName],
+    notifications: &mut Vec<Notification>,
+) {
+    for name in calls {
+        name.with_str(|text| push(notifications, DeprecationSurface::Function, text));
+    }
+}
+
 /// The instance remedy for a catalog replacement: an identifier/call is
 /// rendered as code, a clause is named as a clause, and the catalog's
 /// display prose never reaches the backticks.

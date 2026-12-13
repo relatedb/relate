@@ -322,6 +322,7 @@ fn group_by_key_in_aggregate_expr_is_valid() {
             }],
             union_all: vec![],
             next: None,
+            authored_alias_calls: Vec::new(),
         }
     }
 

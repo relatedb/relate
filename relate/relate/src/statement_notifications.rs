@@ -55,7 +55,12 @@
 //!   `deprecated_by` replacements behind `SHOW FUNCTIONS` and
 //!   `SHOW PROCEDURES` (`None` means not deprecated). A user-registered
 //!   procedure of the same name shadows the built-in exactly as
-//!   `validate_calls` does.
+//!   `validate_calls` does. An alias-resolved call site never reaches
+//!   either lookup through the expression walk: the lowering rewrote its
+//!   name to the alias table's display spelling, so those call sites are
+//!   read from the plan's `authored_alias_calls` record — the authored
+//!   spellings the lowering boundary preserved — and each takes the same
+//!   one lookup, its authored spelling against the same registry.
 //! - **The scope-less subquery** is the lowered `CallScope` without a scope
 //!   clause (`!CallScope::has_scope_clause()`); the scoped forms
 //!   (`CALL (n) { … }`, `CALL () { … }`) never fire.
@@ -127,10 +132,13 @@ type StagedPart<'a> = (&'a [relate_ir::Clause], Vec<(&'a relate_ir::Clause, bool
 /// decision 5). The plan is walked through the planner's canonical
 /// part/stage walk and the IR's exhaustive clause-tree walk, so `NEXT`
 /// stages, `UNION` arms, `CALL { … }` bodies, `WHEN` branches, `FOREACH`
-/// bodies and expression subqueries all contribute. The unbound-parameter
-/// notice is the one source derived outside that walk: it reads
-/// [`relate_planner::plan_missing_parameters`], which rides the planner's
-/// full-descent `walk_plan`.
+/// bodies and expression subqueries all contribute. Two sources are
+/// derived outside that walk: the alias-resolved calls' authored
+/// spellings, read from the plan's `authored_alias_calls` record (the
+/// lowering's rewrite erased them from the clauses), and the
+/// unbound-parameter notice, which reads
+/// [`relate_planner::plan_missing_parameters`], itself riding the
+/// planner's full-descent `walk_plan`.
 pub(crate) fn statement_notifications(
     plan: &LogicalPlan,
     view: &ExecGraph<'_>,
@@ -180,6 +188,11 @@ pub(crate) fn statement_notifications(
         facts.observe_expr(expr, role);
     }
     let mut notifications = facts.finish(view);
+    // The alias-resolved calls' authored spellings: the lowering rewrote
+    // each to its display spelling inside the clauses, so the plan's
+    // record is the only place the authored text survives — the
+    // deprecation family's own observer maps each to its occurrence.
+    deprecation::observe_authored_alias_calls(&plan.authored_alias_calls, &mut notifications);
     // The unbound-parameter predicate is the planner's one spelling — the
     // same call the ADR-0308 admission gate makes
     // (`connection::dispatch::post_explain_gates`) — so the notice and the

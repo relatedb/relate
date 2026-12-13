@@ -3,10 +3,12 @@
 //! The canonical aggregate function set (`AGGREGATES`) is owned by
 //! `relate-ir` — the lowest layer that needs aggregation detection —
 //! and re-exported here so every consumer shares one definition. This
-//! module re-exports the one function-alias table's lookups (`alias`) on top.
-//! Consumers: the front validators (`validate`), the lowering rename in
-//! `lower.rs` (which emits the display spelling), the planner, and the
-//! executor's aggregation machinery / `SHOW FUNCTIONS` catalog.
+//! module re-exports the one function-alias table's lookups (`alias`) on
+//! top, and the boundary's authored-spelling collector lives in its own
+//! module (`authored_calls`) beside them. Consumers: the front
+//! validators (`validate`), the lowering rename in `lower.rs` (which
+//! emits the display spelling), the planner, and the executor's
+//! aggregation machinery / `SHOW FUNCTIONS` catalog.
 
 pub use relate_ir::{
     classify_aggregate, AggregateArity, AggregateKind, AGGREGATES, SINGLE_INPUT_AGGREGATES,
@@ -16,9 +18,11 @@ use crate::ast::tree::{expr_contains, SubqueryDescent};
 use relate_parser::{Expr, ExprKind, FunctionCallExpr, GroupBySpec, ReturnItem};
 
 mod alias;
+mod authored_calls;
 
-pub(crate) use alias::lowered_alias_name;
+pub(crate) use alias::lowered_alias_name_of;
 pub use alias::{aggregate_aliases, canonical_agg_name, FunctionAlias};
+pub(crate) use authored_calls::collect_authored_alias_calls;
 
 /// True when `name` (any casing, any accepted spelling) is an aggregate
 /// function.
@@ -27,12 +31,12 @@ pub fn is_aggregate_name(name: &str) -> bool {
 }
 
 /// The kind of an aggregate name in any accepted spelling (alias and
-/// case): the one canonicalization every aggregate question starts with,
-/// then the IR contracts' typed classification — so a consumer that
-/// needs the aggregate's class, not just membership, never re-spells
-/// the alias table.
+/// case): the one canonicalization every aggregate question starts with
+/// — the table's row match owns the fold — then the IR contracts' typed
+/// classification, so a consumer that needs the aggregate's class, not
+/// just membership, never re-spells the alias table.
 pub fn aggregate_kind(name: &str) -> Option<AggregateKind> {
-    classify_aggregate(canonical_agg_name(&name.to_lowercase()))
+    classify_aggregate(canonical_agg_name(name))
 }
 
 /// The canonical collect test, alias-aware (`collect_list` included): one
@@ -220,7 +224,7 @@ pub(crate) fn historical_enter_child(parent: &Expr, child: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::alias::FUNCTION_ALIASES;
+    use super::alias::{lowered_alias_name, FUNCTION_ALIASES};
     use super::*;
 
     #[test]
@@ -334,6 +338,49 @@ mod tests {
             assert!(!is_aggregate_name(a.spelling));
         }
         assert!(scalars > 0);
+    }
+
+    /// The lowering boundary records every alias-resolved call's authored
+    /// spelling on the statement's `Query` — one entry per call site, in
+    /// statement order, authored casing preserved, nested bodies included
+    /// — and nothing for a statement without an alias call, whatever
+    /// non-alias spellings it names. The record is pure syntax (a scalar
+    /// alias is recorded exactly like an aggregate one); which spelling is
+    /// deprecated stays the executor registry's fact.
+    #[test]
+    fn the_boundary_records_authored_alias_call_spellings() {
+        let record = |cypher: &str| -> Vec<String> {
+            crate::parse_and_lower(cypher)
+                .unwrap()
+                .authored_alias_calls
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(
+            record("UNWIND [1.0] AS x RETURN stdev_pop(x)"),
+            ["stdev_pop"]
+        );
+        assert_eq!(
+            record("UNWIND [1.0] AS x RETURN STDEV_SAMP(x), stdev_pop(x) + 1"),
+            ["STDEV_SAMP", "stdev_pop"]
+        );
+        // A nested body's occurrences ride the statement's own record.
+        assert_eq!(
+            record("UNWIND [1.0] AS x CALL () { RETURN stdev_pop(1) AS i } RETURN i"),
+            ["stdev_pop"]
+        );
+        // Scalar aliases are recorded like aggregate ones: the record
+        // never decides by category.
+        assert_eq!(record("RETURN local_time('12:00:00') AS t"), ["local_time"]);
+        // Canonical and display spellings are not alias rewrites; the
+        // graduated GQL pair is — it is recorded like every other alias,
+        // because the deprecation filter is the registry's, never the
+        // collector's.
+        assert_eq!(
+            record("UNWIND [1.0] AS x RETURN stDevP(x), stDev(x), stddev_pop(x), stddev_samp(x)"),
+            ["stddev_pop", "stddev_samp"]
+        );
     }
 
     #[test]

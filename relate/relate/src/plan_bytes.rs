@@ -54,6 +54,18 @@ fn hop_bounds_bytes(bounds: &[relate_parser::parser::ResolvedHopParam]) -> u64 {
     })
 }
 
+/// Logical bytes of the alias-rewrite record (the authored spellings the
+/// lowering preserved, one per call site): the record's own stride plus
+/// each name's text. Charged wherever a copy is retained — a cache
+/// entry's lowered query and its compiled plan each hold one.
+fn alias_calls_bytes(calls: &[relate_names::FunctionName]) -> u64 {
+    calls.iter().fold(0u64, |total, name| {
+        total
+            .saturating_add(std::mem::size_of::<relate_names::FunctionName>() as u64)
+            .saturating_add(name.with_str(str_logical_bytes))
+    })
+}
+
 /// Logical bytes of the raw record's extracted literals (ADR-0718): the
 /// sum of each literal's own charge — the stored naming input is never
 /// free.
@@ -120,7 +132,11 @@ pub(crate) fn plan_bytes(plan: &LogicalPlan) -> u64 {
         &mut |expr| charge_expr(&bytes, expr),
         &mut |name| charge_binding(&bytes, name),
     );
-    bytes.get()
+    // The alias-rewrite record the plan carries beside its clauses: the
+    // clause walk never visits it, so it is priced here.
+    bytes
+        .get()
+        .saturating_add(alias_calls_bytes(&plan.authored_alias_calls))
 }
 
 /// Logical bytes of the lowered query an entry keeps — the same charge
@@ -135,7 +151,11 @@ fn query_bytes(query: &Query) -> u64 {
         &mut |expr| charge_expr(&bytes, expr),
         &mut |name| charge_binding(&bytes, name),
     );
-    bytes.get()
+    // The statement's own alias-rewrite record, beside the walked
+    // clauses: priced like the plan's lifted copy prices its own.
+    bytes
+        .get()
+        .saturating_add(alias_calls_bytes(&query.authored_alias_calls))
 }
 
 /// The one per-item charge both retained-size folds hand their walk:

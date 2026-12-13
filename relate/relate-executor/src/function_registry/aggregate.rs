@@ -3,7 +3,7 @@
 //! derived from the row it aliases, so the two cannot drift.
 
 use super::{FunctionCategory, FunctionMeta};
-use crate::catalog_meta::ProcArgMeta;
+use crate::catalog_meta::{DeprecatedBy, ProcArgMeta};
 
 const COLLECT: FunctionMeta = FunctionMeta::described(
     "collect",
@@ -63,6 +63,16 @@ const ST_DEV_P: FunctionMeta = FunctionMeta::described(
     "FLOAT",
 );
 
+/// The graduated GQL sample-deviation row, bound to the display spelling
+/// the misspelled spelling's deprecation remedy names — one const, so
+/// the replacement and the row it points at are spelled together.
+const STDDEV_SAMP: FunctionMeta = ST_DEV.renamed("stddev_samp");
+const STDDEV_SAMP_REPLACEMENT: &str = "stdDev_samp";
+
+/// [`STDDEV_SAMP`]'s population-deviation twin.
+const STDDEV_POP: FunctionMeta = ST_DEV_P.renamed("stddev_pop");
+const STDDEV_POP_REPLACEMENT: &str = "stdDev_pop";
+
 pub(super) const ENTRIES: &[FunctionMeta] = &[
     FunctionMeta::described(
         "avg",
@@ -115,11 +125,21 @@ pub(super) const ENTRIES: &[FunctionMeta] = &[
     PERCENTILE_DISC,
     PERCENTILE_DISC.renamed("percentile_disc"),
     ST_DEV,
-    ST_DEV.renamed("stdev_samp"),
-    ST_DEV.renamed("stddev_samp"),
+    // The misspelled legacy pair, deprecated onto the GQL standard
+    // spellings (their replacements, spelled as the remedy's display
+    // casing): still callable, still lowering and executing as
+    // `stDev`/`stDevP`, each call raising one 01N01 deprecation
+    // notification. The lookup test pins each replacement to the
+    // graduated row it names, so the pair cannot drift.
+    ST_DEV
+        .renamed("stdev_samp")
+        .deprecated(DeprecatedBy::identifier(STDDEV_SAMP_REPLACEMENT)),
+    STDDEV_SAMP,
     ST_DEV_P,
-    ST_DEV_P.renamed("stdev_pop"),
-    ST_DEV_P.renamed("stddev_pop"),
+    ST_DEV_P
+        .renamed("stdev_pop")
+        .deprecated(DeprecatedBy::identifier(STDDEV_POP_REPLACEMENT)),
+    STDDEV_POP,
     FunctionMeta::described(
         "sum",
         FunctionCategory::Aggregating,

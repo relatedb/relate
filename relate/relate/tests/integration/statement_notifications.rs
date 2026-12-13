@@ -1,9 +1,10 @@
 //! Statement-scoped query notifications (ADR-0363 decisions 3, 5 and 6):
-//! unknown labels, relationship types and property keys, deprecated
-//! functions and procedures, the scope-less `CALL { … }` subquery, and the
-//! parameters the caller left undefined. Every detector runs only where an
-//! `EXPLAIN`/`PROFILE` tree is built, so the same statement without a prefix
-//! returns an empty list.
+//! unknown labels, relationship types and property keys, the scope-less
+//! `CALL { … }` subquery, and the parameters the caller left undefined —
+//! the deprecated-name family lives in the
+//! `statement_notifications_deprecations` sibling. Every detector runs
+//! only where an `EXPLAIN`/`PROFILE` tree is built, so the same statement
+//! without a prefix returns an empty list.
 
 use crate::common;
 
@@ -273,131 +274,6 @@ fn property_keys_from_create_set_merge_never_warn_after_reopen() {
         explained.notifications().is_empty(),
         "the label is known after the reopen: {:?}",
         explained.notifications()
-    );
-}
-
-/// Acceptance 4: `id()` is deprecated, read from the executor's function
-/// catalog (`deprecated`/`deprecated_by`, the `SHOW FUNCTIONS` facts), and
-/// the remedy names the catalog's `elementId` replacement.
-#[test]
-fn deprecated_function_reads_the_function_catalog() {
-    let mut conn = connection();
-    let explained = conn.query("EXPLAIN MATCH (n) RETURN id(n)").unwrap();
-    assert_eq!(kinds(&explained), [NotificationKind::DeprecatedFunction]);
-    let notification = &explained.notifications()[0];
-    assert_eq!(
-        notification.code(),
-        "Neo.ClientNotification.Statement.FeatureDeprecationWarning"
-    );
-    assert_eq!(notification.gql_status(), "01N01");
-    assert_eq!(notification.category().as_str(), "DEPRECATION");
-    assert_eq!(notification.title(), "Deprecated function");
-    assert!(
-        notification.description().contains("id()"),
-        "the description names the deprecated function: {}",
-        notification.description()
-    );
-
-    let replacement = relate_executor::builtin_function_deprecation("id")
-        .expect("the catalog marks id deprecated");
-    assert!(
-        replacement.display().contains("elementId"),
-        "the catalog's display names elementId: {}",
-        replacement.display()
-    );
-    assert_eq!(
-        notification.remedy(),
-        "Use `elementId` instead.",
-        "the instance remedy renders the function identifier, never the catalog's prose sentence"
-    );
-    assert!(
-        !notification.remedy().contains("consider using"),
-        "the catalog's prose never reaches the remedy: {}",
-        notification.remedy()
-    );
-
-    let replacement = conn.query("EXPLAIN MATCH (n) RETURN elementId(n)").unwrap();
-    assert!(
-        replacement.notifications().is_empty(),
-        "elementId is not deprecated: {:?}",
-        replacement.notifications()
-    );
-}
-
-/// The SEARCH filter decomposition consumes every `id(<binding
-/// variable>)` left-hand side into its `IdInSet` predicate shape, so
-/// those call sites never reach the expression walk. The Match arm
-/// reads the count off the source spec instead and reports one
-/// deprecation per predicate — the corpus asserts one notification per
-/// `id()` occurrence, two in the id-fed match filter (the collected
-/// right-hand call and the filter's own left-hand side).
-#[test]
-fn a_search_match_filter_reports_each_id_call_site_once() {
-    let mut conn = connection();
-    run(&mut conn, "CREATE VECTOR INDEX v FOR (p:P) ON p.embed");
-    run(&mut conn, "CREATE (:P {embed: [1.0]})");
-    let explained = conn
-        .query(
-            "EXPLAIN MATCH (n:P) WITH collect(id(n)) AS ids \
-             MATCH (m:P) SEARCH m IN (VECTOR INDEX v FOR [1.0] WHERE id(m) IN ids LIMIT 1) \
-             RETURN m",
-        )
-        .unwrap();
-    assert_eq!(
-        kinds(&explained),
-        [
-            NotificationKind::DeprecatedFunction,
-            NotificationKind::DeprecatedFunction,
-        ],
-        "one 01N01 per id() call site — the RHS expression walk's, plus \
-         the decomposed IdInSet left-hand side's: {:?}",
-        explained.notifications()
-    );
-
-    // The bare entity-set form has no id() call site: no deprecation.
-    let entity = conn
-        .query(
-            "EXPLAIN MATCH (n:P) WITH collect(n) AS cands \
-             MATCH (m:P) SEARCH m IN (VECTOR INDEX v FOR [1.0] WHERE m IN cands LIMIT 1) \
-             RETURN m",
-        )
-        .unwrap();
-    assert!(
-        !has_notification(&entity, NotificationKind::DeprecatedFunction),
-        "the entity-set match filter carries no id() call: {:?}",
-        entity.notifications()
-    );
-}
-
-/// Acceptance 5: the registry's deprecated `db.index.vector.queryNodes`
-/// signature produces the procedure deprecation naming `SEARCH`.
-#[test]
-fn deprecated_procedure_reads_the_procedure_registry() {
-    let mut conn = connection();
-    let statement = "CALL db.index.vector.queryNodes('vidx', 5, [1.0, 0.0]) YIELD node RETURN node";
-    let explained = conn.query(&format!("EXPLAIN {statement}")).unwrap();
-    assert_eq!(kinds(&explained), [NotificationKind::DeprecatedProcedure]);
-    let notification = &explained.notifications()[0];
-    assert_eq!(
-        notification.code(),
-        "Neo.ClientNotification.Statement.FeatureDeprecationWarning"
-    );
-    assert_eq!(notification.gql_status(), "01N01");
-    assert_eq!(notification.title(), "Deprecated procedure");
-    assert!(notification
-        .description()
-        .contains("db.index.vector.queryNodes"));
-
-    let signature = relate_executor::builtin_procedure_signature("db.index.vector.queryNodes")
-        .expect("the registry lists the procedure");
-    let replacement = signature
-        .deprecated_by
-        .expect("a deprecated registry entry names its replacement");
-    assert_eq!(replacement.display(), "SEARCH");
-    assert_eq!(
-        notification.remedy(),
-        "Use the `SEARCH` clause instead.",
-        "SEARCH is a clause, so the remedy names it as one"
     );
 }
 

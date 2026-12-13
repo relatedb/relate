@@ -41,6 +41,7 @@ fn run_count(parts: Vec<Vec<Clause>>, union_all: Vec<bool>) -> Result<Value> {
             .collect(),
         union_all,
         next: None,
+        authored_alias_calls: Vec::new(),
     };
     let g = Graph::default();
     let view = ExecGraph::read(&g);

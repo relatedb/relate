@@ -136,6 +136,17 @@ impl FunctionMeta {
         Self { name, ..self }
     }
 
+    /// A deprecated row: `self` with the replacement its 01N01
+    /// notification and `SHOW FUNCTIONS` cell name — the one construction
+    /// for a row the deprecation lookup resolves, so the flag and its
+    /// replacement cannot disagree.
+    pub(crate) const fn deprecated(self, by: DeprecatedBy) -> Self {
+        Self {
+            deprecated_by: Some(by),
+            ..self
+        }
+    }
+
     /// Whether the row is an aggregate: its own CIP-84 category *is* the
     /// `aggregating` catalog column, so a row cannot report one without the
     /// other.
@@ -275,6 +286,45 @@ mod tests {
         assert_eq!(replacement.form(), DeprecationForm::Identifier("elementId"));
         assert!(builtin_function_deprecation("elementId").is_none());
         assert!(builtin_function_deprecation("no.such.function").is_none());
+    }
+
+    /// The misspelled legacy standard-deviation pair is the deprecated
+    /// half of the aggregate catalogue, and the catalogue is the whole
+    /// guard: exactly the misspelled pair carries a replacement, each
+    /// replacement is an identifier naming a graduated row that exists
+    /// exactly once (compared lowercased — the remedy's display casing
+    /// is pinned where it renders, by the facade and `SHOW FUNCTIONS`
+    /// tests), and the per-name lookup answers the same replacement in
+    /// any casing.
+    #[test]
+    fn the_misspelled_stdev_aggregate_pair_is_the_deprecated_half() {
+        let deprecated: Vec<(&'static str, DeprecatedBy)> = all_function_metas()
+            .filter(|meta| meta.is_aggregating())
+            .filter_map(|meta| meta.deprecated_by.map(|by| (meta.name, by)))
+            .collect();
+        let mut names: Vec<&str> = deprecated.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["stdev_pop", "stdev_samp"],
+            "the deprecated aggregate rows are exactly the misspelled pair"
+        );
+        for (name, by) in deprecated {
+            let DeprecationForm::Identifier(replacement) = by.form() else {
+                panic!("{name}'s replacement is a clause")
+            };
+            let graduated = replacement.to_ascii_lowercase();
+            assert_eq!(
+                function_metas(graduated.as_str()).count(),
+                1,
+                "{name}'s replacement names the graduated row exactly once"
+            );
+            assert_eq!(
+                builtin_function_deprecation(&name.to_ascii_uppercase()),
+                Some(by),
+                "{name} deprecated in any casing"
+            );
+        }
     }
 
     /// The table covers exactly the functions that can ever be listed — every

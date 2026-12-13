@@ -27,6 +27,7 @@ fn scope_bearing_variants_read_the_graph_and_match_children_skip_set() {
         parts: vec![],
         union_all: vec![],
         next: None,
+        authored_alias_calls: Vec::new(),
     };
     let bearing: Vec<Expr> = vec![
         Expr::PatternPred { path: path.clone() },
@@ -518,6 +519,7 @@ fn references_any_treats_a_subquery_body_as_opaque() {
         }],
         union_all: Vec::new(),
         next: None,
+        authored_alias_calls: Vec::new(),
     };
     let expr = Expr::ExistsSubquery {
         query,

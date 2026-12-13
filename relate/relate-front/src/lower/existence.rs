@@ -157,6 +157,9 @@ fn exists_expr(counted: Counted<'_>) -> mdb::Expr {
                 }],
                 union_all: Vec::new(),
                 next: None,
+                // A nested expression-subquery body: its occurrences ride
+                // the enclosing statement's list, never its own.
+                authored_alias_calls: Vec::new(),
             },
             origin,
         ),

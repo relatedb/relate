@@ -294,6 +294,7 @@ mod source_unicode_escapes;
 mod spaced_arrowhead;
 mod spatial_argument_error_classes;
 mod statement_notifications;
+mod statement_notifications_deprecations;
 mod statement_notifications_dynamic_property;
 mod statement_notifications_hints;
 mod statement_notifications_optional;

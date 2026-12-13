@@ -31,9 +31,13 @@ pub(super) fn map_exprs(xs: &[cl::Expr]) -> Result<Vec<mdb::Expr>> {
 /// parses as a variable reference. Resolve known metric names to the
 /// typed `DistanceMetric` literal; anything else stays a `Variable` so
 /// the binder rejects it with `UndefinedVariable` when it is not in
-/// scope.
-fn resolve_vector_metric_arg(lowered_name: &str, args: &mut [mdb::Expr]) {
-    let Some(metric_index) = crate::ast::collect::distance_metric_arg_index(lowered_name) else {
+/// scope. The metric table owns its own name fold, so the authored call
+/// name passes through, the shape its other callers already use.
+fn resolve_vector_metric_arg(f: &cl::FunctionCallExpr, args: &mut [mdb::Expr]) {
+    let Some(metric_index) = f
+        .name
+        .with_str(crate::ast::collect::distance_metric_arg_index)
+    else {
         return;
     };
     if let Some(metric_arg) = args.get_mut(metric_index) {
@@ -105,10 +109,11 @@ fn lower_pattern_comprehension_body(
 }
 
 /// The IR name for a parsed function call: the alias table's lowered
-/// spelling (aggregate display, CIP-128; scalar rename, CIP-245), or the
-/// parsed spelling when the name is not an alias.
-fn lower_function_name(f: &cl::FunctionCallExpr, lowered_name: &str) -> FunctionName {
-    crate::agg::lowered_alias_name(lowered_name)
+/// spelling (aggregate display, CIP-128; scalar rename, CIP-245) through
+/// the one fold-then-lookup the collector shares, or the parsed spelling
+/// when the name is not an alias.
+fn lower_function_name(f: &cl::FunctionCallExpr) -> FunctionName {
+    crate::agg::lowered_alias_name_of(&f.name)
         .map_or_else(|| f.name.clone(), FunctionName::from_name)
 }
 
@@ -220,9 +225,8 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         cl::ExprKind::Property(p) => lower_property(p)?,
         cl::ExprKind::FunctionCall(f) => {
             let mut args = map_exprs(&f.args)?;
-            let lowered_name = f.name.with_str(str::to_ascii_lowercase);
-            resolve_vector_metric_arg(&lowered_name, &mut args);
-            let name = lower_function_name(f, &lowered_name);
+            resolve_vector_metric_arg(f, &mut args);
+            let name = lower_function_name(f);
             fold_temporal_call(&name, f.distinct, &args).unwrap_or(mdb::Expr::Function {
                 name,
                 distinct: f.distinct,

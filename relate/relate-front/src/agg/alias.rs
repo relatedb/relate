@@ -3,6 +3,7 @@
 //! of the aggregation helpers so the table has its own module.
 
 use relate_ir::AGGREGATES;
+use relate_names::FunctionName;
 
 /// One accepted alternate lowercase spelling, the canonical lowercase name
 /// it resolves to, and the spelling the lowering emits into IR: for an
@@ -14,6 +15,15 @@ pub struct FunctionAlias {
     pub spelling: &'static str,
     pub canonical: &'static str,
     pub display: &'static str,
+}
+
+impl FunctionAlias {
+    /// Whether the row's canonical target is an aggregate: the one
+    /// aggregate-class test, the filter behind [`aggregate_aliases`] and
+    /// [`canonical_agg_name`]'s aggregate arm both derive from it.
+    fn is_aggregate(&self) -> bool {
+        AGGREGATES.contains(&self.canonical)
+    }
 }
 
 const fn aggregate(
@@ -56,30 +66,44 @@ pub(super) const FUNCTION_ALIASES: &[FunctionAlias] = &[
     scalar("zoned_datetime", "datetime"),
 ];
 
-/// The alias row for a lowercase spelling: the one lookup every
-/// alias-resolving helper below shares.
-fn alias_row(spelling: &str) -> Option<&'static FunctionAlias> {
-    FUNCTION_ALIASES.iter().find(|a| a.spelling == spelling)
+/// The alias row for a call spelling (any casing): the one lookup every
+/// alias-resolving helper below shares, matching through
+/// [`FunctionName::folded_bytes`] — the single case-folding policy
+/// equality, hashing and registry lookup already share — against the
+/// table's already-lowercase spellings, so no caller folds first.
+fn alias_row(name: &str) -> Option<&'static FunctionAlias> {
+    FUNCTION_ALIASES
+        .iter()
+        .find(|a| a.spelling.bytes().eq(FunctionName::folded_bytes(name)))
 }
 
 /// The aggregate rows of the alias table: those whose canonical name is a
 /// member of the canonical `AGGREGATES` set (the one source of truth).
 pub fn aggregate_aliases() -> impl Iterator<Item = &'static FunctionAlias> {
-    FUNCTION_ALIASES
-        .iter()
-        .filter(|a| AGGREGATES.contains(&a.canonical))
+    FUNCTION_ALIASES.iter().filter(|a| a.is_aggregate())
 }
 
-/// The canonical lowercase aggregate name for an accepted lowercase
-/// spelling, or the input unchanged when it is not an aggregate alias.
+/// The canonical lowercase aggregate name for an accepted alias spelling
+/// (any casing — the row match folds), or the input unchanged when it
+/// is not an aggregate alias.
 pub fn canonical_agg_name(name: &str) -> &str {
-    aggregate_aliases()
-        .find(|a| a.spelling == name)
+    alias_row(name)
+        .filter(|a| a.is_aggregate())
         .map_or(name, |a| a.canonical)
 }
 
-/// The IR name a lowercase alias spelling lowers to, `None` when `name` is
-/// not an alias.
+/// The IR name an alias spelling (any casing — the row match folds)
+/// lowers to, `None` when `name` is not an alias.
 pub(crate) fn lowered_alias_name(name: &str) -> Option<&'static str> {
     alias_row(name).map(|a| a.display)
+}
+
+/// The IR name an authored call name lowers to — the alias row's display
+/// spelling — `None` when `name` is not an alias: the one lookup the
+/// lowering's rewrite (`lower_function_name`) and the lowering boundary's
+/// authored-spelling collector both call, so the two admit exactly one
+/// spelling set through one table entry point. The row match folds the
+/// authored casing itself.
+pub(crate) fn lowered_alias_name_of(name: &FunctionName) -> Option<&'static str> {
+    name.with_str(lowered_alias_name)
 }

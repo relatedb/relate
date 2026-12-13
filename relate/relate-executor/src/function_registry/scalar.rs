@@ -6,20 +6,19 @@ use super::{FunctionCategory, FunctionMeta};
 use crate::catalog_meta::{DeprecatedBy, ProcArgMeta};
 
 pub(super) const ENTRIES: &[FunctionMeta] = &[
-    FunctionMeta {
-        name: "id",
-        category: FunctionCategory::Scalar,
-        description: "Returns the id of a `NODE` or `RELATIONSHIP`.",
-        special_signature: None,
-        args: &[
+    FunctionMeta::described(
+        "id",
+        FunctionCategory::Scalar,
+        "Returns the id of a `NODE` or `RELATIONSHIP`.",
+        &[
             ProcArgMeta::described("input", "A node or a relationship.", "NODE | RELATIONSHIP"),
         ],
-        return_type: "INTEGER",
-        deprecated_by: Some(DeprecatedBy::identified(
-            "elementId",
-            "elementId or consider using an application-generated id",
-        )),
-    },
+        "INTEGER",
+    )
+    .deprecated(DeprecatedBy::identified(
+        "elementId",
+        "elementId or consider using an application-generated id",
+    )),
     FunctionMeta::described(
         "elementId",
         FunctionCategory::Scalar,
