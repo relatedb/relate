@@ -35,7 +35,7 @@ impl<'a> LeaderGuard<'a> {
                 let mut gc = shared.group.lock()?;
                 let batch = std::mem::take(&mut gc.queue);
                 if batch.is_empty() {
-                    gc.has_leader = false;
+                    gc.end_leadership();
                     guard.shared = None;
                     return Ok(());
                 }
@@ -57,8 +57,7 @@ impl<'a> LeaderGuard<'a> {
         };
         let rest = {
             let mut gc = shared.group.lock().unwrap_or_else(PoisonError::into_inner);
-            gc.has_leader = false;
-            std::mem::take(&mut gc.queue)
+            gc.end_leadership()
         };
         fail_waiters(rest.into_iter().map(|slot| slot.waiter), error);
     }
@@ -79,6 +78,14 @@ pub(crate) struct GroupCommit {
 }
 
 impl GroupCommit {
+    /// The one place leadership ends: clears `has_leader` and hands back
+    /// whatever is still queued (empty on the normal exit, the residue to
+    /// fail on an error or unwind exit).
+    fn end_leadership(&mut self) -> Vec<CommitSlot> {
+        self.has_leader = false;
+        std::mem::take(&mut self.queue)
+    }
+
     /// No leader flushing a batch and nothing waiting to join one —
     /// the drain target [`Database::demote`] (ADR-0440) polls for once
     /// `ensure_writable` has refused every new admission, so this can
