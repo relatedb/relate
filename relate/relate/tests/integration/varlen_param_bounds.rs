@@ -1,7 +1,7 @@
-//! A parameter as a variable-length hop bound (ADR-0869, preview
+//! A parameter as a variable-length hop bound (ADR-0869, REL8-3435, preview
 //! `varlen-param-bounds`): the plan is the literal spelling's plan, the bound
-//! is validated like a `LIMIT` operand, and a statement carrying one never
-//! enters the plan cache.
+//! is validated like a `LIMIT` operand, and the plan cache keys variants on
+//! their resolved hop bounds so repeated depths reuse plans safely.
 
 use std::collections::BTreeMap;
 
@@ -100,20 +100,116 @@ fn parameter_and_literal_bounds_share_one_plan_shape() {
 }
 
 #[test]
-fn a_statement_with_a_parameter_bound_never_enters_the_plan_cache() {
+fn repeated_parameter_bounds_reuse_cached_plans_per_bound_variant() {
     let mut conn = chain();
     let query = "MATCH (:A)-[:R*1..$n]->(b) RETURN count(b) AS c";
-    // Same text, different bounds: every run compiles fresh and answers for
-    // its own bound — a cached plan would serve the first bound to the rest.
-    for (n, expected) in [(1, 1), (3, 3), (1, 1), (2, 2)] {
+    // Interleaved depths: each distinct bound compiles once and subsequent
+    // repeats hit the raw fast path while returning the exact count for their
+    // own bound.
+    for (n, expected, outcome) in [
+        (1, 1, PlanCacheOutcome::Miss),
+        (1, 1, PlanCacheOutcome::HitRawFastPath),
+        (3, 3, PlanCacheOutcome::Miss),
+        (1, 1, PlanCacheOutcome::HitRawFastPath),
+        (2, 2, PlanCacheOutcome::Miss),
+        (3, 3, PlanCacheOutcome::HitRawFastPath),
+    ] {
         let result = run_with_params(&mut conn, query, params(&[("n", Value::Int(n))]));
-        assert_eq!(result.plan_cache(), PlanCacheOutcome::Miss, "n = {n}");
+        assert_eq!(result.plan_cache(), outcome, "n = {n}");
         assert_eq!(
             common::rows::first_column(&result),
             vec![Value::Int(expected)],
             "n = {n}"
         );
     }
+
+    // Two-parameter range `*$lo..$hi` keys on both resolved bounds.
+    let range_q = "MATCH (:A)-[:R*$lo..$hi]->(b) RETURN count(b) AS c";
+    for (lo, hi, expected, outcome) in [
+        (1, 2, 2, PlanCacheOutcome::Miss),
+        (2, 3, 2, PlanCacheOutcome::Miss),
+        (1, 2, 2, PlanCacheOutcome::HitRawFastPath),
+        (2, 3, 2, PlanCacheOutcome::HitRawFastPath),
+    ] {
+        let result = run_with_params(
+            &mut conn,
+            range_q,
+            params(&[("lo", Value::Int(lo)), ("hi", Value::Int(hi))]),
+        );
+        assert_eq!(result.plan_cache(), outcome, "lo={lo}, hi={hi}");
+        assert_eq!(
+            common::rows::first_column(&result),
+            vec![Value::Int(expected)],
+            "lo={lo}, hi={hi}"
+        );
+    }
+}
+
+#[test]
+fn template_hits_reserved_prefix_replan_eviction_and_errors_after_warm_hit() {
+    let mut conn = chain();
+
+    // Template hit: varying a normal literal with the same hop bound hits
+    // Stage 2 (`HitTemplate`).
+    let first = run_with_params(
+        &mut conn,
+        "MATCH (:A)-[:R*1..$n]->(b) RETURN count(b) + 1 AS c",
+        params(&[("n", Value::Int(2))]),
+    );
+    assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
+    assert_eq!(common::rows::first_column(&first), vec![Value::Int(3)]);
+    let second = run_with_params(
+        &mut conn,
+        "MATCH (:A)-[:R*1..$n]->(b) RETURN count(b) + 10 AS c",
+        params(&[("n", Value::Int(2))]),
+    );
+    assert_eq!(second.plan_cache(), PlanCacheOutcome::HitTemplate);
+    assert_eq!(common::rows::first_column(&second), vec![Value::Int(12)]);
+
+    // Reserved auto-parameter prefix bypasses the cache.
+    let bypassed = run_with_params(
+        &mut conn,
+        "MATCH (:A)-[:R*1..$n]->(b) RETURN count(b) AS c",
+        params(&[("n", Value::Int(2)), ("__AUTO_INT_0__", Value::Int(99))]),
+    );
+    assert_eq!(bypassed.plan_cache(), PlanCacheOutcome::Bypassed);
+
+    // Typed errors after a warm hit still miss the cache and keep their
+    // original parser/validator error classes.
+    let q = "MATCH (:A)-[:R*1..$n]->(b) RETURN count(b) AS c";
+    let warm = run_with_params(&mut conn, q, params(&[("n", Value::Int(2))]));
+    assert_eq!(warm.plan_cache(), PlanCacheOutcome::Miss);
+    let warm_hit = run_with_params(&mut conn, q, params(&[("n", Value::Int(2))]));
+    assert_eq!(warm_hit.plan_cache(), PlanCacheOutcome::HitRawFastPath);
+    for (bad, needle) in [
+        (Value::Null, "InvalidArgumentType"),
+        (Value::Int(-1), "NegativeIntegerArgument"),
+        (Value::Int(1_000_000), "TraversalDepthExceeded"),
+    ] {
+        let rendered = err_text(conn.query_with_params(q, params(&[("n", bad.clone())])));
+        assert!(rendered.contains(needle), "{bad:?}: {rendered}");
+    }
+    assert!(err_text(conn.query(q)).contains("ParameterMissing"));
+
+    // Per-variant replan on schema DDL keeps each bound variant distinct.
+    let _ = run_with_params(&mut conn, q, params(&[("n", Value::Int(1))]));
+    common::rows::run(&mut conn, "CREATE INDEX FOR (x:B) ON (x.k)");
+    let replan_2 = run_with_params(&mut conn, q, params(&[("n", Value::Int(2))]));
+    assert_eq!(replan_2.plan_cache(), PlanCacheOutcome::Replan);
+    assert_eq!(common::rows::first_column(&replan_2), vec![Value::Int(2)]);
+    let replan_1 = run_with_params(&mut conn, q, params(&[("n", Value::Int(1))]));
+    assert_eq!(replan_1.plan_cache(), PlanCacheOutcome::Replan);
+    assert_eq!(common::rows::first_column(&replan_1), vec![Value::Int(1)]);
+
+    // Eviction: 17 distinct depth variants exceed the 16-entry LRU ceiling,
+    // evicting the oldest (`n = 1`) while keeping the newest (`n = 17`).
+    for n in 1..=17 {
+        let _ = run_with_params(&mut conn, q, params(&[("n", Value::Int(n))]));
+    }
+    let newest = run_with_params(&mut conn, q, params(&[("n", Value::Int(17))]));
+    assert_eq!(newest.plan_cache(), PlanCacheOutcome::HitRawFastPath);
+    let evicted = run_with_params(&mut conn, q, params(&[("n", Value::Int(1))]));
+    assert_eq!(evicted.plan_cache(), PlanCacheOutcome::Miss);
 }
 
 #[test]

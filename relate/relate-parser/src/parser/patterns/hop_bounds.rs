@@ -99,7 +99,6 @@ impl<'a> Parser<'a> {
                     .with_detail("InvalidArgumentType"))
             }
         };
-        self.hop_param_used = true;
         if value < 0 {
             return Err(self
                 .error_at_token(
@@ -108,7 +107,7 @@ impl<'a> Parser<'a> {
                 )
                 .with_detail("NegativeIntegerArgument"));
         }
-        u32::try_from(value).map_err(|_| {
+        let bound = u32::try_from(value).map_err(|_| {
             self.error_at_token(
                 tok,
                 format!(
@@ -117,6 +116,12 @@ impl<'a> Parser<'a> {
                 ),
             )
             .with_detail("IntegerOverflow")
-        })
+        })?;
+        self.hop_param_bounds
+            .push(crate::parser::hop_args::ResolvedHopParam {
+                name: name.to_owned(),
+                value: bound,
+            });
+        Ok(bound)
     }
 }

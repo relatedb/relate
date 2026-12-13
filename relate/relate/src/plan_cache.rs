@@ -32,10 +32,12 @@
 //! last raw statement text that hit it plus that text's extracted values,
 //! so an exact retry resolves without the normalizer pass.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
 
 use relate_ir::Query;
+use relate_parser::parser::ResolvedHopParam;
 use relate_parser::NormalizedValue;
 use relate_planner::LogicalPlan;
 
@@ -161,6 +163,10 @@ pub(crate) struct RawStatement {
 #[derive(Clone, Debug)]
 pub(crate) struct EntryHandles {
     pub(crate) template: Arc<str>,
+    /// Variable-length hop bounds resolved from caller parameters during parse
+    /// (ADR-0869, REL8-3435), canonicalized (sorted/deduplicated by name).
+    /// Empty for statements without parameterized hop bounds.
+    pub(crate) hop_bounds: Arc<[ResolvedHopParam]>,
     pub(crate) query: Arc<Query>,
     pub(crate) plan: Arc<LogicalPlan>,
     /// The tokens the plan reads and the counts it was planned against
@@ -305,6 +311,7 @@ impl EntryHandles {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compiled(
         template: Arc<str>,
+        hop_bounds: Arc<[ResolvedHopParam]>,
         query: Arc<Query>,
         plan: Arc<LogicalPlan>,
         footprint: Arc<PlanFootprint>,
@@ -316,6 +323,7 @@ impl EntryHandles {
         let plan_facts = PlanFacts::derive(&plan, &query);
         Self {
             template,
+            hop_bounds,
             query,
             plan,
             footprint,
@@ -486,6 +494,23 @@ impl PlanCacheOutcome {
     }
 }
 
+/// Whether a caller parameter map satisfies every resolved variable-length hop
+/// bound recorded on a cache entry (REL8-3435). Always `true` when `bounds` is
+/// empty (zero overhead on normal queries); when non-empty, every bound must be
+/// present as a non-negative `u32`-range integer equal to the entry's value so
+/// missing/typed/out-of-range values miss and keep their original parser error.
+pub(crate) fn hop_bounds_match(
+    bounds: &[ResolvedHopParam],
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    bounds.iter().all(|bound| {
+        matches!(
+            params.get(bound.name.as_str()),
+            Some(Value::Int(value)) if u32::try_from(*value) == Ok(bound.value)
+        )
+    })
+}
+
 /// The per-store cache: entries most-recent-first, at most
 /// [`PLAN_CACHE_CAPACITY`].
 #[derive(Default)]
@@ -494,12 +519,12 @@ pub(crate) struct PlanCache {
 }
 
 impl PlanCache {
-    /// The entry position a template occupies, or `None` — the one
-    /// spelling of the template-key lookup every method below consults.
-    fn position_of(&self, template: &str) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|e| e.handles.template.as_ref() == template)
+    /// The entry position a `(template, hop_bounds)` key occupies, or `None` —
+    /// the one spelling of the entry-key lookup every method below consults.
+    fn position_of(&self, template: &str, hop_bounds: &[ResolvedHopParam]) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            e.handles.template.as_ref() == template && e.handles.hop_bounds.as_ref() == hop_bounds
+        })
     }
 
     /// Move the entry at `index` to the front — the one LRU touch.
@@ -512,12 +537,16 @@ impl PlanCache {
     }
 
     /// The raw-string fast path: the entry whose last raw text is exactly
-    /// `cypher`, moved to the front. No normalizer pass runs.
-    pub(crate) fn lookup_raw(&mut self, cypher: &str) -> Option<HitPayload> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.raw.text.as_ref() == cypher)?;
+    /// `cypher` and whose resolved hop bounds match `params`, moved to the
+    /// front. No normalizer pass runs.
+    pub(crate) fn lookup_raw(
+        &mut self,
+        cypher: &str,
+        params: &BTreeMap<String, Value>,
+    ) -> Option<HitPayload> {
+        let index = self.entries.iter().position(|entry| {
+            entry.raw.text.as_ref() == cypher && hop_bounds_match(&entry.handles.hop_bounds, params)
+        })?;
         let handles = self.entries[index].handles();
         let values = Arc::clone(&self.entries[index].raw.values);
         let spellings = Arc::clone(&self.entries[index].raw.spellings);
@@ -531,12 +560,19 @@ impl PlanCache {
         Some(hit)
     }
 
-    /// The template's entry handles, moved to the front: a stage-2 hit
-    /// hands the entry's own shared template (with its plan, AST,
-    /// footprint and stamps) out as pointer clones — the freshly
-    /// normalized template string is dropped, never copied into the hit.
-    pub(crate) fn find_template(&mut self, template: &str) -> Option<EntryHandles> {
-        let index = self.position_of(template)?;
+    /// The template's entry handles matching `params`'s resolved hop bounds,
+    /// moved to the front: a stage-2 hit hands the entry's own shared template
+    /// (with its plan, AST, footprint and stamps) out as pointer clones — the
+    /// freshly normalized template string is dropped, never copied into the hit.
+    pub(crate) fn find_template(
+        &mut self,
+        template: &str,
+        params: &BTreeMap<String, Value>,
+    ) -> Option<EntryHandles> {
+        let index = self.entries.iter().position(|entry| {
+            entry.handles.template.as_ref() == template
+                && hop_bounds_match(&entry.handles.hop_bounds, params)
+        })?;
         let handles = self.entries[index].handles();
         self.touch_at(index);
         Some(handles)
@@ -555,6 +591,7 @@ impl PlanCache {
     pub(crate) fn update_plan(
         &mut self,
         template: &str,
+        hop_bounds: &[ResolvedHopParam],
         plan: Arc<LogicalPlan>,
         footprint: Arc<PlanFootprint>,
         stamps: PlanStamps,
@@ -562,10 +599,11 @@ impl PlanCache {
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
     ) -> Option<PlanFacts> {
-        let index = self.position_of(template)?;
+        let index = self.position_of(template, hop_bounds)?;
         let entry = &mut self.entries[index];
         let logical = entry_bytes(
             &entry.handles.template,
+            &entry.handles.hop_bounds,
             &entry.handles.query,
             &plan,
             &entry.raw.text,
@@ -593,8 +631,13 @@ impl PlanCache {
     /// threshold (ADR-0687 decision 5): it serves at the current
     /// generation, and its dirty mark stands as it was. A no-op when the
     /// template was evicted in between.
-    pub(crate) fn restamp(&mut self, template: &str, generation: u64) {
-        if let Some(index) = self.position_of(template) {
+    pub(crate) fn restamp(
+        &mut self,
+        template: &str,
+        hop_bounds: &[ResolvedHopParam],
+        generation: u64,
+    ) {
+        if let Some(index) = self.position_of(template, hop_bounds) {
             self.entries[index].handles.stamps.generation = generation;
         }
     }
@@ -603,8 +646,13 @@ impl PlanCache {
     /// (ADR-0687 decisions 5-6), re-stamping it at the current generation:
     /// the plan keeps serving, and the plan grade decides the later
     /// re-plan. A no-op when the template was evicted in between.
-    pub(crate) fn mark_dirty(&mut self, template: &str, generation: u64) {
-        if let Some(index) = self.position_of(template) {
+    pub(crate) fn mark_dirty(
+        &mut self,
+        template: &str,
+        hop_bounds: &[ResolvedHopParam],
+        generation: u64,
+    ) {
+        if let Some(index) = self.position_of(template, hop_bounds) {
             let entry = &mut self.entries[index];
             entry.handles.stamps.generation = generation;
             entry.handles.dirty = true;
@@ -619,8 +667,14 @@ impl PlanCache {
     /// the template was evicted in between, and a *dropped* reading when a
     /// re-plan landed — the fresh entry starts over, and the superseded
     /// plan's measurement is not its work.
-    pub(crate) fn record_grade(&mut self, template: &str, plan: &Arc<LogicalPlan>, reads: f64) {
-        let Some(index) = self.position_of(template) else {
+    pub(crate) fn record_grade(
+        &mut self,
+        template: &str,
+        hop_bounds: &[ResolvedHopParam],
+        plan: &Arc<LogicalPlan>,
+        reads: f64,
+    ) {
+        let Some(index) = self.position_of(template, hop_bounds) else {
             return;
         };
         let entry = &mut self.entries[index];
@@ -639,6 +693,7 @@ impl PlanCache {
     pub(crate) fn note_raw(
         &mut self,
         template: &str,
+        hop_bounds: &[ResolvedHopParam],
         text: &str,
         values: &[(String, Value)],
         spellings: &relate_parser::AuthoredSpellings,
@@ -652,7 +707,7 @@ impl PlanCache {
         if text.len() > MAX_CACHED_STATEMENT_BYTES {
             return;
         }
-        if let Some(index) = self.position_of(template) {
+        if let Some(index) = self.position_of(template, hop_bounds) {
             let entry = &mut self.entries[index];
             if entry.raw.text.as_ref() == text
                 && entry.raw.values.as_slice() == values
@@ -662,6 +717,7 @@ impl PlanCache {
             }
             let logical = entry_bytes(
                 &entry.handles.template,
+                &entry.handles.hop_bounds,
                 &entry.handles.query,
                 &entry.handles.plan,
                 text,
@@ -684,12 +740,14 @@ impl PlanCache {
         }
     }
 
-    /// Insert an entry: replace the same template's entry if present,
-    /// otherwise push the front and evict the least-recently-used beyond
-    /// [`PLAN_CACHE_CAPACITY`].
+    /// Insert an entry: replace the same `(template, hop_bounds)` entry if
+    /// present, otherwise push the front and evict the least-recently-used
+    /// beyond [`PLAN_CACHE_CAPACITY`].
     pub(crate) fn insert(&mut self, entry: PlanCacheEntry) {
-        self.entries
-            .retain(|e| e.handles.template.as_ref() != entry.handles.template.as_ref());
+        self.entries.retain(|e| {
+            e.handles.template.as_ref() != entry.handles.template.as_ref()
+                || e.handles.hop_bounds.as_ref() != entry.handles.hop_bounds.as_ref()
+        });
         self.entries.insert(0, entry);
         while self.entries.len() > PLAN_CACHE_CAPACITY {
             self.entries.pop();

@@ -63,9 +63,9 @@ fn a_parameter_bound_parses_to_the_literal_spellings_tree() {
     ] {
         let ParsedStatement {
             statement: stmt,
-            hop_params_used: used,
+            hop_param_bounds,
         } = parse(parameter, HopArg::Int(3)).expect(parameter);
-        assert!(used, "{parameter}");
+        assert!(!hop_param_bounds.is_empty(), "{parameter}");
         let literal_stmt = parse_with_options(literal, on()).expect(literal);
         assert_eq!(bounds(&stmt), bounds(&literal_stmt), "{parameter}");
     }
@@ -73,10 +73,10 @@ fn a_parameter_bound_parses_to_the_literal_spellings_tree() {
 
 #[test]
 fn a_literal_bound_reports_no_parameter_use() {
-    let used = parse("MATCH (a)-[:R*1..3]->(b) RETURN b", HopArg::Int(3))
+    let bounds = parse("MATCH (a)-[:R*1..3]->(b) RETURN b", HopArg::Int(3))
         .unwrap()
-        .hop_params_used;
-    assert!(!used);
+        .hop_param_bounds;
+    assert!(bounds.is_empty());
 }
 
 #[test]
@@ -105,13 +105,13 @@ fn the_opt_in_off_keeps_the_floor_reading() {
     // the front refuses; the parser itself neither resolves nor rejects it.
     let ParsedStatement {
         statement: stmt,
-        hop_params_used: used,
+        hop_param_bounds,
     } = parse_with_hop_args(
         "MATCH (a)-[:R*1..$n]->(b) RETURN b",
         ParseOptions::default(),
         &|_| HopArg::Int(3),
     )
     .unwrap();
-    assert!(!used);
+    assert!(hop_param_bounds.is_empty());
     assert_eq!(bounds(&stmt), (Some(1), None));
 }

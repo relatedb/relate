@@ -80,6 +80,7 @@ struct AttemptRun<'a, 's> {
 
 struct CacheGrade {
     template: Arc<str>,
+    hop_bounds: Arc<[relate_parser::parser::ResolvedHopParam]>,
     probe: GradeProbe,
 }
 
@@ -262,8 +263,12 @@ impl Connection {
         self.write_batch_policy(logical)?;
         let reservation = self.reserve_statement(run.cypher, run.params)?;
         let charge = match self.charge_plan(origin)? {
-            ChargedPlan::Served { template } => PlanCharge::Serving(CacheGrade {
+            ChargedPlan::Served {
                 template,
+                hop_bounds,
+            } => PlanCharge::Serving(CacheGrade {
+                template,
+                hop_bounds,
                 probe: GradeProbe::begin(),
             }),
             ChargedPlan::Charged(hold) => PlanCharge::Held(hold),
@@ -309,7 +314,11 @@ impl Connection {
 
     fn grade_served_execution(
         &self,
-        CacheGrade { template, probe }: CacheGrade,
+        CacheGrade {
+            template,
+            hop_bounds,
+            probe,
+        }: CacheGrade,
         admitted_plan: &Arc<LogicalPlan>,
         outcome: &QueryOutcome,
     ) {
@@ -317,6 +326,11 @@ impl Connection {
         if outcome.staged_failure().is_some() || outcome.result.is_err() {
             return;
         }
-        crate::plan_cache::lock(&self.inner).record_grade(&template, admitted_plan, reads as f64);
+        crate::plan_cache::lock(&self.inner).record_grade(
+            &template,
+            &hop_bounds,
+            admitted_plan,
+            reads as f64,
+        );
     }
 }

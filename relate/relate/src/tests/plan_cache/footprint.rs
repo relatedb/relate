@@ -12,7 +12,7 @@ fn grade_front(db: &Database, reads: f64) {
     let mut cache = crate::plan_cache::lock(&db.inner);
     let template = cache.front_template().expect("one entry");
     let plan = cache.front_plan().expect("one entry");
-    cache.record_grade(&template, &plan, reads);
+    cache.record_grade(&template, &[], &plan, reads);
 }
 
 /// ADR-0687: the compiled entry carries the plan's token footprint — the
@@ -182,7 +182,11 @@ fn a_degraded_grade_replans_a_dirty_entry_and_a_congruent_one_serves() {
         .expect("one entry");
     grade_front(&db, 4.0);
     grade_front(&db, 4.0);
-    crate::plan_cache::lock(&db.inner).mark_dirty(&template, db.inner.stats_generation.current());
+    crate::plan_cache::lock(&db.inner).mark_dirty(
+        &template,
+        &[],
+        db.inner.stats_generation.current(),
+    );
     assert_eq!(
         read(&mut c, 2),
         crate::PlanCacheOutcome::HitTemplate,

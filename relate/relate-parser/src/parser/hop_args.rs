@@ -20,11 +20,20 @@ pub enum HopArg {
 /// The lookup a parameterized parse carries: parameter name to [`HopArg`].
 pub type HopArgs<'a> = &'a dyn Fn(&str) -> HopArg;
 
-/// A parsed statement with whether any variable-length hop bound came from a
-/// parameter: such a statement's plan depends on parameter values and must
-/// not be cached.
+/// One variable-length hop bound resolved from a caller parameter during
+/// parse (ADR-0869, REL8-3435): recorded so the plan cache can key variants
+/// by their resolved integer bounds and reuse plans when those bounds repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedHopParam {
+    pub name: String,
+    pub value: u32,
+}
+
+/// A parsed statement together with any variable-length hop bounds resolved
+/// from bound parameters during parse, canonicalized (unique by parameter
+/// name, sorted by name) so the plan cache can key variants on them.
 #[derive(Debug)]
 pub struct ParsedStatement {
     pub statement: crate::ast::Statement,
-    pub hop_params_used: bool,
+    pub hop_param_bounds: Vec<ResolvedHopParam>,
 }

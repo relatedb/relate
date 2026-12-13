@@ -318,6 +318,7 @@ impl Connection {
             effective,
             outcome,
             template,
+            hop_bounds,
             plan_facts,
         }) = self.admit_from_cache(hit.handles, hit.stage, &hit.values, params)?
         else {
@@ -326,6 +327,7 @@ impl Connection {
         if hit.stage != crate::PlanCacheOutcome::HitRawFastPath {
             crate::plan_cache::lock(&self.inner).note_raw(
                 &template,
+                &hop_bounds,
                 cypher,
                 &hit.values,
                 &spellings,
@@ -377,7 +379,10 @@ impl Connection {
                 spellings,
                 plan_facts.post_explain,
             ),
-            origin: PlanOrigin::Hit { template },
+            origin: PlanOrigin::Hit {
+                template,
+                hop_bounds,
+            },
         }))
     }
 
@@ -495,7 +500,12 @@ impl Connection {
         if safe_epoch.is_some_and(|epoch| compiled.plan.coherence.stamps.epoch != epoch) {
             return Ok(None);
         }
-        let plan_depends_on_params = compiled.plan_depends_on_params;
+        let hop_bounds_use_auto_param = compiled
+            .pending
+            .handles
+            .hop_bounds
+            .iter()
+            .any(|b| relate_parser::name_is_auto_parameter(&b.name));
         let seed_spellings = Arc::clone(&compiled.pending.spellings);
         let post_explain = compiled.pending.handles.plan_facts.post_explain.clone();
         let admission = Admission {
@@ -516,7 +526,10 @@ impl Connection {
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),
         };
-        Ok(cache_insert_eligible(&admission, cypher, plan_depends_on_params).then_some(admission))
+        Ok(
+            cache_insert_eligible(&admission, cypher, hop_bounds_use_auto_param)
+                .then_some(admission),
+        )
     }
 
     /// ADR-0699: the one front-end parse with the store predicate, shared
@@ -633,17 +646,18 @@ impl UncachedTail {
 /// or null-byte name beyond its type half), and a hit skips lowering, so
 /// caching it would let a later statement's values escape that admission
 /// check. Such statements stay uncached, never silently unvalidated. A plan
-/// that read a variable-length hop bound from a bound parameter
-/// (ADR-0869) never inserts either: the bound is folded into the plan.
+/// whose variable-length hop bound resolved from a synthetic auto-parameter
+/// never inserts either (REL8-3435); caller-named hop bounds are keyed on the
+/// cache entry so repeated depths reuse the plan safely.
 pub(super) fn cache_insert_eligible(
     admission: &Admission,
     cypher: &str,
-    plan_depends_on_params: bool,
+    hop_bounds_use_auto_param: bool,
 ) -> bool {
     admission.facts.preamble == PreambleMode::Execute
         && cypher.len() <= MAX_CACHED_STATEMENT_BYTES
         && admission.facts.stamp.qtype == QueryType::Read
         && !admission.facts.stamp.write_route
         && !plan_contains_dynamic_operands(&admission.facts.plan.logical)
-        && !plan_depends_on_params
+        && !hop_bounds_use_auto_param
 }

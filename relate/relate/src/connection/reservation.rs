@@ -15,8 +15,12 @@ use crate::{Result, Value};
 /// workspace pool.
 pub(super) enum PlanOrigin {
     /// A cache hit: already charged on the cache ledger; carries its template
-    /// key so execution can grade the entry (ADR-0687 decision 6).
-    Hit { template: Arc<str> },
+    /// and resolved hop-bound key so execution can grade the entry (ADR-0687
+    /// decision 6, REL8-3435).
+    Hit {
+        template: Arc<str>,
+        hop_bounds: Arc<[relate_parser::parser::ResolvedHopParam]>,
+    },
     /// An original compile: `bytes` is reserved on the statement under the
     /// admission ceiling before execution.
     Statement(u64),
@@ -29,7 +33,10 @@ pub(super) enum PlanOrigin {
 /// (carrying the template key to grade, ADR-0687 decision 6) or freshly
 /// charged with an optional statement-scoped hold.
 pub(super) enum ChargedPlan {
-    Served { template: Arc<str> },
+    Served {
+        template: Arc<str>,
+        hop_bounds: Arc<[relate_parser::parser::ResolvedHopParam]>,
+    },
     Charged(Option<PlanHold>),
 }
 
@@ -169,7 +176,13 @@ impl Connection {
     pub(super) fn charge_plan(&self, origin: PlanOrigin) -> Result<ChargedPlan> {
         let budget = &self.inner.resolved.budget;
         match origin {
-            PlanOrigin::Hit { template } => Ok(ChargedPlan::Served { template }),
+            PlanOrigin::Hit {
+                template,
+                hop_bounds,
+            } => Ok(ChargedPlan::Served {
+                template,
+                hop_bounds,
+            }),
             PlanOrigin::Statement(bytes) => {
                 let hold = match budget.try_hold_admitted(bytes) {
                     HoldAttempt::Off => None,

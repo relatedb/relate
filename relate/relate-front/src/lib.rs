@@ -47,11 +47,11 @@ pub struct LoweredStatement {
     /// the entry that lowered the statement. Zero on every field only when
     /// nothing ran there — there is no second spelling of the windows.
     pub stages: ParseStages,
-    /// Whether a variable-length hop bound was read from a bound parameter
-    /// (`*1..$n`, ADR-0869): the plan then depends on parameter values, so
-    /// the plan cache must not keep it. Always `false` from an entry that
-    /// takes no parameters.
-    pub hop_params_used: bool,
+    /// Variable-length hop bounds resolved from bound parameters during parse
+    /// (`*1..$n`, ADR-0869, REL8-3435), sorted and deduplicated by parameter
+    /// name so the plan cache can key variants on them. Always empty from an
+    /// entry that takes no parameters.
+    pub hop_param_bounds: Vec<relate_parser::parser::ResolvedHopParam>,
 }
 
 /// The PARSE stage's always-on fine sub-split (LABS-1120): three sub-windows
@@ -154,7 +154,7 @@ fn resolve_and_lower(
     let TimedParse {
         mut stmt,
         lex_parse,
-        hop_params_used,
+        hop_param_bounds,
     } = parsed;
     let rewrite_started = Instant::now();
     crate::validate::validate_nesting_depth(&stmt).map_err(ast::tree::walker_error)?;
@@ -179,7 +179,7 @@ fn resolve_and_lower(
             rewrite,
             lower,
         },
-        hop_params_used,
+        hop_param_bounds,
     })
 }
 
@@ -304,7 +304,7 @@ pub fn parse_and_lower_statement_with_policy_and_params(
 struct TimedParse {
     stmt: relate_parser::Statement,
     lex_parse: Duration,
-    hop_params_used: bool,
+    hop_param_bounds: Vec<relate_parser::parser::ResolvedHopParam>,
 }
 
 /// The shared size-capped, timed parse every statement entry stamps:
@@ -326,7 +326,7 @@ fn parse_timed(
     let parsed = match params {
         None => relate_parser::parser::ParsedStatement {
             statement: parse_sized_with_options(src, options)?,
-            hop_params_used: false,
+            hop_param_bounds: Vec::new(),
         },
         Some(params) => {
             check_query_size(src)?;
@@ -346,7 +346,7 @@ fn parse_timed(
     Ok(TimedParse {
         stmt: parsed.statement,
         lex_parse: parse_started.elapsed(),
-        hop_params_used: parsed.hop_params_used,
+        hop_param_bounds: parsed.hop_param_bounds,
     })
 }
 

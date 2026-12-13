@@ -5,6 +5,10 @@
 
 use super::*;
 
+fn no_params() -> BTreeMap<String, Value> {
+    BTreeMap::new()
+}
+
 /// LABS-1120: the outcome vocabulary pinned against the enum's own
 /// spelling — the wire table `as_str` owns, in full and exactly once
 /// per variant, kebab-case throughout. The wire envelope carries this
@@ -33,7 +37,10 @@ fn outcome_spellings_are_the_complete_kebab_vocabulary() {
 fn a_grade_for_a_superseded_plan_is_dropped() {
     let mut cache = PlanCache::default();
     cache.insert(entry("t", 0, "RETURN 1 AS one"));
-    let served = cache.find_template("t").expect("present").plan;
+    let served = cache
+        .find_template("t", &no_params())
+        .expect("present")
+        .plan;
     // Another connection's re-plan lands between the lookup and the write.
     let fresh = Arc::new(
         relate_planner::plan(
@@ -44,6 +51,7 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
     );
     cache.update_plan(
         "t",
+        &[],
         Arc::clone(&fresh),
         Arc::new(PlanFootprint::default()),
         PlanStamps {
@@ -55,13 +63,13 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
         ValueChurn::default(),
         crate::gate::CachedGateFacts::for_test(),
     );
-    cache.record_grade("t", &served, 9.0);
+    cache.record_grade("t", &[], &served, 9.0);
     assert_eq!(
         cache.front_grade(),
         Some(PlanGrade::default()),
         "the superseded plan's reading is dropped"
     );
-    cache.record_grade("t", &fresh, 9.0);
+    cache.record_grade("t", &[], &fresh, 9.0);
     assert_eq!(
         cache.front_grade().and_then(|grade| grade.baseline()),
         Some(9.0),
@@ -80,6 +88,7 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
     PlanCacheEntry {
         handles: EntryHandles::compiled(
             template.into(),
+            Arc::from([]),
             Arc::new(query),
             Arc::new(plan),
             Arc::new(PlanFootprint::default()),
@@ -107,16 +116,16 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
 fn raw_lookup_finds_the_last_raw_text() {
     let mut cache = PlanCache::default();
     cache.insert(entry("RETURN $__AUTO_INT_0__ AS one", 0, "RETURN 1 AS one"));
-    assert!(cache.lookup_raw("RETURN 1 AS one").is_some());
+    assert!(cache.lookup_raw("RETURN 1 AS one", &no_params()).is_some());
     assert_eq!(
         &*cache
-            .lookup_raw("RETURN 1 AS one")
+            .lookup_raw("RETURN 1 AS one", &no_params())
             .unwrap()
             .handles
             .template,
         "RETURN $__AUTO_INT_0__ AS one"
     );
-    assert!(cache.lookup_raw("RETURN 2 AS one").is_none());
+    assert!(cache.lookup_raw("RETURN 2 AS one", &no_params()).is_none());
 }
 
 /// The template is the real key: present/absent, and the entry
@@ -124,13 +133,13 @@ fn raw_lookup_finds_the_last_raw_text() {
 #[test]
 fn template_lookup_hands_the_entry_handles() {
     let mut cache = PlanCache::default();
-    assert!(cache.find_template("t").is_none());
+    assert!(cache.find_template("t", &no_params()).is_none());
     cache.insert(entry("t", 7, "RETURN 1 AS one"));
-    let handles = cache.find_template("t").expect("present");
+    let handles = cache.find_template("t", &no_params()).expect("present");
     assert_eq!(handles.stamps.generation, 7);
     // The shared plan is the one the entry was built with.
     assert!(Arc::strong_count(&handles.plan) >= 1);
-    assert!(cache.find_template("other").is_none());
+    assert!(cache.find_template("other", &no_params()).is_none());
     // A re-plan updates the plan, the footprint, the generation, the
     // epoch and the statistics stamp in place, and clears the dirty
     // mark.
@@ -145,10 +154,11 @@ fn template_lookup_hands_the_entry_handles() {
         buckets: Vec::new(),
         absent: false,
     });
-    cache.mark_dirty("t", 7);
+    cache.mark_dirty("t", &[], 7);
     assert_eq!(cache.front_dirty(), Some(true));
     cache.update_plan(
         "t",
+        &[],
         Arc::clone(&fresh),
         Arc::clone(&footprint),
         PlanStamps {
@@ -159,7 +169,7 @@ fn template_lookup_hands_the_entry_handles() {
         ValueChurn::default(),
         crate::gate::CachedGateFacts::for_test(),
     );
-    let replanned = cache.find_template("t").expect("present");
+    let replanned = cache.find_template("t", &no_params()).expect("present");
     assert_eq!(replanned.stamps.generation, 8);
     assert_eq!(replanned.stamps.epoch, 2);
     assert_eq!(replanned.key_stats_epoch, Some(3));
@@ -175,19 +185,19 @@ fn template_lookup_hands_the_entry_handles() {
 fn restamp_moves_only_the_generation() {
     let mut cache = PlanCache::default();
     cache.insert(entry("t", 3, "RETURN 1 AS one"));
-    let plan = cache.find_template("t").unwrap().plan;
-    cache.restamp("t", 9);
-    let kept = cache.find_template("t").expect("present");
+    let plan = cache.find_template("t", &no_params()).unwrap().plan;
+    cache.restamp("t", &[], 9);
+    let kept = cache.find_template("t", &no_params()).expect("present");
     assert_eq!(kept.stamps.generation, 9);
     assert!(Arc::ptr_eq(&kept.plan, &plan), "the plan is untouched");
     assert_eq!(cache.front_dirty(), Some(false), "inside the threshold");
     // A re-stamp leaves an existing dirty mark standing.
-    cache.mark_dirty("t", 9);
-    cache.restamp("t", 10);
+    cache.mark_dirty("t", &[], 9);
+    cache.restamp("t", &[], 10);
     assert_eq!(cache.front_dirty(), Some(true));
     // An evicted template has nothing to re-stamp.
-    cache.restamp("gone", 11);
-    cache.mark_dirty("gone", 11);
+    cache.restamp("gone", &[], 11);
+    cache.mark_dirty("gone", &[], 11);
     assert_eq!(cache.len(), 1);
 }
 
@@ -198,9 +208,9 @@ fn restamp_moves_only_the_generation() {
 fn mark_dirty_sets_the_flag_and_restamps() {
     let mut cache = PlanCache::default();
     cache.insert(entry("t", 3, "RETURN 1 AS one"));
-    let plan = cache.find_template("t").unwrap().plan;
-    cache.mark_dirty("t", 9);
-    let kept = cache.find_template("t").expect("present");
+    let plan = cache.find_template("t", &no_params()).unwrap().plan;
+    cache.mark_dirty("t", &[], 9);
+    let kept = cache.find_template("t", &no_params()).expect("present");
     assert_eq!(kept.stamps.generation, 9);
     assert!(Arc::ptr_eq(&kept.plan, &plan), "the plan is untouched");
     assert_eq!(cache.front_dirty(), Some(true));
@@ -229,9 +239,11 @@ fn hits_hand_the_footprint_out_as_a_pointer_clone() {
     fixture.handles.footprint = Arc::clone(&footprint);
     cache.insert(fixture);
 
-    let template = cache.find_template("t").expect("present");
+    let template = cache.find_template("t", &no_params()).expect("present");
     assert!(Arc::ptr_eq(&template.footprint, &footprint));
-    let raw = cache.lookup_raw("RETURN 1 AS one").expect("the raw hit");
+    let raw = cache
+        .lookup_raw("RETURN 1 AS one", &no_params())
+        .expect("the raw hit");
     assert!(Arc::ptr_eq(&raw.handles.footprint, &footprint));
     // The raw fast path itself is unchanged: still stage 1, the same
     // entry, its own handles.
@@ -247,7 +259,7 @@ fn hits_hand_the_footprint_out_as_a_pointer_clone() {
 fn the_key_stats_epoch_is_compared_only_for_a_plan_that_read_the_statistics() {
     let mut cache = PlanCache::default();
     cache.insert(entry("t", 7, "RETURN 1 AS one"));
-    let unstamped = cache.find_template("t").expect("present");
+    let unstamped = cache.find_template("t", &no_params()).expect("present");
     assert!(
         unstamped.key_stats_fresh(0) && unstamped.key_stats_fresh(99),
         "no stamp: any epoch"
@@ -274,16 +286,16 @@ fn capacity_evicts_the_least_recently_used() {
     assert_eq!(cache.len(), PLAN_CACHE_CAPACITY);
     // Touch the oldest so the next insert evicts the second-oldest
     // instead.
-    assert!(cache.find_template("t0").is_some());
+    assert!(cache.find_template("t0", &no_params()).is_some());
     cache.insert(entry("fresh", 0, "RETURN 1 AS one"));
     assert_eq!(cache.len(), PLAN_CACHE_CAPACITY);
     assert!(
-        cache.find_template("t0").is_some(),
+        cache.find_template("t0", &no_params()).is_some(),
         "the touched entry survives"
     );
-    assert!(cache.find_template("fresh").is_some());
+    assert!(cache.find_template("fresh", &no_params()).is_some());
     assert!(
-        cache.find_template("t1").is_none(),
+        cache.find_template("t1", &no_params()).is_none(),
         "the untouched LRU evicts"
     );
 }
@@ -296,9 +308,16 @@ fn insert_replaces_the_same_template() {
     cache.insert(entry("t", 1, "RETURN 1 AS one"));
     cache.insert(entry("t", 2, "RETURN 2 AS one"));
     assert_eq!(cache.len(), 1);
-    assert_eq!(cache.find_template("t").unwrap().stamps.generation, 2);
-    assert!(cache.lookup_raw("RETURN 2 AS one").is_some());
-    assert!(cache.lookup_raw("RETURN 1 AS one").is_none());
+    assert_eq!(
+        cache
+            .find_template("t", &no_params())
+            .unwrap()
+            .stamps
+            .generation,
+        2
+    );
+    assert!(cache.lookup_raw("RETURN 2 AS one", &no_params()).is_some());
+    assert!(cache.lookup_raw("RETURN 1 AS one", &no_params()).is_none());
 }
 
 /// `note_raw` keeps the fast path's memory per template.
@@ -308,6 +327,7 @@ fn note_raw_remembers_the_latest_text_and_values() {
     cache.insert(entry("t", 0, "RETURN 1 AS one"));
     cache.note_raw(
         "t",
+        &[],
         "RETURN 41 AS one",
         &[("__AUTO_INT_0__".into(), Value::Int(41))],
         &vec![relate_parser::AuthoredSpelling {
@@ -316,7 +336,7 @@ fn note_raw_remembers_the_latest_text_and_values() {
         }],
     );
     let hit = cache
-        .lookup_raw("RETURN 41 AS one")
+        .lookup_raw("RETURN 41 AS one", &no_params())
         .expect("the noted text hits");
     assert_eq!(
         hit.values.as_ref(),
@@ -429,7 +449,7 @@ fn entry_handles_carry_gate_facts() {
     let mut cache = PlanCache::default();
     cache.insert(entry("RETURN $__AUTO_INT_0__ AS one", 0, "RETURN 1 AS one"));
     let handles = cache
-        .find_template("RETURN $__AUTO_INT_0__ AS one")
+        .find_template("RETURN $__AUTO_INT_0__ AS one", &no_params())
         .expect("present");
     assert_eq!(handles.gate_facts, crate::gate::CachedGateFacts::for_test());
     assert!(handles.plan_facts.hit_veto_sites.is_empty());
@@ -443,6 +463,6 @@ fn touch_at_zero_is_noop() {
     cache.insert(entry("RETURN $__AUTO_INT_0__ AS one", 0, "RETURN 1 AS one"));
     cache.touch_at(0);
     assert!(cache
-        .find_template("RETURN $__AUTO_INT_0__ AS one")
+        .find_template("RETURN $__AUTO_INT_0__ AS one", &no_params())
         .is_some());
 }

@@ -10,7 +10,7 @@ mod side_effects;
 mod speculation;
 
 use comprehension_where::{ComprehensionWhereContext, PipeScan};
-pub use hop_args::{HopArg, HopArgs, ParsedStatement};
+pub use hop_args::{HopArg, HopArgs, ParsedStatement, ResolvedHopParam};
 use side_effects::{LabelMixFlags, LabelMixTarget, PatternSideEffectFlags};
 use speculation::{ProbeGate, Speculation};
 
@@ -122,9 +122,12 @@ pub fn parse_with_hop_args<'a>(
     let mut parser = Parser::new(input, "query text", options)?;
     parser.hop_args = Some(hop_args);
     let statement = parser.parse()?;
+    let mut hop_param_bounds = parser.hop_param_bounds;
+    hop_param_bounds.sort_by(|a, b| a.name.cmp(&b.name));
+    hop_param_bounds.dedup_by(|a, b| a.name == b.name);
     Ok(ParsedStatement {
         statement,
-        hop_params_used: parser.hop_param_used,
+        hop_param_bounds,
     })
 }
 
@@ -348,10 +351,10 @@ struct Parser<'a> {
     /// The statement's bound parameters as far as a variable-length hop
     /// bound needs them (ADR-0869): `None` outside the parameterized entry.
     hop_args: Option<HopArgs<'a>>,
-    /// Whether any hop bound was read from a parameter, so the caller can
-    /// keep a statement whose plan depends on parameter values out of the
-    /// plan cache.
-    hop_param_used: bool,
+    /// Variable-length hop bounds resolved from bound parameters during this
+    /// parse (ADR-0869, REL8-3435), so the plan cache can key variants on
+    /// their resolved bounds.
+    hop_param_bounds: Vec<ResolvedHopParam>,
     /// Whether token offsets are statement positions, so expression nodes
     /// carry spans (ADR-0800). `false` only for an interpolation embed's
     /// fragment, lexed apart from the statement with its escapes resolved:
@@ -496,7 +499,7 @@ impl<'a> Parser<'a> {
             pattern_element_depth: 0,
             options,
             hop_args: None,
-            hop_param_used: false,
+            hop_param_bounds: Vec::new(),
             spans: true,
         })
     }

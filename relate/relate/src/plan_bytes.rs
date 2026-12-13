@@ -20,10 +20,13 @@ use crate::plan_footprint::{PlanFootprint, SeekRecord};
 /// Heap overhead charged for one visited clause or expression node.
 const NODE_BYTES: u64 = 64;
 
-/// Logical bytes of one cache entry: template, lowered query, plan, raw
-/// text, extracted values, and the plan's token footprint.
+/// Logical bytes of one cache entry: template, resolved hop-bound parameters,
+/// lowered query, plan, raw text, extracted values, authored spellings, and
+/// the plan's token footprint.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn entry_bytes(
     template: &str,
+    hop_bounds: &[relate_parser::parser::ResolvedHopParam],
     query: &Query,
     plan: &LogicalPlan,
     text: &str,
@@ -32,12 +35,22 @@ pub(crate) fn entry_bytes(
     footprint: &PlanFootprint,
 ) -> u64 {
     str_logical_bytes(template)
+        .saturating_add(hop_bounds_bytes(hop_bounds))
         .saturating_add(query_bytes(query))
         .saturating_add(plan_bytes(plan))
         .saturating_add(str_logical_bytes(text))
         .saturating_add(values_bytes(values))
         .saturating_add(spellings_bytes(spellings))
         .saturating_add(footprint_bytes(footprint))
+}
+
+/// Logical bytes of a cache entry's resolved variable-length hop bounds.
+fn hop_bounds_bytes(bounds: &[relate_parser::parser::ResolvedHopParam]) -> u64 {
+    bounds.iter().fold(0u64, |total, bound| {
+        total
+            .saturating_add(str_logical_bytes(&bound.name))
+            .saturating_add(std::mem::size_of::<u32>() as u64)
+    })
 }
 
 /// Logical bytes of the raw record's authored spellings (ADR-0718): each
@@ -348,6 +361,7 @@ mod tests {
         let plan = relate_planner::plan(query.clone(), &mut |_| false).unwrap();
         let bare = entry_bytes(
             "t",
+            &[],
             &query,
             &plan,
             "RETURN 1 AS one",
@@ -370,7 +384,16 @@ mod tests {
             buckets: Vec::new(),
             absent: false,
         };
-        let charged = entry_bytes("t", &query, &plan, "RETURN 1 AS one", &[], &[], &footprint);
+        let charged = entry_bytes(
+            "t",
+            &[],
+            &query,
+            &plan,
+            "RETURN 1 AS one",
+            &[],
+            &[],
+            &footprint,
+        );
         assert_eq!(
             charged - bare,
             2 * std::mem::size_of::<(TokenId, Option<u64>)>() as u64
