@@ -11,7 +11,6 @@
 //! coordinator via [`AggAccum::merge_from`].
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use indexmap::map::Entry;
 use indexmap::IndexMap;
@@ -19,21 +18,19 @@ use indexmap::IndexMap;
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, PathPattern};
-use relate_model::canonical_key::f64_exact_i64;
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
 use crate::group_key::GroupKey;
-use crate::hash_seed::{seeded_map, SeededMap};
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
-use super::morsel_agg_types::{push_finished_group_rows, AggAccum};
+use super::morsel_agg_types::{push_finished_group_rows, AggAccum, SingleScalarIndex};
 use super::morsel_zero_hop_kit::{ParallelZeroHop, ZeroHopMatch};
 use super::parallel::{self, BatchSource};
 
@@ -159,74 +156,6 @@ fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<
             Some(ZeroHopAgg { kind, operand })
         }
         _ => None,
-    }
-}
-
-/// Bounded borrowed-lookup side index for single-column `GROUP BY` on scalar
-/// values (`Int` / integral `Float`, `String`, `Bool`, `Null`), matching
-/// [`GroupKey`]'s exact equivalence relation (`1 ≡ 1.0`, `-0.0 ≡ 0`,
-/// `null ≡ null`) without cloning `Value` or allocating `Vec<GroupKey>` on
-/// cache hits.
-///
-/// Capped at `MAX_SCALAR_INDEX_GROUPS` entries so high-cardinality grouping
-/// (e.g. grouping by unique IDs) pays zero extra memory beyond a small fixed
-/// bound while every low/medium-cardinality `GROUP BY` (`age`, `gender`,
-/// `region`, `year`, ...) hits 100% allocation-free.
-const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
-
-struct SingleScalarIndex {
-    ints: SeededMap<i64, usize>,
-    strings: SeededMap<Arc<str>, usize>,
-    bools: [Option<usize>; 2],
-    null_slot: Option<usize>,
-    entries: usize,
-}
-
-impl Default for SingleScalarIndex {
-    fn default() -> Self {
-        Self {
-            ints: seeded_map(),
-            strings: seeded_map(),
-            bools: [None, None],
-            null_slot: None,
-            entries: 0,
-        }
-    }
-}
-
-impl SingleScalarIndex {
-    #[inline]
-    fn get(&self, val: &Value) -> Option<usize> {
-        match val {
-            Value::Null => self.null_slot,
-            Value::Bool(b) => self.bools[usize::from(*b)],
-            Value::Int(i) => self.ints.get(i).copied(),
-            Value::Float(f) if !f.is_nan() => {
-                f64_exact_i64(*f).and_then(|i| self.ints.get(&i).copied())
-            }
-            Value::String(s) => self.strings.get(s.as_ref()).copied(),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    fn insert(&mut self, val: &Value, idx: usize) {
-        if self.entries >= MAX_SCALAR_INDEX_GROUPS {
-            return;
-        }
-        let inserted = match val {
-            Value::Null => self.null_slot.replace(idx).is_none(),
-            Value::Bool(b) => self.bools[usize::from(*b)].replace(idx).is_none(),
-            Value::Int(i) => self.ints.insert(*i, idx).is_none(),
-            Value::Float(f) if !f.is_nan() => {
-                f64_exact_i64(*f).is_some_and(|i| self.ints.insert(i, idx).is_none())
-            }
-            Value::String(s) => self.strings.insert(s.clone(), idx).is_none(),
-            _ => false,
-        };
-        if inserted {
-            self.entries += 1;
-        }
     }
 }
 

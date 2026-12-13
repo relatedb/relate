@@ -102,7 +102,7 @@ pub(super) fn merge_partial_sink(
                 }
             }
         }
-        (SinkStorage::General { groups: dst }, SinkStorage::General { groups: src }) => {
+        (SinkStorage::General { groups: dst, .. }, SinkStorage::General { groups: src, .. }) => {
             for (group_keys, (key_vals, src_accs)) in src {
                 if let Some((_, dst_accs)) = dst.get_mut(&group_keys) {
                     for (a, b) in dst_accs.iter_mut().zip(src_accs) {

@@ -16,14 +16,15 @@ use crate::eval::bytecode::BATCH_ROWS;
 use crate::group_key::GroupKey;
 use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
-use crate::pattern_walk::bind_node_stub;
+use crate::pattern_walk::{bind_node_stub, bind_rel_stub};
 use crate::row::Row;
 
 use super::agg_fold::Rank;
 use super::morsel_agg::GroupChargeCadence;
 use super::morsel_agg_types::{
-    finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec,
+    finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec, SingleScalarIndex,
 };
+use super::morsel_pipeline::MorselChunk;
 
 /// Whether a `SingleNode(slot)` group key set is guaranteed unique across
 /// distinct `NodeId`s on `slot`.
@@ -285,6 +286,85 @@ pub(super) fn for_each_grouped_node_degree(
 
     for (_, (rep_node, total_deg)) in groups {
         on_group(rep_node, total_deg);
+    }
+    Ok(())
+}
+
+/// Land one row from `chunk` at index `r` into `SinkStorage::General`, probing
+/// the shared [`SingleScalarIndex`] allocation-free when `scalar_idx` is
+/// present (single `NodeProp` key).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn land_general<'g>(
+    graph: &ExecGraph<'_>,
+    key_specs: &[KeySpec],
+    agg_specs: &[AggSpec],
+    scratch_keys: &[Vec<Option<Value>>],
+    groups: &'g mut IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+    scalar_idx: Option<&mut SingleScalarIndex>,
+    retained: &mut RetainedTotal,
+    chunk: &MorselChunk,
+    r: usize,
+) -> Result<&'g mut [AggAccum]> {
+    if let Some(sidx) = scalar_idx {
+        let val = scratch_keys[0][r].as_ref().unwrap_or(&Value::Null);
+        if let Some(idx) = sidx.get(val) {
+            return Ok(groups[idx].1.as_mut_slice());
+        }
+        let group_keys = vec![GroupKey::new(val)];
+        if let Some(idx) = groups.get_index_of(&group_keys) {
+            sidx.insert(val, idx);
+            return Ok(groups[idx].1.as_mut_slice());
+        }
+        charge_new_general_group(graph, agg_specs, groups.len(), &group_keys, 1, retained)?;
+        let fresh = agg_specs.iter().map(AggAccum::new).collect();
+        let (idx, _) = groups.insert_full(group_keys, (vec![val.clone()], fresh));
+        sidx.insert(val, idx);
+        return Ok(groups[idx].1.as_mut_slice());
+    }
+    let mut vals = Vec::with_capacity(key_specs.len());
+    for (k_idx, key) in key_specs.iter().enumerate() {
+        let val = match key {
+            KeySpec::Node(slot) => bind_node_stub(graph, chunk.nodes[*slot][r]),
+            KeySpec::Rel(slot) => bind_rel_stub(graph, chunk.rels[*slot][r]),
+            KeySpec::NodeProp(_, _) => scratch_keys[k_idx][r].clone().unwrap_or(Value::Null),
+        };
+        vals.push(val);
+    }
+    let group_keys: Vec<GroupKey> = vals.iter().map(GroupKey::new).collect();
+    if let Some(idx) = groups.get_index_of(&group_keys) {
+        return Ok(groups[idx].1.as_mut_slice());
+    }
+    charge_new_general_group(
+        graph,
+        agg_specs,
+        groups.len(),
+        &group_keys,
+        vals.len(),
+        retained,
+    )?;
+    let fresh = agg_specs.iter().map(AggAccum::new).collect();
+    let (idx, _) = groups.insert_full(group_keys, (vals, fresh));
+    Ok(groups[idx].1.as_mut_slice())
+}
+
+fn charge_new_general_group(
+    graph: &ExecGraph<'_>,
+    agg_specs: &[AggSpec],
+    map_slots: usize,
+    group_keys: &[GroupKey],
+    key_count: usize,
+    retained: &mut RetainedTotal,
+) -> Result<()> {
+    retained.add_group_landing(
+        graph,
+        map_slots,
+        group_keys,
+        key_count,
+        SeatShape::of::<AggAccum>(agg_specs.len()),
+    )?;
+    let extra = boxed_distinct_seat_bytes(agg_specs);
+    if extra > 0 {
+        retained.add_bytes(graph, extra)?;
     }
     Ok(())
 }

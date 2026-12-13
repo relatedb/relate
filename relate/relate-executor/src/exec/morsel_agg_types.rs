@@ -1,13 +1,16 @@
 //! Types and accumulators for the composable morsel aggregate sink (ADR-0730).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, Projection};
+use relate_model::canonical_key::f64_exact_i64;
 use relate_names::{NamedToken, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
+use crate::hash_seed::{seeded_map, SeededMap};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
@@ -689,4 +692,68 @@ pub(super) fn push_finished_group_rows(
         out.push(finish_accum_row(items, ranks, &key_vals, accs)?);
     }
     Ok(())
+}
+
+/// Bounded borrowed-lookup side index for single-column `GROUP BY` on scalar
+/// values (`Int` / integral `Float`, `String`, `Bool`, `Null`), matching
+/// `GroupKey`'s exact equivalence relation (`1 ≡ 1.0`, `-0.0 ≡ 0`,
+/// `null ≡ null`) without cloning `Value` or allocating `Vec<GroupKey>` on
+/// cache hits. Shared by 0-hop (`morsel_agg_zero_hop_grouped`) and multi-hop
+/// (`morsel_agg::SinkStorage::General`) grouped aggregation.
+const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
+
+pub(super) struct SingleScalarIndex {
+    ints: SeededMap<i64, usize>,
+    strings: SeededMap<Arc<str>, usize>,
+    bools: [Option<usize>; 2],
+    null_slot: Option<usize>,
+    entries: usize,
+}
+
+impl Default for SingleScalarIndex {
+    fn default() -> Self {
+        Self {
+            ints: seeded_map(),
+            strings: seeded_map(),
+            bools: [None, None],
+            null_slot: None,
+            entries: 0,
+        }
+    }
+}
+
+impl SingleScalarIndex {
+    #[inline]
+    pub(super) fn get(&self, val: &Value) -> Option<usize> {
+        match val {
+            Value::Null => self.null_slot,
+            Value::Bool(b) => self.bools[usize::from(*b)],
+            Value::Int(i) => self.ints.get(i).copied(),
+            Value::Float(f) if !f.is_nan() => {
+                f64_exact_i64(*f).and_then(|i| self.ints.get(&i).copied())
+            }
+            Value::String(s) => self.strings.get(s.as_ref()).copied(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, val: &Value, idx: usize) {
+        if self.entries >= MAX_SCALAR_INDEX_GROUPS {
+            return;
+        }
+        let inserted = match val {
+            Value::Null => self.null_slot.replace(idx).is_none(),
+            Value::Bool(b) => self.bools[usize::from(*b)].replace(idx).is_none(),
+            Value::Int(i) => self.ints.insert(*i, idx).is_none(),
+            Value::Float(f) if !f.is_nan() => {
+                f64_exact_i64(*f).is_some_and(|i| self.ints.insert(i, idx).is_none())
+            }
+            Value::String(s) => self.strings.insert(s.clone(), idx).is_none(),
+            _ => false,
+        };
+        if inserted {
+            self.entries += 1;
+        }
+    }
 }

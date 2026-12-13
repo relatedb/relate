@@ -24,21 +24,19 @@ use relate_planner::{FusedWcojRun, WcojPlan};
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::{FoldedResult, FoldedReturn};
 use crate::exec::order::order_on_columns;
-use crate::exec::parallel::run_chunks_parallel;
-use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
 use crate::exec::profiling::count_neighbor_walks;
-use crate::exec::pushdown::match_scope_refs;
 use crate::exec::scope::{projection_names, Scope};
 use crate::exec::shortcut_common::{
     count_of, finish_grouped_rows, grouped_row, Count, CountedGroups, GroupedPage,
 };
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{bind_node_stub, node_candidates};
+use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
 use crate::UsedSet;
 
 use super::csr_intersect::CsrCache;
 use super::intersect::{note_wcoj_engaged, CompiledWcoj, WcojReadAccess, WcojSink, WcojState};
+use super::wcoj_entry::run_wcoj_parallel_fold;
 
 enum GroupKeySpec {
     Prop(NamedToken),
@@ -290,49 +288,15 @@ pub(super) fn try_fold_wcoj_grouped(
 
     note_wcoj_engaged();
 
-    let (pi, ni) = program.start_occ;
-    let empty = Row::new();
-    let candidates = node_candidates(
-        ctx.graph,
-        &run.patterns[pi].nodes[ni],
-        &empty,
-        ctx.params,
-        &program.all_conjuncts,
-    )?;
-
-    let residual_scope = match_scope_refs(ctx.graph, entering, run.patterns.iter().copied());
-    let first_hop_deg = program
-        .levels
-        .get(1)
-        .and_then(|lvl| lvl.back_edges.first())
-        .map_or(1, |be| {
-            let rel_types = program.types.resolved(be.type_slot);
-            avg_hop_degree(
-                ctx.graph.base(),
-                &run.patterns[pi].nodes[ni],
-                rel_types,
-                be.dir,
-            )
-        });
-    let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
-    let per_worker_bytes = super::csr_intersect::max_csr_cache_retained_bytes();
-    const SERIAL_CHUNK_SIZE: usize = 128;
-
     let mut retained = ctx.graph.retain_bytes(0)?;
     let mut node_counts: Vec<(NodeId, u128)> = if shape.group_level == 0 {
-        if let Some(merged) = run_chunks_parallel(
+        run_wcoj_parallel_fold(
             ctx,
-            &candidates,
-            budget,
-            per_worker_bytes,
+            entering,
+            run,
+            &program,
             Vec::<(NodeId, u128)>::new(),
-            |worker_ctx, source| {
-                let _worker_charge =
-                    relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-                run_per_root_chunks(worker_ctx, &program, residual_scope.clone(), |on_chunk| {
-                    source.for_each_chunk(worker_ctx.graph, on_chunk)
-                })
-            },
+            |worker_ctx, prog, scope, feed| run_per_root_chunks(worker_ctx, prog, scope, feed),
             |acc, part| {
                 retained.add_bytes(
                     ctx.graph,
@@ -341,34 +305,17 @@ pub(super) fn try_fold_wcoj_grouped(
                 acc.extend(part);
                 Ok(())
             },
-        )? {
-            merged
-        } else {
-            run_per_root_chunks(ctx, &program, residual_scope, |on_chunk| {
-                for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
-                    on_chunk(chunk)?;
-                }
-                Ok(())
-            })?
-        }
+        )?
     } else {
         let group_level = shape.group_level;
-        let merged = if let Some(merged) = run_chunks_parallel(
+        run_wcoj_parallel_fold(
             ctx,
-            &candidates,
-            budget,
-            per_worker_bytes,
+            entering,
+            run,
+            &program,
             HashMap::<NodeId, u128>::new(),
-            |worker_ctx, source| {
-                let _worker_charge =
-                    relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-                run_grouped_level_chunks(
-                    worker_ctx,
-                    &program,
-                    residual_scope.clone(),
-                    group_level,
-                    |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
-                )
+            |worker_ctx, prog, scope, feed| {
+                run_grouped_level_chunks(worker_ctx, prog, scope, group_level, feed)
             },
             |acc, part| {
                 let before = acc.len();
@@ -385,17 +332,9 @@ pub(super) fn try_fold_wcoj_grouped(
                 }
                 Ok(())
             },
-        )? {
-            merged
-        } else {
-            run_grouped_level_chunks(ctx, &program, residual_scope, group_level, |on_chunk| {
-                for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
-                    on_chunk(chunk)?;
-                }
-                Ok(())
-            })?
-        };
-        merged.into_iter().collect()
+        )?
+        .into_iter()
+        .collect()
     };
 
     // Canonical node-id order so grouped row emission is independent of

@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use indexmap::map::Entry;
 use indexmap::IndexMap;
 
 use relate_core::tokens::WorkspaceCharge;
@@ -29,11 +28,11 @@ use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
 use super::match_folds::FoldCtx;
 use super::morsel_agg_single_node::{
-    boxed_distinct_seat_bytes, finish_single_node, land_single_node,
+    boxed_distinct_seat_bytes, finish_single_node, land_general, land_single_node,
 };
 use super::morsel_agg_types::{
     classify_agg, classify_key, finish_accum_row, push_finished_group_rows, AggAccum, AggSpec,
-    KeySpec,
+    KeySpec, SingleScalarIndex,
 };
 use super::morsel_pipeline::MorselChunk;
 use super::morsel_pipeline_sink::MorselSink;
@@ -51,6 +50,7 @@ pub(super) enum SinkStorage {
     },
     General {
         groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+        scalar_idx: Option<SingleScalarIndex>,
     },
 }
 
@@ -208,8 +208,11 @@ impl<'a> AggregateSink<'a> {
                 node_order: Vec::new(),
             }
         } else {
+            let scalar_idx = matches!(key_specs.as_slice(), [KeySpec::NodeProp(_, _)])
+                .then(SingleScalarIndex::default);
             SinkStorage::General {
                 groups: IndexMap::new(),
+                scalar_idx,
             }
         };
 
@@ -389,12 +392,13 @@ impl<'a> AggregateSink<'a> {
                 &mut self.group_retained,
                 chunk.nodes[*slot][r],
             )?,
-            SinkStorage::General { groups } => land_general(
+            SinkStorage::General { groups, scalar_idx } => land_general(
                 self.graph,
                 &self.key_specs,
                 &self.agg_specs,
                 &self.scratch_keys,
                 groups,
+                scalar_idx.as_mut(),
                 &mut self.group_retained,
                 chunk,
                 r,
@@ -468,50 +472,6 @@ impl DegreeAggTarget for AggregateSink<'_> {
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
         AggregateSink::record_chunk_count(self, chunk, r, count)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn land_general<'g>(
-    graph: &ExecGraph<'_>,
-    key_specs: &[KeySpec],
-    agg_specs: &[AggSpec],
-    scratch_keys: &[Vec<Option<Value>>],
-    groups: &'g mut IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
-    retained: &mut RetainedTotal,
-    chunk: &MorselChunk,
-    r: usize,
-) -> Result<&'g mut [AggAccum]> {
-    let mut vals = Vec::with_capacity(key_specs.len());
-    for (k_idx, key) in key_specs.iter().enumerate() {
-        let val = match key {
-            KeySpec::Node(slot) => bind_node_stub(graph, chunk.nodes[*slot][r]),
-            KeySpec::Rel(slot) => bind_rel_stub(graph, chunk.rels[*slot][r]),
-            KeySpec::NodeProp(_, _) => scratch_keys[k_idx][r].clone().unwrap_or(Value::Null),
-        };
-        vals.push(val);
-    }
-    let group_keys: Vec<GroupKey> = vals.iter().map(GroupKey::new).collect();
-    if !groups.contains_key(&group_keys) {
-        retained.add_group_landing(
-            graph,
-            groups.len(),
-            &group_keys,
-            vals.len(),
-            SeatShape::of::<AggAccum>(agg_specs.len()),
-        )?;
-        let extra = boxed_distinct_seat_bytes(agg_specs);
-        if extra > 0 {
-            retained.add_bytes(graph, extra)?;
-        }
-    }
-    let entry = match groups.entry(group_keys) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => {
-            let fresh = agg_specs.iter().map(AggAccum::new).collect();
-            entry.insert((vals, fresh))
-        }
-    };
-    Ok(entry.1.as_mut_slice())
 }
 
 struct FeedCtx<'a> {
@@ -628,12 +588,13 @@ impl MorselSink for AggregateSink<'_> {
                     &mut self.group_retained,
                     chunk.nodes[*slot][r],
                 )?,
-                SinkStorage::General { groups } => land_general(
+                SinkStorage::General { groups, scalar_idx } => land_general(
                     self.graph,
                     &self.key_specs,
                     &self.agg_specs,
                     &self.scratch_keys,
                     groups,
+                    scalar_idx.as_mut(),
                     &mut self.group_retained,
                     chunk,
                     r,
@@ -749,7 +710,7 @@ pub(super) fn finish_aggregate_sink(
             )?;
             rows
         }
-        SinkStorage::General { groups } => {
+        SinkStorage::General { groups, .. } => {
             let mut rows = Vec::new();
             push_finished_group_rows(output.items, ranks, groups.into_values(), &mut rows)?;
             rows

@@ -140,6 +140,82 @@ fn run_counted_chunks<'a>(
     Ok(total)
 }
 
+/// Shared chunked-parallel WCOJ fold driver used by ungrouped counting
+/// (`try_fold_wcoj_count`) and grouped counting (`wcoj_grouped`).
+///
+/// Computes root candidates, first-hop degree, parallel budget, and residual
+/// scope once, then dispatches chunks through [`run_chunks_parallel`] (with
+/// per-worker `WorkspaceCharge` for `CsrCache`) or serial 128-node chunks.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_wcoj_parallel_fold<T: Send>(
+    ctx: ExecCtx<'_>,
+    entering: &Row,
+    run: &FusedWcojRun<'_>,
+    program: &CompiledWcoj<'_>,
+    init: T,
+    run_worker: impl Fn(
+            ExecCtx<'_>,
+            &CompiledWcoj<'_>,
+            HashSet<String>,
+            &mut dyn FnMut(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
+        ) -> Result<T>
+        + Sync,
+    merge: impl FnMut(&mut T, T) -> Result<()>,
+) -> Result<T> {
+    let (pi, ni) = program.start_occ;
+    let empty = Row::new();
+    let candidates = node_candidates(
+        ctx.graph,
+        &run.patterns[pi].nodes[ni],
+        &empty,
+        ctx.params,
+        &program.all_conjuncts,
+    )?;
+
+    let residual_scope = match_scope_refs(ctx.graph, entering, run.patterns.iter().copied());
+    let first_hop_deg = program
+        .levels
+        .get(1)
+        .and_then(|lvl| lvl.back_edges.first())
+        .map_or(1, |be| {
+            let rel_types = program.types.resolved(be.type_slot);
+            avg_hop_degree(
+                ctx.graph.base(),
+                &run.patterns[pi].nodes[ni],
+                rel_types,
+                be.dir,
+            )
+        });
+    let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
+    let per_worker_bytes = super::csr_intersect::max_csr_cache_retained_bytes();
+    if let Some(merged) = run_chunks_parallel(
+        ctx,
+        &candidates,
+        budget,
+        per_worker_bytes,
+        init,
+        |worker_ctx, source| {
+            let _worker_charge = relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
+            let mut feed = |on_chunk: &mut dyn FnMut(&[NodeId]) -> Result<()>| {
+                source.for_each_chunk(worker_ctx.graph, on_chunk)
+            };
+            run_worker(worker_ctx, program, residual_scope.clone(), &mut feed)
+        },
+        merge,
+    )? {
+        return Ok(merged);
+    }
+
+    const SERIAL_CHUNK_SIZE: usize = 128;
+    let mut feed = |on_chunk: &mut dyn FnMut(&[NodeId]) -> Result<()>| {
+        for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
+            on_chunk(chunk)?;
+        }
+        Ok(())
+    };
+    run_worker(ctx, program, residual_scope, &mut feed)
+}
+
 /// Counting-mode WCOJ entry point for one or more consecutive plain `MATCH`
 /// clauses followed by ungrouped `RETURN count(*)` / `RETURN count(v)` or
 /// grouped `RETURN <keys>, count(*) [ORDER BY ...] [SKIP ...] [LIMIT ...]`.
@@ -176,59 +252,18 @@ pub(crate) fn try_fold_wcoj_count(
 
     note_wcoj_engaged();
 
-    let (pi, ni) = program.start_occ;
-    let empty = Row::new();
-    let candidates = node_candidates(
-        ctx.graph,
-        &run.patterns[pi].nodes[ni],
-        &empty,
-        ctx.params,
-        &program.all_conjuncts,
-    )?;
-
-    let residual_scope = match_scope_refs(ctx.graph, entering, run.patterns.iter().copied());
-    let first_hop_deg = program
-        .levels
-        .get(1)
-        .and_then(|lvl| lvl.back_edges.first())
-        .map_or(1, |be| {
-            let rel_types = program.types.resolved(be.type_slot);
-            avg_hop_degree(
-                ctx.graph.base(),
-                &run.patterns[pi].nodes[ni],
-                rel_types,
-                be.dir,
-            )
-        });
-    let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
-    let per_worker_bytes = super::csr_intersect::max_csr_cache_retained_bytes();
-    if let Some(total) = run_chunks_parallel(
+    let total = run_wcoj_parallel_fold(
         ctx,
-        &candidates,
-        budget,
-        per_worker_bytes,
+        entering,
+        &run,
+        &program,
         0u128,
-        |worker_ctx, source| {
-            let _worker_charge = relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-            run_counted_chunks(worker_ctx, &program, residual_scope.clone(), |on_chunk| {
-                source.for_each_chunk(worker_ctx.graph, on_chunk)
-            })
-        },
+        |worker_ctx, prog, scope, feed| run_counted_chunks(worker_ctx, prog, scope, feed),
         |acc, part| {
             *acc = acc.saturating_add(part);
             Ok(())
         },
-    )? {
-        return Ok(count_fold_tail_consuming(ctx.graph, total, item, k));
-    }
-
-    const SERIAL_CHUNK_SIZE: usize = 128;
-    let total = run_counted_chunks(ctx, &program, residual_scope, |on_chunk| {
-        for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
-            on_chunk(chunk)?;
-        }
-        Ok(())
-    })?;
+    )?;
 
     Ok(count_fold_tail_consuming(ctx.graph, total, item, k))
 }
