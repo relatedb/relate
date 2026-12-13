@@ -339,36 +339,46 @@ pub(crate) fn build_unrolled_path(
     plain_pattern(&unrolled).is_some().then_some(unrolled)
 }
 
-/// The pattern with every exact `*k` relationship spelled out as `k`
-/// anonymous single hops (`(a)-[:R*3]->(b)` becomes
-/// `(a)-[:R]->()-[:R]->()-[:R]->(b)`), or `None` when no relationship is
-/// var-length or a spelling is not exactly unrollable: a named variable
-/// (it binds a list), a property map or inline `WHERE` (the shared
-/// `rel_plain` facts), a quantified, ranged or zero-length hop, or an
-/// unrolled hop count past the chain bound. The unrolled pattern has the same
-/// default-mode (trail) semantics — one relationship per hop, pairwise
-/// distinct.
-///
-/// It lives here, beside [`rel_plain`] and [`plain_pattern`]: the three
-/// are the pattern-spelling gates, and this one shares its rel-spelling
-/// facts with the proof that declines var-length outright. Its consumer
-/// is [`chain_spelling`], which preprocesses the exact-`*k` spelling
-/// into a fixed-hop pattern for the chain count fold's compile —
-/// `compile` itself never calls it. The walker-facing var-length semantics stay
-/// `relate-front`'s `quantify_var_length` (ADR-0471), which lowers the
-/// parser's spellings into these bounds.
-/// Extract a single anonymous 1-hop quantified relationship `(rel, min, max)`
+/// Repetition bound of one hop extracted from a canonical `path.elements` chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HopBound {
+    /// Fixed repetition count (`min == max >= 1`, including plain single hops).
+    Exact(u32),
+    /// Strictly bounded range (`1 <= min < max`).
+    Ranged { min: u32, max: u32 },
+}
+
+/// Decomposed `path.elements` chain shared by [`unroll_fixed`] and
+/// `morsel_agg_varlen::unroll_bounded_varlen`.
+pub(crate) struct ElementChain {
+    pub(crate) nodes: Vec<NodePattern>,
+    pub(crate) rels: Vec<RelPattern>,
+    pub(crate) bounds: Vec<HopBound>,
+    pub(crate) hoisted_where: Vec<Expr>,
+}
+
+/// Shared head gate for unrolling a trail-mode `PathPattern` with no path
+/// variable, selector, shortest-path function, or pattern-level `WHERE`.
+pub(crate) fn unrollable_head(path: &PathPattern) -> bool {
+    !path.has_path_name()
+        && path.selector.is_none()
+        && !path.is_shortest_path_function
+        && path.where_clause.is_none()
+        && matches!(path.mode, None | Some(PathMode::Trail))
+}
+
+/// Extract a single anonymous 1-hop quantified relationship `(rel, bound)`
 /// from a `QuantifiedPathPattern` (`*min..max`, `->{min,max}`, or
-/// `(()-[:T]->()){min,max}` with `min >= 1`, finite `max`, no subpath variable,
-/// no QPP `WHERE`, anonymous endpoints, and plain anonymous relationship).
-/// Shared by [`unroll_fixed`] (`min == max`) and `morsel_agg_varlen` (`min < max`).
-pub(crate) fn extract_plain_quantified_hop(
-    q: &QuantifiedPathPattern,
-) -> Option<(RelPattern, u32, u32)> {
+/// `(()-[:T]->()){min,max}` with `min >= 1`, finite `max >= min`, no subpath
+/// variable, no QPP `WHERE`, anonymous endpoints, and plain anonymous rel).
+fn extract_plain_quantified_hop(q: &QuantifiedPathPattern) -> Option<(RelPattern, HopBound)> {
     if q.subpath_variable.is_some() || q.where_clause.is_some() || q.min == 0 {
         return None;
     }
     let max = q.max?;
+    if max < q.min {
+        return None;
+    }
     let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
         q.elements.as_slice()
     else {
@@ -385,16 +395,92 @@ pub(crate) fn extract_plain_quantified_hop(
     {
         return None;
     }
-    Some((single_rel, q.min, max))
+    let bound = if q.min == max {
+        HopBound::Exact(q.min)
+    } else {
+        HopBound::Ranged { min: q.min, max }
+    };
+    Some((single_rel, bound))
 }
 
+/// Walk a canonical `path.elements` chain (`Node`, alternating `Relationship` /
+/// `Quantified`, `Node`) into parallel nodes, rels, and [`HopBound`]s.
+/// When `hoist_inline_where` is true, named-node inline `WHERE` conjuncts are
+/// stripped from the node copies and returned in `hoisted_where`.
+pub(crate) fn walk_element_chain(
+    path: &PathPattern,
+    hoist_inline_where: bool,
+) -> Option<ElementChain> {
+    if !unrollable_head(path) {
+        return None;
+    }
+    let mut it = path.elements.iter();
+    let PatternElement::Node(first) = it.next()? else {
+        return None;
+    };
+    let mut hoisted_where = Vec::new();
+    let take_node = |node: &NodePattern, hoisted: &mut Vec<Expr>| -> Option<NodePattern> {
+        let mut copy = node.clone();
+        if hoist_inline_where {
+            if let Some(inline_where) = copy.where_clause.take() {
+                copy.variable.as_ref()?;
+                hoisted.extend(crate::exec::pushdown::flatten_and_owned(&inline_where));
+            }
+        }
+        Some(copy)
+    };
+
+    let mut nodes = vec![take_node(first, &mut hoisted_where)?];
+    let mut rels = Vec::new();
+    let mut bounds = Vec::new();
+
+    while let Some(hop) = it.next() {
+        match hop {
+            PatternElement::Relationship(rel) => {
+                let count = fixed_copies(rel)?;
+                rels.push(rel.clone());
+                bounds.push(HopBound::Exact(count));
+            }
+            PatternElement::Quantified(q) => {
+                let (single_rel, bound) = extract_plain_quantified_hop(q)?;
+                rels.push(single_rel);
+                bounds.push(bound);
+            }
+            PatternElement::Node(_) => return None,
+        }
+        let PatternElement::Node(next) = it.next()? else {
+            return None;
+        };
+        nodes.push(take_node(next, &mut hoisted_where)?);
+    }
+
+    Some(ElementChain {
+        nodes,
+        rels,
+        bounds,
+        hoisted_where,
+    })
+}
+
+/// The pattern with every exact `*k` / `->{k}` / `(()-[:T]->()){k}` hop
+/// spelled out as `k` anonymous single hops (`(a)-[:R*3]->(b)` becomes
+/// `(a)-[:R]->()-[:R]->()-[:R]->(b)`), or `None` when no relationship is
+/// var-length/quantified or a spelling is not exactly unrollable: a named
+/// variable (it binds a list), a property map or inline `WHERE` (the shared
+/// `rel_plain` facts), a ranged or zero-length hop, or an unrolled hop count
+/// past the chain bound. The unrolled pattern has the same default-mode
+/// (trail) semantics — one relationship per hop, pairwise distinct.
+///
+/// It lives here, beside [`rel_plain`] and [`plain_pattern`]: the three
+/// are the pattern-spelling gates, and this one shares its rel-spelling
+/// facts with the proof that declines var-length outright. Its consumer
+/// is [`chain_spelling`], which preprocesses the exact-`*k` spelling
+/// into a fixed-hop pattern for the morsel and chain count folds —
+/// `compile` itself never calls it. The walker-facing var-length semantics stay
+/// `relate-front`'s `quantify_var_length` (ADR-0471), which lowers the
+/// parser's spellings into these bounds.
 pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
-    if path.has_path_name()
-        || path.selector.is_some()
-        || path.is_shortest_path_function
-        || path.where_clause.is_some()
-        || !matches!(path.mode, None | Some(PathMode::Trail))
-    {
+    if !unrollable_head(path) {
         return None;
     }
     // Canonical ADR-0471 form: `relate-front::quantify_var_length` lowers
@@ -405,36 +491,16 @@ pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
         .iter()
         .any(|e| matches!(e, PatternElement::Quantified(_)))
     {
-        let mut it = path.elements.iter();
-        let PatternElement::Node(first) = it.next()? else {
-            return None;
-        };
-        let mut src_nodes = vec![first.clone()];
-        let mut src_rels = Vec::new();
-        let mut copies = Vec::new();
-        while let Some(hop) = it.next() {
-            match hop {
-                PatternElement::Relationship(rel) => {
-                    let count = fixed_copies(rel)?;
-                    src_rels.push(rel.clone());
-                    copies.push(count);
-                }
-                PatternElement::Quantified(q) => {
-                    let (single_rel, min, max) = extract_plain_quantified_hop(q)?;
-                    if min != max {
-                        return None;
-                    }
-                    src_rels.push(single_rel);
-                    copies.push(min);
-                }
-                PatternElement::Node(_) => return None,
-            }
-            let PatternElement::Node(next) = it.next()? else {
-                return None;
-            };
-            src_nodes.push(next.clone());
-        }
-        return build_unrolled_path(path, &src_nodes, &src_rels, &copies);
+        let chain = walk_element_chain(path, false)?;
+        let copies: Vec<u32> = chain
+            .bounds
+            .into_iter()
+            .map(|b| match b {
+                HopBound::Exact(k) => Some(k),
+                HopBound::Ranged { .. } => None,
+            })
+            .collect::<Option<_>>()?;
+        return build_unrolled_path(path, &chain.nodes, &chain.rels, &copies);
     }
     if !path.rels.iter().any(|rel| rel.var_length) || path.rels.len() + 1 != path.nodes.len() {
         return None;

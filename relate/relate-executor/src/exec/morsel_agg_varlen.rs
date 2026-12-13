@@ -10,12 +10,12 @@
 //! (releasing each arm's `WorkspaceCharge` before the next arm starts).
 
 use relate_core::Result;
-use relate_ir::{Expr, MatchMode, NodePattern, PathMode, PathPattern, PatternElement};
+use relate_ir::{Expr, MatchMode, PathPattern};
 
 use crate::ctx::ExecCtx;
 
 use super::agg_fold::{FoldOutput, FoldedReturn, Rank};
-use super::kernels::matcher::{self, Chain, MAX_UNROLL_HOPS};
+use super::kernels::matcher::{self, Chain, HopBound, MAX_UNROLL_HOPS};
 use super::match_folds::FoldCtx;
 use super::morsel_agg::{classify_output_specs, finish_aggregate_sink, AggregateSink, SinkStorage};
 use super::morsel_agg_driving::{
@@ -40,75 +40,40 @@ const MAX_VARLEN_UNROLL_MAX: u32 = 4;
 /// produced by `relate-front::quantify_var_length`), so legacy `*min..max`,
 /// postfix `->{min,max}`, and equivalent 1-hop QPP spellings share one path.
 fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Expr>)> {
-    if path.has_path_name()
-        || path.selector.is_some()
-        || path.is_shortest_path_function
-        || path.where_clause.is_some()
-        || !matches!(path.mode, None | Some(PathMode::Trail))
-    {
-        return None;
-    }
-
-    let mut it = path.elements.iter();
-    let PatternElement::Node(first) = it.next()? else {
-        return None;
-    };
-    let mut hoisted_where = Vec::new();
-    let strip_inline = |node: &NodePattern, hoisted: &mut Vec<Expr>| -> Option<NodePattern> {
-        let mut copy = node.clone();
-        if let Some(inline_where) = copy.where_clause.take() {
-            copy.variable.as_ref()?;
-            hoisted.extend(flatten_and_owned(&inline_where));
-        }
-        Some(copy)
-    };
-
-    let mut src_nodes = vec![strip_inline(first, &mut hoisted_where)?];
-    let mut src_rels = Vec::new();
+    let chain = matcher::walk_element_chain(path, true)?;
     let mut bounded: Option<(usize, u32, u32)> = None;
-
-    while let Some(hop) = it.next() {
-        match hop {
-            PatternElement::Relationship(rel) => {
-                if rel.var_length || !matcher::rel_plain(rel) {
+    let mut copies = Vec::with_capacity(chain.bounds.len());
+    for (idx, bound) in chain.bounds.iter().copied().enumerate() {
+        match bound {
+            HopBound::Exact(1) => copies.push(1),
+            HopBound::Exact(_) => return None,
+            HopBound::Ranged { min, max } => {
+                if bounded.is_some() || max > MAX_VARLEN_UNROLL_MAX {
                     return None;
                 }
-                src_rels.push(rel.clone());
+                bounded = Some((idx, min, max));
+                copies.push(min);
             }
-            PatternElement::Quantified(q) => {
-                if bounded.is_some() {
-                    return None;
-                }
-                let (single_rel, min, max) = matcher::extract_plain_quantified_hop(q)?;
-                if max <= min || max > MAX_VARLEN_UNROLL_MAX {
-                    return None;
-                }
-                bounded = Some((src_rels.len(), min, max));
-                src_rels.push(single_rel);
-            }
-            PatternElement::Node(_) => return None,
         }
-        let PatternElement::Node(next) = it.next()? else {
-            return None;
-        };
-        src_nodes.push(strip_inline(next, &mut hoisted_where)?);
     }
 
     let (bounded_idx, min, max) = bounded?;
-    let fixed_hops = src_rels.len() - 1;
+    let fixed_hops = chain.rels.len() - 1;
     if fixed_hops.saturating_add(max as usize) > MAX_UNROLL_HOPS {
         return None;
     }
 
-    let mut copies = vec![1u32; src_rels.len()];
     let mut arms = Vec::with_capacity((max - min + 1) as usize);
     for k in min..=max {
         copies[bounded_idx] = k;
         arms.push(matcher::build_unrolled_path(
-            path, &src_nodes, &src_rels, &copies,
+            path,
+            &chain.nodes,
+            &chain.rels,
+            &copies,
         )?);
     }
-    Some((arms, hoisted_where))
+    Some((arms, chain.hoisted_where))
 }
 
 /// Metadata-only selectivity estimate for an outer endpoint: minimum label
