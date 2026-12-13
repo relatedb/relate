@@ -2,8 +2,9 @@
 
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from relate._native import RelateNativeError, Database
+from relate._native import Database, RelateNativeError, _register_record_class
 from relate.cursor import Cursor
+from relate.record import Record
 from relate.result_summary import ResultSummary, _STAT_KEYS, _summary_of
 from relate.exceptions import (
     NATIVE_ERROR_ATTRS,
@@ -13,6 +14,8 @@ from relate.exceptions import (
     ProgrammingError,
     exception_for,
 )
+
+_register_record_class(Record)
 
 # The native error-fact vocabulary lives in ``exceptions`` (one source:
 # ``NATIVE_ERROR_ATTRS`` also derives the ``Error`` class defaults there).
@@ -47,6 +50,21 @@ def _map_call_error(exc: Exception) -> Error:
     return OperationalError(str(exc))
 
 
+def _map_statement_error(exc: Exception) -> Error:
+    """Map statement execution errors onto the DB-API exception tree:
+    native engine errors (``RelateNativeError``) map by their ``.kind`` /
+    ``.tck_class``, an integer out of 64-bit range is a ``DataError``,
+    an unconvertible parameter type is a ``ProgrammingError``, and
+    pyo3 ``RuntimeError`` is an ``OperationalError``."""
+    if isinstance(exc, RelateNativeError):
+        return _map_native_error(exc)
+    if isinstance(exc, OverflowError):
+        return DataError(str(exc))
+    if isinstance(exc, TypeError):
+        return ProgrammingError(str(exc))
+    return OperationalError(str(exc))
+
+
 def _native(op: Callable[[], Any]) -> Any:
     """Run one native call; a native failure raises mapped onto the DB-API
     tree (see :func:`_map_call_error`). Returns the call's result."""
@@ -63,13 +81,9 @@ def _native_statement(op: Callable[[], Any]) -> Any:
     ``ProgrammingError`` — one home, so the wording and the exception
     choice cannot drift between the two."""
     try:
-        return _native(op)
-    except OverflowError as e:
-        # A parameter integer out of 64-bit range.
-        raise DataError(str(e)) from None
-    except TypeError as e:
-        # An unconvertible parameter type.
-        raise ProgrammingError(str(e)) from None
+        return op()
+    except (RelateNativeError, RuntimeError, OverflowError, TypeError) as e:
+        raise _map_statement_error(e) from None
 
 
 def _capture_native_error(op: Callable[[], Any]) -> Optional[Error]:
@@ -265,15 +279,10 @@ class Connection:
         params: Optional[Dict[str, Any]] = None,
         *,
         read_only: bool = False,
-    ) -> Tuple[List[str], List[str], List[Dict[str, Any]], Any]:
+    ) -> Any:
         """Run a query, opening a transaction first if needed, and return
-        ``(columns, column_types, rows, native_result)`` — the column types are
-        the engine-reported per-column names (ADR-0224) and feed
-        ``Cursor.description``; the native result lazily feeds
-        ``Cursor.consume()`` / ``Cursor.stats`` (ADR-0215; its ``elapsed_ms`` is the
-        engine-reported value, ADR-0221, and ``parse_ms``/``plan_ms``/
-        ``execute_ms`` its phase split, ADR-0491). Native errors are mapped
-        to the DB-API exception tree. Internal; used by :class:`Cursor`."""
+        the native ``QueryResult``. Native errors are mapped to the DB-API
+        exception tree. Internal; used by :class:`Cursor`."""
         self._check_closed()
         # Whether a transaction is open is the engine's own fact (read
         # through :meth:`_transaction_open`, the one accessor) — no
@@ -282,15 +291,10 @@ class Connection:
         # call.
         if not self._autocommit and not self._transaction_open():
             _native(lambda: self._db.begin_transaction())
-        result = _native_statement(
-            lambda: self._db.execute(query, params, read_only=read_only)
-        )
-        return (
-            result.columns,
-            result.column_types,
-            result.data,
-            result,
-        )
+        try:
+            return self._db.execute(query, params, read_only=read_only)
+        except (RelateNativeError, RuntimeError, OverflowError, TypeError) as e:
+            raise _map_statement_error(e) from None
 
     def execute(
         self,
@@ -302,10 +306,8 @@ class Connection:
         """Execute a Cypher query and return a result-bearing cursor
         (sqlite3-style convenience). ``read_only=True`` arms the read access
         mode for this statement alone (see :meth:`Cursor.execute`)."""
-        columns, column_types, rows, native_result = self._raw_execute(
-            query, params, read_only=read_only
-        )
-        return Cursor._from_raw(self, columns, column_types, rows, native_result)
+        result = self._raw_execute(query, params, read_only=read_only)
+        return Cursor._from_native(self, result)
 
     def executemany(
         self, query: str, params_list: List[Dict[str, Any]]
@@ -403,7 +405,7 @@ class Connection:
     @property
     def closed(self) -> bool:
         """Whether this connection is closed."""
-        return _native(lambda: self._db.closed)
+        return self._db.closed
 
     def __enter__(self) -> "Connection":
         return self

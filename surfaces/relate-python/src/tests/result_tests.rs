@@ -177,3 +177,60 @@ fn test_returned_map_preserves_engine_key_order() {
         assert_eq!(dict_keys(&nested), vec!["y", "b"]);
     });
 }
+
+#[test]
+fn test_has_columns_and_pylist_data() {
+    with_py(|py| {
+        let db = new_database(":memory:");
+        let res = db
+            .execute(py, "RETURN 1 AS a, 2 AS b", None, false)
+            .unwrap();
+        assert!(res.has_columns());
+        assert_eq!(res.data.bind(py).len(), 1);
+        assert_eq!(
+            res.__repr__(py),
+            "QueryResult(columns=[\"a\", \"b\"], rows=1)"
+        );
+
+        let write_res = db.execute(py, "CREATE (:Thing)", None, false).unwrap();
+        assert!(!write_res.has_columns());
+        assert_eq!(write_res.data.bind(py).len(), 0);
+    });
+}
+
+#[test]
+fn test_register_record_class_and_direct_construction() {
+    with_py(|py| {
+        let record_cls = py
+            .eval(c"type('Record', (dict,), {})", None, None)
+            .unwrap()
+            .into_any()
+            .unbind();
+        crate::result::_register_record_class(py, record_cls.clone_ref(py)).unwrap();
+
+        let db = new_database(":memory:");
+        let res = db
+            .execute(py, "RETURN 42 AS num, 'text' AS str", None, false)
+            .unwrap();
+        assert!(res.rows_are_records);
+        assert_eq!(res.data.bind(py).len(), 1);
+
+        let row = res.data.bind(py).get_item(0).unwrap();
+        assert!(row.is_instance(&record_cls.into_bound(py)).unwrap());
+
+        let cols: Vec<String> = row.getattr("_columns").unwrap().extract().unwrap();
+        assert_eq!(cols, vec!["num", "str"]);
+
+        let num: i64 = row.get_item("num").unwrap().extract().unwrap();
+        assert_eq!(num, 42);
+        let s: String = row.get_item("str").unwrap().extract().unwrap();
+        assert_eq!(s, "text");
+
+        // An empty result with record factory active still sets rows_are_records to true
+        let empty_res = db
+            .execute(py, "MATCH (n:NonExistentLabel) RETURN n", None, false)
+            .unwrap();
+        assert!(empty_res.rows_are_records);
+        assert!(empty_res.data.bind(py).is_empty());
+    });
+}

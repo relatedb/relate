@@ -65,6 +65,19 @@ class ResultSummary:
     <relate.cursor.Cursor.consume>` is the usual source of a summary.
     """
 
+    __slots__ = (
+        "_counters",
+        "_namespace",
+        "_query_type",
+        "_elapsed_ms",
+        "_parse_ms",
+        "_plan_ms",
+        "_execute_ms",
+        "_notifications",
+        "_plan",
+        "_bookmark",
+    )
+
     def __init__(
         self,
         *,

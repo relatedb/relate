@@ -83,7 +83,7 @@ fn explain_create_reports_write_type_without_executing() {
         assert_eq!(explained.namespace, "neo4j");
         // The CREATE never executed: the graph is still empty.
         let after = db.execute(py, "MATCH (n) RETURN n", None, false).unwrap();
-        assert!(after.data.is_empty());
+        assert!(after.data.bind(py).is_empty());
         assert_eq!(after.query_type, "r");
         assert_eq!(db.node_count(py).unwrap(), 0);
     });
