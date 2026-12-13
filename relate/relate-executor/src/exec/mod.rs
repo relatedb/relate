@@ -37,6 +37,9 @@ pub(crate) use profiling::{
 pub(crate) mod agg_fold;
 pub(crate) mod aggregate;
 pub(crate) mod batch;
+pub(crate) mod batch_project;
+#[cfg(test)]
+mod batch_project_tests;
 pub(crate) mod batch_tail;
 pub(crate) mod bulk;
 pub(crate) mod call;

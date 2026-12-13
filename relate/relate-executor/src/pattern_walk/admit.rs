@@ -120,6 +120,19 @@ pub(crate) fn pattern_match_props(
     prop_keys: &[NamedToken],
     params: &BTreeMap<String, Value>,
 ) -> Result<Vec<(NamedToken, Value)>> {
+    if let Some(Expr::Map(entries)) = properties {
+        let mut out: Vec<(NamedToken, Value)> = Vec::with_capacity(entries.len());
+        for (k, expr) in entries {
+            let v = crate::props::prepare_property_value(eval(graph, row, expr, params)?)?;
+            let key = pattern_prop_key(prop_keys, k);
+            if let Some(existing) = out.iter_mut().find(|(ek, _)| ek.0 == key.0) {
+                existing.1 = v;
+            } else {
+                out.push((key, v));
+            }
+        }
+        return Ok(out);
+    }
     let want = pattern_props(graph, row, properties, PatternMapRole::Match, params)?;
     Ok(want
         .into_iter()

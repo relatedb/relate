@@ -176,9 +176,9 @@ fn shapes_that_change_the_arriving_rows_are_not_pushed() {
             "MATCH (n) WITH n LIMIT 1 WHERE n.id > 5 RETURN n.id AS id",
             false,
         ),
-        // No limit: nothing bounds the scan.
+        // No limit: nothing bounds the scan; direct projection serves both unbounded.
         ("MATCH (n) RETURN n.id AS id SKIP 1", true),
-        ("MATCH (n) RETURN n.id AS id", false),
+        ("MATCH (n) RETURN n.id AS id", true),
         // LIMIT 0 short-circuits the pure read prefix before the scan runs
         // (REL8-3150), so the batch chain never engages.
         ("MATCH (n) RETURN n.id AS id LIMIT 0", false),

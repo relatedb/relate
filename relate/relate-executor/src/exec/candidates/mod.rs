@@ -525,6 +525,23 @@ pub(crate) fn node_ok(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
+    if !node_labels_ok(graph, id, np, row, params)? {
+        return Ok(false);
+    }
+    let want = pattern_match_props(graph, row, np.properties.as_ref(), &np.prop_keys, params)?;
+    Ok(node_props_ok(graph, id, np, row, &want))
+}
+
+/// Label and visibility half of [`node_ok`], shared with callers that
+/// pre-evaluate scope-invariant `np.properties` once per clause rather than
+/// once per candidate.
+pub(crate) fn node_labels_ok(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    np: &NodePattern,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+) -> Result<bool> {
     // The tombstone-vs-store fork, decided once per candidate (F-1-8):
     // every read below — label, label list, bare visibility, property —
     // goes through the view's own construction and reads, never four
@@ -541,15 +558,10 @@ pub(crate) fn node_ok(
         // (the same predicate the kernel gates read): an expression the
         // retained list cannot serve by name keeps the evaluation arm
         // below, never a vacuous by-name match.
-        Some(_) if np.labels_serve_by_name() => {
-            if !np
-                .labels
-                .iter()
-                .all(|(want, token)| view.has_label(graph, id, want, *token))
-            {
-                return Ok(false);
-            }
-        }
+        Some(_) if np.labels_serve_by_name() => Ok(np
+            .labels
+            .iter()
+            .all(|(want, token)| view.has_label(graph, id, want, *token))),
         // Genuinely dynamic label expressions need the labels as
         // strings; `node_labels` returning None is this path's
         // visibility read (invisible nodes have no labels).
@@ -557,19 +569,26 @@ pub(crate) fn node_ok(
             let Some(labels) = view.labels(graph, id) else {
                 return Ok(false);
             };
-            if !label_expr_matches(graph, row, params, expr, &labels, false)? {
-                return Ok(false);
-            }
+            label_expr_matches(graph, row, params, expr, &labels, false)
         }
         // No label expression at all: bare visibility.
-        None => {
-            if !view.visible(graph, id) {
-                return Ok(false);
-            }
-        }
+        None => Ok(view.visible(graph, id)),
     }
-    let want = pattern_match_props(graph, row, np.properties.as_ref(), &np.prop_keys, params)?;
-    Ok(props_all_match(&want, |key| view.prop(graph, id, key)))
+}
+
+/// Property-map half of [`node_ok`] against pre-evaluated wanted entries.
+pub(crate) fn node_props_ok(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    np: &NodePattern,
+    row: &Row,
+    want: &[(NamedToken, Value)],
+) -> bool {
+    if want.is_empty() {
+        return true;
+    }
+    let view = ReadView::of(graph, np, row, id);
+    props_all_match(want, |key| view.prop(graph, id, key))
 }
 
 /// The part of [`node_ok`] that is decidable before a stop's own bindings

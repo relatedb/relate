@@ -234,14 +234,11 @@ fn the_gate_declines_every_unsupported_shape() {
         "MATCH (c:Comment)-[:T]->(:Root) WHERE c.length > 1000 RETURN count(c.id)",
         // OPTIONAL keeps the per-row null-binding arm.
         "OPTIONAL MATCH (c:Comment) WHERE c.length > 1000 RETURN count(c.id)",
-        // A pattern property map stays with node_ok's map check.
-        "MATCH (c:Comment {length: 2000}) RETURN count(c.id)",
         // A function over the row.
         "MATCH (c:Comment) WHERE size(c.id) > 3 RETURN count(c.id)",
         // Bindings carried into the clause: not the unbound seed row.
         "UNWIND [1000, 3000] AS min MATCH (c:Comment) WHERE c.length > min RETURN count(c.id)",
-        // A sink projection runs in the match sink.
-        "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id",
+        // ORDER BY runs in the match sink's ordered projection.
         "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id ORDER BY c.id",
         // A second pattern in the same MATCH.
         "MATCH (c:Comment), (r:Root) WHERE c.length > 1000 RETURN count(c.id)",
@@ -249,6 +246,14 @@ fn the_gate_declines_every_unsupported_shape() {
         "MATCH p = (c:Comment) WHERE c.length > 1000 RETURN count(p)",
     ] {
         differential(&g, cypher, false).unwrap();
+    }
+    // Shapes newly admitted by ZeroHopBatchPlan + direct projection: inline
+    // scope-invariant property maps and unpaged direct `RETURN` projections.
+    for cypher in [
+        "MATCH (c:Comment {length: 2000}) RETURN count(c.id)",
+        "MATCH (c:Comment) WHERE c.length > 1000 RETURN c.id",
+    ] {
+        differential(&g, cypher, true).unwrap();
     }
 }
 

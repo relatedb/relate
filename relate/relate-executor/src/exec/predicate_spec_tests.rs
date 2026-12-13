@@ -616,7 +616,7 @@ fn an_invalid_regex_error_matches_the_generic_path() {
 #[test]
 fn a_non_list_in_bound_answers_as_the_one_element_list_on_both_paths() {
     let g = one_p_node();
-    let in_query = "MATCH (x:P) WHERE x.s IN $tag RETURN x.id AS id";
+    let in_query = "MATCH (x:P) WHERE x.s IN $tag RETURN x.id AS id ORDER BY id";
     let scalar_match = BTreeMap::from([("tag".to_string(), Value::String("a".into()))]);
     assert_eq!(
         gated(&g, &scalar_match, in_query).rows.len(),
