@@ -10,7 +10,7 @@
 //! strict `RetainedTotal` + `WorkspaceCharge` accounting, and merging on the
 //! coordinator via [`AggAccum::merge_from`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use indexmap::map::Entry;
@@ -26,7 +26,7 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
 use crate::group_key::GroupKey;
-use crate::hash_seed::IdMap;
+use crate::hash_seed::{seeded_map, SeededMap};
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
@@ -174,13 +174,24 @@ fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<
 /// `region`, `year`, ...) hits 100% allocation-free.
 const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
 
-#[derive(Default)]
 struct SingleScalarIndex {
-    ints: IdMap<i64, usize>,
-    strings: HashMap<Arc<str>, usize>,
+    ints: SeededMap<i64, usize>,
+    strings: SeededMap<Arc<str>, usize>,
     bools: [Option<usize>; 2],
     null_slot: Option<usize>,
     entries: usize,
+}
+
+impl Default for SingleScalarIndex {
+    fn default() -> Self {
+        Self {
+            ints: seeded_map(),
+            strings: seeded_map(),
+            bools: [None, None],
+            null_slot: None,
+            entries: 0,
+        }
+    }
 }
 
 impl SingleScalarIndex {
@@ -527,7 +538,11 @@ fn try_eval_surviving_batch_guarded(
     scratch: &mut WorkerScratch,
     table: &mut PartialTable,
 ) -> Result<bool> {
-    if graph.has_write_overlay() || scratch.needs_row || keys.len() > 1 {
+    if !graph.has_no_pending_writes()
+        || graph.base().serving_store(graph.snapshot_ts()).is_some()
+        || scratch.needs_row
+        || keys.len() > 1
+    {
         return Ok(false);
     }
     let key_is_guarded = |op: &ZeroHopOperand<'_>| {
