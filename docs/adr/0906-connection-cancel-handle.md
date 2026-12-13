@@ -132,3 +132,17 @@ statement it means to stop has finished.
 - **Reuse ADR-0870's flag on native.** It would make a foreign memory
   location the engine polls on every platform, for a capability a native
   thread can express with an owned handle.
+
+## Later references
+
+Decision 5 said a statement cancelled inside an open explicit transaction
+fails only that statement and the transaction survives, "the same as a
+timed-out statement". The engine's behaviour, which the implementation, its
+tests and `docs/api` state, is that a cancelled statement ends with the
+cancellation error and, like a timed-out one
+([ADR-0692](./0692-statement-timeout.md)), fails the explicit transaction:
+the next statement answers that a rollback is required, and the caller rolls
+back. A statement in a `CALL { … } IN TRANSACTIONS` write batch is restored
+to its mark and the batch stays, as decision 5 already said. This matches
+Neo4j. No behaviour changed; the decision's sentence about the transaction
+surviving is superseded by this note, and the rest of the decision stands.
