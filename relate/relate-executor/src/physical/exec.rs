@@ -31,7 +31,7 @@ pub(crate) fn execute_physical_read(
     let _membership_index = MembershipIndexGuard::enter();
 
     if let Some(sink) = sink {
-        sink.columns(&plan.columns)?;
+        let mut columns_sent = false;
         let mut batch = Vec::new();
         let mut on_row = |row: Vec<Value>| -> Result<BatchFlow> {
             batch.push(row);
@@ -39,6 +39,10 @@ pub(crate) fn execute_physical_read(
                 view.check_cancelled()?;
                 let chunk = std::mem::take(&mut batch);
                 view.check_result_expansion(&chunk)?;
+                if !columns_sent {
+                    sink.columns(&plan.columns)?;
+                    columns_sent = true;
+                }
                 if matches!(sink.batch(chunk)?, BatchFlow::Stop) {
                     return Err(Error::cancelled());
                 }
@@ -46,6 +50,9 @@ pub(crate) fn execute_physical_read(
             Ok(BatchFlow::Continue)
         };
         emit_rows(&plan.root, view, params, &mut on_row)?;
+        if !columns_sent {
+            sink.columns(&plan.columns)?;
+        }
         if !batch.is_empty() {
             view.check_cancelled()?;
             view.check_result_expansion(&batch)?;
