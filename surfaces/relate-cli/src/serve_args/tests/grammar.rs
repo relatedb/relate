@@ -528,3 +528,34 @@ fn parse_rejects_unknown_flags_and_positionals() {
         );
     }
 }
+
+#[cfg(feature = "mcp")]
+#[test]
+fn parse_tools_mode_accepts_known_values_and_rejects_unknown() {
+    use relate_mcp::OntologyToolsMode;
+
+    for expected in OntologyToolsMode::ALL {
+        let cmd = parse_serve_args(&args(&[
+            "--database",
+            ":memory:",
+            "--mcp",
+            "stdio",
+            "--tools",
+            expected.as_str(),
+        ]))
+        .expect("parses");
+        assert_eq!(cmd.tools, Some(expected));
+    }
+
+    let err = parse_serve_args(&args(&[
+        "--database",
+        ":memory:",
+        "--mcp",
+        "stdio",
+        "--tools",
+        "bogus",
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("--tools"), "{err}");
+}

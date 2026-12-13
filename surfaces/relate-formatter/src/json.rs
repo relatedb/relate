@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use relate_model::wire;
 use relate_model::CypherValue;
 
-use crate::{Formatter, RowCap, StatementMeta};
+use crate::{Formatter, StatementMeta};
 
 impl Formatter {
     pub(crate) fn format_json(
@@ -34,7 +34,7 @@ impl Formatter {
         // the PROFILE wrapper's shape and gram.rs's bare-vs-wrapped
         // decision — so a capped result's type change is itself the loud
         // signal that the result is not complete.
-        let data = serde_json::Value::Array(wire::rows_for_result(columns, rows));
+        let wire_rows = wire::rows_for_result(columns, rows);
         let mut riders = serde_json::Map::new();
         if let Some(view) = meta.plan {
             riders.extend(plan_json(view));
@@ -50,7 +50,10 @@ impl Formatter {
             );
         }
         if let Some(cap) = meta.row_cap {
-            riders.insert(RowCap::WIRE_KEY.to_string(), cap.to_wire_json(rows.len()));
+            riders.insert(
+                relate_model::wire::ROW_CAP_KEY.to_string(),
+                cap.to_wire_json(&wire_rows),
+            );
         }
         // LABS-1120: the timing rider — present whenever the caller
         // passed a result behind the render, so the machine modes'
@@ -62,6 +65,7 @@ impl Formatter {
                 riders.insert(key.to_string(), value);
             }
         }
+        let data = serde_json::Value::Array(wire_rows);
         let output = match meta.plan {
             // The EXPLAIN arm — read off the view's typed classification,
             // never re-derived from the result's shape — renders the
@@ -100,8 +104,9 @@ impl Formatter {
     ) -> std::io::Result<()> {
         // The rows first, then the plan as a final line (LABS-373): a
         // PROFILE run keeps its data in the JSONL stream.
-        for row in wire::rows_for_result(columns, rows) {
-            write_json_line(w, &row)?;
+        let wire_rows = wire::rows_for_result(columns, rows);
+        for row in &wire_rows {
+            write_json_line(w, row)?;
         }
         // The plan rides keyed (`{"plan": {…}, "notifications": […]}`, the
         // notification list beside the tree through the same plan-object
@@ -131,7 +136,7 @@ impl Formatter {
             write_json_line(
                 w,
                 &serde_json::json!({
-                    RowCap::WIRE_KEY: cap.to_wire_json(rows.len())
+                    relate_model::wire::ROW_CAP_KEY: cap.to_wire_json(&wire_rows)
                 }),
             )?;
         }
@@ -178,20 +183,19 @@ impl Formatter {
             "columnTypes".to_string(),
             serde_json::json!(meta.column_types),
         );
-        envelope.insert(
-            "rows".to_string(),
-            serde_json::Value::Array(wire::rows_for_result(columns, rows)),
-        );
+        let wire_rows = wire::rows_for_result(columns, rows);
+        let row_cap_wire = meta.row_cap.map(|cap| cap.to_wire_json(&wire_rows));
+        envelope.insert("rows".to_string(), serde_json::Value::Array(wire_rows));
         envelope.insert(
             "truncated".to_string(),
-            serde_json::Value::Bool(meta.row_cap.is_some()),
+            serde_json::Value::Bool(row_cap_wire.is_some()),
         );
         // ADR-0403: the cut's counts in-band, one keyed object beside the
         // legacy bool — present only when the rows were capped, the `plan`
         // key's presence policy, so a capped result never reads as
         // complete.
-        if let Some(cap) = meta.row_cap {
-            envelope.insert(RowCap::WIRE_KEY.to_string(), cap.to_wire_json(rows.len()));
+        if let Some(record) = row_cap_wire {
+            envelope.insert(relate_model::wire::ROW_CAP_KEY.to_string(), record);
         }
         // ADR-0363 decision 9: the complete list, always present, one
         // writer: a plan arm's extend carries it inside the plan object

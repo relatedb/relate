@@ -400,13 +400,16 @@ pub fn query_result_to_wire(result: &QueryResult) -> crate::Result<serde_json::V
     // text states the scope — the statement itself executed; only its plan
     // document is refused.
     Ok(relate_model::wire::response_envelope(
-        &result.header.columns,
-        &result.header.column_types,
-        wire_rows,
-        stats,
-        result.notifications(),
-        timing_stamp_ms(result),
-        plan_wire_json(result)?,
+        relate_model::wire::ResponseEnvelope {
+            columns: &result.header.columns,
+            column_types: &result.header.column_types,
+            rows: wire_rows,
+            stats,
+            notifications: result.notifications(),
+            timings: timing_stamp_ms(result),
+            plan: plan_wire_json(result)?,
+            row_cap: None,
+        },
     ))
 }
 

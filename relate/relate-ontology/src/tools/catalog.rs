@@ -259,7 +259,18 @@ impl OntologyToolCatalog {
     /// `aliases`, and parameter names with optional scope, type, and limit
     /// filters.
     pub fn search(&self, query: &ToolSearchQuery<'_>) -> Vec<&ResolvedTool> {
-        search_tools(self.tools.values(), query)
+        self.search_matching(query, |_| true)
+    }
+
+    /// Lexical search over tools accepted by `predicate`, applying
+    /// `query.limit` after filtering so callers with an admission policy (such
+    /// as read-only servers) keep bounded truncation in one place.
+    pub fn search_matching(
+        &self,
+        query: &ToolSearchQuery<'_>,
+        mut predicate: impl FnMut(&ResolvedTool) -> bool,
+    ) -> Vec<&ResolvedTool> {
+        search_tools(self.tools.values().filter(|tool| predicate(tool)), query)
     }
 }
 

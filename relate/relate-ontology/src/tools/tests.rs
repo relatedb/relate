@@ -446,3 +446,93 @@ fn searches_across_name_title_description_scope_aliases_and_params() {
     });
     assert_eq!(limited.len(), 1);
 }
+
+#[test]
+fn wire_tool_types_match_the_vendored_schema() {
+    let schema_types = crate::fixtures::schema_enum("ToolType");
+    let schema_refs: Vec<&str> = schema_types.iter().map(String::as_str).collect();
+    assert_eq!(schema_refs, relate_model::mcp_tools::ONTOLOGY_TOOL_TYPES);
+}
+
+#[test]
+fn parse_tool_type_accepts_all_wire_names_and_rejects_unknown() {
+    for raw in relate_model::mcp_tools::ONTOLOGY_TOOL_TYPES {
+        let parsed = super::parse_tool_type(raw).unwrap();
+        assert_eq!(parsed.as_str(), *raw);
+    }
+
+    let err = super::parse_tool_type("BOGUS").unwrap_err();
+    assert_eq!(err.raw, "BOGUS");
+    let msg = err.to_string();
+    for raw in relate_model::mcp_tools::ONTOLOGY_TOOL_TYPES {
+        assert!(msg.contains(raw), "{msg}");
+    }
+}
+
+#[test]
+fn wire_tool_scopes_match_tool_scope_kind() {
+    assert_eq!(
+        ToolScopeKind::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>(),
+        relate_model::mcp_tools::ONTOLOGY_TOOL_SCOPES
+    );
+}
+
+#[test]
+fn wire_document_formats_match_document_format() {
+    assert_eq!(
+        crate::DocumentFormat::Yaml.as_str(),
+        relate_model::mcp_tools::DEFAULT_ONTOLOGY_DOCUMENT_FORMAT
+    );
+    let mut format_names: Vec<&str> = crate::DocumentFormat::ALL
+        .iter()
+        .map(|f| f.as_str())
+        .collect();
+    let mut wire_formats: Vec<&str> = relate_model::mcp_tools::ONTOLOGY_DOCUMENT_FORMATS.to_vec();
+    format_names.sort_unstable();
+    wire_formats.sort_unstable();
+    assert_eq!(format_names, wire_formats);
+}
+
+#[test]
+fn search_matching_applies_limit_after_predicate() {
+    let model = doc_with(
+        r#","nodes":{
+            "Person":{
+                "label":"Person",
+                "extensions":{"tools":{
+                    "a_write":{
+                        "type":"CANONICAL_WRITE_QUERY",
+                        "name":"A write",
+                        "description":"A write",
+                        "query":"CREATE (:Person)"
+                    },
+                    "b_read":{
+                        "type":"CANONICAL_READ_QUERY",
+                        "name":"B read",
+                        "description":"B read",
+                        "query":"MATCH (p:Person) RETURN p"
+                    },
+                    "c_read":{
+                        "type":"CANONICAL_READ_QUERY",
+                        "name":"C read",
+                        "description":"C read",
+                        "query":"MATCH (p:Person) RETURN count(p)"
+                    }
+                }}
+            }
+        }"#,
+    );
+    let catalog = OntologyToolCatalog::from_model(&model);
+    let hits = catalog.search_matching(
+        &ToolSearchQuery {
+            limit: Some(1),
+            ..Default::default()
+        },
+        crate::ResolvedTool::is_read_only,
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].name, "Person__b_read");
+}

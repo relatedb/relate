@@ -15,6 +15,7 @@ fn server(auth: AuthConfig) -> McpServer {
             ..McpServerConfig::default()
         },
     )
+    .unwrap()
 }
 
 // base64("neo4j:s3cret") / base64("neo4j:wrong") — RFC 7617 credentials.

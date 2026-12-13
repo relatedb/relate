@@ -258,6 +258,7 @@ mod tests {
                 ..McpServerConfig::default()
             },
         )
+        .unwrap()
     }
 
     const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;

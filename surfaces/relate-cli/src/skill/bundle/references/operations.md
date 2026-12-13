@@ -167,6 +167,97 @@ errors, or you cannot set the opt-in, fall back to the schema discovery
 recipes below. The full surface (`set`, `get`, `drop`, `apply`) is in
 `docs/reference/ontology-procedures.md`.
 
+### Defining and serving ontology tools over MCP (preview)
+
+> **Preview opt-in required:** MCP `get_ontology` gates behind the `ontology`
+> preview feature (alongside `db.ontology.*`), while MCP ontology tool
+> exposure (`--tools list|search`) gates behind the separate `ontology-tools`
+> preview feature (`--preview ontology-tools`, `RELATE_PREVIEW=ontology-tools`,
+> or `preview: [ontology-tools]` in `relate.yaml`, ADR-0912) so tool exposure
+> stays opt-in independently. Without `ontology-tools`, MCP hides all catalog
+> and discovery tools and passing `--tools list` or `--tools search` fails
+> closed at startup.
+
+Define parameterized `CANONICAL_READ_QUERY` (or `CANONICAL_WRITE_QUERY`)
+tools in an Ontology Graph Spec **2.0.0** document (committed as
+`ontology.yaml` in a markdown/folder vault or stored via
+`CALL db.ontology.set($doc)`). Tools can live at three scopes:
+
+- **Model** (`extensions.tools.<tool_id>`) → MCP name `<tool_id>`
+- **Node** (`nodes.<node_id>.extensions.tools.<tool_id>`) → MCP name `<node_id>__<tool_id>` (description prefixed `[Node: <node_id>]`)
+- **Relationship** (`relationships.<rel_id>.extensions.tools.<tool_id>`) → MCP name `<rel_id>__<tool_id>` (description prefixed `[Relationship: <rel_id>]`)
+
+```yaml
+schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
+id: my-vault-schema
+version: "1"
+extensions:
+  tools:
+    search_notes:
+      type: CANONICAL_READ_QUERY
+      name: Search notes by title
+      description: Fulltext search notes by title.
+      query: |
+        CALL db.index.fulltext.queryNodes('note_title', $query) YIELD node, score
+        RETURN node.name AS name, score ORDER BY score DESC LIMIT $limit
+      parameters:
+        query: { type: STRING, description: Search terms }
+        limit: { type: INTEGER, description: Max rows }
+nodes:
+  Note:
+    label: Note
+    properties:
+      name: { type: STRING, key: true }
+      tags: { type: LIST<STRING> }
+    extensions:
+      tools:
+        by_tag:
+          type: CANONICAL_READ_QUERY
+          name: Find notes by tag
+          description: List notes carrying a tag.
+          query: MATCH (n:Note) WHERE $tag IN n.tags RETURN n.name AS name ORDER BY n.name
+          parameters:
+            tag: { type: STRING, description: Tag name }
+```
+
+Names are sanitized to `[A-Za-z0-9_-]` (max 64 chars); built-in MCP tool
+names (`read_cypher`, `write_cypher`, `get_schema`, `get_ontology`,
+`search_tools`, `run_read_tool`, `run_write_tool`) are reserved and
+rejected at `db.ontology.set`. Parameter types (`STRING`, `INTEGER`,
+`FLOAT`, `BOOLEAN`, and `LIST<…>`) are validated strictly against the
+generated closed JSON Schema (`additionalProperties: false`).
+
+Serve the store over MCP (`stdio` or streamable HTTP port) with `--preview
+ontology-tools` (add `ontology` as well if you also want `get_ontology` and
+`db.ontology.*`) and pick the `--tools` mode:
+
+```bash
+# Default (--tools list): project every ontology tool directly into tools/list
+relate serve -d ./mydata --read-only --preview ontology-tools --mcp stdio
+
+# Both get_ontology and progressive discovery (--tools search): expose
+# search_tools + run_read_tool (and run_write_tool when writable)
+relate serve -d ./mydata --read-only --preview ontology,ontology-tools --mcp stdio --tools search
+
+# Built-ins only (--tools off): expose get_ontology (with ontology preview),
+# hide catalog & meta-tools
+relate serve -d ./mydata --read-only --preview ontology --mcp 8000 --tools off
+```
+
+- Under `--tools search`, call `search_tools` (`query`, optional `scope`:
+  `model|node|relationship`, optional `type`, optional `limit`) to retrieve
+  matching tool names and full `inputSchema`s, then execute with
+  `run_read_tool` (`{name, arguments, max_rows?, timeout_seconds?}`) or
+  `run_write_tool`.
+- Under `--read-only`, `CANONICAL_WRITE_QUERY` tools and `run_write_tool`
+  are hidden and refused; `CANONICAL_READ_QUERY` tools are always
+  runtime-gated against mutations.
+- On stdio with `--tools list`, the server advertises
+  `capabilities.tools.listChanged: true` and emits
+  `notifications/tools/list_changed` after any committed `db.ontology.set`
+  or `db.ontology.drop` (HTTP reads the live catalog statelessly per
+  request and sets `listChanged: false`).
+
 ## Schema discovery recipes
 
 ```cypher

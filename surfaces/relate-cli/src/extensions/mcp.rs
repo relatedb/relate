@@ -692,7 +692,7 @@ impl<O: Write> Session<O> {
     /// against the cap and written as the same `String`.
     fn tool_response(&self, id: &Value, result: &Value) -> Result<String, McpRefusal> {
         let text = result.to_string();
-        let line = Response::success(id.clone(), mcp::tool_result(&text)).to_line();
+        let line = Response::success(id.clone(), mcp::tool_result(&text, false)).to_line();
         let limit = self.caps.mcp_response_bytes();
         if line.len() as u64 > limit {
             return Err(McpRefusal::ResultTooLarge { limit });

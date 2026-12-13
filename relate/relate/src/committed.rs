@@ -26,7 +26,8 @@
 //! the swap from [`installed_document`], beside the committed-source
 //! flag [`crate::ontology::set_committed_source`]. ADR-0719's re-cut is decided once, before either half, by
 //! [`resolve`]: the mapping facts always apply, the document only while
-//! the `ontology` feature is enabled for the open. A fresh open runs facts on the
+//! `ontology` or `ontology-tools` is enabled for the open (`None` when neither
+//! is on). A fresh open runs facts on the
 //! store's own graph, then installs the state; a follow reload runs
 //! facts on the **replacement** graph *before* the swap, so a
 //! failing application refuses the reload with the old graph still
@@ -39,14 +40,16 @@ use crate::{Error, Result};
 /// A store's committed schema with ADR-0719's re-cut of ADR-0649
 /// decision 5 already decided: the mapping facts — how the vault
 /// loads — unconditionally, the document only when the open's resolved
-/// preview set enables `ontology`. Built by [`resolve`], the one place
+/// preview set enables `ontology` or `ontology-tools` (`None` when neither is
+/// on). Built by [`resolve`], the one place
 /// the split is decided; the WAL segment magic, the open tail and the
 /// follow reload all read the decided value.
 pub(crate) struct ResolvedCommitted {
     pub(crate) graph_type: relate_engine_api::graph_type::GraphTypeSpec,
     pub(crate) indexes: Vec<relate_storage::CommittedIndex>,
-    /// The document state this open installs — `None` while the
-    /// `ontology` feature is off, whatever the file holds.
+    /// The document state this open installs — `None` while neither the
+    /// `ontology` nor the `ontology-tools` feature is on, whatever the file
+    /// holds.
     pub(crate) document: Option<String>,
 }
 
@@ -61,12 +64,11 @@ pub(crate) fn resolve(
         graph_type,
         indexes,
     } = committed;
+    let load_document = preview.loads_ontology_document();
     ResolvedCommitted {
         graph_type,
         indexes,
-        document: preview
-            .enabled(relate_core::PreviewFeature::Ontology)
-            .then_some(document),
+        document: load_document.then_some(document),
     }
 }
 

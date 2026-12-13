@@ -88,8 +88,8 @@ pub use store_config::carry as carry_committed_files;
 #[doc(hidden)]
 pub use store_config::CarriedConfig;
 pub use store_config::{
-    peek_directory_codec_name, peek_directory_config, peek_vfs_config, DeclaredCodec, StoreConfig,
-    LOADED_STORE_CONFIG_FILE,
+    peek_directory_codec_name, peek_directory_config, peek_preflight_config, peek_vfs_config,
+    DeclaredCodec, StoreConfig, LOADED_STORE_CONFIG_FILE,
 };
 /// The typed marker a checkpoint dump reports — nameable at the crate
 /// root because the `checkpoint` family above hands it to every caller.
@@ -630,7 +630,6 @@ impl StoreTarget {
 /// The one place a `file://` prefix is stripped: every filesystem-URI caller
 /// (open, reset, cold info) shares it. Call only after the remote-scheme
 /// check; a bare path passes through unchanged.
-#[cfg(not(target_arch = "wasm32"))]
 fn filesystem_uri_path(uri: &str) -> &str {
     uri.strip_prefix("file://").unwrap_or(uri)
 }
@@ -641,7 +640,6 @@ fn filesystem_uri_path(uri: &str) -> &str {
 /// a remote scheme — the same classification `parse_uri_inner` applies at
 /// open. Surface-side sibling files (the auth token, ADR-0232) resolve
 /// through here.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn local_uri_path(uri: &str) -> Result<Option<&str>> {
     if is_memory_uri(uri) {
         return Ok(None);

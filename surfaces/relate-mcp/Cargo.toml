@@ -14,6 +14,7 @@ license.workspace = true
 
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
+relate-core = { workspace = true }
 relate-model = { workspace = true }
 relate-auth = { workspace = true }
 relate-http = { workspace = true }

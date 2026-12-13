@@ -25,17 +25,18 @@ fn cli_surface_golden_row_envelope_uses_rows_key() {
     // row is the first row, so its envelope carries the shared derivation as
     // `columnTypes` beside `columns`.
     let column_types = golden::column_types(&row);
-    let env = wire::response_envelope(
-        &columns,
-        &column_types,
+    let env = wire::response_envelope(wire::ResponseEnvelope {
+        columns: &columns,
+        column_types: &column_types,
         rows,
-        wire::stats_to_wire_json(&snap),
+        stats: wire::stats_to_wire_json(&snap),
         // ADR-0363 decision 9: the always-present notification list, empty
         // when the golden row carries none.
-        &[],
-        golden::FIXTURE_TIMING_STAMP,
-        None,
-    );
+        notifications: &[],
+        timings: golden::FIXTURE_TIMING_STAMP,
+        plan: None,
+        row_cap: None,
+    });
     assert_eq!(env, expected);
     assert!(env.get("rows").is_some());
     assert!(env.get("data").is_none());
@@ -74,15 +75,16 @@ fn cli_surface_reaches_shared_write_only_envelope() {
     // empty-columns path from the CLI build graph.
     let (columns, rows, stats, expected) = golden::envelope_write_only();
     let wire_rows = wire::rows_for_result(&columns, &rows);
-    let env = wire::response_envelope(
-        &columns,
-        &[],
-        wire_rows,
-        wire::stats_to_wire_json(&stats),
-        &[],
-        golden::FIXTURE_TIMING_STAMP,
-        None,
-    );
+    let env = wire::response_envelope(wire::ResponseEnvelope {
+        columns: &columns,
+        column_types: &[],
+        rows: wire_rows,
+        stats: wire::stats_to_wire_json(&stats),
+        notifications: &[],
+        timings: golden::FIXTURE_TIMING_STAMP,
+        plan: None,
+        row_cap: None,
+    });
     assert_eq!(env, expected);
     assert_eq!(env["rows"], serde_json::json!([]));
     // ADR-0224: no columns, so no column types.

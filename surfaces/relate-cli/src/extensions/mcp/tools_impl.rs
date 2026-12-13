@@ -31,15 +31,14 @@ impl<O: Write> Session<O> {
         &mut self,
         arguments: &serde_json::Map<String, Value>,
     ) -> Result<Value, ToolFailure> {
-        let Some(text) = arguments.get("text").and_then(Value::as_str) else {
-            return Err(ToolError::InvalidParams {
-                detail: "missing string \"text\"".to_string(),
-            }
-            .into());
-        };
+        let text = relate_mcp::tools::required_string_arg(arguments, relate_wire::mcp::ARG_TEXT)?;
+        let starters = relate_mcp::tools::optional_string_array_arg(
+            arguments,
+            relate_wire::mcp::ARG_STARTERS,
+        )?;
         self.summary = Some(RunSummary {
             text: text.to_string(),
-            starters: string_array_arg(arguments.get("starters"), "starters", Vec::new())?,
+            starters,
         });
         Ok(json!({}))
     }
@@ -123,26 +122,6 @@ fn unexpected(tool: &str) -> ToolFailure {
     ToolFailure::Fatal(McpError::UnexpectedOutcome {
         tool: tool.to_string(),
     })
-}
-
-/// An optional string-array argument: absent or null is `default`, an array
-/// of strings is itself, anything else the pinned refusal naming the key.
-fn string_array_arg(
-    value: Option<&Value>,
-    key: &str,
-    default: Vec<String>,
-) -> Result<Vec<String>, ToolError> {
-    let detail = || ToolError::InvalidParams {
-        detail: format!("\"{key}\" must be an array of strings"),
-    };
-    match value {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_string).ok_or_else(detail))
-            .collect(),
-        Some(_) => Err(detail()),
-    }
 }
 
 /// One statement's mutation counters, in the wire's canonical vocabulary —

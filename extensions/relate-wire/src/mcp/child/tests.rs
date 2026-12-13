@@ -106,7 +106,7 @@ fn the_server_facts_decode_the_initialize_result() {
 fn the_child_reads_the_envelope_then_initializes_and_calls() {
     let (mut child, _facts) = started_child(&response_line(
         2,
-        tool_result("{\"counts\":{\"nodes_created\":3}}"),
+        tool_result("{\"counts\":{\"nodes_created\":3}}", false),
     ));
     let result = child
         .call(
@@ -269,7 +269,7 @@ fn a_per_batch_child_streams_past_the_published_stream_cap() {
     // cap — the per-call caps and the store's live-graph limit are
     // that session's bounds, never a whole-run byte count.
     let facts = facts_under(PER_BATCH, 8);
-    let mut child = answering_child_with(facts, 8, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child_with(facts, 8, || tool_result("{\"counts\":{}}", false));
     for _ in 0..8 {
         child
             .call(REPORT_OUTPUT, json!({"text": "chunk"}))
@@ -289,7 +289,7 @@ fn a_whole_import_child_refuses_past_the_published_stream_cap() {
     // accounting crosses it, the refusal names the framing and the
     // remedy, and the refusing call never ships.
     let facts = facts_under(WHOLE_IMPORT, 512);
-    let mut child = answering_child_with(facts, 64, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child_with(facts, 64, || tool_result("{\"counts\":{}}", false));
     let mut refusal = None;
     for _ in 0..64 {
         if let Err(error) = child.call(REPORT_OUTPUT, json!({"text": "chunk"})) {
@@ -316,7 +316,7 @@ fn write_rows_chunks_at_the_row_cap() {
     // call, every row lands, and no call exceeds the row cap.
     let ids = 0..(MAX_ROWS_PER_STATEMENT as i64 + 5);
     let expected_calls = 2;
-    let mut child = answering_child(expected_calls, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(expected_calls, || tool_result("{\"counts\":{}}", false));
     child
         .write_rows(
             "UNWIND $rows AS row CREATE (n:N {id: row.id})",
@@ -345,7 +345,7 @@ fn write_rows_chunks_at_the_row_cap() {
 
 #[test]
 fn write_rows_joins_one_chunks_rows_under_the_statement_cap() {
-    let mut child = answering_child(1, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(1, || tool_result("{\"counts\":{}}", false));
     child
         .write_rows("X", [json!({"id": 1}), json!({"id": 2})].into_iter())
         .unwrap();
@@ -365,7 +365,7 @@ fn a_row_over_the_cap_behind_a_nonempty_chunk_refuses() {
     // branch would flush the small chunk and then — without the
     // single-row bound — open a fresh chunk that ships the oversized
     // row over the cap. The refusal must land BEFORE anything ships.
-    let mut child = answering_child(0, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(0, || tool_result("{\"counts\":{}}", false));
     let huge = "x".repeat(MAX_STATEMENT_BYTES as usize);
     let rows = [json!({ "id": 0 }), json!({ "blob": huge })];
     let err = child.write_rows("X", rows.into_iter()).unwrap_err();
@@ -383,7 +383,7 @@ fn a_row_over_the_cap_behind_a_nonempty_chunk_refuses() {
 #[test]
 fn write_rows_writes_nothing_for_an_empty_phase() {
     // A zero-row phase is a no-op: no call, no transaction.
-    let mut child = answering_child(0, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(0, || tool_result("{\"counts\":{}}", false));
     child.write_rows("X", std::iter::empty()).unwrap();
     assert!(calls(&child.out).is_empty());
 }
@@ -392,7 +392,7 @@ fn write_rows_writes_nothing_for_an_empty_phase() {
 fn a_single_row_over_the_statement_cap_refuses() {
     // A row whose serialized bytes alone fill the statement cap: no
     // chunk can carry it, and the refusal names the cap.
-    let mut child = answering_child(0, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(0, || tool_result("{\"counts\":{}}", false));
     let huge = "x".repeat(MAX_STATEMENT_BYTES as usize);
     let err = child
         .write_rows("X", [json!({"blob": huge})].into_iter())
@@ -415,7 +415,7 @@ fn a_single_row_over_the_statement_cap_refuses() {
 /// chunk that fits the cap is the chunk the host admits.
 #[test]
 fn the_counted_chunk_is_the_written_chunk() {
-    let mut child = answering_child(1, || tool_result("{\"counts\":{}}"));
+    let mut child = answering_child(1, || tool_result("{\"counts\":{}}", false));
     let rows = [json!({"id": 1}), json!({"id": 2}), json!({"id": 3})];
     child.write_rows("X", rows.clone().into_iter()).unwrap();
     let calls = calls(&child.out);
@@ -429,7 +429,7 @@ fn the_counted_chunk_is_the_written_chunk() {
 
 #[test]
 fn update_schema_sends_the_ddl_statement() {
-    let mut child = answering_child(1, || tool_result("{\"created\":[\"file_content\"]}"));
+    let mut child = answering_child(1, || tool_result("{\"created\":[\"file_content\"]}", false));
     let result = child
         .update_schema(
             "CREATE FULLTEXT INDEX file_content IF NOT EXISTS FOR (f:File) ON EACH [f.name]",

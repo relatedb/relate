@@ -200,12 +200,25 @@ macro_rules! row_closed_text {
     };
 }
 
+/// The one ontology-document-loading projection, expanded from a registry
+/// row's optional `loads_ontology_document` marker (ADR-0719, ADR-0912):
+/// absent, enabling the feature does not install a store's committed ontology
+/// document; present, it does.
+macro_rules! row_loads_ontology_document {
+    () => {
+        false
+    };
+    (true) => {
+        true
+    };
+}
+
 /// The one registry: each preview feature's variant, doc comment,
-/// kebab-case `RELATE_PREVIEW` name, gate sites, and optional hidden
-/// state are declared from this single list, so a variant cannot exist
-/// without its name and vice versa — a forgotten row is a compile
-/// error, not a runtime `expect`. Every other spelling of a feature
-/// name derives from the enum's own accessors.
+/// kebab-case `RELATE_PREVIEW` name, gate sites, optional hidden state, and
+/// optional `loads_ontology_document(true)` marker are declared from this
+/// single list, so a variant cannot exist without its name and vice versa — a
+/// forgotten row is a compile error, not a runtime `expect`. Every other
+/// spelling of a feature name derives from the enum's own accessors.
 macro_rules! preview_feature_registry {
     ($(
         (
@@ -213,7 +226,8 @@ macro_rules! preview_feature_registry {
             $doc:literal,
             $name:literal,
             [$($site:expr),* $(,)?]
-            $(, hidden($hidden_text:literal))? $(,)?
+            $(, hidden($hidden_text:literal))?
+            $(, loads_ontology_document($loads_doc:tt))? $(,)?
         )
     ),* $(,)?) => {
         /// A gated preview Cypher feature. The table order is the
@@ -303,6 +317,16 @@ macro_rules! preview_feature_registry {
                     $(PreviewFeature::$variant => row_closed_text!($(hidden($hidden_text))?),)*
                 }
             }
+
+            /// Whether enabling this feature installs a store's committed
+            /// ontology document at open / follow-reload (ADR-0719, ADR-0912).
+            /// Derived from the row's `loads_ontology_document` marker in
+            /// `preview_feature_registry!`.
+            pub const fn loads_ontology_document(self) -> bool {
+                match self {
+                    $(PreviewFeature::$variant => row_loads_ontology_document!($($loads_doc)?),)*
+                }
+            }
         }
     };
 }
@@ -387,7 +411,8 @@ preview_feature_registry! {
          off like every other surface of the feature). Row and gates are removed once \
          the spec and the proposal are final.",
         "ontology",
-        [GateSite::ProcedureDispatch, GateSite::CapabilityListing]
+        [GateSite::ProcedureDispatch, GateSite::CapabilityListing],
+        loads_ontology_document(true)
     ),
     (
         ObfuscatedLiterals,
@@ -523,6 +548,17 @@ preview_feature_registry! {
         "physical-plan",
         [GateSite::GatedElsewhere]
     ),
+    (
+        OntologyTools,
+        "Ontology Graph Spec 2.0.0 tool exposure (ADR-0912): MCP `--tools \
+         list|search` catalog and progressive-discovery meta-tools (and future \
+         Cypher `db.ontology.tools()`). Separate from `ontology` so MCP tool \
+         exposure remains opt-in after `ontology` graduates; gated at the MCP \
+         surface (`relate-mcp`).",
+        "ontology-tools",
+        [GateSite::GatedElsewhere],
+        loads_ontology_document(true)
+    ),
 }
 
 /// The registered feature names, comma-separated, for the fail-closed
@@ -556,6 +592,14 @@ impl PreviewFeatures {
     /// No preview features: every gate fails closed.
     pub fn none() -> Self {
         Self(0)
+    }
+
+    /// Whether any enabled feature requires installing a store's committed
+    /// ontology document at open / follow-reload (ADR-0719, ADR-0912).
+    pub fn loads_ontology_document(self) -> bool {
+        PREVIEW_FEATURES
+            .iter()
+            .any(|&feature| self.enabled(feature) && feature.loads_ontology_document())
     }
 
     /// Parse one opt-in value — the single grammar every preview

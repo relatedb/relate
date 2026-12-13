@@ -20,7 +20,7 @@
 
 use crate::parse_error::ParseError;
 
-#[cfg(any(feature = "http", feature = "bolt"))]
+#[cfg(feature = "surface")]
 use super::SurfaceFlag;
 use super::{ServeCmd, SURFACE_FLAGS};
 
@@ -70,9 +70,10 @@ enum Subject {
     #[cfg(feature = "mcp")]
     AnyListener,
     /// The MCP surface on either transport (a listener or `--mcp stdio`):
-    /// the result-cap flags shape what the tools return, not the socket.
+    /// carries its [`SurfaceFlag`] row and the phrase naming what the flag
+    /// configures.
     #[cfg(feature = "mcp")]
-    Mcp,
+    Mcp(&'static SurfaceFlag, &'static str),
 }
 
 impl Subject {
@@ -86,7 +87,7 @@ impl Subject {
             #[cfg(feature = "mcp")]
             Self::AnyListener => cmd.has_listener(),
             #[cfg(feature = "mcp")]
-            Self::Mcp => cmd.mcp.is_some(),
+            Self::Mcp(_, _) => cmd.serves_mcp(),
         }
     }
 
@@ -94,16 +95,15 @@ impl Subject {
     fn refusal(&self, flag: &str) -> String {
         match self {
             #[cfg(any(feature = "http", feature = "bolt"))]
-            Self::Surface(surface) => unbound(flag, surface),
+            Self::Surface(surface) => {
+                unbound_message(flag, &format!("the {} surface", surface.flag), surface)
+            }
             #[cfg(any(feature = "http", feature = "mcp"))]
             Self::HttpPhase(phase) => unbound_http_phase(flag, phase),
             #[cfg(feature = "mcp")]
             Self::AnyListener => auth_unbound_message(flag),
             #[cfg(feature = "mcp")]
-            Self::Mcp => format!(
-                "serve {flag} configures the MCP result cap, which this run does \
-                 not serve: pass --mcp stdio or --mcp PORT or drop {flag}"
-            ),
+            Self::Mcp(surface, what) => unbound_message(flag, what, surface),
         }
     }
 }
@@ -165,13 +165,19 @@ fn unbound_flags() -> impl Iterator<Item = UnboundFlag> {
         UnboundFlag {
             flag: "--max-rows",
             set: |cmd| cmd.max_rows.is_some(),
-            subject: Subject::Mcp,
+            subject: Subject::Mcp(surface_row("--mcp"), "the MCP result cap"),
         },
         #[cfg(feature = "mcp")]
         UnboundFlag {
             flag: "--max-output-bytes",
             set: |cmd| cmd.max_output_bytes.is_some(),
-            subject: Subject::Mcp,
+            subject: Subject::Mcp(surface_row("--mcp"), "the MCP result cap"),
+        },
+        #[cfg(feature = "mcp")]
+        UnboundFlag {
+            flag: "--tools",
+            set: |cmd| cmd.tools.is_some(),
+            subject: Subject::Mcp(surface_row("--mcp"), "MCP ontology tools"),
         },
         #[cfg(feature = "bolt")]
         UnboundFlag {
@@ -205,15 +211,15 @@ pub(super) fn reject(cmd: &ServeCmd) -> Result<(), ParseError> {
     Ok(())
 }
 
-// The uniform surface message: the flag and the table row that would bind
-// its subject. The "pass <flag> <hint>" half projects from the row, so the
-// listener vocabulary is not restated here.
-#[cfg(any(feature = "http", feature = "bolt"))]
-fn unbound(flag: &str, surface: &SurfaceFlag) -> String {
+// The uniform unbound-flag message: the flag, the configured subject, and the
+// table row that would bind it. The "pass <flag> <hint>" half projects from
+// `binder`, so the surface vocabulary is never restated here.
+#[cfg(feature = "surface")]
+fn unbound_message(flag: &str, subject: &str, binder: &SurfaceFlag) -> String {
     format!(
-        "serve {flag} configures the {} surface, which this run does \
+        "serve {flag} configures {subject}, which this run does \
          not serve: pass {} {} or drop {flag}",
-        surface.flag, surface.flag, surface.value_hint
+        binder.flag, binder.value_hint
     )
 }
 
@@ -239,7 +245,7 @@ fn auth_unbound_message(flag: &str) -> String {
 
 /// One compiled surface row, keyed by its command-line flag — the lookup the
 /// unbound-flag messages use so their hint text projects from the table.
-#[cfg(any(feature = "http", feature = "bolt"))]
+#[cfg(feature = "surface")]
 fn surface_row(flag: &str) -> &'static SurfaceFlag {
     SURFACE_FLAGS
         .iter()

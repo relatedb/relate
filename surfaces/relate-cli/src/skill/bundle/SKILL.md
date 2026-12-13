@@ -34,7 +34,7 @@ it:
 |------|------|
 | Vector search: indexes, `SEARCH`, similarity functions | [vector](references/vector.md) |
 | Geospatial: points, distance, bounding boxes, point indexes | [spatial](references/spatial.md) |
-| Operations: storage forms, concurrency, ontology + schema discovery, import | [operations](references/operations.md) |
+| Operations: storage forms, concurrency, ontology + MCP tools (preview), schema discovery, import | [operations](references/operations.md) |
 | Safe operation: read-only use, limits, backups, destructive queries | [agent-safety](references/agent-safety.md) |
 | Pull from Neo4j / Aura into a local database | [pull](references/pull.md) |
 | Bulk-load CSV / Parquet files (local or http) into a new database | [import](references/import.md) |
@@ -313,11 +313,23 @@ docs/api/python/spec.md#visualization-relateviz-optional).
 4. Load the ontology before generating Cypher from a natural-language
    request — `CALL db.ontology.get()` returns the stored ontology document
    as YAML (labels, relationship types, property names with types); `null`
-   means none is set. It requires `RELATE_PREVIEW=ontology`; without it
-   the call fails with `preview feature 'ontology' is not enabled`. Steer
-   labels, relationship types, and property names from the document. If it
-   returns `null`, errors, or you cannot set the opt-in, fall back to schema
-   discovery — `SHOW INDEXES`, `SHOW CONSTRAINTS`,
+   means none is set. Over MCP, call `get_ontology` and prefer any exposed
+   ontology tools (`--tools list`, or `search_tools` + `run_read_tool` /
+   `run_write_tool` under `--tools search`; see
+   [operations](references/operations.md)). **Preview caveat:** `db.ontology.*`
+   and MCP `get_ontology` require the `ontology` preview opt-in
+   (`--preview ontology`, `RELATE_PREVIEW=ontology`, or `preview: [ontology]`
+   in `relate.yaml`); MCP ontology tool exposure (`--tools list|search`) gates
+   behind the separate `ontology-tools` preview opt-in
+   (`--preview ontology-tools`, `RELATE_PREVIEW=ontology-tools`, or
+   `preview: [ontology-tools]` in `relate.yaml`) so tool exposure remains
+   opt-in independently. Without `ontology`, `db.ontology.*` fails with
+   `preview feature 'ontology' is not enabled` and MCP hides `get_ontology`;
+   without `ontology-tools`, MCP hides ontology catalog and discovery tools
+   and explicit `--tools list|search` fails closed at startup. Steer labels, relationship
+   types, and property names from the document; if it returns `null`, errors,
+   or you cannot set the opt-in, fall back to schema discovery —
+   `SHOW INDEXES`, `SHOW CONSTRAINTS`,
    `CALL db.schema.nodeTypeProperties()`, `MATCH (n) UNWIND labels(n) AS l
    RETURN DISTINCT l` (see [operations](references/operations.md)).
 5. Use `$parameters` for all values, never string-interpolated literals.

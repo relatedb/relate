@@ -224,15 +224,16 @@ fn success_envelope_shape() {
     let rows = vec![row_to_wire_json(&columns, &row)];
     let stats = stats_to_wire_json(&WireStatsSnapshot::default());
     let column_types = vec!["INTEGER".to_string(), "STRING".to_string()];
-    let env = response_envelope(
-        &columns,
-        &column_types,
+    let env = response_envelope(ResponseEnvelope {
+        columns: &columns,
+        column_types: &column_types,
         rows,
         stats,
-        &[],
-        golden::FIXTURE_TIMING_STAMP,
-        None,
-    );
+        notifications: &[],
+        timings: golden::FIXTURE_TIMING_STAMP,
+        plan: None,
+        row_cap: None,
+    });
 
     let obj = env.as_object().unwrap();
     // Exactly the sixteen canonical keys, with `rows` (not `data`) — the
@@ -283,15 +284,16 @@ fn success_envelope_carries_native_notification_objects() {
         "the MATCH patterns share no join anchor",
     )
     .with_operator_id(2);
-    let env = response_envelope(
-        &[],
-        &[],
-        Vec::new(),
-        stats_to_wire_json(&WireStatsSnapshot::default()),
-        std::slice::from_ref(&notification),
-        golden::FIXTURE_TIMING_STAMP,
-        None,
-    );
+    let env = response_envelope(ResponseEnvelope {
+        columns: &[],
+        column_types: &[],
+        rows: Vec::new(),
+        stats: stats_to_wire_json(&WireStatsSnapshot::default()),
+        notifications: std::slice::from_ref(&notification),
+        timings: golden::FIXTURE_TIMING_STAMP,
+        plan: None,
+        row_cap: None,
+    });
     let entries = env[notification_keys::NOTIFICATIONS]
         .as_array()
         .expect("the array is present");
@@ -392,15 +394,16 @@ fn golden_row_envelope_round_trips_through_helpers() {
     let (snap, _) = golden::stats_fixture();
     let rows = rows_for_result(&columns, std::slice::from_ref(&row));
     let column_types = golden::column_types(&row);
-    let env = response_envelope(
-        &columns,
-        &column_types,
+    let env = response_envelope(ResponseEnvelope {
+        columns: &columns,
+        column_types: &column_types,
         rows,
-        stats_to_wire_json(&snap),
-        &[],
-        golden::FIXTURE_TIMING_STAMP,
-        None,
-    );
+        stats: stats_to_wire_json(&snap),
+        notifications: &[],
+        timings: golden::FIXTURE_TIMING_STAMP,
+        plan: None,
+        row_cap: None,
+    });
     assert_eq!(env, expected);
 }
 

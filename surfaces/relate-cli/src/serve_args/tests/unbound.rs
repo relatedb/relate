@@ -319,6 +319,22 @@ fn parse_rejects_http_flags_on_an_mcp_listener_only_serve() {
 
 #[cfg(all(feature = "mcp", feature = "http"))]
 #[test]
+fn parse_rejects_tools_without_mcp_surface() {
+    let err = parse_serve_args(&args(&[
+        "--database",
+        ":memory:",
+        "--http",
+        "7474",
+        "--tools",
+        "list",
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("--tools") && err.contains("--mcp"), "{err}");
+}
+
+#[cfg(all(feature = "mcp", feature = "http"))]
+#[test]
 fn parse_rejects_the_tx_limits_on_a_stdio_only_serve() {
     // ADR-0435 §4's knobs configure the HTTP listener's transaction
     // registry; a stdio-only run has no HTTP surface, so each is a loud

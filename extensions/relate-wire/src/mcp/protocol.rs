@@ -18,6 +18,8 @@ use crate::{PER_BATCH, WHOLE_IMPORT};
 
 /// The `initialize` method name.
 pub const METHOD_INITIALIZE: &str = "initialize";
+/// The `ping` method name.
+pub const METHOD_PING: &str = "ping";
 /// The `tools/list` method name.
 pub const METHOD_TOOLS_LIST: &str = "tools/list";
 /// The `tools/call` method name.
@@ -27,12 +29,41 @@ pub const METHOD_TOOLS_CALL: &str = "tools/call";
 /// `protocolVersion`): the published MCP specification revision whose
 /// handshake, `tools/list` and `tools/call` shapes this wire speaks. One
 /// home for both sides — the host answers with it, the child requires it.
+/// The MCP protocol revision the extension mount negotiates (ADR-0447).
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Fallback MCP protocol revision the product MCP server answers when a client
+/// omits `protocolVersion` in `initialize` (`docs/api/mcp/spec.md`). Kept at
+/// `2024-11-05` for compatibility with older MCP hosts; when the client sends
+/// a version, the product server echoes it verbatim.
+pub const PRODUCT_DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// The client's handshake confirmation: the notification MCP sends after a
 /// successful `initialize`, before the first request. It carries no id —
 /// it is the one notification the mount's protocol requires.
 pub const METHOD_INITIALIZED: &str = "notifications/initialized";
+
+/// The server notification signalling that the result of `tools/list` changed
+/// (ADR-0912: emitted on stdio after a committed `db.ontology.set`/`drop`).
+pub const METHOD_TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
+
+/// Serialize a `notifications/tools/list_changed` JSON-RPC 2.0 notification
+/// through the shared [`notification`] constructor.
+pub fn tools_list_changed_notification() -> String {
+    notification(METHOD_TOOLS_LIST_CHANGED).to_line()
+}
+
+/// Build an MCP JSON-RPC 2.0 notification (`id: None`, `params: None`), shared
+/// by the child client (`McpChild::notify`) and the product server's
+/// `notifications/tools/list_changed` emitter.
+pub(crate) fn notification(method: &str) -> crate::jsonrpc::Request<Value> {
+    crate::jsonrpc::Request {
+        jsonrpc: crate::jsonrpc::JSONRPC_VERSION.to_owned(),
+        id: None,
+        method: method.to_owned(),
+        params: None,
+    }
+}
 
 /// Whether `method` names an MCP notification — the one method family a
 /// request may omit its id for. A message without an id whose method is not

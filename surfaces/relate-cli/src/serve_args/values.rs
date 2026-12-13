@@ -134,6 +134,19 @@ pub(super) fn parse_mcp(flag: &str, value: &str) -> Result<McpMode, ParseError> 
     }
 }
 
+/// `--tools`'s value parse (ADR-0912): delegates to [`relate_mcp::OntologyToolsMode`]'s
+/// `FromStr` (whose error names only the accepted values) and wraps it in the
+/// module's one `expects` frame so the CLI owns flag/value wording.
+#[cfg(feature = "mcp")]
+pub(super) fn parse_ontology_tools_mode(
+    flag: &str,
+    value: &str,
+) -> Result<relate_mcp::OntologyToolsMode, ParseError> {
+    value
+        .parse::<relate_mcp::OntologyToolsMode>()
+        .map_err(|reason| expects(flag, "an ontology tools mode", value, reason).into())
+}
+
 /// [`value_flag`]'s pass-through parser for a string-valued flag (`--auth`,
 /// `--bolt-identity`).
 pub(super) fn parse_string(_flag: &str, value: &str) -> Result<String, ParseError> {

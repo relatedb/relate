@@ -93,6 +93,49 @@ fn insert_duration_keys(object: &mut Map<String, Value>, stamp: &TimingStampMs) 
     );
 }
 
+/// Optional truncation metadata carried by [`ResponseEnvelope`] when a
+/// surface cuts rows at its row cap or byte budget (ADR-0403, ADR-0880):
+/// carries `total` and `by`, while `kept` is derived from the rendered rows
+/// inside [`response_envelope`] (or passed to [`Self::to_wire_json`]) so the
+/// two counts cannot diverge or be transposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowCapRecord {
+    pub total: usize,
+    pub by: RowCapBy,
+}
+
+impl RowCapRecord {
+    /// The truncation record's one wire shape (ADR-0403, ADR-0880):
+    /// `{"kept": N, "total": M}`, plus `"by": "bytes"` when the byte budget —
+    /// not the row cap — made the cut, so readers of the row-cap shape are
+    /// unaffected. `kept` is derived directly from `kept_rows.len()` so a
+    /// caller cannot transpose `kept` and `total`.
+    pub fn to_wire_json<T>(self, kept_rows: &[T]) -> Value {
+        let mut record = Map::new();
+        record.insert("kept".into(), Value::from(kept_rows.len()));
+        record.insert("total".into(), Value::from(self.total));
+        if let Some(by) = self.by.wire_name() {
+            record.insert("by".into(), Value::String(by.into()));
+        }
+        Value::Object(record)
+    }
+}
+
+/// Named inputs for [`response_envelope`]: one bundle so optional wire keys
+/// (`plan`, `row_cap`, future riders) extend the struct instead of widening a
+/// positional argument list.
+#[derive(Debug)]
+pub struct ResponseEnvelope<'a> {
+    pub columns: &'a [String],
+    pub column_types: &'a [String],
+    pub rows: Vec<Value>,
+    pub stats: Value,
+    pub notifications: &'a [Notification],
+    pub timings: TimingStampMs,
+    pub plan: Option<Value>,
+    pub row_cap: Option<RowCapRecord>,
+}
+
 /// Build the canonical success response envelope (ADR-0491): the one
 /// construction every JSON surface renders — the pre-0491 envelope plus
 /// the statement's per-phase timing split beside `elapsed_ms`.
@@ -107,52 +150,54 @@ fn insert_duration_keys(object: &mut Map<String, Value>, stamp: &TimingStampMs) 
 /// `elapsed_ms` is the engine-reported statement elapsed in wall-clock
 /// milliseconds (ADR-0221); `parse_ms`/`plan_ms`/`execute_ms` are its
 /// PARSE / PLAN / EXECUTE split (ADR-0491, see [`TimingStampMs`]) — always
-/// populated on this path, never null, riding the one `timings` parameter
+/// populated on this path, never null, riding the one `timings` field
 /// so a construction site cannot carry the total without its split.
 /// `columnTypes` carries the engine-stamped
 /// per-column type names (ADR-0224), beside `columns`, same length and order.
 /// `notifications` is always present — empty on a plain run, populated by
 /// `EXPLAIN`/`PROFILE` (ADR-0363 decision 9) — and its entries are the
 /// engine-native objects `super::notification_to_wire_json` emits.
-pub fn response_envelope(
-    columns: &[String],
-    column_types: &[String],
-    rows: Vec<Value>,
-    stats: Value,
-    notifications: &[Notification],
-    timings: TimingStampMs,
-    plan: Option<Value>,
-) -> Value {
+/// When `row_cap` is `Some`, the builder emits `truncated: true` and
+/// [`ROW_CAP_KEY`] in one place.
+pub fn response_envelope(input: ResponseEnvelope<'_>) -> Value {
     let mut obj = Map::new();
     obj.insert(
         "columns".into(),
-        Value::Array(columns.iter().map(|c| Value::String(c.clone())).collect()),
+        Value::Array(
+            input
+                .columns
+                .iter()
+                .map(|c| Value::String(c.clone()))
+                .collect(),
+        ),
     );
     // ADR-0224: the engine-stamped per-column type names, beside `columns`.
     obj.insert(
         "columnTypes".into(),
         Value::Array(
-            column_types
+            input
+                .column_types
                 .iter()
                 .map(|t| Value::String(t.clone()))
                 .collect(),
         ),
     );
-    obj.insert("rows".into(), Value::Array(rows));
-    obj.insert("stats".into(), stats);
+    let row_cap_wire = input.row_cap.map(|cap| cap.to_wire_json(&input.rows));
+    obj.insert("rows".into(), Value::Array(input.rows));
+    obj.insert("stats".into(), input.stats);
     // ADR-0363 decision 9: always present, empty on a plain run.
     obj.insert(
         notification_keys::NOTIFICATIONS.into(),
-        notifications_to_wire_json(notifications),
+        notifications_to_wire_json(input.notifications),
     );
     // ADR-0221: the engine-reported statement elapsed, in milliseconds;
     // ADR-0491: its PARSE / PLAN / EXECUTE split beside it; LABS-1120: the
     // fine sub-split and the plan-cache outcome — the duration keys from
     // the one table both wire forms share, the outcome beside them.
-    insert_duration_keys(&mut obj, &timings);
+    insert_duration_keys(&mut obj, &input.timings);
     obj.insert(
         "plan_cache".into(),
-        Value::String(timings.plan_cache.into()),
+        Value::String(input.timings.plan_cache.into()),
     );
     obj.insert("error".into(), Value::Null);
     // The structured plan document (LABS-418, ADR-0381): always present,
@@ -160,7 +205,11 @@ pub fn response_envelope(
     // `notifications` (ADR-0363) and `columnTypes` (ADR-0224) use, owned by
     // the canonical builder. The HTTP surface's Neo4j-shaped envelope has
     // its own builder and its own plan keys.
-    obj.insert("plan".into(), plan.unwrap_or(Value::Null));
+    obj.insert("plan".into(), input.plan.unwrap_or(Value::Null));
+    if let Some(record) = row_cap_wire {
+        obj.insert("truncated".into(), Value::Bool(true));
+        obj.insert(ROW_CAP_KEY.into(), record);
+    }
     Value::Object(obj)
 }
 
@@ -213,18 +262,4 @@ pub const DEFAULT_MAX_BYTES: usize = 64 * 1024;
 /// rendered size. The one accounting both the MCP server and the CLI cut by.
 pub fn rendered_row_bytes(row: &Value) -> usize {
     row.to_string().len() + 1
-}
-
-/// The truncation record's one wire shape (ADR-0403, ADR-0880):
-/// `{"kept": N, "total": M}`, plus `"by": "bytes"` when the byte budget — not
-/// the row cap — made the cut, so readers of the row-cap shape are
-/// unaffected. `total` is the rows the statement produced.
-pub fn row_cap_wire_json(kept: usize, total: usize, by: RowCapBy) -> Value {
-    let mut record = Map::new();
-    record.insert("kept".into(), Value::from(kept));
-    record.insert("total".into(), Value::from(total));
-    if let Some(by) = by.wire_name() {
-        record.insert("by".into(), Value::String(by.into()));
-    }
-    Value::Object(record)
 }

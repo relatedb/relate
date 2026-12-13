@@ -122,9 +122,10 @@ pub use parse::{detect_format, parse_document_value, ParsedSource};
 pub use serialize::{to_json_sorted_string, to_json_string, to_yaml_string};
 pub use spec::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI};
 pub use tools::{
-    is_valid_tool_name_char, validate_tool_names, CatalogWarning, NameAdjustment,
-    OntologyToolCatalog, ParseToolScopeError, ReservedNameCollision, ReservedToolNameError,
-    ResolvedTool, ToolArgError, ToolScope, ToolScopeKind, ToolSearchQuery, MAX_TOOL_NAME_LEN,
+    is_valid_tool_name_char, parse_tool_type, validate_tool_names, CatalogWarning, NameAdjustment,
+    OntologyToolCatalog, ParseToolScopeError, ParseToolTypeError, ReservedNameCollision,
+    ReservedToolNameError, ResolvedTool, ToolArgError, ToolScope, ToolScopeKind, ToolSearchQuery,
+    MAX_TOOL_NAME_LEN,
 };
 pub use value::Value;
 

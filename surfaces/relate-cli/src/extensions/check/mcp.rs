@@ -9,7 +9,7 @@ use std::time::Duration;
 use relate_formatter::sanitize_error_text;
 use relate_mcp::tools as tool_layer;
 use relate_wire::mcp::{
-    decode_request, extension_tools_list, tools_for, Capacity, Mount, Response,
+    decode_request, extension_tools, extension_tools_list, Capacity, Response, ToolSpec,
     MCP_PROTOCOL_VERSION, METHOD_INITIALIZE, METHOD_INITIALIZED,
 };
 use relate_wire::read_cap::{write_line, DeadlineReader, LineArrival};
@@ -148,22 +148,15 @@ fn stage_initialized(child: &mut Child, lines: &mut Vec<String>) -> Result<(), F
 /// (it is off doing its import) or that ends after the handshake passes:
 /// nothing was asked of the host that the mount could not answer.
 fn stage_tool_table(child: &mut Child, lines: &mut Vec<String>) -> Result<(), Failure> {
-    let table = extension_tools_list();
-    let served: Vec<String> = tools_for(Mount::Extension)
-        .map(|spec| spec.name.to_string())
-        .collect();
-    let called = serve_tool_requests(child, &table, &served)?;
-    lines.push(match called {
-        Some(tool) => format!(
-            "tools/list: ok (the shared tool table: {} tools; the extension calls '{}')",
-            served.len(),
-            sanitize_error_text(&tool)
-        ),
-        None => format!(
-            "tools/list: ok (the shared tool table: {} tools)",
-            served.len()
-        ),
-    });
+    let specs: Vec<&ToolSpec> = extension_tools().collect();
+    let called = serve_tool_requests(child, &specs)?;
+    let suffix = called
+        .map(|tool| format!("; the extension calls '{}'", sanitize_error_text(&tool)))
+        .unwrap_or_default();
+    lines.push(format!(
+        "tools/list: ok (the shared tool table: {} tools{suffix})",
+        specs.len()
+    ));
     Ok(())
 }
 
@@ -177,11 +170,7 @@ const TOOL_REQUEST_BUDGET: usize = 2;
 /// mount would keep serving it, but the check's contract is the table, not
 /// the import. Returns the tool the child called, when it called one; every
 /// request is classified by the mount's own [`Route`].
-fn serve_tool_requests(
-    child: &mut Child,
-    table: &serde_json::Value,
-    served: &[String],
-) -> Result<Option<String>, Failure> {
+fn serve_tool_requests(child: &mut Child, specs: &[&ToolSpec]) -> Result<Option<String>, Failure> {
     for _ in 0..TOOL_REQUEST_BUDGET {
         let request = match child.next_request(Stage::ToolTable)? {
             Arrival::Request(request) => request,
@@ -194,12 +183,13 @@ fn serve_tool_requests(
             Route::Notification => {}
             Route::ToolsList { id } => child.answer_at(
                 Stage::ToolTable,
-                &Response::success(id, table.clone()).to_line(),
+                &Response::success(id, extension_tools_list()).to_line(),
             )?,
             Route::ToolsCall { params, .. } => {
                 let (name, _arguments) = tool_layer::call_parts(params.as_ref())
                     .map_err(|error| Failure::at(Stage::ToolTable, error.to_string()))?;
-                if !served.iter().any(|tool| tool == name) {
+                if !specs.iter().any(|spec| spec.name() == name) {
+                    let served: Vec<&str> = specs.iter().map(|spec| spec.name()).collect();
                     return Err(Failure::at(
                         Stage::ToolTable,
                         format!(
