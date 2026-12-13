@@ -156,6 +156,32 @@ What exists today:
   `MustNotExist` opens, one winner; a delete between a check and a
   `MustExist` open, never recreated) is a test on both physical forms.
 
+## A directory store with parts and no manifest is damaged
+
+A directory store records its snapshot in `manifest.json`; the Parquet
+parts under `nodes/` and `relationships/` publish before the manifest
+that selects them. An absent manifest therefore means a fresh store only
+when no part exists beside it. When generated parts, an ontology document (or a legacy monolith
+object) exist and `manifest.json` does not, the store is damaged, not
+empty: reading it as empty would let the next writable open's orphan
+sweep delete every part. This follows the zero-length `.rl` ruling below
+— between "not found" and "invalid store file", refused, never opened as
+empty.
+
+- Every open mode (writable, read-only, follow, a clone or snapshot
+  source) refuses it with the typed storage error, naming the missing
+  `manifest.json` and the recovery: restore the manifest from a backup,
+  or, after checking `wal/` holds nothing needed, remove the stray part
+  files.
+- The refusal also covers the crash window before the first checkpoint's
+  manifest publishes: the parts exist, the manifest does not, and the
+  store is refused rather than guessed at.
+- A directory with no part files opens as a fresh store as before. A
+  store with a manifest takes the existing path; the check runs only when
+  the manifest is absent, so a healthy open pays nothing.
+- A manifest that names a part which is gone keeps its existing
+  `missing manifest shard` refusal, and the manifest is left unchanged.
+
 ## Open question for the ruling
 
 Whether a zero-length `.rl` file under `MustExist` is "store not found"

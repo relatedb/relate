@@ -20,7 +20,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // marker at its gate before anything else inspects the manifest
     // (ADR-0114 Decision 2, ADR-0127 Decision 2).
     let Some((manifest, marker)) = read_manifest(target)? else {
-        return Ok(LoadedSnapshot::empty(0));
+        return empty_without_manifest(target);
     };
     let checkpoint_lsn = manifest.checkpoint_lsn;
     // A legacy-store failure names the version where the loader knows

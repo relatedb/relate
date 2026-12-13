@@ -371,6 +371,61 @@ fn keeps_superseded(target: &StoreTarget) -> bool {
     cfg!(windows) && target.native_root.is_some()
 }
 
+/// The snapshot answer when `manifest.json` is absent: empty only when no
+/// snapshot object the manifest could have selected exists beside it.
+/// Reading leftovers as empty would let the next writable open's orphan
+/// sweep ([`sweep_orphans`]) delete them, so the open fails closed in every
+/// mode and the owner restores the manifest or removes the objects. The
+/// families checked are the ones the sweep deletes (generated shards,
+/// ontology documents) plus the retired monoliths; the schema mirror and
+/// codec sidecars are derived, never the only copy.
+pub(super) fn empty_without_manifest<G: relate_engine_api::SnapshotGraph>(
+    target: &StoreTarget,
+) -> Result<LoadedSnapshot<G>> {
+    let dirs: Vec<&str> = Kind::ALL
+        .map(Kind::dir)
+        .into_iter()
+        .chain([ONTOLOGY_DIR])
+        .collect();
+    let Some(path) = stray_snapshot_object(target, &dirs)? else {
+        return Ok(LoadedSnapshot::empty(0));
+    };
+    Err(Error::storage(format!(
+        "store is damaged: {MANIFEST_JSON} is missing but snapshot object {path} exists; \
+         opening it as empty would lose the data. Restore {MANIFEST_JSON} from a backup, \
+         or, after checking the wal/ directory holds nothing you need, remove the stray \
+         files under {dirs}",
+        dirs = dirs.join("/, ") + "/",
+    )))
+}
+
+/// The first shard, ontology document or legacy monolith found, if any. A
+/// failed existence check or listing propagates: a gate that cannot inspect
+/// the directory must refuse, not read the store as clean.
+fn stray_snapshot_object(target: &StoreTarget, dirs: &[&str]) -> Result<Option<String>> {
+    for dir in dirs {
+        if !target.vfs.exists(dir)? {
+            continue;
+        }
+        for name in target.vfs.list_dir(dir)? {
+            let path = format!("{dir}/{name}");
+            if matches!(
+                object_name(&path),
+                Some(ObjectName::Shard(_) | ObjectName::Ontology)
+            ) {
+                return Ok(Some(path));
+            }
+        }
+    }
+    for kind in Kind::ALL {
+        let legacy = kind.legacy_names()[0];
+        if target.vfs.exists(legacy)? {
+            return Ok(Some(legacy.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// Run only after a complete snapshot and WAL replay have established the
 /// authoritative manifest. Fixed-name legacy shards are never crash orphans.
 pub(crate) fn sweep_orphans(target: &StoreTarget) -> Result<()> {
