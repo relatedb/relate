@@ -3,7 +3,7 @@ type: adr
 area: ecosystem
 claim: 1ff4a5f8adcec8953782a216fa1faa90e0a4d542
 name: 0517-rename-to-relate
-status: proposed
+status: accepted
 tags:
   - product
 title: Rename the product from CypherLite to Relate

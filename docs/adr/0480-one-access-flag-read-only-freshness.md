@@ -3,7 +3,7 @@ type: adr
 area: cli
 claim: 794feb4f7da4f0c1f3fe84c367327e02a1b876e8
 name: 0480-one-access-flag-read-only-freshness
-status: proposed
+status: accepted
 tags:
   - commands
 title: One access flag — `--read-only[=snapshot|live]`
