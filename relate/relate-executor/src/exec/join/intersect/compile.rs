@@ -42,6 +42,10 @@ impl VertexFilter<'_> {
         if let Some(bc) = prepared {
             return bc.admits(ctx, node);
         }
+        debug_assert!(
+            self.bytecode.is_none(),
+            "prepared bytecode missing for level with compiled NodeBytecode"
+        );
         Ok(true)
     }
 

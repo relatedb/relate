@@ -217,7 +217,12 @@ pub(super) fn exec_match_arm<'a>(
         let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
             && !super::join::intersect::wcoj_disabled();
         let wcoj_folded = if !optional && wcoj_planned {
-            super::join::wcoj_entry::try_fold_wcoj_count(ctx, &rows, &clauses[i..], scope)?
+            super::join::wcoj_entry::try_fold_wcoj_count(
+                ctx.at_clause_offset(i),
+                &rows,
+                &clauses[i..],
+                scope,
+            )?
         } else {
             None
         };
