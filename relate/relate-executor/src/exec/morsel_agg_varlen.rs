@@ -66,7 +66,6 @@ fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Ex
     let mut src_nodes = vec![strip_inline(first, &mut hoisted_where)?];
     let mut src_rels = Vec::new();
     let mut bounded: Option<(usize, u32, u32)> = None;
-    let anon = NodePattern::anonymous();
 
     while let Some(hop) = it.next() {
         match hop {
@@ -77,33 +76,14 @@ fn unroll_bounded_varlen(path: &PathPattern) -> Option<(Vec<PathPattern>, Vec<Ex
                 src_rels.push(rel.clone());
             }
             PatternElement::Quantified(q) => {
-                if bounded.is_some()
-                    || q.subpath_variable.is_some()
-                    || q.where_clause.is_some()
-                    || q.min == 0
-                {
+                if bounded.is_some() {
                     return None;
                 }
-                let max = q.max?;
-                if max <= q.min || max > MAX_VARLEN_UNROLL_MAX {
+                let (single_rel, min, max) = matcher::extract_plain_quantified_hop(q)?;
+                if max <= min || max > MAX_VARLEN_UNROLL_MAX {
                     return None;
                 }
-                let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
-                    q.elements.as_slice()
-                else {
-                    return None;
-                };
-                let mut single_rel = rel.clone();
-                single_rel.quantified = false;
-                if *lhs != anon
-                    || *rhs != anon
-                    || single_rel.var_length
-                    || single_rel.variable.is_some()
-                    || !matcher::rel_plain(&single_rel)
-                {
-                    return None;
-                }
-                bounded = Some((src_rels.len(), q.min, max));
+                bounded = Some((src_rels.len(), min, max));
                 src_rels.push(single_rel);
             }
             PatternElement::Node(_) => return None,

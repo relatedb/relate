@@ -224,3 +224,73 @@ fn chain_count_engages_five_and_six_hops() {
         differential(&g, q, ExpectedEngagement::Engaged);
     }
 }
+
+#[test]
+fn fixed_length_quantified_spellings_unroll_and_engage_morsel_pipeline() {
+    use std::collections::BTreeMap;
+
+    use crate::metrics::KernelRung;
+
+    use super::super::test_support::{
+        exec_cypher, profiled, profiled_params, try_exec_cypher_params,
+    };
+
+    let g = adversarial_graph();
+    let baseline = differential(
+        &g,
+        "MATCH (a:U {id:'a'})-[:F]->()-[:F]->()-[:F]->(b:U) RETURN count(b)",
+        ExpectedEngagement::Engaged,
+    );
+    assert_ne!(baseline.rows, vec![vec![Value::Int(0)]]);
+
+    let queries = [
+        "MATCH (a:U {id:'a'})-[:F*3]->(b:U) RETURN count(b)",
+        "MATCH (a:U {id:'a'})-[:F]->{3}(b:U) RETURN count(b)",
+        "MATCH (a:U {id:'a'})(()-[:F]->()){3}(b:U) RETURN count(b)",
+    ];
+    for q in queries {
+        let res = differential(&g, q, ExpectedEngagement::Engaged);
+        assert_eq!(res.rows, baseline.rows, "mismatch for {q}");
+    }
+    for q in queries {
+        // Plan-shape assertion: PROFILE must not report a walker fallback.
+        let records = profiled(&g, q);
+        let kernels: Vec<_> = records.iter().map(|r| r.kernel).collect();
+        assert!(
+            kernels.iter().all(|k| *k != Some(KernelRung::Walker)),
+            "fixed-length quantified query fell back to walker: {q} (kernels={kernels:?})"
+        );
+    }
+
+    // Parameterized head `{id: $id}` (the `pokec_profile` `expansion_3` shape).
+    let params = BTreeMap::from([("id".to_string(), Value::String("a".into()))]);
+    let param_q = "MATCH (a:U {id: $id})-[:F*3]->(b:U) RETURN count(b)";
+    let param_res = try_exec_cypher_params(&g, param_q, &params).unwrap();
+    assert_eq!(param_res.rows, baseline.rows);
+    let param_records = profiled_params(&g, param_q, &params);
+    let param_kernels: Vec<_> = param_records.iter().map(|r| r.kernel).collect();
+    assert!(
+        param_kernels.iter().all(|k| *k != Some(KernelRung::Walker)),
+        "parameterized *3 fell back to walker (kernels={param_kernels:?})"
+    );
+
+    // Grouped fixed-length `*3` also flows through morsel_agg rather than walker.
+    let grouped_spelled = exec_cypher(
+        &g,
+        "MATCH (a:U)-[:F]->()-[:F]->()-[:F]->(b:U) RETURN a.id AS id, count(b) AS c ORDER BY id",
+    );
+    for q in [
+        "MATCH (a:U)-[:F*3]->(b:U) RETURN a.id AS id, count(b) AS c ORDER BY id",
+        "MATCH (a:U)-[:F]->{3}(b:U) RETURN a.id AS id, count(b) AS c ORDER BY id",
+        "MATCH (a:U)(()-[:F]->()){3}(b:U) RETURN a.id AS id, count(b) AS c ORDER BY id",
+    ] {
+        let res = exec_cypher(&g, q);
+        assert_eq!(res.rows, grouped_spelled.rows, "grouped mismatch for {q}");
+        let records = profiled(&g, q);
+        let kernels: Vec<_> = records.iter().map(|r| r.kernel).collect();
+        assert!(
+            kernels.iter().all(|k| *k != Some(KernelRung::Walker)),
+            "grouped fixed-length quantified query fell back to walker: {q} (kernels={kernels:?})"
+        );
+    }
+}

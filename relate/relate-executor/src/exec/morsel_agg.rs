@@ -786,12 +786,30 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    if patterns.iter().any(|p| {
+    // Unroll fixed-length quantified / `*k` spellings first so `[:T*3]`,
+    // `->{3}`, and `(()-[:T]->()){3}` share the normal fixed-length
+    // `MorselPipeline` + `morsel_pipeline_count` ladder rather than falling
+    // through to the walker.
+    let single_pattern: Option<PathPattern> = match patterns.len() {
+        1 => {
+            let unrolled = matcher::chain_spelling(patterns);
+            unrolled.first().cloned()
+        }
+        2 => super::kernels::matcher::merge_two_one_hop_patterns(patterns),
+        _ => None,
+    };
+
+    let has_unexpanded_varlen = |p: &PathPattern| {
         p.rels.iter().any(|r| r.var_length)
             || p.elements
                 .iter()
                 .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)))
-    }) {
+    };
+    let still_varlen = match &single_pattern {
+        Some(p) => has_unexpanded_varlen(p),
+        None => patterns.iter().any(has_unexpanded_varlen),
+    };
+    if still_varlen {
         if let Some(folded) = super::gpm::try_fold_gpm_parallel_count(
             graph,
             rows,
@@ -822,23 +840,11 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         );
     }
 
-    let (hop_count, is_comma) = match patterns.len() {
-        1 => (patterns[0].rels.len(), false),
-        2 => (2, true),
-        _ => return Ok(None),
-    };
-
-    let single_pattern: Option<PathPattern> = match patterns.len() {
-        1 => {
-            let unrolled = matcher::chain_spelling(patterns);
-            unrolled.first().cloned()
-        }
-        2 => super::kernels::matcher::merge_two_one_hop_patterns(patterns),
-        _ => None,
-    };
     let Some(path) = single_pattern else {
         return Ok(None);
     };
+    let is_comma = patterns.len() == 2;
+    let hop_count = path.rels.len();
 
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     if hop_count == 0 {

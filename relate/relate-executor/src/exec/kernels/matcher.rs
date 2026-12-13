@@ -38,8 +38,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use relate_ir::{
-    pattern_node_anchor_variables, Clause, Direction, Expr, MatchMode, NodePattern, PathPattern,
-    PatternElement, RelPattern, UnaryOp,
+    pattern_node_anchor_variables, Clause, Direction, Expr, MatchMode, NodePattern, PathMode,
+    PathPattern, PatternElement, QuantifiedPathPattern, RelPattern, UnaryOp,
 };
 use relate_names::SmallName;
 use relate_planner::seed_on_rel_start;
@@ -357,7 +357,85 @@ pub(crate) fn build_unrolled_path(
 /// `compile` itself never calls it. The walker-facing var-length semantics stay
 /// `relate-front`'s `quantify_var_length` (ADR-0471), which lowers the
 /// parser's spellings into these bounds.
+/// Extract a single anonymous 1-hop quantified relationship `(rel, min, max)`
+/// from a `QuantifiedPathPattern` (`*min..max`, `->{min,max}`, or
+/// `(()-[:T]->()){min,max}` with `min >= 1`, finite `max`, no subpath variable,
+/// no QPP `WHERE`, anonymous endpoints, and plain anonymous relationship).
+/// Shared by [`unroll_fixed`] (`min == max`) and `morsel_agg_varlen` (`min < max`).
+pub(crate) fn extract_plain_quantified_hop(
+    q: &QuantifiedPathPattern,
+) -> Option<(RelPattern, u32, u32)> {
+    if q.subpath_variable.is_some() || q.where_clause.is_some() || q.min == 0 {
+        return None;
+    }
+    let max = q.max?;
+    let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
+        q.elements.as_slice()
+    else {
+        return None;
+    };
+    let anon = NodePattern::anonymous();
+    let mut single_rel = rel.clone();
+    single_rel.quantified = false;
+    if *lhs != anon
+        || *rhs != anon
+        || single_rel.var_length
+        || single_rel.variable.is_some()
+        || !rel_plain(&single_rel)
+    {
+        return None;
+    }
+    Some((single_rel, q.min, max))
+}
+
 pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
+    if path.has_path_name()
+        || path.selector.is_some()
+        || path.is_shortest_path_function
+        || path.where_clause.is_some()
+        || !matches!(path.mode, None | Some(PathMode::Trail))
+    {
+        return None;
+    }
+    // Canonical ADR-0471 form: `relate-front::quantify_var_length` lowers
+    // `*k` / `->{k,k}` / `(()-[:T]->()){k,k}` into `PatternElement::Quantified`
+    // in `path.elements` (leaving `path.rels` empty).
+    if path
+        .elements
+        .iter()
+        .any(|e| matches!(e, PatternElement::Quantified(_)))
+    {
+        let mut it = path.elements.iter();
+        let PatternElement::Node(first) = it.next()? else {
+            return None;
+        };
+        let mut src_nodes = vec![first.clone()];
+        let mut src_rels = Vec::new();
+        let mut copies = Vec::new();
+        while let Some(hop) = it.next() {
+            match hop {
+                PatternElement::Relationship(rel) => {
+                    let count = fixed_copies(rel)?;
+                    src_rels.push(rel.clone());
+                    copies.push(count);
+                }
+                PatternElement::Quantified(q) => {
+                    let (single_rel, min, max) = extract_plain_quantified_hop(q)?;
+                    if min != max {
+                        return None;
+                    }
+                    src_rels.push(single_rel);
+                    copies.push(min);
+                }
+                PatternElement::Node(_) => return None,
+            }
+            let PatternElement::Node(next) = it.next()? else {
+                return None;
+            };
+            src_nodes.push(next.clone());
+        }
+        return build_unrolled_path(path, &src_nodes, &src_rels, &copies);
+    }
     if !path.rels.iter().any(|rel| rel.var_length) || path.rels.len() + 1 != path.nodes.len() {
         return None;
     }
