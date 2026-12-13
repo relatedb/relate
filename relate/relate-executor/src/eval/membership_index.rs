@@ -24,7 +24,7 @@ use std::mem::size_of;
 use std::sync::{Arc, Weak};
 
 use relate_core::tokens::WorkspaceCharge;
-use relate_core::Value;
+use relate_core::{NodeId, RelId, Value};
 
 use super::fold::membership;
 
@@ -43,6 +43,17 @@ enum Index {
     /// fat pointer (`size_of::<Arc<str>>()`) without duplicating string bytes.
     Strings {
         table: Vec<Arc<str>>,
+        _charge: WorkspaceCharge,
+    },
+    /// Sorted deduplicated node ids for all-`Node` lists (e.g. `b IN ns`
+    /// where `ns = collect(DISTINCT a)`).
+    Nodes {
+        table: Vec<NodeId>,
+        _charge: WorkspaceCharge,
+    },
+    /// Sorted deduplicated relationship ids for all-`Relationship` lists.
+    Relationships {
+        table: Vec<RelId>,
         _charge: WorkspaceCharge,
     },
     Unindexable,
@@ -153,6 +164,22 @@ fn build(list: &[Value]) -> Index {
             },
             |table, _charge| Index::Strings { table, _charge },
         ),
+        Some(Value::Node(_)) => build_typed(
+            list,
+            |v| match v {
+                Value::Node(n) => Some(n.id),
+                _ => None,
+            },
+            |table, _charge| Index::Nodes { table, _charge },
+        ),
+        Some(Value::Relationship(_)) => build_typed(
+            list,
+            |v| match v {
+                Value::Relationship(r) => Some(r.id),
+                _ => None,
+            },
+            |table, _charge| Index::Relationships { table, _charge },
+        ),
         _ => Index::Unindexable,
     }
 }
@@ -165,7 +192,12 @@ pub(crate) fn member_of(x: &Value, list: &Arc<Vec<Value>>) -> Value {
 }
 
 fn indexed_membership(x: &Value, list: &Arc<Vec<Value>>) -> Option<bool> {
-    if list.len() < MIN_INDEXED_LEN || !matches!(x, Value::Int(_) | Value::String(_)) {
+    if list.len() < MIN_INDEXED_LEN
+        || !matches!(
+            x,
+            Value::Int(_) | Value::String(_) | Value::Node(_) | Value::Relationship(_)
+        )
+    {
         return None;
     }
     SCOPE.with(|cell| {
@@ -191,6 +223,12 @@ fn indexed_membership(x: &Value, list: &Arc<Vec<Value>>) -> Option<bool> {
             (Value::Int(i), Index::Ints { table, .. }) => Some(table.binary_search(i).is_ok()),
             (Value::String(s), Index::Strings { table, .. }) => {
                 Some(table.binary_search_by(|m| (**m).cmp(&**s)).is_ok())
+            }
+            (Value::Node(n), Index::Nodes { table, .. }) => {
+                Some(table.binary_search(&n.id).is_ok())
+            }
+            (Value::Relationship(r), Index::Relationships { table, .. }) => {
+                Some(table.binary_search(&r.id).is_ok())
             }
             _ => None,
         }
@@ -402,5 +440,68 @@ mod tests {
         let fresh = ints(&(100..120).collect::<Vec<_>>());
         assert_eq!(indexed_membership(&Value::Int(101), &fresh), None);
         assert_eq!(indexed_membership(&Value::Int(101), &fresh), Some(true));
+    }
+
+    #[test]
+    fn node_and_relationship_lists_index_and_match_linear_scan() {
+        let _guard = MembershipIndexGuard::enter();
+
+        let make_node = |id: NodeId| {
+            Value::Node(Arc::new(relate_core::Node::new(
+                id,
+                Arc::new(Vec::new()),
+                Arc::new(relate_core::PropertyMap::default()),
+            )))
+        };
+        let make_rel = |id: RelId| {
+            Value::Relationship(Arc::new(relate_core::Relationship::new(
+                id,
+                1,
+                2,
+                "E".into(),
+                Arc::new(relate_core::PropertyMap::default()),
+            )))
+        };
+
+        let node_list = Arc::new((0..20i64).map(make_node).collect::<Vec<_>>());
+        assert_eq!(indexed_membership(&make_node(5), &node_list), None);
+        assert_eq!(indexed_membership(&make_node(5), &node_list), Some(true));
+        assert_eq!(indexed_membership(&make_node(99), &node_list), Some(false));
+        for probe in [
+            make_node(0),
+            make_node(19),
+            make_node(42),
+            Value::Int(5),
+            Value::Null,
+            make_rel(5),
+        ] {
+            assert_eq!(
+                member_of(&probe, &node_list),
+                membership(&probe, &node_list)
+            );
+        }
+
+        // Mixed list with Null must decline indexing and preserve 3VL Null.
+        let mut with_null = (0..15i64).map(make_node).collect::<Vec<_>>();
+        with_null.push(Value::Null);
+        let with_null = Arc::new(with_null);
+        assert_eq!(indexed_membership(&make_node(99), &with_null), None);
+        assert_eq!(indexed_membership(&make_node(99), &with_null), None);
+        assert_eq!(member_of(&make_node(99), &with_null), Value::Null);
+        assert_eq!(member_of(&make_node(3), &with_null), Value::Bool(true));
+
+        let rel_list = Arc::new((10..30i64).map(make_rel).collect::<Vec<_>>());
+        assert_eq!(indexed_membership(&make_rel(15), &rel_list), None);
+        assert_eq!(indexed_membership(&make_rel(15), &rel_list), Some(true));
+        assert_eq!(indexed_membership(&make_rel(99), &rel_list), Some(false));
+        for probe in [
+            make_rel(10),
+            make_rel(29),
+            make_rel(50),
+            make_node(15),
+            Value::Null,
+        ] {
+            assert_eq!(member_of(&probe, &rel_list), membership(&probe, &rel_list));
+        }
     }
 }
