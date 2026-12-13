@@ -228,6 +228,14 @@ impl NodeBytecode {
         Ok(Self::assemble(self.prepare_parts(), Cow::Borrowed(self)))
     }
 
+    /// An estimate of the heap and inline memory bytes retained by this bytecode.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.ops.capacity() * std::mem::size_of::<Op>()
+            + self.keys.capacity() * std::mem::size_of::<NamedToken>()
+            + self.consts.capacity() * std::mem::size_of::<Expr>()
+    }
+
     /// Prepare a stage-owned [`PreparedBytecode`] directly from an owned [`NodeBytecode`].
     pub(crate) fn prepare_owned(self, _ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
         Ok(Self::assemble(self.prepare_parts(), Cow::Owned(self)))

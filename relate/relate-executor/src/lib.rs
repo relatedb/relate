@@ -46,6 +46,9 @@ mod props;
 // The pattern-walk vocabulary both walk engines share (LABS-668): private
 // module, `pub(crate)` items — nothing re-exported at the root.
 mod pattern_walk;
+// The cached physical execution plan (ADR-0914): private module, root re-exports
+// only (one public path).
+mod physical;
 // The diagnostic pattern-engine switch (ADR-0519): private module with a
 // root re-export only (one public path) — the store's service bundle
 // (`graph/services`) holds the field, the `relate` crate's open path
@@ -251,6 +254,7 @@ pub use overlay::{ExecGraph, ScratchCheckpoint, StatementMark, TxMetadata, Write
 // `relate` crate's open path (the resolver and the installer below),
 // the one public path — deliberately not advertised API beyond it.
 pub use pattern_engine::PatternEngine;
+pub use physical::{try_compile_physical, PhysicalPlan};
 // The ADR-0395 budget constant: workspace-internal (the `relate`
 // integration twin crosses the real budget with it), deliberately not
 // advertised API — the budget is a fixed contract, not a knob (ADR-0395:

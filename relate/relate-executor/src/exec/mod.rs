@@ -383,6 +383,10 @@ impl QueryResult {
         }
     }
 
+    pub fn new(columns: Vec<String>, rows: Vec<Vec<Value>>, stats: QueryStats) -> Self {
+        Self::intermediate(columns, rows, stats)
+    }
+
     /// A result built *inside* a statement — a clause's rows, a nested
     /// body's output, a finishing projection — before the boundary names its
     /// effect.
@@ -425,6 +429,10 @@ pub struct ExecRequest<'a> {
     /// clauses; `None` on every non-PROFILE run. The dispatch loop
     /// records one entry per clause operator; nested execution strips it.
     pub plan_metrics: Option<&'a dyn crate::metrics::PlanMetricsSink>,
+    /// ADR-0914: the opt-in cached physical execution plan; `None` when the
+    /// feature is off, when admission declined physical lowering, or when
+    /// profiling.
+    pub physical: Option<&'a crate::physical::PhysicalPlan>,
 }
 
 impl<'a> ExecRequest<'a> {
@@ -444,6 +452,7 @@ impl<'a> ExecRequest<'a> {
             principal: None,
             batch_commit: None,
             plan_metrics: None,
+            physical: None,
         }
     }
 }
@@ -608,7 +617,7 @@ fn begin_statement_entry<'q>(
 /// walk at statement entry, `applied` from the statement's own change count —
 /// zeroed by the same entry reset as the stats and grown by every redo push,
 /// so no baseline has to travel beside it.
-fn finish_statement(
+pub(crate) fn finish_statement(
     mut result: QueryResult,
     graph: &ExecGraph<'_>,
     attempted: bool,

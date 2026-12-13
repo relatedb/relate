@@ -514,6 +514,15 @@ preview_feature_registry! {
         "simple-path-mode",
         [GateSite::AstDetector(DetectorKind::SimplePathMode)]
     ),
+    (
+        PhysicalPlan,
+        "The opt-in cached physical execution plan (ADR-0914) in \
+         PlanCache/relate-executor. The gate is checked at cache compile/re-plan \
+         and execution time, not at parse or dispatch; while disabled the existing \
+         LogicalPlan interpreter runs unchanged, so there is no authored disabled-error.",
+        "physical-plan",
+        [GateSite::GatedElsewhere]
+    ),
 }
 
 /// The registered feature names, comma-separated, for the fail-closed

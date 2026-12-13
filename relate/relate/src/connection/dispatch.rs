@@ -46,6 +46,7 @@ impl Connection {
             principal: self.principal.as_deref(),
             batch_commit: None,
             plan_metrics: profile_metrics,
+            physical: None,
         }
     }
     /// The query body, run on the connection's worker thread (ADR-0259).
@@ -181,16 +182,16 @@ impl Connection {
         };
         #[cfg(test)]
         self.inner.pause_admitted_read();
+        let mut request =
+            self.exec_request(facts.plan.logical.as_ref(), params, cypher, profile_metrics);
+        if self.txn.is_none() {
+            request.physical = facts.plan.physical.as_deref();
+        }
         let admission = ReadAdmission {
             graph: target,
             snapshot_ts: pin.ts(),
             schema: &schema,
-            request: self.exec_request(
-                facts.plan.logical.as_ref(),
-                params,
-                cypher,
-                profile_metrics,
-            ),
+            request,
             cancel: Some(token),
             ontology_document: ontology_document.as_deref(),
         };

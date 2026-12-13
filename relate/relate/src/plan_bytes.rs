@@ -21,14 +21,15 @@ use crate::plan_footprint::{PlanFootprint, SeekRecord};
 const NODE_BYTES: u64 = 64;
 
 /// Logical bytes of one cache entry: template, resolved hop-bound parameters,
-/// lowered query, plan, raw text, extracted values, authored spellings, and
-/// the plan's token footprint.
+/// lowered query, plan, optional physical plan (ADR-0914), raw text, extracted
+/// values, authored spellings, and the plan's token footprint.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn entry_bytes(
     template: &str,
     hop_bounds: &[relate_parser::parser::ResolvedHopParam],
     query: &Query,
     plan: &LogicalPlan,
+    physical: Option<&relate_executor::PhysicalPlan>,
     text: &str,
     values: &[(String, Value)],
     spellings: &[relate_parser::AuthoredSpelling],
@@ -38,6 +39,7 @@ pub(crate) fn entry_bytes(
         .saturating_add(hop_bounds_bytes(hop_bounds))
         .saturating_add(query_bytes(query))
         .saturating_add(plan_bytes(plan))
+        .saturating_add(physical.map_or(0, |p| p.estimated_bytes() as u64))
         .saturating_add(str_logical_bytes(text))
         .saturating_add(values_bytes(values))
         .saturating_add(spellings_bytes(spellings))
@@ -364,6 +366,7 @@ mod tests {
             &[],
             &query,
             &plan,
+            None,
             "RETURN 1 AS one",
             &[],
             &[],
@@ -389,6 +392,7 @@ mod tests {
             &[],
             &query,
             &plan,
+            None,
             "RETURN 1 AS one",
             &[],
             &[],
@@ -400,6 +404,40 @@ mod tests {
                 + std::mem::size_of::<TokenId>() as u64
                 + 2 * (std::mem::size_of::<SeekRecord>() as u64 + NODE_BYTES)
         );
+    }
+
+    /// ADR-0914: an entry is charged for its physical execution plan when present.
+    #[test]
+    fn entry_bytes_charges_the_physical_plan() {
+        let query = relate_front::parse_and_lower("RETURN 1 AS one").unwrap();
+        let plan = relate_planner::plan(query.clone(), &mut |_| false).unwrap();
+        let bare = entry_bytes(
+            "t",
+            &[],
+            &query,
+            &plan,
+            None,
+            "RETURN 1 AS one",
+            &[],
+            &[],
+            &PlanFootprint::default(),
+        );
+        let g = relate_executor::Graph::default();
+        let schema = g.schema_snapshot();
+        let physical =
+            relate_executor::try_compile_physical(&plan, &g, &schema).expect("lowers to physical");
+        let charged = entry_bytes(
+            "t",
+            &[],
+            &query,
+            &plan,
+            Some(&physical),
+            "RETURN 1 AS one",
+            &[],
+            &[],
+            &PlanFootprint::default(),
+        );
+        assert_eq!(charged - bare, physical.estimated_bytes() as u64);
     }
 
     #[test]

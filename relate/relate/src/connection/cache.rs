@@ -327,6 +327,7 @@ impl Connection {
             hop_bounds,
             query,
             mut plan,
+            mut physical,
             footprint,
             churn,
             gate_facts,
@@ -393,11 +394,23 @@ impl Connection {
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
+                let replanned_physical = if self
+                    .inner
+                    .preview
+                    .enabled(relate_core::PreviewFeature::PhysicalPlan)
+                {
+                    let graph: &relate_executor::Graph = &self.inner.graph;
+                    let schema = graph.schema_snapshot();
+                    relate_executor::try_compile_physical(&replanned, graph, &schema).map(Arc::new)
+                } else {
+                    None
+                };
                 plan_facts = crate::plan_cache::lock(&self.inner)
                     .update_plan(
                         &template,
                         &hop_bounds,
                         Arc::clone(&replanned),
+                        replanned_physical.clone(),
                         footprint,
                         // The stamps read before the re-plan, so a commit or a
                         // publication landing while it was built moves past
@@ -409,6 +422,7 @@ impl Connection {
                     )
                     .unwrap_or_else(|| crate::plan_cache::PlanFacts::derive(&replanned, &query));
                 plan = replanned;
+                physical = replanned_physical;
                 outcome = crate::PlanCacheOutcome::Replan;
                 stamp
             }
@@ -418,12 +432,13 @@ impl Connection {
         // template and hop bounds ride out too: the execution that follows
         // records its plan grade against this entry (ADR-0687 decision 6).
         Ok(Some(CacheHit {
-            plan: crate::plan_coherence::AdmittedPlan::new(
+            plan: crate::plan_coherence::AdmittedPlan::with_physical(
                 plan,
                 crate::plan_coherence::PlanCoherence {
                     stamps,
                     has_absent_tokens,
                 },
+                physical,
             ),
             stamp,
             effective,
@@ -562,6 +577,17 @@ impl Connection {
             has_absent_tokens: footprint.absent,
         };
         let plan_dur = plan_started.elapsed();
+        let physical = if self
+            .inner
+            .preview
+            .enabled(relate_core::PreviewFeature::PhysicalPlan)
+        {
+            let graph: &relate_executor::Graph = &self.inner.graph;
+            let schema = graph.schema_snapshot();
+            relate_executor::try_compile_physical(&plan, graph, &schema).map(Arc::new)
+        } else {
+            None
+        };
         // The entry's handles, built once here: the template converted, a
         // fresh plan's dirty/grade defaults set (a re-plan or an insert
         // starts the grade over — ADR-0687 decision 6: the first graded
@@ -573,6 +599,7 @@ impl Connection {
             hop_bounds,
             Arc::new(parsed.query),
             Arc::new(plan),
+            physical,
             footprint,
             stamps,
             key_stats_epoch,
@@ -584,13 +611,17 @@ impl Connection {
             &handles.hop_bounds,
             &handles.query,
             &handles.plan,
+            handles.physical.as_deref(),
             cypher,
             &values,
             &spellings,
             &handles.footprint,
         );
-        let admitted_plan =
-            crate::plan_coherence::AdmittedPlan::new(Arc::clone(&handles.plan), coherence);
+        let admitted_plan = crate::plan_coherence::AdmittedPlan::with_physical(
+            Arc::clone(&handles.plan),
+            coherence,
+            handles.physical.clone(),
+        );
         Ok(Some(ParameterizedCompile {
             preamble: parsed.preamble,
             plan: admitted_plan,

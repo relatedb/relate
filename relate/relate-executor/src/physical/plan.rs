@@ -1,0 +1,203 @@
+//! Physical plan and composable physical operators (ADR-0914).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use relate_core::{Error, NodeId, Result, Value};
+use relate_names::NamedToken;
+
+use crate::eval::bytecode::NodeBytecode;
+use crate::overlay::ExecGraph;
+use crate::row::Row;
+
+/// An integer slot value in a physical operator's execution frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum SlotValue {
+    #[default]
+    Empty,
+    Node(NodeId),
+    Value(Value),
+}
+
+/// A resolved or parameter-bound index lookup key.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LookupKey {
+    Literal(Value),
+    Param(Box<str>),
+}
+
+impl LookupKey {
+    pub(crate) fn resolve(&self, params: &BTreeMap<String, Value>) -> Result<Value> {
+        match self {
+            Self::Literal(val) => Ok(val.clone()),
+            Self::Param(name) => params
+                .get(name.as_ref())
+                .cloned()
+                .ok_or_else(|| Error::parameters_missing([name.as_ref()])),
+        }
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Literal(v) => usize::try_from(v.logical_bytes()).unwrap_or(usize::MAX),
+                Self::Param(p) => p.len(),
+            }
+    }
+}
+
+/// A projected physical expression evaluated over a slot frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PhysicalExpr {
+    Literal(Value),
+    Param(Box<str>),
+    NodeProp {
+        slot: u16,
+        key: NamedToken,
+    },
+    NodeSlot(u16),
+    General {
+        expr: relate_ir::Expr,
+        bindings: Box<[(Box<str>, u16)]>,
+    },
+}
+
+impl PhysicalExpr {
+    pub(crate) fn eval(
+        &self,
+        view: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+        frame: &[SlotValue],
+    ) -> Result<Value> {
+        match self {
+            Self::Literal(val) => Ok(val.clone()),
+            Self::Param(name) => params
+                .get(name.as_ref())
+                .cloned()
+                .ok_or_else(|| Error::parameters_missing([name.as_ref()])),
+            Self::NodeProp { slot, key } => {
+                let nid = match frame.get(*slot as usize) {
+                    Some(SlotValue::Node(nid)) => *nid,
+                    _ => return Ok(Value::Null),
+                };
+                Ok(view.node_prop_resolved(nid, key).unwrap_or(Value::Null))
+            }
+            Self::NodeSlot(slot) => {
+                let nid = match frame.get(*slot as usize) {
+                    Some(SlotValue::Node(nid)) => *nid,
+                    _ => return Ok(Value::Null),
+                };
+                Ok(view
+                    .node(nid)
+                    .map(|n| Value::Node(Arc::new(n)))
+                    .unwrap_or(Value::Null))
+            }
+            Self::General { expr, bindings } => {
+                let mut row = Row::new();
+                for (name, slot) in bindings.iter() {
+                    let val = match frame.get(*slot as usize) {
+                        Some(SlotValue::Node(nid)) => view
+                            .node(*nid)
+                            .map(|n| Value::Node(Arc::new(n)))
+                            .unwrap_or(Value::Null),
+                        Some(SlotValue::Value(v)) => v.clone(),
+                        _ => Value::Null,
+                    };
+                    row.insert_name(name.as_ref(), val);
+                }
+                crate::eval::eval(view, &row, expr, params)
+            }
+        }
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Literal(v) => usize::try_from(v.logical_bytes()).unwrap_or(usize::MAX),
+                Self::Param(p) => p.len(),
+                Self::NodeProp { key, .. } => key.0.with_str(|text| text.len()),
+                Self::NodeSlot(_) => 0,
+                Self::General { bindings, .. } => bindings
+                    .iter()
+                    .map(|(b, _)| b.len() + std::mem::size_of::<(Box<str>, u16)>())
+                    .sum::<usize>(),
+            }
+    }
+}
+
+/// Composable physical execution operators over fixed integer slot frames.
+#[derive(Debug)]
+pub(crate) enum PhysicalOp {
+    ConstantProject {
+        items: Box<[PhysicalExpr]>,
+    },
+    NodeIndexSeek {
+        label: Box<str>,
+        key: Box<str>,
+        lookup: LookupKey,
+        out_slot: u16,
+    },
+    NodeScan {
+        label: Option<Box<str>>,
+        out_slot: u16,
+    },
+    Filter {
+        input: Box<PhysicalOp>,
+        slot: u16,
+        predicate: NodeBytecode,
+    },
+    Project {
+        input: Box<PhysicalOp>,
+        items: Box<[PhysicalExpr]>,
+        slot_count: u16,
+    },
+    Limit {
+        input: Box<PhysicalOp>,
+        skip: usize,
+        limit: Option<usize>,
+    },
+}
+
+impl PhysicalOp {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::ConstantProject { items } => {
+                    items.iter().map(|it| it.estimated_bytes()).sum::<usize>()
+                        + items.len() * std::mem::size_of::<PhysicalExpr>()
+                }
+                Self::NodeIndexSeek {
+                    label, key, lookup, ..
+                } => label.len() + key.len() + lookup.estimated_bytes(),
+                Self::NodeScan { label, .. } => label.as_ref().map_or(0, |l| l.len()),
+                Self::Filter {
+                    input, predicate, ..
+                } => input.estimated_bytes() + predicate.estimated_bytes(),
+                Self::Project { input, items, .. } => {
+                    input.estimated_bytes()
+                        + items.iter().map(|it| it.estimated_bytes()).sum::<usize>()
+                        + items.len() * std::mem::size_of::<PhysicalExpr>()
+                }
+                Self::Limit { input, .. } => input.estimated_bytes(),
+            }
+    }
+}
+
+/// An immutable, cacheable physical execution plan (ADR-0914).
+#[derive(Debug)]
+pub struct PhysicalPlan {
+    pub columns: Arc<[String]>,
+    pub(crate) root: PhysicalOp,
+}
+
+impl PhysicalPlan {
+    pub fn estimated_bytes(&self) -> usize {
+        let col_bytes = self
+            .columns
+            .iter()
+            .map(|c| c.len() + std::mem::size_of::<String>())
+            .sum::<usize>();
+        std::mem::size_of::<Self>() + col_bytes + self.root.estimated_bytes()
+    }
+}

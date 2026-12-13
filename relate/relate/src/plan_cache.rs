@@ -169,6 +169,9 @@ pub(crate) struct EntryHandles {
     pub(crate) hop_bounds: Arc<[ResolvedHopParam]>,
     pub(crate) query: Arc<Query>,
     pub(crate) plan: Arc<LogicalPlan>,
+    /// ADR-0914: the opt-in cached physical execution plan, compiled
+    /// when `PreviewFeature::PhysicalPlan` is enabled and lowering succeeds.
+    pub(crate) physical: Option<Arc<relate_executor::PhysicalPlan>>,
     /// The tokens the plan reads and the counts it was planned against
     /// (ADR-0687) — the fact a later commit is checked against.
     pub(crate) footprint: Arc<PlanFootprint>,
@@ -314,6 +317,7 @@ impl EntryHandles {
         hop_bounds: Arc<[ResolvedHopParam]>,
         query: Arc<Query>,
         plan: Arc<LogicalPlan>,
+        physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
@@ -326,6 +330,7 @@ impl EntryHandles {
             hop_bounds,
             query,
             plan,
+            physical,
             footprint,
             stamps,
             key_stats_epoch,
@@ -341,9 +346,11 @@ impl EntryHandles {
     /// [`PlanFacts`] against the carried query, sets the fresh plan, footprint,
     /// stamps, statistics epoch, churn and gate facts, clears `dirty`, and
     /// resets `grade`. Returns the newly derived [`PlanFacts`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn install_plan(
         &mut self,
         plan: Arc<LogicalPlan>,
+        physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
@@ -352,6 +359,7 @@ impl EntryHandles {
     ) -> PlanFacts {
         self.plan_facts = PlanFacts::derive(&plan, &self.query);
         self.plan = plan;
+        self.physical = physical;
         self.footprint = footprint;
         self.stamps = stamps;
         self.key_stats_epoch = key_stats_epoch;
@@ -593,6 +601,7 @@ impl PlanCache {
         template: &str,
         hop_bounds: &[ResolvedHopParam],
         plan: Arc<LogicalPlan>,
+        physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
         stamps: PlanStamps,
         key_stats_epoch: Option<u64>,
@@ -606,6 +615,7 @@ impl PlanCache {
             &entry.handles.hop_bounds,
             &entry.handles.query,
             &plan,
+            physical.as_deref(),
             &entry.raw.text,
             &entry.raw.values,
             &entry.raw.spellings,
@@ -619,6 +629,7 @@ impl PlanCache {
         }
         Some(entry.handles.install_plan(
             plan,
+            physical,
             footprint,
             stamps,
             key_stats_epoch,
@@ -720,6 +731,7 @@ impl PlanCache {
                 &entry.handles.hop_bounds,
                 &entry.handles.query,
                 &entry.handles.plan,
+                entry.handles.physical.as_deref(),
                 text,
                 values,
                 spellings,

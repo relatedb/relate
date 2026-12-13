@@ -61,6 +61,16 @@ fn execute_read_inner(
         .with_schema(admission.schema)
         .with_cancel(admission.cancel)
         .with_ontology_document(admission.ontology_document);
+    if admission.request.plan_metrics.is_none() {
+        if let Some(phys) = admission.request.physical {
+            return crate::physical::execute_physical_read(
+                &view,
+                phys,
+                admission.request.params,
+                sink,
+            );
+        }
+    }
     // A read view carries no scratch, so the resets are vacuous and this
     // prelude is the declared-name seeding — the same one every write entry
     // takes, never a second spelling of it. The write-attempt fact comes from

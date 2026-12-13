@@ -53,6 +53,7 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
         "t",
         &[],
         Arc::clone(&fresh),
+        None,
         Arc::new(PlanFootprint::default()),
         PlanStamps {
             generation: 5,
@@ -91,6 +92,7 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
             Arc::from([]),
             Arc::new(query),
             Arc::new(plan),
+            None,
             Arc::new(PlanFootprint::default()),
             PlanStamps {
                 generation,
@@ -160,6 +162,7 @@ fn template_lookup_hands_the_entry_handles() {
         "t",
         &[],
         Arc::clone(&fresh),
+        None,
         Arc::clone(&footprint),
         PlanStamps {
             generation: 8,

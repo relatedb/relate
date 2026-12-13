@@ -219,6 +219,7 @@ mod pattern_predicate_param_map;
 mod pattern_predicates;
 mod pattern_prop_policy;
 mod percentile_argument_empty_input;
+mod physical_plan;
 mod pipelined_write_batch;
 mod plan_body_children;
 mod plan_budgeted_sampling;
