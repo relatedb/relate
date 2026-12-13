@@ -59,12 +59,24 @@ public class CancelTests
     public async Task QueryAsync_CancellationToken_EndsARunningStatement()
     {
         using var t = new TestDb();
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
-        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => t.Connection.QueryAsync(Runaway, cancellationToken: cts.Token));
+        // A token that ends before the native call starts is a plain cancellation with no engine
+        // error (the statement never ran): correct, but not what this test is about. A slow runner
+        // (cold thread pool, first native load) can burn a short delay before the call begins, so
+        // an attempt that ended unstarted retries with a longer delay. Every attempt is bounded.
+        OperationCanceledException? failure = null;
+        for (var delay = TimeSpan.FromMilliseconds(100); delay <= TimeSpan.FromSeconds(7); delay *= 4)
+        {
+            using var cts = new CancellationTokenSource(delay);
+            failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => t.Connection.QueryAsync(Runaway, cancellationToken: cts.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            if (failure.InnerException is not null)
+            {
+                break;
+            }
+        }
 
-        var inner = Assert.IsType<RelateException>(failure.InnerException);
+        var inner = Assert.IsType<RelateException>(failure!.InnerException);
         Assert.Equal("Neo.ClientError.Transaction.TransactionTimedOut", inner.Code);
         Assert.Equal(3L, t.Connection.Query("RETURN 3 AS n").Scalar<long>());
     }
