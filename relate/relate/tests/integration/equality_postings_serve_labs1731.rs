@@ -15,7 +15,7 @@ use crate::common;
 
 use common::fixtures::connection;
 use common::plan::{plan, tree_metric};
-use common::rows::{has_notification, run, scalar_one};
+use common::rows::{count, has_notification, run};
 use relate_model::wire::NotificationKind;
 use relate_test_support::temporal::{DST_OVERLAP_FIRST, DST_OVERLAP_SECOND};
 
@@ -28,11 +28,6 @@ fn seed(conn: &mut relate::Connection) {
         "CREATE (:El {idx: 1}), (:El {idx: 1.5}), (:El {idx: 'x'}), \
          (:Other {idx: 1})",
     );
-}
-
-/// The single-row integer `count(…)` of `stmt`, which must succeed.
-fn count(conn: &mut relate::Connection, stmt: &str) -> i64 {
-    scalar_one(conn, stmt).as_int().expect("count")
 }
 
 /// The same value must answer the same count under the inline-map form

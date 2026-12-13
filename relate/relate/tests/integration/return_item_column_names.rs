@@ -170,7 +170,7 @@ fn function_calls_keep_authored_case_aliases_and_constructor_spelling() {
 /// Authored function spellings survive plan-cache misses, template hits,
 /// raw fast-path hits, and case-distinct queries on the same connection.
 #[test]
-fn authored_function_columns_survive_plan_cache_and_streaming() {
+fn authored_function_columns_survive_auto_parameterized_cache_hits() {
     let mut c = connection();
 
     // Auto-parameterized argument: miss -> template hit -> raw hit -> different case miss.
@@ -186,8 +186,13 @@ fn authored_function_columns_survive_plan_cache_and_streaming() {
     let r4 = c.query("RETURN count([1, 2])").unwrap();
     assert_eq!(r4.plan_cache(), relate::PlanCacheOutcome::Miss);
     assert_eq!(r4.header.columns, vec!["count([1, 2])"]);
+}
 
-    // Aggregate alias over auto-parameterized UNWIND list.
+/// An aggregate alias over an auto-parameterized `UNWIND` list keeps its
+/// authored spelling across a miss, a template hit and a case-distinct miss.
+#[test]
+fn authored_aggregate_alias_columns_survive_cache_hits() {
+    let mut c = connection();
     let s1 = c
         .query("UNWIND [1, 2, 3] AS v RETURN stdev_samp(v)")
         .unwrap();
@@ -201,8 +206,12 @@ fn authored_function_columns_survive_plan_cache_and_streaming() {
     let s3 = c.query("UNWIND [1, 2, 3, 4] AS v RETURN stDev(v)").unwrap();
     assert_eq!(s3.plan_cache(), relate::PlanCacheOutcome::Miss);
     assert_eq!(s3.header.columns, vec!["stDev(v)"]);
+}
 
-    // Streaming execution announces the same authored column names.
+/// Streaming execution announces the same authored column names.
+#[test]
+fn authored_function_columns_survive_streaming() {
+    let mut c = connection();
     let mut streamed_columns = Vec::new();
     c.query_streaming(
         "RETURN Count([1]), percentile_cont(3.0, 0.5), Vector([1, 2], 2, INTEGER8)",
@@ -224,8 +233,13 @@ fn authored_function_columns_survive_plan_cache_and_streaming() {
             "Vector([1, 2], 2, INTEGER8)",
         ],
     );
+}
 
-    // ORDER BY referencing a differently-cased spelling still resolves the projected column.
+/// ORDER BY referencing a differently-cased spelling still resolves the
+/// projected column.
+#[test]
+fn order_by_a_differently_cased_spelling_resolves_the_projected_column() {
+    let mut c = connection();
     let ordered = c
         .query("UNWIND [2, 1] AS v RETURN Count(v) ORDER BY count(v)")
         .unwrap();

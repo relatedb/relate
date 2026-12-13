@@ -10,12 +10,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::common;
+
 use relate::{Database, Value};
 
 fn rows(query: &str) -> Vec<Vec<Value>> {
-    let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect().unwrap();
-    conn.query(query).unwrap().rows
+    common::rows::rows(&mut common::fixtures::connection(), query)
 }
 
 /// Collects the column-0 payload of every row, expecting one variant.

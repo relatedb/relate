@@ -12,17 +12,8 @@
 use crate::common;
 
 use common::fixtures::connection;
+use common::rows::sorted_rows as rows;
 use relate::Connection;
-
-/// The query's rows as sorted canonical strings.
-fn rows(conn: &mut Connection, q: &str) -> Vec<String> {
-    let mut out: Vec<String> = common::rows::rows(conn, q)
-        .iter()
-        .map(|row| format!("{row:?}"))
-        .collect();
-    out.sort();
-    out
-}
 
 /// Rows of several queries, concatenated and sorted (a union of fixed
 /// length chains).

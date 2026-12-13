@@ -403,6 +403,17 @@ pub fn rows(connection: &mut relate::Connection, query: &str) -> Vec<Vec<relate:
     run(connection, query).rows
 }
 
+/// The rows of `query` as sorted canonical (`{row:?}`) strings — the
+/// order-insensitive comparison shape the equivalence suites share.
+pub fn sorted_rows(connection: &mut relate::Connection, query: &str) -> Vec<String> {
+    let mut out: Vec<String> = rows(connection, query)
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .collect();
+    out.sort();
+    out
+}
+
 /// The first cell of the first row of `query`, e.g. a `count(…)`.
 pub fn scalar(connection: &mut relate::Connection, query: &str) -> relate::Value {
     rows(connection, query).remove(0).remove(0)

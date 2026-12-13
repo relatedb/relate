@@ -35,13 +35,6 @@ fn rung(conn: &mut relate::Connection, query: &str) -> Option<relate::KernelRung
     find(common::plan::plan(&result))
 }
 
-fn count(conn: &mut relate::Connection, query: &str) -> relate::Value {
-    conn.query(&format!("{query} RETURN count(*) AS c"))
-        .unwrap()
-        .rows[0][0]
-        .clone()
-}
-
 #[test]
 fn a_group_predicate_reads_the_later_singleton_final_binding() {
     {
@@ -61,8 +54,8 @@ fn a_group_predicate_reads_the_later_singleton_final_binding() {
         ] {
             for query in spellings(pred) {
                 assert_eq!(
-                    count(conn, &query),
-                    relate::Value::Int(rows),
+                    common::rows::count(conn, &format!("{query} RETURN count(*) AS c")),
+                    rows,
                     "{engine}: {query}"
                 );
                 assert_eq!(
@@ -109,18 +102,21 @@ fn an_anonymous_group_still_checks_its_deferred_predicate() {
         conn.query(CHAIN).unwrap();
         let q = |pred: &str| format!("MATCH (x:N)((:N)-[:R]->(:N) WHERE {pred}){{1,2}} (u:N)");
         assert_eq!(
-            count(conn, &q("u.h IS NOT NULL")),
-            relate::Value::Int(3),
+            common::rows::count(
+                conn,
+                &format!("{} RETURN count(*) AS c", q("u.h IS NOT NULL"))
+            ),
+            3,
             "{engine}"
         );
         assert_eq!(
-            count(conn, &q("u.h > 4")),
-            relate::Value::Int(0),
+            common::rows::count(conn, &format!("{} RETURN count(*) AS c", q("u.h > 4"))),
+            0,
             "{engine}"
         );
         assert_eq!(
-            count(conn, &q("u.h < 4")),
-            relate::Value::Int(3),
+            common::rows::count(conn, &format!("{} RETURN count(*) AS c", q("u.h < 4"))),
+            3,
             "{engine}"
         );
     }

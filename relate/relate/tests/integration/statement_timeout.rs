@@ -6,7 +6,10 @@
 
 use std::time::Duration;
 
-use relate::{Database, Error, Value};
+use crate::common;
+
+use common::rows::count;
+use relate::{Database, Error};
 
 /// A budget as a server default's resolved limit: not the caller's choice.
 fn server_default(conn: &mut relate::Connection, budget: Option<Duration>) {
@@ -17,13 +20,6 @@ fn server_default(conn: &mut relate::Connection, budget: Option<Duration>) {
 }
 
 const LONG: &str = "UNWIND range(1, 2000000000) AS x RETURN count(x) AS n";
-
-fn count(conn: &mut relate::Connection, cypher: &str) -> i64 {
-    match &conn.query(cypher).unwrap().rows[0][0] {
-        Value::Int(n) => *n,
-        other => panic!("expected an Int, got {other:?}"),
-    }
-}
 
 #[test]
 fn a_statement_past_its_budget_fails_typed_and_the_connection_survives() {

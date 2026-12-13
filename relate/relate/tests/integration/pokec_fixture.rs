@@ -8,17 +8,8 @@
 
 use crate::common;
 
-use common::rows::scalar_one;
-use relate::Value;
+use common::rows::count;
 use relate_test_support::pokec::{self, PokecShape};
-
-/// One integer scalar, through the shared extractor (`common::rows::scalar_one`).
-fn count(conn: &mut relate::Connection, cypher: &str) -> i64 {
-    match scalar_one(conn, cypher) {
-        Value::Int(n) => n,
-        other => panic!("{cypher} did not answer one integer (got {other:?})"),
-    }
-}
 
 #[test]
 fn the_small_fixture_serves_the_benchmark_query_classes() {
