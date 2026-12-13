@@ -42,7 +42,7 @@ use relate_parser::NormalizedValue;
 use relate_planner::LogicalPlan;
 
 use crate::plan_bytes::entry_bytes;
-use crate::plan_coherence::PlanStamps;
+use crate::plan_coherence::EntryStamp;
 use crate::plan_footprint::PlanFootprint;
 use crate::plan_grade::PlanGrade;
 use crate::shared::Shared;
@@ -190,17 +190,9 @@ pub(crate) struct EntryHandles {
     /// The tokens the plan reads and the counts it was planned against
     /// (ADR-0687) — the fact a later commit is checked against.
     pub(crate) footprint: Arc<PlanFootprint>,
-    /// The generation and epoch this plan was compiled at (ADR-0687), read
-    /// under one guard and carried as one value: a footprint token stamped
-    /// after the generation makes the entry re-check drift, and an epoch
-    /// mismatch re-plans whatever the footprint says.
-    pub(crate) stamps: PlanStamps,
-    /// The per-key statistics epoch the plan was priced at (ADR-0700
-    /// decision 2), `None` when planning never consulted the statistics —
-    /// such an entry is never compared, so another label's statistics
-    /// publishing is no reason to replan it. A separate fact from
-    /// [`PlanStamps`]: the statistics move without a commit.
-    pub(crate) key_stats_epoch: Option<u64>,
+    /// The generation and epoch this plan was compiled at (ADR-0687) and
+    /// the per-key statistics epoch it was priced at (ADR-0700), one value.
+    pub(crate) stamp: EntryStamp,
     /// Whether a footprint number changed with drift at or past
     /// [`crate::plan_footprint::DRIFT_FACTOR`] since this plan was
     /// compiled (ADR-0687 decisions 5-6): the entry still serves, and its
@@ -334,8 +326,7 @@ impl EntryHandles {
         plan: Arc<LogicalPlan>,
         physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
-        stamps: PlanStamps,
-        key_stats_epoch: Option<u64>,
+        stamp: EntryStamp,
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
     ) -> Self {
@@ -347,8 +338,7 @@ impl EntryHandles {
             plan,
             physical,
             footprint,
-            stamps,
-            key_stats_epoch,
+            stamp,
             dirty: false,
             grade: PlanGrade::default(),
             churn,
@@ -367,8 +357,7 @@ impl EntryHandles {
         plan: Arc<LogicalPlan>,
         physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
-        stamps: PlanStamps,
-        key_stats_epoch: Option<u64>,
+        stamp: EntryStamp,
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
     ) -> PlanFacts {
@@ -376,8 +365,7 @@ impl EntryHandles {
         self.plan = plan;
         self.physical = physical;
         self.footprint = footprint;
-        self.stamps = stamps;
-        self.key_stats_epoch = key_stats_epoch;
+        self.stamp = stamp;
         self.churn = churn;
         self.dirty = false;
         self.grade = PlanGrade::default();
@@ -388,18 +376,6 @@ impl EntryHandles {
     /// Whether this plan and query can run inline without worker handoff.
     pub(crate) fn inline_safe(&self) -> bool {
         self.plan_facts.inline_safe
-    }
-
-    /// Whether the per-key statistics this plan was priced from still
-    /// stand (ADR-0700 decision 3): none published, aged out or cleared
-    /// since the stamp. A plan that never consulted them carries `None`
-    /// and is never compared, so another label's statistics changing never
-    /// re-plans it. The current epoch is read under the publication read
-    /// guard, the same guard the stamp was taken under. ADR-0687's
-    /// footprint check owns the commit half of freshness; this is the one
-    /// statistics half.
-    pub(crate) fn key_stats_fresh(&self, key_stats_epoch: u64) -> bool {
-        self.key_stats_epoch.is_none_or(|e| e == key_stats_epoch)
     }
 }
 
@@ -600,9 +576,9 @@ impl PlanCache {
 
     /// Record the re-plan admission produced (ADR-0687, ADR-0700): the
     /// fresh plan, the token footprint and counts it was planned against,
-    /// the generation and epoch it was planned at — one [`PlanStamps`]
-    /// value, so a re-plan cannot land a plan with mismatched stamps — and
-    /// the per-key statistics epoch it read (`None` when the re-plan
+    /// the generation and epoch it was planned at — one [`EntryStamp`]
+    /// value with the per-key statistics epoch it read, so a re-plan cannot
+    /// land a plan with mismatched stamps (`None` when the re-plan
     /// consulted no statistics — ADR-0700 decision 2). The entry is clean
     /// again and its grade starts over — a re-plan is a fresh plan, graded
     /// from its own first execution. A no-op when the template was evicted
@@ -615,8 +591,7 @@ impl PlanCache {
         plan: Arc<LogicalPlan>,
         physical: Option<Arc<relate_executor::PhysicalPlan>>,
         footprint: Arc<PlanFootprint>,
-        stamps: PlanStamps,
-        key_stats_epoch: Option<u64>,
+        stamp: EntryStamp,
         churn: ValueChurn,
         gate_facts: crate::gate::CachedGateFacts,
     ) -> Option<PlanFacts> {
@@ -638,15 +613,11 @@ impl PlanCache {
         if let Some(hold) = entry.hold.as_mut() {
             hold.grow_best_effort(logical);
         }
-        Some(entry.handles.install_plan(
-            plan,
-            physical,
-            footprint,
-            stamps,
-            key_stats_epoch,
-            churn,
-            gate_facts,
-        ))
+        Some(
+            entry
+                .handles
+                .install_plan(plan, physical, footprint, stamp, churn, gate_facts),
+        )
     }
 
     /// Re-stamp a footprint-touched entry whose drift stayed inside the
@@ -660,7 +631,7 @@ impl PlanCache {
         generation: u64,
     ) {
         if let Some(index) = self.position_of(template, hop_bounds) {
-            self.entries[index].handles.stamps.generation = generation;
+            self.entries[index].handles.stamp.plan.generation = generation;
         }
     }
 
@@ -676,7 +647,7 @@ impl PlanCache {
     ) {
         if let Some(index) = self.position_of(template, hop_bounds) {
             let entry = &mut self.entries[index];
-            entry.handles.stamps.generation = generation;
+            entry.handles.stamp.plan.generation = generation;
             entry.handles.dirty = true;
         }
     }
@@ -797,7 +768,9 @@ impl PlanCache {
     /// full-invalidation epoch its plan was compiled at (ADR-0687).
     #[cfg(test)]
     pub(crate) fn front_epoch(&self) -> Option<u64> {
-        self.entries.first().map(|entry| entry.handles.stamps.epoch)
+        self.entries
+            .first()
+            .map(|entry| entry.handles.stamp.plan.epoch)
     }
 
     /// The most recently used entry's generation stamp (tests): the plan
@@ -806,7 +779,7 @@ impl PlanCache {
     pub(crate) fn front_generation(&self) -> Option<u64> {
         self.entries
             .first()
-            .map(|entry| entry.handles.stamps.generation)
+            .map(|entry| entry.handles.stamp.plan.generation)
     }
 
     /// The most recently used entry's template (tests): one half of the

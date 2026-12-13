@@ -4,6 +4,7 @@
 //! inside the repository's file-size budget).
 
 use super::*;
+use crate::plan_coherence::PlanStamps;
 
 fn no_params() -> BTreeMap<String, Value> {
     BTreeMap::new()
@@ -55,12 +56,14 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
         Arc::clone(&fresh),
         None,
         Arc::new(PlanFootprint::default()),
-        PlanStamps {
-            generation: 5,
-            epoch: 0,
-        },
         // The stand-in re-plan consulted no statistics (ADR-0700).
-        None,
+        EntryStamp::new(
+            PlanStamps {
+                generation: 5,
+                epoch: 0,
+            },
+            None,
+        ),
         ValueChurn::default(),
         crate::gate::CachedGateFacts::for_test(),
     );
@@ -94,11 +97,13 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
             Arc::new(plan),
             None,
             Arc::new(PlanFootprint::default()),
-            PlanStamps {
-                generation,
-                epoch: 0,
-            },
-            None,
+            EntryStamp::new(
+                PlanStamps {
+                    generation,
+                    epoch: 0,
+                },
+                None,
+            ),
             ValueChurn::default(),
             crate::gate::CachedGateFacts::for_test(),
         ),
@@ -137,7 +142,7 @@ fn template_lookup_hands_the_entry_handles() {
     assert!(cache.find_template("t", &no_params()).is_none());
     cache.insert(entry("t", 7, "RETURN 1 AS one"));
     let handles = cache.find_template("t", &no_params()).expect("present");
-    assert_eq!(handles.stamps.generation, 7);
+    assert_eq!(handles.stamp.plan.generation, 7);
     // The shared plan is the one the entry was built with.
     assert!(Arc::strong_count(&handles.plan) >= 1);
     assert!(cache.find_template("other", &no_params()).is_none());
@@ -163,18 +168,20 @@ fn template_lookup_hands_the_entry_handles() {
         Arc::clone(&fresh),
         None,
         Arc::clone(&footprint),
-        PlanStamps {
-            generation: 8,
-            epoch: 2,
-        },
-        Some(3),
+        EntryStamp::new(
+            PlanStamps {
+                generation: 8,
+                epoch: 2,
+            },
+            Some(3),
+        ),
         ValueChurn::default(),
         crate::gate::CachedGateFacts::for_test(),
     );
     let replanned = cache.find_template("t", &no_params()).expect("present");
-    assert_eq!(replanned.stamps.generation, 8);
-    assert_eq!(replanned.stamps.epoch, 2);
-    assert_eq!(replanned.key_stats_epoch, Some(3));
+    assert_eq!(replanned.stamp.plan.generation, 8);
+    assert_eq!(replanned.stamp.plan.epoch, 2);
+    assert_eq!(replanned.stamp.key_stats_epoch, Some(3));
     assert!(Arc::ptr_eq(&replanned.plan, &fresh));
     assert!(Arc::ptr_eq(&replanned.footprint, &footprint));
     assert_eq!(cache.front_dirty(), Some(false), "a re-plan is clean");
@@ -190,7 +197,7 @@ fn restamp_moves_only_the_generation() {
     let plan = cache.find_template("t", &no_params()).unwrap().plan;
     cache.restamp("t", &[], 9);
     let kept = cache.find_template("t", &no_params()).expect("present");
-    assert_eq!(kept.stamps.generation, 9);
+    assert_eq!(kept.stamp.plan.generation, 9);
     assert!(Arc::ptr_eq(&kept.plan, &plan), "the plan is untouched");
     assert_eq!(cache.front_dirty(), Some(false), "inside the threshold");
     // A re-stamp leaves an existing dirty mark standing.
@@ -213,7 +220,7 @@ fn mark_dirty_sets_the_flag_and_restamps() {
     let plan = cache.find_template("t", &no_params()).unwrap().plan;
     cache.mark_dirty("t", &[], 9);
     let kept = cache.find_template("t", &no_params()).expect("present");
-    assert_eq!(kept.stamps.generation, 9);
+    assert_eq!(kept.stamp.plan.generation, 9);
     assert!(Arc::ptr_eq(&kept.plan, &plan), "the plan is untouched");
     assert_eq!(cache.front_dirty(), Some(true));
     // A later insert of the same template is a fresh entry: clean.
@@ -263,12 +270,12 @@ fn the_key_stats_epoch_is_compared_only_for_a_plan_that_read_the_statistics() {
     cache.insert(entry("t", 7, "RETURN 1 AS one"));
     let unstamped = cache.find_template("t", &no_params()).expect("present");
     assert!(
-        unstamped.key_stats_fresh(0) && unstamped.key_stats_fresh(99),
+        unstamped.stamp.key_stats_fresh(0) && unstamped.stamp.key_stats_fresh(99),
         "no stamp: any epoch"
     );
-    let stamped = EntryHandles {
+    let stamped = EntryStamp {
         key_stats_epoch: Some(5),
-        ..unstamped
+        ..unstamped.stamp
     };
     assert!(stamped.key_stats_fresh(5));
     assert!(
@@ -314,7 +321,8 @@ fn insert_replaces_the_same_template() {
         cache
             .find_template("t", &no_params())
             .unwrap()
-            .stamps
+            .stamp
+            .plan
             .generation,
         2
     );

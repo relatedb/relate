@@ -317,7 +317,7 @@ impl Connection {
         // The per-key statistics epoch (ADR-0700), read under the same
         // publication read guard the stamps were taken under.
         let key_stats_epoch_now = self.inner.graph.key_stats_epoch();
-        let stats_fresh = handles.key_stats_fresh(key_stats_epoch_now);
+        let stats_fresh = handles.stamp.key_stats_fresh(key_stats_epoch_now);
         let admission = self.decide_hit_admission(&handles, stamps, stats_fresh, effective_ref);
         let EntryHandles {
             template,
@@ -412,8 +412,7 @@ impl Connection {
                         // The stamps read before the re-plan, so a commit or a
                         // publication landing while it was built moves past
                         // the entry and re-plans it once more.
-                        stamps,
-                        key_stats_epoch,
+                        crate::plan_coherence::EntryStamp::new(stamps, key_stats_epoch),
                         churn,
                         gate_facts,
                     )
@@ -460,7 +459,7 @@ impl Connection {
         stats_fresh: bool,
         effective_ref: &BTreeMap<String, Value>,
     ) -> HitAdmission {
-        if handles.stamps.epoch != current_stamps.epoch {
+        if handles.stamp.plan.epoch != current_stamps.epoch {
             return if self.inner.resolved.safe_mode {
                 HitAdmission::Evict
             } else {
@@ -475,7 +474,7 @@ impl Connection {
             };
         }
         if handles.footprint.buckets.is_empty()
-            && handles.stamps.generation == current_stamps.generation
+            && handles.stamp.plan.generation == current_stamps.generation
         {
             return HitAdmission::Serve;
         }
@@ -484,7 +483,7 @@ impl Connection {
             return HitAdmission::Replan { values_moved: true };
         }
         if handles.footprint.absent {
-            return if handles.stamps.generation == current_stamps.generation {
+            return if handles.stamp.plan.generation == current_stamps.generation {
                 HitAdmission::Serve
             } else {
                 HitAdmission::Replan {
@@ -498,7 +497,7 @@ impl Connection {
                 .footprint
                 .newest_change(|token| table.last_changed(token))
         };
-        if newest_change > handles.stamps.generation {
+        if newest_change > handles.stamp.plan.generation {
             if handles.footprint.drift_past_threshold(&stats) {
                 HitAdmission::MarkDirty
             } else {
@@ -597,8 +596,7 @@ impl Connection {
             Arc::new(plan),
             physical,
             footprint,
-            stamps,
-            key_stats_epoch,
+            crate::plan_coherence::EntryStamp::new(stamps, key_stats_epoch),
             crate::plan_cache::ValueChurn::default(),
             gate_facts,
         );

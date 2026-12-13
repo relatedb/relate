@@ -17,7 +17,7 @@ use crate::common;
 use common::fixtures::connection;
 use common::rows::{first_column, refused, refused_literal, run, run_with_params, scalar_one};
 use common::values::{duration_value, params};
-use relate::Value;
+use relate::{PlanCacheOutcome, Value};
 
 /// The pinned expectation, hand-spelled once (a pin must not compose its
 /// expectation from the production helper it pins).
@@ -172,19 +172,41 @@ fn a_negated_zero_follows_the_subtraction_from_zero_rule() {
             "2",
         ),
     ] {
-        for pass in ["compile", "cache hit"] {
+        for (pass, outcomes) in [
+            // A spelling the normalizer shares a template with (`-0.0` and
+            // `- 0.0`) serves its first run from that template.
+            (
+                "compile",
+                &[PlanCacheOutcome::Miss, PlanCacheOutcome::HitTemplate][..],
+            ),
+            ("cache hit", &[PlanCacheOutcome::HitRawFastPath][..]),
+        ] {
+            let result = run(&mut conn, statement);
+            assert!(
+                outcomes.contains(&result.plan_cache()),
+                "{statement} ({pass}): took {:?}, expected one of {outcomes:?}",
+                result.plan_cache()
+            );
             assert_eq!(
-                scalar_one(&mut conn, statement),
-                Value::String(expected.into()),
+                first_column(&result),
+                vec![Value::String(expected.into())],
                 "{statement} ({pass})"
             );
         }
     }
-    for pass in ["compile", "cache hit"] {
+    for (pass, outcome) in [
+        ("compile", PlanCacheOutcome::Miss),
+        ("cache hit", PlanCacheOutcome::HitRawFastPath),
+    ] {
         let negated = run_with_params(
             &mut conn,
             "RETURN toString(-$p) AS c",
             params(&[("p", Value::Float(0.0))]),
+        );
+        assert_eq!(
+            negated.plan_cache(),
+            outcome,
+            "a negated parameter zero ({pass}): the pass must take the path it names"
         );
         assert_eq!(
             first_column(&negated),

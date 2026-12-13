@@ -70,6 +70,48 @@ impl PlanStamps {
     }
 }
 
+/// A cache entry's one freshness stamp: the [`PlanStamps`] its plan was
+/// compiled at plus the per-key statistics epoch it was priced at (ADR-0700
+/// decision 2), carried as one value so a re-plan installs both together.
+/// Kept apart from [`PlanStamps`] itself because that value is also read
+/// per statement (a store reading has no plan to have priced) and rides
+/// every [`PlanCoherence`]; only a cache entry carries the statistics half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EntryStamp {
+    /// The generation and full-invalidation epoch the plan was compiled at
+    /// (ADR-0687): a footprint token stamped after the generation makes the
+    /// entry re-check drift, and an epoch mismatch re-plans whatever the
+    /// footprint says.
+    pub(crate) plan: PlanStamps,
+    /// The per-key statistics epoch the plan was priced at, `None` when
+    /// planning never consulted the statistics — such an entry is never
+    /// compared, so another label's statistics publishing is no reason to
+    /// replan it. A separate fact from the plan stamps: the statistics move
+    /// without a commit.
+    pub(crate) key_stats_epoch: Option<u64>,
+}
+
+impl EntryStamp {
+    pub(crate) fn new(plan: PlanStamps, key_stats_epoch: Option<u64>) -> Self {
+        Self {
+            plan,
+            key_stats_epoch,
+        }
+    }
+
+    /// Whether the per-key statistics this plan was priced from still
+    /// stand (ADR-0700 decision 3): none published, aged out or cleared
+    /// since the stamp. A plan that never consulted them carries `None`
+    /// and is never compared, so another label's statistics changing never
+    /// re-plans it. The current epoch is read under the publication read
+    /// guard, the same guard the stamp was taken under. ADR-0687's
+    /// footprint check owns the commit half of freshness; this is the one
+    /// statistics half.
+    pub(crate) fn key_stats_fresh(&self, key_stats_epoch: u64) -> bool {
+        self.key_stats_epoch.is_none_or(|e| e == key_stats_epoch)
+    }
+}
+
 /// The coherence facts captured beside an admitted plan under its admission
 /// read guard and re-checked under the execution read guard before pinning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
