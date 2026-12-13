@@ -59,7 +59,6 @@ mod ratio_guard_tests;
 
 #[cfg(test)]
 mod cancel_tests;
-mod chain_tally;
 pub(crate) mod count_entry;
 #[cfg(test)]
 mod memo_differential_tests;
@@ -67,8 +66,6 @@ mod memo_differential_tests;
 mod memo_profile_tests;
 #[cfg(test)]
 mod memo_wiring_tests;
-
-pub(crate) use chain_tally::try_fold_two_hop_tally;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};

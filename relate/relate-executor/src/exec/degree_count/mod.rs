@@ -96,15 +96,6 @@ impl ProvenHop {
         })
     }
 
-    /// Read `node`'s exact degree in `O(1)`, recording one `WalkTallies` read.
-    #[inline]
-    pub(crate) fn degree(&self, graph: &ExecGraph<'_>, node: NodeId, tallies: &WalkTallies) -> u64 {
-        tallies.walk();
-        graph
-            .base()
-            .typed_adj_len_ids(node, self.dir, &self.type_ids) as u64
-    }
-
     /// Read `node`'s exact degree in `O(1)` under a caller-held per-morsel
     /// [`AdjReadGuards`], recording one `WalkTallies` read without re-locking.
     #[inline]

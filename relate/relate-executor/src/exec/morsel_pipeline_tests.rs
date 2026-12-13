@@ -311,10 +311,10 @@ fn cyclic_two_hop_count_matches_walker() {
     )
     .unwrap();
     // Cyclic 2-hop: (a)-[:R]->(b)-[:R]->(a)
-    // Declined by try_fold_two_hop_tally (due to expand_into) so it does not miscount;
-    // answers identical rows to the walker.
+    // Handled by morsel_pipeline_count via ExpandInto (never degree-folded)
+    // and answers identical rows to the walker.
     let q = "MATCH (a:Node)-[:R]->(b:Node)-[:R]->(a) RETURN count(*)";
-    let res = differential(&g, q, ExpectedEngagement::Declined);
+    let res = differential(&g, q, ExpectedEngagement::Engaged);
     assert_eq!(res.rows, vec![vec![Value::Int(2)]]);
 }
 

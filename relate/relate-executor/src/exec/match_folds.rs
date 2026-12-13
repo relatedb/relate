@@ -62,16 +62,11 @@ impl RungModes {
     }
 }
 
-/// The single-hop and count-fold rungs, in order — the two-hop tally fold first
-/// (a structural gate on exactly two same-direction hops declines every other
-/// shape before any compile, ADR-0693), then the composable morsel aggregate
-/// fold (evaluating grouped and ungrouped aggregates via morsel execution),
-/// and the chain count fold after.
-const DEFAULT_SINGLE_HOP_RUNGS: [(Rung, RungModes); 3] = [
-    (
-        super::kernels::try_fold_two_hop_tally,
-        RungModes::DefaultOrSingleHop,
-    ),
+/// The single-hop and count-fold rungs, in order: the composable morsel
+/// aggregate fold (grouped and ungrouped aggregates via morsel execution),
+/// followed by the unified chain count fold (`degree_count` + `chain_dp` +
+/// `BothEndDegreePlan` / `HeadHopDegreePlan` + parallel morsel count).
+const DEFAULT_SINGLE_HOP_RUNGS: [(Rung, RungModes); 2] = [
     (
         super::morsel_agg::try_fold_morsel_agg,
         RungModes::DefaultOrSingleHop,

@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use relate_core::{NodeId, Result, Value};
+use relate_core::{Result, Value};
 use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};
 
 use crate::ctx::ExecCtx;
@@ -21,7 +21,7 @@ use super::super::match_folds::FoldCtx;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::matcher::{self, Chain};
 use super::program::NodeTarget;
-use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment, scan_stream};
+use super::{counted_return, kernels_stood_down, record_walk_start, scan_stream};
 
 /// A clause the count folds may take: a plain `MATCH` of one pattern
 /// (`DifferentRelationships`, or `RepeatableElements` via `open_any_mode`)
@@ -48,19 +48,10 @@ pub(crate) struct CountEntry<'a> {
 }
 
 impl<'a> CountEntry<'a> {
-    /// The entry gates for default-mode (`DifferentRelationships`) count folds.
-    pub(crate) fn open(ctx: &FoldCtx<'a>) -> Option<Self> {
-        Self::open_with_mode(ctx, false)
-    }
-
     /// The entry gates accepting both `DifferentRelationships` and
     /// `RepeatableElements` (used by `try_fold_morsel_count` so acyclic-chain
     /// count DP can serve `REPEATABLE ELEMENTS` chains).
     pub(crate) fn open_any_mode(ctx: &FoldCtx<'a>) -> Option<Self> {
-        Self::open_with_mode(ctx, true)
-    }
-
-    fn open_with_mode(ctx: &FoldCtx<'a>, allow_repeatable: bool) -> Option<Self> {
         let Some(Clause::Match {
             optional: false,
             match_mode,
@@ -73,9 +64,10 @@ impl<'a> CountEntry<'a> {
         else {
             return None;
         };
-        if !matches!(match_mode, MatchMode::DifferentRelationships)
-            && !(allow_repeatable && matches!(match_mode, MatchMode::RepeatableElements))
-        {
+        if !matches!(
+            match_mode,
+            MatchMode::DifferentRelationships | MatchMode::RepeatableElements
+        ) {
             return None;
         }
         let [entering] = ctx.rows else {
@@ -104,17 +96,6 @@ impl<'a> CountEntry<'a> {
             compiled: matcher::chain_spelling(patterns),
             value_scope: ctx.value_scope,
         })
-    }
-
-    /// The hops of the (unrolled) pattern: the cheap structural fact a fold
-    /// checks before it pays for the contract compile.
-    pub(crate) fn hop_count(&self) -> usize {
-        // `open` proved exactly one pattern, and the chain spelling keeps it
-        // exactly one.
-        let [path] = &*self.compiled else {
-            unreachable!("CountEntry::open admits exactly one pattern")
-        };
-        path.rels.len()
     }
 
     /// The compiled chain contract. `None` is a decline by design: any other
@@ -150,15 +131,8 @@ impl<'a> CountEntry<'a> {
         f(ctx, &residual)
     }
 
-    /// Scan `target` through the clause's residual without marking engagement yet
-    /// (used by both-end folding, which scans slot 1 and falls back if a
-    /// concurrent write invalidates the consistency proof).
-    pub(crate) fn scan_target(&self, target: &NodeTarget<'_>) -> Result<Vec<NodeId>> {
-        self.with_residual(|ctx, residual| scan_segment(ctx, target, residual))
-    }
-
-    /// Streaming counterpart of [`Self::scan_target`]: returns
-    /// [`CandidateStream::AllNodes`] instead of materializing `all_node_ids()`.
+    /// Stream candidates for `target` through the clause's residual without
+    /// marking engagement yet (used by both-end folding and `chain_dp`).
     pub(crate) fn scan_target_stream(&self, target: &NodeTarget<'_>) -> Result<CandidateStream> {
         self.with_residual(|ctx, residual| scan_stream(ctx, target, residual))
     }
@@ -170,29 +144,12 @@ impl<'a> CountEntry<'a> {
         record_walk_start(WalkStart::seed_side_forward());
     }
 
-    /// Engage: count the engagement (tests), record the walk start and scan
-    /// the admitted start candidates. Called once every gate has passed.
-    pub(crate) fn scan(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, Vec<NodeId>)> {
-        self.mark_engaged();
-        let ctx = self.exec_ctx();
-        let starts = self.scan_target(&chain.start)?;
-        Ok((ctx, starts))
-    }
-
-    /// Streaming counterpart of [`Self::scan`] for the morsel count fold.
+    /// Engage and stream the admitted start candidates for the morsel count fold.
     pub(crate) fn scan_stream(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, CandidateStream)> {
         self.mark_engaged();
         let ctx = self.exec_ctx();
         let starts = self.scan_target_stream(&chain.start)?;
         Ok((ctx, starts))
-    }
-
-    /// Whether a 2-hop chain should defer to `morsel_pipeline_count`'s parallel
-    /// `HeadHopDegreePlan` (directly or via tail-to-head flip).
-    pub(crate) fn two_hop_head_degree_eligible(&self, chain: &Chain<'_>) -> Result<bool> {
-        self.with_residual(|ctx, residual| {
-            crate::exec::morsel_pipeline_count::two_hop_head_degree_eligible(ctx, chain, residual)
-        })
     }
 
     /// Attempt an `O(V)` 2-hop degree-product count around the middle node

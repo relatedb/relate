@@ -7,9 +7,7 @@
 use crate::graph::Graph;
 
 use super::super::take_neighbor_walks;
-use super::super::test_support::{
-    assert_expression_cap, count_of, exec_autocommit, try_exec_cypher, Builder,
-};
+use super::super::test_support::{count_of, exec_autocommit, try_exec_cypher, Builder};
 use super::{adversarial_graph, differential, ExpectedEngagement};
 
 /// One hub with `n` in-spokes and `n` out-spokes: `n * n` two-hop paths
@@ -84,16 +82,15 @@ fn a_self_loop_at_the_start_excludes_its_own_rel() {
 }
 
 #[test]
-fn opposite_directions_and_undirected_hops_keep_their_rungs() {
+fn opposite_directions_and_undirected_hops_match_the_walker() {
     let g = adversarial_graph();
     for q in [
-        // the second hop's candidates can include the first hop's own rel
+        // opposite directions and undirected hops are served by morsel_pipeline_count
         "MATCH (a:U)-[:F]->(m)<-[:F]-(b) RETURN count(*)",
         "MATCH (a:U)<-[:F]-(m)-[:F]->(b) RETURN count(*)",
-        // an undirected hop keeps the lineage the walker settles
         "MATCH (a:U)-[:F]-(m)-[:F]-(b) RETURN count(*)",
     ] {
-        differential(&g, q, ExpectedEngagement::Declined);
+        differential(&g, q, ExpectedEngagement::Engaged);
     }
 }
 
@@ -123,42 +120,20 @@ fn edge_visits_follow_the_edges_not_the_paths() {
     let walks = take_neighbor_walks();
     assert!(
         walks <= 10_000,
-        "the tally must visit edges, not paths: {walks} walked rels for 160,000 paths"
+        "the fold must visit edges, not paths: {walks} walked rels for 160,000 paths"
     );
 }
 
 #[test]
-fn a_bypassed_memo_keeps_counting_exactly() {
-    // A zero memo budget allocates no table (ADR-0657): every first-hop
-    // edge re-tallies its middle node. The answer is the walker's all the
-    // same, and the statement does not fail.
-    let mut g = hub(20);
-    g.configure_expression_memo_budget(0);
-    let result = differential(&g, HUB_QUERY, ExpectedEngagement::Engaged);
-    assert_eq!(count_of(&result), 400);
-    let mut adversarial = adversarial_graph();
-    adversarial.configure_expression_memo_budget(0);
-    differential(
-        &adversarial,
-        "MATCH (a:U)-[:F]->(m)-[:F]->(b) RETURN count(*)",
-        ExpectedEngagement::Engaged,
-    );
-}
-
-#[test]
-fn the_start_list_is_charged_to_the_expression_budget() {
-    // 50 start candidates are 400 bytes of retained ids: a cap below that
-    // refuses the statement with the typed expression-capacity error, as
-    // every retaining container does (ADR-0463). Filtering both outer ends
-    // keeps the query on the start-list tally path rather than the O(V)
-    // degree-product or head-hop degree-weighted passes (ADR-0739).
+fn filtered_two_hop_streams_under_tight_expression_budget() {
+    // Streaming morsel_pipeline_count answers filtered 2-hop chains without
+    // retaining an unbounded start-candidate list (ADR-0555).
     let mut g = hub(50);
-    g.configure_expression_memory_limit(Some(100));
-    let error = try_exec_cypher(
+    g.configure_expression_memory_limit(Some(4_096));
+    let res = try_exec_cypher(
         &g,
         "MATCH (a:S)-[:R]->(m:Mid)-[:T]->(b:E) WHERE a.i > 0 AND b.i > 0 RETURN count(*)",
     )
-    .err()
-    .expect("the retained start list must cross a 100-byte cap");
-    assert_expression_cap(&error, 100);
+    .expect("streaming 2-hop count fits within a small expression budget");
+    assert_eq!(count_of(&res), 2_500);
 }

@@ -656,52 +656,6 @@ fn flip_acyclic_chain(chain: Chain<'_>) -> Chain<'_> {
     }
 }
 
-/// Whether a 2-hop acyclic chain should route to `try_fold_morsel_count`'s
-/// parallel `HeadHopDegreePlan` (either directly or after flipping a
-/// tail-unfiltered chain whose adjacent interior node is at least as selective
-/// as `start`). Shared by `chain_tally` and `morsel_agg` so all three rungs
-/// agree on one hand-off policy.
-pub(crate) fn two_hop_head_degree_eligible(
-    exec: ExecCtx<'_>,
-    chain: &Chain<'_>,
-    residual: &crate::exec::pushdown::Residual<'_>,
-) -> Result<bool> {
-    if chain.hops.len() != 2
-        || !chain.cross_filters.is_empty()
-        || chain.hops.iter().any(|h| h.expand_into.is_some())
-    {
-        return Ok(false);
-    }
-    if HeadHopDegreePlan::prove(exec, chain).is_some() {
-        return Ok(true);
-    }
-    if TerminalHopCount::prove(exec, chain).is_some() {
-        let same_directed = chain.hops[0].traverse == chain.hops[1].traverse
-            && !matches!(chain.hops[0].traverse, relate_ir::Direction::Both);
-        let disjoint_types = || {
-            let a = exec.graph.rel_types_of(chain.hops[0].rel);
-            let b = exec.graph.rel_types_of(chain.hops[1].rel);
-            let disjoint = match (a.ids(), b.ids()) {
-                (Some(mut ia), Some(ib)) => {
-                    let b_ids: Vec<u32> = ib.collect();
-                    ia.all(|tid| !b_ids.contains(&tid))
-                }
-                _ => false,
-            };
-            disjoint
-        };
-        if same_directed || disjoint_types() {
-            let start_stream = crate::exec::kernels::scan_stream(exec, &chain.start, residual)?;
-            let interior_stream =
-                crate::exec::kernels::scan_stream(exec, &chain.hops[0].target, residual)?;
-            let est_start = parallel_budget::stream_estimated_len(&start_stream, exec.graph);
-            let est_interior = parallel_budget::stream_estimated_len(&interior_stream, exec.graph);
-            return Ok(est_interior <= est_start);
-        }
-    }
-    Ok(false)
-}
-
 /// The fold entry: `clauses` starts at the `MATCH`, its `RETURN count(...)` follows.
 pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
     if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
@@ -714,6 +668,17 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
         return Ok(None);
     };
     let exec = entry.exec_ctx();
+    // ADR-0739: O(V) 2-hop degree-product when both outer endpoints are
+    // unfiltered and label-homogeneous (covers both same- and opposite-direction).
+    if entry.match_mode == MatchMode::DifferentRelationships
+        && contract.hops.len() == 2
+        && contract.cross_filters.is_empty()
+        && contract.hops.iter().all(|h| h.expand_into.is_none())
+    {
+        if let Some(count) = entry.try_two_hop_degree_count(&contract)? {
+            return Ok(count_fold_tail(exec.graph, count, entry.item));
+        }
+    }
     if let Some(count) = chain_dp::try_chain_dp_count(exec, &entry, &contract, entry.match_mode)? {
         entry.mark_engaged();
         return Ok(count_fold_tail(exec.graph, count, entry.item));
