@@ -100,13 +100,18 @@ impl ParseStages {
 /// *semantic* error. Every other parse failure stays a syntax error,
 /// prepending the TCK error-detail tag when one is present.
 fn map_parse_error(e: relate_parser::ParseError) -> Error {
-    if e.detail == Some(relate_parser::parser::UNSUPPORTED_ADMINISTRATION_DETAIL) {
-        return relate_core::ce_messages::unsupported_administration_command(&e.message);
-    }
-    if let Some(detail) = e.detail {
-        Error::syntax(format!("{detail}: {e}"))
-    } else {
-        Error::syntax(e.to_string())
+    let error = match e.detail {
+        Some(relate_parser::parser::UNSUPPORTED_ADMINISTRATION_DETAIL) => {
+            return relate_core::ce_messages::unsupported_administration_command(&e.message);
+        }
+        Some(detail) => Error::syntax(format!("{detail}: {e}")),
+        None => Error::syntax(e.to_string()),
+    };
+    // ADR-0800 / ADR-0824: the token's byte range, so `span()` and the
+    // resolved `position()` fill for a parse error like any other located one.
+    match e.span {
+        Some(span) => error.at(span),
+        None => error,
     }
 }
 

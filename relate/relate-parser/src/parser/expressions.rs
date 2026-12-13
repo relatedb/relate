@@ -544,10 +544,7 @@ impl<'a> Parser<'a> {
             }
             _ => Err(self.error_at_token(
                 &tok,
-                format!(
-                    "unexpected token {:?} ({:?}) at line {}, col {}",
-                    tok.literal, tok.ty, tok.line, tok.col
-                ),
+                format!("unexpected token {:?} ({:?})", tok.literal, tok.ty),
             )),
         }
     }

@@ -145,7 +145,7 @@ fn classify_reports_a_syntax_error_against_the_statement_as_sent() {
     let mut conn = connection();
     for src in ["MATCH (n RETURN n", "CYPHER 25 MATCH (n RETURN n"] {
         let classified = conn.classify(src, BTreeMap::new()).unwrap_err();
-        let relate::Error::Syntax(text) = &classified else {
+        let relate::Error::Syntax(text) = classified.unlocated() else {
             panic!("a syntax error classifies as Error::Syntax: {classified}");
         };
         // CLI parity: the exact text a plain run of the same statement

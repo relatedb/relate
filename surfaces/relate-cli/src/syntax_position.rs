@@ -26,7 +26,7 @@ impl SyntaxPosition {
     /// Where `e` points, if it is a syntax error whose text has a known shape.
     /// The one place that decides which errors carry a position.
     pub(crate) fn from_error(e: &relate::Error) -> Option<Self> {
-        match e {
+        match e.unlocated() {
             relate::Error::Syntax(text) => Self::from_text(text),
             _ => None,
         }
@@ -92,7 +92,7 @@ mod tests {
     fn engine_text(query: &str) -> String {
         let db = relate::Database::open(":memory:").expect("open");
         let mut conn = db.connect_typed(relate::Namespace::Neo4j).expect("connect");
-        match conn.query(query).unwrap_err() {
+        match conn.query(query).unwrap_err().unlocated().clone() {
             relate::Error::Syntax(text) => text,
             other => panic!("not a syntax error: {other}"),
         }

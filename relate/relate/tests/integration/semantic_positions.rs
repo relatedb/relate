@@ -384,10 +384,6 @@ const UNLOCATED: &[(&str, &str)] = &[
         r#"the reference prints no position"#,
     ),
     (
-        r#"CREATE FULLTEXT INDEX FOR (n:L) ON EACH [n.p, n.p]"#,
-        r#"the reference prints no position"#,
-    ),
-    (
         r#"CREATE INDEX FOR (n:L) ON (n.p, n.q) OPTIONS {indexConfig: {`a`: 1}}"#,
         r#"the reference prints no position"#,
     ),
@@ -515,5 +511,52 @@ fn gaps_stay_unlocated_until_they_are_closed() {
             "{statement} is now located: move it to LOCATED with the reference's \
              ({line}, {column}, {offset})"
         );
+    }
+}
+
+/// Parse errors are located like any other (ADR-0800, ADR-0824): the token the
+/// parser stopped at, or, at end of input, the point just past the last token.
+/// These are Relate's own positions, not reference-checked.
+///
+/// `(statement, line, column, offset)`.
+const PARSE_ERRORS: &[(&str, usize, usize, usize)] = &[
+    // a token no rule accepts, mid-input
+    ("MATCH (n RETURN n", 1, 10, 9),
+    ("RETRN 1", 1, 1, 0),
+    // the same on a later line of a multi-line statement
+    ("MATCH (n)\nRETURN n,\n  RETRN 2", 3, 9, 28),
+    // a rule the parser raises itself is located at the parser's cursor when
+    // it raises it (here the `]` after the duplicate), not at the offending
+    // item; the reference prints no position for this one
+    (
+        "CREATE FULLTEXT INDEX FOR (n:L) ON EACH [n.p, n.p]",
+        1,
+        51,
+        50,
+    ),
+    // end of input: just past the last token, never "line 0"
+    ("MATCH (n) RETURN", 1, 17, 16),
+    ("RETURN 1,\n  2 +", 2, 6, 15),
+    ("MATCH (n)\nRETURN n ORDER BY", 2, 18, 27),
+];
+
+#[test]
+fn parse_errors_carry_the_position_of_the_offending_token() {
+    for &(statement, line, column, offset) in PARSE_ERRORS {
+        assert_eq!(
+            position(statement),
+            Some((line, column, offset)),
+            "{statement:?}"
+        );
+    }
+}
+
+#[test]
+fn an_end_of_input_parse_error_never_prints_a_line_zero_position() {
+    for &(statement, ..) in PARSE_ERRORS {
+        let mut conn = connection();
+        let text = conn.query(statement).unwrap_err().to_string();
+        assert!(!text.contains("line 0"), "{statement:?}: {text}");
+        assert!(!text.contains(" at line "), "{statement:?}: {text}");
     }
 }

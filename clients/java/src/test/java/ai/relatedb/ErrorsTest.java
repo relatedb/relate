@@ -43,7 +43,7 @@ public class ErrorsTest {
                 () -> db.connect().query("MATCH (n)\nRETURN 1 AND 2"));
         assertEquals(new RelateException.Position(2, 8, 17), e.getPosition());
         // an unlocated error carries none
-        assertNull(assertThrows(RelateException.class, () -> db.connect().query("RETURN")).getPosition());
+        assertNull(assertThrows(RelateException.class, () -> db.connect().query("CREATE DATABASE foo")).getPosition());
     }
 
     @Test

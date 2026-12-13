@@ -384,7 +384,7 @@ fn stdio_read_cypher_rejects_a_write_statement() {
 /// sent — the caller's own echo and caret column, never the
 /// `EXPLAIN`-wrapped text the gate used to plan. The asserted text is what
 /// `relate "MATCH (n RETURN n"` prints on stderr, modulo the tool layer's
-/// `Error: ` framing.
+/// `Error: ` framing, with the wire surfaces' position suffix on the headline.
 #[test]
 fn stdio_read_cypher_reports_a_syntax_error_against_the_statement_as_sent() {
     let mut session = StdioSession::spawn();
@@ -395,7 +395,7 @@ fn stdio_read_cypher_reports_a_syntax_error_against_the_statement_as_sent() {
     let text = tool_text(&response);
     assert_eq!(
         text,
-        "Error: syntax error: parse error: expected RightParen, got \"RETURN\" (RETURN)\n  MATCH (n RETURN n\n           ^"
+        "Error: syntax error: parse error: expected RightParen, got \"RETURN\" (RETURN) (line 1, column 10 (offset: 9))\n  MATCH (n RETURN n\n           ^"
     );
     assert!(!text.contains("EXPLAIN"), "{text}");
 }

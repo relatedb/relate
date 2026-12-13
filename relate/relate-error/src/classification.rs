@@ -208,10 +208,18 @@ pub struct ErrorInfo {
 pub fn client_message(e: &Error) -> std::borrow::Cow<'_, str> {
     match error_info(e).stage {
         ErrorStage::Compile | ErrorStage::Runtime => match e.position() {
-            Some(position) => std::borrow::Cow::Owned(format!(
-                "{e} {}",
-                crate::position::position_suffix(position)
-            )),
+            Some(position) => {
+                let text = e.to_string();
+                let suffix = crate::position::position_suffix(position);
+                // A syntax error's text echoes its source line and caret, so
+                // its suffix rides the headline, not the caret line.
+                std::borrow::Cow::Owned(match (e.unlocated(), text.split_once('\n')) {
+                    (Error::Syntax(_), Some((headline, echo))) => {
+                        format!("{headline} {suffix}\n{echo}")
+                    }
+                    _ => format!("{text} {suffix}"),
+                })
+            }
             None => std::borrow::Cow::Owned(e.to_string()),
         },
         ErrorStage::Internal => std::borrow::Cow::Borrowed(INTERNAL_MESSAGE),

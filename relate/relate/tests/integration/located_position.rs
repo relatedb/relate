@@ -33,7 +33,7 @@ fn classify_resolves_the_position_too() {
 fn an_unlocated_error_has_no_position() {
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
-    assert_eq!(conn.query("RETURN 1 +").unwrap_err().position(), None);
+    assert_eq!(conn.query("RETURN $missing").unwrap_err().position(), None);
 }
 
 #[test]
@@ -46,6 +46,12 @@ fn the_wire_envelope_carries_line_column_and_offset() {
         (&located["line"], &located["column"], &located["offset"]),
         (&1.into(), &8.into(), &7.into())
     );
-    let unlocated = relate::execute_wire(&mut conn, "RETURN 1 +", None);
+    // A parse error is located like any other: here, end of input.
+    let parse = relate::execute_wire(&mut conn, "RETURN 1 +", None);
+    assert_eq!(
+        (&parse["line"], &parse["column"], &parse["offset"]),
+        (&1.into(), &11.into(), &10.into())
+    );
+    let unlocated = relate::execute_wire(&mut conn, "RETURN $missing", None);
     assert!(unlocated["error"].is_string() && unlocated.get("line").is_none());
 }

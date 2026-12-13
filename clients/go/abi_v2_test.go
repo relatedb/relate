@@ -563,7 +563,7 @@ func TestLocatedErrorPositionFromTheEngine(t *testing.T) {
 	if !errors.As(err, &e) || e.Position == nil || *e.Position != (relate.Position{Line: 2, Column: 8, Offset: 17}) {
 		t.Fatalf("located error: got %#v (%v)", e, err)
 	}
-	_, err = conn.Query("RETURN")
+	_, err = conn.Query("CREATE DATABASE foo")
 	if !errors.As(err, &e) || e.Position != nil {
 		t.Fatalf("unlocated error: got %#v (%v)", e, err)
 	}

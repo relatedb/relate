@@ -50,7 +50,10 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn error_at_token(&self, tok: &Token, msg: impl Into<String>) -> ParseError {
-        let err = ParseError::new(msg, tok.line, tok.col).with_source(self.source);
+        let (line, col, span) = self.error_site(tok);
+        let err = ParseError::new(msg, line, col)
+            .with_source(self.source)
+            .with_span(span);
         // A lexer error token (malformed number/unicode literal) carries the
         // specific openCypher-TCK error *detail* it should surface — propagate
         // it so the raised parse error reports e.g. `InvalidNumberLiteral`
@@ -79,6 +82,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Where an error at `tok` points: the token's own line, column and byte
+    /// range, or, for the end-of-input sentinel (which has no position of
+    /// its own), the empty range just past the last token, with the line and
+    /// column that offset has in the source. The span is withheld for an
+    /// interpolation fragment, whose offsets are not statement positions
+    /// (ADR-0800).
+    fn error_site(&self, tok: &Token) -> (usize, usize, Option<relate_model::Span>) {
+        let (line, col, offset, end) = if tok.ty == TokenType::EOF {
+            // Past the last token. The stream carries no EOF token (it is
+            // synthesized past the end), so an empty stream is offset 0.
+            let past = self.tokens.last().map_or(0, |last| last.end);
+            let (line, col) = line_col_at(self.source, past as usize);
+            (line, col, past, past)
+        } else {
+            (tok.line, tok.col, tok.offset, tok.end)
+        };
+        (
+            line,
+            col,
+            self.spans.then(|| relate_model::Span::new(offset, end)),
+        )
+    }
+
     /// A violated parser-internal invariant (e.g. the `parse_postfix`
     /// namespace-call state machine reaching a state the memoized scan's
     /// verdict rules out). The query engine's contract is typed errors,
@@ -88,4 +114,17 @@ impl<'a> Parser<'a> {
     pub(super) fn internal_error(&self, msg: impl Into<String>) -> ParseError {
         self.error(format!("internal parser error: {}", msg.into()))
     }
+}
+
+/// The 1-based line and byte column of byte `offset` in `source`, the
+/// convention the lexer's own tokens use.
+fn line_col_at(source: &str, offset: usize) -> (usize, usize) {
+    debug_assert!(offset <= source.len(), "offset {offset} past the source");
+    let before = &source.as_bytes()[..offset.min(source.len())];
+    let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
+    let line_start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    (line, before.len() - line_start + 1)
 }

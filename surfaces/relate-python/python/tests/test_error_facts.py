@@ -57,8 +57,12 @@ def test_located_error_carries_its_position(db):
     assert (err.line, err.column, err.offset) == (2, 8, 17)
     # The message is the unlocated text; the position is data.
     assert "line" not in str(err)
+    # A parse error is located too: end of input points past the last token.
     with pytest.raises(relate.Error) as info:
         db.execute("RETURN 1 +")
+    assert (info.value.line, info.value.column, info.value.offset) == (1, 11, 10)
+    with pytest.raises(relate.Error) as info:
+        db.execute("CREATE DATABASE foo")
     assert info.value.line is None and info.value.offset is None
 
 

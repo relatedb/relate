@@ -428,22 +428,24 @@ fn report_envelope(
 fn add_syntax_position(error: &mut serde_json::Map<String, serde_json::Value>, e: &relate::Error) {
     // ADR-0824: a located error's resolved position, as data. It is the
     // only position source for a located error, so the two never overwrite.
-    if let Some(p) = e.position() {
+    let located = e.position();
+    if let Some(p) = located {
         error.insert("line".into(), p.line.into());
         error.insert("column".into(), p.column.into());
         error.insert("offset".into(), p.offset.into());
-        return;
     }
     match SyntaxPosition::from_error(e) {
+        // `column` indexes the sanitized echoed `source` (ADR-0290), so the
+        // echo's column wins over the raw position's.
         Some(SyntaxPosition::Excerpt { source, column }) => {
             error.insert("column".into(), column.into());
             error.insert("source".into(), source.into());
         }
-        Some(SyntaxPosition::Line { line, column }) => {
+        Some(SyntaxPosition::Line { line, column }) if located.is_none() => {
             error.insert("line".into(), line.into());
             error.insert("column".into(), column.into());
         }
-        None => {}
+        _ => {}
     }
 }
 
@@ -455,9 +457,21 @@ fn print_human(prefix: &str, e: &relate::Error, diagnostics: &mut dyn Write) {
     // ADR-0824: a located error shows the Neo4j suffix on its line and the
     // sanitized source line with the caret under the position.
     if let Some(p) = e.position() {
+        // A syntax error's text already echoes its source line and caret
+        // (ADR-0290); the position's own echo below replaces it, so only the
+        // headline is kept here and the excerpt is not printed twice.
+        let text = e.to_string();
+        let headline = match SyntaxPosition::from_error(e) {
+            Some(SyntaxPosition::Excerpt { .. }) => {
+                text.split_once('\n')
+                    .expect("an echoed error spans lines")
+                    .0
+            }
+            _ => &text,
+        };
         write_error(
             diagnostics,
-            format_args!("{prefix}{e} {}", relate::position_suffix(p)),
+            format_args!("{prefix}{headline} {}", relate::position_suffix(p)),
         );
         for line in relate::position_echo(p).lines() {
             write_report(diagnostics, line);

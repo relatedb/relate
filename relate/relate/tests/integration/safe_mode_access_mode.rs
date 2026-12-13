@@ -80,7 +80,7 @@ fn a_real_syntax_error_on_a_read_only_store_keeps_its_own_error() {
     let (_dir, db) = read_only_store(true);
     let mut conn = db.connect().unwrap();
     let error = refused_literal(&mut conn, "CREATE (n");
-    assert!(matches!(error, Error::Syntax(_)), "{error:?}");
+    assert!(matches!(error.unlocated(), Error::Syntax(_)), "{error:?}");
     let text = error.to_string();
     assert!(
         !text.contains("WriteOnReadOnlyAccessDatabase") && !text.contains("SafeModeViolation"),

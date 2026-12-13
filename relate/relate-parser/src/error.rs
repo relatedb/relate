@@ -20,6 +20,11 @@ pub struct ParseError {
     /// It is **never** rendered by `Display`, so tagging a `ParseError`
     /// preserves the byte-for-byte error string (the prime invariant).
     pub detail: Option<&'static str>,
+    /// The byte range of the offending token in the statement text (ADR-0800),
+    /// for a token at a real position; at end of input, the empty range just
+    /// past the last token. `None` when the parser was not over statement
+    /// text (an interpolation fragment) or the error names no token.
+    pub span: Option<relate_model::Span>,
 }
 
 impl ParseError {
@@ -30,7 +35,14 @@ impl ParseError {
             col,
             source_line: None,
             detail: None,
+            span: None,
         }
+    }
+
+    /// Locates this error at `span` (see [`ParseError::span`]).
+    pub(crate) fn with_span(mut self, span: Option<relate_model::Span>) -> Self {
+        self.span = span;
+        self
     }
 
     pub fn with_source(mut self, source: &str) -> Self {
@@ -88,7 +100,10 @@ fn window_source_excerpt(line: &str, col: usize) -> (String, usize) {
         // raw column for out-of-range columns (historical fallback), the
         // char column otherwise (identical to the raw column on ASCII).
         let caret_col = if col.saturating_sub(1) >= line.len() {
-            col
+            // Past the end: keep the column's distance beyond the last byte,
+            // but count the line itself in characters, so a multi-byte line
+            // puts an end-of-input caret one past its last character.
+            col - (line.len() - len)
         } else {
             char_idx + 1
         };
@@ -353,5 +368,36 @@ mod tests {
         // 2 chars before the caret char + caret char + 120 window chars
         // after + 1 trailing ellipsis.
         assert_eq!(excerpt.chars().count(), 2 + 1 + ECHO_SIDE_CHARS + 1);
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use crate::parser::parse;
+
+    #[test]
+    fn an_error_carries_its_tokens_byte_range() {
+        let err = parse("MATCH (é RETURN é").unwrap_err();
+        let span = err.span.expect("a span");
+        // `é` is two bytes: RETURN starts at byte 10, not char 9.
+        assert_eq!((span.start(), span.end()), (10, 16));
+    }
+
+    #[test]
+    fn end_of_input_is_located_past_the_last_token_with_its_line_and_column() {
+        let err = parse("RETURN 1,\n  2 +").unwrap_err();
+        let span = err.span.expect("a span");
+        assert_eq!((span.start(), span.end()), (15, 15));
+        assert_eq!((err.line, err.col), (2, 6));
+        assert!(err.source_line.is_some());
+    }
+
+    #[test]
+    fn an_end_of_input_error_on_a_multi_byte_line_puts_the_caret_past_the_last_character() {
+        let err = parse("RETURN 'é' +").unwrap_err();
+        let shown = err.to_string();
+        let caret = shown.lines().last().unwrap();
+        // 12 characters: the caret sits at character column 13.
+        assert_eq!(caret, format!("  {}^", " ".repeat(12)), "{shown}");
     }
 }

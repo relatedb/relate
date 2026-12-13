@@ -98,16 +98,22 @@ fn test_each_failing_statement_of_a_script_points_into_its_own_text() {
 }
 
 #[test]
-fn test_an_error_without_a_known_position_is_reported_as_before() {
-    // The parser reports `line 0, col 0` here: no position, so no extra
-    // stderr lines and no position fields.
+fn test_an_end_of_input_error_points_just_past_the_last_token() {
+    // The position is real: the point after the last token, never `line 0`.
     let (status, stdout, stderr) = run_cli(Opts::new(&["--json", "RETURN ("]));
     assert_eq!(status.code(), Some(6));
-    assert_eq!(stderr.lines().count(), 1, "stderr: {stderr}");
     let e = error_object(&stdout);
-    for field in ["line", "column", "source"] {
-        assert!(e.get(field).is_none(), "{field} present: {e}");
-    }
+    assert_eq!(
+        (e["line"].as_u64(), e["column"].as_u64()),
+        (Some(1), Some(9))
+    );
+    assert_eq!(e["offset"].as_u64(), Some(8));
+    assert_eq!(e["source"], "RETURN (");
+    assert!(!stderr.contains("line 0"), "stderr: {stderr}");
+    // The caret sits one past the last character.
+    assert_eq!(under_caret(&stderr), "");
+    // The source excerpt is printed once, under the headline.
+    assert_eq!(stderr.matches("RETURN (").count(), 1, "stderr: {stderr}");
 }
 
 #[test]

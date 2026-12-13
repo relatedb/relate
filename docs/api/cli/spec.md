@@ -2558,10 +2558,11 @@ on stdout, after any rows already written, so `... | jq` sees the cause:
 | `committed` | number | present with `statement`: how many earlier statements are durable — autocommit statements and the whole of committed `.begin`…`.commit` blocks; a block closed by `.rollback` counts none of its statements, and while an explicit `.begin` transaction is open, its statements (from the `.begin` on) are not durable either |
 | `column` | number, optional | syntax errors only (ADR-0290): the 1-based character column the error points at, within `source` |
 | `source` | string, optional | syntax errors only: the line of the statement the parser echoed, sanitized to one line |
-| `line` | number, optional | syntax errors only, when the parser reported a position but no source line: the 1-based line within the statement |
+| `line` | number, optional | syntax errors: the 1-based line within the statement (with `offset`, see "Where a rejected statement points") |
 
 Position fields are absent, never `null` or `0`, when the position is unknown
-(for example an error at the end of input), and for every other `kind`. They are
+and for every other `kind`. A syntax error at the end of the statement points
+just past its last token. They are
 relative to the statement the parser was given, not to the script it came from:
 a script is split into statements first, so for the second statement of a
 script `source` is that statement's text. `message` is unchanged.
@@ -2635,6 +2636,12 @@ envelope's error object gains `line`, `column` (both 1-based, the column in
 characters) and `offset` (the byte offset), statement-relative; they are
 absent, never null, on an error with no position. The `message` field stays
 the error's own text.
+
+A syntax error is located the same way (the token the parser stopped at, or
+the point just past the last token when the statement ends early), so its
+envelope carries `line`, `column` and `offset` and also keeps the `source` line
+its text echoes; `column` then counts characters within that sanitized
+`source`. The excerpt and caret print once, under the headline.
 
 ```text
 semantic error: …expected a boolean, got an integer (line 1, column 8 (offset: 7))

@@ -44,7 +44,7 @@ fn a_multibyte_prefix_does_not_shift_the_span() {
 
 #[test]
 fn an_unpositioned_error_stays_unlocated() {
-    let err = parse_and_lower("RETURN foo(").err().unwrap();
+    let err = parse_and_lower("CREATE DATABASE foo").err().unwrap();
     assert_eq!(err.span(), None);
 }
 
@@ -76,4 +76,23 @@ fn a_value_definition_operand_points_at_the_operand() {
         .unwrap_or_else(|| panic!("`{src}` must carry a span, got {err:?}"));
     assert_eq!(err.to_string(), err.unlocated().to_string());
     assert_eq!(&src[span.start() as usize..span.end() as usize], "1");
+}
+
+#[test]
+fn a_parse_error_points_at_the_token_the_parser_stopped_at() {
+    assert_eq!(located_text("MATCH (n RETURN n"), "RETURN");
+    assert_eq!(located_text("MATCH (n)\nRETURN n,\n  RETRN 2"), "2");
+}
+
+#[test]
+fn an_end_of_input_parse_error_is_the_empty_range_past_the_last_token() {
+    for src in ["MATCH (n) RETURN", "RETURN 1,\n  2 +"] {
+        let err = parse_and_lower(src).unwrap_err();
+        let span = err.span().expect("a span");
+        assert_eq!(
+            (span.start() as usize, span.end() as usize),
+            (src.len(), src.len())
+        );
+        assert!(!err.to_string().contains("line 0"), "{err}");
+    }
 }

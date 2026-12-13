@@ -121,7 +121,7 @@ fn beyond_cap_queries_error_typed_on_two_mib_caller_stack() {
         .map(|q| {
             let outcome = match conn.query(&q) {
                 Ok(_) => "unexpected ok".to_string(),
-                Err(e) => format!("{e:?}"),
+                Err(e) => format!("{:?}", e.unlocated()),
             };
             (q.chars().take(40).collect(), outcome)
         })
