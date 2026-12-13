@@ -131,6 +131,14 @@ filter-first-eligible vector source `(filter-first: eligible)` inside the
   unlimited beside a writer for a **directory** store only — a `.rl`
   bundle admits one process at a time, so a reader beside a live writer
   fails `OperationalError` (`storage locked: <path>`). `:memory:` vanishes on close.
+- **Create mode (ADR-0890)** — `relate.connect(path, create="must_exist")`
+  never creates (a missing store raises `OperationalError`, `kind
+  "StoreNotFound"` — never an empty store minted by the read; a
+  zero-length `.rl` file raises the invalid-store-file refusal), and
+  `create="must_not_exist"` creates only (`kind "StoreAlreadyExists"`
+  when the store is there; of concurrent first opens exactly one wins).
+  Default `"if_missing"` keeps the adopt-or-create behavior; an unknown
+  value is a `ProgrammingError`.
 - **Experimental Vortex store (ADR-0703)** — set
   `os.environ["RELATE_PREVIEW"] = "vortex-store"` before the **first**
   open: the variable is process-global, so every `relate.connect` /

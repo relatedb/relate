@@ -139,7 +139,7 @@ pub fn store_info_uri(uri: &str) -> Result<StoreInfo> {
 fn native_info(path: &Path) -> Result<StoreInfo> {
     let meta = std::fs::metadata(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            Error::storage(format!("database not found: {}", path.display()))
+            crate::missing_database(path)
         } else {
             Error::from(e)
         }

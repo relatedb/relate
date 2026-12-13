@@ -75,6 +75,10 @@ pub(super) enum BindingErrorKind {
     /// A method that does not apply to this handle's shape (`reset` on a
     /// bundle-bytes open, whose source is released at load).
     NotSupported,
+    /// A bad keyword value at the open boundary (ADR-0890's `create=`,
+    /// which is not one of the three modes) — a caller misuse, never an
+    /// engine condition.
+    ProgrammingError,
 }
 
 impl BindingErrorKind {
@@ -90,6 +94,9 @@ impl BindingErrorKind {
             // engine table has no engine counterpart, so the binding
             // spells it once here and the Python package maps it by kind.
             BindingErrorKind::NotSupported => "NotSupported",
+            // Same spelling discipline for the misuse class: the DB-API
+            // vocabulary's own name, mapped by kind in the package.
+            BindingErrorKind::ProgrammingError => "ProgrammingError",
         }
     }
 }

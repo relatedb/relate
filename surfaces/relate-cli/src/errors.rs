@@ -269,9 +269,10 @@ fn classify(e: &relate::Error) -> Classified {
         // family: fatal, exit 1, kind `capacity`.
         E::Capacity { .. } => (Fatal, ErrorFamily::Capacity),
         E::ResourceLimit { .. } => (Fatal, ErrorFamily::Resource),
-        E::Storage(_) | E::DestinationExists { .. } | E::CodecUnresolved(_) => {
-            (Fatal, ErrorFamily::Storage)
-        }
+        E::Storage(_)
+        | E::DestinationExists { .. }
+        | E::StoreNotFound { .. }
+        | E::CodecUnresolved(_) => (Fatal, ErrorFamily::Storage),
         // A folder codec's refusal by its kind (ADR-0837): a graph state
         // the codec cannot express is the statement's validation failure,
         // a folder file it cannot read the store's.

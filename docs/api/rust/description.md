@@ -8,7 +8,15 @@ with in-process store and WAL. `Database::open_vfs` runs that path on a caller-s
 (ADR-0074). Persistent URIs use the configured `OpenOptions.durability_mode`
 and checkpoint with
 the snapshot codec (Parquet by default when the `parquet` Cargo feature is
-compiled in, JSON GraphData otherwise; ADR-0050, ADR-0105). Close paths —
+compiled in, JSON GraphData otherwise; ADR-0050, ADR-0105). The open's
+create mode (ADR-0890, `OpenOptions::create`) is the embedder's
+per-store guard: a server that serves one `.rl` store per user reads
+with `MustExist` — a request for a user with no store fails with the
+typed store-not-found error instead of minting one, and a store deleted
+underneath the open is never recreated empty — and creates with
+`MustNotExist`, so a duplicate-create race is a typed error, not a
+silent adopt. `IfMissing` (the default of every existing entry point)
+keeps the adopt-or-create behavior. Close paths —
 persist-on-drop and the surfaces' exit checkpoints — run
 `Database::checkpoint_if_pending()`, which writes nothing when the session
 has nothing pending over the published snapshot (ADR-0646); an explicit

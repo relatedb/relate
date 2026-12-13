@@ -130,8 +130,27 @@ pub struct StoreTarget {
 /// with the variant in `relate_core` (`destination_exists_text`).
 pub(crate) fn destination_exists(path: &Path) -> Error {
     Error::DestinationExists {
+        verb: None,
         detail: Some(path.display().to_string()),
     }
+}
+
+/// The store-not-found refusal (ADR-0890): the typed
+/// [`Error::StoreNotFound`] an existing-only open raises for a store
+/// that is not there — the twin of [`destination_exists`], whose one
+/// body rendering likewise lives with the variant in `relate_core`.
+pub(crate) fn store_not_found(path: &Path) -> Error {
+    Error::StoreNotFound {
+        detail: Some(path.display().to_string()),
+    }
+}
+
+/// The read-only open's missing-store text — one home for the
+/// `database not found: <path>` refusal the read-only bundle open, the
+/// cold store-info read and the bundle host's existing-entry admits
+/// share.
+pub(crate) fn missing_database(path: &Path) -> Error {
+    Error::storage(format!("database not found: {}", path.display()))
 }
 
 /// `error` with its message rewritten by `f`, keeping its variant and so
@@ -156,11 +175,15 @@ pub(crate) fn storage_context(error: Error, context: impl std::fmt::Display) -> 
 }
 
 /// How a filesystem URI opens its destination (ADR-0136 read-only,
-/// ADR-0161 exclusive create). One enum, not two booleans: the meaningless
+/// ADR-0161 exclusive create, ADR-0890 existing-only writable). One
+/// enum, not two booleans: the meaningless
 /// read-only-plus-exclusive-create combination is unrepresentable.
 /// Public as the mode [`StoreTarget::from_vfs_with_codec_opening`]
 /// threads — the typed twin of the writability bool it replaces, so no
-/// call site negates a read-only predicate into it.
+/// call site negates a read-only predicate into it. The older
+/// bool-typed wrappers ([`parse_uri_opening_with_config`],
+/// [`parse_uri_opening`], [`parse_uri_creating`]) remain their
+/// public spellings and map onto this enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
     /// Adopt an existing store or create a missing one.
@@ -169,10 +192,27 @@ pub enum OpenMode {
     ReadOnly,
     /// The destination must not exist; this call creates it (ADR-0161).
     CreateExclusive,
+    /// A writable open of a store that must already be there
+    /// (ADR-0890): the destination is never created — a missing or
+    /// empty store refuses with the typed
+    /// [`Error::StoreNotFound`](relate_core::Error::StoreNotFound)
+    /// and the lease opens the existing identity marker without a
+    /// create.
+    OpenExisting,
+}
+
+impl OpenMode {
+    /// Whether this construction adopts an existing store (and so runs
+    /// the writable legacy-layout adoption): `OpenOrCreate` and the
+    /// ADR-0890 `OpenExisting`. One predicate, so the adopting sites
+    /// never regroup the variants by hand.
+    pub(crate) fn adopts_existing(self) -> bool {
+        matches!(self, OpenMode::OpenOrCreate | OpenMode::OpenExisting)
+    }
 }
 
 /// Whether `uri` names the in-memory store: `:memory:` or the empty string
-/// — the same classification `parse_uri_inner` applies (ADR-0163 §5). Pure
+/// — the same classification `parse_uri_opening_mode` applies (ADR-0163 §5). Pure
 /// string math, so it is available on every target like [`is_bundle_path`].
 ///
 /// ```
@@ -218,7 +258,7 @@ pub fn parse_uri_opening_with_config(
     } else {
         OpenMode::OpenOrCreate
     };
-    parse_uri_inner(uri, wal_dir, requested, mode, config)
+    parse_uri_opening_mode(uri, wal_dir, requested, mode, config)
 }
 
 /// [`parse_uri_with_options`] plus a read-only open (ADR-0136).
@@ -261,7 +301,7 @@ pub fn parse_uri_creating_with_config(
     requested: Option<SnapshotCodecKind>,
     config: Option<CodecOpenConfig>,
 ) -> Result<StoreTarget> {
-    parse_uri_inner(uri, wal_dir, requested, OpenMode::CreateExclusive, config)
+    parse_uri_opening_mode(uri, wal_dir, requested, OpenMode::CreateExclusive, config)
 }
 
 /// The bytes form of a `.rl` bundle open (ADR-0835), container half:
@@ -291,7 +331,15 @@ pub fn parse_bundle_bytes_with_vfs(
     open_uri::bundle_store_target(vfs, requested, config)
 }
 
-fn parse_uri_inner(
+/// The one mode-typed open entry: every [`OpenMode`] construction —
+/// the adopt-or-create, read-only, exclusive-create and ADR-0890
+/// existing-only opens — resolves here, beside a codec-specific
+/// open-time configuration ([`CodecOpenConfig`], ADR-0460) that
+/// installs — or is refused — **before the native lease materializes
+/// any state**, so a failed open on a fresh path leaves nothing
+/// behind. The bool-typed wrappers above ([`parse_uri_opening`],
+/// [`parse_uri_creating`]) map their one knob onto this entry.
+pub fn parse_uri_opening_mode(
     uri: &str,
     wal_dir: Option<PathBuf>,
     requested: Option<SnapshotCodecKind>,
@@ -383,6 +431,11 @@ fn memory_store_for_mode(codec: SnapshotCodecKind, mode: OpenMode) -> Result<Sto
         // A `:memory:` store has no prior destination on disk, so
         // `CreateExclusive` coincides with `OpenOrCreate`.
         OpenMode::OpenOrCreate | OpenMode::CreateExclusive => Ok(on_vfs(vfs, codec)),
+        // `:memory:` is never preexisting (ADR-0890 decision 2): an
+        // existing-only open has nothing to find, and the refusal is
+        // the typed store-not-found — never a fresh store minted to
+        // satisfy the mode.
+        OpenMode::OpenExisting => Err(Error::StoreNotFound { detail: None }),
     }
 }
 
@@ -576,14 +629,25 @@ impl StoreTarget {
         codec::sidecar::prepare_legacy_engine_dir_vfs(&*vfs, mode)?;
         let target = match mode {
             OpenMode::ReadOnly => readonly_vfs_target(vfs, None, codec)?,
-            // The pool spelling of ADR-0161's exclusive create: a VFS
-            // has no path to refuse, so the mode itself carries the
-            // contract — the destination must be empty, any entry at
-            // all refusing with the typed destination-exists error the
-            // publish paths frame with their verb (ADR-0836).
+            // The pool spellings of the create modes (ADR-0836,
+            // ADR-0890 decision 2): a VFS has no path to refuse, so the
+            // mode itself carries the contract — `CreateExclusive`
+            // needs an empty pool (the destination-exists refusal the
+            // publish paths frame with their verb), `OpenExisting` a
+            // pool holding at least one entry (the store-not-found
+            // spelling of a missing path). One emptiness probe decides.
             OpenMode::CreateExclusive => {
                 if !vfs.list_dir("")?.is_empty() {
-                    return Err(Error::DestinationExists { detail: None });
+                    return Err(Error::DestinationExists {
+                        verb: None,
+                        detail: None,
+                    });
+                }
+                on_vfs(vfs, codec)
+            }
+            OpenMode::OpenExisting => {
+                if vfs.list_dir("")?.is_empty() {
+                    return Err(Error::StoreNotFound { detail: None });
                 }
                 on_vfs(vfs, codec)
             }
@@ -637,7 +701,7 @@ fn filesystem_uri_path(uri: &str) -> &str {
 /// The local filesystem path for a store URI, with the classification
 /// folded in (so no caller re-reads the string): `Ok(None)` for a memory
 /// URI, `Ok(Some(path))` for a filesystem path or `file://` URI, `Err` for
-/// a remote scheme — the same classification `parse_uri_inner` applies at
+/// a remote scheme — the same classification `parse_uri_opening_mode` applies at
 /// open. Surface-side sibling files (the auth token, ADR-0232) resolve
 /// through here.
 pub fn local_uri_path(uri: &str) -> Result<Option<&str>> {
@@ -694,7 +758,7 @@ fn unsupported_remote_uri(scheme: &str) -> String {
 }
 
 /// The one remote-scheme rejection: every filesystem-URI entry point — open
-/// ([`parse_uri_inner`]), reset ([`reset_uri`]) and the cold store-info read
+/// ([`parse_uri_opening_mode`]), reset ([`reset_uri`]) and the cold store-info read
 /// ([`crate::store_info_uri`]) — refuses `s3://`-style URIs with the same
 /// typed error before touching the filesystem.
 fn reject_remote_scheme(uri: &str) -> Result<()> {

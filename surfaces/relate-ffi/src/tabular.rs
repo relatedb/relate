@@ -35,7 +35,9 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
-use relate::{AccessMode, CancelHandle, CloneOptions, Connection, Database, OpenMode, OpenOptions};
+use relate::{
+    AccessMode, CancelHandle, CloneOptions, Connection, CreateMode, Database, OpenMode, OpenOptions,
+};
 
 use crate::abi::{
     boundary_error_json, engine_error_json, panic_message, read_bytes, read_cstr,
@@ -275,6 +277,83 @@ pub unsafe extern "C" fn relate_database_open_read_only(
 ) -> relate_status {
     // SAFETY: forwarded to `database_open`, which checks `out` and `uri`.
     unsafe { report(database_open(uri, out, OpenMode::ReadOnly), error_json) }
+}
+
+/// ADR-0890's create-mode values, the ABI spelling of
+/// `OpenOptions::create` — the header's `relate_create_mode` enum with
+/// its explicit values (so the ABI never depends on declaration order).
+/// A raw `i32` crosses the boundary, so an unknown value is a typed
+/// error, never an invalid enum — the access-mode precedent.
+/// [`relate_database_open`] stays the `RELATE_CREATE_IF_MISSING`
+/// spelling; the read-only entry point keeps its own.
+pub(crate) const CREATE_IF_MISSING: i32 = 0;
+pub(crate) const CREATE_MUST_EXIST: i32 = 1;
+pub(crate) const CREATE_MUST_NOT_EXIST: i32 = 2;
+
+/// The writable open carrying a create mode (ADR-0890):
+/// `RELATE_CREATE_IF_MISSING` is exactly [`relate_database_open`];
+/// `RELATE_CREATE_MUST_EXIST` never creates — a missing store is the
+/// kind `StoreNotFound` refusal, a zero-length `.rl` file the
+/// invalid-store-file one; `RELATE_CREATE_MUST_NOT_EXIST` creates
+/// only — an existing store is the kind `StoreAlreadyExists` refusal,
+/// and of N concurrent opens exactly one wins. An unknown enum value
+/// is a refused call. Same out-param and error channel rules as
+/// [`relate_database_open`].
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_database_open_with_create(
+    uri: *const c_char,
+    mode: i32,
+    out: *mut *mut relate_database,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    // An unknown value is a refused call, never an implicit default:
+    // a caller passing 7 gets the boundary refusal, not IF_MISSING.
+    let create = match mode {
+        CREATE_IF_MISSING => CreateMode::IfMissing,
+        CREATE_MUST_EXIST => CreateMode::MustExist,
+        CREATE_MUST_NOT_EXIST => CreateMode::MustNotExist,
+        other => {
+            // The out-param contract holds on every exit: a refused call
+            // leaves `*out` NULL (the guarantee `open_into` gives the
+            // other paths, which this arm bypasses).
+            if !out.is_null() {
+                // SAFETY: `out` is non-null (checked above) and writable
+                // per the caller contract.
+                unsafe {
+                    *out = ptr::null_mut();
+                }
+            }
+            return unsafe {
+                report(
+                    Err(boundary_error_json(&format!(
+                        "unknown relate_create_mode value {other}: expected 0 (if_missing), 1 (must_exist) or 2 (must_not_exist)"
+                    ))),
+                    error_json,
+                )
+            };
+        }
+    };
+    let open = move || {
+        // SAFETY: `uri` is null or a valid C string per the caller
+        // contract; the one decode idiom, like every other boundary read.
+        let uri = unsafe { read_cstr(uri) }.map_err(|m| boundary_error_json(&m))?;
+        ensure_codec_provider();
+        Database::open_with(
+            &uri,
+            OpenOptions {
+                create,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| engine_error_json(&e))
+    };
+    // SAFETY: `open_into` checks `out`.
+    let result = unsafe { open_into(out, open) };
+    // SAFETY: `error_json` is null or a writable out-param per the caller contract.
+    unsafe { report(result, error_json) }
 }
 
 /// The ephemeral bytes grammar (ADR-0835): the store a `.rl` bundle's

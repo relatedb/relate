@@ -226,7 +226,7 @@ fn bundle_bytes_clone_into_vfs_refusals() {
     .err()
     .expect("an occupied pool refuses");
     assert!(
-        matches!(&err, Error::Storage(msg) if msg.contains("clone destination already exists")),
+        matches!(&err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
     assert!(occupied.exists("stray").unwrap(), "refused, not adopted");

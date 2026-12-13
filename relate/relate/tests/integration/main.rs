@@ -77,6 +77,7 @@ mod const_with_template_hit;
 mod constraint_numeric_equivalence;
 mod count_subquery_declaration;
 mod count_subquery_distinct_union_arms;
+mod create_mode;
 mod cyclic_count_subquery;
 mod cypher25_dialect;
 mod cypher_annotations_gate;

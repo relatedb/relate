@@ -191,7 +191,7 @@ fn foreign_thread_drop_runs_deferred_cleanup_and_persists() {
 #[test]
 fn read_only_rejects_writes_and_skips_checkpoint() {
     with_py(|py| {
-        let mut db = try_new_database_mode(":memory:", "neo4j", true).unwrap();
+        let mut db = try_new_database_mode(":memory:", "neo4j", true, "if_missing").unwrap();
         db.execute(py, "RETURN 1 AS n", None, false).unwrap();
         let err = db.execute(py, "CREATE ()", None, false).unwrap_err();
         assert_eq!(err_attr(&err, py, "kind"), "WriteOnReadOnlyAccessDatabase");
@@ -211,7 +211,7 @@ fn read_only_rejects_writes_and_skips_checkpoint() {
 #[test]
 fn read_only_refuses_a_write_inside_an_explicit_transaction() {
     with_py(|py| {
-        let db = try_new_database_mode(":memory:", "neo4j", true).unwrap();
+        let db = try_new_database_mode(":memory:", "neo4j", true, "if_missing").unwrap();
         db.begin_transaction(py, false).unwrap();
         let err = db.execute(py, "CREATE ()", None, false).unwrap_err();
         assert_eq!(err_attr(&err, py, "kind"), "WriteOnReadOnlyAccessDatabase");

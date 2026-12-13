@@ -136,7 +136,9 @@ const bytes = seedBundleBytes(dir);
   );
   const taken = path.join(dir, "taken");
   fs.writeFileSync(taken, "taken");
-  assertRelateError(() => Database.cloneFromBytes(bytes, taken), "StorageError", "already exists");
+  // ADR-0890 decision 3: the exclusive-create refusal keeps its message
+  // text and gains the typed kind the bare create-only open reports.
+  assertRelateError(() => Database.cloneFromBytes(bytes, taken), "StoreAlreadyExists", "already exists");
   assert.strictEqual(
     fs.readFileSync(taken, "utf8"),
     "taken",

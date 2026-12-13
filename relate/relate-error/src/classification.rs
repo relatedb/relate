@@ -559,9 +559,11 @@ pub fn error_info(e: &Error) -> ErrorInfo {
         // GQLSTATUS; the storage/IO/locked family has always ridden the GQL
         // general code on the HTTP wire, so it does here. ---
         Error::Internal(_) => INTERNAL_ERROR_INFO,
-        Error::Storage(_) | Error::Io(_) | Error::Locked(_) | Error::DestinationExists { .. } => {
-            STORAGE_ERROR_INFO
-        }
+        Error::Storage(_)
+        | Error::Io(_)
+        | Error::Locked(_)
+        | Error::DestinationExists { .. }
+        | Error::StoreNotFound { .. } => STORAGE_ERROR_INFO,
     }
 }
 

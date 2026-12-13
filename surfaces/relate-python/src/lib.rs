@@ -57,7 +57,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use relate::{
     query_result_to_cypher_rows, CloneOptions, Connection as RelateConnection,
-    Database as RelateDatabase, Error as RelateError, SnapshotCodecKind, Value,
+    Database as RelateDatabase, Error as RelateError, OpenMode, OpenOptions, SnapshotCodecKind,
+    Value,
 };
 use relate_arrow::record_batch::result_to_record_batch;
 use std::str::FromStr;
@@ -75,7 +76,7 @@ mod walk;
 use convert::optional_params_to_values;
 use errors::{binding_err_to_py, relate_err_to_py, BindingErrorKind, RelateNativeError};
 use graph_values::{Node, Path, Point, Relationship};
-use open::{bundle_bytes_from_py, OpenSource, Origin};
+use open::{bundle_bytes_from_py, create_mode_from_py, OpenSource, Origin};
 use result::QueryResult;
 use temporal_values::{Duration, Temporal};
 use vector_values::Vector;
@@ -99,6 +100,17 @@ use vector_values::Vector;
 /// `RELATE_PREVIEW`, unioned at the open with the variable and the store's
 /// `relate.yaml` declaration. A bad name fails the construction with the
 /// engine's own fail-closed error. The opt-in survives `reset()`.
+///
+/// The keyword-only `create` argument (ADR-0890) selects whether the open
+/// may create the store: `"if_missing"` (the default) adopts an existing
+/// store and creates a missing one, `"must_exist"` never creates (a
+/// missing store raises with `kind = "StoreNotFound"`, a zero-length
+/// `.rl` file with the invalid-store-file refusal), and
+/// `"must_not_exist"` creates only (an existing store raises with
+/// `kind = "StoreAlreadyExists"`; of concurrent opens exactly one wins).
+/// An unknown value is a `ProgrammingError`. The choice is the
+/// construction's alone: `reset()` reopens the store that now exists,
+/// with the default create mode.
 ///
 /// Thread-affine (DB-API `threadsafety = 1`): the opening thread is recorded
 /// and every engine access from any other thread raises a
@@ -369,20 +381,27 @@ fn query_read_only(
 #[pymethods]
 impl Database {
     #[new]
-    #[pyo3(signature = (path = ":memory:".to_string(), namespace = "neo4j".to_string(), *, read_only = false, preview = None))]
+    #[pyo3(signature = (path = ":memory:".to_string(), namespace = "neo4j".to_string(), *, read_only = false, preview = None, create = "if_missing".to_string()))]
     fn new(
         py: Python<'_>,
         path: String,
         namespace: String,
         read_only: bool,
         preview: Option<String>,
+        create: String,
     ) -> PyResult<Self> {
-        Self::open_constructed(
-            py,
-            preview,
-            &namespace,
-            OpenSource::Path { path, read_only },
-        )
+        let options = OpenOptions {
+            mode: if read_only {
+                OpenMode::ReadOnly
+            } else {
+                OpenMode::Writable
+            },
+            create: create_mode_from_py(py, &create)?,
+            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
+                .map_err(|e| relate_err_to_py(py, &e))?,
+            ..Default::default()
+        };
+        Self::open_constructed(py, options, &namespace, OpenSource::Path(path))
     }
 
     /// Open the store a `.rl` bundle's bytes carry as an ephemeral
@@ -410,7 +429,15 @@ impl Database {
         preview: Option<String>,
     ) -> PyResult<Self> {
         let bytes = bundle_bytes_from_py(data)?;
-        Self::open_constructed(py, preview, &namespace, OpenSource::BundleBytes { bytes })
+        // The bytes grammar is ephemeral and read-only by the engine
+        // primitive (`Database::open_bundle_bytes` sets the mode itself);
+        // the record carries only the preview opt-in.
+        let options = OpenOptions {
+            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
+                .map_err(|e| relate_err_to_py(py, &e))?,
+            ..Default::default()
+        };
+        Self::open_constructed(py, options, &namespace, OpenSource::BundleBytes(bytes))
     }
 
     /// Copy the database a `.rl` bundle's bytes carry into a new store

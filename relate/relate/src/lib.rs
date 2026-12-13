@@ -16,6 +16,7 @@ mod notifications;
 mod ontology;
 mod open;
 mod open_config;
+mod open_mode;
 mod phase_timing;
 mod plan_bytes;
 mod plan_cache;
@@ -84,6 +85,7 @@ pub use connection::{
     AccessMode, CancelHandle, Connection, Executed, ExecutionFailure, StreamEvent,
 };
 pub use execute_options::execute_wire_with_options;
+pub use open_mode::{CreateMode, FollowGapPolicy, OpenMode};
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,
 };
@@ -554,84 +556,30 @@ pub struct OpenOptions {
     /// [`OpenMode::Follow`] and [`OpenMode::Ephemeral`] are read-only.
     /// Follow is refused for `:memory:` and `.rl`.
     pub mode: OpenMode,
+    /// Whether the open may create the store, and whether it may adopt
+    /// one (ADR-0890). [`CreateMode::IfMissing`] — the default — is
+    /// today's behavior: a writable open adopts an existing store and
+    /// creates a missing one. [`CreateMode::MustExist`] never creates:
+    /// a missing store fails with the typed
+    /// [`Error::StoreNotFound`](relate_core::Error::StoreNotFound) —
+    /// never a fresh empty store minted by the refusal — and a
+    /// zero-length `.rl` file is refused as an invalid store file, not
+    /// initialized. [`CreateMode::MustNotExist`] creates only: an
+    /// existing store fails with the typed
+    /// [`Error::DestinationExists`](relate_core::Error::DestinationExists),
+    /// atomically on both physical forms, so of N concurrent opens
+    /// exactly one wins. Only the writable open consults the full
+    /// three-way choice; the read-only shapes never create, so they
+    /// treat `IfMissing` and `MustExist` as one behavior and refuse
+    /// `MustNotExist` as a contradiction. `:memory:` is never
+    /// preexisting: `MustExist` is refused as not found, and
+    /// `MustNotExist` succeeds.
+    pub create: CreateMode,
     /// What a follower does when a checkpoint or trim removes WAL records
     /// it has not applied (ADR-0441). [`FollowGapPolicy::Reload`] loads a
     /// replacement graph beside the live one. [`FollowGapPolicy::Yield`]
     /// latches [`Error::FOLLOW_GAP`] and leaves the new graph to the host.
     pub follow_gap: FollowGapPolicy,
-}
-
-/// How a WAL follower recovers when it cannot keep applying (ADR-0441).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FollowGapPolicy {
-    /// Load the snapshot and surviving WAL beside the installed graph, then
-    /// swap (ADR-0137).
-    #[default]
-    Reload,
-    /// Latch a retryable `follow-gap` failure and stop the follow loop.
-    /// The loaded graph stays; [`Database::needs_reopen`] reports the latch.
-    Yield,
-}
-
-/// How [`Database::open_with`] attaches to a store.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum OpenMode {
-    /// The writable owner. Checkpoints, appends, and takes the writer lease.
-    #[default]
-    Writable,
-    /// Load once and refuse every mutation (ADR-0136). A native directory
-    /// can be open beside the writable owner. A `.rl` bundle can be open
-    /// only while no writer holds it. Does not create a missing store.
-    ReadOnly,
-    /// Read-only, then tail the native WAL. A gap reloads or yields according
-    /// to [`OpenOptions::follow_gap`] (ADR-0137, ADR-0441).
-    Follow,
-    /// **Turn the store into the in-memory store** (LABS-903, ADR-0500): a
-    /// read-only open that loads the snapshot and replays the WAL as usual,
-    /// then releases the source — nothing is held open or locked, the
-    /// source can be deleted or opened writable underneath, and the loaded
-    /// copy is frozen snapshot freshness. [`Database::open_ephemeral`] is
-    /// the convenience constructor. On `:memory:` the release is a no-op
-    /// (the store is already the in-memory store).
-    Ephemeral,
-}
-
-impl OpenMode {
-    /// Storage-layer open mode: every read-only shape (frozen, follow,
-    /// ephemeral) constructs and loads through
-    /// `relate_storage::OpenMode::ReadOnly`.
-    pub(crate) fn storage_mode(self) -> relate_storage::OpenMode {
-        match self {
-            Self::Writable => relate_storage::OpenMode::OpenOrCreate,
-            Self::ReadOnly | Self::Follow | Self::Ephemeral => relate_storage::OpenMode::ReadOnly,
-        }
-    }
-
-    /// Frozen reader, follower, or the ephemeral turn-into.
-    pub fn is_read_only(self) -> bool {
-        matches!(self.storage_mode(), relate_storage::OpenMode::ReadOnly)
-    }
-
-    /// WAL follower.
-    pub fn follows(self) -> bool {
-        matches!(self, Self::Follow)
-    }
-
-    /// Frozen read-only or ephemeral open — never writable and never follows
-    /// (cannot promote or start a follow thread).
-    pub(crate) fn is_fixed_read_only(self) -> bool {
-        matches!(self, Self::ReadOnly | Self::Ephemeral)
-    }
-}
-
-impl OpenOptions {
-    /// Default options with `mode` set. [`OpenMode::Writable`] is [`Default`].
-    pub fn with_mode(mode: OpenMode) -> Self {
-        Self {
-            mode,
-            ..Default::default()
-        }
-    }
 }
 
 impl Database {

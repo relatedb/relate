@@ -153,6 +153,34 @@ typedef enum relate_status {
 relate_status relate_database_open(const char *uri, relate_database *out, char **error_json);
 
 /*
+ * The writable open carrying a create mode (ADR-0890), the ABI spelling of
+ * the Rust OpenOptions::create field. Explicit values: the ABI never
+ * depends on declaration order. relate_database_open stays the
+ * RELATE_CREATE_IF_MISSING spelling and is unchanged.
+ *
+ *   RELATE_CREATE_IF_MISSING    adopt an existing store, create a missing
+ *                               one (today's behavior)
+ *   RELATE_CREATE_MUST_EXIST    never create: a missing store fails with
+ *                               kind "StoreNotFound", a zero-length .rl
+ *                               file with the invalid-store-file refusal —
+ *                               never initialized as a fresh store
+ *   RELATE_CREATE_MUST_NOT_EXIST create only: an existing store fails with
+ *                               kind "StoreAlreadyExists"; of N concurrent
+ *                               opens exactly one wins
+ *
+ * An unknown enum value is a refused call (the error channel carries the
+ * boundary refusal). Same out-param and error channel rules as
+ * relate_database_open.
+ */
+typedef enum relate_create_mode {
+    RELATE_CREATE_IF_MISSING = 0,
+    RELATE_CREATE_MUST_EXIST = 1,
+    RELATE_CREATE_MUST_NOT_EXIST = 2
+} relate_create_mode;
+relate_status relate_database_open_with_create(const char *uri, relate_create_mode mode,
+                                               relate_database *out, char **error_json);
+
+/*
  * Open an existing database without writing, checkpointing, or creating a
  * missing store (ADR-0136). Same out-param and error channel rules as
  * relate_database_open. Reads succeed. A write is a statement failure that

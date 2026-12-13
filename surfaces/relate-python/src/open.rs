@@ -1,17 +1,18 @@
 //! The store-opening concern of the `Database` class: the reopen source
 //! a handle carries ([`Origin`]), the one source-shape value an open
-//! hands in ([`OpenSource`]), the bundle grammars' argument rule
+//! hands in ([`OpenSource`]), the create-mode keyword's table and parse
+//! ([`create_mode_from_py`]), the bundle grammars' argument rule
 //! ([`bundle_bytes_from_py`]), and the one off-GIL construction path
 //! both public constructors share — extracted beside `errors.rs` so the
 //! root module stays the pyclass surface.
 
 use pyo3::prelude::*;
 use relate::{
-    Connection as RelateConnection, Database as RelateDatabase, Error as RelateError, OpenMode,
-    OpenOptions,
+    Connection as RelateConnection, CreateMode, Database as RelateDatabase, Error as RelateError,
+    OpenMode, OpenOptions,
 };
 
-use crate::errors::relate_err_to_py;
+use crate::errors::{binding_err_to_py, relate_err_to_py, BindingErrorKind};
 use crate::{Database, EngineHandles};
 
 /// The reopen source a [`Database`] carries, with everything `reset()`
@@ -30,48 +31,63 @@ pub(super) enum Origin {
     BundleBytes,
 }
 
-/// The one source-shape value an open hands in: the engine open to run,
-/// the mode it opens with, and the [`Origin`] the handle carries all
-/// derive from it inside [`Database::open_constructed`], so the open
-/// action and the reopen request cannot disagree (ADR-0835's two
-/// grammars, one spelling each).
+/// The one source-shape value an open hands in: which engine open to
+/// run. The whole request — mode, create intent, preview — arrives
+/// beside it as one resolved [`OpenOptions`] record built at the Python
+/// boundary, so the open action and the reopen request derive from one
+/// value and cannot disagree (ADR-0835's two grammars, one spelling
+/// each).
 pub(super) enum OpenSource {
-    Path { path: String, read_only: bool },
-    BundleBytes { bytes: Vec<u8> },
+    Path(String),
+    BundleBytes(Vec<u8>),
+}
+
+/// ADR-0890's create-mode keyword spellings — the one table the lookup
+/// and the refusal message are both derived from, so a new mode or a
+/// rename is one edit.
+const CREATE_MODES: [(&str, CreateMode); 3] = [
+    ("if_missing", CreateMode::IfMissing),
+    ("must_exist", CreateMode::MustExist),
+    ("must_not_exist", CreateMode::MustNotExist),
+];
+
+/// The create-mode keyword, parsed once at this boundary — the string
+/// spelling the other keyword values use, so a bad value is a
+/// `ProgrammingError` naming the accepted ones, never an engine error.
+pub(super) fn create_mode_from_py(py: Python<'_>, create: &str) -> PyResult<CreateMode> {
+    if let Some((_, mode)) = CREATE_MODES.iter().find(|(name, _)| *name == create) {
+        return Ok(*mode);
+    }
+    let accepted = CREATE_MODES
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(binding_err_to_py(
+        py,
+        BindingErrorKind::ProgrammingError,
+        format!("create must be one of {accepted}, not {create:?}"),
+    ))
 }
 
 impl OpenSource {
-    /// The mode this source's own grammar opens with: a path's
-    /// read-only/writable choice, the bytes form's ephemeral shape.
-    fn open_mode(&self) -> OpenMode {
-        match self {
-            OpenSource::Path {
-                read_only: true, ..
-            } => OpenMode::ReadOnly,
-            OpenSource::Path {
-                read_only: false, ..
-            } => OpenMode::Writable,
-            OpenSource::BundleBytes { .. } => OpenMode::Ephemeral,
-        }
-    }
-
     /// The reopen request the opened handle carries.
     fn origin(&self, options: OpenOptions) -> Origin {
         match self {
-            OpenSource::Path { path, .. } => Origin::Path {
+            OpenSource::Path(path) => Origin::Path {
                 path: path.clone(),
                 options,
             },
-            OpenSource::BundleBytes { .. } => Origin::BundleBytes,
+            OpenSource::BundleBytes(_) => Origin::BundleBytes,
         }
     }
 
     /// The engine open itself — the bytes form's read-only mode comes
-    /// from the engine primitive (ADR-0835), whatever the caller asked.
+    /// from the engine primitive (ADR-0835), whatever the request says.
     fn open(self, options: OpenOptions) -> Result<RelateDatabase, RelateError> {
         match self {
-            OpenSource::Path { path, .. } => RelateDatabase::open_with(&path, options),
-            OpenSource::BundleBytes { bytes } => RelateDatabase::open_bundle_bytes(&bytes, options),
+            OpenSource::Path(path) => RelateDatabase::open_with(&path, options),
+            OpenSource::BundleBytes(bytes) => RelateDatabase::open_bundle_bytes(&bytes, options),
         }
     }
 }
@@ -128,23 +144,21 @@ impl Database {
 
     /// The one open-construction path both public constructors share —
     /// `new` (a path open) and `open_bytes` (the bundle-bytes open,
-    /// ADR-0835): the source arrives as one value ([`OpenSource`]), the
-    /// preview keyword resolves once, here at the Python boundary
-    /// (ADR-0719), the open runs off the GIL, and the handle assembly —
-    /// origin, owner thread — has one home.
+    /// ADR-0835): the request arrives resolved ([`OpenOptions`], built at
+    /// the Python boundary from the mode, `create=` and `preview=`), the
+    /// open runs off the GIL, and the handle assembly — origin, owner
+    /// thread — has one home. The create intent is construction-only:
+    /// the reopen request `reset()` carries drops it, so a
+    /// `must_not_exist` handle reopens the store it created instead of
+    /// refusing it.
     pub(super) fn open_constructed(
         py: Python<'_>,
-        preview: Option<String>,
+        options: OpenOptions,
         namespace: &str,
         source: OpenSource,
     ) -> PyResult<Self> {
-        let options = OpenOptions {
-            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
-                .map_err(|e| relate_err_to_py(py, &e))?,
-            ..OpenOptions::with_mode(source.open_mode())
-        };
         let open_options = options.clone();
-        let origin = source.origin(options);
+        let origin = source.origin(options.reopen_request());
         let engine = Self::open_handles_off_gil(
             py,
             move || source.open(open_options),

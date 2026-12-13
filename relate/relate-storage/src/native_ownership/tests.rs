@@ -282,7 +282,7 @@ fn legacy_root_with_typed_direct_wal_opens_then_reset_migrates_root() {
     std::fs::create_dir(root.join("wal")).unwrap();
     std::fs::write(root.join(LOCK_MARKER), b"").unwrap();
     std::fs::write(root.join("wal").join(LOCK_MARKER), WAL_ROLE).unwrap();
-    let (resolved, wal, owner) = lease(&root, &root.join("wal")).unwrap();
+    let (resolved, wal, owner) = lease_adopting(&root, &root.join("wal")).unwrap();
     assert_eq!(
         read_locked(owner.root_file(), &resolved.join(LOCK_MARKER)),
         b""
@@ -292,7 +292,7 @@ fn legacy_root_with_typed_direct_wal_opens_then_reset_migrates_root() {
         WAL_ROLE
     );
     drop(owner);
-    drop(lease(&root, &root.join("wal")).unwrap());
+    drop(lease_adopting(&root, &root.join("wal")).unwrap());
     assert!(parse_uri(root.to_str().unwrap()).is_err());
     assert_eq!(std::fs::read(root.join(LOCK_MARKER)).unwrap(), b"");
     assert_eq!(
@@ -334,7 +334,7 @@ fn markerless_root_with_evidence_adopts_empty_marker_beside_typed_wal() {
     std::fs::write(missing.join("manifest.json"), b"root evidence").unwrap();
     std::fs::create_dir(missing.join("wal")).unwrap();
     std::fs::write(missing.join("wal").join(LOCK_MARKER), WAL_ROLE).unwrap();
-    drop(lease(&missing, &missing.join("wal")).unwrap());
+    drop(lease_adopting(&missing, &missing.join("wal")).unwrap());
     assert_eq!(std::fs::read(missing.join(LOCK_MARKER)).unwrap(), b"");
     assert_eq!(
         std::fs::read(missing.join("wal").join(LOCK_MARKER)).unwrap(),
@@ -375,7 +375,7 @@ fn segment_magic_cannot_upgrade_a_disjoint_untyped_wal_or_same_directory_root() 
         std::fs::read(wal.join("00000001.log")).unwrap(),
         crate::wal::MAGIC
     );
-    assert!(matches!(lease(&wal, &wal), Err(Error::Storage(_))));
+    assert!(matches!(lease_adopting(&wal, &wal), Err(Error::Storage(_))));
     assert!(!wal.join(LOCK_MARKER).exists());
 }
 
@@ -847,14 +847,19 @@ mod native_tests {
         for existing_lock in [false, true] {
             let wal = dir.path().join(format!("disjoint-wal-{existing_lock}"));
             let mut marker_inode = None;
-            let error = lease_with(&root, &wal, || {
-                // Between both preflights and final-component creation.
-                fs::create_dir(&wal).unwrap();
-                if existing_lock {
-                    fs::write(wal.join(LOCK_MARKER), b"").unwrap();
-                    marker_inode = Some(fs::metadata(wal.join(LOCK_MARKER)).unwrap().ino());
-                }
-            })
+            let error = lease_with(
+                &root,
+                &wal,
+                || {
+                    // Between both preflights and final-component creation.
+                    fs::create_dir(&wal).unwrap();
+                    if existing_lock {
+                        fs::write(wal.join(LOCK_MARKER), b"").unwrap();
+                        marker_inode = Some(fs::metadata(wal.join(LOCK_MARKER)).unwrap().ino());
+                    }
+                },
+                LeaseAdmit::AdoptOrCreate,
+            )
             .err()
             .unwrap();
             assert!(matches!(error, Error::Storage(_)), "{error}");
@@ -900,11 +905,11 @@ mod native_tests {
         let marker = wal.join(LOCK_MARKER);
         fs::write(&marker, DirectoryRole::Wal.marker()).unwrap();
         let owner = NativeVfs::lock_regular_file(&marker).unwrap();
-        let error = lease(&root, &wal).err().unwrap();
+        let error = lease_adopting(&root, &wal).err().unwrap();
         assert!(matches!(error, Error::Locked(_)), "{error}");
         assert!(!root.join(LOCK_MARKER).exists());
         assert_eq!(fs::read(&marker).unwrap(), DirectoryRole::Wal.marker());
         drop(owner);
-        drop(lease(&root, &wal).unwrap());
+        drop(lease_adopting(&root, &wal).unwrap());
     }
 }

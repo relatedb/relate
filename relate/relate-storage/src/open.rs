@@ -263,7 +263,9 @@ pub fn open_store_for_mode<G: SnapshotGraph + relate_engine_api::CheckpointDirty
             store: open_store_readonly_with_ontology(target, payload_cap, admission)?,
             report: OpenReport::default(),
         }),
-        crate::OpenMode::OpenOrCreate | crate::OpenMode::CreateExclusive => {
+        crate::OpenMode::OpenOrCreate
+        | crate::OpenMode::CreateExclusive
+        | crate::OpenMode::OpenExisting => {
             open_store_notifying(target, payload_cap, on_trim, admission)
         }
     }

@@ -38,7 +38,7 @@ fn raced_in_bundle_destination_is_refused_and_left_untouched() {
     set_plant_destination(Some(PlantShape::MatchDestination));
     let err = Database::clone(uri(&src), uri(&bundle), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
     assert_eq!(fs::read(&bundle).unwrap(), PLANTED_SENTINEL);
@@ -63,7 +63,7 @@ fn raced_in_directory_destination_is_refused_and_left_untouched() {
     set_plant_destination(Some(PlantShape::MatchDestination));
     let err = Database::clone(uri(&src), uri(&dst), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
     assert_eq!(fs::read(dst.join("sentinel")).unwrap(), PLANTED_SENTINEL);
@@ -79,7 +79,7 @@ fn raced_in_directory_destination_is_refused_and_left_untouched() {
     set_plant_destination(Some(PlantShape::MatchDestination));
     let err = Database::clone(uri(&bundle), uri(&restored), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
     assert_eq!(
@@ -113,7 +113,7 @@ fn raced_in_directory_at_bundle_path_is_refused_and_left_untouched() {
     set_plant_destination(Some(PlantShape::Directory));
     let err = Database::clone(uri(&src), uri(&bundle), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
     assert_eq!(fs::read(bundle.join("sentinel")).unwrap(), PLANTED_SENTINEL);

@@ -5,7 +5,7 @@ claim: a5aae454953bad1a21f01dbbaffdac8c0ccce9ba
 date: 2026-12-11
 deciders: the maintainers
 name: 0890-open-create-mode
-status: proposed
+status: accepted
 tags:
   - api
   - storage
@@ -182,12 +182,20 @@ empty.
 - A manifest that names a part which is gone keeps its existing
   `missing manifest shard` refusal, and the manifest is left unchanged.
 
-## Open question for the ruling
+## The zero-length `.rl` ruling (resolved at acceptance)
 
 Whether a zero-length `.rl` file under `MustExist` is "store not found"
-(proposed) or a distinct invalid-store-file error. The current engine
-treats a zero-length host file as an uninitialised bundle — one fact, the
-same as a missing path — in every mode that does not initialise it:
+or a distinct invalid-store-file error. Resolved: it sits between the
+two — a crashed or aborted create left something addressable there — so
+the refusal is the invalid-store-file family, the same
+`not a Relate .rl bundle (missing magic MDBCLB01)` the load raises for
+present-but-wrong content. It is never initialized as a fresh store
+(the writable `IfMissing` open keeps doing that, unchanged) and never
+reported as not found: a server that maps not-found to an unknown user
+must not see a truncated store as a missing one. The pre-acceptance
+engine treated a zero-length host file as an uninitialised bundle — one
+fact, the same as a missing path — in every mode that does not
+initialise it:
 
 | Open | Zero-length `.rl` today | Missing path today |
 | --- | --- | --- |
@@ -200,11 +208,8 @@ same as a missing path — in every mode that does not initialise it:
 A non-empty file that is not a bundle is already a distinct error in
 every mode (`not a Relate .rl bundle (missing magic MDBCLB01)`; a
 truncated bundle fails its own check), so the invalid-store-file error
-exists today for content that is present and wrong. Consistency with
-the existing behaviour favours **not found** for the zero-length file
-(it is the "nothing there yet" shape a crashed or aborted create leaves,
-which the writable open silently initialises), and the existing
-`MustNotExist` row already counts it as an entry that is there. The
-argument for a distinct error is for the read path: a server that maps
-not-found to an unknown user would hide a truncated store as a missing
-one.
+exists today for content that is present and wrong, and the
+zero-length file joins it. The `MustNotExist` row already counts the
+entry as one that is there, unchanged. The directory-parts rule above
+follows the same ruling: present-but-damaged is refused, never guessed
+at.

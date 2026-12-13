@@ -14,7 +14,7 @@ use relate_core::{Error, Result};
 use crate::native_ownership::reject_nested;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::super::native::lease::{take_lock, LockMode, OpenAdmit};
+use super::super::native::lease::{existing_entry_or_not_found, take_lock, LockMode, OpenAdmit};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::native::{native_entry_kind, NativeEntryKind, NativeVfs};
 use super::catalog::load_peek;
@@ -36,59 +36,166 @@ pub(crate) enum HostAdmit {
     Exclusive,
     /// Shared lock of an existing regular file.
     Shared,
+    /// Exclusive lock of an existing regular file, read-write (ADR-0890):
+    /// a missing entry — parent or file — is the typed
+    /// store-not-found refusal, never a create. The writable twin of
+    /// [`HostAdmit::Shared`]'s existence requirements.
+    Existing,
+}
+
+/// The final entry's requirement, one typed three-way fact: any entry
+/// is fine, no entry may exist (ADR-0161's exclusive create), or an
+/// entry must exist — carrying the refusal a miss earns, so a dead
+/// refusal is unrepresentable. Its one `admit` dispatch answers both
+/// the parent's and the entry's stat, so the requirement is asked once
+/// per site instead of re-discriminated per branch.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum EntryRequirement {
+    Optional,
+    Forbidden,
+    Required(fn(&Path) -> Result<Error>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EntryRequirement {
+    /// The requirement's answer for one stat of `path`: `Ok(Some(meta))`
+    /// when the entry is present and admitted, `Ok(None)` when it is
+    /// absent and acceptable, and the policy's typed refusal otherwise.
+    /// A stat failure other than `NotFound` is never a missing entry —
+    /// it propagates as itself.
+    fn admit(
+        self,
+        stat: std::io::Result<std::fs::Metadata>,
+        path: &Path,
+    ) -> Result<Option<std::fs::Metadata>> {
+        match (self, stat) {
+            (EntryRequirement::Forbidden, Ok(_)) => Err(crate::destination_exists(path)),
+            (_, Ok(meta)) => Ok(Some(meta)),
+            (EntryRequirement::Required(refusal), Err(e))
+                if e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Err(refusal(path)?)
+            }
+            (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            (_, Err(e)) => Err(e.into()),
+        }
+    }
+}
+
+/// How the host file is opened under a policy — and, derived from it,
+/// the OS lock the policy takes: readers shared, every writer/owner
+/// exclusive.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum OpenSelector {
+    /// The read-only, no-follow open of an existing regular file.
+    SharedReadOnly,
+    /// A regular-file open under the given admit policy.
+    Regular(OpenAdmit),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenSelector {
+    /// The OS lock this open takes.
+    fn lock_mode(self) -> LockMode {
+        match self {
+            OpenSelector::SharedReadOnly => LockMode::Shared,
+            OpenSelector::Regular(_) => LockMode::Exclusive,
+        }
+    }
+}
+
+/// One admit policy's whole admission, decided once: the resolution
+/// and the lock read these fields instead of re-deriving subsets of the
+/// [`HostAdmit`] vocabulary per site.
+#[cfg(not(target_arch = "wasm32"))]
+struct HostAdmission {
+    /// Create the parent directory chain.
+    creates_parent: bool,
+    /// What the final entry must be.
+    entry: EntryRequirement,
+    /// Run the nested-owner guard (every policy but the reset
+    /// preflight's).
+    checks_nested: bool,
+    /// The open the policy performs.
+    open: OpenSelector,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HostAdmit {
-    /// The lock mode this admit policy takes, from the one typed home
-    /// (`LockMode` in the lease module) rather than re-derived per call
-    /// site: readers take a shared lock, every writer/owner policy an
-    /// exclusive one.
-    pub(crate) fn lock_mode(self) -> LockMode {
+    /// The policy's one exhaustive admission record — the only `match`
+    /// over this vocabulary, each arm the whole admission it is.
+    fn admission(self) -> HostAdmission {
         match self {
-            HostAdmit::Shared => LockMode::Shared,
-            HostAdmit::Create | HostAdmit::CreateExclusive | HostAdmit::Exclusive => {
-                LockMode::Exclusive
-            }
+            HostAdmit::Create => HostAdmission {
+                creates_parent: true,
+                entry: EntryRequirement::Optional,
+                checks_nested: true,
+                open: OpenSelector::Regular(OpenAdmit::OpenOrCreate),
+            },
+            HostAdmit::CreateExclusive => HostAdmission {
+                creates_parent: true,
+                entry: EntryRequirement::Forbidden,
+                checks_nested: true,
+                open: OpenSelector::Regular(OpenAdmit::CreateExclusive),
+            },
+            // The reset preflight skips the nested-owner guard by design.
+            HostAdmit::Exclusive => HostAdmission {
+                creates_parent: false,
+                entry: EntryRequirement::Optional,
+                checks_nested: false,
+                open: OpenSelector::Regular(OpenAdmit::Existing),
+            },
+            HostAdmit::Shared => HostAdmission {
+                creates_parent: false,
+                entry: EntryRequirement::Required(|path| Ok(crate::missing_database(path))),
+                checks_nested: true,
+                open: OpenSelector::SharedReadOnly,
+            },
+            // ADR-0890's existing-only admit: the read-write twin of
+            // `Shared`, refusing a miss with the typed store-not-found.
+            HostAdmit::Existing => HostAdmission {
+                creates_parent: false,
+                entry: EntryRequirement::Required(|path| Ok(crate::store_not_found(path))),
+                checks_nested: true,
+                open: OpenSelector::Regular(OpenAdmit::Existing),
+            },
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_bundle_path(path: &Path, admit: HostAdmit) -> Result<PathBuf> {
-    let create = matches!(admit, HostAdmit::Create | HostAdmit::CreateExclusive);
-    let exclusive = matches!(admit, HostAdmit::CreateExclusive);
-    let shared = matches!(admit, HostAdmit::Shared);
-    if create || shared {
+    let policy = admit.admission();
+    if policy.checks_nested {
         reject_nested(path)?;
     }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    if create {
+    if policy.creates_parent {
         NativeVfs::create_private_dir_all(parent)?;
-    } else if shared && !parent.exists() {
-        return Err(Error::storage(format!(
-            "database not found: {}",
-            path.display()
-        )));
+    } else {
+        // The parent must satisfy the same entry requirement the final
+        // entry will (an existing-only admit needs a real parent too).
+        policy.entry.admit(std::fs::metadata(parent), path)?;
     }
     let parent = std::fs::canonicalize(parent)?;
     let name = path
         .file_name()
         .ok_or_else(|| Error::storage("bundle path has no file name"))?;
     let mut resolved = parent.join(name);
-    match std::fs::symlink_metadata(&resolved) {
-        // An exclusive create adopts nothing: any existing entry, including
-        // a symlink raced into the window, refuses the destination
-        // (ADR-0161). The authoritative check is the `create_new` open.
-        Ok(_) if exclusive => {
-            return Err(crate::destination_exists(&resolved));
-        }
+    match policy
+        .entry
+        .admit(std::fs::symlink_metadata(&resolved), &resolved)?
+    {
+        // A missing entry the policy accepts (create arms only).
+        None => {}
         // The entry's shape decides admission through the one native
         // classifier — never hand-spelled file-type conjuncts per arm.
-        Ok(meta) => match native_entry_kind(&meta) {
+        Some(meta) => match native_entry_kind(&meta) {
             NativeEntryKind::Alias => {
                 resolved = std::fs::canonicalize(&resolved)?;
             }
@@ -98,7 +205,7 @@ fn resolve_bundle_path(path: &Path, admit: HostAdmit) -> Result<PathBuf> {
                     resolved.display()
                 )));
             }
-            NativeEntryKind::Other if shared => {
+            NativeEntryKind::Other if matches!(policy.entry, EntryRequirement::Required(_)) => {
                 return Err(Error::storage(format!(
                     "{} is not a .rl bundle file",
                     resolved.display()
@@ -106,15 +213,6 @@ fn resolve_bundle_path(path: &Path, admit: HostAdmit) -> Result<PathBuf> {
             }
             NativeEntryKind::File | NativeEntryKind::Other => {}
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if shared {
-                return Err(Error::storage(format!(
-                    "database not found: {}",
-                    resolved.display()
-                )));
-            }
-        }
-        Err(e) => return Err(e.into()),
     }
     Ok(resolved)
 }
@@ -203,6 +301,24 @@ impl BundleVfs {
         Self::open_peeked_read_only(BundleIo::Host(file))
     }
 
+    /// A writable open of an existing bundle, never a create
+    /// (ADR-0890): the host file is opened read-write without a create
+    /// and under the exclusive lock, so a missing store refuses with the
+    /// typed
+    /// [`Error::StoreNotFound`](relate_core::Error::StoreNotFound)
+    /// — a store deleted between the caller's own check and this open
+    /// fails here instead of being recreated empty. A zero-length host
+    /// file reaches the load's own invalid-store-file refusal (the
+    /// missing-magic error every present-but-wrong content raises); it
+    /// is never initialised as a fresh store.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_existing(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        let (_, file) = Self::lock_host(&path, HostAdmit::Existing)?;
+        let bundle = load_existing(BundleIo::Host(file))?;
+        Ok(Self::from_parts(bundle))
+    }
+
     /// The bytes form of a read-only open (ADR-0835): `bytes` are the exact
     /// contents of a `.rl` single-file bundle, parsed in memory with no
     /// host file and no lock. The same [`load_peek`] validation and
@@ -269,20 +385,31 @@ impl BundleVfs {
     /// [`HostAdmit::Shared`] and exclusive otherwise.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn lock_host(path: &Path, admit: HostAdmit) -> Result<(PathBuf, File)> {
+        let policy = admit.admission();
         let path = resolve_bundle_path(path, admit)?;
-        let file = match admit {
-            HostAdmit::Create => NativeVfs::open_regular_file(&path, OpenAdmit::OpenOrCreate)?,
-            HostAdmit::CreateExclusive => {
-                NativeVfs::open_regular_file(&path, OpenAdmit::CreateExclusive)?
-            }
-            HostAdmit::Exclusive => NativeVfs::open_regular_file(&path, OpenAdmit::Existing)?,
-            HostAdmit::Shared => open_shared_readonly(&path)?,
+        let opened = match policy.open {
+            OpenSelector::SharedReadOnly => open_shared_readonly(&path),
+            OpenSelector::Regular(open) => NativeVfs::open_regular_file(&path, open),
         };
-        let file = take_lock(file, admit.lock_mode(), &path)?;
+        // A host deleted between the resolution above and this open is
+        // the requirement's own refusal, never an adopt-or-create: the
+        // same metadata arbitration the exclusive create uses to
+        // separate a raced-away entry from a real I/O failure
+        // (ADR-0161, ADR-0890).
+        let file = match opened {
+            Ok(file) => file,
+            Err(err) => {
+                if let EntryRequirement::Required(refusal) = policy.entry {
+                    return Err(existing_entry_or_not_found(err, &path, &path, refusal)?);
+                }
+                return Err(err);
+            }
+        };
+        let file = take_lock(file, policy.open.lock_mode(), &path)?;
         // A reset can rename the entry between resolve and lock; prove the
-        // locked handle still names `path`. Reset's own preflight
-        // (HostAdmit::Exclusive) skips this re-check by design.
-        if admit != HostAdmit::Exclusive {
+        // locked handle still names `path`. Reset's own preflight skips
+        // this re-check by design (`checks_nested` is false there).
+        if policy.checks_nested {
             reject_nested(&path)?;
             NativeVfs::check_identity(&file, &path)?;
         }

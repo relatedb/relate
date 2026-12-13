@@ -43,6 +43,14 @@ share a **directory** store with one writer; a `.rl` bundle admits one
 process at a time, so a reader beside a live writer fails `OperationalError`
 (`storage locked: <path>`).
 
+Create mode (keyword-only, ADR-0890): `relate.connect(path,
+create="must_exist")` never creates — a missing store raises
+`OperationalError` (`kind "StoreNotFound"`, never an empty store minted
+by the read); `create="must_not_exist"` creates only (`kind
+"StoreAlreadyExists"` when the store is there; of concurrent first
+opens exactly one wins). Default `"if_missing"` keeps the
+adopt-or-create behavior; an unknown value is a `ProgrammingError`.
+
 Preview opt-in (keyword-only, ADR-0719): `relate.connect(path,
 preview="ontology")` / `relate.Database(path, preview="ontology")` —
 a comma-separated feature-name list, the same grammar as

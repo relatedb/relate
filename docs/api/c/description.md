@@ -43,6 +43,15 @@ follows the params builder's trusted-length contract, a refused source
 never creates a destination, and a writable store comes only from the
 clone. See the [compiled bundle-bytes example](examples/bundle_bytes.c).
 
+The open's create mode (ADR-0890) is `relate_database_open_with_create`:
+`RELATE_CREATE_MUST_EXIST` never creates — a missing store fails with
+`kind "StoreNotFound"`, a zero-length `.rl` file with the
+invalid-store-file refusal — and `RELATE_CREATE_MUST_NOT_EXIST` creates
+only, so of N concurrent opens exactly one wins and the rest see
+`kind "StoreAlreadyExists"`. `relate_database_open` stays the
+adopt-or-create spelling. An unknown enum value is a refused call. See
+the [compiled create-mode example](examples/create_mode.c).
+
 Every store has the fixed namespaces `neo4j` and `system` (ADR-0116,
 ADR-0830). A connection's session namespace — `neo4j`
 by default — is where statements without a `USE` clause run.

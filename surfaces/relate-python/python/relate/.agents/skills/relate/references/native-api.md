@@ -14,7 +14,11 @@ result = db.execute("MATCH (p:Person) RETURN p.name AS name")
 ```
 
 `Database(path, namespace="neo4j", read_only=False)` mirrors `connect()`'s
-arguments (keyword-only `read_only`). The `.rl` bundle's bytes open
+arguments (keyword-only `read_only`; both also take ADR-0890's
+keyword-only `create` — `"if_missing"` (default), `"must_exist"`
+(never create; a missing store is `kind "StoreNotFound"`), or
+`"must_not_exist"` (create only; an existing store is `kind
+"StoreAlreadyExists"`); an unknown value is a `ProgrammingError`). The `.rl` bundle's bytes open
 without a host file (ADR-0835): the `Database.open_bytes(data,
 namespace="neo4j", preview=None)` classmethod is the ephemeral read-only
 view over `bytes`/`bytearray` (writes refuse; `reset()` raises

@@ -132,6 +132,10 @@ mod tabular_namespace_tests;
 mod tabular_access_mode_tests;
 
 #[cfg(test)]
+#[path = "tests/tabular_create_mode.rs"]
+mod tabular_create_mode_tests;
+
+#[cfg(test)]
 #[path = "tests/tabular_timeout.rs"]
 mod tabular_timeout_tests;
 

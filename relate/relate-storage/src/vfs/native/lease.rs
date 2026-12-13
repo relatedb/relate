@@ -140,6 +140,55 @@ pub(crate) enum LockMode {
     Shared,
 }
 
+/// The canonical directory a lock targets: refuse a non-directory with
+/// the one refusal both directory lockers share.
+fn ensure_directory(path: PathBuf) -> Result<PathBuf> {
+    if !fs::metadata(&path)?.is_dir() {
+        return Err(Error::storage(format!(
+            "{} is not a directory",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+/// The refusal for a directory whose identity marker is gone: a root
+/// that holds no store data yet is simply not a store (the typed
+/// store-not-found), while a populated root is damaged — refused with
+/// the repair the writable adopt-or-create open performs, never
+/// reported as missing.
+fn marker_missing_refusal(root: &Path, marker: &str) -> Result<Error> {
+    Ok(
+        match crate::native_ownership::root_holds_no_store_data(root)? {
+            true => crate::store_not_found(root),
+            false => Error::storage(format!(
+                "store at {} holds store data but is missing its {marker} identity marker; \
+             open it writable with create mode 'if_missing' to recreate the marker, \
+             or restore it from a backup",
+                root.display()
+            )),
+        },
+    )
+}
+
+/// A failed open of an existing entry, arbitrated by one metadata
+/// re-stat (the exclusive create's arbitration pattern, ADR-0161): an
+/// entry that vanished between the resolution and the open is the typed
+/// [`Error::StoreNotFound`] refusal — never a create — while a real I/O
+/// failure (permissions, a non-regular entry) propagates unchanged. One
+/// home for the directory lease and the bundle host.
+pub(crate) fn existing_entry_or_not_found(
+    error: Error,
+    entry: &Path,
+    reported: &Path,
+    refusal: impl FnOnce(&Path) -> Result<Error>,
+) -> Result<Error> {
+    match fs::symlink_metadata(entry) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => refusal(reported),
+        _ => Ok(error),
+    }
+}
+
 impl NativeVfs {
     /// Take the exclusive identity lock on `path`'s `marker` (the
     /// admission half: reset and offline adoption). The marker filename
@@ -157,15 +206,43 @@ impl NativeVfs {
         Self::lock_directory_mode(path, LockMode::Shared, marker)
     }
 
+    /// Shared identity lock on an existing directory's existing marker
+    /// (ADR-0890): no directory and no marker is created — a missing
+    /// root or marker is the typed store-not-found refusal, the same
+    /// metadata arbitration the bundle host uses to separate a
+    /// raced-away entry from a real I/O failure. The live opener's
+    /// `LOCK_SH` identity shape of [`Self::lock_directory_shared`],
+    /// minus the adopt-a-missing-directory half.
+    pub(crate) fn lock_directory_existing(path: &Path, marker: &str) -> Result<(PathBuf, File)> {
+        let path = match fs::canonicalize(path) {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(crate::store_not_found(path))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let path = ensure_directory(path)?;
+        // The marker is joined onto the canonical directory, so the locked
+        // inode is exactly the one `check_identity` re-verifies against the
+        // canonical path the caller receives.
+        let marker_path = path.join(marker);
+        let file = match Self::lock_file(&marker_path, OpenAdmit::Existing, LockMode::Shared) {
+            Ok(file) => file,
+            Err(err) => {
+                return Err(existing_entry_or_not_found(
+                    err,
+                    &marker_path,
+                    &path,
+                    |dir| marker_missing_refusal(dir, marker),
+                )?)
+            }
+        };
+        Ok((path, file))
+    }
+
     fn lock_directory_mode(path: &Path, mode: LockMode, marker: &str) -> Result<(PathBuf, File)> {
         Self::create_private_dir_all(path)?;
-        let path = fs::canonicalize(path)?;
-        if !fs::metadata(&path)?.is_dir() {
-            return Err(Error::storage(format!(
-                "{} is not a directory",
-                path.display()
-            )));
-        }
+        let path = ensure_directory(fs::canonicalize(path)?)?;
         // The marker is joined onto the canonical directory, so the locked
         // inode is exactly the one `check_identity` re-verifies against the
         // canonical path the caller receives.

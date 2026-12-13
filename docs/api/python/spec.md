@@ -28,6 +28,26 @@ beside the bundle and renames it `relate.loaded.yaml`; `read_only=True`
 ignores it); a bad name fails the construction with the engine's
 fail-closed error, and the opt-in survives `reset()`. `SHOW SETTINGS` reports the resolved
 rows (`relate.preview.<name>`, enabled features only).
+
+Pass `create="if_missing" | "must_exist" | "must_not_exist"` (`connect`,
+`Connection`, and `Database`; keyword-only, default `"if_missing"`) for
+the create-mode choice (ADR-0890): `"must_exist"` never creates — a
+missing store raises `OperationalError` with `kind` `"StoreNotFound"`
+(never an empty store minted by the read), and a zero-length `.rl`
+file raises the invalid-store-file refusal (kind `StorageError`,
+message `not a Relate .rl bundle (missing magic MDBCLB01)`);
+`"must_not_exist"` creates only — an existing store raises
+`OperationalError` with `kind` `"StoreAlreadyExists"`, and of
+concurrent first opens exactly one wins. The read-only open treats
+`"must_exist"` like the default and refuses `"must_not_exist"` as a
+contradiction (`SemanticError`); `":memory:"` is never preexisting
+(`"must_exist"` raises `StoreNotFound`, `"must_not_exist"` succeeds).
+An unknown value is a `ProgrammingError`. The choice is the
+construction's alone: `reset()` reopens the store that now exists,
+with the default create mode. The `StoreAlreadyExists` kind is also what a
+`clone_from_bytes` onto an existing destination raises (ADR-0890
+decision 3: the kind token moves from `StorageError`, message text
+unchanged).
 `reset`, `flush`, and dropping a read-only handle skip checkpoint; `close()` takes the
 ADR-0646 close shape, so a writable open + close with nothing pending writes no byte.
 A write statement on a read-only connection raises `WriteOnReadOnlyAccessDatabase` at the

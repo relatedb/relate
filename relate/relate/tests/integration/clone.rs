@@ -158,7 +158,7 @@ fn clone_rejects_memory_and_existing_destinations() {
     std::fs::create_dir(&out).unwrap();
     let err = Database::clone(uri(&src), uri(&out), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("already exists")),
         "{err}"
     );
 
@@ -392,7 +392,7 @@ fn existing_destination_is_refused_for_both_dest_kinds() {
     // Existing .rl destination.
     let err = Database::clone(uri(&src), uri(&bundle), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
 
@@ -401,14 +401,14 @@ fn existing_destination_is_refused_for_both_dest_kinds() {
     fs::create_dir(&out).unwrap();
     let err = Database::clone(uri(&bundle), uri(&out), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
 
     // A bundle cloned onto its own path is an existing destination.
     let err = Database::clone(uri(&bundle), uri(&bundle), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(err, Error::Storage(ref msg) if msg.contains("clone destination already exists")),
+        matches!(err, Error::DestinationExists { .. } if err.to_string().contains("clone destination already exists")),
         "{err}"
     );
 }

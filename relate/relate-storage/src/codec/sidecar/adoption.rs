@@ -133,11 +133,18 @@ pub(crate) fn adoption_rename_error(err: impl std::fmt::Display) -> Error {
 /// mirroring the native entry (its exclusivity rules refuse a
 /// populated store; adoption must not mutate one first).
 pub(crate) fn prepare_legacy_engine_dir_vfs(vfs: &dyn Vfs, mode: OpenMode) -> Result<()> {
-    match mode {
-        OpenMode::OpenOrCreate => adopt_legacy_engine_dir_vfs(vfs),
-        OpenMode::ReadOnly => refuse_unadopted_legacy_markdown_vfs(vfs),
-        OpenMode::CreateExclusive => Ok(()),
+    // The writable adopting passes — the adopt-or-create open and
+    // ADR-0890's existing-only open — share the adoption; the predicate
+    // is the one home for which modes those are.
+    if mode.adopts_existing() {
+        return adopt_legacy_engine_dir_vfs(vfs);
     }
+    if mode == OpenMode::ReadOnly {
+        return refuse_unadopted_legacy_markdown_vfs(vfs);
+    }
+    // The exclusive create never adopts: its exclusivity rules refuse a
+    // populated store, so adoption must not mutate one first.
+    Ok(())
 }
 
 /// One engine-directory entry's shape through a caller-supplied [`Vfs`]

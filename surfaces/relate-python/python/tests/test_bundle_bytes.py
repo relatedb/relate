@@ -100,7 +100,9 @@ def test_clone_from_bytes_refuses_an_existing_destination(bundle_bytes, tmp_path
     taken.write_text("occupied")
     with pytest.raises(RelateNativeError) as exc:
         Database.clone_from_bytes(bundle_bytes, str(taken))
-    assert exc.value.kind == "StorageError"
+    # ADR-0890 decision 3: the exclusive-create refusal keeps its message
+    # text and gains the typed kind the bare create-only open reports.
+    assert exc.value.kind == "StoreAlreadyExists"
     assert "destination already exists" in str(exc.value)
     assert taken.read_text() == "occupied", "refused, not adopted"
 

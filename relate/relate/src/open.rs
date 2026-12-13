@@ -14,8 +14,8 @@ use relate_core::{
 };
 use relate_executor::{CsvPolicy, Graph, PatternEngine};
 use relate_storage::{
-    open_store_for_mode, parse_uri_opening_with_config, CodecOpenConfig, SnapshotCodecKind,
-    StoreTarget, Vfs, Wal,
+    open_store_for_mode, parse_uri_opening_mode, CodecOpenConfig, SnapshotCodecKind, StoreTarget,
+    Vfs, Wal,
 };
 
 use super::commit_timing::commit_timing_env;
@@ -32,8 +32,8 @@ use super::open_config::{
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
 use super::{
-    check_loaded_graph, report_trimmed_tail, Database, DurabilityMode, OpenMode, OpenOptions,
-    Shared,
+    check_loaded_graph, report_trimmed_tail, CreateMode, Database, DurabilityMode, OpenMode,
+    OpenOptions, Shared,
 };
 
 /// What the loader selection hands the open: the storage family's
@@ -340,27 +340,41 @@ impl Database {
     }
 
     /// Open with WAL directory, checkpoint-timer, and memory-limit overrides
-    /// (ADR-0041, ADR-0042).
+    /// (ADR-0041, ADR-0042), and the create-mode choice of ADR-0890 on
+    /// [`OpenOptions::create`].
     pub fn open_with(uri: &str, opts: OpenOptions) -> Result<Self> {
         // Reject an invalid LOAD CSV policy, memory limit, preview
         // feature list, and markdown body-property spec before
         // parse_uri_opening leases a directory. A failed open must not
         // leave that directory behind.
         let mut knobs = Self::open_preflight(&opts)?;
+        // The create mode resolves to the storage construction here,
+        // ahead of the parse: the read-only-plus-must-not-exist
+        // contradiction refuses before anything is leased (ADR-0890
+        // decision 2). `:memory:` is never preexisting, for every
+        // mode: the embedder contract is decided here, once — the
+        // storage construction's own `OpenExisting` refusal is that
+        // public API's contract for its direct callers, not a second
+        // copy of this one (the read-only shapes collapse to the plain
+        // read-only construction, which would otherwise mint a fresh
+        // memory store).
+        let storage = opts.resolve_storage_mode()?;
+        if opts.create == CreateMode::MustExist && relate_storage::is_memory_uri(uri) {
+            return Err(Error::StoreNotFound { detail: None });
+        }
         let declared = relate_storage::peek_directory_config(uri)?;
         install_vortex_codec_if_requested(&opts, knobs.preview, &declared)?;
         knobs.name_store_codec(&opts, &declared, || {
             relate_storage::peek_directory_codec_name(uri)
         })?;
-        let read_only = opts.mode.is_read_only();
         // The codec-specific configuration rides the parse: the storage
         // layer installs — or refuses — it before the native lease, so
         // a failed open on a fresh path leaves nothing behind.
-        let store = parse_uri_opening_with_config(
+        let store = parse_uri_opening_mode(
             uri,
             opts.wal_dir.clone(),
             knobs.snapshot_codec,
-            read_only,
+            storage,
             knobs.codec_config.clone(),
         )?;
         Self::open_store(store, opts, knobs)
@@ -390,12 +404,14 @@ impl Database {
         // pre-read step, so a config-refused open never reaches the
         // writable leg's adoption rename — the native leg's
         // fail-before-mutation order, shared by both legs.
-        // The open's mode threads once into the storage construction
-        // (the typed twin of the `read_only` bool `open_with` derives
-        // for its parse): every read-only shape — frozen, follow,
+        // The open's (mode, create) pair resolves once into the storage
+        // construction: every read-only shape — frozen, follow,
         // ephemeral — is a read-only construction; follow itself is
-        // refused below for a store with no native directory.
-        let mode = opts.mode.storage_mode();
+        // refused below for a store with no native directory. The
+        // create mode resolves the same way (ADR-0890): a pool holds
+        // no path to refuse, so `MustNotExist` is the empty-pool
+        // contract and `MustExist` a pool holding at least one entry.
+        let mode = opts.resolve_storage_mode()?;
         let codec = knobs.snapshot_codec.unwrap_or_default();
         let store =
             StoreTarget::from_vfs_with_codec_opening(vfs, codec, mode, knobs.codec_config.clone())?;
@@ -449,6 +465,12 @@ impl Database {
     /// read-only by construction whatever mode chose it — the mode only
     /// decides whether the loaded source is released afterwards.
     pub(crate) fn open_bundle_bytes_inner(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
+        // The bytes grammars are read-only shapes, so the create mode
+        // validates but never constructs (ADR-0890): `IfMissing` and
+        // `MustExist` behave alike — the bundle the bytes carry is the
+        // store — and `MustNotExist` is the same contradiction the
+        // read-only open refuses, never silently ignored.
+        opts.validate_create_mode()?;
         let vfs = relate_storage::bundle_bytes_vfs(bytes, opts.wal_dir.clone())?;
         let (knobs, _) = Self::preflight_and_install_codec(&opts, &*vfs)?;
         // The path open's install-before-resolve order, over the bytes

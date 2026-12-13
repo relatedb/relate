@@ -63,7 +63,7 @@ fn bundle_bytes_clone_refusals() {
     let err =
         Database::clone_from_bytes(&bytes, uri(&existing), CloneOptions::default()).unwrap_err();
     assert!(
-        matches!(&err, Error::Storage(msg) if msg.contains("destination already exists")),
+        matches!(&err, Error::DestinationExists { .. } if err.to_string().contains("destination already exists")),
         "{err}"
     );
     assert_eq!(

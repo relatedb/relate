@@ -11,16 +11,15 @@ pub use capacity::CapacityKind;
 
 mod detail;
 use detail::{
-    arithmetic_detail, database_not_found_detail, graph_not_found_text,
-    invalid_argument_type_display, kind_prefixed, requires_boolean_detail, token_prefixed,
-    truncation_unit_display, type_error_display, type_error_variant_display, uniqueness_detail,
-    CONSTRAINT_VALIDATION_FAILED,
+    arithmetic_detail, database_not_found_detail, destination_exists_text, graph_not_found_text,
+    invalid_argument_type_display, kind_prefixed, requires_boolean_detail, store_not_found_text,
+    token_prefixed, truncation_unit_display, type_error_display, type_error_variant_display,
+    uniqueness_detail, CONSTRAINT_VALIDATION_FAILED,
 };
 pub use detail::{
-    destination_exists_text, expected_type_detail, invalid_argument_text,
-    map_entity_mismatch_detail, negate_mismatch_detail, negative_page_bound_text,
-    number_out_of_range_text, uniqueness_violation_detail, NEGATIVE_PAGE_BOUND_DETAIL,
-    SUBSCRIPT_LIST_OR_MAP_DETAIL,
+    expected_type_detail, invalid_argument_text, map_entity_mismatch_detail,
+    negate_mismatch_detail, negative_page_bound_text, number_out_of_range_text,
+    uniqueness_violation_detail, NEGATIVE_PAGE_BOUND_DETAIL, SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 
 mod faults;
@@ -223,14 +222,35 @@ pub enum Error {
     /// The exclusive-create refusal (ADR-0161, ADR-0836): the destination
     /// a publish was about to create already exists. The class travels
     /// as data so the publish layers frame it with their verb without
-    /// scanning the rendered text for a prefix; Display keeps the
-    /// historical [`Self::Storage`] rendering of the same refusal, so
-    /// stored text and pinned messages do not move. The payload names
-    /// the existing destination where one is addressable — a host path —
-    /// and is `None` for a caller-supplied pool.
-    #[error("storage error: {}", destination_exists_text(detail.as_deref()))]
+    /// scanning the rendered text for a prefix; the verb itself is data
+    /// too (ADR-0890 decision 3: the refusal stays typed where a
+    /// publish re-frames it, so its kind is the one
+    /// [`Self::StoreNotFound`]-tier token the bindings report).
+    /// Display keeps the historical [`Self::Storage`] rendering of the
+    /// same refusal — verb or no verb — so stored text and pinned
+    /// messages do not move. The payload names the existing
+    /// destination where one is addressable — a host path — and is
+    /// `None` for a caller-supplied pool.
+    #[error("storage error: {}", destination_exists_text(*verb, detail.as_deref()))]
     DestinationExists {
+        /// The publish verb that framed this refusal — `clone`,
+        /// `snapshot`, `restore` — where one did; `None` for the bare
+        /// exclusive create.
+        verb: Option<&'static str>,
         /// The existing destination, where addressable.
+        detail: Option<String>,
+    },
+    /// The store-not-found refusal (ADR-0890): a `MustExist` open of a
+    /// store that is not there — never created by the refusal, unlike
+    /// the adopt-or-create open. The payload names the missing store
+    /// where one is addressable — a host path — and is `None` for a
+    /// caller-supplied pool. Display mirrors the
+    /// [`Self::DestinationExists`] shape: the historical `Storage`
+    /// rendering with the one body spelling
+    /// ([`store_not_found_text`]).
+    #[error("storage error: {}", store_not_found_text(detail.as_deref()))]
+    StoreNotFound {
+        /// The missing store's path, where addressable.
         detail: Option<String>,
     },
     /// A folder codec's refusal (ADR-0834, ADR-0837): the codec cannot read

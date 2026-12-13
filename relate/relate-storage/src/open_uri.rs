@@ -78,16 +78,23 @@ pub(crate) fn open_bundle_uri(
     // The bundle arm's own precondition, beside its every other rule: a
     // bundle open never carries a caller-supplied WAL directory.
     reject_bundle_wal_dir(wal_dir)?;
-    // The `.rl` sidecar import (ADR-0719 decision 8) is the writable
-    // adopt-or-create open's alone: a read-only open leaves the sidecar
-    // for the next writable one, and a create-exclusive open is a
-    // publish whose own carry decides the destination's file. The
-    // sidecar validates BEFORE the open, so a refused one leaves no
-    // bundle the open would otherwise have created.
-    let (bundle, sidecar) = match mode {
+    // The `.rl` sidecar import (ADR-0719 decision 8) belongs to the
+    // writable adopting passes — the adopt-or-create open and ADR-0890's
+    // existing-only open — which the mode predicate owns. Read once,
+    // here, before every open: the sidecar validates BEFORE the open, so
+    // a refused one leaves no bundle the open would otherwise have
+    // created. A read-only open leaves the sidecar for the next writable
+    // one, and a create-exclusive open is a publish whose own carry
+    // decides the destination's file.
+    let sidecar = if mode.adopts_existing() {
+        crate::store_config::BundleSidecar::read(path)?
+    } else {
+        None
+    };
+    let bundle = match mode {
         OpenMode::CreateExclusive => {
             ensure_bundle_pre_lease(requested, config.as_ref())?;
-            (BundleVfs::open_create_exclusive(path)?, None)
+            BundleVfs::open_create_exclusive(path)?
         }
         // The same emptiness fact `open_or_create` initializes on: a
         // missing or zero-length host file is a create.
@@ -95,10 +102,15 @@ pub(crate) fn open_bundle_uri(
             if BundleVfs::open_would_initialize(path)? {
                 ensure_bundle_pre_lease(requested, config.as_ref())?;
             }
-            let sidecar = crate::store_config::BundleSidecar::read(path)?;
-            (BundleVfs::open_or_create(path)?, sidecar)
+            BundleVfs::open_or_create(path)?
         }
-        OpenMode::ReadOnly => (BundleVfs::open_read_only(path)?, None),
+        OpenMode::ReadOnly => BundleVfs::open_read_only(path)?,
+        // A writable open of a store that must be there (ADR-0890):
+        // never initializes — a missing or zero-length host file fails
+        // inside `open_existing` (store-not-found / the load's own
+        // invalid-store-file refusal), so the pre-create gate above has
+        // no create to gate.
+        OpenMode::OpenExisting => BundleVfs::open_existing(path)?,
     };
     let target = bundle_store_target(Arc::new(bundle), requested, config)?;
     // Last, under the bundle's exclusive lock, before the load reads the
@@ -244,7 +256,7 @@ pub(crate) fn open_native_uri(
     // pass adopts the root's legacy layout, markers first then the
     // engine directory (the one sequenced entry), and the lease below
     // locks the adopted layout.
-    if mode == OpenMode::OpenOrCreate {
+    if mode.adopts_existing() {
         crate::native_ownership::adopt_legacy_layout(path)?;
     }
     // Computed after the adoption, so a caller-supplied WAL path under
@@ -262,19 +274,21 @@ pub(crate) fn open_native_uri(
         // classic codecs' shared `wal/`.
         None => path.join(hint.unwrap_or(SnapshotCodecKind::Json).wal_dir()),
     };
-    // ADR-0738, per mode, after the WAL path is resolved (the
+    // ADR-0738's post-WAL phase, after the WAL path is resolved (the
     // engine-directory rename above may have just moved the tree the
-    // WAL markers live in): each mode's post-WAL phase — the writable
-    // leg adopts the WAL directory's markers (a cheap no-op re-probe
-    // when the WAL is the root the root leg already adopted), the
-    // read-only leg never adopts and refuses closed naming the one
-    // writable open that adopts it, the create-exclusive leg keeps its
-    // populated-directory refusal — then the lease.
+    // WAL markers live in). The writable adopting passes share the
+    // WAL-marker adoption — a cheap no-op re-probe when the WAL is the
+    // root the root leg already adopted — which the mode predicate owns,
+    // hoisted above the per-mode lease dispatch so "which modes adopt"
+    // is stated once. The read-only leg never adopts and refuses closed
+    // naming the one writable open that adopts it; the create-exclusive
+    // leg keeps its populated-directory refusal.
+    if mode.adopts_existing() {
+        crate::native_ownership::adopt_legacy_markers(&wal_path)?;
+    }
     let (dir, wal, lease) = match mode {
-        OpenMode::OpenOrCreate => {
-            crate::native_ownership::adopt_legacy_markers(&wal_path)?;
-            crate::native_ownership::lease(path, &wal_path)?
-        }
+        OpenMode::OpenOrCreate => crate::native_ownership::lease_adopting(path, &wal_path)?,
+        OpenMode::OpenExisting => crate::native_ownership::lease_existing(path, &wal_path)?,
         OpenMode::ReadOnly => {
             crate::native_ownership::refuse_unadopted_legacy_markers(path, &wal_path)?;
             crate::native_ownership::lease_readonly(path, &wal_path)?

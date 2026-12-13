@@ -121,6 +121,7 @@ class Connection:
         namespace: str = "neo4j",
         read_only: bool = False,
         preview: Optional[str] = None,
+        create: str = "if_missing",
     ):
         self._database = database
         self._autocommit = True
@@ -130,10 +131,11 @@ class Connection:
         # (``closed``) are the engine's own facts — the binding keeps no
         # Python-side mirrors. ``preview`` is the typed opt-in (ADR-0719),
         # riding the open's union with ``RELATE_PREVIEW`` and the store's
-        # ``relate.yaml``.
+        # ``relate.yaml``. ``create`` is ADR-0890's create mode, parsed at
+        # the native boundary (a bad value is a ProgrammingError).
         self._db = _native(
             lambda: Database(
-                database, namespace, read_only=read_only, preview=preview
+                database, namespace, read_only=read_only, preview=preview, create=create
             )
         )
 

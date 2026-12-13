@@ -210,18 +210,35 @@ pub(super) fn requires_boolean_detail(ctx: &str) -> String {
     format!("{ctx} requires a boolean")
 }
 
+/// A refusal body with its optional `: <detail>` suffix — the one join
+/// the two create-mode bodies below share, through
+/// [`token_prefixed`].
+fn body_with_detail(body: &str, detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) => token_prefixed(body, detail),
+        None => body.to_string(),
+    }
+}
+
 /// The one rendering of the
 /// [`Error::DestinationExists`](super::Error::DestinationExists) body —
+/// an optional publish verb (`clone`, `snapshot`, `restore`), then
 /// `destination already exists`, plus `: <detail>` where the existing
-/// destination is addressable — shared by the variant's `Display` (the
-/// historical `Storage` rendering) and the publish layers' verb
-/// framing, so the text cannot drift between its producer and its
-/// framers.
-pub fn destination_exists_text(detail: Option<&str>) -> String {
-    let mut text = String::from("destination already exists");
-    if let Some(detail) = detail {
-        text.push_str(": ");
-        text.push_str(detail);
-    }
-    text
+/// destination is addressable. The variant's `Display` is its one
+/// caller; the publish layers build the typed variant itself, so the
+/// text cannot drift from its producer.
+pub(super) fn destination_exists_text(verb: Option<&str>, detail: Option<&str>) -> String {
+    let body = match verb {
+        Some(verb) => format!("{verb} destination already exists"),
+        None => String::from("destination already exists"),
+    };
+    body_with_detail(&body, detail)
+}
+
+/// The one rendering of the [`Error::StoreNotFound`](super::Error::StoreNotFound)
+/// body — `store not found`, plus `: <detail>` (the path) where the missing
+/// store is addressable — mirroring [`destination_exists_text`] so the two
+/// create-mode refusals of ADR-0890 share one body shape.
+pub(super) fn store_not_found_text(detail: Option<&str>) -> String {
+    body_with_detail("store not found", detail)
 }

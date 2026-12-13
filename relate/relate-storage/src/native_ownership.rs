@@ -19,11 +19,13 @@ use crate::vfs::native::{native_entry_kind, NativeEntryKind};
 use crate::vfs::{NativeLease, NativeVfs};
 use identity::{
     accept_readonly_marker, check_locked_role, direct_wal, is_same_dir, markdown_root_shape,
-    preflight_manual_wal, preflight_role, resolve_identity_path, root_holds_no_store_data,
-    scan_nested_databases, write_locked_role, write_shared_lease_role, DirectoryRole, NestedScanOp,
-    RoleCheck, RootShape, WalExemption,
+    preflight_manual_wal, preflight_role, resolve_identity_path, scan_nested_databases,
+    write_locked_role, write_shared_lease_role, DirectoryRole, NestedScanOp, RoleCheck, RootShape,
+    WalExemption,
 };
-pub(crate) use identity::{reject_nested, reject_reset_alias, verify_reset_identity};
+pub(crate) use identity::{
+    reject_nested, reject_reset_alias, root_holds_no_store_data, verify_reset_identity,
+};
 pub use identity::{LEGACY_ROOT_ROLE, LEGACY_WAL_ROLE, ROOT_ROLE, WAL_ROLE};
 pub(crate) use marker_adoption::{adopt_legacy_markers, refuse_unadopted_legacy_markers};
 use relate_core::file_identity;
@@ -281,8 +283,23 @@ pub(crate) fn adopt_legacy_engine_dir(root: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn lease(root: &Path, wal: &Path) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    lease_with(root, wal, || {})
+/// The writable adopt-or-create lease (ADR-0136): adopts an existing
+/// store or creates a missing one.
+pub(crate) fn lease_adopting(
+    root: &Path,
+    wal: &Path,
+) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
+    lease_with(root, wal, || {}, LeaseAdmit::AdoptOrCreate)
+}
+
+/// The writable existing-only lease (ADR-0890): never creates — a
+/// missing or empty root is the typed store-not-found refusal, and the
+/// root marker opens without a create.
+pub(crate) fn lease_existing(
+    root: &Path,
+    wal: &Path,
+) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
+    lease_with(root, wal, || {}, LeaseAdmit::ExistingOnly)
 }
 
 /// [`lease`] whose root directory must be created by this call (ADR-0161).
@@ -291,15 +308,15 @@ pub(crate) fn lease(root: &Path, wal: &Path) -> Result<(PathBuf, PathBuf, Arc<Na
 /// (or raced-in, or symlinked) entry fails with a destination-already-exists
 /// storage error instead of being adopted, so a publish destination is never
 /// someone else's directory. The WAL beneath a freshly created root is
-/// necessarily new as well. Ordinary opens keep using [`lease`], which
-/// adopts an existing store.
+/// necessarily new as well. Ordinary opens keep using [`lease_adopting`],
+/// which adopts an existing store or creates a missing one.
 pub(crate) fn lease_creating(
     root: &Path,
     wal: &Path,
 ) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
     reject_nested(root)?;
     NativeVfs::create_private_dir_exclusive(root)?;
-    lease_with(root, wal, || {})
+    lease_with(root, wal, || {}, LeaseAdmit::AdoptOrCreate)
 }
 
 pub(crate) fn adopt_default_wal(root: &Path) -> Result<()> {
@@ -401,15 +418,40 @@ fn inspect_wal_trees(wal: &Path, root: &Path) -> Result<()> {
     )
 }
 
+/// How the lease admits its root (ADR-0890): the adopt-or-create open
+/// (the default of every existing entry point) or the never-create
+/// existing-only open, whose missing/empty root and missing marker are
+/// the typed store-not-found refusal. The two public lease twins
+/// ([`lease_adopting`], [`lease_existing`]) each name their constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseAdmit {
+    AdoptOrCreate,
+    ExistingOnly,
+}
+
 // The callback exercises a raced-in WAL between the last inspection and
 // the exclusive final-component directory creation in tests.
 fn lease_with(
     root: &Path,
     wal: &Path,
     before_wal_create: impl FnOnce(),
+    admit: LeaseAdmit,
 ) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
     let preflighted = preflight_open_roles(root, wal)?;
-    let (root, root_lock) = NativeVfs::lock_directory_shared(root, LOCK_MARKER)?;
+    let (root, root_lock) = match admit {
+        LeaseAdmit::AdoptOrCreate => NativeVfs::lock_directory_shared(root, LOCK_MARKER)?,
+        // The `MustExist` gate, inside the lease's own admission and
+        // before any create call: a root that is missing or holds no
+        // store data yet is the typed store-not-found refusal, never an
+        // adopted empty store (ADR-0890 decision 4) — then the existing
+        // marker opens without a create.
+        LeaseAdmit::ExistingOnly => {
+            if preflighted.root_was_empty {
+                return Err(crate::store_not_found(root));
+            }
+            NativeVfs::lock_directory_existing(root, LOCK_MARKER)?
+        }
+    };
     let mut held = LeaseBuild::from_root(root_lock);
     reject_nested(&root)?;
     NativeVfs::check_identity(held.root_file(), &root.join(LOCK_MARKER))?;

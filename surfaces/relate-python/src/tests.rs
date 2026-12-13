@@ -32,13 +32,34 @@ fn new_database_ns(path: &str, namespace: &str) -> Database {
 /// Fallible twin of [`new_database_ns`] for tests that assert on a failed
 /// connect.
 fn try_new_database_ns(path: &str, namespace: &str) -> PyResult<Database> {
-    try_new_database_mode(path, namespace, false)
+    try_new_database_mode(path, namespace, false, "if_missing")
 }
 
 /// The crate's one test-open policy, with the mode: every test database
-/// is constructed here (no preview opt-in).
-fn try_new_database_mode(path: &str, namespace: &str, read_only: bool) -> PyResult<Database> {
-    with_py(|py| Database::new(py, path.to_string(), namespace.to_string(), read_only, None))
+/// is constructed here (no preview opt-in). `create` is ADR-0890's
+/// keyword — `None` is the default.
+fn try_new_database_mode(
+    path: &str,
+    namespace: &str,
+    read_only: bool,
+    create: &str,
+) -> PyResult<Database> {
+    with_py(|py| {
+        Database::new(
+            py,
+            path.to_string(),
+            namespace.to_string(),
+            read_only,
+            None,
+            create.to_string(),
+        )
+    })
+}
+
+/// The create-mode spelling of the one test-open policy: a writable
+/// open in `neo4j` with the `create=` keyword's value.
+fn try_new_database_create(path: &str, create: &str) -> PyResult<Database> {
+    try_new_database_mode(path, "neo4j", false, create)
 }
 
 /// The `match cv { Variant(x) => x, other => panic!(…) }` extraction,
@@ -142,6 +163,7 @@ where
 
 mod bundle_bytes_tests;
 mod commit_gil_tests;
+mod create_mode_tests;
 mod duration_tests;
 mod lifecycle_tests;
 mod namespace_tests;

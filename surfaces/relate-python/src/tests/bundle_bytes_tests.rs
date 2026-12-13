@@ -276,7 +276,9 @@ fn bundle_bytes_clone_refuses_memory_and_existing_destinations() {
     fs::write(&existing, b"taken").unwrap();
     with_py(|py| {
         let err = try_clone_from_bytes(py, &bytes, existing.to_str().unwrap(), None).unwrap_err();
-        assert_eq!(err_attr(&err, py, "kind"), "StorageError");
+        // ADR-0890 decision 3: the clone refusal keeps its message text
+        // and gains the typed kind the bare exclusive create reports.
+        assert_eq!(err_attr(&err, py, "kind"), "StoreAlreadyExists");
         assert!(
             err.to_string().contains("destination already exists"),
             "{err}"
