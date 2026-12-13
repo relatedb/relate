@@ -344,14 +344,11 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         }
         None => None,
     };
-    if let Some(committed) = &committed {
-        committed.apply_facts(&graph)?;
-    }
-    crate::committed::apply_implicit_keys(&graph, &store)?;
-    // ADR-0837: the open's folder check, on the replacement graph — a
-    // refused reload keeps the old graph serving, and a full-graph scan
-    // never holds the readers' publication lock.
-    crate::check_loaded_folder(folder_keys.as_ref(), &graph)?;
+    // The open's store-schema install (facts, implicit keys, and the
+    // ADR-0837 folder check) on the replacement graph — a refused reload
+    // keeps the old graph serving, and a full-graph scan never holds the
+    // readers' publication lock.
+    crate::committed::apply_store_schema(&graph, &store, committed.as_ref(), folder_keys.as_ref())?;
     // An open statement or explicit transaction holds a pin after it has
     // dropped `read_guard`. Wait until those pins are gone, and hold the
     // publication write lock across the swap so a new pin cannot start.

@@ -31,7 +31,7 @@ fn shared_memory_vfs() -> (Arc<dyn Vfs>, OpenOptions) {
 }
 
 fn assert_memory_row_survives_reopen(vfs: Arc<dyn Vfs>, opts: OpenOptions) {
-    assert_eq!(reopened_count(vfs, opts, "(n:Kept)"), 1);
+    assert_eq!(reopened_count(vfs, opts, Nodes::Labelled("Kept")), 1);
 }
 
 #[test]

@@ -550,15 +550,8 @@ impl Database {
         } else {
             store.vfs().take_writer_lease()
         };
-        if follow && store.filesystem_dir().is_none() {
-            return Err(Error::semantic(
-                "live freshness (WAL follow) is only supported for native directory databases",
-            ));
-        }
-        if follow && store.wal_is_memory() {
-            return Err(Error::semantic(
-                "live freshness (WAL follow) requires a bootstrapped store with a WAL",
-            ));
+        if let Some(reason) = follow.then(|| follow_refusal(&store)).flatten() {
+            return Err(Error::semantic(reason));
         }
         // Every field is named: a new `OpenKnobs` field must be handled here
         // (or explicitly discarded) instead of riding an unnoticed `..`.
@@ -701,6 +694,19 @@ impl Database {
     }
 }
 
+/// Why `store` cannot be opened as a WAL follower, if it cannot — the one
+/// refusal of the follow combination, in the order the open checks it: a
+/// follower needs a native directory, then a bootstrapped store with a WAL.
+fn follow_refusal(store: &StoreTarget) -> Option<&'static str> {
+    if store.filesystem_dir().is_none() {
+        Some("live freshness (WAL follow) is only supported for native directory databases")
+    } else if store.wal_is_memory() {
+        Some("live freshness (WAL follow) requires a bootstrapped store with a WAL")
+    } else {
+        None
+    }
+}
+
 /// The writer lease a writable open installs on `Shared`: the platform's
 /// lease where the filesystem layer keeps one, the unit carrier where it has
 /// none (wasm). Kept a named type so [`finish_open`] has one signature on
@@ -726,25 +732,20 @@ fn finish_open(
     folder_keys: Option<&relate_storage::FolderKeys>,
     _writer_lease: InstalledLease,
 ) -> Result<()> {
-    // The committed schema's open tail (ADR-0649): applied after the schema
-    // mirror verification (inside the load above) and after the WAL replay,
-    // through the replay path's own redo machinery — never inside the load,
-    // where the mirror's checkpointed-state comparison would read a file
-    // edit as drift. Idempotent: every open re-applies the committed facts,
-    // so a machine whose sidecar predates a file edit converges without a
-    // checkpoint. The document half arrives already decided.
-    if let Some(committed) = committed {
-        crate::committed::apply(shared, &committed)?;
-    }
-    // ADR-0406 §2: a markdown store's learned key properties are its
-    // implicit uniqueness constraints, applied after the committed schema
-    // so a key the ontology already constrains is left alone.
-    crate::committed::apply_implicit_keys(&shared.graph, &shared.store)?;
-    // ADR-0837: a folder store's decoded files are checked against the
-    // graph type they now serve under, so a file value the type refuses
-    // fails the open naming its codec key — never a later, unrelated
-    // write.
-    crate::check_loaded_folder(folder_keys, &shared.graph)?;
+    // The store-schema install (ADR-0649, ADR-0406 §2, ADR-0837): applied
+    // after the schema mirror verification (inside the load above) and
+    // after the WAL replay, through the replay path's own redo machinery —
+    // never inside the load, where the mirror's checkpointed-state
+    // comparison would read a file edit as drift. The document half
+    // arrives already decided; the committed-source flag mirrors the store's
+    // schema once it applied (the reload's own call, same shape).
+    crate::committed::apply_store_schema(
+        &shared.graph,
+        &shared.store,
+        committed.as_ref(),
+        folder_keys,
+    )?;
+    crate::ontology::set_committed_source(shared, committed.is_some());
     // ADR-0687: the state this open installed — the WAL replay and the
     // committed schema above — is the token table's baseline, not a change:
     // no plan can predate the open, so the mutation sites' reports are

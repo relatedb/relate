@@ -34,7 +34,7 @@
 
 use relate_executor::Graph;
 
-use crate::{Error, Result, Shared};
+use crate::{Error, Result};
 
 /// A store's committed schema with ADR-0719's re-cut of ADR-0649
 /// decision 5 already decided: the mapping facts — how the vault
@@ -94,21 +94,33 @@ pub(crate) fn installed_document(
     }
 }
 
-/// Apply a store's committed schema at the open tail — after the
-/// schema mirror verification, after the WAL replay, before the first
-/// connection. Idempotent by construction: every open re-applies the
-/// file's facts, which override same-named catalog state the way any
-/// later commit would, so a machine whose sidecar predates a file
-/// edit converges without a checkpoint and a converged machine is a
-/// no-op.
+/// The store-schema install both loads run against a freshly loaded
+/// graph — the open's tail and the follow reload's replacement graph —
+/// in the one order: the committed schema's facts (ADR-0649), then a
+/// folder store's implicit key constraints (ADR-0406 §2, ADR-0877), then
+/// the folder load check over the keys the load returned (ADR-0837), so a
+/// file value the graph type refuses fails the load naming its codec key.
 ///
-/// The document half is not installed here: the open already installed
-/// [`installed_document`] with the WAL's segment magic. This marks the
-/// committed source present.
-pub(crate) fn apply(shared: &Shared, committed: &ResolvedCommitted) -> Result<()> {
-    committed.apply_facts(&shared.graph)?;
-    crate::ontology::set_committed_source(shared, true);
-    Ok(())
+/// Idempotent by construction: every load re-applies the file's facts,
+/// which override same-named catalog state the way any later commit
+/// would, so a machine whose sidecar predates a file edit converges
+/// without a checkpoint and a converged machine is a no-op. Pure over
+/// `graph` and `store`: no `Shared` slot is touched, so the follow reload
+/// can run it against the replacement graph before the swap. The document
+/// half is not installed here — [`installed_document`] decides it, and
+/// the committed-source flag ([`crate::ontology::set_committed_source`])
+/// follows the caller's install.
+pub(crate) fn apply_store_schema(
+    graph: &Graph,
+    store: &relate_storage::StoreTarget,
+    committed: Option<&ResolvedCommitted>,
+    folder_keys: Option<&relate_storage::FolderKeys>,
+) -> Result<()> {
+    if let Some(committed) = committed {
+        committed.apply_facts(graph)?;
+    }
+    apply_implicit_keys(graph, store)?;
+    crate::check_loaded_folder(folder_keys, graph)
 }
 
 /// The graph-facts half: the redo group a DDL commit would record —

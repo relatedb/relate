@@ -7,16 +7,36 @@ mod pause;
 
 use pause::*;
 
-/// The count of nodes matching `pattern` (a node pattern such as `(n)` or
-/// `(n:Kept)`, bound to `n`) that a fresh open of the store on `vfs` sees:
+/// Which nodes a reopen counts: the checkpoint suites' typed vocabulary in
+/// place of a free-form node pattern, so a suite names the shape it means
+/// and the query text is spelled once.
+#[derive(Clone, Copy)]
+enum Nodes {
+    /// Every node.
+    All,
+    /// The nodes carrying this label.
+    Labelled(&'static str),
+}
+
+impl Nodes {
+    /// The node pattern, bound to `n`.
+    fn pattern(self) -> String {
+        match self {
+            Self::All => "(n)".to_string(),
+            Self::Labelled(label) => format!("(n:{label})"),
+        }
+    }
+}
+
+/// The count of `nodes` that a fresh open of the store on `vfs` sees:
 /// what the snapshot and the surviving WAL together recovered. The one
 /// reopen-and-count helper the checkpoint suites share.
-fn reopened_count(vfs: Arc<dyn Vfs>, opts: OpenOptions, pattern: &str) -> i64 {
+fn reopened_count(vfs: Arc<dyn Vfs>, opts: OpenOptions, nodes: Nodes) -> i64 {
     let reopened = Database::open_vfs(vfs, opts).unwrap();
     let r = reopened
         .connect()
         .unwrap()
-        .query(&format!("MATCH {pattern} RETURN count(n) AS n"))
+        .query(&format!("MATCH {} RETURN count(n) AS n", nodes.pattern()))
         .unwrap();
     match r.rows[0][0] {
         Value::Int(n) => n,

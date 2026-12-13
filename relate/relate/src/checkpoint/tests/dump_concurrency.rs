@@ -15,7 +15,7 @@ fn reopened_node_count(path: &std::path::Path) -> i64 {
     reopened_count(
         Arc::new(NativeVfs::new(path)),
         OpenOptions::default(),
-        "(n)",
+        Nodes::All,
     )
 }
 
