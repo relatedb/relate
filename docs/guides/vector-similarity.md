@@ -61,6 +61,27 @@ result = db.execute(query, {
 })
 ```
 
+## Read an index's dimension and similarity function
+
+The default `SHOW INDEXES` columns show `type: VECTOR` but not the
+dimension or similarity function (the same shape as Neo4j). They are in the
+`options` column, under `indexConfig`; read them with `YIELD options`:
+
+```cypher
+SHOW INDEXES YIELD name, type, options
+WHERE type = 'VECTOR'
+RETURN name,
+       options.indexConfig['vector.dimensions'] AS dimensions,
+       options.indexConfig['vector.similarity_function'] AS similarity;
+```
+
+```text
+name  dimensions  similarity
+emb   4           COSINE
+```
+
+The similarity function is reported upper-case.
+
 ## Index-backed search: the SEARCH clause
 
 The examples above score every candidate (`vector.similarity.cosine` + `ORDER

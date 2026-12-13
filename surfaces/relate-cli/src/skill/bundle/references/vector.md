@@ -139,6 +139,27 @@ filtered searches back to score-everything-then-filter. The Neo4j HNSW
 tuning keys (`vector.hnsw.m`, `vector.hnsw.ef_construction`) are accepted
 and reported for compatibility but do not change the scan.
 
+## Read an index's dimension and similarity function
+
+The default `SHOW INDEXES` columns show `type: VECTOR` but not the
+dimension or similarity function (the same shape as Neo4j). They are in the
+`options` column, under `indexConfig`; read them with `YIELD options`:
+
+```cypher
+SHOW INDEXES YIELD name, type, options
+WHERE type = 'VECTOR'
+RETURN name,
+       options.indexConfig['vector.dimensions'] AS dimensions,
+       options.indexConfig['vector.similarity_function'] AS similarity;
+```
+
+```text
+name  dimensions  similarity
+emb   4           COSINE
+```
+
+The similarity function is reported upper-case.
+
 ## Top-k nearest neighbor search
 
 ```cypher
