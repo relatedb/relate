@@ -149,7 +149,9 @@ fn a_value_no_codec_can_receive_fails_before_the_codec_is_called() {
             lines(),
             |graph| {
                 graph.begin_write().unwrap();
-                graph.set_property_node(id_of(graph, "Ada"), "score", Value::Float(value));
+                graph
+                    .set_property_node(id_of(graph, "Ada"), "score", Value::Float(value))
+                    .unwrap();
                 graph.commit_write();
             },
             "expected finite number",

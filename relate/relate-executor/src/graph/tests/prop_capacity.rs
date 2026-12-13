@@ -1,18 +1,13 @@
-//! ADR-0908: a node's property vectors are charged by their real capacity.
-//! A restored store (exactly sized vectors) and a live-built one (reserved
-//! ladder) must keep `used_bytes` equal to the live-walk oracle through
-//! every edit, and the admission estimate's only restored-store gap is the
-//! bounded first-growth shortfall.
+//! ADR-0908 / ADR-0909: a node's property heap is charged by its real size,
+//! which for a packed record is its exact length. A restored store and a
+//! live-built one hold the same bytes for the same properties, so they must
+//! charge the same and keep `used_bytes` equal to the live-walk oracle
+//! through every edit, and the admission estimate (a materialized node priced
+//! as the record it would encode to) is never short of the real charge.
 
 use super::*;
-use crate::memory::reserved_len;
 use crate::test_support::{ladder_probe_props as props, LADDER_PROBE_COUNTS as COUNTS};
 use std::sync::Arc;
-
-/// Heap bytes of one property slot: a key id beside a value.
-fn slot() -> u64 {
-    (std::mem::size_of::<u32>() + std::mem::size_of::<Value>()) as u64
-}
 
 fn rows(counts: &[usize]) -> Vec<Node> {
     counts
@@ -47,84 +42,27 @@ fn live_built(counts: &[usize]) -> Graph {
     g
 }
 
-/// Nodes built by growth, property by property: the record sits on the
-/// reserved ladder, the shape a map-built node had before ADR-0929.
-fn grown(counts: &[usize]) -> Graph {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    for (id, &n) in counts.iter().enumerate() {
-        g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
-        for (key, value) in props(n) {
-            g.set_property_node(id as NodeId, &key, value);
-        }
-    }
-    g.commit_write();
-    g
-}
-
-fn slack(counts: &[usize]) -> u64 {
-    counts
-        .iter()
-        .map(|&n| (reserved_len(n) - n) as u64 * slot())
-        .sum()
-}
-
 fn assert_walk_agrees(g: &Graph, what: &str) {
     assert_eq!(g.used_bytes(), g.accounted_bytes(), "{what}");
 }
 
 #[test]
-fn a_restored_store_is_charged_what_it_holds_and_the_counter_matches_the_walk() {
-    let (r, l, gr) = (restored(&COUNTS), live_built(&COUNTS), grown(&COUNTS));
+fn a_restored_store_is_charged_what_a_live_built_one_is_and_the_counter_matches_the_walk() {
+    let (r, l) = (restored(&COUNTS), live_built(&COUNTS));
     assert_walk_agrees(&r, "restored");
     assert_walk_agrees(&l, "live-built");
-    assert_walk_agrees(&gr, "grown");
-    assert!(slack(&COUNTS) > 0, "COUNTS include non-powers of two");
-    assert_eq!(gr.used_bytes() - r.used_bytes(), slack(&COUNTS));
-    // A node created from a map is exact like a restored one (ADR-0929).
+    // Was: the live-built store carried the reserved-ladder slack over the
+    // restored one. A packed record is exactly sized however it was built.
     assert_eq!(l.used_bytes(), r.used_bytes());
 }
 
-/// ADR-0929: relationship property vectors are not part of the exact build;
-/// their account stays on the ladder and equals the live walk.
 #[test]
-fn a_created_relationship_keeps_ladder_capacity_and_the_account_follows() {
-    let build = |n: usize| {
-        let g = Graph::default();
-        g.begin_write().unwrap();
-        let a = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
-        let b = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
-        g.create_rel(a, b, "R".into(), props(n)).unwrap();
-        g.commit_write();
-        assert_walk_agrees(&g, &format!("relationship with {n} properties"));
-        g
-    };
-    // Crossing a power of two (8 -> 9) costs the whole rung jump on the
-    // ladder; inside a rung (9 -> 10) only the added entry. An exact build
-    // would make the two steps equal.
-    let (a, b, c) = (
-        build(8).used_bytes(),
-        build(9).used_bytes(),
-        build(10).used_bytes(),
-    );
-    assert_eq!(reserved_len(9), reserved_len(10));
-    assert!(
-        b - a > c - b,
-        "relationship vectors must stay on the ladder"
-    );
-}
-
-#[test]
-fn a_node_account_is_the_stored_records_real_capacity() {
+fn a_node_account_is_the_stored_records_exact_length() {
     for &n in &COUNTS {
         let exact = restored(&[n]).visible_node_account(0);
-        let ladder = grown(&[n]).visible_node_account(0);
-        assert_eq!(live_built(&[n]).visible_node_account(0), exact, "n = {n}");
-        assert_eq!(
-            ladder - exact,
-            (reserved_len(n) - n) as u64 * slot(),
-            "n = {n}"
-        );
+        let built = live_built(&[n]).visible_node_account(0);
+        // Was: `ladder - exact == (reserved_len(n) - n) * slot`.
+        assert_eq!(built, exact, "n = {n}");
     }
 }
 
@@ -133,28 +71,28 @@ fn a_restored_node_keeps_the_counter_on_the_walk_through_every_edit() {
     for (name, g) in [
         ("restored", restored(&[9, 9])),
         ("live", live_built(&[9, 9])),
-        ("grown", grown(&[9, 9])),
     ] {
         assert_walk_agrees(&g, name);
 
         g.begin_write().unwrap();
-        g.set_property_node(0, "added", Value::Int(1));
+        g.set_property_node(0, "added", Value::Int(1)).unwrap();
         g.commit_write();
         assert_walk_agrees(&g, &format!("{name}: add a property"));
 
         g.begin_write().unwrap();
-        g.set_property_node(0, "k00", Value::String("overwritten".into()));
+        g.set_property_node(0, "k00", Value::String("overwritten".into()))
+            .unwrap();
         g.commit_write();
         assert_walk_agrees(&g, &format!("{name}: overwrite an existing key"));
 
         g.begin_write().unwrap();
-        g.set_property_node(0, "k01", Value::Null);
+        g.set_property_node(0, "k01", Value::Null).unwrap();
         g.commit_write();
         assert_walk_agrees(&g, &format!("{name}: delete a property"));
 
         g.begin_write().unwrap();
         g.add_labels(1, &["Extra".to_string()]);
-        g.set_property_node(1, "k00", Value::Int(-1));
+        g.set_property_node(1, "k00", Value::Int(-1)).unwrap();
         g.remove_labels(1, &["N".to_string()]);
         g.commit_write();
         assert_walk_agrees(&g, &format!("{name}: label edits and an overwrite"));
@@ -167,11 +105,11 @@ fn a_restored_node_edited_under_a_retained_version_keeps_the_counter_on_the_walk
     // A pinned reader forces the next write to keep the old version.
     let pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
-    g.set_property_node(0, "added", Value::Int(1));
+    g.set_property_node(0, "added", Value::Int(1)).unwrap();
     g.commit_write();
     assert_walk_agrees(&g, "copy-on-write add");
     g.begin_write().unwrap();
-    g.set_property_node(0, "k00", Value::Int(100));
+    g.set_property_node(0, "k00", Value::Int(100)).unwrap();
     g.commit_write();
     assert_walk_agrees(&g, "copy-on-write overwrite");
     drop(pin);
@@ -232,15 +170,10 @@ fn a_spilling_first_edit_of_a_restored_record_is_estimated_exactly() {
     }
 }
 
-/// ADR-0908 decision 4 bounds the admission estimate's gap for the first
-/// property added in place to an exactly restored vector at
-/// (reserved(n) - n) slots, zero at a power of two. Measured here, the
-/// paths that reach an exact record never fall short: the first edit of a
-/// committed record spills a copy priced whole (above), and a later
-/// statement of the same transaction is priced as a spill too, so the
-/// in-place rewrite it really is can only be over-estimated. The test pins
-/// "never short, counter exact once applied" for restored and live-built
-/// records, at and off a power of two.
+/// With exactly sized packed records there is no first-growth shortfall for
+/// the admission estimate to bound (ADR-0908 decision 4 priced the Vec
+/// ladder's slack). The test pins "never short, counter exact once applied"
+/// for restored and live-built records, at and off a power of two.
 #[test]
 fn a_restored_records_in_place_growth_is_never_underestimated() {
     let overwrite = || RedoOp::SetNodeProp {
@@ -259,10 +192,10 @@ fn a_restored_records_in_place_growth_is_never_underestimated() {
         for (name, g) in [("restored", restored(&[n])), ("live", live_built(&[n]))] {
             // Two statements of one transaction.
             g.begin_write().unwrap();
-            g.set_property_node(0, "k00", Value::Int(-1));
+            g.set_property_node(0, "k00", Value::Int(-1)).unwrap();
             let before = g.used_bytes();
             let estimate = g.estimate_redo_delta(&[add_op()]).total;
-            g.set_property_node(0, "added", Value::Int(1));
+            g.set_property_node(0, "added", Value::Int(1)).unwrap();
             let real = g.used_bytes() as i64 - before as i64;
             g.commit_write();
             assert!(
@@ -272,9 +205,6 @@ fn a_restored_records_in_place_growth_is_never_underestimated() {
             assert_walk_agrees(&g, "after the transaction");
         }
     }
-    let slack = |n: usize| (reserved_len(n) - n) as u64 * slot();
-    assert_eq!(slack(8), 0);
-    assert!(slack(9) > 0);
 }
 
 #[test]
@@ -286,7 +216,7 @@ fn a_no_op_label_add_or_a_missing_node_charges_nothing() {
         g.add_labels(0, &["N".to_string()]);
         // Nodes that do not exist: nothing to edit, nothing to charge.
         g.add_labels(99, &["N".to_string()]);
-        g.set_property_node(99, "k", Value::Int(1));
+        g.set_property_node(99, "k", Value::Int(1)).unwrap();
         g.commit_write();
         assert_eq!(g.used_bytes(), before);
         assert_walk_agrees(&g, "after the no-ops");

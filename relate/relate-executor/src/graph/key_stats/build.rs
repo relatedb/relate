@@ -111,8 +111,8 @@ impl Graph {
                     continue;
                 }
                 scan.rows += 1;
-                for (key, value) in live.props.iter() {
-                    scan.observe(key, value);
+                for (key, value) in live.props.view().iter() {
+                    scan.observe(key, &value.to_owned());
                 }
             }
             if !keep_going() {

@@ -10,6 +10,7 @@ mod arith;
 mod avg;
 mod between;
 mod builtin_returns;
+pub mod civil_pack;
 mod clock;
 mod component;
 mod construct;

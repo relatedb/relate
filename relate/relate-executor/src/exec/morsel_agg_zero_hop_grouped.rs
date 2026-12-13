@@ -494,6 +494,8 @@ fn try_eval_surviving_batch_guarded(
 
     let ts = graph.snapshot_ts();
     let nodes = graph.base().nodes_read_guard();
+    let mut key_hint = 0;
+    let mut agg_hints = vec![0; aggs.len()];
     for &id in surviving {
         let accs = match keys.first() {
             None => match &mut table.storage {
@@ -514,11 +516,11 @@ fn try_eval_surviving_batch_guarded(
             Some(ZeroHopOperand::Prop(_)) => {
                 let val = key_kid
                     .flatten()
-                    .and_then(|kid| nodes.prop_ref_at(id, kid, ts))
-                    .unwrap_or(&Value::Null);
+                    .and_then(|kid| nodes.prop_at_hinted(id, kid, ts, &mut key_hint))
+                    .unwrap_or(Value::Null);
                 slot_for_borrowed_single(
                     graph,
-                    val,
+                    &val,
                     aggs,
                     scratch,
                     &mut table.storage,
@@ -535,9 +537,9 @@ fn try_eval_surviving_batch_guarded(
                 }
                 ZeroHopOperand::Prop(_) => {
                     let val = agg_kids[a_idx]
-                        .and_then(|kid| nodes.prop_ref_at(id, kid, ts))
-                        .unwrap_or(&Value::Null);
-                    accs[a_idx].offer_val(graph, val, &mut table.retained)?;
+                        .and_then(|kid| nodes.prop_at_hinted(id, kid, ts, &mut agg_hints[a_idx]))
+                        .unwrap_or(Value::Null);
+                    accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
                 _ => unreachable!("guarded check admits only Star/NodeId/Prop aggs"),
             }

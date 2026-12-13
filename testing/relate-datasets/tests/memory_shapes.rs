@@ -48,6 +48,10 @@ use relate_datasets::shapes::{
 // ADR-0900: a live node stores a 4-byte label-set id instead of a label Vec
 // (24-byte header + 8-byte heap leave the node account, -24,148 on flat); the
 // label-set table's seeded empty set and its interner charge add 176 to base.
+// ADR-0909: a node's properties are one packed, key-sorted byte record, not
+// a vector of keys and `Value` slots, so every shape with 1,000 nodes is
+// 65,640 bytes smaller than under ADR-0900 alone (flat, ring, fanout, dense
+// ring and mid-degree alike); the relationship-free base is untouched.
 const BASE: u64 = 434;
 // REL8-280: every delta chunk's header carries the 8-byte stability
 // baseline, so each unsealed (node, type, direction) chunk charges 40 B —
@@ -57,18 +61,18 @@ const BASE: u64 = 434;
 // 288 -> 504, +216 per entry) and incoming endpoints mint their own
 // (end-label, rel-type) entry — ring, dense ring, and mid-degree +216 (1 entry
 // each), fanout +720 (2 entries × 504 vs 1 × 288).
-const RING: u64 = 519_468;
-const FANOUT: u64 = 456_134;
-const FLAT: u64 = 182_540;
-const DENSE_RING: u64 = 1_960_926;
+const RING: u64 = 453_828;
+const FANOUT: u64 = 390_490;
+const FLAT: u64 = 116_900;
+const DENSE_RING: u64 = 1_895_286;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 19_656_030;
+const MID_DEGREE: u64 = 19_590_390;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
-const FLAT_RANGE: u64 = 244_540;
+const FLAT_RANGE: u64 = 178_900;
 /// Flat, one attribute, plus one text, one point, and one range index.
 /// The text term is 14 width-3 postings on `abcdefghijklmnop` (ADR-0207).
 /// The index term is unchanged by the id vector, so this is the previous
@@ -78,7 +82,11 @@ const FLAT_RANGE: u64 = 244_540;
 /// is built exact at 108 B instead of 144 B (one dead slot of 36 B on the
 /// power-of-two ladder), 1,000 nodes. The 2-property range-only shape sits
 /// on the ladder already, so [`FLAT_RANGE`] is unchanged.
-const FLAT_INDEXED: u64 = 604_674;
+/// ADR-0909 moves it a further -169,640: the 3-property node is one record,
+/// not a vector of 3 keys and 3 slots (-104,000 beyond the -65,640 every
+/// 1,000-node shape drops), and the same drop takes [`FLAT_RANGE`] to
+/// 178,900.
+const FLAT_INDEXED: u64 = 435_034;
 
 fn apply(
     db: &Database,
@@ -147,14 +155,14 @@ fn small_shapes_pin_logical_bytes() {
     );
 }
 
-/// A second integer property is 12 payload bytes plus the property-vector
-/// growth from `reserved(1)` to `reserved(2)`: 4 more key bytes and one
-/// more value slot (`size_of::<Value>()`). The new key `a1` is interned once.
+/// A second integer property adds one key id, one tag, one offset entry and
+/// a one-byte varint payload to the node's record: 5 bytes a node (ADR-0909).
+/// The new key `a1` is interned once.
 #[test]
 fn a_second_attribute_grows_the_property_vectors() {
     let one = load(GraphShape::Ring);
     let two = load_with(GraphShape::Ring, IndexCounts::NONE, 2);
-    assert_eq!(two - one, 48 * 1_000 + 66);
+    assert_eq!(two - one, 5 * 1_000 + 2);
 }
 
 /// A range index on `id` adds one posting per node. Text and point add

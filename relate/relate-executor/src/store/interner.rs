@@ -5,9 +5,11 @@
 
 use std::sync::Arc;
 
+use relate_core::Value;
 use relate_names::{LabelId, LabelSetId, PropKeyId, RelTypeId, Token};
 
 use super::label_sets::LabelSets;
+use super::record::encode;
 use super::token_dict::TokenDict;
 
 #[derive(Debug, Default)]
@@ -128,7 +130,7 @@ impl Interner {
     }
 
     /// Distinct interned strings — the census harness's key count.
-    #[cfg(feature = "research")]
+    #[cfg(any(test, feature = "research"))]
     pub(crate) fn key_count(&self) -> usize {
         self.keys.len() + self.labels.len() + self.rel_types.len()
     }
@@ -156,6 +158,30 @@ impl Interner {
         self.label_sets.strings(set, |id| self.label_name(id))
     }
 
+    /// The byte length of the packed record `props` would be written as
+    /// once every name is interned, without interning one: a name not yet
+    /// minted takes the next free id in turn, the id the apply would mint.
+    /// A record's length depends on its ids only through their width, so
+    /// pricing a batch interns no token and the apply's own token charge
+    /// stays the apply's. An estimate under concurrent interning: ids minted
+    /// between the peek and the apply can cross a key-width boundary the peek
+    /// did not, so a record can later be a byte or two per entry longer.
+    pub(crate) fn peek_record_len<'a>(
+        &self,
+        props: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    ) -> u64 {
+        let mut next = u32::try_from(self.keys.len()).expect("key ids fit u32");
+        let record = encode(props.into_iter().map(|(name, value)| {
+            let id = self.key_id(name).map(PropKeyId::raw).unwrap_or_else(|| {
+                next += 1;
+                next - 1
+            });
+            (id, value)
+        }))
+        .expect("admitted properties are storable and their key ids are distinct");
+        record.len() as u64
+    }
+
     /// The label strings for `ids`, in id order, freshly built and uncharged
     /// — the redo estimate's shape. Building a set's shared list would charge
     /// the interner's byte account mid-measurement, inflating the batch delta
@@ -179,6 +205,30 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(i.key_name(a), "since");
         assert_eq!(i.key_id("other"), None);
+    }
+
+    #[test]
+    fn peek_record_len_equals_the_record_written_after_interning() {
+        use crate::store::CompactProps;
+        let i = Interner::default();
+        // "a" is minted, "b" and "c" are not; enough fresh names to push
+        // the ids past a width step is covered by the 300-name case.
+        i.intern_key("a");
+        let cases: Vec<Vec<(String, Value)>> = vec![
+            vec![],
+            vec![
+                ("a".into(), Value::Int(1)),
+                ("b".into(), Value::String("x".into())),
+            ],
+            (0..300).map(|n| (format!("k{n}"), Value::Int(n))).collect(),
+        ];
+        for props in cases {
+            let before = i.key_count();
+            let peeked = i.peek_record_len(props.iter().map(|(k, v)| (k.as_str(), v)));
+            assert_eq!(before, i.key_count(), "peeking interns nothing");
+            let written = CompactProps::from_map(&i, props.iter().cloned().collect());
+            assert_eq!(peeked, written.record_len(), "{} props", props.len());
+        }
     }
 
     #[test]

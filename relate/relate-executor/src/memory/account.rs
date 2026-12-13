@@ -11,7 +11,7 @@ use relate_core::{str_logical_bytes, Node, NodeId, RelId, Value};
 
 use crate::group_key::GroupKey;
 use crate::redo::RedoOp;
-use crate::store::{Interner, LiveNode, LiveRel, PayloadForm, RelPayload};
+use crate::store::{Interner, LiveNode, LiveRel, PayloadForm, RelPayload, ValueRef};
 
 use super::{
     overflow_entry_bytes, place_in_span, vec_heap, ChainShape, ChainSpanAdvance, DenseSpans,
@@ -79,38 +79,37 @@ impl IndexCharge {
 
 fn classify_prop<'a>(
     key: &'a str,
-    v: &'a Value,
-    record_props: &mut u64,
+    v: &ValueRef,
     indexable: &mut Vec<(&'a str, u64, u64)>,
     strings: &mut Vec<(&'a str, u64, u64, u64)>,
     points: &mut Vec<(&'a str, u64)>,
 ) {
     let klen = key.len() as u64;
-    // The logical figure plus the boxed payload's heap (ADR-0904): the
-    // `Temporal`/`Point` box is physical heap the stored record owns, like
-    // the property vectors' reservation.
-    *record_props += 4 + v.logical_bytes() + boxed_prop_heap(v);
-    if let Some(gk) = GroupKey::for_property_index(v) {
-        indexable.push((key, klen, gk.logical_bytes()));
+    if let Some(bytes) = GroupKey::property_index_bytes(v) {
+        indexable.push((key, klen, bytes));
     }
-    if let Value::String(s) = v {
-        strings.push((key, klen, s.len() as u64, s.chars().count() as u64));
-    }
-    if let Value::Point(_) = v {
-        points.push((key, klen));
+    match v {
+        ValueRef::Str(s) => strings.push((key, klen, s.len() as u64, s.chars().count() as u64)),
+        ValueRef::Json(_) | ValueRef::Borrowed(_) if v.is_point() => points.push((key, klen)),
+        _ => {}
     }
 }
 
-/// The admission estimators' node account: a materialized [`Node`] has no
-/// vector capacity, so its property vectors are priced by the reserved
-/// length ([`prop_vec_heap`]) — ADR-0908 decision 4. Records already in the
-/// store are priced by [`live_node_account_live`], from their real capacity.
-pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
+/// The admission estimators' node account: a materialized [`Node`] is
+/// priced as the packed record it would encode to (`peek_record_len`,
+/// without building one), which is exactly the property heap a stored
+/// record occupies, so the stored and materialized forms agree by
+/// construction (ADR-0908's real-capacity principle, ADR-0909). The interner
+/// is needed to price key ids.
+pub fn live_node_account(n: &Node, interner: &Interner, charge: &IndexCharge) -> u64 {
     let labels: Vec<&str> = n.labels().iter().map(String::as_str).collect();
+    let record_len = interner.peek_record_len(n.properties().iter().map(|(k, v)| (k.as_str(), v)));
     account_parts(
         &labels,
-        n.properties().iter().map(|(k, v)| (k.as_str(), v)),
-        prop_vec_heap(n.properties().len()),
+        n.properties()
+            .iter()
+            .map(|(k, v)| (k.as_str(), ValueRef::from(v))),
+        record_len,
         charge,
     )
 }
@@ -120,42 +119,29 @@ pub fn live_node_account(n: &Node, charge: &IndexCharge) -> u64 {
 /// caller resolved them.
 fn account_parts<'a>(
     labels: &[&str],
-    props: impl Iterator<Item = (&'a str, &'a Value)>,
-    prop_heap: u64,
+    props: impl Iterator<Item = (&'a str, ValueRef<'a>)>,
+    record_len: u64,
     charge: &IndexCharge,
 ) -> u64 {
-    let mut record_props = 0u64;
-    let mut indexable = Vec::new();
-    let mut strings = Vec::new();
+    // Sized from the iterator's lower bound so a node's allocations do
+    // not grow with its property count.
+    let count = props.size_hint().0;
+    let mut indexable = Vec::with_capacity(count);
+    let mut strings = Vec::with_capacity(count);
     let mut points = Vec::new();
     for (key, v) in props {
-        classify_prop(
-            key,
-            v,
-            &mut record_props,
-            &mut indexable,
-            &mut strings,
-            &mut points,
-        );
+        classify_prop(key, &v, &mut indexable, &mut strings, &mut points);
     }
-    node_account(
-        labels,
-        prop_heap,
-        record_props,
-        &indexable,
-        &strings,
-        &points,
-        charge,
-    )
+    node_account(labels, record_len, &indexable, &strings, &points, charge)
 }
 
 /// The same account computed from the compact live record (ADR-0063): the
 /// bulk-create path charges straight from parts without materializing a
 /// `Node`. Kept numerically identical to [`live_node_account`] by
-/// construction — both end in [`account_parts`] — except for the property
-/// vectors, which this form prices by their real capacity (ADR-0908).
+/// construction — both end in [`account_parts`] — the property heap being
+/// the record's exact length on either side (ADR-0908, ADR-0909).
 pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &IndexCharge) -> u64 {
-    // Label text is a plain indexed borrow from the label dictionary
+    // Label and key text are plain indexed borrows from their dictionaries
     // (ADR-0900): no `Arc` clone and no lock, so the slices stay valid for
     // as long as `interner` is borrowed.
     let labels: Vec<&str> = live
@@ -163,17 +149,11 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
         .iter()
         .map(|&l| interner.label_name(l))
         .collect();
-    // Key text is a plain indexed borrow from the key dictionary
-    // (ADR-0900): no `Arc` clone and no lock.
-    let props: Vec<(&str, &Value)> = live
-        .props
-        .iter()
-        .map(|(kid, v)| (interner.key_name(kid), v))
-        .collect();
+    let view = live.props.view();
     account_parts(
         &labels,
-        props.iter().copied(),
-        live.props.heap_bytes(),
+        view.iter().map(|(kid, v)| (interner.key_name(kid), v)),
+        live.props.record_len(),
         charge,
     )
 }
@@ -218,7 +198,10 @@ pub fn live_rel_account_live(r: &LiveRel) -> u64 {
         ),
         RelPayload::Other(p) => (
             p.iter()
-                .map(|(_, v)| v.logical_bytes() + boxed_prop_heap(v))
+                .map(|(_, v)| {
+                    let v = v.to_owned();
+                    v.logical_bytes() + boxed_prop_heap(&v)
+                })
                 .sum(),
             prop_vec_heap(p.len()),
         ),
@@ -236,8 +219,7 @@ pub fn live_rel_account_live(r: &LiveRel) -> u64 {
 /// or property.
 fn node_account(
     labels: &[&str],
-    prop_heap: u64,
-    record_props: u64,
+    record_len: u64,
     indexable: &[(&str, u64, u64)],
     strings: &[(&str, u64, u64, u64)],
     points: &[(&str, u64)],
@@ -246,7 +228,7 @@ fn node_account(
     // The record's label field is a 4-byte interned set id inside the
     // version stride; the set's own ids and strings are charged once, by
     // [`crate::memory::label_set_table_bytes`] through the interner.
-    let mut cost = OVERHEAD_VERSION + 8 + record_props;
+    let mut cost = OVERHEAD_VERSION + 8 + record_len;
     // Label-presence postings (the empty-label bucket keys on "").
     if labels.is_empty() {
         cost += OVERHEAD_MAP_ENTRY + OVERHEAD_POSTING;
@@ -264,7 +246,7 @@ fn node_account(
         for (k, _klen, _byte_len, char_len) in strings {
             if IndexCharge::charges(&charge.text, l, k) {
                 // One posting id per width-3 window (ADR-0207). The source
-                // string is the property already counted in `record_props`.
+                // string is the property already counted in `record_len`.
                 cost += crate::graph::trigram_count(*char_len) * OVERHEAD_POSTING;
             }
         }
@@ -274,12 +256,10 @@ fn node_account(
             }
         }
     }
-    // The property vectors' header lives inside the version stride; this is
-    // only their heap, as the caller priced it (ADR-0908: a stored record by
-    // its real capacity, a materialized node by its reserved length). The
-    // label ids have no per-node heap: the node holds a set id
-    // (ADR-0900 decision 7).
-    cost += prop_heap;
+    // The record's handle lives inside the version stride and the label
+    // field is a set id there too; the record adds only its own bytes,
+    // counted above, and the label sets are charged once through the
+    // interner (ADR-0900 decision 7).
     cost
 }
 
@@ -496,7 +476,7 @@ where
                 properties,
             } => {
                 let n = Node::new(*id, labels.clone(), properties.clone());
-                self.delta += live_node_account(&n, self.charge) as i64
+                self.delta += live_node_account(&n, self.interner, self.charge) as i64
                     + self.node_shapes.note_span(*id)
                     + self.node_shapes.step(*id, ChainShape::after_install);
                 self.note_label_set(labels);
@@ -588,9 +568,9 @@ where
             None => (self.lookup_node)(id),
         };
         let mut n = found?;
-        let before = live_node_account(&n, self.charge);
+        let before = live_node_account(&n, self.interner, self.charge);
         edit(&mut n);
-        let after = live_node_account(&n, self.charge);
+        let after = live_node_account(&n, self.interner, self.charge);
         self.delta += version_edit(in_batch, before, after, &mut self.node_shapes, id);
         let labels = n.labels().to_vec();
         self.nodes.insert(id, Some(n));
@@ -720,14 +700,15 @@ mod tests {
         );
         Arc::make_mut(n.properties_arc_mut())
             .insert("name".into(), Value::String("abcdefghij".into()));
-        let plain = live_node_account(&n, &IndexCharge::default());
+        let interner = Interner::default();
+        let plain = live_node_account(&n, &interner, &IndexCharge::default());
         let mut indexed = IndexCharge::default();
         indexed
             .text
             .entry("Person".into())
             .or_default()
             .insert("name".into());
-        let with_grams = live_node_account(&n, &indexed);
+        let with_grams = live_node_account(&n, &interner, &indexed);
         assert!(
             with_grams > plain,
             "a text index charges gram bytes; an unindexed string does not"
@@ -785,10 +766,96 @@ mod tests {
             );
             let none = IndexCharge::default();
             assert_eq!(
-                live_node_account(&n, &none),
+                live_node_account(&n, &interner, &none),
                 live_node_account_live(&live, &interner, &none),
                 "labels={labels:?} props={props:?}"
             );
         }
+    }
+
+    /// A node with a string, an int, a point and a temporal, every one
+    /// indexed: the byte total the pre-packed-read accounting produced.
+    fn mixed_fixture() -> (Interner, Vec<(&'static str, Value)>, IndexCharge) {
+        let props = vec![
+            ("name", Value::String("Tomas Åsa".into())),
+            ("age", Value::Int(41)),
+            (
+                "loc",
+                Value::Point(Box::new(relate_core::PointValue {
+                    srid: 7203,
+                    x: 1.5,
+                    y: 2.5,
+                    z: None,
+                })),
+            ),
+            (
+                "born",
+                Value::Temporal(Box::new(relate_core::Temporal::Date(
+                    chrono::NaiveDate::from_ymd_opt(1984, 2, 29).expect("a date"),
+                ))),
+            ),
+        ];
+        let mut charge = IndexCharge::default();
+        for key in ["age", "born"] {
+            charge
+                .range
+                .entry("Person".into())
+                .or_default()
+                .insert(key.into());
+        }
+        charge
+            .text
+            .entry("Person".into())
+            .or_default()
+            .insert("name".into());
+        charge
+            .point
+            .entry("Person".into())
+            .or_default()
+            .insert("loc".into());
+        (Interner::default(), props, charge)
+    }
+
+    #[test]
+    fn mixed_property_node_account_is_pinned() {
+        const PINNED: u64 = 443; // 451 before the label ids became a set id (ADR-0900)
+        let (interner, props, charge) = mixed_fixture();
+        let n = Node::new(
+            1,
+            Arc::new(vec!["Person".into()]),
+            relate_core::PropertyMap::share(
+                props
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect::<BTreeMap<_, _>>(),
+            ),
+        );
+        let live = LiveNode::from_parts(
+            &interner,
+            vec!["Person".into()],
+            props
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        );
+        assert_eq!(live_node_account(&n, &interner, &charge), PINNED);
+        assert_eq!(live_node_account_live(&live, &interner, &charge), PINNED);
+    }
+
+    #[test]
+    fn live_account_allocates_nothing_per_string_property() {
+        let interner = Interner::default();
+        let allocations_for = |count: usize| {
+            let live = LiveNode::from_parts(
+                &interner,
+                vec!["Person".into()],
+                (0..count)
+                    .map(|i| (format!("s{i}"), Value::String(format!("value {i}").into())))
+                    .collect(),
+            );
+            let charge = IndexCharge::default();
+            crate::test_support::allocations(|| live_node_account_live(&live, &interner, &charge)).1
+        };
+        assert_eq!(allocations_for(4), allocations_for(40));
     }
 }

@@ -105,22 +105,42 @@ impl NodeReadGuard<'_> {
                 .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
     }
 
-    /// Borrow an interned property value on `id` visible at `ts` under the held
-    /// per-morsel node read guard (zero per-node lock acquisition or cloning).
+    /// Read an interned property value on `id` visible at `ts` under the held
+    /// per-morsel node read guard (zero per-node lock acquisition). The value
+    /// is decoded out of the packed record (ADR-0909), so a string or
+    /// container allocates; a scalar does not.
     ///
     /// Callers must only use this when `Graph::serving_store(ts).is_none()`
     /// (live MVCC records hold the authoritative properties).
     #[inline]
-    pub(crate) fn prop_ref_at(
+    pub(crate) fn prop_at(
         &self,
         id: NodeId,
         kid: PropKeyId,
         ts: u64,
-    ) -> Option<&relate_core::Value> {
+    ) -> Option<relate_core::Value> {
         self.nodes
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))
-            .and_then(|v| v.live.props.get(kid))
+            .and_then(|v| v.live.props.view().get_owned(kid))
+    }
+
+    /// [`Self::prop_at`] trying record position `*hint` first and leaving
+    /// the position it found there: a morsel's records mostly lay their
+    /// keys out alike, so the key is searched once and then confirmed per
+    /// node.
+    #[inline]
+    pub(crate) fn prop_at_hinted(
+        &self,
+        id: NodeId,
+        kid: PropKeyId,
+        ts: u64,
+        hint: &mut usize,
+    ) -> Option<relate_core::Value> {
+        self.nodes
+            .get(&id)
+            .and_then(|vers| visible_version(vers, ts))
+            .and_then(|v| v.live.props.view().get_owned_hinted(kid, hint))
     }
 }
 

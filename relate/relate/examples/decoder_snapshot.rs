@@ -240,10 +240,17 @@ fn temporal_checkpoint_example() -> Result<(), Box<dyn StdError>> {
         ),
     ];
     for (value, path, reason) in invalid {
-        conn.query_with_params(
+        let write = conn.query_with_params(
             "MATCH (n:TemporalSnapshot) SET n.bad = $bad",
             BTreeMap::from([("bad".into(), value)]),
-        )?;
+        );
+        // A value the stored record cannot read back identical is refused at
+        // the write (ADR-0909); a value the record keeps but the snapshot
+        // cannot encode is committed and refused by the checkpoint.
+        if write.is_err() {
+            assert_eq!(conn.query(read)?.rows, expected);
+            continue;
+        }
         let err = db.checkpoint().expect_err("lossy temporal checkpoint");
         assert!(matches!(err, Error::Storage(_)), "{err}");
         assert!(

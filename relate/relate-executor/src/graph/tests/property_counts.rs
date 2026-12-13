@@ -110,13 +110,13 @@ fn counts_equal_a_walk_after_a_mixed_workload() {
     // Sets: a new key, a type change (an int key turns mixed, then flat
     // again), a value replaced by the same shape, a removal by null.
     g.begin_write().unwrap();
-    g.set_property_node(a, "city", string("x"));
-    g.set_property_node(b, "age", string("old"));
-    g.set_property_node(a, "age", Value::Int(2));
-    g.set_property_node(a, "name", string("a2"));
-    g.set_property_node(b, "tags", Value::Null);
-    g.set_property_node(c, "never", Value::Null);
-    g.set_property_node(a, "v", vector(3));
+    g.set_property_node(a, "city", string("x")).unwrap();
+    g.set_property_node(b, "age", string("old")).unwrap();
+    g.set_property_node(a, "age", Value::Int(2)).unwrap();
+    g.set_property_node(a, "name", string("a2")).unwrap();
+    g.set_property_node(b, "tags", Value::Null).unwrap();
+    g.set_property_node(c, "never", Value::Null).unwrap();
+    g.set_property_node(a, "v", vector(3)).unwrap();
     g.commit_write();
     assert_counts_equal_a_walk(&g);
 
@@ -153,16 +153,19 @@ fn counts_equal_a_walk_over_relationships_and_triple_payloads() {
     g.begin_write().unwrap();
     // A write the triple holds, one that promotes it to the map form, a
     // removal (always promotes), a set on a map-form rel, a delete.
-    g.set_property_rel(fast, "amount", Value::Int(6));
-    g.set_property_rel(fast2, "note", string("promoted"));
-    g.set_property_rel(other, "since", Value::Null);
-    g.set_property_rel(other, "weight", Value::Float(0.5));
-    g.set_property_rel(bare, "x", list());
+    g.set_property_rel(fast, "amount", Value::Int(6)).unwrap();
+    g.set_property_rel(fast2, "note", string("promoted"))
+        .unwrap();
+    g.set_property_rel(other, "since", Value::Null).unwrap();
+    g.set_property_rel(other, "weight", Value::Float(0.5))
+        .unwrap();
+    g.set_property_rel(bare, "x", list()).unwrap();
     g.commit_write();
     assert_counts_equal_a_walk(&g);
 
     g.begin_write().unwrap();
-    g.set_property_rel(fast, "ts", string("not an int"));
+    g.set_property_rel(fast, "ts", string("not an int"))
+        .unwrap();
     g.delete_rel(fast2);
     g.delete_rel(bare);
     g.commit_write();
@@ -197,7 +200,7 @@ fn an_aborted_write_leaves_the_counts_of_the_rows_it_left() {
         props(&[("age", string("x")), ("fresh", Value::Int(2))]),
     )
     .unwrap();
-    g.set_property_node(a, "age", string("changed"));
+    g.set_property_node(a, "age", string("changed")).unwrap();
     g.delete_node(b, true).unwrap();
     g.abort_write();
 
@@ -215,7 +218,7 @@ fn a_rebuild_from_the_rows_equals_the_maintained_counts() {
         .unwrap();
     let b = g.create_node(vec![], props(&[("k", string("s"))])).unwrap();
     g.create_rel(a, b, "T".into(), triple("t", 2, 3)).unwrap();
-    g.set_property_node(a, "k", Value::Null);
+    g.set_property_node(a, "k", Value::Null).unwrap();
     g.commit_write();
     let kept = (
         g.property_counts(EntityKind::Node),
@@ -364,7 +367,8 @@ fn random_workloads_never_drift_from_a_walk() {
                     }
                     2 | 3 if !nodes.is_empty() => {
                         let id = nodes[below(&mut rng, nodes.len())];
-                        g.set_property_node(id, KEYS[below(&mut rng, 5)], value(&mut rng));
+                        g.set_property_node(id, KEYS[below(&mut rng, 5)], value(&mut rng))
+                            .unwrap();
                     }
                     4 if nodes.len() > 1 => {
                         let at = below(&mut rng, nodes.len());
@@ -386,7 +390,8 @@ fn random_workloads_never_drift_from_a_walk() {
                     }
                     6 if !rels.is_empty() => {
                         let id = rels[below(&mut rng, rels.len())];
-                        g.set_property_rel(id, KEYS[below(&mut rng, 5)], value(&mut rng));
+                        g.set_property_rel(id, KEYS[below(&mut rng, 5)], value(&mut rng))
+                            .unwrap();
                     }
                     7 if !rels.is_empty() => {
                         let at = below(&mut rng, rels.len());

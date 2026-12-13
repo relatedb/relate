@@ -355,7 +355,7 @@ impl Graph {
     }
 
     /// The account of the node version visible at the read timestamp, from
-    /// the stored record (its property vectors by real capacity, ADR-0908) —
+    /// the stored record (its property heap the packed record's exact length, ADR-0908, ADR-0909) —
     /// the figure the oracle sums, so a before/after pair of it moves the
     /// counter exactly as the oracle moves.
     ///

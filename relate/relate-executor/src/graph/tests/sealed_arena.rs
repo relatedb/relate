@@ -82,10 +82,10 @@ fn reposition_sealed_charge_prices_the_price_side_arms() {
     // A second reposition of the same sealed hop: the tombstone exists,
     // the in-place arm prices zero.
     g.begin_write().unwrap();
-    g.set_property_rel(ids[0], "ts", Value::Int(1000));
+    g.set_property_rel(ids[0], "ts", Value::Int(1000)).unwrap();
     g.commit_write();
     g.begin_write().unwrap();
-    g.set_property_rel(ids[0], "ts", Value::Int(1001));
+    g.set_property_rel(ids[0], "ts", Value::Int(1001)).unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 
@@ -93,7 +93,7 @@ fn reposition_sealed_charge_prices_the_price_side_arms() {
     // charge.
     let lone = crate::graph::test_support::doomed_rel(&g, a, b, "V");
     g.begin_write().unwrap();
-    g.set_property_rel(lone, "ts", Value::Int(7));
+    g.set_property_rel(lone, "ts", Value::Int(7)).unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 }

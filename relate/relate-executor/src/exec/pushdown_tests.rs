@@ -533,7 +533,7 @@ fn set_rel_ts_reorders_before_limit() {
         .into_iter()
         .find(|&id| g.rel(id).is_some_and(|r| r.end == old))
         .unwrap();
-    g.set_property_rel(rid, "ts", Value::Int(1000));
+    g.set_property_rel(rid, "ts", Value::Int(1000)).unwrap();
     g.commit_write();
     take_neighbor_walks();
     let r = exec_cypher(
@@ -773,7 +773,8 @@ fn set_string_moves_contains_postings() {
             &BTreeMap::from([("name".into(), Value::String("old-token".into()))]),
         )
         .unwrap()[0];
-    g.set_property_node(id, "name", Value::String("new-token".into()));
+    g.set_property_node(id, "name", Value::String("new-token".into()))
+        .unwrap();
     g.commit_write();
     assert!(
         exec_cypher(&g, "MATCH (p:P) WHERE p.name CONTAINS 'old' RETURN p")

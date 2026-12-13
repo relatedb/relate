@@ -471,8 +471,8 @@ impl Graph {
         if !live.has_label(&self.interner, lid) {
             return CarrierRow::Skip;
         }
-        match live.props.get(kid) {
-            Some(value) => carrier_row(value, dim),
+        match live.props.view().get(kid) {
+            Some(value) => carrier_row(&value.to_owned(), dim),
             None => CarrierRow::Skip,
         }
     }

@@ -103,16 +103,16 @@ impl Graph {
                     deleted.push(id);
                 }
                 RedoOp::SetNodeProp { id, key, value } => {
-                    self.set_property_node(id, &key, value);
+                    self.set_property_node(id, &key, value)?;
                 }
                 RedoOp::RemoveNodeProp { id, key } => {
-                    self.set_property_node(id, &key, Value::Null);
+                    self.set_property_node(id, &key, Value::Null)?;
                 }
                 RedoOp::SetRelProp { id, key, value } => {
-                    self.set_property_rel(id, &key, value);
+                    self.set_property_rel(id, &key, value)?;
                 }
                 RedoOp::RemoveRelProp { id, key } => {
-                    self.set_property_rel(id, &key, Value::Null);
+                    self.set_property_rel(id, &key, Value::Null)?;
                 }
                 RedoOp::AddLabels { id, labels } => {
                     self.add_labels(id, &labels);

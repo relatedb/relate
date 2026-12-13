@@ -127,3 +127,86 @@ pub(crate) fn assert_never_imports_exec_tree(file: &str, source: &str) {
         }
     }
 }
+
+/// A global allocator that counts only on the thread that switched it on,
+/// into that thread's own tally, so the library's other parallel tests can
+/// move neither the figures a test reads nor each other's counts.
+struct ThreadScoped;
+
+/// What one [`allocations`] call has seen so far on this thread.
+#[derive(Clone, Copy)]
+struct Tally {
+    on: bool,
+    allocs: u64,
+    bytes: u64,
+}
+
+thread_local! {
+    static TALLY: std::cell::Cell<Tally> =
+        const { std::cell::Cell::new(Tally { on: false, allocs: 0, bytes: 0 }) };
+}
+
+/// Charge one allocation of `size` bytes if this thread is counting.
+fn charge(size: usize) {
+    // `try_with`: an allocation during thread teardown finds the slot gone.
+    let _ = TALLY.try_with(|t| {
+        let mut tally = t.get();
+        if tally.on {
+            tally.allocs += 1;
+            tally.bytes += size as u64;
+            t.set(tally);
+        }
+    });
+}
+
+// SAFETY: every method forwards its caller's pointer and layout
+// unchanged to `System`, so `GlobalAlloc`'s contract is `System`'s own;
+// the tally is thread-local state no allocation depends on.
+unsafe impl std::alloc::GlobalAlloc for ThreadScoped {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        charge(layout.size());
+        // SAFETY: the caller's layout, forwarded unchanged.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: `ptr` came from `System` through `alloc` above.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        charge(size);
+        // SAFETY: `ptr`/`layout` came from `System` through `alloc`.
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: ThreadScoped = ThreadScoped;
+
+/// Allocation count and bytes of `f` on this thread.
+pub(crate) fn allocations<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
+    /// Switches counting off however `f` exits, a panic included.
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            TALLY.with(|t| {
+                let mut tally = t.get();
+                tally.on = false;
+                t.set(tally);
+            });
+        }
+    }
+    TALLY.with(|t| {
+        t.set(Tally {
+            on: true,
+            allocs: 0,
+            bytes: 0,
+        })
+    });
+    let guard = Off;
+    let out = f();
+    drop(guard);
+    let tally = TALLY.with(|t| t.get());
+    (out, tally.allocs, tally.bytes)
+}

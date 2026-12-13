@@ -8,6 +8,7 @@
 use super::*;
 use relate_core::{Node, PointValue};
 use relate_model::VectorCoords;
+use relate_names::PropKeyId;
 use relate_test_support::temporal::dst_overlap_half;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -435,4 +436,47 @@ fn logical_bytes_tracks_payload() {
     let big = GroupKey::new(&Value::String("x".repeat(100).into())).logical_bytes();
     assert!(small > 0);
     assert!(big >= 100);
+}
+
+#[test]
+fn property_index_bytes_prices_a_packed_read_as_the_key_does() {
+    use crate::store::CompactProps;
+    let values = vec![
+        Value::Bool(true),
+        Value::Int(7),
+        Value::Float(1.5),
+        nan(),
+        Value::String("a civil-free string".into()),
+        Value::String("2024-05-06".into()),
+        Value::Temporal(Box::new(Temporal::Date(
+            NaiveDate::from_ymd_opt(2024, 5, 6).expect("a date"),
+        ))),
+        Value::Point(Box::new(PointValue {
+            srid: 7203,
+            x: 1.0,
+            y: 2.0,
+            z: None,
+        })),
+        Value::Uuid(7),
+        Value::List(vec![Value::Int(1), Value::Float(2.5)].into()),
+        Value::List(vec![Value::Int(1), nan()].into()),
+    ];
+    let props = CompactProps::pack(
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (PropKeyId::from_raw(i as u32), v)),
+    );
+    for (i, (_, packed)) in props.view().iter().enumerate() {
+        assert_eq!(
+            GroupKey::property_index_bytes(&packed),
+            GroupKey::for_property_index(&values[i]).map(|k| k.logical_bytes()),
+            "{:?}",
+            values[i]
+        );
+        assert_eq!(
+            GroupKey::property_index_bytes(&ValueRef::from(&values[i])),
+            GroupKey::for_property_index(&values[i]).map(|k| k.logical_bytes()),
+        );
+    }
 }

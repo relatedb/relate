@@ -112,6 +112,7 @@ mod compact_props;
 mod interner;
 pub(crate) mod label_sets;
 mod payload;
+mod record;
 mod rel_types;
 mod segmented;
 pub(crate) mod token_dict;
@@ -126,7 +127,8 @@ pub(crate) use self::payload::{
 pub(crate) use self::rel_types::RelTypes;
 
 use self::compact_props::add_bytes;
-pub(crate) use self::compact_props::CompactProps;
+pub(crate) use self::compact_props::{CompactProps, PropsView};
+pub(crate) use self::record::{gather, Fixed, Gathered, Slot, ValueRef};
 
 #[derive(Clone, Debug)]
 pub(crate) struct LiveNode {
@@ -151,7 +153,7 @@ impl LiveNode {
         let label_ids: Vec<LabelId> = labels.iter().map(|l| interner.intern_label(l)).collect();
         Self::with(
             interner.intern_label_set(&label_ids),
-            CompactProps::from_map_exact(interner, properties),
+            CompactProps::from_map(interner, properties),
         )
     }
 
@@ -168,7 +170,7 @@ impl LiveNode {
         let label_ids: Vec<LabelId> = labels.iter().map(|l| names.label_id(interner, l)).collect();
         Self::with(
             interner.intern_label_set(&label_ids),
-            CompactProps::from_map_ref_exact(interner, names, properties),
+            CompactProps::from_map_ref(interner, names, properties),
         )
     }
 
@@ -219,7 +221,7 @@ impl LiveNode {
     /// The property under interned key id `kid` — a plan-resolved token
     /// reads the interned key, not the name (ADR-0541).
     pub(crate) fn prop_by_id(&self, kid: PropKeyId) -> Option<Value> {
-        self.props.get(kid).cloned()
+        self.props.view().get_owned(kid)
     }
 
     /// Label bytes plus tagged property JSON. The Parquet codec adds the
@@ -370,22 +372,6 @@ mod tests {
         let c = LiveNode::from_parts(&i, vec!["Person".into()], BTreeMap::new());
         let nc = c.to_node(3, &i);
         assert!(!Arc::ptr_eq(na.labels_arc(), nc.labels_arc()));
-    }
-
-    /// ADR-0929: only the node build is exact; a relationship payload built
-    /// from the same map stays on the reservation ladder.
-    #[test]
-    fn a_node_build_is_exact_and_a_relationship_build_stays_on_the_ladder() {
-        let i = Interner::default();
-        let props = crate::test_support::ladder_probe_props(10);
-        let node = LiveNode::from_parts(&i, vec!["N".into()], props.clone());
-        assert_eq!(node.props.val_capacity(), 10);
-        let rel = LiveRel::from_parts(&i, 0, 1, "R", props);
-        let RelPayload::Other(p) = &rel.payload else {
-            panic!("ten properties are never a triple");
-        };
-        assert_eq!(p.val_capacity(), crate::memory::reserved_len(10));
-        assert_eq!(p.key_capacity(), crate::memory::reserved_len(10));
     }
 
     #[test]

@@ -89,7 +89,7 @@ fn the_check_judges_the_delta_and_writes_nothing() {
     );
 
     graph.begin_write().unwrap();
-    graph.set_property_node(ada, "age", Value::Int(36));
+    graph.set_property_node(ada, "age", Value::Int(36)).unwrap();
     graph.commit_write();
     match check(&target, &graph, &[ada]).unwrap_err() {
         Error::CodecRefused { codec, error } => {

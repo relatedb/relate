@@ -475,7 +475,9 @@ mod tests {
         // Commits after the cut: a delete, a type change, a create.
         graph.begin_write().unwrap();
         graph.delete_node(b, true).unwrap();
-        graph.set_property_node(a, "age", Value::String("old".into()));
+        graph
+            .set_property_node(a, "age", Value::String("old".into()))
+            .unwrap();
         graph
             .create_node(vec![], props(&[("late", Value::Int(9))]))
             .unwrap();

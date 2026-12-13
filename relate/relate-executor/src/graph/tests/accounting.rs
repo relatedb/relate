@@ -22,13 +22,41 @@ fn used_bytes_matches_live_walk_after_mutate_and_delete() {
     assert!(g.used_bytes() > 0);
 
     g.begin_write().unwrap();
-    g.set_property_node(a, "name", Value::String("x".into()));
+    g.set_property_node(a, "name", Value::String("x".into()))
+        .unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 
     g.begin_write().unwrap();
     g.delete_node(a, true).unwrap();
     g.commit_write();
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+}
+
+/// A node's property record is charged at its byte length: the account of a
+/// node is the same node's bare account plus the record, whose handle sits
+/// inside the version stride.
+#[test]
+fn a_node_record_is_charged_at_its_record_length() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let bare = g.create_node(vec!["P".into()], BTreeMap::new()).unwrap();
+    let props = BTreeMap::from([
+        ("name".into(), Value::String("abcdefghij".into())),
+        ("n".into(), Value::Int(7)),
+    ]);
+    let full = g.create_node(vec!["P".into()], props).unwrap();
+    g.commit_write();
+
+    let charge = crate::memory::IndexCharge::default();
+    let account = |id| {
+        let chain = g.nodes.get(&id).unwrap();
+        let live = chain.last().live;
+        crate::memory::live_node_account_live(live, &g.interner, &charge)
+    };
+    let record_len = g.nodes.get(&full).unwrap().last().live.props.record_len();
+    assert!(record_len > 0);
+    assert_eq!(account(full), account(bare) + record_len);
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 }
 
@@ -449,14 +477,6 @@ fn floor_reserves_node_ring_edge_and_dense_node() {
     assert_eq!(live_labels.len(), 1);
     assert_eq!(g.interner.label_name(live_labels[0]), "Dense");
     assert_eq!(live.props.len(), 1);
-    assert_eq!(
-        live.props.key_capacity(),
-        crate::memory::reserved_len(live.props.len())
-    );
-    assert_eq!(
-        live.props.val_capacity(),
-        crate::memory::reserved_len(live.props.len())
-    );
 
     let ring = g.out_side().delta().get(&ring_a).unwrap();
     assert_eq!(ring.chunks.len(), 1);
@@ -650,11 +670,11 @@ fn wholesale_build_clamps_at_the_span_length_wall() {
     assert_eq!(g.out_side().sealed().arena_bytes(), before);
 }
 
-/// A node created from a 10-property map holds exactly 10 slots per vector,
-/// not the ladder's 16, and the incremental account stays on the live walk
-/// through a later `SET` (the first growth refits to the ladder).
+/// ADR-0929 on a packed record: a node created from a 10-property map holds
+/// an exactly sized record, and the incremental account stays on the live
+/// walk through a later `SET`.
 #[test]
-fn a_created_node_holds_exact_property_capacity_and_the_account_follows() {
+fn a_created_node_holds_an_exact_record_and_the_account_follows() {
     let g = Graph::default();
     let props: BTreeMap<String, Value> =
         (0..10).map(|i| (format!("p{i}"), Value::Int(i))).collect();
@@ -662,22 +682,10 @@ fn a_created_node_holds_exact_property_capacity_and_the_account_follows() {
     let a = g.create_node(vec!["N".into()], props).unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
-
-    let node = g.nodes.get(&a).unwrap();
-    let live = node.last().live;
-    assert_eq!(crate::memory::reserved_len(10), 16);
-    assert_eq!(live.props.len(), 10);
-    assert_eq!(live.props.key_capacity(), 10);
-    assert_eq!(live.props.val_capacity(), 10);
-    let exact = live.props.heap_bytes();
-    assert!(exact < crate::memory::prop_vec_heap(10));
-    drop(node);
+    assert_eq!(g.nodes.get(&a).unwrap().last().live.props.len(), 10);
 
     g.begin_write().unwrap();
-    g.set_property_node(a, "p10", Value::Int(10));
+    g.set_property_node(a, "p10", Value::Int(10)).unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
-    let node = g.nodes.get(&a).unwrap();
-    let live = node.last().live;
-    assert_eq!(live.props.val_capacity(), crate::memory::reserved_len(11));
 }

@@ -38,6 +38,7 @@ use relate_core::{NodeId, Value};
 
 use super::research::{live_neighbors, with_node};
 use super::Graph;
+use crate::store::ValueRef;
 use relate_ir::Direction;
 use relate_names::PropKeyId;
 
@@ -58,9 +59,28 @@ fn label_candidates(graph: &Graph, lid: relate_names::LabelId) -> Vec<NodeId> {
 }
 
 /// Whether `node` carries interned label `lid` and its `kid` property is a
-/// string containing `needle` (the engine's `CONTAINS`: a missing or
-/// non-string property is null, which filters the row out). The string
-/// discrimination is core's canonical `Value::as_string` accessor.
+/// string `holds` accepts. A missing or non-string property is null, which
+/// filters the row out; the string discrimination is a `ValueRef::Str`
+/// match.
+fn carries_label_and_str(
+    graph: &Graph,
+    node: NodeId,
+    lid: relate_names::LabelId,
+    kid: PropKeyId,
+    holds: impl FnOnce(&str) -> bool,
+) -> bool {
+    with_node(graph, node, |n| {
+        n.has_label(&graph.interner, lid)
+            && n.props
+                .view()
+                .get(kid)
+                .is_some_and(|v| matches!(v, ValueRef::Str(s) if holds(&s)))
+    })
+    .unwrap_or(false)
+}
+
+/// [`carries_label_and_str`] for a string containing `needle` (the
+/// engine's `CONTAINS`).
 fn carries_label_and_contains(
     graph: &Graph,
     node: NodeId,
@@ -68,14 +88,7 @@ fn carries_label_and_contains(
     kid: PropKeyId,
     needle: &str,
 ) -> bool {
-    with_node(graph, node, |n| {
-        n.has_label(&graph.interner, lid)
-            && n.props
-                .get(kid)
-                .and_then(Value::as_string)
-                .is_some_and(|s| s.contains(needle))
-    })
-    .unwrap_or(false)
+    carries_label_and_str(graph, node, lid, kid, |s| s.contains(needle))
 }
 
 /// Whether `node` carries interned label `lid` and its `kid` property is a
@@ -88,14 +101,7 @@ fn birthday_after(
     kid: PropKeyId,
     cutoff: &str,
 ) -> bool {
-    with_node(graph, node, |n| {
-        n.has_label(&graph.interner, lid)
-            && n.props
-                .get(kid)
-                .and_then(Value::as_string)
-                .is_some_and(|s| s > cutoff)
-    })
-    .unwrap_or(false)
+    carries_label_and_str(graph, node, lid, kid, |s| s > cutoff)
 }
 
 /// Whether `node` carries interned label `lid` — the engine's candidate
@@ -135,10 +141,10 @@ struct Q19Groups {
 /// is an invariant violation.
 fn place_name(graph: &Graph, place: NodeId, name_kid: PropKeyId) -> Option<String> {
     with_node(graph, place, |n| {
-        n.props
-            .get(name_kid)
-            .and_then(Value::as_string)
-            .map(str::to_string)
+        n.props.view().get(name_kid).and_then(|v| match v {
+            ValueRef::Str(s) => Some(s.to_string()),
+            _ => None,
+        })
     })
     .expect("q19 kernel: a walked place is live (adjacency is endpoint-checked)")
 }
@@ -295,8 +301,8 @@ fn record_person_id(
         // a toInteger-ish coercion (an integral Float coerces to Int),
         // while the kernel must discriminate the exact variant the
         // engine projects.
-        n.props.get(id_kid).and_then(|v| match v {
-            Value::Int(i) => Some(*i),
+        n.props.view().get(id_kid).and_then(|v| match v {
+            ValueRef::Int(i) => Some(i),
             _ => None,
         })
     })

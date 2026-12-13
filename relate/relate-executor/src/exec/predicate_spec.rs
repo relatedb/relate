@@ -65,6 +65,7 @@ use relate_planner::Bound;
 use crate::eval::{binary_pure, expr_vars};
 use crate::overlay::{ExecGraph, ScanNode};
 use crate::row::Row;
+use crate::store::ValueRef;
 
 use super::pattern_policies::node_occurrence_counts;
 
@@ -150,21 +151,23 @@ impl InlinePred {
                 // fast path parses a `&str`, so the hot per-candidate read
                 // never clones the stored string. `Value::Null` is the
                 // absent property — the same value `prop` would clone.
-                let null = Value::Null;
-                let arg = node.prop_value(key, *kid).unwrap_or(&null);
+                let arg = node.prop_value(key, *kid);
                 // The general construction, the one shape every
                 // non-fast argument takes.
-                let construct = || temporal::construct_named(ctor, std::slice::from_ref(arg));
+                let construct = |arg: Option<&ValueRef<'_>>| {
+                    let arg = arg.map_or(Value::Null, |v| v.to_owned());
+                    temporal::construct_named(ctor, std::slice::from_ref(&arg))
+                };
                 // The stored padded-ISO form constructs through the
                 // fast value (`padded_iso_date_value` — the same value
                 // the general policy builds, pinned by its differential
                 // test); every other shape parses through the policy.
-                let left = match (arg, ctor.as_str()) {
-                    (Value::String(s), "date") => match temporal::padded_iso_date_value(s) {
+                let left = match (&arg, ctor.as_str()) {
+                    (Some(ValueRef::Str(s)), "date") => match temporal::padded_iso_date_value(s) {
                         Some(value) => value,
-                        None => construct()?,
+                        None => construct(arg.as_ref())?,
                     },
-                    _ => construct()?,
+                    _ => construct(arg.as_ref())?,
                 };
                 binary_pure(cancel, *op, left, bound.clone())?
             }

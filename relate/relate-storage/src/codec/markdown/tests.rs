@@ -378,7 +378,9 @@ fn a_case_only_key_rename_survives_checkpoint() {
     let (graph, _wal) = crate::open_store::<relate_executor::Graph>(&store).unwrap();
     let node = node_by_name(&graph, "ada");
     graph.begin_write().unwrap();
-    graph.set_property_node(node.id, "name", string("Ada"));
+    graph
+        .set_property_node(node.id, "name", string("Ada"))
+        .unwrap();
     graph.commit_write();
     crate::checkpoint(&store, &graph, None).unwrap();
     // The renamed node's file holds the new spelling's content, and the

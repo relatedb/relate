@@ -24,6 +24,8 @@ use crate::eval::function::unwrap_case_fold_expr;
 use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
 use crate::eval::{predicate_value_holds, unary};
+use crate::graph::ViewScratch;
+use crate::store::{Gathered, ValueRef};
 
 /// Maximum instruction count admitted by a single compiled node predicate.
 /// Expressions exceeding this budget decline cleanly to the general walker.
@@ -82,6 +84,8 @@ pub(crate) struct PreparedBytecode<'a> {
     consts: Vec<Option<Value>>,
     stack: Vec<Value>,
     prop_buffers: Vec<Vec<Option<Value>>>,
+    /// Record views one batch's property reads share; empty between batches.
+    views: Box<ViewScratch>,
 }
 
 enum Operand<'e> {
@@ -130,6 +134,7 @@ struct PreparedParts {
     consts: Vec<Option<Value>>,
     stack: Vec<Value>,
     prop_buffers: Vec<Vec<Option<Value>>>,
+    views: Box<ViewScratch>,
 }
 
 /// The value of row-invariant bound `idx`, evaluated on the first read and
@@ -219,6 +224,7 @@ impl NodeBytecode {
             consts,
             stack: Vec::with_capacity(8),
             prop_buffers,
+            views: Box::default(),
         }
     }
 
@@ -250,12 +256,14 @@ impl NodeBytecode {
             consts,
             stack,
             prop_buffers,
+            views,
         } = parts;
         PreparedBytecode {
             code,
             consts,
             stack,
             prop_buffers,
+            views,
         }
     }
 
@@ -555,15 +563,57 @@ impl PreparedBytecode<'_> {
                 {
                     return Ok(());
                 }
+                let lit = lit.clone();
+                if let Some(misses) = gather_compare(ctx, ids, key, *bin_op, &lit, mask) {
+                    for idx in misses {
+                        let passed = Self::eval_program(
+                            ctx,
+                            &self.code,
+                            &mut self.consts,
+                            &mut self.stack,
+                            ctx.graph.cancel_token(),
+                            |_| {
+                                ctx.graph
+                                    .node_prop_resolved(ids[idx], key)
+                                    .unwrap_or(Value::Null)
+                            },
+                        )?;
+                        if !passed {
+                            mask.clear(idx);
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
+        // Single-property null test: read off the record's tag, loading and
+        // evaluating no value.
+        if let [Op::LoadProp(k), Op::Unary(op @ (UnaryOp::IsNull | UnaryOp::IsNotNull))] =
+            self.code.ops.as_slice()
+        {
+            let want_null = matches!(op, UnaryOp::IsNull);
+            let key = &self.code.keys[*k as usize];
+            let served = ctx.graph.node_prop_visit(ids, key, |idx, slot| {
+                if mask.is_set(idx) && slot.is_null() != want_null {
+                    mask.clear(idx);
+                }
+            });
+            if served.is_some() {
+                return Ok(());
             }
         }
 
         // Batch load referenced properties
-        for (k_idx, key) in self.code.keys.iter().enumerate() {
-            let buf = &mut self.prop_buffers[k_idx];
+        for buf in &mut self.prop_buffers {
             buf.resize(ids.len(), None);
-            ctx.graph.node_prop_batch(ids, key, buf);
         }
+        ctx.graph.node_prop_batches(
+            ids,
+            &self.code.keys,
+            &mut self.prop_buffers,
+            &mut self.views,
+        );
 
         // Evaluate bytecode program per candidate row
         let cancel = ctx.graph.cancel_token();
@@ -586,6 +636,156 @@ impl PreparedBytecode<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// The six plain comparison operators, parsed once from a [`BinaryOp`] at
+/// the gate so the compare itself is exhaustive.
+#[derive(Clone, Copy)]
+enum ColumnCmp {
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+
+impl ColumnCmp {
+    /// The comparison `op` names, or `None` for any other operator.
+    fn of(op: BinaryOp) -> Option<Self> {
+        Some(match op {
+            BinaryOp::Eq => Self::Eq,
+            BinaryOp::Neq => Self::Neq,
+            BinaryOp::Lt => Self::Lt,
+            BinaryOp::Lte => Self::Lte,
+            BinaryOp::Gt => Self::Gt,
+            BinaryOp::Gte => Self::Gte,
+            _ => return None,
+        })
+    }
+
+    /// `a op b`.
+    fn apply<T: PartialOrd>(self, a: T, b: T) -> bool {
+        match self {
+            Self::Eq => a == b,
+            Self::Neq => a != b,
+            Self::Lt => a < b,
+            Self::Lte => a <= b,
+            Self::Gt => a > b,
+            Self::Gte => a >= b,
+        }
+    }
+
+    /// Whether a gathered column of `lit`'s type decides this comparison
+    /// exactly: all six for integers, all but `<>` for floats
+    /// (`NaN <> x` is the evaluator's call), equality only for booleans.
+    fn admits(self, lit: &Value) -> bool {
+        match lit {
+            Value::Int(_) => true,
+            Value::Float(_) => !matches!(self, Self::Neq),
+            Value::Bool(_) => matches!(self, Self::Eq | Self::Neq),
+            _ => false,
+        }
+    }
+}
+
+/// Clear the bits of `mask` whose gathered value fails `value op lit`,
+/// and return the active rows the column could not decide (no value, or
+/// another type) for the general evaluator.
+fn clear_failing<T: Copy + PartialOrd>(
+    column: &Gathered<T>,
+    op: ColumnCmp,
+    lit: T,
+    mask: &mut SelectionMask,
+    len: usize,
+) -> Vec<usize> {
+    for idx in (*mask).iter_set(len) {
+        if column.is_valid(idx) && !op.apply(column.values[idx], lit) {
+            mask.clear(idx);
+        }
+    }
+    column
+        .misses
+        .iter()
+        .copied()
+        .filter(|&idx| mask.is_set(idx))
+        .collect()
+}
+
+/// `property op lit` for a string literal and `=`, `<>`, `STARTS WITH` or
+/// `CONTAINS`, read in place from the records: a string value decides, a
+/// missing one is null (the row fails), any other type is left to the
+/// evaluator. Returns those undecided active rows, or `None` when the
+/// shape is not served.
+fn string_compare(
+    ctx: ExecCtx<'_>,
+    ids: &[NodeId],
+    key: &NamedToken<PropKeyId>,
+    op: BinaryOp,
+    lit: &str,
+    mask: &mut SelectionMask,
+) -> Option<Vec<usize>> {
+    let holds: fn(&str, &str) -> bool = match op {
+        BinaryOp::Eq => |a, b| a == b,
+        BinaryOp::Neq => |a, b| a != b,
+        BinaryOp::StartsWith => |a, b| a.starts_with(b),
+        BinaryOp::Contains => |a, b| a.contains(b),
+        _ => return None,
+    };
+    let mut misses = Vec::new();
+    ctx.graph.node_prop_visit(ids, key, |idx, slot| {
+        if !mask.is_set(idx) {
+            return;
+        }
+        match slot.value() {
+            ValueRef::Str(s) if holds(&s, lit) => {}
+            ValueRef::Str(_) | ValueRef::Null => mask.clear(idx),
+            _ => misses.push(idx),
+        }
+    })?;
+    Some(misses)
+}
+
+/// `property op lit` over `ids` through a typed column gather: `Some` with
+/// the undecided active rows, or `None` when the shape is not served (the
+/// caller batch-loads values instead).
+fn gather_compare(
+    ctx: ExecCtx<'_>,
+    ids: &[NodeId],
+    key: &NamedToken<PropKeyId>,
+    op: BinaryOp,
+    lit: &Value,
+    mask: &mut SelectionMask,
+) -> Option<Vec<usize>> {
+    if let Value::String(lit) = lit {
+        return string_compare(ctx, ids, key, op, lit, mask);
+    }
+    let op = ColumnCmp::of(op).filter(|cmp| cmp.admits(lit))?;
+    let len = ids.len();
+    match *lit {
+        Value::Int(l) => Some(clear_failing(
+            &ctx.graph.node_prop_gather::<i64>(ids, key)?,
+            op,
+            l,
+            mask,
+            len,
+        )),
+        Value::Float(l) => Some(clear_failing(
+            &ctx.graph.node_prop_gather::<f64>(ids, key)?,
+            op,
+            l,
+            mask,
+            len,
+        )),
+        Value::Bool(l) => Some(clear_failing(
+            &ctx.graph.node_prop_gather::<bool>(ids, key)?,
+            op,
+            l,
+            mask,
+            len,
+        )),
+        _ => None,
     }
 }
 
@@ -732,5 +932,7 @@ impl Iterator for SelectionMaskIter {
     }
 }
 
+#[cfg(test)]
+mod string_tests;
 #[cfg(test)]
 mod tests;

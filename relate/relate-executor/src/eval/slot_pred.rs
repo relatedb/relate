@@ -335,9 +335,7 @@ fn read_operand_guarded<'g>(
     op: &SlotOperand,
 ) -> Option<Cow<'g, Value>> {
     match op {
-        SlotOperand::Prop((_, Token::Id(tid))) => {
-            nodes.prop_ref_at(id, *tid, ts).map(Cow::Borrowed)
-        }
+        SlotOperand::Prop((_, Token::Id(tid))) => nodes.prop_at(id, *tid, ts).map(Cow::Owned),
         SlotOperand::Prop((_, Token::Absent | Token::Unresolved)) => None,
         SlotOperand::Id => Some(Cow::Owned(Value::Int(id))),
         SlotOperand::Node | SlotOperand::ElementId => None,

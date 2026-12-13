@@ -585,8 +585,9 @@ impl Graph {
                     && kvs.iter().all(|(kid, v)| {
                         ver.live
                             .props
+                            .view()
                             .get(*kid)
-                            .is_some_and(|have| have.eq_non_null(v))
+                            .is_some_and(|have| have.to_owned().eq_non_null(v))
                     })
             })
         })
@@ -606,7 +607,12 @@ impl Graph {
         self.nodes.get(&id).is_some_and(|vers| {
             visible_version(&vers, ts).is_some_and(|ver| {
                 ver.live.has_labels(&self.interner, lids)
-                    && ver.live.props.get(kid).is_some_and(pred)
+                    && ver
+                        .live
+                        .props
+                        .view()
+                        .get(kid)
+                        .is_some_and(|v| pred(&v.to_owned()))
             })
         })
     }
@@ -614,7 +620,7 @@ impl Graph {
     /// Re-check each posted candidate against the snapshot at `ts`: the
     /// visible version must carry every pattern label and a `key` value
     /// that satisfies `pred`. Reads the raw version — interned label ids
-    /// and the one-slot `CompactProps::get` — never `node_at`, which
+    /// and the one-slot `PropsView::get` — never `node_at`, which
     /// materializes the full property map per candidate (the profile-hot
     /// `to_map` path, ADR-0033; LABS-853). The raw-version member of the
     /// recheck family (beside [`RecheckWalk`]'s materializing form): the

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use relate_core::{NodeId, Value};
 
-use super::super::{Graph, PropStore, PublishedRow};
+use super::super::{Graph, PropStore, PublishedRow, ViewScratch};
 
 /// A store that carries exactly one key, so a test can tell which attach the
 /// graph published.
@@ -81,4 +81,127 @@ fn a_second_attach_reports_the_drop_and_keeps_the_first_store() {
         !published.carries(relate_names::PropKeyId::from_raw(2)),
         "the second store was not published"
     );
+}
+
+/// A graph of divergent records: differing key sets and orders, strings,
+/// an empty node, and one 300-property node (escape count header, two-byte
+/// key ids). Returns the graph, its node ids and a key id never stored.
+fn divergent_graph() -> (Graph, Vec<NodeId>, Vec<relate_names::PropKeyId>) {
+    let graph = Graph::default();
+    graph.begin_write().unwrap();
+    let mut ids = Vec::new();
+    let mut make = |props: Vec<(String, Value)>| {
+        ids.push(
+            graph
+                .create_node(vec!["P".into()], props.into_iter().collect())
+                .unwrap(),
+        );
+    };
+    make(vec![
+        ("a".into(), Value::Int(1)),
+        ("b".into(), Value::String("x".into())),
+        ("c".into(), Value::Bool(true)),
+    ]);
+    make(vec![
+        ("c".into(), Value::Bool(false)),
+        ("a".into(), Value::Int(-5)),
+    ]);
+    make(vec![]);
+    make(vec![
+        ("a".into(), Value::Int(i64::MAX)),
+        ("b".into(), Value::String("y".repeat(300).into())),
+        ("d".into(), Value::Float(1.5)),
+    ]);
+    make((0..300).map(|i| (format!("k{i}"), Value::Int(i))).collect());
+    make(vec![
+        ("a".into(), Value::Int(9)),
+        ("k299".into(), Value::Int(3)),
+    ]);
+    graph.commit_write();
+    let kids = ["a", "b", "c", "d", "k0", "k299"]
+        .into_iter()
+        .map(|k| graph.interner.key_id(k).unwrap())
+        .collect();
+    (graph, ids, kids)
+}
+
+#[test]
+fn batch_views_equal_per_key_reads_over_divergent_records() {
+    let (graph, ids, kids) = divergent_graph();
+    let ts = graph.commit_ts();
+    let absent = relate_names::PropKeyId::from_raw(u32::MAX - 1);
+    let mut all_kids: Vec<Option<relate_names::PropKeyId>> =
+        kids.iter().copied().map(Some).collect();
+    all_kids.push(None);
+    all_kids.push(Some(absent));
+    // A missing node id reads as no value, like a deleted one.
+    let mut rows = ids.clone();
+    rows.push(NodeId::MAX);
+    let mut home = ViewScratch::default();
+    for batch in [&rows[..], &rows[1..4], &rows[..0], &rows[..]] {
+        let mut outs = vec![vec![None; batch.len()]; all_kids.len()];
+        graph.point_batches_through(None, ts, batch, &all_kids, &mut outs, &mut home);
+        for (kid, out) in all_kids.iter().zip(&outs) {
+            let expected: Vec<Option<Value>> = batch
+                .iter()
+                .map(|&id| kid.and_then(|kid| graph.node_prop_row(id, ts, kid)))
+                .collect();
+            assert_eq!(out, &expected, "key {kid:?}");
+        }
+    }
+    // A key the attached store carries is read through the store seam, the
+    // rest through the shared views.
+    graph.attach_prop_store(Arc::new(OneKey(kids[0])));
+    let store = graph.attached_prop_store().cloned().unwrap();
+    let mut outs = vec![vec![None; rows.len()]; kids.len()];
+    let some: Vec<Option<relate_names::PropKeyId>> = kids.iter().copied().map(Some).collect();
+    graph.point_batches_through(Some(store.as_ref()), ts, &rows, &some, &mut outs, &mut home);
+    for (kid, out) in kids.iter().zip(&outs) {
+        let expected: Vec<_> = rows
+            .iter()
+            .map(|&id| graph.node_prop_row(id, ts, *kid))
+            .collect();
+        assert_eq!(out, &expected, "key {kid:?}");
+    }
+}
+
+#[test]
+fn a_batch_of_int_properties_allocates_nothing_per_row() {
+    let graph = Graph::default();
+    graph.begin_write().unwrap();
+    let ids: Vec<NodeId> = (0..1024)
+        .map(|i| {
+            graph
+                .create_node(
+                    vec!["P".into()],
+                    BTreeMap::from([
+                        ("age".into(), Value::Int(i)),
+                        ("flag".into(), Value::Bool(i % 2 == 0)),
+                    ]),
+                )
+                .unwrap()
+        })
+        .collect();
+    graph.commit_write();
+    let ts = graph.commit_ts();
+    let kids = [
+        Some(graph.interner.key_id("age").unwrap()),
+        Some(graph.interner.key_id("flag").unwrap()),
+    ];
+    let mut outs = vec![vec![None; ids.len()]; 2];
+    let mut home = ViewScratch::default();
+    // The first batch grows the scratch; the next ones reuse it.
+    graph.point_batches_through(None, ts, &ids, &kids, &mut outs, &mut home);
+    let grown = home.capacity();
+    assert!(grown >= ids.len());
+    let ((), allocs, _) = crate::test_support::allocations(|| {
+        graph.point_batches_through(None, ts, &ids, &kids, &mut outs, &mut home);
+    });
+    assert_eq!(
+        allocs, 0,
+        "no allocation for a warmed batch of int/bool props"
+    );
+    assert_eq!(home.capacity(), grown, "the scratch is reused, not regrown");
+    assert_eq!(outs[0][5], Some(Value::Int(5)));
+    assert_eq!(outs[1][5], Some(Value::Bool(false)));
 }

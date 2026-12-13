@@ -92,6 +92,7 @@ mod pin;
 mod prop_read;
 mod prop_store;
 mod property_counts;
+pub(crate) use prop_store::ViewScratch;
 pub use prop_store::{PropFold, PropStore, PublishedRow};
 mod query_stats;
 #[cfg(feature = "vortex-store")]

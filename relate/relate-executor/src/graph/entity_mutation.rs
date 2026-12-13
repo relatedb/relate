@@ -34,6 +34,7 @@ impl Graph {
     ) -> Result<()> {
         let next = checked_persisted_id(id, "node")?;
         crate::props::drop_absent_properties(&mut properties);
+        crate::props::ensure_survives_stored_form(format_args!("node {id}"), &properties)?;
         self.next_node_id.fetch_max(next, Ordering::Relaxed);
         self.catalog
             .lock()
@@ -70,7 +71,7 @@ impl Graph {
         let edit = self.tracked_node_edit(id, |scope| {
             scope.touches_node(
                 live.label_ids(&self.interner),
-                live.props.iter().map(|(kid, _)| kid),
+                live.props.view().iter().map(|(kid, _)| kid),
             )
         });
         self.finish_node_edit(edit, id, Some(&live));
@@ -152,6 +153,7 @@ impl Graph {
     ) -> Result<()> {
         let next = checked_persisted_id(id, "relationship")?;
         crate::props::drop_absent_properties(&mut properties);
+        crate::props::ensure_survives_stored_form(format_args!("relationship {id}"), &properties)?;
         self.validate_rel_endpoints(start, end)?;
         self.next_rel_id.fetch_max(next, Ordering::Relaxed);
         self.catalog
@@ -269,10 +271,13 @@ impl Graph {
             .tail_live_mut() = live;
     }
 
-    pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) {
+    pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) -> Result<()> {
+        // A value the record cannot carry is refused before anything is
+        // touched: a replayed or defaulted edit is persisted input.
+        crate::props::ensure_value_survives_stored_form(format_args!("node {id}"), key, &value)?;
         if !self.node_exists(id) {
             // No live entity: there is nothing to edit or to hand off.
-            return;
+            return Ok(());
         }
         let before = self.visible_node_account(id);
         let before_shape = self.node_chain_shape(id);
@@ -293,7 +298,7 @@ impl Graph {
         let key_id = if value.is_null() {
             self.interner
                 .key_id(key)
-                .filter(|&kid| n.props.get(kid).is_some())
+                .filter(|&kid| n.props.view().get(kid).is_some())
         } else {
             Some(self.interner.intern_key(key))
         };
@@ -302,8 +307,8 @@ impl Graph {
         // ADR-0864: the key's shape on the row before the edit; the edit's
         // own shape follows it into the counts once the edit is applied.
         let shape_before = key_id
-            .and_then(|kid| n.props.get(kid))
-            .and_then(ValueShape::of_value);
+            .and_then(|kid| n.props.view().get(kid))
+            .and_then(|v| ValueShape::of_value(&v.to_owned()));
         let shape_after = ValueShape::of_value(&value);
         let (op, props_set) = if value.is_null() {
             if let Some(kid) = key_id {
@@ -337,12 +342,18 @@ impl Graph {
             self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
         }
         self.charge_node_after_edit(id, before, before_shape);
+        Ok(())
     }
 
-    pub fn set_property_rel(&self, id: RelId, key: &str, value: Value) {
+    pub fn set_property_rel(&self, id: RelId, key: &str, value: Value) -> Result<()> {
+        crate::props::ensure_value_survives_stored_form(
+            format_args!("relationship {id}"),
+            key,
+            &value,
+        )?;
         if !self.rel_exists(id) {
             // No live entity: there is nothing to edit or to hand off.
-            return;
+            return Ok(());
         }
         let before_bytes = self.visible_rel_account(id);
         let before_shape = self.rel_chain_shape(id);
@@ -431,6 +442,7 @@ impl Graph {
         self.push_redo(op);
         self.mark_rel_dirty(id);
         self.charge_rel_after_edit(id, before_bytes, before_shape);
+        Ok(())
     }
 
     /// Tombstone timestamp for a delete: the write ts while in a write,
@@ -530,16 +542,13 @@ impl Graph {
         // version before the tombstone (entity guard first, map lock last).
         self.constraint_keys_delete_node(id);
         let ts = self.tombstone_ts();
-        // The tombstone's dying labels, carried out of the `nodes` guard
-        // so the reclamation candidates (ADR-0595) are appended after it
-        // is released — the lock contract `suspect_postings` states, and
-        // the shape the label twins' sites already have. The one carrier of
-        // "the live version was tombstoned": a missing entry is a missing
-        // node, and every later step runs in one block off it.
         // The one carrier of "the live version was tombstoned": its label
-        // ids and its property-key ids, both collected under the guard the
-        // dying version is borrowed in. A missing entry is a missing node,
-        // and every later step runs in one block off it.
+        // ids and its property-key ids, both collected under the `nodes`
+        // guard the dying version is borrowed in, so the reclamation
+        // candidates (ADR-0595) are appended after it is released — the lock
+        // contract `suspect_postings` states, and the shape the label twins'
+        // sites already have. A missing entry is a missing node, and every
+        // later step runs in one block off it.
         let mut dying: Option<(Vec<LabelId>, Vec<PropKeyId>)> = None;
         let before_shape = self.node_chain_shape(id);
         if let Some(mut vers) = self.nodes.get_mut(&id) {
@@ -551,7 +560,7 @@ impl Graph {
                 self.bump_node_population_stats(live.label_ids(&self.interner), CountDelta::Remove);
                 // ADR-0864: the row and its property values leave the counts.
                 self.node_row_removed(live);
-                let keys = live.props.iter().map(|(kid, _)| kid).collect();
+                let keys = live.props.view().iter().map(|(kid, _)| kid).collect();
                 dying = Some((live.label_ids(&self.interner).to_vec(), keys));
             }
         }

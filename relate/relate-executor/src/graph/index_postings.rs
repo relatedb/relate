@@ -481,8 +481,8 @@ impl Graph {
             if !star && !v.live.has_label(&self.interner, lid) {
                 continue;
             }
-            if let Some(val) = v.live.props.get(kid) {
-                f(val, PairVersion::at(idx, live_at));
+            if let Some(val) = v.live.props.view().get(kid) {
+                f(&val.to_owned(), PairVersion::at(idx, live_at));
             }
         }
     }

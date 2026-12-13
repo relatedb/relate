@@ -356,3 +356,28 @@ pub fn wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
 pub fn neo4j_wire_arg(node: &relate::PlanNode, key: &str) -> Option<relate::Value> {
     root_arg(node.to_neo4j_value("Query\nPlan:"), key)
 }
+
+/// The shared plan-shape assertion of the packed-property suites: `PROFILE`
+/// `query` and require that it does not decline to the walker and that its
+/// `NodeByLabelScan` chain stays batched on `NodeBytecode`.
+pub fn assert_batched_label_scan(
+    c: &mut relate::Connection,
+    query: &str,
+    params: &std::collections::BTreeMap<String, relate::Value>,
+) {
+    let result = c
+        .query_with_params(&format!("PROFILE {query}"), params.clone())
+        .unwrap();
+    let tree = plan(&result);
+    assert!(
+        served(tree).is_none(),
+        "{query}: must not decline to the walker: {tree:?}"
+    );
+    let scan = find_node(tree, "NodeByLabelScan")
+        .unwrap_or_else(|| panic!("{query}: expected NodeByLabelScan: {tree:?}"));
+    assert_eq!(
+        wire_arg(scan, relate_model::wire::plan_keys::BATCHED),
+        Some(relate::Value::Bool(true)),
+        "{query}: scan/filter chain must stay batched on NodeBytecode"
+    );
+}

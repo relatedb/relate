@@ -73,7 +73,7 @@ fn typed_adj_walks_newest_ts_first() {
     );
     assert_eq!(walked, vec![newest, mid, old]);
     g.begin_write().unwrap();
-    g.set_property_rel(old, "ts", Value::Int(40));
+    g.set_property_rel(old, "ts", Value::Int(40)).unwrap();
     g.commit_write();
     walked.clear();
     g.for_each_neighbor_at(

@@ -123,7 +123,7 @@ fn logical_graph_size_limit_delete_then_create_recovers_with(
             }
             Err(e) => panic!("{e}"),
         }
-        assert!(created < 200, "should hit the cap");
+        assert!(created < 400, "should hit the cap");
     }
     assert_eq!(created, expected_nodes, "used bytes per node changed");
     c.query("MATCH (n:Person) RETURN count(n) AS n").unwrap();
@@ -143,12 +143,14 @@ fn logical_graph_size_limit_delete_then_create_recovers_with(
 
 #[test]
 fn logical_graph_size_limit_delete_then_create_recovers() {
-    // Seventeen unindexed string nodes fit in 5_000; the eighteenth does
-    // not. The shared :Person label vector is counted once. A
+    // Thirty-two unindexed string nodes fit in 5_000; the thirty-third does
+    // not (seventeen when each node's property vectors were charged beside
+    // the version: a packed record, ADR-0909, charges only its few bytes).
+    // The shared :Person label vector is counted once. A
     // never-updated node is an inline slot in the id array (ADR-0529,
     // ADR-0532), and the array's ladder reservation (ADR-0617) holds the
-    // seventeenth node on its 17-slot rung before the next crosses to 26.
-    logical_graph_size_limit_delete_then_create_recovers_with(5_000, None, 17);
+    // nodes on its rungs.
+    logical_graph_size_limit_delete_then_create_recovers_with(5_000, None, 32);
 }
 
 #[test]
@@ -164,11 +166,13 @@ fn logical_graph_size_limit_delete_then_create_recovers_text_index() {
     // set id (ADR-0900 decisions 7-9) then removed the 24-byte label-`Vec`
     // header from the node slot and the label-id heap from the record
     // account, so the same ceiling holds 26 more nodes; the set's own ids
-    // are charged once, in the interner, not per node.
+    // are charged once, in the interner, not per node. Packed property
+    // records (ADR-0909) then drop the per-node vector heap, so the count
+    // is re-measured.
     logical_graph_size_limit_delete_then_create_recovers_with(
         50_000,
         Some("CREATE TEXT INDEX person_name FOR (n:Person) ON (n.name)"),
-        196,
+        276,
     );
 }
 
@@ -302,17 +306,17 @@ fn invalid_replicated_ids_are_refused_under_a_size_limit() {
     }
 }
 
-/// ADR-0908: a store restored from a checkpoint is charged what it holds
-/// (exactly sized property vectors), so a ceiling the same data built live
-/// would already exceed still admits a write after the restore.
+/// ADR-0908 / ADR-0909: a store restored from a checkpoint is charged what it
+/// holds. Node property heap is the packed record's exact length however the
+/// store was built, so the restored figure equals the live-built one (it once
+/// read below it, by the reserved-ladder slack), and a ceiling with room for
+/// exactly one more node admits that write after the restore.
 #[test]
 fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
     const NODES: usize = 12;
-    // Nine properties: a power-of-two ladder reserves sixteen slots.
     let create = "CREATE (:N {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9})";
-    // The same nine properties set one by one: a record grown that way sits
-    // on the reserved ladder, where a node created from a map is exact
-    // (ADR-0929).
+    // The same nine properties set one by one: a packed record is exactly
+    // sized however it was built (ADR-0909), so both seeds charge the same.
     let grown = "CREATE (n:N) SET n.a = 1, n.b = 2, n.c = 3, n.d = 4, n.e = 5, \
                  n.f = 6, n.g = 7, n.h = 8, n.i = 9";
     let seed = |path: &str, statement: &str| {
@@ -334,25 +338,33 @@ fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
         .unwrap()
     };
 
-    // Built by growth (the reserved ladder): measured through the same session.
+    // Built live: measured through the same session.
     let live_used = {
         let dir = tempfile::tempdir().unwrap();
         let db = seed(dir.path().to_str().unwrap(), grown);
         db.memory_usage().unwrap().0
     };
-    // Restored from a checkpoint (exact fit).
+    // Restored from a checkpoint.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
     seed(path, create).checkpoint().unwrap();
     let restored_used = reopen(path, None).memory_usage().unwrap().0;
-    assert!(
-        restored_used < live_used,
-        "a restored store must read below the live-built one"
-    );
+    // Was `restored_used < live_used` (the Vec ladder's slack, ADR-0908).
+    assert_eq!(restored_used, live_used);
 
-    // A ceiling halfway through the gap: the restored store admits one more
-    // node, the live-built figure would already be over it.
-    let limit = restored_used + (live_used - restored_used) / 2;
+    // What one more node costs, measured on an unlimited reopen of a copy
+    // (the write persists, so it must not touch the store under test).
+    let node_cost = {
+        let copy = tempfile::tempdir().unwrap();
+        let copy_path = copy.path().to_str().unwrap();
+        seed(copy_path, create).checkpoint().unwrap();
+        let db = reopen(copy_path, None);
+        let before = db.memory_usage().unwrap().0;
+        db.connect().unwrap().query(create).unwrap();
+        db.memory_usage().unwrap().0 - before
+    };
+    // A ceiling with room for exactly that node admits it.
+    let limit = restored_used + node_cost;
     let db = reopen(path, Some(limit));
     let before = db.memory_usage().unwrap().0;
     assert_eq!(before, restored_used);
@@ -360,8 +372,4 @@ fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
     c.query(create).expect("admitted at the restored footprint");
     let after = db.memory_usage().unwrap().0;
     assert!(after <= limit, "the admitted write stays under the ceiling");
-    assert!(
-        live_used + (after - before) > limit,
-        "the live-built figure plus the same write exceeds the ceiling"
-    );
 }

@@ -37,7 +37,7 @@ fn committed_node() -> (Graph, NodeId) {
 
 fn set_n(g: &Graph, id: NodeId, n: i64) {
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(n));
+    g.set_property_node(id, "n", Value::Int(n)).unwrap();
     g.commit_write();
 }
 
@@ -74,7 +74,7 @@ fn first_update_spills_and_each_pin_reads_its_version() {
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(3));
+    g.set_property_node(id, "n", Value::Int(3)).unwrap();
     assert_eq!(node_versions(&g, id), [(1, 2), (2, 3), (3, 0)]);
     // The successor is not published: the committed read still sees N(2).
     assert_eq!(node_n(&g, id, g.commit_ts()), Some(Value::Int(2)));
@@ -92,8 +92,8 @@ fn sets_in_one_write_reuse_one_version() {
     let g = Graph::default();
     g.begin_write().unwrap();
     let id = g.create_node(vec!["A".into()], props(1)).unwrap();
-    g.set_property_node(id, "n", Value::Int(2));
-    g.set_property_node(id, "m", Value::Int(3));
+    g.set_property_node(id, "n", Value::Int(2)).unwrap();
+    g.set_property_node(id, "m", Value::Int(3)).unwrap();
     g.commit_write();
     assert!(
         node_inline(&g, id),
@@ -101,8 +101,8 @@ fn sets_in_one_write_reuse_one_version() {
     );
 
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(4));
-    g.set_property_node(id, "m", Value::Int(5));
+    g.set_property_node(id, "n", Value::Int(4)).unwrap();
+    g.set_property_node(id, "m", Value::Int(5)).unwrap();
     g.add_labels(id, &["B".into()]);
     g.commit_write();
     assert_eq!(node_versions(&g, id), [(1, 2), (2, 0)]);
@@ -126,7 +126,7 @@ fn abort_of_the_creating_write_removes_the_slot() {
 fn abort_of_the_spilling_write_restores_the_inline_row() {
     let (g, id) = committed_node();
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(2));
+    g.set_property_node(id, "n", Value::Int(2)).unwrap();
     assert!(!node_inline(&g, id));
     g.abort_write();
     assert!(node_inline(&g, id));
@@ -140,7 +140,7 @@ fn abort_of_a_later_version_pops_it_and_folds_a_lone_survivor() {
     let (g, id) = committed_node();
     set_n(&g, id, 2);
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(3));
+    g.set_property_node(id, "n", Value::Int(3)).unwrap();
     g.abort_write();
     assert_eq!(node_versions(&g, id), [(1, 2), (2, 0)]);
 
@@ -148,7 +148,7 @@ fn abort_of_a_later_version_pops_it_and_folds_a_lone_survivor() {
     g.gc_versions();
     assert!(node_inline(&g, id));
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(4));
+    g.set_property_node(id, "n", Value::Int(4)).unwrap();
     g.abort_write();
     assert!(node_inline(&g, id));
     assert_eq!(node_versions(&g, id), [(2, 0)]);
@@ -177,7 +177,7 @@ fn gc_folds_a_lone_live_version_and_drops_a_collected_tombstone() {
     let pin = g.pin_now().unwrap();
     set_n(&g, id, 2);
     g.begin_write().unwrap();
-    g.set_property_rel(r, "n", Value::Int(2));
+    g.set_property_rel(r, "n", Value::Int(2)).unwrap();
     g.commit_write();
 
     g.gc_versions();

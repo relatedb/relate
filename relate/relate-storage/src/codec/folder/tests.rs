@@ -151,7 +151,9 @@ fn a_codec_error_aborts_the_checkpoint_with_the_folder_untouched() {
     crate::checkpoint(&target, &graph, None).unwrap();
     let sidecar = read_to_vec(&*vfs, ".relate/manifest.json").unwrap();
     graph.begin_write().unwrap();
-    graph.set_property_node(id_of(&graph, "Ada"), "age", Value::Int(36));
+    graph
+        .set_property_node(id_of(&graph, "Ada"), "age", Value::Int(36))
+        .unwrap();
     graph.commit_write();
     let err = crate::checkpoint(&target, &graph, None).unwrap_err();
     assert!(matches!(err, Error::CodecRefused { .. }), "{err:?}");

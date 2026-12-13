@@ -376,7 +376,7 @@ fn apply_op(
                 None => Value::Null,
             };
             g.begin_write().unwrap();
-            g.set_property_rel(id, "ts", value);
+            g.set_property_rel(id, "ts", value).unwrap();
             g.commit_write();
             model.reposition(start, true, type_id, id, ts);
             model.reposition(end, false, type_id, id, ts);
@@ -522,7 +522,7 @@ fn ts_update_of_only_hop() {
         .unwrap();
     g.commit_write();
     g.begin_write().unwrap();
-    g.set_property_rel(r, "ts", Value::Int(9));
+    g.set_property_rel(r, "ts", Value::Int(9)).unwrap();
     g.commit_write();
     assert_eq!(
         observable(&g, a, true),
@@ -530,7 +530,7 @@ fn ts_update_of_only_hop() {
     );
     // And removing ts entirely moves the hop to the missing-ts head.
     g.begin_write().unwrap();
-    g.set_property_rel(r, "ts", Value::Null);
+    g.set_property_rel(r, "ts", Value::Null).unwrap();
     g.commit_write();
     assert_eq!(
         observable(&g, a, true),

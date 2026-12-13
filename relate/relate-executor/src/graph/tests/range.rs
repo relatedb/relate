@@ -60,7 +60,7 @@ fn the_pair_answers_again_once_an_unpostable_value_is_superseded() {
     // Supersede it: the next read drains the dirty mark and the live value
     // alone decides the trust mark — the aggregate answers again.
     g.begin_write().unwrap();
-    g.set_property_node(node, "x", Value::Int(5));
+    g.set_property_node(node, "x", Value::Int(5)).unwrap();
     g.commit_write();
     assert_eq!(
         g.range_extremum_at("N", "x", Extremum::Min, g.commit_ts()),
@@ -158,7 +158,7 @@ fn the_ordered_walk_orders_strings_bytewise() {
 fn the_ordered_walk_skips_a_superseded_posting_and_a_dead_node() {
     let (g, ids) = graph_of(&[Value::Int(1), Value::Int(2), Value::Int(3)]);
     g.begin_write().unwrap();
-    g.set_property_node(ids[0], "x", Value::Int(9));
+    g.set_property_node(ids[0], "x", Value::Int(9)).unwrap();
     g.delete_node(ids[1], false).unwrap();
     g.commit_write();
     // The key-1 posting is stale (the node now holds 9), the key-2 node is

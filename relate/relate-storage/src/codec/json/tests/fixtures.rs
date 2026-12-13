@@ -131,7 +131,9 @@ pub(super) fn graph_with_lossless_temporals() -> Graph {
                 Value::temporal(Temporal::Duration {
                     months: 0,
                     days: 0,
-                    nanos: i64::MIN as i128 * 1_000_000_000 - 42,
+                    // The lowest a record stores: one second above the bound, so the
+                    // floored split of the total stays inside it on the way back.
+                    nanos: (i64::MIN as i128 + 1) * 1_000_000_000 - 42,
                 }),
             ),
         ]),
@@ -146,7 +148,14 @@ pub(super) fn graph_with_lossless_temporals() -> Graph {
     )
 }
 
-pub(super) fn graph_with_invalid_temporal(value: Value, relationship: bool, nested: bool) -> Graph {
+/// Installs the invalid temporal like a checkpoint restore does. The `Err` is
+/// the admission refusing a value the stored record form cannot carry — the
+/// one place such a value is stopped before the checkpoint guard sees it.
+pub(super) fn graph_with_invalid_temporal(
+    value: Value,
+    relationship: bool,
+    nested: bool,
+) -> relate_core::Result<Graph> {
     let graph = Graph::default();
     let properties = if nested {
         BTreeMap::from([(
@@ -159,35 +168,29 @@ pub(super) fn graph_with_invalid_temporal(value: Value, relationship: bool, nest
     } else {
         BTreeMap::from([("bad".into(), value)])
     };
-    graph
-        .load_checkpoint_node(Node::new(
-            1,
-            Arc::new(vec![]),
-            relate_core::PropertyMap::share(if relationship {
-                BTreeMap::new()
-            } else {
-                properties.clone()
-            }),
-        ))
-        .unwrap();
-    graph
-        .load_checkpoint_node(Node::new(
-            2,
-            Arc::new(vec![]),
-            relate_core::PropertyMap::share(BTreeMap::new()),
-        ))
-        .unwrap();
+    graph.load_checkpoint_node(Node::new(
+        1,
+        Arc::new(vec![]),
+        relate_core::PropertyMap::share(if relationship {
+            BTreeMap::new()
+        } else {
+            properties.clone()
+        }),
+    ))?;
+    graph.load_checkpoint_node(Node::new(
+        2,
+        Arc::new(vec![]),
+        relate_core::PropertyMap::share(BTreeMap::new()),
+    ))?;
     if relationship {
-        graph
-            .load_checkpoint_rel(Relationship::new(
-                3,
-                1,
-                2,
-                "R".into(),
-                relate_core::PropertyMap::share(properties),
-            ))
-            .unwrap();
+        graph.load_checkpoint_rel(Relationship::new(
+            3,
+            1,
+            2,
+            "R".into(),
+            relate_core::PropertyMap::share(properties),
+        ))?;
     }
     graph.set_commit_ts(1);
-    graph
+    Ok(graph)
 }

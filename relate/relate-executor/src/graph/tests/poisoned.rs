@@ -60,6 +60,106 @@ fn replay_of_a_poisoned_persisted_default_fails_typed_not_panic() {
     ));
 }
 
+/// Persisted property edits that the packed record cannot carry: a civil
+/// date inside the calendar reads back as a date, a duration past the
+/// seconds range as another duration, a NaN point not at all.
+fn unstorable_values() -> Vec<relate_core::Value> {
+    vec![
+        relate_core::Value::temporal(relate_core::Temporal::CivilDate {
+            year: 2024,
+            month: 2,
+            day: 29,
+        }),
+        relate_core::Value::temporal(relate_core::Temporal::Duration {
+            months: 0,
+            days: 0,
+            nanos: (i64::MAX as i128 + 1) * 1_000_000_000,
+        }),
+        relate_core::Value::point(relate_core::PointValue::cartesian_2d(f64::NAN, 1.0)),
+    ]
+}
+
+#[test]
+fn replay_of_an_unstorable_node_property_edit_fails_typed_not_panic() {
+    // A WAL `SetNodeProp` is persisted input: the edit reaches the packed
+    // record's encoder, which cannot carry the value. Replay answers a typed
+    // storage error and leaves the node as it was, never an abort.
+    for value in unstorable_values() {
+        let graph = Graph::default();
+        graph
+            .apply_redo(
+                vec![crate::redo::RedoOp::create_node(
+                    1,
+                    std::sync::Arc::new(vec!["L".to_string()]),
+                    BTreeMap::from([("ok".to_string(), relate_core::Value::Int(1))]),
+                )],
+                1,
+            )
+            .unwrap();
+        let error = graph
+            .apply_redo(
+                vec![crate::redo::RedoOp::set_node_prop(1, "bad".into(), value)],
+                2,
+            )
+            .expect_err("an unstorable persisted edit fails typed, not panic");
+        assert!(
+            error
+                .to_string()
+                .contains("node 1: invalid property $.bad: the value does not survive"),
+            "{error}"
+        );
+        let node = graph.node(1).expect("the node survives the refused edit");
+        assert_eq!(
+            node.properties().get("ok"),
+            Some(&relate_core::Value::Int(1))
+        );
+        assert!(node.properties().get("bad").is_none());
+    }
+}
+
+#[test]
+fn replay_of_an_unstorable_relationship_property_edit_fails_typed_not_panic() {
+    for value in unstorable_values() {
+        let graph = Graph::default();
+        graph
+            .apply_redo(
+                vec![
+                    crate::redo::RedoOp::create_node(
+                        1,
+                        std::sync::Arc::new(vec![]),
+                        BTreeMap::new(),
+                    ),
+                    crate::redo::RedoOp::create_node(
+                        2,
+                        std::sync::Arc::new(vec![]),
+                        BTreeMap::new(),
+                    ),
+                    crate::redo::RedoOp::create_rel(
+                        1,
+                        1,
+                        2,
+                        "R".to_string(),
+                        BTreeMap::from([("ok".to_string(), relate_core::Value::Int(1))]),
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+        let error = graph
+            .apply_redo(
+                vec![crate::redo::RedoOp::set_rel_prop(1, "bad".into(), value)],
+                2,
+            )
+            .expect_err("an unstorable persisted edit fails typed, not panic");
+        assert!(
+            error
+                .to_string()
+                .contains("relationship 1: invalid property $.bad: the value does not survive"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn visualize_of_a_poisoned_persisted_default_fails_typed_not_panic() {
     // The AS GRAPH sibling of the poisoned-spec family (the rust

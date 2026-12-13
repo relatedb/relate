@@ -36,7 +36,7 @@ use super::weekday_from_i;
 /// The far-year calendar check both civil readers state: the dashed
 /// decoder's ([`decode_strict_date`]'s) and the flexible ladder's
 /// ([`date_forms::civil_date_flexible`]'s).
-pub(super) fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
+pub(crate) fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
     days_in_month(year, month).is_some_and(|length| (1..=length).contains(&day))
 }
 

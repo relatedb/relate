@@ -302,7 +302,7 @@ impl KeySpec {
                 props
             }
         };
-        Self::tuple_of(self.property_ids.iter().map(|&kid| props.get(kid)))
+        Self::tuple_of(self.property_ids.iter().map(|&kid| props.view().get(kid)))
     }
 }
 
@@ -326,14 +326,14 @@ pub(super) enum KeyView {
 /// Project the constrained subset of a property map: one lookup per
 /// constrained key id, in the caller's value shape (the committed compact
 /// map directly, or a named map through the interner).
-fn project<'v>(
+fn project(
     keys: &HashSet<PropKeyId>,
-    mut lookup: impl FnMut(PropKeyId) -> Option<&'v Value>,
+    mut lookup: impl FnMut(PropKeyId) -> Option<Value>,
 ) -> CompactProps {
     let mut out = CompactProps::default();
     for &kid in keys {
         if let Some(value) = lookup(kid) {
-            out.set(kid, value.clone());
+            out.set(kid, value);
         }
     }
     out
@@ -356,7 +356,9 @@ impl ConstraintKeyScope {
                     .collect();
                 Some(KeyView::Node {
                     labels,
-                    props: project(&self.node_keys, |kid| live.live.props.get(kid)),
+                    props: project(&self.node_keys, |kid| {
+                        live.live.props.view().get(kid).map(|v| v.to_owned())
+                    }),
                 })
             }
             EntityId::Rel(id) => {
@@ -412,7 +414,7 @@ impl ConstraintKeyScope {
     ) -> KeyView {
         let labels = self.in_scope_label_ids(interner, labels).collect();
         let props = project(&self.node_keys, |kid| {
-            properties.get(interner.key_name(kid))
+            properties.get(interner.key_name(kid)).cloned()
         });
         KeyView::Node { labels, props }
     }
@@ -429,7 +431,9 @@ impl ConstraintKeyScope {
         properties: &PropertyMap,
     ) -> Option<KeyView> {
         let type_id = interner.rel_type_id(rel_type)?;
-        let props = project(&self.rel_keys, |kid| properties.get(interner.key_name(kid)));
+        let props = project(&self.rel_keys, |kid| {
+            properties.get(interner.key_name(kid)).cloned()
+        });
         Some(KeyView::Rel { type_id, props })
     }
 }

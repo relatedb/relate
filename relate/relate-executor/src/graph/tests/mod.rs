@@ -880,8 +880,10 @@ fn string_index_dirty_catchup_after_writes() {
             BTreeMap::from([("name".into(), Value::String("needle-c".into()))]),
         )
         .unwrap();
-    g.set_property_node(b, "name", Value::String("needle-b".into()));
-    g.set_property_node(a, "name", Value::String("gone".into()));
+    g.set_property_node(b, "name", Value::String("needle-b".into()))
+        .unwrap();
+    g.set_property_node(a, "name", Value::String("gone".into()))
+        .unwrap();
     g.commit_write();
     let (grams, dirty) = g.gram_pair_state("C", "name").unwrap();
     assert!(grams > 0);
@@ -961,7 +963,8 @@ fn string_index_serves_pre_build_snapshot() {
     let pin = g.pin_now().unwrap();
     let old_ts = pin.ts();
     g.begin_write().unwrap();
-    g.set_property_node(a, "name", Value::String("renamed".into()));
+    g.set_property_node(a, "name", Value::String("renamed".into()))
+        .unwrap();
     g.commit_write();
     // The index is built after the overwrite and still posts every version,
     // so the pinned snapshot matches the old string.
@@ -1198,7 +1201,7 @@ fn write_set_conflicts_on_later_set() {
     let g = Graph::default();
     g.begin_write().unwrap();
     let id = g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
-    g.set_property_node(id, "n", Value::Int(0));
+    g.set_property_node(id, "n", Value::Int(0)).unwrap();
     commit_via_replay(&g);
 
     let set = vec![RedoOp::SetNodeProp {
@@ -1308,7 +1311,7 @@ fn gc_drops_superseded_version_after_pin_releases() {
 
     let pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(2));
+    g.set_property_node(id, "n", Value::Int(2)).unwrap();
     commit_via_replay(&g);
 
     g.gc_versions();
@@ -1375,7 +1378,7 @@ fn concurrent_pins_survive_gc() {
     }
     barrier.wait();
     g.begin_write().unwrap();
-    g.set_property_node(id, "n", Value::Int(2));
+    g.set_property_node(id, "n", Value::Int(2)).unwrap();
     commit_via_replay(&g);
     g.gc_versions();
     assert_eq!(
@@ -1437,7 +1440,8 @@ fn compact_transfer_payload_roundtrips() {
     assert_eq!(r.properties().get("ts"), Some(&Value::Int(7)));
 
     g.begin_write().unwrap();
-    g.set_property_rel(rid, "note", Value::String("held".into()));
+    g.set_property_rel(rid, "note", Value::String("held".into()))
+        .unwrap();
     g.commit_write();
     let r = g.rel(rid).unwrap();
     assert_eq!(

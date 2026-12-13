@@ -3509,6 +3509,7 @@ dependencies = [
  "chrono-tz",
  "js-sys",
  "libc",
+ "proptest",
  "relate-model",
  "relate-test-support",
  "serde",
@@ -3874,6 +3875,16 @@ dependencies = [
  "relate-model",
  "relate-names",
  "relate-parser",
+]
+
+[[package]]
+name = "relate-property-bench"
+version = "1.7.1"
+dependencies = [
+ "clap",
+ "relate",
+ "relate-test-support",
+ "serde_json",
 ]
 
 [[package]]

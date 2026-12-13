@@ -19,7 +19,57 @@ use relate_core::{NodeId, Value};
 use relate_ir::BinaryOp;
 use relate_names::{LabelId, PropKeyId};
 
+use crate::store::{gather, Fixed, Gathered, PropsView, Slot};
+
 use super::*;
+
+/// The slot of `kid` on node `id` visible at `ts`, [`Slot::ABSENT`] when
+/// the node, version or key is missing. `hint` carries the key's position
+/// from the previous record.
+fn slot_of<'g>(
+    nodes: &'g id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+    id: NodeId,
+    ts: u64,
+    kid: PropKeyId,
+    hint: &mut usize,
+) -> Slot<'g> {
+    live_at(nodes, id, ts)
+        .and_then(|live| live.props.view().slot_hinted(kid, hint))
+        .unwrap_or(Slot::ABSENT)
+}
+
+/// The live record of node `id` visible at `ts`: the one resolution every
+/// record read below starts from.
+#[inline]
+fn live_at<'g>(
+    nodes: &'g id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+    id: NodeId,
+    ts: u64,
+) -> Option<&'g LiveNode> {
+    nodes
+        .get(&id)
+        .and_then(|vers| visible_version(vers, ts))
+        .map(|v| v.live)
+}
+
+/// Whether the compact records, not the attached store, serve `kid`: the
+/// one decline check of the record-only reads.
+fn record_serves(store: Option<&dyn PropStore>, kid: PropKeyId) -> bool {
+    !store.is_some_and(|s| s.carries(kid))
+}
+
+/// One [`slot_of`] per row of `ids`, the key-position hint carried from
+/// row to row; the single scan the gather and the visit both run.
+fn slots_of<'g>(
+    nodes: &'g id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+    ids: &'g [NodeId],
+    ts: u64,
+    kid: PropKeyId,
+) -> impl ExactSizeIterator<Item = Slot<'g>> {
+    let mut hint = 0;
+    ids.iter()
+        .map(move |&id| slot_of(nodes, id, ts, kid, &mut hint))
+}
 
 #[inline]
 fn prop_row_of(
@@ -28,9 +78,80 @@ fn prop_row_of(
     ts: u64,
     kid: PropKeyId,
 ) -> Option<Value> {
-    nodes
-        .get(&id)
-        .and_then(|vers| visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid)))
+    live_at(nodes, id, ts).and_then(|live| live.prop_by_id(kid))
+}
+
+/// [`prop_row_of`] with the key's record position carried from the
+/// previous row in `hint`: records of one label mostly lay their keys out
+/// alike, so a batch searches once and then confirms the position per row.
+#[inline]
+fn prop_row_hinted(
+    nodes: &id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+    id: NodeId,
+    ts: u64,
+    kid: PropKeyId,
+    hint: &mut usize,
+) -> Option<Value> {
+    live_at(nodes, id, ts).and_then(|live| live.props.view().get_owned_hinted(kid, hint))
+}
+
+/// Reusable storage for one batch's record views, held by the stage that
+/// reads the batch and handed to [`BatchViews::open`]; empty between
+/// batches, so a batch allocates nothing once the first has grown it.
+#[derive(Default)]
+pub(crate) struct ViewScratch(Vec<Option<PropsView<'static>>>);
+
+impl ViewScratch {
+    /// The views the scratch can hold without growing.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+}
+
+/// The record views of one batch of node ids, each decoded once (header
+/// widths, count, section offsets) and read by any number of keys. A view
+/// borrows the node read guard it was opened under and dies with the
+/// batch, handing its storage back to the [`ViewScratch`]; nothing is
+/// cached by node id across batches.
+struct BatchViews<'g, 's> {
+    views: Vec<Option<PropsView<'g>>>,
+    home: &'s mut ViewScratch,
+}
+
+impl<'g, 's> BatchViews<'g, 's> {
+    fn open(
+        home: &'s mut ViewScratch,
+        nodes: &'g id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+        ids: &[NodeId],
+        ts: u64,
+    ) -> Self {
+        // `Vec` is covariant: the scratch's `'static` views narrow to `'g`.
+        let mut views: Vec<Option<PropsView<'g>>> = std::mem::take(&mut home.0);
+        views.extend(ids.iter().map(|id| {
+            nodes
+                .get(id)
+                .and_then(|vers| visible_version(vers, ts))
+                .map(|v| v.live.props.view())
+        }));
+        Self { views, home }
+    }
+
+    /// The value of `kid` on row `row`, its record position carried in `hint`.
+    #[inline]
+    fn get_owned(&self, row: usize, kid: PropKeyId, hint: &mut usize) -> Option<Value> {
+        self.views[row].and_then(|view| view.get_owned_hinted(kid, hint))
+    }
+}
+
+impl Drop for BatchViews<'_, '_> {
+    fn drop(&mut self) {
+        let mut views = std::mem::take(&mut self.views);
+        views.clear();
+        // The vector is empty, so the in-place collect keeps the allocation
+        // and only the (erased) lifetime changes.
+        self.home.0 = views.into_iter().map(|_| None).collect();
+    }
 }
 
 /// One aggregate a fold read asks of one column — the aggregate ladder's
@@ -51,6 +172,13 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// store miss (the store is additive — its worst case is the default
     /// engine's every case).
     fn point(&self, ts: u64, id: NodeId, kid: PropKeyId) -> Option<Value>;
+
+    /// Borrowed read: runs `read` over the property view of `id` visible
+    /// at `ts`, `None` when the node is not visible. The view borrows the
+    /// record for the call, so nothing is cloned. The default declines.
+    fn with_props(&self, _ts: u64, _id: NodeId, read: &mut dyn FnMut(Option<PropsView<'_>>)) {
+        read(None);
+    }
 
     /// Batched point read: the values of `kid` on `ids`, visible at `ts`,
     /// written position-wise into `out`.
@@ -240,7 +368,7 @@ impl Graph {
             out.len(),
             "ids and out lengths must match for point_batch_through"
         );
-        if let Some(store) = store.filter(|store| store.carries(kid)) {
+        if let Some(store) = store.filter(|_| !record_serves(store, kid)) {
             store.point_batch(ts, ids, kid, out);
             if out.iter().any(Option::is_none) {
                 let nodes = self.nodes.read_guard();
@@ -252,10 +380,108 @@ impl Graph {
             }
         } else {
             let nodes = self.nodes.read_guard();
+            let mut hint = 0;
             for (i, &id) in ids.iter().enumerate() {
-                out[i] = prop_row_of(&nodes, id, ts, kid);
+                out[i] = prop_row_hinted(&nodes, id, ts, kid, &mut hint);
             }
         }
+    }
+
+    /// [`Self::point_batch_through`] for several keys of one batch: the
+    /// records of `ids` that the compact records answer are opened as views
+    /// once and read by every such key, so the record header is decoded
+    /// once per node and not once per key. `kids[i]` is `None` for a key
+    /// no record holds; `outs[i]` receives key `i`'s values.
+    pub(crate) fn point_batches_through(
+        &self,
+        store: Option<&dyn PropStore>,
+        ts: u64,
+        ids: &[NodeId],
+        kids: &[Option<PropKeyId>],
+        outs: &mut [Vec<Option<Value>>],
+        home: &mut ViewScratch,
+    ) {
+        assert_eq!(kids.len(), outs.len(), "one out buffer per key");
+        assert!(
+            outs.iter().all(|out| out.len() == ids.len()),
+            "every out buffer holds one slot per id"
+        );
+        let record_read =
+            |kid: &Option<PropKeyId>| kid.is_some_and(|kid| record_serves(store, kid));
+        if kids.iter().filter(|kid| record_read(kid)).count() < 2 {
+            for (kid, out) in kids.iter().zip(outs.iter_mut()) {
+                match kid {
+                    Some(kid) => self.point_batch_through(store, ts, ids, *kid, out),
+                    None => out.fill(None),
+                }
+            }
+            return;
+        }
+        let nodes = self.nodes.read_guard();
+        let views = BatchViews::open(home, &nodes, ids, ts);
+        for (kid, out) in kids.iter().zip(outs.iter_mut()) {
+            match kid {
+                Some(kid) if record_serves(store, *kid) => {
+                    let mut hint = 0;
+                    for (row, slot) in out.iter_mut().enumerate() {
+                        *slot = views.get_owned(row, *kid, &mut hint);
+                    }
+                }
+                // The store carries this key: its answer first, the records
+                // (already open as views) for the rows it misses. Never a
+                // second `nodes` guard — the lock is not re-entrant.
+                Some(kid) => {
+                    if let Some(store) = store {
+                        store.point_batch(ts, ids, *kid, out);
+                    }
+                    let mut hint = 0;
+                    for (row, slot) in out.iter_mut().enumerate() {
+                        if slot.is_none() {
+                            *slot = views.get_owned(row, *kid, &mut hint);
+                        }
+                    }
+                }
+                None => out.fill(None),
+            }
+        }
+    }
+
+    /// The values of `kid` on `ids` at `ts` as one typed column, read
+    /// straight from the compact records. `None` when the attached store
+    /// carries `kid` (its values are not in the records).
+    pub(crate) fn gather_through<T: Fixed>(
+        &self,
+        store: Option<&dyn PropStore>,
+        ts: u64,
+        ids: &[NodeId],
+        kid: PropKeyId,
+    ) -> Option<Gathered<T>> {
+        if !record_serves(store, kid) {
+            return None;
+        }
+        let nodes = self.nodes.read_guard();
+        Some(gather(slots_of(&nodes, ids, ts, kid)))
+    }
+
+    /// Call `visit(row, slot)` for every row of `ids` with the undecoded
+    /// value of `kid` at `ts`, allocating nothing per row. `None` when the
+    /// attached store carries `kid`.
+    pub(crate) fn visit_slots_through(
+        &self,
+        store: Option<&dyn PropStore>,
+        ts: u64,
+        ids: &[NodeId],
+        kid: PropKeyId,
+        mut visit: impl FnMut(usize, Slot<'_>),
+    ) -> Option<()> {
+        if !record_serves(store, kid) {
+            return None;
+        }
+        let nodes = self.nodes.read_guard();
+        for (row, slot) in slots_of(&nodes, ids, ts, kid).enumerate() {
+            visit(row, slot);
+        }
+        Some(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,6 +565,15 @@ impl PropStore for Graph {
             id,
             kid,
         )
+    }
+
+    fn with_props(&self, ts: u64, id: NodeId, read: &mut dyn FnMut(Option<PropsView<'_>>)) {
+        let nodes = self.nodes.read_guard();
+        let view = nodes
+            .get(&id)
+            .and_then(|vers| visible_version(vers, ts))
+            .map(|v| v.live.props.view());
+        read(view);
     }
 
     fn point_batch(&self, ts: u64, ids: &[NodeId], kid: PropKeyId, out: &mut [Option<Value>]) {
@@ -618,7 +853,7 @@ impl Graph {
                         .live
                         .props
                         .iter()
-                        .map(|(kid, value)| (kid, value.clone()))
+                        .map(|(kid, value)| (kid, value.to_owned()))
                         .collect(),
                     deleted: false,
                 }),

@@ -68,7 +68,7 @@ fn sealed_corpus(fresh: usize) -> Corpus {
     g.begin_write().unwrap();
     for (_, _, _, rid) in &rels {
         if let Some(ts) = stamp(*rid) {
-            g.set_property_rel(*rid, "ts", Value::Int(ts));
+            g.set_property_rel(*rid, "ts", Value::Int(ts)).unwrap();
         }
     }
     g.commit_write();

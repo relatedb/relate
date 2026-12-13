@@ -68,7 +68,9 @@ pub(super) enum Chain<Live> {
 /// A node's inline slot costs the birth timestamp on top of the row: the
 /// spilled variant lives in the row's vector-capacity niche. A relationship
 /// row has no free niche, so its slot also carries the variant tag. On
-/// 32-bit targets the row is not 8-byte aligned and the slot pads.
+/// 32-bit targets the row is not 8-byte aligned and the slot pads. The row
+/// is the 4-byte label-set id and the packed property record's boxed
+/// slice (16 bytes), padded to 24 bytes.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
     std::mem::size_of::<Chain<crate::store::LiveNode>>()

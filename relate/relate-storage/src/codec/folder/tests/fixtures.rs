@@ -537,7 +537,9 @@ pub(super) fn names_by_id(graph: &Graph) -> BTreeMap<i64, String> {
 
 pub(super) fn set_name(graph: &Graph, id: i64, name: &str) {
     graph.begin_write().unwrap();
-    graph.set_property_node(id, "name", Value::String(name.into()));
+    graph
+        .set_property_node(id, "name", Value::String(name.into()))
+        .unwrap();
     graph.commit_write();
 }
 

@@ -128,7 +128,7 @@ impl PayloadProps for CompactProps {
     }
 
     fn get(&self, interner: &Interner, key: &str) -> Option<Value> {
-        self.get(interner.key_id(key)?).cloned()
+        self.view().get(interner.key_id(key)?).map(|v| v.to_owned())
     }
 }
 
@@ -368,7 +368,7 @@ impl RelPayload {
     pub(crate) fn get_by_id(&self, key: &str, kid: PropKeyId) -> Option<Value> {
         match self {
             Payload::Triple { id, amount, ts } => triple_prop(id, amount, *ts, key),
-            Payload::Other(props) => props.get(kid).cloned(),
+            Payload::Other(props) => props.view().get(kid).map(|v| v.to_owned()),
         }
     }
 }
@@ -470,7 +470,7 @@ impl Payload<CompactProps> {
             }
             Payload::Other(props) => {
                 for (k, v) in props.iter() {
-                    f(k, v);
+                    f(k, &v.to_owned());
                 }
             }
         }

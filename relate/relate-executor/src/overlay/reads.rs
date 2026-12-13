@@ -9,6 +9,7 @@ use relate_ir::Direction;
 use relate_names::{PropKeyId, Token};
 
 use super::{ExecGraph, WriteScratch};
+use crate::store::ValueRef;
 
 /// One candidate node as the scan-predicate check reads it: the write
 /// scratch's materialized copy (string-keyed), or the snapshot's live
@@ -37,9 +38,8 @@ impl ScanNode<'_> {
         match self {
             Self::Scratch(n) => n.properties().get(key).cloned().unwrap_or(Value::Null),
             Self::Live(live, _) => kid
-                .and_then(|kid| live.props.get(kid))
-                .cloned()
-                .unwrap_or(Value::Null),
+                .and_then(|kid| live.props.view().get(kid))
+                .map_or(Value::Null, |v| v.to_owned()),
         }
     }
 
@@ -50,10 +50,10 @@ impl ScanNode<'_> {
     /// gate never clones the stored string. The caller's `check` closure
     /// runs inside the one store read the gate opened, so the borrow
     /// outlives the check.
-    pub(crate) fn prop_value(&self, key: &str, kid: Option<PropKeyId>) -> Option<&Value> {
+    pub(crate) fn prop_value(&self, key: &str, kid: Option<PropKeyId>) -> Option<ValueRef<'_>> {
         match self {
-            Self::Scratch(n) => n.properties().get(key),
-            Self::Live(live, _) => kid.and_then(|kid| live.props.get(kid)),
+            Self::Scratch(n) => n.properties().get(key).map(ValueRef::from),
+            Self::Live(live, _) => kid.and_then(|kid| live.props.view().get(kid)),
         }
     }
 }
@@ -367,6 +367,85 @@ impl ExecGraph<'_> {
                 out.fill(None);
             }
         });
+    }
+
+    /// [`Self::node_prop_batch`] for every key of `keys`, into the matching
+    /// buffer of `outs` (each `ids.len()` long): the records are opened
+    /// once for the whole batch ([`Graph::point_batches_through`]).
+    pub(crate) fn node_prop_batches(
+        &self,
+        ids: &[NodeId],
+        keys: &[relate_names::NamedToken<PropKeyId>],
+        outs: &mut [Vec<Option<Value>>],
+        home: &mut crate::graph::ViewScratch,
+    ) {
+        assert_eq!(keys.len(), outs.len(), "one out buffer per key");
+        if self.has_write_overlay() {
+            for (key, out) in keys.iter().zip(outs.iter_mut()) {
+                self.node_prop_batch(ids, key, out);
+            }
+            return;
+        }
+        let kids: Vec<Option<PropKeyId>> = keys
+            .iter()
+            .map(|(name, token)| name.with_str(|text| self.prop_key_id_resolved(text, *token)))
+            .collect();
+        self.base.point_batches_through(
+            self.resolved_store().map(|store| store.as_ref()),
+            self.snapshot_ts(),
+            ids,
+            &kids,
+            outs,
+            home,
+        );
+    }
+
+    /// One property of `ids` gathered into a typed column
+    /// ([`crate::store::gather`]). Declines (`None`) under an uncommitted
+    /// write overlay, for a key no record holds, and when an attached store
+    /// carries the key, so callers fall back to `node_prop_batch`.
+    pub(crate) fn node_prop_gather<T: crate::store::Fixed>(
+        &self,
+        ids: &[NodeId],
+        key: &relate_names::NamedToken<PropKeyId>,
+    ) -> Option<crate::store::Gathered<T>> {
+        self.with_packed_key(key, |store, ts, kid| {
+            self.base.gather_through(store, ts, ids, kid)
+        })
+    }
+
+    /// The preamble the packed reads share: runs `read(store, snapshot ts,
+    /// key id)` unless a write overlay is open or the key is unknown, in
+    /// which case it declines (`None`).
+    fn with_packed_key<R>(
+        &self,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
+        read: impl FnOnce(Option<&dyn crate::PropStore>, u64, PropKeyId) -> Option<R>,
+    ) -> Option<R> {
+        if self.has_write_overlay() {
+            return None;
+        }
+        name.with_str(|text| {
+            let kid = self.prop_key_id_resolved(text, *token)?;
+            read(
+                self.resolved_store().map(|store| store.as_ref()),
+                self.snapshot_ts(),
+                kid,
+            )
+        })
+    }
+
+    /// [`Graph::visit_slots_through`] for one property of `ids`; declines
+    /// (`None`) exactly where [`Self::node_prop_gather`] does.
+    pub(crate) fn node_prop_visit(
+        &self,
+        ids: &[NodeId],
+        key: &relate_names::NamedToken<PropKeyId>,
+        visit: impl FnMut(usize, crate::store::Slot<'_>),
+    ) -> Option<()> {
+        self.with_packed_key(key, |store, ts, kid| {
+            self.base.visit_slots_through(store, ts, ids, kid, visit)
+        })
     }
 
     /// Vectorized range/comparison filter over `ids` and active bits in `mask`.

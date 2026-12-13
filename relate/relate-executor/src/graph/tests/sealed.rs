@@ -343,7 +343,8 @@ fn a_zero_hop_sealed_region_reclaims_its_tombstones_at_the_checkpoint() {
         // mechanics are what this test pins.
         let pin = g.pin_now().unwrap();
         g.begin_write().unwrap();
-        g.set_property_rel(id, "ts", Value::Int(1000 + round));
+        g.set_property_rel(id, "ts", Value::Int(1000 + round))
+            .unwrap();
         g.delete_rel(id);
         g.commit_write();
         drop(pin);
@@ -441,7 +442,8 @@ fn delta_hop_delete_and_reposition_record_the_tombstone_without_a_decode() {
     assert!(t.xmax > 0);
 
     g.begin_write().unwrap();
-    g.set_property_rel(moved, "ts", Value::Int(floor + 5));
+    g.set_property_rel(moved, "ts", Value::Int(floor + 5))
+        .unwrap();
     g.commit_write();
     let tombstones = g.out_side().sealed().region(a).unwrap().tombstones(type_id);
     let t = tombstones
@@ -468,7 +470,7 @@ fn gc_at_the_pinned_horizon_keeps_a_relocated_delta_hop() {
     let id = ids[5];
 
     g.begin_write().unwrap();
-    g.set_property_rel(id, "ts", Value::Int(100));
+    g.set_property_rel(id, "ts", Value::Int(100)).unwrap();
     g.commit_write();
     let pin = g.pin_now().unwrap();
     let pinned = pin.ts();
@@ -552,7 +554,8 @@ fn sealed_chunk_write_path_charges_match_the_recount_oracle() {
 
     // A ts-reposition tombstones the sealed hop and adds a delta hop.
     g.begin_write().unwrap();
-    g.set_property_rel(ids[6], "ts", Value::Int(floor + 1));
+    g.set_property_rel(ids[6], "ts", Value::Int(floor + 1))
+        .unwrap();
     g.commit_write();
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 

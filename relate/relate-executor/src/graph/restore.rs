@@ -167,6 +167,10 @@ impl Graph {
         let mut next = 0;
         for node in nodes {
             next = next.max(checked_persisted_id(node.id, "node")?);
+            crate::props::ensure_survives_stored_form(
+                format_args!("node {}", node.id),
+                node.properties().iter(),
+            )?;
         }
         self.next_node_id.fetch_max(next, Ordering::Relaxed);
         self.catalog
@@ -207,6 +211,10 @@ impl Graph {
             next = next.max(checked_persisted_id(rel.id, "relationship")?);
             checked_persisted_id(rel.start, "relationship start")?;
             checked_persisted_id(rel.end, "relationship end")?;
+            crate::props::ensure_survives_stored_form(
+                format_args!("relationship {}", rel.id),
+                rel.properties().iter(),
+            )?;
         }
         self.next_rel_id.fetch_max(next, Ordering::Relaxed);
         {

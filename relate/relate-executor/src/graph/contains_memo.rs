@@ -10,6 +10,7 @@ use relate_names::PropKeyId;
 use relate_planner::ContainsCount;
 
 use super::{visible_version, Graph};
+use crate::store::ValueRef;
 
 /// How many of a label's nodes a sampled `CONTAINS` estimate reads before
 /// it extrapolates (LABS-643): enough that a rare needle still surfaces in
@@ -186,16 +187,16 @@ impl Graph {
         let matches = sample
             .iter()
             .filter(|id| {
-                // The raw version's one-slot `CompactProps::get`, not
+                // The raw version's one-slot `PropsView::get`, not
                 // `node_at`: the sample must not materialize a property
                 // map per node (the profile-hot `to_map` path, ADR-0033),
                 // and the visible version's probe stays inside the one
                 // `nodes` guard it borrows.
                 self.nodes.get(id).is_some_and(|vers| {
                     visible_version(&vers, ts).is_some_and(|ver| {
-                        ver.live.props.get(kid).is_some_and(|value| {
-                            value.as_string().is_some_and(|s| s.contains(needle))
-                        })
+                        ver.live.props.view().get(kid).is_some_and(
+                            |value| matches!(value, ValueRef::Str(s) if s.contains(needle)),
+                        )
                     })
                 })
             })

@@ -250,11 +250,13 @@ fn single_row_over_target_reopens_and_hard_page_or_row_failure_keeps_wal() {
             let old = get_object(&store, MANIFEST_JSON).unwrap();
 
             graph.begin_write().unwrap();
-            graph.set_property_node(
-                0,
-                "big",
-                relate_core::Value::String("x".repeat(payload_len).into()),
-            );
+            graph
+                .set_property_node(
+                    0,
+                    "big",
+                    relate_core::Value::String("x".repeat(payload_len).into()),
+                )
+                .unwrap();
             commit_open_write(&graph, &mut wal);
             let lsn = wal.lsn;
             let err = checkpoint_at(&store, &graph, lsn, graph.commit_ts(), MAX_FILE).unwrap_err();

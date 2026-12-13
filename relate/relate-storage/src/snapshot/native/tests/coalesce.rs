@@ -106,7 +106,7 @@ fn interleaved_dirty_clean_rels_stay_one_shard() {
     let ids = graph.all_rel_ids();
     graph.begin_write().unwrap();
     for id in ids.into_iter().filter(|id| id % 2 == 0) {
-        graph.set_property_rel(id, "round", Value::Int(1));
+        graph.set_property_rel(id, "round", Value::Int(1)).unwrap();
     }
     let ts = apply_commit(&graph);
     checkpoint_at(&store, &graph, 0, ts, MAX_FILE).unwrap();
@@ -312,7 +312,9 @@ fn overlapping_legacy_parts_heal_on_next_checkpoint() {
 
     // A write far from the overlap still heals it: node 5 is held once.
     opened.begin_write().unwrap();
-    opened.set_property_node(2_000_000, "round", Value::Int(1));
+    opened
+        .set_property_node(2_000_000, "round", Value::Int(1))
+        .unwrap();
     let ts = apply_commit(&opened);
     checkpoint_at(&store, &opened, 0, ts, MAX_FILE).unwrap();
     assert_healed(&store, &opened);

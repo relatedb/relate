@@ -35,7 +35,7 @@ use relate_model::{Constraint, ConstraintType};
 use relate_names::PropKeyId;
 
 use crate::group_key::GroupKey;
-use crate::store::{Interner, LiveNode, LiveRel, PayloadKeyIds};
+use crate::store::{Interner, LiveNode, LiveRel, PayloadKeyIds, ValueRef};
 
 use super::{EntityId, Graph};
 
@@ -198,7 +198,11 @@ impl KeySpec {
         if !node.has_label(interner, label_id) {
             return None;
         }
-        Self::tuple_of(self.property_ids.iter().map(|&kid| node.props.get(kid)))
+        Self::tuple_of(
+            self.property_ids
+                .iter()
+                .map(|&kid| node.props.view().get(kid)),
+        )
     }
 
     /// The tuple a live relationship carries for this constraint — the
@@ -218,7 +222,7 @@ impl KeySpec {
                 values[slot] = Some(value.clone());
             }
         });
-        Self::tuple_of(values.iter().map(Option::as_ref))
+        Self::tuple_of(values.iter().map(|v| v.as_ref().map(ValueRef::from)))
     }
 
     /// The one equivalence-key derivation every tuple source routes through:
@@ -228,14 +232,16 @@ impl KeySpec {
     /// itself, and a missing `key` component is the required-property check,
     /// not uniqueness. The label/type membership check stays at each call
     /// site; only the values→tuple loop lives here.
-    fn tuple_of<'a>(values: impl ExactSizeIterator<Item = Option<&'a Value>>) -> Option<KeyTuple> {
+    fn tuple_of<'a>(
+        values: impl ExactSizeIterator<Item = Option<ValueRef<'a>>>,
+    ) -> Option<KeyTuple> {
         let mut keys = Vec::with_capacity(values.len());
         for value in values {
-            let value = value?;
+            let value = value?.to_owned();
             if value.is_null() {
                 return None;
             }
-            keys.push(GroupKey::for_property_index(value)?);
+            keys.push(GroupKey::for_property_index(&value)?);
         }
         Some(keys.into_boxed_slice())
     }

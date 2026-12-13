@@ -26,7 +26,7 @@
 //! range dead; arena compaction rides the checkpoint fold
 //! ([`SealedArena::compact`]).
 
-mod bitpack;
+pub(crate) mod bitpack;
 mod codec;
 mod delta;
 #[cfg(test)]

@@ -36,3 +36,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 # end-to-end layer (`temporal::WEEK_FORM_DATE_CONTROLS`).
 relate-test-support = { workspace = true }
 tempfile = { workspace = true }
+proptest = { workspace = true }

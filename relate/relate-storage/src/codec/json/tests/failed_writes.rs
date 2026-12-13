@@ -45,7 +45,9 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
             relate_core::PropertyMap::share(BTreeMap::from([("ok".into(), Value::Int(1))])),
         ))
         .unwrap();
-    invalid
+    // A point with a non-finite coordinate has no stored form: the restore
+    // refuses it, naming the entity and path the checkpoint guard used to.
+    let error = invalid
         .load_checkpoint_node(Node::new(
             2,
             Arc::new(vec!["N".into()]),
@@ -59,16 +61,15 @@ fn assert_invalid_write_does_not_publish(store: &StoreTarget, reopened: &StoreTa
                 }),
             )])),
         ))
-        .unwrap();
-    invalid.set_commit_ts(1);
-    let error = crate::checkpoint(store, &invalid, None).unwrap_err();
+        .unwrap_err();
     assert!(matches!(error, Error::Storage(_)), "{error}");
     assert!(
         error
             .to_string()
-            .contains("node 2: invalid graph property $.point.x"),
+            .contains("node 2: invalid property $.point"),
         "{error}"
     );
+    invalid.set_commit_ts(1);
 
     // A nested non-finite scalar in a relationship also fails the entire write.
     let nested = Graph::default();
@@ -297,8 +298,6 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
             None
         };
         for (name, value, relationship, nested, reason) in &cases {
-            let invalid = graph_with_invalid_temporal(value.clone(), *relationship, *nested);
-            let error = crate::checkpoint(store, &invalid, None).expect_err(name);
             let entity = if *relationship {
                 "relationship 3"
             } else {
@@ -309,13 +308,23 @@ fn assert_temporal_write_guard(store: &StoreTarget, reopened: &StoreTarget) {
             } else {
                 "$.bad"
             };
+            // A value the record form holds reaches the checkpoint guard; one
+            // it cannot carry is refused by the restore before it.
+            let (error, expected) =
+                match graph_with_invalid_temporal(value.clone(), *relationship, *nested) {
+                    Ok(invalid) => (
+                        crate::checkpoint(store, &invalid, None).expect_err(name),
+                        format!("{entity}: invalid graph property {path}: {reason}"),
+                    ),
+                    Err(error) => (
+                        error,
+                        format!(
+                            "{entity}: invalid property {path}: the value does not survive its stored form"
+                        ),
+                    ),
+                };
             assert!(matches!(error, Error::Storage(_)), "{name}: {error}");
-            assert!(
-                error.to_string().contains(&format!(
-                    "{entity}: invalid graph property {path}: {reason}"
-                )),
-                "{name}: {error}"
-            );
+            assert!(error.to_string().contains(&expected), "{name}: {error}");
             if let Some((graph_before, manifest_before)) = &previous {
                 assert_eq!(
                     crate::snapshot::get_object(store, GRAPH_JSON).unwrap(),
@@ -429,12 +438,14 @@ fn assert_local_datetime_range_checkpoint(store: &StoreTarget, reopened: &StoreT
             None
         };
         for (utc, offset, relationship, nested) in cases {
-            let graph = graph_with_invalid_temporal(
+            // Out of the record form's range, so the restore refuses the value
+            // before any checkpoint sees it.
+            let error = graph_with_invalid_temporal(
                 fixed_offset_datetime(utc, offset),
                 relationship,
                 nested,
-            );
-            let error = crate::checkpoint(store, &graph, None).unwrap_err();
+            )
+            .expect_err("the restore refuses the unrepresentable local time");
             let (entity, path) = if nested {
                 ("relationship 3", "$.payload.items[0].bad")
             } else {
@@ -443,7 +454,7 @@ fn assert_local_datetime_range_checkpoint(store: &StoreTarget, reopened: &StoreT
             assert!(matches!(error, Error::Storage(_)), "{error}");
             assert!(
                 error.to_string().contains(&format!(
-                    "{entity}: invalid graph property {path}: DateTime local time out of range"
+                    "{entity}: invalid property {path}: the value does not survive its stored form"
                 )),
                 "{error}"
             );

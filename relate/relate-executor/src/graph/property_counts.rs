@@ -207,9 +207,9 @@ impl PropertyCounts {
 /// A live row's counted properties: each non-null value under its key,
 /// classified by the one shared classifier.
 fn counted_props<'a>(props: &'a CompactProps) -> impl Iterator<Item = (PropKey, ValueShape)> + 'a {
-    props
-        .iter()
-        .filter_map(|(kid, value)| Some((PropKey::Id(kid), ValueShape::of_value(value)?)))
+    props.view().iter().filter_map(|(kid, value)| {
+        Some((PropKey::Id(kid), ValueShape::of_value(&value.to_owned())?))
+    })
 }
 
 fn counted_payload(
@@ -313,8 +313,8 @@ impl Graph {
             Payload::Other(props) => RelEditBefore::Key(
                 self.interner
                     .key_id(key)
-                    .and_then(|kid| props.get(kid))
-                    .and_then(ValueShape::of_value),
+                    .and_then(|kid| props.view().get(kid))
+                    .and_then(|v| ValueShape::of_value(&v.to_owned())),
             ),
         }
     }
@@ -338,8 +338,8 @@ impl Graph {
                 let after = self
                     .interner
                     .key_id(key)
-                    .and_then(|kid| props.get(kid))
-                    .and_then(ValueShape::of_value);
+                    .and_then(|kid| props.view().get(kid))
+                    .and_then(|v| ValueShape::of_value(&v.to_owned()));
                 if before != after {
                     // A key with a value on either side has an id.
                     let kid = self

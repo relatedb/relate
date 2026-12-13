@@ -490,7 +490,7 @@ mod tests {
         let before = g.commit_ts();
         g.begin_write().unwrap();
         g.delete_node(dead, true).unwrap();
-        g.set_property_node(failing, "x", Value::Int(0));
+        g.set_property_node(failing, "x", Value::Int(0)).unwrap();
         g.commit_write();
         let after = g.commit_ts();
 

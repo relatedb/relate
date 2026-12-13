@@ -68,6 +68,8 @@ use relate_core::{Temporal, Value, VectorCoordKind};
 use relate_model::canonical_key::f64_exact_i64;
 use relate_model::Coord;
 
+use crate::store::ValueRef;
+
 /// Process-global monotonically increasing nonce source for NaN keys. Every
 /// NaN encountered while a key is built claims a fresh nonce, so two NaNs
 /// never collide -- including NaNs nested inside lists/maps/points. The
@@ -336,6 +338,25 @@ impl GroupKey {
         Some(GroupKey(norm(value)))
     }
 
+    /// [`Self::for_property_index`]'s [`Self::logical_bytes`] over a packed
+    /// read, without building the key: a scalar or a temporal is priced
+    /// from its tag and length (no allocation, no JSON parse — every
+    /// temporal keys to the one fixed figure); a nested or tagged value
+    /// is decoded and priced through the key itself.
+    pub(crate) fn property_index_bytes(value: &ValueRef) -> Option<u64> {
+        match value {
+            ValueRef::Null | ValueRef::Bool(_) => Some(TAG + 1),
+            ValueRef::Int(_) => Some(NORM_NUM_BYTES),
+            ValueRef::Float(f) => (!f.is_nan()).then_some(NORM_NUM_BYTES),
+            ValueRef::Str(s) => Some(TAG + HDR + s.len() as u64),
+            ValueRef::Temporal(_) => Some(TEMPORAL_BYTES),
+            ValueRef::Borrowed(v) => Self::for_property_index(v).map(|k| k.logical_bytes()),
+            ValueRef::List(_) | ValueRef::Map(_) | ValueRef::Json(_) => {
+                Self::for_property_index(&value.to_owned()).map(|k| k.logical_bytes())
+            }
+        }
+    }
+
     /// The integer this key stands for: an `Int`, or a `Float` that is an
     /// exact `i64` (both normalize to the same key). `None` for every other
     /// value. The lazy equality pairs key their dominant integer buckets by
@@ -536,6 +557,8 @@ pub(crate) fn identity_narrower_than_eq(value: &Value) -> bool {
 /// Rough heap size of a normalized key tree: an 8-byte enum tag plus payload.
 const TAG: u64 = 8;
 const HDR: u64 = 16; // String/Vec header.
+/// A temporal key's encoded figure, whatever its kind.
+const TEMPORAL_BYTES: u64 = TAG + 24;
 /// One `NormNum`'s encoded figure (the `Norm::Num` arm's TAG + 16) — the
 /// shared figure for every `Vec<NormNum>` (`Norm::Point.coords`,
 /// `Norm::Vector.values`) and the scalar arm itself.
@@ -564,7 +587,7 @@ fn norm_bytes(n: &Norm) -> u64 {
         }
         Norm::Node(_) | Norm::Rel(_) => TAG + 8,
         Norm::Path(ns, rs) => TAG + 2 * HDR + (ns.len() + rs.len()) as u64 * (TAG + 8),
-        Norm::Temporal(_) => TAG + 24,
+        Norm::Temporal(_) => TEMPORAL_BYTES,
         Norm::Uuid(_) => TAG + 16,
         Norm::Point { coords, .. } => norm_num_vec_bytes(coords.len() as u64, 4),
         Norm::Vector { values, .. } => norm_num_vec_bytes(values.len() as u64, 1),

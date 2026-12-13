@@ -187,7 +187,7 @@ fn the_walk_route_counts_what_the_counters_count() {
     apply_commit(&graph);
     graph.begin_write().unwrap();
     for id in (0..5000i64).step_by(5) {
-        graph.set_property_node(id, "n", Value::Null);
+        graph.set_property_node(id, "n", Value::Null).unwrap();
     }
     let ts = apply_commit(&graph);
     let ids = graph.all_node_ids_at(ts);
