@@ -786,16 +786,26 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    // Unroll fixed-length quantified / `*k` spellings first so `[:T*3]`,
-    // `->{3}`, and `(()-[:T]->()){3}` share the normal fixed-length
-    // `MorselPipeline` + `morsel_pipeline_count` ladder rather than falling
-    // through to the walker.
-    let single_pattern: Option<PathPattern> = match patterns.len() {
-        1 => {
-            let unrolled = matcher::chain_spelling(patterns);
-            unrolled.first().cloned()
+    // Unroll fixed-length quantified (`[:T*k]` / `->{k}` / `(()-[:T]->()){k}`)
+    // before varlen/GPM diversion; leave `DISTINCT` aggregates over quantified
+    // hops to `FrontierNfa` (O(V+E) BFS over `(node, state)` cells).
+    let single_pattern = match patterns {
+        [p] => {
+            let has_distinct = output
+                .items
+                .iter()
+                .any(|i| matches!(i.expr, relate_ir::Expr::Function { distinct: true, .. }));
+            let quantified = p
+                .elements
+                .iter()
+                .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)));
+            if quantified && has_distinct {
+                None
+            } else {
+                matcher::chain_spelling(patterns).first().cloned()
+            }
         }
-        2 => super::kernels::matcher::merge_two_one_hop_patterns(patterns),
+        [_, _] => super::kernels::matcher::merge_two_one_hop_patterns(patterns),
         _ => None,
     };
 
