@@ -154,7 +154,13 @@ pub(crate) fn try_match_folds(
             return Ok(Some((folded, kernel)));
         }
     }
-    let single_hop = patterns.len() == 1 && patterns[0].rels.len() == 1;
+    let single_hop = patterns.len() == 1
+        && patterns[0].rels.len() == 1
+        && !patterns[0].rels[0].var_length
+        && !patterns[0]
+            .elements
+            .iter()
+            .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)));
     for (rung, modes) in DEFAULT_SINGLE_HOP_RUNGS {
         if modes.admits(*match_mode, single_hop) {
             if let Some(folded) = rung(&ctx)? {
