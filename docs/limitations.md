@@ -270,7 +270,7 @@ semantic error `SafeModeViolation` (CLI exit 6, HTTP 400/`42000`, Bolt
 | Refused shape | Exemptions | Remedy |
 |---|---|---|
 | `CREATE`/`MERGE` of a new named node without a label | anonymous `()` endpoints (the relationship-only `CREATE ()-[r:X]->()` form) and endpoints bound earlier in the body | give the node a label, e.g. `CREATE (n:Person)` |
-| a `MATCH` body whose final `RETURN`/`WITH` has no `LIMIT` and no reducing aggregate | constant-only `RETURN`/`WITH`, `SHOW`/`CALL`-only statements, and write tails (`MATCH … SET`/`DELETE`); `collect()` does **not** count as a reducing aggregate because it buffers every row | add `LIMIT <n>`, or return `count(*)`/another reducing aggregate |
+| a `MATCH` body whose final `RETURN`/`WITH` has no `LIMIT` and no reducing aggregate | constant-only `RETURN`/`WITH`, `SHOW`/`CALL`-only statements, and write tails (`MATCH … SET`/`DELETE`); `collect()` does **not** count as a reducing aggregate because it buffers every row, and a grouping key beside an aggregate (`RETURN n.name, count(*)`) is refused because it is one row per distinct key | add `LIMIT <n>`, or return only aggregates such as `count(*)` |
 
 | | |
 |---|---|

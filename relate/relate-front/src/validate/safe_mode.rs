@@ -327,8 +327,9 @@ fn validate_bounded_reads(
     }
     Err(safe_mode_violation(
         UNBOUNDED_READ_SHAPE,
-        "add `LIMIT <n>`, or return an aggregate such as `count(*)`, so the read has \
-         a bounded result",
+        "add `LIMIT <n>`, or return only aggregates such as `count(*)` (a grouping key \
+         beside an aggregate, as in `RETURN n.name, count(*)`, returns one row per \
+         distinct key, so it is still unbounded)",
     ))
 }
 
@@ -850,6 +851,13 @@ mod tests {
             let error = parse_and_lower_safe(query).unwrap_err();
             assert!(error.contains("SafeModeViolation"), "{query}: {error}");
             assert!(error.contains("unbounded read"), "{query}: {error}");
+            // The remedy names the grouping key, not "return an aggregate",
+            // which the statement already did.
+            assert!(error.contains("grouping key"), "{query}: {error}");
+            assert!(
+                error.contains("one row per distinct key"),
+                "{query}: {error}"
+            );
         }
         // All-aggregate (or constant) projections reduce to one row per group.
         for query in [

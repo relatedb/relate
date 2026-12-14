@@ -471,8 +471,9 @@ pub struct OpenOptions {
     /// dangerous statement shapes — a new named node without a label, and a
     /// `MATCH` read without `LIMIT` or a reducing aggregate (the exemption is
     /// per item: any `collect()` item refuses even beside a reducing
-    /// aggregate). Default `false`; never auto-detected. A policy, not a
-    /// database limit.
+    /// aggregate, and so does a grouping key such as `n.name` beside
+    /// `count(*)`, which returns one row per distinct key). Default `false`;
+    /// never auto-detected. A policy, not a database limit.
     pub safe_mode: bool,
     /// The experimental Vortex columnar property store (ADR-0665, the
     /// gate is ADR-0703): `true` attaches the store at this open — point
