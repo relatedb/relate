@@ -1,6 +1,7 @@
 //! Integration tests exercising the repository's committed `docs/ontology.yaml`
-//! tools over MCP in read-only vault mode, including standalone `ontology-tools`
-//! opt-in without `ontology` (ADR-0912).
+//! (schema/tools) and `docs/relate.yaml` (default preview set) over MCP in
+//! read-only vault mode, including standalone `ontology-tools` opt-in without
+//! `ontology` (ADR-0912).
 
 use std::sync::Arc;
 
@@ -10,15 +11,38 @@ use serde_json::json;
 
 use super::{both_previews, call_json, call_text, listed_names, read_only_shared_server};
 
-/// Build a throwaway markdown vault carrying the repository's committed
-/// `docs/ontology.yaml` beside two controlled fixture ADRs and open it
-/// read-only with `preview`.
-fn open_fixture_vault(preview: PreviewFeatures) -> (tempfile::TempDir, Arc<Database>) {
+const DOCS_VAULT_TOOLS: &[&str] = &[
+    "get_ontology",
+    "search_adrs",
+    "adrs_by_area_and_status",
+    "adr__by_tag",
+    "adr__citations",
+    "supersedes__chain",
+];
+
+fn assert_lists_docs_vault_tools(names: &[String], ctx: &str) {
+    for &expected in DOCS_VAULT_TOOLS {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "{ctx}: expected {expected} in {names:?}"
+        );
+    }
+}
+
+/// Build a throwaway markdown vault carrying the named files from the
+/// repository's `docs/` directory beside two controlled fixture ADRs and open
+/// it read-only with `preview`.
+fn open_fixture_vault_with_docs_files(
+    preview: PreviewFeatures,
+    docs_files: &[&str],
+) -> (tempfile::TempDir, Arc<Database>) {
     relate::test_opts::assert_preview_unset();
-    let docs_ontology =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ontology.yaml");
+    let docs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     let dir = tempfile::tempdir().unwrap();
-    std::fs::copy(&docs_ontology, dir.path().join("ontology.yaml")).unwrap();
+    for &file in docs_files {
+        std::fs::copy(docs_dir.join(file), dir.path().join(file))
+            .unwrap_or_else(|err| panic!("copy docs/{file} into fixture vault: {err}"));
+    }
     let adr_dir = dir.path().join("adr");
     std::fs::create_dir_all(&adr_dir).unwrap();
     std::fs::write(
@@ -40,9 +64,15 @@ fn open_fixture_vault(preview: PreviewFeatures) -> (tempfile::TempDir, Arc<Datab
                 ..OpenOptions::default()
             },
         )
-        .expect("fixture vault with repo docs/ontology.yaml opens read-only"),
+        .unwrap_or_else(|err| {
+            panic!("fixture vault carrying {docs_files:?} opens read-only: {err}")
+        }),
     );
     (dir, db)
+}
+
+fn open_fixture_vault(preview: PreviewFeatures) -> (tempfile::TempDir, Arc<Database>) {
+    open_fixture_vault_with_docs_files(preview, &["ontology.yaml"])
 }
 
 #[test]
@@ -79,19 +109,7 @@ fn repo_docs_ontology_tools_list_and_run_readonly_via_mcp() {
     let (_dir, db) = open_fixture_vault(both_previews());
     let list_server = read_only_shared_server(&db, Some(OntologyToolsMode::List));
     let names = listed_names(&list_server);
-    for expected in [
-        "get_ontology",
-        "search_adrs",
-        "adrs_by_area_and_status",
-        "adr__by_tag",
-        "adr__citations",
-        "supersedes__chain",
-    ] {
-        assert!(
-            names.iter().any(|n| n == expected),
-            "expected {expected} in {names:?}"
-        );
-    }
+    assert_lists_docs_vault_tools(&names, "explicit ontology + ontology-tools");
 
     let search_env = call_json(
         &list_server,
@@ -151,4 +169,15 @@ fn repo_docs_ontology_tools_discover_and_run_in_search_mode() {
         run_env["rows"][0]["references"],
         json!(["0001-ontology-base"])
     );
+}
+
+#[test]
+fn repo_docs_relate_yaml_enables_ontology_and_ontology_tools_by_default() {
+    let (_dir, db) = open_fixture_vault_with_docs_files(
+        PreviewFeatures::none(),
+        &["ontology.yaml", "relate.yaml"],
+    );
+    let server = read_only_shared_server(&db, None);
+    let names = listed_names(&server);
+    assert_lists_docs_vault_tools(&names, "docs/relate.yaml default preview set");
 }
