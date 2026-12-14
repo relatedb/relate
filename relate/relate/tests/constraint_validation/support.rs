@@ -112,3 +112,37 @@ pub(crate) const TARGET_LABEL: &str =
     "ALTER CURRENT GRAPH TYPE SET { (:B => {name :: STRING}), ()-[:R =>]->(:B) }";
 pub(crate) const TARGET_LABEL_EXISTENCE: &str =
     "CREATE CONSTRAINT r_tgt FOR (s)-[r:R]->(t) REQUIRE t:B";
+
+/// A property type violation by a STRING on node `id`, constraint `name`
+/// (label `P`, property `age`, declared `INTEGER`).
+pub(crate) fn typed_node(name: &str, id: i64) -> String {
+    crate::common::values::property_type(
+        name,
+        &format!("Node({id}) with label `P`"),
+        "age",
+        "INTEGER",
+        "STRING",
+    )
+}
+
+/// [`typed_node`] under the `TYPED` constraint, `p_age`.
+pub(crate) fn p_age(id: i64) -> String {
+    typed_node("p_age", id)
+}
+
+/// A property type violation by a STRING on relationship `id`, constraint
+/// `name` (type `R`, property `t`, declared `INTEGER`).
+pub(crate) fn typed_rel(name: &str, id: i64) -> String {
+    crate::common::values::property_type(
+        name,
+        &format!("Relationship({id}) with type `R`"),
+        "t",
+        "INTEGER",
+        "STRING",
+    )
+}
+
+/// [`typed_rel`] under the `REL_TYPED` constraint, `r_t`.
+pub(crate) fn r_t(id: i64) -> String {
+    typed_rel("r_t", id)
+}

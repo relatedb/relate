@@ -774,7 +774,7 @@ fn loaded_files_that_break_the_graph_type_refuse_the_open_by_codec_key() {
     let err = refused(&ONTOLOGY.replace("{ type: STRING }", "{ type: INTEGER }"));
     assert!(
         err.contains("folder codec 'names': open: the loaded node 'a' violates the store's graph type: property 'name' :: INTEGER")
-            && err.contains("property type"),
+            && err.contains("to be of type `INTEGER`"),
         "{err}"
     );
 

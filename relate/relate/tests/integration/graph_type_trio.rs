@@ -170,7 +170,7 @@ fn optional_properties_inherit_and_restrict() {
     run(&mut c, "CREATE (:Pier1:Pier4 {tonnage: 'ok'})");
     // Pier2's restriction is enforced on its own nodes.
     let err = err_text(c.query("CREATE (:Pier1:Pier2 {tonnage: 42})"));
-    assert!(err.contains("property type"), "{err}");
+    assert!(err.contains("to be of type"), "{err}");
 }
 
 // ---------------------------------------------------------------------
@@ -531,7 +531,7 @@ fn a_child_restriction_is_enforced_beyond_the_parent_rules() {
         }",
     );
     let err = err_text(c.query("CREATE (:Tug:Barge:Escort {flag: 1})"));
-    assert!(err.contains("property type"), "{err}");
+    assert!(err.contains("to be of type"), "{err}");
     run(
         &mut c,
         "CREATE (:Tug:Barge:Escort {flag: 1.5, flag2: false})",
@@ -562,7 +562,7 @@ fn inheritance_chains_and_multiple_parents() {
     let err = err_text(c.query(
         "CREATE (:Light1:Light2:Escort {flag1: 'port', flag3: true, flag4: 1.5, flag2: 'no'})",
     ));
-    assert!(err.contains("property type"), "{err}");
+    assert!(err.contains("to be of type"), "{err}");
     run(
         &mut c,
         "CREATE (:Light1:Light2:Escort {flag1: 'port', flag2: 2, flag3: true, flag4: 1.5})",
@@ -680,7 +680,7 @@ fn adding_a_type_on_an_implied_label_is_inheritance() {
     // absent property, but a wrong-typed one fails.
     run(&mut c, "CREATE (:Tug:Barge)");
     let err = err_text(c.query("CREATE (:Tug:Barge {flag2: 'no'})"));
-    assert!(err.contains("property type"), "{err}");
+    assert!(err.contains("to be of type"), "{err}");
     run(&mut c, "CREATE (:Tug:Barge {flag1: 'port', flag2: 1})");
 }
 

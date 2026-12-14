@@ -22,3 +22,5 @@ mod persistence;
 mod replay;
 #[path = "constraint_validation/transactions.rs"]
 mod transactions;
+#[path = "constraint_validation/type_message.rs"]
+mod type_message;

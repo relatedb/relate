@@ -128,7 +128,10 @@ pub use traversal::{
     require_traversal_depth, traversal_depth_exceeded_message, MAX_TRAVERSAL_DEPTH,
     MAX_TRAVERSAL_DEPTH_CEILING,
 };
-pub use typename::{bare_type_name, camel_value_name, expected_value_type_detail, value_type_name};
+pub use typename::{
+    bare_type_name, camel_value_name, expected_value_type_detail, property_value_type_name,
+    value_type_name,
+};
 pub use value::{
     bytes_logical_bytes, crosses_uuid, logical_bytes_within, logical_bytes_within_memo, next_depth,
     pack_decoded_values, point_component, point_to_string_text, str_logical_bytes, tagged_str,

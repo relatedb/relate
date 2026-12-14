@@ -130,9 +130,20 @@ pub fn requires(name: &str) -> String {
 }
 
 /// The error text of a `propertyType` violation of constraint `name`
-/// (ADR-0172).
-pub fn property_type(name: &str) -> String {
-    format!("semantic error: ConstraintValidationFailed: `{name}` property type")
+/// (ADR-0172): `entity` is the rendered offender (`Node(0) with label \`P\``),
+/// then the property, the declared type and the offending value's type.
+pub fn property_type(
+    name: &str,
+    entity: &str,
+    property: &str,
+    required: &str,
+    actual: &str,
+) -> String {
+    format!(
+        "semantic error: ConstraintValidationFailed: {entity} required the property \
+         `{property}` to be of type `{required}`, but was of type `{actual}` \
+         (constraint `{name}`)"
+    )
 }
 
 /// The error text of a constraint *creation* failure over violating data

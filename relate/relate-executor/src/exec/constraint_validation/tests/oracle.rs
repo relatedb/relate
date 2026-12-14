@@ -6,9 +6,12 @@
 use std::str::FromStr;
 
 use relate_core::{Error, Result, Value};
-use relate_model::ConstraintType;
+use relate_model::{ConstraintType, EntityKind};
 
-use super::super::{endpoint_label_error, parse_constraint_type, validate_constraints, Endpoint};
+use super::super::{
+    endpoint_label_error, parse_constraint_type, property_type_error, validate_constraints,
+    Endpoint,
+};
 use super::harness::*;
 use crate::exec::redo_slice::ValidationSlice;
 use crate::exec::test_support::{
@@ -576,10 +579,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
             .as_deref()
             .map(|ty| {
                 parse_constraint_type(ty).ok_or_else(|| {
-                    Error::semantic(format!(
-                        "ConstraintValidationFailed: `{}` property type",
-                        constraint.name
-                    ))
+                    super::super::unparseable_property_type_error(&constraint.name).into_error()
                 })
             })
             .transpose()?;
@@ -623,6 +623,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                     .collect();
                 oracle_values(
                     &constraint,
+                    (EntityKind::Relationship, id),
                     &values,
                     required,
                     unique,
@@ -662,6 +663,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
                     .collect();
                 oracle_values(
                     &constraint,
+                    (EntityKind::Node, id),
                     &values,
                     required,
                     unique,
@@ -676,6 +678,7 @@ fn full_scan_oracle(graph: &ExecGraph<'_>) -> Result<()> {
 
 fn oracle_values(
     constraint: &relate_catalog::ConstraintDef,
+    (entity, id): (EntityKind, i64),
     values: &[Value],
     required: bool,
     unique: bool,
@@ -689,14 +692,11 @@ fn oracle_values(
         )));
     }
     if let Some(ty) = property_type {
-        if values
+        if let Some(value) = values
             .first()
-            .is_some_and(|value| !crate::eval::value_matches_type(value, ty))
+            .filter(|value| !crate::eval::value_matches_type(value, ty))
         {
-            return Err(Error::semantic(format!(
-                "ConstraintValidationFailed: `{}` property type",
-                constraint.name
-            )));
+            return Err(property_type_error(constraint, entity, id, value).into_error());
         }
     }
     if unique && values.iter().all(|value| !value.is_null()) {

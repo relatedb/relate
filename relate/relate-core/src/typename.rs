@@ -2,11 +2,12 @@
 //!
 //! The one `Value` → Cypher-type-name spelling and the one type-union order
 //! (CIP-100, mirroring the parser's `type_normalize::rank`; a pinning test in
-//! each crate fails when its table moves). Three renderings come from this
+//! each crate fails when its table moves). Four renderings come from this
 //! module: [`value_type_name`] for the executor's `valueType()` surface (its
 //! `exec`/`eval` call sites import `relate_core::value_type_name`),
 //! [`bare_type_name`] for the 22N27/22NB1 dynamic-operand detail text, which
-//! drops the nullability suffix, and [`camel_value_name`] for live's
+//! drops the nullability suffix, [`property_value_type_name`] for a property
+//! type constraint violation, which drops only the outermost suffix, and [`camel_value_name`] for live's
 //! `Type mismatch: … but was <Type>` sentences — a third spelling family
 //! (CamelCase sentence names), stated beside the UPPER wire names because
 //! the two are not derivable from one another (`ZONED DATETIME` wires,
@@ -62,6 +63,14 @@ pub fn value_type_name(value: &Value) -> String {
         ),
         Value::List(values) => list_type_name(values),
     }
+}
+
+/// [`value_type_name`] without its outermost ` NOT NULL` only — the spelling
+/// a property type constraint violation reports for the offending value
+/// (`INTEGER`, `VECTOR<FLOAT32 NOT NULL>(3)`), the same shape the declared
+/// constraint type renders in. Inner occurrences keep their suffix.
+pub fn property_value_type_name(value: &Value) -> String {
+    strip_outer_not_null(&value_type_name(value)).to_string()
 }
 
 /// [`value_type_name`] without the nullability suffix — the type spelling the
@@ -523,6 +532,18 @@ fn value_type_sort_key(name: &str) -> (u8, usize) {
 mod tests {
     use super::*;
     use crate::temporal::Temporal;
+
+    /// A property type violation names the value's type without the outermost
+    /// ` NOT NULL`; the nested suffixes stay.
+    #[test]
+    fn property_value_type_name_drops_only_the_outer_suffix() {
+        assert_eq!(property_value_type_name(&Value::Int(1)), "INTEGER");
+        assert_eq!(
+            property_value_type_name(&list(vec![Value::Int(1)])),
+            "LIST<INTEGER NOT NULL>"
+        );
+        assert_eq!(property_value_type_name(&Value::Null), "NULL");
+    }
 
     /// The one list-construction helper the union tests share.
     fn list(values: Vec<Value>) -> Value {

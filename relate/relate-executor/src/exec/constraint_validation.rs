@@ -301,7 +301,7 @@ impl Endpoint {
     }
 }
 
-/// One broken constraint rule, typed: the four per-entity rule
+/// One broken constraint rule, typed: the per-entity rule
 /// constructors (`requires_error`, `property_type_error`,
 /// `node_label_error`, `endpoint_label_error`) and the uniqueness
 /// conflict — the whole vocabulary a constraint scan reports, so the
@@ -389,6 +389,51 @@ impl RuleFailure {
     }
 }
 
+/// A property type constraint violation, typed: which entity failed (kind
+/// and id), under which constrained label or relationship type, on which
+/// property, and the required and actual types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PropertyTypeViolation {
+    constraint: String,
+    entity: EntityKind,
+    id: i64,
+    /// The constrained label (node) or relationship type.
+    label: String,
+    property: String,
+    /// The constraint's declared type, in its canonical rendering.
+    required: String,
+    /// The offending value's type, as `valueType()` renders it.
+    actual: String,
+}
+
+impl PropertyTypeViolation {
+    /// The one message both the full scan and the incremental validator
+    /// raise (ADR-0172 §6), shaped like Neo4j's — ``Node(1) with label
+    /// `Sensor` required the property `embedding` to be of type …, but was
+    /// of type …`` — with the constraint name appended, where Relate names
+    /// every constraint violation by it.
+    fn message(&self) -> String {
+        let Self {
+            constraint,
+            entity,
+            id,
+            label,
+            property,
+            required,
+            actual,
+        } = self;
+        let (noun, site) = match entity {
+            EntityKind::Node => ("Node", "label"),
+            EntityKind::Relationship => ("Relationship", "type"),
+        };
+        format!(
+            "ConstraintValidationFailed: {noun}({id}) with {site} `{label}` required the \
+             property `{property}` to be of type `{required}`, but was of type `{actual}` \
+             (constraint `{constraint}`)"
+        )
+    }
+}
+
 /// One entity's per-entity outcome under one constraint.
 enum Visit {
     /// Not live, or not of the constraint's label/type.
@@ -460,7 +505,8 @@ impl<'c> ConstraintCheck<'c> {
             .property_type
             .as_deref()
             .map(|ty| {
-                parse_constraint_type(ty).ok_or_else(|| property_type_error(&def.name).into_error())
+                parse_constraint_type(ty)
+                    .ok_or_else(|| unparseable_property_type_error(&def.name).into_error())
             })
             .transpose()?;
         Ok(Self {
@@ -571,7 +617,11 @@ impl<'c> ConstraintCheck<'c> {
                 return Visit::Fail(node_label_error(&self.def.label, enforced));
             }
         }
-        self.check_values(self.values_or_null(|key| graph.node_prop(id, key)))
+        self.check_values(
+            EntityKind::Node,
+            id,
+            self.values_or_null(|key| graph.node_prop(id, key)),
+        )
     }
 
     fn visit_rel(
@@ -592,7 +642,11 @@ impl<'c> ConstraintCheck<'c> {
                 return Visit::Fail(failure);
             }
         }
-        self.check_values(self.values_or_null(|key| graph.rel_prop(id, key)))
+        self.check_values(
+            EntityKind::Relationship,
+            id,
+            self.values_or_null(|key| graph.rel_prop(id, key)),
+        )
     }
 
     /// The endpoint-label failure of relationship `id`, when its `end` node
@@ -632,16 +686,16 @@ impl<'c> ConstraintCheck<'c> {
 
     /// The required check, then the property-type check (on the first
     /// constrained property), in the full scan's order.
-    fn check_values(&self, values: Vec<Value>) -> Visit {
+    fn check_values(&self, entity: EntityKind, id: i64, values: Vec<Value>) -> Visit {
         if self.kind.enforces_property_presence() && values.iter().any(Value::is_null) {
             return Visit::Fail(requires_error(&self.def.name));
         }
         if let Some(ty) = &self.property_type {
-            if values
+            if let Some(value) = values
                 .first()
-                .is_some_and(|value| !crate::eval::value_matches_type(value, ty))
+                .filter(|value| !crate::eval::value_matches_type(value, ty))
             {
-                return Visit::Fail(property_type_error(&self.def.name));
+                return Visit::Fail(property_type_error(self.def, entity, id, value));
             }
         }
         Visit::Pass(values)
@@ -765,15 +819,19 @@ impl<'c> ConstraintCheck<'c> {
 /// string heuristics. An unparseable string yields `None`; callers fail
 /// closed.
 fn parse_constraint_type(ty: &str) -> Option<TypeExpr> {
-    // A CIP-262 graph-type-derived property-type string carries its
-    // `DEFAULT ON COMMIT <value>` suffix after the type; the check
-    // validates the type prefix and ignores the suffix (the default is
-    // applied before this check ever runs).
-    let ty = ty
-        .split_once(crate::graph_type::DEFAULT_ON_COMMIT_SEPARATOR)
-        .map_or(ty, |(ty, _)| ty);
-    relate_parser::type_normalize::parse_canon_type_str(ty.trim())
+    relate_parser::type_normalize::parse_canon_type_str(constraint_type_text(ty))
         .map(|ty| relate_front::lower_type_expr(&ty))
+}
+
+/// The type part of a stored property-type string. A graph-type-derived
+/// string carries its `DEFAULT ON COMMIT <value>` suffix after the type; the
+/// check validates the type prefix and ignores the suffix (the default is
+/// applied before this check ever runs), and so does the message that names
+/// the required type.
+fn constraint_type_text(ty: &str) -> &str {
+    ty.split_once(crate::graph_type::DEFAULT_ON_COMMIT_SEPARATOR)
+        .map_or(ty, |(ty, _)| ty)
+        .trim()
 }
 
 /// The property-index keys of a constrained tuple; `None` when a value
@@ -801,7 +859,40 @@ fn requires_error(name: &str) -> RuleFailure {
     ))
 }
 
-fn property_type_error(name: &str) -> RuleFailure {
+/// `def`'s property type rejecting `value` on entity `id`. `def` always
+/// carries the type here: the check only runs when the stored type parsed.
+fn property_type_error(
+    def: &ConstraintDef,
+    entity: EntityKind,
+    id: i64,
+    value: &Value,
+) -> RuleFailure {
+    RuleFailure::Semantic(
+        PropertyTypeViolation {
+            constraint: def.name.clone(),
+            entity,
+            id,
+            label: def.label.clone(),
+            property: def
+                .properties
+                .first()
+                .expect("a property type constraint names a property")
+                .clone(),
+            required: constraint_type_text(
+                def.property_type
+                    .as_deref()
+                    .expect("a property type failure has a declared type"),
+            )
+            .to_string(),
+            actual: relate_core::property_value_type_name(value),
+        }
+        .message(),
+    )
+}
+
+/// A stored property-type rendering that no longer parses: the constraint
+/// cannot be checked, so validation fails closed.
+fn unparseable_property_type_error(name: &str) -> RuleFailure {
     RuleFailure::Semantic(format!(
         "ConstraintValidationFailed: `{name}` property type"
     ))

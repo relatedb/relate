@@ -2,7 +2,7 @@
 //! ADR-0172's section-2 table, each asserting today's exact error text and an
 //! unchanged graph, plus the error-selection order.
 
-use crate::common::values::{creation_failure, property_type, requires, uniqueness};
+use crate::common::values::{creation_failure, requires, uniqueness};
 use crate::support::*;
 
 // `unique`, node form.
@@ -176,58 +176,58 @@ violations! {
 // `propertyType`, node form.
 violations! {
     type_create_node: [TYPED]
-        => "CREATE (:P {age: 'old'})", property_type("p_age");
+        => "CREATE (:P {age: 'old'})", p_age(0);
     type_merge_create_branch: [TYPED]
-        => "MERGE (:P {age: 'old'})", property_type("p_age");
+        => "MERGE (:P {age: 'old'})", p_age(0);
     type_set_property: [TYPED, "CREATE (:P {age: 1})"]
-        => "MATCH (n:P) SET n.age = 'old'", property_type("p_age");
+        => "MATCH (n:P) SET n.age = 'old'", p_age(0);
     type_set_property_null: [TYPED_NOT_NULL, "CREATE (:P {age: 1})"]
         => "MATCH (n:P) SET n.age = null", requires("constraint_b5e9ef3b");
     type_remove_property: [TYPED_NOT_NULL, "CREATE (:P {age: 1})"]
         => "MATCH (n:P) REMOVE n.age", requires("constraint_b5e9ef3b");
     type_set_map: [TYPED, "CREATE (:P {age: 1})"]
-        => "MATCH (n:P) SET n = {age: 'old'}", property_type("p_age");
+        => "MATCH (n:P) SET n = {age: 'old'}", p_age(0);
     type_set_map_plus: [TYPED, "CREATE (:P {age: 1})"]
-        => "MATCH (n:P) SET n += {age: 'old'}", property_type("p_age");
+        => "MATCH (n:P) SET n += {age: 'old'}", p_age(0);
     type_set_label: [TYPED, "CREATE (:X {age: 'old'})"]
-        => "MATCH (n:X) SET n:P", property_type("p_age");
+        => "MATCH (n:X) SET n:P", p_age(0);
     type_on_create_set: [TYPED]
-        => "MERGE (n:P {age: 1}) ON CREATE SET n.age = 'old'", property_type("p_age");
+        => "MERGE (n:P {age: 1}) ON CREATE SET n.age = 'old'", p_age(0);
     type_on_match_set: [TYPED, "CREATE (:P {age: 1})"]
-        => "MERGE (n:P {age: 1}) ON MATCH SET n.age = 'old'", property_type("p_age");
+        => "MERGE (n:P {age: 1}) ON MATCH SET n.age = 'old'", p_age(0);
     type_recheck_create_constraint: ["CREATE (:P {age: 'old'})"]
-        => TYPED, creation_failure(property_type("p_age"));
+        => TYPED, creation_failure(p_age(0));
     type_recheck_alter_graph_type: ["CREATE (:P {age: 'old'})"]
         => "ALTER CURRENT GRAPH TYPE SET { (:P => {age :: INTEGER}) }",
-           creation_failure(property_type("constraint_c71317ba"));
+           creation_failure(typed_node("constraint_c71317ba", 0));
 }
 
 // `propertyType`, relationship form.
 violations! {
     type_create_relationship: [REL_TYPED]
-        => "CREATE ()-[:R {t: 'x'}]->()", property_type("r_t");
+        => "CREATE ()-[:R {t: 'x'}]->()", r_t(0);
     type_rel_merge_create_branch: [REL_TYPED]
-        => "MERGE (:A)-[:R {t: 'x'}]->(:B)", property_type("r_t");
+        => "MERGE (:A)-[:R {t: 'x'}]->(:B)", r_t(0);
     type_rel_set_property: [REL_TYPED, "CREATE ()-[:R {t: 1}]->()"]
-        => "MATCH ()-[r:R]->() SET r.t = 'x'", property_type("r_t");
+        => "MATCH ()-[r:R]->() SET r.t = 'x'", r_t(0);
     type_rel_set_property_null: [REL_TYPED_NOT_NULL, "CREATE ()-[:R {t: 1}]->()"]
         => "MATCH ()-[r:R]->() SET r.t = null", requires("constraint_329f3922");
     type_rel_remove_property: [REL_TYPED_NOT_NULL, "CREATE ()-[:R {t: 1}]->()"]
         => "MATCH ()-[r:R]->() REMOVE r.t", requires("constraint_329f3922");
     type_rel_set_map: [REL_TYPED, "CREATE ()-[:R {t: 1}]->()"]
-        => "MATCH ()-[r:R]->() SET r = {t: 'x'}", property_type("r_t");
+        => "MATCH ()-[r:R]->() SET r = {t: 'x'}", r_t(0);
     type_rel_set_map_plus: [REL_TYPED, "CREATE ()-[:R {t: 1}]->()"]
-        => "MATCH ()-[r:R]->() SET r += {t: 'x'}", property_type("r_t");
+        => "MATCH ()-[r:R]->() SET r += {t: 'x'}", r_t(0);
     type_rel_on_create_set: [REL_TYPED]
-        => "MERGE (:A)-[r:R {t: 1}]->(:B) ON CREATE SET r.t = 'x'", property_type("r_t");
+        => "MERGE (:A)-[r:R {t: 1}]->(:B) ON CREATE SET r.t = 'x'", r_t(0);
     type_rel_on_match_set: [REL_TYPED, "CREATE (:A)-[:R {t: 1}]->(:B)"]
         => "MATCH (a:A), (b:B) MERGE (a)-[r:R {t: 1}]->(b) ON MATCH SET r.t = 'x'",
-           property_type("r_t");
+           r_t(0);
     type_rel_recheck_create_constraint: ["CREATE ()-[:R {t: 'x'}]->()"]
-        => REL_TYPED, creation_failure(property_type("r_t"));
+        => REL_TYPED, creation_failure(r_t(0));
     type_rel_recheck_alter_graph_type: ["CREATE ()-[:R {t: 'x'}]->()"]
         => "ALTER CURRENT GRAPH TYPE SET { ()-[:R => {t :: INTEGER}]->() }",
-           creation_failure(property_type("constraint_79d3a6ae"));
+           creation_failure(typed_rel("constraint_79d3a6ae", 0));
 }
 
 // `labelExistence` (graph type) and `nodeLabelExistence` (CREATE CONSTRAINT).
