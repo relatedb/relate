@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{Error, NodeId, Result, Value};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::eval::bytecode::NodeBytecode;
 use crate::overlay::ExecGraph;
@@ -54,7 +54,7 @@ pub(crate) enum PhysicalExpr {
     Param(Box<str>),
     NodeProp {
         slot: u16,
-        key: NamedToken,
+        key: NamedToken<PropKeyId>,
     },
     NodeId(u16),
     ElementId(u16),

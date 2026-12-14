@@ -85,7 +85,7 @@ impl Graph {
     /// original lock order (interner shard read, then map lock — never the
     /// reverse).
     pub(in crate::graph) fn tracked_node_key_edit(&self, id: NodeId, key: &str) -> TrackedNodeEdit {
-        let kid = self.interner.get_id(key);
+        let kid = self.interner.key_id(key);
         self.tracked_node_edit(id, |scope| {
             kid.is_some_and(|kid| scope.touches_node_key(kid))
         })
@@ -93,7 +93,7 @@ impl Graph {
 
     /// The relationship twin of [`Graph::tracked_node_key_edit`].
     pub(in crate::graph) fn tracked_rel_key_edit(&self, id: RelId, key: &str) -> TrackedRelEdit {
-        let kid = self.interner.get_id(key);
+        let kid = self.interner.key_id(key);
         self.tracked_rel_edit(id, |scope| {
             kid.is_some_and(|kid| scope.touches_rel_key(kid))
         })

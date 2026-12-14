@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{var_prop_named, BinaryOp, Expr, UnaryOp};
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use crate::eval::{binary_pure, unary_plain_call};
 use crate::graph::NodeReadGuard;
@@ -100,7 +100,7 @@ impl SlotCmpOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SlotOperand {
     /// `<var>.<prop>` — resolved property read.
-    Prop(NamedToken),
+    Prop(NamedToken<PropKeyId>),
     /// `id(<var>)` — internal node id (`Value::Int(node_id)`).
     Id,
     /// `<var>` — bare node identity (`=` / `<>` against another `Node` only).
@@ -336,7 +336,7 @@ fn read_operand_guarded<'g>(
 ) -> Option<Cow<'g, Value>> {
     match op {
         SlotOperand::Prop((_, Token::Id(tid))) => {
-            nodes.prop_ref_at(id, tid.0, ts).map(Cow::Borrowed)
+            nodes.prop_ref_at(id, *tid, ts).map(Cow::Borrowed)
         }
         SlotOperand::Prop((_, Token::Absent | Token::Unresolved)) => None,
         SlotOperand::Id => Some(Cow::Owned(Value::Int(id))),

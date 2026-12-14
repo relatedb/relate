@@ -4,7 +4,7 @@
 //! derivation.
 
 use relate_ir::{orient, pattern_prop_key, var_prop_token, BinaryOp, Clause, Expr, NodePattern};
-use relate_names::{LabelId, NamedToken, SmallName, Token};
+use relate_names::{LabelId, NamedToken, PropKeyId, SmallName, Token};
 
 use super::selectivity::{self, SelectivityBucket};
 use crate::plan::{walk_plan_clauses, LogicalPlan};
@@ -220,9 +220,9 @@ fn best_equality<'a>(
     // a `SeekPick` (a property name clone) per (pair, label) candidate
     // allocated for a minimum only one of them wins. Consult order and
     // the first-wins tie-break are the collected form's.
-    let mut best: Option<(&SmallName, NamedToken, &Expr, u64)> = None;
-    let consider = |best: &mut Option<(&'a SmallName, NamedToken, &'a Expr, u64)>,
-                    key: NamedToken,
+    let mut best: Option<(&SmallName, NamedToken<PropKeyId>, &Expr, u64)> = None;
+    let consider = |best: &mut Option<(&'a SmallName, NamedToken<PropKeyId>, &'a Expr, u64)>,
+                    key: NamedToken<PropKeyId>,
                     value: &'a Expr| {
         for named in &node.labels {
             let Some(rows) = stats.equality_rows(named, &key, value) else {
@@ -265,7 +265,7 @@ fn best_equality<'a>(
     })
 }
 
-fn eq_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, &'a Expr)> {
+fn eq_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken<PropKeyId>, &'a Expr)> {
     let Expr::Binary {
         op: BinaryOp::Eq,
         left,
@@ -304,7 +304,7 @@ fn best_range<'a>(
     // The argmin kept as references until the winner is known — the same
     // winner-only discipline as `best_equality` above: one property clone
     // for the pick that wins, none for the candidates that do not.
-    let mut best: Option<(&SmallName, NamedToken, BinaryOp, &Expr, u64)> = None;
+    let mut best: Option<(&SmallName, NamedToken<PropKeyId>, BinaryOp, &Expr, u64)> = None;
     for expr in where_conjuncts {
         let Some((prop, op, bound)) = range_prop(expr, var) else {
             continue;
@@ -372,7 +372,10 @@ pub(super) fn priced_by_stats(expr: &Expr, node: &NodePattern, stats: &dyn Patte
 /// so the tree-build consumes this one spelling, never a second. `Eq`
 /// declines (the property-map fold and `equality_rows` own the point
 /// read), as do `IN` and `STARTS WITH` (deferred, ADR-0486).
-fn range_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, BinaryOp, &'a Expr)> {
+fn range_prop<'a>(
+    expr: &'a Expr,
+    var: &SmallName,
+) -> Option<(NamedToken<PropKeyId>, BinaryOp, &'a Expr)> {
     let Expr::Binary { op, left, right } = expr else {
         return None;
     };
@@ -589,17 +592,20 @@ fn each_conjunct<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
 /// name beside its plan-resolved token when `expr` reads a property of
 /// `var`. [`key_named`] and the selectivity pricing's `targeted_property`
 /// both derive from it.
-pub(super) fn var_key<'a>(expr: &'a Expr, var: &SmallName) -> Option<(&'a SmallName, Token)> {
+pub(super) fn var_key<'a>(
+    expr: &'a Expr,
+    var: &SmallName,
+) -> Option<(&'a SmallName, Token<PropKeyId>)> {
     let (name, key, token) = var_prop_token(expr)?;
     (name == var).then_some((key, token))
 }
 
 /// `key_of` with the key beside its plan-resolved token.
-fn key_named(expr: &Expr, var: &SmallName) -> Option<NamedToken> {
+fn key_named(expr: &Expr, var: &SmallName) -> Option<NamedToken<PropKeyId>> {
     var_key(expr, var).map(|(key, token)| (key.clone(), token))
 }
 
-fn contains_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, &'a Expr)> {
+fn contains_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken<PropKeyId>, &'a Expr)> {
     let Expr::Binary {
         op: BinaryOp::Contains,
         left,

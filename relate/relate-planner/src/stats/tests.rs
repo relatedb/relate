@@ -6,7 +6,7 @@ use relate_names::RelTypeId;
 use std::cell::RefCell;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use super::memo::StatsMemo;
 use super::{ContainsCount, PatternStats};
@@ -61,7 +61,13 @@ fn name_of(name: &SmallName) -> String {
 }
 
 impl Counting {
-    fn record(&self, method: Method, label: &SmallName, property: &NamedToken, operand: &Expr) {
+    fn record(
+        &self,
+        method: Method,
+        label: &SmallName,
+        property: &NamedToken<PropKeyId>,
+        operand: &Expr,
+    ) {
         self.consults.borrow_mut().push(Consult {
             method,
             label: label.clone(),
@@ -84,7 +90,7 @@ impl PatternStats for Counting {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         self.record(Method::Equality, label, property, value);
@@ -103,7 +109,7 @@ impl PatternStats for Counting {
     fn range_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -121,7 +127,7 @@ impl PatternStats for Counting {
     fn contains_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<ContainsCount> {
         self.record(Method::Contains, label, property, needle);
@@ -284,7 +290,7 @@ impl PatternStats for IdCounting {
     fn equality_rows(
         &self,
         (_, token): &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         self.tally(*token)
@@ -293,7 +299,7 @@ impl PatternStats for IdCounting {
     fn contains_rows(
         &self,
         (_, token): &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         self.tally(*token).map(ContainsCount::TextIndex)
@@ -316,8 +322,8 @@ impl PatternStats for IdCounting {
 struct LenResolver;
 
 impl relate_names::TokenResolver for LenResolver {
-    fn resolve(&self, name: &str) -> relate_names::Token {
-        relate_names::Token::Id(relate_names::TokenId(name.len() as u32))
+    fn resolve_key(&self, name: &str) -> relate_names::Token<relate_names::PropKeyId> {
+        relate_names::Token::Id(relate_names::PropKeyId::from_raw(name.len() as u32))
     }
     fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
         relate_names::Token::Id(relate_names::LabelId::from_raw(name.len() as u32))

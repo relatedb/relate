@@ -6,7 +6,7 @@ use relate_names::RelTypeId;
 use std::collections::HashMap;
 
 use relate_ir::{Clause, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::stats::{ContainsCount, DegreeDir, DirectionalDegreeStats, PatternStats, TwoHopShape};
 
@@ -91,7 +91,7 @@ impl PatternStats for DirectionalStubStats {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -100,7 +100,7 @@ impl PatternStats for DirectionalStubStats {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None

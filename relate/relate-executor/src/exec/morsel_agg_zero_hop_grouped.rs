@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, PathPattern};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
@@ -41,12 +41,12 @@ enum ZeroHopOperand<'a> {
     /// Bare `id(var)` call on the scanned node variable: evaluated directly
     /// from `NodeId` without materializing `Arc<Node>` or a `Row` (REL8-3252).
     NodeId,
-    Prop(NamedToken),
+    Prop(NamedToken<PropKeyId>),
     Expr(&'a Expr),
 }
 
 impl ZeroHopOperand<'_> {
-    fn prop_token(&self) -> Option<&NamedToken> {
+    fn prop_token(&self) -> Option<&NamedToken<PropKeyId>> {
         match self {
             Self::Prop(p) => Some(p),
             _ => None,
@@ -483,11 +483,11 @@ fn try_eval_surviving_batch_guarded(
     if !keys.iter().all(key_is_guarded) || !aggs.iter().all(|a| key_is_guarded(&a.operand)) {
         return Ok(false);
     }
-    let resolve_prop = |(name, tok): &NamedToken| -> Option<u32> {
+    let resolve_prop = |(name, tok): &NamedToken<PropKeyId>| -> Option<relate_names::PropKeyId> {
         name.with_str(|text| graph.prop_key_id_resolved(text, *tok))
     };
     let key_kid = keys.first().and_then(|k| k.prop_token()).map(resolve_prop);
-    let agg_kids: Vec<Option<u32>> = aggs
+    let agg_kids: Vec<Option<relate_names::PropKeyId>> = aggs
         .iter()
         .map(|a| a.operand.prop_token().and_then(resolve_prop))
         .collect();

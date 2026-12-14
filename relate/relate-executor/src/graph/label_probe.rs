@@ -191,8 +191,8 @@ impl Graph {
     /// Interned id of property key `key`; `None` when no payload ever
     /// carried it. The one spelling of the key internment the scan
     /// predicates resolve once per walk instead of once per row.
-    pub(crate) fn prop_key_id(&self, key: &str) -> Option<u32> {
-        self.interner.get_id(key)
+    pub(crate) fn prop_key_id(&self, key: &str) -> Option<relate_names::PropKeyId> {
+        self.interner.key_id(key)
     }
 
     /// The interned id of relationship type `rel_type`; `None` when no rel

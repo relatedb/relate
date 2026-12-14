@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use relate_core::{Error, Result, Value};
 use relate_ir::{var_prop_named, Expr};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use super::morsel_agg_types::{chain_variables, resolve_var, VarSlot};
 use crate::ctx::ExecCtx;
@@ -150,7 +150,7 @@ impl MorselSink for RowsSink {
 /// counted property read is non-null (the `count(DISTINCT var.key)`
 /// family), or the first complete binding when nothing is counted.
 pub(crate) struct ExistsSink {
-    counted: Option<(usize, NamedToken)>,
+    counted: Option<(usize, NamedToken<PropKeyId>)>,
     hit: bool,
 }
 

@@ -7,7 +7,7 @@ use relate_names::RelTypeId;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Clause};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use super::*;
 use crate::plan_with_stats;
@@ -120,7 +120,7 @@ impl PatternStats for Stub {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         let text = match value {
@@ -136,7 +136,7 @@ impl PatternStats for Stub {
     fn range_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -152,7 +152,7 @@ impl PatternStats for Stub {
     fn contains_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<ContainsCount> {
         let text = match needle {
@@ -172,7 +172,7 @@ impl PatternStats for Stub {
     fn equality_estimate(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<RowEstimate> {
         self.estimate
@@ -183,7 +183,7 @@ impl PatternStats for Stub {
     fn key_stats(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
     ) -> Option<Arc<KeyStats>> {
         self.distinct
             .filter(|_| property.0 == "gender")
@@ -233,7 +233,7 @@ impl PatternStats for TailStub {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -242,7 +242,7 @@ impl PatternStats for TailStub {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None
@@ -366,7 +366,7 @@ impl PatternStats for AnyTailStub {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -375,7 +375,7 @@ impl PatternStats for AnyTailStub {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None

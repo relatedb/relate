@@ -67,7 +67,7 @@ use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{
     is_pred_op, var_prop_named, BinaryOp, Expr, MatchMode, NodePattern, PathPattern, UnaryOp,
 };
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
@@ -97,7 +97,7 @@ const SMALL_BATCH_LIMIT: usize = 1;
 /// Evaluated at most once on the first candidate that passes label/visibility
 /// checks, matching `node_ok`'s error timing on empty candidate sets.
 struct LazyNodeProps {
-    evaluated: std::cell::OnceCell<Vec<(NamedToken, Value)>>,
+    evaluated: std::cell::OnceCell<Vec<(NamedToken<PropKeyId>, Value)>>,
 }
 
 impl LazyNodeProps {
@@ -118,7 +118,7 @@ impl LazyNodeProps {
         if !node_labels_ok(graph, id, np, seed, params)? {
             return Ok(false);
         }
-        let want: &[(NamedToken, Value)] = match self.evaluated.get() {
+        let want: &[(NamedToken<PropKeyId>, Value)] = match self.evaluated.get() {
             Some(w) => w.as_slice(),
             None if np.properties.is_none() => return Ok(true),
             None => {
@@ -486,7 +486,7 @@ struct BatchPlan<'a> {
     var: String,
     /// Distinct properties read by [`BatchPred`] (indexed 0-based by each
     /// predicate's `slot`).
-    keys: Vec<NamedToken>,
+    keys: Vec<NamedToken<PropKeyId>>,
     /// The compiled `WHERE` conjuncts, in evaluation order.
     preds: Vec<BatchPred>,
 }
@@ -606,12 +606,12 @@ fn compile<'a>(
 fn compile_pred(
     expr: &Expr,
     var: &SmallName,
-    keys: &mut Vec<NamedToken>,
+    keys: &mut Vec<NamedToken<PropKeyId>>,
     scope: ValueScope<'_>,
 ) -> Option<BatchPred> {
     /// The chunk slot a predicate's key reads: an already-seen key keeps
     /// its column, a new one claims the next scratch slot.
-    fn slot_of(key: NamedToken, keys: &mut Vec<NamedToken>) -> usize {
+    fn slot_of(key: NamedToken<PropKeyId>, keys: &mut Vec<NamedToken<PropKeyId>>) -> usize {
         // Compare by written name: one token per name within a plan.
         match keys.iter().position(|(name, _)| *name == key.0) {
             Some(index) => index,

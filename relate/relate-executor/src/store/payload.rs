@@ -9,6 +9,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use relate_core::{PropertyMap, Result, Value};
+use relate_names::PropKeyId;
 
 use super::compact_props::json_len;
 use super::{CompactProps, Interner, NameCache};
@@ -21,7 +22,7 @@ use crate::props::is_stored_property;
 /// lock — builds this before taking that lock, so the probe never takes an
 /// interner shard guard.
 pub(crate) enum PayloadKeyIds<'a> {
-    Triple([Option<u32>; 3]),
+    Triple([Option<PropKeyId>; 3]),
     Other(&'a CompactProps),
 }
 
@@ -29,7 +30,10 @@ impl PayloadKeyIds<'_> {
     /// Visit every property key id the payload carries, in payload order.
     /// The one `Triple`/`Other` dispatch — [`any`](Self::any) derives from
     /// it instead of repeating the match.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(u32) -> ControlFlow<()>) -> ControlFlow<()> {
+    pub(crate) fn for_each(
+        &self,
+        mut f: impl FnMut(PropKeyId) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         match self {
             Self::Triple(ids) => {
                 for id in ids.iter().flatten() {
@@ -49,7 +53,7 @@ impl PayloadKeyIds<'_> {
     /// [`Self::for_each`] so the Triple/Other walk stays single-sourced;
     /// `ControlFlow` keeps the first-match short-circuit the create-seam hot
     /// path wants.
-    pub(crate) fn any(&self, mut f: impl FnMut(u32) -> bool) -> bool {
+    pub(crate) fn any(&self, mut f: impl FnMut(PropKeyId) -> bool) -> bool {
         self.for_each(|kid| {
             if f(kid) {
                 ControlFlow::Break(())
@@ -117,19 +121,19 @@ impl PayloadProps for CompactProps {
     }
 
     fn set(&mut self, interner: &Interner, key: &str, value: Value) {
-        self.set(interner.intern(key), value);
+        self.set(interner.intern_key(key), value);
     }
 
     fn remove(&mut self, interner: &Interner, key: &str) {
         // Read-only lookup: a miss means nothing to remove, never a new
         // interned id.
-        if let Some(kid) = interner.get_id(key) {
+        if let Some(kid) = interner.key_id(key) {
             self.remove(kid);
         }
     }
 
     fn get(&self, interner: &Interner, key: &str) -> Option<Value> {
-        self.get(interner.get_id(key)?).cloned()
+        self.get(interner.key_id(key)?).cloned()
     }
 
     fn to_map(&self, interner: &Interner) -> BTreeMap<String, Value> {
@@ -377,7 +381,7 @@ fn triple_prop(id: &Arc<str>, amount: &Value, ts: i64, key: &str) -> Option<Valu
 impl RelPayload {
     /// [`Self::get`] with the key already interned: `kid` is the id of
     /// `key` (a plan-resolved token), so no interner lookup is paid.
-    pub(crate) fn get_by_id(&self, key: &str, kid: u32) -> Option<Value> {
+    pub(crate) fn get_by_id(&self, key: &str, kid: PropKeyId) -> Option<Value> {
         match self {
             Payload::Triple { id, amount, ts } => triple_prop(id, amount, *ts, key),
             Payload::Other(props) => props.get(kid).cloned(),
@@ -432,7 +436,7 @@ impl Payload<CompactProps> {
     pub(crate) fn key_ids(&self, interner: &Interner) -> PayloadKeyIds<'_> {
         match self {
             Payload::Triple { .. } => {
-                PayloadKeyIds::Triple(TRIPLE_KEYS.map(|key| interner.get_id(key)))
+                PayloadKeyIds::Triple(TRIPLE_KEYS.map(|key| interner.key_id(key)))
             }
             Payload::Other(props) => PayloadKeyIds::Other(props),
         }
@@ -442,7 +446,11 @@ impl Payload<CompactProps> {
     /// (ADR-0185): `Other` zips its stored ids and values; `Triple`
     /// resolves its three fixed keys once and yields from its fields. No
     /// string de-interning or re-hashing.
-    pub(crate) fn for_each_key_value(&self, interner: &Interner, mut f: impl FnMut(u32, &Value)) {
+    pub(crate) fn for_each_key_value(
+        &self,
+        interner: &Interner,
+        mut f: impl FnMut(PropKeyId, &Value),
+    ) {
         match self {
             Payload::Triple { id, amount, ts } => {
                 // Only the two synthesized fields materialize; `amount` is
@@ -455,7 +463,7 @@ impl Payload<CompactProps> {
                     (TRIPLE_KEYS[2], &ts_value),
                 ];
                 for (k, v) in pairs {
-                    if let Some(kid) = interner.get_id(k) {
+                    if let Some(kid) = interner.key_id(k) {
                         f(kid, v);
                     }
                 }

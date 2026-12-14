@@ -8,7 +8,7 @@
 
 use relate_core::{NodeId, Result};
 use relate_ir::{pattern_prop_key, Direction, Expr, PathPattern};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::WcojPlan;
 
 use crate::ctx::ExecCtx;
@@ -204,7 +204,7 @@ impl<'a> CompiledWcoj<'a> {
 
         for (lvl, vp) in plan.vertices.iter().enumerate() {
             let mut labels: Vec<InternedLabels<'a>> = Vec::new();
-            let mut prop_entries: Vec<(NamedToken, &Expr)> = Vec::new();
+            let mut prop_entries: Vec<(NamedToken<PropKeyId>, &Expr)> = Vec::new();
             let mut inline_where: Vec<&Expr> = Vec::new();
 
             for &(pi, ni) in &vp.occurrences {

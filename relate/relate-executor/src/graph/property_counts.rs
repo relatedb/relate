@@ -22,6 +22,7 @@
 
 use relate_engine_api::{GlobalCounts, KeyCounts, ValueShape};
 use relate_model::EntityKind;
+use relate_names::PropKeyId;
 
 use super::{live_version, Graph};
 use crate::store::{
@@ -33,7 +34,7 @@ use crate::store::{
 /// interned ids.
 #[derive(Clone, Copy, Debug)]
 enum PropKey {
-    Id(u32),
+    Id(PropKeyId),
     Triple(usize),
 }
 
@@ -41,9 +42,9 @@ enum PropKey {
 #[derive(Debug, Default)]
 pub(super) struct KindCounts {
     rows: u64,
-    /// By interned key id. The interner also numbers labels and relationship
-    /// types, so the table is sparse: a boxed entry exists only for an id
-    /// some row carries as a property key.
+    /// By interned key id (the key dictionary's dense space, ADR-0900), so
+    /// the table is dense up to the largest carried key: a boxed entry
+    /// exists only for an id some row carries as a property key.
     by_id: Vec<Option<Box<KeyCounts>>>,
     /// By [`TRIPLE_KEYS`] position.
     triple: [KeyCounts; 3],
@@ -54,7 +55,7 @@ impl KindCounts {
         match key {
             PropKey::Triple(at) => &mut self.triple[at],
             PropKey::Id(kid) => {
-                let at = kid as usize;
+                let at = kid.index();
                 if self.by_id.len() <= at {
                     self.by_id.resize_with(at + 1, || None);
                 }
@@ -99,7 +100,7 @@ impl KindCounts {
     fn slots(&self) -> impl Iterator<Item = (PropKey, &KeyCounts)> {
         let by_id = self.by_id.iter().enumerate().filter_map(|(at, counts)| {
             let kid = u32::try_from(at).expect("a key id fits u32");
-            Some((PropKey::Id(kid), counts.as_deref()?))
+            Some((PropKey::Id(PropKeyId::from_raw(kid)), counts.as_deref()?))
         });
         let triple = self
             .triple
@@ -159,7 +160,7 @@ impl KindCounts {
         };
         for (key, counts) in self.slots() {
             let name = match key {
-                PropKey::Id(kid) => interner.get(kid).to_string(),
+                PropKey::Id(kid) => interner.key_name(kid).to_string(),
                 PropKey::Triple(at) => TRIPLE_KEYS[at].to_owned(),
             };
             out.keys.entry(name).or_default().merge(counts);
@@ -265,7 +266,7 @@ impl Graph {
     /// null on that side). The row count is unchanged.
     pub(super) fn node_prop_changed(
         &self,
-        kid: u32,
+        kid: PropKeyId,
         before: Option<ValueShape>,
         after: Option<ValueShape>,
     ) {
@@ -311,7 +312,7 @@ impl Graph {
             Payload::Triple { amount, .. } => RelEditBefore::Triple(triple_shapes(amount)),
             Payload::Other(props) => RelEditBefore::Key(
                 self.interner
-                    .get_id(key)
+                    .key_id(key)
                     .and_then(|kid| props.get(kid))
                     .and_then(ValueShape::of_value),
             ),
@@ -336,14 +337,14 @@ impl Graph {
             (RelEditBefore::Key(before), Payload::Other(props)) => {
                 let after = self
                     .interner
-                    .get_id(key)
+                    .key_id(key)
                     .and_then(|kid| props.get(kid))
                     .and_then(ValueShape::of_value);
                 if before != after {
                     // A key with a value on either side has an id.
                     let kid = self
                         .interner
-                        .get_id(key)
+                        .key_id(key)
                         .expect("an edited key with a counted value is interned");
                     rels.shape_moved(PropKey::Id(kid), before, after);
                 }

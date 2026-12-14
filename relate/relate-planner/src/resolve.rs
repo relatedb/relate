@@ -18,7 +18,7 @@ use relate_ir::{
     Clause, Expr, NodePattern, OrderItem, PathPattern, PatternElement, Projection, Query,
     RelPattern,
 };
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName, Token, TokenResolver};
 
 /// Resolve every covered name in `query` against `resolver`.
 pub(crate) fn resolve_query(query: &mut Query, resolver: &dyn TokenResolver) {
@@ -42,18 +42,17 @@ fn resolve_value_defs(value_defs: &mut [relate_ir::ValueClause], resolver: &dyn 
     }
 }
 
-fn token_of(name: &SmallName, resolver: &dyn TokenResolver) -> Token {
-    name.with_str(|text| resolver.resolve(text))
+fn token_of_key(name: &SmallName, resolver: &dyn TokenResolver) -> Token<PropKeyId> {
+    name.with_str(|text| resolver.resolve_key(text))
 }
 
-/// [`token_of`] for a node label, resolved against the label dictionary
-/// (ADR-0900).
+/// A node label's token, resolved against the label dictionary (ADR-0900).
 fn token_of_label(name: &SmallName, resolver: &dyn TokenResolver) -> relate_names::Token<LabelId> {
     name.with_str(|text| resolver.resolve_label(text))
 }
 
-/// [`token_of`] for a relationship type, resolved against the
-/// relationship-type dictionary (ADR-0900).
+/// A relationship type's token, resolved against the relationship-type
+/// dictionary (ADR-0900).
 fn token_of_rel_type(
     name: &SmallName,
     resolver: &dyn TokenResolver,
@@ -191,7 +190,10 @@ fn resolve_rel(rel: &mut RelPattern, resolver: &dyn TokenResolver) {
 }
 
 /// The literal keys of a pattern's property map, each with its token.
-fn map_key_tokens(properties: Option<&Expr>, resolver: &dyn TokenResolver) -> Vec<NamedToken> {
+fn map_key_tokens(
+    properties: Option<&Expr>,
+    resolver: &dyn TokenResolver,
+) -> Vec<NamedToken<PropKeyId>> {
     let Some(Expr::Map(pairs)) = properties else {
         return Vec::new();
     };
@@ -199,7 +201,7 @@ fn map_key_tokens(properties: Option<&Expr>, resolver: &dyn TokenResolver) -> Ve
         .iter()
         .map(|(key, _)| {
             let name = SmallName::from_name(key);
-            let token = token_of(&name, resolver);
+            let token = token_of_key(&name, resolver);
             (name, token)
         })
         .collect()
@@ -222,7 +224,7 @@ fn resolve_expr(expr: &Expr, resolver: &dyn TokenResolver) -> Expr {
     let Ok(mut out) =
         expr.map_children::<Infallible>(&mut |child| Ok(resolve_expr(child, resolver)));
     if let Expr::Property { key, key_id, .. } = &mut out {
-        *key_id = token_of(key, resolver);
+        *key_id = token_of_key(key, resolver);
     }
     out
 }
@@ -231,19 +233,16 @@ fn resolve_expr(expr: &Expr, resolver: &dyn TokenResolver) -> Expr {
 mod tests {
     use super::*;
     use crate::{plan_with_tokens, LogicalPlan, NoPatternStats};
-    use relate_names::TokenId;
 
     /// A store that has interned exactly `Person`, `KNOWS` and `age`.
     struct Interned;
 
     impl TokenResolver for Interned {
-        fn resolve(&self, name: &str) -> Token {
-            match ["Person", "KNOWS", "age"]
-                .iter()
-                .position(|known| *known == name)
-            {
-                Some(i) => Token::Id(TokenId(i as u32)),
-                None => Token::Absent,
+        fn resolve_key(&self, name: &str) -> Token<PropKeyId> {
+            // The key dictionary holds `age` as its second key.
+            match name {
+                "age" => Token::Id(PropKeyId::from_raw(1)),
+                _ => Token::Absent,
             }
         }
 
@@ -309,7 +308,7 @@ mod tests {
         let Expr::Property { key_id, .. } = left.as_ref() else {
             panic!("expected n.age");
         };
-        assert_eq!(*key_id, Token::Id(TokenId(2)));
+        assert_eq!(*key_id, Token::Id(PropKeyId::from_raw(1)));
 
         let absent = plan_of("MATCH (n:Nobody)-[:NEVER]->(m) WHERE n.nope > 1 RETURN m");
         let (node, rel) = first_hop(&absent);
@@ -335,19 +334,19 @@ mod tests {
     fn pattern_map_keys_resolve_beside_the_map() {
         let plan = plan_of("MATCH (n {age: 1, nope: 2})-[:KNOWS {age: 3}]->(m) RETURN m");
         let (node, rel) = first_hop(&plan);
-        let keys = |keys: &[NamedToken]| -> Vec<(String, Token)> {
+        let keys = |keys: &[NamedToken<PropKeyId>]| -> Vec<(String, Token<PropKeyId>)> {
             keys.iter().map(|(n, t)| (n.to_string(), *t)).collect()
         };
         assert_eq!(
             keys(&node.prop_keys),
             [
-                ("age".to_string(), Token::Id(TokenId(2))),
+                ("age".to_string(), Token::Id(PropKeyId::from_raw(1))),
                 ("nope".to_string(), Token::Absent)
             ]
         );
         assert_eq!(
             keys(&rel.prop_keys),
-            [("age".to_string(), Token::Id(TokenId(2)))]
+            [("age".to_string(), Token::Id(PropKeyId::from_raw(1)))]
         );
     }
 
@@ -378,19 +377,14 @@ mod tests {
         else {
             panic!("expected RETURN with explicit GROUP BY");
         };
+        let age = Token::Id(PropKeyId::from_raw(1));
         assert!(matches!(
             &items[0].expr,
-            Expr::Property {
-                key_id: Token::Id(TokenId(2)),
-                ..
-            }
+            Expr::Property { key_id, .. } if *key_id == age
         ));
         assert!(matches!(
             &keys[0],
-            Expr::Property {
-                key_id: Token::Id(TokenId(2)),
-                ..
-            }
+            Expr::Property { key_id, .. } if *key_id == age
         ));
         let Expr::CountSubquery { query, .. } = &items[1].expr else {
             panic!("expected COUNT subquery");

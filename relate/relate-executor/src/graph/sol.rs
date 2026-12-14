@@ -39,6 +39,7 @@ use relate_core::{NodeId, Value};
 use super::research::{live_neighbors, with_node};
 use super::Graph;
 use relate_ir::Direction;
+use relate_names::PropKeyId;
 
 /// One kernel's answer in the engine-result shape the answers checker
 /// already compares: column names plus rows of values.
@@ -64,7 +65,7 @@ fn carries_label_and_contains(
     graph: &Graph,
     node: NodeId,
     lid: relate_names::LabelId,
-    kid: u32,
+    kid: PropKeyId,
     needle: &str,
 ) -> bool {
     with_node(graph, node, |n| {
@@ -84,7 +85,7 @@ fn birthday_after(
     graph: &Graph,
     node: NodeId,
     lid: relate_names::LabelId,
-    kid: u32,
+    kid: PropKeyId,
     cutoff: &str,
 ) -> bool {
     with_node(graph, node, |n| {
@@ -132,7 +133,7 @@ struct Q19Groups {
 /// empty-string key: the walk reached the place through live,
 /// endpoint-checked adjacency in a quiescent store, so a missing node
 /// is an invariant violation.
-fn place_name(graph: &Graph, place: NodeId, name_kid: u32) -> Option<String> {
+fn place_name(graph: &Graph, place: NodeId, name_kid: PropKeyId) -> Option<String> {
     with_node(graph, place, |n| {
         n.props
             .get(name_kid)
@@ -150,7 +151,7 @@ fn bump(
     graph: &Graph,
     place: NodeId,
     place_lid: relate_names::LabelId,
-    name_kid: u32,
+    name_kid: PropKeyId,
     groups: &mut Q19Groups,
 ) {
     if !carries_label(graph, place, place_lid) {
@@ -282,7 +283,7 @@ const Q8_COLUMNS: &[&str] = &["p.ID"];
 fn record_person_id(
     graph: &Graph,
     person: NodeId,
-    id_kid: u32,
+    id_kid: PropKeyId,
     seen: &mut HashSet<NodeId>,
     distinct: &mut Vec<i64>,
 ) {

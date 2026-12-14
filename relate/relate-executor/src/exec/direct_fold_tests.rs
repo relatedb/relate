@@ -4,8 +4,8 @@ use super::*;
 use crate::graph::Graph;
 use relate_core::NodeId;
 use relate_ir::Expr;
-use relate_names::NamedToken;
 use relate_names::RelTypeId;
+use relate_names::{NamedToken, PropKeyId};
 
 fn q11_graph() -> Graph {
     let g = Graph::default();
@@ -100,7 +100,7 @@ impl relate_planner::PatternStats for OrgSeed {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -109,7 +109,7 @@ impl relate_planner::PatternStats for OrgSeed {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<relate_planner::ContainsCount> {
         None

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use relate_core::NodeId;
 use relate_names::LabelId;
+use relate_names::PropKeyId;
 use relate_planner::ContainsCount;
 
 use super::{visible_version, Graph};
@@ -76,7 +77,7 @@ pub(super) struct ContainsMemo {
     /// committed data it sampled.
     ts: u64,
     /// `(label_id, key_id)` → the epoch's needle estimates.
-    entries: HashMap<(LabelId, u32), NeedleEstimates>,
+    entries: HashMap<(LabelId, PropKeyId), NeedleEstimates>,
 }
 
 impl Graph {
@@ -121,7 +122,7 @@ impl Graph {
     ) -> ContainsCount {
         let pair = match (
             self.interner.label_id(label),
-            self.interner.get_id(property),
+            self.interner.key_id(property),
         ) {
             (Some(lid), Some(kid)) => (lid, kid),
             // A key the store never interned can match nothing, but the
@@ -159,7 +160,12 @@ impl Graph {
     /// the unseekable filter pays that scan before any match, the cost
     /// the compound start estimate (ADR-0474) floors the seed's walk
     /// with.
-    fn scan_contains_sample(&self, pair: (LabelId, u32), needle: &str, ts: u64) -> ContainsCount {
+    fn scan_contains_sample(
+        &self,
+        pair: (LabelId, PropKeyId),
+        needle: &str,
+        ts: u64,
+    ) -> ContainsCount {
         let (lid, kid) = pair;
         // (sample, bucket rows): the copy takes at most the bound, and the
         // bucket's whole size is the extrapolation's denominator base.
@@ -213,7 +219,7 @@ impl Graph {
     fn contains_memo_hit(
         &self,
         ts: u64,
-        pair: (LabelId, u32),
+        pair: (LabelId, PropKeyId),
         needle: &str,
     ) -> Option<ContainsCount> {
         let memo = self
@@ -233,7 +239,7 @@ impl Graph {
     fn contains_memo_store(
         &self,
         ts: u64,
-        pair: (LabelId, u32),
+        pair: (LabelId, PropKeyId),
         needle: &str,
         count: ContainsCount,
     ) {

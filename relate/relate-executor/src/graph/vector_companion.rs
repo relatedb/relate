@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use relate_core::{check_cancelled, CancelToken, NodeId, Result, Value};
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 
 use super::access::visible_version;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -428,7 +428,7 @@ impl Graph {
         &self,
         ids: &[NodeId],
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         ts: u64,
         dim: usize,
     ) -> Vec<f32> {
@@ -457,7 +457,7 @@ impl Graph {
         &self,
         id: NodeId,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         ts: u64,
         dim: usize,
     ) -> CarrierRow {
@@ -501,7 +501,7 @@ impl Graph {
         label: &str,
         key: &str,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         ts: u64,
         dim: usize,
         cancel: Option<&CancelToken>,

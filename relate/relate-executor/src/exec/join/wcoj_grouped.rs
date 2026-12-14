@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{var_prop_named, Clause, Expr, PathPattern, Projection};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::{FusedWcojRun, WcojPlan};
 
 use crate::ctx::ExecCtx;
@@ -39,7 +39,7 @@ use super::intersect::{note_wcoj_engaged, CompiledWcoj, WcojReadAccess, WcojSink
 use super::wcoj_entry::run_wcoj_parallel_fold;
 
 enum GroupKeySpec {
-    Prop(NamedToken),
+    Prop(NamedToken<PropKeyId>),
     Id,
     Node,
 }

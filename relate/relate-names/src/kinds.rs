@@ -65,5 +65,22 @@ token_id!(
 );
 token_id!(
     /// A property key's id in the property-key dictionary.
+    ///
+    /// The kinds do not convert: a property-key id is rejected where a label
+    /// id or a relationship-type id is expected (ADR-0900 decision 2).
+    ///
+    /// ```compile_fail
+    /// use relate_names::{LabelId, PropKeyId};
+    ///
+    /// fn wants_label(_: LabelId) {}
+    /// wants_label(PropKeyId::from_raw(0));
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use relate_names::{PropKeyId, RelTypeId};
+    ///
+    /// fn wants_rel_type(_: RelTypeId) {}
+    /// wants_rel_type(PropKeyId::from_raw(0));
+    /// ```
     PropKeyId
 );

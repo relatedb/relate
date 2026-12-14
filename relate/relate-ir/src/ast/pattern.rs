@@ -10,7 +10,7 @@
 //! path is unchanged (`ast::call` and `ast::expr` set the same
 //! precedent).
 
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 
 use super::label_expr::{DisjunctionArms, LabelExpr};
 use super::{Clause, Expr};
@@ -27,7 +27,7 @@ pub fn named_token<K: Clone>(list: &[NamedToken<K>], name: &str) -> NamedToken<K
 
 /// The token of the pattern-map key `name` from a pattern's `prop_keys`
 /// ([`named_token`] over that list).
-pub fn pattern_prop_key(keys: &[NamedToken], name: &str) -> NamedToken {
+pub fn pattern_prop_key(keys: &[NamedToken<PropKeyId>], name: &str) -> NamedToken<PropKeyId> {
     named_token(keys, name)
 }
 
@@ -453,7 +453,7 @@ pub struct NodePattern {
     /// The literal keys of `properties`, each beside its token
     /// (`Unresolved` until planning resolves them, ADR-0541). A key the
     /// map does not spell literally has no entry here and reads by name.
-    pub prop_keys: Vec<NamedToken>,
+    pub prop_keys: Vec<NamedToken<PropKeyId>>,
     pub where_clause: Option<Expr>,
     /// `USING SCAN <var>:<Label>`: candidate selection must take the
     /// label scan, never an index seek. Unlike the other hints this is not
@@ -684,7 +684,7 @@ pub struct RelPattern {
     pub properties: Option<Expr>,
     /// The literal keys of `properties`, each beside its token — see
     /// [`NodePattern::prop_keys`].
-    pub prop_keys: Vec<NamedToken>,
+    pub prop_keys: Vec<NamedToken<PropKeyId>>,
     pub var_length: bool,
     pub min_hops: u32,
     pub max_hops: Option<u32>,

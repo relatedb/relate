@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::case_fold::{cmp_case_folded, CaseFold, CaseFoldCmpOp, FoldedSides};
@@ -70,7 +70,7 @@ enum Op {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeBytecode {
     ops: Vec<Op>,
-    keys: Vec<NamedToken>,
+    keys: Vec<NamedToken<PropKeyId>>,
     consts: Vec<Expr>,
 }
 
@@ -86,7 +86,7 @@ pub(crate) struct PreparedBytecode<'a> {
 
 enum Operand<'e> {
     Prop {
-        key: NamedToken,
+        key: NamedToken<PropKeyId>,
         fold: Option<CaseFold>,
     },
     Bound(&'e Expr),
@@ -163,7 +163,7 @@ impl NodeBytecode {
     /// without a variable name, compilation declines (`None`).
     pub(crate) fn compile_entries_and_exprs_in_scope<'a>(
         var: Option<&SmallName>,
-        entries: impl IntoIterator<Item = (NamedToken, &'a Expr)>,
+        entries: impl IntoIterator<Item = (NamedToken<PropKeyId>, &'a Expr)>,
         conjuncts: impl IntoIterator<Item = &'a Expr>,
         scope: ValueScope<'_>,
     ) -> Option<Self> {
@@ -190,14 +190,14 @@ impl NodeBytecode {
     /// (`exec/kernels/program.rs`) proves
     /// [`ValueScope::bound_invariant`] once beside the `Prog::Cmp` form
     /// it compiles to the same bound.
-    pub(crate) fn from_cmp(key: NamedToken, op: BinaryOp, bound: &Expr) -> Option<Self> {
+    pub(crate) fn from_cmp(key: NamedToken<PropKeyId>, op: BinaryOp, bound: &Expr) -> Option<Self> {
         let mut code = Self::default();
         code.emit_prop_cmp(key, op, bound)?;
         Some(code)
     }
 
     /// Compile a single null-check predicate into bytecode.
-    pub(crate) fn from_null(key: NamedToken, is_null: bool) -> Option<Self> {
+    pub(crate) fn from_null(key: NamedToken<PropKeyId>, is_null: bool) -> Option<Self> {
         let mut code = Self::default();
         let k = code.intern_key(key)?;
         code.push_op(Op::LoadProp(k))?;
@@ -232,7 +232,7 @@ impl NodeBytecode {
     pub(crate) fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.ops.capacity() * std::mem::size_of::<Op>()
-            + self.keys.capacity() * std::mem::size_of::<NamedToken>()
+            + self.keys.capacity() * std::mem::size_of::<NamedToken<PropKeyId>>()
             + self.consts.capacity() * std::mem::size_of::<Expr>()
     }
 
@@ -300,7 +300,7 @@ impl NodeBytecode {
         Some(())
     }
 
-    fn intern_key(&mut self, key: NamedToken) -> Option<u16> {
+    fn intern_key(&mut self, key: NamedToken<PropKeyId>) -> Option<u16> {
         if let Some(pos) = self.keys.iter().position(|(name, _)| *name == key.0) {
             return Some(u16::try_from(pos).expect("keys length is bounded by u16::MAX on push"));
         }
@@ -323,7 +323,12 @@ impl NodeBytecode {
     /// [`Self::emit_bool`] through [`operand`]'s
     /// [`ValueScope::admits_bound`] — so the shared emitter states the
     /// proof's contract and never re-runs it.
-    fn emit_prop_cmp(&mut self, key: NamedToken, op: BinaryOp, bound: &Expr) -> Option<()> {
+    fn emit_prop_cmp(
+        &mut self,
+        key: NamedToken<PropKeyId>,
+        op: BinaryOp,
+        bound: &Expr,
+    ) -> Option<()> {
         let k = self.intern_key(key)?;
         let c = self.push_const(bound.clone())?;
         self.push_op(Op::LoadProp(k))?;

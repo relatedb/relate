@@ -13,6 +13,10 @@ use super::ledger::Ledger;
 
 /// A synthetic label id for the ledger container tests: the ledger is
 /// dictionary-agnostic, so the id only has to be a `LabelId`.
+fn kid(n: u32) -> relate_names::PropKeyId {
+    relate_names::PropKeyId::from_raw(n)
+}
+
 fn lid(n: u32) -> relate_names::LabelId {
     relate_names::LabelId::from_raw(n)
 }
@@ -149,7 +153,7 @@ fn the_pair_builds_distinct_hint_never_requests_a_build() {
     let g = graph(2_000, |i| props(&[("k", Value::Int(i))]));
     let (label, key) = (
         g.interner.label_id("P").unwrap(),
-        g.interner.get_id("k").unwrap(),
+        g.interner.key_id("k").unwrap(),
     );
 
     assert_eq!(g.published_distinct(label, key), None, "unbuilt");
@@ -182,7 +186,7 @@ fn the_distinct_hint_is_withdrawn_when_the_label_goes_stale_and_for_the_star() {
     let g = graph(500, |i| props(&[("k", Value::Int(i))]));
     let (label, key) = (
         g.interner.label_id("P").unwrap(),
-        g.interner.get_id("k").unwrap(),
+        g.interner.key_id("k").unwrap(),
     );
     consult_and_build(&g, "P", "k").expect("built");
     assert!(g.published_distinct(label, key).is_some());
@@ -666,7 +670,7 @@ fn the_pump_serves_at_most_the_bound_and_the_rest_wait() {
 fn the_any_label_bucket_is_unsupported_and_requests_nothing() {
     let g = graph(10, |i| props(&[("k", Value::Int(i))]));
     let star = g.indexes.star_label_id;
-    let key = g.interner.get_id("k").unwrap();
+    let key = g.interner.key_id("k").unwrap();
     assert!(g.key_stats(star, key).is_none());
     assert_eq!(pump(&g), 0, "no build was requested for it");
 }
@@ -675,32 +679,32 @@ fn the_any_label_bucket_is_unsupported_and_requests_nothing() {
 fn a_structured_key_evicts_text_keys_and_a_text_key_never_evicts() {
     let mut ledger = Ledger::with_budget(100);
     let (text, structured) = (KeyClass::Text, KeyClass::Structured);
-    assert_eq!(ledger.admit((lid(1), 1), 40, text), Some(vec![]));
-    assert_eq!(ledger.admit((lid(1), 2), 40, text), Some(vec![]));
+    assert_eq!(ledger.admit((lid(1), kid(1)), 40, text), Some(vec![]));
+    assert_eq!(ledger.admit((lid(1), kid(2)), 40, text), Some(vec![]));
     assert_eq!(
-        ledger.admit((lid(1), 3), 40, text),
+        ledger.admit((lid(1), kid(3)), 40, text),
         None,
         "text is refused when full"
     );
     assert_eq!(
-        ledger.admit((lid(1), 4), 40, structured),
-        Some(vec![(lid(1), 1)]),
+        ledger.admit((lid(1), kid(4)), 40, structured),
+        Some(vec![(lid(1), kid(1))]),
         "structured evicts text"
     );
     assert_eq!(ledger.used(), 80);
     assert_eq!(
-        ledger.admit((lid(1), 5), 90, structured),
+        ledger.admit((lid(1), kid(5)), 90, structured),
         None,
         "text cannot make room"
     );
     assert_eq!(ledger.used(), 80, "a refused key disturbs nothing");
     assert_eq!(
-        ledger.admit((lid(1), 6), 40, structured),
-        Some(vec![(lid(1), 2)])
+        ledger.admit((lid(1), kid(6)), 40, structured),
+        Some(vec![(lid(1), kid(2))])
     );
     let mut released = ledger.release_label(lid(1));
     released.sort_unstable();
-    assert_eq!(released, vec![(lid(1), 4), (lid(1), 6)]);
+    assert_eq!(released, vec![(lid(1), kid(4)), (lid(1), kid(6))]);
     assert_eq!(ledger.used(), 0);
 }
 
@@ -725,17 +729,17 @@ fn a_key_past_the_scan_cap_is_never_published_partially() {
     let text = |s: &str| Value::String(s.into());
     let long = Value::String("y".repeat(MAX_TEXT_BYTES + 1).into());
     for i in 0..10i64 {
-        scan.observe(1, &text(&format!("t{}", i % 3)));
-        scan.observe(2, &Value::Int(i));
+        scan.observe(kid(1), &text(&format!("t{}", i % 3)));
+        scan.observe(kid(2), &Value::Int(i));
         // Key 3 arrives after the cap is full and keeps arriving.
-        scan.observe(3, &Value::Int(i));
-        scan.observe(1, &long);
+        scan.observe(kid(3), &Value::Int(i));
+        scan.observe(kid(1), &long);
     }
     let finished = scan.finish();
-    let keys: Vec<u32> = finished.iter().map(|(k, _, _)| *k).collect();
-    assert_eq!(keys, vec![2, 1], "structured first; key 3 absent");
+    let keys: Vec<relate_names::PropKeyId> = finished.iter().map(|(k, _, _)| *k).collect();
+    assert_eq!(keys, vec![kid(2), kid(1)], "structured first; key 3 absent");
     for (key, _, stats) in &finished {
-        match key {
+        match key.raw() {
             1 => assert_eq!((stats.count, stats.declined), (10, 10)),
             _ => assert_eq!((stats.count, stats.declined), (10, 0)),
         }
@@ -793,14 +797,20 @@ fn integers_above_two_to_the_53rd_order_exactly() {
 #[test]
 fn an_evicted_key_is_not_listed_when_its_label_is_released() {
     let mut ledger = Ledger::with_budget(100);
-    assert_eq!(ledger.admit((lid(2), 1), 60, KeyClass::Text), Some(vec![]));
-    assert_eq!(ledger.admit((lid(1), 1), 30, KeyClass::Text), Some(vec![]));
     assert_eq!(
-        ledger.admit((lid(1), 2), 60, KeyClass::Structured),
-        Some(vec![(lid(2), 1)]),
+        ledger.admit((lid(2), kid(1)), 60, KeyClass::Text),
+        Some(vec![])
+    );
+    assert_eq!(
+        ledger.admit((lid(1), kid(1)), 30, KeyClass::Text),
+        Some(vec![])
+    );
+    assert_eq!(
+        ledger.admit((lid(1), kid(2)), 60, KeyClass::Structured),
+        Some(vec![(lid(2), kid(1))]),
         "the larger text key of another label made room"
     );
-    assert!(!ledger.holds(&(lid(2), 1)));
+    assert!(!ledger.holds(&(lid(2), kid(1))));
     assert!(ledger.release_label(lid(2)).is_empty());
     assert_eq!(ledger.release_label(lid(1)).len(), 2);
     assert_eq!(ledger.used(), 0);

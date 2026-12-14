@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::PathPattern;
+use relate_names::PropKeyId;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
@@ -300,7 +301,7 @@ impl<'a> AggregateSink<'a> {
     /// by [`KeySpec::NodeProp`] keys on its grouping slot (`new()` guarantees
     /// `SingleNode` sinks always have non-empty `key_specs`), or `None`
     /// otherwise.
-    pub(super) fn node_prop_keys(&self) -> Option<Vec<&relate_names::NamedToken>> {
+    pub(super) fn node_prop_keys(&self) -> Option<Vec<&relate_names::NamedToken<PropKeyId>>> {
         let SinkStorage::SingleNode { slot, .. } = self.storage else {
             return None;
         };

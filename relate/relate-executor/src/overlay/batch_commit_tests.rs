@@ -15,7 +15,7 @@ use crate::exec::test_support::{
 use crate::graph::Graph;
 use crate::redo::RedoOp;
 use relate_core::Value;
-use relate_names::{Token, TokenId};
+use relate_names::Token;
 
 /// ADR-0210: `ExecGraph::commit_batch` hands the batch's redo ops to the
 /// sink, rebases the scratch onto the new commit timestamp, and preserves
@@ -284,7 +284,7 @@ fn absent_key_token_resolves_only_once_the_scratch_rebased() {
         "rebased: Absent re-resolves by name against the live interner"
     );
     assert_eq!(
-        view.prop_key_id_resolved("w", Token::Id(TokenId(interned))),
+        view.prop_key_id_resolved("w", Token::Id(interned)),
         Some(interned),
         "an Id token answers the plan's id either way"
     );

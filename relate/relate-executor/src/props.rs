@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use relate_core::{Error, Result, Value};
 
 use relate_core::temporal::TemporalKind;
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 /// The `TypeError` detail for a byte array stored as a property (ADR-0327).
 const BYTES_PROPERTY_DETAIL: &str = "byte array values cannot be stored as node or \
@@ -279,8 +279,8 @@ pub(crate) fn admit_props(
 /// without cloning the element's whole property map (LABS-853) and
 /// without an interner lookup when the plan resolved the key.
 pub(crate) fn props_all_match(
-    want: &[(NamedToken, Value)],
-    mut read: impl FnMut(&NamedToken) -> Option<Value>,
+    want: &[(NamedToken<PropKeyId>, Value)],
+    mut read: impl FnMut(&NamedToken<PropKeyId>) -> Option<Value>,
 ) -> bool {
     want.iter()
         .all(|(key, v)| read(key).is_some_and(|stored| stored.eq_non_null(v)))

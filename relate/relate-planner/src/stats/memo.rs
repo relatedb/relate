@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 
 use super::ContainsCount;
 use super::DegreeMoments;
@@ -272,7 +272,7 @@ impl PatternStats for StatsMemo<'_> {
     fn equality_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         self.pair_consult(
@@ -287,7 +287,7 @@ impl PatternStats for StatsMemo<'_> {
     fn range_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -317,7 +317,7 @@ impl PatternStats for StatsMemo<'_> {
     fn contains_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<ContainsCount> {
         self.pair_consult(
@@ -336,7 +336,7 @@ impl PatternStats for StatsMemo<'_> {
     fn key_stats(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
     ) -> Option<Arc<KeyStats>> {
         let mut consults = self.consults.borrow_mut();
         if let Some((_, answer)) = consults
@@ -356,7 +356,7 @@ impl PatternStats for StatsMemo<'_> {
     fn equality_estimate(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<RowEstimate> {
         self.pair_consult(

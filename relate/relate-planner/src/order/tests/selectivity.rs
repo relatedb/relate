@@ -2,8 +2,8 @@
 //! predicate narrows its endpoint's estimate as a [`Estimate::Scanned`] on
 //! the [`Basis::Default`] (never a measurement), and a measured level still outranks it.
 
-use relate_names::NamedToken;
 use relate_names::RelTypeId;
+use relate_names::{NamedToken, PropKeyId};
 
 use super::*;
 use crate::stats::{ContainsCount, PatternStats, Provenance, RowEstimate};
@@ -310,7 +310,7 @@ impl PatternStats for TieStub {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -318,7 +318,7 @@ impl PatternStats for TieStub {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None
@@ -329,7 +329,7 @@ impl PatternStats for TieStub {
     fn equality_estimate(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<RowEstimate> {
         self.city_rows

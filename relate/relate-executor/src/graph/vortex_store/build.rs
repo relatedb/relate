@@ -5,7 +5,7 @@
 //! store reads.
 
 use relate_core::{Error, NodeId, Result};
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 use rustc_hash::FxHashMap;
 
 use vortex::array::arrays::primitive::PrimitiveArray;
@@ -44,7 +44,7 @@ const MAX_DENSE_CELLS: usize = 1 << 24;
 pub(super) struct Gathered {
     pub(super) visible: BitSet,
     pub(super) label_bits: FxHashMap<LabelId, BitSet>,
-    pub(super) columns: FxHashMap<u32, Column>,
+    pub(super) columns: FxHashMap<PropKeyId, Column>,
 }
 
 /// The store's one admission check, owning its own derivation: the
@@ -83,7 +83,7 @@ pub(super) fn gather(
 ) -> Result<Gathered> {
     let mut visible = BitSet::new(row_count);
     let mut label_bits: FxHashMap<LabelId, BitSet> = FxHashMap::default();
-    let mut columns: FxHashMap<u32, Column> = FxHashMap::default();
+    let mut columns: FxHashMap<PropKeyId, Column> = FxHashMap::default();
     for id in ids {
         let row = id as usize;
         visible.set(row);
@@ -142,10 +142,10 @@ pub(super) fn admit_dense(row_count: usize, structures: usize) -> Result<()> {
 /// child builder is chosen by the column's own state, so a value of the
 /// wrong type has no path into it.
 pub(super) fn columnar_table(
-    columns: &FxHashMap<u32, Column>,
+    columns: &FxHashMap<PropKeyId, Column>,
     row_count: usize,
 ) -> Result<ArrayRef> {
-    let mut kids: Vec<u32> = columns.keys().copied().collect();
+    let mut kids: Vec<PropKeyId> = columns.keys().copied().collect();
     kids.sort_unstable();
     let mut names: Vec<String> = vec![ROW_COLUMN.to_string()];
     let mut children: Vec<ArrayRef> = vec![PrimitiveArray::new(
@@ -160,7 +160,7 @@ pub(super) fn columnar_table(
             ColumnState::Str(values) => str_column(values),
             ColumnState::Empty | ColumnState::Poisoned => {
                 return Err(vortex_error(format!(
-                    "key {kid} reached the table without a faithful column state"
+                    "key {kid:?} reached the table without a faithful column state"
                 )))
             }
         });

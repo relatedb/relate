@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use relate_core::{Error, PropertyMap, Result, Value};
+use relate_names::PropKeyId;
 
 use super::{Interner, NameCache};
 use crate::props::is_stored_property;
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct CompactProps {
-    keys: Vec<u32>,
+    keys: Vec<PropKeyId>,
     vals: Vec<Value>,
 }
 
@@ -48,7 +49,7 @@ impl CompactProps {
     pub(crate) fn from_map(interner: &Interner, map: BTreeMap<String, Value>) -> Self {
         Self::from_entries(
             map.into_iter()
-                .map(|(key, value)| (interner.intern(&key), value)),
+                .map(|(key, value)| (interner.intern_key(&key), value)),
         )
     }
 
@@ -93,7 +94,7 @@ impl CompactProps {
 
     /// The one fill the ladder-sized spellings feed: interned key ids beside
     /// their stored values (see [`is_stored_property`]), fitted.
-    fn from_entries(entries: impl Iterator<Item = (u32, Value)>) -> Self {
+    fn from_entries(entries: impl Iterator<Item = (PropKeyId, Value)>) -> Self {
         let (keys, vals) = entries
             .filter(|(_, value)| is_stored_property(value))
             .unzip();
@@ -109,24 +110,24 @@ impl CompactProps {
     pub(crate) fn heap_bytes(&self) -> u64 {
         use crate::memory::vec_heap_exact;
         use std::mem::size_of;
-        vec_heap_exact(self.keys.capacity(), size_of::<u32>() as u64)
+        vec_heap_exact(self.keys.capacity(), size_of::<PropKeyId>() as u64)
             + vec_heap_exact(self.vals.capacity(), size_of::<Value>() as u64)
     }
 
     pub(crate) fn to_map(&self, interner: &Interner) -> BTreeMap<String, Value> {
         let mut m = BTreeMap::new();
         for (k, v) in self.keys.iter().zip(self.vals.iter()) {
-            m.insert(String::from(&*interner.get(*k)), v.clone());
+            m.insert(String::from(interner.key_name(*k)), v.clone());
         }
         m
     }
 
     /// The slot holding `key`, the one scan `get`/`set`/`remove` share.
-    fn slot_of(&self, key: u32) -> Option<usize> {
+    fn slot_of(&self, key: PropKeyId) -> Option<usize> {
         self.keys.iter().position(|&k| k == key)
     }
 
-    pub(crate) fn get(&self, key: u32) -> Option<&Value> {
+    pub(crate) fn get(&self, key: PropKeyId) -> Option<&Value> {
         self.slot_of(key).map(|i| &self.vals[i])
     }
 
@@ -144,7 +145,7 @@ impl CompactProps {
         self.vals.capacity()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (u32, &Value)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (PropKeyId, &Value)> {
         self.keys.iter().copied().zip(self.vals.iter())
     }
 
@@ -156,11 +157,11 @@ impl CompactProps {
     pub(crate) fn keys_as_strings(&self, interner: &Interner) -> Vec<String> {
         self.keys
             .iter()
-            .map(|k| String::from(&*interner.get(*k)))
+            .map(|k| String::from(interner.key_name(*k)))
             .collect()
     }
 
-    pub(crate) fn set(&mut self, key: u32, value: Value) {
+    pub(crate) fn set(&mut self, key: PropKeyId, value: Value) {
         if let Some(i) = self.slot_of(key) {
             self.vals[i] = value;
         } else {
@@ -170,7 +171,7 @@ impl CompactProps {
         }
     }
 
-    pub(crate) fn remove(&mut self, key: u32) {
+    pub(crate) fn remove(&mut self, key: PropKeyId) {
         if let Some(i) = self.slot_of(key) {
             self.keys.remove(i);
             self.vals.remove(i);
@@ -232,7 +233,7 @@ impl serde::Serialize for BorrowedProps<'_> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(self.props.keys.len()))?;
         for (key, value) in self.props.iter() {
-            map.serialize_entry(self.interner.get(key).as_ref(), value)?;
+            map.serialize_entry(self.interner.key_name(key), value)?;
         }
         map.end()
     }
@@ -266,7 +267,8 @@ mod tests {
             assert_eq!((p.len(), p.key_capacity(), p.val_capacity()), (n, n, n));
             assert_eq!(
                 p.heap_bytes(),
-                vec_heap_exact(n, 4) + vec_heap_exact(n, std::mem::size_of::<Value>() as u64),
+                vec_heap_exact(n, std::mem::size_of::<PropKeyId>() as u64)
+                    + vec_heap_exact(n, std::mem::size_of::<Value>() as u64),
                 "n = {n}"
             );
         }
@@ -330,7 +332,7 @@ mod tests {
     fn a_clone_that_grows_lands_on_the_ladder() {
         let interner = Interner::default();
         let mut c = restored(&interner, 9).clone();
-        c.set(interner.intern("extra"), Value::Int(1));
+        c.set(interner.intern_key("extra"), Value::Int(1));
         assert_ladder(&c);
     }
 
@@ -349,7 +351,7 @@ mod tests {
         for n in COUNTS {
             let mut p = restored(&interner, n);
             let before = p.to_map(&interner);
-            p.set(interner.intern("extra"), Value::Int(-1));
+            p.set(interner.intern_key("extra"), Value::Int(-1));
             assert_eq!(p.len(), n + 1);
             assert_ladder(&p);
             let mut want = before;
@@ -367,7 +369,7 @@ mod tests {
         let mut capacity_changes = 0;
         let mut last = p.val_capacity();
         for i in 0..adds {
-            p.set(interner.intern(&format!("add{i}")), Value::Int(i));
+            p.set(interner.intern_key(&format!("add{i}")), Value::Int(i));
             if p.val_capacity() != last {
                 capacity_changes += 1;
                 last = p.val_capacity();
@@ -390,11 +392,11 @@ mod tests {
         let interner = Interner::default();
         let mut p = CompactProps::default();
         for i in 0..40u32 {
-            p.set(interner.intern(&format!("k{i}")), Value::Int(i as i64));
+            p.set(interner.intern_key(&format!("k{i}")), Value::Int(i as i64));
             assert_ladder(&p);
         }
         for i in (0..40u32).step_by(3) {
-            p.remove(interner.intern(&format!("k{i}")));
+            p.remove(interner.intern_key(&format!("k{i}")));
             assert_ladder(&p);
         }
     }

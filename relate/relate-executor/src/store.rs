@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
-use relate_names::{LabelId, RelTypeId};
+use relate_names::{LabelId, PropKeyId, RelTypeId};
 
 /// Other endpoint of `rid` given `current` and direction.
 pub(crate) fn hop_other(
@@ -37,52 +37,35 @@ pub(crate) fn hop_other(
 /// cache cannot go stale.
 #[derive(Default)]
 pub(crate) struct NameCache {
-    names: HashMap<Box<str>, (u32, Arc<str>)>,
-    /// Label names seen by this slice. A separate map from [`Self::names`]:
-    /// label ids are a dictionary of their own (ADR-0900), numerically
-    /// independent of the shared property-key id space, so the two never mix.
+    /// Property-key names seen by this slice. A separate map from
+    /// [`Self::labels`] and [`Self::rel_types`]: key ids are a dictionary of
+    /// their own (ADR-0900), numerically independent of the other two, so
+    /// the three never mix.
+    names: HashMap<Box<str>, (PropKeyId, Arc<str>)>,
+    /// Label names seen by this slice. Its own map and its own id space
+    /// (ADR-0900), never mixed with [`Self::names`] or [`Self::rel_types`].
     labels: HashMap<Box<str>, LabelId>,
     /// Relationship-type names seen by this slice. Its own map and its own
     /// id space (ADR-0900), never shared with [`Self::names`] or
     /// [`Self::labels`].
     rel_types: HashMap<Box<str>, (RelTypeId, Arc<str>)>,
-    /// The other direction, for a walk that reads ids: id-indexed, filled
-    /// by [`NameCache::warm`].
-    by_id: Vec<Option<Arc<str>>>,
 }
 
 impl NameCache {
-    /// `name`'s id and shared spelling, interning it on first sight.
-    pub(crate) fn shared(&mut self, interner: &Interner, name: &str) -> (u32, Arc<str>) {
+    /// `name`'s property-key id and shared spelling, interning it in the
+    /// key dictionary on first sight.
+    pub(crate) fn shared(&mut self, interner: &Interner, name: &str) -> (PropKeyId, Arc<str>) {
         if let Some((id, spelling)) = self.names.get(name) {
             return (*id, Arc::clone(spelling));
         }
-        let id = interner.intern(name);
-        let spelling = interner.get(id);
+        let id = interner.intern_key(name);
+        let spelling = interner.key_name_arc(id);
         self.names.insert(name.into(), (id, Arc::clone(&spelling)));
         (id, spelling)
     }
 
-    /// Resolve `id`'s spelling once, so [`NameCache::name`] can read it
-    /// without the interner (and without bumping its shared refcount).
-    pub(crate) fn warm(&mut self, interner: &Interner, id: u32) {
-        let idx = id as usize;
-        if self.by_id.len() <= idx {
-            self.by_id.resize(idx + 1, None);
-        }
-        self.by_id[idx].get_or_insert_with(|| interner.get(id));
-    }
-
-    /// A warmed id's spelling.
-    pub(crate) fn name(&self, id: u32) -> &str {
-        self.by_id
-            .get(id as usize)
-            .and_then(Option::as_deref)
-            .expect("an id is warmed before it is read")
-    }
-
-    /// `name`'s id, interning it on first sight.
-    pub(crate) fn id(&mut self, interner: &Interner, name: &str) -> u32 {
+    /// `name`'s property-key id, interning it on first sight.
+    pub(crate) fn id(&mut self, interner: &Interner, name: &str) -> PropKeyId {
         if let Some((id, _)) = self.names.get(name) {
             return *id;
         }
@@ -90,7 +73,7 @@ impl NameCache {
     }
 
     /// `name`'s label id, interning it in the label dictionary on first
-    /// sight. Never consults [`Self::names`]: that map carries the shared
+    /// sight. Never consults [`Self::names`]: that map carries the
     /// property-key id space, whose ids are not label ids.
     pub(crate) fn label_id(&mut self, interner: &Interner, name: &str) -> LabelId {
         if let Some(id) = self.labels.get(name) {
@@ -103,7 +86,7 @@ impl NameCache {
 
     /// `name`'s rel-type id and shared spelling, interning it in the
     /// rel-type dictionary on first sight. Never consults [`Self::names`]:
-    /// that map carries the shared property-key id space, whose ids are not
+    /// that map carries the property-key id space, whose ids are not
     /// rel-type ids.
     pub(crate) fn rel_type_shared(
         &mut self,
@@ -209,7 +192,7 @@ impl LiveNode {
 
     /// The property under interned key id `kid` — a plan-resolved token
     /// reads the interned key, not the name (ADR-0541).
-    pub(crate) fn prop_by_id(&self, kid: u32) -> Option<Value> {
+    pub(crate) fn prop_by_id(&self, kid: PropKeyId) -> Option<Value> {
         self.props.get(kid).cloned()
     }
 

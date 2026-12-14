@@ -207,7 +207,7 @@ mod tests {
     use std::sync::Arc;
 
     use relate_ir::Expr;
-    use relate_names::{NamedToken, SmallName, Token};
+    use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
     use crate::stats::memo::StatsMemo;
     use crate::stats::{ContainsCount, NoPatternStats, PatternStats};
@@ -231,7 +231,7 @@ mod tests {
         fn equality_rows(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
             _: &Expr,
         ) -> Option<u64> {
             None
@@ -239,7 +239,7 @@ mod tests {
         fn contains_rows(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
             _: &Expr,
         ) -> Option<ContainsCount> {
             None
@@ -250,7 +250,7 @@ mod tests {
         fn key_stats(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
         ) -> Option<Arc<KeyStats>> {
             self.key_calls.set(self.key_calls.get() + 1);
             self.built.then(|| Arc::new(stats(10, 5, Vec::new())))
@@ -258,7 +258,7 @@ mod tests {
         fn equality_estimate(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
             _: &Expr,
         ) -> Option<RowEstimate> {
             self.estimate_calls.set(self.estimate_calls.get() + 1);

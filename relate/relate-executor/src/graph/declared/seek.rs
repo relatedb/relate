@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::BinaryOp;
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 
 use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
@@ -26,7 +26,7 @@ impl Graph {
     /// reported as zero rows.
     fn lookup_indexed<St: DrainState>(
         &self,
-        pairs: &CoreMap<(LabelId, u32), St>,
+        pairs: &CoreMap<(LabelId, PropKeyId), St>,
         labels: &[String],
         key: &str,
         ts: u64,
@@ -263,12 +263,12 @@ impl Graph {
         ts: u64,
         cap: usize,
     ) -> Option<Vec<NodeId>> {
-        let mut best: Option<(usize, LabelId, u32, &Value)> = None;
+        let mut best: Option<(usize, LabelId, PropKeyId, &Value)> = None;
         for (key, value) in props {
             if GroupKey::for_property_index(value).is_none() {
                 return Some(Vec::new());
             }
-            let Some(kid) = self.interner.get_id(key) else {
+            let Some(kid) = self.interner.key_id(key) else {
                 return Some(Vec::new());
             };
             for label in labels {
@@ -306,7 +306,7 @@ impl Graph {
     pub(in crate::graph) fn range_equality_count(
         &self,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         value: &Value,
     ) -> Option<usize> {
         self.drain_pair(&self.indexes.range_pairs, lid, kid);
@@ -320,7 +320,7 @@ impl Graph {
     pub(in crate::graph) fn range_equality_ids(
         &self,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         value: &Value,
     ) -> Option<HashSet<NodeId>> {
         self.drain_pair(&self.indexes.range_pairs, lid, kid);
@@ -358,7 +358,7 @@ impl Graph {
         seek: &SpatialSeek,
     ) -> Option<u64> {
         let lid = self.interner.label_id(label)?;
-        let kid = self.interner.get_id(property)?;
+        let kid = self.interner.key_id(property)?;
         if !self.drain_pair(&self.indexes.point_pairs, lid, kid) {
             return None;
         }
@@ -384,7 +384,7 @@ impl Graph {
         seek: &StringSeek,
     ) -> Option<(StringIndex, u64)> {
         let lid = self.interner.label_id(label)?;
-        let kid = self.interner.get_id(property)?;
+        let kid = self.interner.key_id(property)?;
         let text_rows = |needle: &str| {
             let grams = text::query_grams(needle)?;
             if !self.drain_pair(&self.indexes.gram_pairs, lid, kid) {
@@ -443,7 +443,7 @@ impl Graph {
         if arms.is_empty() {
             return None;
         }
-        let kid = self.interner.get_id(key)?;
+        let kid = self.interner.key_id(key)?;
         let mut resolved = Vec::with_capacity(arms.len());
         for labels in arms {
             let Some(all_lids) = self.intern_labels(labels) else {
@@ -584,7 +584,7 @@ impl<'a> ComparisonSeek<'a> {
 }
 
 struct RangeArms {
-    kid: u32,
+    kid: PropKeyId,
     arms: Vec<RangeArm>,
 }
 

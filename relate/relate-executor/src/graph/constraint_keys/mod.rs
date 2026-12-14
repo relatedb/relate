@@ -32,6 +32,7 @@ use std::str::FromStr;
 use relate_catalog::ConstraintDef;
 use relate_core::{NodeId, Result, Value};
 use relate_model::{Constraint, ConstraintType};
+use relate_names::PropKeyId;
 
 use crate::group_key::GroupKey;
 use crate::store::{Interner, LiveNode, LiveRel, PayloadKeyIds};
@@ -57,8 +58,8 @@ pub(crate) type KeyTuple = Box<[GroupKey]>;
 pub(crate) struct ConstraintKeyScope {
     pub(super) node_labels: HashSet<relate_names::LabelId>,
     pub(super) rel_types: HashSet<relate_names::RelTypeId>,
-    pub(super) node_keys: HashSet<u32>,
-    pub(super) rel_keys: HashSet<u32>,
+    pub(super) node_keys: HashSet<PropKeyId>,
+    pub(super) rel_keys: HashSet<PropKeyId>,
 }
 
 impl ConstraintKeyScope {
@@ -93,7 +94,7 @@ impl ConstraintKeyScope {
     pub(super) fn touches_node(
         &self,
         labels: &[relate_names::LabelId],
-        keys: impl IntoIterator<Item = u32>,
+        keys: impl IntoIterator<Item = PropKeyId>,
     ) -> bool {
         self.touches_node_labels(labels) || keys.into_iter().any(|id| self.node_keys.contains(&id))
     }
@@ -114,11 +115,11 @@ impl ConstraintKeyScope {
         self.rel_types.contains(&type_id) || key_ids.any(|kid| self.rel_keys.contains(&kid))
     }
 
-    pub(super) fn touches_node_key(&self, key_id: u32) -> bool {
+    pub(super) fn touches_node_key(&self, key_id: PropKeyId) -> bool {
         self.node_keys.contains(&key_id)
     }
 
-    pub(super) fn touches_rel_key(&self, key_id: u32) -> bool {
+    pub(super) fn touches_rel_key(&self, key_id: PropKeyId) -> bool {
         self.rel_keys.contains(&key_id)
     }
 }
@@ -142,7 +143,7 @@ pub(crate) enum SpecSide {
 pub(crate) struct KeySpec {
     pub(crate) name: String,
     pub(crate) side: SpecSide,
-    pub(crate) property_ids: Box<[u32]>,
+    pub(crate) property_ids: Box<[PropKeyId]>,
 }
 
 impl KeySpec {
@@ -162,9 +163,9 @@ impl KeySpec {
                 label_id: interner.intern_label(&label),
             }
         };
-        let property_ids: Box<[u32]> = properties
+        let property_ids: Box<[PropKeyId]> = properties
             .iter()
-            .map(|property| interner.intern(property))
+            .map(|property| interner.intern_key(property))
             .collect();
         Self {
             name,

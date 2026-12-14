@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::Value;
-use relate_names::{LabelId, RelTypeId};
+use relate_names::{LabelId, PropKeyId, RelTypeId};
 
 use super::super::Graph;
 
@@ -31,22 +31,29 @@ fn rel_type(graph: &Graph, name: &str) -> RelTypeId {
     }
 }
 
-/// The shared property-key id space's id for an interned key name.
-fn token(graph: &Graph, name: &str) -> u32 {
-    match relate_names::TokenResolver::resolve(graph, name) {
-        relate_names::Token::Id(id) => id.0,
+/// The property-key dictionary's id for an interned key name.
+fn key(graph: &Graph, name: &str) -> PropKeyId {
+    match relate_names::TokenResolver::resolve_key(graph, name) {
+        relate_names::Token::Id(id) => id,
         other => panic!("`{name}` must be interned by now, resolved as {other:?}"),
     }
 }
 
 /// Drain the report as (labels, rel types, property keys, schema flag).
-fn drained(graph: &Graph) -> (BTreeSet<LabelId>, BTreeSet<RelTypeId>, BTreeSet<u32>, bool) {
+fn drained(
+    graph: &Graph,
+) -> (
+    BTreeSet<LabelId>,
+    BTreeSet<RelTypeId>,
+    BTreeSet<PropKeyId>,
+    bool,
+) {
     let changes = graph.take_applied_token_changes();
     match changes.tokens() {
         Some(set) => (
             set.labels().iter().copied().collect(),
             set.rel_types().iter().copied().collect(),
-            set.tokens().iter().copied().collect(),
+            set.keys().iter().copied().collect(),
             changes.schema(),
         ),
         None => (
@@ -91,7 +98,7 @@ fn property_sets_report_their_key_and_labels() {
     let (labels, rel_types, tokens, _) = drained(&g);
     assert_eq!(labels, BTreeSet::from([label(&g, "Person")]));
     assert!(rel_types.is_empty());
-    assert_eq!(tokens, BTreeSet::from([token(&g, "age")]));
+    assert_eq!(tokens, BTreeSet::from([key(&g, "age")]));
 
     // `SET n += {city: …}` is this seam once per key; the label rides every
     // call, so a second key reports both again.
@@ -99,7 +106,7 @@ fn property_sets_report_their_key_and_labels() {
     let (labels, rel_types, tokens, _) = drained(&g);
     assert_eq!(labels, BTreeSet::from([label(&g, "Person")]));
     assert!(rel_types.is_empty());
-    assert_eq!(tokens, BTreeSet::from([token(&g, "city")]));
+    assert_eq!(tokens, BTreeSet::from([key(&g, "city")]));
 }
 
 /// ADR-0687's property-edit rule reports the keys an edit touched, never the
@@ -122,7 +129,7 @@ fn a_noop_property_removal_interns_nothing_and_reports_no_key() {
     assert!(tokens.is_empty(), "a no-op removal reports no key");
     assert!(
         !matches!(
-            relate_names::TokenResolver::resolve(&g, "age"),
+            relate_names::TokenResolver::resolve_key(&g, "age"),
             relate_names::Token::Id(_)
         ),
         "a no-op removal mints no name"
@@ -135,7 +142,7 @@ fn a_noop_property_removal_interns_nothing_and_reports_no_key() {
     let (labels, rel_types, tokens, _) = drained(&g);
     assert_eq!(labels, BTreeSet::from([label(&g, "Person")]));
     assert!(rel_types.is_empty());
-    assert_eq!(tokens, BTreeSet::from([token(&g, "city")]));
+    assert_eq!(tokens, BTreeSet::from([key(&g, "city")]));
 
     // The relationship twin: a removal of a key the rel never carried
     // reports only its type.
@@ -153,7 +160,7 @@ fn a_noop_property_removal_interns_nothing_and_reports_no_key() {
     assert!(tokens.is_empty(), "the no-op removal reports no key");
     assert!(
         !matches!(
-            relate_names::TokenResolver::resolve(&g, "since"),
+            relate_names::TokenResolver::resolve_key(&g, "since"),
             relate_names::Token::Id(_)
         ),
         "the rel seam mints no name for a no-op removal"
@@ -197,7 +204,7 @@ fn deletes_report_the_dying_labels_and_keys_and_the_rel_type() {
     );
     assert_eq!(
         tokens,
-        BTreeSet::from([token(&g, "since")]),
+        BTreeSet::from([key(&g, "since")]),
         "the dying rel reports its key ids"
     );
 
@@ -211,7 +218,7 @@ fn deletes_report_the_dying_labels_and_keys_and_the_rel_type() {
     assert!(rel_types.is_empty(), "a node carries no rel type");
     assert_eq!(
         tokens,
-        BTreeSet::from([token(&g, "age")]),
+        BTreeSet::from([key(&g, "age")]),
         "the dying node reports its key ids"
     );
 }

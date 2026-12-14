@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use relate_executor::Graph;
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 use relate_planner::PatternStats;
 
 use crate::Value;
@@ -224,7 +224,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn equality_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params)
@@ -238,7 +238,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn range_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -249,7 +249,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn contains_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<relate_planner::ContainsCount> {
         relate_executor::GraphStats::new(self.graph, self.params)
@@ -291,7 +291,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn key_stats(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
     ) -> Option<std::sync::Arc<relate_planner::KeyStats>> {
         self.key_stats_consulted.store(true, Ordering::Relaxed);
         relate_executor::GraphStats::new(self.graph, self.params).key_stats(label, property)
@@ -301,7 +301,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn equality_estimate(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<relate_planner::RowEstimate> {
         self.key_stats_consulted.store(true, Ordering::Relaxed);

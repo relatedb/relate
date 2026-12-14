@@ -8,6 +8,7 @@
 
 use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
+use relate_names::PropKeyId;
 use relate_names::RelTypeId;
 use relate_names::{LabelId, SmallName};
 
@@ -101,7 +102,12 @@ impl NodeReadGuard<'_> {
     /// Callers must only use this when `Graph::serving_store(ts).is_none()`
     /// (live MVCC records hold the authoritative properties).
     #[inline]
-    pub(crate) fn prop_ref_at(&self, id: NodeId, kid: u32, ts: u64) -> Option<&relate_core::Value> {
+    pub(crate) fn prop_ref_at(
+        &self,
+        id: NodeId,
+        kid: PropKeyId,
+        ts: u64,
+    ) -> Option<&relate_core::Value> {
         self.0
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))

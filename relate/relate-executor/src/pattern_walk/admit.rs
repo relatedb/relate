@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{pattern_prop_key, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::eval::{eval, label_expr_matches};
 use crate::overlay::ExecGraph;
@@ -117,11 +117,11 @@ pub(crate) fn pattern_match_props(
     graph: &ExecGraph<'_>,
     row: &Row,
     properties: Option<&Expr>,
-    prop_keys: &[NamedToken],
+    prop_keys: &[NamedToken<PropKeyId>],
     params: &BTreeMap<String, Value>,
-) -> Result<Vec<(NamedToken, Value)>> {
+) -> Result<Vec<(NamedToken<PropKeyId>, Value)>> {
     if let Some(Expr::Map(entries)) = properties {
-        let mut out: Vec<(NamedToken, Value)> = Vec::with_capacity(entries.len());
+        let mut out: Vec<(NamedToken<PropKeyId>, Value)> = Vec::with_capacity(entries.len());
         for (k, expr) in entries {
             let v = crate::props::prepare_property_value(eval(graph, row, expr, params)?)?;
             let key = pattern_prop_key(prop_keys, k);

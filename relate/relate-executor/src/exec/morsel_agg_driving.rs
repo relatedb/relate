@@ -15,7 +15,7 @@ use relate_ir::{
     all_vars_satisfy, mentions_any_variable, orient_side, pattern_anchor_variables,
     pattern_prop_key, var_prop_named, BinaryOp, Expr, NodePattern, PathPattern,
 };
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::{eval, ValueScope};
@@ -74,7 +74,7 @@ pub(super) fn has_bound_hop_exists(chain: &Chain<'_>, rows: &[Row]) -> bool {
 pub(super) struct DrivingStartSplit {
     pub(super) stripped_path: PathPattern,
     pub(super) stripped_conjuncts: Vec<Expr>,
-    pub(super) driving_eqs: Vec<(NamedToken, Expr)>,
+    pub(super) driving_eqs: Vec<(NamedToken<PropKeyId>, Expr)>,
 }
 
 fn expr_depends_only_on_outer(
@@ -93,7 +93,7 @@ fn driving_eq_from_conjunct(
     start_var: &SmallName,
     value_scope: ValueScope<'_>,
     pattern_vars: &HashSet<String>,
-) -> Option<(NamedToken, Expr)> {
+) -> Option<(NamedToken<PropKeyId>, Expr)> {
     let Expr::Binary {
         op: BinaryOp::Eq,
         left,
@@ -112,7 +112,7 @@ fn partition_driving_eqs(
     start_var: Option<&SmallName>,
     value_scope: ValueScope<'_>,
     pattern_vars: &HashSet<String>,
-) -> (Vec<(NamedToken, Expr)>, Vec<Expr>) {
+) -> (Vec<(NamedToken<PropKeyId>, Expr)>, Vec<Expr>) {
     let mut driving = Vec::new();
     let mut kept = Vec::new();
     for expr in exprs {
@@ -150,7 +150,7 @@ pub(super) fn split_driving_start_eqs(
         .into_iter()
         .map(|name| name.with_str(str::to_owned))
         .collect();
-    let mut driving_eqs: Vec<(NamedToken, Expr)> = Vec::new();
+    let mut driving_eqs: Vec<(NamedToken<PropKeyId>, Expr)> = Vec::new();
     let mut stripped_path = path.clone();
 
     if let Some(Expr::Map(entries)) = start.properties.as_ref() {
@@ -218,7 +218,7 @@ fn resolve_driving_starts(
     graph: &ExecGraph<'_>,
     original_start: &NodePattern,
     original_conjuncts: &[Expr],
-    driving_eqs: &[(NamedToken, Expr)],
+    driving_eqs: &[(NamedToken<PropKeyId>, Expr)],
     rows: &[Row],
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<StartSource<'static>>> {

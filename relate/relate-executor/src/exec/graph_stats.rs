@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use relate_core::Value;
 use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName, Token, TokenResolver};
 use relate_planner::{
     endpoint_estimate, seed_on_rel_start, walk_cost, Basis, Bound, ContainsCount, DegreeDir,
     DegreeMoments, DirectionalDegreeStats, KeyStats, Provenance, RowEstimate, TwoHopShape,
@@ -262,15 +262,20 @@ pub(super) fn element_estimate<'a>(
 }
 
 impl GraphStats<'_> {
-    /// The store id of a name beside its planning token (ADR-0541): `Id`
-    /// answers it, `Absent` answers `None` without a store read, and only
-    /// `Unresolved` interns by name. `None` means no stored entity
-    /// carries the name.
-    fn id_of(&self, name: &SmallName, token: Token) -> Option<u32> {
-        token.id_or_else(|| name.with_str(|text| self.graph.resolve(text).id()))
+    /// The store id of a property key beside its planning token (ADR-0541,
+    /// ADR-0900): `Id` answers it, `Absent` answers `None` without a store
+    /// read, and only `Unresolved` resolves by name. `None` means no stored
+    /// entity carries the key.
+    fn id_of_key(&self, name: &SmallName, token: Token<PropKeyId>) -> Option<PropKeyId> {
+        token.id_or_else(|| {
+            name.with_str(|text| match self.graph.resolve_key(text) {
+                Token::Id(id) => Some(id),
+                Token::Absent | Token::Unresolved => None,
+            })
+        })
     }
 
-    /// [`GraphStats::id_of`] for a node label, resolved against the label
+    /// [`GraphStats::id_of_key`] for a node label, resolved against the label
     /// dictionary (ADR-0900).
     fn id_of_label(&self, name: &SmallName, token: Token<LabelId>) -> Option<LabelId> {
         token.id_or_else(|| {
@@ -281,8 +286,8 @@ impl GraphStats<'_> {
         })
     }
 
-    /// [`GraphStats::id_of`] for a relationship type, resolved against the
-    /// relationship-type dictionary (ADR-0900).
+    /// [`GraphStats::id_of_key`] for a relationship type, resolved against
+    /// the relationship-type dictionary (ADR-0900).
     fn id_of_rel_type(&self, name: &SmallName, token: Token<RelTypeId>) -> Option<RelTypeId> {
         token.id_or_else(|| {
             name.with_str(|text| match self.graph.resolve_rel_type(text) {
@@ -297,18 +302,18 @@ impl GraphStats<'_> {
     fn pair_ids(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
-    ) -> Option<(LabelId, u32)> {
+        property: &NamedToken<PropKeyId>,
+    ) -> Option<(LabelId, PropKeyId)> {
         Some((
             self.id_of_label(&label.0, label.1)?,
-            self.id_of(&property.0, property.1)?,
+            self.id_of_key(&property.0, property.1)?,
         ))
     }
 
     /// A declared index's posting length for the equality: its postings
     /// are a superset of the live values (ADR-0018: superseded versions
     /// stay until the next prune), so an upper bound.
-    fn index_estimate(&self, lid: LabelId, kid: u32, value: &Value) -> Option<RowEstimate> {
+    fn index_estimate(&self, lid: LabelId, kid: PropKeyId, value: &Value) -> Option<RowEstimate> {
         let rows = self.graph.pattern_equality_rows_by_id(lid, kid, value)?;
         Some(RowEstimate {
             rows,
@@ -320,7 +325,7 @@ impl GraphStats<'_> {
     /// other with the admitted values spread over the distinct count. A
     /// value the type gate declines (a null, a NaN, long text, a list) is
     /// unmeasured: the sketches never saw such a value.
-    fn sketch_estimate(&self, lid: LabelId, kid: u32, value: &Value) -> Option<RowEstimate> {
+    fn sketch_estimate(&self, lid: LabelId, kid: PropKeyId, value: &Value) -> Option<RowEstimate> {
         if !key_value_admitted(value) {
             return None;
         }
@@ -342,7 +347,7 @@ impl GraphStats<'_> {
     fn with_label_property<R>(
         &self,
         (label, label_token): &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         read: impl FnOnce(&str, &str) -> R,
     ) -> Option<R> {
         if *label_token == Token::Absent {
@@ -405,12 +410,12 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn equality_rows(
         &self,
         (label, label_token): &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         let value = self.resolve_seek_value(value)?;
         let lid = self.id_of_label(label, *label_token)?;
-        let kid = self.id_of(&property.0, property.1)?;
+        let kid = self.id_of_key(&property.0, property.1)?;
         self.graph.pattern_equality_rows_by_id(lid, kid, &value)
     }
 
@@ -423,7 +428,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn range_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -449,7 +454,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn contains_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<ContainsCount> {
         let needle = self.resolve_seek_value(needle)?;
@@ -471,7 +476,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn key_stats(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
     ) -> Option<Arc<KeyStats>> {
         let (lid, kid) = self.pair_ids(label, property)?;
         self.graph.key_stats(lid, kid)
@@ -489,7 +494,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn equality_estimate(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<RowEstimate> {
         let value = self.resolve_seek_value(value)?;

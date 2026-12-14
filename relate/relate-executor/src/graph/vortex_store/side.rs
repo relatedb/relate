@@ -2,6 +2,7 @@
 //! gather builds, and the run-search algorithms the seek and member arms
 //! read it with (ADR-0665).
 
+use relate_names::PropKeyId;
 use rustc_hash::FxHashMap;
 
 use super::{Column, ColumnState, NodeId, Val};
@@ -10,9 +11,9 @@ use super::{Column, ColumnState, NodeId, Val};
 /// order. The column arrays are already built, so the values have no other
 /// reader.
 pub(super) fn side_index(
-    columns: &mut FxHashMap<u32, Column>,
-) -> FxHashMap<u32, Vec<(Val, NodeId)>> {
-    let mut side: FxHashMap<u32, Vec<(Val, NodeId)>> = FxHashMap::default();
+    columns: &mut FxHashMap<PropKeyId, Column>,
+) -> FxHashMap<PropKeyId, Vec<(Val, NodeId)>> {
+    let mut side: FxHashMap<PropKeyId, Vec<(Val, NodeId)>> = FxHashMap::default();
     for (kid, column) in columns.iter_mut() {
         let mut entries: Vec<(Val, NodeId)> =
             match std::mem::replace(&mut column.state, ColumnState::Empty) {

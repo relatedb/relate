@@ -107,7 +107,7 @@ enum InlinePred {
     /// precomputed constant.
     Prop {
         key: String,
-        kid: Option<u32>,
+        kid: Option<relate_names::PropKeyId>,
         op: BinaryOp,
         bound: Value,
     },
@@ -116,7 +116,7 @@ enum InlinePred {
     Temporal {
         ctor: String,
         key: String,
-        kid: Option<u32>,
+        kid: Option<relate_names::PropKeyId>,
         op: BinaryOp,
         bound: Value,
     },

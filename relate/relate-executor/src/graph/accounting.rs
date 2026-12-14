@@ -7,7 +7,6 @@ use std::sync::Arc;
 use relate_core::{NodeId, RelId};
 
 use super::*;
-use crate::store::NameCache;
 
 pub(super) mod adjacency;
 pub(super) mod adjacency_sim;
@@ -32,8 +31,8 @@ impl Graph {
         n = n.saturating_add(self.nodes.array_bytes());
         n = n.saturating_add(shard::sum_slots(
             &self.nodes,
-            NameCache::default,
-            |names, vers| self.node_slot_bytes(names, &charge, vers),
+            || (),
+            |(), vers| self.node_slot_bytes(&charge, vers),
         ));
         n = n.saturating_add(self.rels.array_bytes());
         n = n.saturating_add(shard::sum_slots(
@@ -68,18 +67,12 @@ impl Graph {
     }
 
     /// One node slot's retained bytes: its version chain and every version's
-    /// record account, names resolved through the walk's `names` cache.
-    fn node_slot_bytes(
-        &self,
-        names: &mut NameCache,
-        charge: &crate::memory::IndexCharge,
-        vers: &Chain<LiveNode>,
-    ) -> u64 {
+    /// record account.
+    fn node_slot_bytes(&self, charge: &crate::memory::IndexCharge, vers: &Chain<LiveNode>) -> u64 {
         let mut bytes = crate::memory::chain_bytes(vers.shape(), node_version_stride());
         for v in vers.iter() {
-            bytes = bytes.saturating_add(crate::memory::live_node_account_named(
+            bytes = bytes.saturating_add(crate::memory::live_node_account_live(
                 v.live,
-                names,
                 &self.interner,
                 charge,
             ));
@@ -253,7 +246,7 @@ impl Graph {
             if !seen_tokens.insert(s.to_string()) {
                 return;
             }
-            if self.interner.get_id(s).is_none() {
+            if self.interner.key_id(s).is_none() {
                 extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
             }
         };

@@ -1,4 +1,5 @@
 use relate_ir::BinaryOp;
+use relate_names::PropKeyId;
 
 #[cfg(feature = "test-hooks")]
 use super::build_counter::BuildCounter;
@@ -39,7 +40,7 @@ pub(super) struct IndexCaches {
     /// `(label_id, key_id)` → the 1-bit companion for vector SEARCH (ADR-0424,
     /// `graph/vector_companion`).
     pub(super) vector_companions:
-        CoreMap<(LabelId, u32), Arc<super::vector_companion::VectorCompanionSlot>>,
+        CoreMap<(LabelId, PropKeyId), Arc<super::vector_companion::VectorCompanionSlot>>,
     /// `(entity kind, labels/types, properties, analyzer)` → immutable
     /// inverted corpus for fulltext SEARCH and procedures (ADR-0781,
     /// `graph/fulltext_corpus_cache`). Default SipHash `DashMap` rather than
@@ -71,16 +72,16 @@ pub(super) struct Indexes {
     /// `(label_id, key_id)` → lazily materialized equality postings
     /// (ADR-0063 contract applied to equality seeks). A pair exists only
     /// after an equality seek built it; writes after the build dirty-mark.
-    pub(super) prop_pairs: CoreMap<(LabelId, u32), PropPairIndex>,
+    pub(super) prop_pairs: CoreMap<(LabelId, PropKeyId), PropPairIndex>,
     /// `(rel_type_id, key_id)` → lazily materialized equality postings, the
     /// relationship twin of `prop_pairs` (ADR-0185).
-    pub(super) rel_prop_pairs: CoreMap<(relate_names::RelTypeId, u32), PropPairIndex>,
+    pub(super) rel_prop_pairs: CoreMap<(relate_names::RelTypeId, PropKeyId), PropPairIndex>,
     /// `(label_id, key_id)` → trigram postings for a `CREATE TEXT INDEX`.
-    pub(super) gram_pairs: CoreMap<(LabelId, u32), GramIndex>,
+    pub(super) gram_pairs: CoreMap<(LabelId, PropKeyId), GramIndex>,
     /// `(label_id, key_id)` → ordered postings for a `CREATE RANGE INDEX`.
-    pub(super) range_pairs: CoreMap<(LabelId, u32), RangeIndex>,
+    pub(super) range_pairs: CoreMap<(LabelId, PropKeyId), RangeIndex>,
     /// `(label_id, key_id)` → spatial postings for a `CREATE POINT INDEX`.
-    pub(super) point_pairs: CoreMap<(LabelId, u32), PointIndex>,
+    pub(super) point_pairs: CoreMap<(LabelId, PropKeyId), PointIndex>,
     /// Interned id of the `*` any-label bucket used when a seek has no label.
     pub(super) star_label_id: LabelId,
     /// Interned id of the empty-string bucket for label-less nodes.
@@ -234,7 +235,7 @@ impl Graph {
     fn declared_dirty_pairs<'a>(
         &self,
         live: &'a LiveNode,
-    ) -> impl Iterator<Item = (LabelId, u32)> + 'a {
+    ) -> impl Iterator<Item = (LabelId, PropKeyId)> + 'a {
         let star = self.indexes.star_label_id;
         live.labels
             .iter()
@@ -492,7 +493,7 @@ impl Graph {
     /// that index does not exist.
     pub fn pattern_equality_rows(&self, label: &str, property: &str, value: &Value) -> Option<u64> {
         let lid = self.interner.label_id(label)?;
-        let kid = self.interner.get_id(property)?;
+        let kid = self.interner.key_id(property)?;
         self.pattern_equality_rows_by_id(lid, kid, value)
     }
 
@@ -500,7 +501,7 @@ impl Graph {
     pub fn pattern_equality_rows_by_id(
         &self,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
         value: &Value,
     ) -> Option<u64> {
         let count = self.range_equality_count(lid, kid, value)?;
@@ -534,7 +535,7 @@ impl Graph {
         // front; the bound's `order_key` gate stays the count's, where
         // the built seek already carries it.
         let lid = self.interner.label_id(label)?;
-        let kid = self.interner.get_id(property)?;
+        let kid = self.interner.key_id(property)?;
         if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
             return None;
         }
@@ -593,7 +594,7 @@ impl Graph {
     /// what plan-time unknown-key diagnostics need: never warn about a key
     /// the store holds, at the cost of a false negative for a stale name.
     pub(crate) fn has_property_key(&self, key: &str) -> bool {
-        self.interner.get_id(key).is_some()
+        self.interner.key_id(key).is_some()
     }
 }
 

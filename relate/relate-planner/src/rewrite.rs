@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use relate_ir::{BinaryOp, Clause, Expr, LabelExpr, NodePattern, PathPattern, RelPattern};
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, SmallName};
 
 use crate::order::order_patterns;
 use crate::stats::PatternStats;
@@ -680,7 +680,7 @@ fn add_label_disjunction(
     })
 }
 
-fn eq_prop(expr: &Expr) -> Option<(SmallName, NamedToken, Expr)> {
+fn eq_prop(expr: &Expr) -> Option<(SmallName, NamedToken<PropKeyId>, Expr)> {
     let Expr::Binary {
         op: BinaryOp::Eq,
         left,
@@ -724,7 +724,12 @@ fn add_labels(patterns: &mut [PathPattern], var: &SmallName, labels: &[SmallName
     })
 }
 
-fn add_prop(patterns: &mut [PathPattern], var: &SmallName, key: NamedToken, val: Expr) -> bool {
+fn add_prop(
+    patterns: &mut [PathPattern],
+    var: &SmallName,
+    key: NamedToken<PropKeyId>,
+    val: Expr,
+) -> bool {
     try_fold_element(
         patterns,
         var,
@@ -765,8 +770,8 @@ fn add_prop(patterns: &mut [PathPattern], var: &SmallName, key: NamedToken, val:
 /// (LABS-1086 review; Neo4j matches nothing).
 fn merge_prop_map(
     slot: &mut Option<Expr>,
-    keys: &mut Vec<NamedToken>,
-    key: NamedToken,
+    keys: &mut Vec<NamedToken<PropKeyId>>,
+    key: NamedToken<PropKeyId>,
     val: Expr,
 ) -> bool {
     let name = key.0.to_string();

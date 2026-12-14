@@ -11,7 +11,7 @@
 use relate_names::RelTypeId;
 use std::cell::Cell;
 
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use super::*;
 use crate::order::estimate::range_seek_wins;
@@ -28,7 +28,7 @@ impl PatternStats for SawParameter {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         if label == "Place"
@@ -43,7 +43,7 @@ impl PatternStats for SawParameter {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None
@@ -74,7 +74,7 @@ impl PatternStats for SawRange {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -86,7 +86,7 @@ impl PatternStats for SawRange {
     fn range_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -104,7 +104,7 @@ impl PatternStats for SawRange {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None

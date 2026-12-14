@@ -183,16 +183,16 @@ pub(crate) type CoreMap<K, V> = dashmap::DashMap<K, V, crate::hash_seed::FxBuild
 /// planner beside its statistics, so plan-time resolution reads the same
 /// interner execution does.
 impl relate_names::TokenResolver for Graph {
-    fn resolve(&self, name: &str) -> relate_names::Token {
-        self.interner.resolve(name)
-    }
-
     fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
         self.interner.resolve_label(name)
     }
 
     fn resolve_rel_type(&self, name: &str) -> relate_names::Token<relate_names::RelTypeId> {
         self.interner.resolve_rel_type(name)
+    }
+
+    fn resolve_key(&self, name: &str) -> relate_names::Token<relate_names::PropKeyId> {
+        self.interner.resolve_key(name)
     }
 }
 
@@ -757,7 +757,7 @@ impl Graph {
 
     pub fn node_prop_at(&self, id: NodeId, ts: u64, key: &str) -> Option<Value> {
         self.interner
-            .get_id(key)
+            .key_id(key)
             .and_then(|kid| self.node_prop_id_at(id, ts, kid))
     }
 

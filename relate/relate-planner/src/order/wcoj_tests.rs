@@ -4,7 +4,7 @@ use relate_names::RelTypeId;
 use std::collections::{HashMap, HashSet};
 
 use relate_ir::Expr;
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::{
     ContainsCount, DegreeDir, DegreeMoments, DirectionalDegreeStats, NoPatternStats, PatternStats,
@@ -114,7 +114,7 @@ impl PatternStats for DirectedStubStats {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        (prop, _): &NamedToken,
+        (prop, _): &NamedToken<PropKeyId>,
         _value: &Expr,
     ) -> Option<u64> {
         self.eq_hits
@@ -125,7 +125,7 @@ impl PatternStats for DirectedStubStats {
     fn contains_rows(
         &self,
         _label: &NamedToken<relate_names::LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
         _needle: &Expr,
     ) -> Option<ContainsCount> {
         None

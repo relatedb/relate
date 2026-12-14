@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 
 mod key_stats;
 
@@ -243,7 +243,7 @@ pub trait PatternStats {
     fn equality_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64>;
 
@@ -260,7 +260,7 @@ pub trait PatternStats {
     fn range_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -279,7 +279,7 @@ pub trait PatternStats {
     fn contains_rows(
         &self,
         label: &NamedToken<LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         needle: &Expr,
     ) -> Option<ContainsCount>;
 
@@ -294,7 +294,7 @@ pub trait PatternStats {
     fn key_stats(
         &self,
         _label: &NamedToken<LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
     ) -> Option<Arc<KeyStats>> {
         None
     }
@@ -309,7 +309,7 @@ pub trait PatternStats {
     fn equality_estimate(
         &self,
         _label: &NamedToken<LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
         _value: &Expr,
     ) -> Option<RowEstimate> {
         None
@@ -457,7 +457,7 @@ impl PatternStats for NoPatternStats {
     fn equality_rows(
         &self,
         _label: &NamedToken<LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
         _value: &Expr,
     ) -> Option<u64> {
         None
@@ -466,7 +466,7 @@ impl PatternStats for NoPatternStats {
     fn contains_rows(
         &self,
         _label: &NamedToken<LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
         _needle: &Expr,
     ) -> Option<ContainsCount> {
         None

@@ -7,7 +7,7 @@ use relate_names::RelTypeId;
 use std::collections::BTreeMap;
 
 use relate_ir::{BinaryOp, Expr, LabelExpr, NodePattern, PathPattern, RelPattern};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::PatternStats;
 use relate_test_support::fold_shapes::{and_beside, or_expr};
 
@@ -304,7 +304,7 @@ impl PatternStats for Seeking {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         value: &Expr,
     ) -> Option<u64> {
         value.seek_value(&self.params)?;
@@ -313,7 +313,7 @@ impl PatternStats for Seeking {
     fn range_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         _: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
@@ -323,7 +323,7 @@ impl PatternStats for Seeking {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<relate_planner::ContainsCount> {
         None

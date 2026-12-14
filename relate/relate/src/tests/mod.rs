@@ -37,20 +37,20 @@ mod txn;
 /// runs under the publication read guard (`GraphCell`'s contract, ADR-0137 —
 /// a `--follow` reload may replace the engine mid-read), the same guarded
 /// reach [`crate::Shared::commit_ts`] takes.
-pub(crate) fn token_id(shared: &crate::Shared, name: &str) -> u32 {
+pub(crate) fn key_id(shared: &crate::Shared, name: &str) -> relate_names::PropKeyId {
     use relate_names::TokenResolver;
 
     let _read = shared
         .read_guard()
         .expect("a fixture's store is healthy and its publication unlocked");
-    match shared.graph.resolve(name) {
-        relate_names::Token::Id(id) => id.0,
+    match shared.graph.resolve_key(name) {
+        relate_names::Token::Id(id) => id,
         other => panic!("`{name}` must be interned by now, resolved as {other:?}"),
     }
 }
 
 /// The label dictionary's id for an interned label name — the label twin of
-/// [`token_id`], over the label dictionary's own id space (ADR-0900).
+/// [`key_id`], over the label dictionary's own id space (ADR-0900).
 pub(crate) fn label_id(shared: &crate::Shared, name: &str) -> relate_names::LabelId {
     use relate_names::TokenResolver;
 

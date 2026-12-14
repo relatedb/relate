@@ -10,7 +10,7 @@ use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::Projection;
 use relate_model::ConstraintType;
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::group_key::GroupKey;
@@ -34,7 +34,7 @@ pub(super) enum KeyUniqueness {
     Always,
     /// Distinct `NodeId`s cannot collide as long as this `UNIQUE`-constrained
     /// property is non-null on every surviving anchor node.
-    IfNonNull(NamedToken),
+    IfNonNull(NamedToken<PropKeyId>),
     /// Keys may collide across distinct `NodeId`s; post-merge is required.
     None,
 }
@@ -57,7 +57,7 @@ pub(super) fn single_node_key_uniqueness(
         return KeyUniqueness::None;
     }
     let constraints = graph.named_constraints();
-    let prop_token = |name: &str| -> Option<NamedToken> {
+    let prop_token = |name: &str| -> Option<NamedToken<PropKeyId>> {
         key_specs.iter().find_map(|k| match k {
             KeySpec::NodeProp(s, tok) if *s == slot && tok.0.with_str(|t| t == name) => {
                 Some(tok.clone())
@@ -65,7 +65,7 @@ pub(super) fn single_node_key_uniqueness(
             _ => None,
         })
     };
-    let mut single_unique: Option<NamedToken> = None;
+    let mut single_unique: Option<NamedToken<PropKeyId>> = None;
     let mut exists_props: Vec<String> = Vec::new();
     for c in &constraints {
         if c.relationship
@@ -242,7 +242,7 @@ pub(super) fn finish_single_node(
 /// temporary map charge.
 pub(super) fn for_each_grouped_node_degree(
     graph: &ExecGraph<'_>,
-    props: &[&NamedToken],
+    props: &[&NamedToken<PropKeyId>],
     all_pairs: &[(NodeId, u64)],
     mut on_group: impl FnMut(NodeId, u64),
 ) -> Result<()> {

@@ -2,8 +2,8 @@
 
 use relate_core::Value;
 use relate_ir::{Direction, NodePattern, PatternElement, RelPattern};
-use relate_names::NamedToken;
 use relate_names::RelTypeId;
+use relate_names::{NamedToken, PropKeyId};
 use relate_planner::{ContainsCount, DegreeMoments, PatternStats};
 
 use super::frontier_cost::{
@@ -67,7 +67,7 @@ impl PatternStats for Uniform {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &relate_ir::Expr,
     ) -> Option<u64> {
         None
@@ -75,7 +75,7 @@ impl PatternStats for Uniform {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &relate_ir::Expr,
     ) -> Option<ContainsCount> {
         None

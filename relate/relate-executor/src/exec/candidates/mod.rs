@@ -19,7 +19,7 @@ use std::sync::Arc;
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_ir::{BinaryOp, Direction, Expr, NodePattern, RelPattern};
 use relate_model::EntityKind;
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use crate::eval::{eval_bound, label_expr_matches};
 use crate::overlay::ExecGraph;
@@ -582,7 +582,7 @@ pub(crate) fn node_props_ok(
     id: NodeId,
     np: &NodePattern,
     row: &Row,
-    want: &[(NamedToken, Value)],
+    want: &[(NamedToken<PropKeyId>, Value)],
 ) -> bool {
     if want.is_empty() {
         return true;
@@ -695,7 +695,12 @@ impl<'a> ReadView<'a> {
 
     /// One property read: the tombstone's own map, or the store's
     /// plan-resolved read.
-    fn prop(&self, graph: &ExecGraph<'_>, id: NodeId, key: &NamedToken) -> Option<Value> {
+    fn prop(
+        &self,
+        graph: &ExecGraph<'_>,
+        id: NodeId,
+        key: &NamedToken<PropKeyId>,
+    ) -> Option<Value> {
         match self {
             Self::Tombstone(node) => key.0.with_str(|text| node.properties().get(text).cloned()),
             Self::Store => graph.node_prop_resolved(id, key),

@@ -10,7 +10,7 @@ use relate_core::str_logical_bytes;
 use relate_ir::{
     Expr, LabelExpr, NodePattern, PathPattern, PatternElement, QuantifiedPathPattern, RelPattern,
 };
-use relate_names::NamedToken;
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId};
 
 use super::{buffer_bytes_saturating, owned_heap};
 
@@ -83,8 +83,14 @@ fn quantified_group_bytes(group: &QuantifiedPathPattern) -> u64 {
 /// expression, and its property and WHERE trees (the resolved property
 /// payload bills through [`owned_heap`] inside the tree walk).
 fn node_pattern_bytes(node: &NodePattern) -> u64 {
-    buffer_bytes_saturating(node.labels.len(), size_of::<NamedToken>() as u64)
-        + buffer_bytes_saturating(node.prop_keys.len(), size_of::<NamedToken>() as u64)
+    // Each name list is charged at its own element type (ADR-0900 decision
+    // 2): a label, rel-type or key id may narrow without over-charging the
+    // other lists.
+    buffer_bytes_saturating(node.labels.len(), size_of::<NamedToken<LabelId>>() as u64)
+        + buffer_bytes_saturating(
+            node.prop_keys.len(),
+            size_of::<NamedToken<PropKeyId>>() as u64,
+        )
         + node.label_expr.as_ref().map_or(0, label_expr_heap)
         + node.properties.as_ref().map_or(0, expr_tree_heap)
         + node.where_clause.as_ref().map_or(0, expr_tree_heap)
@@ -93,8 +99,11 @@ fn node_pattern_bytes(node: &NodePattern) -> u64 {
 /// One rel pattern's own footprint — the rel twin of
 /// [`node_pattern_bytes`].
 fn rel_pattern_bytes(rel: &RelPattern) -> u64 {
-    buffer_bytes_saturating(rel.types.len(), size_of::<NamedToken>() as u64)
-        + buffer_bytes_saturating(rel.prop_keys.len(), size_of::<NamedToken>() as u64)
+    buffer_bytes_saturating(rel.types.len(), size_of::<NamedToken<RelTypeId>>() as u64)
+        + buffer_bytes_saturating(
+            rel.prop_keys.len(),
+            size_of::<NamedToken<PropKeyId>>() as u64,
+        )
         + rel.type_expr.as_ref().map_or(0, label_expr_heap)
         + rel.properties.as_ref().map_or(0, expr_tree_heap)
         + rel.where_clause.as_ref().map_or(0, expr_tree_heap)

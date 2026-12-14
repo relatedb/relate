@@ -11,14 +11,14 @@ use super::super::{Graph, PropStore, PublishedRow};
 /// A store that carries exactly one key, so a test can tell which attach the
 /// graph published.
 #[derive(Debug)]
-struct OneKey(u32);
+struct OneKey(relate_names::PropKeyId);
 
 impl PropStore for OneKey {
-    fn point(&self, _ts: u64, _id: NodeId, _kid: u32) -> Option<Value> {
+    fn point(&self, _ts: u64, _id: NodeId, _kid: relate_names::PropKeyId) -> Option<Value> {
         None
     }
 
-    fn carries(&self, kid: u32) -> bool {
+    fn carries(&self, kid: relate_names::PropKeyId) -> bool {
         kid == self.0
     }
 
@@ -49,7 +49,7 @@ fn default_store_answers_point_through_the_trait() {
     graph.commit_write();
 
     let ts = graph.commit_ts();
-    let age = graph.interner.get_id("age").unwrap();
+    let age = graph.interner.key_id("age").unwrap();
     let store: &dyn PropStore = &graph;
 
     // point, and the public read path that dispatches into it
@@ -66,16 +66,19 @@ fn default_store_answers_point_through_the_trait() {
 fn a_second_attach_reports_the_drop_and_keeps_the_first_store() {
     let graph = Graph::default();
     assert!(
-        graph.attach_prop_store(Arc::new(OneKey(1))),
+        graph.attach_prop_store(Arc::new(OneKey(relate_names::PropKeyId::from_raw(1)))),
         "first attach wins"
     );
     assert!(
-        !graph.attach_prop_store(Arc::new(OneKey(2))),
+        !graph.attach_prop_store(Arc::new(OneKey(relate_names::PropKeyId::from_raw(2)))),
         "the second attach reports that its store was dropped"
     );
     let published = graph
         .attached_prop_store()
         .expect("the first store stays published");
-    assert!(published.carries(1));
-    assert!(!published.carries(2), "the second store was not published");
+    assert!(published.carries(relate_names::PropKeyId::from_raw(1)));
+    assert!(
+        !published.carries(relate_names::PropKeyId::from_raw(2)),
+        "the second store was not published"
+    );
 }

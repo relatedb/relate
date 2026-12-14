@@ -6,7 +6,7 @@ use std::sync::Arc;
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, Projection};
 use relate_model::canonical_key::f64_exact_i64;
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
@@ -71,7 +71,7 @@ pub(super) fn chain_var_names(chain: &Chain<'_>) -> HashSet<String> {
 #[derive(Clone, Debug)]
 pub(super) enum KeySpec {
     Node(usize),
-    NodeProp(usize, NamedToken),
+    NodeProp(usize, NamedToken<PropKeyId>),
     Rel(usize),
 }
 
@@ -100,7 +100,7 @@ pub(super) enum AggSpec {
     },
     CountNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
         distinct: bool,
     },
     CountRel {
@@ -113,21 +113,21 @@ pub(super) enum AggSpec {
     },
     SumNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
         distinct: bool,
     },
     AvgNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
         distinct: bool,
     },
     MinNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
     },
     MaxNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
     },
     CollectNode {
         slot: usize,
@@ -135,7 +135,7 @@ pub(super) enum AggSpec {
     },
     CollectNodeProp {
         slot: usize,
-        prop: NamedToken,
+        prop: NamedToken<PropKeyId>,
         distinct: bool,
     },
 }

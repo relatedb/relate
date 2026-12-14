@@ -3,7 +3,7 @@
 //! stamped — the mutation seams' reports (`Graph`'s changed-token set) folded
 //! into the table at the stats generation the commit advanced to.
 
-use crate::tests::{label_id, rel_type_id, token_id};
+use crate::tests::{key_id, label_id, rel_type_id};
 use crate::{Database, Shared};
 
 /// The generation the store is at now.
@@ -21,7 +21,7 @@ fn a_create_stamps_only_its_label_id() {
     c.query("CREATE (:Person {name: 'ada'})").unwrap();
     let shared = db.shared();
     let person = label_id(&shared, "Person");
-    let name = token_id(&shared, "name");
+    let name = key_id(&shared, "name");
     let table = shared.lock_token_changes();
     assert_eq!(table.last_changed_label(person), generation(&shared));
     assert_eq!(table.last_changed(name), 0, "a create reports no key");
@@ -30,7 +30,7 @@ fn a_create_stamps_only_its_label_id() {
         vec![person],
         "one label, one stamped slot"
     );
-    assert!(table.stamped_tokens().is_empty(), "no key is stamped");
+    assert!(table.stamped_keys().is_empty(), "no key is stamped");
 }
 
 /// A property set reports the interned key and the node's labels: the
@@ -43,8 +43,8 @@ fn a_property_set_stamps_the_key_and_the_labels() {
     c.query("MATCH (n:Person) SET n.age = 41").unwrap();
     let shared = db.shared();
     let person = label_id(&shared, "Person");
-    let name = token_id(&shared, "name");
-    let age = token_id(&shared, "age");
+    let name = key_id(&shared, "name");
+    let age = key_id(&shared, "age");
     let stamped_at = generation(&shared);
     let table = shared.lock_token_changes();
     assert_eq!(table.last_changed(age), stamped_at);
@@ -69,8 +69,8 @@ fn deletes_stamp_the_dying_labels_and_the_rel_type() {
     let shared = db.shared();
     let person = label_id(&shared, "Person");
     let knows = rel_type_id(&shared, "KNOWS");
-    let name = token_id(&shared, "name");
-    let since = token_id(&shared, "since");
+    let name = key_id(&shared, "name");
+    let since = key_id(&shared, "since");
     let deleted_at = generation(&shared);
     let table = shared.lock_token_changes();
     assert_eq!(table.last_changed_label(person), deleted_at);
@@ -115,7 +115,7 @@ fn schema_ddl_advances_the_epoch() {
     let after_create_index = shared.lock_token_changes().epoch();
     assert_eq!(after_create_index, 1, "the create moved the epoch");
     assert!(
-        shared.lock_token_changes().stamped_tokens().is_empty(),
+        shared.lock_token_changes().stamped_keys().is_empty(),
         "schema DDL stamps no footprint slot"
     );
     // The property's index is dropped before the constraint takes it — the

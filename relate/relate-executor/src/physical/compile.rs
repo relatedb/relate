@@ -2,7 +2,7 @@
 
 use relate_core::Value;
 use relate_ir::{BinaryOp, Clause, Expr, PatternElement};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::LogicalPlan;
 
 use super::plan::{LookupKey, PhysicalExpr, PhysicalOp, PhysicalPlan};
@@ -233,7 +233,7 @@ fn compile_case_b(
 }
 
 struct PatternProps<'a> {
-    entries: Vec<(NamedToken, &'a Expr)>,
+    entries: Vec<(NamedToken<PropKeyId>, &'a Expr)>,
     params: Vec<Box<str>>,
 }
 
@@ -286,7 +286,7 @@ struct SeekCandidate {
 fn select_indexed_seek(
     lbl: &str,
     node_var: Option<&SmallName>,
-    prop_entries: &mut Vec<(NamedToken, &Expr)>,
+    prop_entries: &mut Vec<(NamedToken<PropKeyId>, &Expr)>,
     where_conjuncts: &mut Vec<&Expr>,
     schema: &SchemaSnapshot,
 ) -> Option<(Box<str>, Box<str>, LookupKey)> {

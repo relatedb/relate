@@ -44,7 +44,7 @@ fn an_unaddressable_in_list_answers_empty_without_building_the_pair() {
     .unwrap();
     g.commit_write();
     let lid = g.interner.label_id("C").unwrap();
-    let kid = g.interner.get_id("k").unwrap();
+    let kid = g.interner.key_id("k").unwrap();
     let labels = ["C".to_string()];
     let ts = g.commit_ts();
     let empty = EqualityValues::List(Arc::new(Vec::new()));

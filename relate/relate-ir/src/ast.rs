@@ -7,7 +7,7 @@
 //! ([`ConcludingVerdict`] and its two entries) in [`body_descent`], and
 //! all four are re-exported here, so the public path stays `ast::*`.
 
-use relate_names::{FunctionName, SmallName};
+use relate_names::{FunctionName, PropKeyId, SmallName, Token};
 
 use crate::search::SearchSpec;
 
@@ -418,7 +418,7 @@ pub fn var_prop(expr: &Expr) -> Option<(&SmallName, &SmallName)> {
 /// [`var_prop`] with the key's plan-resolved token beside the borrowed
 /// names: the one recognizer of a token-carrying `<var>.<key>`; the owned
 /// [`var_prop_named`] and the planner's order module derive from it.
-pub fn var_prop_token(expr: &Expr) -> Option<(&SmallName, &SmallName, relate_names::Token)> {
+pub fn var_prop_token(expr: &Expr) -> Option<(&SmallName, &SmallName, Token<PropKeyId>)> {
     let Expr::Property { key_id, .. } = expr else {
         return None;
     };
@@ -428,7 +428,7 @@ pub fn var_prop_token(expr: &Expr) -> Option<(&SmallName, &SmallName, relate_nam
 /// [`var_prop`] with the key as the shared [`relate_names::NamedToken`]:
 /// the written name beside its plan-resolved token, for the executor reads
 /// that skip the by-name interner lookup.
-pub fn var_prop_named(expr: &Expr) -> Option<(&SmallName, relate_names::NamedToken)> {
+pub fn var_prop_named(expr: &Expr) -> Option<(&SmallName, relate_names::NamedToken<PropKeyId>)> {
     var_prop_token(expr).map(|(var, key, token)| (var, (key.clone(), token)))
 }
 

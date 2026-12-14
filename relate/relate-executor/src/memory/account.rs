@@ -11,7 +11,7 @@ use relate_core::{str_logical_bytes, Node, NodeId, RelId, Value};
 
 use crate::group_key::GroupKey;
 use crate::redo::RedoOp;
-use crate::store::{Interner, LiveNode, LiveRel, NameCache, PayloadForm, RelPayload};
+use crate::store::{Interner, LiveNode, LiveRel, PayloadForm, RelPayload};
 
 use super::{
     overflow_entry_bytes, place_in_span, vec_heap, ChainShape, ChainSpanAdvance, DenseSpans,
@@ -163,44 +163,16 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
         .iter()
         .map(|&l| interner.label_name(l))
         .collect();
-    let prop_arcs: Vec<(Arc<str>, &Value)> = live
+    // Key text is a plain indexed borrow from the key dictionary
+    // (ADR-0900): no `Arc` clone and no lock.
+    let props: Vec<(&str, &Value)> = live
         .props
         .iter()
-        .map(|(kid, v)| (interner.get(kid), v))
+        .map(|(kid, v)| (interner.key_name(kid), v))
         .collect();
     account_parts(
         &labels,
-        prop_arcs.iter().map(|(k, v)| (k.as_ref(), *v)),
-        live.props.heap_bytes(),
-        charge,
-    )
-}
-
-/// [`live_node_account_live`] resolving names through a walk's own
-/// `names` cache: one interner lookup per distinct id for the whole walk,
-/// where the per-node form pays a map lookup and an `Arc` refcount bump per
-/// name per node — which makes parallel walkers fight over those shared
-/// counters (REL8-3327).
-pub(crate) fn live_node_account_named(
-    live: &LiveNode,
-    names: &mut NameCache,
-    interner: &Interner,
-    charge: &IndexCharge,
-) -> u64 {
-    for (kid, _) in live.props.iter() {
-        names.warm(interner, kid);
-    }
-    let names = &*names;
-    // Labels read the label dictionary directly: its id→name read is a
-    // plain indexed borrow (ADR-0900), so there is nothing to cache.
-    let labels: Vec<&str> = live
-        .labels
-        .iter()
-        .map(|&l| interner.label_name(l))
-        .collect();
-    account_parts(
-        &labels,
-        live.props.iter().map(|(kid, v)| (names.name(kid), v)),
+        props.iter().copied(),
         live.props.heap_bytes(),
         charge,
     )

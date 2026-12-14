@@ -432,7 +432,7 @@ impl Model {
                             .properties
                             .iter()
                             .zip(engine.property_ids.iter())
-                            .all(|(model, engine)| graph.interner.get_id(model) == Some(*engine));
+                            .all(|(model, engine)| graph.interner.key_id(model) == Some(*engine));
                     if !same_schema {
                         return Err(format!(
                             "constraint {name}: schema drift; model {expected:?}, engine \

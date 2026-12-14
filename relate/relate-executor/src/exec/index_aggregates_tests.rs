@@ -334,19 +334,24 @@ fn the_recognizer_admits_its_shapes_and_declines_near_misses() {
 /// a partial row would expose.
 #[derive(Debug)]
 struct ShortFolds {
-    kid: u32,
+    kid: relate_names::PropKeyId,
     ages: Vec<Option<Value>>,
 }
 
 impl crate::graph::PropStore for ShortFolds {
-    fn point(&self, _ts: u64, id: relate_core::NodeId, kid: u32) -> Option<Value> {
+    fn point(
+        &self,
+        _ts: u64,
+        id: relate_core::NodeId,
+        kid: relate_names::PropKeyId,
+    ) -> Option<Value> {
         if kid != self.kid {
             return None;
         }
         self.ages.get(id as usize).cloned().flatten()
     }
 
-    fn carries(&self, kid: u32) -> bool {
+    fn carries(&self, kid: relate_names::PropKeyId) -> bool {
         kid == self.kid
     }
 
@@ -360,7 +365,7 @@ impl crate::graph::PropStore for ShortFolds {
     fn folds(
         &self,
         _labels: &[relate_names::LabelId],
-        _kid: u32,
+        _kid: relate_names::PropKeyId,
         wants: &[crate::graph::PropFold],
     ) -> Option<Vec<Value>> {
         Some(vec![Value::Int(999); wants.len().saturating_sub(1)])

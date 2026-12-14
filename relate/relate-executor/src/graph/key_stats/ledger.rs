@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 use relate_planner::KeyStats;
 
 use super::gate::KeyClass;
@@ -23,7 +23,7 @@ struct Charge {
 pub(super) struct Ledger {
     budget: usize,
     used: usize,
-    entries: HashMap<(LabelId, u32), Charge>,
+    entries: HashMap<(LabelId, PropKeyId), Charge>,
 }
 
 impl Default for Ledger {
@@ -48,10 +48,10 @@ impl Ledger {
     /// disturbs nothing.
     pub(super) fn admit(
         &mut self,
-        key: (LabelId, u32),
+        key: (LabelId, PropKeyId),
         bytes: usize,
         class: KeyClass,
-    ) -> Option<Vec<(LabelId, u32)>> {
+    ) -> Option<Vec<(LabelId, PropKeyId)>> {
         debug_assert!(
             !self.entries.contains_key(&key),
             "a key is charged once; release it before admitting it again"
@@ -61,7 +61,7 @@ impl Ledger {
             if class == KeyClass::Text {
                 return None;
             }
-            let mut text: Vec<((LabelId, u32), usize)> = self
+            let mut text: Vec<((LabelId, PropKeyId), usize)> = self
                 .entries
                 .iter()
                 .filter(|(_, c)| c.class == KeyClass::Text)
@@ -92,7 +92,7 @@ impl Ledger {
     pub(super) fn publish(
         &mut self,
         published: &Published,
-        key: (LabelId, u32),
+        key: (LabelId, PropKeyId),
         class: KeyClass,
         stats: KeyStats,
     ) -> bool {
@@ -119,8 +119,8 @@ impl Ledger {
     /// Release every key of `label`; the keys released. Membership is read
     /// from the entries themselves, so a key an earlier eviction removed is
     /// never listed.
-    pub(super) fn release_label(&mut self, label: LabelId) -> Vec<(LabelId, u32)> {
-        let keys: Vec<(LabelId, u32)> = self
+    pub(super) fn release_label(&mut self, label: LabelId) -> Vec<(LabelId, PropKeyId)> {
+        let keys: Vec<(LabelId, PropKeyId)> = self
             .entries
             .keys()
             .filter(|(l, _)| *l == label)
@@ -140,7 +140,7 @@ impl Ledger {
     }
 
     #[cfg(test)]
-    pub(super) fn holds(&self, key: &(LabelId, u32)) -> bool {
+    pub(super) fn holds(&self, key: &(LabelId, PropKeyId)) -> bool {
         self.entries.contains_key(key)
     }
 }

@@ -21,7 +21,6 @@
 
 mod account;
 
-pub(crate) use account::live_node_account_named;
 #[cfg(test)]
 pub(crate) use account::prop_vec_heap;
 pub use account::{

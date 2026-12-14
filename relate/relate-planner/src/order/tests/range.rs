@@ -6,7 +6,7 @@ use relate_names::RelTypeId;
 use std::sync::Arc;
 
 use relate_core::Value;
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use super::*;
 use crate::stats::{ContainsCount, KeyStats, PatternStats, Provenance};
@@ -28,7 +28,7 @@ impl PatternStats for AgeStub {
     fn equality_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<u64> {
         None
@@ -36,7 +36,7 @@ impl PatternStats for AgeStub {
     fn contains_rows(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<PropKeyId>,
         _: &Expr,
     ) -> Option<ContainsCount> {
         None
@@ -53,7 +53,7 @@ impl PatternStats for AgeStub {
     fn key_stats(
         &self,
         _: &NamedToken<relate_names::LabelId>,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
     ) -> Option<Arc<KeyStats>> {
         let (min, max) = self.extremes.clone().filter(|_| property.0 == "age")?;
         Some(Arc::new(KeyStats {

@@ -204,7 +204,7 @@ fn install_reloaded_rebases_the_token_table_and_advances_the_epoch() {
         "the replacement drops every slot"
     );
     assert!(table.stamped_labels().is_empty());
-    assert!(table.stamped_tokens().is_empty());
+    assert!(table.stamped_keys().is_empty());
 }
 
 /// A negative graph counter refuses the allocator advance with the typed

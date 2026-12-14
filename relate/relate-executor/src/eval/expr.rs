@@ -9,7 +9,7 @@ use relate_core::{
     camel_value_name, integer_args, CancelToken, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 use relate_ir::{BinaryOp, Expr, UnaryOp};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -32,7 +32,7 @@ use super::{bool_operand, eval, predicate_value_holds, short_circuit};
 /// policy below cannot be missed by a caller that only picks a subset of
 /// the dispatch (the subscript string arm used to answer `null` for a
 /// deleted node).
-pub(crate) fn prop(graph: &ExecGraph<'_>, v: &Value, key: &NamedToken) -> Result<Value> {
+pub(crate) fn prop(graph: &ExecGraph<'_>, v: &Value, key: &NamedToken<PropKeyId>) -> Result<Value> {
     reject_deleted_access(graph, v)?;
     key.0.with_str(|text| {
         Ok(match v {

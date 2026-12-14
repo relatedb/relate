@@ -13,7 +13,7 @@
 //! term fell to the table — never a measurement.
 
 use relate_ir::{orient, pattern_prop_key, BinaryOp, Expr, NodePattern};
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use super::estimate::{min_over_labels, var_key, Basis};
 use crate::literal::is_statement_constant;
@@ -131,14 +131,14 @@ fn comparison<'a>(expr: &'a Expr, var: &SmallName) -> Option<(Property<'a>, Bina
 #[derive(Clone, Copy, Debug)]
 struct Property<'a> {
     key: &'a SmallName,
-    token: Token,
+    token: Token<PropKeyId>,
     wrapped: bool,
 }
 
 impl<'a> Property<'a> {
     /// The unwrapped property `key`: the one constructor of the plain form
     /// (a recognized bare `var.key` and a folded property-map pair share it).
-    fn plain(key: &'a SmallName, token: Token) -> Self {
+    fn plain(key: &'a SmallName, token: Token<PropKeyId>) -> Self {
         Property {
             key,
             token,
@@ -148,7 +148,7 @@ impl<'a> Property<'a> {
 }
 
 impl Property<'_> {
-    fn named(&self) -> NamedToken {
+    fn named(&self) -> NamedToken<PropKeyId> {
         (self.key.clone(), self.token)
     }
 }
@@ -166,7 +166,7 @@ impl Context<'_> {
     /// smallest per-label estimate (a multi-label node is the conjunction),
     /// as a fraction of the label's rows. `None` when no label's
     /// statistics are built.
-    fn equality(&self, property: &NamedToken, value: &Expr) -> Option<(f64, Basis)> {
+    fn equality(&self, property: &NamedToken<PropKeyId>, value: &Expr) -> Option<(f64, Basis)> {
         let best = min_over_labels(
             self.node,
             |label| self.stats.equality_estimate(label, property, value),
@@ -179,7 +179,7 @@ impl Context<'_> {
     /// the key's raw distinct count (folding can only merge values, so the
     /// raw count under-estimates the selected rows — the answer is a
     /// sketch, not a bound).
-    fn wrapped_equality(&self, property: &NamedToken) -> Option<(f64, Basis)> {
+    fn wrapped_equality(&self, property: &NamedToken<PropKeyId>) -> Option<(f64, Basis)> {
         let distinct = min_over_labels(
             self.node,
             |label| {
@@ -204,7 +204,7 @@ impl Context<'_> {
     /// statistics hold a non-degenerate numeric range.
     fn range(
         &self,
-        property: &NamedToken,
+        property: &NamedToken<PropKeyId>,
         lo: Option<f64>,
         hi: Option<f64>,
     ) -> Option<(f64, Basis)> {
@@ -224,7 +224,11 @@ impl Context<'_> {
     /// one-sided range, one third for a window. The same usable-extremes
     /// gate and sketch basis as [`Context::range`]; `None` when no label
     /// has them, so the default table prices it.
-    fn expected_range(&self, property: &NamedToken, fraction: f64) -> Option<(f64, Basis)> {
+    fn expected_range(
+        &self,
+        property: &NamedToken<PropKeyId>,
+        fraction: f64,
+    ) -> Option<(f64, Basis)> {
         self.numeric_extremes(property)
             .next()
             .is_some()
@@ -235,7 +239,10 @@ impl Context<'_> {
     /// statistics hold a usable spread: finite and non-degenerate (a key
     /// holding an infinity has no meaningful spread to price over). The one
     /// reading [`Context::range`] and the expectation share.
-    fn numeric_extremes(&self, property: &NamedToken) -> impl Iterator<Item = (f64, f64)> + '_ {
+    fn numeric_extremes(
+        &self,
+        property: &NamedToken<PropKeyId>,
+    ) -> impl Iterator<Item = (f64, f64)> + '_ {
         let property = property.clone();
         self.node
             .labels

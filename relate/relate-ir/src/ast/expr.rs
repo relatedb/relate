@@ -11,7 +11,7 @@
 //! (`ast::call` sets the same precedent).
 
 use super::{BinaryOp, ChronoOp, LabelExpr, PathPattern, Query, UnaryOp};
-use relate_names::{FunctionName, SmallName, Token};
+use relate_names::{FunctionName, PropKeyId, SmallName, Token};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -30,7 +30,7 @@ pub enum Expr {
         key: SmallName,
         /// Token of `key`, set when planning resolves it against a store
         /// (ADR-0541); `Unresolved` before.
-        key_id: relate_names::Token,
+        key_id: Token<PropKeyId>,
     },
     DynamicProperty {
         expr: Box<Expr>,

@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use relate_core::Value;
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 
 use super::{CoreMap, Graph};
 
@@ -60,7 +60,7 @@ mod tests;
 use ledger::Ledger;
 
 /// The consult map: every published key's statistics.
-type Published = CoreMap<(LabelId, u32), Arc<KeyStats>>;
+type Published = CoreMap<(LabelId, PropKeyId), Arc<KeyStats>>;
 
 /// The published statistics' byte budget (about 2,000 keys at the typical
 /// entry size). Outside the ADR-0042 logical charge, like the lazy pairs.
@@ -167,7 +167,7 @@ impl KeyStatsState {
 
     /// The consult: one lookup on a hit; on a miss, record a request when
     /// the label has never been asked for, or went stale.
-    fn get(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
+    fn get(&self, label: LabelId, key: PropKeyId) -> Option<Arc<KeyStats>> {
         if let Some(found) = self.published.get(&(label, key)) {
             return Some(Arc::clone(&found));
         }
@@ -178,7 +178,7 @@ impl KeyStatsState {
     /// The published statistics of one key without recording a request:
     /// the read for a consumer that benefits from statistics when they
     /// exist but must not make a build happen on their account.
-    fn peek(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
+    fn peek(&self, label: LabelId, key: PropKeyId) -> Option<Arc<KeyStats>> {
         self.published
             .get(&(label, key))
             .map(|found| Arc::clone(&found))
@@ -344,7 +344,7 @@ impl Graph {
     /// declined or evicted. A hit is one map lookup; a miss never blocks
     /// and never waits for a build in flight (a first miss records a build
     /// request for [`Graph::build_pending_key_stats`]).
-    pub(crate) fn key_stats(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
+    pub(crate) fn key_stats(&self, label: LabelId, key: PropKeyId) -> Option<Arc<KeyStats>> {
         // The any-label bucket has no per-label writes to age it, so it is
         // unsupported: unmeasured, and no build is requested.
         if label == self.indexes.star_label_id {
@@ -362,7 +362,7 @@ impl Graph {
     /// `None` while the label is unbuilt, stale, or the key was declined.
     /// The unsupported any-label bucket is never in the published map (a
     /// request for it is refused before any build), so it needs no case.
-    pub(super) fn published_distinct(&self, label: LabelId, key: u32) -> Option<u64> {
+    pub(super) fn published_distinct(&self, label: LabelId, key: PropKeyId) -> Option<u64> {
         self.indexes.key_stats.peek(label, key).map(|s| s.distinct)
     }
 
@@ -372,7 +372,7 @@ impl Graph {
     #[cfg(test)]
     pub(crate) fn key_stats_named(&self, label: &str, property: &str) -> Option<Arc<KeyStats>> {
         let label = self.interner.label_id(label)?;
-        let key = self.interner.get_id(property)?;
+        let key = self.interner.key_id(property)?;
         self.key_stats(label, key)
     }
 
@@ -429,7 +429,7 @@ impl Graph {
                 let (label, key) = *entry.key();
                 PublishedKeyStats {
                     label: Arc::from(self.interner.label_name(label)),
-                    property: self.interner.get(key),
+                    property: self.interner.key_name_arc(key),
                     stats: Arc::clone(entry.value()),
                 }
             })
@@ -444,7 +444,7 @@ impl Graph {
     pub(super) fn key_stats_published(
         &self,
         label: LabelId,
-    ) -> std::collections::BTreeMap<u32, Arc<KeyStats>> {
+    ) -> std::collections::BTreeMap<PropKeyId, Arc<KeyStats>> {
         self.indexes
             .key_stats
             .published

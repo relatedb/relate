@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 use super::declared::intersect_acc;
 use super::index_postings::EqualityRoute;
 use super::*;
+use relate_names::PropKeyId;
 
 /// The fixed half of an equality re-check walk — what every examined
 /// candidate is re-verified against, and the cap contract — bundled so
@@ -26,7 +27,7 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 /// Resolved interned pattern half of an equality re-check: interned label ids
 /// and property key-value pairs (`(kid, value)`). `None` when any sought label
 /// or property key is absent from the interner (fail-closed).
-type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(u32, &'a Value)>);
+type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(PropKeyId, &'a Value)>);
 
 /// One equality re-check walk over an id stream: the hits and the
 /// examined count, carrying the shared per-candidate body (count the
@@ -135,7 +136,7 @@ impl Graph {
             return Vec::new();
         }
 
-        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.get_id(key))
+        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key))
         else {
             return Vec::new();
         };
@@ -419,7 +420,7 @@ impl Graph {
             if GroupKey::for_property_index(value).is_none() {
                 return Some(Vec::new());
             }
-            let Some(kid) = self.interner.get_id(key) else {
+            let Some(kid) = self.interner.key_id(key) else {
                 return Some(Vec::new());
             };
             let mut next: Option<HashSet<NodeId>> = None;
@@ -511,10 +512,10 @@ impl Graph {
         spec: &'a RecheckSpec<'a>,
     ) -> RecheckWalk<'a, '_> {
         let lids = self.intern_labels(spec.labels);
-        let kvs: Option<Vec<(u32, &'a Value)>> = spec
+        let kvs: Option<Vec<(PropKeyId, &'a Value)>> = spec
             .props
             .iter()
-            .map(|(k, v)| self.interner.get_id(k).map(|kid| (kid, v)))
+            .map(|(k, v)| self.interner.key_id(k).map(|kid| (kid, v)))
             .collect();
         let resolved = lids.zip(kvs);
         RecheckWalk {
@@ -575,7 +576,7 @@ impl Graph {
         &self,
         id: NodeId,
         lids: &[LabelId],
-        kvs: &[(u32, &Value)],
+        kvs: &[(PropKeyId, &Value)],
         ts: u64,
     ) -> bool {
         self.nodes.get(&id).is_some_and(|vers| {
@@ -598,7 +599,7 @@ impl Graph {
         &self,
         id: NodeId,
         lids: &[LabelId],
-        kid: u32,
+        kid: PropKeyId,
         ts: u64,
         pred: &impl Fn(&Value) -> bool,
     ) -> bool {
@@ -630,7 +631,7 @@ impl Graph {
         // Every stored label and key was interned before its version
         // committed, so a pattern label or key the interner never saw is
         // carried by no node: nothing survives the re-check.
-        let (Some(lids), Some(kid)) = (self.intern_labels(labels), self.interner.get_id(key))
+        let (Some(lids), Some(kid)) = (self.intern_labels(labels), self.interner.key_id(key))
         else {
             return Vec::new();
         };

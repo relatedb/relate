@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use relate_core::Value;
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 use relate_planner::KeyStats;
 
 use super::accum::Accum;
@@ -26,8 +26,8 @@ const MAX_SCAN_KEYS: usize = 2048;
 
 /// The per-key accumulators of one label's scan.
 pub(super) struct LabelScan {
-    accums: HashMap<u32, Accum, FxBuildHasher>,
-    declined: HashMap<u32, u64, FxBuildHasher>,
+    accums: HashMap<PropKeyId, Accum, FxBuildHasher>,
+    declined: HashMap<PropKeyId, u64, FxBuildHasher>,
     max_keys: usize,
     rows: u64,
 }
@@ -49,7 +49,7 @@ impl LabelScan {
     /// Read one value of `key`: admitted into the key's accumulator,
     /// counted as declined, or, for a key past the scan's cap, skipped (the
     /// key is never published, so no figure about it exists to be wrong).
-    pub(super) fn observe(&mut self, key: u32, value: &Value) {
+    pub(super) fn observe(&mut self, key: PropKeyId, value: &Value) {
         let Some((class, hash)) = gated(value) else {
             *self.declined.entry(key).or_default() += 1;
             return;
@@ -65,11 +65,11 @@ impl LabelScan {
 
     /// The finished statistics, keys that are mostly declined dropped:
     /// figures about a minority of a key's values are worse than none.
-    pub(super) fn finish(self) -> Vec<(u32, KeyClass, KeyStats)> {
+    pub(super) fn finish(self) -> Vec<(PropKeyId, KeyClass, KeyStats)> {
         let Self {
             accums, declined, ..
         } = self;
-        let mut finished: Vec<(u32, KeyClass, KeyStats)> = accums
+        let mut finished: Vec<(PropKeyId, KeyClass, KeyStats)> = accums
             .into_iter()
             .filter_map(|(key, acc)| {
                 let declined = declined.get(&key).copied().unwrap_or(0);

@@ -4,7 +4,7 @@ use relate_names::RelTypeId;
 use std::collections::HashMap;
 
 use relate_ir::Expr;
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::{plan_with_stats, ContainsCount, MatchStrategy, NoPatternStats, PatternStats};
 
@@ -56,7 +56,7 @@ impl PatternStats for StubStats {
     fn equality_rows(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        (prop, _): &NamedToken,
+        (prop, _): &NamedToken<PropKeyId>,
         _value: &Expr,
     ) -> Option<u64> {
         self.eq_hits
@@ -67,7 +67,7 @@ impl PatternStats for StubStats {
     fn contains_rows(
         &self,
         _label: &NamedToken<relate_names::LabelId>,
-        _property: &NamedToken,
+        _property: &NamedToken<PropKeyId>,
         _needle: &Expr,
     ) -> Option<ContainsCount> {
         None

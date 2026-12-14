@@ -8,7 +8,7 @@ use relate_ir::{
     pattern_prop_key, Expr, MatchMode, NodePattern, PathMode, PathPattern, PathSelector,
     PatternElement, QuantifiedPathPattern, RelPattern,
 };
-use relate_names::NamedToken;
+use relate_names::{NamedToken, PropKeyId};
 
 use crate::ctx::ExecCtx;
 use crate::eval::{bytecode::NodeBytecode, expr_vars};
@@ -655,7 +655,7 @@ fn compile_inner_node_plan(
     if !np.labels_serve_by_name() {
         return InnerPlan::Fallback;
     }
-    let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
+    let map_entries: Vec<(NamedToken<PropKeyId>, &Expr)> = match &np.properties {
         None => Vec::new(),
         Some(Expr::Map(entries)) => entries
             .iter()

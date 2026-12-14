@@ -263,7 +263,7 @@ mod tests {
 
     use relate_ir::PatternElement;
     use relate_model::wire::NotificationKind;
-    use relate_names::NamedToken;
+    use relate_names::{NamedToken, PropKeyId};
 
     use super::super::fixtures::{compact, node, rel};
     use super::super::{PlanNode, PlanTree};
@@ -573,7 +573,7 @@ mod tests {
         fn equality_rows(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
             _: &relate_ir::Expr,
         ) -> Option<u64> {
             None
@@ -581,7 +581,7 @@ mod tests {
         fn contains_rows(
             &self,
             _: &NamedToken<relate_names::LabelId>,
-            _: &NamedToken,
+            _: &NamedToken<PropKeyId>,
             _: &relate_ir::Expr,
         ) -> Option<relate_planner::ContainsCount> {
             None

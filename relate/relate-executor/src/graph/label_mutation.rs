@@ -14,6 +14,7 @@
 //! seam lives here.
 
 use super::*;
+use relate_names::PropKeyId;
 
 impl Graph {
     pub fn add_labels(&self, id: NodeId, labels: &[String]) {
@@ -53,7 +54,7 @@ impl Graph {
         n.labels.extend(added_ids.iter().copied());
         crate::memory::fit_reserved(&mut n.labels);
         // New label pairs must pick up existing properties.
-        let string_kids: Vec<u32> = n.props.iter().map(|(kid, _)| kid).collect();
+        let string_kids: Vec<PropKeyId> = n.props.iter().map(|(kid, _)| kid).collect();
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain (the canonical completion arm).
         self.finish_node_edit(keys, id, Some(&n));

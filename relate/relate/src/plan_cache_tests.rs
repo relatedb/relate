@@ -233,12 +233,12 @@ fn mark_dirty_sets_the_flag_and_restamps() {
 /// path alike, which stays a lookup with no copy, no re-derivation.
 #[test]
 fn hits_hand_the_footprint_out_as_a_pointer_clone() {
-    use relate_names::TokenId;
+    use relate_names::PropKeyId;
 
     let footprint = Arc::new(PlanFootprint {
         labels: vec![(relate_names::LabelId::from_raw(3), Some(12))],
         rel_types: vec![(relate_names::RelTypeId::from_raw(4), Some(1))],
-        prop_keys: vec![TokenId(5)],
+        prop_keys: vec![PropKeyId::from_raw(5)],
         seeks: Vec::new(),
         buckets: Vec::new(),
         absent: false,
@@ -448,12 +448,12 @@ fn extracted_refuses_over_depth_list() {
 /// statement tree stays `Unresolved`; the plan carries the store's ids.
 #[test]
 fn statement_tree_holds_no_resolved_tokens() {
-    use relate_names::{Token, TokenId};
+    use relate_names::{PropKeyId, Token};
     struct Interned;
     impl relate_names::TokenResolver for Interned {
-        fn resolve(&self, name: &str) -> Token {
-            if name == "Person" || name == "KNOWS" || name == "age" {
-                Token::Id(TokenId(7))
+        fn resolve_key(&self, name: &str) -> Token<PropKeyId> {
+            if name == "age" {
+                Token::Id(PropKeyId::from_raw(7))
             } else {
                 Token::Absent
             }

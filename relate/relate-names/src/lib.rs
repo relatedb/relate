@@ -50,21 +50,12 @@ pub use kinds::{LabelId, PropKeyId, RelTypeId};
 use std::fmt;
 use std::sync::Arc;
 
-/// A per-store catalog token id: the id a store's name interner assigned to
-/// a label, relationship type or property key (the id space of
-/// [`SmallName::Id`], ADR-0509 §2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TokenId(pub u32);
-
 /// A name's resolution state against a store. `K` is the id kind the
 /// name's position fixes (ADR-0900): [`LabelId`] for a label list,
 /// [`RelTypeId`] for a relationship-type list, [`PropKeyId`] for a key.
-/// The default, the untyped [`TokenId`], is the transitional spelling of the
-/// kinds not yet split into their own dictionary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Token<K = TokenId> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Token<K> {
     /// Planning has not resolved the name: look it up by text.
-    #[default]
     Unresolved,
     /// The store has never interned the name, so no stored entity carries it.
     Absent,
@@ -72,9 +63,17 @@ pub enum Token<K = TokenId> {
     Id(K),
 }
 
+/// `Unresolved` — the state a fixture or an unset slot starts in. No bound
+/// on `K`: the default is the token state, not an id.
+impl<K> Default for Token<K> {
+    fn default() -> Self {
+        Token::Unresolved
+    }
+}
+
 /// A name beside its [`Token`]: the entry type of a pattern's label and
 /// relationship-type lists.
-pub type NamedToken<K = TokenId> = (SmallName, Token<K>);
+pub type NamedToken<K> = (SmallName, Token<K>);
 
 /// `name` beside [`Token::Unresolved`]: the one spelling of a name planning
 /// has not resolved, read by text wherever it is consumed.
@@ -98,8 +97,8 @@ pub fn intern_all(names: &[String]) -> Vec<SmallName> {
         .collect()
 }
 
-/// The id accessors of a [`Token`], spelled once per id kind: the untyped
-/// [`TokenId`] answers its raw `u32`, a typed kind answers itself.
+/// The id accessors of a [`Token`], spelled once per id kind: each kind
+/// answers itself.
 macro_rules! token_accessors {
     ($($kind:ty => $out:ty, |$id:ident| $unwrap:expr;)*) => {$(
         impl Token<$kind> {
@@ -125,21 +124,21 @@ macro_rules! token_accessors {
 }
 
 token_accessors! {
-    TokenId => u32, |id| id.0;
     LabelId => LabelId, |id| id;
     RelTypeId => RelTypeId, |id| id;
+    PropKeyId => PropKeyId, |id| id;
 }
 
 /// Maps a static name to its [`Token`]: [`Token::Absent`] or [`Token::Id`],
 /// never [`Token::Unresolved`]. One method per id kind, so a name resolves
 /// against the dictionary its position names.
 pub trait TokenResolver {
-    /// A property key (the last kind still on the shared id space).
-    fn resolve(&self, name: &str) -> Token;
     /// A node label, against the label dictionary.
     fn resolve_label(&self, name: &str) -> Token<LabelId>;
     /// A relationship type, against the relationship-type dictionary.
     fn resolve_rel_type(&self, name: &str) -> Token<RelTypeId>;
+    /// A property key, against the property-key dictionary.
+    fn resolve_key(&self, name: &str) -> Token<PropKeyId>;
 }
 
 /// Longest name text carried inline: 7 payload bytes + the top length tag.

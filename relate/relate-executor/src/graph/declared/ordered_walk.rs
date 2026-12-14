@@ -92,7 +92,7 @@ enum WalkCursor {
 
 /// A position in one range index's key order at a snapshot.
 pub(crate) struct OrderedPostedWalk {
-    pair: (relate_names::LabelId, u32),
+    pair: (relate_names::LabelId, relate_names::PropKeyId),
     ts: u64,
     direction: Extremum,
     /// Where the next step begins; advances to `Exclusive(key)` after each bucket.
@@ -118,7 +118,7 @@ impl Graph {
         &self,
         label: &str,
         key: &str,
-    ) -> Option<(relate_names::LabelId, u32)> {
+    ) -> Option<(relate_names::LabelId, relate_names::PropKeyId)> {
         let pair = self.string_pair_id(label, key)?;
         if !self.drain_range_pair(pair.0, pair.1) {
             return None;

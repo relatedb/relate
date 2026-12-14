@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{NodeId, Value};
 use relate_ir::BinaryOp;
-use relate_names::LabelId;
+use relate_names::{LabelId, PropKeyId};
 
 use super::*;
 
@@ -26,7 +26,7 @@ fn prop_row_of(
     nodes: &id_vec::IdReadGuard<'_, Chain<LiveNode>>,
     id: NodeId,
     ts: u64,
-    kid: u32,
+    kid: PropKeyId,
 ) -> Option<Value> {
     nodes
         .get(&id)
@@ -50,13 +50,13 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// a miss, not a final answer: the compact records answer every
     /// store miss (the store is additive — its worst case is the default
     /// engine's every case).
-    fn point(&self, ts: u64, id: NodeId, kid: u32) -> Option<Value>;
+    fn point(&self, ts: u64, id: NodeId, kid: PropKeyId) -> Option<Value>;
 
     /// Batched point read: the values of `kid` on `ids`, visible at `ts`,
     /// written position-wise into `out`.
     ///
     /// The default implementation loops [`Self::point`] into `out`.
-    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Option<Value>]) {
+    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: PropKeyId, out: &mut [Option<Value>]) {
         assert_eq!(
             ids.len(),
             out.len(),
@@ -82,7 +82,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
         &self,
         _ts: u64,
         _ids: &[NodeId],
-        _kid: u32,
+        _kid: PropKeyId,
         _op: BinaryOp,
         _lit: &Value,
         _mask: &mut [u64],
@@ -100,7 +100,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
         _ts: u64,
         _ids: &[NodeId],
         _mask: &[u64],
-        _kid: u32,
+        _kid: PropKeyId,
         _wants: &[PropFold],
     ) -> Option<Vec<Value>> {
         None
@@ -115,7 +115,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
         _ts: u64,
         _ids: &[NodeId],
         _mask: &[u64],
-        _kid: u32,
+        _kid: PropKeyId,
     ) -> Option<Vec<(Value, u64)>> {
         None
     }
@@ -125,7 +125,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// with no permissive default: a store that forgot to declare it would
     /// answer `point` for a key it has no column for, reporting null where
     /// the compact records hold the value.
-    fn carries(&self, kid: u32) -> bool;
+    fn carries(&self, kid: PropKeyId) -> bool;
 
     /// Whether the store answers reads at `ts`; a store built from one
     /// snapshot declines every other timestamp, and the compact records
@@ -142,7 +142,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     fn equality(
         &self,
         _labels: &[LabelId],
-        _kid: u32,
+        _kid: PropKeyId,
         _values: &[Value],
         _cap: Option<usize>,
     ) -> Option<Vec<NodeId>> {
@@ -154,7 +154,12 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// `wants`, one entry per ask; `None` for the whole call — a fold
     /// that cannot be answered included — leaves the shape to the
     /// postings path and the scan.
-    fn folds(&self, _labels: &[LabelId], _kid: u32, _wants: &[PropFold]) -> Option<Vec<Value>> {
+    fn folds(
+        &self,
+        _labels: &[LabelId],
+        _kid: PropKeyId,
+        _wants: &[PropFold],
+    ) -> Option<Vec<Value>> {
         None
     }
 
@@ -164,7 +169,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// engine's own (`null_group` reads the label's live count in the
     /// exactness window) — the store never carries it. `None` leaves the
     /// shape to the postings path and the scan.
-    fn grouped_counts(&self, _labels: &[LabelId], _kid: u32) -> Option<Vec<(Value, u64)>> {
+    fn grouped_counts(&self, _labels: &[LabelId], _kid: PropKeyId) -> Option<Vec<(Value, u64)>> {
         None
     }
 
@@ -194,7 +199,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
 pub struct PublishedRow {
     pub id: NodeId,
     pub labels: Vec<LabelId>,
-    pub props: Vec<(u32, Value)>,
+    pub props: Vec<(PropKeyId, Value)>,
     pub deleted: bool,
 }
 
@@ -214,7 +219,7 @@ impl Graph {
         store: Option<&dyn PropStore>,
         ts: u64,
         id: NodeId,
-        kid: u32,
+        kid: PropKeyId,
     ) -> Option<Value> {
         store
             .filter(|store| store.carries(kid))
@@ -227,7 +232,7 @@ impl Graph {
         store: Option<&dyn PropStore>,
         ts: u64,
         ids: &[NodeId],
-        kid: u32,
+        kid: PropKeyId,
         out: &mut [Option<Value>],
     ) {
         assert_eq!(
@@ -259,7 +264,7 @@ impl Graph {
         store: Option<&dyn PropStore>,
         ts: u64,
         ids: &[NodeId],
-        kid: u32,
+        kid: PropKeyId,
         op: BinaryOp,
         lit: &Value,
         mask: &mut [u64],
@@ -275,7 +280,7 @@ impl Graph {
         ts: u64,
         ids: &[NodeId],
         mask: &[u64],
-        kid: u32,
+        kid: PropKeyId,
         wants: &[PropFold],
     ) -> Option<Vec<Value>> {
         let store = store.filter(|s| s.carries(kid))?;
@@ -292,7 +297,7 @@ impl Graph {
         ts: u64,
         ids: &[NodeId],
         mask: &crate::eval::bytecode::SelectionMask,
-        kid: u32,
+        kid: PropKeyId,
     ) -> bool {
         let active = mask.count_ones(ids.len());
         if active == 0 {
@@ -318,7 +323,7 @@ impl Graph {
         ts: u64,
         ids: &[NodeId],
         mask: &[u64],
-        kid: u32,
+        kid: PropKeyId,
     ) -> Option<Vec<(Value, u64)>> {
         let store = store.filter(|s| s.carries(kid))?;
         store.grouped_counts_masked(ts, ids, mask, kid)
@@ -327,7 +332,7 @@ impl Graph {
 
 /// The default store: the compact live records in the MVCC version chains.
 impl PropStore for Graph {
-    fn point(&self, ts: u64, id: NodeId, kid: u32) -> Option<Value> {
+    fn point(&self, ts: u64, id: NodeId, kid: PropKeyId) -> Option<Value> {
         self.point_through(
             self.serving_store(ts).map(|store| store.as_ref()),
             ts,
@@ -336,7 +341,7 @@ impl PropStore for Graph {
         )
     }
 
-    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Option<Value>]) {
+    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: PropKeyId, out: &mut [Option<Value>]) {
         self.point_batch_through(
             self.serving_store(ts).map(|store| store.as_ref()),
             ts,
@@ -350,7 +355,7 @@ impl PropStore for Graph {
         &self,
         ts: u64,
         ids: &[NodeId],
-        kid: u32,
+        kid: PropKeyId,
         op: BinaryOp,
         lit: &Value,
         mask: &mut [u64],
@@ -371,7 +376,7 @@ impl PropStore for Graph {
         ts: u64,
         ids: &[NodeId],
         mask: &[u64],
-        kid: u32,
+        kid: PropKeyId,
         wants: &[PropFold],
     ) -> Option<Vec<Value>> {
         self.folds_masked_through(
@@ -389,7 +394,7 @@ impl PropStore for Graph {
         ts: u64,
         ids: &[NodeId],
         mask: &[u64],
-        kid: u32,
+        kid: PropKeyId,
     ) -> Option<Vec<(Value, u64)>> {
         self.grouped_counts_masked_through(
             self.serving_store(ts).map(|store| store.as_ref()),
@@ -402,7 +407,7 @@ impl PropStore for Graph {
 
     // The compact records carry every interned key and answer every
     // timestamp (visibility is resolved in `point`).
-    fn carries(&self, _kid: u32) -> bool {
+    fn carries(&self, _kid: PropKeyId) -> bool {
         true
     }
 
@@ -480,8 +485,8 @@ impl Graph {
     /// been interned. The A/B harnesses map their name-keyed lookups through
     /// this boundary.
     #[doc(hidden)]
-    pub fn interned_id(&self, name: &str) -> Option<u32> {
-        self.interner.get_id(name)
+    pub fn interned_id(&self, name: &str) -> Option<PropKeyId> {
+        self.interner.key_id(name)
     }
 
     /// Whether a store is attached — the CLI's experimental store-info note
@@ -516,7 +521,7 @@ impl Graph {
     /// The compact records' own point read — the default arm of
     /// [`PropStore::point`] and the per-statement resolution's fallback
     /// when the resolved store declines a key.
-    pub(crate) fn node_prop_row(&self, id: NodeId, ts: u64, kid: u32) -> Option<Value> {
+    pub(crate) fn node_prop_row(&self, id: NodeId, ts: u64, kid: PropKeyId) -> Option<Value> {
         let nodes = self.nodes.read_guard();
         prop_row_of(&nodes, id, ts, kid)
     }
@@ -638,7 +643,7 @@ impl Graph {
         store: &Arc<dyn PropStore>,
         labels: &[String],
         key: &str,
-    ) -> Option<(u32, Vec<LabelId>)> {
+    ) -> Option<(PropKeyId, Vec<LabelId>)> {
         // A key no node carries, or one whose values the store does not
         // promote, falls through: a promoted column answers every value.
         let kid = self.interned_id(key)?;

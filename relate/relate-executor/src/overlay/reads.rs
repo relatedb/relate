@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
-use relate_names::Token;
+use relate_names::{PropKeyId, Token};
 
 use super::{ExecGraph, WriteScratch};
 
@@ -33,7 +33,7 @@ impl ScanNode<'_> {
     /// The node's `key` property, null when absent — the same read
     /// `eval::prop` makes of a bound node, resolved through the interned
     /// `kid` on the live record and the string on the scratch copy.
-    pub(crate) fn prop(&self, key: &str, kid: Option<u32>) -> Value {
+    pub(crate) fn prop(&self, key: &str, kid: Option<PropKeyId>) -> Value {
         match self {
             Self::Scratch(n) => n.properties().get(key).cloned().unwrap_or(Value::Null),
             Self::Live(live) => kid
@@ -50,7 +50,7 @@ impl ScanNode<'_> {
     /// gate never clones the stored string. The caller's `check` closure
     /// runs inside the one store read the gate opened, so the borrow
     /// outlives the check.
-    pub(crate) fn prop_value(&self, key: &str, kid: Option<u32>) -> Option<&Value> {
+    pub(crate) fn prop_value(&self, key: &str, kid: Option<PropKeyId>) -> Option<&Value> {
         match self {
             Self::Scratch(n) => n.properties().get(key),
             Self::Live(live) => kid.and_then(|kid| live.props.get(kid)),
@@ -288,7 +288,11 @@ impl ExecGraph<'_> {
     /// the token through [`Self::live_token`]'s rebase policy, then the
     /// documented `Token::id_or_else` dispatch with the base's by-name
     /// lookup.
-    pub(crate) fn prop_key_id_resolved(&self, text: &str, token: Token) -> Option<u32> {
+    pub(crate) fn prop_key_id_resolved(
+        &self,
+        text: &str,
+        token: Token<PropKeyId>,
+    ) -> Option<PropKeyId> {
         self.live_token(token)
             .id_or_else(|| self.base.prop_key_id(text))
     }
@@ -302,7 +306,7 @@ impl ExecGraph<'_> {
     pub(crate) fn node_prop_resolved(
         &self,
         id: NodeId,
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
     ) -> Option<Value> {
         name.with_str(|text| {
             self.node_prologue(id, |n| n.properties().get(text).cloned())
@@ -319,7 +323,7 @@ impl ExecGraph<'_> {
     /// per-read gate's resolution is not paid here. The seam's one
     /// resolution (`point_through`) answers: a declined key and a store
     /// miss both fall to the compact records.
-    fn node_prop_snapshot(&self, id: NodeId, kid: u32) -> Option<Value> {
+    fn node_prop_snapshot(&self, id: NodeId, kid: PropKeyId) -> Option<Value> {
         self.base.point_through(
             self.resolved_store().map(|store| store.as_ref()),
             self.snapshot_ts(),
@@ -336,7 +340,7 @@ impl ExecGraph<'_> {
     pub(crate) fn node_prop_batch(
         &self,
         ids: &[NodeId],
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
         out: &mut [Option<Value>],
     ) {
         assert_eq!(
@@ -372,7 +376,7 @@ impl ExecGraph<'_> {
     pub(crate) fn node_filter_range(
         &self,
         ids: &[NodeId],
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
         op: relate_ir::BinaryOp,
         lit: &Value,
         mask: &mut [u64],
@@ -401,7 +405,7 @@ impl ExecGraph<'_> {
         &self,
         ids: &[NodeId],
         mask: &[u64],
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
         wants: &[crate::graph::PropFold],
     ) -> Option<Vec<Value>> {
         if self.has_write_overlay() {
@@ -426,7 +430,7 @@ impl ExecGraph<'_> {
         &self,
         ids: &[NodeId],
         mask: &crate::eval::bytecode::SelectionMask,
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
     ) -> bool {
         if self.has_write_overlay() {
             return false;
@@ -452,7 +456,7 @@ impl ExecGraph<'_> {
         &self,
         ids: &[NodeId],
         mask: &[u64],
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
     ) -> Option<Vec<(Value, u64)>> {
         if self.has_write_overlay() {
             return None;
@@ -473,7 +477,7 @@ impl ExecGraph<'_> {
     pub(crate) fn rel_prop_resolved(
         &self,
         id: RelId,
-        (name, token): &relate_names::NamedToken,
+        (name, token): &relate_names::NamedToken<PropKeyId>,
     ) -> Option<Value> {
         name.with_str(|text| {
             self.rel_prologue(id, |r| r.properties().get(text).cloned())

@@ -11,6 +11,7 @@
 use super::index::{dirty_mark_built, PropPairIndex};
 use super::index_postings::prop_pair_post;
 use super::*;
+use relate_names::PropKeyId;
 use relate_names::RelTypeId;
 
 impl Graph {
@@ -56,7 +57,7 @@ impl Graph {
         rel_type: &str,
         key: &str,
         value: &Value,
-    ) -> Option<(RelTypeId, u32, GroupKey)> {
+    ) -> Option<(RelTypeId, PropKeyId, GroupKey)> {
         let gk = GroupKey::for_property_index(value)?;
         let (type_id, kid) = self.rel_pair_id(rel_type, key)?;
         Some((type_id, kid, gk))
@@ -64,9 +65,9 @@ impl Graph {
 
     /// `(rel_type, key)` strings → interned pair key. `None` when either
     /// side was never interned.
-    fn rel_pair_id(&self, rel_type: &str, key: &str) -> Option<(RelTypeId, u32)> {
+    fn rel_pair_id(&self, rel_type: &str, key: &str) -> Option<(RelTypeId, PropKeyId)> {
         let type_id = self.interner.rel_type_id(rel_type)?;
-        let kid = self.interner.get_id(key)?;
+        let kid = self.interner.key_id(key)?;
         Some((type_id, kid))
     }
 
@@ -83,7 +84,7 @@ impl Graph {
     fn with_rel_prop_pair<R>(
         &self,
         type_id: RelTypeId,
-        kid: u32,
+        kid: PropKeyId,
         key: &str,
         read: impl FnOnce(&PropPairIndex) -> R,
     ) -> R {
@@ -115,7 +116,7 @@ impl Graph {
         id: RelId,
         type_id: RelTypeId,
         key: &str,
-        kid: u32,
+        kid: PropKeyId,
         mut f: impl FnMut(&Value),
     ) {
         let Some(vers) = self.rels.get(&id) else {

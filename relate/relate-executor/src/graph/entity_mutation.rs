@@ -10,6 +10,7 @@ use std::ops::ControlFlow;
 
 use super::id_vec::IdVec;
 use relate_engine_api::ValueShape;
+use relate_names::PropKeyId;
 
 use super::*;
 use crate::adjacency::Supersede;
@@ -288,12 +289,12 @@ impl Graph {
         // never had changes nothing and stamps nothing.
         let key_id = if value.is_null() {
             self.interner
-                .get_id(key)
+                .key_id(key)
                 .filter(|&kid| n.props.get(kid).is_some())
         } else {
-            Some(self.interner.intern(key))
+            Some(self.interner.intern_key(key))
         };
-        self.note_changed_tokens(key_id);
+        self.note_changed_keys(key_id);
         self.note_changed_labels(n.labels.iter().copied());
         // ADR-0864: the key's shape on the row before the edit; the edit's
         // own shape follows it into the counts once the edit is applied.
@@ -364,7 +365,7 @@ impl Graph {
         // removal itself proceeds below either way.
         let (key_id, prop_changed, op, props_set) = if value.is_null() {
             let carried = r.payload.get(&self.interner, key).is_some();
-            let kid = carried.then(|| self.interner.get_id(key)).flatten();
+            let kid = carried.then(|| self.interner.key_id(key)).flatten();
             r.payload.remove(&self.interner, key);
             (
                 kid,
@@ -373,7 +374,7 @@ impl Graph {
                 0i64,
             )
         } else {
-            let kid = Some(self.interner.intern(key));
+            let kid = Some(self.interner.intern_key(key));
             r.payload.set(&self.interner, key, value.clone());
             (
                 kid,
@@ -382,7 +383,7 @@ impl Graph {
                 1,
             )
         };
-        self.note_changed_tokens(key_id);
+        self.note_changed_keys(key_id);
         self.note_changed_rel_types(std::iter::once(type_id));
         self.rel_payload_edited(counted_before, &r.payload, key);
         let new_ts = r.payload.ts(&self.interner);
@@ -457,7 +458,7 @@ impl Graph {
             // ADR-0687's delete rule: the dying version's type and
             // property-key ids while they still exist (`token_changes`'s
             // "what a seam reports") — no later walk recovers them.
-            let mut changed_keys: Vec<u32> = Vec::new();
+            let mut changed_keys: Vec<PropKeyId> = Vec::new();
             // The walk is the full set: the visitor never breaks, so its
             // flow continues after every key id.
             let walk = live.payload.key_ids(&self.interner).for_each(|kid| {
@@ -466,7 +467,7 @@ impl Graph {
             });
             debug_assert!(walk.is_continue());
             self.note_changed_rel_types(std::iter::once(type_id));
-            self.note_changed_tokens(changed_keys);
+            self.note_changed_keys(changed_keys);
             // LABS-370: the pair counts are exact (the counting operator
             // answers from them), so a delete leaves its (start-label, type,
             // end-label) triples — the mirror of the create-path bump.
@@ -536,7 +537,7 @@ impl Graph {
         // ids and its property-key ids, both collected under the guard the
         // dying version is borrowed in. A missing entry is a missing node,
         // and every later step runs in one block off it.
-        let mut dying: Option<(Vec<LabelId>, Vec<u32>)> = None;
+        let mut dying: Option<(Vec<LabelId>, Vec<PropKeyId>)> = None;
         let before_shape = self.node_chain_shape(id);
         if let Some(mut vers) = self.nodes.get_mut(&id) {
             if let Some(live) = vers.tombstone(ts) {
@@ -559,7 +560,7 @@ impl Graph {
         // exist, so no later walk could report them (`token_changes`'
         // "what a seam reports"; `delete_rel`'s report is the twin).
         self.note_changed_labels(dying_labels.iter().copied());
-        self.note_changed_tokens(dying_keys);
+        self.note_changed_keys(dying_keys);
         // ADR-0595: the tombstone's dying buckets — the labels the
         // record carried, or the empty-label bucket when it carried
         // none — become reclamation candidates here, at the removal

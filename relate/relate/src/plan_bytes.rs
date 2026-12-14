@@ -12,7 +12,7 @@ use relate_ir::{
     walk_pattern_payloads, walk_query, Clause, Expr, MapProjectionItem, PathPattern,
     PatternPayload, Query,
 };
-use relate_names::{SmallName, Token, TokenId};
+use relate_names::{LabelId, PropKeyId, RelTypeId, SmallName, Token};
 use relate_planner::LogicalPlan;
 
 use crate::plan_cache::Extracted;
@@ -96,11 +96,16 @@ impl Extracted {
 /// ids and the counted label and relationship-type entries beside them,
 /// plus each recorded seek's own record and bound expression.
 fn footprint_bytes(footprint: &PlanFootprint) -> u64 {
+    // Each list is charged at its own element type (ADR-0900 decision 2): a
+    // kind may narrow without silently over-charging the other two.
     let counted = (footprint.labels.len() as u64)
-        .saturating_add(footprint.rel_types.len() as u64)
-        .saturating_mul(std::mem::size_of::<(TokenId, Option<u64>)>() as u64);
+        .saturating_mul(std::mem::size_of::<(LabelId, Option<u64>)>() as u64)
+        .saturating_add(
+            (footprint.rel_types.len() as u64)
+                .saturating_mul(std::mem::size_of::<(RelTypeId, Option<u64>)>() as u64),
+        );
     (footprint.prop_keys.len() as u64)
-        .saturating_mul(std::mem::size_of::<TokenId>() as u64)
+        .saturating_mul(std::mem::size_of::<PropKeyId>() as u64)
         .saturating_add(counted)
         .saturating_add(
             footprint
@@ -260,7 +265,7 @@ fn tokens_bytes(patterns: &[PathPattern]) -> u64 {
             PatternPayload::Quantified(_) => {}
         });
     }
-    entries.saturating_mul(std::mem::size_of::<Token>() as u64)
+    entries.saturating_mul(std::mem::size_of::<Token<PropKeyId>>() as u64)
 }
 
 fn expr_payload(expr: &Expr) -> u64 {
@@ -268,7 +273,7 @@ fn expr_payload(expr: &Expr) -> u64 {
         Expr::String(text) | Expr::Parameter(text) => str_logical_bytes(text),
         Expr::RuntimeValue(value) => value.logical_bytes(),
         Expr::Property { key, .. } => {
-            name_bytes(key).saturating_add(std::mem::size_of::<Token>() as u64)
+            name_bytes(key).saturating_add(std::mem::size_of::<Token<PropKeyId>>() as u64)
         }
         Expr::Variable(name)
         | Expr::ListComp { ident: name, .. }
@@ -346,7 +351,7 @@ mod tests {
     /// quantified (GPM) one.
     #[test]
     fn tokens_are_counted_once_per_pattern_in_either_view() {
-        let entry = std::mem::size_of::<Token>() as u64;
+        let entry = std::mem::size_of::<Token<PropKeyId>>() as u64;
         let compact = patterns_of("MATCH (n:Person)-[:KNOWS]->(m:Person) RETURN m");
         assert!(!compact[0].needs_gpm());
         assert_eq!(tokens_bytes(&compact), 3 * entry);
@@ -360,7 +365,7 @@ mod tests {
     /// beside the label and type tokens.
     #[test]
     fn pattern_prop_key_tokens_are_counted() {
-        let entry = std::mem::size_of::<Token>() as u64;
+        let entry = std::mem::size_of::<Token<PropKeyId>>() as u64;
         // Lowering mints no key tokens (planning resolves them), so the
         // entries are stamped here as resolution would leave them.
         let mut patterns =
@@ -398,7 +403,7 @@ mod tests {
         let footprint = PlanFootprint {
             labels: vec![(relate_names::LabelId::from_raw(0), Some(3))],
             rel_types: vec![(relate_names::RelTypeId::from_raw(1), Some(8))],
-            prop_keys: vec![TokenId(2)],
+            prop_keys: vec![PropKeyId::from_raw(2)],
             seeks: vec![seek(3, 1), seek(5, 2)],
             buckets: Vec::new(),
             absent: false,
@@ -415,8 +420,9 @@ mod tests {
         );
         assert_eq!(
             charged - bare,
-            2 * std::mem::size_of::<(TokenId, Option<u64>)>() as u64
-                + std::mem::size_of::<TokenId>() as u64
+            std::mem::size_of::<(LabelId, Option<u64>)>() as u64
+                + std::mem::size_of::<(RelTypeId, Option<u64>)>() as u64
+                + std::mem::size_of::<PropKeyId>() as u64
                 + 2 * (std::mem::size_of::<SeekRecord>() as u64 + NODE_BYTES)
         );
     }
@@ -455,7 +461,7 @@ mod tests {
 
     #[test]
     fn property_expression_counts_its_key_token() {
-        let entry = std::mem::size_of::<Token>() as u64;
+        let entry = std::mem::size_of::<Token<PropKeyId>>() as u64;
         let expr = Expr::property(Expr::Variable("n".into()), "name".into());
         assert_eq!(
             expr_payload(&expr),

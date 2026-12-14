@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result};
+use relate_names::PropKeyId;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
@@ -156,7 +157,7 @@ pub(super) fn for_each_admitted_anchor_degree(
     filter: &mut PreparedNodeFilter<'_>,
     proven: &ProvenHop,
     tallies: &WalkTallies,
-    require_non_null: Option<&relate_names::NamedToken>,
+    require_non_null: Option<&relate_names::NamedToken<PropKeyId>>,
     mut on_degree: impl FnMut(NodeId, u64),
 ) -> Result<AnchorBatchOutcome> {
     ctx.graph.cancel_tick()?;

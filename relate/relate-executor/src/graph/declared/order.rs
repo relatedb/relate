@@ -819,7 +819,7 @@ impl crate::graph::Graph {
     pub(super) fn labeled_prop_at(
         &self,
         id: NodeId,
-        (lid, kid): (relate_names::LabelId, u32),
+        (lid, kid): (relate_names::LabelId, relate_names::PropKeyId),
         ts: u64,
         still_keyed: impl FnOnce(&Value) -> bool,
     ) -> Option<Value> {
@@ -833,7 +833,11 @@ impl crate::graph::Graph {
     /// dirty postings are drained, so the caller reads current postings.
     /// The answer is [`Graph::drain_pair`]'s own presence check — no
     /// second `contains_key` beside it.
-    pub(super) fn drain_range_pair(&self, lid: relate_names::LabelId, kid: u32) -> bool {
+    pub(super) fn drain_range_pair(
+        &self,
+        lid: relate_names::LabelId,
+        kid: relate_names::PropKeyId,
+    ) -> bool {
         self.drain_pair(&self.indexes.range_pairs, lid, kid)
     }
 }

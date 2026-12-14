@@ -12,6 +12,7 @@ use crate::redo::{IndexDetailSpec, IndexKindSpec};
 
 use super::index_postings::PairVersion;
 use super::*;
+use relate_names::PropKeyId;
 
 mod aggregate;
 mod order;
@@ -76,7 +77,7 @@ impl PairBacking {
     /// is keyed on the pair directly, not on the catalog: leaving it would
     /// keep dirty-marking a pair no index reads and hand a re-created index
     /// a slot of the old dimension, which the serve gate declines forever.
-    fn retire(self, graph: &Graph, pair: (LabelId, u32)) {
+    fn retire(self, graph: &Graph, pair: (LabelId, PropKeyId)) {
         match self {
             PairBacking::Gram => {
                 graph.indexes.gram_pairs.remove(&pair);
@@ -117,16 +118,16 @@ pub(super) trait DrainState: Default {
 }
 
 impl Graph {
-    pub(super) fn declared_dirty(&self, lid: LabelId, kid: u32, id: NodeId) {
+    pub(super) fn declared_dirty(&self, lid: LabelId, kid: PropKeyId, id: NodeId) {
         Self::mark_dirty(&self.indexes.gram_pairs, lid, kid, id);
         Self::mark_dirty(&self.indexes.range_pairs, lid, kid, id);
         Self::mark_dirty(&self.indexes.point_pairs, lid, kid, id);
     }
 
     fn mark_dirty<St: DrainState, K: Eq + std::hash::Hash + Copy>(
-        pairs: &CoreMap<(K, u32), St>,
+        pairs: &CoreMap<(K, PropKeyId), St>,
         lid: K,
-        kid: u32,
+        kid: PropKeyId,
         id: NodeId,
     ) {
         if let Some(mut st) = pairs.get_mut(&(lid, kid)) {
@@ -214,8 +215,11 @@ impl Graph {
             .collect()
     }
 
-    fn intern_pair(&self, label: &str, key: &str) -> (LabelId, u32) {
-        (self.interner.intern_label(label), self.interner.intern(key))
+    fn intern_pair(&self, label: &str, key: &str) -> (LabelId, PropKeyId) {
+        (
+            self.interner.intern_label(label),
+            self.interner.intern_key(key),
+        )
     }
 
     /// `key`'s interned id and the labels among `labels` whose pair for it
@@ -226,12 +230,12 @@ impl Graph {
         &self,
         labels: &[String],
         key: &str,
-        pairs: &CoreMap<(LabelId, u32), St>,
-    ) -> Option<(u32, Vec<LabelId>)> {
+        pairs: &CoreMap<(LabelId, PropKeyId), St>,
+    ) -> Option<(PropKeyId, Vec<LabelId>)> {
         if labels.is_empty() {
             return None;
         }
-        let kid = self.interner.get_id(key)?;
+        let kid = self.interner.key_id(key)?;
         let ids: Vec<LabelId> = labels
             .iter()
             .filter_map(|l| self.interner.label_id(l))
@@ -253,7 +257,7 @@ impl Graph {
         st: &mut St,
         id: NodeId,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
     ) {
         st.remove_node(id);
         // The reconcile runs inside the walk (the value reference cannot
@@ -279,7 +283,7 @@ impl Graph {
     /// (a superset; the seek re-checks the snapshot, ADR-0018).
     fn materialize_pair<St: DrainState>(
         &self,
-        pairs: &CoreMap<(LabelId, u32), St>,
+        pairs: &CoreMap<(LabelId, PropKeyId), St>,
         label: &str,
         property: &str,
     ) {
@@ -314,9 +318,9 @@ impl Graph {
     /// pair declared, and current?" never restates the guard beside it.
     fn drain_pair<St: DrainState>(
         &self,
-        pairs: &CoreMap<(LabelId, u32), St>,
+        pairs: &CoreMap<(LabelId, PropKeyId), St>,
         lid: LabelId,
-        kid: u32,
+        kid: PropKeyId,
     ) -> bool {
         let Some(mut st) = pairs.get_mut(&(lid, kid)) else {
             return false;
