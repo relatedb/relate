@@ -19,6 +19,8 @@ use crate::ast::collect::{clause_node_names, projected_node_scope};
 use crate::ast::naming::effective_expr;
 use crate::validate::UniqueNodeKey;
 
+mod write_tail;
+
 /// The opt-in safe-mode shape rules (LABS-680, ADR-0477).
 ///
 /// Safe mode is a policy, not a database limit: every rule below refuses a
@@ -29,7 +31,7 @@ use crate::validate::UniqueNodeKey;
 /// battery, so it sees every nested body at every depth before anything
 /// lowers.
 ///
-/// Two guardrails:
+/// Three guardrails:
 ///
 /// 1. **Label-less new nodes.** A `CREATE`/`MERGE` node pattern with a
 ///    variable outside the live scope at the write and no label is refused.
@@ -43,6 +45,11 @@ use crate::validate::UniqueNodeKey;
 ///    refuses even beside a reducing aggregate, because collect() buffers
 ///    and returns every row. A constant-only `RETURN 1`, a SHOW/CALL-only
 ///    statement, and a write tail (`WITH … SET`/`DELETE`) are exempt.
+/// 3. **Whole-store writes** (ADR-0849). A non-optional `MATCH (n)` with no
+///    label, property map or `WHERE`, on a variable no earlier clause
+///    bound, directly followed by a `DELETE`, `DETACH DELETE`, `SET` or
+///    `REMOVE` of `n` is refused; any narrowing or intervening clause
+///    keeps it legal.
 pub(crate) fn validate_statement_shape(
     clauses: &[Clause],
     safe_mode: bool,
@@ -64,9 +71,11 @@ pub(crate) fn validate_statement_shape(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SafetyFeature {
     /// Guardrail 1: label-less new nodes.
-    RefuseLabelLessCreate,
+    LabelLessCreate,
     /// Guardrail 2: unbounded reads.
-    RefuseUnboundedRead,
+    UnboundedRead,
+    /// Guardrail 3: an unfiltered whole-store `MATCH (n)` feeding a write.
+    WholeStoreWrite,
 }
 
 /// The per-guardrail check signature.
@@ -78,13 +87,14 @@ type ShapeCheck = fn(&[Clause], &[UniqueNodeKey]) -> Result<(), EngineError>;
 /// declarative `--safe=<feature list>` will select a subset of these rows.
 const SAFETY_CHECKS: &[(SafetyFeature, ShapeCheck, bool)] = &[
     (
-        SafetyFeature::RefuseLabelLessCreate,
+        SafetyFeature::LabelLessCreate,
         validate_labeled_writes,
         true,
     ),
+    (SafetyFeature::UnboundedRead, validate_bounded_reads, true),
     (
-        SafetyFeature::RefuseUnboundedRead,
-        validate_bounded_reads,
+        SafetyFeature::WholeStoreWrite,
+        write_tail::validate_whole_store_writes,
         true,
     ),
 ];
@@ -772,8 +782,9 @@ mod tests {
             "MATCH (n) WITH count(n) AS c RETURN c",
             // A LIMIT on the immediately-preceding projection bounds it too.
             "MATCH (n) WITH n LIMIT 5 RETURN n",
-            "MATCH (n) SET n.seen = true",
-            "MATCH (n) DELETE n",
+            // A write tail is not a read (the whole-store form is ADR-0849's).
+            "MATCH (n:Temp) SET n.seen = true",
+            "MATCH (n:Temp) DELETE n",
             "MATCH (n) WITH n SET n.seen = true",
             "MATCH (n) WITH n LIMIT 5 RETURN n LIMIT 5",
             "WITH 1 AS n RETURN n",

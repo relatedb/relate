@@ -626,6 +626,7 @@ fn test_safe_refuses_agent_shapes_and_legitimate_controls_pass() {
     for (query, shape) in [
         ("MATCH (n) RETURN n", "unbounded read"),
         ("CREATE (n)", "without a label"),
+        ("MATCH (n) DETACH DELETE n", "every node in the store"),
         // PROFILE runs the statement, so it stays checked.
         ("PROFILE MATCH (n) RETURN n", "unbounded read"),
     ] {
@@ -653,7 +654,7 @@ fn test_safe_refuses_agent_shapes_and_legitimate_controls_pass() {
         "MATCH (n) RETURN n LIMIT 10",
         "MATCH (n) RETURN count(n) AS n",
         "RETURN 1 AS one",
-        "MATCH (n) SET n.seen = true",
+        "MATCH (n:Person) SET n.seen = true",
     ] {
         let (status, _stdout, stderr) = run_cli(Opts::new(&["--safe", query]));
         assert!(status.success(), "{query} must pass under --safe: {stderr}");

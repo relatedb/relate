@@ -101,6 +101,10 @@ the checks.
    `SHOW`/`CALL`-only statements, and write tails (`MATCH … SET`/`DELETE`,
    `WITH … SET`) are exempt.
 
+A further guardrail, an unfiltered whole-store `MATCH (n)` feeding a write, is
+decided in [ADR-0849](./0849-safe-mode-refuses-whole-store-write.md); it
+registers as one more `(feature, check-fn)` row and raises the same error.
+
 ### 3. Error taxonomy
 
 `ErrorKind::SafeModeViolation` (SemanticError class) is raised by the front

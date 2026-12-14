@@ -81,8 +81,8 @@ fn an_unbounded_read_is_refused_and_bounded_forms_pass() {
     for query in [
         "MATCH (n) RETURN n LIMIT 10",
         "MATCH (n) RETURN count(n) AS n",
-        "MATCH (n) SET n.seen = true",
-        "MATCH (n) DELETE n",
+        "MATCH (n:Temp) SET n.seen = true",
+        "MATCH (n:Temp) DELETE n",
         "RETURN 1",
         "SHOW INDEXES",
     ] {

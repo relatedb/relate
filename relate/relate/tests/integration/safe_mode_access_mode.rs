@@ -127,3 +127,38 @@ fn classify_reports_the_query_type_of_a_shape_safe_mode_refuses_to_run() {
     assert!(text.starts_with("syntax error: "), "{text}");
     assert!(!text.contains("SafeModeViolation"), "{text}");
 }
+
+#[test]
+fn a_whole_store_write_is_refused_and_leaves_the_store_intact() {
+    let db = safe_db();
+    let mut conn = db.connect().unwrap();
+    conn.query("CREATE (:Temp {id: 1}), (:Keep {id: 2})")
+        .unwrap();
+    for statement in ["MATCH (n) DETACH DELETE n", "MATCH (n) SET n.seen = true"] {
+        let error = assert_rejected(&mut conn, statement, "SafeModeViolation");
+        assert!(
+            matches!(error, Error::Semantic(_)),
+            "{statement}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("every node in the store"),
+            "{error}"
+        );
+    }
+    // Both nodes survive the refused writes (the read is bounded, as safe
+    // mode requires).
+    let nodes = conn
+        .query("MATCH (n) RETURN n.id AS id LIMIT 10")
+        .unwrap()
+        .rows;
+    assert_eq!(nodes.len(), 2);
+    // A labelled or filtered write is the routine shape and still runs.
+    conn.query("MATCH (n:Temp) DETACH DELETE n").unwrap();
+    conn.query("MATCH (n) WHERE n.id = 2 SET n.seen = true")
+        .unwrap();
+    let rows = conn
+        .query("MATCH (n) RETURN n.seen AS s LIMIT 5")
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), 1);
+}

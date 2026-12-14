@@ -5,7 +5,7 @@ claim: c5515cb6b2c413800c36d818ab57609be66b6fc2
 date: 2026-12-09
 deciders: Relate maintainers
 name: 0849-safe-mode-refuses-whole-store-write
-status: proposed
+status: accepted
 tags:
   - agents
   - security
@@ -41,7 +41,9 @@ variable. Consecutive write clauses over the same variable are one tail.
 
 **Exempt, by construction of that narrow form:** any label or property
 constraint, any `WHERE`, any relationship in the pattern, a variable bound
-earlier, and any clause between the `MATCH` and the write — so
+earlier, and any clause between the `MATCH` and the write that is not itself
+an updating clause (`CREATE`, `MERGE`, `FOREACH`, `DELETE`, `SET`, `REMOVE` continue
+the tail) — so
 `MATCH (n) WITH n LIMIT 10 DELETE n` and `MATCH (n) MATCH (n)-[:R]->() DELETE n`
 stay legal. The rule reads the clause list only; it cannot see store size and
 does not try to.
