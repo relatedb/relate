@@ -427,7 +427,10 @@ pub fn error_info(e: &Error) -> ErrorInfo {
             stage: Runtime,
             retryable: false,
         },
-        Error::Type(_) | Error::TypeError(_) | Error::InvalidArgumentType(_) => ErrorInfo {
+        Error::Type(_)
+        | Error::TypeError(_)
+        | Error::InvalidArgumentType(_)
+        | Error::VectorDimensionMismatch { .. } => ErrorInfo {
             neo4j_code: TYPE_ERROR_CODE,
             gql_status: GQLSTATUS_TYPE,
             stage: Runtime,

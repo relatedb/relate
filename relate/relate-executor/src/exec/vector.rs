@@ -152,11 +152,12 @@ pub(crate) fn resolve_vector_index<'a>(
     let (detail, options) =
         resolve_search_index(graph, index_name, crate::redo::IndexKindSpec::Vector)?;
     let config = stored_config(&options, index_name)?;
-    if config
-        .dimension
-        .is_some_and(|dimension| dimension != query.len())
-    {
-        return Err(Error::ty("VectorIndexDimensionalityMismatch"));
+    if let Some(configured) = config.dimension.filter(|d| *d != query.len()) {
+        return Err(Error::vector_dimension_mismatch(
+            index_name,
+            configured,
+            query.len(),
+        ));
     }
     let metric = config.metric;
     // Validate the query vector for the index's metric and hoist its

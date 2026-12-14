@@ -351,7 +351,7 @@ fn combine_requires_two_sources() {
 
 /// REL8-3176: a `COMBINE` search validates its row-invariant vector sources
 /// even when the upstream driving table is empty, raising the same
-/// `VectorIndexDimensionalityMismatch` as non-empty input while valid
+/// dimension-mismatch type error as non-empty input while valid
 /// dimensions return `c = 0`.
 #[test]
 fn combine_validates_vector_dimensions_on_empty_input() {
@@ -372,8 +372,10 @@ fn combine_validates_vector_dimensions_on_empty_input() {
     };
     let control = common::rows::err_text(c.query(&query("", "[0.85, 0.50]")));
     assert!(
-        control.contains("VectorIndexDimensionalityMismatch"),
-        "control must report VectorIndexDimensionalityMismatch: {control}"
+        control
+            == "type error: Vector index 'filmSynopsisEmbeddings' has a configured \
+                dimensionality of 3, but the provided vector has dimension 2.",
+        "control must name the COMBINE vector source's index and both dimensions: {control}"
     );
 
     let empty_err =

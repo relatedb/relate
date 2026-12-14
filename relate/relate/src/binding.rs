@@ -520,7 +520,8 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
         Error::Type(_)
         | Error::InvalidArgumentType(_)
         | Error::TypeError(_)
-        | Error::TruncationUnit { .. } => ("TypeError", "TypeError"),
+        | Error::TruncationUnit { .. }
+        | Error::VectorDimensionMismatch { .. } => ("TypeError", "TypeError"),
         // ADR-0489: the DDL option/index-config argument rejections carry
         // Neo4j's `ArgumentError` class (its `Neo.ClientError.General.
         // InvalidArguments`). The run-time argument rejections carry the

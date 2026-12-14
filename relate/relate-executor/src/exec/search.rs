@@ -390,7 +390,7 @@ fn path_pattern_binding_kind(patterns: &[PathPattern], name: &str) -> Option<Ent
 /// its operand shape, index lookup, configured dimensionality, and metric
 /// domain are validated once before the driving-row loop. An empty upstream
 /// input (e.g. `WITH 1 AS x WHERE false`), a `LIMIT 0` window, or a pre-bound
-/// `null` row therefore raises the same `VectorIndexDimensionalityMismatch`
+/// `null` row therefore raises the same dimension-mismatch
 /// (and operand/metric/index) rejection as a non-empty input, while
 /// row-dependent or row-unstable `FOR` expressions (`eval_row_invariant`
 /// returning `Ok(None)`) and `null` query vectors (`vector_operand` returning

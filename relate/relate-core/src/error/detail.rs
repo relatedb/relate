@@ -97,6 +97,19 @@ pub(super) fn type_error_display(detail: &str) -> String {
     format!("{TYPE_ERROR_PREFIX}: {detail}")
 }
 
+/// [`Error::VectorDimensionMismatch`](super::Error::VectorDimensionMismatch)'s
+/// Display: the type-class prefix over the reference engine's sentence.
+pub(super) fn vector_dimension_mismatch_display(
+    index: &str,
+    configured: usize,
+    query: usize,
+) -> String {
+    type_error_display(&format!(
+        "Vector index '{index}' has a configured dimensionality of {configured}, \
+         but the provided vector has dimension {query}."
+    ))
+}
+
 /// The one composition of the Type-class prefix and a pinned detail token
 /// — `type error: <Token>: <detail>` — the shape every token-carrying
 /// Type variant's Display spells through, so the prefix and each token

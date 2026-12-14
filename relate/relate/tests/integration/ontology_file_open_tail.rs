@@ -160,7 +160,7 @@ fn the_committed_indexes_install_with_kinds_and_options() {
         .expect_err("a mismatched dimension must be refused")
         .to_string();
     assert!(
-        refused.contains("VectorIndexDimensionalityMismatch"),
+        refused.contains("configured dimensionality of 3, but the provided vector has dimension 2"),
         "the declared dimensions are enforced, got {refused}"
     );
 

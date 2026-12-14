@@ -119,6 +119,11 @@ fn every_engine_variant_maps_to_its_neo4j_status_code() {
             "type error: TruncationUnitTooLarge: Unit is too large to be used for truncation",
         ),
         (
+            E::vector_dimension_mismatch("emb", 4, 3),
+            "Neo.ClientError.Statement.TypeError",
+            "type error: Vector index 'emb' has a configured dimensionality of 4, but the provided vector has dimension 3.",
+        ),
+        (
             E::arithmetic(ArithmeticFailure::DivisionByZero),
             "Neo.ClientError.Statement.ArithmeticError",
             "type error: / by zero",

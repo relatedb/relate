@@ -14,7 +14,7 @@ use detail::{
     arithmetic_detail, database_not_found_detail, destination_exists_text, graph_not_found_text,
     invalid_argument_type_display, kind_prefixed, requires_boolean_detail, store_not_found_text,
     token_prefixed, truncation_unit_display, type_error_display, type_error_variant_display,
-    uniqueness_detail, CONSTRAINT_VALIDATION_FAILED,
+    uniqueness_detail, vector_dimension_mismatch_display, CONSTRAINT_VALIDATION_FAILED,
 };
 pub use detail::{
     expected_type_detail, invalid_argument_text, map_entity_mismatch_detail,
@@ -152,6 +152,18 @@ pub enum Error {
     DatabaseNotFound { name: String },
     #[error("{}", type_error_display(.0))]
     Type(String),
+    /// A vector search whose query vector has a different dimension from
+    /// the index's configured one, carrying the index name and both
+    /// dimensions typed. Display is live's
+    /// `Vector index '<name>' has a configured dimensionality of <n>, but
+    /// the provided vector has dimension <m>.` under the type family's
+    /// prefix; the class, code and stage stay the type family's.
+    #[error("{}", vector_dimension_mismatch_display(index, *configured, *query))]
+    VectorDimensionMismatch {
+        index: String,
+        configured: usize,
+        query: usize,
+    },
     /// An arithmetic failure raised while evaluating an expression
     /// (ADR-0307). The Display text is the historical rendering of each
     /// [`ArithmeticFailure`], composed here from the shared Type-class
@@ -702,6 +714,20 @@ impl Error {
 
     pub fn ty(msg: impl Into<String>) -> Self {
         Self::Type(msg.into())
+    }
+
+    /// The one constructor of the vector-search dimension rejection: the
+    /// index name, its configured dimension and the query vector's.
+    pub fn vector_dimension_mismatch(
+        index: impl Into<String>,
+        configured: usize,
+        query: usize,
+    ) -> Self {
+        Self::VectorDimensionMismatch {
+            index: index.into(),
+            configured,
+            query,
+        }
     }
 
     /// A temporal truncation unit finer than the truncated kind carries

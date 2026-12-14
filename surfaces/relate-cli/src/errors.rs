@@ -252,6 +252,7 @@ fn classify(e: &relate::Error) -> Classified {
         | E::InvalidArgumentType(_)
         | E::TypeError(_)
         | E::TruncationUnit { .. }
+        | E::VectorDimensionMismatch { .. }
         | E::Arithmetic(ArithmeticFailure::DivisionByZero | ArithmeticFailure::ModuloByZero) => {
             (Validation, ErrorFamily::Type)
         }

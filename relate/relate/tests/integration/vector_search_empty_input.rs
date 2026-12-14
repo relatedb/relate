@@ -65,7 +65,7 @@ fn dim_3_store() -> Connection {
 }
 
 /// A wrong-dimension constant or parameter query vector in `SEARCH` raises the
-/// exact same `VectorIndexDimensionalityMismatch` type error on empty upstream
+/// exact same dimension-mismatch type error on empty upstream
 /// input (as well as `OPTIONAL MATCH` and `LIMIT 0`, across node and
 /// relationship indexes) as on non-empty input.
 #[test]
@@ -73,8 +73,8 @@ fn wrong_dimension_vector_search_rejects_on_empty_input() {
     let mut c = dim_3_store();
     let control = common::rows::err_text(c.query(&doc_search("MATCH (n:Doc)", WRONG_DIM_VEC)));
     assert!(
-        control.contains("VectorIndexDimensionalityMismatch"),
-        "control must report VectorIndexDimensionalityMismatch: {control}"
+        control.contains("configured dimensionality"),
+        "control must report the dimension mismatch: {control}"
     );
 
     for (label, query) in [
@@ -115,7 +115,14 @@ fn wrong_dimension_vector_search_rejects_on_empty_input() {
         ),
     ] {
         let err = common::rows::err_text(c.query(&query));
-        assert_eq!(err, control, "{label}");
+        // The message names the searched index: the relationship index
+        // differs from the node-index control only by that name.
+        let expected = if query.contains("rel_euc") {
+            control.replace("'doc_euc'", "'rel_euc'")
+        } else {
+            control.clone()
+        };
+        assert_eq!(err, expected, "{label}");
     }
 
     let wrong_vec = common::values::floats(&[1.0, 2.0]);
