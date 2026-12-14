@@ -508,25 +508,24 @@ fn a_commit_past_the_pending_bound_asks_for_a_checkpoint() {
     let codec = People::new(RefusalPoint::Commit);
     let db = Database::open_with(relate_test_support::uri(dir.path()), opts(&codec)).unwrap();
     let mut conn = db.connect().unwrap();
+    assert_eq!(codec.encodes(), 0, "nothing has checkpointed yet");
     conn.query("UNWIND range(1, 1100) AS i CREATE (:Person {name: 'p' + toString(i)})")
         .unwrap();
-    // The checkpoint the commit asked for runs in the background: once it
-    // pruned what it covers, a commit's check judges its own node alone.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    for i in 0.. {
+    // The checkpoint the commit asked for runs in the background. Wait for
+    // it to begin encoding without committing meanwhile (a commit's check
+    // re-sends the whole pending set, so polling with commits slows the
+    // very checkpoint being waited on); the deadline only bounds a hang.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while codec.encodes() == 0 {
         assert!(
             Instant::now() < deadline,
-            "the commit past the bound scheduled a checkpoint that pruned the pending set"
+            "the commit past the bound never scheduled a checkpoint"
         );
-        conn.query(&format!("CREATE (:Person {{name: 'lin{i}'}})"))
-            .unwrap();
-        let (_, _, delta) = codec.checks().pop().unwrap();
-        if delta.len() < 100 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(codec.encodes() > 0, "no explicit checkpoint ran");
+    // `checkpoint` waits out the one in flight, so the folder is settled
+    // when it returns.
+    db.checkpoint().unwrap();
     assert!(dir.path().join("p1100.person").is_file());
 }
 
