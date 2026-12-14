@@ -313,7 +313,7 @@ impl KeySpec {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum KeyView {
     Node {
-        labels: Vec<u32>,
+        labels: Vec<relate_names::LabelId>,
         props: CompactProps,
     },
     Rel {
@@ -391,10 +391,10 @@ impl ConstraintKeyScope {
         &'a self,
         interner: &'a Interner,
         labels: &'a [String],
-    ) -> impl Iterator<Item = u32> + 'a {
+    ) -> impl Iterator<Item = relate_names::LabelId> + 'a {
         labels
             .iter()
-            .filter_map(move |label| interner.get_id(label))
+            .filter_map(move |label| interner.label_id(label))
             .filter(move |id| self.node_labels.contains(id))
     }
 
@@ -577,7 +577,7 @@ impl<'g> SlotSimulation<'g> {
             }
             TupleOp::AddLabels { id, labels } => {
                 let entity = EntityId::Node(id);
-                let added: Vec<u32> = self
+                let added: Vec<relate_names::LabelId> = self
                     .scope
                     .in_scope_label_ids(&self.graph.interner, labels)
                     .collect();
@@ -594,7 +594,7 @@ impl<'g> SlotSimulation<'g> {
             }
             TupleOp::RemoveLabels { id, labels } => {
                 let entity = EntityId::Node(id);
-                let lost: HashSet<u32> = self
+                let lost: HashSet<relate_names::LabelId> = self
                     .scope
                     .in_scope_label_ids(&self.graph.interner, labels)
                     .collect();

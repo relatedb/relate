@@ -240,9 +240,14 @@ impl Connection {
         use relate_planner::PatternStats;
         let pair = self.inner.test_plan_consult.lock().unwrap().clone();
         if let Some((label, property)) = pair {
+            let named_label = |name: &str| {
+                relate_names::unresolved::<relate_names::LabelId>(
+                    relate_names::SmallName::from_name(name),
+                )
+            };
             let named =
                 |name: &str| relate_names::unresolved(relate_names::SmallName::from_name(name));
-            let _ = stats.key_stats(&named(&label), &named(&property));
+            let _ = stats.key_stats(&named_label(&label), &named(&property));
         }
     }
 

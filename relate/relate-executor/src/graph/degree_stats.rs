@@ -113,14 +113,18 @@ impl DegreeEntry {
 /// entry) and the one shard merge ([`Self::merge`]) — instead of being
 /// re-spelled at every bump and fold site.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct DegreeHistograms(HashMap<(u32, u32), DegreeEntry>);
+pub(super) struct DegreeHistograms(HashMap<(relate_names::LabelId, u32), DegreeEntry>);
 
 impl DegreeHistograms {
     /// One entry's get-or-create. `on_create` runs only when the entry
     /// is minted — the bump sites charge their `used_bytes` entry there,
     /// and the rebuild's folds pass a no-op because its charges are
     /// recomputed wholesale by the caller's `recompute_used`.
-    fn slot(&mut self, key: (u32, u32), on_create: impl FnOnce()) -> &mut DegreeEntry {
+    fn slot(
+        &mut self,
+        key: (relate_names::LabelId, u32),
+        on_create: impl FnOnce(),
+    ) -> &mut DegreeEntry {
         match self.0.entry(key) {
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 on_create();
@@ -143,7 +147,7 @@ impl DegreeHistograms {
     /// a node has no histogram of its own to create, and minting one here
     /// would insert an entry without the `HISTOGRAM_ENTRY_BYTES` charge
     /// `slot` owns.
-    fn release(&mut self, key: (u32, u32), dir: DegreeDir, degree: u64) {
+    fn release(&mut self, key: (relate_names::LabelId, u32), dir: DegreeDir, degree: u64) {
         let entry = self
             .0
             .get_mut(&key)
@@ -159,7 +163,7 @@ impl DegreeHistograms {
 /// mutable handle to the raw map would let a later site mint an entry
 /// the `HISTOGRAM_ENTRY_BYTES` charge never sees.
 impl std::ops::Deref for DegreeHistograms {
-    type Target = HashMap<(u32, u32), DegreeEntry>;
+    type Target = HashMap<(relate_names::LabelId, u32), DegreeEntry>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -200,7 +204,7 @@ impl Graph {
 
     /// The committed degree-histogram map's keys — the estimate's
     /// seed.
-    pub(super) fn degree_histogram_keys(&self) -> HashSet<(u32, u32)> {
+    pub(super) fn degree_histogram_keys(&self) -> HashSet<(relate_names::LabelId, u32)> {
         self.degree_histograms
             .lock()
             .unwrap()
@@ -245,7 +249,7 @@ impl Graph {
     fn histogram_entry<'m>(
         &self,
         histograms: &'m mut DegreeHistograms,
-        label: u32,
+        label: relate_names::LabelId,
         type_id: u32,
     ) -> &'m mut DegreeEntry {
         histograms.slot((label, type_id), || {
@@ -256,7 +260,7 @@ impl Graph {
 
     /// The node's out-degree and in-degree stats enter the histograms of
     /// every newly added label (each per-type chunk, once per label).
-    pub(super) fn rebucket_added_labels(&self, node: NodeId, added_ids: &[u32]) {
+    pub(super) fn rebucket_added_labels(&self, node: NodeId, added_ids: &[relate_names::LabelId]) {
         if added_ids.is_empty() {
             return;
         }
@@ -282,7 +286,11 @@ impl Graph {
 
     /// The node's out-degree and in-degree stats leave the histograms of
     /// every actually-removed label (saturating).
-    pub(super) fn unbucket_removed_labels(&self, node: NodeId, removed_ids: &[u32]) {
+    pub(super) fn unbucket_removed_labels(
+        &self,
+        node: NodeId,
+        removed_ids: &[relate_names::LabelId],
+    ) {
         if removed_ids.is_empty() {
             return;
         }
@@ -309,13 +317,17 @@ impl Graph {
     /// (2^k for the highest non-empty bucket k), high-water across
     /// deletes. `None` when nothing of that pair was ever written.
     pub fn pattern_degree_tail(&self, label: &str, rel_type: &str) -> Option<u64> {
-        let label_id = self.interner.get_id(label)?;
+        let label_id = self.interner.label_id(label)?;
         let type_id = self.interner.get_id(rel_type)?;
         self.pattern_degree_tail_by_id(label_id, type_id)
     }
 
     /// [`Graph::pattern_degree_tail`] for already-resolved token ids.
-    pub fn pattern_degree_tail_by_id(&self, label_id: u32, type_id: u32) -> Option<u64> {
+    pub fn pattern_degree_tail_by_id(
+        &self,
+        label_id: relate_names::LabelId,
+        type_id: u32,
+    ) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
         Self::bucket_tail(&histograms.get(&(label_id, type_id))?.out.buckets)
     }
@@ -323,13 +335,17 @@ impl Graph {
     /// The incoming twin of [`Graph::pattern_degree_tail`]: log2-bucket floor
     /// of the highest observed in-degree for `(label, rel_type)`.
     pub fn pattern_in_degree_tail(&self, label: &str, rel_type: &str) -> Option<u64> {
-        let label_id = self.interner.get_id(label)?;
+        let label_id = self.interner.label_id(label)?;
         let type_id = self.interner.get_id(rel_type)?;
         self.pattern_in_degree_tail_by_id(label_id, type_id)
     }
 
     /// [`Graph::pattern_in_degree_tail`] for already-resolved token ids.
-    pub fn pattern_in_degree_tail_by_id(&self, label_id: u32, type_id: u32) -> Option<u64> {
+    pub fn pattern_in_degree_tail_by_id(
+        &self,
+        label_id: relate_names::LabelId,
+        type_id: u32,
+    ) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
         Self::bucket_tail(&histograms.get(&(label_id, type_id))?.r#in.buckets)
     }
@@ -338,7 +354,7 @@ impl Graph {
     /// no edges in that direction have been recorded for the pair.
     pub fn pattern_max_degree_by_id(
         &self,
-        label_id: u32,
+        label_id: relate_names::LabelId,
         type_id: u32,
         dir: DegreeDir,
     ) -> Option<u64> {
@@ -352,7 +368,7 @@ impl Graph {
     /// denominator), max degree, log2-bucket tail, and exact 2nd moment.
     pub fn pattern_directional_degree_stats_by_id(
         &self,
-        label_id: u32,
+        label_id: relate_names::LabelId,
         type_id: u32,
         dir: DegreeDir,
     ) -> DirectionalDegreeStats {
@@ -432,7 +448,7 @@ impl Graph {
     /// histogram's own scale, high-water across deletes like the tails.
     pub(crate) fn pattern_degree_moments(
         &self,
-        label_id: Option<u32>,
+        label_id: Option<relate_names::LabelId>,
         type_ids: Option<&[u32]>,
     ) -> DegreeMoments {
         self.combine_label_moments(self.label_type_sums(label_id, type_ids))
@@ -442,10 +458,10 @@ impl Graph {
     /// degree sums and the squares' sum of the selected histograms.
     fn label_type_sums(
         &self,
-        label_id: Option<u32>,
+        label_id: Option<relate_names::LabelId>,
         type_ids: Option<&[u32]>,
-    ) -> HashMap<u32, (Vec<u128>, u128)> {
-        let mut per_label: HashMap<u32, (Vec<u128>, u128)> = HashMap::new();
+    ) -> HashMap<relate_names::LabelId, (Vec<u128>, u128)> {
+        let mut per_label: HashMap<relate_names::LabelId, (Vec<u128>, u128)> = HashMap::new();
         let histograms = self.degree_histograms.lock().unwrap();
         for (&(label, type_id), entry) in histograms.iter() {
             if !Self::selects(label_id, label) || !Self::selects_type(type_ids, type_id) {
@@ -468,7 +484,10 @@ impl Graph {
 
     /// The lock-free derivation: fold the per-label sums into the moments,
     /// adding each label's cross term over its node count.
-    fn combine_label_moments(&self, per_label: HashMap<u32, (Vec<u128>, u128)>) -> DegreeMoments {
+    fn combine_label_moments(
+        &self,
+        per_label: HashMap<relate_names::LabelId, (Vec<u128>, u128)>,
+    ) -> DegreeMoments {
         let mut moments = DegreeMoments::default();
         for (label, (sums, sum_sq)) in per_label {
             let sum = sums.iter().fold(0u128, |acc, &s| acc.saturating_add(s));
@@ -494,8 +513,8 @@ impl Graph {
     pub(super) fn apply_label_delta_stats(
         &self,
         node: NodeId,
-        before: &[u32],
-        labels: &[u32],
+        before: &[relate_names::LabelId],
+        labels: &[relate_names::LabelId],
         delta: CountDelta,
     ) {
         match delta {

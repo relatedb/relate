@@ -297,12 +297,12 @@ pub(super) fn rows_of(table: &[(&'static str, u64)], key: &SmallName) -> Option<
 impl PatternStats for Seeking {
     // The fixture tables are (&str, &str, u64) literals; the name-domain
     // parameters probe them through the text bridge.
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         rows_of(&self.labels, label)
     }
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -311,7 +311,7 @@ impl PatternStats for Seeking {
     }
     fn range_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         _: BinaryOp,
         bound: &Expr,
@@ -321,7 +321,7 @@ impl PatternStats for Seeking {
     }
     fn contains_rows(
         &self,
-        _: &NamedToken,
+        _: &NamedToken<relate_names::LabelId>,
         _: &NamedToken,
         _: &Expr,
     ) -> Option<relate_planner::ContainsCount> {

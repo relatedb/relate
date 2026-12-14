@@ -236,7 +236,7 @@ impl AllNodesState {
 enum IdWalkMode {
     AllNodes(AllNodesState),
     Label {
-        lid: u32,
+        lid: relate_names::LabelId,
         min: Option<i64>,
         max: Option<i64>,
         cursor: Option<NodeId>,
@@ -262,7 +262,7 @@ impl NodeIdWalk {
     }
 
     pub(crate) fn for_label(
-        lid: Option<u32>,
+        lid: Option<relate_names::LabelId>,
         bounds: Option<IdBounds>,
         direction: Extremum,
     ) -> Self {

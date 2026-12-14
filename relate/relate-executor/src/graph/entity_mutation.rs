@@ -55,7 +55,7 @@ impl Graph {
         // ADR-0687: a create's report rule — its label ids only, the
         // property keys covered by the label stamp (`token_changes`'s
         // "what a seam reports").
-        self.note_changed_tokens(live.labels.iter().copied());
+        self.note_changed_labels(live.labels.iter().copied());
         let charge =
             crate::memory::live_node_account_live(&live, &self.interner, &self.index_charge());
         // LABS-370 (v1 follow-up) / LABS-851: the exact label counts
@@ -218,6 +218,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Relationship,
             &[live_type_id],
+            |id| self.interner.get(id),
             FulltextWriteScope::Population,
         );
         self.charge(
@@ -292,7 +293,8 @@ impl Graph {
         } else {
             Some(self.interner.intern(key))
         };
-        self.note_changed_tokens(key_id.into_iter().chain(n.labels.iter().copied()));
+        self.note_changed_tokens(key_id);
+        self.note_changed_labels(n.labels.iter().copied());
         // ADR-0864: the key's shape on the row before the edit; the edit's
         // own shape follows it into the counts once the edit is applied.
         let shape_before = key_id
@@ -416,6 +418,7 @@ impl Graph {
             self.fulltext_note_write(
                 relate_model::EntityKind::Relationship,
                 &[type_id],
+                |id| self.interner.get(id),
                 FulltextWriteScope::Property(key),
             );
         }
@@ -502,6 +505,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Relationship,
             &[type_id],
+            |id| self.interner.get(id),
             FulltextWriteScope::Population,
         );
     }
@@ -530,7 +534,7 @@ impl Graph {
         // ids and its property-key ids, both collected under the guard the
         // dying version is borrowed in. A missing entry is a missing node,
         // and every later step runs in one block off it.
-        let mut dying: Option<(Vec<u32>, Vec<u32>)> = None;
+        let mut dying: Option<(Vec<LabelId>, Vec<u32>)> = None;
         let before_shape = self.node_chain_shape(id);
         if let Some(mut vers) = self.nodes.get_mut(&id) {
             if let Some(live) = vers.tombstone(ts) {
@@ -552,7 +556,8 @@ impl Graph {
         // property-key ids — the tombstone is the last place the keys
         // exist, so no later walk could report them (`token_changes`'
         // "what a seam reports"; `delete_rel`'s report is the twin).
-        self.note_changed_tokens(dying_labels.iter().copied().chain(dying_keys));
+        self.note_changed_labels(dying_labels.iter().copied());
+        self.note_changed_tokens(dying_keys);
         // ADR-0595: the tombstone's dying buckets — the labels the
         // record carried, or the empty-label bucket when it carried
         // none — become reclamation candidates here, at the removal
@@ -563,6 +568,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Node,
             &dying_labels,
+            |lid| Arc::from(self.interner.label_name(lid)),
             FulltextWriteScope::Population,
         );
         self.charge(crate::memory::chain_growth(

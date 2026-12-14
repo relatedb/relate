@@ -14,7 +14,7 @@ use super::graph_stats::GraphStats;
 use super::test_support::exec_autocommit;
 use crate::graph::Graph;
 
-fn unresolved(name: &str) -> NamedToken {
+fn unresolved<K>(name: &str) -> NamedToken<K> {
     (SmallName::from_name(name), Token::Unresolved)
 }
 

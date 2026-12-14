@@ -49,7 +49,7 @@ pub struct SolRows {
 
 /// The label index's candidate ids for interned label `lid`, copied out
 /// under one short guard — the same set the engine's label scan copies.
-fn label_candidates(graph: &Graph, lid: u32) -> Vec<NodeId> {
+fn label_candidates(graph: &Graph, lid: relate_names::LabelId) -> Vec<NodeId> {
     match graph.indexes.label_index.get(&lid) {
         Some(set) => set.to_sorted_vec(),
         None => Vec::new(),
@@ -63,7 +63,7 @@ fn label_candidates(graph: &Graph, lid: u32) -> Vec<NodeId> {
 fn carries_label_and_contains(
     graph: &Graph,
     node: NodeId,
-    lid: u32,
+    lid: relate_names::LabelId,
     kid: u32,
     needle: &str,
 ) -> bool {
@@ -80,7 +80,13 @@ fn carries_label_and_contains(
 /// Whether `node` carries interned label `lid` and its `kid` property is a
 /// padded-ISO string strictly after `cutoff` (the engine's
 /// `date(p.birthday) > date("1990-01-01")` on this data set).
-fn birthday_after(graph: &Graph, node: NodeId, lid: u32, kid: u32, cutoff: &str) -> bool {
+fn birthday_after(
+    graph: &Graph,
+    node: NodeId,
+    lid: relate_names::LabelId,
+    kid: u32,
+    cutoff: &str,
+) -> bool {
     with_node(graph, node, |n| {
         n.labels.contains(&lid)
             && n.props
@@ -94,7 +100,7 @@ fn birthday_after(graph: &Graph, node: NodeId, lid: u32, kid: u32, cutoff: &str)
 /// Whether `node` carries interned label `lid` — the engine's candidate
 /// recheck, the one label check the kernels' walked endpoints apply (an
 /// absent node fails it, like every other check).
-fn carries_label(graph: &Graph, node: NodeId, lid: u32) -> bool {
+fn carries_label(graph: &Graph, node: NodeId, lid: relate_names::LabelId) -> bool {
     with_node(graph, node, |n| n.labels.contains(&lid)).unwrap_or(false)
 }
 
@@ -140,7 +146,13 @@ fn place_name(graph: &Graph, place: NodeId, name_kid: u32) -> Option<String> {
 /// candidate recheck — a non-Place endpoint produces no row, it is not
 /// a null-name group), then the memoized NAME grouping key bumped in
 /// the insertion-ordered count map (first sighting = first-seen order).
-fn bump(graph: &Graph, place: NodeId, place_lid: u32, name_kid: u32, groups: &mut Q19Groups) {
+fn bump(
+    graph: &Graph,
+    place: NodeId,
+    place_lid: relate_names::LabelId,
+    name_kid: u32,
+    groups: &mut Q19Groups,
+) {
     if !carries_label(graph, place, place_lid) {
         return;
     }

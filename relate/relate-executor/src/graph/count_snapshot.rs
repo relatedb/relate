@@ -11,6 +11,8 @@
 //! relationship type carrying live entities; no scan, no walk, no new
 //! bookkeeping.
 
+use relate_names::LabelId;
+
 use super::count_state::CountProbe;
 
 /// How many guarded read attempts one GRAPH COUNTS entity-count read makes
@@ -38,19 +40,23 @@ pub(crate) struct TokenCounts<K> {
 
 /// The entity-count snapshot, both kinds: nodes and relationships.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct EntityCounts<K> {
-    pub(crate) nodes: TokenCounts<K>,
-    pub(crate) relationships: TokenCounts<K>,
+pub(crate) struct EntityCounts<L = String, T = String> {
+    pub(crate) nodes: TokenCounts<L>,
+    pub(crate) relationships: TokenCounts<T>,
 }
 
-impl EntityCounts<u32> {
-    /// The guarded snapshot's one id→name step, on the type so both kinds
-    /// map through one body (the resolution itself is the caller's — the
-    /// interner's per-id lookup in production, a table in tests).
-    fn named(self, resolve: impl Fn(u32) -> String) -> EntityCounts<String> {
+impl EntityCounts<LabelId, u32> {
+    /// The guarded snapshot's one id→name step: node labels resolve through
+    /// the label dictionary, relationship types through the shared id space
+    /// (ADR-0900). Each kind keeps its own resolver.
+    fn named(
+        self,
+        resolve_label: impl Fn(LabelId) -> String,
+        resolve_type: impl Fn(u32) -> String,
+    ) -> EntityCounts<String, String> {
         EntityCounts {
-            nodes: named_tokens(self.nodes, &resolve),
-            relationships: named_tokens(self.relationships, &resolve),
+            nodes: named_tokens(self.nodes, &resolve_label),
+            relationships: named_tokens(self.relationships, &resolve_type),
         }
     }
 }
@@ -58,19 +64,22 @@ impl EntityCounts<u32> {
 /// One kind's raw map as the snapshot's `TokenCounts`: the total and the
 /// map's `(id, count)` pairs — the one conversion both kinds' collections
 /// share.
-fn token_counts_from(total: u64, counts: &std::collections::HashMap<u32, u64>) -> TokenCounts<u32> {
+fn token_counts_from<K: Copy>(
+    total: u64,
+    counts: &std::collections::HashMap<K, u64>,
+) -> TokenCounts<K> {
     TokenCounts {
         total,
         per_token: counts.iter().map(|(&id, &count)| (id, count)).collect(),
     }
 }
 
-/// Resolve one kind's ids through the interner's per-id lookup and order
-/// the entries by name, so the payload's order is deterministic. Per id,
-/// never a positional zip: there is no length contract left to violate,
-/// and an id collected under the bundle's guard always resolves (the
-/// interner is append-only).
-fn named_tokens(counts: TokenCounts<u32>, resolve: impl Fn(u32) -> String) -> TokenCounts<String> {
+/// Resolve one kind's ids through its dictionary and order the entries by
+/// name, so the payload's order is deterministic. Per id, never a
+/// positional zip: there is no length contract left to violate, and an id
+/// collected under the bundle's guard always resolves (the dictionaries are
+/// append-only).
+fn named_tokens<K>(counts: TokenCounts<K>, resolve: impl Fn(K) -> String) -> TokenCounts<String> {
     let mut per_token: Vec<(String, u64)> = counts
         .per_token
         .into_iter()
@@ -93,7 +102,7 @@ impl super::Graph {
     /// opens its own transaction. Both totals read through the probe
     /// family's whole-population arms, so the snapshot's totals are one
     /// spelling — the counting operator's.
-    fn windowed_entity_counts(&self) -> Option<EntityCounts<u32>> {
+    fn windowed_entity_counts(&self) -> Option<EntityCounts<LabelId, u32>> {
         self.windowed_read(
             || !self.in_write_window(),
             |stats| {
@@ -127,12 +136,15 @@ impl super::Graph {
     pub(crate) fn graph_entity_counts(
         &self,
         cancel: Option<&relate_core::CancelToken>,
-    ) -> relate_core::Result<EntityCounts<String>> {
+    ) -> relate_core::Result<EntityCounts<String, String>> {
         let mut backoff = ENTITY_COUNTS_BACKOFF_START;
         for _ in 0..ENTITY_COUNTS_READ_ATTEMPTS {
             relate_core::check_cancelled(cancel)?;
             if let Some(raw) = self.windowed_entity_counts() {
-                return Ok(raw.named(|id| String::from(&*self.interner.get(id))));
+                return Ok(raw.named(
+                    |id| self.interner.label_name(id).to_string(),
+                    |id| String::from(&*self.interner.get(id)),
+                ));
             }
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(ENTITY_COUNTS_BACKOFF_CAP);

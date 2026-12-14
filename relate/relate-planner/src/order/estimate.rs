@@ -4,7 +4,7 @@
 //! derivation.
 
 use relate_ir::{orient, pattern_prop_key, var_prop_token, BinaryOp, Clause, Expr, NodePattern};
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{LabelId, NamedToken, SmallName, Token};
 
 use super::selectivity::{self, SelectivityBucket};
 use crate::plan::{walk_plan_clauses, LogicalPlan};
@@ -565,7 +565,7 @@ pub(super) fn label_hits(node: &NodePattern, stats: &dyn PatternStats) -> Option
 /// one spelling of the "minimum over answered labels" fold.
 pub(super) fn min_over_labels<T, K: Ord>(
     node: &NodePattern,
-    answer: impl FnMut(&NamedToken) -> Option<T>,
+    answer: impl FnMut(&NamedToken<LabelId>) -> Option<T>,
     rank: impl FnMut(&T) -> K,
 ) -> Option<T> {
     node.labels.iter().filter_map(answer).min_by_key(rank)

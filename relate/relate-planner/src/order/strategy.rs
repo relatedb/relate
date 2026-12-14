@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use relate_ir::{is_agg_expr, path_pattern_vars, Clause, Expr, MatchMode, PathPattern, Projection};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, SmallName};
 
 use crate::stats::PatternStats;
 
@@ -237,18 +237,18 @@ pub(crate) fn plan_match_strategies(
 
 struct ClauseScope<'a> {
     bound: &'a HashSet<String>,
-    var_labels: &'a HashMap<SmallName, Vec<NamedToken>>,
+    var_labels: &'a HashMap<SmallName, Vec<NamedToken<LabelId>>>,
     est_rows: Option<u128>,
 }
 
 fn advance_var_labels(
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken>>,
+    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
     clause: &Clause,
     bound: &HashSet<String>,
 ) {
     if let Clause::With { items, .. } = clause {
         let has_star = items.iter().any(|it| matches!(it.expr, Expr::Star));
-        let mut next: HashMap<SmallName, Vec<NamedToken>> = if has_star {
+        let mut next: HashMap<SmallName, Vec<NamedToken<LabelId>>> = if has_star {
             var_labels.clone()
         } else {
             HashMap::new()
@@ -283,7 +283,7 @@ fn advance_var_labels(
 }
 
 fn record_match_var_labels(
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken>>,
+    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
     patterns: &[PathPattern],
 ) {
     for pat in patterns {
@@ -305,7 +305,7 @@ fn record_match_var_labels(
 fn advance_clause_state(
     scope: &mut Vec<String>,
     bound: &mut HashSet<String>,
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken>>,
+    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
     est_rows: &mut Option<u128>,
     clause: &Clause,
     stats: &dyn PatternStats,
@@ -353,7 +353,7 @@ fn plan_part_strategies_with_bounds(
 ) -> Vec<HashSet<String>> {
     let mut scope: Vec<String> = Vec::new();
     let mut bound: HashSet<String> = HashSet::new();
-    let mut var_labels: HashMap<SmallName, Vec<NamedToken>> = HashMap::new();
+    let mut var_labels: HashMap<SmallName, Vec<NamedToken<LabelId>>> = HashMap::new();
     let mut est_rows: Option<u128> = Some(1);
     let mut bounds_out: Vec<HashSet<String>> = Vec::with_capacity(clauses.len());
 

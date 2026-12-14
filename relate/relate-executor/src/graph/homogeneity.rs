@@ -33,8 +33,8 @@ pub(crate) enum EndpointLabelFilter {
     /// at least one label in `disjuncts`. Empty `req` + `None` matches every
     /// live node.
     Match {
-        req: Vec<u32>,
-        any_of: Option<Vec<u32>>,
+        req: Vec<relate_names::LabelId>,
+        any_of: Option<Vec<relate_names::LabelId>>,
     },
 }
 
@@ -53,7 +53,9 @@ impl EndpointLabelFilter {
     /// is uninterned — and an uninterned required label means the
     /// committed graph answers no node: the proven-empty set the
     /// caller returns as `Self::Empty`, never a decline.
-    fn sorted_ids(ids: impl IntoIterator<Item = Option<u32>>) -> Option<Vec<u32>> {
+    fn sorted_ids(
+        ids: impl IntoIterator<Item = Option<relate_names::LabelId>>,
+    ) -> Option<Vec<relate_names::LabelId>> {
         Some(Self::sorted(ids.into_iter().collect::<Option<_>>()?))
     }
 
@@ -61,13 +63,15 @@ impl EndpointLabelFilter {
     /// dropped — the disjunct list's policy. An empty answer is the
     /// proven-empty set: the caller returns it as `Self::Empty`, never a
     /// decline (no interned disjunct, no node matches).
-    fn sorted_filtered(ids: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
+    fn sorted_filtered(
+        ids: impl IntoIterator<Item = Option<relate_names::LabelId>>,
+    ) -> Vec<relate_names::LabelId> {
         Self::sorted(ids.into_iter().flatten().collect())
     }
 
     /// The one "sorted, deduplicated label ids" spelling both collect
     /// policies above funnel through.
-    fn sorted(mut ids: Vec<u32>) -> Vec<u32> {
+    fn sorted(mut ids: Vec<relate_names::LabelId>) -> Vec<relate_names::LabelId> {
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -132,7 +136,7 @@ impl EndpointLabelFilter {
     }
 
     #[inline]
-    fn matches(&self, live_labels: &[u32]) -> bool {
+    fn matches(&self, live_labels: &[relate_names::LabelId]) -> bool {
         match self {
             Self::Empty => false,
             Self::Match { req, any_of } => {
@@ -164,7 +168,7 @@ impl Graph {
         counts: &mut RelCounts,
         type_id: u32,
         is_out: bool,
-        labels: &[u32],
+        labels: &[relate_names::LabelId],
         delta: CountDelta,
     ) {
         let side = if is_out {
@@ -188,8 +192,8 @@ impl Graph {
         exact: impl FnOnce() -> bool,
         dir: Direction,
         type_ids: &[u32],
-        req_labels: &[u32],
-        any_of_labels: Option<&[u32]>,
+        req_labels: &[relate_names::LabelId],
+        any_of_labels: Option<&[relate_names::LabelId]>,
     ) -> Option<HomogeneityProof> {
         self.windowed_read(exact, |stats| {
             let mut has_self_loops = false;
@@ -208,10 +212,11 @@ impl Graph {
                 }
                 let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
                 if total > 0 && (!req_labels.is_empty() || any_of_labels.is_some()) {
-                    let side_ok = |counts: &HashMap<(u32, u32), u64>, lid: u32| {
+                    let side_ok = |counts: &HashMap<(u32, relate_names::LabelId), u64>,
+                                   lid: relate_names::LabelId| {
                         counts.get(&(tid, lid)).copied().unwrap_or(0) == total
                     };
-                    let side_satisfies = |counts: &HashMap<(u32, u32), u64>| {
+                    let side_satisfies = |counts: &HashMap<(u32, relate_names::LabelId), u64>| {
                         req_labels.iter().all(|&lid| side_ok(counts, lid))
                             && any_of_labels.is_none_or(|disjuncts| {
                                 disjuncts.iter().any(|&lid| side_ok(counts, lid))
@@ -316,7 +321,7 @@ mod tests {
         }
     }
 
-    fn id(g: &Graph, label: &str) -> u32 {
+    fn id(g: &Graph, label: &str) -> relate_names::LabelId {
         g.interned_label_id(label)
             .expect("the store interns the label")
     }

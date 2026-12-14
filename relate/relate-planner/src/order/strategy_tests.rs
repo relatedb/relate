@@ -48,13 +48,13 @@ impl StubStats {
 }
 
 impl PatternStats for StubStats {
-    fn label_rows(&self, (name, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (name, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         name.with_str(|s| self.labels.get(s).copied())
     }
 
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         (prop, _): &NamedToken,
         _value: &Expr,
     ) -> Option<u64> {
@@ -65,7 +65,7 @@ impl PatternStats for StubStats {
 
     fn contains_rows(
         &self,
-        _label: &NamedToken,
+        _label: &NamedToken<relate_names::LabelId>,
         _property: &NamedToken,
         _needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -76,7 +76,11 @@ impl PatternStats for StubStats {
         name.with_str(|s| self.rels.get(s).copied())
     }
 
-    fn degree_tail(&self, (label, _): &NamedToken, (rel, _): &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        (label, _): &NamedToken<relate_names::LabelId>,
+        (rel, _): &NamedToken,
+    ) -> Option<u64> {
         self.degree_tails
             .get(&(label.to_string(), rel.to_string()))
             .copied()

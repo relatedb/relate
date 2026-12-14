@@ -112,13 +112,13 @@ impl Stub {
 }
 
 impl PatternStats for Stub {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         label.with_str(|text| rows_of(self.labels, text))
     }
 
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -134,7 +134,7 @@ impl PatternStats for Stub {
 
     fn range_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -150,7 +150,7 @@ impl PatternStats for Stub {
 
     fn contains_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -170,7 +170,7 @@ impl PatternStats for Stub {
 
     fn equality_estimate(
         &self,
-        _: &NamedToken,
+        _: &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         _: &Expr,
     ) -> Option<RowEstimate> {
@@ -179,7 +179,11 @@ impl PatternStats for Stub {
             .map(|(rows, provenance)| RowEstimate { rows, provenance })
     }
 
-    fn key_stats(&self, _: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
+    fn key_stats(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        property: &NamedToken,
+    ) -> Option<Arc<KeyStats>> {
         self.distinct
             .filter(|_| property.0 == "gender")
             .map(|distinct| {
@@ -221,15 +225,25 @@ struct TailStub {
 }
 
 impl PatternStats for TailStub {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         label.with_str(|text| rows_of(self.labels, text))
     }
 
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
 
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
 
@@ -237,7 +251,11 @@ impl PatternStats for TailStub {
         rel_type.with_str(|text| rows_of(self.rels, text))
     }
 
-    fn degree_tail(&self, (label, _): &NamedToken, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        (label, _): &NamedToken<relate_names::LabelId>,
+        (rel_type, _): &NamedToken,
+    ) -> Option<u64> {
         self.tails
             .iter()
             .find(|(l, t, _)| *l == label && *t == rel_type)
@@ -340,15 +358,25 @@ struct AnyTailStub {
 }
 
 impl PatternStats for AnyTailStub {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         label.with_str(|text| rows_of(self.labels, text))
     }
 
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
 
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
 

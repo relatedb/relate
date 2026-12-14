@@ -97,12 +97,12 @@ pub(crate) fn resolve_create_patterns(
 /// labels — leaves the element untouched: the constructor's one
 /// empty-list decline is this boundary's single "no requirement"
 /// answer for both.
-fn resolve_element_names(
+fn resolve_element_names<K>(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     expr: Option<&LabelExpr>,
-) -> Result<Option<(Vec<NamedToken>, LabelExpr)>> {
+) -> Result<Option<(Vec<NamedToken<K>>, LabelExpr)>> {
     let names = resolve_creation_labels(graph, row, params, expr)?;
     // The resolved (String, interner-facing) label list enters the IR
     // pattern's name fields here, classified once — strings interned
@@ -113,7 +113,7 @@ fn resolve_element_names(
     let Some(rebuilt) = LabelExpr::conjunction_of(names.iter().cloned()) else {
         return Ok(None);
     };
-    let names = relate_names::unresolved_all(names);
+    let names: Vec<NamedToken<K>> = relate_names::unresolved_all(names);
     Ok(Some((names, rebuilt)))
 }
 

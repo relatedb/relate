@@ -89,7 +89,12 @@ impl<'a> ExecGraph<'a> {
     /// visibility — `Some(false)` for a visible node, `None` for an
     /// invisible one, the distinction the per-candidate callers' reads
     /// rely on).
-    fn label_answer(&self, id: NodeId, label: &str, lid: Option<u32>) -> Option<bool> {
+    fn label_answer(
+        &self,
+        id: NodeId,
+        label: &str,
+        lid: Option<relate_names::LabelId>,
+    ) -> Option<bool> {
         if let Some(cell) = self.scratch {
             let s = cell.borrow();
             if s.batch.deleted_nodes.contains(&id) {
@@ -119,7 +124,12 @@ impl<'a> ExecGraph<'a> {
     /// twin of [`Self::node_has_label`], for callers that intern their
     /// labels once per stage instead of per candidate (ADR-0473's
     /// prepared programs).
-    pub(crate) fn node_has_label_id(&self, id: NodeId, lid: u32, label: &str) -> Option<bool> {
+    pub(crate) fn node_has_label_id(
+        &self,
+        id: NodeId,
+        lid: relate_names::LabelId,
+        label: &str,
+    ) -> Option<bool> {
         self.label_answer(id, label, Some(lid))
     }
 

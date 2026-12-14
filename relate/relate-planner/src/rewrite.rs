@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use relate_ir::{BinaryOp, Clause, Expr, LabelExpr, NodePattern, PathPattern, RelPattern};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, SmallName};
 
 use crate::order::order_patterns;
 use crate::stats::PatternStats;
@@ -579,7 +579,7 @@ fn label_spine(expr: Option<LabelExpr>, names: &[SmallName]) -> Vec<LabelExpr> {
 /// WHERE: resolution ran before this rewrite and no resolver is in
 /// scope here) has no token yet, so consumers look it up by name
 /// (`Token::Unresolved`).
-fn retained(expr: &LabelExpr, tokens: &[NamedToken]) -> Vec<NamedToken> {
+fn retained(expr: &LabelExpr, tokens: &[NamedToken<LabelId>]) -> Vec<NamedToken<LabelId>> {
     expr.positive_base_labels()
         .into_iter()
         .map(|name| name.with_str(|text| relate_ir::named_token(tokens, text)))

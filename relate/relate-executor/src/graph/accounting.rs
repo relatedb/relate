@@ -222,14 +222,26 @@ impl Graph {
     }
 
     fn estimate_intern_delta(&self, ops: &[RedoOp]) -> i64 {
-        let mut seen = HashSet::new();
-        let mut extra = 0i64;
+        // Two dictionaries, two seen sets (ADR-0900): a label name and a
+        // key/type name are separate interned strings even when spelled the
+        // same, so each is charged against its own dictionary's ids.
+        let mut seen_labels = HashSet::new();
+        let mut seen_tokens = HashSet::new();
+        let extra = std::cell::Cell::new(0i64);
+        let mut consider_label = |s: &str| {
+            if !seen_labels.insert(s.to_string()) {
+                return;
+            }
+            if self.interner.label_id(s).is_none() {
+                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
+            }
+        };
         let mut consider = |s: &str| {
-            if !seen.insert(s.to_string()) {
+            if !seen_tokens.insert(s.to_string()) {
                 return;
             }
             if self.interner.get_id(s).is_none() {
-                extra += crate::memory::interned_string_bytes(s.len()) as i64;
+                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
             }
         };
         for op in ops {
@@ -238,7 +250,7 @@ impl Graph {
                     labels, properties, ..
                 } => {
                     for label in labels.iter() {
-                        consider(label);
+                        consider_label(label);
                     }
                     for key in properties.keys() {
                         consider(key);
@@ -260,13 +272,13 @@ impl Graph {
                 | RedoOp::RemoveRelProp { key, .. } => consider(key),
                 RedoOp::AddLabels { labels, .. } | RedoOp::RemoveLabels { labels, .. } => {
                     for label in labels {
-                        consider(label);
+                        consider_label(label);
                     }
                 }
                 _ => {}
             }
         }
-        extra
+        extra.get()
     }
 
     pub(super) fn index_charge(&self) -> Arc<crate::memory::IndexCharge> {

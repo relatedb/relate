@@ -21,12 +21,12 @@ use crate::stats::{ContainsCount, PatternStats};
 struct SawParameter(Cell<bool>);
 
 impl PatternStats for SawParameter {
-    fn label_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn label_rows(&self, _: &NamedToken<relate_names::LabelId>) -> Option<u64> {
         None
     }
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -39,7 +39,12 @@ impl PatternStats for SawParameter {
         }
         None
     }
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
     fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
@@ -61,11 +66,16 @@ fn equality_parameters_reach_stats() {
 struct SawRange(Cell<bool>);
 
 impl PatternStats for SawRange {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         (label == "Hub").then_some(200_000)
     }
 
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
 
@@ -74,7 +84,7 @@ impl PatternStats for SawRange {
     /// implementor's), with the op the recognizer oriented.
     fn range_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -90,7 +100,12 @@ impl PatternStats for SawRange {
         None
     }
 
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
 

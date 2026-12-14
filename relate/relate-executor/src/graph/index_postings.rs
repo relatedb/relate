@@ -90,11 +90,11 @@ fn feed_build(
 impl Graph {
     /// `(label, key)` strings → interned pair key, honouring the `*`
     /// any-label bucket. `None` when either side was never interned.
-    pub(super) fn string_pair_id(&self, label: &str, key: &str) -> Option<(u32, u32)> {
+    pub(super) fn string_pair_id(&self, label: &str, key: &str) -> Option<(LabelId, u32)> {
         let lid = if label == "*" {
             self.indexes.star_label_id
         } else {
-            self.interner.get_id(label)?
+            self.interner.label_id(label)?
         };
         let kid = self.interner.get_id(key)?;
         Some((lid, kid))
@@ -126,10 +126,10 @@ impl Graph {
     /// guard while it holds its shard. The `relate` tests
     /// `uniqueness_probes_in_a_transaction_complete_beside_concurrent_commits`
     /// and its relationship twin drive both sides at once.
-    pub(super) fn with_pair<R>(
+    pub(super) fn with_pair<R, K: Eq + std::hash::Hash + Copy>(
         &self,
-        pairs: &CoreMap<(u32, u32), PropPairIndex>,
-        pair: (u32, u32),
+        pairs: &CoreMap<(K, u32), PropPairIndex>,
+        pair: (K, u32),
         candidates: impl Fn() -> Vec<i64>,
         // The pair kind's one feed: post one candidate's every version,
         // and — where the pair keeps a trust mark — reconcile it from the
@@ -166,12 +166,12 @@ impl Graph {
     /// remove. The one prune for nodes and relationships; each side's
     /// `triples` closure enumerates its versions' (class, key, value key)
     /// triples.
-    pub(super) fn drop_unused_pairs<V>(
-        pairs: &CoreMap<(u32, u32), PropPairIndex>,
+    pub(super) fn drop_unused_pairs<V, K: Eq + std::hash::Hash + Copy>(
+        pairs: &CoreMap<(K, u32), PropPairIndex>,
         id: i64,
         dead: &[V],
         remaining: &[V],
-        triples: impl Fn(&V, &mut dyn FnMut(u32, u32, GroupKey)),
+        triples: impl Fn(&V, &mut dyn FnMut(K, u32, GroupKey)),
     ) {
         let mut keep = seeded_set();
         for v in remaining {
@@ -198,7 +198,7 @@ impl Graph {
     /// Whether `(lid, kid)` has an equality pair an earlier seek already
     /// built — the lazy pair's own one answer for its readiness, so a
     /// reader outside this module never reaches into the pair map to ask.
-    pub(super) fn prop_pair_built(&self, pair: (u32, u32)) -> bool {
+    pub(super) fn prop_pair_built(&self, pair: (LabelId, u32)) -> bool {
         self.indexes
             .prop_pairs
             .get(&pair)
@@ -213,7 +213,7 @@ impl Graph {
     /// contents and its size cannot drift.
     pub(super) fn with_prop_pair<R>(
         &self,
-        lid: u32,
+        lid: LabelId,
         kid: u32,
         read: impl FnOnce(&PropPairIndex) -> R,
     ) -> R {
@@ -242,7 +242,7 @@ impl Graph {
         label: &str,
         key: &str,
         value: &Value,
-    ) -> Option<(u32, u32, GroupKey)> {
+    ) -> Option<(LabelId, u32, GroupKey)> {
         let gk = GroupKey::for_property_index(value)?;
         let (lid, kid) = self.string_pair_id(label, key)?;
         Some((lid, kid, gk))
@@ -354,7 +354,7 @@ impl Graph {
     /// ([`Graph::smallest_interned_bucket`]), fail-closed on an
     /// uninterned label or key alike: no node carries either, so the
     /// serve answers empty, exactly what a scan against no bucket finds.
-    fn smallest_serve_pair(&self, labels: &[String], key: &str) -> Option<(u32, u32)> {
+    fn smallest_serve_pair(&self, labels: &[String], key: &str) -> Option<(LabelId, u32)> {
         let kid = self.interner.get_id(key)?;
         let lid = self.smallest_interned_bucket(labels)?;
         Some((lid, kid))
@@ -441,7 +441,7 @@ impl Graph {
     /// Candidate ids of a `(label, key)` pair: the label index (the
     /// canonical bucket copy, uncapped), or every node for the `*`
     /// bucket.
-    pub(super) fn pair_candidate_ids(&self, lid: u32) -> Vec<NodeId> {
+    pub(super) fn pair_candidate_ids(&self, lid: LabelId) -> Vec<NodeId> {
         if lid == self.indexes.star_label_id {
             return self.nodes.keys();
         }
@@ -461,7 +461,7 @@ impl Graph {
     pub(super) fn for_each_node_pair_value(
         &self,
         id: NodeId,
-        lid: u32,
+        lid: LabelId,
         kid: u32,
         mut f: impl FnMut(&Value, PairVersion),
     ) {

@@ -5,6 +5,7 @@
 //! store reads.
 
 use relate_core::{Error, NodeId, Result};
+use relate_names::LabelId;
 use rustc_hash::FxHashMap;
 
 use vortex::array::arrays::primitive::PrimitiveArray;
@@ -42,7 +43,7 @@ const MAX_DENSE_CELLS: usize = 1 << 24;
 /// the gathered columns — all from the same `all_node_ids_at` sweep.
 pub(super) struct Gathered {
     pub(super) visible: BitSet,
-    pub(super) label_bits: FxHashMap<u32, BitSet>,
+    pub(super) label_bits: FxHashMap<LabelId, BitSet>,
     pub(super) columns: FxHashMap<u32, Column>,
 }
 
@@ -81,7 +82,7 @@ pub(super) fn gather(
     row_count: usize,
 ) -> Result<Gathered> {
     let mut visible = BitSet::new(row_count);
-    let mut label_bits: FxHashMap<u32, BitSet> = FxHashMap::default();
+    let mut label_bits: FxHashMap<LabelId, BitSet> = FxHashMap::default();
     let mut columns: FxHashMap<u32, Column> = FxHashMap::default();
     for id in ids {
         let row = id as usize;
@@ -92,8 +93,8 @@ pub(super) fn gather(
         let node = graph
             .node_at(id, ts)
             .expect("all_node_ids_at yields visible ids");
-        for label in node.labels.iter() {
-            if let Some(lid) = graph.interned_id(label) {
+        for label in node.labels().iter() {
+            if let Some(lid) = graph.label_id(label) {
                 if !label_bits.contains_key(&lid) {
                     admit_dense(row_count, label_bits.len() + columns.len() + 1)?;
                 }
@@ -103,7 +104,7 @@ pub(super) fn gather(
                     .set(row);
             }
         }
-        for (name, value) in node.properties.iter() {
+        for (name, value) in node.properties().iter() {
             let Some(kid) = graph.interned_id(name) else {
                 continue;
             };

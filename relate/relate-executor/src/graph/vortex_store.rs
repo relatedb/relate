@@ -39,6 +39,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use relate_core::{Error, NodeId, Result, Value};
 use relate_ir::BinaryOp;
+use relate_names::LabelId;
 use rustc_hash::FxHashMap;
 
 use vortex::array::VortexSessionExecute;
@@ -224,7 +225,7 @@ struct DeltaVersion {
     /// The row's labels at `ts` — carried by the feed, read by the set
     /// arms' overlay rung (step 2); step 1's point path does not read it.
     #[allow(dead_code)]
-    labels: Vec<u32>,
+    labels: Vec<LabelId>,
     props: FxHashMap<u32, Option<Value>>,
     deleted: bool,
 }
@@ -265,7 +266,7 @@ pub struct VortexStore {
     /// Rows that are visible live nodes at the snapshot (gaps excluded).
     visible: BitSet,
     /// Per-label dense bitsets over rows.
-    label_bits: FxHashMap<u32, BitSet>,
+    label_bits: FxHashMap<LabelId, BitSet>,
     /// Promoted columns by interned key id, each with its fill-once cache.
     columns: FxHashMap<u32, Column>,
     /// The sorted `(key,row)` side-file, per interned key: `(value, row)` in
@@ -395,7 +396,7 @@ impl VortexStore {
     /// The rows carrying every label: the reduce's `None` (no labels) is the
     /// unconstrained scan, the visible set; an uninterned label intersects
     /// with an empty set, so it matches nothing.
-    fn label_candidates(&self, labels: &[u32]) -> BitSet {
+    fn label_candidates(&self, labels: &[LabelId]) -> BitSet {
         labels
             .iter()
             .map(|lid| {
@@ -428,7 +429,7 @@ impl VortexStore {
     /// The aggregate arms' shared resolve: the decoded column and the
     /// label's candidate rows. A key the store does not carry declines
     /// the shape.
-    fn fold_inputs(&self, labels: &[u32], kid: u32) -> Option<(&[Option<Value>], BitSet)> {
+    fn fold_inputs(&self, labels: &[LabelId], kid: u32) -> Option<(&[Option<Value>], BitSet)> {
         let values = self.column_values(kid)?;
         Some((values.as_slice(), self.label_candidates(labels)))
     }
@@ -661,7 +662,7 @@ impl PropStore for VortexStore {
 
     fn equality(
         &self,
-        labels: &[u32],
+        labels: &[LabelId],
         kid: u32,
         values: &[Value],
         cap: Option<usize>,
@@ -690,7 +691,7 @@ impl PropStore for VortexStore {
         Some(rows)
     }
 
-    fn folds(&self, labels: &[u32], kid: u32, wants: &[PropFold]) -> Option<Vec<Value>> {
+    fn folds(&self, labels: &[LabelId], kid: u32, wants: &[PropFold]) -> Option<Vec<Value>> {
         if self.declines_step_one() {
             return None;
         }
@@ -699,7 +700,7 @@ impl PropStore for VortexStore {
         Some(compute_folds(present_values(values, &rows), wants))
     }
 
-    fn grouped_counts(&self, labels: &[u32], kid: u32) -> Option<Vec<(Value, u64)>> {
+    fn grouped_counts(&self, labels: &[LabelId], kid: u32) -> Option<Vec<(Value, u64)>> {
         if self.declines_step_one() {
             return None;
         }

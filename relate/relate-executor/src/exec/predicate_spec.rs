@@ -253,7 +253,7 @@ fn is_var(expr: &Expr, var: &SmallName) -> bool {
 /// One node variable's compiled scan material: the pattern's static
 /// labels interned once, and the conjuncts over exactly that variable.
 pub(crate) struct VarSpec {
-    labels: Vec<(String, Option<u32>)>,
+    labels: Vec<(String, Option<relate_names::LabelId>)>,
     preds: Vec<InlinePred>,
 }
 

@@ -43,7 +43,7 @@ pub(super) const MAX_TWO_HOP_NODE_LABELS: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct TwoHopKey {
     shape: TwoHopShape,
-    mid_label: Option<u32>,
+    mid_label: Option<relate_names::LabelId>,
     first_type: u32,
     second_type: u32,
 }
@@ -51,7 +51,12 @@ pub(super) struct TwoHopKey {
 impl TwoHopKey {
     /// Canonicalize symmetric shapes ([`TwoHopShape::OutOut`] and
     /// [`TwoHopShape::InIn`]) so `(t1, t2)` and `(t2, t1)` share one slot.
-    fn new(shape: TwoHopShape, mid_label: Option<u32>, first_type: u32, second_type: u32) -> Self {
+    fn new(
+        shape: TwoHopShape,
+        mid_label: Option<relate_names::LabelId>,
+        first_type: u32,
+        second_type: u32,
+    ) -> Self {
         let (first_type, second_type) = match shape {
             TwoHopShape::InOut => (first_type, second_type),
             TwoHopShape::OutOut | TwoHopShape::InIn => {
@@ -120,7 +125,7 @@ impl TwoHopTable {
     pub(super) fn get(
         &self,
         shape: TwoHopShape,
-        mid_label: Option<u32>,
+        mid_label: Option<relate_names::LabelId>,
         first_type: u32,
         second_type: u32,
     ) -> Option<u128> {
@@ -155,7 +160,7 @@ impl TwoHopTable {
     fn add_for_labels(
         &mut self,
         shape: TwoHopShape,
-        labels: &[u32],
+        labels: &[relate_names::LabelId],
         first_type: u32,
         second_type: u32,
         delta: u128,
@@ -183,7 +188,7 @@ impl TwoHopTable {
     /// table is already truncated or the node exceeds per-node type/label caps.
     pub(super) fn record_node(
         &mut self,
-        labels: &[u32],
+        labels: &[relate_names::LabelId],
         in_degs: &[(u32, u64)],
         out_degs: &[(u32, u64)],
     ) {
@@ -332,7 +337,7 @@ impl Graph {
     pub fn pattern_two_hop_count(
         &self,
         shape: TwoHopShape,
-        mid_label: Option<u32>,
+        mid_label: Option<relate_names::LabelId>,
         first_type: u32,
         second_type: u32,
     ) -> Option<u128> {

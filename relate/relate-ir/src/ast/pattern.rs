@@ -10,7 +10,7 @@
 //! path is unchanged (`ast::call` and `ast::expr` set the same
 //! precedent).
 
-use relate_names::{NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, SmallName};
 
 use super::label_expr::{DisjunctionArms, LabelExpr};
 use super::{Clause, Expr};
@@ -18,7 +18,7 @@ use super::{Clause, Expr};
 /// The entry of `name` in a [`NamedToken`] list (a pattern's labels, types
 /// or `prop_keys`); a name the list does not spell reads by name
 /// (`Token::Unresolved`).
-pub fn named_token(list: &[NamedToken], name: &str) -> NamedToken {
+pub fn named_token<K: Clone>(list: &[NamedToken<K>], name: &str) -> NamedToken<K> {
     list.iter()
         .find(|(known, _)| *known == name)
         .cloned()
@@ -446,7 +446,7 @@ pub struct NodePattern {
     /// no requirement at all, or an expression whose spine carries no
     /// plain leaf (a bare negation, disjunction, wildcard or dynamic)
     /// — such a shape keeps its requirement only in `label_expr`.
-    pub labels: Vec<NamedToken>,
+    pub labels: Vec<NamedToken<LabelId>>,
     /// Complete CIP-14/CIP-156 label expression.
     pub label_expr: Option<LabelExpr>,
     pub properties: Option<Expr>,

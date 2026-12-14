@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use relate_catalog::{Catalog, ConstraintDef, IndexDef};
 use relate_core::{Namespace, Node, NodeId, RelId, Relationship, Result, Value};
+use relate_names::LabelId;
 
 use crate::adjacency::{SealedArena, TypedAdj};
 use crate::group_key::GroupKey;
@@ -121,7 +122,7 @@ mod research;
 pub(crate) mod test_support;
 mod theater;
 mod token_changes;
-pub use token_changes::AppliedTokenChanges;
+pub use token_changes::{AppliedTokenChanges, TokenSet};
 mod unposted;
 mod vector_companion;
 pub(crate) use vector_companion::Companion as VectorCompanion;
@@ -185,6 +186,10 @@ impl relate_names::TokenResolver for Graph {
     fn resolve(&self, name: &str) -> relate_names::Token {
         self.interner.resolve(name)
     }
+
+    fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
+        self.interner.resolve_label(name)
+    }
 }
 
 impl Graph {
@@ -195,7 +200,7 @@ impl Graph {
     /// visible at `commit_ts` (the bug the first version of this read had —
     /// every bump looped over zero labels). The `xmax == 0` convention
     /// matches the rebuild's live-rel scan.
-    pub(in crate::graph) fn live_label_ids(&self, node: NodeId) -> Vec<u32> {
+    pub(in crate::graph) fn live_label_ids(&self, node: NodeId) -> Vec<LabelId> {
         self.nodes
             .get(&node)
             .and_then(|vers| vers.live().map(|v| v.live.labels.clone()))
@@ -891,7 +896,7 @@ pub(crate) fn spec_has_property_defaults(spec: &crate::graph_type::GraphTypeSpec
 impl Graph {
     /// The one label-selection policy of the degree and count statistics families:
     /// `None` selects every label, `Some(wanted)` exactly that one.
-    pub(crate) fn selects(wanted: Option<u32>, label: u32) -> bool {
+    pub(crate) fn selects(wanted: Option<LabelId>, label: LabelId) -> bool {
         wanted.is_none_or(|wanted| wanted == label)
     }
 

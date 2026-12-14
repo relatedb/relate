@@ -155,10 +155,14 @@ fn account_parts<'a>(
 /// construction — both end in [`account_parts`] — except for the property
 /// vectors, which this form prices by their real capacity (ADR-0908).
 pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &IndexCharge) -> u64 {
-    // Hold the interned arcs so the `&str` slices below stay valid. Cloning
-    // an `Arc<str>` bumps a refcount; it does not copy the bytes.
-    let label_arcs: Vec<Arc<str>> = live.labels.iter().map(|&l| interner.get(l)).collect();
-    let labels: Vec<&str> = label_arcs.iter().map(|s| s.as_ref()).collect();
+    // Label text is a plain indexed borrow from the label dictionary
+    // (ADR-0900): no `Arc` clone and no lock, so the slices stay valid for
+    // as long as `interner` is borrowed.
+    let labels: Vec<&str> = live
+        .labels
+        .iter()
+        .map(|&l| interner.label_name(l))
+        .collect();
     let prop_arcs: Vec<(Arc<str>, &Value)> = live
         .props
         .iter()
@@ -183,14 +187,17 @@ pub(crate) fn live_node_account_named(
     interner: &Interner,
     charge: &IndexCharge,
 ) -> u64 {
-    for &l in &live.labels {
-        names.warm(interner, l);
-    }
     for (kid, _) in live.props.iter() {
         names.warm(interner, kid);
     }
     let names = &*names;
-    let labels: Vec<&str> = live.labels.iter().map(|&l| names.name(l)).collect();
+    // Labels read the label dictionary directly: its id→name read is a
+    // plain indexed borrow (ADR-0900), so there is nothing to cache.
+    let labels: Vec<&str> = live
+        .labels
+        .iter()
+        .map(|&l| interner.label_name(l))
+        .collect();
     account_parts(
         &labels,
         live.props.iter().map(|(kid, v)| (names.name(kid), v)),

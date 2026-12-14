@@ -21,7 +21,7 @@ fn collect_overlay(
     view: &ExecGraph<'_>,
     range: NodeScanRange,
     chunk_size: usize,
-    label_id: Option<u32>,
+    label_id: Option<relate_names::LabelId>,
 ) -> Vec<NodeId> {
     let mut out = Vec::new();
     view.for_each_node_chunk_in_range(range, chunk_size, label_id, |chunk| {

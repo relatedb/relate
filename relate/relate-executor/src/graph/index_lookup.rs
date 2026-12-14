@@ -26,7 +26,7 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 /// Resolved interned pattern half of an equality re-check: interned label ids
 /// and property key-value pairs (`(kid, value)`). `None` when any sought label
 /// or property key is absent from the interner (fail-closed).
-type ResolvedRecheck<'a> = (Vec<u32>, Vec<(u32, &'a Value)>);
+type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(u32, &'a Value)>);
 
 /// One equality re-check walk over an id stream: the hits and the
 /// examined count, carrying the shared per-candidate body (count the
@@ -87,12 +87,12 @@ impl Graph {
     /// the store has never interned is 0.
     pub fn label_count(&self, label: &str) -> u64 {
         self.interner
-            .get_id(label)
+            .label_id(label)
             .map_or(0, |lid| self.label_count_by_id(lid))
     }
 
     /// [`Graph::label_count`] for an already-resolved label token id.
-    pub fn label_count_by_id(&self, lid: u32) -> u64 {
+    pub fn label_count_by_id(&self, lid: LabelId) -> u64 {
         self.indexes
             .label_index
             .get(&lid)
@@ -135,7 +135,7 @@ impl Graph {
             return Vec::new();
         }
 
-        let (Some(lid), Some(kid)) = (self.interner.get_id(label), self.interner.get_id(key))
+        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.get_id(key))
         else {
             return Vec::new();
         };
@@ -303,7 +303,7 @@ impl Graph {
             // An uninterned label can match nothing.
             let ids = self
                 .interner
-                .get_id(label)
+                .label_id(label)
                 .and_then(|lid| self.indexes.label_index.get(&lid).map(|r| r.to_hash_set()))
                 .unwrap_or_default();
             intersect_acc(&mut acc, ids);
@@ -424,7 +424,7 @@ impl Graph {
             };
             let mut next: Option<HashSet<NodeId>> = None;
             for label in labels {
-                let Some(lid) = self.interner.get_id(label) else {
+                let Some(lid) = self.interner.label_id(label) else {
                     continue;
                 };
                 if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
@@ -533,12 +533,15 @@ impl Graph {
     /// fail-closed rule: no node carries it, so the whole label
     /// conjunction matches nothing) or `labels` is empty — the answer
     /// both shapes give then.
-    fn smallest_bucket_from_lids(&self, lids: impl IntoIterator<Item = u32>) -> Option<u32> {
+    fn smallest_bucket_from_lids(
+        &self,
+        lids: impl IntoIterator<Item = LabelId>,
+    ) -> Option<LabelId> {
         lids.into_iter()
             .min_by_key(|lid| self.label_count_by_id(*lid))
     }
 
-    pub(crate) fn smallest_interned_bucket(&self, labels: &[String]) -> Option<u32> {
+    pub(crate) fn smallest_interned_bucket(&self, labels: &[String]) -> Option<LabelId> {
         self.smallest_bucket_from_lids(self.intern_labels(labels)?)
     }
 
@@ -548,10 +551,10 @@ impl Graph {
     pub(crate) fn smallest_interned_pattern_bucket<T>(
         &self,
         labels: &[(relate_names::SmallName, T)],
-    ) -> Option<u32> {
-        let lids: Option<Vec<u32>> = labels
+    ) -> Option<LabelId> {
+        let lids: Option<Vec<LabelId>> = labels
             .iter()
-            .map(|(label, _)| label.with_str(|s| self.interner.get_id(s)))
+            .map(|(label, _)| label.with_str(|s| self.interner.label_id(s)))
             .collect();
         self.smallest_bucket_from_lids(lids?)
     }
@@ -561,8 +564,8 @@ impl Graph {
     /// label conjunction matches nothing. The one spelling of the rule
     /// the keyed lookup's label-only arm, the shortest-bucket choice,
     /// and `finish_ids`' re-check all read.
-    pub(in crate::graph) fn intern_labels(&self, labels: &[String]) -> Option<Vec<u32>> {
-        labels.iter().map(|l| self.interner.get_id(l)).collect()
+    pub(in crate::graph) fn intern_labels(&self, labels: &[String]) -> Option<Vec<LabelId>> {
+        labels.iter().map(|l| self.interner.label_id(l)).collect()
     }
 
     /// Raw-version per-candidate re-check against multiple properties: true when
@@ -571,7 +574,7 @@ impl Graph {
     pub(in crate::graph) fn raw_node_matches_kvs(
         &self,
         id: NodeId,
-        lids: &[u32],
+        lids: &[LabelId],
         kvs: &[(u32, &Value)],
         ts: u64,
     ) -> bool {
@@ -594,7 +597,7 @@ impl Graph {
     pub(in crate::graph) fn raw_node_matches(
         &self,
         id: NodeId,
-        lids: &[u32],
+        lids: &[LabelId],
         kid: u32,
         ts: u64,
         pred: &impl Fn(&Value) -> bool,

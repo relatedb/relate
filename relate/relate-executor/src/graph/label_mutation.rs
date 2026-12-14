@@ -27,9 +27,9 @@ impl Graph {
         // then map lock, the seam lock order). A request of only carried
         // labels has no effect and no-ops below.
         let live = self.live_label_ids(id);
-        let mut added_ids: Vec<u32> = Vec::new();
+        let mut added_ids: Vec<LabelId> = Vec::new();
         for label in labels {
-            let lid = self.interner.intern(label);
+            let lid = self.interner.intern_label(label);
             if !live.contains(&lid) && !added_ids.contains(&lid) {
                 added_ids.push(lid);
             }
@@ -41,7 +41,7 @@ impl Graph {
         let before_shape = self.node_chain_shape(id);
         // ADR-0687: the added label ids are the footprint tokens whose row
         // counts just moved.
-        self.note_changed_tokens(added_ids.iter().copied());
+        self.note_changed_labels(added_ids.iter().copied());
         // ADR-0439: adding a constraint label introduces the node's
         // constrained tuple; capture the before-image now. A label no
         // constraint carries cannot change any tuple — the map's scope is
@@ -63,7 +63,7 @@ impl Graph {
         // labels, so the published-before-use invariant holds.
         let added: Vec<String> = added_ids
             .iter()
-            .map(|&lid| String::from(&*self.interner.get(lid)))
+            .map(|&lid| String::from(self.interner.label_name(lid)))
             .collect();
         self.bump_stats(|s| s.labels_added += added_ids.len() as i64);
         self.catalog
@@ -84,6 +84,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Node,
             &added_ids,
+            |lid| Arc::from(self.interner.label_name(lid)),
             FulltextWriteScope::Population,
         );
         for &lid in &added_ids {
@@ -102,9 +103,9 @@ impl Graph {
         // interned ids): the drop set resolves through lookups only, so
         // a stray request name neither mints an id nor charges
         // interned-string bytes.
-        let drop: HashSet<u32> = labels
+        let drop: HashSet<LabelId> = labels
             .iter()
-            .filter_map(|l| self.interner.get_id(l))
+            .filter_map(|l| self.interner.label_id(l))
             .collect();
         // The effect guard, one early exit for every no-op shape: an
         // empty request, one whose names are all uninterned, one whose
@@ -130,14 +131,15 @@ impl Graph {
         // map's scope is the only source of that answer.
         // `drop` is non-empty here (the effect guard above returned
         // otherwise), so one scope read answers for the whole request.
-        let drop_ids: Vec<u32> = drop.iter().copied().collect();
+        let drop_ids: Vec<LabelId> = drop.iter().copied().collect();
         let keys = self.tracked_node_edit(id, |scope| scope.touches_node_labels(&drop_ids));
         let mut n = self
             .cow_node(id)
             .expect("a live node has a copy-on-write version");
         // One pass, the overlay twin's canonical move: extract_if both
         // collects the actually-removed ids and retains the rest.
-        let actually_removed: Vec<u32> = n.labels.extract_if(.., |l| drop.contains(l)).collect();
+        let actually_removed: Vec<LabelId> =
+            n.labels.extract_if(.., |l| drop.contains(l)).collect();
         crate::memory::fit_reserved(&mut n.labels);
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain (the canonical completion arm).
@@ -150,7 +152,7 @@ impl Graph {
         if !actually_removed.is_empty() {
             // ADR-0687: the removed label ids are the footprint tokens whose
             // row counts just moved.
-            self.note_changed_tokens(actually_removed.iter().copied());
+            self.note_changed_labels(actually_removed.iter().copied());
             // The effect, not the request: the WAL row records the names
             // the node actually lost (the add and overlay twins' policy,
             // ADR-0309), derived from the effect ids through the
@@ -158,7 +160,7 @@ impl Graph {
             // labels, so the published-before-use invariant holds.
             let lost: Vec<String> = actually_removed
                 .iter()
-                .map(|&lid| String::from(&*self.interner.get(lid)))
+                .map(|&lid| String::from(self.interner.label_name(lid)))
                 .collect();
             self.push_redo(RedoOp::remove_labels(id, lost));
             self.mark_node_dirty(id);
@@ -171,6 +173,7 @@ impl Graph {
             self.fulltext_note_write(
                 relate_model::EntityKind::Node,
                 &actually_removed,
+                |lid| Arc::from(self.interner.label_name(lid)),
                 FulltextWriteScope::Population,
             );
         }

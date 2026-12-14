@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use relate_core::NodeId;
+use relate_names::LabelId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Graph, LiveNode};
@@ -18,8 +19,8 @@ const MAX_DEFERRED_SUSPECTS: usize = 65_536;
 
 #[derive(Debug)]
 struct DeferredSuspects {
-    entries: BTreeSet<(u64, u32, NodeId)>,
-    position: FxHashMap<(u32, NodeId), u64>,
+    entries: BTreeSet<(u64, LabelId, NodeId)>,
+    position: FxHashMap<(LabelId, NodeId), u64>,
     cap: usize,
 }
 
@@ -42,7 +43,7 @@ impl DeferredSuspects {
         self.entries.is_empty()
     }
 
-    fn insert(&mut self, lid: u32, id: NodeId, unlock_ts: u64) {
+    fn insert(&mut self, lid: LabelId, id: NodeId, unlock_ts: u64) {
         if let Some(&old_ts) = self.position.get(&(lid, id)) {
             if old_ts == unlock_ts {
                 return;
@@ -55,12 +56,14 @@ impl DeferredSuspects {
         self.entries.insert((unlock_ts, lid, id));
     }
 
-    fn pop_ready(&mut self, horizon: u64, out: &mut FxHashMap<u32, FxHashSet<NodeId>>) {
+    fn pop_ready(&mut self, horizon: u64, out: &mut FxHashMap<LabelId, FxHashSet<NodeId>>) {
         if self.entries.first().is_none_or(|&(ts, _, _)| ts > horizon) {
             return;
         }
         let remaining = match horizon.checked_add(1) {
-            Some(cutoff) => self.entries.split_off(&(cutoff, 0, i64::MIN)),
+            Some(cutoff) => self
+                .entries
+                .split_off(&(cutoff, LabelId::from_raw(0), i64::MIN)),
             None => BTreeSet::new(),
         };
         let ready = std::mem::replace(&mut self.entries, remaining);
@@ -78,7 +81,7 @@ impl DeferredSuspects {
 
 #[derive(Debug, Default)]
 pub(super) struct LabelSuspects {
-    pending: FxHashMap<u32, FxHashSet<NodeId>>,
+    pending: FxHashMap<LabelId, FxHashSet<NodeId>>,
     deferred: DeferredSuspects,
 }
 
@@ -87,11 +90,11 @@ impl LabelSuspects {
         self.pending.is_empty() && self.deferred.is_empty()
     }
 
-    pub(super) fn insert(&mut self, lid: u32, id: NodeId) {
+    pub(super) fn insert(&mut self, lid: LabelId, id: NodeId) {
         self.pending.entry(lid).or_default().insert(id);
     }
 
-    fn take_ready(&mut self, horizon: u64) -> FxHashMap<u32, FxHashSet<NodeId>> {
+    fn take_ready(&mut self, horizon: u64) -> FxHashMap<LabelId, FxHashSet<NodeId>> {
         let mut ready = std::mem::take(&mut self.pending);
         self.deferred.pop_ready(horizon, &mut ready);
         ready
@@ -161,7 +164,7 @@ impl Graph {
     /// if the canonical live version (`Chain::live`) carries `lid`,
     /// `Pinned(max_xmax)` if any bounded carrying version survives `horizon`,
     /// or `Dead` if no snapshot at or after `horizon` can observe it.
-    fn label_posting_fate(&self, id: NodeId, lid: u32, horizon: u64) -> PostingFate {
+    fn label_posting_fate(&self, id: NodeId, lid: LabelId, horizon: u64) -> PostingFate {
         let Some(vers) = self.nodes.get(&id) else {
             return PostingFate::Dead;
         };
@@ -189,22 +192,24 @@ mod tests {
 
     #[test]
     fn deferred_suspects_cap_bounds_growth_and_updates_existing_entries() {
+        let g = Graph::default();
+        let lid = g.interner.intern_label("L");
         let mut deferred = DeferredSuspects::with_cap(2);
-        deferred.insert(1, 10, 5);
-        deferred.insert(1, 11, 5);
-        deferred.insert(1, 12, 5);
+        deferred.insert(lid, 10, 5);
+        deferred.insert(lid, 11, 5);
+        deferred.insert(lid, 12, 5);
         assert_eq!(deferred.position.len(), 2);
-        assert!(!deferred.position.contains_key(&(1, 12)));
+        assert!(!deferred.position.contains_key(&(lid, 12)));
 
-        deferred.insert(1, 10, 9);
+        deferred.insert(lid, 10, 9);
         assert_eq!(deferred.position.len(), 2);
-        assert!(deferred.entries.contains(&(5, 1, 11)));
-        assert!(deferred.entries.contains(&(9, 1, 10)));
+        assert!(deferred.entries.contains(&(5, lid, 11)));
+        assert!(deferred.entries.contains(&(9, lid, 10)));
 
         let mut ready = FxHashMap::default();
         deferred.pop_ready(5, &mut ready);
-        assert_eq!(ready[&1].len(), 1);
-        assert!(ready[&1].contains(&11));
+        assert_eq!(ready[&lid].len(), 1);
+        assert!(ready[&lid].contains(&11));
         assert_eq!(deferred.position.len(), 1);
     }
 

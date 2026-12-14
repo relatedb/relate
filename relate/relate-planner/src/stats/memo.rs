@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, SmallName};
 
 use super::ContainsCount;
 use super::DegreeMoments;
@@ -265,13 +265,13 @@ impl<'a> StatsMemo<'a> {
 }
 
 impl PatternStats for StatsMemo<'_> {
-    fn label_rows(&self, label: &NamedToken) -> Option<u64> {
+    fn label_rows(&self, label: &NamedToken<LabelId>) -> Option<u64> {
         self.inner.label_rows(label)
     }
 
     fn equality_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -286,7 +286,7 @@ impl PatternStats for StatsMemo<'_> {
 
     fn range_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -316,7 +316,7 @@ impl PatternStats for StatsMemo<'_> {
 
     fn contains_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -333,7 +333,11 @@ impl PatternStats for StatsMemo<'_> {
         self.inner.rel_type_rows(rel_type)
     }
 
-    fn key_stats(&self, label: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
+    fn key_stats(
+        &self,
+        label: &NamedToken<LabelId>,
+        property: &NamedToken,
+    ) -> Option<Arc<KeyStats>> {
         let mut consults = self.consults.borrow_mut();
         if let Some((_, answer)) = consults
             .keys
@@ -351,7 +355,7 @@ impl PatternStats for StatsMemo<'_> {
 
     fn equality_estimate(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<RowEstimate> {
@@ -368,7 +372,7 @@ impl PatternStats for StatsMemo<'_> {
         self.inner.bound_value(bound)
     }
 
-    fn degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
         self.inner.degree_tail(label, rel_type)
     }
 
@@ -378,33 +382,37 @@ impl PatternStats for StatsMemo<'_> {
 
     fn degree_moments(
         &self,
-        labels: &[NamedToken],
+        labels: &[NamedToken<LabelId>],
         rel_types: &[NamedToken],
     ) -> Option<DegreeMoments> {
         self.inner.degree_moments(labels, rel_types)
     }
 
-    fn in_degree_sum(&self, labels: &[NamedToken], rel_types: &[NamedToken]) -> Option<u128> {
+    fn in_degree_sum(
+        &self,
+        labels: &[NamedToken<LabelId>],
+        rel_types: &[NamedToken],
+    ) -> Option<u128> {
         self.inner.in_degree_sum(labels, rel_types)
     }
 
     fn directional_degree_stats(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         rel_type: &NamedToken,
         dir: super::DegreeDir,
     ) -> Option<super::DirectionalDegreeStats> {
         self.inner.directional_degree_stats(label, rel_type, dir)
     }
 
-    fn in_degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
         self.inner.in_degree_tail(label, rel_type)
     }
 
     fn two_hop_count(
         &self,
         shape: super::TwoHopShape,
-        mid_label: Option<&NamedToken>,
+        mid_label: Option<&NamedToken<LabelId>>,
         first_type: &NamedToken,
         second_type: &NamedToken,
     ) -> Option<u128> {

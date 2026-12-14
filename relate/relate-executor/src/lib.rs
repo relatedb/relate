@@ -135,7 +135,7 @@ pub use graph::constraint_keys::admission::{ConstraintAdmission, SlotPosition};
 pub use graph::StringIndex;
 pub use graph::{
     AppliedTokenChanges, CheckpointTheater, ContainsCount, DatabaseEntry, DetachedPin, Graph,
-    PinHandle, Procedure, QueryStats, SchemaSnapshot, SnapshotPin,
+    PinHandle, Procedure, QueryStats, SchemaSnapshot, SnapshotPin, TokenSet,
 };
 // The experimental property-store seam (ADR-0665): a columnar store installed
 // with `Graph::attach_prop_store` implements this trait. Doc-hidden — an

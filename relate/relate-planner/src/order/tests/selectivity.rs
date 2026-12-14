@@ -303,13 +303,23 @@ struct TieStub {
 }
 
 impl PatternStats for TieStub {
-    fn label_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn label_rows(&self, _: &NamedToken<relate_names::LabelId>) -> Option<u64> {
         Some(1_000)
     }
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
     fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
@@ -317,7 +327,7 @@ impl PatternStats for TieStub {
     }
     fn equality_estimate(
         &self,
-        _: &NamedToken,
+        _: &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         _: &Expr,
     ) -> Option<RowEstimate> {

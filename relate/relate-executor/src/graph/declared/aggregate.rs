@@ -75,7 +75,7 @@ impl Graph {
     fn step_posted_ids(
         &self,
         ids: &[NodeId],
-        pair: (u32, u32),
+        pair: (relate_names::LabelId, u32),
         ts: u64,
         still_keyed: impl Fn(&Value) -> bool,
         f: &mut impl FnMut(&Value) -> Result<()>,

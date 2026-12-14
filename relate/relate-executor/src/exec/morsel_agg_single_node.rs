@@ -44,7 +44,7 @@ pub(super) enum KeyUniqueness {
 pub(super) fn single_node_key_uniqueness(
     graph: &ExecGraph<'_>,
     slot: usize,
-    slot_labels: &[NamedToken],
+    slot_labels: &[NamedToken<relate_names::LabelId>],
     key_specs: &[KeySpec],
 ) -> KeyUniqueness {
     if key_specs

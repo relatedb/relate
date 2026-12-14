@@ -92,8 +92,11 @@ mod tests {
         let graph: &relate_executor::Graph = target;
         let params = BTreeMap::new();
         let stats = crate::stats::GraphPatternStats::new(graph, &params);
+        let named_label = |name: &str| {
+            relate_names::unresolved::<relate_names::LabelId>(SmallName::from_name(name))
+        };
         let named = |name: &str| relate_names::unresolved(SmallName::from_name(name));
-        let result = stats.key_stats(&named(label), &named("k")).is_some();
+        let result = stats.key_stats(&named_label(label), &named("k")).is_some();
         if !result {
             conn.inner
                 .has_pending_key_stats

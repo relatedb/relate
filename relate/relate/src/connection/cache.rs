@@ -494,9 +494,10 @@ impl Connection {
         }
         let newest_change = {
             let table = self.inner.lock_token_changes();
-            handles
-                .footprint
-                .newest_change(|token| table.last_changed(token))
+            handles.footprint.newest_change(
+                |label| table.last_changed_label(label),
+                |token| table.last_changed(token),
+            )
         };
         if newest_change > handles.stamp.plan.generation {
             if handles.footprint.drift_past_threshold(&stats) {

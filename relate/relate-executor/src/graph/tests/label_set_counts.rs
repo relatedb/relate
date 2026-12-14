@@ -7,8 +7,8 @@ use super::*;
 
 use crate::graph::test_support::labelled_node as node;
 
-fn ids(g: &Graph, labels: &[&str]) -> Vec<u32> {
-    labels.iter().map(|l| g.interner.intern(l)).collect()
+fn ids(g: &Graph, labels: &[&str]) -> Vec<relate_names::LabelId> {
+    labels.iter().map(|l| g.interner.intern_label(l)).collect()
 }
 
 fn set_count(g: &Graph, labels: &[&str]) -> u64 {

@@ -25,8 +25,9 @@ use super::graph_stats::GraphStats;
 use super::test_support::{exec_autocommit, exec_cypher, range_start_graph};
 use crate::graph::Graph;
 
-/// A name beside the unresolved token: the by-name stats form.
-fn unresolved(name: &str) -> NamedToken {
+/// A name beside the unresolved token: the by-name stats form. Generic over
+/// the token kind so one helper serves label and key/type positions alike.
+fn unresolved<K>(name: &str) -> NamedToken<K> {
     (SmallName::from_name(name), Token::Unresolved)
 }
 
@@ -541,9 +542,11 @@ fn token_forms_probe_the_store_by_id_or_not_at_all() {
     g.commit_write();
     let params = BTreeMap::new();
     let stats = GraphStats::new(&g, &params);
-    let resolved = |name: &str| (SmallName::from_name(name), g.resolve(name));
-    let absent = |name: &str| (SmallName::from_name(name), Token::Absent);
-    let (person, knows) = (resolved("Person"), resolved("KNOWS"));
+    let person = (SmallName::from_name("Person"), g.resolve_label("Person"));
+    let knows = (SmallName::from_name("KNOWS"), g.resolve("KNOWS"));
+    fn absent<K>(name: &str) -> NamedToken<K> {
+        (SmallName::from_name(name), Token::Absent)
+    }
 
     let _ = crate::store::take_get_id_calls();
     assert_eq!(stats.label_rows(&person), Some(2));

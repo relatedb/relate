@@ -177,8 +177,8 @@ impl<'a> ExecGraph<'a> {
         &self,
         dir: relate_ir::Direction,
         type_ids: &[u32],
-        req_labels: &[u32],
-        any_of_labels: Option<&[u32]>,
+        req_labels: &[relate_names::LabelId],
+        any_of_labels: Option<&[relate_names::LabelId]>,
     ) -> Option<crate::graph::HomogeneityProof> {
         if !self.sees_exact_base_stats() {
             return None;

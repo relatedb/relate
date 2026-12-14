@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, RelId, Result};
+use relate_names::LabelId;
 
 use crate::graph::{CountProbe, NodeScanRange};
 
@@ -56,7 +57,7 @@ impl ExecGraph<'_> {
     /// tombstones or relabels, no active write scratch, and exact base stats
     /// per ADR-0589 / ADR-0611 / ADR-0898). Returns `None` whenever any stale
     /// posting or scratch write prevents an O(1)/word-popcnt `SKIP` jump.
-    pub(crate) fn exact_clean_label_count(&self, lid: u32) -> Option<usize> {
+    pub(crate) fn exact_clean_label_count(&self, lid: LabelId) -> Option<usize> {
         if !self.sees_exact_base_stats() {
             return None;
         }
@@ -78,7 +79,7 @@ impl ExecGraph<'_> {
     /// ADR-0898).
     pub(crate) fn next_label_chunk_ordered(
         &self,
-        lid: u32,
+        lid: LabelId,
         cursor: &mut Option<NodeId>,
         range: crate::graph::LabelIdRange,
         chunk_size: usize,
@@ -102,7 +103,7 @@ impl ExecGraph<'_> {
     /// [`Self::stream_id_chunks_with_overlay`] driver.
     pub(crate) fn for_each_label_chunk_in_bounds(
         &self,
-        lid: Option<u32>,
+        lid: Option<LabelId>,
         label: &str,
         range: crate::graph::LabelIdRange,
         chunk_size: usize,
@@ -162,7 +163,7 @@ impl ExecGraph<'_> {
         &self,
         range: NodeScanRange,
         chunk_size: usize,
-        label_id: Option<u32>,
+        label_id: Option<LabelId>,
         f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
         self.for_each_node_chunk_in_range_ordered(range, chunk_size, label_id, false, f)
@@ -199,7 +200,7 @@ impl ExecGraph<'_> {
         &self,
         range: NodeScanRange,
         chunk_size: usize,
-        label_id: Option<u32>,
+        label_id: Option<LabelId>,
         descending: bool,
         f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
@@ -214,9 +215,7 @@ impl ExecGraph<'_> {
                 for (&id, node) in &s.batch.nodes {
                     if !s.batch.deleted_nodes.contains(&id)
                         && id_in_scan_range(id, range, span)
-                        && label_name
-                            .as_deref()
-                            .is_none_or(|name| node.labels().iter().any(|l| l == name))
+                        && label_name.is_none_or(|name| node.labels().iter().any(|l| l == name))
                     {
                         overlay.push(id);
                     }
@@ -249,7 +248,7 @@ impl ExecGraph<'_> {
             |s, skip, overlay| {
                 skip.extend(s.batch.deleted_rels.iter().copied());
                 skip.extend(s.batch.rels.keys().copied());
-                let type_name = type_id.map(|tid| self.base.label_name(tid));
+                let type_name = type_id.map(|tid| self.base.rel_type_name(tid));
                 for (&id, rel) in &s.batch.rels {
                     if !s.batch.deleted_rels.contains(&id)
                         && id_in_scan_range(id, range, span)

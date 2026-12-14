@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{NodeId, Value};
 use relate_ir::BinaryOp;
+use relate_names::LabelId;
 
 use super::*;
 
@@ -140,7 +141,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// route.
     fn equality(
         &self,
-        _labels: &[u32],
+        _labels: &[LabelId],
         _kid: u32,
         _values: &[Value],
         _cap: Option<usize>,
@@ -153,7 +154,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// `wants`, one entry per ask; `None` for the whole call — a fold
     /// that cannot be answered included — leaves the shape to the
     /// postings path and the scan.
-    fn folds(&self, _labels: &[u32], _kid: u32, _wants: &[PropFold]) -> Option<Vec<Value>> {
+    fn folds(&self, _labels: &[LabelId], _kid: u32, _wants: &[PropFold]) -> Option<Vec<Value>> {
         None
     }
 
@@ -163,7 +164,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// engine's own (`null_group` reads the label's live count in the
     /// exactness window) — the store never carries it. `None` leaves the
     /// shape to the postings path and the scan.
-    fn grouped_counts(&self, _labels: &[u32], _kid: u32) -> Option<Vec<(Value, u64)>> {
+    fn grouped_counts(&self, _labels: &[LabelId], _kid: u32) -> Option<Vec<(Value, u64)>> {
         None
     }
 
@@ -192,7 +193,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
 /// removed.
 pub struct PublishedRow {
     pub id: NodeId,
-    pub labels: Vec<u32>,
+    pub labels: Vec<LabelId>,
     pub props: Vec<(u32, Value)>,
     pub deleted: bool,
 }
@@ -637,7 +638,7 @@ impl Graph {
         store: &Arc<dyn PropStore>,
         labels: &[String],
         key: &str,
-    ) -> Option<(u32, Vec<u32>)> {
+    ) -> Option<(u32, Vec<LabelId>)> {
         // A key no node carries, or one whose values the store does not
         // promote, falls through: a promoted column answers every value.
         let kid = self.interned_id(key)?;
@@ -650,7 +651,7 @@ impl Graph {
 
     /// The interned ids of every label, or `None` when one was never
     /// interned (no node carries it, so the answer is empty).
-    fn interned_labels(&self, labels: &[String]) -> Option<Vec<u32>> {
-        labels.iter().map(|label| self.interned_id(label)).collect()
+    fn interned_labels(&self, labels: &[String]) -> Option<Vec<LabelId>> {
+        labels.iter().map(|label| self.label_id(label)).collect()
     }
 }

@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
+use relate_names::LabelId;
 
 /// Other endpoint of `rid` given `current` and direction.
 pub(crate) fn hop_other(
@@ -37,6 +38,10 @@ pub(crate) fn hop_other(
 #[derive(Default)]
 pub(crate) struct NameCache {
     names: HashMap<Box<str>, (u32, Arc<str>)>,
+    /// Label names seen by this slice. A separate map from [`Self::names`]:
+    /// label ids are a dictionary of their own (ADR-0900), numerically
+    /// independent of the shared key/type id space, so the two never mix.
+    labels: HashMap<Box<str>, LabelId>,
     /// The other direction, for a walk that reads ids: id-indexed, filled
     /// by [`NameCache::warm`].
     by_id: Vec<Option<Arc<str>>>,
@@ -79,6 +84,18 @@ impl NameCache {
         }
         self.shared(interner, name).0
     }
+
+    /// `name`'s label id, interning it in the label dictionary on first
+    /// sight. Never consults [`Self::names`]: that map carries the shared
+    /// key/type id space, whose ids are not label ids.
+    pub(crate) fn label_id(&mut self, interner: &Interner, name: &str) -> LabelId {
+        if let Some(id) = self.labels.get(name) {
+            return *id;
+        }
+        let id = interner.intern_label(name);
+        self.labels.insert(name.into(), id);
+        id
+    }
 }
 /// The empty property map every node and relationship stub shares.
 pub(crate) fn empty_properties() -> Arc<relate_core::PropertyMap> {
@@ -89,6 +106,7 @@ mod compact_props;
 mod interner;
 mod payload;
 mod rel_types;
+pub(crate) mod token_dict;
 
 #[cfg(test)]
 pub(crate) use self::interner::take_get_id_calls;
@@ -104,14 +122,14 @@ pub(crate) use self::compact_props::CompactProps;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LiveNode {
-    pub labels: Vec<u32>,
+    pub labels: Vec<LabelId>,
     pub props: CompactProps,
 }
 
 impl LiveNode {
     /// The one constructor both spellings feed: the interned label ids and
     /// the compact property record, with the label buffer fitted.
-    fn with(mut labels: Vec<u32>, props: CompactProps) -> Self {
+    fn with(mut labels: Vec<LabelId>, props: CompactProps) -> Self {
         crate::memory::fit_reserved(&mut labels);
         Self { labels, props }
     }
@@ -121,7 +139,7 @@ impl LiveNode {
         labels: Vec<String>,
         properties: BTreeMap<String, Value>,
     ) -> Self {
-        let label_ids = labels.iter().map(|l| interner.intern(l)).collect();
+        let label_ids = labels.iter().map(|l| interner.intern_label(l)).collect();
         Self::with(label_ids, CompactProps::from_map(interner, properties))
     }
 
@@ -135,7 +153,7 @@ impl LiveNode {
         labels: &[String],
         properties: &PropertyMap,
     ) -> Self {
-        let label_ids = labels.iter().map(|l| names.id(interner, l)).collect();
+        let label_ids = labels.iter().map(|l| names.label_id(interner, l)).collect();
         Self::with(
             label_ids,
             CompactProps::from_map_ref_exact(interner, names, properties),
@@ -150,7 +168,7 @@ impl LiveNode {
         )
     }
 
-    pub(crate) fn has_label(&self, label: u32) -> bool {
+    pub(crate) fn has_label(&self, label: LabelId) -> bool {
         self.labels.contains(&label)
     }
 
@@ -158,7 +176,7 @@ impl LiveNode {
     /// `Graph::node_matches` at the id level, so a raw-version re-check
     /// (the index seek's `finish_ids`) rides the same predicate the
     /// materialized check spells, never a second `iter().all` copy.
-    pub(crate) fn has_labels(&self, lids: &[u32]) -> bool {
+    pub(crate) fn has_labels(&self, lids: &[LabelId]) -> bool {
         lids.iter().all(|lid| self.has_label(*lid))
     }
 
@@ -177,7 +195,7 @@ impl LiveNode {
     pub(crate) fn checkpoint_bytes(&self, interner: &Interner) -> Result<u64> {
         let mut bytes = 0u64;
         for label in &self.labels {
-            bytes = add_bytes(bytes, interner.get(*label).len() as u64)?;
+            bytes = add_bytes(bytes, interner.label_name(*label).len() as u64)?;
         }
         add_bytes(bytes, self.props.tagged_json_len(interner)?)
     }

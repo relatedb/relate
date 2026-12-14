@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use relate_ir::{Direction, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::NamedToken;
+use relate_names::{LabelId, NamedToken};
 
 use crate::stats::{DegreeDir, DirectionalDegreeStats, PatternStats, TwoHopShape};
 
@@ -145,7 +145,7 @@ pub struct HopExtension {
 /// the node, picks the tightest (minimum-rate) bound, mirroring `label_hits`
 /// and `degree_tail`.
 pub(super) fn directional_stats_for_labels(
-    labels: &[NamedToken],
+    labels: &[NamedToken<LabelId>],
     rel_type: &NamedToken,
     dir: TraversalDir,
     stats: &dyn PatternStats,
@@ -171,7 +171,7 @@ pub(super) fn directional_stats_for_labels(
 }
 
 fn two_hop_for_single_label(
-    mid_label: Option<&NamedToken>,
+    mid_label: Option<&NamedToken<LabelId>>,
     t1: &NamedToken,
     dir1_at_mid: TraversalDir,
     t2: &NamedToken,
@@ -216,7 +216,7 @@ fn two_hop_for_single_label(
 /// Returns `two_hop_count(shape, mid_label, t1, t2) / edges(m, t1, dir1_at_mid)`,
 /// or `None` when the two-hop table or edge denominator is unavailable.
 pub(super) fn conditional_two_hop_fanout(
-    mid_labels: &[NamedToken],
+    mid_labels: &[NamedToken<LabelId>],
     t1: &NamedToken,
     dir1_at_mid: TraversalDir,
     t2: &NamedToken,

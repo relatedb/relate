@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use relate_core::Value;
 use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::{NamedToken, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, SmallName, Token, TokenResolver};
 use relate_planner::{
     endpoint_estimate, seed_on_rel_start, walk_cost, Basis, Bound, ContainsCount, DegreeDir,
     DegreeMoments, DirectionalDegreeStats, KeyStats, Provenance, RowEstimate, TwoHopShape,
@@ -270,11 +270,26 @@ impl GraphStats<'_> {
         token.id_or_else(|| name.with_str(|text| self.graph.resolve(text).id()))
     }
 
+    /// [`GraphStats::id_of`] for a node label, resolved against the label
+    /// dictionary (ADR-0900).
+    fn id_of_label(&self, name: &SmallName, token: Token<LabelId>) -> Option<LabelId> {
+        token.id_or_else(|| {
+            name.with_str(|text| match self.graph.resolve_label(text) {
+                Token::Id(id) => Some(id),
+                Token::Absent | Token::Unresolved => None,
+            })
+        })
+    }
+
     /// The interned `(label, property)` ids of a value-keyed consult; `None`
     /// when either side was never interned.
-    fn pair_ids(&self, label: &NamedToken, property: &NamedToken) -> Option<(u32, u32)> {
+    fn pair_ids(
+        &self,
+        label: &NamedToken<LabelId>,
+        property: &NamedToken,
+    ) -> Option<(LabelId, u32)> {
         Some((
-            self.id_of(&label.0, label.1)?,
+            self.id_of_label(&label.0, label.1)?,
             self.id_of(&property.0, property.1)?,
         ))
     }
@@ -282,7 +297,7 @@ impl GraphStats<'_> {
     /// A declared index's posting length for the equality: its postings
     /// are a superset of the live values (ADR-0018: superseded versions
     /// stay until the next prune), so an upper bound.
-    fn index_estimate(&self, lid: u32, kid: u32, value: &Value) -> Option<RowEstimate> {
+    fn index_estimate(&self, lid: LabelId, kid: u32, value: &Value) -> Option<RowEstimate> {
         let rows = self.graph.pattern_equality_rows_by_id(lid, kid, value)?;
         Some(RowEstimate {
             rows,
@@ -294,7 +309,7 @@ impl GraphStats<'_> {
     /// other with the admitted values spread over the distinct count. A
     /// value the type gate declines (a null, a NaN, long text, a list) is
     /// unmeasured: the sketches never saw such a value.
-    fn sketch_estimate(&self, lid: u32, kid: u32, value: &Value) -> Option<RowEstimate> {
+    fn sketch_estimate(&self, lid: LabelId, kid: u32, value: &Value) -> Option<RowEstimate> {
         if !key_value_admitted(value) {
             return None;
         }
@@ -315,7 +330,7 @@ impl GraphStats<'_> {
     /// The caller picks what an absent label means for its figure.
     fn with_label_property<R>(
         &self,
-        (label, label_token): &NamedToken,
+        (label, label_token): &NamedToken<LabelId>,
         property: &NamedToken,
         read: impl FnOnce(&str, &str) -> R,
     ) -> Option<R> {
@@ -348,9 +363,9 @@ impl GraphStats<'_> {
     /// the labels (the `degree_tail` min discipline).
     fn min_over_labels<T: Default>(
         &self,
-        labels: &[NamedToken],
+        labels: &[NamedToken<LabelId>],
         rel_types: &[NamedToken],
-        price: impl Fn(Option<u32>, Option<&[u32]>) -> T,
+        price: impl Fn(Option<LabelId>, Option<&[u32]>) -> T,
         size: impl Fn(&T) -> u128,
     ) -> Option<T> {
         let type_ids = self.type_ids(rel_types);
@@ -361,7 +376,7 @@ impl GraphStats<'_> {
         labels
             .iter()
             .map(|(name, token)| {
-                self.id_of(name, *token)
+                self.id_of_label(name, *token)
                     .map_or_else(T::default, |id| price(Some(id), types))
             })
             .min_by_key(size)
@@ -369,21 +384,21 @@ impl GraphStats<'_> {
 }
 
 impl relate_planner::PatternStats for GraphStats<'_> {
-    fn label_rows(&self, (name, token): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (name, token): &NamedToken<LabelId>) -> Option<u64> {
         Some(
-            self.id_of(name, *token)
+            self.id_of_label(name, *token)
                 .map_or(0, |id| self.graph.label_count_by_id(id)),
         )
     }
 
     fn equality_rows(
         &self,
-        (label, label_token): &NamedToken,
+        (label, label_token): &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
         let value = self.resolve_seek_value(value)?;
-        let lid = self.id_of(label, *label_token)?;
+        let lid = self.id_of_label(label, *label_token)?;
         let kid = self.id_of(&property.0, property.1)?;
         self.graph.pattern_equality_rows_by_id(lid, kid, &value)
     }
@@ -396,7 +411,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// time, plus entering-row expressions when a row context is attached.
     fn range_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -422,7 +437,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// path answers for a label never interned.
     fn contains_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -442,7 +457,11 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// The per-key statistics of the `(label, property)` pair, shared with
     /// the graph's published entry; `None` while the label's statistics are
     /// unbuilt (a consult records the build request, the pump serves it).
-    fn key_stats(&self, label: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
+    fn key_stats(
+        &self,
+        label: &NamedToken<LabelId>,
+        property: &NamedToken,
+    ) -> Option<Arc<KeyStats>> {
         let (lid, kid) = self.pair_ids(label, property)?;
         self.graph.key_stats(lid, kid)
     }
@@ -458,7 +477,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// sketches.
     fn equality_estimate(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<RowEstimate> {
@@ -477,8 +496,8 @@ impl relate_planner::PatternStats for GraphStats<'_> {
 
     /// LABS-351: the live graph's histogram tail (the executor keeps the
     /// real one; the null stats default None).
-    fn degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
-        let label_id = self.id_of(&label.0, label.1)?;
+    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+        let label_id = self.id_of_label(&label.0, label.1)?;
         let type_id = self.id_of(&rel_type.0, rel_type.1)?;
         self.graph.pattern_degree_tail_by_id(label_id, type_id)
     }
@@ -495,7 +514,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// [`GraphStats::min_over_labels`].
     fn degree_moments(
         &self,
-        labels: &[NamedToken],
+        labels: &[NamedToken<LabelId>],
         rel_types: &[NamedToken],
     ) -> Option<DegreeMoments> {
         self.min_over_labels(
@@ -508,7 +527,11 @@ impl relate_planner::PatternStats for GraphStats<'_> {
 
     /// The live pair counts' in-degree sum, bounded the same way as
     /// [`PatternStats::degree_moments`]: the smallest per-label sum.
-    fn in_degree_sum(&self, labels: &[NamedToken], rel_types: &[NamedToken]) -> Option<u128> {
+    fn in_degree_sum(
+        &self,
+        labels: &[NamedToken<LabelId>],
+        rel_types: &[NamedToken],
+    ) -> Option<u128> {
         self.min_over_labels(
             labels,
             rel_types,
@@ -519,11 +542,11 @@ impl relate_planner::PatternStats for GraphStats<'_> {
 
     fn directional_degree_stats(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         rel_type: &NamedToken,
         dir: DegreeDir,
     ) -> Option<DirectionalDegreeStats> {
-        let Some(label_id) = self.id_of(&label.0, label.1) else {
+        let Some(label_id) = self.id_of_label(&label.0, label.1) else {
             return Some(DirectionalDegreeStats::default());
         };
         let Some(type_id) = self.id_of(&rel_type.0, rel_type.1) else {
@@ -538,8 +561,8 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         )
     }
 
-    fn in_degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
-        let label_id = self.id_of(&label.0, label.1)?;
+    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+        let label_id = self.id_of_label(&label.0, label.1)?;
         let type_id = self.id_of(&rel_type.0, rel_type.1)?;
         self.graph.pattern_in_degree_tail_by_id(label_id, type_id)
     }
@@ -547,7 +570,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn two_hop_count(
         &self,
         shape: TwoHopShape,
-        mid_label: Option<&NamedToken>,
+        mid_label: Option<&NamedToken<LabelId>>,
         first_type: &NamedToken,
         second_type: &NamedToken,
     ) -> Option<u128> {
@@ -562,7 +585,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         };
         let mid_id = match mid_label {
             None => None,
-            Some((name, token)) => match self.id_of(name, *token) {
+            Some((name, token)) => match self.id_of_label(name, *token) {
                 Some(id) => Some(id),
                 None => return Some(0),
             },

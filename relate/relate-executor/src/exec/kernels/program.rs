@@ -91,7 +91,7 @@ fn node_has_resolved(
     graph: &ExecGraph<'_>,
     node: NodeId,
     label: &SmallName,
-    id: Option<u32>,
+    id: Option<relate_names::LabelId>,
 ) -> bool {
     match id {
         Some(id) => matches!(
@@ -111,8 +111,8 @@ fn node_has_resolved(
 /// ([`NodePred::prepare`]): one interner lookup per label, never per
 /// candidate (ADR-0473).
 pub(crate) struct InternedLabels<'a> {
-    required: Vec<(&'a SmallName, Option<u32>)>,
-    any_of: Vec<(&'a SmallName, Option<u32>)>,
+    required: Vec<(&'a SmallName, Option<relate_names::LabelId>)>,
+    any_of: Vec<(&'a SmallName, Option<relate_names::LabelId>)>,
 }
 
 impl InternedLabels<'_> {

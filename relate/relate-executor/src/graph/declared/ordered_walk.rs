@@ -92,7 +92,7 @@ enum WalkCursor {
 
 /// A position in one range index's key order at a snapshot.
 pub(crate) struct OrderedPostedWalk {
-    pair: (u32, u32),
+    pair: (relate_names::LabelId, u32),
     ts: u64,
     direction: Extremum,
     /// Where the next step begins; advances to `Exclusive(key)` after each bucket.
@@ -114,7 +114,11 @@ impl Graph {
     /// `(label, key)`'s declared range index pair when it can answer in key
     /// order (see the module doc) — the whole eligibility question of an
     /// [`OrderedPostedWalk`], so a caller that only asks it builds no walk.
-    pub(crate) fn ordered_posted_pair(&self, label: &str, key: &str) -> Option<(u32, u32)> {
+    pub(crate) fn ordered_posted_pair(
+        &self,
+        label: &str,
+        key: &str,
+    ) -> Option<(relate_names::LabelId, u32)> {
         let pair = self.string_pair_id(label, key)?;
         if !self.drain_range_pair(pair.0, pair.1) {
             return None;

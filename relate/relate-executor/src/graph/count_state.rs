@@ -14,6 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use relate_core::NodeId;
+use relate_names::LabelId;
 
 use super::rebuild::{LabelCache, RelRow};
 use super::shard::{self, ShardPartition};
@@ -66,11 +67,11 @@ impl CountDelta {
 /// label set on either side of the edit.
 pub(super) struct LabelMutation<'a> {
     /// The node's label set before the mutation.
-    pub(super) before: &'a [u32],
+    pub(super) before: &'a [LabelId],
     /// The node's label set once the edit is installed.
-    pub(super) after: &'a [u32],
+    pub(super) after: &'a [LabelId],
     /// The labels that joined (Add) or left (Remove).
-    pub(super) labels: &'a [u32],
+    pub(super) labels: &'a [LabelId],
     pub(super) delta: CountDelta,
 }
 
@@ -94,7 +95,7 @@ pub(super) struct CountStats {
     /// GC), this map is bumped at every label-set mutation seam and
     /// drained on zero, charged to `used_bytes` per entry like the pair
     /// counts.
-    pub(super) label_counts: HashMap<u32, u64>,
+    pub(super) label_counts: HashMap<LabelId, u64>,
     /// ADR-0589: the exact live node count per distinct label SET, keyed
     /// by the node's label ids in label order (the order `labels(n)`
     /// reports), the empty set included. The grouped label aggregates'
@@ -103,7 +104,7 @@ pub(super) struct CountStats {
     /// sum to `node_total`. Bumped at the node-liveness seam and moved
     /// between entries by the label-mutation seam, drained on zero, and
     /// charged per entry like the other query-controlled maps.
-    pub(super) label_set_counts: HashMap<Vec<u32>, u64>,
+    pub(super) label_set_counts: HashMap<Vec<LabelId>, u64>,
     /// LABS-851: the exact total live node count — the counting
     /// operator's unlabeled single-node answer (`MATCH (n) RETURN
     /// count(n)`), which the per-label map cannot answer (a label-less
@@ -137,13 +138,13 @@ pub(super) struct RelCounts {
     /// Charged to `used_bytes` on entry creation (the LABS-351 security
     /// discipline: an uncharged query-controlled map is a memory-limit
     /// bypass).
-    pub(super) pair_counts: HashMap<(u32, u32, u32), u64>,
+    pub(super) pair_counts: HashMap<(LabelId, u32, LabelId), u64>,
     /// Exact count of live relationships of `type_id` whose start node carries
     /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
-    pub(super) start_label_counts: HashMap<(u32, u32), u64>,
+    pub(super) start_label_counts: HashMap<(u32, LabelId), u64>,
     /// Exact count of live relationships of `type_id` whose end node carries
     /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
-    pub(super) end_label_counts: HashMap<(u32, u32), u64>,
+    pub(super) end_label_counts: HashMap<(u32, LabelId), u64>,
     /// Exact count of live self-loop relationships (`start == end`) per type
     /// (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
     pub(super) self_loop_counts: HashMap<u32, u64>,
@@ -226,12 +227,12 @@ impl Graph {
     /// header, the count, and the map's slot estimate; the key's
     /// elements add [`Self::label_set_entry_bytes`]'s per-id width.
     const LABEL_SET_ENTRY_BYTES: u64 =
-        (std::mem::size_of::<Vec<u32>>() + std::mem::size_of::<u64>() + 48 + 64) as u64;
+        (std::mem::size_of::<Vec<LabelId>>() + std::mem::size_of::<u64>() + 48 + 64) as u64;
 
     /// One label-set entry's whole charge — the one spelling the bump
     /// folds and the structure recount both read, so the refund of a
     /// drained entry equals its creation charge by construction.
-    pub(super) fn label_set_entry_bytes(set: &[u32]) -> u64 {
+    pub(super) fn label_set_entry_bytes(set: &[LabelId]) -> u64 {
         Self::LABEL_SET_ENTRY_BYTES + std::mem::size_of_val(set) as u64
     }
 
@@ -241,7 +242,7 @@ impl Graph {
     /// took the locks directly before). Each reader holds its stats
     /// lock only for its own read — serial holds, matching
     /// `degree_stats_structure_bytes`' shape.
-    pub(super) fn label_count_keys(&self) -> HashSet<u32> {
+    pub(super) fn label_count_keys(&self) -> HashSet<LabelId> {
         self.count_stats
             .lock()
             .unwrap()
@@ -255,7 +256,7 @@ impl Graph {
     /// live node carries it. A point read under the bundle's guard: the
     /// admission estimate seeds its per-set overlay one probe per distinct
     /// set a batch touches, never a copy of the map.
-    fn committed_set_count(&self, set: &[u32]) -> u64 {
+    fn committed_set_count(&self, set: &[LabelId]) -> u64 {
         self.count_stats
             .lock()
             .unwrap()
@@ -277,8 +278,8 @@ impl Graph {
     /// re-seeded from the store.
     pub(super) fn estimate_set_move(
         &self,
-        overlay: &mut HashMap<Vec<u32>, u64>,
-        set: &[u32],
+        overlay: &mut HashMap<Vec<LabelId>, u64>,
+        set: &[LabelId],
         delta: CountDelta,
     ) -> i64 {
         let count = overlay
@@ -297,7 +298,7 @@ impl Graph {
     /// admission estimate's pair overlay seeds itself from this snapshot
     /// (the old keys-only seed priced charges but could not price a
     /// delete's drain-to-zero refund).
-    pub(super) fn pair_counts(&self) -> HashMap<(u32, u32, u32), u64> {
+    pub(super) fn pair_counts(&self) -> HashMap<(LabelId, u32, LabelId), u64> {
         self.count_stats.lock().unwrap().rel.pair_counts.clone()
     }
 
@@ -306,7 +307,7 @@ impl Graph {
     /// atomically under the single `count_stats` guard.
     pub(super) fn side_label_edge_and_node_counts(
         &self,
-        label_id: u32,
+        label_id: LabelId,
         type_id: u32,
         dir: relate_planner::DegreeDir,
     ) -> (u64, u64) {
@@ -323,7 +324,7 @@ impl Graph {
     /// Exact live node count for `label_id` from `count_stats.label_counts`
     /// (zero-degree nodes included; exact across deletes, label removals, and
     /// checkpoint restore where lazy label indexes are not yet populated).
-    pub(crate) fn exact_label_count_by_id(&self, label_id: u32) -> u64 {
+    pub(crate) fn exact_label_count_by_id(&self, label_id: LabelId) -> u64 {
         self.count_stats
             .lock()
             .unwrap()
@@ -341,7 +342,7 @@ impl Graph {
     /// the out-degree moments); unlabeled endpoints sit in no triple.
     pub(crate) fn pattern_in_degree_sum(
         &self,
-        label_id: Option<u32>,
+        label_id: Option<LabelId>,
         type_ids: Option<&[u32]>,
     ) -> u128 {
         let stats = self.count_stats.lock().unwrap();
@@ -365,10 +366,10 @@ impl Graph {
     /// product are the same loop with different sets, hand-rolled twice
     /// before.
     pub(super) fn charge_pair_cross(
-        pairs: &mut HashMap<(u32, u32, u32), u64>,
-        start_set: &[u32],
+        pairs: &mut HashMap<(LabelId, u32, LabelId), u64>,
+        start_set: &[LabelId],
         type_id: u32,
-        end_set: &[u32],
+        end_set: &[LabelId],
         delta: CountDelta,
     ) -> i64 {
         let mut charge = 0i64;
@@ -488,7 +489,7 @@ impl Graph {
     /// one fold every label-count bump rides (the `count_entry` walk
     /// with the entry-charge constant), so the label-mutation seam and
     /// the node-liveness seam share the policy, never a second copy.
-    fn fold_label_counts(stats: &mut CountStats, labels: &[u32], delta: CountDelta) -> i64 {
+    fn fold_label_counts(stats: &mut CountStats, labels: &[LabelId], delta: CountDelta) -> i64 {
         let mut charge = 0i64;
         for &label in labels {
             charge += Self::count_entry(
@@ -520,7 +521,7 @@ impl Graph {
 
     /// One node's label SET in or out of the set-count map (ADR-0589):
     /// the `count_entry` policy with the key's width in the entry charge.
-    fn fold_label_set(stats: &mut CountStats, labels: &[u32], delta: CountDelta) -> i64 {
+    fn fold_label_set(stats: &mut CountStats, labels: &[LabelId], delta: CountDelta) -> i64 {
         Self::count_entry(
             &mut stats.label_set_counts,
             labels,
@@ -533,7 +534,7 @@ impl Graph {
     /// count and the node total together (the pairing the node-liveness
     /// seam and the wholesale rebuild both ride, mirroring
     /// `fold_rel_stats`). Returns the two maps' entry charges.
-    fn fold_node_stats(stats: &mut CountStats, labels: &[u32], delta: CountDelta) -> i64 {
+    fn fold_node_stats(stats: &mut CountStats, labels: &[LabelId], delta: CountDelta) -> i64 {
         let charge = Self::fold_label_counts(stats, labels, delta)
             + Self::fold_label_set(stats, labels, delta);
         Self::fold_node_total(stats, delta);
@@ -548,9 +549,9 @@ impl Graph {
     /// map's cross product carries the LABS-351 charge.
     fn fold_rel_stats(
         counts: &mut RelCounts,
-        start_labels: &[u32],
+        start_labels: &[LabelId],
         type_id: u32,
-        end_labels: &[u32],
+        end_labels: &[LabelId],
         is_self_loop: bool,
         delta: CountDelta,
     ) -> i64 {
@@ -597,7 +598,7 @@ impl Graph {
     /// pairing invariant is loud in both directions: an Add overflow
     /// or a Remove underflow is a broken pairing, not a state to clip
     /// silently (the `count_entry` contract).
-    pub(super) fn bump_node_population_stats(&self, labels: &[u32], delta: CountDelta) {
+    pub(super) fn bump_node_population_stats(&self, labels: &[LabelId], delta: CountDelta) {
         self.bump_counts(|stats| Self::fold_node_stats(stats, labels, delta));
     }
 
@@ -710,9 +711,9 @@ impl Graph {
         rel_type: &str,
         end_label: &str,
     ) -> Option<u64> {
-        let s = self.interner.get_id(start_label)?;
+        let s = self.interner.label_id(start_label)?;
         let t = self.interner.get_id(rel_type)?;
-        let e = self.interner.get_id(end_label)?;
+        let e = self.interner.label_id(end_label)?;
         stats.rel.pair_counts.get(&(s, t, e)).copied()
     }
 
@@ -741,7 +742,9 @@ impl Graph {
     /// constraint-key estimate read this boundary.
     pub(crate) fn pattern_rel_type_rows(&self, rel_type: &str) -> u64 {
         let stats = self.count_stats.lock().unwrap();
-        self.interned_count(&stats.rel.rel_type_counts, rel_type)
+        self.interned_count(&stats.rel.rel_type_counts, rel_type, |name| {
+            self.interner.get_id(name)
+        })
     }
 
     /// [`Graph::pattern_rel_type_rows`] for an already-resolved token id.
@@ -844,7 +847,7 @@ impl Graph {
         &self,
         exact: impl FnOnce() -> bool,
     ) -> Option<Vec<LabelSetCount>> {
-        let mut sets: Vec<(Vec<u32>, u64)> = self.windowed_read(exact, |stats| {
+        let mut sets: Vec<(Vec<LabelId>, u64)> = self.windowed_read(exact, |stats| {
             Self::label_set_map_pays(stats).then(|| {
                 stats
                     .label_set_counts
@@ -868,7 +871,11 @@ impl Graph {
     /// by the label vocabulary, never the node count; `None` declines to
     /// the scan.
     pub(crate) fn windowed_label_names(&self, exact: impl FnOnce() -> bool) -> Option<Vec<String>> {
-        self.windowed_names(exact, |stats| &stats.label_counts)
+        self.windowed_names(
+            exact,
+            |stats| &stats.label_counts,
+            |id| self.interner.label_name(id).to_string(),
+        )
     }
 
     /// [`Self::windowed_label_names`] for relationship types: the keys of
@@ -877,19 +884,25 @@ impl Graph {
         &self,
         exact: impl FnOnce() -> bool,
     ) -> Option<Vec<String>> {
-        self.windowed_names(exact, |stats| &stats.rel.rel_type_counts)
+        self.windowed_names(
+            exact,
+            |stats| &stats.rel.rel_type_counts,
+            |id| String::from(&*self.interner.get(id)),
+        )
     }
 
     /// The names behind the keys of one maintained count map, read under
     /// the shared consistency window: the one body both name readers share.
-    fn windowed_names(
+    /// The map's id kind and its name resolution are the caller's, because a
+    /// label key and a relationship-type key are different id spaces.
+    fn windowed_names<Id: Copy + Eq + std::hash::Hash>(
         &self,
         exact: impl FnOnce() -> bool,
-        counts: impl FnOnce(&CountStats) -> &HashMap<u32, u64>,
+        counts: impl FnOnce(&CountStats) -> &HashMap<Id, u64>,
+        name: impl Fn(Id) -> String,
     ) -> Option<Vec<String>> {
         self.windowed_read(exact, |stats| {
-            let ids: Vec<u32> = counts(stats).keys().copied().collect();
-            Some(self.interner.label_strings(&ids))
+            Some(counts(stats).keys().copied().map(&name).collect())
         })
     }
 
@@ -897,9 +910,13 @@ impl Graph {
     /// intern the name, a missing name or a drained entry is a hard 0
     /// (exactness makes them equivalent), the one spelling of the
     /// family's unknown-name policy.
-    fn interned_count(&self, counts: &HashMap<u32, u64>, name: &str) -> u64 {
-        self.interner
-            .get_id(name)
+    fn interned_count<Id: Copy + Eq + std::hash::Hash>(
+        &self,
+        counts: &HashMap<Id, u64>,
+        name: &str,
+        resolve: impl Fn(&str) -> Option<Id>,
+    ) -> u64 {
+        resolve(name)
             .and_then(|id| counts.get(&id).copied())
             .unwrap_or(0)
     }
@@ -912,7 +929,11 @@ impl Graph {
     /// spelling rather than a second.
     pub(super) fn probe_count_under(&self, probe: CountProbe, stats: &CountStats) -> u64 {
         match probe {
-            CountProbe::Label(label) => self.interned_count(&stats.label_counts, label.as_str()),
+            CountProbe::Label(label) => {
+                self.interned_count(&stats.label_counts, label.as_str(), |name| {
+                    self.interner.label_id(name)
+                })
+            }
             CountProbe::Pair(s, t, e) => {
                 // None ≡ 0 by exactness (a drained entry leaves the
                 // map); an unknown name is a hard 0 the same way —
@@ -927,7 +948,11 @@ impl Graph {
             // (or unknown-name) type is a hard 0, and every type summed
             // is the directed total.
             CountProbe::AllNodes => stats.node_total,
-            CountProbe::RelType(t) => self.interned_count(&stats.rel.rel_type_counts, t.as_str()),
+            CountProbe::RelType(t) => {
+                self.interned_count(&stats.rel.rel_type_counts, t.as_str(), |name| {
+                    self.interner.get_id(name)
+                })
+            }
             CountProbe::RelTypeId(id) => stats.rel.rel_type_counts.get(&id).copied().unwrap_or(0),
             CountProbe::AllRels => stats
                 .rel

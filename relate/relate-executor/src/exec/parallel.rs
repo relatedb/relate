@@ -295,7 +295,7 @@ fn run_ids_morsels<Acc, Out, Work, Merge>(
     shared: &crate::overlay::SharedReadView<'_>,
     configured: usize,
     ids: &[NodeId],
-    prior_lids: &[Option<u32>],
+    prior_lids: &[Option<relate_names::LabelId>],
     count_reads: bool,
     budget: ParallelBudget,
     per_worker_bytes: u64,
@@ -453,7 +453,8 @@ where
                     return Ok(None);
                 }
                 let mut acc = init_acc;
-                let mut prior_lids: Vec<Option<u32>> = Vec::with_capacity(labels.len());
+                let mut prior_lids: Vec<Option<relate_names::LabelId>> =
+                    Vec::with_capacity(labels.len());
                 for label in labels {
                     let ids = ctx.graph.live_node_ids_with_label(label);
                     if ids.is_empty() {

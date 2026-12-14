@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use relate_executor::Graph;
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, SmallName};
 use relate_planner::PatternStats;
 
 use crate::Value;
@@ -217,13 +217,13 @@ impl PatternStats for GraphPatternStats<'_> {
     // plan-time ordering and exec-time start selection read the same
     // numbers. Only has_property_index and range_indexed_properties
     // (this crate's own plan-warning/notification facts) stay local.
-    fn label_rows(&self, label: &NamedToken) -> Option<u64> {
+    fn label_rows(&self, label: &NamedToken<LabelId>) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).label_rows(label)
     }
 
     fn equality_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -237,7 +237,7 @@ impl PatternStats for GraphPatternStats<'_> {
     /// `degree_tail` precedent, LABS-426).
     fn range_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -248,7 +248,7 @@ impl PatternStats for GraphPatternStats<'_> {
 
     fn contains_rows(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<relate_planner::ContainsCount> {
@@ -263,7 +263,7 @@ impl PatternStats for GraphPatternStats<'_> {
     /// LABS-426 (the mean-to-tail flip): the histogram tail rides the same
     /// delegation — without this forward the plan path answered the
     /// trait's default `None` and every live plan kept the mean.
-    fn degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).degree_tail(label, rel_type)
     }
 
@@ -275,7 +275,7 @@ impl PatternStats for GraphPatternStats<'_> {
     /// The degree moments ride the same delegation.
     fn degree_moments(
         &self,
-        labels: &[NamedToken],
+        labels: &[NamedToken<LabelId>],
         rel_types: &[NamedToken],
     ) -> Option<relate_planner::DegreeMoments> {
         relate_executor::GraphStats::new(self.graph, self.params).degree_moments(labels, rel_types)
@@ -286,7 +286,7 @@ impl PatternStats for GraphPatternStats<'_> {
     /// live plan could read a measured key (the `range_rows` precedent).
     fn key_stats(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
     ) -> Option<std::sync::Arc<relate_planner::KeyStats>> {
         self.key_stats_consulted.store(true, Ordering::Relaxed);
@@ -296,7 +296,7 @@ impl PatternStats for GraphPatternStats<'_> {
     /// The unindexed-equality estimate rides the same delegation.
     fn equality_estimate(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<relate_planner::RowEstimate> {
@@ -315,13 +315,17 @@ impl PatternStats for GraphPatternStats<'_> {
     }
 
     /// The in-degree sum rides the same delegation.
-    fn in_degree_sum(&self, labels: &[NamedToken], rel_types: &[NamedToken]) -> Option<u128> {
+    fn in_degree_sum(
+        &self,
+        labels: &[NamedToken<LabelId>],
+        rel_types: &[NamedToken],
+    ) -> Option<u128> {
         relate_executor::GraphStats::new(self.graph, self.params).in_degree_sum(labels, rel_types)
     }
 
     fn directional_degree_stats(
         &self,
-        label: &NamedToken,
+        label: &NamedToken<LabelId>,
         rel_type: &NamedToken,
         dir: relate_planner::DegreeDir,
     ) -> Option<relate_planner::DirectionalDegreeStats> {
@@ -329,14 +333,14 @@ impl PatternStats for GraphPatternStats<'_> {
             .directional_degree_stats(label, rel_type, dir)
     }
 
-    fn in_degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).in_degree_tail(label, rel_type)
     }
 
     fn two_hop_count(
         &self,
         shape: relate_planner::TwoHopShape,
-        mid_label: Option<&NamedToken>,
+        mid_label: Option<&NamedToken<LabelId>>,
         first_type: &NamedToken,
         second_type: &NamedToken,
     ) -> Option<u128> {
@@ -413,8 +417,11 @@ mod tests {
         graph.commit_write();
         let params = BTreeMap::new();
         let stats = super::GraphPatternStats::new(&graph, &params);
+        let named_label = |name: &str| {
+            relate_names::unresolved::<relate_names::LabelId>(SmallName::from_name(name))
+        };
         let named = |name: &str| relate_names::unresolved(SmallName::from_name(name));
-        let (city, country) = (named("City"), named("country"));
+        let (city, country) = (named_label("City"), named("country"));
         let value = Expr::String("C1".into());
         assert!(stats.key_stats(&city, &country).is_none(), "unbuilt");
         assert!(stats.equality_estimate(&city, &country, &value).is_none());
@@ -460,11 +467,14 @@ mod tests {
         graph.commit_write();
         let params = BTreeMap::new();
         let stats = super::GraphPatternStats::new(&graph, &params);
+        let named_label = |name: &str| {
+            relate_names::unresolved::<relate_names::LabelId>(SmallName::from_name(name))
+        };
         let named = |name: &str| (SmallName::from_name(name), Token::Unresolved);
         assert_eq!(
-            stats.in_degree_sum(&[named("Sink")], &[named("R")]),
+            stats.in_degree_sum(&[named_label("Sink")], &[named("R")]),
             Some(1)
         );
-        assert_eq!(stats.in_degree_sum(&[named("Src")], &[]), Some(0));
+        assert_eq!(stats.in_degree_sum(&[named_label("Src")], &[]), Some(0));
     }
 }

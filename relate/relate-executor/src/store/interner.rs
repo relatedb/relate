@@ -1,14 +1,21 @@
-//! The append-only string interner behind label, relationship-type and
-//! property-key ids (ADR-0033), and its plan-time [`TokenResolver`] seam
-//! (ADR-0541).
+//! The token dictionaries behind label, relationship-type and property-key
+//! ids (ADR-0033, ADR-0900), and their plan-time [`TokenResolver`] seam
+//! (ADR-0541). Labels have their own dictionary; relationship types and
+//! property keys still share the one append-only interner below until their
+//! own dictionaries land.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dashmap::DashMap;
+use relate_names::LabelId;
+
+use super::token_dict::TokenDict;
 
 #[derive(Debug, Default)]
 pub(crate) struct Interner {
+    /// The label dictionary: dense `LabelId`s, lock-free id→name reads.
+    labels: TokenDict<LabelId>,
     to_id: DashMap<Arc<str>, u32>,
     /// Dense, append-only id→string table. Entries are never removed or
     /// reassigned, so a read for a committed id is a plain shard lookup; only
@@ -24,7 +31,7 @@ pub(crate) struct Interner {
     bytes: AtomicU64,
     /// One label vector per distinct label-id list. Walk stubs clone the
     /// `Arc` instead of rebuilding the strings.
-    label_vecs: DashMap<Vec<u32>, Arc<Vec<String>>>,
+    label_vecs: DashMap<Vec<LabelId>, Arc<Vec<String>>>,
 }
 
 #[cfg(test)]
@@ -44,6 +51,13 @@ impl relate_names::TokenResolver for Interner {
     fn resolve(&self, name: &str) -> relate_names::Token {
         match self.get_id(name) {
             Some(id) => relate_names::Token::Id(relate_names::TokenId(id)),
+            None => relate_names::Token::Absent,
+        }
+    }
+
+    fn resolve_label(&self, name: &str) -> relate_names::Token<LabelId> {
+        match self.label_id(name) {
+            Some(id) => relate_names::Token::Id(id),
             None => relate_names::Token::Absent,
         }
     }
@@ -75,13 +89,30 @@ impl Interner {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
+        self.bytes.load(Ordering::Relaxed) + self.labels.bytes()
+    }
+
+    /// The id of `name` in the label dictionary, minting it on first sight.
+    pub(crate) fn intern_label(&self, name: &str) -> LabelId {
+        self.labels.intern(name)
+    }
+
+    /// The label id of `name`, when some node has carried it.
+    pub(crate) fn label_id(&self, name: &str) -> Option<LabelId> {
+        #[cfg(test)]
+        GET_ID_CALLS.with(|c| c.set(c.get() + 1));
+        self.labels.get_id(name)
+    }
+
+    /// The text of label `id`: borrowed, no `Arc` clone.
+    pub(crate) fn label_name(&self, id: LabelId) -> &str {
+        self.labels.name(id)
     }
 
     /// Distinct interned strings — the census harness's key count.
     #[cfg(feature = "research")]
     pub(crate) fn key_count(&self) -> usize {
-        self.to_id.len()
+        self.to_id.len() + self.labels.len()
     }
 
     pub(crate) fn get_id(&self, s: &str) -> Option<u32> {
@@ -103,13 +134,15 @@ impl Interner {
     /// The label strings for `ids`, in id order — the interner's one
     /// id→text conversion, which the stub cache and full materialization
     /// both read.
-    pub(crate) fn label_strings(&self, ids: &[u32]) -> Vec<String> {
-        ids.iter().map(|id| String::from(&*self.get(*id))).collect()
+    pub(crate) fn label_strings(&self, ids: &[LabelId]) -> Vec<String> {
+        ids.iter()
+            .map(|id| String::from(self.label_name(*id)))
+            .collect()
     }
 
     /// The label strings for `ids`, shared with every other stub of the
     /// same label list.
-    pub(crate) fn cached_labels(&self, ids: &[u32]) -> Arc<Vec<String>> {
+    pub(crate) fn cached_labels(&self, ids: &[LabelId]) -> Arc<Vec<String>> {
         if let Some(hit) = self.label_vecs.get(ids) {
             return Arc::clone(hit.value());
         }
@@ -149,14 +182,42 @@ mod tests {
     fn resolver_matches_interner_ids() {
         use relate_names::{Token, TokenId, TokenResolver};
         let i = Interner::default();
-        // label, relationship type, property key share the interner's id space
-        for name in ["Person", "KNOWS", "since"] {
+        // Relationship types and property keys share the interner's id space;
+        // labels have their own dictionary (ADR-0900).
+        for name in ["KNOWS", "since"] {
             let id = i.intern(name);
             assert_eq!(i.resolve(name), Token::Id(TokenId(id)));
         }
         for name in ["Absent", "MISSING", "nokey"] {
             assert_eq!(i.resolve(name), Token::Absent);
         }
+    }
+
+    /// The label dictionary numbers dense from 0, and a label and a property
+    /// key spelled the same hold independent ids: the two dictionaries are
+    /// separate, so label 0 and key 0 may name different tokens.
+    #[test]
+    fn label_and_key_dictionaries_are_independent() {
+        let i = Interner::default();
+        let label = i.intern_label("Shared");
+        assert_eq!(label.raw(), 0, "the first label interned is id 0");
+        let key = i.intern("Shared");
+        assert_eq!(key, 0, "the first key interned is id 0 too");
+        // Numerically equal, semantically distinct.
+        assert_eq!(i.label_name(label), "Shared");
+        assert_eq!(&*i.get(key), "Shared");
+        assert_eq!(i.label_id("Shared"), Some(label));
+        // The shared lookup never sees the label: the key dictionary holds
+        // the key id alone.
+        assert_eq!(i.get_id("Shared"), Some(key));
+        let other_label = i.intern_label("Other");
+        assert_eq!(
+            other_label.raw(),
+            1,
+            "labels number dense from the label table"
+        );
+        let other_key = i.intern("Other");
+        assert_eq!(other_key, 1, "keys number dense from the key table");
     }
 
     #[test]

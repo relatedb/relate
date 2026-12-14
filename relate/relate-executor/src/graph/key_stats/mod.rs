@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use relate_core::Value;
+use relate_names::LabelId;
 
 use super::{CoreMap, Graph};
 
@@ -59,7 +60,7 @@ mod tests;
 use ledger::Ledger;
 
 /// The consult map: every published key's statistics.
-type Published = CoreMap<(u32, u32), Arc<KeyStats>>;
+type Published = CoreMap<(LabelId, u32), Arc<KeyStats>>;
 
 /// The published statistics' byte budget (about 2,000 keys at the typical
 /// entry size). Outside the ADR-0042 logical charge, like the lazy pairs.
@@ -136,7 +137,7 @@ struct LabelState {
 #[derive(Debug, Default)]
 pub(super) struct KeyStatsState {
     published: Published,
-    labels: CoreMap<u32, LabelState>,
+    labels: CoreMap<LabelId, LabelState>,
     /// Labels with any state: zero keeps the write-path hook to one load.
     active: AtomicUsize,
     /// Labels waiting for the pump: zero keeps the pump, which every read
@@ -166,7 +167,7 @@ impl KeyStatsState {
 
     /// The consult: one lookup on a hit; on a miss, record a request when
     /// the label has never been asked for, or went stale.
-    fn get(&self, label: u32, key: u32) -> Option<Arc<KeyStats>> {
+    fn get(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
         if let Some(found) = self.published.get(&(label, key)) {
             return Some(Arc::clone(&found));
         }
@@ -177,13 +178,13 @@ impl KeyStatsState {
     /// The published statistics of one key without recording a request:
     /// the read for a consumer that benefits from statistics when they
     /// exist but must not make a build happen on their account.
-    fn peek(&self, label: u32, key: u32) -> Option<Arc<KeyStats>> {
+    fn peek(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
         self.published
             .get(&(label, key))
             .map(|found| Arc::clone(&found))
     }
 
-    fn request(&self, label: u32) {
+    fn request(&self, label: LabelId) {
         match self.labels.entry(label) {
             dashmap::mapref::entry::Entry::Vacant(slot) => {
                 // The entry's shard stays locked while the counters move, so
@@ -207,7 +208,7 @@ impl KeyStatsState {
     }
 
     /// One node write against `label`.
-    fn note_write(&self, label: u32) {
+    fn note_write(&self, label: LabelId) {
         if self.active.load(Ordering::Relaxed) == 0 {
             return;
         }
@@ -235,7 +236,7 @@ impl KeyStatsState {
     /// Drop a label's published entries, whether any were published. The
     /// caller holds the label's state (lock order: labels, then the
     /// ledger, then published).
-    fn evict_label(&self, label: u32) -> bool {
+    fn evict_label(&self, label: LabelId) -> bool {
         self.ledger
             .lock()
             .expect("ledger lock")
@@ -249,11 +250,11 @@ impl KeyStatsState {
     }
 
     /// Claim one requested label for the pump.
-    fn claim_requested(&self) -> Option<u32> {
+    fn claim_requested(&self) -> Option<LabelId> {
         if !self.has_requests() {
             return None;
         }
-        let candidates: Vec<u32> = self
+        let candidates: Vec<LabelId> = self
             .labels
             .iter()
             .filter(|e| e.phase == Phase::Requested)
@@ -274,7 +275,7 @@ impl KeyStatsState {
 
     /// Give a claimed label back to the queue: its scan was abandoned, so
     /// the next pump serves it again.
-    fn unclaim(&self, label: u32) {
+    fn unclaim(&self, label: LabelId) {
         let Some(mut state) = self.labels.get_mut(&label) else {
             return;
         };
@@ -343,7 +344,7 @@ impl Graph {
     /// declined or evicted. A hit is one map lookup; a miss never blocks
     /// and never waits for a build in flight (a first miss records a build
     /// request for [`Graph::build_pending_key_stats`]).
-    pub(crate) fn key_stats(&self, label: u32, key: u32) -> Option<Arc<KeyStats>> {
+    pub(crate) fn key_stats(&self, label: LabelId, key: u32) -> Option<Arc<KeyStats>> {
         // The any-label bucket has no per-label writes to age it, so it is
         // unsupported: unmeasured, and no build is requested.
         if label == self.indexes.star_label_id {
@@ -361,7 +362,7 @@ impl Graph {
     /// `None` while the label is unbuilt, stale, or the key was declined.
     /// The unsupported any-label bucket is never in the published map (a
     /// request for it is refused before any build), so it needs no case.
-    pub(super) fn published_distinct(&self, label: u32, key: u32) -> Option<u64> {
+    pub(super) fn published_distinct(&self, label: LabelId, key: u32) -> Option<u64> {
         self.indexes.key_stats.peek(label, key).map(|s| s.distinct)
     }
 
@@ -370,7 +371,7 @@ impl Graph {
     /// `GraphStats`.
     #[cfg(test)]
     pub(crate) fn key_stats_named(&self, label: &str, property: &str) -> Option<Arc<KeyStats>> {
-        let label = self.interner.get_id(label)?;
+        let label = self.interner.label_id(label)?;
         let key = self.interner.get_id(property)?;
         self.key_stats(label, key)
     }
@@ -407,7 +408,7 @@ impl Graph {
     }
 
     /// One node write against each of `labels`: the staleness count.
-    pub(super) fn key_stats_note_write(&self, labels: &[u32]) {
+    pub(super) fn key_stats_note_write(&self, labels: &[LabelId]) {
         for &label in labels {
             self.indexes.key_stats.note_write(label);
         }
@@ -427,7 +428,7 @@ impl Graph {
             .map(|entry| {
                 let (label, key) = *entry.key();
                 PublishedKeyStats {
-                    label: self.interner.get(label),
+                    label: Arc::from(self.interner.label_name(label)),
                     property: self.interner.get(key),
                     stats: Arc::clone(entry.value()),
                 }
@@ -442,7 +443,7 @@ impl Graph {
     #[cfg(test)]
     pub(super) fn key_stats_published(
         &self,
-        label: u32,
+        label: LabelId,
     ) -> std::collections::BTreeMap<u32, Arc<KeyStats>> {
         self.indexes
             .key_stats

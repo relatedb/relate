@@ -359,7 +359,7 @@ impl crate::graph::PropStore for ShortFolds {
 
     fn folds(
         &self,
-        _labels: &[u32],
+        _labels: &[relate_names::LabelId],
         _kid: u32,
         wants: &[crate::graph::PropFold],
     ) -> Option<Vec<Value>> {

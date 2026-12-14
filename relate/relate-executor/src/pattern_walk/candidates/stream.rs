@@ -18,7 +18,7 @@ pub(crate) enum CandidateStream {
     AllNodes,
     IdRange(IdBounds),
     LabelIdRange {
-        lid: Option<u32>,
+        lid: Option<relate_names::LabelId>,
         label: String,
         bounds: IdBounds,
     },
@@ -110,7 +110,7 @@ pub(super) fn stream_label_union(
     step: usize,
     mut f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
-    let mut prior: Vec<(&str, Option<u32>)> = Vec::with_capacity(labels.len());
+    let mut prior: Vec<(&str, Option<relate_names::LabelId>)> = Vec::with_capacity(labels.len());
     let mut buf = Vec::with_capacity(step);
     for label in labels {
         let ids = graph.live_node_ids_with_label(label);

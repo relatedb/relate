@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use relate_core::NodeId;
+use relate_names::LabelId;
 use relate_planner::ContainsCount;
 
 use super::{visible_version, Graph};
@@ -75,7 +76,7 @@ pub(super) struct ContainsMemo {
     /// committed data it sampled.
     ts: u64,
     /// `(label_id, key_id)` → the epoch's needle estimates.
-    entries: HashMap<(u32, u32), NeedleEstimates>,
+    entries: HashMap<(LabelId, u32), NeedleEstimates>,
 }
 
 impl Graph {
@@ -118,7 +119,10 @@ impl Graph {
         needle: &str,
         ts: u64,
     ) -> ContainsCount {
-        let pair = match (self.interner.get_id(label), self.interner.get_id(property)) {
+        let pair = match (
+            self.interner.label_id(label),
+            self.interner.get_id(property),
+        ) {
             (Some(lid), Some(kid)) => (lid, kid),
             // A key the store never interned can match nothing, but the
             // label's bucket is still the scan a seed there would pay; a
@@ -155,7 +159,7 @@ impl Graph {
     /// the unseekable filter pays that scan before any match, the cost
     /// the compound start estimate (ADR-0474) floors the seed's walk
     /// with.
-    fn scan_contains_sample(&self, pair: (u32, u32), needle: &str, ts: u64) -> ContainsCount {
+    fn scan_contains_sample(&self, pair: (LabelId, u32), needle: &str, ts: u64) -> ContainsCount {
         let (lid, kid) = pair;
         // (sample, bucket rows): the copy takes at most the bound, and the
         // bucket's whole size is the extrapolation's denominator base.
@@ -206,7 +210,12 @@ impl Graph {
 
     /// The memo read of the current epoch: `None` on a miss or when the
     /// epoch moved (the caller rescans and stores under the new epoch).
-    fn contains_memo_hit(&self, ts: u64, pair: (u32, u32), needle: &str) -> Option<ContainsCount> {
+    fn contains_memo_hit(
+        &self,
+        ts: u64,
+        pair: (LabelId, u32),
+        needle: &str,
+    ) -> Option<ContainsCount> {
         let memo = self
             .contains_memo
             .lock()
@@ -221,7 +230,13 @@ impl Graph {
     /// clears instead of growing (the query-controlled-map bound, see
     /// [`ContainsMemo`](struct@ContainsMemo)). Concurrent samplers of one
     /// needle update the slot in place rather than stacking duplicates.
-    fn contains_memo_store(&self, ts: u64, pair: (u32, u32), needle: &str, count: ContainsCount) {
+    fn contains_memo_store(
+        &self,
+        ts: u64,
+        pair: (LabelId, u32),
+        needle: &str,
+        count: ContainsCount,
+    ) {
         let mut memo = self
             .contains_memo
             .lock()

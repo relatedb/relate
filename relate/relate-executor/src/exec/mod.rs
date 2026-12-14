@@ -315,7 +315,7 @@ use crate::ctx::QueryCtx;
 /// Hoisted from `exec/bulk.rs` (round 4, F-4-1): the static-mirror
 /// discrimination the bulk-write recognizer and the count-only shape
 /// recognizer share — one canonical helper per policy.
-pub(crate) fn static_label_tree(expr: &LabelExpr, names: &[(SmallName, Token)]) -> bool {
+pub(crate) fn static_label_tree<K>(expr: &LabelExpr, names: &[(SmallName, Token<K>)]) -> bool {
     fn leaves<'a>(expr: &'a LabelExpr, out: &mut Vec<&'a SmallName>) -> bool {
         match expr {
             LabelExpr::Label(name) => {
@@ -341,7 +341,7 @@ pub(crate) fn static_label_tree(expr: &LabelExpr, names: &[(SmallName, Token)]) 
 /// consults: gate on static-vs-dynamic, never on presence (round 4,
 /// F-4-1/F-4-2: the raw front-lowered shape carries the static mirror,
 /// and a presence gate would decline real pipeline shapes).
-pub(crate) fn label_expr_ok(expr: &Option<LabelExpr>, names: &[(SmallName, Token)]) -> bool {
+pub(crate) fn label_expr_ok<K>(expr: &Option<LabelExpr>, names: &[(SmallName, Token<K>)]) -> bool {
     expr.as_ref().is_none_or(|e| static_label_tree(e, names))
 }
 

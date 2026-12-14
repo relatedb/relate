@@ -18,7 +18,7 @@ use relate_ir::{
     Clause, Expr, NodePattern, OrderItem, PathPattern, PatternElement, Projection, Query,
     RelPattern,
 };
-use relate_names::{NamedToken, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, SmallName, Token, TokenResolver};
 
 /// Resolve every covered name in `query` against `resolver`.
 pub(crate) fn resolve_query(query: &mut Query, resolver: &dyn TokenResolver) {
@@ -44,6 +44,12 @@ fn resolve_value_defs(value_defs: &mut [relate_ir::ValueClause], resolver: &dyn 
 
 fn token_of(name: &SmallName, resolver: &dyn TokenResolver) -> Token {
     name.with_str(|text| resolver.resolve(text))
+}
+
+/// [`token_of`] for a node label, resolved against the label dictionary
+/// (ADR-0900).
+fn token_of_label(name: &SmallName, resolver: &dyn TokenResolver) -> relate_names::Token<LabelId> {
+    name.with_str(|text| resolver.resolve_label(text))
 }
 
 fn resolve_clause(clause: &mut Clause, resolver: &dyn TokenResolver) {
@@ -159,7 +165,7 @@ fn resolve_elements(elements: &mut [PatternElement], resolver: &dyn TokenResolve
 
 fn resolve_node(node: &mut NodePattern, resolver: &dyn TokenResolver) {
     for (name, token) in &mut node.labels {
-        *token = token_of(name, resolver);
+        *token = token_of_label(name, resolver);
     }
     resolve_opt_expr(node.properties.as_mut(), resolver);
     node.prop_keys = map_key_tokens(node.properties.as_ref(), resolver);
@@ -231,6 +237,14 @@ mod tests {
                 None => Token::Absent,
             }
         }
+
+        fn resolve_label(&self, name: &str) -> relate_names::Token<LabelId> {
+            // The label dictionary holds `Person` as its first label.
+            match name {
+                "Person" => relate_names::Token::Id(LabelId::from_raw(0)),
+                _ => relate_names::Token::Absent,
+            }
+        }
     }
 
     fn plan_of(cypher: &str) -> LogicalPlan {
@@ -258,7 +272,7 @@ mod tests {
         let labels = &patterns[0].nodes[0].labels;
         assert_eq!(labels.len(), 2);
         assert_eq!(labels[0].0, "Person");
-        assert_eq!(labels[0].1, Token::Id(TokenId(0)));
+        assert_eq!(labels[0].1, Token::Id(LabelId::from_raw(0)));
         assert_eq!(labels[1].0, "Employee");
     }
 
@@ -266,7 +280,7 @@ mod tests {
     fn match_names_resolve_to_ids_and_unknown_names_to_absent() {
         let plan = plan_of("MATCH (n:Person)-[:KNOWS]->(m) WHERE n.age > 1 RETURN m");
         let (node, rel) = first_hop(&plan);
-        assert_eq!(node.labels[0].1, Token::Id(TokenId(0)));
+        assert_eq!(node.labels[0].1, Token::Id(LabelId::from_raw(0)));
         assert_eq!(rel.types[0].1, Token::Id(TokenId(1)));
         let Clause::Match {
             where_clause: Some(Expr::Binary { left, .. }),

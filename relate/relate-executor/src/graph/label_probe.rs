@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use relate_core::{NodeId, RelId};
 use relate_ir::RelPattern;
-use relate_names::Token;
+use relate_names::{LabelId, Token};
 
 use crate::store::{LiveNode, RelTypes};
 
@@ -87,7 +87,7 @@ impl LabelMemo {
 #[derive(Clone)]
 pub(crate) struct LabelProbe {
     snapshot_ts: u64,
-    memos: Arc<Mutex<HashMap<u32, LabelMemo>>>,
+    memos: Arc<Mutex<HashMap<LabelId, LabelMemo>>>,
 }
 
 impl LabelProbe {
@@ -98,7 +98,7 @@ impl LabelProbe {
         }
     }
 
-    fn memos(&self) -> MutexGuard<'_, HashMap<u32, LabelMemo>> {
+    fn memos(&self) -> MutexGuard<'_, HashMap<LabelId, LabelMemo>> {
         self.memos.lock().unwrap_or_else(|poisoned| {
             // A panic mid-probe can leave a memo half-updated. The memos only
             // cache snapshot facts, so dropping them is always correct.
@@ -184,8 +184,8 @@ impl Graph {
     /// Interned id of `label`. `None` means no node has ever carried it: the
     /// interner is append-only and a label is interned before any version
     /// carrying it is installed.
-    pub(crate) fn label_id(&self, label: &str) -> Option<u32> {
-        self.interner.get_id(label)
+    pub(crate) fn label_id(&self, label: &str) -> Option<LabelId> {
+        self.interner.label_id(label)
     }
 
     /// Interned id of property key `key`; `None` when no payload ever
@@ -251,7 +251,7 @@ impl Graph {
     /// short read guard, and whether that copy took the whole set
     /// (`len <= cap`). A label with no set copies nothing, and that copy is
     /// whole.
-    pub(super) fn label_index_copy(&self, lid: u32, cap: usize) -> (Vec<NodeId>, bool) {
+    pub(super) fn label_index_copy(&self, lid: LabelId, cap: usize) -> (Vec<NodeId>, bool) {
         match self.indexes.label_index.get(&lid) {
             Some(set) => set.copy_capped(cap),
             None => (Vec::new(), true),
@@ -265,7 +265,7 @@ impl Graph {
     /// `nodes` guard so lock order (`nodes -> label_index`) is never reversed.
     pub(crate) fn next_label_chunk_in_bounds_at(
         &self,
-        lid: u32,
+        lid: LabelId,
         cursor: &mut Option<NodeId>,
         range: super::LabelIdRange,
         ts: u64,
@@ -300,7 +300,7 @@ impl Graph {
     /// concurrent commit modified the bucket) or `offset >= expected_len`.
     pub(crate) fn label_bucket_nth_id_if_len(
         &self,
-        lid: u32,
+        lid: LabelId,
         expected_len: usize,
         offset: usize,
         direction: super::Extremum,
@@ -332,7 +332,7 @@ impl Graph {
 
     /// Whether `id`'s newest version visible at `ts` exists and carries
     /// label id `lid`, read under one short `nodes` read guard.
-    pub(super) fn node_carries_label_at(&self, id: NodeId, lid: u32, ts: u64) -> bool {
+    pub(super) fn node_carries_label_at(&self, id: NodeId, lid: LabelId, ts: u64) -> bool {
         self.with_visible_node(id, ts, |live| live.has_label(lid))
             .unwrap_or(false)
     }
@@ -341,13 +341,13 @@ impl Graph {
     /// it — the one interning lookup a caller that checks the label per
     /// candidate makes (ADR-0473's prepared programs), instead of one per
     /// candidate.
-    pub(crate) fn interned_label_id(&self, label: &str) -> Option<u32> {
+    pub(crate) fn interned_label_id(&self, label: &str) -> Option<LabelId> {
         self.label_id(label)
     }
 
     /// Whether `id`'s version visible at `ts` carries the interned label
     /// `lid`. `None` when no version is visible.
-    pub(crate) fn node_has_label_id_at(&self, id: NodeId, ts: u64, lid: u32) -> Option<bool> {
+    pub(crate) fn node_has_label_id_at(&self, id: NodeId, ts: u64, lid: LabelId) -> Option<bool> {
         self.with_visible_node(id, ts, |live| live.has_label(lid))
     }
 
@@ -383,7 +383,7 @@ impl Graph {
         &self,
         batch: &[NodeId],
         ts: u64,
-        prior_lids: &[Option<u32>],
+        prior_lids: &[Option<LabelId>],
         out: &mut Vec<NodeId>,
     ) {
         out.clear();

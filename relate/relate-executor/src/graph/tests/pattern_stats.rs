@@ -857,12 +857,13 @@ fn degree_moments_sum_the_selected_histograms() {
             .unwrap();
     }
     g.commit_write();
+    let label = |name: &str| g.interner.label_id(name).unwrap();
     let id = |name: &str| g.interner.get_id(name).unwrap();
     let moments = |sum, sum_sq| DegreeMoments { sum, sum_sq };
 
     // (Big, R): one node in [16, 31]: mean 23, mean square (256 + 496 + 961) / 3.
     assert_eq!(
-        g.pattern_degree_moments(Some(id("Big")), Some(&[id("R")])),
+        g.pattern_degree_moments(Some(label("Big")), Some(&[id("R")])),
         moments(23, 571)
     );
     // Every label of R adds Small's degree-1 node.
@@ -873,7 +874,7 @@ fn degree_moments_sum_the_selected_histograms() {
     // Untyped: Big's S bucket joins (one node in [2, 3]: 2, (4 + 6 + 9) / 3)
     // and the one node's two types cross: (23 + 2)^2 - 23^2 - 2^2 = 92.
     assert_eq!(
-        g.pattern_degree_moments(Some(id("Big")), None),
+        g.pattern_degree_moments(Some(label("Big")), None),
         moments(25, 577 + 92)
     );
     // No histogram entry: zero moments.
@@ -905,19 +906,20 @@ fn in_degree_sum_reads_the_pair_counts_end_side() {
     g.create_rel(hub, bare, "R".into(), BTreeMap::new())
         .unwrap();
     g.commit_write();
+    let label = |name: &str| g.interner.label_id(name).unwrap();
     let id = |name: &str| g.interner.get_id(name).unwrap();
 
     assert_eq!(
-        g.pattern_in_degree_sum(Some(id("Leaf")), Some(&[id("R")])),
+        g.pattern_in_degree_sum(Some(label("Leaf")), Some(&[id("R")])),
         4
     );
     assert_eq!(
-        g.pattern_in_degree_sum(Some(id("Leaf")), Some(&[id("S")])),
+        g.pattern_in_degree_sum(Some(label("Leaf")), Some(&[id("S")])),
         1
     );
-    assert_eq!(g.pattern_in_degree_sum(Some(id("Leaf")), None), 5);
+    assert_eq!(g.pattern_in_degree_sum(Some(label("Leaf")), None), 5);
     assert_eq!(g.pattern_in_degree_sum(None, Some(&[id("R")])), 4);
     // The source side has none: the pair counts' end is the hub's never.
-    assert_eq!(g.pattern_in_degree_sum(Some(id("Hub")), None), 0);
+    assert_eq!(g.pattern_in_degree_sum(Some(label("Hub")), None), 0);
     assert_eq!(Graph::default().pattern_in_degree_sum(None, None), 0);
 }

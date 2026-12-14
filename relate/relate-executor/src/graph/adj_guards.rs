@@ -8,7 +8,7 @@
 
 use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
-use relate_names::SmallName;
+use relate_names::{LabelId, SmallName};
 
 use crate::adjacency::{ArenaReadGuard, TypedAdj};
 use crate::store::{LiveNode, LiveRel, RelTypes};
@@ -26,15 +26,15 @@ use super::Graph;
 /// without duplicating the unsatisfiable check or unwrapping label ids.
 #[derive(Clone, Copy)]
 pub(crate) struct LabelRequest<'a> {
-    required: &'a [(&'a SmallName, Option<u32>)],
-    any_of: &'a [(&'a SmallName, Option<u32>)],
+    required: &'a [(&'a SmallName, Option<LabelId>)],
+    any_of: &'a [(&'a SmallName, Option<LabelId>)],
 }
 
 impl<'a> LabelRequest<'a> {
     #[inline]
     pub(crate) fn resolve(
-        required: &'a [(&'a SmallName, Option<u32>)],
-        any_of: &'a [(&'a SmallName, Option<u32>)],
+        required: &'a [(&'a SmallName, Option<LabelId>)],
+        any_of: &'a [(&'a SmallName, Option<LabelId>)],
     ) -> Option<Self> {
         if required.iter().any(|&(_, id)| id.is_none())
             || (!any_of.is_empty() && any_of.iter().all(|&(_, id)| id.is_none()))
@@ -67,7 +67,7 @@ impl NodeReadGuard<'_> {
     /// Whether `id`'s version visible at `ts` exists and carries interned label
     /// `lid`.
     #[inline]
-    pub(crate) fn has_label_at(&self, id: NodeId, lid: u32, ts: u64) -> bool {
+    pub(crate) fn has_label_at(&self, id: NodeId, lid: LabelId, ts: u64) -> bool {
         self.0
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))

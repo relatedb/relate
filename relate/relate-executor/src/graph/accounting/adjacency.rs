@@ -330,6 +330,9 @@ impl Graph {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::graph) struct FreshIds {
     fresh: HashMap<String, u32>,
+    /// Label names this batch minted: labels are their own id space
+    /// (ADR-0900), so a label and a type of the same name mint apart.
+    fresh_labels: HashMap<String, relate_names::LabelId>,
     next: u32,
 }
 
@@ -337,6 +340,7 @@ impl FreshIds {
     pub(in crate::graph) fn new() -> Self {
         Self {
             fresh: HashMap::new(),
+            fresh_labels: HashMap::new(),
             next: u32::MAX,
         }
     }
@@ -351,6 +355,23 @@ impl FreshIds {
                 let id = self.next;
                 self.next = self.next.saturating_sub(1);
                 self.fresh.insert(name.to_string(), id);
+                id
+            })
+    }
+
+    /// [`FreshIds::resolve`] for a node label, against the label dictionary.
+    pub(in crate::graph) fn resolve_label(
+        &mut self,
+        g: &Graph,
+        name: &str,
+    ) -> relate_names::LabelId {
+        g.interner
+            .label_id(name)
+            .or_else(|| self.fresh_labels.get(name).copied())
+            .unwrap_or_else(|| {
+                let id = relate_names::LabelId::from_raw(self.next);
+                self.next = self.next.saturating_sub(1);
+                self.fresh_labels.insert(name.to_string(), id);
                 id
             })
     }

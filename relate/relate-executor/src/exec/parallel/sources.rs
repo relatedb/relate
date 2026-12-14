@@ -22,7 +22,7 @@ use crate::overlay::ExecGraph;
 fn dedup_prior_labels(
     worker_graph: &ExecGraph<'_>,
     raw_batch: &[NodeId],
-    prior_lids: &[Option<u32>],
+    prior_lids: &[Option<relate_names::LabelId>],
     buf: &mut Vec<NodeId>,
     count_reads: bool,
 ) -> bool {
@@ -72,7 +72,7 @@ pub(crate) struct MorselSource<'s> {
 pub(super) enum MorselSourceKind<'s> {
     Ids {
         ids: &'s [NodeId],
-        prior_lids: &'s [Option<u32>],
+        prior_lids: &'s [Option<relate_names::LabelId>],
         chunk_size: usize,
         count_reads: bool,
         cursor: &'s AtomicUsize,
@@ -86,7 +86,7 @@ pub(super) enum MorselSourceKind<'s> {
     },
     SerialIds {
         ids: &'s [NodeId],
-        prior_lids: &'s [Option<u32>],
+        prior_lids: &'s [Option<relate_names::LabelId>],
         count_reads: bool,
         halted: &'s AtomicBool,
     },

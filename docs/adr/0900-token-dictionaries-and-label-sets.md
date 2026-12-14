@@ -5,7 +5,7 @@ claim: 4450b0cbcd870db57dcb75b943bb184a22c64bea
 date: 2026-12-11
 deciders: Relate maintainers
 name: 0900-token-dictionaries-and-label-sets
-status: proposed
+status: accepted
 tags:
   - catalog
   - executor

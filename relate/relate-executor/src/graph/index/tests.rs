@@ -168,8 +168,8 @@ fn equality_postings_len_matches_the_bucket_without_cloning_it() {
 }
 
 /// Plan-time schema reads: the catalog knows labels/rel types from the
-/// first write, and a property-key miss is a true miss while labels and
-/// types share the interner (ADR-0363 decision 5).
+/// first write, and a property-key miss is a true miss (ADR-0363
+/// decision 5).
 #[test]
 fn schema_presence_reads_never_false_positive_an_absent_name() {
     let g = Graph::default();
@@ -190,8 +190,8 @@ fn schema_presence_reads_never_false_positive_an_absent_name() {
 
     assert!(g.has_label("N"));
     assert!(g.has_rel_type("T"));
-    // A key written by CREATE is known; the label/type share the interner,
-    // but the one thing the warning needs is the miss direction below.
+    // A key written by CREATE is known; the one thing the warning needs is
+    // the miss direction below.
     assert!(g.has_property_key("k"));
     assert!(!g.has_property_key("never_written"));
     assert!(!g.has_label("Never"));

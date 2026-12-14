@@ -600,9 +600,9 @@ impl CatalogName {
 /// labels and relationship types, parameterized over the leaf collector —
 /// the mention set (`collect_label_names`) for the unknown-name detectors,
 /// the positive-evidence set for the 03N95 detector.
-fn resolve_names_with(
+fn resolve_names_with<K>(
     expr: Option<&LabelExpr>,
-    names: &[(SmallName, Token)],
+    names: &[(SmallName, Token<K>)],
     out: &mut BTreeSet<String>,
     collect: fn(&LabelExpr, &mut BTreeSet<String>),
 ) {
@@ -615,9 +615,9 @@ fn resolve_names_with(
 
 /// The mention-set spelling of [`resolve_names_with`] — the unknown-name
 /// detectors' form.
-fn resolve_names(
+fn resolve_names<K>(
     expr: Option<&LabelExpr>,
-    names: &[(SmallName, Token)],
+    names: &[(SmallName, Token<K>)],
     out: &mut BTreeSet<String>,
 ) {
     resolve_names_with(expr, names, out, collect_label_names);

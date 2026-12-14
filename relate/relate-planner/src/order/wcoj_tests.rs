@@ -106,13 +106,13 @@ impl DirectedStubStats {
 }
 
 impl PatternStats for DirectedStubStats {
-    fn label_rows(&self, (name, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (name, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         name.with_str(|s| self.labels.get(s).copied())
     }
 
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         (prop, _): &NamedToken,
         _value: &Expr,
     ) -> Option<u64> {
@@ -123,7 +123,7 @@ impl PatternStats for DirectedStubStats {
 
     fn contains_rows(
         &self,
-        _label: &NamedToken,
+        _label: &NamedToken<relate_names::LabelId>,
         _property: &NamedToken,
         _needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -136,7 +136,7 @@ impl PatternStats for DirectedStubStats {
 
     fn degree_moments(
         &self,
-        labels: &[NamedToken],
+        labels: &[NamedToken<relate_names::LabelId>],
         rel_types: &[NamedToken],
     ) -> Option<DegreeMoments> {
         if !self.enable_directed_sums || labels.is_empty() || rel_types.is_empty() {
@@ -159,7 +159,11 @@ impl PatternStats for DirectedStubStats {
         Some(DegreeMoments { sum, sum_sq: sum })
     }
 
-    fn in_degree_sum(&self, labels: &[NamedToken], rel_types: &[NamedToken]) -> Option<u128> {
+    fn in_degree_sum(
+        &self,
+        labels: &[NamedToken<relate_names::LabelId>],
+        rel_types: &[NamedToken],
+    ) -> Option<u128> {
         if !self.enable_directed_sums || labels.is_empty() || rel_types.is_empty() {
             return None;
         }
@@ -181,7 +185,7 @@ impl PatternStats for DirectedStubStats {
 
     fn directional_degree_stats(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         (rel, _): &NamedToken,
         dir: DegreeDir,
     ) -> Option<DirectionalDegreeStats> {
@@ -193,7 +197,7 @@ impl PatternStats for DirectedStubStats {
     fn two_hop_count(
         &self,
         shape: TwoHopShape,
-        mid_label: Option<&NamedToken>,
+        mid_label: Option<&NamedToken<relate_names::LabelId>>,
         (t1, _): &NamedToken,
         (t2, _): &NamedToken,
     ) -> Option<u128> {

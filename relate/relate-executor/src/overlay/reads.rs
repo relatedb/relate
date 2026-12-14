@@ -23,7 +23,7 @@ pub(crate) enum ScanNode<'a> {
 impl ScanNode<'_> {
     /// Whether the node carries `label`, by the interned `lid` on the
     /// live record and by the string on the scratch copy.
-    pub(crate) fn has_label(&self, label: &str, lid: Option<u32>) -> bool {
+    pub(crate) fn has_label(&self, label: &str, lid: Option<relate_names::LabelId>) -> bool {
         match self {
             Self::Scratch(n) => n.labels().iter().any(|l| l == label),
             Self::Live(live) => lid.is_some_and(|lid| live.has_label(lid)),

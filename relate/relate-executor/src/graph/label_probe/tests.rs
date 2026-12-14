@@ -15,6 +15,9 @@ fn label_index_copy_reports_whole_sets() {
     assert_eq!((ids.len(), whole), (64, false));
     let (ids, whole) = g.label_index_copy(lid, 256);
     assert_eq!((ids.len(), whole), (200, true));
-    assert_eq!(g.label_index_copy(u32::MAX, 64), (Vec::new(), true));
+    assert_eq!(
+        g.label_index_copy(relate_names::LabelId::from_raw(u32::MAX), 64),
+        (Vec::new(), true)
+    );
     assert_eq!(g.label_id("Never"), None);
 }

@@ -3,7 +3,7 @@
 //! stamped — the mutation seams' reports (`Graph`'s changed-token set) folded
 //! into the table at the stats generation the commit advanced to.
 
-use crate::tests::token_id;
+use crate::tests::{label_id, token_id};
 use crate::{Database, Shared};
 
 /// The generation the store is at now.
@@ -20,16 +20,17 @@ fn a_create_stamps_only_its_label_id() {
     let mut c = db.connect().unwrap();
     c.query("CREATE (:Person {name: 'ada'})").unwrap();
     let shared = db.shared();
-    let person = token_id(&shared, "Person");
+    let person = label_id(&shared, "Person");
     let name = token_id(&shared, "name");
     let table = shared.lock_token_changes();
-    assert_eq!(table.last_changed(person), generation(&shared));
+    assert_eq!(table.last_changed_label(person), generation(&shared));
     assert_eq!(table.last_changed(name), 0, "a create reports no key");
     assert_eq!(
-        table.stamped_tokens(),
+        table.stamped_labels(),
         vec![person],
         "one label, one stamped slot"
     );
+    assert!(table.stamped_tokens().is_empty(), "no key is stamped");
 }
 
 /// A property set reports the interned key and the node's labels: the
@@ -41,13 +42,13 @@ fn a_property_set_stamps_the_key_and_the_labels() {
     c.query("CREATE (:Person {name: 'ada'})").unwrap();
     c.query("MATCH (n:Person) SET n.age = 41").unwrap();
     let shared = db.shared();
-    let person = token_id(&shared, "Person");
+    let person = label_id(&shared, "Person");
     let name = token_id(&shared, "name");
     let age = token_id(&shared, "age");
     let stamped_at = generation(&shared);
     let table = shared.lock_token_changes();
     assert_eq!(table.last_changed(age), stamped_at);
-    assert_eq!(table.last_changed(person), stamped_at);
+    assert_eq!(table.last_changed_label(person), stamped_at);
     assert_eq!(table.last_changed(name), 0, "the set touched no other key");
 }
 
@@ -66,13 +67,13 @@ fn deletes_stamp_the_dying_labels_and_the_rel_type() {
     c.query("MATCH (n:Person {name: 'ada'}) DETACH DELETE n")
         .unwrap();
     let shared = db.shared();
-    let person = token_id(&shared, "Person");
+    let person = label_id(&shared, "Person");
     let knows = token_id(&shared, "KNOWS");
     let name = token_id(&shared, "name");
     let since = token_id(&shared, "since");
     let deleted_at = generation(&shared);
     let table = shared.lock_token_changes();
-    assert_eq!(table.last_changed(person), deleted_at);
+    assert_eq!(table.last_changed_label(person), deleted_at);
     assert_eq!(table.last_changed(knows), deleted_at);
     assert_eq!(table.last_changed(name), deleted_at, "the dying node's key");
     assert_eq!(table.last_changed(since), deleted_at, "the dying rel's key");
@@ -86,16 +87,20 @@ fn an_unrelated_commit_keeps_every_earlier_generation() {
     let mut c = db.connect().unwrap();
     c.query("CREATE (:Person)").unwrap();
     let shared = db.shared();
-    let person = token_id(&shared, "Person");
+    let person = label_id(&shared, "Person");
     let created_at = generation(&shared);
     c.query("CREATE (:Other)").unwrap();
-    let other = token_id(&shared, "Other");
+    let other = label_id(&shared, "Other");
     let other_at = generation(&shared);
     assert!(other_at > created_at, "each commit advances the generation");
     let table = shared.lock_token_changes();
-    assert_eq!(table.last_changed(person), created_at, "untouched, kept");
-    assert_eq!(table.last_changed(other), other_at);
-    assert_eq!(table.stamped_tokens(), vec![person, other]);
+    assert_eq!(
+        table.last_changed_label(person),
+        created_at,
+        "untouched, kept"
+    );
+    assert_eq!(table.last_changed_label(other), other_at);
+    assert_eq!(table.stamped_labels(), vec![person, other]);
 }
 
 /// Schema DDL moves the full-invalidation epoch and stamps no footprint: an

@@ -10,7 +10,7 @@ use crate::graph::two_hop_stats::{
 };
 use crate::GraphStats;
 
-fn named(name: &str) -> NamedToken {
+fn named<K>(name: &str) -> NamedToken<K> {
     (SmallName::from(name), Token::Unresolved)
 }
 
@@ -31,7 +31,7 @@ fn in_degree_histogram_and_max_degree_track_inserts_labels_and_rebuild() {
         .unwrap();
     g.commit_write();
 
-    let dst_id = g.interner.get_id("Dst").unwrap();
+    let dst_id = g.interner.label_id("Dst").unwrap();
     let r_id = g.interner.get_id("R").unwrap();
 
     // Hub has in-degree 20 (bucket 4 => floor 16), spoke has in-degree 1 (bucket 0 => floor 1).
@@ -51,7 +51,7 @@ fn in_degree_histogram_and_max_degree_track_inserts_labels_and_rebuild() {
     g.begin_write().unwrap();
     g.add_labels(hub, &["Hot".into()]);
     g.commit_write();
-    let hot_id = g.interner.get_id("Hot").unwrap();
+    let hot_id = g.interner.label_id("Hot").unwrap();
     let hot_in = g.pattern_directional_degree_stats_by_id(hot_id, r_id, DegreeDir::In);
     assert_eq!(hot_in.edges, 20);
     assert_eq!(hot_in.label_rows, 1);
@@ -122,8 +122,8 @@ fn rate_includes_zero_degree_nodes_and_rate_unique_clamps_to_one() {
     }
     g.commit_write();
 
-    let person_id = g.interner.get_id("Person").unwrap();
-    let forum_id = g.interner.get_id("Forum").unwrap();
+    let person_id = g.interner.label_id("Person").unwrap();
+    let forum_id = g.interner.label_id("Forum").unwrap();
     let mod_id = g.interner.get_id("MODERATES").unwrap();
     let mem_id = g.interner.get_id("HAS_MEMBER").unwrap();
 
@@ -188,8 +188,8 @@ fn uncertainty_and_second_moments_distinguish_uniform_from_skewed_zipfian() {
     g.commit_write();
 
     let link_id = g.interner.get_id("LINK").unwrap();
-    let uniform_id = g.interner.get_id("Uniform").unwrap();
-    let skewed_id = g.interner.get_id("Skewed").unwrap();
+    let uniform_id = g.interner.label_id("Uniform").unwrap();
+    let skewed_id = g.interner.label_id("Skewed").unwrap();
 
     let u_stats = g.pattern_directional_degree_stats_by_id(uniform_id, link_id, DegreeDir::Out);
     assert_eq!(u_stats.edges, 80);
@@ -275,8 +275,8 @@ fn two_hop_markov2_counts_exact_on_skewed_graph_across_seal_and_rebuild() {
     }
     g.commit_write();
 
-    let person_id = g.interner.get_id("Person").unwrap();
-    let post_id = g.interner.get_id("Post").unwrap();
+    let person_id = g.interner.label_id("Person").unwrap();
+    let post_id = g.interner.label_id("Post").unwrap();
     let knows_id = g.interner.get_id("KNOWS").unwrap();
     let likes_id = g.interner.get_id("LIKES").unwrap();
     let reply_id = g.interner.get_id("REPLY_OF").unwrap();
@@ -383,7 +383,7 @@ fn two_hop_table_short_circuits_adversarial_node_caps() {
     let many_types: Vec<(u32, u64)> = (1..=(MAX_TWO_HOP_NODE_TYPES as u32 + 1))
         .map(|t| (t, 1))
         .collect();
-    wide_types.record_node(&[1], &[], &many_types);
+    wide_types.record_node(&[relate_names::LabelId::from_raw(1)], &[], &many_types);
     assert!(wide_types.is_truncated());
     assert_eq!(wide_types.len(), 0);
     assert_eq!(wide_types.get(TwoHopShape::OutOut, None, 1, 1), None);
@@ -391,11 +391,21 @@ fn two_hop_table_short_circuits_adversarial_node_caps() {
     // Adversarial node exceeding MAX_TWO_HOP_NODE_LABELS short-circuits before
     // any O(L * T^2) work.
     let mut wide_labels = TwoHopTable::new_built();
-    let many_labels: Vec<u32> = (1..=(MAX_TWO_HOP_NODE_LABELS as u32 + 1)).collect();
+    let many_labels: Vec<relate_names::LabelId> = (1..=(MAX_TWO_HOP_NODE_LABELS as u32 + 1))
+        .map(relate_names::LabelId::from_raw)
+        .collect();
     wide_labels.record_node(&many_labels, &[(1, 2)], &[(2, 3)]);
     assert!(wide_labels.is_truncated());
     assert_eq!(wide_labels.len(), 0);
-    assert_eq!(wide_labels.get(TwoHopShape::InOut, Some(1), 1, 2), None);
+    assert_eq!(
+        wide_labels.get(
+            TwoHopShape::InOut,
+            Some(relate_names::LabelId::from_raw(1)),
+            1,
+            2
+        ),
+        None
+    );
 }
 
 #[test]
@@ -501,8 +511,8 @@ fn checkpoint_restore_reproduces_directional_stats_and_two_hop_counts() {
     }
     restored.finish_restore();
 
-    let person_id = restored.interner.get_id("Person").unwrap();
-    let post_id = restored.interner.get_id("Post").unwrap();
+    let person_id = restored.interner.label_id("Person").unwrap();
+    let post_id = restored.interner.label_id("Post").unwrap();
     let knows_id = restored.interner.get_id("KNOWS").unwrap();
     let likes_id = restored.interner.get_id("LIKES").unwrap();
 

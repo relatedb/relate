@@ -39,7 +39,7 @@ pub(super) struct IndexCaches {
     /// `(label_id, key_id)` → the 1-bit companion for vector SEARCH (ADR-0424,
     /// `graph/vector_companion`).
     pub(super) vector_companions:
-        CoreMap<(u32, u32), Arc<super::vector_companion::VectorCompanionSlot>>,
+        CoreMap<(LabelId, u32), Arc<super::vector_companion::VectorCompanionSlot>>,
     /// `(entity kind, labels/types, properties, analyzer)` → immutable
     /// inverted corpus for fulltext SEARCH and procedures (ADR-0781,
     /// `graph/fulltext_corpus_cache`). Default SipHash `DashMap` rather than
@@ -67,24 +67,24 @@ impl IndexCaches {
 /// lifecycle lives beside the index code.
 #[derive(Debug)]
 pub(super) struct Indexes {
-    pub(super) label_index: CoreMap<u32, super::label_set::LabelSet>,
+    pub(super) label_index: CoreMap<LabelId, super::label_set::LabelSet>,
     /// `(label_id, key_id)` → lazily materialized equality postings
     /// (ADR-0063 contract applied to equality seeks). A pair exists only
     /// after an equality seek built it; writes after the build dirty-mark.
-    pub(super) prop_pairs: CoreMap<(u32, u32), PropPairIndex>,
+    pub(super) prop_pairs: CoreMap<(LabelId, u32), PropPairIndex>,
     /// `(rel_type_id, key_id)` → lazily materialized equality postings, the
     /// relationship twin of `prop_pairs` (ADR-0185).
     pub(super) rel_prop_pairs: CoreMap<(u32, u32), PropPairIndex>,
     /// `(label_id, key_id)` → trigram postings for a `CREATE TEXT INDEX`.
-    pub(super) gram_pairs: CoreMap<(u32, u32), GramIndex>,
+    pub(super) gram_pairs: CoreMap<(LabelId, u32), GramIndex>,
     /// `(label_id, key_id)` → ordered postings for a `CREATE RANGE INDEX`.
-    pub(super) range_pairs: CoreMap<(u32, u32), RangeIndex>,
+    pub(super) range_pairs: CoreMap<(LabelId, u32), RangeIndex>,
     /// `(label_id, key_id)` → spatial postings for a `CREATE POINT INDEX`.
-    pub(super) point_pairs: CoreMap<(u32, u32), PointIndex>,
+    pub(super) point_pairs: CoreMap<(LabelId, u32), PointIndex>,
     /// Interned id of the `*` any-label bucket used when a seek has no label.
-    pub(super) star_label_id: u32,
+    pub(super) star_label_id: LabelId,
     /// Interned id of the empty-string bucket for label-less nodes.
-    pub(super) empty_label_id: u32,
+    pub(super) empty_label_id: LabelId,
     /// Label-posting reclamation candidates (ADR-0595, `graph/label_reclaim.rs`):
     /// `pending` holds the current apply's removals; `deferred` holds up to
     /// `MAX_DEFERRED_SUSPECTS` pinned candidates keyed by unlock `xmax`,
@@ -110,8 +110,8 @@ impl Indexes {
             gram_pairs: CoreMap::default(),
             range_pairs: CoreMap::default(),
             point_pairs: CoreMap::default(),
-            star_label_id: interner.intern("*"),
-            empty_label_id: interner.intern(""),
+            star_label_id: interner.intern_label("*"),
+            empty_label_id: interner.intern_label(""),
             label_suspects: Mutex::new(super::label_reclaim::LabelSuspects::default()),
             key_stats: super::key_stats::KeyStatsState::default(),
             charge_cache: Mutex::new(Arc::new(crate::memory::IndexCharge::default())),
@@ -142,9 +142,9 @@ impl Indexes {
 /// unbuilt pair costs nothing: its build walks the live records. The one
 /// spelling of the lazy-posting dirty policy the node and relationship
 /// write paths share.
-pub(super) fn dirty_mark_built(
-    pairs: &CoreMap<(u32, u32), PropPairIndex>,
-    key: (u32, u32),
+pub(super) fn dirty_mark_built<K: Eq + std::hash::Hash + Copy>(
+    pairs: &CoreMap<K, PropPairIndex>,
+    key: K,
     id: NodeId,
 ) {
     if let Some(mut st) = pairs.get_mut(&key) {
@@ -166,7 +166,7 @@ impl Graph {
     /// `collect_index_keys`' string keys) states the same rule a second
     /// time on the name side — changing the bucket rule means changing
     /// both.
-    pub(super) fn label_buckets<'a>(&'a self, labels: &'a [u32]) -> &'a [u32] {
+    pub(super) fn label_buckets<'a>(&'a self, labels: &'a [LabelId]) -> &'a [LabelId] {
         if labels.is_empty() {
             std::slice::from_ref(&self.indexes.empty_label_id)
         } else {
@@ -178,7 +178,7 @@ impl Graph {
     /// carries no labels, then one entry per label. The one spelling the
     /// write path ([`index_add`](Self::index_add)) and the wholesale rebuild
     /// ([`rebuild_indexes`](Self::rebuild_indexes)) share.
-    fn label_index_insert(&self, id: NodeId, label_ids: &[u32]) {
+    fn label_index_insert(&self, id: NodeId, label_ids: &[LabelId]) {
         for &lid in self.label_buckets(label_ids) {
             self.indexes.label_index.entry(lid).or_default().insert(id);
         }
@@ -194,7 +194,7 @@ impl Graph {
     /// state. Lock contract: the `label_suspects` shard is taken and
     /// released inside this call; the caller takes it with no `nodes` or
     /// `label_index` guard held, and this call takes neither.
-    pub(super) fn suspect_postings(&self, id: NodeId, dying: &[u32]) {
+    pub(super) fn suspect_postings(&self, id: NodeId, dying: &[LabelId]) {
         self.key_stats_note_write(dying);
         self.vector_companion_note_write(dying, id, self.read_ts());
         let buckets = self.label_buckets(dying);
@@ -234,7 +234,7 @@ impl Graph {
     fn declared_dirty_pairs<'a>(
         &self,
         live: &'a LiveNode,
-    ) -> impl Iterator<Item = (u32, u32)> + 'a {
+    ) -> impl Iterator<Item = (LabelId, u32)> + 'a {
         let star = self.indexes.star_label_id;
         live.labels
             .iter()
@@ -429,7 +429,7 @@ impl Graph {
             let lid = if l.is_empty() {
                 self.indexes.empty_label_id
             } else {
-                match self.interner.get_id(&l) {
+                match self.interner.label_id(&l) {
                     Some(lid) => lid,
                     None => continue,
                 }
@@ -491,13 +491,18 @@ impl Graph {
     /// Equality hits for a RANGE index on `(label, property)`. `None` when
     /// that index does not exist.
     pub fn pattern_equality_rows(&self, label: &str, property: &str, value: &Value) -> Option<u64> {
-        let lid = self.interner.get_id(label)?;
+        let lid = self.interner.label_id(label)?;
         let kid = self.interner.get_id(property)?;
         self.pattern_equality_rows_by_id(lid, kid, value)
     }
 
     /// [`Graph::pattern_equality_rows`] for already-resolved token ids.
-    pub fn pattern_equality_rows_by_id(&self, lid: u32, kid: u32, value: &Value) -> Option<u64> {
+    pub fn pattern_equality_rows_by_id(
+        &self,
+        lid: LabelId,
+        kid: u32,
+        value: &Value,
+    ) -> Option<u64> {
         let count = self.range_equality_count(lid, kid, value)?;
         Some(count as u64)
     }
@@ -528,7 +533,7 @@ impl Graph {
         // (interner ids, `range_pairs` membership) spelled at the
         // front; the bound's `order_key` gate stays the count's, where
         // the built seek already carries it.
-        let lid = self.interner.get_id(label)?;
+        let lid = self.interner.label_id(label)?;
         let kid = self.interner.get_id(property)?;
         if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
             return None;

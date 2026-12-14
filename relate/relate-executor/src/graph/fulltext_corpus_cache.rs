@@ -342,7 +342,12 @@ impl Graph {
             return;
         }
         let label_ids = self.live_label_ids(id);
-        self.fulltext_note_write(EntityKind::Node, &label_ids, scope);
+        self.fulltext_note_write(
+            EntityKind::Node,
+            &label_ids,
+            |lid| Arc::from(self.interner.label_name(lid)),
+            scope,
+        );
     }
 
     /// Record a committed entity or property write against every cached
@@ -350,19 +355,17 @@ impl Graph {
     ///
     /// Free when no fulltext corpus has been cached. Interner reads complete
     /// before any `fulltext_corpora` shard or `dirty` lock is acquired.
-    pub(super) fn fulltext_note_write(
+    pub(super) fn fulltext_note_write<Id: Copy>(
         &self,
         entity: EntityKind,
-        entity_classes: &[u32],
+        entity_classes: &[Id],
+        name: impl Fn(Id) -> Arc<str>,
         scope: FulltextWriteScope<'_>,
     ) {
         if entity_classes.is_empty() || self.indexes.caches.fulltext_corpora.is_empty() {
             return;
         }
-        let names: Vec<Arc<str>> = entity_classes
-            .iter()
-            .map(|&id| self.interner.get(id))
-            .collect();
+        let names: Vec<Arc<str>> = entity_classes.iter().copied().map(name).collect();
         let ts = self.read_ts();
         for entry in self.indexes.caches.fulltext_corpora.iter() {
             if entry.key().covers_write(entity, &names, scope) {

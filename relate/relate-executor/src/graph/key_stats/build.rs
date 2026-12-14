@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use relate_core::Value;
+use relate_names::LabelId;
 use relate_planner::KeyStats;
 
 use super::accum::Accum;
@@ -91,7 +92,7 @@ impl Graph {
     /// scan ran to its publication.
     pub(super) fn build_key_stats_for(
         &self,
-        label: u32,
+        label: LabelId,
         mut keep_going: impl FnMut() -> bool,
     ) -> bool {
         debug_assert_ne!(label, self.indexes.star_label_id, "the star is unsupported");
@@ -131,7 +132,7 @@ impl Graph {
     /// writes lands behind the publication. Below the threshold the writes
     /// that landed during the scan stay counted: the scan may have missed
     /// them, so they still count toward the label going stale.
-    fn publish_key_stats(&self, label: u32, scan: LabelScan) {
+    fn publish_key_stats(&self, label: LabelId, scan: LabelScan) {
         let state = &self.indexes.key_stats;
         let rows = scan.rows;
         let finished = scan.finish();

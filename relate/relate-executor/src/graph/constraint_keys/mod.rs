@@ -55,7 +55,7 @@ pub(crate) type KeyTuple = Box<[GroupKey]>;
 /// (ADR-0439's One scope rule).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConstraintKeyScope {
-    pub(super) node_labels: HashSet<u32>,
+    pub(super) node_labels: HashSet<relate_names::LabelId>,
     pub(super) rel_types: HashSet<u32>,
     pub(super) node_keys: HashSet<u32>,
     pub(super) rel_keys: HashSet<u32>,
@@ -90,13 +90,17 @@ impl ConstraintKeyScope {
     /// constrained tuple. Conservative: a constrained label alone qualifies
     /// even when the node lacks a key property — it is in a constraint's
     /// domain, so the apply seam must still read its tuple.
-    pub(super) fn touches_node(&self, labels: &[u32], keys: impl IntoIterator<Item = u32>) -> bool {
+    pub(super) fn touches_node(
+        &self,
+        labels: &[relate_names::LabelId],
+        keys: impl IntoIterator<Item = u32>,
+    ) -> bool {
         self.touches_node_labels(labels) || keys.into_iter().any(|id| self.node_keys.contains(&id))
     }
 
     /// Whether any of `labels` is constrained — the set predicate every
     /// label seam asks (the single-id form was only ever looped).
-    pub(super) fn touches_node_labels(&self, labels: &[u32]) -> bool {
+    pub(super) fn touches_node_labels(&self, labels: &[relate_names::LabelId]) -> bool {
         labels.iter().any(|id| self.node_labels.contains(id))
     }
 
@@ -119,7 +123,7 @@ impl ConstraintKeyScope {
 /// relationship type. Structural, so a spec cannot carry the wrong kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpecSide {
-    Node { label_id: u32 },
+    Node { label_id: relate_names::LabelId },
     Rel { type_id: u32 },
 }
 
@@ -145,11 +149,14 @@ impl KeySpec {
         label: String,
         properties: Vec<String>,
     ) -> Self {
-        let label_id = interner.intern(&label);
         let side = if relationship {
-            SpecSide::Rel { type_id: label_id }
+            SpecSide::Rel {
+                type_id: interner.intern(&label),
+            }
         } else {
-            SpecSide::Node { label_id }
+            SpecSide::Node {
+                label_id: interner.intern_label(&label),
+            }
         };
         let property_ids: Box<[u32]> = properties
             .iter()
@@ -166,11 +173,11 @@ impl KeySpec {
         matches!(self.side, SpecSide::Rel { .. })
     }
 
-    /// The interned label (node) or relationship-type id.
-    pub(crate) fn label_id(&self) -> u32 {
+    /// The interned node-label id; `None` for a relationship constraint.
+    pub(crate) fn node_label_id(&self) -> Option<relate_names::LabelId> {
         match self.side {
-            SpecSide::Node { label_id } => label_id,
-            SpecSide::Rel { type_id } => type_id,
+            SpecSide::Node { label_id } => Some(label_id),
+            SpecSide::Rel { .. } => None,
         }
     }
 
@@ -604,7 +611,11 @@ impl Graph {
             let ids: Vec<NodeId> = self
                 .indexes
                 .label_index
-                .get(&spec.label_id())
+                .get(
+                    &spec
+                        .node_label_id()
+                        .expect("a node constraint carries a node label id"),
+                )
                 .map(|set| set.to_sorted_vec())
                 .unwrap_or_default();
             for id in ids {

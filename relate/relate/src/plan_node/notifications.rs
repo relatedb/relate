@@ -567,12 +567,12 @@ mod tests {
     }
 
     impl relate_planner::PatternStats for LabelStats {
-        fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+        fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
             (label == "Person").then_some(self.rows)
         }
         fn equality_rows(
             &self,
-            _: &NamedToken,
+            _: &NamedToken<relate_names::LabelId>,
             _: &NamedToken,
             _: &relate_ir::Expr,
         ) -> Option<u64> {
@@ -580,7 +580,7 @@ mod tests {
         }
         fn contains_rows(
             &self,
-            _: &NamedToken,
+            _: &NamedToken<relate_names::LabelId>,
             _: &NamedToken,
             _: &relate_ir::Expr,
         ) -> Option<relate_planner::ContainsCount> {

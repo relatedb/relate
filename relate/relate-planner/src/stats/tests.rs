@@ -71,7 +71,7 @@ impl Counting {
 }
 
 impl PatternStats for Counting {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         match name_of(label).as_str() {
             "Person" => Some(1_000),
             "Post" => Some(20_000),
@@ -82,7 +82,7 @@ impl PatternStats for Counting {
 
     fn equality_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
@@ -101,7 +101,7 @@ impl PatternStats for Counting {
 
     fn range_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         op: BinaryOp,
         bound: &Expr,
@@ -119,7 +119,7 @@ impl PatternStats for Counting {
 
     fn contains_rows(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<ContainsCount> {
@@ -141,7 +141,11 @@ impl PatternStats for Counting {
         }
     }
 
-    fn degree_tail(&self, (label, _): &NamedToken, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        (label, _): &NamedToken<relate_names::LabelId>,
+        (rel_type, _): &NamedToken,
+    ) -> Option<u64> {
         match (name_of(label).as_str(), name_of(rel_type).as_str()) {
             ("Person", "KNOWS") => Some(9),
             _ => None,
@@ -206,7 +210,7 @@ fn value_keyed_consults_reach_the_inner_stats_once_each() {
 }
 
 /// A name beside the unresolved token, the form an unplanned pattern holds.
-fn named(name: &str) -> NamedToken {
+fn named<K>(name: &str) -> NamedToken<K> {
     (name.into(), Token::Unresolved)
 }
 
@@ -261,7 +265,7 @@ struct IdCounting {
 }
 
 impl IdCounting {
-    fn tally(&self, token: Token) -> Option<u64> {
+    fn tally<K>(&self, token: Token<K>) -> Option<u64> {
         let calls = match token {
             Token::Id(_) => &self.id_calls,
             Token::Unresolved | Token::Absent => &self.name_calls,
@@ -272,17 +276,22 @@ impl IdCounting {
 }
 
 impl PatternStats for IdCounting {
-    fn label_rows(&self, (_, token): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (_, token): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         self.tally(*token)
     }
 
-    fn equality_rows(&self, (_, token): &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        (_, token): &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         self.tally(*token)
     }
 
     fn contains_rows(
         &self,
-        (_, token): &NamedToken,
+        (_, token): &NamedToken<relate_names::LabelId>,
         _: &NamedToken,
         _: &Expr,
     ) -> Option<ContainsCount> {
@@ -293,7 +302,11 @@ impl PatternStats for IdCounting {
         self.tally(*token)
     }
 
-    fn degree_tail(&self, (_, label): &NamedToken, _: &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        (_, label): &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+    ) -> Option<u64> {
         self.tally(*label)
     }
 }
@@ -304,6 +317,9 @@ struct LenResolver;
 impl relate_names::TokenResolver for LenResolver {
     fn resolve(&self, name: &str) -> relate_names::Token {
         relate_names::Token::Id(relate_names::TokenId(name.len() as u32))
+    }
+    fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
+        relate_names::Token::Id(relate_names::LabelId::from_raw(name.len() as u32))
     }
 }
 

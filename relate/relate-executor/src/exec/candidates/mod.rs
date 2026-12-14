@@ -650,7 +650,13 @@ impl<'a> ReadView<'a> {
     /// One label check: the tombstone's own string list, or the
     /// interning check — whose `None` (an invisible node) fails the
     /// check exactly like an absent label.
-    fn has_label(&self, graph: &ExecGraph<'_>, id: NodeId, want: &SmallName, token: Token) -> bool {
+    fn has_label(
+        &self,
+        graph: &ExecGraph<'_>,
+        id: NodeId,
+        want: &SmallName,
+        token: Token<relate_names::LabelId>,
+    ) -> bool {
         match self {
             Self::Tombstone(node) => node.labels().iter().any(|have| want == have.as_str()),
             // Plan-resolved ids skip the lookup; an unresolved plan keeps the
@@ -659,7 +665,7 @@ impl<'a> ReadView<'a> {
             // it (its labels stay strings until commit).
             Self::Store => {
                 let seen = want.with_str(|text| match token {
-                    Token::Id(tid) => graph.node_has_label_id(id, tid.0, text),
+                    Token::Id(tid) => graph.node_has_label_id(id, tid, text),
                     Token::Unresolved => graph.node_has_label(id, text),
                     Token::Absent => graph.node_has_uninterned_label(id, text),
                 });

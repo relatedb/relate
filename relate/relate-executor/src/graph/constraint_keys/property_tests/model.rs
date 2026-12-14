@@ -417,8 +417,16 @@ impl Model {
                 (Some(expected), Some(engine)) => {
                     // The engine retains only interned ids; resolve the
                     // model's names through the same interner.
+                    let label_matches = match engine.side {
+                        super::super::SpecSide::Node { label_id } => {
+                            graph.interner.label_id(expected.label) == Some(label_id)
+                        }
+                        super::super::SpecSide::Rel { type_id } => {
+                            graph.interner.get_id(expected.label) == Some(type_id)
+                        }
+                    };
                     let same_schema = expected.relationship == engine.is_relationship()
-                        && graph.interner.get_id(expected.label) == Some(engine.label_id())
+                        && label_matches
                         && expected.properties.len() == engine.property_ids.len()
                         && expected
                             .properties
@@ -428,9 +436,9 @@ impl Model {
                     if !same_schema {
                         return Err(format!(
                             "constraint {name}: schema drift; model {expected:?}, engine \
-                             relationship={} label_id={} property_ids={:?}",
+                             relationship={} side={:?} property_ids={:?}",
                             engine.is_relationship(),
-                            engine.label_id(),
+                            engine.side,
                             engine.property_ids
                         ));
                     }

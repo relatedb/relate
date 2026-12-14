@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 
 use relate_core::{record_transient_lease, NodeId, RelId};
+use relate_names::LabelId;
 
 use super::adjacency::adj_build;
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub(in crate::graph) struct RelRow {
 /// [`Graph::rebuild_degree_stats`] both fold over — one spelling of
 /// the ensure-then-expect read, never a hand-rolled map per file.
 #[derive(Default)]
-pub(in crate::graph) struct LabelCache(HashMap<NodeId, Vec<u32>>);
+pub(in crate::graph) struct LabelCache(HashMap<NodeId, Vec<LabelId>>);
 
 /// The one label-cache fill both label maps ride: `node`'s live labels
 /// read exactly once into `map`, then the entry borrowed — the
@@ -56,10 +57,10 @@ pub(in crate::graph) struct LabelCache(HashMap<NodeId, Vec<u32>>);
 /// set (`BatchSim::node_labels`) is mutable — an `AddLabels` step extends
 /// it and the pair phase reads the extended set back.
 pub(in crate::graph) fn fill_labels<'m>(
-    map: &'m mut HashMap<NodeId, Vec<u32>>,
+    map: &'m mut HashMap<NodeId, Vec<LabelId>>,
     graph: &Graph,
     node: NodeId,
-) -> &'m mut Vec<u32> {
+) -> &'m mut Vec<LabelId> {
     map.entry(node)
         .or_insert_with(|| graph.live_label_ids(node))
 }
@@ -73,7 +74,7 @@ impl LabelCache {
 
     /// The cached labels — the fold ensured the node's entry first, so
     /// a miss is the fold's own invariant broken, loudly.
-    pub(in crate::graph) fn get(&self, node: NodeId) -> &[u32] {
+    pub(in crate::graph) fn get(&self, node: NodeId) -> &[LabelId] {
         self.0
             .get(&node)
             .expect("the fold cached every endpoint's labels")
@@ -82,9 +83,9 @@ impl LabelCache {
 
     /// The bytes the cache holds: its table slots and each node's label ids.
     pub(in crate::graph) fn bytes(&self) -> u64 {
-        let slots = self.0.capacity() * std::mem::size_of::<(NodeId, Vec<u32>)>();
+        let slots = self.0.capacity() * std::mem::size_of::<(NodeId, Vec<LabelId>)>();
         let ids: usize = self.0.values().map(Vec::capacity).sum();
-        (slots + ids * std::mem::size_of::<u32>()) as u64
+        (slots + ids * std::mem::size_of::<LabelId>()) as u64
     }
 }
 

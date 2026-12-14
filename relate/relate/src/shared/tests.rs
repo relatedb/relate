@@ -183,10 +183,10 @@ fn install_reloaded_rebases_the_token_table_and_advances_the_epoch() {
     let (graph, wal) = open_store_readonly(&shared.store).unwrap();
     // A later commit stamps its own token on the live table.
     db.connect().unwrap().execute("CREATE (:Live)").unwrap();
-    let seed = crate::tests::token_id(&shared, "Seed");
+    let seed = crate::tests::label_id(&shared, "Seed");
     let epoch_before = shared.lock_token_changes().epoch();
     assert!(
-        shared.lock_token_changes().last_changed(seed) != 0,
+        shared.lock_token_changes().last_changed_label(seed) != 0,
         "the seed commit stamped its label"
     );
 
@@ -199,10 +199,11 @@ fn install_reloaded_rebases_the_token_table_and_advances_the_epoch() {
     let table = shared.lock_token_changes();
     assert_eq!(table.epoch(), epoch_before + 1, "the swap moves the epoch");
     assert_eq!(
-        table.last_changed(seed),
+        table.last_changed_label(seed),
         0,
         "the replacement drops every slot"
     );
+    assert!(table.stamped_labels().is_empty());
     assert!(table.stamped_tokens().is_empty());
 }
 

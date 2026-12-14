@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use relate_names::LabelId;
 use relate_planner::KeyStats;
 
 use super::gate::KeyClass;
@@ -22,7 +23,7 @@ struct Charge {
 pub(super) struct Ledger {
     budget: usize,
     used: usize,
-    entries: HashMap<(u32, u32), Charge>,
+    entries: HashMap<(LabelId, u32), Charge>,
 }
 
 impl Default for Ledger {
@@ -47,10 +48,10 @@ impl Ledger {
     /// disturbs nothing.
     pub(super) fn admit(
         &mut self,
-        key: (u32, u32),
+        key: (LabelId, u32),
         bytes: usize,
         class: KeyClass,
-    ) -> Option<Vec<(u32, u32)>> {
+    ) -> Option<Vec<(LabelId, u32)>> {
         debug_assert!(
             !self.entries.contains_key(&key),
             "a key is charged once; release it before admitting it again"
@@ -60,7 +61,7 @@ impl Ledger {
             if class == KeyClass::Text {
                 return None;
             }
-            let mut text: Vec<((u32, u32), usize)> = self
+            let mut text: Vec<((LabelId, u32), usize)> = self
                 .entries
                 .iter()
                 .filter(|(_, c)| c.class == KeyClass::Text)
@@ -91,7 +92,7 @@ impl Ledger {
     pub(super) fn publish(
         &mut self,
         published: &Published,
-        key: (u32, u32),
+        key: (LabelId, u32),
         class: KeyClass,
         stats: KeyStats,
     ) -> bool {
@@ -107,7 +108,7 @@ impl Ledger {
 
     /// Release every key of `label` and drop each from the consult map:
     /// whether any was published.
-    pub(super) fn evict_label(&mut self, label: u32, published: &Published) -> bool {
+    pub(super) fn evict_label(&mut self, label: LabelId, published: &Published) -> bool {
         let released = self.release_label(label);
         for key in &released {
             published.remove(key);
@@ -118,8 +119,8 @@ impl Ledger {
     /// Release every key of `label`; the keys released. Membership is read
     /// from the entries themselves, so a key an earlier eviction removed is
     /// never listed.
-    pub(super) fn release_label(&mut self, label: u32) -> Vec<(u32, u32)> {
-        let keys: Vec<(u32, u32)> = self
+    pub(super) fn release_label(&mut self, label: LabelId) -> Vec<(LabelId, u32)> {
+        let keys: Vec<(LabelId, u32)> = self
             .entries
             .keys()
             .filter(|(l, _)| *l == label)
@@ -139,7 +140,7 @@ impl Ledger {
     }
 
     #[cfg(test)]
-    pub(super) fn holds(&self, key: &(u32, u32)) -> bool {
+    pub(super) fn holds(&self, key: &(LabelId, u32)) -> bool {
         self.entries.contains_key(key)
     }
 }

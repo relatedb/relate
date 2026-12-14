@@ -79,7 +79,11 @@ impl IncidentRel {
     /// on the start end, the in side puts the far value there. The
     /// apply folds and the admission estimate's incident pricing are
     /// defined over it.
-    pub(super) fn ordered<'a>(&self, mine: &'a [u32], far: &'a [u32]) -> (&'a [u32], &'a [u32]) {
+    pub(super) fn ordered<'a>(
+        &self,
+        mine: &'a [relate_names::LabelId],
+        far: &'a [relate_names::LabelId],
+    ) -> (&'a [relate_names::LabelId], &'a [relate_names::LabelId]) {
         match self.side {
             Side::Out => (mine, far),
             Side::In => (far, mine),
@@ -95,10 +99,10 @@ impl IncidentRel {
     /// [`Graph::self_loop_charge_sets`]'s, stated there once.
     pub(super) fn self_loop_sets<'a>(
         &self,
-        mine: &'a [u32],
-        own_out: &'a [u32],
-        own_in: &'a [u32],
-    ) -> (&'a [u32], &'a [u32]) {
+        mine: &'a [relate_names::LabelId],
+        own_out: &'a [relate_names::LabelId],
+        own_in: &'a [relate_names::LabelId],
+    ) -> (&'a [relate_names::LabelId], &'a [relate_names::LabelId]) {
         let own = match self.side {
             Side::Out => own_out,
             Side::In => own_in,
@@ -197,7 +201,7 @@ impl Graph {
     pub(super) fn apply_incident_pair_counts(
         &self,
         node: NodeId,
-        mutated_labels: &[u32],
+        mutated_labels: &[relate_names::LabelId],
         delta: CountDelta,
     ) {
         if mutated_labels.is_empty() {
@@ -286,7 +290,10 @@ impl Graph {
     ///   counted the diagonal twice on add, and the plain live set on
     ///   both sides never drained it on remove — the pair counts
     ///   diverged from the scan either way).
-    fn self_loop_charge_sets(live: &[u32], mutated_labels: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    fn self_loop_charge_sets(
+        live: &[relate_names::LabelId],
+        mutated_labels: &[relate_names::LabelId],
+    ) -> (Vec<relate_names::LabelId>, Vec<relate_names::LabelId>) {
         let mut own_out = live.to_vec();
         for &m in mutated_labels {
             if !own_out.contains(&m) {

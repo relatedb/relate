@@ -21,13 +21,23 @@ struct AgeStub {
 }
 
 impl PatternStats for AgeStub {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (label, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         label.with_str(|text| rows_of(&[("Person", 10_000), ("Company", 6_000)], text))
     }
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
     fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
@@ -39,7 +49,11 @@ impl PatternStats for AgeStub {
             .flatten()
             .map(Value::Float)
     }
-    fn key_stats(&self, _: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
+    fn key_stats(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        property: &NamedToken,
+    ) -> Option<Arc<KeyStats>> {
         let (min, max) = self.extremes.clone().filter(|_| property.0 == "age")?;
         Some(Arc::new(KeyStats {
             provenance: Provenance::Sketched,

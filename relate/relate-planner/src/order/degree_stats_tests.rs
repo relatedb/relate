@@ -83,15 +83,25 @@ impl DirectionalStubStats {
 }
 
 impl PatternStats for DirectionalStubStats {
-    fn label_rows(&self, (name, _): &NamedToken) -> Option<u64> {
+    fn label_rows(&self, (name, _): &NamedToken<relate_names::LabelId>) -> Option<u64> {
         name.with_str(|s| self.labels.get(s).copied())
     }
 
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
+    fn equality_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<u64> {
         None
     }
 
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
+    fn contains_rows(
+        &self,
+        _: &NamedToken<relate_names::LabelId>,
+        _: &NamedToken,
+        _: &Expr,
+    ) -> Option<ContainsCount> {
         None
     }
 
@@ -101,7 +111,7 @@ impl PatternStats for DirectionalStubStats {
 
     fn directional_degree_stats(
         &self,
-        (label, _): &NamedToken,
+        (label, _): &NamedToken<relate_names::LabelId>,
         (rel, _): &NamedToken,
         dir: DegreeDir,
     ) -> Option<DirectionalDegreeStats> {
@@ -113,7 +123,7 @@ impl PatternStats for DirectionalStubStats {
     fn two_hop_count(
         &self,
         shape: TwoHopShape,
-        mid_label: Option<&NamedToken>,
+        mid_label: Option<&NamedToken<relate_names::LabelId>>,
         (t1, _): &NamedToken,
         (t2, _): &NamedToken,
     ) -> Option<u128> {
