@@ -236,7 +236,7 @@ fn introduced_names(clause: &Clause) -> BTreeSet<String> {
                 names.insert(score.to_string());
             }
         }
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             for pattern in patterns {
                 collect_pattern_names(pattern, &mut names);
             }

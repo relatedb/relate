@@ -251,7 +251,7 @@ fn set_and_remove_compound_targets_substitute_active_index() {
     // Parsed Cypher compound targets: `SET ([n][i]).v = 1` and `REMOVE ([n][i]).v`.
     let set_prop =
         assert_leading_with_elided("WITH 0 AS i MATCH (n) SET ([n][i]).v = 1 RETURN count(*) AS c");
-    let Clause::Set { items } = &set_prop.parts[0].clauses[1] else {
+    let Clause::Set { items, .. } = &set_prop.parts[0].clauses[1] else {
         panic!("expected SET at index 1");
     };
     let SetItem::Property { target, .. } = &items[0] else {
@@ -268,7 +268,7 @@ fn set_and_remove_compound_targets_substitute_active_index() {
 
     let remove_prop =
         assert_leading_with_elided("WITH 0 AS i MATCH (n) REMOVE ([n][i]).v RETURN count(*) AS c");
-    let Clause::Remove { items } = &remove_prop.parts[0].clauses[1] else {
+    let Clause::Remove { items, .. } = &remove_prop.parts[0].clauses[1] else {
         panic!("expected REMOVE at index 1");
     };
     let RemoveItem::Property { target } = &items[0] else {
@@ -310,17 +310,22 @@ fn set_and_remove_compound_targets_substitute_active_index() {
                 target: compound_target.clone(),
                 labels: vec![LabelExpr::Label(SmallName::from_name("L"))],
             }],
+            span: Default::default(),
         },
         Clause::Remove {
             items: vec![RemoveItem::Labels {
                 target: compound_target,
                 labels: vec![LabelExpr::Label(SmallName::from_name("L"))],
             }],
+            span: Default::default(),
         },
     ];
     crate::const_with::propagate_and_elide_leading_const_with(&mut clauses, false);
     assert_eq!(clauses.len(), 2, "leading WITH should be elided");
-    let Clause::Set { items: set_items } = &clauses[0] else {
+    let Clause::Set {
+        items: set_items, ..
+    } = &clauses[0]
+    else {
         panic!("expected SET at index 0");
     };
     let SetItem::Labels { target, .. } = &set_items[0] else {
@@ -332,6 +337,7 @@ fn set_and_remove_compound_targets_substitute_active_index() {
     );
     let Clause::Remove {
         items: remove_items,
+        ..
     } = &clauses[1]
     else {
         panic!("expected REMOVE at index 1");

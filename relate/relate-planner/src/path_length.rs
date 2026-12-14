@@ -752,7 +752,7 @@ fn for_each_clause_binding(clause: &Clause, sink: &mut impl FnMut(&SmallName)) {
                 sink(score);
             }
         }
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             for pat in patterns {
                 for name in relate_ir::pattern_anchor_variables(pat) {
                     sink(&name);

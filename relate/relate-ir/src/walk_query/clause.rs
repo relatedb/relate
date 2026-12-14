@@ -61,7 +61,7 @@ pub(super) fn clause_anchor_names(clause: &Clause) -> impl Iterator<Item = Small
 /// scoped leaf walker all read it).
 pub fn clause_patterns(clause: &Clause) -> &[crate::PathPattern] {
     match clause {
-        Clause::Match { patterns, .. } | Clause::Create { patterns } => patterns,
+        Clause::Match { patterns, .. } | Clause::Create { patterns, .. } => patterns,
         Clause::Merge { pattern, .. } => std::slice::from_ref(pattern),
         Clause::Catalog(_)
         | Clause::Call { .. }
@@ -194,7 +194,7 @@ pub(super) fn walk_clause<'a, B, V: ClauseVisitor<'a, B>>(
         }
         // A write target's own payload names what the statement brings
         // into existence, so it is a write target, not read evidence.
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             for pattern in patterns {
                 walk_pattern(pattern, ExprRole::WriteTarget, visitor)?;
             }
@@ -203,6 +203,7 @@ pub(super) fn walk_clause<'a, B, V: ClauseVisitor<'a, B>>(
             pattern,
             on_create,
             on_match,
+            ..
         } => {
             walk_pattern(pattern, ExprRole::WriteTarget, visitor)?;
             for item in on_create.iter().chain(on_match) {
@@ -225,12 +226,12 @@ pub(super) fn walk_clause<'a, B, V: ClauseVisitor<'a, B>>(
                 walk_expr(expr, ExprRole::Read, visitor)?;
             }
         }
-        Clause::Set { items } => {
+        Clause::Set { items, .. } => {
             for item in items {
                 walk_set_item(item, visitor)?;
             }
         }
-        Clause::Remove { items } => {
+        Clause::Remove { items, .. } => {
             for item in items {
                 walk_remove_item(item, visitor)?;
             }
@@ -287,6 +288,7 @@ pub(super) fn walk_clause<'a, B, V: ClauseVisitor<'a, B>>(
             variable,
             list,
             clauses,
+            ..
         } => {
             walk_expr(list, ExprRole::Read, visitor)?;
             visitor.on_foreach(clause, variable, clauses)?;

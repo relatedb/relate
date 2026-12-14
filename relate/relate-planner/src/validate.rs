@@ -451,10 +451,15 @@ pub(crate) fn validate_clauses_with_env(
         match c {
             Clause::Catalog(command) => check_catalog_clause(&mut scope.env, command)?,
             Clause::Match { .. } => check_match_clause(&mut scope, is_write_procedure, c)?,
-            Clause::Create { patterns } => {
+            Clause::Create { patterns, .. } => {
                 check_create_clause(&mut scope, is_write_procedure, patterns)?
             }
-            Clause::Merge { .. } => check_merge_clause(&mut scope, is_write_procedure, c)?,
+            Clause::Merge {
+                pattern,
+                on_create,
+                on_match,
+                ..
+            } => check_merge_clause(&mut scope, is_write_procedure, pattern, on_create, on_match)?,
             Clause::Call {
                 args,
                 yield_items,
@@ -471,8 +476,8 @@ pub(crate) fn validate_clauses_with_env(
             Clause::Delete { expressions, .. } => {
                 check_delete_clause(&scope, is_write_procedure, expressions)?
             }
-            Clause::Set { items } => check_set_clause(&scope, is_write_procedure, items)?,
-            Clause::Remove { items } => check_remove_clause(&scope, is_write_procedure, items)?,
+            Clause::Set { items, .. } => check_set_clause(&scope, is_write_procedure, items)?,
+            Clause::Remove { items, .. } => check_remove_clause(&scope, is_write_procedure, items)?,
             Clause::With { .. } => check_with_clause(&mut scope, is_write_procedure, c)?,
             Clause::Return { .. } => check_return_clause(&scope, is_write_procedure, c)?,
             Clause::Unwind { expression, alias } => {
@@ -503,6 +508,7 @@ pub(crate) fn validate_clauses_with_env(
                 variable,
                 list,
                 clauses: body,
+                ..
             } => check_foreach_clause(&scope, is_write_procedure, variable, list, body)?,
             Clause::Use { graph } => check_use_clause(&scope, is_write_procedure, position, graph)?,
         }

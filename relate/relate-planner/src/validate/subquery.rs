@@ -140,10 +140,10 @@ pub(super) fn check_call_subquery_clause(
             "NestedCallInTransactions: CALL IN TRANSACTIONS cannot be nested",
         ));
     }
-    if in_transactions.is_some() && position.write_history.unbatched_write_behind() {
-        return Err(Error::syntax(
-            "WriteBeforeCallInTransactions: a write cannot precede CALL IN TRANSACTIONS",
-        ));
+    if in_transactions.is_some() {
+        if let Some(site) = position.write_history.unbatched_write_behind() {
+            return Err(site.write_before_call_in_transactions());
+        }
     }
     // One dispatch off the VALUE boundary: a closed body both refuses an
     // importing `WITH` and starts with neither outer bindings nor

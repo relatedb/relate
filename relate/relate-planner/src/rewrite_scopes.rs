@@ -333,6 +333,7 @@ pub(crate) fn rewrite_clause_subqueries(
             variable,
             list,
             clauses,
+            ..
         } => {
             rewrite_expr_subqueries(list, pre_scope, pre_bound, stats);
             let mut body_scope = post_scope.to_vec();

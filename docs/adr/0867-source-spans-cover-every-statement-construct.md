@@ -179,3 +179,10 @@ the nodes those rules inspect.
 - **Locate by clause only.** Cheap, and already better than nothing, but it
   points at the whole clause where Neo4j points at the offending token, so
   carets and columns would disagree with the reference.
+
+## Later references
+
+- [ADR-0921](./0921-clause-spans-write-before-call-in-transactions.md) carries
+  `SourceSpan` across lowering onto mutating and procedure-call
+  `relate_ir::Clause` variants and locates `WriteBeforeCallInTransactions` on
+  the offending write clause, closing its `GAPS` row.

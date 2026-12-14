@@ -149,16 +149,10 @@ pub(super) fn check_create_clause(
 pub(super) fn check_merge_clause(
     scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    clause: &Clause,
+    pattern: &PathPattern,
+    on_create: &[SetItem],
+    on_match: &[SetItem],
 ) -> Result<()> {
-    let Clause::Merge {
-        pattern,
-        on_create,
-        on_match,
-    } = clause
-    else {
-        unreachable!("clause arm");
-    };
     check_write_patterns(
         scope,
         is_write_procedure,

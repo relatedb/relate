@@ -372,7 +372,7 @@ impl Facts {
                 order,
                 ..
             } => shape::observe_projection(&mut self.shape(), items, order, None, *distinct),
-            Clause::Create { patterns } => shape::observe_create(&mut self.shape(), patterns),
+            Clause::Create { patterns, .. } => shape::observe_create(&mut self.shape(), patterns),
             Clause::Call { name, optional, .. } => {
                 // One lookup serves both readers: the deprecation detector's
                 // shadow check and the redundant-`OPTIONAL` void check. Each

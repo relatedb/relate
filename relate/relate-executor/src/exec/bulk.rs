@@ -544,10 +544,11 @@ pub fn analyze_bulk_write(plan: &LogicalPlan) -> Option<BulkWrite> {
         Clause::Delete {
             detach,
             expressions,
+            ..
         } => delete_kind(*detach, expressions, &factors),
-        Clause::Set { items } => set_kind(items, &scope),
-        Clause::Remove { items } => remove_kind(items, &scope),
-        Clause::Create { patterns } => create_kind(patterns, &scope),
+        Clause::Set { items, .. } => set_kind(items, &scope),
+        Clause::Remove { items, .. } => remove_kind(items, &scope),
+        Clause::Create { patterns, .. } => create_kind(patterns, &scope),
         _ => return None,
     }?;
     Some(BulkWrite { kind, factors })

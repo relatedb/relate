@@ -1344,6 +1344,8 @@ CALL { MATCH (n:Row) RETURN n } IN TRANSACTIONS;
 
 Within a batch, each execution of the body observes the writes of the earlier executions of the same batch — and nothing of the later ones — matching Neo4j's nested loop at every batch size (ADR-0748). A body whose graph reads and writes sit in different clauses — in either order — runs one execution per row; reads and writes inside one same clause are coincident when the read is the clause's own pattern matching (a lone `MERGE` upsert keeps the batch pass), while a graph-reading expression inside a write clause (a pattern comprehension, an `EXISTS`/`COUNT`/`COLLECT` subquery) is never coincident — the batch evaluates the clause's expressions for every row before its writes land — so it runs per row. A body carrying a procedure call runs per row. `EXPLAIN` names which path a body takes on the `CallSubquery` operator (`batch pass` / `per-row`).
 
+An unbatched write (`CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`, `FOREACH`, or a writing procedure `CALL`) cannot precede `CALL { … } IN TRANSACTIONS` in the same statement — including across an earlier `NEXT` stage (`WriteBeforeCallInTransactions`). Run the write as a separate statement first, or move it inside the subquery. `LOAD CSV` and an earlier `CALL { … } IN TRANSACTIONS` are not unbatched writes and may precede it.
+
 #### Loops that end on an error: the final round rolls back
 
 A fixed-point loop — run the body until nothing is left to do — is commonly

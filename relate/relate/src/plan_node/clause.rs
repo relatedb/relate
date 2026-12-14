@@ -219,7 +219,7 @@ pub(super) fn clause_node(
                 ..ClauseNode::new(subject_operator, details, Vec::new())
             }
         }
-        Clause::Create { patterns } => ClauseNode::new(
+        Clause::Create { patterns, .. } => ClauseNode::new(
             "Create",
             super::subject::pattern_texts(patterns),
             Vec::new(),
@@ -245,6 +245,7 @@ pub(super) fn clause_node(
         Clause::Delete {
             detach,
             expressions,
+            ..
         } => ClauseNode::new(
             if *detach {
                 Cow::Borrowed("DetachDelete")
@@ -254,12 +255,12 @@ pub(super) fn clause_node(
             format!("{} expression(s)", expressions.len()),
             Vec::new(),
         ),
-        Clause::Set { items } => ClauseNode::new(
+        Clause::Set { items, .. } => ClauseNode::new(
             "SetProperty",
             format!("{} item(s)", items.len()),
             Vec::new(),
         ),
-        Clause::Remove { items } => ClauseNode::new(
+        Clause::Remove { items, .. } => ClauseNode::new(
             "RemoveProperty",
             format!("{} item(s)", items.len()),
             Vec::new(),

@@ -65,16 +65,22 @@ fn match_tail() -> Vec<Clause> {
     }]
 }
 
-/// [`match_tail`]'s allowed twin: a void `db.awaitIndexes()` call, the
-/// unit form that may conclude an arm.
-fn void_tail() -> Vec<Clause> {
+/// A single void procedure call `CALL <name>`.
+fn void_call(name: &str) -> Vec<Clause> {
     vec![Clause::Call {
-        name: SmallName::from("db.awaitIndexes"),
+        name: SmallName::from(name),
         args: CallArgs::Implicit,
         yield_items: YieldItems::Default,
         optional: false,
         where_clause: None,
+        span: Default::default(),
     }]
+}
+
+/// [`match_tail`]'s allowed twin: a void `db.awaitIndexes()` call, the
+/// unit form that may conclude an arm.
+fn void_tail() -> Vec<Clause> {
+    void_call("db.awaitIndexes")
 }
 
 /// The classification scan still rejects a query whose parts mix an
@@ -188,6 +194,7 @@ fn a_nested_write_in_a_call_body_is_refused() {
     let nested_write = vec![Clause::CallSubquery {
         query: Box::new(body(vec![Clause::Create {
             patterns: Vec::new(),
+            span: Default::default(),
         }])),
         optional: false,
         scope: CallScope::None,
@@ -241,13 +248,7 @@ fn a_store_registered_call_is_refused() {
         name: "probe.rows".to_string(),
         ..Procedure::default()
     });
-    let registered_call = vec![Clause::Call {
-        name: SmallName::from("probe.rows"),
-        args: CallArgs::Implicit,
-        yield_items: YieldItems::Default,
-        optional: false,
-        where_clause: None,
-    }];
+    let registered_call = void_call("probe.rows");
     let err: Error =
         run_exists(&g, registered_call).expect_err("a store-registered procedure call is refused");
     assert_eq!(
@@ -260,15 +261,8 @@ fn a_store_registered_call_is_refused() {
 /// unit-row family, and the body keeps its one unit row.
 #[test]
 fn a_void_call_body_still_runs() {
-    let void_call = vec![Clause::Call {
-        name: SmallName::from("db.awaitIndexes"),
-        args: CallArgs::Implicit,
-        yield_items: YieldItems::Default,
-        optional: false,
-        where_clause: None,
-    }];
     assert_eq!(
-        run_exists(&Graph::default(), void_call),
+        run_exists(&Graph::default(), void_tail()),
         Ok(Value::Bool(true))
     );
 }

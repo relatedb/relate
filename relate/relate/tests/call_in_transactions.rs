@@ -85,6 +85,73 @@ fn a_writing_part_refuses_call_in_transactions_in_a_next_part() {
     );
 }
 
+#[test]
+fn write_before_call_in_transactions_names_clause_remedy_and_position() {
+    let mut c = connection();
+    let single_line = "CREATE (:Seed {v: 0}) WITH 1 AS one \
+                       CALL () { MATCH (s:Seed) SET s.v = s.v + 1 } IN TRANSACTIONS OF 1 ROW";
+    let err = c.query(single_line).unwrap_err();
+    let text = err.to_string();
+    assert_eq!(
+        text,
+        "syntax error: WriteBeforeCallInTransactions: CREATE writes before CALL { ... } IN TRANSACTIONS: \
+         run it as a separate statement first, or move it inside the subquery"
+    );
+    let info = relate::error_info(&err);
+    assert_eq!(info.neo4j_code, "Neo.ClientError.Statement.SyntaxError");
+    assert_eq!(info.stage, relate::ErrorStage::Compile);
+    let pos = err
+        .position()
+        .expect("write clause carries resolved position");
+    assert_eq!((pos.line, pos.column, pos.offset), (1, 1, 0));
+
+    let multi_line = "MATCH (s:Seed)\nSET s.ready = true\nWITH s\n\
+                      CALL (s) { SET s.v = s.v + 1 } IN TRANSACTIONS OF 1 ROW";
+    let err = c.query(multi_line).unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("SET writes before CALL { ... } IN TRANSACTIONS"));
+    let pos = err
+        .position()
+        .expect("line-2 write carries resolved position");
+    assert_eq!(pos.line, 2);
+    assert_eq!(pos.column, 1);
+    assert_eq!(pos.offset, multi_line.find("SET s.ready").unwrap());
+    assert_eq!(pos.source_line, "SET s.ready = true");
+
+    let wire = relate::execute_wire(&mut c, multi_line, None);
+    assert!(wire["error"]
+        .as_str()
+        .is_some_and(|m| m.contains("WriteBeforeCallInTransactions: SET")));
+    assert_eq!(wire["line"], 2);
+    assert_eq!(wire["column"], 1);
+    assert_eq!(wire["offset"], multi_line.find("SET s.ready").unwrap());
+}
+
+#[test]
+fn write_procedure_before_call_in_transactions_is_located() {
+    let opts = relate::OpenOptions {
+        preview: relate::PreviewFeatures::parse("ontology").unwrap(),
+        ..relate::OpenOptions::default()
+    };
+    let db = relate::Database::open_with(":memory:", opts).unwrap();
+    let mut c = db.connect().unwrap();
+    let cypher = "WITH 1 AS x\nCALL db.ontology.drop()\nCALL () { CREATE (:N) } IN TRANSACTIONS";
+    let err = c.query(cypher).unwrap_err();
+    assert!(
+        err.to_string().contains(
+            "WriteBeforeCallInTransactions: CALL writes before CALL { ... } IN TRANSACTIONS"
+        ),
+        "unexpected error: {err}"
+    );
+    let pos = err
+        .position()
+        .expect("CALL write carries resolved position");
+    assert_eq!(pos.line, 2);
+    assert_eq!(pos.column, 1);
+    assert_eq!(pos.source_line, "CALL db.ontology.drop()");
+}
+
 /// A concluding `CALL { … } IN TRANSACTIONS` whose body has a terminal
 /// RETURN projects the body's exported rows (LABS-264 probe returned an
 /// empty result).

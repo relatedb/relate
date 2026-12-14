@@ -363,6 +363,11 @@ const DEVIATIONS: &[(&str, Position, Position)] = &[
         (1, 16, 15),
         (1, 15, 14),
     ),
+    (
+        r#"CREATE (n) CALL { CREATE (m) } IN TRANSACTIONS"#,
+        (1, 1, 0),
+        (1, 12, 11),
+    ),
 ];
 
 /// `(statement, why)`.
@@ -422,12 +427,6 @@ const UNLOCATED: &[(&str, &str)] = &[
 const GAPS: &[(&str, usize, usize, usize)] = &[
     (r#"CALL db.labels() YIELD foo"#, 1, 24, 23),
     (r#"CALL { MATCH (n) } RETURN 1"#, 1, 8, 7),
-    (
-        r#"CREATE (n) CALL { CREATE (m) } IN TRANSACTIONS"#,
-        1,
-        12,
-        11,
-    ),
     (r#"CREATE (n) WITH n"#, 1, 12, 11),
     (
         r#"MATCH (a) RETURN shortestPath((a)-[:R*]->(b))"#,

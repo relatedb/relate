@@ -86,7 +86,7 @@ fn preserves_dynamic_label_and_property_ir() {
             ..
         })
     ));
-    let mdb::Clause::Set { items } = &clauses[1] else {
+    let mdb::Clause::Set { items, .. } = &clauses[1] else {
         panic!("expected SET")
     };
     assert!(matches!(
@@ -101,7 +101,7 @@ fn preserves_dynamic_label_and_property_ir() {
         mdb::SetItem::Labels { ref labels, .. }
             if matches!(labels.as_slice(), [mdb::LabelExpr::Dynamic { .. }])
     ));
-    let mdb::Clause::Remove { items } = &clauses[2] else {
+    let mdb::Clause::Remove { items, .. } = &clauses[2] else {
         panic!("expected REMOVE")
     };
     assert!(matches!(

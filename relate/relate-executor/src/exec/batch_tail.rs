@@ -163,7 +163,10 @@ pub(super) fn generator_seeded_tail(clauses: &[Clause]) -> Option<BatchTail<'_>>
         return None;
     };
     let (last, reads) = tail.split_last()?;
-    let Clause::Create { patterns: creates } = last else {
+    let Clause::Create {
+        patterns: creates, ..
+    } = last
+    else {
         return None;
     };
 

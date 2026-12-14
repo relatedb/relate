@@ -56,20 +56,87 @@ fn use_after_a_preceding_clause_is_rejected() {
 /// at the standalone rule below.
 #[test]
 fn write_before_call_in_transactions_is_rejected() {
-    // A plain write head reaches the rule. The catalog DDL heads that
-    // once served here die earlier now, at the standalone rule below, so
-    // this pin rides a plain `CREATE`; no catalog command reaches the
-    // rule — the DDL family is standalone and the row-producing commands
-    // (`TERMINATE TRANSACTIONS`, the SHOWs) are `ClauseClass::Read`, not
-    // writes.
-    let error = crate::part_error(&crate::query_of(
-        "CREATE (n:Boxed) \
-         CALL { CREATE (m:Other) } IN TRANSACTIONS OF 1 ROWS",
-    ));
-    assert!(
-        error.contains("WriteBeforeCallInTransactions"),
-        "unexpected error: {error}"
+    let cases = [
+        (
+            "CREATE (n:Boxed)\nCALL { CREATE (m:Other) } IN TRANSACTIONS OF 1 ROWS",
+            "CREATE",
+            "CREATE (n:Boxed)",
+        ),
+        (
+            "MATCH (n)\nSET n.v = 1\nWITH n\nCALL (n) { SET n.w = 2 } IN TRANSACTIONS OF 1 ROW",
+            "SET",
+            "SET n.v = 1",
+        ),
+        (
+            "MATCH (n)\nMERGE (n)-[:R]->(:B)\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "MERGE",
+            "MERGE (n)-[:R]->(:B)",
+        ),
+        (
+            "MATCH (n)\nDETACH DELETE n\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "DELETE",
+            "DETACH DELETE n",
+        ),
+        (
+            "MATCH (n)\nREMOVE n.v\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "REMOVE",
+            "REMOVE n.v",
+        ),
+        (
+            "FOREACH (i IN [1] | CREATE (:A))\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "FOREACH",
+            "FOREACH (i IN [1] | CREATE (:A))",
+        ),
+        (
+            "CALL () {\n  MERGE (:Seed {id: 1})\n}\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "MERGE",
+            "MERGE (:Seed {id: 1})",
+        ),
+        (
+            "CREATE (a:A)\nSET a.x = 1\nCALL () { CREATE (:C) } IN TRANSACTIONS",
+            "CREATE",
+            "CREATE (a:A)",
+        ),
+    ];
+    for (cypher, keyword, expected_slice) in cases {
+        let query = crate::query_of(cypher);
+        let err = crate::plan(query, &mut |_| false).expect_err(cypher);
+        let text = err.to_string();
+        assert!(
+            text.contains("WriteBeforeCallInTransactions:")
+                && text.contains(&format!(
+                    "{keyword} writes before CALL {{ ... }} IN TRANSACTIONS"
+                ))
+                && text.contains("separate statement first")
+                && text.contains("move it inside the subquery"),
+            "{cypher}: unexpected error: {text}"
+        );
+        let span = err
+            .span()
+            .unwrap_or_else(|| panic!("{cypher}: expected located span, got {err:?}"));
+        assert_eq!(
+            &cypher[span.start() as usize..span.end() as usize],
+            expected_slice,
+            "{cypher}: wrong span slice"
+        );
+    }
+}
+
+#[test]
+fn hand_built_unspanned_write_before_call_in_transactions_stays_unlocated() {
+    let mut query = crate::query_of("CALL { CREATE (m:Other) } IN TRANSACTIONS OF 1 ROWS");
+    query.parts[0].clauses.insert(
+        0,
+        Clause::Create {
+            patterns: Vec::new(),
+            span: Default::default(),
+        },
     );
+    let err = crate::plan(query, &mut |_| false).expect_err("unspanned write must be rejected");
+    assert!(err
+        .to_string()
+        .contains("WriteBeforeCallInTransactions: CREATE"));
+    assert_eq!(err.span(), None);
 }
 
 /// The same rule across `NEXT` stages: a writing part refuses a batched
@@ -118,6 +185,12 @@ fn a_batched_part_does_not_refuse_a_later_part() {
         "UNWIND [1, 2, 3] AS i \
          CALL (i) { CREATE (z:Z {i: i}) } IN TRANSACTIONS OF 1 ROW \
          RETURN count(*) AS _ \
+         NEXT CALL { CREATE (:W) } IN TRANSACTIONS OF 1 ROW \
+         RETURN count(*) AS c",
+        // A batched subquery nested inside a WHEN arm is also batched and
+        // must not taint a later NEXT batched stage.
+        "WHEN true THEN { CALL { CREATE (:Z) } IN TRANSACTIONS OF 1 ROW RETURN count(*) AS _ } \
+         ELSE { RETURN 0 AS _ } \
          NEXT CALL { CREATE (:W) } IN TRANSACTIONS OF 1 ROW \
          RETURN count(*) AS c",
     ] {

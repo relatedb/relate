@@ -71,6 +71,7 @@ pub fn return_clause(items: Vec<Projection>) -> Clause {
 pub fn create_clause() -> Clause {
     Clause::Create {
         patterns: Vec::new(),
+        span: Default::default(),
     }
 }
 
@@ -83,6 +84,7 @@ fn proc_call(name: &str, yield_items: YieldItems) -> Clause {
         yield_items,
         optional: false,
         where_clause: None,
+        span: Default::default(),
     }
 }
 

@@ -109,10 +109,7 @@ fn map_parse_error(e: relate_parser::ParseError) -> Error {
     };
     // ADR-0800 / ADR-0824: the token's byte range, so `span()` and the
     // resolved `position()` fill for a parse error like any other located one.
-    match e.span {
-        Some(span) => error.at(span),
-        None => error,
-    }
+    error.at_option(e.span)
 }
 
 /// Parse with `relate-parser`, resolve CIP-231 local callables away

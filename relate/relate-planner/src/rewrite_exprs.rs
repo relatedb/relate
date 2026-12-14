@@ -66,7 +66,7 @@ pub(crate) fn rewrite_non_projection_clause(
                     .all(|p| rewrite_pattern_exprs(p, &mut |e| rewriter.rewrite_expr(e)))
                 && rewrite_opt_expr(where_clause, &mut |e| rewriter.rewrite_expr(e))
         }
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             !patterns.iter().any(|p| rewriter.pattern_binds_conflict(p))
                 && patterns
                     .iter_mut()
@@ -76,6 +76,7 @@ pub(crate) fn rewrite_non_projection_clause(
             pattern,
             on_create,
             on_match,
+            ..
         } => {
             !rewriter.pattern_binds_conflict(pattern)
                 && rewrite_pattern_exprs(pattern, &mut |e| rewriter.rewrite_expr(e))
@@ -89,10 +90,10 @@ pub(crate) fn rewrite_non_projection_clause(
         Clause::Delete { expressions, .. } => {
             rewrite_expr_slice(expressions, &mut |e| rewriter.rewrite_expr(e))
         }
-        Clause::Set { items } => items
+        Clause::Set { items, .. } => items
             .iter_mut()
             .all(|item| rewrite_set_item_with(item, rewriter)),
-        Clause::Remove { items } => items
+        Clause::Remove { items, .. } => items
             .iter_mut()
             .all(|item| rewrite_remove_item_with(item, rewriter)),
         Clause::Unwind { expression, alias } => {
@@ -135,7 +136,7 @@ pub(crate) fn visit_non_projection_clause(
                     .all(|p| visit_pattern_exprs(p, &mut |e| validator.visit_expr(e)))
                 && visit_opt_expr(where_clause, &mut |e| validator.visit_expr(e))
         }
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             !patterns.iter().any(|p| validator.pattern_binds_conflict(p))
                 && patterns
                     .iter()
@@ -145,6 +146,7 @@ pub(crate) fn visit_non_projection_clause(
             pattern,
             on_create,
             on_match,
+            ..
         } => {
             !validator.pattern_binds_conflict(pattern)
                 && visit_pattern_exprs(pattern, &mut |e| validator.visit_expr(e))
@@ -156,10 +158,10 @@ pub(crate) fn visit_non_projection_clause(
                     .all(|item| visit_set_item_with(item, validator))
         }
         Clause::Delete { expressions, .. } => expressions.iter().all(|e| validator.visit_expr(e)),
-        Clause::Set { items } => items
+        Clause::Set { items, .. } => items
             .iter()
             .all(|item| visit_set_item_with(item, validator)),
-        Clause::Remove { items } => items
+        Clause::Remove { items, .. } => items
             .iter()
             .all(|item| visit_remove_item_with(item, validator)),
         Clause::Unwind { expression, alias } => {

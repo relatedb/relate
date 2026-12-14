@@ -156,7 +156,7 @@ fn create_self_reference_count(statement: &str) -> usize {
     let Clause::CallSubquery { query: inner, .. } = &query.parts[0].clauses[0] else {
         panic!("expected a CALL subquery");
     };
-    let Clause::Create { patterns } = &inner.parts[0].clauses[0] else {
+    let Clause::Create { patterns, .. } = &inner.parts[0].clauses[0] else {
         panic!("expected a CREATE clause");
     };
     let mut notifications = Vec::new();

@@ -1,13 +1,15 @@
 //! The 42I25 write-classification family: the per-clause answer
-//! ([`clause_is_write_by`]), its unbatched refinement
-//! ([`clause_is_unbatched_write`]), and the walk-owned facts the
+//! ([`first_write_by`]), its unbatched refinement
+//! ([`first_unbatched_write`]), and the walk-owned facts the
 //! composition rule threads — [`WriteHistory`] (the chain's accumulated
 //! fact) and [`ClausePosition`] (one clause's position and the history
 //! reaching it). Split from the clause-validation walk so the family has
 //! one home beside the classification it refines.
 
-use relate_core::{Error, ErrorKind, Result};
-use relate_ir::{Clause, Query};
+use std::ops::ControlFlow;
+
+use relate_core::{Error, ErrorKind, HasSpan, Result, Span};
+use relate_ir::{Clause, ClauseVisitor, Query};
 
 /// The subquery-expression admission's two refusal message bodies —
 /// private to this battery: it is their only raiser (one home, one
@@ -18,60 +20,98 @@ const FINISH_IN_SUBQUERY_EXPRESSION_MESSAGE: &str =
 const WRITES_IN_SUBQUERY_EXPRESSION_MESSAGE: &str =
     "writes are not allowed in subquery expressions";
 
-/// Whether `clause` writes — the write-classification family's per-clause
-/// answer, as ONE fold under both policies (conservative and composition). `is_write_procedure` classifies `CALL` targets: the canonical
-/// registry-backed predicate, injected by the facade — the procedure
-/// registry lives in the executor, which the planner cannot depend on.
-/// Every write gate (the `IN TRANSACTIONS` composition rule, the
-/// subquery-expression rejection, the §4 namespace gate in
-/// `namespaces.rs`) classifies procedures through this one predicate, so
-/// no literal procedure name is hardcoded here.
-///
-/// The clause half is the published per-clause answer
-/// ([`crate::clause_mutates_store`]); this function only adds the answers
-/// that live below the clause itself — a `CALL { … }` body, a `WHEN`/`ELSE`
-/// body, a writes-flagged procedure — which is what the composition rules
-/// need. (A nested body is walked here rather than classified outright: a
-/// read-only `CALL { … }` body makes no write.) Module-private: its two
-/// callers are this family's own folds; cross-module consumers
-/// (the expression-body write refusal, the namespace gate) read
-/// [`query_contains_write`].
-///
-/// Parameterized on the per-clause
-/// store-mutation predicate it reads at every depth: the conservative
-/// clause table ([`crate::clause_mutates_store`], where `LOAD CSV` is a
-/// `Write` for the access fold, ADR-0332) or the composition rule's
-/// [`crate::clause_kind::clause_writes_store`]. Nested bodies descend
-/// with the same predicate, so the two answers never disagree below the
-/// top level.
-fn clause_is_write_by(
+/// The first unbatched write clause encountered in source order, carrying its
+/// canonical Cypher keyword and optional source span for 42I25 diagnostics.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WriteSite {
+    clause: &'static str,
+    span: Option<Span>,
+}
+
+impl WriteSite {
+    /// Build the 42I25 `WriteBeforeCallInTransactions` compile-time error
+    /// naming this write clause, stating the two remedies, and attaching its
+    /// source span when available (ADR-0921).
+    pub(crate) fn write_before_call_in_transactions(self) -> Error {
+        Error::syntax(format!(
+            "WriteBeforeCallInTransactions: {} writes before CALL {{ ... }} IN TRANSACTIONS: \
+             run it as a separate statement first, or move it inside the subquery",
+            self.clause
+        ))
+        .at_option(self.span)
+    }
+}
+
+/// Which of the module's two write readings a clause walk applies.
+#[derive(Clone, Copy)]
+enum WriteReading {
+    /// Conservative access reading (`clause_mutates_store`, descending into
+    /// batched `CALL { … } IN TRANSACTIONS` bodies).
+    AnyWrite,
+    /// 42I25 composition reading (`clause_writes_store`, skipping batched
+    /// `CALL { … } IN TRANSACTIONS` bodies at every depth).
+    Unbatched,
+}
+
+impl WriteReading {
+    fn mutates(self, clause: &Clause) -> bool {
+        match self {
+            Self::AnyWrite => crate::clause_mutates_store(clause),
+            Self::Unbatched => crate::clause_kind::clause_writes_store(clause),
+        }
+    }
+
+    fn skips_batched(self) -> bool {
+        match self {
+            Self::AnyWrite => false,
+            Self::Unbatched => true,
+        }
+    }
+}
+
+struct FirstWriteVisitor<'f, F> {
+    is_write_procedure: &'f mut F,
+    reading: WriteReading,
+}
+
+impl<'a, F: FnMut(&str) -> bool> ClauseVisitor<'a, WriteSite> for FirstWriteVisitor<'_, F> {
+    fn on_clause(&mut self, clause: &'a Clause, _nested: bool) -> ControlFlow<WriteSite> {
+        if self.reading.mutates(clause)
+            || matches!(clause, Clause::Call { name, .. }
+                if crate::clause_kind::procedure_call_writes(name, self.is_write_procedure))
+        {
+            return ControlFlow::Break(WriteSite {
+                clause: crate::clause_kind::ir_clause_keyword(clause),
+                span: clause.span(),
+            });
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn skips_nested_query(&self, clause: &'a Clause) -> bool {
+        self.reading.skips_batched() && crate::clause_kind::clause_is_in_transactions(clause)
+    }
+}
+
+/// First writing clause in `c` (source order) under `reading` and
+/// `is_write_procedure`, descending nested bodies (`CALL { … }`, `WHEN`/`ELSE`,
+/// `FOREACH`).
+fn first_write_by(
     c: &Clause,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    mutates: fn(&Clause) -> bool,
-) -> bool {
-    let mut writes = false;
-    // The canonical clause-tree walk owns the nested-body descent
-    // (`CALL { … }`, `WHEN`/`ELSE`, `FOREACH`): the same predicate applies
-    // at every depth, so the two policies never disagree below the top level.
-    relate_ir::walk_clauses(
-        std::slice::from_ref(c),
-        &mut |clause| {
-            writes = writes
-                || mutates(clause)
-                || matches!(clause, Clause::Call { name, .. }
-                    if crate::clause_kind::procedure_call_writes(name, is_write_procedure));
-        },
-        &mut |_| {},
-        &mut |_| {},
-    );
-    writes
+    reading: WriteReading,
+) -> Option<WriteSite> {
+    let mut visitor = FirstWriteVisitor {
+        is_write_procedure,
+        reading,
+    };
+    relate_ir::walk_clauses_with(std::slice::from_ref(c), &mut visitor).break_value()
 }
 
 /// Whether a whole expression-subquery body's query contains a write —
 /// the subquery-expression admission's write half: every part and `NEXT`
-/// stage's clauses under the conservative per-clause table
-/// ([`crate::clause_mutates_store`]), each clause's nested bodies
-/// descended by [`clause_is_write_by`], procedures classified through
+/// stage's clauses under [`WriteReading::AnyWrite`], each clause's nested
+/// bodies descended by [`first_write_by`], procedures classified through
 /// the caller's registry predicate. The admission battery
 /// ([`reject_subquery_expression_body`]) and the namespace gate read
 /// this one answer.
@@ -80,7 +120,7 @@ pub(crate) fn query_contains_write(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> bool {
     crate::query_any_clause(query, &mut |c| {
-        clause_is_write_by(c, is_write_procedure, crate::clause_mutates_store)
+        first_write_by(c, is_write_procedure, WriteReading::AnyWrite).is_some()
     })
 }
 
@@ -115,72 +155,48 @@ pub fn reject_subquery_expression_body(
     Ok(())
 }
 
-/// Whether `clause` writes outside `CALL { … } IN TRANSACTIONS`'s own
-/// batches — the 42I25 refinement over [`clause_is_write_by`]: a batched
-/// subquery's own writes run in its batches' own transactions, so they
-/// never make their part (or stage) a writing one. The clause-validation
-/// loop folds it into the 42I25 history each clause accumulates
-/// ([`WriteHistory`]), so a batched subquery is refused after any earlier
-/// unbatched write — in its own part's prefix or an earlier stage of the
-/// statement's `NEXT` chain. The exclusion is the one canonical per-clause
-/// reading ([`crate::clause_kind::clause_is_in_transactions`], as cheap as
-/// the inline match it replaces), read before the classification so a
-/// batched clause pays no recursive body walk. A `LOAD CSV` (top level or
-/// inside a body) is not a write here ([`crate::clause_kind::clause_writes_store`]).
-fn clause_is_unbatched_write(
+/// First unbatched write site in `clause` outside any `CALL { … } IN TRANSACTIONS`
+/// subquery at any depth; `LOAD CSV` is not a store write here.
+fn first_unbatched_write(
     clause: &Clause,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-) -> bool {
-    !crate::clause_kind::clause_is_in_transactions(clause)
-        && clause_is_write_by(
-            clause,
-            is_write_procedure,
-            crate::clause_kind::clause_writes_store,
-        )
+) -> Option<WriteSite> {
+    first_write_by(clause, is_write_procedure, WriteReading::Unbatched)
 }
 
-/// The 42I25 write history of one `NEXT` chain: whether a write outside
-/// `CALL { … } IN TRANSACTIONS`'s own batches precedes the point a
-/// validation walk is at. A named fact at every boundary it crosses —
-/// never a bare bool, and never `Scope` state: the clause loop owns the
-/// running history ([`ClausePosition`]) and folds each clause's
-/// unbatched writes into it, the stage driver returns its stage's answer
-/// inside its stage validation, and the successor's stage seed carries
-/// it — so a writing part precedes a later batched subquery exactly like
-/// a write clause does: the chained statement's parts are one statement.
+/// The 42I25 write history of one `NEXT` chain: carries the first unbatched
+/// write site encountered across earlier clauses and `NEXT` stages (never
+/// replaced by a later write), or `None` when no unbatched write precedes.
 #[must_use = "fold the stage's write history into its successor's seed, or name the discard"]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct WriteHistory(bool);
+pub(crate) struct WriteHistory(Option<WriteSite>);
 
 impl WriteHistory {
-    /// No unbatched write behind — a fresh statement's chain, and a
-    /// nested body's own walk (a batched subquery inside any body is
-    /// another rule's: the nested rejection, the expression-body write
-    /// refusal, the FOREACH CALL refusal).
+    /// Empty history — no unbatched write precedes this point.
     pub(crate) fn empty() -> Self {
-        Self(false)
+        Self(None)
     }
 
-    /// The fold both chain drivers run: the incoming history, then the
-    /// other side's answer.
+    /// Combine two histories, keeping the first unbatched write site.
     pub(crate) fn union(self, other: Self) -> Self {
-        Self(self.0 || other.0)
+        Self(self.0.or(other.0))
     }
 
-    /// The history after one more clause validates: this clause's
-    /// unbatched write, if any, joins for every later clause's
-    /// batched-subquery check.
+    /// Advance the history past `clause`, recording its first unbatched write
+    /// if no earlier site is already held.
     pub(crate) fn after(
         self,
         clause: &Clause,
         is_write_procedure: &mut impl FnMut(&str) -> bool,
     ) -> Self {
-        Self(self.0 || clause_is_unbatched_write(clause, is_write_procedure))
+        Self(
+            self.0
+                .or_else(|| first_unbatched_write(clause, is_write_procedure)),
+        )
     }
 
-    /// Whether an unbatched write precedes — the one read the
-    /// batched-subquery composition rule makes.
-    pub(crate) fn unbatched_write_behind(self) -> bool {
+    /// The first preceding unbatched write site, if any.
+    pub(crate) fn unbatched_write_behind(self) -> Option<WriteSite> {
         self.0
     }
 }

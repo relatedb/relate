@@ -417,7 +417,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 }
                 RowStream::held(rows)
             }
-            Clause::Create { patterns } => {
+            Clause::Create { patterns, .. } => {
                 // The input policy (whole-input hold vs the barrier) lives
                 // in the create arm, beside the hoisting that needs it; the
                 // arm's own stream reports the clause's rows.
@@ -589,6 +589,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 variable,
                 list,
                 clauses,
+                ..
             } => {
                 let foreach_scope = current_scope(&self.working, self.base_scope).to_owned_scope();
                 write_and_defer(
@@ -646,6 +647,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 pattern,
                 on_create,
                 on_match,
+                ..
             } => write_and_defer(
                 stream,
                 record,
@@ -655,6 +657,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
             Clause::Delete {
                 detach,
                 expressions,
+                ..
             } => {
                 // DELETE's rels-before-nodes is a whole-clause invariant: a
                 // row's relationship delete may be the one detaching a node
@@ -672,13 +675,13 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     params,
                 )?)
             }
-            Clause::Set { items } => write_and_defer(
+            Clause::Set { items, .. } => write_and_defer(
                 stream,
                 record,
                 |rows| exec_set(graph, rows, items, params),
                 metrics_tick,
             )?,
-            Clause::Remove { items } => write_and_defer(
+            Clause::Remove { items, .. } => write_and_defer(
                 stream,
                 record,
                 |rows| exec_remove(graph, rows, items, params),
@@ -705,6 +708,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 yield_items,
                 optional,
                 where_clause,
+                ..
             } => {
                 // The CALL arm's body — the call's one resolution, the
                 // parking, the materializing run and the pad's completion —

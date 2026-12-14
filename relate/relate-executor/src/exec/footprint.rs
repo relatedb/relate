@@ -242,6 +242,7 @@ impl Footprint {
                 pattern,
                 on_create,
                 on_match,
+                ..
             } => {
                 self.reads.add_pattern(pattern);
                 self.creates = true;
@@ -260,8 +261,10 @@ impl Footprint {
                 }
             }
             Clause::Create { .. } => self.creates = true,
-            Clause::Set { items } => items.iter().for_each(|i| self.writes.add_set_item(i)),
-            Clause::Remove { items } => items.iter().for_each(|i| self.writes.add_remove_item(i)),
+            Clause::Set { items, .. } => items.iter().for_each(|i| self.writes.add_set_item(i)),
+            Clause::Remove { items, .. } => {
+                items.iter().for_each(|i| self.writes.add_remove_item(i))
+            }
             Clause::Delete { .. } => {
                 self.deletes = true;
                 self.writes = Names::All;

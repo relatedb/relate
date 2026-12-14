@@ -37,8 +37,9 @@ use std::convert::Infallible;
 
 use relate_core::is_statement_volatile;
 use relate_ir::{
-    expr_vars, mentions_any_variable, pattern_anchor_variables, try_map_scope_children,
-    walk_clauses, ChildScope, Clause, Expr, PathPattern, PatternElement, Projection, WithOrigin,
+    clause_patterns, expr_vars, mentions_any_variable, pattern_anchor_variables,
+    try_map_scope_children, walk_clauses, ChildScope, Clause, Expr, PatternElement, Projection,
+    WithOrigin,
 };
 use relate_names::SmallName;
 
@@ -63,12 +64,7 @@ impl Namer {
         walk_clauses(
             clauses,
             &mut |clause| {
-                let patterns: &[PathPattern] = match clause {
-                    Clause::Match { patterns, .. } | Clause::Create { patterns } => patterns,
-                    Clause::Merge { pattern, .. } => std::slice::from_ref(pattern),
-                    _ => return,
-                };
-                for pattern in patterns {
+                for pattern in clause_patterns(clause) {
                     pattern_bound.extend(
                         pattern_anchor_variables(pattern)
                             .iter()

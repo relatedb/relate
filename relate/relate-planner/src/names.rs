@@ -440,7 +440,7 @@ fn shallow_clause_bindings(clause: &Clause, push: &mut impl FnMut(String)) {
                 push(score_var.to_string());
             }
         }
-        Clause::Create { patterns } => {
+        Clause::Create { patterns, .. } => {
             for path in patterns {
                 pattern_names(path, push);
             }

@@ -317,6 +317,24 @@ impl Error {
         }
     }
 
+    /// Attaches `span` to this error when present, leaving it unlocated on
+    /// `None` (ADR-0800).
+    ///
+    /// ```
+    /// use relate_core::Error;
+    /// use relate_model::Span;
+    ///
+    /// let span = Span::new(7, 8);
+    /// assert_eq!(Error::semantic("bad").at_option(Some(span)).span(), Some(span));
+    /// assert_eq!(Error::semantic("bad").at_option(None).span(), None);
+    /// ```
+    pub fn at_option(self, span: Option<relate_model::Span>) -> Self {
+        match span {
+            Some(span) => self.at(span),
+            None => self,
+        }
+    }
+
     /// The span this error was raised at, if any: the innermost one, the
     /// same level [`Error::unlocated`] stops at, so the two accessors always
     /// describe the same error. [`Error::at`] never nests, so a built

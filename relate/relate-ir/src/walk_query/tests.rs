@@ -112,12 +112,14 @@ fn walk_query_descends_into_set_and_remove_label_payloads() {
                 target: Expr::Variable("n".into()),
                 labels: vec![dynamic_label("set_inner")],
             }],
+            span: Default::default(),
         },
         Clause::Remove {
             items: vec![RemoveItem::Labels {
                 target: Expr::Variable("n".into()),
                 labels: vec![dynamic_label("remove_inner")],
             }],
+            span: Default::default(),
         },
     ]);
     assert_eq!(

@@ -82,10 +82,7 @@ fn front_validation_error(error: relate_error::EngineError) -> Error {
     };
     // The check's source span rides the error as data (ADR-0800); the text
     // above is unchanged.
-    match error.span() {
-        Some(span) => typed.at(span),
-        None => typed,
-    }
+    typed.at_option(error.span())
 }
 
 /// The validation sequence the boundary runs before lowering.

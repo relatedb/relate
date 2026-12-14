@@ -5,6 +5,8 @@
 //! item, so the public path is unchanged (`ast::expr` sets the same
 //! precedent).
 
+use relate_core::{HasSpan, SourceSpan, Span};
+
 use super::{
     body_descent, CallArgs, CallOrigin, CallScope, Expr, InTransactions, MatchMode, OrderItem,
     PathPattern, Projection, Query, RemoveItem, SearchSpec, SetItem, SmallName, WithOrigin,
@@ -34,11 +36,13 @@ pub enum Clause {
     },
     Create {
         patterns: Vec<PathPattern>,
+        span: SourceSpan,
     },
     Merge {
         pattern: PathPattern,
         on_create: Vec<SetItem>,
         on_match: Vec<SetItem>,
+        span: SourceSpan,
     },
     Call {
         name: SmallName,
@@ -46,16 +50,20 @@ pub enum Clause {
         yield_items: YieldItems,
         optional: bool,
         where_clause: Option<Expr>,
+        span: SourceSpan,
     },
     Delete {
         detach: bool,
         expressions: Vec<Expr>,
+        span: SourceSpan,
     },
     Set {
         items: Vec<SetItem>,
+        span: SourceSpan,
     },
     Remove {
         items: Vec<RemoveItem>,
+        span: SourceSpan,
     },
     With {
         distinct: bool,
@@ -121,11 +129,39 @@ pub enum Clause {
         variable: SmallName,
         list: Expr,
         clauses: Vec<Clause>,
+        span: SourceSpan,
     },
     /// Single-graph runtime: validates scope, then acts as a no-op.
     Use {
         graph: Expr,
     },
+}
+
+impl HasSpan for Clause {
+    fn span(&self) -> Option<Span> {
+        match self {
+            Clause::Catalog(c) => c.span(),
+            Clause::Create { span, .. }
+            | Clause::Merge { span, .. }
+            | Clause::Call { span, .. }
+            | Clause::Delete { span, .. }
+            | Clause::Set { span, .. }
+            | Clause::Remove { span, .. }
+            | Clause::Foreach { span, .. } => span.0,
+            Clause::Match { .. }
+            | Clause::With { .. }
+            | Clause::Unwind { .. }
+            | Clause::Return { .. }
+            | Clause::CreateIndex { .. }
+            | Clause::DropIndex { .. }
+            | Clause::ShowIndexes
+            | Clause::Finish
+            | Clause::LoadCsv { .. }
+            | Clause::CallSubquery { .. }
+            | Clause::Conditional { .. }
+            | Clause::Use { .. } => None,
+        }
+    }
 }
 
 /// Native Relate representation of a SEARCH subclause (CIP-224, the
