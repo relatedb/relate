@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
 
 use super::ContainsCount;
 use super::DegreeMoments;
@@ -329,7 +329,7 @@ impl PatternStats for StatsMemo<'_> {
         )
     }
 
-    fn rel_type_rows(&self, rel_type: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, rel_type: &NamedToken<RelTypeId>) -> Option<u64> {
         self.inner.rel_type_rows(rel_type)
     }
 
@@ -372,7 +372,11 @@ impl PatternStats for StatsMemo<'_> {
         self.inner.bound_value(bound)
     }
 
-    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         self.inner.degree_tail(label, rel_type)
     }
 
@@ -383,7 +387,7 @@ impl PatternStats for StatsMemo<'_> {
     fn degree_moments(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<DegreeMoments> {
         self.inner.degree_moments(labels, rel_types)
     }
@@ -391,7 +395,7 @@ impl PatternStats for StatsMemo<'_> {
     fn in_degree_sum(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<u128> {
         self.inner.in_degree_sum(labels, rel_types)
     }
@@ -399,13 +403,17 @@ impl PatternStats for StatsMemo<'_> {
     fn directional_degree_stats(
         &self,
         label: &NamedToken<LabelId>,
-        rel_type: &NamedToken,
+        rel_type: &NamedToken<RelTypeId>,
         dir: super::DegreeDir,
     ) -> Option<super::DirectionalDegreeStats> {
         self.inner.directional_degree_stats(label, rel_type, dir)
     }
 
-    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         self.inner.in_degree_tail(label, rel_type)
     }
 
@@ -413,8 +421,8 @@ impl PatternStats for StatsMemo<'_> {
         &self,
         shape: super::TwoHopShape,
         mid_label: Option<&NamedToken<LabelId>>,
-        first_type: &NamedToken,
-        second_type: &NamedToken,
+        first_type: &NamedToken<RelTypeId>,
+        second_type: &NamedToken<RelTypeId>,
     ) -> Option<u128> {
         self.inner
             .two_hop_count(shape, mid_label, first_type, second_type)

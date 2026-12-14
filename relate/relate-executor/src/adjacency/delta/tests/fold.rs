@@ -1,13 +1,17 @@
 use super::*;
 use crate::adjacency::SealedArena;
 
+fn rt(id: u32) -> RelTypeId {
+    RelTypeId::from_raw(id)
+}
+
 /// The three fold conditions (ADR-0551), each on its own chunk: a
 /// never-sealed chunk at the floor, a delta past 25% of the sealed hops,
 /// and a tombstone reclaimable at the GC horizon. A chunk below its gate
 /// stays delta.
 #[test]
 fn compaction_folds_on_floor_ratio_and_reclaimable_tombstone() {
-    let type_id = 9;
+    let type_id = rt(9);
     // 1. Floor: a never-sealed chunk seals at `COMPACTION_DELTA_FLOOR`.
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
@@ -66,7 +70,7 @@ fn compaction_reclaims_at_the_horizon_and_is_idempotent() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 2;
+    let type_id = rt(2);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -94,7 +98,7 @@ fn the_fold_drops_a_deleted_rows_delta_hop_at_the_horizon() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 4;
+    let type_id = rt(4);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -130,22 +134,22 @@ fn a_never_sealed_chunk_records_its_tombstone_and_folds_the_dead_hop_away() {
     let small_arena = SealedArena::default();
     let small_sealed = small_arena.region_or_default(0);
     for i in 0..3 {
-        small.insert(11, i, Some(i));
+        small.insert(rt(11), i, Some(i));
     }
-    small_sealed.tombstone_deleted(11, 1, 40, Supersede::Deleted);
+    small_sealed.tombstone_deleted(rt(11), 1, 40, Supersede::Deleted);
     assert!(
-        !due(&small, Some(small_sealed), 11, 39),
+        !due(&small, Some(small_sealed), rt(11), 39),
         "the floor gates the first seal while the tombstone is live"
     );
     // At the horizon the fold is the reclaim alone: the tombstone still
     // names the delta hop, so nothing is reclaimed and nothing seals.
     assert!(!fold(&mut small, small_sealed, u64::MAX));
-    assert_eq!(small_sealed.chunk_len(11), 0, "no early seal");
+    assert_eq!(small_sealed.chunk_len(rt(11)), 0, "no early seal");
 
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 11;
+    let type_id = rt(11);
     for i in 0..(COMPACTION_DELTA_FLOOR + 1) as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -196,7 +200,7 @@ fn a_never_sealed_reposition_then_delete_keeps_the_relocated_hop() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 13;
+    let type_id = rt(13);
     for i in 0..(COMPACTION_DELTA_FLOOR + 1) as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -235,7 +239,7 @@ fn the_fold_guard_only_blocks_a_reposition_of_a_sealed_hop() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 8;
+    let type_id = rt(8);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -283,7 +287,7 @@ fn the_fold_guard_blocks_a_delete_above_the_horizon_after_a_reposition() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 12;
+    let type_id = rt(12);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -348,10 +352,10 @@ fn the_stability_floor_reads_the_noted_baseline() {
     // The eligible length is the floor's, not a literal: the band's lower
     // bound is the fact under test.
     for i in 0..(STABILITY_SEAL_FLOOR + 4) as i64 {
-        a.insert(1, i, Some(100 - i));
+        a.insert(rt(1), i, Some(100 - i));
     }
     assert!(
-        !due(&a, None, 1, 0),
+        !due(&a, None, rt(1), 0),
         "an unnoted chunk is never stability-sealed"
     );
     assert!(
@@ -360,33 +364,39 @@ fn the_stability_floor_reads_the_noted_baseline() {
     );
     a.note_stable(None);
     assert!(
-        !due(&a, None, 1, 0),
+        !due(&a, None, rt(1), 0),
         "one held interval is not evidence of a steady state"
     );
     a.note_stable(None);
     assert!(
-        due(&a, None, 1, 0),
+        due(&a, None, rt(1), 0),
         "the twice-held length seals below the knee"
     );
 
     // Growth invalidates the baseline; the new length needs its own two
     // stable passes before it can seal.
-    a.insert(1, 99, Some(1));
-    assert!(!due(&a, None, 1, 0), "growth resets the stability baseline");
+    a.insert(rt(1), 99, Some(1));
+    assert!(
+        !due(&a, None, rt(1), 0),
+        "growth resets the stability baseline"
+    );
     a.note_stable(None);
-    assert!(!due(&a, None, 1, 0), "the new length must hold twice too");
+    assert!(
+        !due(&a, None, rt(1), 0),
+        "the new length must hold twice too"
+    );
     a.note_stable(None);
-    assert!(due(&a, None, 1, 0), "the new length held");
+    assert!(due(&a, None, rt(1), 0), "the new length held");
 
     // The header-overhead band: noted and held, still delta.
     let mut small = TypedAdj::default();
     for i in 0..(STABILITY_SEAL_FLOOR - 1) as i64 {
-        small.insert(1, i, Some(50 - i));
+        small.insert(rt(1), i, Some(50 - i));
     }
     small.note_stable(None);
     small.note_stable(None);
     assert!(
-        !due(&small, None, 1, 0),
+        !due(&small, None, rt(1), 0),
         "the sub-stability band stays delta"
     );
 }
@@ -401,23 +411,27 @@ fn the_settled_band_drains_into_the_sealed_stream() {
     let mut a = TypedAdj::default();
     let settled = STABILITY_SEAL_FLOOR + 3;
     for i in 0..settled as i64 {
-        a.insert(1, i, Some(100 - i));
+        a.insert(rt(1), i, Some(100 - i));
     }
     for i in 0..(STABILITY_SEAL_FLOOR - 1) as i64 {
-        a.insert(2, i, Some(100 - i));
+        a.insert(rt(2), i, Some(100 - i));
     }
     for _ in 0..3 {
         a.fold_at(sealed, 0);
     }
     assert_eq!(
-        sealed.chunk_len(1),
+        sealed.chunk_len(rt(1)),
         settled,
         "the settled chunk's whole stream is sealed"
     );
     assert_eq!(
-        a.chunk_hops(2).len(),
+        a.chunk_hops(rt(2)).len(),
         STABILITY_SEAL_FLOOR - 1,
         "the sub-floor band stays delta"
     );
-    assert_eq!(sealed.chunk_len(2), 0, "the sub-floor band is never sealed");
+    assert_eq!(
+        sealed.chunk_len(rt(2)),
+        0,
+        "the sub-floor band is never sealed"
+    );
 }

@@ -140,6 +140,20 @@ impl<K: DictId> TokenDict<K> {
             .map(|a| &**a)
             .expect("interned id is published before use")
     }
+
+    /// The shared `Arc<str>` of `id` — a refcount bump, never a copy. For a
+    /// holder that stores the spelling beside the id (the live record's
+    /// `type_name`), so the store keeps one string per distinct name.
+    /// Published before use exactly like [`TokenDict::name`].
+    #[inline]
+    pub(crate) fn name_arc(&self, id: K) -> Arc<str> {
+        let (seg, off) = locate(id.raw());
+        self.segments[seg]
+            .get()
+            .and_then(|s| s[off].get())
+            .map(Arc::clone)
+            .expect("interned id is published before use")
+    }
 }
 
 #[cfg(test)]

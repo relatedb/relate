@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use relate_core::{NodeId, RelId};
 use relate_ir::RelPattern;
-use relate_names::{LabelId, Token};
+use relate_names::{LabelId, RelTypeId, Token};
 
 use crate::store::{LiveNode, RelTypes};
 
@@ -196,10 +196,10 @@ impl Graph {
     }
 
     /// The interned id of relationship type `rel_type`; `None` when no rel
-    /// ever carried it. The interner is append-only and a type is interned
+    /// ever carried it. The dictionary is append-only and a type is interned
     /// before any version carrying it is installed.
-    pub(crate) fn rel_type_id(&self, rel_type: &str) -> Option<u32> {
-        self.interner.get_id(rel_type)
+    pub(crate) fn rel_type_id(&self, rel_type: &str) -> Option<RelTypeId> {
+        self.interner.rel_type_id(rel_type)
     }
 
     /// `names` — a pattern's written type list — resolved to the interned
@@ -220,7 +220,7 @@ impl Graph {
     pub(crate) fn rel_types_of(
         &self,
         rel: &RelPattern,
-        resolve: impl Fn(&str, Token) -> Option<u32>,
+        resolve: impl Fn(&str, Token<RelTypeId>) -> Option<RelTypeId>,
     ) -> RelTypes {
         RelTypes::of_pattern_resolved(&self.interner, rel, resolve)
     }
@@ -233,8 +233,8 @@ impl Graph {
     /// was interned before any version carried it, so a miss is a bug,
     /// not data: the interner panics by its own documented rule rather
     /// than answering a fabricated name.
-    pub(crate) fn rel_type_name(&self, tid: u32) -> Arc<str> {
-        self.interner.get(tid)
+    pub(crate) fn rel_type_name(&self, tid: RelTypeId) -> Arc<str> {
+        self.interner.rel_type_name_arc(tid)
     }
 
     /// The type name shared for a VISIBLE relationship at `ts` — the

@@ -8,6 +8,7 @@
 //! front half (with_leading_match) lives there too: the root's
 //! first_hop rides it and the child reaches up, never down).
 
+use relate_names::RelTypeId;
 use std::cell::Cell;
 
 use relate_names::NamedToken;
@@ -47,7 +48,7 @@ impl PatternStats for SawParameter {
     ) -> Option<ContainsCount> {
         None
     }
-    fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _: &NamedToken<RelTypeId>) -> Option<u64> {
         None
     }
 }
@@ -109,7 +110,7 @@ impl PatternStats for SawRange {
         None
     }
 
-    fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _: &NamedToken<RelTypeId>) -> Option<u64> {
         None
     }
 }

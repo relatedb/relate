@@ -175,12 +175,12 @@ fn morsel_both_end_count(
 struct WeightedCountSink<'a> {
     /// Non-empty sorted type IDs overlapping the folded head hop, when a 2-hop
     /// same-directed self-loop can reuse the head hop's edge.
-    self_loop_overlap: Option<&'a [u32]>,
+    self_loop_overlap: Option<&'a [relate_names::RelTypeId]>,
     tally: u128,
 }
 
 impl<'a> WeightedCountSink<'a> {
-    fn new(self_loop_overlap: Option<&'a [u32]>) -> Self {
+    fn new(self_loop_overlap: Option<&'a [relate_names::RelTypeId]>) -> Self {
         debug_assert!(
             self_loop_overlap.is_none_or(|ov| !ov.is_empty()),
             "HeadHopDegreePlan guarantees self_loop_overlap is non-empty when Some"

@@ -3,6 +3,7 @@
 //! the [`Basis::Default`] (never a measurement), and a measured level still outranks it.
 
 use relate_names::NamedToken;
+use relate_names::RelTypeId;
 
 use super::*;
 use crate::stats::{ContainsCount, PatternStats, Provenance, RowEstimate};
@@ -322,7 +323,7 @@ impl PatternStats for TieStub {
     ) -> Option<ContainsCount> {
         None
     }
-    fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _: &NamedToken<RelTypeId>) -> Option<u64> {
         Some(5_000)
     }
     fn equality_estimate(

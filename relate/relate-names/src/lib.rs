@@ -127,17 +127,19 @@ macro_rules! token_accessors {
 token_accessors! {
     TokenId => u32, |id| id.0;
     LabelId => LabelId, |id| id;
+    RelTypeId => RelTypeId, |id| id;
 }
 
 /// Maps a static name to its [`Token`]: [`Token::Absent`] or [`Token::Id`],
 /// never [`Token::Unresolved`]. One method per id kind, so a name resolves
 /// against the dictionary its position names.
 pub trait TokenResolver {
-    /// A relationship type or property key (the kinds still on the shared
-    /// id space).
+    /// A property key (the last kind still on the shared id space).
     fn resolve(&self, name: &str) -> Token;
     /// A node label, against the label dictionary.
     fn resolve_label(&self, name: &str) -> Token<LabelId>;
+    /// A relationship type, against the relationship-type dictionary.
+    fn resolve_rel_type(&self, name: &str) -> Token<RelTypeId>;
 }
 
 /// Longest name text carried inline: 7 payload bytes + the top length tag.

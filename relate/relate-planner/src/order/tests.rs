@@ -3,6 +3,7 @@
 //! mean/tail policy, and the orientation and part-order decisions they
 //! drive.
 
+use relate_names::RelTypeId;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Clause};
@@ -164,7 +165,7 @@ impl PatternStats for Stub {
             .map(|(_, _, _, count)| *count)
     }
 
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (rel_type, _): &NamedToken<RelTypeId>) -> Option<u64> {
         rel_type.with_str(|text| rows_of(self.rels, text))
     }
 
@@ -247,14 +248,14 @@ impl PatternStats for TailStub {
         None
     }
 
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (rel_type, _): &NamedToken<RelTypeId>) -> Option<u64> {
         rel_type.with_str(|text| rows_of(self.rels, text))
     }
 
     fn degree_tail(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        (rel_type, _): &NamedToken,
+        (rel_type, _): &NamedToken<RelTypeId>,
     ) -> Option<u64> {
         self.tails
             .iter()
@@ -380,7 +381,7 @@ impl PatternStats for AnyTailStub {
         None
     }
 
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (rel_type, _): &NamedToken<RelTypeId>) -> Option<u64> {
         rel_type.with_str(|text| rows_of(self.rels, text))
     }
 

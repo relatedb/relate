@@ -167,7 +167,7 @@ impl Graph {
         // ADR-0687: a create's report rule — its type id only, the
         // property keys covered by the type stamp (`token_changes`'s
         // "what a seam reports").
-        self.note_changed_tokens(std::iter::once(live.type_id));
+        self.note_changed_rel_types(std::iter::once(live.type_id));
         let charge = crate::memory::live_rel_account_live(&live);
         let ts = live.payload.ts(&self.interner);
         let (out_side, in_side) = (self.out_side(), self.in_side());
@@ -218,7 +218,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Relationship,
             &[live_type_id],
-            |id| self.interner.get(id),
+            |id| self.interner.rel_type_name_arc(id),
             FulltextWriteScope::Population,
         );
         self.charge(
@@ -382,7 +382,8 @@ impl Graph {
                 1,
             )
         };
-        self.note_changed_tokens(key_id.into_iter().chain(std::iter::once(type_id)));
+        self.note_changed_tokens(key_id);
+        self.note_changed_rel_types(std::iter::once(type_id));
         self.rel_payload_edited(counted_before, &r.payload, key);
         let new_ts = r.payload.ts(&self.interner);
         // The edited live view is in hand: hand it to the map before it
@@ -418,7 +419,7 @@ impl Graph {
             self.fulltext_note_write(
                 relate_model::EntityKind::Relationship,
                 &[type_id],
-                |id| self.interner.get(id),
+                |id| self.interner.rel_type_name_arc(id),
                 FulltextWriteScope::Property(key),
             );
         }
@@ -456,15 +457,16 @@ impl Graph {
             // ADR-0687's delete rule: the dying version's type and
             // property-key ids while they still exist (`token_changes`'s
             // "what a seam reports") — no later walk recovers them.
-            let mut changed = vec![type_id];
+            let mut changed_keys: Vec<u32> = Vec::new();
             // The walk is the full set: the visitor never breaks, so its
             // flow continues after every key id.
             let walk = live.payload.key_ids(&self.interner).for_each(|kid| {
-                changed.push(kid);
+                changed_keys.push(kid);
                 ControlFlow::Continue(())
             });
             debug_assert!(walk.is_continue());
-            self.note_changed_tokens(changed);
+            self.note_changed_rel_types(std::iter::once(type_id));
+            self.note_changed_tokens(changed_keys);
             // LABS-370: the pair counts are exact (the counting operator
             // answers from them), so a delete leaves its (start-label, type,
             // end-label) triples — the mirror of the create-path bump.
@@ -505,7 +507,7 @@ impl Graph {
         self.fulltext_note_write(
             relate_model::EntityKind::Relationship,
             &[type_id],
-            |id| self.interner.get(id),
+            |id| self.interner.rel_type_name_arc(id),
             FulltextWriteScope::Population,
         );
     }

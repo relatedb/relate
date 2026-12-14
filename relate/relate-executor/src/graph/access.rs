@@ -5,6 +5,7 @@
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, RelId, Value};
+use relate_names::RelTypeId;
 
 use crate::redo::PullKind;
 
@@ -211,7 +212,7 @@ impl Graph {
         range: NodeScanRange,
         ts: u64,
         chunk_size: usize,
-        type_id: Option<u32>,
+        type_id: Option<RelTypeId>,
         descending: bool,
         f: impl FnMut(&[RelId]) -> ControlFlow<Result<(), E>>,
     ) -> Result<ControlFlow<()>, E> {

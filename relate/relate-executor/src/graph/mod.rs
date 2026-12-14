@@ -190,6 +190,10 @@ impl relate_names::TokenResolver for Graph {
     fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
         self.interner.resolve_label(name)
     }
+
+    fn resolve_rel_type(&self, name: &str) -> relate_names::Token<relate_names::RelTypeId> {
+        self.interner.resolve_rel_type(name)
+    }
 }
 
 impl Graph {
@@ -714,7 +718,11 @@ impl Graph {
 
     /// Snapshot-visible `(start, end, type_id)` without materializing properties
     /// (ADR-0739).
-    pub(crate) fn rel_identity_at(&self, id: RelId, ts: u64) -> Option<(NodeId, NodeId, u32)> {
+    pub(crate) fn rel_identity_at(
+        &self,
+        id: RelId,
+        ts: u64,
+    ) -> Option<(NodeId, NodeId, relate_names::RelTypeId)> {
         self.rels.get(&id).and_then(|vers| {
             visible_version(&vers, ts).map(|v| (v.live.start, v.live.end, v.live.type_id))
         })
@@ -729,7 +737,7 @@ impl Graph {
     /// rides along because a re-used rel id can come back as a different
     /// rel type: a live-incidence match must hold on all three axes,
     /// not the endpoints alone.
-    fn rel_live_identity(&self, id: RelId) -> Option<(NodeId, NodeId, u32)> {
+    fn rel_live_identity(&self, id: RelId) -> Option<(NodeId, NodeId, relate_names::RelTypeId)> {
         self.rels.get(&id).and_then(|vers| {
             live_version(&vers).map(|v| (v.live.start, v.live.end, v.live.type_id))
         })
@@ -902,7 +910,10 @@ impl Graph {
 
     /// The one type-selection policy of the degree and count statistics families:
     /// `None` selects every type, `Some(wanted)` the listed ids.
-    pub(crate) fn selects_type(wanted: Option<&[u32]>, type_id: u32) -> bool {
+    pub(crate) fn selects_type(
+        wanted: Option<&[relate_names::RelTypeId]>,
+        type_id: relate_names::RelTypeId,
+    ) -> bool {
         wanted.is_none_or(|wanted| wanted.contains(&type_id))
     }
 

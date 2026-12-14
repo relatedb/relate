@@ -64,7 +64,7 @@ fn a_restore_builds_the_durable_folded_shape() {
     let floor = crate::adjacency::RESTORE_SEAL_HOPS;
     let restored = restored_graph(floor as RelId);
     restored.finish_restore();
-    let type_id = restored.interner.get_id("T").unwrap();
+    let type_id = restored.interner.rel_type_id("T").unwrap();
 
     // Both endpoints carry a floor-sized `:T` chunk here (node 0's out
     // side, node 1's in side), so the build folds both.
@@ -486,7 +486,7 @@ fn compaction_restore_roundtrip_rebuilds_the_durable_shape() {
     // The checkpoint's GC pass folds the checkpointed delta; the rows it
     // dumped carry none of it.
     writer.gc_versions();
-    let type_id = writer.interner.get_id("T").unwrap();
+    let type_id = writer.interner.rel_type_id("T").unwrap();
     assert_eq!(
         crate::graph::test_support::sealed_chunk_len(&writer.out_side(), 0, type_id),
         floor
@@ -539,7 +539,7 @@ fn compaction_restore_roundtrip_rebuilds_the_durable_shape() {
     // chunks folded, as the writer's checkpoint GC left them — the
     // replayed delete then records its tombstone against the folded chunk
     // the way it did on the writer.
-    let type_id = opened.interner.get_id("T").unwrap();
+    let type_id = opened.interner.rel_type_id("T").unwrap();
     assert_eq!(
         crate::graph::test_support::sealed_chunk_len(&opened.out_side(), 0, type_id),
         floor,
@@ -607,7 +607,7 @@ fn restore_seals_multi_hop_chunks_and_leaves_short_ones_delta() {
 
     // (delta hops, sealed hops) of `node`'s `rel_type` chunk in one direction.
     let lens = |node: NodeId, rel_type: &str, out: bool| -> (usize, usize) {
-        let type_id = opened.interner.get_id(rel_type).unwrap();
+        let type_id = opened.interner.rel_type_id(rel_type).unwrap();
         let side = if out {
             opened.out_side()
         } else {

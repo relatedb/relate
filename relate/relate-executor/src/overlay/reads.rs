@@ -277,11 +277,10 @@ impl ExecGraph<'_> {
     /// committed after it). `Id` passes through: the interner is
     /// append-only, so a plan-time id stays the name's id. The label
     /// twin of this re-check is [`Self::node_has_uninterned_label`].
-    pub(crate) fn live_token(&self, token: Token) -> Token {
-        if token == Token::Absent && self.snapshot_ts() != self.pinned_ts {
-            Token::Unresolved
-        } else {
-            token
+    pub(crate) fn live_token<K>(&self, token: Token<K>) -> Token<K> {
+        match token {
+            Token::Absent if self.snapshot_ts() != self.pinned_ts => Token::Unresolved,
+            other => other,
         }
     }
 

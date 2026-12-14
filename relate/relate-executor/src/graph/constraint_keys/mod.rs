@@ -56,7 +56,7 @@ pub(crate) type KeyTuple = Box<[GroupKey]>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConstraintKeyScope {
     pub(super) node_labels: HashSet<relate_names::LabelId>,
-    pub(super) rel_types: HashSet<u32>,
+    pub(super) rel_types: HashSet<relate_names::RelTypeId>,
     pub(super) node_keys: HashSet<u32>,
     pub(super) rel_keys: HashSet<u32>,
 }
@@ -106,7 +106,11 @@ impl ConstraintKeyScope {
 
     /// Whether a relationship of `type_id` carrying `key_ids` could change a
     /// constrained tuple: its type or one of its key ids is constrained.
-    pub(super) fn touches_rel(&self, type_id: u32, key_ids: &PayloadKeyIds<'_>) -> bool {
+    pub(super) fn touches_rel(
+        &self,
+        type_id: relate_names::RelTypeId,
+        key_ids: &PayloadKeyIds<'_>,
+    ) -> bool {
         self.rel_types.contains(&type_id) || key_ids.any(|kid| self.rel_keys.contains(&kid))
     }
 
@@ -124,7 +128,7 @@ impl ConstraintKeyScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpecSide {
     Node { label_id: relate_names::LabelId },
-    Rel { type_id: u32 },
+    Rel { type_id: relate_names::RelTypeId },
 }
 
 /// One uniqueness constraint's identity and the interned ids its
@@ -151,7 +155,7 @@ impl KeySpec {
     ) -> Self {
         let side = if relationship {
             SpecSide::Rel {
-                type_id: interner.intern(&label),
+                type_id: interner.intern_rel_type(&label),
             }
         } else {
             SpecSide::Node {

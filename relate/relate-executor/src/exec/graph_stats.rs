@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use relate_core::Value;
 use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::{LabelId, NamedToken, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName, Token, TokenResolver};
 use relate_planner::{
     endpoint_estimate, seed_on_rel_start, walk_cost, Basis, Bound, ContainsCount, DegreeDir,
     DegreeMoments, DirectionalDegreeStats, KeyStats, Provenance, RowEstimate, TwoHopShape,
@@ -281,6 +281,17 @@ impl GraphStats<'_> {
         })
     }
 
+    /// [`GraphStats::id_of`] for a relationship type, resolved against the
+    /// relationship-type dictionary (ADR-0900).
+    fn id_of_rel_type(&self, name: &SmallName, token: Token<RelTypeId>) -> Option<RelTypeId> {
+        token.id_or_else(|| {
+            name.with_str(|text| match self.graph.resolve_rel_type(text) {
+                Token::Id(id) => Some(id),
+                Token::Absent | Token::Unresolved => None,
+            })
+        })
+    }
+
     /// The interned `(label, property)` ids of a value-keyed consult; `None`
     /// when either side was never interned.
     fn pair_ids(
@@ -347,10 +358,10 @@ impl GraphStats<'_> {
     /// The interned ids of `rel_types`; a name the store never interned
     /// selects nothing, so it drops out (the moments' "selects nothing"
     /// contract, not a fabricated id).
-    fn type_ids(&self, rel_types: &[NamedToken]) -> Vec<u32> {
+    fn type_ids(&self, rel_types: &[NamedToken<RelTypeId>]) -> Vec<RelTypeId> {
         rel_types
             .iter()
-            .filter_map(|(name, token)| self.id_of(name, *token))
+            .filter_map(|(name, token)| self.id_of_rel_type(name, *token))
             .collect()
     }
 
@@ -364,8 +375,8 @@ impl GraphStats<'_> {
     fn min_over_labels<T: Default>(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
-        price: impl Fn(Option<LabelId>, Option<&[u32]>) -> T,
+        rel_types: &[NamedToken<RelTypeId>],
+        price: impl Fn(Option<LabelId>, Option<&[RelTypeId]>) -> T,
         size: impl Fn(&T) -> u128,
     ) -> Option<T> {
         let type_ids = self.type_ids(rel_types);
@@ -487,18 +498,22 @@ impl relate_planner::PatternStats for GraphStats<'_> {
             .or_else(|| self.sketch_estimate(lid, kid, &value))
     }
 
-    fn rel_type_rows(&self, (name, token): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (name, token): &NamedToken<RelTypeId>) -> Option<u64> {
         Some(
-            self.id_of(name, *token)
+            self.id_of_rel_type(name, *token)
                 .map_or(0, |id| self.graph.pattern_rel_type_rows_by_id(id)),
         )
     }
 
     /// LABS-351: the live graph's histogram tail (the executor keeps the
     /// real one; the null stats default None).
-    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         let label_id = self.id_of_label(&label.0, label.1)?;
-        let type_id = self.id_of(&rel_type.0, rel_type.1)?;
+        let type_id = self.id_of_rel_type(&rel_type.0, rel_type.1)?;
         self.graph.pattern_degree_tail_by_id(label_id, type_id)
     }
 
@@ -515,7 +530,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn degree_moments(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<DegreeMoments> {
         self.min_over_labels(
             labels,
@@ -530,7 +545,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn in_degree_sum(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<u128> {
         self.min_over_labels(
             labels,
@@ -543,13 +558,13 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     fn directional_degree_stats(
         &self,
         label: &NamedToken<LabelId>,
-        rel_type: &NamedToken,
+        rel_type: &NamedToken<RelTypeId>,
         dir: DegreeDir,
     ) -> Option<DirectionalDegreeStats> {
         let Some(label_id) = self.id_of_label(&label.0, label.1) else {
             return Some(DirectionalDegreeStats::default());
         };
-        let Some(type_id) = self.id_of(&rel_type.0, rel_type.1) else {
+        let Some(type_id) = self.id_of_rel_type(&rel_type.0, rel_type.1) else {
             return Some(DirectionalDegreeStats {
                 label_rows: self.graph.exact_label_count_by_id(label_id),
                 ..DirectionalDegreeStats::default()
@@ -561,9 +576,13 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         )
     }
 
-    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         let label_id = self.id_of_label(&label.0, label.1)?;
-        let type_id = self.id_of(&rel_type.0, rel_type.1)?;
+        let type_id = self.id_of_rel_type(&rel_type.0, rel_type.1)?;
         self.graph.pattern_in_degree_tail_by_id(label_id, type_id)
     }
 
@@ -571,16 +590,16 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         &self,
         shape: TwoHopShape,
         mid_label: Option<&NamedToken<LabelId>>,
-        first_type: &NamedToken,
-        second_type: &NamedToken,
+        first_type: &NamedToken<RelTypeId>,
+        second_type: &NamedToken<RelTypeId>,
     ) -> Option<u128> {
         if !self.graph.two_hop_stats_ready() {
             return None;
         }
-        let Some(t1) = self.id_of(&first_type.0, first_type.1) else {
+        let Some(t1) = self.id_of_rel_type(&first_type.0, first_type.1) else {
             return Some(0);
         };
-        let Some(t2) = self.id_of(&second_type.0, second_type.1) else {
+        let Some(t2) = self.id_of_rel_type(&second_type.0, second_type.1) else {
             return Some(0);
         };
         let mid_id = match mid_label {

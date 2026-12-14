@@ -48,7 +48,7 @@ fn live_other(graph: &Graph, hop: &Hop, node: NodeId, dir: Direction) -> Option<
 pub(super) fn live_neighbors(
     graph: &Graph,
     node: NodeId,
-    tid: u32,
+    tid: relate_names::RelTypeId,
     dir: Direction,
     buf: &mut Vec<NodeId>,
 ) {

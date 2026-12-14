@@ -244,7 +244,7 @@ mod tests {
         ) -> Option<ContainsCount> {
             None
         }
-        fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+        fn rel_type_rows(&self, _: &NamedToken<relate_names::RelTypeId>) -> Option<u64> {
             None
         }
         fn key_stats(

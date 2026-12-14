@@ -18,7 +18,7 @@ use relate_ir::{
     Clause, Expr, NodePattern, OrderItem, PathPattern, PatternElement, Projection, Query,
     RelPattern,
 };
-use relate_names::{LabelId, NamedToken, SmallName, Token, TokenResolver};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName, Token, TokenResolver};
 
 /// Resolve every covered name in `query` against `resolver`.
 pub(crate) fn resolve_query(query: &mut Query, resolver: &dyn TokenResolver) {
@@ -50,6 +50,15 @@ fn token_of(name: &SmallName, resolver: &dyn TokenResolver) -> Token {
 /// (ADR-0900).
 fn token_of_label(name: &SmallName, resolver: &dyn TokenResolver) -> relate_names::Token<LabelId> {
     name.with_str(|text| resolver.resolve_label(text))
+}
+
+/// [`token_of`] for a relationship type, resolved against the
+/// relationship-type dictionary (ADR-0900).
+fn token_of_rel_type(
+    name: &SmallName,
+    resolver: &dyn TokenResolver,
+) -> relate_names::Token<RelTypeId> {
+    name.with_str(|text| resolver.resolve_rel_type(text))
 }
 
 fn resolve_clause(clause: &mut Clause, resolver: &dyn TokenResolver) {
@@ -174,7 +183,7 @@ fn resolve_node(node: &mut NodePattern, resolver: &dyn TokenResolver) {
 
 fn resolve_rel(rel: &mut RelPattern, resolver: &dyn TokenResolver) {
     for (name, token) in &mut rel.types {
-        *token = token_of(name, resolver);
+        *token = token_of_rel_type(name, resolver);
     }
     resolve_opt_expr(rel.properties.as_mut(), resolver);
     rel.prop_keys = map_key_tokens(rel.properties.as_ref(), resolver);
@@ -245,6 +254,14 @@ mod tests {
                 _ => relate_names::Token::Absent,
             }
         }
+
+        fn resolve_rel_type(&self, name: &str) -> relate_names::Token<RelTypeId> {
+            // The relationship-type dictionary holds `KNOWS` as its first.
+            match name {
+                "KNOWS" => relate_names::Token::Id(RelTypeId::from_raw(0)),
+                _ => relate_names::Token::Absent,
+            }
+        }
     }
 
     fn plan_of(cypher: &str) -> LogicalPlan {
@@ -281,7 +298,7 @@ mod tests {
         let plan = plan_of("MATCH (n:Person)-[:KNOWS]->(m) WHERE n.age > 1 RETURN m");
         let (node, rel) = first_hop(&plan);
         assert_eq!(node.labels[0].1, Token::Id(LabelId::from_raw(0)));
-        assert_eq!(rel.types[0].1, Token::Id(TokenId(1)));
+        assert_eq!(rel.types[0].1, Token::Id(RelTypeId::from_raw(0)));
         let Clause::Match {
             where_clause: Some(Expr::Binary { left, .. }),
             ..

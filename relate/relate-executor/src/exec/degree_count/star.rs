@@ -12,7 +12,7 @@ use relate_ir::{
     single_var_of, Clause, Direction, Expr, LabelScanShape, MatchMode, NodePattern, PathPattern,
     RelPattern,
 };
-use relate_names::SmallName;
+use relate_names::{RelTypeId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
@@ -405,7 +405,7 @@ fn validate_arms<'a>(
 
 /// Whether every arm in `arms` has pairwise disjoint `type_ids`.
 fn arms_have_disjoint_types(arms: &[ProvenHop]) -> bool {
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: HashSet<RelTypeId> = HashSet::new();
     for arm in arms {
         for &tid in &arm.type_ids {
             if !seen.insert(tid) {

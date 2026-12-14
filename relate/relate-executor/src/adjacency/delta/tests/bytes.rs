@@ -1,5 +1,6 @@
 use super::*;
 use crate::adjacency::SealedArena;
+use relate_names::RelTypeId;
 
 /// ADR-0599 accounting, pinned on a hand-built arena: the floor charges the
 /// arena's byte buffer at its exact length plus its 12-byte entry and its
@@ -29,8 +30,9 @@ fn floor_prices_sealed_at_stream_length_and_delta_at_live_hop_bytes() {
     }];
 
     let arena = SealedArena::default();
+    let type_id = RelTypeId::from_raw(9);
     let sealed = arena.region_or_default(9);
-    assert!(sealed.put_chunk(9, &sealed_hops, tombstones.clone()));
+    assert!(sealed.put_chunk(type_id, &sealed_hops, tombstones.clone()));
 
     // The arena floor: the byte buffer exact, one 12-byte entry, the
     // tombstone column header, and the tombstone map's first rung
@@ -43,22 +45,14 @@ fn floor_prices_sealed_at_stream_length_and_delta_at_live_hop_bytes() {
             crate::adjacency::tombstone_bucket_stride(),
         );
     assert_eq!(arena.floor_bytes(), expected);
-    assert_eq!(sealed.chunk_len(9), COMPACTION_DELTA_FLOOR);
+    assert_eq!(sealed.chunk_len(type_id), COMPACTION_DELTA_FLOOR);
 
     let delta = [Hop {
         ts: Some(20_000),
         id: 999,
     }];
-    let adj = TypedAdj {
-        chunks: vec![DeltaChunk {
-            type_id: 9,
-            hops: vec![AdjHop {
-                ts: 20_000,
-                id: 999,
-            }],
-            ..DeltaChunk::default()
-        }],
-    };
+    let mut adj = TypedAdj::default();
+    adj.insert(type_id, 999, Some(20_000));
     assert_eq!(
         adj.floor_bytes(),
         adjacency_bytes(std::iter::once(delta.len()))
@@ -145,7 +139,7 @@ fn hop_vectors_reserve_the_256_quantum_above_the_ladder_band() {
     // 768 where the ladder says 1024 — a count on which the two differ.
     let mut adj = TypedAdj::default();
     for i in 0..600 {
-        adj.insert(1, i, Some(600 - i));
+        adj.insert(RelTypeId::from_raw(1), i, Some(600 - i));
     }
     assert_eq!(crate::memory::reserved_len(600), 1024, "the ladder rung");
     let chunk = &adj.chunks[0];

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use relate_core::{Error, NodeId};
+use relate_names::RelTypeId;
 
 use crate::adjacency::{AdjHop, SealedRegion, Supersede, MAX_SPAN_TYPES};
 use crate::graph::adjacency::AdjSide;
@@ -47,7 +48,7 @@ impl Graph {
         // `created` — only creates already walked are in it, so a delete
         // that precedes its create tombstones nothing, as in the apply path;
         // a rel the store holds comes from its live version.
-        let mut created: HashMap<RelId, (NodeId, NodeId, u32)> = HashMap::new();
+        let mut created: HashMap<RelId, (NodeId, NodeId, RelTypeId)> = HashMap::new();
         let mut pending_out: PendingTombstones = HashMap::new();
         let mut pending_in: PendingTombstones = HashMap::new();
         // ADR-0850: with no reader pinned, the commit reclaims every
@@ -69,7 +70,7 @@ impl Graph {
                     rel_type,
                     ..
                 } => {
-                    let type_id = fresh_ids.resolve(self, rel_type);
+                    let type_id = fresh_ids.resolve_rel_type(self, rel_type);
                     created.insert(*id, (*start, *end, type_id));
                     delta.refusable += out.create(*start, type_id) + inn.create(*end, type_id);
                 }
@@ -137,7 +138,7 @@ impl Graph {
                     ..
                 } = op
                 {
-                    let type_id = fresh_ids.resolve(self, rel_type);
+                    let type_id = fresh_ids.resolve_rel_type(self, rel_type);
                     out.record(*start, type_id)?;
                     inn.record(*end, type_id)?;
                     // One stored hop per endpoint reaches an arena at the
@@ -178,7 +179,7 @@ impl Graph {
     fn price_delete(
         &self,
         id: RelId,
-        created: &HashMap<RelId, (NodeId, NodeId, u32)>,
+        created: &HashMap<RelId, (NodeId, NodeId, RelTypeId)>,
         deleted: &mut HashSet<RelId>,
         reclaimable: bool,
         // Each endpoint as one value: the pending map and the admission
@@ -277,7 +278,7 @@ impl Graph {
         &self,
         start: NodeId,
         end: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         id: RelId,
         supersede: Supersede,
     ) -> (i64, i64) {
@@ -329,7 +330,7 @@ impl Graph {
 /// committed ids or each other) now lives in exactly one place.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::graph) struct FreshIds {
-    fresh: HashMap<String, u32>,
+    fresh: HashMap<String, RelTypeId>,
     /// Label names this batch minted: labels are their own id space
     /// (ADR-0900), so a label and a type of the same name mint apart.
     fresh_labels: HashMap<String, relate_names::LabelId>,
@@ -347,19 +348,19 @@ impl FreshIds {
 
     /// The interned id, else this batch's earlier mint, else a new
     /// descending id minted and memoized.
-    pub(in crate::graph) fn resolve(&mut self, g: &Graph, name: &str) -> u32 {
+    pub(in crate::graph) fn resolve_rel_type(&mut self, g: &Graph, name: &str) -> RelTypeId {
         g.interner
-            .get_id(name)
+            .rel_type_id(name)
             .or_else(|| self.fresh.get(name).copied())
             .unwrap_or_else(|| {
-                let id = self.next;
+                let id = RelTypeId::from_raw(self.next);
                 self.next = self.next.saturating_sub(1);
                 self.fresh.insert(name.to_string(), id);
                 id
             })
     }
 
-    /// [`FreshIds::resolve`] for a node label, against the label dictionary.
+    /// [`FreshIds::resolve_rel_type`] for a node label, against the label dictionary.
     pub(in crate::graph) fn resolve_label(
         &mut self,
         g: &Graph,
@@ -379,7 +380,7 @@ impl FreshIds {
 
 /// A batch's pending delete tombstones on one side: per node, per rel
 /// type, the rel ids that will record one.
-type PendingTombstones = HashMap<NodeId, HashMap<u32, HashSet<RelId>>>;
+type PendingTombstones = HashMap<NodeId, HashMap<RelTypeId, HashSet<RelId>>>;
 
 /// An adjacency estimate's two shares (ADR-0529): `refusable` growth is
 /// committed structure an over-cap batch is refused for; `spill` is what the
@@ -485,7 +486,7 @@ impl<'a> SideAdmission<'a> {
 
     /// The refusable bytes one created rel adds at `node` on this side: the
     /// node's slot when it has no adjacency entry yet, and the hop growth.
-    fn create(&mut self, node: NodeId, type_id: u32) -> i64 {
+    fn create(&mut self, node: NodeId, type_id: RelTypeId) -> i64 {
         let mut bytes = 0;
         if !self.side.delta().contains_key(&node) {
             // A dense growth is committed structure (refusable); a
@@ -519,7 +520,7 @@ impl<'a> SideAdmission<'a> {
 /// [`MAX_SPAN_TYPES`].
 struct TypeWall<'a> {
     side: AdjSide<'a>,
-    nodes: HashMap<NodeId, (HashSet<u32>, HashSet<u32>)>,
+    nodes: HashMap<NodeId, (HashSet<RelTypeId>, HashSet<RelTypeId>)>,
 }
 
 impl<'a> TypeWall<'a> {
@@ -533,9 +534,9 @@ impl<'a> TypeWall<'a> {
     /// One created rel's `(node, type)` pair. The held set is read once
     /// per touched node; the fresh set dedupes a batch that repeats a new
     /// type on the same node.
-    fn record(&mut self, node: NodeId, type_id: u32) -> Result<()> {
+    fn record(&mut self, node: NodeId, type_id: RelTypeId) -> Result<()> {
         let (held, fresh) = self.nodes.entry(node).or_insert_with(|| {
-            let mut held: HashSet<u32> = self
+            let mut held: HashSet<RelTypeId> = self
                 .side
                 .sealed()
                 .region(node)
@@ -658,7 +659,7 @@ fn price_side(
 /// joining chunk grows.
 fn price_sealed_key(
     region: Option<SealedRegion<'_>>,
-    type_id: u32,
+    type_id: RelTypeId,
     ids: &HashSet<RelId>,
     entries: &mut usize,
     tombstones: &mut usize,

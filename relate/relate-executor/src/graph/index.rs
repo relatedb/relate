@@ -74,7 +74,7 @@ pub(super) struct Indexes {
     pub(super) prop_pairs: CoreMap<(LabelId, u32), PropPairIndex>,
     /// `(rel_type_id, key_id)` → lazily materialized equality postings, the
     /// relationship twin of `prop_pairs` (ADR-0185).
-    pub(super) rel_prop_pairs: CoreMap<(u32, u32), PropPairIndex>,
+    pub(super) rel_prop_pairs: CoreMap<(relate_names::RelTypeId, u32), PropPairIndex>,
     /// `(label_id, key_id)` → trigram postings for a `CREATE TEXT INDEX`.
     pub(super) gram_pairs: CoreMap<(LabelId, u32), GramIndex>,
     /// `(label_id, key_id)` → ordered postings for a `CREATE RANGE INDEX`.

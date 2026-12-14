@@ -15,6 +15,7 @@ pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
 use relate_ir::{Direction, RelPattern};
+use relate_names::RelTypeId;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
@@ -36,7 +37,7 @@ use super::WalkTallies;
 pub(crate) struct ProvenHop {
     pub(crate) dir: Direction,
     pub(crate) types: RelTypes,
-    pub(crate) type_ids: Vec<u32>,
+    pub(crate) type_ids: Vec<RelTypeId>,
     pub(crate) has_self_loops: bool,
     pub(crate) write_epoch: u64,
 }
@@ -73,7 +74,7 @@ impl ProvenHop {
 
         let types = ctx.graph.rel_types_of(rel);
         let ids_iter = types.ids()?;
-        let mut type_ids: Vec<u32> = ids_iter.collect();
+        let mut type_ids: Vec<RelTypeId> = ids_iter.collect();
         type_ids.sort_unstable();
         type_ids.dedup();
 
@@ -141,7 +142,7 @@ pub(crate) fn filter_nodes_batched(
 }
 
 /// Intersection of two sorted, deduplicated type-id slices.
-fn intersect_type_ids(a: &[u32], b: &[u32]) -> Vec<u32> {
+fn intersect_type_ids(a: &[RelTypeId], b: &[RelTypeId]) -> Vec<RelTypeId> {
     a.iter().copied().filter(|id| b.contains(id)).collect()
 }
 
@@ -150,7 +151,7 @@ fn intersect_type_ids(a: &[u32], b: &[u32]) -> Vec<u32> {
 pub(crate) struct TwoHopDegreePlan {
     proven1: ProvenHop,
     proven2: ProvenHop,
-    overlap_ids: Vec<u32>,
+    overlap_ids: Vec<RelTypeId>,
     same_dir: bool,
 }
 
@@ -394,7 +395,7 @@ impl TerminalHopCount {
             let overlap = match prior_types.ids() {
                 None => None,
                 Some(ids) => {
-                    let prior_ids: Vec<u32> = ids.collect();
+                    let prior_ids: Vec<RelTypeId> = ids.collect();
                     if prior_ids.is_empty() {
                         Some(false)
                     } else if prior_ids.iter().all(|id| proven.type_ids.contains(id)) {

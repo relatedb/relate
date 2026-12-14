@@ -5,6 +5,7 @@
 //! double rel-type lookups.
 
 use relate_ir::Direction;
+use relate_names::RelTypeId;
 
 use crate::ctx::ExecCtx;
 use crate::overlay::ExecGraph;
@@ -16,7 +17,7 @@ use super::{intersect_type_ids, ProvenHop, TerminalHopCount};
 /// `Shared` always holds a non-empty sorted vector.
 enum TailOverlap {
     Disjoint,
-    Shared(Vec<u32>),
+    Shared(Vec<RelTypeId>),
 }
 
 /// Result of proving that `hops[0]` of a chain can be folded into an `O(1)`
@@ -42,7 +43,7 @@ fn prove_head_hop(ctx: ExecCtx<'_>, chain: &Chain<'_>) -> Option<HeadHopProof> {
     let mut shared = Vec::new();
     for hop in &chain.hops[1..] {
         let other = ctx.graph.rel_types_of(hop.rel);
-        let ids: Vec<u32> = other.ids()?.collect();
+        let ids: Vec<RelTypeId> = other.ids()?.collect();
         for tid in intersect_type_ids(&head.type_ids, &ids) {
             if !shared.contains(&tid) {
                 shared.push(tid);
@@ -102,7 +103,7 @@ pub(in crate::exec) struct HeadHopDegreePlan {
     /// Non-empty sorted type IDs shared between `hops[0]` and `hops[1]` when
     /// `k == 2` same-directed and `head.has_self_loops` is true; `None` when no
     /// self-loop overlap is possible.
-    pub(in crate::exec) self_loop_overlap: Option<Vec<u32>>,
+    pub(in crate::exec) self_loop_overlap: Option<Vec<RelTypeId>>,
 }
 
 impl HeadHopDegreePlan {

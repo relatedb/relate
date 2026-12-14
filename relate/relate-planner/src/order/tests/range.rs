@@ -2,6 +2,7 @@
 //! a literal end spans a fraction of `min..max` (values assumed uniform), a
 //! parameter or a key with no numeric extremes falls to the default table.
 
+use relate_names::RelTypeId;
 use std::sync::Arc;
 
 use relate_core::Value;
@@ -40,7 +41,7 @@ impl PatternStats for AgeStub {
     ) -> Option<ContainsCount> {
         None
     }
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (rel_type, _): &NamedToken<RelTypeId>) -> Option<u64> {
         rel_type.with_str(|text| rows_of(&[("R", 60_000)], text))
     }
     fn bound_value(&self, bound: &Expr) -> Option<Value> {

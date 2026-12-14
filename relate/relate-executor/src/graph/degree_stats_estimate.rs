@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use relate_core::{NodeId, RelId};
+use relate_names::RelTypeId;
 
 use super::accounting::adjacency::FreshIds;
 use super::count_state::CountDelta;
@@ -155,13 +156,13 @@ impl BatchRelState {
 struct BatchRel {
     start: NodeId,
     end: NodeId,
-    type_id: u32,
+    type_id: RelTypeId,
 }
 
 impl BatchRel {
     /// The rel from the store's live-identity probe — the one spelling
     /// of the tuple-to-rel transition.
-    fn from_identity((start, end, type_id): (NodeId, NodeId, u32)) -> Self {
+    fn from_identity((start, end, type_id): (NodeId, NodeId, RelTypeId)) -> Self {
         Self {
             start,
             end,
@@ -183,7 +184,7 @@ impl BatchRel {
 struct ChargeLedger {
     /// The charge-only tiers' seen sets (label, histogram).
     labels: HashSet<relate_names::LabelId>,
-    hists: HashSet<(relate_names::LabelId, u32)>,
+    hists: HashSet<(relate_names::LabelId, RelTypeId)>,
     /// The label-set tier (ADR-0589): a live count overlay like the pair
     /// tier, seeded lazily — a set's committed count is probed on first
     /// touch instead of the map being copied, so pricing a batch never
@@ -191,7 +192,7 @@ struct ChargeLedger {
     sets: HashMap<Vec<relate_names::LabelId>, u64>,
     /// The pair tier: the pair counts this batch rides, the committed
     /// counts seeded once and every arm's net delta after.
-    pairs: HashMap<(relate_names::LabelId, u32, relate_names::LabelId), u64>,
+    pairs: HashMap<(relate_names::LabelId, RelTypeId, relate_names::LabelId), u64>,
     /// The total the accounted-for keys charged, net of the refunds a
     /// draining delete returns — the estimate's answer, counted in the
     /// entry-byte constants' own domain.
@@ -247,7 +248,7 @@ impl ChargeLedger {
     }
 
     /// One histogram entry's charge.
-    fn charge_hist(&mut self, key: (relate_names::LabelId, u32)) {
+    fn charge_hist(&mut self, key: (relate_names::LabelId, RelTypeId)) {
         Self::charge_new(
             &mut self.hists,
             key,
@@ -263,7 +264,7 @@ impl ChargeLedger {
     fn bump_pair_cross(
         &mut self,
         start_ids: &[relate_names::LabelId],
-        type_id: u32,
+        type_id: RelTypeId,
         end_ids: &[relate_names::LabelId],
         delta: CountDelta,
     ) {
@@ -385,7 +386,7 @@ impl BatchSim {
     /// pair cross each price, and the rel joins the simulation for the
     /// AddLabels steps that follow.
     fn create_rel(&mut self, g: &Graph, id: RelId, start: NodeId, end: NodeId, rel_type: &str) {
-        let t = self.fresh_ids.resolve(g, rel_type);
+        let t = self.fresh_ids.resolve_rel_type(g, rel_type);
         fill_labels(&mut self.node_labels, g, start);
         fill_labels(&mut self.node_labels, g, end);
         // Both endpoint sets are ensured above — the index read is the
@@ -553,7 +554,7 @@ impl BatchSim {
         // probes only distinct keys. The types come through the incident
         // vocabulary, not endpoint equality over the batch's rels (the
         // LABS-515 one enumeration, one side spelling).
-        let mut types: HashSet<u32> = g
+        let mut types: HashSet<RelTypeId> = g
             .out_chunks(id)
             .into_iter()
             .chain(g.in_chunks(id))
@@ -691,7 +692,7 @@ mod tests {
         );
         // "R" is a fresh name in this batch — the simulator's memoized
         // mint is the id the state's rels carry.
-        let r_id = sim.fresh_ids.resolve(&g, "R");
+        let r_id = sim.fresh_ids.resolve_rel_type(&g, "R");
         assert_eq!(
             sim.batch_rels,
             HashMap::from([(
@@ -820,7 +821,7 @@ mod tests {
             &RedoOp::create_rel(9, a, b, "R".to_string(), BTreeMap::new()),
         );
         sim.step(&g, &RedoOp::delete_rel(9));
-        let r_id = sim.fresh_ids.resolve(&g, "R");
+        let r_id = sim.fresh_ids.resolve_rel_type(&g, "R");
         assert_eq!(
             sim.batch_rels.get(&9),
             Some(&BatchRelState::BatchDead(BatchRel {
@@ -853,7 +854,7 @@ mod tests {
             sim.batch_rels.get(&committed),
             Some(BatchRelState::StoreDead)
         ));
-        let c_id = sim.fresh_ids.resolve(&g, "C");
+        let c_id = sim.fresh_ids.resolve_rel_type(&g, "C");
         assert!(
             !sim.batch_incidents(a, BatchRelState::priced_histogram)
                 .any(|inc| inc.type_id == c_id),

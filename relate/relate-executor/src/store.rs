@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 /// Other endpoint of `rid` given `current` and direction.
 pub(crate) fn hop_other(
@@ -40,8 +40,12 @@ pub(crate) struct NameCache {
     names: HashMap<Box<str>, (u32, Arc<str>)>,
     /// Label names seen by this slice. A separate map from [`Self::names`]:
     /// label ids are a dictionary of their own (ADR-0900), numerically
-    /// independent of the shared key/type id space, so the two never mix.
+    /// independent of the shared property-key id space, so the two never mix.
     labels: HashMap<Box<str>, LabelId>,
+    /// Relationship-type names seen by this slice. Its own map and its own
+    /// id space (ADR-0900), never shared with [`Self::names`] or
+    /// [`Self::labels`].
+    rel_types: HashMap<Box<str>, (RelTypeId, Arc<str>)>,
     /// The other direction, for a walk that reads ids: id-indexed, filled
     /// by [`NameCache::warm`].
     by_id: Vec<Option<Arc<str>>>,
@@ -87,7 +91,7 @@ impl NameCache {
 
     /// `name`'s label id, interning it in the label dictionary on first
     /// sight. Never consults [`Self::names`]: that map carries the shared
-    /// key/type id space, whose ids are not label ids.
+    /// property-key id space, whose ids are not label ids.
     pub(crate) fn label_id(&mut self, interner: &Interner, name: &str) -> LabelId {
         if let Some(id) = self.labels.get(name) {
             return *id;
@@ -95,6 +99,25 @@ impl NameCache {
         let id = interner.intern_label(name);
         self.labels.insert(name.into(), id);
         id
+    }
+
+    /// `name`'s rel-type id and shared spelling, interning it in the
+    /// rel-type dictionary on first sight. Never consults [`Self::names`]:
+    /// that map carries the shared property-key id space, whose ids are not
+    /// rel-type ids.
+    pub(crate) fn rel_type_shared(
+        &mut self,
+        interner: &Interner,
+        name: &str,
+    ) -> (RelTypeId, Arc<str>) {
+        if let Some((id, spelling)) = self.rel_types.get(name) {
+            return (*id, Arc::clone(spelling));
+        }
+        let id = interner.intern_rel_type(name);
+        let spelling = interner.rel_type_name_arc(id);
+        self.rel_types
+            .insert(name.into(), (id, Arc::clone(&spelling)));
+        (id, spelling)
     }
 }
 /// The empty property map every node and relationship stub shares.
@@ -209,7 +232,7 @@ impl LiveNode {
 pub(crate) struct LiveRel {
     pub start: NodeId,
     pub end: NodeId,
-    pub type_id: u32,
+    pub type_id: RelTypeId,
     type_name: Arc<str>,
     pub payload: RelPayload,
 }
@@ -220,7 +243,7 @@ impl LiveRel {
     fn with(
         start: NodeId,
         end: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         type_name: Arc<str>,
         payload: RelPayload,
     ) -> Self {
@@ -240,12 +263,12 @@ impl LiveRel {
         rel_type: &str,
         properties: BTreeMap<String, Value>,
     ) -> Self {
-        let type_id = interner.intern(rel_type);
+        let type_id = interner.intern_rel_type(rel_type);
         Self::with(
             start,
             end,
             type_id,
-            interner.get(type_id),
+            interner.rel_type_name_arc(type_id),
             RelPayload::from_map(interner, properties),
         )
     }
@@ -262,7 +285,7 @@ impl LiveRel {
         rel_type: &str,
         properties: &PropertyMap,
     ) -> Self {
-        let (type_id, type_name) = names.shared(interner, rel_type);
+        let (type_id, type_name) = names.rel_type_shared(interner, rel_type);
         Self::with(
             start,
             end,

@@ -3,7 +3,7 @@
 //! stamped — the mutation seams' reports (`Graph`'s changed-token set) folded
 //! into the table at the stats generation the commit advanced to.
 
-use crate::tests::{label_id, token_id};
+use crate::tests::{label_id, rel_type_id, token_id};
 use crate::{Database, Shared};
 
 /// The generation the store is at now.
@@ -68,13 +68,13 @@ fn deletes_stamp_the_dying_labels_and_the_rel_type() {
         .unwrap();
     let shared = db.shared();
     let person = label_id(&shared, "Person");
-    let knows = token_id(&shared, "KNOWS");
+    let knows = rel_type_id(&shared, "KNOWS");
     let name = token_id(&shared, "name");
     let since = token_id(&shared, "since");
     let deleted_at = generation(&shared);
     let table = shared.lock_token_changes();
     assert_eq!(table.last_changed_label(person), deleted_at);
-    assert_eq!(table.last_changed(knows), deleted_at);
+    assert_eq!(table.last_changed_rel_type(knows), deleted_at);
     assert_eq!(table.last_changed(name), deleted_at, "the dying node's key");
     assert_eq!(table.last_changed(since), deleted_at, "the dying rel's key");
 }

@@ -7,6 +7,7 @@
 //! carve-off) before the family's maps outgrew one file.
 
 use relate_core::NodeId;
+use relate_names::RelTypeId;
 
 use super::count_state::CountDelta;
 use super::rebuild::LabelCache;
@@ -29,7 +30,7 @@ pub(super) struct IncidentRel {
     /// [`IncidentRel::ordered`] — one spelling per fact, compiler-held.
     side: Side,
     /// The rel's type id.
-    pub(super) type_id: u32,
+    pub(super) type_id: RelTypeId,
     /// The far endpoint — the mutated node itself for a self-loop.
     pub(super) far: NodeId,
 }
@@ -47,7 +48,7 @@ enum Side {
 impl IncidentRel {
     /// The record for a rel the mutated node STARTS — the
     /// out-adjacency side; `far` is the rel's end.
-    pub(super) fn outgoing(type_id: u32, far: NodeId) -> Self {
+    pub(super) fn outgoing(type_id: RelTypeId, far: NodeId) -> Self {
         Self {
             side: Side::Out,
             type_id,
@@ -57,7 +58,7 @@ impl IncidentRel {
 
     /// The record for a rel that ENDS at the mutated node — the
     /// in-adjacency side; `far` is the rel's start.
-    pub(super) fn incoming(type_id: u32, far: NodeId) -> Self {
+    pub(super) fn incoming(type_id: RelTypeId, far: NodeId) -> Self {
         Self {
             side: Side::In,
             type_id,

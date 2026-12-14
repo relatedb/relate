@@ -5,6 +5,7 @@ use crate::graph::Graph;
 use relate_core::NodeId;
 use relate_ir::Expr;
 use relate_names::NamedToken;
+use relate_names::RelTypeId;
 
 fn q11_graph() -> Graph {
     let g = Graph::default();
@@ -114,7 +115,7 @@ impl relate_planner::PatternStats for OrgSeed {
         None
     }
 
-    fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _: &NamedToken<RelTypeId>) -> Option<u64> {
         None
     }
 }

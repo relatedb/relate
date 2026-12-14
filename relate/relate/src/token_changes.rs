@@ -1,10 +1,11 @@
 //! The per-token last-changed tables and the full-invalidation epoch
-//! (ADR-0687, ADR-0900): one generation slot per dense label-dictionary id
-//! and one per dense shared token id (relationship type or property key),
-//! recording the plan generation the token last changed at, beside a coarser
-//! epoch that moves past every entry when no footprint can describe the
-//! change (schema DDL, graph replacement). A label id and a token id of equal
-//! number are different tokens, so the two tables never collide.
+//! (ADR-0687, ADR-0900): one generation slot per dense label-dictionary id,
+//! one per dense relationship-type dictionary id, and one per dense shared
+//! property-key id, recording the plan generation the token last changed at,
+//! beside a coarser epoch that moves past every entry when no footprint can
+//! describe the change (schema DDL, graph replacement). A label id, a
+//! relationship-type id and a key id of equal number are different tokens, so
+//! the three tables never collide.
 //!
 //! [`crate::Shared::publish_data_state`] is the one writer: it advances the
 //! stats generation, then [`TokenChanges::record`]s the set the applied
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use relate_executor::AppliedTokenChanges;
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 /// The store's per-token change record (ADR-0687): the generation every
 /// interned token last changed at, and the full-invalidation epoch. Both are
@@ -29,9 +30,12 @@ pub(crate) struct TokenChanges {
     /// One generation slot per interned node-label id (the label
     /// dictionary's own dense space, ADR-0900).
     label_last_changed: Vec<u64>,
-    /// One generation slot per interned relationship-type or property-key
-    /// id (the shared id space). A label id and a token id of equal number
-    /// are different tokens, so the two tables are distinct.
+    /// One generation slot per interned relationship-type id (the
+    /// relationship-type dictionary's own dense space, ADR-0900).
+    rel_type_last_changed: Vec<u64>,
+    /// One generation slot per interned property-key id (the shared id
+    /// space). Ids of equal number across the three kinds are different
+    /// tokens, so the tables are distinct.
     last_changed: Vec<u64>,
     /// The full-invalidation epoch (ADR-0687 decision 4): advances on schema
     /// DDL (no token footprint describes an index, a constraint or a graph
@@ -54,6 +58,7 @@ impl TokenChanges {
         token_epoch.store(0, Ordering::Release);
         Self {
             label_last_changed: Vec::new(),
+            rel_type_last_changed: Vec::new(),
             last_changed: Vec::new(),
             epoch: 0,
             token_epoch,
@@ -70,6 +75,7 @@ impl TokenChanges {
         match changes {
             AppliedTokenChanges::Tokens(tokens) => {
                 self.stamp(tokens.tokens().iter().copied(), generation);
+                self.stamp_rel_types(tokens.rel_types().iter().copied(), generation);
                 self.stamp_labels(tokens.labels().iter().copied(), generation);
             }
             AppliedTokenChanges::Schema => self.advance_epoch(),
@@ -77,7 +83,7 @@ impl TokenChanges {
     }
 
     /// Stamp every id in `tokens` with `generation` — the fold of the changed
-    /// relationship-type and property-key set the applied writes reported.
+    /// property-key set the applied writes reported.
     fn stamp(&mut self, tokens: impl IntoIterator<Item = u32>, generation: u64) {
         for token in tokens {
             let slot = token as usize;
@@ -85,6 +91,18 @@ impl TokenChanges {
                 self.last_changed.resize(slot + 1, 0);
             }
             self.last_changed[slot] = generation;
+        }
+    }
+
+    /// Stamp every relationship type in `rel_types` with `generation` into
+    /// the rel-type table.
+    fn stamp_rel_types(&mut self, rel_types: impl IntoIterator<Item = RelTypeId>, generation: u64) {
+        for token in rel_types {
+            let slot = token.index();
+            if self.rel_type_last_changed.len() <= slot {
+                self.rel_type_last_changed.resize(slot + 1, 0);
+            }
+            self.rel_type_last_changed[slot] = generation;
         }
     }
 
@@ -112,14 +130,25 @@ impl TokenChanges {
     pub(crate) fn on_graph_replacement(&mut self) {
         self.advance_epoch();
         self.label_last_changed.clear();
+        self.rel_type_last_changed.clear();
         self.last_changed.clear();
     }
 
-    /// The generation `token` (a relationship type or property key) last
-    /// changed at; 0 when it never has. The admission check (ADR-0687
-    /// decision 1) reads this per footprint id.
+    /// The generation `token` (a property key) last changed at; 0 when it
+    /// never has. The admission check (ADR-0687 decision 1) reads this per
+    /// footprint id.
     pub(crate) fn last_changed(&self, token: u32) -> u64 {
         self.last_changed.get(token as usize).copied().unwrap_or(0)
+    }
+
+    /// The generation the relationship type `rel_type` last changed at; 0
+    /// when it never has. The rel-type twin of [`Self::last_changed`], over
+    /// the relationship-type dictionary's own id space.
+    pub(crate) fn last_changed_rel_type(&self, rel_type: RelTypeId) -> u64 {
+        self.rel_type_last_changed
+            .get(rel_type.index())
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The generation the node label `label` last changed at; 0 when it
@@ -162,22 +191,36 @@ impl TokenChanges {
             .map(|(token, _)| token as u32)
             .collect()
     }
+
+    /// Every relationship type with a non-zero slot, in id order — the
+    /// tests' view of what a commit stamped in the rel-type table.
+    #[cfg(test)]
+    pub(crate) fn stamped_rel_types(&self) -> Vec<RelTypeId> {
+        self.rel_type_last_changed
+            .iter()
+            .enumerate()
+            .filter(|(_, generation)| **generation != 0)
+            .map(|(token, _)| RelTypeId::from_raw(token as u32))
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A label id and a token id of equal number are different tokens
-    /// (ADR-0900): stamping one kind leaves the other at its previous
-    /// generation, so a plan whose label token and key token carry the same
-    /// raw number invalidates only on the kind that changed.
+    /// A label id, a relationship-type id and a key id of equal number are
+    /// different tokens (ADR-0900): stamping one kind leaves the others at
+    /// their previous generation, so a plan whose label, rel-type and key
+    /// tokens carry the same raw number invalidates only on the kind that
+    /// changed.
     #[test]
-    fn label_and_token_of_equal_raw_number_change_independently() {
+    fn three_kinds_of_equal_raw_number_change_independently() {
         let mut table = TokenChanges::default();
-        // The label dictionary's first minted id is 0; the shared token
-        // space's first minted id is 0 — the same raw number, two tokens.
+        // Each dictionary's first minted id is 0 — the same raw number,
+        // three tokens.
         let label_zero = LabelId::from_raw(0);
+        let rel_type_zero = RelTypeId::from_raw(0);
         table.stamp([0], 5);
         assert_eq!(table.last_changed(0), 5);
         assert_eq!(
@@ -185,10 +228,34 @@ mod tests {
             0,
             "the label did not change"
         );
+        assert_eq!(
+            table.last_changed_rel_type(rel_type_zero),
+            0,
+            "the rel type did not change"
+        );
 
         table.stamp_labels([label_zero], 6);
         assert_eq!(table.last_changed_label(label_zero), 6);
-        assert_eq!(table.last_changed(0), 5, "the token kept its generation");
+        assert_eq!(table.last_changed(0), 5, "the key kept its generation");
+        assert_eq!(
+            table.last_changed_rel_type(rel_type_zero),
+            0,
+            "stamping a label leaves the rel type alone"
+        );
+
+        table.stamp_rel_types([rel_type_zero], 7);
+        assert_eq!(table.last_changed_rel_type(rel_type_zero), 7);
+        assert_eq!(
+            table.stamped_rel_types(),
+            vec![rel_type_zero],
+            "the rel-type table holds the one stamped type"
+        );
+        assert_eq!(table.last_changed(0), 5, "the key kept its generation");
+        assert_eq!(
+            table.last_changed_label(label_zero),
+            6,
+            "stamping a rel type leaves the label alone"
+        );
     }
 
     /// A stamp grows the table to the largest id it sees and leaves every

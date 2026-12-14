@@ -51,6 +51,16 @@ token_id!(
 );
 token_id!(
     /// A relationship type's id in the relationship-type dictionary.
+    ///
+    /// The kinds do not convert: a relationship-type id is rejected where a
+    /// label id is expected (ADR-0900 decision 2).
+    ///
+    /// ```compile_fail
+    /// use relate_names::{LabelId, RelTypeId};
+    ///
+    /// fn wants_label(_: LabelId) {}
+    /// wants_label(RelTypeId::from_raw(0));
+    /// ```
     RelTypeId
 );
 token_id!(

@@ -2,6 +2,7 @@
 //! ADR-0508's counting fake and the memo's once-each and transparency
 //! checks.
 
+use relate_names::RelTypeId;
 use std::cell::RefCell;
 
 use relate_ir::{BinaryOp, Expr};
@@ -133,7 +134,7 @@ impl PatternStats for Counting {
         }
     }
 
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (rel_type, _): &NamedToken<RelTypeId>) -> Option<u64> {
         match name_of(rel_type).as_str() {
             "KNOWS" => Some(5_000),
             "HAS_TAG" => Some(60_000),
@@ -144,7 +145,7 @@ impl PatternStats for Counting {
     fn degree_tail(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        (rel_type, _): &NamedToken,
+        (rel_type, _): &NamedToken<RelTypeId>,
     ) -> Option<u64> {
         match (name_of(label).as_str(), name_of(rel_type).as_str()) {
             ("Person", "KNOWS") => Some(9),
@@ -298,14 +299,14 @@ impl PatternStats for IdCounting {
         self.tally(*token).map(ContainsCount::TextIndex)
     }
 
-    fn rel_type_rows(&self, (_, token): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (_, token): &NamedToken<RelTypeId>) -> Option<u64> {
         self.tally(*token)
     }
 
     fn degree_tail(
         &self,
         (_, label): &NamedToken<relate_names::LabelId>,
-        _: &NamedToken,
+        _: &NamedToken<RelTypeId>,
     ) -> Option<u64> {
         self.tally(*label)
     }
@@ -320,6 +321,9 @@ impl relate_names::TokenResolver for LenResolver {
     }
     fn resolve_label(&self, name: &str) -> relate_names::Token<relate_names::LabelId> {
         relate_names::Token::Id(relate_names::LabelId::from_raw(name.len() as u32))
+    }
+    fn resolve_rel_type(&self, name: &str) -> relate_names::Token<relate_names::RelTypeId> {
+        relate_names::Token::Id(relate_names::RelTypeId::from_raw(name.len() as u32))
     }
 }
 

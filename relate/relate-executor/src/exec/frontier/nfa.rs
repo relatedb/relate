@@ -204,7 +204,7 @@ pub(crate) struct NfaTransition {
     /// through `RelTypes::from_interned` → `RelTypes::only`, whose
     /// empty-list arm is `Any` (LABS-1434). A reader that treats an
     /// empty vec as "matches nothing" would silently drop the hop.
-    pub(crate) types: Vec<u32>,
+    pub(crate) types: Vec<relate_names::RelTypeId>,
     /// This hop's traversal direction, as written in the pattern.
     pub(crate) direction: Direction,
     /// Whether arrival via this transition can accept: `accepting[to]`,

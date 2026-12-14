@@ -45,14 +45,14 @@ pub(crate) struct EntityCounts<L = String, T = String> {
     pub(crate) relationships: TokenCounts<T>,
 }
 
-impl EntityCounts<LabelId, u32> {
+impl EntityCounts<LabelId, relate_names::RelTypeId> {
     /// The guarded snapshot's one id→name step: node labels resolve through
-    /// the label dictionary, relationship types through the shared id space
-    /// (ADR-0900). Each kind keeps its own resolver.
+    /// the label dictionary and relationship types through their own
+    /// dictionary (ADR-0900). Each kind keeps its own resolver.
     fn named(
         self,
         resolve_label: impl Fn(LabelId) -> String,
-        resolve_type: impl Fn(u32) -> String,
+        resolve_type: impl Fn(relate_names::RelTypeId) -> String,
     ) -> EntityCounts<String, String> {
         EntityCounts {
             nodes: named_tokens(self.nodes, &resolve_label),
@@ -102,7 +102,7 @@ impl super::Graph {
     /// opens its own transaction. Both totals read through the probe
     /// family's whole-population arms, so the snapshot's totals are one
     /// spelling — the counting operator's.
-    fn windowed_entity_counts(&self) -> Option<EntityCounts<LabelId, u32>> {
+    fn windowed_entity_counts(&self) -> Option<EntityCounts<LabelId, relate_names::RelTypeId>> {
         self.windowed_read(
             || !self.in_write_window(),
             |stats| {
@@ -143,7 +143,7 @@ impl super::Graph {
             if let Some(raw) = self.windowed_entity_counts() {
                 return Ok(raw.named(
                     |id| self.interner.label_name(id).to_string(),
-                    |id| String::from(&*self.interner.get(id)),
+                    |id| self.interner.rel_type_name(id).to_string(),
                 ));
             }
             std::thread::sleep(backoff);

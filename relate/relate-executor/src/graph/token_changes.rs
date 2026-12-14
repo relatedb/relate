@@ -28,20 +28,23 @@
 //! version and the classify stamp covers them, while a delete's keys do not
 //! survive it.
 
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 use super::*;
 
 /// The changed token ids, split by id space (ADR-0900): node labels carry
-/// [`LabelId`]s from the label dictionary, while relationship types and
-/// property keys still share the one append-only `u32` space. A label id
-/// and a key id of equal number name different tokens, so the two sets are
-/// distinct — never one merged set.
+/// [`LabelId`]s from the label dictionary, relationship types carry
+/// [`RelTypeId`]s from the rel-type dictionary, and property keys still
+/// carry the one shared append-only `u32` space. Ids of equal number across
+/// the spaces name different tokens, so the three sets are distinct — never
+/// one merged set.
 #[derive(Debug, Default)]
 pub struct TokenSet {
     /// Changed node-label ids.
     labels: HashSet<LabelId>,
-    /// Changed relationship-type and property-key ids (the shared space).
+    /// Changed relationship-type ids.
+    rel_types: HashSet<RelTypeId>,
+    /// Changed property-key ids (the shared space).
     tokens: HashSet<u32>,
 }
 
@@ -51,8 +54,12 @@ impl TokenSet {
         &self.labels
     }
 
-    /// The changed relationship-type and property-key ids, in no particular
-    /// order, each once.
+    /// The changed relationship-type ids, in no particular order, each once.
+    pub fn rel_types(&self) -> &HashSet<RelTypeId> {
+        &self.rel_types
+    }
+
+    /// The changed property-key ids, in no particular order, each once.
     pub fn tokens(&self) -> &HashSet<u32> {
         &self.tokens
     }
@@ -99,10 +106,10 @@ impl AppliedTokenChanges {
 }
 
 impl Graph {
-    /// Report `tokens` — relationship-type and property-key ids — as changed
-    /// by the writes applied since the last drain. The mutation seams' one
-    /// call for the shared id space, at the point each still holds the
-    /// entity version whose tokens it reports.
+    /// Report `tokens` — property-key ids — as changed by the writes applied
+    /// since the last drain. The mutation seams' one call for the shared id
+    /// space, at the point each still holds the entity version whose tokens
+    /// it reports.
     pub(in crate::graph) fn note_changed_tokens(&self, tokens: impl IntoIterator<Item = u32>) {
         match &mut *self.changed_tokens.lock().unwrap() {
             AppliedTokenChanges::Tokens(set) => set.tokens.extend(tokens),
@@ -119,6 +126,21 @@ impl Graph {
     pub(in crate::graph) fn note_changed_labels(&self, labels: impl IntoIterator<Item = LabelId>) {
         match &mut *self.changed_tokens.lock().unwrap() {
             AppliedTokenChanges::Tokens(set) => set.labels.extend(labels),
+            AppliedTokenChanges::Schema => {}
+        }
+    }
+
+    /// Report `rel_types` — relationship-type ids — as changed by the writes
+    /// applied since the last drain. The rel-type twin of
+    /// [`Self::note_changed_labels`]: a rel-type id and a key id of equal
+    /// number are different tokens, so the two report into separate sets
+    /// (ADR-0900).
+    pub(in crate::graph) fn note_changed_rel_types(
+        &self,
+        rel_types: impl IntoIterator<Item = RelTypeId>,
+    ) {
+        match &mut *self.changed_tokens.lock().unwrap() {
+            AppliedTokenChanges::Tokens(set) => set.rel_types.extend(rel_types),
             AppliedTokenChanges::Schema => {}
         }
     }

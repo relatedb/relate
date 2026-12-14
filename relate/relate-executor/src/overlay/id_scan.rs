@@ -237,7 +237,7 @@ impl ExecGraph<'_> {
         &self,
         range: NodeScanRange,
         chunk_size: usize,
-        type_id: Option<u32>,
+        type_id: Option<relate_names::RelTypeId>,
         descending: bool,
         f: impl FnMut(&[RelId]) -> Result<ControlFlow<()>>,
     ) -> Result<()> {

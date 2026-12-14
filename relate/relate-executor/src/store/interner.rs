@@ -1,14 +1,14 @@
 //! The token dictionaries behind label, relationship-type and property-key
 //! ids (ADR-0033, ADR-0900), and their plan-time [`TokenResolver`] seam
-//! (ADR-0541). Labels have their own dictionary; relationship types and
-//! property keys still share the one append-only interner below until their
-//! own dictionaries land.
+//! (ADR-0541). Labels and relationship types have their own dictionaries;
+//! property keys still use the one append-only interner below until their
+//! own dictionary lands.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 use super::token_dict::TokenDict;
 
@@ -16,6 +16,10 @@ use super::token_dict::TokenDict;
 pub(crate) struct Interner {
     /// The label dictionary: dense `LabelId`s, lock-free id→name reads.
     labels: TokenDict<LabelId>,
+    /// The relationship-type dictionary: dense `RelTypeId`s, lock-free
+    /// id→name reads. A separate id space from labels and from the shared
+    /// property-key interner below (ADR-0900).
+    rel_types: TokenDict<RelTypeId>,
     to_id: DashMap<Arc<str>, u32>,
     /// Dense, append-only id→string table. Entries are never removed or
     /// reassigned, so a read for a committed id is a plain shard lookup; only
@@ -61,6 +65,13 @@ impl relate_names::TokenResolver for Interner {
             None => relate_names::Token::Absent,
         }
     }
+
+    fn resolve_rel_type(&self, name: &str) -> relate_names::Token<RelTypeId> {
+        match self.rel_type_id(name) {
+            Some(id) => relate_names::Token::Id(id),
+            None => relate_names::Token::Absent,
+        }
+    }
 }
 
 impl Interner {
@@ -89,7 +100,7 @@ impl Interner {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed) + self.labels.bytes()
+        self.bytes.load(Ordering::Relaxed) + self.labels.bytes() + self.rel_types.bytes()
     }
 
     /// The id of `name` in the label dictionary, minting it on first sight.
@@ -109,10 +120,34 @@ impl Interner {
         self.labels.name(id)
     }
 
+    /// The id of `name` in the relationship-type dictionary, minting it on
+    /// first sight.
+    pub(crate) fn intern_rel_type(&self, name: &str) -> RelTypeId {
+        self.rel_types.intern(name)
+    }
+
+    /// The relationship-type id of `name`, when some rel has carried it.
+    pub(crate) fn rel_type_id(&self, name: &str) -> Option<RelTypeId> {
+        #[cfg(test)]
+        GET_ID_CALLS.with(|c| c.set(c.get() + 1));
+        self.rel_types.get_id(name)
+    }
+
+    /// The text of relationship-type `id`: borrowed, no `Arc` clone.
+    pub(crate) fn rel_type_name(&self, id: RelTypeId) -> &str {
+        self.rel_types.name(id)
+    }
+
+    /// The shared spelling of relationship-type `id` — one refcount bump
+    /// (the live record keeps its type spelling beside the id).
+    pub(crate) fn rel_type_name_arc(&self, id: RelTypeId) -> Arc<str> {
+        self.rel_types.name_arc(id)
+    }
+
     /// Distinct interned strings — the census harness's key count.
     #[cfg(feature = "research")]
     pub(crate) fn key_count(&self) -> usize {
-        self.to_id.len() + self.labels.len()
+        self.to_id.len() + self.labels.len() + self.rel_types.len()
     }
 
     pub(crate) fn get_id(&self, s: &str) -> Option<u32> {
@@ -182,14 +217,18 @@ mod tests {
     fn resolver_matches_interner_ids() {
         use relate_names::{Token, TokenId, TokenResolver};
         let i = Interner::default();
-        // Relationship types and property keys share the interner's id space;
-        // labels have their own dictionary (ADR-0900).
-        for name in ["KNOWS", "since"] {
+        // Property keys use the shared interner's id space (the last kind
+        // still on it); labels and relationship types have their own
+        // dictionaries (ADR-0900).
+        for name in ["since", "age"] {
             let id = i.intern(name);
             assert_eq!(i.resolve(name), Token::Id(TokenId(id)));
         }
+        let knows = i.intern_rel_type("KNOWS");
+        assert_eq!(i.resolve_rel_type("KNOWS"), Token::Id(knows));
         for name in ["Absent", "MISSING", "nokey"] {
             assert_eq!(i.resolve(name), Token::Absent);
+            assert_eq!(i.resolve_rel_type(name), Token::Absent);
         }
     }
 
@@ -218,6 +257,38 @@ mod tests {
         );
         let other_key = i.intern("Other");
         assert_eq!(other_key, 1, "keys number dense from the key table");
+    }
+
+    /// The relationship-type dictionary numbers dense from 0 too, and a
+    /// rel type, a label and a property key spelled the same hold
+    /// independent ids across three separate dictionaries: rel-type 0,
+    /// label 0 and key 0 name different tokens.
+    #[test]
+    fn rel_type_label_and_key_dictionaries_are_independent() {
+        use relate_names::RelTypeId;
+        let i = Interner::default();
+        let rel_type = i.intern_rel_type("Shared");
+        assert_eq!(
+            rel_type,
+            RelTypeId::from_raw(0),
+            "the first rel type is id 0"
+        );
+        let label = i.intern_label("Shared");
+        assert_eq!(label.raw(), 0, "the first label is id 0 too");
+        let key = i.intern("Shared");
+        assert_eq!(key, 0, "the first key is id 0 too");
+        // Numerically equal, semantically distinct: each lookup sees only
+        // its own dictionary.
+        assert_eq!(i.rel_type_name(rel_type), "Shared");
+        assert_eq!(i.label_name(label), "Shared");
+        assert_eq!(&*i.get(key), "Shared");
+        assert_eq!(i.rel_type_id("Shared"), Some(rel_type));
+        assert_eq!(i.label_id("Shared"), Some(label));
+        assert_eq!(i.get_id("Shared"), Some(key));
+        // A second name is dense from each dictionary independently.
+        assert_eq!(i.intern_rel_type("Other"), RelTypeId::from_raw(1));
+        assert_eq!(i.intern_label("Other").raw(), 1);
+        assert_eq!(i.intern("Other"), 1);
     }
 
     #[test]

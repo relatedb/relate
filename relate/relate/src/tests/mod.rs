@@ -63,6 +63,21 @@ pub(crate) fn label_id(shared: &crate::Shared, name: &str) -> relate_names::Labe
     }
 }
 
+/// The relationship-type dictionary's id for an interned type name — the
+/// rel-type twin of [`label_id`], over the rel-type dictionary's own id
+/// space (ADR-0900).
+pub(crate) fn rel_type_id(shared: &crate::Shared, name: &str) -> relate_names::RelTypeId {
+    use relate_names::TokenResolver;
+
+    let _read = shared
+        .read_guard()
+        .expect("a fixture's store is healthy and its publication unlocked");
+    match shared.graph.resolve_rel_type(name) {
+        relate_names::Token::Id(id) => id,
+        other => panic!("`{name}` must be interned by now, resolved as {other:?}"),
+    }
+}
+
 /// Codec expectations in these suites are keyed on this crate's own
 /// `parquet` feature, so a codec leaking into a lean build fails here.
 #[test]

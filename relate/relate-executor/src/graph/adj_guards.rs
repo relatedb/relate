@@ -8,6 +8,7 @@
 
 use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
+use relate_names::RelTypeId;
 use relate_names::{LabelId, SmallName};
 
 use crate::adjacency::{ArenaReadGuard, TypedAdj};
@@ -129,7 +130,7 @@ impl AdjReadGuards<'_> {
         delta: &IdReadGuard<'_, TypedAdj>,
         sealed: &ArenaReadGuard<'_>,
         id: NodeId,
-        type_ids: impl Iterator<Item = u32>,
+        type_ids: impl Iterator<Item = RelTypeId>,
     ) -> usize {
         let Some(adj) = delta.get(&id) else {
             return 0;
@@ -185,7 +186,12 @@ impl AdjReadGuards<'_> {
     /// Typed adjacency length over an explicit deduplicated slice of interned
     /// type ids under the held morsel read guards.
     #[inline]
-    pub(crate) fn typed_adj_len_ids(&self, id: NodeId, dir: Direction, type_ids: &[u32]) -> usize {
+    pub(crate) fn typed_adj_len_ids(
+        &self,
+        id: NodeId,
+        dir: Direction,
+        type_ids: &[RelTypeId],
+    ) -> usize {
         if type_ids.is_empty() {
             return 0;
         }

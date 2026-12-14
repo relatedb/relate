@@ -317,7 +317,7 @@ pub(super) enum KeyView {
         props: CompactProps,
     },
     Rel {
-        type_id: u32,
+        type_id: relate_names::RelTypeId,
         props: CompactProps,
     },
 }
@@ -425,7 +425,7 @@ impl ConstraintKeyScope {
         rel_type: &str,
         properties: &PropertyMap,
     ) -> Option<KeyView> {
-        let type_id = interner.get_id(rel_type)?;
+        let type_id = interner.rel_type_id(rel_type)?;
         let props = project(&self.rel_keys, |kid| properties.get(&interner.get(kid)));
         Some(KeyView::Rel { type_id, props })
     }

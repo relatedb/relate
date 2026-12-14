@@ -11,13 +11,13 @@ pub(crate) struct ArenaReadGuard<'a>(pub(super) RwLockReadGuard<'a, ArenaStore>)
 impl ArenaReadGuard<'_> {
     /// Physical hop count of `node`'s `type_id` sealed chunk — no decode.
     #[inline]
-    pub(crate) fn chunk_len(&self, node: NodeId, type_id: u32) -> usize {
+    pub(crate) fn chunk_len(&self, node: NodeId, type_id: RelTypeId) -> usize {
         self.0.chunk_len(node, type_id)
     }
 
     /// Decoded visible hops of `node`'s `type_id` sealed chunk at `ts`.
     #[inline]
-    pub(crate) fn visible_hops(&self, node: NodeId, type_id: u32, ts: u64) -> Vec<Hop> {
+    pub(crate) fn visible_hops(&self, node: NodeId, type_id: RelTypeId, ts: u64) -> Vec<Hop> {
         self.0.visible_hops(node, type_id, ts)
     }
 }
@@ -33,12 +33,12 @@ pub(crate) struct SealedRegion<'a> {
 
 impl SealedRegion<'_> {
     /// Physical hop count of `type_id`'s chunk — no decode.
-    pub(crate) fn chunk_len(&self, type_id: u32) -> usize {
+    pub(crate) fn chunk_len(&self, type_id: RelTypeId) -> usize {
         self.arena.read().chunk_len(self.node, type_id)
     }
 
     /// Whether the node holds a sealed chunk for `type_id`.
-    pub(crate) fn has_chunk(&self, type_id: u32) -> bool {
+    pub(crate) fn has_chunk(&self, type_id: RelTypeId) -> bool {
         self.arena.read().entry_index(self.node, type_id).is_some()
     }
 
@@ -47,7 +47,7 @@ impl SealedRegion<'_> {
     /// fully-reclaimed arm removed keeps its sealed entry (the tombstones
     /// it still holds), so the delta's chunk list alone undercounts the
     /// span; the admission wall reads this, never the delta alone.
-    pub(crate) fn type_ids(&self) -> Vec<u32> {
+    pub(crate) fn type_ids(&self) -> Vec<RelTypeId> {
         let s = self.arena.read();
         s.entries[s.range_of(self.node)]
             .iter()
@@ -63,7 +63,7 @@ impl SealedRegion<'_> {
 
     /// Whether a tombstone can be reclaimed at `horizon` (ADR-0551): its
     /// sealed position or its delta hop is at or below it.
-    pub(crate) fn reclaimable(&self, type_id: u32, horizon: u64) -> bool {
+    pub(crate) fn reclaimable(&self, type_id: RelTypeId, horizon: u64) -> bool {
         let s = self.arena.read();
         s.entry_index(self.node, type_id)
             .is_some_and(|i| s.tombstones[i].values().any(|t| t.dead_at(horizon)))
@@ -75,7 +75,11 @@ impl SealedRegion<'_> {
     /// (ADR-0850), never a scan of the entry's history. `None` when the
     /// type holds no entry: the founding price is the caller's own arm
     /// (the one statement of which price applies).
-    pub(crate) fn tombstone_growth_bytes(&self, type_id: u32, ids: &HashSet<RelId>) -> Option<u64> {
+    pub(crate) fn tombstone_growth_bytes(
+        &self,
+        type_id: RelTypeId,
+        ids: &HashSet<RelId>,
+    ) -> Option<u64> {
         let s = self.arena.read();
         s.entry_index(self.node, type_id).map(|i| {
             let fresh = ids
@@ -87,7 +91,7 @@ impl SealedRegion<'_> {
     }
 
     /// The hop stream `type_id` holds, decoded, tombstones unfiltered.
-    pub(crate) fn decoded(&self, type_id: u32) -> Vec<Hop> {
+    pub(crate) fn decoded(&self, type_id: RelTypeId) -> Vec<Hop> {
         let s = self.arena.read();
         match s.entry_index(self.node, type_id) {
             Some(i) => {
@@ -100,14 +104,14 @@ impl SealedRegion<'_> {
 
     /// The hop stream `type_id` holds, decoded and with the hops a tombstone
     /// hides at `ts` dropped.
-    pub(crate) fn visible_hops(&self, type_id: u32, ts: u64) -> Vec<Hop> {
+    pub(crate) fn visible_hops(&self, type_id: RelTypeId, ts: u64) -> Vec<Hop> {
         self.arena.read().visible_hops(self.node, type_id, ts)
     }
 
     /// A copy of `type_id`'s tombstones (tests and the fold's clone). The
     /// map's iteration order is arbitrary; the fold's consumption is
     /// order-independent (ADR-0850).
-    pub(crate) fn tombstones(&self, type_id: u32) -> Vec<Tombstone> {
+    pub(crate) fn tombstones(&self, type_id: RelTypeId) -> Vec<Tombstone> {
         let s = self.arena.read();
         s.entry_index(self.node, type_id)
             .map_or_else(Vec::new, |i| {
@@ -125,7 +129,7 @@ impl SealedRegion<'_> {
     /// Record a versioned tombstone for a hop the write superseded (ADR-0551).
     pub(crate) fn tombstone_deleted(
         &self,
-        type_id: u32,
+        type_id: RelTypeId,
         rid: RelId,
         ts: u64,
         supersede: Supersede,
@@ -146,7 +150,12 @@ impl SealedRegion<'_> {
 
     /// Store one type's sealed hop stream and tombstones, or drop the type's
     /// entry when both are empty.
-    pub(crate) fn put_chunk(&self, type_id: u32, hops: &[Hop], tombstones: Vec<Tombstone>) -> bool {
+    pub(crate) fn put_chunk(
+        &self,
+        type_id: RelTypeId,
+        hops: &[Hop],
+        tombstones: Vec<Tombstone>,
+    ) -> bool {
         self.arena
             .write()
             .put_chunk(self.node, type_id, hops, tombstones)

@@ -858,7 +858,7 @@ fn degree_moments_sum_the_selected_histograms() {
     }
     g.commit_write();
     let label = |name: &str| g.interner.label_id(name).unwrap();
-    let id = |name: &str| g.interner.get_id(name).unwrap();
+    let id = |name: &str| g.interner.rel_type_id(name).unwrap();
     let moments = |sum, sum_sq| DegreeMoments { sum, sum_sq };
 
     // (Big, R): one node in [16, 31]: mean 23, mean square (256 + 496 + 961) / 3.
@@ -907,7 +907,7 @@ fn in_degree_sum_reads_the_pair_counts_end_side() {
         .unwrap();
     g.commit_write();
     let label = |name: &str| g.interner.label_id(name).unwrap();
-    let id = |name: &str| g.interner.get_id(name).unwrap();
+    let id = |name: &str| g.interner.rel_type_id(name).unwrap();
 
     assert_eq!(
         g.pattern_in_degree_sum(Some(label("Leaf")), Some(&[id("R")])),

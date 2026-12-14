@@ -6,7 +6,7 @@
 //! one vocabulary path, no parallel dry analysis walk to keep in sync.
 
 use relate_ir::{Direction, NodePattern, PatternElement, QuantifiedPathPattern, RelPattern};
-use relate_names::SmallName;
+use relate_names::{RelTypeId, SmallName};
 
 use crate::graph::Graph;
 
@@ -143,7 +143,7 @@ impl<'a> Builder<'a> {
         &mut self,
         from: u32,
         to: u32,
-        types: Vec<u32>,
+        types: Vec<RelTypeId>,
         direction: Direction,
     ) -> usize {
         let index = self.tables.transitions.len();
@@ -177,7 +177,7 @@ impl<'a> Builder<'a> {
     /// Interned ids of `rel`'s type list — `None` when a name was never
     /// interned (the store carries no such type; the caller's decline
     /// keeps the DFS, whose answer for the type is the same none).
-    pub(super) fn interned(&self, rel: &RelPattern) -> Option<Vec<u32>> {
+    pub(super) fn interned(&self, rel: &RelPattern) -> Option<Vec<RelTypeId>> {
         rel.types
             .iter()
             .map(|(name, token)| {

@@ -543,7 +543,7 @@ fn token_forms_probe_the_store_by_id_or_not_at_all() {
     let params = BTreeMap::new();
     let stats = GraphStats::new(&g, &params);
     let person = (SmallName::from_name("Person"), g.resolve_label("Person"));
-    let knows = (SmallName::from_name("KNOWS"), g.resolve("KNOWS"));
+    let knows = (SmallName::from_name("KNOWS"), g.resolve_rel_type("KNOWS"));
     fn absent<K>(name: &str) -> NamedToken<K> {
         (SmallName::from_name(name), Token::Absent)
     }

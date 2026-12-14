@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use relate_core::NodeId;
+use relate_names::RelTypeId;
 use relate_planner::{DegreeDir, DegreeMoments, DirectionalDegreeStats};
 
 use super::count_state::{CountDelta, LabelMutation};
@@ -113,7 +114,7 @@ impl DegreeEntry {
 /// entry) and the one shard merge ([`Self::merge`]) — instead of being
 /// re-spelled at every bump and fold site.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct DegreeHistograms(HashMap<(relate_names::LabelId, u32), DegreeEntry>);
+pub(super) struct DegreeHistograms(HashMap<(relate_names::LabelId, RelTypeId), DegreeEntry>);
 
 impl DegreeHistograms {
     /// One entry's get-or-create. `on_create` runs only when the entry
@@ -122,7 +123,7 @@ impl DegreeHistograms {
     /// recomputed wholesale by the caller's `recompute_used`.
     fn slot(
         &mut self,
-        key: (relate_names::LabelId, u32),
+        key: (relate_names::LabelId, RelTypeId),
         on_create: impl FnOnce(),
     ) -> &mut DegreeEntry {
         match self.0.entry(key) {
@@ -147,7 +148,7 @@ impl DegreeHistograms {
     /// a node has no histogram of its own to create, and minting one here
     /// would insert an entry without the `HISTOGRAM_ENTRY_BYTES` charge
     /// `slot` owns.
-    fn release(&mut self, key: (relate_names::LabelId, u32), dir: DegreeDir, degree: u64) {
+    fn release(&mut self, key: (relate_names::LabelId, RelTypeId), dir: DegreeDir, degree: u64) {
         let entry = self
             .0
             .get_mut(&key)
@@ -163,7 +164,7 @@ impl DegreeHistograms {
 /// mutable handle to the raw map would let a later site mint an entry
 /// the `HISTOGRAM_ENTRY_BYTES` charge never sees.
 impl std::ops::Deref for DegreeHistograms {
-    type Target = HashMap<(relate_names::LabelId, u32), DegreeEntry>;
+    type Target = HashMap<(relate_names::LabelId, RelTypeId), DegreeEntry>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -171,8 +172,8 @@ impl std::ops::Deref for DegreeHistograms {
 
 type RebuildPart = (
     DegreeHistograms,
-    HashMap<(NodeId, u32), u64>,
-    HashMap<(NodeId, u32), u64>,
+    HashMap<(NodeId, RelTypeId), u64>,
+    HashMap<(NodeId, RelTypeId), u64>,
 );
 
 impl Graph {
@@ -204,7 +205,7 @@ impl Graph {
 
     /// The committed degree-histogram map's keys — the estimate's
     /// seed.
-    pub(super) fn degree_histogram_keys(&self) -> HashSet<(relate_names::LabelId, u32)> {
+    pub(super) fn degree_histogram_keys(&self) -> HashSet<(relate_names::LabelId, RelTypeId)> {
         self.degree_histograms
             .lock()
             .unwrap()
@@ -222,7 +223,7 @@ impl Graph {
         &self,
         start: NodeId,
         end: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         out_before: u64,
         in_before: u64,
     ) {
@@ -250,7 +251,7 @@ impl Graph {
         &self,
         histograms: &'m mut DegreeHistograms,
         label: relate_names::LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
     ) -> &'m mut DegreeEntry {
         histograms.slot((label, type_id), || {
             self.used_bytes
@@ -318,7 +319,7 @@ impl Graph {
     /// deletes. `None` when nothing of that pair was ever written.
     pub fn pattern_degree_tail(&self, label: &str, rel_type: &str) -> Option<u64> {
         let label_id = self.interner.label_id(label)?;
-        let type_id = self.interner.get_id(rel_type)?;
+        let type_id = self.interner.rel_type_id(rel_type)?;
         self.pattern_degree_tail_by_id(label_id, type_id)
     }
 
@@ -326,7 +327,7 @@ impl Graph {
     pub fn pattern_degree_tail_by_id(
         &self,
         label_id: relate_names::LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
     ) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
         Self::bucket_tail(&histograms.get(&(label_id, type_id))?.out.buckets)
@@ -336,7 +337,7 @@ impl Graph {
     /// of the highest observed in-degree for `(label, rel_type)`.
     pub fn pattern_in_degree_tail(&self, label: &str, rel_type: &str) -> Option<u64> {
         let label_id = self.interner.label_id(label)?;
-        let type_id = self.interner.get_id(rel_type)?;
+        let type_id = self.interner.rel_type_id(rel_type)?;
         self.pattern_in_degree_tail_by_id(label_id, type_id)
     }
 
@@ -344,7 +345,7 @@ impl Graph {
     pub fn pattern_in_degree_tail_by_id(
         &self,
         label_id: relate_names::LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
     ) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
         Self::bucket_tail(&histograms.get(&(label_id, type_id))?.r#in.buckets)
@@ -355,7 +356,7 @@ impl Graph {
     pub fn pattern_max_degree_by_id(
         &self,
         label_id: relate_names::LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
         dir: DegreeDir,
     ) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
@@ -369,7 +370,7 @@ impl Graph {
     pub fn pattern_directional_degree_stats_by_id(
         &self,
         label_id: relate_names::LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
         dir: DegreeDir,
     ) -> DirectionalDegreeStats {
         let (edges, label_rows) = self.side_label_edge_and_node_counts(label_id, type_id, dir);
@@ -410,7 +411,7 @@ impl Graph {
     /// over every labeled node's histogram for `rel_type`. Nodes without a
     /// label sit in no histogram. `None` when no histogram entry matches.
     pub(crate) fn pattern_type_degree_tail(&self, rel_type: &str) -> Option<u64> {
-        let type_id = self.interner.get_id(rel_type)?;
+        let type_id = self.interner.rel_type_id(rel_type)?;
         let histograms = self.degree_histograms.lock().unwrap();
         Self::type_tail(&histograms, type_id)
     }
@@ -422,7 +423,7 @@ impl Graph {
     /// has a tail.
     pub(crate) fn pattern_any_degree_tail(&self) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
-        let mut per_type: HashMap<u32, u64> = HashMap::new();
+        let mut per_type: HashMap<RelTypeId, u64> = HashMap::new();
         for (&(_, type_id), entry) in histograms.iter() {
             if let Some(tail) = Self::bucket_tail(&entry.out.buckets) {
                 let max = per_type.entry(type_id).or_insert(tail);
@@ -433,7 +434,7 @@ impl Graph {
     }
 
     /// The highest tail over every label's histogram for one type id.
-    fn type_tail(histograms: &DegreeHistograms, type_id: u32) -> Option<u64> {
+    fn type_tail(histograms: &DegreeHistograms, type_id: RelTypeId) -> Option<u64> {
         histograms
             .iter()
             .filter(|(&(_, id), _)| id == type_id)
@@ -449,7 +450,7 @@ impl Graph {
     pub(crate) fn pattern_degree_moments(
         &self,
         label_id: Option<relate_names::LabelId>,
-        type_ids: Option<&[u32]>,
+        type_ids: Option<&[RelTypeId]>,
     ) -> DegreeMoments {
         self.combine_label_moments(self.label_type_sums(label_id, type_ids))
     }
@@ -459,7 +460,7 @@ impl Graph {
     fn label_type_sums(
         &self,
         label_id: Option<relate_names::LabelId>,
-        type_ids: Option<&[u32]>,
+        type_ids: Option<&[RelTypeId]>,
     ) -> HashMap<relate_names::LabelId, (Vec<u128>, u128)> {
         let mut per_label: HashMap<relate_names::LabelId, (Vec<u128>, u128)> = HashMap::new();
         let histograms = self.degree_histograms.lock().unwrap();
@@ -545,7 +546,7 @@ impl Graph {
             Self::degree_histogram_part(rows, labels, shard)
         });
         let mut histograms = DegreeHistograms::default();
-        let mut in_degrees: HashMap<(NodeId, u32), u64> = HashMap::new();
+        let mut in_degrees: HashMap<(NodeId, RelTypeId), u64> = HashMap::new();
         let mut out_parts = Vec::with_capacity(parts.len());
         for (part_hists, part_out, part_in) in parts {
             histograms.merge(part_hists);
@@ -572,8 +573,8 @@ impl Graph {
     /// (folded immediately into out-side histograms) plus partial per-(end,
     /// type) in-degrees (merged across shards by [`Graph::rebuild_degree_stats`]).
     fn degree_histogram_part(rows: &[RelRow], labels: &LabelCache, shard: &[usize]) -> RebuildPart {
-        let mut out_degrees: HashMap<(NodeId, u32), u64> = HashMap::new();
-        let mut in_degrees: HashMap<(NodeId, u32), u64> = HashMap::new();
+        let mut out_degrees: HashMap<(NodeId, RelTypeId), u64> = HashMap::new();
+        let mut in_degrees: HashMap<(NodeId, RelTypeId), u64> = HashMap::new();
         for &index in shard {
             let row = &rows[index];
             *out_degrees.entry((row.start, row.type_id)).or_insert(0) += 1;

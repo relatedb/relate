@@ -4,6 +4,8 @@
 //! Not to be confused with [`crate::adjacency`], the store tier these
 //! accessors read and write: the typed hop chunks, the sealed stream, and
 //! the fold between them.
+use relate_names::RelTypeId;
+
 use super::id_vec::IdVec;
 use super::rebuild::RelRow;
 use super::shard::{self, ShardPartition};
@@ -15,7 +17,7 @@ use crate::adjacency::{streams_admit, Hop, SealedRegion, SealedStream};
 /// reclaim refund's simulation prices the delta tier alone).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ChunkLens {
-    pub(super) type_id: u32,
+    pub(super) type_id: RelTypeId,
     pub(super) delta: usize,
     pub(super) sealed: usize,
 }
@@ -24,7 +26,7 @@ pub(super) struct ChunkLens {
 /// the two integers swap silently as a tuple.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ChunkHops {
-    pub(super) type_id: u32,
+    pub(super) type_id: RelTypeId,
     pub(super) hops: usize,
 }
 
@@ -153,7 +155,7 @@ impl<'a> AdjSide<'a> {
     /// chunk empties (ADR-0850): the commit-time reclaim prunes the delta
     /// hop only; the tombstone the delete recorded is the fold's to
     /// resolve.
-    pub(super) fn remove_keep_region(&self, node: NodeId, type_id: u32, id: RelId) {
+    pub(super) fn remove_keep_region(&self, node: NodeId, type_id: RelTypeId, id: RelId) {
         if let Some(mut adj) = self.delta.get_mut(&node) {
             adj.remove_keep_region(self.sealed.region(node), type_id, id);
         }
@@ -163,7 +165,7 @@ impl<'a> AdjSide<'a> {
     /// Whether `id`'s hop sits in `node`'s `type_id` delta chunk — the
     /// admission estimate's residence probe for the reclaim refund
     /// (ADR-0850): only a delta-resident hop is pruned at commit.
-    pub(super) fn delta_hop_present(&self, node: NodeId, type_id: u32, id: RelId) -> bool {
+    pub(super) fn delta_hop_present(&self, node: NodeId, type_id: RelTypeId, id: RelId) -> bool {
         self.delta
             .get(&node)
             .is_some_and(|adj| adj.chunk_contains(type_id, id))
@@ -198,14 +200,14 @@ impl<'a> AdjSide<'a> {
         .unwrap_or_default()
     }
 
-    pub(super) fn insert(&self, node: NodeId, type_id: u32, id: RelId, ts: Option<i64>) {
+    pub(super) fn insert(&self, node: NodeId, type_id: RelTypeId, id: RelId, ts: Option<i64>) {
         self.delta.entry(node).or_default().insert(type_id, id, ts);
     }
 
     pub(super) fn reposition(
         &self,
         node: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         id: RelId,
         ts: Option<i64>,
         xmax: u64,
@@ -237,7 +239,7 @@ impl<'a> AdjSide<'a> {
     /// store's write lock, so a racing insert that recreated a chunk wins and
     /// the entry stays. A sealed region the removal emptied drops its arena
     /// entry too (the fold's `put_chunk` with an empty stream drops it).
-    pub(super) fn remove(&self, node: NodeId, type_id: u32, id: RelId) {
+    pub(super) fn remove(&self, node: NodeId, type_id: RelTypeId, id: RelId) {
         if let Some(mut adj) = self.delta.get_mut(&node) {
             adj.remove(self.sealed.region(node), type_id, id);
         }
@@ -252,7 +254,7 @@ impl<'a> AdjSide<'a> {
     /// not a precondition: [`Self::remove`] drops it one `IdVec` lock ahead
     /// of the sealed region's, and the tombstone must land in that window
     /// too.
-    pub(super) fn tombstone_deleted(&self, node: NodeId, type_id: u32, id: RelId, xmax: u64) {
+    pub(super) fn tombstone_deleted(&self, node: NodeId, type_id: RelTypeId, id: RelId, xmax: u64) {
         self.sealed.tombstone_deleted(
             node,
             type_id,
@@ -309,7 +311,7 @@ impl<'a> AdjSide<'a> {
     }
 
     /// Length over the resolved `type_ids`.
-    fn typed_len(&self, node: NodeId, type_ids: impl Iterator<Item = u32>) -> usize {
+    fn typed_len(&self, node: NodeId, type_ids: impl Iterator<Item = RelTypeId>) -> usize {
         self.with_adj(node, |adj, region| {
             type_ids.map(|type_id| adj.total_len(region, type_id)).sum()
         })
@@ -586,13 +588,13 @@ impl Graph {
     /// length) — the id-based core `typed_adj_len`'s per-type arm and the
     /// LABS-351 histogram maintenance both consume. No string re-interning:
     /// the caller holds the interned type id.
-    pub(crate) fn out_chunk_len(&self, node: NodeId, type_id: u32) -> u64 {
+    pub(crate) fn out_chunk_len(&self, node: NodeId, type_id: RelTypeId) -> u64 {
         self.out_side().typed_len(node, std::iter::once(type_id)) as u64
     }
 
     /// One node's in-degree on one rel type (the incoming typed adjacency
     /// chunk length) — the incoming twin of [`Graph::out_chunk_len`].
-    pub(crate) fn in_chunk_len(&self, node: NodeId, type_id: u32) -> u64 {
+    pub(crate) fn in_chunk_len(&self, node: NodeId, type_id: RelTypeId) -> u64 {
         self.in_side().typed_len(node, std::iter::once(type_id)) as u64
     }
 
@@ -606,7 +608,7 @@ impl Graph {
     /// histogram term all consult it. `Graph::incident_rels` hand-walks
     /// the same chunk map at hop granularity — the other sanctioned walk,
     /// which this accessor deliberately does not replace.
-    pub(super) fn out_chunks(&self, node: NodeId) -> Vec<(u32, u64)> {
+    pub(super) fn out_chunks(&self, node: NodeId) -> Vec<(RelTypeId, u64)> {
         self.out_side()
             .hop_counts(node)
             .into_iter()
@@ -616,7 +618,7 @@ impl Graph {
 
     /// A node's in-adjacency chunks, one `(rel type, in-degree)` pair per
     /// chunk — the incoming twin of [`Graph::out_chunks`].
-    pub(super) fn in_chunks(&self, node: NodeId) -> Vec<(u32, u64)> {
+    pub(super) fn in_chunks(&self, node: NodeId) -> Vec<(RelTypeId, u64)> {
         self.in_side()
             .hop_counts(node)
             .into_iter()

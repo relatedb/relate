@@ -6,6 +6,7 @@
 use std::mem::size_of;
 
 use relate_core::RelId;
+use relate_names::RelTypeId;
 
 use crate::UsedSet;
 
@@ -84,9 +85,9 @@ impl From<Hop> for AdjHop {
 /// [`STABILITY_SEAL_FLOOR`] arm seals it below the knee. The stride is
 /// 40 B — the u32 count and the bool fit the padding before the hop
 /// vector's own word — the entry size the floor arithmetic charts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct DeltaChunk {
-    pub type_id: u32,
+    pub type_id: RelTypeId,
     /// The presence boundary — the count of leading absent hops. Private
     /// like the stability baseline: it is written only by the chunk's own
     /// arms ([`Self::set_hops`], `insert_hop`, [`Self::remove_hop`],
@@ -106,6 +107,20 @@ pub(crate) struct DeltaChunk {
 }
 
 impl DeltaChunk {
+    /// An empty chunk for `type_id`: every other field at its default. The
+    /// one constructor beside [`DeltaChunk::set_hops`], because a chunk's
+    /// type id is never a default — the first type interned is a real type,
+    /// so a `Default` chunk would carry a fabricated id (ADR-0900).
+    pub(crate) fn empty(type_id: RelTypeId) -> Self {
+        Self {
+            type_id,
+            absent: 0,
+            noted_len: 0,
+            held: false,
+            hops: Vec::new(),
+        }
+    }
+
     /// The presence boundary as the read paths and the tests see it.
     pub(crate) fn absent_len(&self) -> u32 {
         self.absent
@@ -252,7 +267,7 @@ enum FoldAction {
 /// that consumes it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FoldCandidate {
-    type_id: u32,
+    type_id: RelTypeId,
     action: FoldAction,
 }
 
@@ -357,7 +372,7 @@ pub(crate) struct TypedAdj {
 impl TypedAdj {
     /// `type_id`'s sealed hop count — `0` when the node holds no sealed
     /// region: the one spelling of the absence contract.
-    fn sealed_len(sealed: Option<SealedRegion<'_>>, type_id: u32) -> usize {
+    fn sealed_len(sealed: Option<SealedRegion<'_>>, type_id: RelTypeId) -> usize {
         sealed.map_or(0, |s| s.chunk_len(type_id))
     }
 
@@ -368,7 +383,7 @@ impl TypedAdj {
         self.chunks.is_empty()
     }
 
-    pub(crate) fn insert(&mut self, type_id: u32, rid: RelId, ts: Option<i64>) {
+    pub(crate) fn insert(&mut self, type_id: RelTypeId, rid: RelId, ts: Option<i64>) {
         let hop = Hop { ts, id: rid };
         if let Some(c) = self.chunk_mut(type_id) {
             c.insert_hop(hop);
@@ -382,11 +397,8 @@ impl TypedAdj {
     /// The one place a chunk is installed as a unit: [`Self::insert`]'s
     /// create arm and [`Self::from_runs`] both land here, so the chunk
     /// shape — appended in first-seen order, hops reserved — has one owner.
-    fn push_chunk(&mut self, type_id: u32, hops: Vec<Hop>) {
-        let mut chunk = DeltaChunk {
-            type_id,
-            ..DeltaChunk::default()
-        };
+    fn push_chunk(&mut self, type_id: RelTypeId, hops: Vec<Hop>) {
+        let mut chunk = DeltaChunk::empty(type_id);
         chunk.set_hops(hops);
         self.install_chunk(chunk);
     }
@@ -414,10 +426,10 @@ impl TypedAdj {
     /// the type's iteration position. A shorter run, or one `seal`
     /// refuses at a tier wall, stays delta.
     pub(crate) fn from_runs(
-        runs: impl IntoIterator<Item = (u32, Vec<Hop>)>,
-        mut seal: impl FnMut(u32, &[Hop]) -> bool,
+        runs: impl IntoIterator<Item = (RelTypeId, Vec<Hop>)>,
+        mut seal: impl FnMut(RelTypeId, &[Hop]) -> bool,
     ) -> Self {
-        let mut runs: Vec<(RelId, u32, Vec<Hop>)> = runs
+        let mut runs: Vec<(RelId, RelTypeId, Vec<Hop>)> = runs
             .into_iter()
             .map(|(type_id, hops)| {
                 let first = hops.iter().map(|hop| hop.id).min().expect("a run has hops");
@@ -433,10 +445,7 @@ impl TypedAdj {
             );
             hops.sort_unstable_by(cmp_ts_desc);
             if hops.len() >= RESTORE_SEAL_HOPS && seal(type_id, &hops) {
-                typed.install_chunk(DeltaChunk {
-                    type_id,
-                    ..DeltaChunk::default()
-                });
+                typed.install_chunk(DeltaChunk::empty(type_id));
             } else {
                 typed.push_chunk(type_id, hops);
             }
@@ -451,7 +460,7 @@ impl TypedAdj {
     pub(crate) fn reposition(
         &mut self,
         sealed: SealedRegion<'_>,
-        type_id: u32,
+        type_id: RelTypeId,
         rid: RelId,
         ts: Option<i64>,
         xmax: u64,
@@ -474,7 +483,12 @@ impl TypedAdj {
     /// adjacency too, or every later scan pays a `rels` map miss on the
     /// ghost hop. A missing hop is a no-op (the removal is idempotent by
     /// construction).
-    pub(crate) fn remove(&mut self, sealed: Option<SealedRegion<'_>>, type_id: u32, rid: RelId) {
+    pub(crate) fn remove(
+        &mut self,
+        sealed: Option<SealedRegion<'_>>,
+        type_id: RelTypeId,
+        rid: RelId,
+    ) {
         self.remove_inner(sealed, type_id, rid, true);
     }
 
@@ -485,7 +499,7 @@ impl TypedAdj {
     pub(crate) fn remove_keep_region(
         &mut self,
         sealed: Option<SealedRegion<'_>>,
-        type_id: u32,
+        type_id: RelTypeId,
         rid: RelId,
     ) {
         self.remove_inner(sealed, type_id, rid, false);
@@ -493,7 +507,7 @@ impl TypedAdj {
 
     /// Whether `rid`'s hop sits in `type_id`'s delta chunk — the admission
     /// estimate's residence probe for the reclaim refund (ADR-0850).
-    pub(crate) fn chunk_contains(&self, type_id: u32, rid: RelId) -> bool {
+    pub(crate) fn chunk_contains(&self, type_id: RelTypeId, rid: RelId) -> bool {
         self.chunk_ref(type_id)
             .is_some_and(|c| c.hops.iter().any(|h| h.id == rid))
     }
@@ -501,7 +515,7 @@ impl TypedAdj {
     fn remove_inner(
         &mut self,
         sealed: Option<SealedRegion<'_>>,
-        type_id: u32,
+        type_id: RelTypeId,
         rid: RelId,
         drop_region: bool,
     ) {
@@ -544,23 +558,23 @@ impl TypedAdj {
     /// the assertions compare against; iteration proper goes through
     /// [`Self::for_each_hop_of`], which merges the sealed tier.
     #[cfg(test)]
-    pub(crate) fn chunk_hops(&self, type_id: u32) -> Vec<Hop> {
+    pub(crate) fn chunk_hops(&self, type_id: RelTypeId) -> Vec<Hop> {
         self.chunk_ref(type_id)
             .map_or_else(Vec::new, DeltaChunk::to_hops)
     }
 
-    fn chunk_ref(&self, type_id: u32) -> Option<&DeltaChunk> {
+    fn chunk_ref(&self, type_id: RelTypeId) -> Option<&DeltaChunk> {
         self.chunks.iter().find(|c| c.type_id == type_id)
     }
 
     /// Delta hops of `type_id` without consulting the sealed tier.
     #[inline]
-    pub(crate) fn delta_len(&self, type_id: u32) -> usize {
+    pub(crate) fn delta_len(&self, type_id: RelTypeId) -> usize {
         self.chunk_ref(type_id).map_or(0, |c| c.hops.len())
     }
 
     /// Delta plus sealed hops of `type_id` — the degree/estimate length.
-    pub(crate) fn total_len(&self, sealed: Option<SealedRegion<'_>>, type_id: u32) -> usize {
+    pub(crate) fn total_len(&self, sealed: Option<SealedRegion<'_>>, type_id: RelTypeId) -> usize {
         self.delta_len(type_id) + Self::sealed_len(sealed, type_id)
     }
 
@@ -570,7 +584,7 @@ impl TypedAdj {
         &self,
         arena: &super::ArenaReadGuard<'_>,
         node: relate_core::NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
     ) -> usize {
         self.delta_len(type_id) + arena.chunk_len(node, type_id)
     }
@@ -595,7 +609,7 @@ impl TypedAdj {
     pub(crate) fn chunk_lens<'a>(
         &'a self,
         sealed: Option<SealedRegion<'a>>,
-    ) -> impl Iterator<Item = (u32, usize, usize)> + 'a {
+    ) -> impl Iterator<Item = (RelTypeId, usize, usize)> + 'a {
         self.chunks
             .iter()
             .map(move |c| (c.type_id, c.hops.len(), Self::sealed_len(sealed, c.type_id)))
@@ -607,7 +621,7 @@ impl TypedAdj {
     pub(crate) fn for_each_hop_of(
         &self,
         sealed: Option<SealedRegion<'_>>,
-        type_id: u32,
+        type_id: RelTypeId,
         ts: u64,
         mut f: impl FnMut(Hop),
     ) {
@@ -632,7 +646,7 @@ impl TypedAdj {
         &self,
         arena: &super::ArenaReadGuard<'_>,
         node: relate_core::NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         ts: u64,
         mut f: impl FnMut(Hop),
     ) {
@@ -830,7 +844,7 @@ impl TypedAdj {
 
     /// The mut twin of [`Self::chunk_ref`] — the one find-chunk spelling the
     /// in-place hop policies (`insert`, `reposition`) route through.
-    fn chunk_mut(&mut self, type_id: u32) -> Option<&mut DeltaChunk> {
+    fn chunk_mut(&mut self, type_id: RelTypeId) -> Option<&mut DeltaChunk> {
         self.chunks.iter_mut().find(|c| c.type_id == type_id)
     }
 }
@@ -838,7 +852,7 @@ impl TypedAdj {
 fn visit_chunk(
     delta: Option<&DeltaChunk>,
     sealed: Option<SealedRegion<'_>>,
-    type_id: u32,
+    type_id: RelTypeId,
     ts: u64,
     f: &mut impl FnMut(Hop),
 ) {

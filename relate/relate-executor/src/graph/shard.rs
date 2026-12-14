@@ -274,7 +274,7 @@ mod tests {
             .map(|i| RelRow {
                 id: i,
                 start: i % 4,
-                type_id: 0,
+                type_id: relate_names::RelTypeId::from_raw(0),
                 end: 0,
                 ts: None,
             })

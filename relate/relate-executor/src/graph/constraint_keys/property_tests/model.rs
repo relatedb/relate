@@ -422,7 +422,7 @@ impl Model {
                             graph.interner.label_id(expected.label) == Some(label_id)
                         }
                         super::super::SpecSide::Rel { type_id } => {
-                            graph.interner.get_id(expected.label) == Some(type_id)
+                            graph.interner.rel_type_id(expected.label) == Some(type_id)
                         }
                     };
                     let same_schema = expected.relationship == engine.is_relationship()

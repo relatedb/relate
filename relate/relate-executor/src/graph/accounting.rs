@@ -222,10 +222,15 @@ impl Graph {
     }
 
     fn estimate_intern_delta(&self, ops: &[RedoOp]) -> i64 {
-        // Two dictionaries, two seen sets (ADR-0900): a label name and a
-        // key/type name are separate interned strings even when spelled the
-        // same, so each is charged against its own dictionary's ids.
+        // Three dictionaries, three seen sets (ADR-0900): a label name, a
+        // rel-type name and a key name are separate interned strings even
+        // when spelled the same, so each is charged against its own
+        // dictionary's ids. A rel type already in the rel-type dictionary
+        // must not be charged again — the shared interner no longer holds
+        // rel-type names, so probing it here would over-charge every
+        // already-interned type.
         let mut seen_labels = HashSet::new();
+        let mut seen_rel_types = HashSet::new();
         let mut seen_tokens = HashSet::new();
         let extra = std::cell::Cell::new(0i64);
         let mut consider_label = |s: &str| {
@@ -233,6 +238,14 @@ impl Graph {
                 return;
             }
             if self.interner.label_id(s).is_none() {
+                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
+            }
+        };
+        let mut consider_rel_type = |s: &str| {
+            if !seen_rel_types.insert(s.to_string()) {
+                return;
+            }
+            if self.interner.rel_type_id(s).is_none() {
                 extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
             }
         };
@@ -261,7 +274,7 @@ impl Graph {
                     properties,
                     ..
                 } => {
-                    consider(rel_type);
+                    consider_rel_type(rel_type);
                     for key in properties.keys() {
                         consider(key);
                     }

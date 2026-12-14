@@ -132,7 +132,7 @@ impl Graph {
     pub(super) fn estimate_backfill_charge(&self, spec: &KeySpec) -> i64 {
         let count = match spec.side {
             super::SpecSide::Rel { type_id } => {
-                self.pattern_rel_type_rows(&String::from(&*self.interner.get(type_id)))
+                self.pattern_rel_type_rows(self.interner.rel_type_name(type_id))
             }
             super::SpecSide::Node { label_id } => {
                 self.pattern_label_count_exact(self.interner.label_name(label_id))

@@ -9,7 +9,7 @@ mod fold;
 pub(super) fn due(
     a: &TypedAdj,
     sealed: Option<SealedRegion<'_>>,
-    type_id: u32,
+    type_id: RelTypeId,
     horizon: u64,
 ) -> bool {
     a.due_chunks(sealed, horizon)

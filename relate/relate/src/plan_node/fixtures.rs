@@ -3,6 +3,7 @@
 //! bare `NodePattern` (and its companions), never a per-module copy —
 //! plus the seek-capable stats stub ADR-0486's derivation tests read.
 
+use relate_names::RelTypeId;
 use std::collections::BTreeMap;
 
 use relate_ir::{BinaryOp, Expr, LabelExpr, NodePattern, PathPattern, RelPattern};
@@ -327,7 +328,7 @@ impl PatternStats for Seeking {
     ) -> Option<relate_planner::ContainsCount> {
         None
     }
-    fn rel_type_rows(&self, _: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _: &NamedToken<RelTypeId>) -> Option<u64> {
         None
     }
 }

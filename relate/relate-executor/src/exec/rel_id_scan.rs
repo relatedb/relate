@@ -15,7 +15,7 @@ use std::ops::ControlFlow;
 
 use relate_core::{Result, Value};
 use relate_ir::{Direction, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::SmallName;
+use relate_names::{RelTypeId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::graph::{Extremum, NodeScanRange};
@@ -46,7 +46,7 @@ struct RelIdScanPlan<'a> {
     ordered: bool,
     descending: bool,
     bounds: Option<IdBounds>,
-    single_type_id: Option<u32>,
+    single_type_id: Option<RelTypeId>,
     purely_unfiltered: bool,
 }
 

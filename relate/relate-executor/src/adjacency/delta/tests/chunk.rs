@@ -1,17 +1,22 @@
 use super::*;
 use crate::adjacency::SealedArena;
+use relate_names::RelTypeId;
+
+fn rt(id: u32) -> RelTypeId {
+    RelTypeId::from_raw(id)
+}
 
 #[test]
 fn typed_adj_chunks() {
     let mut a = TypedAdj::default();
-    a.insert(1, 10, None);
-    a.insert(2, 20, None);
-    a.insert(1, 11, None);
+    a.insert(rt(1), 10, None);
+    a.insert(rt(2), 20, None);
+    a.insert(rt(1), 11, None);
     // Newest-first within a chunk (ADR-0203): the Neo4j reference
     // expands a node's relationship chain head-first, so the
     // highest-id relationship of a type comes first.
     assert_eq!(
-        a.chunk_hops(1).iter().map(|h| h.id).collect::<Vec<_>>(),
+        a.chunk_hops(rt(1)).iter().map(|h| h.id).collect::<Vec<_>>(),
         vec![11, 10]
     );
     assert_eq!(a.flatten(None), vec![11, 10, 20]);
@@ -25,12 +30,12 @@ fn typed_adj_chunks() {
 #[test]
 fn from_runs_matches_an_id_ordered_insert_load() {
     // (hop, type) pairs, in a deliberately hostile order.
-    let hops: [(Hop, u32); 5] = [
-        (Hop { ts: Some(3), id: 7 }, 1),
-        (Hop { ts: None, id: 2 }, 2),
-        (Hop { ts: None, id: 9 }, 1),
-        (Hop { ts: Some(3), id: 4 }, 2),
-        (Hop { ts: Some(1), id: 5 }, 2),
+    let hops: [(Hop, RelTypeId); 5] = [
+        (Hop { ts: Some(3), id: 7 }, rt(1)),
+        (Hop { ts: None, id: 2 }, rt(2)),
+        (Hop { ts: None, id: 9 }, rt(1)),
+        (Hop { ts: Some(3), id: 4 }, rt(2)),
+        (Hop { ts: Some(1), id: 5 }, rt(2)),
     ];
     let mut ordered = hops;
     ordered.sort_unstable_by_key(|(hop, _)| hop.id);
@@ -40,7 +45,7 @@ fn from_runs_matches_an_id_ordered_insert_load() {
     }
     // One run per type: its type id and its hops, unsorted and keyless —
     // `from_runs` derives the chunk-order key from the hops itself.
-    let runs: Vec<(u32, Vec<Hop>)> = [1u32, 2]
+    let runs: Vec<(RelTypeId, Vec<Hop>)> = [rt(1), rt(2)]
         .into_iter()
         .map(|type_id| {
             (
@@ -57,10 +62,10 @@ fn from_runs_matches_an_id_ordered_insert_load() {
     // not type-id order.
     assert_eq!(
         built.chunks.iter().map(|c| c.type_id).collect::<Vec<_>>(),
-        vec![2, 1]
+        vec![rt(2), rt(1)]
     );
     assert_eq!(built.flatten(None), inserted.flatten(None));
-    for type_id in [1u32, 2] {
+    for type_id in [rt(1), rt(2)] {
         assert_eq!(built.chunk_hops(type_id), inserted.chunk_hops(type_id));
     }
 }
@@ -80,12 +85,12 @@ fn typed_adj_orders_ts_desc_nulls_first() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    a.insert(1, 1, Some(10));
-    a.insert(1, 2, Some(30));
-    a.insert(1, 3, None);
-    a.insert(1, 4, Some(20));
+    a.insert(rt(1), 1, Some(10));
+    a.insert(rt(1), 2, Some(30));
+    a.insert(rt(1), 3, None);
+    a.insert(rt(1), 4, Some(20));
     assert_eq!(
-        a.chunk_hops(1),
+        a.chunk_hops(rt(1)),
         vec![
             Hop { ts: None, id: 3 },
             Hop {
@@ -102,9 +107,9 @@ fn typed_adj_orders_ts_desc_nulls_first() {
             }
         ]
     );
-    a.reposition(sealed, 1, 1, Some(40), 0);
+    a.reposition(sealed, rt(1), 1, Some(40), 0);
     assert_eq!(
-        a.chunk_hops(1),
+        a.chunk_hops(rt(1)),
         vec![
             Hop { ts: None, id: 3 },
             Hop {
@@ -131,23 +136,27 @@ fn chunk_lens_yields_delta_and_sealed_per_chunk() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    a.insert(1, 10, None);
-    a.insert(2, 20, None);
+    a.insert(rt(1), 10, None);
+    a.insert(rt(2), 20, None);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
-        a.insert(3, 100 + i, Some(i));
+        a.insert(rt(3), 100 + i, Some(i));
     }
     assert!(fold(&mut a, sealed, 0));
 
     let lens: Vec<_> = a.chunk_lens(Some(sealed)).collect();
     assert_eq!(
         lens,
-        vec![(1, 1, 0), (2, 1, 0), (3, 0, COMPACTION_DELTA_FLOOR)]
+        vec![
+            (rt(1), 1, 0),
+            (rt(2), 1, 0),
+            (rt(3), 0, COMPACTION_DELTA_FLOOR)
+        ]
     );
 
-    a.insert(3, 500, Some(500));
+    a.insert(rt(3), 500, Some(500));
     assert_eq!(
         a.chunk_lens(Some(sealed)).nth(2),
-        Some((3, 1, COMPACTION_DELTA_FLOOR))
+        Some((rt(3), 1, COMPACTION_DELTA_FLOOR))
     );
 }
 
@@ -159,7 +168,7 @@ fn sealed_and_delta_hops_merge_ts_desc_delta_first() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 7;
+    let type_id = rt(7);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -192,7 +201,7 @@ fn delete_of_a_sealed_hop_records_a_versioned_tombstone() {
     let mut a = TypedAdj::default();
     let arena = SealedArena::default();
     let sealed = arena.region_or_default(0);
-    let type_id = 3;
+    let type_id = rt(3);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
         a.insert(type_id, i, Some(i));
     }
@@ -233,12 +242,12 @@ fn header_presence_flags_roundtrip_the_option_semantics() {
     // All-present and all-absent, as the raw flags themselves.
     let mut present = TypedAdj::default();
     for i in 0..3 {
-        present.insert(1, i, Some(30 - i));
+        present.insert(rt(1), i, Some(30 - i));
     }
     assert_eq!(present.chunks[0].absent_len(), 0, "all-present: boundary 0");
     let mut absent = TypedAdj::default();
     for i in 0..3 {
-        absent.insert(1, i, None);
+        absent.insert(rt(1), i, None);
     }
     assert_eq!(
         absent.chunks[0].absent_len() as usize,
@@ -256,11 +265,11 @@ fn header_presence_flags_roundtrip_the_option_semantics() {
         (4, None),
         (5, Some(10)),
     ] {
-        a.insert(1, id, ts);
+        a.insert(rt(1), id, ts);
     }
     assert_eq!(a.chunks[0].absent_len(), 2, "the mixed boundary");
     assert_eq!(
-        a.chunk_hops(1),
+        a.chunk_hops(rt(1)),
         vec![
             Hop { ts: None, id: 4 },
             Hop { ts: None, id: 2 },
@@ -278,16 +287,16 @@ fn header_presence_flags_roundtrip_the_option_semantics() {
             },
         ]
     );
-    a.remove(None, 1, 2); // an absent hop leaves
+    a.remove(None, rt(1), 2); // an absent hop leaves
     assert_eq!(a.chunks[0].absent_len(), 1, "the boundary shrinks with it");
-    a.remove(None, 1, 3); // a present hop leaves
+    a.remove(None, rt(1), 3); // a present hop leaves
     assert_eq!(a.chunks[0].absent_len(), 1, "and is untouched by one");
     // A reposition onto `None` moves the hop to the absent head.
     let arena = SealedArena::default();
-    a.reposition(arena.region_or_default(0), 1, 1, None, 0);
+    a.reposition(arena.region_or_default(0), rt(1), 1, None, 0);
     assert_eq!(a.chunks[0].absent_len(), 2);
     assert_eq!(
-        a.chunk_hops(1),
+        a.chunk_hops(rt(1)),
         vec![
             Hop { ts: None, id: 4 },
             Hop { ts: None, id: 1 },
@@ -303,19 +312,19 @@ fn header_presence_flags_roundtrip_the_option_semantics() {
     // inserted into the folded chunk merges in.
     let sealed = arena.region_or_default(0);
     for i in 0..COMPACTION_DELTA_FLOOR as i64 {
-        a.insert(1, 100 + i, if i % 3 == 0 { None } else { Some(50 - i) });
+        a.insert(rt(1), 100 + i, if i % 3 == 0 { None } else { Some(50 - i) });
     }
-    let before: Vec<Hop> = a.chunk_hops(1);
-    assert!(due(&a, Some(sealed), 1, u64::MAX));
+    let before: Vec<Hop> = a.chunk_hops(rt(1));
+    assert!(due(&a, Some(sealed), rt(1), u64::MAX));
     assert!(fold(&mut a, sealed, u64::MAX));
     let mut after = Vec::new();
-    a.for_each_hop_of(Some(sealed), 1, u64::MAX, |hop| after.push(hop));
+    a.for_each_hop_of(Some(sealed), rt(1), u64::MAX, |hop| after.push(hop));
     assert_eq!(after, before, "the fold preserves the per-hop Options");
-    assert!(a.chunk_hops(1).is_empty(), "the delta folded");
+    assert!(a.chunk_hops(rt(1)).is_empty(), "the delta folded");
 
-    a.insert(1, 7, None);
+    a.insert(rt(1), 7, None);
     let mut merged = Vec::new();
-    a.for_each_hop_of(Some(sealed), 1, u64::MAX, |hop| merged.push(hop));
+    a.for_each_hop_of(Some(sealed), rt(1), u64::MAX, |hop| merged.push(hop));
     assert_eq!(
         merged.len(),
         before.len() + 1,

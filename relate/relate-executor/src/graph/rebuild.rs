@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use relate_core::{record_transient_lease, NodeId, RelId};
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 use super::adjacency::adj_build;
 #[cfg(test)]
@@ -35,7 +35,7 @@ use super::{live_version, Graph};
 pub(in crate::graph) struct RelRow {
     pub(in crate::graph) id: RelId,
     pub(in crate::graph) start: NodeId,
-    pub(in crate::graph) type_id: u32,
+    pub(in crate::graph) type_id: RelTypeId,
     pub(in crate::graph) end: NodeId,
     pub(in crate::graph) ts: Option<i64>,
 }

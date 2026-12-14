@@ -153,7 +153,7 @@ impl Graph {
     /// Record that `type_id`'s adjacency chunks may contain uncompacted
     /// tombstones or repositioned/reused hops until the next wholesale rebuild
     /// (ADR-0739).
-    pub(super) fn mark_adj_type_dirty(&self, type_id: u32) {
+    pub(super) fn mark_adj_type_dirty(&self, type_id: relate_names::RelTypeId) {
         self.count_stats
             .lock()
             .unwrap()
@@ -166,7 +166,7 @@ impl Graph {
     /// during a node label mutation (ADR-0739).
     pub(super) fn bump_side_label_counts(
         counts: &mut RelCounts,
-        type_id: u32,
+        type_id: relate_names::RelTypeId,
         is_out: bool,
         labels: &[relate_names::LabelId],
         delta: CountDelta,
@@ -191,7 +191,7 @@ impl Graph {
         &self,
         exact: impl FnOnce() -> bool,
         dir: Direction,
-        type_ids: &[u32],
+        type_ids: &[relate_names::RelTypeId],
         req_labels: &[relate_names::LabelId],
         any_of_labels: Option<&[relate_names::LabelId]>,
     ) -> Option<HomogeneityProof> {
@@ -212,11 +212,17 @@ impl Graph {
                 }
                 let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
                 if total > 0 && (!req_labels.is_empty() || any_of_labels.is_some()) {
-                    let side_ok = |counts: &HashMap<(u32, relate_names::LabelId), u64>,
+                    let side_ok = |counts: &HashMap<
+                        (relate_names::RelTypeId, relate_names::LabelId),
+                        u64,
+                    >,
                                    lid: relate_names::LabelId| {
                         counts.get(&(tid, lid)).copied().unwrap_or(0) == total
                     };
-                    let side_satisfies = |counts: &HashMap<(u32, relate_names::LabelId), u64>| {
+                    let side_satisfies = |counts: &HashMap<
+                        (relate_names::RelTypeId, relate_names::LabelId),
+                        u64,
+                    >| {
                         req_labels.iter().all(|&lid| side_ok(counts, lid))
                             && any_of_labels.is_none_or(|disjuncts| {
                                 disjuncts.iter().any(|&lid| side_ok(counts, lid))

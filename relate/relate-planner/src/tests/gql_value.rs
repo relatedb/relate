@@ -512,6 +512,9 @@ fn resolve_query_resolves_property_tokens_inside_value_defs() {
         fn resolve_label(&self, _name: &str) -> Token<relate_names::LabelId> {
             Token::Absent
         }
+        fn resolve_rel_type(&self, _name: &str) -> Token<relate_names::RelTypeId> {
+            Token::Absent
+        }
     }
 
     let query = relate_front::parse_and_lower("VALUE a = $m.age, b = $m.missing RETURN a, b")

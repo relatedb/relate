@@ -237,7 +237,7 @@ fn hits_hand_the_footprint_out_as_a_pointer_clone() {
 
     let footprint = Arc::new(PlanFootprint {
         labels: vec![(relate_names::LabelId::from_raw(3), Some(12))],
-        rel_types: vec![(TokenId(4), Some(1))],
+        rel_types: vec![(relate_names::RelTypeId::from_raw(4), Some(1))],
         prop_keys: vec![TokenId(5)],
         seeks: Vec::new(),
         buckets: Vec::new(),
@@ -466,6 +466,14 @@ fn statement_tree_holds_no_resolved_tokens() {
                 Token::Absent
             }
         }
+
+        fn resolve_rel_type(&self, name: &str) -> Token<relate_names::RelTypeId> {
+            if name == "KNOWS" {
+                Token::Id(relate_names::RelTypeId::from_raw(7))
+            } else {
+                Token::Absent
+            }
+        }
     }
     let query =
         relate_front::parse_and_lower("MATCH (n:Person)-[:KNOWS]->(m) WHERE n.age > 1 RETURN m")
@@ -497,7 +505,10 @@ fn statement_tree_holds_no_resolved_tokens() {
         patterns[0].nodes[0].labels[0].1,
         Token::Id(relate_names::LabelId::from_raw(7))
     );
-    assert_eq!(patterns[0].rels[0].types[0].1, Token::Id(TokenId(7)));
+    assert_eq!(
+        patterns[0].rels[0].types[0].1,
+        Token::Id(relate_names::RelTypeId::from_raw(7))
+    );
 }
 
 #[test]

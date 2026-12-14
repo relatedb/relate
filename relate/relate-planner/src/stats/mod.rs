@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
 
 mod key_stats;
 
@@ -284,7 +284,7 @@ pub trait PatternStats {
     ) -> Option<ContainsCount>;
 
     /// Relationships of `rel_type`.
-    fn rel_type_rows(&self, rel_type: &NamedToken) -> Option<u64>;
+    fn rel_type_rows(&self, rel_type: &NamedToken<RelTypeId>) -> Option<u64>;
 
     /// The value statistics of `property` over `label`'s nodes (the
     /// per-key statistics ADR): count, distinct, minimum, maximum, sum and
@@ -332,7 +332,11 @@ pub trait PatternStats {
     /// outgoing hop's fanout rides the tail when the histogram has one,
     /// the mean otherwise — the plan-choice consequence of the flip is
     /// the measured part of that change.
-    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         let _ = (label, rel_type);
         None
     }
@@ -359,7 +363,7 @@ pub trait PatternStats {
     fn degree_moments(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<DegreeMoments> {
         let _ = (labels, rel_types);
         None
@@ -375,7 +379,7 @@ pub trait PatternStats {
     fn in_degree_sum(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<u128> {
         let _ = (labels, rel_types);
         None
@@ -388,7 +392,7 @@ pub trait PatternStats {
     fn directional_degree_stats(
         &self,
         label: &NamedToken<LabelId>,
-        rel_type: &NamedToken,
+        rel_type: &NamedToken<RelTypeId>,
         dir: DegreeDir,
     ) -> Option<DirectionalDegreeStats> {
         let _ = (label, rel_type, dir);
@@ -399,7 +403,11 @@ pub trait PatternStats {
     /// `(label, rel_type)` — the incoming twin of
     /// [`PatternStats::degree_tail`]. `None` when no in-degree histogram
     /// entry exists.
-    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         let _ = (label, rel_type);
         None
     }
@@ -414,8 +422,8 @@ pub trait PatternStats {
         &self,
         shape: TwoHopShape,
         mid_label: Option<&NamedToken<LabelId>>,
-        first_type: &NamedToken,
-        second_type: &NamedToken,
+        first_type: &NamedToken<RelTypeId>,
+        second_type: &NamedToken<RelTypeId>,
     ) -> Option<u128> {
         let _ = (shape, mid_label, first_type, second_type);
         None
@@ -464,7 +472,7 @@ impl PatternStats for NoPatternStats {
         None
     }
 
-    fn rel_type_rows(&self, _rel_type: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, _rel_type: &NamedToken<RelTypeId>) -> Option<u64> {
         None
     }
 }

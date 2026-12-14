@@ -52,10 +52,10 @@ fn stamp(rid: RelId) -> Option<i64> {
 struct Corpus {
     g: Graph,
     names: Vec<(&'static str, NodeId)>,
-    f_id: u32,
-    g_id: u32,
+    f_id: relate_names::RelTypeId,
+    g_id: relate_names::RelTypeId,
     /// Per node: `[out, in]`, each side's types and their expected hops.
-    expected: BTreeMap<NodeId, [BTreeMap<u32, Vec<Hop>>; 2]>,
+    expected: BTreeMap<NodeId, [BTreeMap<relate_names::RelTypeId, Vec<Hop>>; 2]>,
 }
 
 /// Build the adversarial corpus with every chunk sealed and `fresh`
@@ -96,11 +96,15 @@ fn sealed_corpus(fresh: usize) -> Corpus {
         g.commit_write();
     }
 
-    let f_id = g.interner.get_id("F").unwrap();
-    let g_id = g.interner.get_id("G").unwrap();
-    let mut expected: BTreeMap<NodeId, [BTreeMap<u32, Vec<Hop>>; 2]> = BTreeMap::new();
+    let f_id = g.interner.rel_type_id("F").unwrap();
+    let g_id = g.interner.rel_type_id("G").unwrap();
+    let mut expected: BTreeMap<NodeId, [BTreeMap<relate_names::RelTypeId, Vec<Hop>>; 2]> =
+        BTreeMap::new();
     for (from, to, t, rid, ts) in created {
-        let tid = g.interner.get_id(t).expect("a corpus rel type is interned");
+        let tid = g
+            .interner
+            .rel_type_id(t)
+            .expect("a corpus rel type is interned");
         let hop = Hop { ts, id: rid };
         // A self-loop rides both of its node's sides.
         for (node, side) in [(from, 0), (to, 1)] {
@@ -138,7 +142,7 @@ impl Corpus {
     /// The merged hop stream the store reads for (node, side, type) at
     /// the commit boundary: the delta first, then the sealed stream, in
     /// `cmp_ts_desc` order — the read every adjacency consumer rides.
-    fn merged(&self, node: NodeId, outgoing: bool, tid: u32) -> Vec<Hop> {
+    fn merged(&self, node: NodeId, outgoing: bool, tid: relate_names::RelTypeId) -> Vec<Hop> {
         let side = if outgoing {
             self.g.out_side()
         } else {
@@ -155,7 +159,7 @@ impl Corpus {
     }
 
     /// The previous `Option` semantics' expectation for (node, side, type).
-    fn expectation(&self, node: NodeId, outgoing: bool, tid: u32) -> Vec<Hop> {
+    fn expectation(&self, node: NodeId, outgoing: bool, tid: relate_names::RelTypeId) -> Vec<Hop> {
         let side = usize::from(!outgoing);
         self.expected
             .get(&node)
@@ -198,15 +202,16 @@ fn sealed_arena_reads_answer_what_the_walker_answers() {
     );
 
     // The sealed side: the arena's own reads, per type chunk.
-    let arena_ids = |node: NodeId, arena: &SealedArena, tids: &[u32]| -> Vec<RelId> {
-        let mut ids = Vec::new();
-        if let Some(region) = arena.region(node) {
-            for tid in tids {
-                ids.extend(region.visible_hops(*tid, ts).iter().map(|hop| hop.id));
+    let arena_ids =
+        |node: NodeId, arena: &SealedArena, tids: &[relate_names::RelTypeId]| -> Vec<RelId> {
+            let mut ids = Vec::new();
+            if let Some(region) = arena.region(node) {
+                for tid in tids {
+                    ids.extend(region.visible_hops(*tid, ts).iter().map(|hop| hop.id));
+                }
             }
-        }
-        ids
-    };
+            ids
+        };
     // The walker side: the whole engine with the kernels stood down.
     let walker_ids = |name: &str, pattern: &str| -> Vec<RelId> {
         let query = format!("MATCH (a {{id: '{name}'}}){pattern} RETURN r");
@@ -221,7 +226,7 @@ fn sealed_arena_reads_answer_what_the_walker_answers() {
     let any = &[c.f_id, c.g_id];
     let mut answered = 0usize;
     for (name, node) in &c.names {
-        let cases: [(Direction, &str, &[u32]); 9] = [
+        let cases: [(Direction, &str, &[relate_names::RelTypeId]); 9] = [
             (Direction::Outgoing, "-[r:F]->(b)", f),
             (Direction::Outgoing, "-[r:G]->(b)", t),
             (Direction::Outgoing, "-[r]->(b)", any),
@@ -276,7 +281,8 @@ fn the_sixteen_byte_hop_preserves_the_option_semantics() {
                     assert_eq!(
                         merged,
                         c.expectation(*node, outgoing, tid),
-                        "{name}, {side} side, type {tid} (fresh {fresh})"
+                        "{name}, {side} side, type {} (fresh {fresh})",
+                        tid.raw()
                     );
                     zero_ts += merged.iter().filter(|h| h.ts == Some(0)).count();
                     mixed_streams += usize::from(

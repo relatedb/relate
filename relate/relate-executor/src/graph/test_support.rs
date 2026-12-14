@@ -4,6 +4,7 @@
 //! Cypher; helpers that touch only `Graph` APIs live here, beside the
 //! graph's own `tests.rs`.
 
+use relate_names::RelTypeId;
 use std::collections::BTreeMap;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Temporal, Value};
@@ -107,7 +108,7 @@ pub(crate) fn endpoints(g: &Graph) -> (NodeId, NodeId) {
 /// [`COMPACTION_DELTA_FLOOR`] committed `:T` rels of ascending `ts` between
 /// two fresh [`endpoints`], folded by the checkpoint GC so the chunk seals.
 /// Returns the endpoints, the rel ids in creation order, and `:T`'s type id.
-pub(crate) fn folded_floor_chunk(g: &Graph) -> (NodeId, NodeId, Vec<RelId>, u32) {
+pub(crate) fn folded_floor_chunk(g: &Graph) -> (NodeId, NodeId, Vec<RelId>, RelTypeId) {
     let (a, b) = endpoints(g);
     let mut ids = Vec::new();
     g.begin_write().unwrap();
@@ -123,7 +124,7 @@ pub(crate) fn folded_floor_chunk(g: &Graph) -> (NodeId, NodeId, Vec<RelId>, u32)
         );
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     g.gc_versions();
     (a, b, ids, type_id)
 }
@@ -298,7 +299,7 @@ pub(crate) fn out_of_window_local_datetime() -> Value {
 
 /// The length of `node`'s sealed chunk for `type_id` on one side — the one
 /// spelling of "the sealed region must exist, read its chunk".
-pub(super) fn sealed_chunk_len(side: &AdjSide<'_>, node: NodeId, type_id: u32) -> usize {
+pub(super) fn sealed_chunk_len(side: &AdjSide<'_>, node: NodeId, type_id: RelTypeId) -> usize {
     side.sealed()
         .region(node)
         .expect("the node has a sealed region")

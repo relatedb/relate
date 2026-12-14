@@ -1,5 +1,6 @@
 //! Unit tests for planner-owned cost-based `MatchStrategy` selection (ADR-0737).
 
+use relate_names::RelTypeId;
 use std::collections::HashMap;
 
 use relate_ir::Expr;
@@ -72,14 +73,14 @@ impl PatternStats for StubStats {
         None
     }
 
-    fn rel_type_rows(&self, (name, _): &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, (name, _): &NamedToken<RelTypeId>) -> Option<u64> {
         name.with_str(|s| self.rels.get(s).copied())
     }
 
     fn degree_tail(
         &self,
         (label, _): &NamedToken<relate_names::LabelId>,
-        (rel, _): &NamedToken,
+        (rel, _): &NamedToken<RelTypeId>,
     ) -> Option<u64> {
         self.degree_tails
             .get(&(label.to_string(), rel.to_string()))

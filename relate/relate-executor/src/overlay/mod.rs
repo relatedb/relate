@@ -176,7 +176,7 @@ impl<'a> ExecGraph<'a> {
     pub(crate) fn exact_degree_proof(
         &self,
         dir: relate_ir::Direction,
-        type_ids: &[u32],
+        type_ids: &[relate_names::RelTypeId],
         req_labels: &[relate_names::LabelId],
         any_of_labels: Option<&[relate_names::LabelId]>,
     ) -> Option<crate::graph::HomogeneityProof> {

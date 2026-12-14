@@ -70,7 +70,7 @@ fn a_multi_node_fold_seals_every_due_chunk() {
         }
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     g.gc_versions();
 
     for ((from, to), ids) in [((a, b), &created[0]), ((c, d), &created[1])] {
@@ -183,7 +183,7 @@ fn deleted_delta_hop_reclaims_out_of_the_sealed_stream_without_a_ghost() {
         .unwrap();
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     g.compact_adjacency_at_watermark(0);
     assert_eq!(
         crate::graph::test_support::sealed_chunk_len(&g.out_side(), a, type_id),
@@ -281,7 +281,7 @@ fn a_never_sealed_chunk_never_seals_a_deleted_hop() {
         );
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     assert!(g
         .sealed_out
         .region(a)
@@ -311,7 +311,7 @@ fn a_never_sealed_chunk_never_seals_a_deleted_hop() {
 fn a_zero_hop_sealed_region_reclaims_its_tombstones_at_the_checkpoint() {
     let g = Graph::default();
     let (a, b) = crate::graph::test_support::endpoints(&g);
-    let type_id = g.interner.intern("T");
+    let type_id = g.interner.intern_rel_type("T");
     // Two live hops below the floor keep the chunk non-empty through the
     // remove a reposition runs, so each round's tombstone stays on the
     // zero-hop region until the checkpoint fold.
@@ -398,7 +398,7 @@ fn delta_hop_delete_and_reposition_record_the_tombstone_without_a_decode() {
         .unwrap();
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     g.compact_adjacency_at_watermark(0);
 
     // Two hops in one sealed chunk's delta, neither of them sealed.
@@ -633,7 +633,7 @@ fn the_stability_floor_seals_a_settled_mid_degree_chunk() {
         .unwrap();
     }
     g.commit_write();
-    let type_id = g.interner.get_id("T").unwrap();
+    let type_id = g.interner.rel_type_id("T").unwrap();
     // First checkpoint: below the knee and unnoted — stays delta, takes
     // its baseline.
     g.gc_versions();

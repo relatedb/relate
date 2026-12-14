@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use relate_executor::Graph;
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
 use relate_planner::PatternStats;
 
 use crate::Value;
@@ -256,14 +256,18 @@ impl PatternStats for GraphPatternStats<'_> {
             .contains_rows(label, property, needle)
     }
 
-    fn rel_type_rows(&self, rel_type: &NamedToken) -> Option<u64> {
+    fn rel_type_rows(&self, rel_type: &NamedToken<RelTypeId>) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).rel_type_rows(rel_type)
     }
 
     /// LABS-426 (the mean-to-tail flip): the histogram tail rides the same
     /// delegation — without this forward the plan path answered the
     /// trait's default `None` and every live plan kept the mean.
-    fn degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).degree_tail(label, rel_type)
     }
 
@@ -276,7 +280,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn degree_moments(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<relate_planner::DegreeMoments> {
         relate_executor::GraphStats::new(self.graph, self.params).degree_moments(labels, rel_types)
     }
@@ -318,7 +322,7 @@ impl PatternStats for GraphPatternStats<'_> {
     fn in_degree_sum(
         &self,
         labels: &[NamedToken<LabelId>],
-        rel_types: &[NamedToken],
+        rel_types: &[NamedToken<RelTypeId>],
     ) -> Option<u128> {
         relate_executor::GraphStats::new(self.graph, self.params).in_degree_sum(labels, rel_types)
     }
@@ -326,14 +330,18 @@ impl PatternStats for GraphPatternStats<'_> {
     fn directional_degree_stats(
         &self,
         label: &NamedToken<LabelId>,
-        rel_type: &NamedToken,
+        rel_type: &NamedToken<RelTypeId>,
         dir: relate_planner::DegreeDir,
     ) -> Option<relate_planner::DirectionalDegreeStats> {
         relate_executor::GraphStats::new(self.graph, self.params)
             .directional_degree_stats(label, rel_type, dir)
     }
 
-    fn in_degree_tail(&self, label: &NamedToken<LabelId>, rel_type: &NamedToken) -> Option<u64> {
+    fn in_degree_tail(
+        &self,
+        label: &NamedToken<LabelId>,
+        rel_type: &NamedToken<RelTypeId>,
+    ) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).in_degree_tail(label, rel_type)
     }
 
@@ -341,8 +349,8 @@ impl PatternStats for GraphPatternStats<'_> {
         &self,
         shape: relate_planner::TwoHopShape,
         mid_label: Option<&NamedToken<LabelId>>,
-        first_type: &NamedToken,
-        second_type: &NamedToken,
+        first_type: &NamedToken<RelTypeId>,
+        second_type: &NamedToken<RelTypeId>,
     ) -> Option<u128> {
         relate_executor::GraphStats::new(self.graph, self.params).two_hop_count(
             shape,

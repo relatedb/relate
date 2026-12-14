@@ -10,7 +10,7 @@
 //! path is unchanged (`ast::call` and `ast::expr` set the same
 //! precedent).
 
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::{LabelId, NamedToken, RelTypeId, SmallName};
 
 use super::label_expr::{DisjunctionArms, LabelExpr};
 use super::{Clause, Expr};
@@ -674,9 +674,10 @@ impl NodePattern {
 pub struct RelPattern {
     pub variable: Option<SmallName>,
     /// Static disjunction, retained for typed-CSR candidate selection, each
-    /// name beside its token (`Unresolved` until planning resolves the
-    /// pattern against a store, ADR-0541).
-    pub types: Vec<NamedToken>,
+    /// name beside its token in the relationship-type dictionary
+    /// (`Unresolved` until planning resolves the pattern against a store,
+    /// ADR-0541, ADR-0900).
+    pub types: Vec<NamedToken<RelTypeId>>,
     /// Complete CIP-14/CIP-156 relationship type expression.
     pub type_expr: Option<LabelExpr>,
     pub direction: Direction,

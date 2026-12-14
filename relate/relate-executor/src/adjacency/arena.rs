@@ -13,6 +13,7 @@ use std::mem::size_of;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use relate_core::{NodeId, RelId};
+use relate_names::RelTypeId;
 
 use crate::hash_seed::IdMap;
 use crate::memory::{
@@ -103,7 +104,7 @@ pub(crate) fn tombstone_bucket_stride() -> u64 {
 /// so a `(node, type)` lookup is a binary search, not a linear scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
-    pub type_id: u32,
+    pub type_id: RelTypeId,
     pub off: u32,
     pub hops: u32,
 }
@@ -185,7 +186,7 @@ impl SealedStream {
     /// node's span is at its `u16` length wall, or the stream's bytes plus
     /// the encoded chunk would cross the arena's 4 GiB wall, and the chunk
     /// stays delta (ADR-0599).
-    pub(crate) fn seal_chunk(&mut self, node: NodeId, type_id: u32, hops: &[Hop]) -> bool {
+    pub(crate) fn seal_chunk(&mut self, node: NodeId, type_id: RelTypeId, hops: &[Hop]) -> bool {
         if self.entries.len() - self.node_start >= MAX_SPAN_TYPES {
             return false;
         }
@@ -308,20 +309,20 @@ impl ArenaStore {
     }
 
     /// The entry index of `type_id` in `node`'s span, or `None`.
-    fn entry_index(&self, node: NodeId, type_id: u32) -> Option<usize> {
+    fn entry_index(&self, node: NodeId, type_id: RelTypeId) -> Option<usize> {
         self.span_search(node, type_id).ok()
     }
 
     /// Physical hop count of `node`'s `type_id` sealed chunk — no decode.
     #[inline]
-    fn chunk_len(&self, node: NodeId, type_id: u32) -> usize {
+    fn chunk_len(&self, node: NodeId, type_id: RelTypeId) -> usize {
         self.entry_index(node, type_id)
             .map_or(0, |i| self.entries[i].hops as usize)
     }
 
     /// The hop stream `node`'s `type_id` holds, decoded and with tombstones
     /// hidden at `ts` dropped.
-    fn visible_hops(&self, node: NodeId, type_id: u32, ts: u64) -> Vec<Hop> {
+    fn visible_hops(&self, node: NodeId, type_id: RelTypeId, ts: u64) -> Vec<Hop> {
         let Some(i) = self.entry_index(node, type_id) else {
             return Vec::new();
         };
@@ -339,7 +340,7 @@ impl ArenaStore {
     /// sorts at. A hole span's range is empty and its `Err` is never
     /// read: the founding arm computes its own tail position, and
     /// `entry_index` keeps only the `Ok`.
-    fn span_search(&self, node: NodeId, type_id: u32) -> Result<usize, usize> {
+    fn span_search(&self, node: NodeId, type_id: RelTypeId) -> Result<usize, usize> {
         let r = self.range_of(node);
         match self.entries[r.clone()].binary_search_by_key(&type_id, |e| e.type_id) {
             Ok(i) => Ok(r.start + i),
@@ -379,7 +380,7 @@ impl ArenaStore {
 
     /// Insert a new zero-hop entry into `node`'s span, keeping it
     /// type-sorted and shifting every later node's span. Returns the index.
-    fn insert_entry(&mut self, node: NodeId, type_id: u32) -> usize {
+    fn insert_entry(&mut self, node: NodeId, type_id: RelTypeId) -> usize {
         let s = self.spans.of(node);
         if !s.is_live() {
             // A fresh span at the array's tail: no live span starts at or
@@ -401,7 +402,7 @@ impl ArenaStore {
     /// Insert a zero-hop entry and its tombstone slot at `pos` — the
     /// columns stay in lockstep through this one writer, an append
     /// included (`pos == entries.len()`).
-    fn insert_columns(&mut self, pos: usize, type_id: u32) {
+    fn insert_columns(&mut self, pos: usize, type_id: RelTypeId) {
         self.entries.insert(
             pos,
             Entry {
@@ -447,7 +448,7 @@ impl ArenaStore {
     fn put_chunk(
         &mut self,
         node: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         hops: &[Hop],
         tombstones: Vec<Tombstone>,
     ) -> bool {
@@ -508,7 +509,7 @@ impl ArenaStore {
     fn tombstone_deleted(
         &mut self,
         node: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         id: RelId,
         ts: u64,
         supersede: Supersede,
@@ -736,7 +737,7 @@ impl SealedArena {
     pub(crate) fn tombstone_deleted(
         &self,
         node: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         id: RelId,
         ts: u64,
         supersede: Supersede,

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use relate_core::NodeId;
-use relate_names::LabelId;
+use relate_names::{LabelId, RelTypeId};
 
 use super::rebuild::{LabelCache, RelRow};
 use super::shard::{self, ShardPartition};
@@ -131,27 +131,27 @@ pub(super) struct RelCounts {
     /// the counting operator's `RelType`/`AllRels` arms read it. It
     /// rides no `used_bytes` charge — bounded by the type vocabulary,
     /// not the data (nothing a query can grow without bound).
-    pub(super) rel_type_counts: HashMap<u32, u64>,
+    pub(super) rel_type_counts: HashMap<RelTypeId, u64>,
     /// LABS-370: exact (start-label, rel-type, end-label) rel counts —
     /// the directional pair the counting operator answers from, and the
     /// estimate the ADR-0218 ladder and the LABS-348 gate can consult.
     /// Charged to `used_bytes` on entry creation (the LABS-351 security
     /// discipline: an uncharged query-controlled map is a memory-limit
     /// bypass).
-    pub(super) pair_counts: HashMap<(LabelId, u32, LabelId), u64>,
+    pub(super) pair_counts: HashMap<(LabelId, RelTypeId, LabelId), u64>,
     /// Exact count of live relationships of `type_id` whose start node carries
     /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
-    pub(super) start_label_counts: HashMap<(u32, LabelId), u64>,
+    pub(super) start_label_counts: HashMap<(RelTypeId, LabelId), u64>,
     /// Exact count of live relationships of `type_id` whose end node carries
     /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
-    pub(super) end_label_counts: HashMap<(u32, LabelId), u64>,
+    pub(super) end_label_counts: HashMap<(RelTypeId, LabelId), u64>,
     /// Exact count of live self-loop relationships (`start == end`) per type
     /// (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
-    pub(super) self_loop_counts: HashMap<u32, u64>,
+    pub(super) self_loop_counts: HashMap<RelTypeId, u64>,
     /// Relationship types whose adjacency chunks may hold uncompacted
     /// tombstones, repositioned duplicates, or reused-id hops since the last
     /// wholesale rebuild (ADR-0739).
-    pub(super) dirty_adj_types: HashSet<u32>,
+    pub(super) dirty_adj_types: HashSet<RelTypeId>,
 }
 
 impl RelCounts {
@@ -203,7 +203,7 @@ pub(crate) enum CountProbe {
     RelType(String),
     /// [`CountProbe::RelType`] for an already-resolved token id: the one
     /// by-id read both spellings end in.
-    RelTypeId(u32),
+    RelTypeId(RelTypeId),
     /// Every rel type over unlabeled endpoints, directed
     /// (`MATCH ()-->() RETURN count(*)`): the sum of the per-type counts.
     /// Undirected declines at the recognizer (each rel matches twice minus
@@ -298,7 +298,7 @@ impl Graph {
     /// admission estimate's pair overlay seeds itself from this snapshot
     /// (the old keys-only seed priced charges but could not price a
     /// delete's drain-to-zero refund).
-    pub(super) fn pair_counts(&self) -> HashMap<(LabelId, u32, LabelId), u64> {
+    pub(super) fn pair_counts(&self) -> HashMap<(LabelId, RelTypeId, LabelId), u64> {
         self.count_stats.lock().unwrap().rel.pair_counts.clone()
     }
 
@@ -308,7 +308,7 @@ impl Graph {
     pub(super) fn side_label_edge_and_node_counts(
         &self,
         label_id: LabelId,
-        type_id: u32,
+        type_id: RelTypeId,
         dir: relate_planner::DegreeDir,
     ) -> (u64, u64) {
         let stats = self.count_stats.lock().unwrap();
@@ -343,7 +343,7 @@ impl Graph {
     pub(crate) fn pattern_in_degree_sum(
         &self,
         label_id: Option<LabelId>,
-        type_ids: Option<&[u32]>,
+        type_ids: Option<&[RelTypeId]>,
     ) -> u128 {
         let stats = self.count_stats.lock().unwrap();
         stats
@@ -366,9 +366,9 @@ impl Graph {
     /// product are the same loop with different sets, hand-rolled twice
     /// before.
     pub(super) fn charge_pair_cross(
-        pairs: &mut HashMap<(LabelId, u32, LabelId), u64>,
+        pairs: &mut HashMap<(LabelId, RelTypeId, LabelId), u64>,
         start_set: &[LabelId],
-        type_id: u32,
+        type_id: RelTypeId,
         end_set: &[LabelId],
         delta: CountDelta,
     ) -> i64 {
@@ -455,7 +455,7 @@ impl Graph {
     pub(super) fn bump_rel_stats(
         &self,
         start: NodeId,
-        type_id: u32,
+        type_id: RelTypeId,
         end: NodeId,
         delta: CountDelta,
     ) {
@@ -550,7 +550,7 @@ impl Graph {
     fn fold_rel_stats(
         counts: &mut RelCounts,
         start_labels: &[LabelId],
-        type_id: u32,
+        type_id: RelTypeId,
         end_labels: &[LabelId],
         is_self_loop: bool,
         delta: CountDelta,
@@ -712,7 +712,7 @@ impl Graph {
         end_label: &str,
     ) -> Option<u64> {
         let s = self.interner.label_id(start_label)?;
-        let t = self.interner.get_id(rel_type)?;
+        let t = self.interner.rel_type_id(rel_type)?;
         let e = self.interner.label_id(end_label)?;
         stats.rel.pair_counts.get(&(s, t, e)).copied()
     }
@@ -743,12 +743,12 @@ impl Graph {
     pub(crate) fn pattern_rel_type_rows(&self, rel_type: &str) -> u64 {
         let stats = self.count_stats.lock().unwrap();
         self.interned_count(&stats.rel.rel_type_counts, rel_type, |name| {
-            self.interner.get_id(name)
+            self.interner.rel_type_id(name)
         })
     }
 
     /// [`Graph::pattern_rel_type_rows`] for an already-resolved token id.
-    pub(crate) fn pattern_rel_type_rows_by_id(&self, type_id: u32) -> u64 {
+    pub(crate) fn pattern_rel_type_rows_by_id(&self, type_id: RelTypeId) -> u64 {
         let stats = self.count_stats.lock().unwrap();
         self.probe_count_under(CountProbe::RelTypeId(type_id), &stats)
     }
@@ -887,7 +887,7 @@ impl Graph {
         self.windowed_names(
             exact,
             |stats| &stats.rel.rel_type_counts,
-            |id| String::from(&*self.interner.get(id)),
+            |id| self.interner.rel_type_name(id).to_string(),
         )
     }
 
@@ -950,7 +950,7 @@ impl Graph {
             CountProbe::AllNodes => stats.node_total,
             CountProbe::RelType(t) => {
                 self.interned_count(&stats.rel.rel_type_counts, t.as_str(), |name| {
-                    self.interner.get_id(name)
+                    self.interner.rel_type_id(name)
                 })
             }
             CountProbe::RelTypeId(id) => stats.rel.rel_type_counts.get(&id).copied().unwrap_or(0),

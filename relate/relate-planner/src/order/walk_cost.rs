@@ -1,7 +1,7 @@
 //! Hop-degree and multi-hop walk cost pricing for pattern ordering.
 
 use relate_ir::{NodePattern, RelPattern};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, RelTypeId};
 
 use crate::stats::{NoPatternStats, PatternStats};
 
@@ -28,7 +28,7 @@ pub(super) enum RelTypes<'a> {
     /// An untyped rel.
     None,
     /// Exactly one named type.
-    One(&'a NamedToken),
+    One(&'a NamedToken<RelTypeId>),
     /// An alternation (`[:A|B]`).
     Many,
 }
@@ -42,7 +42,7 @@ impl<'a> RelTypes<'a> {
         }
     }
 
-    pub(super) fn single(self) -> Option<&'a NamedToken> {
+    pub(super) fn single(self) -> Option<&'a NamedToken<RelTypeId>> {
         match self {
             Self::One(rel_type) => Some(rel_type),
             Self::None | Self::Many => None,
@@ -209,7 +209,7 @@ fn priced_degree(
 fn priced_degree_for_type(
     rows: u128,
     hop: Hop<'_>,
-    rel_type: &NamedToken,
+    rel_type: &NamedToken<RelTypeId>,
     stats: &dyn PatternStats,
     hop_rows: HopRows,
     scale: u128,

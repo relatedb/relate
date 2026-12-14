@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use relate_core::NodeId;
+use relate_names::RelTypeId;
 
 use crate::graph::adjacency::ChunkLens;
 
@@ -15,14 +16,14 @@ use crate::graph::adjacency::ChunkLens;
 /// apply's floor measures.
 #[derive(Clone, Copy)]
 pub(super) struct SimChunk {
-    type_id: u32,
+    type_id: RelTypeId,
     delta: usize,
     sealed: usize,
 }
 
 impl SimChunk {
     /// A chunk founded by one delta hop (bump_adj's create arm).
-    fn fresh(type_id: u32) -> Self {
+    fn fresh(type_id: RelTypeId) -> Self {
         Self {
             type_id,
             delta: 1,
@@ -75,7 +76,7 @@ pub(super) fn sim_adj_floor(
 pub(super) fn bump_adj(
     sim: &mut HashMap<NodeId, Vec<SimChunk>>,
     node: NodeId,
-    type_id: u32,
+    type_id: RelTypeId,
     init: impl FnOnce() -> Vec<SimChunk>,
 ) -> i64 {
     sim_adj_floor(
@@ -102,7 +103,7 @@ pub(super) fn bump_adj(
 pub(super) fn unbump_adj(
     sim: &mut HashMap<NodeId, Vec<SimChunk>>,
     node: NodeId,
-    type_id: u32,
+    type_id: RelTypeId,
     init: impl FnOnce() -> Vec<SimChunk>,
 ) -> i64 {
     sim_adj_floor(

@@ -90,7 +90,9 @@ fn compile_hops<'a>(graph: &Graph, path: &'a PathPattern, reverse: bool) -> Vec<
             } else {
                 rel.direction
             },
-            types: graph.rel_types_of(rel, |name, tok| tok.id_or_else(|| graph.resolve(name).id())),
+            types: graph.rel_types_of(rel, |name, tok| {
+                tok.id_or_else(|| graph.resolve_rel_type(name).id())
+            }),
             next_node: if reverse {
                 &path.nodes[i]
             } else {

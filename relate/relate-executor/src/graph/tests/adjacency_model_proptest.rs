@@ -87,7 +87,7 @@ type ModelHop = (Option<i64>, RelId);
 
 /// A node's chunk list in one direction: `(type_id, hops)` pairs in
 /// first-seen type order — the model's mirror of `TypedAdj::chunks`.
-type ModelChunks = Vec<(u32, Vec<ModelHop>)>;
+type ModelChunks = Vec<(relate_names::RelTypeId, Vec<ModelHop>)>;
 
 /// The reference model: per (node, direction) the chunk list — a
 /// `Vec<(type_id, Vec<ModelHop>)>` in first-seen type order, each chunk
@@ -131,7 +131,14 @@ fn model_insert_hop(hops: &mut Vec<ModelHop>, hop: ModelHop) {
 impl ModelAdj {
     /// Mirror of `TypedAdj::insert`: find-or-push the type chunk, then
     /// sorted-insert the hop.
-    fn insert(&mut self, node: NodeId, out: bool, type_id: u32, id: RelId, ts: Option<i64>) {
+    fn insert(
+        &mut self,
+        node: NodeId,
+        out: bool,
+        type_id: relate_names::RelTypeId,
+        id: RelId,
+        ts: Option<i64>,
+    ) {
         let chunks = self.adj.entry((node, out)).or_default();
         match chunks.iter_mut().find(|(t, _)| *t == type_id) {
             Some((_, hops)) => model_insert_hop(hops, (ts, id)),
@@ -144,7 +151,14 @@ impl ModelAdj {
     /// last-positioned) type chunk. A write that leaves the `ts` unchanged
     /// never reaches the store's reposition (`old_ts == new_ts`), so it
     /// must not reorder chunks here either.
-    fn reposition(&mut self, node: NodeId, out: bool, type_id: u32, id: RelId, ts: Option<i64>) {
+    fn reposition(
+        &mut self,
+        node: NodeId,
+        out: bool,
+        type_id: relate_names::RelTypeId,
+        id: RelId,
+        ts: Option<i64>,
+    ) {
         let chunks = self.adj.entry((node, out)).or_default();
         let unchanged = chunks
             .iter()
@@ -325,7 +339,7 @@ fn apply_op(
     model: &mut ModelAdj,
     nodes: &[NodeId],
     live: &mut Vec<RelId>,
-    type_ids: &[u32],
+    type_ids: &[relate_names::RelTypeId],
     op: &AdjOp,
 ) {
     match *op {
@@ -354,7 +368,7 @@ fn apply_op(
                 (
                     rel.start,
                     rel.end,
-                    g.interner.get_id(rel.rel_type()).unwrap(),
+                    g.interner.rel_type_id(rel.rel_type()).unwrap(),
                 )
             };
             let value = match ts {
@@ -385,7 +399,7 @@ fn apply_op(
 /// The seeded graph both proptests start from: [`NODE_POOL`] nodes
 /// created in one write, and the [`TYPES`] alphabet interned up front so
 /// chunk type ids are stable across the whole case.
-fn graph_fixture() -> (Graph, Vec<NodeId>, Vec<u32>) {
+fn graph_fixture() -> (Graph, Vec<NodeId>, Vec<relate_names::RelTypeId>) {
     let g = Graph::default();
     let mut nodes = Vec::with_capacity(NODE_POOL);
     g.begin_write().unwrap();
@@ -393,7 +407,10 @@ fn graph_fixture() -> (Graph, Vec<NodeId>, Vec<u32>) {
         nodes.push(g.create_node(vec!["N".into()], BTreeMap::new()).unwrap());
     }
     g.commit_write();
-    let type_ids: Vec<u32> = TYPES.iter().map(|t| g.interner.intern(t)).collect();
+    let type_ids: Vec<relate_names::RelTypeId> = TYPES
+        .iter()
+        .map(|t| g.interner.intern_rel_type(t))
+        .collect();
     (g, nodes, type_ids)
 }
 
@@ -509,7 +526,7 @@ fn ts_update_of_only_hop() {
     g.commit_write();
     assert_eq!(
         observable(&g, a, true),
-        vec![(g.interner.get_id("T").unwrap(), vec![(Some(9), r)])]
+        vec![(g.interner.rel_type_id("T").unwrap(), vec![(Some(9), r)])]
     );
     // And removing ts entirely moves the hop to the missing-ts head.
     g.begin_write().unwrap();
@@ -517,7 +534,7 @@ fn ts_update_of_only_hop() {
     g.commit_write();
     assert_eq!(
         observable(&g, a, true),
-        vec![(g.interner.get_id("T").unwrap(), vec![(None, r)])]
+        vec![(g.interner.rel_type_id("T").unwrap(), vec![(None, r)])]
     );
 }
 
@@ -542,7 +559,7 @@ fn equal_ts_ties_newest_first_and_missing_ts_first() {
     }
     ids.push(g.create_rel(a, b, "T".into(), BTreeMap::new()).unwrap());
     g.commit_write();
-    let tid = g.interner.get_id("T").unwrap();
+    let tid = g.interner.rel_type_id("T").unwrap();
     let hops = &observable(&g, a, true)[0];
     assert_eq!(hops.0, tid);
     assert_eq!(
@@ -588,8 +605,8 @@ fn multiple_type_chunks_iterate_in_first_seen_order() {
         )
         .unwrap();
     g.commit_write();
-    let ta = g.interner.get_id("TA").unwrap();
-    let tb = g.interner.get_id("TB").unwrap();
+    let ta = g.interner.rel_type_id("TA").unwrap();
+    let tb = g.interner.rel_type_id("TB").unwrap();
     assert_eq!(
         observable(&g, a, true),
         vec![

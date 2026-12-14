@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 
 use relate_core::NodeId;
+use relate_names::RelTypeId;
 use relate_planner::TwoHopShape;
 
 use super::rebuild::LabelCache;
@@ -44,8 +45,8 @@ pub(super) const MAX_TWO_HOP_NODE_LABELS: usize = 32;
 pub(super) struct TwoHopKey {
     shape: TwoHopShape,
     mid_label: Option<relate_names::LabelId>,
-    first_type: u32,
-    second_type: u32,
+    first_type: RelTypeId,
+    second_type: RelTypeId,
 }
 
 impl TwoHopKey {
@@ -54,8 +55,8 @@ impl TwoHopKey {
     fn new(
         shape: TwoHopShape,
         mid_label: Option<relate_names::LabelId>,
-        first_type: u32,
-        second_type: u32,
+        first_type: RelTypeId,
+        second_type: RelTypeId,
     ) -> Self {
         let (first_type, second_type) = match shape {
             TwoHopShape::InOut => (first_type, second_type),
@@ -126,8 +127,8 @@ impl TwoHopTable {
         &self,
         shape: TwoHopShape,
         mid_label: Option<relate_names::LabelId>,
-        first_type: u32,
-        second_type: u32,
+        first_type: RelTypeId,
+        second_type: RelTypeId,
     ) -> Option<u128> {
         if !self.built {
             return None;
@@ -161,8 +162,8 @@ impl TwoHopTable {
         &mut self,
         shape: TwoHopShape,
         labels: &[relate_names::LabelId],
-        first_type: u32,
-        second_type: u32,
+        first_type: RelTypeId,
+        second_type: RelTypeId,
         delta: u128,
     ) {
         if delta == 0 || self.truncated {
@@ -189,8 +190,8 @@ impl TwoHopTable {
     pub(super) fn record_node(
         &mut self,
         labels: &[relate_names::LabelId],
-        in_degs: &[(u32, u64)],
-        out_degs: &[(u32, u64)],
+        in_degs: &[(RelTypeId, u64)],
+        out_degs: &[(RelTypeId, u64)],
     ) {
         if self.truncated {
             return;
@@ -254,14 +255,14 @@ impl TwoHopTable {
     /// Build a complete [`TwoHopTable`] from the wholesale rebuild's exact
     /// per-`(node, type_id)` out-degree and in-degree maps.
     pub(super) fn from_rebuild<'a>(
-        out_parts: impl Iterator<Item = &'a HashMap<(NodeId, u32), u64>>,
-        in_degrees: &HashMap<(NodeId, u32), u64>,
+        out_parts: impl Iterator<Item = &'a HashMap<(NodeId, RelTypeId), u64>>,
+        in_degrees: &HashMap<(NodeId, RelTypeId), u64>,
         labels: &LabelCache,
     ) -> Self {
         #[derive(Default)]
         struct NodeDegrees {
-            incoming: Vec<(u32, u64)>,
-            outgoing: Vec<(u32, u64)>,
+            incoming: Vec<(RelTypeId, u64)>,
+            outgoing: Vec<(RelTypeId, u64)>,
         }
         let mut per_node: HashMap<NodeId, NodeDegrees> = HashMap::new();
         for part in out_parts {
@@ -338,8 +339,8 @@ impl Graph {
         &self,
         shape: TwoHopShape,
         mid_label: Option<relate_names::LabelId>,
-        first_type: u32,
-        second_type: u32,
+        first_type: RelTypeId,
+        second_type: RelTypeId,
     ) -> Option<u128> {
         self.two_hop_stats
             .lock()

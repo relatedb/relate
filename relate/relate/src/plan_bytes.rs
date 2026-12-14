@@ -397,7 +397,7 @@ mod tests {
         };
         let footprint = PlanFootprint {
             labels: vec![(relate_names::LabelId::from_raw(0), Some(3))],
-            rel_types: vec![(TokenId(1), Some(8))],
+            rel_types: vec![(relate_names::RelTypeId::from_raw(1), Some(8))],
             prop_keys: vec![TokenId(2)],
             seeks: vec![seek(3, 1), seek(5, 2)],
             buckets: Vec::new(),
