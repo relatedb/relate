@@ -24,7 +24,6 @@ fn declared_gate_sites_behave_as_named() {
             DetectorKind::LocalCallables => "DEFINE FUNCTION f() = 1 RETURN f()",
             DetectorKind::Float16 => "RETURN vector([1.0], 1, FLOAT16)",
             DetectorKind::PathConstruction => PATH_CONSTRUCT_QUERY,
-            DetectorKind::Chronological => "RETURN date() IS BEFORE date()",
             DetectorKind::GqlValue => GQL_VALUE_QUERY,
             DetectorKind::SimplePathMode => SIMPLE_PATH_MODE_QUERY,
         }
@@ -294,21 +293,14 @@ const CHRONOLOGICAL_QUERY: &str = "RETURN date('2020-01-01') IS BEFORE date('202
     AS result";
 
 #[test]
-fn chronological_comparisons_gate_fails_closed_without_the_opt_in() {
-    assert_preview_gate_closed(
+fn chronological_comparisons_lower_without_a_gate() {
+    // Default dialect since the graduation (ADR-0922): the operators
+    // lower with no preview opt-in in any source.
+    let lowered = parse_and_lower_statement_with_preview(
         CHRONOLOGICAL_QUERY,
-        relate_core::PreviewFeature::ChronologicalComparisons,
-    );
-}
-
-#[test]
-fn chronological_comparisons_gate_admits_the_opt_in() {
-    // ADR-0756: the scope name resolves through no source, so the enabled
-    // set is the registry's own fixture constructor.
-    let enabled = relate_core::PreviewFeatures::none()
-        .with_feature(relate_core::PreviewFeature::ChronologicalComparisons);
-    let lowered = parse_and_lower_statement_with_preview(CHRONOLOGICAL_QUERY, enabled)
-        .expect("the gated entry lowers a chronological comparison under the opt-in");
+        relate_core::PreviewFeatures::none(),
+    )
+    .expect("a chronological comparison lowers with no opt-in");
     let Clause::Return { items, .. } = &lowered.query.parts[0].clauses[0] else {
         panic!("expected a RETURN clause");
     };

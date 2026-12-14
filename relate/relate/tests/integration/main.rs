@@ -52,7 +52,6 @@ mod ce_admin;
 mod ce_error_fixture;
 mod ce_transactions;
 mod checked_int_ops;
-mod chronological_comparisons_gate;
 mod cip_240_search_filters;
 mod cip_subqueries;
 mod cip_value_operators;

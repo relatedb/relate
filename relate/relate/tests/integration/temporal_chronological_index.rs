@@ -1,13 +1,14 @@
-//! `USING INDEX` vs `USING SCAN` agreement and hint validation for Cypher 25
-//! chronological comparisons (`IS [NOT] BEFORE | AFTER | SAME INSTANT | SAME
-//! REPRESENTATION`) under the `chronological-comparisons` preview gate.
+//! `USING INDEX` vs `USING SCAN` agreement and hint validation for the
+//! Cypher 25 chronological comparisons (`IS [NOT] BEFORE | AFTER | SAME
+//! INSTANT | SAME REPRESENTATION`) — default dialect since the graduation
+//! from the `chronological-comparisons` preview row (ADR-0922).
 
 use crate::common;
 use common::rows::scalar_one;
-use relate::{Connection, PreviewFeature, Value};
+use relate::{Connection, Value};
 
-fn gated_indexed_events(seed: &str, prop: &str) -> Connection {
-    let mut c = common::fixtures::gated_connection(&[PreviewFeature::ChronologicalComparisons]);
+fn indexed_events(seed: &str, prop: &str) -> Connection {
+    let mut c = common::fixtures::connection();
     common::rows::run(&mut c, seed);
     common::rows::run(
         &mut c,
@@ -29,7 +30,7 @@ fn assert_hints_agree<S: AsRef<str>>(c: &mut Connection, hints: &[&str], cases: 
 
 #[test]
 fn datetime_and_mixed_bounds_agree_across_scan_and_index_hints() {
-    let mut c = gated_indexed_events(
+    let mut c = indexed_events(
         "CREATE (:Event {at: datetime('2020-01-01T10:00Z')}),
                 (:Event {at: datetime('2020-01-01T12:00+01:00')}),
                 (:Event {at: datetime('2020-01-01T11:00Z')}),
@@ -68,7 +69,7 @@ fn datetime_and_mixed_bounds_agree_across_scan_and_index_hints() {
 
 #[test]
 fn text_and_point_index_hints_reject_chronological_comparisons() {
-    let mut c = gated_indexed_events("CREATE (:Event {at: datetime('2020-01-01T10:00Z')})", "at");
+    let mut c = indexed_events("CREATE (:Event {at: datetime('2020-01-01T10:00Z')})", "at");
     for bad_hint in [
         "USING TEXT INDEX n:Event(at)",
         "USING POINT INDEX n:Event(at)",
@@ -87,7 +88,7 @@ fn text_and_point_index_hints_reject_chronological_comparisons() {
 
 #[test]
 fn max_offset_agrees_across_scan_and_index_hints() {
-    let mut c = gated_indexed_events(
+    let mut c = indexed_events(
         "CREATE (:Event {at: datetime('2020-01-01T12:00Z')}),
                 (:Event {at: datetime('2020-01-02T06:00+18:00')})",
         "at",
@@ -118,7 +119,7 @@ fn type_maximums_agree_across_scan_and_index_hints() {
             "datetime('2020-01-01T12:00Z')",
         ),
     ] {
-        let mut c = gated_indexed_events(
+        let mut c = indexed_events(
             &format!(
                 "CREATE (:Event {{at: {terminal}}}),
                         (:Event {{at: {earlier}}}),
@@ -145,7 +146,7 @@ fn type_maximums_agree_across_scan_and_index_hints() {
 
 #[test]
 fn date_and_time_bounds_agree_across_scan_and_index_hints() {
-    let mut dates = gated_indexed_events(
+    let mut dates = indexed_events(
         "CREATE (:Event {on: date('2020-01-01')}),
                 (:Event {on: date('2020-01-02')}),
                 (:Event {on: 'not a temporal'})",
@@ -163,7 +164,7 @@ fn date_and_time_bounds_agree_across_scan_and_index_hints() {
         ],
     );
 
-    let mut times = gated_indexed_events(
+    let mut times = indexed_events(
         "CREATE (:Event {at: time('10:00Z')}),
                 (:Event {at: time('11:00+01:00')}),
                 (:Event {at: time('12:00Z')})",

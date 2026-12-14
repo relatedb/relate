@@ -4,7 +4,7 @@ area: cypher
 claim: f5b3fd04abff664a96988c1ac9bce25e90d23284
 name: 0467-preview-gates-chronological-and-complex-search
 status: superseded
-status_note: in part by [ADR-0678](./0678-search-complex-patterns-and-entity-constrained-window.md)
+status_note: by [ADR-0678](./0678-search-complex-patterns-and-entity-constrained-window.md) and [ADR-0922](./0922-graduate-chronological-comparisons.md)
 tags:
   - dialect
 title: |-
@@ -13,6 +13,7 @@ REFERENCES:
   - "[[adr/0371-preview-feature-gating]]"
   - "[[adr/0464-float16-vector-coordinate-gate]]"
   - "[[adr/0756-hidden-preview-rows]]"
+  - "[[adr/0922-graduate-chronological-comparisons]]"
 ---
 
 # ADR-0467: Two corpus-visible preview gates: chronological comparisons and complex SEARCH patterns
@@ -155,3 +156,10 @@ off form is decided.
   `SAME INSTANT`/`SAME REPRESENTATION`, inverted by `NOT`), `USING INDEX` hints
   accepted for plain/range indexes, and aggregation/`ORDER BY` traversal plus
   structural text rendering wired for `ChronologicalCompare`.
+- [ADR-0922](./0922-graduate-chronological-comparisons.md) graduates the
+  `chronological-comparisons` row (decision 1): the reference dialect's
+  2026.11 release ships the four operators as plain Cypher 25 with no
+  toggle, so the row's off state no longer models anything — the row and
+  its detector are deleted. With decision 2 graduated earlier per
+  [ADR-0678](./0678-search-complex-patterns-and-entity-constrained-window.md),
+  both of this ADR's rows are gone and it is superseded in full.

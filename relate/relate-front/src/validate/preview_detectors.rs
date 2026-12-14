@@ -18,12 +18,6 @@ pub(crate) fn clause_uses_hybrid_search(clause: &Clause) -> bool {
     )
 }
 
-/// Whether one expression uses one of the four Cypher 25 chronological
-/// comparison operators.
-pub(crate) fn expr_uses_chronological_comparison(expr: &Expr) -> bool {
-    matches!(&expr.kind, ExprKind::ChronologicalCompare(_))
-}
-
 /// Whether one expression uses the `PATH [ ... ]` constructor.
 pub(crate) fn expr_uses_path_construction(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::PathConstruct(_))

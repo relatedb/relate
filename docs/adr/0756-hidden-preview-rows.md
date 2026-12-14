@@ -14,6 +14,7 @@ REFERENCES:
   - "[[adr/0497-catalogue-corpus-alignment]]"
   - "[[adr/0719-store-committed-config-file]]"
   - "[[adr/0881-graduate-collection-functions]]"
+  - "[[adr/0922-graduate-chronological-comparisons]]"
 ---
 
 # ADR-0756: Hidden preview rows — opt-in names no source can name
@@ -119,3 +120,9 @@ record that listed the hidden names would teach them.
 `coll-has` row with its listed sibling `coll-zip`: the collection
 functions are default dialect and both rows are deleted. The hidden state
 and its other rows are unchanged.
+
+[ADR-0922](./0922-graduate-chronological-comparisons.md) graduates the
+`chronological-comparisons` row this ADR hid until its reopening: the
+temporal comparison operators are default dialect and the row is
+deleted, never to return to the hidden state. The hidden state and its
+remaining rows are unchanged.

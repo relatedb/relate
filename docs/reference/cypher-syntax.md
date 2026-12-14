@@ -154,12 +154,10 @@ RETURN p.name;
 | `<=` | Less than or equal |
 | `>=` | Greater than or equal |
 
-#### Chronological comparisons (preview)
+#### Chronological comparisons
 
-Cypher 25's four temporal comparison operators sit behind the
-`RELATE_PREVIEW=chronological-comparisons` preview gate (ADR-0371, ADR-0467,
-reopened per ADR-0756); without it a statement using one fails closed with the
-authored preview error before anything of it plans:
+Cypher 25's four temporal comparison operators are default dialect
+(ADR-0922) — no preview opt-in, valid wherever a comparison is:
 
 | Operator | Meaning |
 |----------|---------|

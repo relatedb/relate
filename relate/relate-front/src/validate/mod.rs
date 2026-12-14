@@ -166,7 +166,7 @@ pub(crate) use self::writes::{
 /// function-name admission gate. The default is every gate
 /// closed -- the dialect floor. One struct so a nested or speculative
 /// lowering inherits its caller's dialect by plain field copy; a gate that
-/// only *detects* a construct (`chronological-comparisons`,
+/// only *detects* a construct (`path-construction`,
 /// `float16-coordinate-types`, …) never lands here: its floor form is
 /// unchanged, so it fails closed in the front's detector loop instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -229,8 +229,8 @@ pub(crate) use graph_type_gate::{
     inspect_clause as inspect_clause_graph_type_gates, GraphTypeGates,
 };
 pub(crate) use preview_detectors::{
-    clause_uses_hybrid_search, expr_uses_chronological_comparison, expr_uses_path_construction,
-    expr_uses_simple_path_mode, node_uses_gql_value, node_uses_simple_path_mode,
+    clause_uses_hybrid_search, expr_uses_path_construction, expr_uses_simple_path_mode,
+    node_uses_gql_value, node_uses_simple_path_mode,
 };
 
 /// Whether any clause of `stmt` — at any nesting depth, FOREACH bodies

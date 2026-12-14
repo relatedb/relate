@@ -97,7 +97,6 @@ closed_vocabulary!(
         LocalCallables,
         Float16,
         PathConstruction,
-        Chronological,
         GqlValue,
         SimplePathMode,
     ]
@@ -459,14 +458,6 @@ preview_feature_registry! {
         "float16-coordinate-types",
         [GateSite::AstDetector(DetectorKind::Float16)],
         hidden("the FLOAT16/BFLOAT16 vector coordinate types are not supported"),
-    ),
-    (
-        ChronologicalComparisons,
-        "Cypher 25's four chronological comparison operators \
-         (`a IS [NOT] BEFORE | AFTER | SAME INSTANT | SAME REPRESENTATION b`), mirroring \
-         Neo4j's own toggle. Detected on the parsed AST.",
-        "chronological-comparisons",
-        [GateSite::AstDetector(DetectorKind::Chronological)]
     ),
     (
         CypherAnnotations,

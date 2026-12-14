@@ -72,11 +72,13 @@ fn parse_empty_and_unset_value_enable_nothing() {
 fn parse_comma_lists_and_whitespace() {
     let features =
         PreviewFeatures::parse(" ontology,local-callables , mixed-label-syntax ").unwrap();
-    assert!(features.enabled(PreviewFeature::Ontology));
-    assert!(features.enabled(PreviewFeature::LocalCallables));
-    assert!(features.enabled(PreviewFeature::MixedLabelSyntax));
-    assert!(!features.enabled(PreviewFeature::PathConstruction));
-    assert!(!features.enabled(PreviewFeature::ChronologicalComparisons));
+    assert_eq!(
+        features,
+        PreviewFeatures::none()
+            .with_feature(PreviewFeature::Ontology)
+            .with_feature(PreviewFeature::LocalCallables)
+            .with_feature(PreviewFeature::MixedLabelSyntax)
+    );
     // A repeated name stays a plain enable, not an error.
     assert_eq!(
         PreviewFeatures::parse("ontology, ontology").unwrap(),

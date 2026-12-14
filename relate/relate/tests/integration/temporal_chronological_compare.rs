@@ -1,22 +1,14 @@
 //! The Cypher 25 chronological comparison operators
 //! (`IS [NOT] BEFORE | AFTER | SAME INSTANT | SAME REPRESENTATION`) and the
-//! Cypher 25 underscore digit separators, end to end through the engine —
-//! the acceptance-matrix rows of the temporal-literals cluster
-//! (TemporalChronologicalCompare / LiteralAcceptance).
+//! Cypher 25 underscore digit separators, end to end through the engine.
+//! Default dialect since the graduation from the `chronological-comparisons`
+//! preview row (ADR-0922) — no preview opt-in needed.
 
 use crate::common;
 
-use relate::Value;
+use relate::{OpenOptions, PreviewFeatures, Value};
 
 use common::rows::{row, scalar_one};
-
-/// The four operators live behind the ADR-0371 `chronological-comparisons`
-/// preview gate (reopened per ADR-0756); this suite opts in through the
-/// shared typed fixture, once per connection — safe to share this binary's
-/// process.
-fn gated_connection() -> relate::Connection {
-    common::fixtures::gated_connection(&[relate::PreviewFeature::ChronologicalComparisons])
-}
 
 /// Assert the four positive chronological comparison answers (`[sameInstant,
 /// sameRepresentation, before, after]`) for one pair of Cypher expressions.
@@ -36,7 +28,7 @@ fn assert_operator_row(c: &mut relate::Connection, a: &str, b: &str, want: [bool
 /// asserting all four operator answers.
 #[test]
 fn zoned_datetime_operator_matrix() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     for (a, b, want) in [
         // (a, b, [same instant, same representation, before, after])
         (
@@ -102,7 +94,7 @@ fn zoned_datetime_operator_matrix() {
 /// Zoned times order by their UTC instant, unwrapped at midnight.
 #[test]
 fn zoned_time_instant_ordering() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     for (a, b, want) in [
         (
             "time('02:30+02:00')",
@@ -152,7 +144,7 @@ fn zoned_time_instant_ordering() {
 /// Non-zoned temporals reduce to the ordinary comparison relations.
 #[test]
 fn non_zoned_temporals_reduce_to_ordinary_comparison() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     assert_operator_row(
         &mut c,
         "date('2020-01-01')",
@@ -170,7 +162,7 @@ fn non_zoned_temporals_reduce_to_ordinary_comparison() {
 /// Null operands stay null in every form, NOT included.
 #[test]
 fn null_operands_stay_null() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     let vals = row(
         &mut c,
         "RETURN null IS BEFORE date('2020-01-01') AS b1, \
@@ -186,7 +178,7 @@ fn null_operands_stay_null() {
 /// false — and the NOT forms flip exactly the false ones.
 #[test]
 fn non_temporal_and_mixed_operands() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     let vals = row(
         &mut c,
         "RETURN 1 IS BEFORE 2 AS beforeNonTemporal, \
@@ -234,7 +226,7 @@ fn non_temporal_and_mixed_operands() {
 /// The operator words stay usable as plain identifiers.
 #[test]
 fn operator_words_stay_non_reserved_identifiers() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     assert_eq!(
         scalar_one(
             &mut c,
@@ -248,7 +240,7 @@ fn operator_words_stay_non_reserved_identifiers() {
 /// The simple-CASE prefix form applies the predicate to the operand.
 #[test]
 fn case_prefix_form() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     assert_eq!(
         scalar_one(
             &mut c,
@@ -264,7 +256,7 @@ fn case_prefix_form() {
 /// The operator composes with AND/OR/NOT at the usual precedences.
 #[test]
 fn precedence_with_not_and_or() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     let vals = row(
         &mut c,
         "RETURN date('2020-01-01') IS BEFORE date('2020-01-02') AND \
@@ -279,7 +271,7 @@ fn precedence_with_not_and_or() {
 /// The predicate filters rows from a property, scan-shaped.
 #[test]
 fn property_predicate_in_where() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     for q in [
         "CREATE (:Event {at: datetime('2020-01-01T10:00Z')})",
         "CREATE (:Event {at: datetime('2020-01-01T12:00+01:00')})",
@@ -308,7 +300,7 @@ fn property_predicate_in_where() {
 /// The Cypher 25 underscore digit separators, through the engine.
 #[test]
 fn underscore_digit_separators() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     for (q, want) in [
         ("RETURN 4_2 AS l", Value::Int(42)),
         ("RETURN -4_2 AS l", Value::Int(-42)),
@@ -371,7 +363,7 @@ fn runtime_property_type_mismatches() {
             Value::Bool(false),
         ),
     ] {
-        let mut c = gated_connection();
+        let mut c = common::fixtures::connection();
         common::rows::run(&mut c, &format!("CREATE (:L {{v: {value}}})"));
         assert_eq!(
             scalar_one(&mut c, &format!("MATCH (n:L) RETURN {expr} AS result")),
@@ -385,7 +377,7 @@ fn runtime_property_type_mismatches() {
 /// comparisons compose cleanly with `AND`.
 #[test]
 fn not_binding_and_parenthesized_chaining() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     assert_eq!(
         scalar_one(
             &mut c,
@@ -420,7 +412,7 @@ fn not_binding_and_parenthesized_chaining() {
 /// Chronological comparisons work inside grouping keys, aggregates, and ORDER BY.
 #[test]
 fn aggregation_and_order_by_with_chronological_comparisons() {
-    let mut c = gated_connection();
+    let mut c = common::fixtures::connection();
     common::rows::run(
         &mut c,
         "CREATE (:Event {at: datetime('2020-01-01T10:00Z')}),
@@ -447,5 +439,24 @@ fn aggregation_and_order_by_with_chronological_comparisons() {
              RETURN min(n.at) IS BEFORE max(n.at) AS spanned"
         ),
         Value::Bool(true)
+    );
+}
+
+/// The graduation's removed-name half (ADR-0922): the feature's former
+/// scope name resolves through no preview source, and the store's
+/// resolved preview surface carries no row for it.
+#[test]
+fn the_graduated_name_resolves_through_no_preview_source() {
+    let error = PreviewFeatures::parse("chronological-comparisons").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unknown preview feature 'chronological-comparisons'"),
+        "{error}"
+    );
+    let db = common::env_seam::open(":memory:", OpenOptions::default());
+    assert!(
+        common::store::preview_rows(&db).is_empty(),
+        "a graduated scope keeps a preview settings row"
     );
 }

@@ -36,9 +36,8 @@ impl DetectorSet {
             DetectorKind::LocalCallables => 1 << 1,
             DetectorKind::Float16 => 1 << 2,
             DetectorKind::PathConstruction => 1 << 3,
-            DetectorKind::Chronological => 1 << 4,
-            DetectorKind::GqlValue => 1 << 5,
-            DetectorKind::SimplePathMode => 1 << 6,
+            DetectorKind::GqlValue => 1 << 4,
+            DetectorKind::SimplePathMode => 1 << 5,
         }
     }
 
@@ -187,12 +186,6 @@ pub(crate) fn scan_detected_gates(
                 && validate::expr_uses_float16(expr)
             {
                 record_hit(DetectorKind::Float16);
-            }
-            if needed.contains(DetectorKind::Chronological)
-                && !hits.get().contains(DetectorKind::Chronological)
-                && validate::expr_uses_chronological_comparison(expr)
-            {
-                record_hit(DetectorKind::Chronological);
             }
             if needed.contains(DetectorKind::PathConstruction)
                 && !hits.get().contains(DetectorKind::PathConstruction)
