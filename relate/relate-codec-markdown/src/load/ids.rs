@@ -314,6 +314,7 @@ pub(super) struct Links {
 /// it.
 pub(super) fn resolve_links_and_stubs(
     canonical: &super::CanonicalVault,
+    learned_keys: &BTreeMap<String, String>,
     claims: &ClaimTable<String>,
     keys: &mut KeyIndex,
     value_encoding: u64,
@@ -337,7 +338,7 @@ pub(super) fn resolve_links_and_stubs(
                     md::LinkTarget::Full { label, key } => {
                         refuse_claimed_identity(claims, &file.path, label, key)?;
                         match resolve_full_target(
-                            &canonical.keys,
+                            learned_keys,
                             keys,
                             &mut carriers,
                             &labels,

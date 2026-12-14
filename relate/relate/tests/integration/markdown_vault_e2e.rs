@@ -644,3 +644,109 @@ fn a_node_without_its_label_key_is_refused_at_write_time() {
     }
     assert!(vault.join("Person").join("Cy.md").exists());
 }
+
+#[test]
+fn inferred_title_key_enforces_on_first_open_and_keeps_filenames_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    relate_test_support::write_file(
+        &vault.join("Book/Dune.md"),
+        b"---\ntype: Book\ntitle: Dune\nauthor: Frank Herbert\n---\n\nsand\n",
+    );
+    relate_test_support::write_file(
+        &vault.join("Book/Foundation.md"),
+        b"---\ntype: Book\ntitle: Foundation\nauthor: Isaac Asimov\n---\n\npsychohistory\n",
+    );
+    let uri = relate_test_support::uri(&vault);
+
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        assert_eq!(
+            row(
+                &mut conn,
+                "SHOW CONSTRAINTS YIELD name, type WHERE name = 'markdown_key_Book_title' RETURN name, type"
+            ),
+            vec![string("markdown_key_Book_title"), string("NODE_KEY")]
+        );
+        for refused in [
+            "CREATE (:Book {body: 'no title'})",
+            "CREATE (:Book {author: 'William Gibson'})",
+            "CREATE (:Book {title: 'Dune', body: 'duplicate'})",
+        ] {
+            let err = conn.query(refused).unwrap_err();
+            assert!(
+                err.to_string().contains("ConstraintValidationFailed"),
+                "{refused}: {err}"
+            );
+        }
+        conn.query("CREATE (:Book {title: 'Neuromancer', author: 'William Gibson', body: 'sky'})")
+            .unwrap();
+        db.checkpoint().unwrap();
+    }
+
+    assert!(vault.join("Book/Dune.md").exists());
+    assert!(vault.join("Book/Foundation.md").exists());
+    assert!(vault.join("Book/Neuromancer.md").exists());
+    assert!(!vault.join("Book/sand.md").exists());
+    assert!(!vault.join("Book/Frank Herbert.md").exists());
+
+    let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let titles: Vec<Value> = conn
+        .query("MATCH (b:Book) RETURN b.title ORDER BY b.title")
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|mut r| r.remove(0))
+        .collect();
+    assert_eq!(
+        titles,
+        vec![string("Dune"), string("Foundation"), string("Neuromancer")]
+    );
+}
+
+#[test]
+fn inferred_stem_property_and_unique_checkpoint_inference_preserve_filenames() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    relate_test_support::write_file(
+        &vault.join("Book/Dune.md"),
+        b"---\ntype: Book\nslug: Dune\nauthor: Frank Herbert\n---\n\nsand\n",
+    );
+    relate_test_support::write_file(
+        &vault.join("Book/Foundation.md"),
+        b"---\ntype: Book\nslug: Foundation\nauthor: Isaac Asimov\n---\n\npsychohistory\n",
+    );
+    let uri = relate_test_support::uri(&vault);
+
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("MATCH (b:Book {slug: 'Dune'}) SET b.year = 1965")
+            .unwrap();
+        conn.query(
+            "CREATE (:Item {category: 'scifi', slug: 'dune'}), \
+             (:Item {category: 'scifi', slug: 'foundation'})",
+        )
+        .unwrap();
+        db.checkpoint().unwrap();
+    }
+
+    assert!(vault.join("Book/Dune.md").exists());
+    assert!(vault.join("Book/Foundation.md").exists());
+    assert!(!vault.join("Book/Frank Herbert.md").exists());
+    assert!(vault.join("Item/dune.md").exists());
+    assert!(vault.join("Item/foundation.md").exists());
+
+    let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+    let mut conn = db.connect().unwrap();
+    assert_eq!(
+        row(&mut conn, "MATCH (b:Book {slug: 'Dune'}) RETURN b.year"),
+        vec![Value::Int(1965)]
+    );
+    assert_eq!(
+        row(&mut conn, "MATCH (i:Item) RETURN count(i)"),
+        vec![Value::Int(2)]
+    );
+}

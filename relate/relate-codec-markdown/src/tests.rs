@@ -1,6 +1,7 @@
-//! The codec's own unit tests: the body-property grammar, the answer
-//! mapping of its pipelines' failures, the legacy relationship
-//! identity, and the label-key mirror fill policy.
+//! The codec's own unit tests: the body-property grammar, key-property
+//! inference and label canonicalization, the answer mapping of its
+//! pipelines' failures, the legacy relationship identity, and the
+//! label-key mirror fill policy.
 
 use super::*;
 
@@ -239,4 +240,110 @@ fn check_declares_commit_refusal_point_and_refuses_labelless_nodes() {
                 && refusal.message.contains("node 7 has no label")),
         "{err:?}"
     );
+}
+
+#[test]
+fn infer_key_for_load_matches_case_folded_stems_and_skips_bodies() {
+    let mut bodies = MarkdownBodyProperties::default();
+    bodies.materialize_legacy_default();
+    let dune = BTreeMap::from([
+        ("title".to_string(), Json::String("Dune".to_string())),
+        ("author".to_string(), Json::String("Herbert".to_string())),
+        ("body".to_string(), Json::String("dune".to_string())),
+    ]);
+    let foundation = BTreeMap::from([
+        ("title".to_string(), Json::String("Foundation".to_string())),
+        ("author".to_string(), Json::String("Asimov".to_string())),
+        ("body".to_string(), Json::String("foundation".to_string())),
+    ]);
+    assert_eq!(
+        infer_key_for_load(
+            &[(&dune, "dune"), (&foundation, "foundation")],
+            &bodies,
+            "Book"
+        ),
+        Some("title".to_string())
+    );
+
+    let slug_a = BTreeMap::from([
+        ("author".to_string(), Json::String("Herbert".to_string())),
+        ("body".to_string(), Json::String("Dune".to_string())),
+        ("slug".to_string(), Json::String("Dune".to_string())),
+    ]);
+    let slug_b = BTreeMap::from([
+        ("author".to_string(), Json::String("Asimov".to_string())),
+        ("body".to_string(), Json::String("Foundation".to_string())),
+        ("slug".to_string(), Json::String("Foundation".to_string())),
+    ]);
+    assert_eq!(
+        infer_key_for_load(
+            &[(&slug_a, "Dune"), (&slug_b, "Foundation")],
+            &bodies,
+            "Book"
+        ),
+        Some("slug".to_string())
+    );
+}
+
+#[test]
+fn infer_key_for_checkpoint_requires_unique_valid_stems_and_skips_bodies() {
+    let mut bodies = MarkdownBodyProperties::default();
+    bodies.materialize_legacy_default();
+    let a = BTreeMap::from([
+        ("author".to_string(), Json::String("Herbert".to_string())),
+        ("body".to_string(), Json::String("sand".to_string())),
+        ("slug".to_string(), Json::String("dune".to_string())),
+    ]);
+    let b = BTreeMap::from([
+        ("author".to_string(), Json::String("herbert".to_string())),
+        ("body".to_string(), Json::String("messiah".to_string())),
+        ("slug".to_string(), Json::String("dune-messiah".to_string())),
+    ]);
+    assert_eq!(
+        infer_key_for_checkpoint(&[&a, &b], &bodies, "Book"),
+        Some("slug".to_string())
+    );
+
+    let empty_name = BTreeMap::from([
+        ("name".to_string(), Json::String(String::new())),
+        ("slug".to_string(), Json::String("only".to_string())),
+    ]);
+    assert_eq!(
+        infer_key_for_checkpoint(&[&empty_name], &bodies, "Book"),
+        Some("slug".to_string())
+    );
+
+    let dup_a = BTreeMap::from([("name".to_string(), Json::String("Ada".to_string()))]);
+    let dup_b = BTreeMap::from([("name".to_string(), Json::String("ada".to_string()))]);
+    assert_eq!(
+        infer_key_for_checkpoint(&[&dup_a, &dup_b], &bodies, "Person"),
+        None
+    );
+}
+
+#[test]
+fn decode_canonicalizes_mixed_case_labels_before_inferring_and_records_keys() {
+    let codec = MarkdownCodec::new(None);
+    let files = vec![
+        FolderFile {
+            path: "Book/Dune.md".to_string(),
+            bytes: b"---\ntype: Book\ntitle: Dune\nslug: Dune\n---\nsand\n".to_vec(),
+        },
+        FolderFile {
+            path: "book/Foundation.md".to_string(),
+            bytes: b"---\ntype: book\nslug: Foundation\n---\npsychohistory\n".to_vec(),
+        },
+    ];
+    let state = CodecState::default();
+    let decoded = codec
+        .decode(DecodeInput {
+            files: &files,
+            ontology: None,
+            state: &state,
+            value_encoding: 1,
+        })
+        .unwrap();
+    let keys = codec.implicit_keys(&decoded.state).unwrap();
+    assert_eq!(keys.get("Book").map(String::as_str), Some("slug"));
+    assert!(!keys.contains_key("book"));
 }

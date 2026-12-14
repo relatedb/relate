@@ -329,65 +329,92 @@ struct NodePlan {
     path: String,
 }
 
+/// Candidate property names tried ahead of the alphabetical property
+/// scan during key inference (ADR-0406 §2).
+const PREFERRED_KEY_PROPERTIES: [&str; 2] = [DEFAULT_KEY_PROPERTY, "title"];
+
 /// The one key-property inference core for labels the learned schema
-/// does not know (ADR-0406 §2, ADR-0875): `name`, then `title`, then
-/// the alphabetically first property every entry carries as a string —
+/// does not know (ADR-0406 §2, ADR-0875): [`PREFERRED_KEY_PROPERTIES`],
+/// then the alphabetically first property declared on any entry —
 /// skipping every property in `label`'s resolved body list (ADR-0460
-/// prose is never identity). The two policies over that shared
-/// candidate iteration are the named wrappers below. None fits →
-/// [`DEFAULT_KEY_PROPERTY`].
-fn infer_key(
-    properties: &[&BTreeMap<String, Json>],
+/// prose is never identity). Returns `Some(candidate)` for the first
+/// admissible property accepted by `candidate_fits`, or `None` when no
+/// candidate fits so each pipeline applies its own floor policy.
+fn infer_key<'a>(
+    properties: impl IntoIterator<Item = &'a BTreeMap<String, Json>>,
     bodies: &MarkdownBodyProperties,
     label: &str,
-    value_fits: impl Fn(&str, usize) -> bool,
-) -> String {
-    let mut candidates: Vec<&str> = vec![DEFAULT_KEY_PROPERTY, "title"];
+    candidate_fits: impl Fn(&str) -> bool,
+) -> Option<String> {
     let mut declared: BTreeSet<&str> = BTreeSet::new();
     for props in properties {
         declared.extend(props.keys().map(String::as_str));
     }
-    candidates.extend(declared);
-    for candidate in candidates {
+    for candidate in PREFERRED_KEY_PROPERTIES.into_iter().chain(declared) {
         if bodies.is_body_property(label, candidate) {
             continue;
         }
-        let fits = properties.iter().enumerate().all(|(index, props)| {
-            props
-                .get(candidate)
-                .and_then(Json::as_str)
-                .is_some_and(|value| value_fits(value, index))
-        });
-        if fits {
-            return candidate.to_string();
+        if candidate_fits(candidate) {
+            return Some(candidate.to_string());
         }
     }
-    DEFAULT_KEY_PROPERTY.to_string()
+    None
 }
 
-/// The load side's policy over the shared core (ADR-0406 §2): the file
-/// is the identity, so a candidate's value must sanitize to its own
-/// file name — `file_names` is one parallel slice, matched once per
-/// call, never per entry.
+/// Whether every node carries `candidate` as a valid filename stem and
+/// all sanitized stems are distinct under the vault's case fold.
+fn candidate_stems_are_unique(properties: &[&BTreeMap<String, Json>], candidate: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    for props in properties {
+        let Some(sanitized) = props
+            .get(candidate)
+            .and_then(Json::as_str)
+            .and_then(|value| md::sanitize_name_path(value).ok())
+        else {
+            return false;
+        };
+        if !seen.insert(md::fold_case(&sanitized)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The load side's policy over the shared core (ADR-0406 §2): each
+/// `(properties, file_name)` entry's value must sanitize to a
+/// fold-equal spelling of its own file stem through
+/// [`label_keys::value_matches_name`].
 fn infer_key_for_load(
-    properties: &[&BTreeMap<String, Json>],
-    file_names: &[&str],
+    entries: &[(&BTreeMap<String, Json>, &str)],
     bodies: &MarkdownBodyProperties,
     label: &str,
-) -> String {
-    infer_key(properties, bodies, label, |value, index| {
-        md::sanitize_name_path(value).is_ok_and(|sanitized| sanitized == file_names[index])
-    })
+) -> Option<String> {
+    infer_key(
+        entries.iter().map(|(props, _)| *props),
+        bodies,
+        label,
+        |candidate| {
+            entries.iter().all(|(props, file_name)| {
+                props
+                    .get(candidate)
+                    .and_then(Json::as_str)
+                    .is_some_and(|value| label_keys::value_matches_name(value, file_name))
+            })
+        },
+    )
 }
 
-/// The checkpoint side's policy over the shared core: any string-valued
-/// property fits.
+/// The checkpoint side's policy over the shared core (ADR-0406 §2):
+/// every node must carry a valid filename stem that is unique across
+/// the label under the vault's case fold.
 fn infer_key_for_checkpoint(
     properties: &[&BTreeMap<String, Json>],
     bodies: &MarkdownBodyProperties,
     label: &str,
-) -> String {
-    infer_key(properties, bodies, label, |_, _| true)
+) -> Option<String> {
+    infer_key(properties.iter().copied(), bodies, label, |candidate| {
+        candidate_stems_are_unique(properties, candidate)
+    })
 }
 
 /// A relationship's canonical identity (ADR-0406 §5's stable-id

@@ -606,3 +606,34 @@ fn an_unparseable_frontmatter_block_fails_the_open_naming_the_file_and_line() {
         "the refusal carries the parser's message: {err}"
     );
 }
+
+#[test]
+fn load_persists_inferred_keys_into_the_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    relate_test_support::write_file(
+        &dir.path().join("Book/Dune.md"),
+        b"---\ntype: Book\nslug: Dune\nauthor: Frank Herbert\n---\nsand\n",
+    );
+    relate_test_support::write_file(
+        &dir.path().join("Book/Foundation.md"),
+        b"---\ntype: Book\nslug: Foundation\nauthor: Isaac Asimov\n---\npsychohistory\n",
+    );
+    let uri = dir.path().to_str().unwrap();
+    let store =
+        crate::parse_uri_with_options(uri, None, Some(SnapshotCodecKind::Markdown)).unwrap();
+    let (graph, _wal) = crate::open_store::<Graph>(&store).unwrap();
+    let manifest = read_manifest(&store).unwrap().unwrap();
+    assert_eq!(
+        record(&manifest)
+            .learned
+            .keys
+            .get("Book")
+            .map(String::as_str),
+        Some("slug")
+    );
+    crate::checkpoint(&store, &graph, None).unwrap();
+    assert!(dir.path().join("Book/Dune.md").exists());
+    assert!(dir.path().join("Book/Foundation.md").exists());
+    assert!(!dir.path().join("Book/Frank Herbert.md").exists());
+    assert!(!dir.path().join("Book/sand.md").exists());
+}

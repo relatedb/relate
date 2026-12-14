@@ -221,8 +221,7 @@ impl VaultOntology {
     pub(super) fn bind_keys(
         &self,
         label_folds: &BTreeMap<String, String>,
-        keys: &mut BTreeMap<String, String>,
-        learned: &mut LearnedSchema,
+        learned_keys: &mut BTreeMap<String, String>,
     ) {
         // The walked table is fold-unique (canonicalize_by_fold dropped
         // the losers) and the declarations are keyed by the same fold,
@@ -233,8 +232,7 @@ impl VaultOntology {
             let Some(walked_label) = label_folds.get(fold) else {
                 continue;
             };
-            keys.insert(walked_label.clone(), key.clone());
-            learned.keys.insert(walked_label.clone(), key.clone());
+            learned_keys.insert(walked_label.clone(), key.clone());
         }
     }
 }

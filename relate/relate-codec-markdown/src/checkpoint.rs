@@ -108,10 +108,9 @@ fn regenerate_learned(
             })
             .collect::<Result<Vec<_>>>()?;
         let entries: Vec<&BTreeMap<String, Json>> = entries.iter().collect();
-        learned.keys.insert(
-            label.to_string(),
-            infer_key_for_checkpoint(&entries, bodies, label),
-        );
+        let key = infer_key_for_checkpoint(&entries, bodies, label)
+            .unwrap_or_else(|| super::DEFAULT_KEY_PROPERTY.to_string());
+        learned.keys.insert(label.to_string(), key);
     }
     Ok(learned)
 }

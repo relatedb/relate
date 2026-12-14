@@ -252,6 +252,19 @@ pub(super) fn labelless_node_refusal(node_id: i64) -> Error {
     ))
 }
 
+/// Whether a sanitized key value and a filename stem name the same
+/// vault identity under the codec's one case fold (ADR-0647).
+fn names_fold_equal(sanitized: &str, name: &str) -> bool {
+    md::fold_case(sanitized) == md::fold_case(name)
+}
+
+/// Whether a raw property value sanitizes to a fold-equal spelling of
+/// `name` — the boolean twin of [`check_key_mirror`] shared with
+/// load-side key inference so the identity rule has one spelling.
+pub(super) fn value_matches_name(value: &str, name: &str) -> bool {
+    md::sanitize_name_path(value).is_ok_and(|sanitized| names_fold_equal(&sanitized, name))
+}
+
 /// The one key-mirror check every carrier of a keyed label crosses
 /// (ADR-0806, ADR-0406 §2's identity rule over every label a carrier
 /// holds): a present string key value must sanitize to a fold-equal
@@ -271,7 +284,7 @@ fn check_key_mirror(
     value: &str,
 ) -> Result<()> {
     let sanitized = sanitize_key_name(carrier, label, value)?;
-    if md::fold_case(&sanitized) != md::fold_case(name) {
+    if !names_fold_equal(&sanitized, name) {
         return Err(key_choice_refusal(
             carrier,
             format!(

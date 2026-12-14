@@ -156,32 +156,31 @@ impl LinkEvidence {
     }
 }
 
-/// Resolve the per-label key properties (ADR-0406 §2, ADR-0875): start
-/// from the learned schema's keys and infer only labels it does not
-/// know, skipping each label's body properties.
+/// Resolve the per-label key properties into `learned` (ADR-0406 §2,
+/// ADR-0875): keep keys the learned schema already holds and infer only
+/// walked labels it does not know, skipping each label's body
+/// properties.
 fn infer_keys(
     parsed: &[ParsedFile],
     bodies: &MarkdownBodyProperties,
-    learned: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+    learned: &mut BTreeMap<String, String>,
+) {
     let mut by_label: BTreeMap<&str, Vec<&ParsedFile>> = BTreeMap::new();
     for file in parsed {
         by_label.entry(&file.label).or_default().push(file);
     }
-    let mut keys = learned.clone();
     for (label, files) in by_label {
         if learned.contains_key(label) {
             continue;
         }
-        let properties: Vec<&BTreeMap<String, Json>> =
-            files.iter().map(|file| &file.doc.properties).collect();
-        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
-        keys.insert(
-            label.to_string(),
-            super::infer_key_for_load(&properties, &names, bodies, label),
-        );
+        let entries: Vec<(&BTreeMap<String, Json>, &str)> = files
+            .iter()
+            .map(|file| (&file.doc.properties, file.name.as_str()))
+            .collect();
+        let key = super::infer_key_for_load(&entries, bodies, label)
+            .unwrap_or_else(|| super::DEFAULT_KEY_PROPERTY.to_string());
+        learned.insert(label.to_string(), key);
     }
-    keys
 }
 
 /// The one identity derivation (ADR-0406 §2, ADR-0647): split the
@@ -221,34 +220,36 @@ fn vault_identity(path: &str) -> Result<(String, String, String)> {
 }
 
 /// Load phase 1's output — the canonical vault: the fold-canonicalized
-/// files plus the schema facts its later phases consult, the
-/// per-label key property map and the canonicalization pass's
-/// fold→canonical-label table (the walked-label fact's one home, which
-/// the link pass's primary-label resolution consults instead of
-/// re-deriving it). The label-key rule's state never rides it — the
-/// rule's stages keep their own carrier
-/// ([`label_keys::LabelKeyStage`]).
+/// files plus the canonicalization pass's fold→canonical-label table
+/// (the walked-label fact's one home, which the link pass's
+/// primary-label resolution consults instead of re-deriving it). The
+/// per-label keys live in `learned.keys` alone; the label-key rule's
+/// state stays in [`label_keys::LabelKeyStage`].
 struct CanonicalVault {
     files: Vec<ParsedFile>,
-    keys: BTreeMap<String, String>,
     label_folds: BTreeMap<String, String>,
 }
 
 /// Load phase 1 (ADR-0406 §2/§6, as amended by ADR-0746): parse every
 /// file once — a present-but-unparseable frontmatter block fails the
-/// open in [`read_frontmatter`] — infer the per-label key properties,
-/// and canonicalize case-folded identities (the loser of a case-only
-/// duplicate drops, its fold recorded as the load's warning). `bodies`
-/// is the resolved body-property configuration (ADR-0460): each file's
-/// label picks its ordered list. The vault-committed ontology
-/// (ADR-0649), when the vault carries one, seeds its relationship
-/// vocabulary into the classification before the parse runs and binds
-/// its key declarations against the fold-canonical walked labels after
-/// it — the whole committed feature lives inside this phase, never as
-/// branches flanking it in the orchestrator. Returns the canonical
-/// vault ([`CanonicalVault`]); `learned` accumulates the fold records.
-/// The label-key rule's first stage runs beside this phase, as a
-/// visible call in the orchestrator over the phase's three outputs.
+/// open in [`read_frontmatter`] — canonicalize case-folded identities
+/// (the loser of a case-only duplicate drops, its fold recorded as the
+/// load's warning), bind any committed ontology key declarations, and
+/// infer the remaining per-label key properties over the canonical
+/// walked labels (so mixed-case label directories group under their
+/// fold-survivor spelling instead of splitting the learned key).
+/// `bodies` is the resolved body-property configuration (ADR-0460):
+/// each file's label picks its ordered list. The vault-committed
+/// ontology (ADR-0649), when the vault carries one, seeds its
+/// relationship vocabulary into the classification before the parse
+/// runs and binds its key declarations against the fold-canonical
+/// walked labels before inference fills the remainder — the whole
+/// committed feature lives inside this phase, never as branches
+/// flanking it in the orchestrator. Returns the canonical vault
+/// ([`CanonicalVault`]); `learned` accumulates the fold records and
+/// resolved per-label keys. The label-key rule's first stage runs
+/// beside this phase, as a visible call in the orchestrator over the
+/// phase's outputs.
 fn parse_and_canonicalize_files(
     frontmatter: &[Frontmatter<'_>],
     learned: &mut LearnedSchema,
@@ -301,28 +302,22 @@ fn parse_and_canonicalize_files(
         });
     }
 
-    // The per-label key property: learned schema first, inference for
-    // labels it does not know (drift), default `name` from the path.
-    let mut keys = infer_keys(&parsed, bodies, &learned.keys);
-
     let (parsed, label_folds) = canonicalize_by_fold(parsed, learned);
 
-    // The committed key declarations bind after the parse, against the
-    // fold-canonical walked labels, through the vault's one identity
-    // relation (ADR-0649 §2): a declaration whose label differs only
-    // in case or normalization from a label directory binds to the
-    // walked canonical spelling, overriding both the sidecar's stale
-    // record and the inference; a forward declaration — a label the
-    // vault does not carry yet — stays inert. The declarations are
-    // fold-keyed and so is the canonicalization table: one direct
-    // lookup per declaration, no walked-set re-derivation.
+    // The committed key declarations bind against the fold-canonical
+    // walked labels before inference runs (ADR-0649 §2): a declaration
+    // whose label differs only in case or normalization from a label
+    // directory binds to the walked canonical spelling, overriding any
+    // stale sidecar record; a forward declaration — a label the vault
+    // does not carry yet — stays inert. Inference then fills only the
+    // walked labels the schema still does not know.
     if let Some(ontology) = committed {
-        ontology.bind_keys(&label_folds, &mut keys, learned);
+        ontology.bind_keys(&label_folds, &mut learned.keys);
     }
-    label_keys::refuse_body_property_keys(&parsed, &keys, bodies)?;
+    infer_keys(&parsed, bodies, &mut learned.keys);
+    label_keys::refuse_body_property_keys(&parsed, &learned.keys, bodies)?;
     Ok(CanonicalVault {
         files: parsed,
-        keys,
         label_folds,
     })
 }
@@ -467,17 +462,19 @@ pub(super) fn decode(
     } = super::resolve_bodies(explicit_bodies, &record.bodies)?;
     let mut canonical =
         parse_and_canonicalize_files(&frontmatter, &mut learned, &bodies, vault_ontology.as_ref())?;
-    let stage = enforce_label_keys(
-        &mut canonical.files,
-        &canonical.keys,
-        &canonical.label_folds,
-    )?;
+    let stage = enforce_label_keys(&mut canonical.files, &learned.keys, &canonical.label_folds)?;
     let mut keys = KeyIndex::of(&canonical.files);
     let Links {
         rels,
         stubs,
         carriers,
-    } = resolve_links_and_stubs(&canonical, stage.claims(), &mut keys, value_encoding)?;
+    } = resolve_links_and_stubs(
+        &canonical,
+        &learned.keys,
+        stage.claims(),
+        &mut keys,
+        value_encoding,
+    )?;
     enforce_stub_label_keys(stage, &mut canonical.files, &carriers)?;
     let mut nodes = canonical
         .files
