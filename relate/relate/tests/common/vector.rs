@@ -36,11 +36,32 @@ pub fn index_ddl(label: &str, quantization: Option<&str>) -> String {
 /// DDL spelling every vector fixture — the fixed-width path suites and the
 /// dimension-parameterized scan suites — builds.
 pub fn index_ddl_for(label: &str, dim: usize, quantization: Option<&str>) -> String {
+    index_ddl_on(
+        &format!("(n:{label})"),
+        &format!("idx_{label}"),
+        "(n.emb) WITH [n.grp]",
+        dim,
+        quantization,
+    )
+}
+
+/// The config block's one home: `CREATE VECTOR INDEX {name} FOR {target} ON
+/// {on}` at `dim` dimensions, cosine, with the optional quantization type.
+/// `on` is the property list with any `WITH` clause, e.g. `(n.emb)`. The form
+/// for a target the label-shaped [`index_ddl_for`] cannot name, such as a
+/// relationship pattern.
+pub fn index_ddl_on(
+    target: &str,
+    name: &str,
+    on: &str,
+    dim: usize,
+    quantization: Option<&str>,
+) -> String {
     let quantization = quantization
         .map(|q| format!(", `vector.quantization.type`: '{q}'"))
         .unwrap_or_default();
     format!(
-        "CREATE VECTOR INDEX idx_{label} FOR (n:{label}) ON (n.emb) WITH [n.grp] \
+        "CREATE VECTOR INDEX {name} FOR {target} ON {on} \
          OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, \
          `vector.similarity_function`: 'cosine'{quantization}}}}}"
     )

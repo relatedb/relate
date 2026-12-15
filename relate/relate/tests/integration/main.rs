@@ -352,6 +352,7 @@ mod user_alias_double_underscore;
 mod uuid_label_predicates;
 mod varlen_morsel_agg_plan_shape;
 mod varlen_param_bounds;
+mod vector_cancellation;
 mod vector_companion;
 mod vector_constructor_default_kind;
 mod vector_dimension_error;
