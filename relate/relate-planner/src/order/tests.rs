@@ -7,7 +7,7 @@ use relate_names::RelTypeId;
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Clause};
-use relate_names::{NamedToken, PropKeyId, SmallName};
+use relate_names::{NamedToken, PropKeyId};
 
 use super::*;
 use crate::plan_with_stats;
@@ -385,8 +385,8 @@ impl PatternStats for AnyTailStub {
         rel_type.with_str(|text| rows_of(self.rels, text))
     }
 
-    fn any_degree_tail(&self, rel_type: Option<&SmallName>) -> Option<u64> {
-        let key = rel_type.map_or(String::new(), |rel_type| rel_type.to_string());
+    fn any_degree_tail(&self, rel_type: Option<&NamedToken<RelTypeId>>) -> Option<u64> {
+        let key = rel_type.map_or(String::new(), |(name, _)| name.to_string());
         rows_of(self.any_tails, &key)
     }
 }

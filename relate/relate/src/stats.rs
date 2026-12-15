@@ -272,7 +272,7 @@ impl PatternStats for GraphPatternStats<'_> {
     }
 
     /// LABS-991: the any-label tail rides the same delegation.
-    fn any_degree_tail(&self, rel_type: Option<&SmallName>) -> Option<u64> {
+    fn any_degree_tail(&self, rel_type: Option<&NamedToken<RelTypeId>>) -> Option<u64> {
         relate_executor::GraphStats::new(self.graph, self.params).any_degree_tail(rel_type)
     }
 

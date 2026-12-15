@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
+use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId};
 
 mod key_stats;
 
@@ -349,7 +349,7 @@ pub trait PatternStats {
     /// [`PatternStats::degree_tail`] has no `(label, type)` pair to name.
     /// Nodes carrying no label sit in no histogram and are not covered.
     /// `None` when the stats keep no histogram.
-    fn any_degree_tail(&self, rel_type: Option<&SmallName>) -> Option<u64> {
+    fn any_degree_tail(&self, rel_type: Option<&NamedToken<RelTypeId>>) -> Option<u64> {
         let _ = rel_type;
         None
     }

@@ -218,37 +218,36 @@ impl Graph {
         // Three dictionaries, three seen sets (ADR-0900): a label name, a
         // rel-type name and a key name are separate interned strings even
         // when spelled the same, so each is charged against its own
-        // dictionary's ids. A rel type already in the rel-type dictionary
-        // must not be charged again — the shared interner no longer holds
-        // rel-type names, so probing it here would over-charge every
-        // already-interned type.
+        // dictionary's ids. A name already in its dictionary must not be
+        // charged again — the shared interner no longer holds every kind,
+        // so each kind probes its own.
         let mut seen_labels = HashSet::new();
         let mut seen_rel_types = HashSet::new();
-        let mut seen_tokens = HashSet::new();
+        let mut seen_keys = HashSet::new();
         let extra = std::cell::Cell::new(0i64);
         let mut consider_label = |s: &str| {
-            if !seen_labels.insert(s.to_string()) {
-                return;
-            }
-            if self.interner.label_id(s).is_none() {
-                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
-            }
+            charge_intern(
+                &mut seen_labels,
+                s,
+                || self.interner.label_id(s).is_some(),
+                &extra,
+            )
         };
         let mut consider_rel_type = |s: &str| {
-            if !seen_rel_types.insert(s.to_string()) {
-                return;
-            }
-            if self.interner.rel_type_id(s).is_none() {
-                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
-            }
+            charge_intern(
+                &mut seen_rel_types,
+                s,
+                || self.interner.rel_type_id(s).is_some(),
+                &extra,
+            )
         };
-        let mut consider = |s: &str| {
-            if !seen_tokens.insert(s.to_string()) {
-                return;
-            }
-            if self.interner.key_id(s).is_none() {
-                extra.set(extra.get() + crate::memory::interned_string_bytes(s.len()) as i64);
-            }
+        let mut consider_key = |s: &str| {
+            charge_intern(
+                &mut seen_keys,
+                s,
+                || self.interner.key_id(s).is_some(),
+                &extra,
+            )
         };
         for op in ops {
             match op {
@@ -259,7 +258,7 @@ impl Graph {
                         consider_label(label);
                     }
                     for key in properties.keys() {
-                        consider(key);
+                        consider_key(key);
                     }
                 }
                 RedoOp::CreateRel {
@@ -269,13 +268,13 @@ impl Graph {
                 } => {
                     consider_rel_type(rel_type);
                     for key in properties.keys() {
-                        consider(key);
+                        consider_key(key);
                     }
                 }
                 RedoOp::SetNodeProp { key, .. }
                 | RedoOp::RemoveNodeProp { key, .. }
                 | RedoOp::SetRelProp { key, .. }
-                | RedoOp::RemoveRelProp { key, .. } => consider(key),
+                | RedoOp::RemoveRelProp { key, .. } => consider_key(key),
                 RedoOp::AddLabels { labels, .. } | RedoOp::RemoveLabels { labels, .. } => {
                     for label in labels {
                         consider_label(label);
@@ -409,5 +408,23 @@ impl Graph {
         } else {
             self.charge(after as i64 - before as i64);
         }
+    }
+}
+
+/// One name's intern charge against its kind's dictionary
+/// ([`Graph::estimate_intern_delta`]): a repeat within the batch is the same
+/// interned entry, and a name the dictionary already holds is charged
+/// nothing, so only a first-sighted, not-yet-interned name adds its bytes.
+fn charge_intern(
+    seen: &mut HashSet<String>,
+    name: &str,
+    is_interned: impl FnOnce() -> bool,
+    extra: &std::cell::Cell<i64>,
+) {
+    if !seen.insert(name.to_string()) {
+        return;
+    }
+    if !is_interned() {
+        extra.set(extra.get() + crate::memory::interned_string_bytes(name.len()) as i64);
     }
 }

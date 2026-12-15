@@ -822,12 +822,16 @@ fn any_degree_tail_is_the_highest_tail_across_labels_and_types() {
     g.commit_write();
 
     // Per type: the highest label's tail (Big's 16, not Small's 1).
-    assert_eq!(g.pattern_type_degree_tail("R"), Some(16));
-    assert_eq!(g.pattern_type_degree_tail("S"), Some(2));
+    let id = |name: &str| g.interner.rel_type_id(name).unwrap();
+    assert_eq!(g.pattern_type_degree_tail_by_id(id("R")), Some(16));
+    assert_eq!(g.pattern_type_degree_tail_by_id(id("S")), Some(2));
     // Any type: the per-type maxima summed (floors on the same scale).
     assert_eq!(g.pattern_any_degree_tail(), Some(18));
-    // A type never written answers None, not zero.
-    assert_eq!(g.pattern_type_degree_tail("NEVER"), None);
+    // A type never written holds no histogram entry: None, not zero.
+    assert_eq!(
+        g.pattern_type_degree_tail_by_id(g.interner.intern_rel_type("NEVER")),
+        None
+    );
     // No histogram at all: None.
     assert_eq!(Graph::default().pattern_any_degree_tail(), None);
 }

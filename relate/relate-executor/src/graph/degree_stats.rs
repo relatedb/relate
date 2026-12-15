@@ -408,16 +408,17 @@ impl Graph {
     }
 
     /// LABS-991: the highest tail ([`Graph::pattern_degree_tail`]'s floor)
-    /// over every labeled node's histogram for `rel_type`. Nodes without a
-    /// label sit in no histogram. `None` when no histogram entry matches.
-    pub(crate) fn pattern_type_degree_tail(&self, rel_type: &str) -> Option<u64> {
-        let type_id = self.interner.rel_type_id(rel_type)?;
+    /// over every labeled node's histogram for the relationship type id.
+    /// Nodes without a label sit in no histogram. `None` when no histogram
+    /// entry matches.
+    pub(crate) fn pattern_type_degree_tail_by_id(&self, type_id: RelTypeId) -> Option<u64> {
         let histograms = self.degree_histograms.lock().unwrap();
         Self::type_tail(&histograms, type_id)
     }
 
-    /// LABS-991: the per-type maxima ([`Graph::pattern_type_degree_tail`])
-    /// summed over every distinct type id — each term the same log2-bucket
+    /// LABS-991: the per-type maxima
+    /// ([`Graph::pattern_type_degree_tail_by_id`]) summed over every
+    /// distinct type id — each term the same log2-bucket
     /// floor as [`Graph::pattern_degree_tail`], so the sum is an estimate on
     /// that scale, not a strict upper bound. `None` when no histogram entry
     /// has a tail.

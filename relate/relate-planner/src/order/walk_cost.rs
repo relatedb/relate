@@ -167,7 +167,7 @@ pub fn apply_hop_bound(
         return rows;
     }
     stats
-        .any_degree_tail(single.map(|(name, _)| name))
+        .any_degree_tail(single)
         .map_or(rows, |tail| rows.saturating_mul(u128::from(tail)))
 }
 

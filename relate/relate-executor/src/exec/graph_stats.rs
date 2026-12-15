@@ -262,39 +262,33 @@ pub(super) fn element_estimate<'a>(
 }
 
 impl GraphStats<'_> {
-    /// The store id of a property key beside its planning token (ADR-0541,
-    /// ADR-0900): `Id` answers it, `Absent` answers `None` without a store
-    /// read, and only `Unresolved` resolves by name. `None` means no stored
-    /// entity carries the key.
+    /// The store id behind a named planning token (ADR-0541, ADR-0900):
+    /// `Id` answers it, `Absent` answers `None` without a store read, and
+    /// only `Unresolved` resolves by name through `resolve`. `None` means
+    /// no stored entity carries the name.
+    fn id_of<K>(
+        name: &SmallName,
+        token: Token<K>,
+        resolve: impl FnOnce(&str) -> Token<K>,
+    ) -> Option<K> {
+        token.id_or_else(|| name.with_str(|text| resolve(text).id()))
+    }
+
+    /// [`GraphStats::id_of`] for a property key, against the key dictionary.
     fn id_of_key(&self, name: &SmallName, token: Token<PropKeyId>) -> Option<PropKeyId> {
-        token.id_or_else(|| {
-            name.with_str(|text| match self.graph.resolve_key(text) {
-                Token::Id(id) => Some(id),
-                Token::Absent | Token::Unresolved => None,
-            })
-        })
+        Self::id_of(name, token, |text| self.graph.resolve_key(text))
     }
 
-    /// [`GraphStats::id_of_key`] for a node label, resolved against the label
-    /// dictionary (ADR-0900).
+    /// [`GraphStats::id_of`] for a node label, against the label dictionary
+    /// (ADR-0900).
     fn id_of_label(&self, name: &SmallName, token: Token<LabelId>) -> Option<LabelId> {
-        token.id_or_else(|| {
-            name.with_str(|text| match self.graph.resolve_label(text) {
-                Token::Id(id) => Some(id),
-                Token::Absent | Token::Unresolved => None,
-            })
-        })
+        Self::id_of(name, token, |text| self.graph.resolve_label(text))
     }
 
-    /// [`GraphStats::id_of_key`] for a relationship type, resolved against
-    /// the relationship-type dictionary (ADR-0900).
+    /// [`GraphStats::id_of`] for a relationship type, against the
+    /// relationship-type dictionary (ADR-0900).
     fn id_of_rel_type(&self, name: &SmallName, token: Token<RelTypeId>) -> Option<RelTypeId> {
-        token.id_or_else(|| {
-            name.with_str(|text| match self.graph.resolve_rel_type(text) {
-                Token::Id(id) => Some(id),
-                Token::Absent | Token::Unresolved => None,
-            })
-        })
+        Self::id_of(name, token, |text| self.graph.resolve_rel_type(text))
     }
 
     /// The interned `(label, property)` ids of a value-keyed consult; `None`
@@ -522,10 +516,15 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         self.graph.pattern_degree_tail_by_id(label_id, type_id)
     }
 
-    /// LABS-991: the live histograms' any-label tail.
-    fn any_degree_tail(&self, rel_type: Option<&SmallName>) -> Option<u64> {
+    /// LABS-991: the live histograms' any-label tail, read by the plan
+    /// token's relationship-type id (no by-name histogram lookup at
+    /// execution).
+    fn any_degree_tail(&self, rel_type: Option<&NamedToken<RelTypeId>>) -> Option<u64> {
         match rel_type {
-            Some(rel_type) => rel_type.with_str(|text| self.graph.pattern_type_degree_tail(text)),
+            Some((name, token)) => {
+                let type_id = self.id_of_rel_type(name, *token)?;
+                self.graph.pattern_type_degree_tail_by_id(type_id)
+            }
             None => self.graph.pattern_any_degree_tail(),
         }
     }

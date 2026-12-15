@@ -380,7 +380,7 @@ impl PatternStats for StatsMemo<'_> {
         self.inner.degree_tail(label, rel_type)
     }
 
-    fn any_degree_tail(&self, rel_type: Option<&SmallName>) -> Option<u64> {
+    fn any_degree_tail(&self, rel_type: Option<&NamedToken<RelTypeId>>) -> Option<u64> {
         self.inner.any_degree_tail(rel_type)
     }
 

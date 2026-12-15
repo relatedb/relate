@@ -97,36 +97,37 @@ pub fn intern_all(names: &[String]) -> Vec<SmallName> {
         .collect()
 }
 
-/// The id accessors of a [`Token`], spelled once per id kind: each kind
-/// answers itself.
-macro_rules! token_accessors {
-    ($($kind:ty => $out:ty, |$id:ident| $unwrap:expr;)*) => {$(
-        impl Token<$kind> {
-            /// The store id when planning resolved one: `Absent` and
-            /// `Unresolved` answer `None` without any lookup. One dispatch
-            /// with [`Self::id_or_else`].
-            pub fn id(self) -> Option<$out> {
-                self.id_or_else(|| None)
-            }
+/// The id accessors of a [`Token`], independent of the id kind: a token is
+/// the same three-state answer whatever dictionary minted its id.
+impl<K> Token<K> {
+    /// The store id when planning resolved one: `Absent` and
+    /// `Unresolved` answer `None` without any lookup. One dispatch
+    /// with [`Self::id_or_else`].
+    pub fn id(self) -> Option<K> {
+        self.id_or_else(|| None)
+    }
 
-            /// The store id this token names: `Id` answers it, `Absent`
-            /// answers `None` without calling `lookup`, and only
-            /// `Unresolved` asks `lookup` (the by-name interner read).
-            pub fn id_or_else(self, lookup: impl FnOnce() -> Option<$out>) -> Option<$out> {
-                match self {
-                    Token::Id($id) => Some($unwrap),
-                    Token::Absent => None,
-                    Token::Unresolved => lookup(),
-                }
-            }
+    /// The store id this token names: `Id` answers it, `Absent`
+    /// answers `None` without calling `lookup`, and only
+    /// `Unresolved` asks `lookup` (the by-name interner read).
+    pub fn id_or_else(self, lookup: impl FnOnce() -> Option<K>) -> Option<K> {
+        match self {
+            Token::Id(id) => Some(id),
+            Token::Absent => None,
+            Token::Unresolved => lookup(),
         }
-    )*};
-}
+    }
 
-token_accessors! {
-    LabelId => LabelId, |id| id;
-    RelTypeId => RelTypeId, |id| id;
-    PropKeyId => PropKeyId, |id| id;
+    /// The resolver seam's `Option`→token bridge: `Some(id)` is
+    /// [`Token::Id`], `None` is [`Token::Absent`]. A [`TokenResolver`]
+    /// never answers [`Token::Unresolved`], so the trait's written
+    /// contract becomes structural here.
+    pub fn from_option(id: Option<K>) -> Token<K> {
+        match id {
+            Some(id) => Token::Id(id),
+            None => Token::Absent,
+        }
+    }
 }
 
 /// Maps a static name to its [`Token`]: [`Token::Absent`] or [`Token::Id`],
@@ -375,8 +376,38 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        decode_inline, is_identifier_continue, is_identifier_start, SmallName, MAX_INLINE_LEN,
+        decode_inline, is_identifier_continue, is_identifier_start, LabelId, SmallName, Token,
+        MAX_INLINE_LEN,
     };
+
+    /// The token accessors: `Id` answers without a lookup, `Absent` answers
+    /// `None` without one, only `Unresolved` asks — and the resolver seam's
+    /// `Option` bridge never produces `Unresolved`.
+    #[test]
+    fn token_accessors_dispatch_once_and_from_option_never_answers_unresolved() {
+        let id = LabelId::from_raw(7);
+        assert_eq!(Token::Id(id).id(), Some(id));
+        assert_eq!(Token::<LabelId>::Absent.id(), None);
+        let mut asked = false;
+        assert_eq!(
+            Token::<LabelId>::Unresolved.id_or_else(|| {
+                asked = true;
+                Some(id)
+            }),
+            Some(id)
+        );
+        assert!(asked, "Unresolved asks the lookup");
+        assert_eq!(
+            Token::Id(id).id_or_else(|| panic!("Id must not ask the lookup")),
+            Some(id)
+        );
+        assert_eq!(
+            Token::<LabelId>::Absent.id_or_else(|| panic!("Absent must not ask the lookup")),
+            None
+        );
+        assert_eq!(Token::from_option(Some(id)), Token::Id(id));
+        assert_eq!(Token::from_option(None::<LabelId>), Token::Absent);
+    }
 
     /// Every one- and two-character plain identifier — the exhaustive
     /// short-name universe the injectivity test sweeps.

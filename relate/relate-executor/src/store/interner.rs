@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use relate_names::{LabelId, PropKeyId, RelTypeId};
+use relate_names::{LabelId, PropKeyId, RelTypeId, Token};
 
 use super::token_dict::TokenDict;
 
@@ -45,25 +45,16 @@ pub(crate) fn take_get_id_calls() -> u64 {
 }
 
 impl relate_names::TokenResolver for Interner {
-    fn resolve_label(&self, name: &str) -> relate_names::Token<LabelId> {
-        match self.label_id(name) {
-            Some(id) => relate_names::Token::Id(id),
-            None => relate_names::Token::Absent,
-        }
+    fn resolve_label(&self, name: &str) -> Token<LabelId> {
+        Token::from_option(self.label_id(name))
     }
 
-    fn resolve_rel_type(&self, name: &str) -> relate_names::Token<RelTypeId> {
-        match self.rel_type_id(name) {
-            Some(id) => relate_names::Token::Id(id),
-            None => relate_names::Token::Absent,
-        }
+    fn resolve_rel_type(&self, name: &str) -> Token<RelTypeId> {
+        Token::from_option(self.rel_type_id(name))
     }
 
-    fn resolve_key(&self, name: &str) -> relate_names::Token<PropKeyId> {
-        match self.key_id(name) {
-            Some(id) => relate_names::Token::Id(id),
-            None => relate_names::Token::Absent,
-        }
+    fn resolve_key(&self, name: &str) -> Token<PropKeyId> {
+        Token::from_option(self.key_id(name))
     }
 }
 
