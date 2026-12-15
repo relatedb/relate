@@ -228,7 +228,7 @@ impl Resolver {
                 definition.name
             )));
         }
-        let mut body = definition.body;
+        let mut body = inline::as_expression_body(definition.kind, definition.body);
         self.bodies.push((definition.kind, definition.name.clone()));
         let result = match &mut body {
             LocalDefinitionBody::Expression(expr) => self.visit_expr(expr),

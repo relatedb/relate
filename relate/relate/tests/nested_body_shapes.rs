@@ -160,14 +160,18 @@ const BANDS: [Band; 4] = [
         low: 2.5,
         high: 30.0,
     },
-    // The ADR-0382 rewrite nests a second pass inside the first
-    // (measured 2.2-2.3 on the dev box, 2.1-2.4 loaded, 2.4-2.6 on CI).
+    // The ADR-0382 rewrite nests a second pass inside the first, and the
+    // lane's function keeps a `WITH` so it stays a query body (a lone
+    // `RETURN ... LIMIT 1` is expanded into the call site, ADR-0924): the
+    // `WITH` adds one one-row projection per call (measured 3.1-3.3 on the
+    // dev box, 3.7-4.3 on CI; 2.2-2.6 for the lone-`RETURN` body). A removed
+    // nested pass reads ~1.6-2.2, an added one ~5-6.5.
     Band {
         what: "query function / CALL subquery",
         numerator: Shape::QueryFunction,
         denominator: Shape::CallSubquery,
-        low: 1.6,
-        high: 3.3,
+        low: 2.4,
+        high: 5.6,
     },
     // The procedure rewrite does the same (measured 1.9-2.0 on the dev box,
     // 1.9-2.2 loaded, 1.7-1.8 on CI).

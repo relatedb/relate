@@ -1446,13 +1446,17 @@ Rules (CIP-231):
   and plain scalar forms (operators, `CASE`, property access, built-in
   non-aggregate functions) expands into the call site, so a call costs about
   what the written expression costs and spends no nested-evaluation budget
-  (ADR-0813). Any other body (a query body, a comprehension, a subquery,
-  an aggregate) and every procedure runs as a nested subquery per call and
+  (ADR-0813). A braced body that is exactly one `RETURN <expr> LIMIT 1`
+  is the same function and takes the same path (ADR-0924). Any other body
+  (a query body with further clauses, a comprehension, a subquery, an
+  aggregate) and every procedure runs as a nested subquery per call and
   counts two passes of the per-statement nested-evaluation budget
 - parameter/output/return types are parsed and validated (no `NOT NULL`
   anywhere in a signature type; a literal default must match its parameter
-  type) but not enforced at runtime (this engine has no static expression
-  type checker)
+  type). A declared parameter type is enforced at every call: an argument
+  whose statically-known kind contradicts it is a compile-time error, and
+  every other argument is checked when it is bound to the parameter
+  (ADR-0917); output and return types are not enforced
 - no `USE` inside a callable body; no `CALL { … } IN TRANSACTIONS`
   anywhere in a query that also has a `DEFINE`; no local function in
   `SKIP`/`LIMIT` (already constants-only); no `DISTINCT` with a local

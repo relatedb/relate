@@ -9,12 +9,13 @@ use relate_core::{Error, Result};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
     Clause, Expr, ExprKind, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalOutput,
-    LocalOutputField, ReturnClause, Statement,
+    LocalOutputField, ReturnClause, ReturnItem, Statement,
 };
 
 use relate_names::SmallName;
 
 use crate::ast::naming::item_variable;
+use crate::ast::stmt_ref::StmtRef;
 use crate::ast::tree::walker_error;
 use crate::ast::tree::{walk_expr, walk_statement_tree};
 use crate::validate::CallSite;
@@ -396,6 +397,59 @@ impl NonScalarShape {
     }
 }
 
+/// Whether a RETURN's `LIMIT` is the literal `1`: the one spelling of "one
+/// row" `link_shape` reads.
+fn limit_is_literal_one(limit: &Option<Expr>) -> bool {
+    matches!(
+        limit,
+        Some(Expr {
+            kind: ExprKind::Literal(relate_parser::LiteralValue::Integer(1)),
+            ..
+        })
+    )
+}
+
+/// The one item a RETURN projects, or why it is not exactly one: the shared
+/// first step of [`link_shape`] and [`plain_single_row`], so neither spells
+/// the one-item vocabulary itself.
+fn single_item(ret: &ReturnClause) -> std::result::Result<&ReturnItem, NonScalarShape> {
+    match ret.items.as_slice() {
+        [item] if item.all => Err(NonScalarShape::Star),
+        [item] => Ok(item),
+        _ => Err(NonScalarShape::NotSingleItem),
+    }
+}
+
+/// The item expression of a body that is a *plain* single row: exactly one
+/// `RETURN` clause and nothing else — no `UNION`, `NEXT`, nested or `VALUE`
+/// definition — projecting one non-`*` item under a literal `LIMIT 1`, with
+/// no `DISTINCT`, grouping, `ORDER BY` or `SKIP` and no aggregation in the
+/// item. Such a body emits exactly one row holding the item's value, so it
+/// is an expression ([`super::inline::as_expression_body`]). The one home of
+/// that whole shape; [`link_shape`] stays the authority for what a function
+/// body may be at all, and shares its one-item and `LIMIT 1` reads with this.
+pub(super) fn plain_single_row(body: &Statement) -> Option<&Expr> {
+    let node = StmtRef::Real(body);
+    if node.union().is_some()
+        || node.next().is_some()
+        || !node.definitions().is_empty()
+        || node.has_value_defs()
+    {
+        return None;
+    }
+    let [Clause::Return(ret)] = node.clauses() else {
+        return None;
+    };
+    let item = single_item(ret).ok()?;
+    let plain = limit_is_literal_one(&ret.limit)
+        && ret.group_by.is_none()
+        && !ret.distinct
+        && ret.order_by.is_empty()
+        && ret.skip.is_none()
+        && !crate::agg::contains_aggregation_anywhere(&item.expr);
+    plain.then_some(&item.expr)
+}
+
 /// The link's terminal RETURN decides it. The canonical aggregate
 /// predicate (`crate::agg`) covers `count(*)` and aggregate function
 /// calls, anywhere in the item's own scope.
@@ -403,22 +457,14 @@ fn link_shape(link: &Statement) -> LinkShape {
     let Some(ret) = terminal_return(link) else {
         return LinkShape::NonScalar(NonScalarShape::NoReturn);
     };
-    if ret.items.len() != 1 {
-        return LinkShape::NonScalar(NonScalarShape::NotSingleItem);
-    }
-    if ret.items[0].all {
-        return LinkShape::NonScalar(NonScalarShape::Star);
-    }
-    if matches!(
-        &ret.limit,
-        Some(Expr {
-            kind: ExprKind::Literal(relate_parser::LiteralValue::Integer(1)),
-            ..
-        })
-    ) {
+    let item = match single_item(ret) {
+        Ok(item) => item,
+        Err(shape) => return LinkShape::NonScalar(shape),
+    };
+    if limit_is_literal_one(&ret.limit) {
         return LinkShape::Scalar(ScalarShape::LimitOne);
     }
-    if crate::agg::contains_aggregation_anywhere(&ret.items[0].expr) {
+    if crate::agg::contains_aggregation_anywhere(&item.expr) {
         return LinkShape::Scalar(ScalarShape::TotalAggregation);
     }
     LinkShape::NonScalar(NonScalarShape::Neither)
@@ -567,4 +613,45 @@ pub(super) fn validate_local_call_sites(clauses: &[Clause], site: CallSite) -> R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The body of the one function a statement defines.
+    fn lone_return_expression(query: &str) -> Option<Expr> {
+        let stmt = relate_parser::parse(query).expect("parses");
+        let LocalDefinitionBody::Query(body) = &stmt.definitions[0].body else {
+            panic!("`{query}` is not a braced body");
+        };
+        plain_single_row(body).cloned()
+    }
+
+    #[test]
+    fn only_a_lone_return_limit_one_is_an_expression_body() {
+        for query in [
+            "DEFINE FUNCTION f(x) { RETURN x + 1 AS v LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN x + 1 LIMIT 1 } RETURN f(1)",
+        ] {
+            assert!(lone_return_expression(query).is_some(), "{query}");
+        }
+        for query in [
+            // another clause, a second item, `*`
+            "DEFINE FUNCTION f(x) { WITH x AS y RETURN y AS v LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN x AS a, x AS b LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN * LIMIT 1 } RETURN f(1)",
+            // DISTINCT, ORDER BY, SKIP, a limit that is not the literal 1
+            "DEFINE FUNCTION f(x) { RETURN DISTINCT x AS v LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN x AS v ORDER BY v LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN x AS v SKIP 0 LIMIT 1 } RETURN f(1)",
+            "DEFINE FUNCTION f(x) { RETURN x AS v LIMIT 2 } RETURN f(1)",
+            // a grouping subclause
+            "DEFINE FUNCTION f(x) { RETURN x AS v GROUP BY v LIMIT 1 } RETURN f(1)",
+            // an aggregate item
+            "DEFINE FUNCTION f(x) { RETURN max(x) AS v LIMIT 1 } RETURN f(1)",
+        ] {
+            assert!(lone_return_expression(query).is_none(), "{query}");
+        }
+    }
 }

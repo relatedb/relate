@@ -145,3 +145,11 @@ lookup as before.
 - The inline shape never calls `head` over a subquery, so a body that
   returns an error or null behaves as the expression does, which is what the
   subquery shape yielded for a single-row body.
+
+## Later references
+
+- [ADR-0924](./0924-braced-return-function-bodies-expand-like-expression-bodies.md)
+  narrows the "query-bodied functions are unchanged" consequence: a braced
+  function body that is exactly one `RETURN <expr> LIMIT 1` is registered as
+  the expression-bodied function `= <expr>` and takes this ADR's inline path.
+  Every other query body keeps the subquery rewrite.

@@ -31,7 +31,7 @@ expression is called:
 | n01-inline-expression | the expression written inline (the control) | none |
 | n02-expression-function | `DEFINE FUNCTION f(x) = x * 2 + 1`, expanded into the call site (ADR-0813) | none |
 | n03-call-subquery | `CALL { WITH m RETURN m.length * 2 + 1 AS v }` | one |
-| n04-query-function | `DEFINE FUNCTION f(x) { RETURN x * 2 + 1 AS v LIMIT 1 }` (the ADR-0382 `COLLECT`-over-`CALL` rewrite) | two |
+| n04-query-function | `DEFINE FUNCTION f(x) { WITH x AS y RETURN y * 2 + 1 AS v LIMIT 1 }` (the ADR-0382 `COLLECT`-over-`CALL` rewrite; the `WITH` keeps it a query body, since a lone `RETURN … LIMIT 1` is expanded like n02, ADR-0924) | two |
 | n05-procedure | `DEFINE PROCEDURE p(x) { RETURN x * 2 + 1 AS v }` with `CALL p(m.length) YIELD v` | two |
 
 Because the five answer one row, the oracle holds one identical row per

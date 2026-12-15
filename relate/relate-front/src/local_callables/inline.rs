@@ -27,11 +27,16 @@
 //!
 //! Neither shape runs a nested statement pass, so neither consumes the
 //! nested-evaluation budget (ADR-0395).
+//!
+//! Two entry points: [`as_expression_body`] normalises a definition's body when
+//! it is registered, turning a braced `{ RETURN <expr> LIMIT 1 }` function
+//! body into the expression body `= <expr>` (ADR-0924), and [`inlinable`] /
+//! `inline_function_body` expand an eligible body at each call site.
 
 use relate_names::SmallName;
 use relate_parser::{
     Expr, ExprEdge, ExprEdgeMut, ExprKind, FunctionCallExpr, LabelExpr, ListComprehensionExpr,
-    LiteralValue, LocalParam,
+    LiteralValue, LocalCallableKind, LocalDefinitionBody, LocalParam,
 };
 
 use relate_core::Result;
@@ -256,6 +261,26 @@ fn substitute(expr: &mut Expr, map: &[(SmallName, Expr)]) {
     });
 }
 
+/// The body a function is registered with: a braced `{ RETURN <expr> [AS a]
+/// LIMIT 1 }` body becomes the expression body `= <expr>` and takes the
+/// inline path (ADR-0924); every other body, and every procedure, is
+/// returned unchanged.
+///
+/// The shape that qualifies is `validate::plain_single_row`'s, its one home.
+/// Such a body emits exactly one row holding `<expr>`; the alias is not
+/// visible outside the body, so it is dropped.
+pub(super) fn as_expression_body(
+    kind: LocalCallableKind,
+    body: LocalDefinitionBody,
+) -> LocalDefinitionBody {
+    if let (LocalCallableKind::Function, LocalDefinitionBody::Query(query)) = (kind, &body) {
+        if let Some(expr) = super::validate::plain_single_row(query) {
+            return LocalDefinitionBody::Expression(expr.clone());
+        }
+    }
+    body
+}
+
 impl Resolver {
     /// The expansion of one call of an [`inlinable`] body with its completed
     /// argument list: trivial arguments substituted (each copy charged to
@@ -348,6 +373,21 @@ mod tests {
                 default: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_procedure_body_is_never_an_expression_body() {
+        // Only a function's braced `RETURN … LIMIT 1` is the expression
+        // `= <expr>`; the same body of a procedure keeps its rows.
+        let stmt = relate_parser::parse(
+            "DEFINE PROCEDURE p(x) :: (a) { RETURN x AS a LIMIT 1 } CALL p(1) YIELD a RETURN a",
+        )
+        .expect("parses");
+        let definition = &stmt.definitions[0];
+        assert!(matches!(
+            as_expression_body(definition.kind, definition.body.clone()),
+            LocalDefinitionBody::Query(_)
+        ));
     }
 
     #[test]
