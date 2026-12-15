@@ -52,36 +52,6 @@ impl WebVerb {
     }
 }
 
-/// The segments a too-short `github.com` URL carried — typed so a
-/// repository without its owner is not representable.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RepoRef {
-    /// No segments at all (`https://github.com`).
-    Bare,
-    /// The owner only (`https://github.com/owner`).
-    Owner(String),
-    /// Owner and repository both.
-    Slug {
-        /// The repository owner.
-        owner: String,
-        /// The repository name.
-        repo: String,
-    },
-}
-
-impl RepoRef {
-    /// The `owner/repo` the refusal hints spell: the carried segments,
-    /// `OWNER`/`REPO` placeholders for the ones the URL lacked — the one
-    /// home of that placeholder policy for both fetchers.
-    pub(crate) fn hint_slug(&self) -> String {
-        match self {
-            Self::Bare => "OWNER/REPO".to_string(),
-            Self::Owner(owner) => format!("{owner}/REPO"),
-            Self::Slug { owner, repo } => format!("{owner}/{repo}"),
-        }
-    }
-}
-
 /// What a URL is, GitHub-wise — the one recognition both fetchers share.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GithubWebUrl {
@@ -104,9 +74,16 @@ pub(crate) enum GithubWebUrl {
         tail: String,
     },
     /// A `github.com` URL too short to carry `owner/repo/verb` — a bare
-    /// repository or folder-shaped page, with the segments it did carry
-    /// so a refusal can name the repository.
-    Repo(RepoRef),
+    /// repository or folder-shaped page. The segments it did carry name
+    /// the repository for a refusal's hint; the ones it lacked read
+    /// `OWNER`/`REPO` — the one home of that placeholder policy for both
+    /// fetchers, applied here once.
+    Repo {
+        /// The repository owner, or `OWNER` when the URL carried none.
+        owner: String,
+        /// The repository name, or `REPO` when the URL carried none.
+        repo: String,
+    },
     /// Any other host — a raw URL, a loopback server, anyone else's file
     /// host: the caller passes the URL through unchanged.
     Other,
@@ -134,12 +111,18 @@ pub(crate) fn parse(url: &str) -> GithubWebUrl {
     let path = rest.split_once('/').map_or("", |(_, path)| path);
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match segments.as_slice() {
-        [] => GithubWebUrl::Repo(RepoRef::Bare),
-        [owner] => GithubWebUrl::Repo(RepoRef::Owner(owner.to_string())),
-        [owner, repo] => GithubWebUrl::Repo(RepoRef::Slug {
+        [] => GithubWebUrl::Repo {
+            owner: "OWNER".to_string(),
+            repo: "REPO".to_string(),
+        },
+        [owner] => GithubWebUrl::Repo {
+            owner: owner.to_string(),
+            repo: "REPO".to_string(),
+        },
+        [owner, repo] => GithubWebUrl::Repo {
             owner: owner.to_string(),
             repo: repo.to_string(),
-        }),
+        },
         [owner, repo, verb, tail @ ..] => GithubWebUrl::Web {
             owner: owner.to_string(),
             repo: repo.to_string(),
@@ -208,21 +191,29 @@ mod tests {
     }
 
     /// A github.com URL too short for owner/repo/verb is the repository
-    /// shape, with the segments it did carry; a URL stopped at the verb
-    /// is a Web with an empty tail (the caller's refusal names the form).
+    /// shape, with the segments it did carry and the `OWNER`/`REPO`
+    /// placeholders for the ones it lacked (the refusal hints' spelling:
+    /// `owner/repo`, `owner/REPO`, `OWNER/REPO`); a URL stopped at the
+    /// verb is a Web with an empty tail (the caller's refusal names the
+    /// form).
     #[test]
     fn short_github_urls_are_the_repository_shape() {
-        assert_eq!(
-            parse("https://github.com/relatedb/relate"),
-            GithubWebUrl::Repo(RepoRef::Slug {
-                owner: "relatedb".into(),
-                repo: "relate".into()
-            })
-        );
-        assert_eq!(
-            parse("https://github.com"),
-            GithubWebUrl::Repo(RepoRef::Bare)
-        );
+        for (url, owner, repo) in [
+            ("https://github.com/relatedb/relate", "relatedb", "relate"),
+            ("https://github.com/relatedb", "relatedb", "REPO"),
+            ("https://github.com/relatedb/", "relatedb", "REPO"),
+            ("https://github.com", "OWNER", "REPO"),
+            ("https://github.com/", "OWNER", "REPO"),
+        ] {
+            assert_eq!(
+                parse(url),
+                GithubWebUrl::Repo {
+                    owner: owner.into(),
+                    repo: repo.into()
+                },
+                "{url}"
+            );
+        }
         assert_eq!(
             parse("https://github.com/o/r/blob"),
             GithubWebUrl::Web {

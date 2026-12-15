@@ -49,11 +49,10 @@ pub(super) fn github_raw_url(url: &str) -> Result<String, InstallError> {
             // Any other page (a releases listing, say): the fetch answers.
             WebVerb::Other(_) => Ok(url.to_string()),
         },
-        GithubWebUrl::Repo(found) => Err(InstallError::Usage(format!(
+        GithubWebUrl::Repo { owner, repo } => Err(InstallError::Usage(format!(
             "the GitHub repository URL '{url}' is a page, not a package; point --from at the \
              manifest or the folder that holds it, e.g. \
-             https://github.com/{}/blob/REF/PATH/{MANIFEST_FILE}",
-            found.hint_slug()
+             https://github.com/{owner}/{repo}/blob/REF/PATH/{MANIFEST_FILE}"
         ))),
         // Any other host — a raw URL, a loopback server, another file
         // host: the URL passes through and the fetch answers for it.
@@ -107,6 +106,31 @@ pub(super) fn executable_url(manifest_url: &str, executable: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository-shaped `github.com` URL is refused with the manifest
+    /// hint naming the repository it carried, `OWNER`/`REPO` for what it
+    /// lacked.
+    #[test]
+    fn a_repository_url_is_refused_with_its_own_manifest_hint() {
+        for (url, slug) in [
+            ("https://github.com/relatedb/relate", "relatedb/relate"),
+            ("https://github.com/relatedb", "relatedb/REPO"),
+            ("https://github.com", "OWNER/REPO"),
+        ] {
+            let InstallError::Usage(message) = github_raw_url(url).unwrap_err() else {
+                panic!("{url} is a usage refusal")
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "the GitHub repository URL '{url}' is a page, not a package; point --from \
+                     at the manifest or the folder that holds it, e.g. \
+                     https://github.com/{slug}/blob/REF/PATH/{MANIFEST_FILE}"
+                ),
+                "{url}"
+            );
+        }
+    }
 
     /// A file page (blob, or GitHub's own raw verb) and a folder page
     /// (tree — the directory form) rewrite to the raw-content URL; the

@@ -195,9 +195,9 @@ fn rewrite_github_file_url(uri: &str) -> Result<String, String> {
         // A plain non-GitHub URL keeps its scheme as given (case and all)
         // — the vocabulary's `Other`, passed back exactly as it arrived.
         crate::github_url::GithubWebUrl::Other => Ok(uri.to_string()),
-        crate::github_url::GithubWebUrl::Repo(found) => Err(format!(
+        crate::github_url::GithubWebUrl::Repo { owner, repo } => Err(format!(
             "a GitHub repository URL is not a single-file store; point at a .rl bundle file: {}",
-            blob_hint(&found.hint_slug())
+            blob_hint(&owner, &repo)
         )),
         crate::github_url::GithubWebUrl::Web {
             owner,
@@ -205,7 +205,7 @@ fn rewrite_github_file_url(uri: &str) -> Result<String, String> {
             verb,
             tail,
         } => {
-            let hint = || blob_hint(&format!("{owner}/{repo}"));
+            let hint = || blob_hint(&owner, &repo);
             match verb {
                 // A link to one file's bytes: `blob` is the page URL
                 // people copy, `raw` is GitHub's own redirecting verb.
@@ -240,12 +240,12 @@ fn rewrite_github_file_url(uri: &str) -> Result<String, String> {
 }
 
 /// The canonical blob URL every GitHub refusal points at, for an
-/// `owner/repo` slug (placeholders when the URL lacked them, see
-/// [`crate::github_url::RepoRef::hint_slug`]) — one spelling, so the form
-/// the errors teach cannot drift between the arms.
-fn blob_hint(slug: &str) -> String {
+/// `owner`/`repo` (the `OWNER`/`REPO` placeholders when the URL lacked
+/// them, applied once in [`crate::github_url::parse`]) — one spelling, so
+/// the form the errors teach cannot drift between the arms.
+fn blob_hint(owner: &str, repo: &str) -> String {
     format!(
-        "https://github.com/{slug}/blob/REF/PATH.{}",
+        "https://github.com/{owner}/{repo}/blob/REF/PATH.{}",
         relate_storage::BUNDLE_EXTENSION,
     )
 }
@@ -279,6 +279,26 @@ mod tests {
             .unwrap()
             .expect("a remote source")
             .fetch_url
+    }
+
+    /// A repository-shaped `github.com` URL is refused with the blob hint
+    /// naming the repository it carried, `OWNER`/`REPO` for what it lacked.
+    #[test]
+    fn a_repository_url_is_refused_with_its_own_blob_hint() {
+        for (url, slug) in [
+            ("https://github.com/relatedb/relate", "relatedb/relate"),
+            ("https://github.com/relatedb", "relatedb/REPO"),
+            ("https://github.com", "OWNER/REPO"),
+        ] {
+            assert_eq!(
+                rewrite_github_file_url(url).unwrap_err(),
+                format!(
+                    "a GitHub repository URL is not a single-file store; point at a .rl \
+                     bundle file: https://github.com/{slug}/blob/REF/PATH.rl"
+                ),
+                "{url}"
+            );
+        }
     }
 
     #[test]
