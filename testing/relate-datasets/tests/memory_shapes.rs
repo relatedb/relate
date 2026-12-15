@@ -45,7 +45,10 @@ use relate_datasets::shapes::{
 // doubling's own rung (1,024), so their pins stand; dense ring's
 // relationship span (8,008) passes the ladder's 8,090 rung below the
 // doubling's 8,192, so it drops 14,688.
-const BASE: u64 = 258;
+// ADR-0900: a live node stores a 4-byte label-set id instead of a label Vec
+// (24-byte header + 8-byte heap leave the node account, -24,148 on flat); the
+// label-set table's seeded empty set and its interner charge add 176 to base.
+const BASE: u64 = 434;
 // REL8-280: every delta chunk's header carries the 8-byte stability
 // baseline, so each unsealed (node, type, direction) chunk charges 40 B —
 // ring and dense ring +16,000 (2,000 out+in chunks), fanout +8,000.
@@ -54,18 +57,18 @@ const BASE: u64 = 258;
 // 288 -> 504, +216 per entry) and incoming endpoints mint their own
 // (end-label, rel-type) entry — ring, dense ring, and mid-degree +216 (1 entry
 // each), fanout +720 (2 entries × 504 vs 1 × 288).
-const RING: u64 = 543_616;
-const FANOUT: u64 = 480_222;
-const FLAT: u64 = 206_688;
-const DENSE_RING: u64 = 1_985_074;
+const RING: u64 = 519_468;
+const FANOUT: u64 = 456_134;
+const FLAT: u64 = 182_540;
+const DENSE_RING: u64 = 1_960_926;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 19_680_178;
+const MID_DEGREE: u64 = 19_656_030;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
-const FLAT_RANGE: u64 = 268_688;
+const FLAT_RANGE: u64 = 244_540;
 /// Flat, one attribute, plus one text, one point, and one range index.
 /// The text term is 14 width-3 postings on `abcdefghijklmnop` (ADR-0207).
 /// The index term is unchanged by the id vector, so this is the previous
@@ -75,7 +78,7 @@ const FLAT_RANGE: u64 = 268_688;
 /// is built exact at 108 B instead of 144 B (one dead slot of 36 B on the
 /// power-of-two ladder), 1,000 nodes. The 2-property range-only shape sits
 /// on the ladder already, so [`FLAT_RANGE`] is unchanged.
-const FLAT_INDEXED: u64 = 628_822;
+const FLAT_INDEXED: u64 = 604_674;
 
 fn apply(
     db: &Database,
