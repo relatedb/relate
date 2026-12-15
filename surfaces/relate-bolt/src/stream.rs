@@ -127,77 +127,16 @@ impl StreamHandle {
             // asserts it, and deep expressions recurse on it).
             .stack_size(relate::QUERY_WORKER_STACK_BYTES)
             .spawn(move || {
-                let mut conn = worker_slot
-                    .lock()
-                    .expect("the connection slot is never poisoned: no holder panics")
-                    .take()
-                    .expect("the spawner leaves the connection in the slot");
-                let stalled = Arc::new(AtomicBool::new(false));
-                let consumer_stalled = Arc::clone(&stalled);
-                let mut skipping = false;
-                let batches = events_tx.clone();
-                let result =
-                    conn.query_streaming_staged(&cypher, params, worker_token, move |event| {
-                        let rows = match event {
-                            StreamEvent::Columns(columns) => {
-                                return Ok(if batches.send(Event::Columns(columns)).is_ok() {
-                                    BatchFlow::Continue
-                                } else {
-                                    BatchFlow::Stop
-                                });
-                            }
-                            StreamEvent::Batch(rows) => rows,
-                        };
-                        if skipping {
-                            return Ok(BatchFlow::Continue);
-                        }
-                        if batches.send(Event::Batch(rows)).is_err() {
-                            return Ok(BatchFlow::Stop);
-                        }
-                        // Parked on the consumer: the statement's deadline
-                        // (ADR-0692) keeps running, so the wait polls the
-                        // token and a spent budget ends the statement here
-                        // instead of at the next PULL.
-                        let parked = Instant::now();
-                        let demanded = loop {
-                            if parked_token.is_cancelled() {
-                                return Err(relate::Error::Cancelled);
-                            }
-                            let slice = match idle {
-                                Some(idle) => match idle.checked_sub(parked.elapsed()) {
-                                    Some(left) => left.min(PARK_POLL),
-                                    None => break Err(RecvTimeoutError::Timeout),
-                                },
-                                None => PARK_POLL,
-                            };
-                            match demand_rx.recv_timeout(slice) {
-                                Err(RecvTimeoutError::Timeout) => {}
-                                other => break other,
-                            }
-                        };
-                        match demanded {
-                            Ok(Demand::Resume) => Ok(BatchFlow::Continue),
-                            Ok(Demand::Skip) => {
-                                skipping = true;
-                                Ok(BatchFlow::Continue)
-                            }
-                            Err(RecvTimeoutError::Timeout) => {
-                                consumer_stalled.store(true, Ordering::Relaxed);
-                                Ok(BatchFlow::Stop)
-                            }
-                            // The session dropped its end: the statement is
-                            // abandoned.
-                            Err(RecvTimeoutError::Disconnected) => Ok(BatchFlow::Stop),
-                        }
-                    });
-                // A dropped receiver means the session is gone; the
-                // connection goes with the message.
-                let ending = if stalled.load(Ordering::Relaxed) {
-                    Ending::Stalled
-                } else {
-                    Ending::Completed(Box::new(result))
-                };
-                let _ = events_tx.send(Event::Done(Box::new(Finished { conn, ending })));
+                run_worker(
+                    &worker_slot,
+                    events_tx,
+                    demand_rx,
+                    parked_token,
+                    worker_token,
+                    cypher,
+                    params,
+                    idle,
+                );
             });
         let worker = match worker {
             Ok(worker) => worker,
@@ -309,6 +248,114 @@ impl StreamHandle {
             None => Ok(()),
         }
     }
+}
+
+/// How a worker parked on its consumer was released.
+enum Parked {
+    /// The consumer demanded the next batch.
+    Resume,
+    /// The consumer wants the rest of the statement run without rows.
+    Skip,
+    /// The statement was cancelled while parked (ADR-0692's deadline
+    /// included).
+    Cancelled,
+    /// No demand arrived within the idle timeout.
+    Stalled,
+    /// The session dropped its end: the statement is abandoned.
+    Abandoned,
+}
+
+/// Park on the consumer after a batch: the statement's deadline
+/// (ADR-0692) keeps running, so the wait polls the token and a spent budget
+/// ends the statement here instead of at the next PULL.
+fn park_on_consumer(
+    demand_rx: &Receiver<Demand>,
+    token: &CancelToken,
+    idle: Option<Duration>,
+) -> Parked {
+    let parked = Instant::now();
+    loop {
+        if token.is_cancelled() {
+            return Parked::Cancelled;
+        }
+        let slice = match idle {
+            Some(idle) => match idle.checked_sub(parked.elapsed()) {
+                Some(left) => left.min(PARK_POLL),
+                None => return Parked::Stalled,
+            },
+            None => PARK_POLL,
+        };
+        match demand_rx.recv_timeout(slice) {
+            Ok(Demand::Resume) => return Parked::Resume,
+            Ok(Demand::Skip) => return Parked::Skip,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Parked::Abandoned,
+        }
+    }
+}
+
+/// The worker thread's body: take the connection from its slot, run the
+/// statement streaming each batch to the session and parking on the
+/// consumer after it, then hand the connection back with the typed ending.
+#[allow(clippy::too_many_arguments)]
+fn run_worker(
+    slot: &Mutex<Option<Connection>>,
+    events_tx: Sender<Event>,
+    demand_rx: Receiver<Demand>,
+    parked_token: CancelToken,
+    worker_token: CancelToken,
+    cypher: String,
+    params: BTreeMap<String, Value>,
+    idle: Option<Duration>,
+) {
+    let mut conn = slot
+        .lock()
+        .expect("the connection slot is never poisoned: no holder panics")
+        .take()
+        .expect("the spawner leaves the connection in the slot");
+    let stalled = Arc::new(AtomicBool::new(false));
+    let consumer_stalled = Arc::clone(&stalled);
+    let mut skipping = false;
+    let batches = events_tx.clone();
+    let result = conn.query_streaming_staged(&cypher, params, worker_token, move |event| {
+        let rows = match event {
+            StreamEvent::Columns(columns) => {
+                return Ok(if batches.send(Event::Columns(columns)).is_ok() {
+                    BatchFlow::Continue
+                } else {
+                    BatchFlow::Stop
+                });
+            }
+            StreamEvent::Batch(rows) => rows,
+        };
+        if skipping {
+            return Ok(BatchFlow::Continue);
+        }
+        if batches.send(Event::Batch(rows)).is_err() {
+            return Ok(BatchFlow::Stop);
+        }
+        match park_on_consumer(&demand_rx, &parked_token, idle) {
+            Parked::Resume => Ok(BatchFlow::Continue),
+            Parked::Skip => {
+                skipping = true;
+                Ok(BatchFlow::Continue)
+            }
+            Parked::Cancelled => Err(relate::Error::Cancelled),
+            Parked::Stalled => {
+                consumer_stalled.store(true, Ordering::Relaxed);
+                Ok(BatchFlow::Stop)
+            }
+            Parked::Abandoned => Ok(BatchFlow::Stop),
+        }
+    });
+    // A dropped receiver means the session is gone; the connection goes
+    // with the message.
+    let ending = if stalled.load(Ordering::Relaxed) {
+        Ending::Stalled
+    } else {
+        Ending::Completed(Box::new(result))
+    };
+    let _ = events_tx.send(Event::Done(Box::new(Finished { conn, ending })));
 }
 
 impl Drop for StreamHandle {
