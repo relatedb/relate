@@ -94,20 +94,24 @@ pub(super) fn gather(
             .node_at(id, ts)
             .expect("all_node_ids_at yields visible ids");
         for label in node.labels().iter() {
-            if let Some(lid) = graph.label_id(label) {
-                if !label_bits.contains_key(&lid) {
-                    admit_dense(row_count, label_bits.len() + columns.len() + 1)?;
-                }
-                label_bits
-                    .entry(lid)
-                    .or_insert_with(|| BitSet::new(row_count))
-                    .set(row);
+            // The dictionaries are append-only and a node's labels and
+            // keys were interned when it was written, so a miss is an
+            // invariant break, not data to skip.
+            let lid = graph
+                .label_id(label)
+                .expect("a live node's label is interned");
+            if !label_bits.contains_key(&lid) {
+                admit_dense(row_count, label_bits.len() + columns.len() + 1)?;
             }
+            label_bits
+                .entry(lid)
+                .or_insert_with(|| BitSet::new(row_count))
+                .set(row);
         }
         for (name, value) in node.properties().iter() {
-            let Some(kid) = graph.interned_id(name) else {
-                continue;
-            };
+            let kid = graph
+                .interned_id(name)
+                .expect("a live node's property key is interned");
             if !columns.contains_key(&kid) {
                 admit_dense(row_count, label_bits.len() + columns.len() + 1)?;
             }

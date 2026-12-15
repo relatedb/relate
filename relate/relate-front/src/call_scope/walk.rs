@@ -224,6 +224,25 @@ fn walk_clauses_dispatch(
     Ok(())
 }
 
+/// The one place the walk's binding policy is chosen for a clause that
+/// binds names: the strict (scope-clause) policy runs `strict`, which
+/// shadow-checks and inserts; the lenient top-level policy advances the
+/// scope by what the clause introduces ([`advance_scope`]).
+fn bind_by_mode(
+    mode: &WalkMode<'_>,
+    walk: &mut WalkScope,
+    clause: &Clause,
+    strict: impl FnOnce(&mut WalkScope) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    match mode {
+        WalkMode::Scoped { .. } => strict(walk),
+        WalkMode::TopLevel => {
+            advance_scope(&mut walk.bound, clause);
+            Ok(())
+        }
+    }
+}
+
 /// One clause of [`walk_clauses_dispatch`]: the arm list itself.
 fn walk_one_clause(
     clause: &Clause,
@@ -232,42 +251,27 @@ fn walk_one_clause(
     mode: &mut WalkMode<'_>,
 ) -> Result<(), EngineError> {
     match clause {
-        Clause::Match(mc) => match &*mode {
-            WalkMode::Scoped { .. } => {
-                bind_pattern_vars_checked(&mc.pattern, &walk.imported, &mut walk.bound)?;
-                if let Some(sv) = search_score_var(mc) {
-                    check_and_insert_pattern_var(sv, &walk.imported, &mut walk.bound)?;
-                }
+        Clause::Match(mc) => bind_by_mode(mode, walk, clause, |w| {
+            bind_pattern_vars_checked(&mc.pattern, &w.imported, &mut w.bound)?;
+            if let Some(sv) = search_score_var(mc) {
+                check_and_insert_pattern_var(sv, &w.imported, &mut w.bound)?;
             }
-            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-        },
-        Clause::Merge(mc) => match &*mode {
-            WalkMode::Scoped { .. } => {
-                bind_pattern_vars_checked(
-                    std::slice::from_ref(&mc.pattern),
-                    &walk.imported,
-                    &mut walk.bound,
-                )?;
-            }
-            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-        },
-        Clause::Create(cc) => match &*mode {
-            WalkMode::Scoped { .. } => {
-                bind_pattern_vars_checked(&cc.pattern, &walk.imported, &mut walk.bound)?;
-            }
-            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-        },
+            Ok(())
+        })?,
+        Clause::Merge(mc) => bind_by_mode(mode, walk, clause, |w| {
+            bind_pattern_vars_checked(std::slice::from_ref(&mc.pattern), &w.imported, &mut w.bound)
+        })?,
+        Clause::Create(cc) => bind_by_mode(mode, walk, clause, |w| {
+            bind_pattern_vars_checked(&cc.pattern, &w.imported, &mut w.bound)
+        })?,
         Clause::Unwind(uw) => {
             // The row source reads only names already in scope
             // (both policies), then binds its alias under the
             // policy's own rule.
             check_expr_vars_defined(&uw.expr, &walk.bound)?;
-            match &*mode {
-                WalkMode::Scoped { .. } => {
-                    check_and_insert(&uw.alias, &walk.imported, &mut walk.bound)?;
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            }
+            bind_by_mode(mode, walk, clause, |w| {
+                check_and_insert(&uw.alias, &w.imported, &mut w.bound)
+            })?;
         }
         // A `LOAD CSV` row variable is a body binding like an
         // `UNWIND` alias: its source expression reads only names
@@ -276,12 +280,9 @@ fn walk_one_clause(
         // body reads it.
         Clause::LoadCSV(lc) => {
             check_expr_vars_defined(&lc.source, &walk.bound)?;
-            match &*mode {
-                WalkMode::Scoped { .. } => {
-                    check_and_insert(&lc.alias, &walk.imported, &mut walk.bound)?;
-                }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            }
+            bind_by_mode(mode, walk, clause, |w| {
+                check_and_insert(&lc.alias, &w.imported, &mut w.bound)
+            })?;
         }
         // A static `USE` name (`neo4j`, `composite.constituent`) names a
         // graph, never a variable: the namespace resolution owns the name
@@ -292,14 +293,12 @@ fn walk_one_clause(
         // (`graph.byName(x)`) reads the body's names in the strict walk
         // only; at top level the lenient policy binds nothing and checks
         // nothing here.
-        Clause::Use(uc) => match &*mode {
-            WalkMode::Scoped { .. } => {
-                if uc.static_graph_name().is_none() {
-                    check_expr_vars_defined(&uc.graph_expr, &walk.bound)?;
-                }
+        Clause::Use(uc) => bind_by_mode(mode, walk, clause, |w| {
+            if uc.static_graph_name().is_none() {
+                check_expr_vars_defined(&uc.graph_expr, &w.bound)?;
             }
-            WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-        },
+            Ok(())
+        })?,
         // The row-producing catalog commands (e.g. a SHOW clause, a
         // fresh row source like MATCH with no prior clauses) put
         // their effective output columns — YIELD'd, or the full
@@ -309,18 +308,16 @@ fn walk_one_clause(
         // RETURN collect(name) }`: one guard, the same catalog
         // classification the other scope walkers use.
         c if crate::show_columns::is_catalog_clause(c) => {
-            match &*mode {
-                // The ordered column `Vec` (not the set-typed
-                // `clause_introduced_names` fold) fixes the shadow-error
-                // order; `catalog_output_names` is the one point the
-                // engine-generated column text is classified.
-                WalkMode::Scoped { .. } => {
-                    for v in crate::show_columns::catalog_output_names(c) {
-                        check_and_insert(&v, &walk.imported, &mut walk.bound)?;
-                    }
+            // The ordered column `Vec` (not the set-typed
+            // `clause_introduced_names` fold) fixes the shadow-error
+            // order; `catalog_output_names` is the one point the
+            // engine-generated column text is classified.
+            bind_by_mode(mode, walk, clause, |w| {
+                for v in crate::show_columns::catalog_output_names(c) {
+                    check_and_insert(&v, &w.imported, &mut w.bound)?;
                 }
-                WalkMode::TopLevel => advance_scope(&mut walk.bound, clause),
-            }
+                Ok(())
+            })?;
         }
         Clause::With(wc) => {
             // The one WITH policy of this file ([`apply_with_to_scope`]),
@@ -405,14 +402,12 @@ fn walk_one_clause(
         // so this dispatch never re-splits the canonical
         // introduction fold (a row source with an expression to
         // check gets its own arm above).
-        other => match &*mode {
-            WalkMode::Scoped { .. } => {
-                for name in clause_introduced_names(other) {
-                    check_and_insert(&name, &walk.imported, &mut walk.bound)?;
-                }
+        other => bind_by_mode(mode, walk, other, |w| {
+            for name in clause_introduced_names(other) {
+                check_and_insert(&name, &w.imported, &mut w.bound)?;
             }
-            WalkMode::TopLevel => advance_scope(&mut walk.bound, other),
-        },
+            Ok(())
+        })?,
     }
     Ok(())
 }
