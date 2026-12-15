@@ -35,9 +35,9 @@ fn strictness_store() -> relate::Connection {
     c
 }
 
-/// Grouping, field groups, ranges, regular expressions, the `+`/`-`/`!`
-/// modifiers, phrase slop, and stray colons: each is rejected, where the
-/// parser before the fix answered a plausible-looking wrong set.
+/// Ranges, regular expressions, phrase slop, empty/unbalanced groups,
+/// misplaced modifiers, and stray colons: each is rejected on both entry
+/// points, never silently read as a flat OR.
 #[test]
 fn unsupported_lucene_constructs_are_syntax_errors_on_both_paths() {
     let mut c = strictness_store();
@@ -45,22 +45,19 @@ fn unsupported_lucene_constructs_are_syntax_errors_on_both_paths() {
         &mut c,
         ("Doc", "ft"),
         &[
-            "(gamma OR one) AND beta",
-            "beta AND (gamma OR one)",
-            "alpha OR (beta AND gamma)",
-            "body:(alpha OR delta)",
-            "title:(alpha)",
             "title:[b TO c]",
             "title:{alpha TO carrot}",
             "/gam.*/",
-            "+alpha +beta",
-            "alpha -beta",
-            "alpha !beta",
-            "alpha AND !beta",
-            "alpha AND -beta",
+            "title:/gam.*/",
             "\"alpha beta\"~2",
+            "()",
+            "(alpha",
+            "alpha)",
+            "(alpha)~1",
+            "title:+alpha",
+            "title:-alpha",
+            "title:!alpha",
             "GPT-4: overview",
-            "what is (attention)?",
             "a:b:c",
         ],
     );
@@ -78,12 +75,13 @@ fn syntax_errors_name_the_offending_character_on_both_paths() {
         ("Doc", "ft"),
         &[
             ("GPT-4: overview", ':'),
-            ("what is (attention)?", '('),
+            ("(alpha", '('),
+            ("alpha)", ')'),
             ("title:[b TO c]", '['),
             ("/gam.*/", '/'),
-            ("+alpha", '+'),
-            ("-alpha", '-'),
-            ("!alpha", '!'),
+            ("title:+alpha", '+'),
+            ("title:-alpha", '-'),
+            ("title:!alpha", '!'),
             ("\"alpha beta\"~2", '~'),
         ],
     );

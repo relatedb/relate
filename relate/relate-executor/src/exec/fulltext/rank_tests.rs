@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use super::analyzer::PositionedToken;
 use super::corpus::CorpusMemo;
-use super::query::{parse, Clause, Occur};
-use super::scoring::{bm25_idf, bm25_score, resolve_clause, FieldMatch};
+use super::query::{parse, Group, Leaf, Node, Occur};
+use super::scoring::{bm25_idf, bm25_score, resolve_leaf, FieldMatch};
 use super::{rank, resolve_analyzers, take_docs_scored, Analyzer, FulltextScan};
 use crate::exec::candidates::{index_population, TopWindow};
 use crate::exec::test_support::exec_autocommit;
@@ -98,6 +98,29 @@ const QUERIES: &[&str] = &[
     "alpha AND NOT alpha",
     "alpha~1 AND NOT lamp*",
     "title:\"alpha bravo\" body:\"alpha bravo\"^2",
+    // Grouping parentheses, nested groups, group boosts, field groups, and
+    // `+`/`-`/`!` clause modifiers.
+    "(alpha OR bravo) AND charlie",
+    "alpha OR (bravo AND charlie)",
+    "alpha AND NOT (bravo OR charlie)",
+    "alpha AND NOT (bravo AND charlie)",
+    "((alpha OR bravo)^2 AND (charlie OR delta))^1.5",
+    "(alpha OR bravo)^0 AND charlie",
+    "title:(alpha OR bravo)",
+    "title:(alpha AND body:(bravo OR charlie))",
+    "title:(alpha AND *:bravo)^2",
+    "+alpha -bravo",
+    "+alpha !bravo",
+    "alpha -bravo",
+    "alpha !bravo",
+    "-alpha",
+    "!alpha",
+    "+alpha bravo",
+    "alpha +bravo",
+    "+(alpha OR bravo) -(charlie OR delta)",
+    "+title:\"alpha bravo\" -body:charlie",
+    "alpha AND NOT (NOT bravo)",
+    "title:(+alpha -bravo) OR body:(+charlie !delta)",
 ];
 
 /// The windows the battery runs under: a small window, a page, and a
@@ -171,12 +194,12 @@ impl WalkCorpus {
     }
 }
 
-/// One clause's contribution on one document — the walk's own scoring,
+/// One leaf's contribution on one document — the walk's own scoring,
 /// verbatim: fields fold in property order, alternatives in resolution
 /// order, a field's alternatives folded into a field sum before the
 /// field sums add.
-fn walk_clause_score(
-    clause: &Clause,
+fn walk_leaf_score(
+    leaf: &Leaf,
     resolved: &[(usize, FieldMatch)],
     doc: &WalkDoc,
     stats: &[WalkFieldStats],
@@ -187,7 +210,73 @@ fn walk_clause_score(
     });
     fields
         .fold(None, |sum, score| Some(sum.unwrap_or(0.0) + score))
-        .map(|score| score * clause.boost)
+        .map(|score| score * leaf.boost)
+}
+
+/// Forward-walk resolved node mirroring [`Group`] / [`Node`].
+enum WalkNode<'a> {
+    Leaf(&'a Leaf, Vec<(usize, FieldMatch)>),
+    Group(WalkGroup<'a>),
+}
+
+struct WalkGroup<'a> {
+    clauses: Vec<(Occur, WalkNode<'a>)>,
+    boost: f64,
+}
+
+fn resolve_walk_group<'a>(
+    group: &'a Group,
+    corpus: &crate::fulltext_corpus::Corpus,
+) -> WalkGroup<'a> {
+    let clauses = group
+        .clauses
+        .iter()
+        .map(|c| {
+            let node = match &c.node {
+                Node::Leaf(leaf) => WalkNode::Leaf(leaf, resolve_leaf(leaf, corpus)),
+                Node::Group(sub) => WalkNode::Group(resolve_walk_group(sub, corpus)),
+            };
+            (c.occur, node)
+        })
+        .collect();
+    WalkGroup {
+        clauses,
+        boost: group.boost,
+    }
+}
+
+/// Recursive forward-walk evaluation of one boolean group on one document.
+fn walk_group_score(group: &WalkGroup<'_>, doc: &WalkDoc, stats: &[WalkFieldStats]) -> Option<f64> {
+    let needs_should = !group.clauses.iter().any(|(occur, _)| *occur == Occur::Must);
+    let mut musts_hold = true;
+    let mut should_holds = false;
+    let mut prohibited = false;
+    let mut score = 0.0;
+    for (occur, node) in &group.clauses {
+        let contribution = match node {
+            WalkNode::Leaf(leaf, fields) => walk_leaf_score(leaf, fields, doc, stats),
+            WalkNode::Group(sub) => walk_group_score(sub, doc, stats),
+        };
+        match occur {
+            Occur::MustNot => prohibited |= contribution.is_some(),
+            Occur::Must => {
+                musts_hold &= contribution.is_some();
+                if let Some(s) = contribution {
+                    score += s;
+                }
+            }
+            Occur::Should => {
+                if let Some(s) = contribution {
+                    should_holds = true;
+                    score += s;
+                }
+            }
+        }
+    }
+    if !(musts_hold && !prohibited && (should_holds || !needs_should)) {
+        return None;
+    }
+    Some(score * group.boost)
 }
 
 /// One clause's score on one document field, the walk's own — `None`
@@ -270,36 +359,17 @@ fn walk_rank(
     skip: usize,
     limit: usize,
 ) -> Vec<(i64, f64)> {
-    let clauses = parse(query, scan.analyzers.query).expect("a battery query parses");
-    if clauses.is_empty() {
+    let group = parse(query, scan.analyzers.query).expect("a battery query parses");
+    if group.clauses.is_empty() {
         return Vec::new();
     }
     let corpus = memo
         .corpus(graph, &scan.detail, scan.analyzers.index)
         .unwrap();
-    let resolved: Vec<Vec<(usize, FieldMatch)>> = clauses
-        .iter()
-        .map(|clause| resolve_clause(clause, &corpus))
-        .collect();
-    let needs_should = !clauses.iter().any(|clause| clause.occur == Occur::Must);
+    let resolved = resolve_walk_group(&group, &corpus);
     let mut window = TopWindow::new(skip, limit);
     for doc in &walk.docs {
-        let mut musts_hold = true;
-        let mut should_holds = false;
-        let mut prohibited = false;
-        let mut score = 0.0;
-        for (clause, fields) in clauses.iter().zip(&resolved) {
-            let contribution = walk_clause_score(clause, fields, doc, &walk.stats);
-            if let Some(contribution) = contribution {
-                score += contribution;
-            }
-            match clause.occur {
-                Occur::MustNot => prohibited |= contribution.is_some(),
-                Occur::Must => musts_hold &= contribution.is_some(),
-                Occur::Should => should_holds |= contribution.is_some(),
-            }
-        }
-        if musts_hold && !prohibited && (should_holds || !needs_should) {
+        if let Some(score) = walk_group_score(&resolved, doc, &walk.stats) {
             window.push(score, doc.id);
         }
     }
@@ -457,6 +527,15 @@ fn the_scan_scores_only_the_admitted_documents() {
     assert_eq!((rows, scored), (0, 0));
     let (rows, scored) = run("\"needle zzqxv\"");
     assert_eq!((rows, scored), (0, 0));
+    // Grouped queries and +/-/! modifiers still score only admitted documents.
+    let (rows, scored) = run("(needle OR straw) AND haystack");
+    assert_eq!((rows, scored), (2, 2));
+    let (rows, scored) = run("+haystack -needle -straw");
+    assert_eq!((rows, scored), (1, 1));
+    let (rows, scored) = run("+haystack !(needle OR straw)");
+    assert_eq!((rows, scored), (1, 1));
+    let (rows, scored) = run("(zzqxv OR missing) AND haystack");
+    assert_eq!((rows, scored), (0, 0));
 }
 
 /// ADR-0781 two-size work pin: second and later statements over an unchanged
@@ -511,16 +590,17 @@ fn second_statement_work_is_flat_across_index_sizes() {
         let warm = run_stmt("uniquetoken");
         assert_eq!(warm, (1, 1, 1, 1));
 
-        // Second, third and fourth statements hit the graph cache: zero
-        // builds, flat scored-document work across index sizes.
+        // Second, third, fourth and fifth statements hit the graph cache:
+        // zero builds, flat scored-document work across index sizes.
         let absent = run_stmt("zzqxv_absent");
         let rare = run_stmt("uniquetoken");
         let phrase = run_stmt("\"uniquetoken common\"");
-        (absent, rare, phrase)
+        let grouped = run_stmt("+(uniquetoken OR zzqxv_absent) -filler");
+        (absent, rare, phrase, grouped)
     };
 
-    let (small_absent, small_rare, small_phrase) = measure("FtFlatSmall", 100);
-    let (large_absent, large_rare, large_phrase) = measure("FtFlatLarge", 1_000);
+    let (small_absent, small_rare, small_phrase, small_grouped) = measure("FtFlatSmall", 100);
+    let (large_absent, large_rare, large_phrase, large_grouped) = measure("FtFlatLarge", 1_000);
 
     assert_eq!(small_absent, (0, 0, 0, 1));
     assert_eq!(large_absent, (0, 0, 0, 1));
@@ -528,6 +608,8 @@ fn second_statement_work_is_flat_across_index_sizes() {
     assert_eq!(large_rare, (1, 1, 0, 1));
     assert_eq!(small_phrase, (1, 1, 0, 1));
     assert_eq!(large_phrase, (1, 1, 0, 1));
+    assert_eq!(small_grouped, (1, 1, 0, 1));
+    assert_eq!(large_grouped, (1, 1, 0, 1));
 }
 
 /// Many-clause sums are order-sensitive in floating point: a query of

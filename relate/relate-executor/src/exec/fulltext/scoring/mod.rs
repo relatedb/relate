@@ -23,8 +23,9 @@ use std::collections::BinaryHeap;
 use relate_core::Result;
 
 use super::distance::bounded_distance;
-use super::query::{Clause, Phrase, Target};
+use super::query::{Leaf, Phrase, Target};
 use super::wildcard::Pattern;
+use super::{DocHeap, DOC_HEAP_SLOT_BYTES};
 use crate::fulltext_corpus::{Corpus, CorpusField, DocTfIter, FieldStats, Posting, TermPostings};
 use crate::memory::vec_heap_exact;
 use crate::overlay::ExecGraph;
@@ -133,27 +134,26 @@ fn expand_fuzzy(term: &str, max_edits: u8, stat: &FieldStats) -> Vec<Alternative
         .collect()
 }
 
-/// A parsed clause resolved against the index vocabulary: the addressed
+/// A parsed leaf clause resolved against the index vocabulary: the addressed
 /// fields (the corpus's property order) with the any-of group of terms
 /// each matches there. The `property:` filter is applied here, so a
 /// field outside it — or a name the index does not carry — leaves the
-/// clause no fields, and it matches nothing.
-pub(super) fn resolve_clause(clause: &Clause, corpus: &Corpus) -> Vec<(usize, FieldMatch)> {
+/// leaf no fields, and it matches nothing.
+pub(super) fn resolve_leaf(leaf: &Leaf, corpus: &Corpus) -> Vec<(usize, FieldMatch)> {
     corpus
         .fields
         .iter()
         .enumerate()
         // The `property:` prefix: `None` (or `*:`) addresses every field;
-        // a name outside the index addresses none, and the clause matches
+        // a name outside the index addresses none, and the leaf matches
         // nothing.
         .filter(|(_, field)| {
-            clause
-                .property
+            leaf.property
                 .as_deref()
                 .is_none_or(|wanted| wanted == field.property.as_ref())
         })
         .map(|(field, corpus_field)| {
-            let matched = match &clause.target {
+            let matched = match &leaf.target {
                 Target::Term(term) => FieldMatch::Weighted(vec![Alternative {
                     term: term.clone(),
                     weight: 1.0,
@@ -217,7 +217,7 @@ impl Iterator for Source<'_> {
 /// terms the wildcard matched.
 pub(super) struct PostingUnion<'a> {
     lists: Vec<std::slice::Iter<'a, Posting>>,
-    heads: BinaryHeap<Reverse<(u32, usize)>>,
+    heads: DocHeap,
 }
 
 impl<'a> PostingUnion<'a> {
@@ -327,15 +327,11 @@ fn charged_union_lists<'a>(
     graph: &ExecGraph<'_>,
     matched: impl Iterator<Item = &'a TermPostings>,
 ) -> Result<Vec<std::slice::Iter<'a, Posting>>> {
-    let per_list = (std::mem::size_of::<std::slice::Iter<'a, Posting>>()
-        + std::mem::size_of::<Reverse<(u32, usize)>>()) as u64;
+    let per_list =
+        std::mem::size_of::<std::slice::Iter<'a, Posting>>() as u64 + DOC_HEAP_SLOT_BYTES;
     let mut lists = Vec::new();
     for postings in matched {
-        if lists.len() == lists.capacity() {
-            let grown = (lists.capacity() * 2).max(4);
-            graph.check_expression_allocation(vec_heap_exact(grown, per_list))?;
-            lists.reserve_exact(grown - lists.len());
-        }
+        graph.reserve_expression_vec(&mut lists, 1, per_list)?;
         lists.push(postings.postings().iter());
     }
     Ok(lists)

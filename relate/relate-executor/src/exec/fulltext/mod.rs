@@ -32,11 +32,12 @@
 //!
 //! The query syntax accepts the forms `docs/reference/cypher-syntax.md`
 //! documents — terms, exact phrases (`"alpha beta"`), boolean operators,
-//! property prefixes, fuzzy, wildcard, boost, and backslash/quote escaping —
-//! and rejects the rest with an authored syntax error naming the offending
-//! character: grouping parentheses, field groups, ranges, regular
-//! expressions, `+`/`-`/`!` clause modifiers, and phrase slop are never
-//! silently read as a flat OR (see [`query`], ADR-0672, ADR-0805). The index's own
+//! `+`/`-`/`!` clause modifiers, grouping parentheses (`(a OR b)^2`) and
+//! field groups (`field:(a OR b)`), property prefixes, fuzzy, wildcard,
+//! boost, and backslash/quote escaping — and rejects the rest with an
+//! authored syntax error naming the offending character: ranges, regular
+//! expressions, and phrase slop are never silently read as a flat OR (see
+//! [`query`], ADR-0672, ADR-0805, ADR-0927). The index's own
 //! `fulltext.analyzer` config runs its full analysis on the stored tokens —
 //! accent folding for `standard-folding`, stop-word filtering and Porter
 //! stemming for `english`, CJK bigrams for `cjk` — and a query without
@@ -83,6 +84,7 @@ pub(crate) use corpus::CorpusMemo;
 pub use corpus_build::take_fulltext_parallel_corpus_builds;
 
 mod analyzer;
+mod bool_tree;
 mod corpus;
 mod corpus_build;
 mod distance;
@@ -92,6 +94,14 @@ mod query;
 mod scoring;
 mod stemmer;
 mod wildcard;
+
+/// Min-heap of `(doc, stream_index)` shared by the k-way merge frontier
+/// ([`merge`]) and wildcard posting unions ([`scoring`]).
+type DocHeap = std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize)>>;
+
+/// Heap bytes of one [`DocHeap`] slot, shared by the expression-budget charges
+/// in [`merge`] and [`scoring`] (ADR-0463).
+const DOC_HEAP_SLOT_BYTES: u64 = std::mem::size_of::<std::cmp::Reverse<(u32, usize)>>() as u64;
 
 pub(crate) use analyzer::{analyzer_catalog, Analyzer, Analyzers};
 use query::parse;
@@ -253,12 +263,12 @@ fn rank(
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<Vec<(i64, f64)>> {
     let FulltextScan { detail, analyzers } = scan;
-    let clauses = parse(query, analyzers.query)?;
-    if clauses.is_empty() {
+    let group = parse(query, analyzers.query)?;
+    if group.clauses.is_empty() {
         return Ok(Vec::new());
     }
     let corpus = memo.corpus(graph, detail, analyzers.index)?;
-    merge::rank_streamed(graph, detail, &corpus, &clauses, window, filters)
+    merge::rank_streamed(graph, detail, &corpus, &group, window, filters)
 }
 
 /// The documents scans on this thread have scored since the last take —

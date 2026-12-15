@@ -166,6 +166,24 @@ pub fn fulltext_agree(
     clause
 }
 
+/// Assert each `(query, expected)` pair returns the same sorted `property`
+/// names through both the SEARCH clause and `queryNodes` on `(label, index)`.
+pub fn assert_agree_on_both_paths(
+    c: &mut relate::Connection,
+    (label, index): (&str, &str),
+    property: &str,
+    limit: u32,
+    cases: &[(&str, &[&str])],
+) {
+    for &(query, expected) in cases {
+        assert_eq!(
+            sorted_names(&fulltext_agree(c, label, index, property, limit, query)),
+            expected,
+            "{query}"
+        );
+    }
+}
+
 /// Run one rejected query through both the SEARCH clause and `queryNodes`,
 /// asserting both fail with a typed syntax error, and return their errors.
 fn syntax_errors_on_both_paths(

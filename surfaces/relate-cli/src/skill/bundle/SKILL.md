@@ -231,10 +231,11 @@ bigrams) differ from the default — `CALL db.index.fulltext.listAvailableAnalyz
 lists all 45 Neo4j names and descriptions for compatibility, but every other
 name (e.g. `latvian`, `german`, `swedish`) falls back to the default with no
 stemming or stop words (`SHOW INDEXES` shows the configured name). Query
-strings: bare terms are OR, `"a b"` is a
-phrase, `a AND b` / `NOT a` (uppercase), `field:term`, `term*`, `term~`,
-`term^B`; the Lucene `+`/`-` modifiers and grouping parentheses are refused
-with a syntax error (escape or quote them). Full grammar:
+strings: bare terms are OR, `"a b"` is a phrase, `a AND b` / `NOT a`
+(uppercase), `+term` / `-term` / `!term` modifiers, `(a OR b)^B` grouping and
+`field:(a OR b)` field groups, `field:term`, `term*`, `term~`, `term^B`; ranges
+(`[a TO b]`), regex (`/re/`), and phrase slop (`"a b"~N`) are refused with a
+syntax error (escape or quote them). Full grammar:
 `docs/reference/cypher-syntax.md`. There is no snippet/highlight output yet.
 
 Extensions beyond openCypher: label expressions (`n:A|B&!C`), quantified

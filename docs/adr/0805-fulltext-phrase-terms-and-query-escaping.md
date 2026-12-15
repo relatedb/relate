@@ -158,3 +158,11 @@ the posting layout.
   (a second unescaped `:`) is now rejected instead of silently split.
 - No on-disk store format changes: fulltext corpora are built in memory from
   stored properties.
+
+## Later references
+
+- [ADR-0927](./0927-fulltext-grouping-parentheses-and-clause-modifiers.md) adds
+  grouping parentheses (`(...)`, `(a OR b)^B`), field groups (`field:(...)`),
+  and `+`/`-`/`!` clause modifiers on top of the strict query scanner and
+  streaming k-way merge, keeping ranges, regular expressions, phrase slop, and
+  malformed/empty groups refused.

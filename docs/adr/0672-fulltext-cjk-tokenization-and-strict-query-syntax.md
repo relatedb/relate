@@ -126,3 +126,8 @@ plausible wrong result.
   (`"alpha beta"~N`) rejected, rejects a second unescaped `:` inside a term,
   documents the full escape vocabulary, and names the offending character in
   syntax errors.
+- [ADR-0927](./0927-fulltext-grouping-parentheses-and-clause-modifiers.md)
+  lifts the refusal on grouping parentheses (`(...)`, `(a OR b)^B`), field
+  groups (`field:(...)`), and `+`/`-`/`!` clause modifiers while keeping ranges
+  (`[a TO b]`, `{a TO b}`), regular expressions (`/re/`), phrase slop
+  (`"a b"~N`), and empty or unbalanced groups strictly rejected.

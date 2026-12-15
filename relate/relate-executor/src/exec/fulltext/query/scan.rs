@@ -1,11 +1,13 @@
-//! The fulltext query scanner: the query text split into whole words
-//! (quotes and escapes resolved) and the `~N` / `^B` suffix grammar.
-//! [`super::parse`] reads its words.
+//! The fulltext query scanner: the query text split into lexical tokens
+//! (words with quotes and escapes resolved, leading `+`/`-`/`!` clause
+//! modifiers, `field:(` prefixes, and grouping parentheses) and the `~N` /
+//! `^B` suffix grammar. [`super::parse`] reads its tokens.
 
 use relate_core::{Error, Result};
 
 use super::super::analyzer::has_token;
 use super::super::wildcard::Pattern;
+use super::Occur;
 
 /// Lucene's `FuzzyQuery` ceiling on edits (its Levenshtein automata stop at
 /// distance 2) and the default a bare `~` selects.
@@ -46,10 +48,47 @@ pub(super) struct Suffix {
     pub(super) boost: f64,
 }
 
-/// The clause modifiers Lucene reads at a term's start (`+term`, `-term`,
-/// `!term`) and this parser rejects — a shared vocabulary, because a literal
-/// one must travel escaped for the parser's printed-form judgement.
-pub(super) const CLAUSE_MODIFIERS: [char; 3] = ['+', '-', '!'];
+/// A leading clause modifier (`+` required, `-` or `!` prohibited) scanned at
+/// the start of a clause or group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Modifier {
+    Plus,
+    Minus,
+    Bang,
+}
+
+impl Modifier {
+    const ALL: [Self; 3] = [Self::Plus, Self::Minus, Self::Bang];
+
+    /// The symbol character and [`Occur`] role of each modifier — one
+    /// exhaustive `match`, so adding a variant is a compile-time error rather
+    /// than a runtime index panic.
+    const fn entry(self) -> (char, Occur) {
+        match self {
+            Self::Plus => ('+', Occur::Must),
+            Self::Minus => ('-', Occur::MustNot),
+            Self::Bang => ('!', Occur::MustNot),
+        }
+    }
+
+    pub(super) fn from_char(c: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_char() == c)
+    }
+
+    pub(super) fn strip_leading(text: &str) -> Option<(Self, &str)> {
+        Self::ALL
+            .into_iter()
+            .find_map(|m| text.strip_prefix(m.as_char()).map(|rest| (m, rest)))
+    }
+
+    pub(super) fn as_char(self) -> char {
+        self.entry().0
+    }
+
+    pub(super) fn occur(self) -> Occur {
+        self.entry().1
+    }
+}
 
 /// Characters the later stages read as syntax; a literal one travels as `\c`
 /// (the pattern parser unescapes it, the field splitter, leading-form guard
@@ -57,14 +96,13 @@ pub(super) const CLAUSE_MODIFIERS: [char; 3] = ['+', '-', '!'];
 fn is_syntax(c: char) -> bool {
     matches!(c, '*' | '?' | '\\' | ':' | '/')
         || SUFFIX_MARKERS.contains(&c)
-        || CLAUSE_MODIFIERS.contains(&c)
+        || Modifier::from_char(c).is_some()
 }
 
 /// The Lucene construct an unsupported character belongs to, for the
 /// rejection text; `None` for a character this parser reads as text.
 fn unsupported(c: char) -> Option<&'static str> {
     match c {
-        '(' | ')' => Some("grouping parentheses"),
         '[' | ']' | '{' | '}' => Some("range brackets"),
         _ => None,
     }
@@ -172,23 +210,40 @@ impl Word {
     }
 }
 
-/// Take the open word into `words` when it is non-empty (`Word::default`
+/// One lexical token emitted by [`lex`]: a scanned word, a leading clause
+/// modifier (`+`, `-`, `!`), or a grouping parenthesis (carrying an optional
+/// `field` name when immediately preceded by a live `field:` prefix).
+#[derive(Debug)]
+pub(super) enum Token {
+    Word(Word),
+    Modifier(Modifier),
+    /// Opening `(` of a boolean group; `field` holds the raw field name
+    /// (without the trailing `:`) when written as `field:(`.
+    LParen {
+        field: Option<String>,
+    },
+    RParen,
+}
+
+/// Take the open word into `tokens` when it is non-empty (`Word::default`
 /// starts the next one); its text is judged by the parser.
-fn flush(words: &mut Vec<Word>, open: &mut Word) {
+fn flush(tokens: &mut Vec<Token>, open: &mut Word) {
     if !open.text.is_empty() {
-        words.push(std::mem::take(open));
+        tokens.push(Token::Word(std::mem::take(open)));
     }
 }
 
-/// Scan the query into whole words, resolving quotes and escapes and nothing
-/// else. A quoted character, or one after a backslash, is literal text: a
-/// syntax character stays escaped for the later stages, `\"` is a quote that
-/// never toggles quoting, and a separator after a backslash joins its word.
-/// A trailing backslash, a quote left open at the end of the query, an
-/// unsupported grouping/range character outside quotes, and an unsupported
-/// word form are typed syntax errors.
-pub(super) fn lex(query: &str) -> Result<Vec<Word>> {
-    let mut words = Vec::new();
+/// Scan the query into lexical tokens, resolving quotes and escapes. A quoted
+/// character, or one after a backslash, is literal text: a syntax character
+/// stays escaped for the later stages, `\"` is a quote that never toggles
+/// quoting, and a separator after a backslash joins its word. Unescaped `(`
+/// and `)` open and close boolean groups (attaching an immediately preceding
+/// live `field:` onto [`Token::LParen`]), and leading unescaped `+`, `-`,
+/// or `!` emits [`Token::Modifier`]. A trailing backslash, a quote left open
+/// at the end of the query, and unsupported range brackets outside quotes are
+/// typed syntax errors.
+pub(super) fn lex(query: &str) -> Result<Vec<Token>> {
+    let mut tokens = Vec::new();
     let mut open = Word::default();
     let mut chars = query.chars();
     while let Some(c) = chars.next() {
@@ -196,13 +251,28 @@ pub(super) fn lex(query: &str) -> Result<Vec<Word>> {
             open.push_escaped(&mut chars, query)?;
         } else if c == '"' {
             if !open.ends_with_live_colon {
-                flush(&mut words, &mut open);
+                flush(&mut tokens, &mut open);
             }
             open.push_quoted(&mut chars, query)?;
             // The quoted term closes the word: a suffix right after it
             // (`title:"alpha"~2`) reattaches through the parser's glue, and
             // text glued to it is a word of its own.
-            flush(&mut words, &mut open);
+            flush(&mut tokens, &mut open);
+        } else if c == '(' {
+            let field = if open.ends_with_live_colon {
+                let mut raw = std::mem::take(&mut open).text;
+                raw.pop();
+                Some(raw)
+            } else {
+                flush(&mut tokens, &mut open);
+                None
+            };
+            tokens.push(Token::LParen { field });
+        } else if c == ')' {
+            flush(&mut tokens, &mut open);
+            tokens.push(Token::RParen);
+        } else if let Some(modifier) = Modifier::from_char(c).filter(|_| open.text.is_empty()) {
+            tokens.push(Token::Modifier(modifier));
         } else if let Some(construct) = unsupported(c) {
             return Err(query_error(
                 query,
@@ -211,13 +281,13 @@ pub(super) fn lex(query: &str) -> Result<Vec<Word>> {
                 ),
             ));
         } else if c.is_whitespace() {
-            flush(&mut words, &mut open);
+            flush(&mut tokens, &mut open);
         } else {
             open.push_live(c);
         }
     }
-    flush(&mut words, &mut open);
-    Ok(words)
+    flush(&mut tokens, &mut open);
+    Ok(tokens)
 }
 
 /// Split a word's text into its term, its `~N` / `^B` tail (`term~N^B`,
@@ -262,16 +332,29 @@ pub(super) fn split_suffix(text: &str) -> Result<(&str, Suffix, Option<&str>)> {
         rest = tail;
     }
     if let Some(after) = rest.strip_prefix('^') {
-        let (number, tail) = take_number(after);
-        suffix.boost = boost_value(number).map_err(|reason| malformed(text, reason))?;
-        if !tail.is_empty() {
-            return Err(malformed(
-                text,
-                "unexpected text after the `^` boost (expected term~N^B)",
-            ));
-        }
+        suffix.boost = parse_boost_tail(text, after, "term~N^B")?;
     }
     Ok((term, suffix, None))
+}
+
+/// Parse a `^B` boost suffix immediately following a closing `)` of a
+/// parenthesized group (`after_caret` is the slice after `^`), sharing the
+/// numeric grammar with [`split_suffix`].
+pub(super) fn parse_group_boost(raw_word: &str, after_caret: &str) -> Result<f64> {
+    parse_boost_tail(raw_word, after_caret, "(group)^B")
+}
+
+/// Parse the numeric boost after `^`, rejecting trailing non-numeric text.
+fn parse_boost_tail(raw_word: &str, after_caret: &str, expected: &str) -> Result<f64> {
+    let (number, tail) = take_number(after_caret);
+    let boost = boost_value(number).map_err(|reason| malformed(raw_word, reason))?;
+    if !tail.is_empty() {
+        return Err(malformed(
+            raw_word,
+            &format!("unexpected text after the `^` boost (expected {expected})"),
+        ));
+    }
+    Ok(boost)
 }
 
 /// The leading `digits[.digits]` of `s` and what follows it (the number is
@@ -348,13 +431,23 @@ fn boost_value(raw: &str) -> std::result::Result<f64, &'static str> {
 mod tests {
     use super::*;
 
-    /// One query's words, text only — the scanner's shape most tests
-    /// assert on.
+    /// One query's words, text only — for word-only scanner tests.
     fn lexed(query: &str) -> Vec<String> {
+        lexed_words(query)
+            .into_iter()
+            .map(|word| word.text)
+            .collect()
+    }
+
+    /// One query's scanned words (expecting only `Token::Word`).
+    fn lexed_words(query: &str) -> Vec<Word> {
         lex(query)
             .expect("a well-formed query")
             .into_iter()
-            .map(|word| word.text)
+            .map(|token| match token {
+                Token::Word(word) => word,
+                other => panic!("expected Word token, got {other:?}"),
+            })
             .collect()
     }
 
@@ -371,7 +464,7 @@ mod tests {
         // Outside quotes `\\` is a literal backslash and the `*` stays live.
         assert_eq!(lexed(r"a\\*"), [r"a\\*"]);
         // An escaped separator joins its word as an escaped (unquoted) word.
-        let escaped = lex(r"a\ b").expect("well-formed");
+        let escaped = lexed_words(r"a\ b");
         assert_eq!(escaped.len(), 1);
         assert_eq!(escaped[0].text, "a b");
         assert_eq!(escaped[0].kind, WordKind::Escaped);
@@ -388,13 +481,13 @@ mod tests {
         // The quoted term closes the word: text glued after it is a word of
         // its own, and a suffix reattaches through the parser's glue.
         assert_eq!(lexed(r#"foo"bar"baz"#), ["foo", "bar", "baz"]);
-        let prefixed = lex(r#"title:"alpha""#).expect("well-formed");
+        let prefixed = lexed_words(r#"title:"alpha""#);
         assert_eq!(prefixed.len(), 1);
         assert_eq!(prefixed[0].text, "title:alpha");
         assert_eq!(prefixed[0].kind, WordKind::Quoted);
         // An escaped `:` is literal text, so no prefix attaches: `a\:"b"`
         // is the escaped word `a\:` and the quoted word `b`.
-        let split = lex(r#"a\:"b""#).expect("well-formed");
+        let split = lexed_words(r#"a\:"b""#);
         assert_eq!(
             split
                 .iter()
@@ -408,7 +501,7 @@ mod tests {
     fn a_quoted_word_is_quoted_and_distinguished_from_escaped_and_plain() {
         // A quoted word keeps its characters and is marked `Quoted`; quoted
         // syntax characters (`+`, `/`) travel escaped for later stages.
-        let words = lex(r#""AND" "+alpha" "/re/" \AND plain"#).expect("well-formed");
+        let words = lexed_words(r#""AND" "+alpha" "/re/" \AND plain"#);
         assert_eq!(
             words
                 .iter()
@@ -425,10 +518,39 @@ mod tests {
     }
 
     #[test]
+    fn grouping_field_prefixes_and_leading_modifiers_tokenize_distinctly() {
+        let tokens = lex(r"+title:(a OR -b)^2 !c foo-bar").expect("well-formed");
+        let summary: Vec<String> = tokens
+            .iter()
+            .map(|t| match t {
+                Token::Word(w) => format!("W({})", w.text),
+                Token::Modifier(m) => format!("M({})", m.as_char()),
+                Token::LParen { field: Some(f) } => format!("{f}:("),
+                Token::LParen { field: None } => "(".into(),
+                Token::RParen => ")".into(),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "M(+)",
+                "title:(",
+                "W(a)",
+                "W(OR)",
+                "M(-)",
+                "W(b)",
+                ")",
+                "W(^2)",
+                "M(!)",
+                "W(c)",
+                "W(foo-bar)",
+            ]
+        );
+    }
+
+    #[test]
     fn unsupported_characters_name_the_offending_char_and_escape() {
         for (query, offending) in [
-            ("what is (attention)?", '('),
-            ("attention)", ')'),
             ("title:[a TO b]", '['),
             ("title:a]", ']'),
             ("title:{a TO b}", '{'),
