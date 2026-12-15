@@ -617,9 +617,9 @@ test-bolt-compat-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_bolt_compat_probe.py
 
 ## test-release-scripts: Unit-test the release sweep, its changelog and
-##   release-notes guards, the per-channel packaging scripts, the release
-##   workflow's Linux glibc-floor drift guard, and the release runners'
-##   signing-credentials gates
+##   release-notes guards, the per-channel packaging scripts, the crates.io
+##   publish-order resolver, the release workflow's Linux glibc-floor drift
+##   guard, and the release runners' signing-credentials gates
 test-release-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_version_tokens.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_version_element.py
@@ -637,6 +637,7 @@ test-release-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_homebrew_formula.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_install_smoke.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_third_party_licenses.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_crates_publish_order.py
 	sh $(CURDIR)/scripts/tests/test_release_bump.sh
 	sh $(CURDIR)/scripts/tests/test_release_advance.sh
 	sh $(CURDIR)/scripts/tests/test_toml_sh.sh

@@ -11,7 +11,7 @@ name: Publish registries
 # Artifacts always come from the GitHub release's assets — never from
 # workflow artifacts — so the chained run and a manual re-publish a week
 # later share one code path. Registries are append-only: a partial
-# publish (say, crate 9 of 17 hits index lag) is recovered by
+# publish (say, crate 9 of the closure hits index lag) is recovered by
 # re-dispatching with only that registry enabled; already-published
 # versions are skipped by the registry itself.
 #
@@ -160,7 +160,7 @@ on:
         type: boolean
         default: true
       crates-io:
-        description: "Publish the 17-crate facade closure"
+        description: "Publish the relate facade crate closure"
         required: false
         type: boolean
         default: true
@@ -524,8 +524,71 @@ jobs:
           expected-count: 1
           dry-run: ${{ inputs.npm-dry-run }}
 
-  # crates.io (ADR-0560): the facade's 17-crate workspace closure, in
-  # topological dependency order, with a settle delay between crates
+  crates-io-order:
+    name: Compute crates.io publish order
+    needs: registry-owner
+    if: github.ref == 'refs/heads/main' && inputs.crates-io
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      crates: ${{ steps.order.outputs.crates }}
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          if find /usr/share/ca-certificates /etc/ssl/certs -iname '*emudhra*' -print -quit | grep -q .; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install stable cargo for metadata
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Resolve topological publish order
+        id: order
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.registry-owner.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
+          if [ "$(git rev-parse "$TAG^{commit}")" != "$SHA" ]; then
+            echo "::error::tag $TAG moved since registry-owner resolved $SHA" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/tag-tree"
+          git archive "$SHA" | tar -x -C "$RUNNER_TEMP/tag-tree"
+          order=$(
+            rustup run stable cargo metadata --no-deps --format-version 1 \
+              --manifest-path "$RUNNER_TEMP/tag-tree/Cargo.toml" \
+              | python3 scripts/crates_publish_order.py --metadata -
+          )
+          mapfile -t crates <<< "$order"
+          if [ "${#crates[@]}" -eq 0 ] || [ -z "${crates[0]}" ]; then
+            echo "::error::crates_publish_order.py produced no crates" >&2
+            exit 1
+          fi
+          for c in "${crates[@]}"; do
+            if [[ ! "$c" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+              echo "::error::invalid crate name in publish order: $c" >&2
+              exit 1
+            fi
+          done
+          echo "Publish order (${#crates[@]} crates): ${crates[*]}"
+          echo "crates=${crates[*]}" >> "$GITHUB_OUTPUT"
+
+  # crates.io (ADR-0560): the facade's workspace closure, in topological
+  # dependency order derived from `cargo metadata` in the unprivileged
+  # `crates-io-order` job above, with a settle delay between crates
   # because the registry index lags a fresh publish. Trusted publishing
   # (OIDC) once each crate exists; the one-time manual bootstrap (token
   # publishes, then per-crate trusted-publisher setup) is the runbook in
@@ -536,7 +599,7 @@ jobs:
   # the trusted-publishing token exchange.
   crates-io:
     name: Publish the facade closure to crates.io
-    needs: registry-owner
+    needs: [registry-owner, crates-io-order]
     # Main-only like every publish job (see pypi). Publishes the tag's
     # source closure via OIDC trusted publishing: it fails closed at
     # authentication until every crate's trusted publisher is configured
@@ -593,6 +656,7 @@ jobs:
           # Empty when the auth step was skipped; exported below only
           # when set, so a dry run behaves exactly as before.
           CRATES_IO_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+          CRATES_LIST: ${{ needs.crates-io-order.outputs.crates }}
         run: |
           set -euo pipefail
           if [ -n "$CRATES_IO_TOKEN" ]; then
@@ -601,14 +665,18 @@ jobs:
             echo "::error::crates-io-auth produced no token and this is not a dry run" >&2
             exit 1
           fi
-          crates=(
-            relate-model relate-names relate-splitter relate-core
-            relate-parser relate-catalog relate-error relate-ir
-            relate-markdown relate-codec-markdown relate-ontology relate-front
-            relate-planner
-            relate-engine-api relate-executor relate-storage
-            relate-write-local relate
-          )
+          read -r -a crates <<< "$CRATES_LIST"
+          if [ "${#crates[@]}" -eq 0 ]; then
+            echo "::error::crates-io-order produced no crates" >&2
+            exit 1
+          fi
+          for c in "${crates[@]}"; do
+            if [[ ! "$c" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+              echo "::error::invalid crate name in publish order: $c" >&2
+              exit 1
+            fi
+          done
+          echo "Publish order (${#crates[@]} crates): ${crates[*]}"
           args=()
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)

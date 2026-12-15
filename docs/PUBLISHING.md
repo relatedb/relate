@@ -105,14 +105,15 @@ artifact landed on that first release:
   `release` (done 2026-11-27). The first cut with `registries=true`
   after it proves the arm end to end.
 - [ ] crates.io (ADR-0560): the publishable set is the `relate` facade's
-  transitive workspace closure — 17 crates, all lockstep with the release
-  tag. The bootstrap claims the names without publishing source: each of
-  the 16 unclaimed names gets a manual `0.0.1` placeholder publish
+  transitive workspace closure (normal and build deps, derived dynamically
+  from `cargo metadata` at publish time), all lockstep with the release
+  tag. The bootstrap claims every new crate name without publishing source:
+  each unclaimed crate gets a manual `0.0.1` placeholder publish
   (empty crate, description, Apache-2.0, a coming-soon README); `relate`
   itself is already owned (the predecessor CLI project, ADR-0560).
   Create a **scoped, short-lived** crates.io API token for the bootstrap
   (Account Settings → API Tokens): scopes `publish-new` and
-  `publish-update` only, crate pattern `relate*` (or exactly the 17
+  `publish-update` only, crate pattern `relate*` (or the exact crate
   names), expiry of a day — never an unscoped token — then `cargo login`
   and publish the placeholders (crates.io rate-limits new-crate creation
   in bursts; a retry-with-backoff loop rides the 429 windows). The
@@ -121,13 +122,13 @@ artifact landed on that first release:
   job — the first registry version is v1.0.0 on every registry.
 
   Then, per crate on crates.io (Settings → Trusted Publishing): GitHub
-  Actions, repository `relatedb/relate`, workflow `publish-registries.yml`
-  (direct dispatch only — the chained call's OIDC token names
-  `release.yml`, the mismatch the v1.0.0 run exposed). The `crates-io`
+  Actions, repository `relatedb/relate`, environment `release`, workflows
+  `publish-registries.yml` (direct dispatch) and `release.yml` (chained
+  release cuts). The `crates-io`
   job exchanges the OIDC token for a 30-minute registry token via
   `rust-lang/crates-io-auth-action` (cargo has no OIDC credential
-  provider of its own) and fails closed at authentication until all 17
-  are configured; its publish loop skips crates whose
+  provider of its own) and fails closed at authentication until every crate
+  in the closure is configured; its publish loop skips crates whose
   versions are already on the registry, so an interrupted run can be
   re-dispatched to finish. Once the publishers are in, **revoke the
   bootstrap API token** (crates.io → Account Settings → API Tokens, then
