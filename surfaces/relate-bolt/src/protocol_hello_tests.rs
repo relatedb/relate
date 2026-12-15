@@ -1,5 +1,6 @@
 //! HELLO: the receive-timeout hint and the NOOP keep-alive behind it
-//! (ADR-0312), and the required `user_agent` (ADR-0313).
+//! (ADR-0312), the required `user_agent` (ADR-0313), and the SUCCESS shape
+//! unchanged by namespace routing: `server`, no `db` (ADR-0117 section 7).
 
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -37,6 +38,26 @@ fn hello_success_advertises_the_recv_timeout_hint() {
             "connection.recv_timeout_seconds",
             Pack::Int(120)
         )]))
+    );
+}
+
+/// HELLO is unchanged by namespace routing (ADR-0117 §7): `server`, no `db`.
+#[test]
+fn hello_success_reports_the_server_and_carries_no_db() {
+    let mut client = handshaken(ConnConfig::default());
+    send_struct(
+        &mut client,
+        Message::Hello.signature(),
+        crate::testutil::hello_fields(),
+    );
+    let hello = success_map(read_msg(&mut client));
+    assert!(
+        field(&Pack::Map(hello.clone()), "server").starts_with("Relate/"),
+        "HELLO must report the server: {hello:?}"
+    );
+    assert!(
+        !crate::testutil::keys(&hello).contains(&"db"),
+        "HELLO must not carry db: {hello:?}"
     );
 }
 

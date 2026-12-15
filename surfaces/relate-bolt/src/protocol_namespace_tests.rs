@@ -4,28 +4,17 @@
 //! transaction is open, unknown-db FAILUREs (a hidden namespace's name
 //! included, ADR-0830), non-canonical casing, USE-target echo, and DISCARD
 //! `db`.
-use super::*;
 use crate::failures::REQUEST_INVALID_CODE;
 use crate::packstream::Pack;
 use crate::requests::Message;
 use crate::testutil::{
-    assert_closes, failure_map, field, keys, read_msg, read_records, send_begin, send_commit,
-    send_pull, send_reset, send_rollback, send_run_legacy, send_run_with, send_struct, success_map,
+    assert_closes, drain_all, failure_map, field, pull_ending, read_msg, send_begin, send_commit,
+    send_reset, send_rollback, send_run_legacy, send_run_with, success_map,
 };
 use std::net::TcpStream;
 
-/// Send HELLO and return its SUCCESS metadata map.
-fn hello(client: &mut TcpStream) -> Vec<(Pack, Pack)> {
-    send_struct(
-        client,
-        Message::Hello.signature(),
-        crate::testutil::hello_fields(),
-    );
-    success_map(read_msg(client))
-}
-
 /// The [`run_and_pull`] yields: the full RECORDs, then the PULL SUCCESS map.
-type RunAndPull = (Vec<Vec<Pack>>, Vec<(Pack, Pack)>);
+type RunAndPull = (Vec<Vec<Pack>>, Pack);
 
 /// The wire form of the RUN [`run_and_pull`] sends.
 enum RunShape<'a> {
@@ -35,17 +24,27 @@ enum RunShape<'a> {
     ThreeField(Vec<(&'a str, Pack)>),
 }
 
-/// Send RUN `cypher` at 4.4 in the `shape` wire form (asserting its SUCCESS),
-/// then PULL -1; return the full RECORDs and the final PULL SUCCESS map.
-fn run_and_pull(client: &mut TcpStream, cypher: &str, shape: RunShape) -> RunAndPull {
+/// Send RUN `cypher` at 4.4 in the `shape` wire form, asserting its SUCCESS.
+fn run(client: &mut TcpStream, cypher: &str, shape: RunShape) {
     match shape {
         RunShape::ThreeField(entries) => send_run_with(client, cypher, entries),
         RunShape::TwoField => send_run_legacy(client, cypher),
     }
     success_map(read_msg(client));
-    send_pull(client, Message::Pull, vec![("n", Pack::Int(-1))]);
-    let (records, summary) = read_records(client);
-    (records, success_map(summary))
+}
+
+/// RUN `cypher` in the `shape` wire form, then PULL -1; return the full
+/// RECORDs and the final PULL SUCCESS.
+fn run_and_pull(client: &mut TcpStream, cypher: &str, shape: RunShape) -> RunAndPull {
+    run(client, cypher, shape);
+    drain_all(client, Message::Pull)
+}
+
+/// RUN `cypher` in the `shape` wire form, then DISCARD the pending result;
+/// return the DISCARD SUCCESS.
+fn run_and_discard(client: &mut TcpStream, cypher: &str, shape: RunShape) -> Pack {
+    run(client, cypher, shape);
+    pull_ending(client, Message::Discard, vec![]).1
 }
 
 /// Assert `fields` is the unknown-database FAILURE with the CE text for
@@ -63,11 +62,8 @@ fn assert_unknown_db_failure(fields: &Pack, name: &str) {
 }
 
 /// The `db` of a PULL/DISCARD SUCCESS map (ADR-0117 §7).
-fn success_db(m: &[(Pack, Pack)]) -> &str {
-    m.iter()
-        .find(|(k, _)| k.as_str() == Some("db"))
-        .and_then(|(_, v)| v.as_str())
-        .unwrap_or_else(|| panic!("SUCCESS must carry db: {m:?}"))
+fn success_db(m: &Pack) -> &str {
+    field(m, "db")
 }
 
 fn db_extra(db: Pack) -> Vec<(&'static str, Pack)> {
@@ -188,16 +184,12 @@ fn non_canonical_db_casing_echoes_the_canonical_namespace() {
     let mut client = crate::testutil::connected_client();
 
     // The driver sends non-canonical casing; the engine canonicalizes.
-    send_run_with(
+    let discard = run_and_discard(
         &mut client,
         "SHOW DATABASES",
-        db_extra(Pack::String("SYSTEM".into())),
+        RunShape::ThreeField(db_extra(Pack::String("SYSTEM".into()))),
     );
-    success_map(read_msg(&mut client));
-
     // DISCARD with a pending result reports the engine's canonical namespace.
-    send_pull(&mut client, Message::Discard, vec![]);
-    let discard = success_map(read_msg(&mut client));
     assert_eq!(success_db(&discard), "system");
 
     // The ending PULL SUCCESS is canonical too — not the raw driver string.
@@ -229,48 +221,27 @@ fn use_target_query_echoes_the_namespace_the_query_ran_in() {
 
     // DISCARD with a pending result also echoes the USE target, not the
     // session namespace.
-    send_run_legacy(
+    let discard = run_and_discard(
         &mut client,
         "USE system CALL db.info() YIELD name RETURN name",
+        RunShape::TwoField,
     );
-    success_map(read_msg(&mut client));
-    send_pull(&mut client, Message::Discard, vec![]);
-    let discard = success_map(read_msg(&mut client));
     assert_eq!(success_db(&discard), "system");
 
     // A statement without USE echoes the session namespace on DISCARD.
-    send_run_legacy(&mut client, "RETURN 1 AS n");
-    success_map(read_msg(&mut client));
-    send_pull(&mut client, Message::Discard, vec![]);
-    let discard = success_map(read_msg(&mut client));
+    let discard = run_and_discard(&mut client, "RETURN 1 AS n", RunShape::TwoField);
     assert_eq!(success_db(&discard), "neo4j");
 }
 
 #[test]
-fn discard_success_carries_db_and_hello_is_unchanged() {
-    let mut client = crate::testutil::handshaken(ConnConfig::default());
+fn discard_success_carries_db() {
+    let mut client = crate::testutil::connected_client();
 
-    // HELLO is unchanged (ADR-0117 §7): `server`, no `db`.
-    let hello = hello(&mut client);
-    assert!(
-        hello.iter().any(|(k, v)| k.as_str() == Some("server")
-            && v.as_str().is_some_and(|s| s.starts_with("Relate/"))),
-        "HELLO must report the server: {hello:?}"
-    );
-    assert!(
-        !keys(&hello).contains(&"db"),
-        "HELLO must not carry db: {hello:?}"
-    );
-
-    send_run_with(
+    let discard = run_and_discard(
         &mut client,
         "SHOW DATABASES",
-        db_extra(Pack::String("system".into())),
+        RunShape::ThreeField(db_extra(Pack::String("system".into()))),
     );
-    success_map(read_msg(&mut client));
-
-    send_pull(&mut client, Message::Discard, vec![]);
-    let discard = success_map(read_msg(&mut client));
     assert_eq!(success_db(&discard), "system");
 }
 
