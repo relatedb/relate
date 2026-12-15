@@ -17,7 +17,15 @@ use dashmap::DashMap;
 /// segment `k - 1`.
 const FIRST_BITS: u32 = 6;
 /// Segments needed to cover the whole `u32` id space.
-const SEGMENTS: usize = 27;
+pub(crate) const SEGMENTS: usize = 27;
+
+/// Slots segment `seg` holds (segment `0` holds `1 << FIRST_BITS`; each
+/// later segment doubles), the one spelling both segmented tables allocate
+/// their slots on.
+#[inline]
+pub(crate) fn segment_len(seg: usize) -> usize {
+    1usize << (FIRST_BITS as usize + seg)
+}
 
 /// A typed id of one dictionary: `raw` round-trips through the id space the
 /// dictionary mints.
@@ -75,9 +83,10 @@ impl<K> Default for TokenDict<K> {
 }
 
 /// `(segment, offset)` of `id`: segment `k` starts at `(1 << (FIRST_BITS +
-/// k)) - (1 << FIRST_BITS)`.
+/// k)) - (1 << FIRST_BITS)`. The one placement both segmented tables (this
+/// dictionary and the label-set table) index by.
 #[inline]
-fn locate(id: u32) -> (usize, usize) {
+pub(crate) fn locate(id: u32) -> (usize, usize) {
     let shifted = u64::from(id) + (1 << FIRST_BITS);
     let top = 63 - shifted.leading_zeros();
     let seg = (top - FIRST_BITS) as usize;
@@ -111,11 +120,8 @@ impl<K: DictId> TokenDict<K> {
                 // Publish id→string before the id is reachable via `to_id`,
                 // so a `get(id)` that sees the id always finds the string.
                 let (seg, off) = locate(id);
-                let segment = self.segments[seg].get_or_init(|| {
-                    (0..(1usize << (FIRST_BITS as usize + seg)))
-                        .map(|_| OnceLock::new())
-                        .collect()
-                });
+                let segment = self.segments[seg]
+                    .get_or_init(|| (0..segment_len(seg)).map(|_| OnceLock::new()).collect());
                 segment[off]
                     .set(arc)
                     .expect("a dictionary slot is written once");

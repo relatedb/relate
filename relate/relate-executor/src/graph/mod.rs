@@ -207,7 +207,7 @@ impl Graph {
     pub(in crate::graph) fn live_label_ids(&self, node: NodeId) -> Vec<LabelId> {
         self.nodes
             .get(&node)
-            .and_then(|vers| vers.live().map(|v| v.live.labels.clone()))
+            .and_then(|vers| vers.live().map(|v| v.live.label_ids().to_vec()))
             .unwrap_or_default()
     }
 }

@@ -11,6 +11,7 @@ use relate_names::{LabelId, PropKeyId, RelTypeId, Token};
 
 use crate::hash_seed::FxBuildHasher;
 
+use super::label_sets::LabelSets;
 use super::token_dict::TokenDict;
 
 #[derive(Debug, Default)]
@@ -24,6 +25,10 @@ pub(crate) struct Interner {
     /// The property-key dictionary: dense `PropKeyId`s, lock-free id→name
     /// reads. A separate id space from labels and rel types (ADR-0900).
     keys: TokenDict<PropKeyId>,
+    /// The label-set table (ADR-0900 decision 7): each distinct sorted
+    /// `LabelId` list interned once into a dense `LabelSetId`. Its own byte
+    /// account, summed by [`Interner::bytes`].
+    label_sets: LabelSets,
     /// The label-vec cache's own bytes: one label-vec copy per distinct
     /// label-id list. One counter, so the store's enforced logical-size
     /// account sees the cache too.
@@ -68,6 +73,7 @@ impl Interner {
             + self.labels.bytes()
             + self.rel_types.bytes()
             + self.keys.bytes()
+            + self.label_sets.bytes()
     }
 
     /// The id of `name` in the label dictionary, minting it on first sight.

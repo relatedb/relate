@@ -50,7 +50,7 @@ fn logical_graph_size_limit_rejects_growing_writes_reads_ok() {
         matches!(
             err,
             Error::Capacity {
-                used: 258,
+                used: 434,
                 limit: 1,
                 ..
             }
@@ -61,8 +61,9 @@ fn logical_graph_size_limit_rejects_growing_writes_reads_ok() {
     assert_eq!(r.rows[0][0], Value::Int(1));
     let (used, limit) = db.memory_usage().unwrap();
     // Two namespace graphs (ADR-0229 dropped the `system_ontologies`
-    // slot), each interning "*" and "".
-    assert_eq!(used, 258);
+    // slot), each interning "*" and "" plus the label-set table's
+    // pre-seeded empty set (ADR-0900 decision 7).
+    assert_eq!(used, 434);
     assert_eq!(limit, Some(1));
 }
 
@@ -152,17 +153,18 @@ fn logical_graph_size_limit_delete_then_create_recovers() {
 
 #[test]
 fn logical_graph_size_limit_delete_then_create_recovers_text_index() {
-    // Width-3 postings on `xxxxxxxx` (6 trigrams): 171 fit in 50_000, the
-    // 172nd does not — the 32-byte `Value` (ADR-0904) shrinks the per-node
-    // property slot, so the count rose from 158. The first :Person create
-    // charges its LABEL_COUNT_ENTRY_BYTES entry. Past 128 nodes the id
-    // array's ladder reservation (ADR-0617) holds 139 slots, and that
-    // smaller spare — the old doubling held 256 — is why the count rose
-    // from the old 140.
+    // Width-3 postings on `xxxxxxxx` (6 trigrams): 170 fit in 50_000, the
+    // 171st does not — the 32-byte `Value` (ADR-0904) shrinks the per-node
+    // property slot, so the count rose from 158, and the label-set table's
+    // pre-seeded empty set (ADR-0900 decision 7) shifted it by one. The
+    // first :Person create charges its LABEL_COUNT_ENTRY_BYTES entry. Past
+    // 128 nodes the id array's ladder reservation (ADR-0617) holds 139
+    // slots, and that smaller spare — the old doubling held 256 — is why
+    // the count rose from the old 140.
     logical_graph_size_limit_delete_then_create_recovers_with(
         50_000,
         Some("CREATE TEXT INDEX person_name FOR (n:Person) ON (n.name)"),
-        171,
+        170,
     );
 }
 

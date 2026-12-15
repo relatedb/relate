@@ -661,7 +661,7 @@ impl Graph {
                 return;
             };
             // Charge discarded — see the doc's rebuild note.
-            let _ = Self::fold_node_stats(&mut stats, &v.live.labels, CountDelta::Add);
+            let _ = Self::fold_node_stats(&mut stats, v.live.label_ids(), CountDelta::Add);
         });
         // The rel side rides `rebuild_adj`'s materialized `RelRow`s —
         // the same rows `adj_build` installs (both paired rebuild sites

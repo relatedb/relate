@@ -1,6 +1,7 @@
 //! Per-kind token ids (ADR-0900): one dense `u32` id space each for labels,
 //! relationship types and property keys, so a label id cannot be passed
-//! where a property key is expected.
+//! where a property key is expected. [`LabelSetId`] is the same typed-id
+//! shape for an interned *set* of label ids (ADR-0900 decision 7).
 //!
 //! Only the engine's token dictionaries mint these (they hand out ids dense
 //! from 0 in first-seen order); everything else receives and forwards them.
@@ -83,4 +84,20 @@ token_id!(
     /// wants_rel_type(PropKeyId::from_raw(0));
     /// ```
     PropKeyId
+);
+token_id!(
+    /// An interned node label set's id in the label-set table (ADR-0900
+    /// decision 7) — not a name, the id of a hash-consed sorted set of
+    /// [`LabelId`]s. Set 0 is the empty set.
+    ///
+    /// The kinds do not convert: a label-set id is rejected where a label id
+    /// is expected.
+    ///
+    /// ```compile_fail
+    /// use relate_names::{LabelId, LabelSetId};
+    ///
+    /// fn wants_label(_: LabelId) {}
+    /// wants_label(LabelSetId::from_raw(0));
+    /// ```
+    LabelSetId
 );

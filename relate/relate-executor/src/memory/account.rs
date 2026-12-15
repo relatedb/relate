@@ -159,7 +159,7 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
     // (ADR-0900): no `Arc` clone and no lock, so the slices stay valid for
     // as long as `interner` is borrowed.
     let labels: Vec<&str> = live
-        .labels
+        .label_ids()
         .iter()
         .map(|&l| interner.label_name(l))
         .collect();

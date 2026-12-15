@@ -185,7 +185,7 @@ impl Graph {
                 c.node_record_bytes +=
                     memory::live_node_account_live(v.live, &self.interner, &charge);
                 c.node_prop_heap_bytes += v.live.props.heap_bytes();
-                c.node_label_refs += v.live.labels.len() as u64;
+                c.node_label_refs += v.live.label_ids().len() as u64;
                 for (_kid, value) in v.live.props.iter() {
                     c.node_props += 1;
                     if let Value::String(s) = value {

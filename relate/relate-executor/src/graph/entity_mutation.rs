@@ -56,19 +56,19 @@ impl Graph {
         // ADR-0687: a create's report rule — its label ids only, the
         // property keys covered by the label stamp (`token_changes`'s
         // "what a seam reports").
-        self.note_changed_labels(live.labels.iter().copied());
+        self.note_changed_labels(live.label_ids().iter().copied());
         let charge =
             crate::memory::live_node_account_live(&live, &self.interner, &self.index_charge());
         // LABS-370 (v1 follow-up) / LABS-851: the exact label counts
         // and the total node count follow every create, before the
         // version owns the live set — the node-liveness seam's one
         // call.
-        self.bump_node_population_stats(&live.labels, CountDelta::Add);
+        self.bump_node_population_stats(live.label_ids(), CountDelta::Add);
         // ADR-0439: a created node introduces its constrained tuple(s); a
         // replay that re-creates an id frees the previous live tuple first.
         // The map's scope decides whether the node can change any tuple.
         let edit = self.tracked_node_edit(id, |scope| {
-            scope.touches_node(&live.labels, live.props.iter().map(|(kid, _)| kid))
+            scope.touches_node(live.label_ids(), live.props.iter().map(|(kid, _)| kid))
         });
         self.finish_node_edit(edit, id, Some(&live));
         let before_shape = self.node_chain_shape(id);
@@ -80,7 +80,7 @@ impl Graph {
         // (hops retained from its earlier incarnation can exist only then):
         // the label ids are taken for that path alone, so a fresh id pays
         // neither a clone, an adjacency walk nor the histogram lock.
-        let retained_labels = recreated.then(|| live.labels.to_vec());
+        let retained_labels = recreated.then(|| live.label_ids().to_vec());
         let before_array = self.nodes.array_bytes();
         install(&self.nodes, id, xmin, live);
         // A node id re-created over a deleted rel's retained out-adjacency
@@ -295,7 +295,7 @@ impl Graph {
             Some(self.interner.intern_key(key))
         };
         self.note_changed_keys(key_id);
-        self.note_changed_labels(n.labels.iter().copied());
+        self.note_changed_labels(n.label_ids().iter().copied());
         // ADR-0864: the key's shape on the row before the edit; the edit's
         // own shape follows it into the counts once the edit is applied.
         let shape_before = key_id
@@ -545,11 +545,11 @@ impl Graph {
                 // counts and the total node count follow every delete —
                 // the count state does not. The node-liveness seam's
                 // one call.
-                self.bump_node_population_stats(&live.labels, CountDelta::Remove);
+                self.bump_node_population_stats(live.label_ids(), CountDelta::Remove);
                 // ADR-0864: the row and its property values leave the counts.
                 self.node_row_removed(live);
                 let keys = live.props.iter().map(|(kid, _)| kid).collect();
-                dying = Some((live.labels.clone(), keys));
+                dying = Some((live.label_ids().to_vec(), keys));
             }
         }
         let Some((dying_labels, dying_keys)) = dying else {

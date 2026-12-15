@@ -614,6 +614,27 @@ pub fn label_vec_cache_bytes(label_count: usize, string_bytes: u64) -> u64 {
         + string_bytes
 }
 
+/// One label-set table entry (ADR-0900 decision 7): the `string→id` map slot,
+/// the key's `Box<[LabelId]>` header and ids heap, the `id→entry` slot, and
+/// the entry's `Arc` header (strong + weak) plus its own `Box<[LabelId]>`
+/// header and ids heap. The set's lazily built shared strings are charged
+/// separately, once built, on [`label_set_strings_bytes`].
+pub fn label_set_table_bytes(label_count: usize) -> u64 {
+    let ptr = size_of::<usize>() as u64;
+    let ids_heap = vec_heap_exact(label_count, size_of::<u32>() as u64);
+    OVERHEAD_MAP_ENTRY + ptr + (2 * ptr + ids_heap) + ptr + (2 * ptr + 2 * ptr + ids_heap)
+}
+
+/// One label set's lazily built shared strings: the caller's `Arc` slot, the
+/// `Arc<Vec<String>>` header, the `Vec<String>` header and its reserved
+/// `String` slots, and the copied string heaps. Charged once, at first build.
+pub fn label_set_strings_bytes(label_count: usize, string_bytes: u64) -> u64 {
+    2 * size_of::<usize>() as u64
+        + VEC_HEADER
+        + vec_heap(label_count, size_of::<String>() as u64)
+        + string_bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

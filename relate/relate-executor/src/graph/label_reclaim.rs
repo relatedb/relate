@@ -168,7 +168,7 @@ impl Graph {
         let Some(vers) = self.nodes.get(&id) else {
             return PostingFate::Dead;
         };
-        let posts = |live: &LiveNode| self.label_buckets(&live.labels).contains(&lid);
+        let posts = |live: &LiveNode| self.label_buckets(live.label_ids()).contains(&lid);
         if vers.live().is_some_and(|v| posts(v.live)) {
             return PostingFate::Live;
         }

@@ -45,7 +45,7 @@ mod function_name;
 mod kinds;
 
 pub use function_name::FunctionName;
-pub use kinds::{LabelId, PropKeyId, RelTypeId};
+pub use kinds::{LabelId, LabelSetId, PropKeyId, RelTypeId};
 
 use std::fmt;
 use std::sync::Arc;

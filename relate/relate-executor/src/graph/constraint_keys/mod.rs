@@ -195,7 +195,7 @@ impl KeySpec {
         let SpecSide::Node { label_id } = self.side else {
             return None;
         };
-        if !node.labels.contains(&label_id) {
+        if !node.label_ids().contains(&label_id) {
             return None;
         }
         Self::tuple_of(self.property_ids.iter().map(|&kid| node.props.get(kid)))

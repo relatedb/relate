@@ -110,6 +110,7 @@ pub(crate) fn empty_properties() -> Arc<relate_core::PropertyMap> {
 }
 mod compact_props;
 mod interner;
+pub(crate) mod label_sets;
 mod payload;
 mod rel_types;
 pub(crate) mod token_dict;
@@ -169,9 +170,17 @@ impl LiveNode {
         )
     }
 
+    /// The node's interned label ids, in id order — the one read of the
+    /// label field. Every reader goes through it so a later change can store
+    /// a `LabelSetId` instead of the `Vec<LabelId>` by editing this body
+    /// alone; writers (the label mutations) still touch the field.
+    pub(crate) fn label_ids(&self) -> &[LabelId] {
+        &self.labels
+    }
+
     /// The materialized node with the shared label list: the result path.
     pub(crate) fn to_node(&self, id: NodeId, interner: &Interner) -> Node {
-        self.to_node_with(id, interner.cached_labels(&self.labels), interner)
+        self.to_node_with(id, interner.cached_labels(self.label_ids()), interner)
     }
 
     /// [`Self::to_node`] with a fresh, unshared label list — the redo
@@ -191,7 +200,7 @@ impl LiveNode {
     }
 
     pub(crate) fn has_label(&self, label: LabelId) -> bool {
-        self.labels.contains(&label)
+        self.label_ids().contains(&label)
     }
 
     /// Every id in `lids` present — the containment half of
@@ -203,7 +212,7 @@ impl LiveNode {
     }
 
     pub(crate) fn label_strings(&self, interner: &Interner) -> Vec<String> {
-        interner.label_strings(&self.labels)
+        interner.label_strings(self.label_ids())
     }
 
     /// The property under interned key id `kid` — a plan-resolved token
@@ -216,14 +225,18 @@ impl LiveNode {
     /// fixed width of its Int64 columns.
     pub(crate) fn checkpoint_bytes(&self, interner: &Interner) -> Result<u64> {
         let mut bytes = 0u64;
-        for label in &self.labels {
+        for label in self.label_ids() {
             bytes = add_bytes(bytes, interner.label_name(*label).len() as u64)?;
         }
         add_bytes(bytes, self.props.tagged_json_len(interner)?)
     }
 
     pub(crate) fn stub(&self, id: NodeId, interner: &Interner) -> Node {
-        Node::new(id, interner.cached_labels(&self.labels), empty_properties())
+        Node::new(
+            id,
+            interner.cached_labels(self.label_ids()),
+            empty_properties(),
+        )
     }
 }
 
