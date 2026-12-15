@@ -270,9 +270,14 @@ pub fn state_json(graph: &Graph) -> JsonValue {
         .into_iter()
         .map(|id| graph.node(id).expect("listed node is live"))
         .map(|n| {
+            // A node's labels are a set: their listed order follows the order
+            // the names were first interned, which differs between a live
+            // store and a recovered one, so the fingerprint sorts them.
+            let mut labels = n.labels().to_vec();
+            labels.sort();
             json!({
                 "id": n.id,
-                "labels": n.labels(),
+                "labels": labels,
                 "props": Value::map((*n.properties()).clone()).to_json_tagged(),
             })
         })
