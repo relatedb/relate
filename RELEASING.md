@@ -120,30 +120,29 @@ from this repository; the old repository’s tags never came across.
    live release list after the release notes have been prepended to the
    release body, attaches it and `install.sh` to the release's assets, and
    pokes the `relate-web` repository with a `repository_dispatch`
-   (`{kind: cli, tag}`) to pull and serve them at
+   (`{kind: cli, tag, announce: true}`) to pull and serve them at
    `https://relatedb.ai/...` ([ADR-0546](docs/adr/0546-release-discovery-via-relate-web.md)).
    The poke skips with a notice while `relate-web` is not ready (no
    `RELATE_WEB_DISPATCH_TOKEN` secret, or the repository does not answer);
    a manual run of the **Publish releases.json** workflow re-attaches the
-   files and re-fires the poke — use that to backfill after a release
-   published outside this pipeline (e.g. a hand-cut `gh release create`).
-8. **Self-update smoke** — the `self-update-smoke` job runs
-   [`.github/scripts/self-update-smoke.sh`](.github/scripts/self-update-smoke.sh):
-   it downloads the previous stable release's `relate-linux-amd64`
-   binary plus the release's `SHA256SUMS` manifest, checksum-verifies the
-   binary against the manifest entry before executing it, runs
-   `relate upgrade` on that isolated copy, and asserts the
-   upgraded copy reports the new version — the live self-update path a real
-   user rides (`releases.json`, release asset, upgrade), proven end to end.
-   The inner upgrade reads the live `releases.json`, which the relate-web
-   deploy must already serve with the new version as latest; while the
-   site lags the release list the smoke skips with a stated reason
-   (the live-site currency gate). Two more cases skip the same way: no
-   previous stable release (the expected release is the first stable
-   release ever), and a previous release older than the `v0.12.6` floor
-   (the first release carrying the API-fallback route), which cannot
-   self-update while the repository is internal
-   ([ADR-0358](docs/adr/0358-upgrade-download-route.md)).
+   files and re-fires the poke with `announce: false` so manual backfills
+   never trigger a duplicate Slack announcement — use that to backfill after
+   a release published outside this pipeline (e.g. a hand-cut
+   `gh release create`).
+8. **Self-update smoke and Slack announcement (decoupled)** — once
+   `relate-web` finishes deploying the updated `releases.json` to Cloudflare
+   Pages, it dispatches `.github/workflows/slack-announce.yml` with the
+   bare semver `version` (also available as a manual `workflow_dispatch`
+   retry path, with an optional `force=true` input to bypass the duplicate
+   announcement guard). That workflow polls `https://relatedb.ai/releases.json`
+   until `.latest.tag == "v<version>"`, runs
+   [`.github/scripts/self-update-smoke.sh`](.github/scripts/self-update-smoke.sh)
+   to verify `relate upgrade` end to end against the live site
+   ([ADR-0358](docs/adr/0358-upgrade-download-route.md)), downloads the
+   versioned `release-notes-slack-payload-v<version>` artifact uploaded by
+   `release-notes.yml`, and posts it through
+   [`.github/scripts/release-notes-slack.sh`](.github/scripts/release-notes-slack.sh)
+   ([ADR-0928](docs/adr/0928-decouple-slack-announce-workflow.md)).
 9. **Server image** — the `build-image` job builds the `relate-bolt`
    image from the release commit (`make docker`) and runs the docker smoke;
    it has no AWS access. The `publish-image` job then pushes it as `X.Y.Z`

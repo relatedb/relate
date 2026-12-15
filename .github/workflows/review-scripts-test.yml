@@ -28,6 +28,8 @@ on:
       - ".github/workflows/stellar-nightshift.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/release-notes.yml"
+      - ".github/workflows/publish-releases-json.yml"
+      - ".github/workflows/slack-announce.yml"
       - ".github/workflows/install-smoke.yml"
   workflow_dispatch:
 

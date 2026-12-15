@@ -2433,21 +2433,20 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
       publish: true
-      # ADR-0465: the generate run posts nothing inline — it uploads
-      # slack-payload.json as an artifact and the release run's final
-      # slack-announce job posts it after the whole pipeline is green.
+      # ADR-0465 (amended): the generate run posts nothing inline — it uploads
+      # slack-payload.json as a versioned artifact and the decoupled
+      # slack-announce.yml workflow posts it after relate-web deploys.
       slack: false
     # Reusable workflows receive no secrets unless asked (the v0.9.2 run
     # failed fast on the empty FIREWORKS_API_KEY check): exactly the ones
     # this path uses — FIREWORKS_API_KEY for the agent run, and the
     # RELEASE_NOTES_MODEL override (ADR-0618 §3) so the chain honors a
     # repository secret the same as a direct dispatch does. The webhook
-    # stays unpassed: slack is false on this call (ADR-0465 — the payload
-    # is posted by the release run's own slack-announce job, which reads
-    # the repository secret itself), the callee declares the secret
-    # optional with a logged skip when unset (LABS-133), and the agent
-    # run works over prompt-injectable changelog text — no secret rides
-    # along that its path does not need.
+    # stays unpassed: slack is false on this call (the payload is posted by
+    # slack-announce.yml, which reads the repository secret itself), the
+    # callee declares the secret optional with a logged skip when unset
+    # (LABS-133), and the agent run works over prompt-injectable changelog
+    # text — no secret rides along that its path does not need.
     secrets:
       FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
       RELEASE_NOTES_MODEL: ${{ secrets.RELEASE_NOTES_MODEL }}
@@ -2534,79 +2533,12 @@ jobs:
             -H "Authorization: Bearer $DISPATCH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             https://api.github.com/repos/relatedb/relate-web/dispatches \
-            -d "{\"event_type\":\"relate-release\",\"client_payload\":{\"kind\":\"cli\",\"tag\":\"$RELEASE_TAG\"}}")"
+            -d "{\"event_type\":\"relate-release\",\"client_payload\":{\"kind\":\"cli\",\"tag\":\"$RELEASE_TAG\",\"announce\":true}}")"
           case "$status" in
-            204) echo "relate-web notified: kind=cli tag=$RELEASE_TAG" ;;
+            204) echo "relate-web notified: kind=cli tag=$RELEASE_TAG announce=true" ;;
             404) echo "::notice::relatedb/relate-web is not reachable (not created yet, or the token cannot see it) — skipping the poke." ;;
             *) echo "::error::repository_dispatch to relatedb/relate-web failed with HTTP $status"; cat "$RUNNER_TEMP/dispatch-body"; exit 1 ;;
           esac
-
-  # Canary the user-facing self-update path (ADR-0358): download the
-  # previous stable release's linux-amd64 binary, run `relate upgrade`
-  # on that isolated copy, and assert it reports this release's version.
-  # Needs create-release because the inner upgrade downloads the new
-  # release's assets (the probe-then-fallback route, ADR-0358 §3), so
-  # the assets must already exist. It used to be chained after the Pages
-  # deploy because the inner upgrade reads the live website releases.json
-  # (ADR-0250), which must already list the new version as latest; Pages
-  # deploys are paused (2026-11-05), so the smoke now checks that
-  # currency itself before downloading anything and skips with a stated
-  # reason while the live site lags the release list
-  # (self-update-smoke.sh, the live-site currency gate).
-  # contents: read covers every read the smoke makes: the release list,
-  # the previous release's asset, and the inner upgrade's authenticated API
-  # asset route (ADR-0358 §3, required while the repository is internal).
-  # A previous release below the v0.12.6 floor (the first release carrying
-  # the API-fallback route) cannot self-update while the repository is
-  # internal; the script skips that case with a stated reason and exits 0.
-  # Offline releases skip the canary entirely: it exists to prove the live
-  # website path, which an offline release deliberately does not touch.
-  self-update-smoke:
-    name: Self-update smoke
-    needs: [version, swift-stamp, create-release]
-    if: ${{ !inputs.offline }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --only-upgrade -y ca-certificates
-          sudo update-ca-certificates --fresh
-          # Post-condition (remediation assurance): the compromised root
-          # must be absent from the rebuilt store -- an on-path attacker
-          # replaying validly-signed metadata could otherwise make the
-          # upgrade a silent no-op behind a green check. A fixed runner
-          # image satisfies this too, so it never false-fails the lane.
-          if find /usr/share/ca-certificates /etc/ssl/certs -iname '*emudhra*' -print -quit | grep -q .; then
-            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
-            exit 1
-          fi
-          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
-      # The smoke script at the stamped release commit (the release
-      # verifies the script it shipped with), plus scripts/lib: the script
-      # unconditionally sources the shared TOML reader for the
-      # EXPECTED_VERSION default.
-      - name: Checkout the smoke script (sparse)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.swift-stamp.outputs.sha }}
-          sparse-checkout: |
-            .github/scripts
-            scripts/lib
-      # ASSET pins the linux-amd64 release asset -- what the ubuntu-latest
-      # x86_64 host maps to by default -- so the canary's target is part of
-      # the wiring; PREV_TAG stays unset and resolves live to the newest
-      # stable CORE tag (vX.Y.Z -- extension-channel releases are never
-      # candidates) that is not the expected version.
-      - name: Run the self-update smoke
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
-          ASSET: relate-linux-amd64
-        run: bash .github/scripts/self-update-smoke.sh
 
   # The Windows installer end to end against the release just published
   # (ADR-0586): the install.ps1 attached to the release, through
@@ -2725,83 +2657,3 @@ jobs:
           }
           python scripts/winget_manifests.py submit winget-manifests --token $env:WINGET_TOKEN
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  # ADR-0465: the Slack announcement is the release pipeline's final step.
-  # The release-notes run generates the payload early — publish-releases-json
-  # and the live site need the prepended notes (ADR-0250) — but
-  # posts nothing inline (slack: false): it uploads the payload as the
-  # release-notes-slack-payload artifact, and this job posts it only after
-  # the whole tail, publish-releases-json and the self-update canary
-  # (ADR-0358) included, is green — the payload's message is
-  # `relate upgrade`, and the canary is what proves that path. The website
-  # lives in relate-web (ADR-0546): the announcement can outrun the live
-  # site — releases.json rides the release assets, but `relate upgrade`
-  # picks the new version up only after relate-web's publish workflow
-  # serves it, and the canary skips (self-update-smoke.sh's currency gate)
-  # while the site lags. It re-uses the one Slack-leg policy
-  # script (ADR-0125 amendment 2) unchanged: graceful skip when
-  # SLACK_WEBHOOK_URL is unset, fail-closed payload validation, and the
-  # API-key exfiltration scan. The `release-notes-v<tag>` concurrency group —
-  # the same string release-notes.yml serializes its posters on — keeps this
-  # POST from overlapping an inline-posting standalone run for the same tag;
-  # cancel-in-progress: false because a queued announce must never be
-  # cancelled. Offline releases never announce: nothing outside GitHub is
-  # touched, so there is nothing to announce yet — a later non-offline
-  # release-notes dispatch can post for the same tag.
-  slack-announce:
-    name: Announce release on Slack
-    needs: [version, swift-stamp, release-notes, publish-releases-json, self-update-smoke]
-    if: ${{ !inputs.offline }}
-    runs-on: ubuntu-latest
-    # The announce leg is a CA patch, a sparse checkout, one artifact
-    # download and one curl — minutes at most. The bound exists for the
-    # group below: a hung job must not hold the repo-global
-    # release-notes-v<tag> group (cancel-in-progress: false) away from an
-    # inline-posting standalone run for the same tag.
-    timeout-minutes: 10
-    concurrency:
-      group: release-notes-v${{ needs.version.outputs.version }}
-      cancel-in-progress: false
-    steps:
-      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --only-upgrade -y ca-certificates
-          sudo update-ca-certificates --fresh
-          # Post-condition (remediation assurance): the compromised root
-          # must be absent from the rebuilt store -- an on-path attacker
-          # replaying validly-signed metadata could otherwise make the
-          # upgrade a silent no-op behind a green check. A fixed runner
-          # image satisfies this too, so it never false-fails the lane.
-          if find /usr/share/ca-certificates /etc/ssl/certs -iname '*emudhra*' -print -quit | grep -q .; then
-            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
-            exit 1
-          fi
-          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
-      # The Slack policy script at the stamped release commit — the
-      # release announces with the script it shipped with (the
-      # self-update-smoke precedent). Sparse checkout:
-      # release-notes-slack.sh is self-contained.
-      - name: Checkout the Slack policy script (sparse)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.swift-stamp.outputs.sha }}
-          sparse-checkout: |
-            .github/scripts
-      # The payload artifact the release-notes run uploaded instead of
-      # posting. Restored under target/release-notes so the script is
-      # invoked on the exact path release-notes.yml uses.
-      - name: Download the generated Slack payload
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-notes-slack-payload
-          path: target/release-notes
-      - name: Post the announcement to Slack
-        env:
-          # The announce leg is the active leg by definition: PUBLISH stays
-          # true so only a missing SLACK_WEBHOOK_URL can skip the post.
-          PUBLISH: 'true'
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-        run: .github/scripts/release-notes-slack.sh target/release-notes/slack-payload.json

@@ -199,3 +199,7 @@ job.**
  Slack" — is executed by the pipeline's final job. [ADR-0124](./0124-release-notes-automation.md)'s
  Later-references note records this; the [ADR-0125](./0125-release-notes-amendments.md) amendments and the
  [ADR-0265](./0265-release-notes-explicit-chain.md) chain stand.
+
+## Later references
+
+- [ADR-0928](./0928-decouple-slack-announce-workflow.md) decouples `self-update-smoke` and `slack-announce` out of `release.yml` into a standalone `workflow_dispatch` workflow (`slack-announce.yml`) triggered by `relate-web` after Cloudflare Pages deploys `releases.json`, versioning the Actions payload artifact as `release-notes-slack-payload-v<version>` and keeping the shared `release-notes-v<version>` concurrency group and `release-notes.yml`'s standalone inline-post contract intact.
