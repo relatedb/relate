@@ -212,10 +212,10 @@ impl Session {
         } = step;
         let started = Instant::now();
         let codec = ValueCodec::new(self.dialect, body.namespace);
-        let served = self.serve(stream, body, request, mode, codec, config);
+        let flow = self.serve(stream, body, request, mode, codec, config);
         // ADR-0309: this step's share of t_last, whatever way it ends.
         *streamed += started.elapsed();
-        if let Served::Early(page) = served? {
+        if let StreamFlow::Early(page) = flow? {
             return Ok(page);
         }
         match &body.finished {
@@ -239,7 +239,7 @@ impl Session {
         mode: Consume,
         codec: ValueCodec,
         config: &ConnConfig,
-    ) -> std::io::Result<Served> {
+    ) -> std::io::Result<StreamFlow> {
         let mut left = ConsumeRequest {
             qid: request.qid,
             cap: request.cap,
@@ -253,19 +253,21 @@ impl Session {
                 codec,
             ) {
                 Err(RecordError::Fatal(e)) => return Err(e),
-                Err(RecordError::DepthExceeded) => return Ok(Served::Early(Page::DepthExceeded)),
+                Err(RecordError::DepthExceeded) => {
+                    return Ok(StreamFlow::Early(Page::DepthExceeded))
+                }
                 Ok(()) => {}
             }
             body.cursor += take;
             left.cap = left.cap.map(|cap| cap - take);
             if body.cursor < body.rows.len() || body.handle.is_none() {
-                return Ok(Served::Settled);
+                return Ok(StreamFlow::Settled);
             }
             let skip = mode == Consume::Discard && left.cap.is_none();
             match self.advance(stream, body, skip, config)? {
-                Advance::Batch => {}
-                Advance::Ended => return Ok(Served::Settled),
-                Advance::Stop(page) => return Ok(Served::Early(page)),
+                StreamFlow::Batch => {}
+                StreamFlow::Settled => return Ok(StreamFlow::Settled),
+                StreamFlow::Early(page) => return Ok(StreamFlow::Early(page)),
             }
         }
     }
@@ -278,7 +280,7 @@ impl Session {
         body: &mut StreamBody,
         skip: bool,
         config: &ConnConfig,
-    ) -> std::io::Result<Advance> {
+    ) -> std::io::Result<StreamFlow> {
         let handle = body
             .handle
             .as_mut()
@@ -300,28 +302,28 @@ impl Session {
                     if let Some(handle) = body.handle.take() {
                         self.take_back(handle);
                     }
-                    return Ok(Advance::Stop(Page::OverCap));
+                    return Ok(StreamFlow::Early(Page::OverCap));
                 }
                 body.rows = rows;
                 body.cursor = 0;
-                Ok(Advance::Batch)
+                Ok(StreamFlow::Batch)
             }
             Wait::Done(done) => {
                 body.handle = None;
                 let Finished { conn, ending } = *done;
                 self.conn = Some(conn);
                 match ending {
-                    Ending::Stalled => Ok(Advance::Stop(Page::Stalled)),
+                    Ending::Stalled => Ok(StreamFlow::Early(Page::Stalled)),
                     Ending::Completed(result) => match *result {
                         Ok(Executed::Rows(result)) => {
                             body.finished = Some(Box::new(result));
                             body.rows.clear();
                             body.cursor = 0;
-                            Ok(Advance::Ended)
+                            Ok(StreamFlow::Settled)
                         }
                         Err(e)
                         | Ok(Executed::Failed(relate::ExecutionFailure { error: e, .. })) => {
-                            Ok(Advance::Stop(Page::Failed(e)))
+                            Ok(StreamFlow::Early(Page::Failed(e)))
                         }
                     },
                 }
@@ -330,22 +332,15 @@ impl Session {
     }
 }
 
-/// How one serve of a streamed result stopped.
-enum Served {
-    /// The batch in hand (or the result's end) settles the page.
+/// How serving or advancing a streamed result went.
+enum StreamFlow {
+    /// The next batch is installed in the body (`advance` only).
+    Batch,
+    /// The batch in hand, or the statement's successful end (its summary in
+    /// the body), settles the page.
     Settled,
     /// The page is already decided: a failure, over-cap, stall or depth.
     Early(Page),
-}
-
-/// What advancing the worker produced.
-enum Advance {
-    /// The next batch is installed in the body.
-    Batch,
-    /// The statement ended successfully; the summary is in the body.
-    Ended,
-    /// The result closes with this page.
-    Stop(Page),
 }
 
 /// Map an executed statement to its RUN body and headline (ADR-0319): rows
