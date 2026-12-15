@@ -176,6 +176,12 @@ impl ExpansionMemo {
         let Some(sizes) = self.sizes.as_mut() else {
             return body(self, acc, next);
         };
+        // A uniquely-owned Arc cannot appear a second time anywhere in the
+        // caller's result slice, so hashing, probing, and inserting it into the
+        // memo would only grow the map with entries that can never hit.
+        if Arc::strong_count(payload) == 1 {
+            return body(self, acc, next);
+        }
         let key = depth::payload_key(payload);
         if let Some(size) = sizes.get(&key) {
             return add_bytes(acc, *size, budget);
