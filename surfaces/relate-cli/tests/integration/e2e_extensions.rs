@@ -91,21 +91,14 @@ impl World {
     }
 
     /// Install a package directory (manifest + executable) under this
-    /// world's extensions dir, optionally with a provenance marker
-    /// (`tier`, `source`) — the package dir and manifest from the kit's
+    /// world's extensions dir, with no provenance marker (a hand-installed
+    /// package) — the package dir and manifest from the kit's
     /// `install_package`, the no-op `sh` child from its `install_sh_child`
     /// (nothing in this suite spawns the child; the lifecycle verbs
     /// never run it).
-    fn install_fixture(&self, dir_name: &str, manifest: &str, provenance: Option<(&str, &str)>) {
+    fn install_fixture(&self, dir_name: &str, manifest: &str) {
         let dir = install_package(self.home.path(), dir_name, manifest);
         install_sh_child(&dir, "");
-        if let Some((tier, source)) = provenance {
-            std::fs::write(
-                dir.join(".relate-provenance.json"),
-                format!("{{\"tier\":\"{tier}\",\"source\":{source}}}\n"),
-            )
-            .unwrap();
-        }
     }
 
     /// A `--from` source package directory outside the extensions dir —
@@ -379,7 +372,6 @@ fn test_install_from_dir_refusals() {
     world.install_fixture(
         "greet",
         r#"{"kind":"command","name":"greet","version":"0.0.1","protocol":"2025-06-18","flags":[],"commit":"per-batch","executable":"run.sh"}"#,
-        None,
     );
     let (status, _, stderr) = run(
         &world,
@@ -486,7 +478,6 @@ fn test_a_copied_in_package_lists_unmarked_and_refuses_removal() {
     world.install_fixture(
         "hand",
         r#"{"kind":"command","name":"hand","version":"3.1.4","protocol":"2025-06-18","flags":[],"commit":"per-batch","executable":"run.sh"}"#,
-        None,
     );
     let (status, stdout, stderr) = run(&world, &["extension", "list"]);
     assert_eq!(status.code(), Some(0), "{stderr}");
@@ -505,7 +496,7 @@ fn test_a_broken_installed_set_refuses_list_and_remove() {
     // ADR-0429 §6) refuses the listing naming the offender — never a
     // partial listing.
     let world = World::new();
-    world.install_fixture("broken", "{ nope", None);
+    world.install_fixture("broken", "{ nope");
     let (status, stdout, stderr) = run(&world, &["extension", "list"]);
     assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
