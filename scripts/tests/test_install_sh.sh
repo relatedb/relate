@@ -832,12 +832,17 @@ assert_resolution_failure \
 # into the package's own directory. The refusal body is the CLI's own
 # sentence, so the two consumers cannot advise different commands.
 
+# The sentences and the declaring marker's fields come from the one fixture
+# the CLI's own test and install.ps1's test read too.
+pm_refusals=$ROOT/scripts/tests/fixtures/package-managed/refusal.txt
+pm_fixture() { sh_bare_const "$1" "$pm_refusals"; }
+
 reset_case
 package_managed_fixture "" \
-	'{"manager": "homebrew", "upgrade": "brew upgrade relate"}'
+	"{\"manager\": \"$(pm_fixture manager)\", \"upgrade\": \"$(pm_fixture upgrade)\"}"
 install_run package-managed
 assert_install_failure "package-managed (symlinked install path)" \
-	"relate was installed by homebrew; upgrade it with: brew upgrade relate"
+	"$(pm_fixture declared)"
 [ -L "$pm_home/.local/bin/relate" ]
 tap_check "package-managed: the package's symlink is untouched" $?
 ! grep -q 'releases.json' "$RUN_LOG"
@@ -847,7 +852,7 @@ reset_case
 package_managed_fixture "-malformed" '{"manager": "homebrew"}'
 install_run package-managed-malformed
 assert_install_failure "package-managed (malformed marker)" \
-	"relate is package-managed; marker"
+	"$(pm_fixture malformed_prefix)"
 grep -qF "unreadable/invalid" "$RUN_ERR"
 tap_check "package-managed (malformed marker): the refusal names the marker's fault" $?
 

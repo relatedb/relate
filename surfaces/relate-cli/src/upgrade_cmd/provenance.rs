@@ -129,6 +129,17 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// One value of the refusal-sentence fixture `install.sh` and
+    /// `install.ps1` tests read too, so the three consumers are pinned to
+    /// one wording.
+    fn refusal_fixture(key: &str) -> String {
+        include_str!("../../../../scripts/tests/fixtures/package-managed/refusal.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("fixture key {key} is missing"))
+            .to_string()
+    }
+
     fn write_marker(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join(MARKER_FILE);
         fs::write(&path, body).unwrap();
@@ -147,20 +158,22 @@ mod tests {
         // Unknown fields are a package's own business and are ignored.
         write_marker(
             dir.path(),
-            r#"{"manager": "homebrew", "upgrade": "brew upgrade relate", "channel": "stable"}"#,
+            &serde_json::json!({
+                "manager": refusal_fixture("manager"),
+                "upgrade": refusal_fixture("upgrade"),
+                "channel": "stable",
+            })
+            .to_string(),
         );
         let managed = provenance_at(dir.path()).expect("a marker is package-managed");
         assert_eq!(
             managed,
             PackageManaged::Declared {
-                manager: "homebrew".to_string(),
-                upgrade: "brew upgrade relate".to_string(),
+                manager: refusal_fixture("manager"),
+                upgrade: refusal_fixture("upgrade"),
             }
         );
-        assert_eq!(
-            managed.refusal(),
-            "relate was installed by homebrew; upgrade it with: brew upgrade relate"
-        );
+        assert_eq!(managed.refusal(), refusal_fixture("declared"));
     }
 
     #[test]
@@ -173,9 +186,15 @@ mod tests {
             r#"{"manager": "homebrew", "upgrade": 7}"#,
         ] {
             let path = write_marker(dir.path(), body);
-            match provenance_at(dir.path()) {
-                Some(PackageManaged::Malformed { path: found, .. }) => {
-                    assert_eq!(found, path, "body {body:?}")
+            let managed = provenance_at(dir.path());
+            match &managed {
+                Some(found @ PackageManaged::Malformed { path: at, .. }) => {
+                    assert_eq!(*at, path, "body {body:?}");
+                    let refusal = found.refusal();
+                    assert!(
+                        refusal.starts_with(&refusal_fixture("malformed_prefix")),
+                        "body {body:?}: {refusal}"
+                    );
                 }
                 other => panic!("body {body:?}: expected Malformed, got {other:?}"),
             }

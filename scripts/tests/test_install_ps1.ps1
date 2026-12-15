@@ -312,20 +312,23 @@ try {
     # writes it, this installer refuses to overwrite that binary, and the
     # refusal body is the CLI's own sentence. One fixture per case through
     # the harness factory, so no case inherits another's marker mutation.
-    $pm = New-PackageManagedInstall (Join-Path $Sandbox 'pm-scoop') `
-        '{"manager": "scoop", "upgrade": "scoop update relate"}'
+    # The sentences and the declaring marker's fields come from the one
+    # fixture the CLI's own test and install.sh's test read too.
+    $refusals = Read-RefusalFixture $Root
+    $pm = New-PackageManagedInstall (Join-Path $Sandbox 'pm-declared') `
+        (@{ manager = $refusals.manager; upgrade = $refusals.upgrade } | ConvertTo-Json -Compress)
     $run = Invoke-InstallCase (Get-DefaultRelease) @{ LOCALAPPDATA = $pm.Root }
     Test-Check 'package-managed: the installer refuses' ($null -ne $run.Error)
     Test-Check 'package-managed: the refusal names the package command' `
-        ($null -ne $run.Error -and $run.Error.Contains('relate was installed by scoop; upgrade it with: scoop update relate'))
+        ($null -ne $run.Error -and $run.Error.Contains($refusals.declared))
     Test-Check 'package-managed: refused before any request' ($run.Calls.Count -eq 0)
     Test-Check 'package-managed: the package binary is untouched' `
         ((Get-FileHash -LiteralPath $pm.Exe).Hash -eq $pm.Hash)
 
-    $pmBad = New-PackageManagedInstall (Join-Path $Sandbox 'pm-malformed') '{"manager": "scoop"}'
+    $pmBad = New-PackageManagedInstall (Join-Path $Sandbox 'pm-malformed') (@{ manager = $refusals.manager } | ConvertTo-Json -Compress)
     $run = Invoke-InstallCase (Get-DefaultRelease) @{ LOCALAPPDATA = $pmBad.Root }
     Test-Check 'package-managed: a malformed marker still refuses' `
-        ($null -ne $run.Error -and $run.Error.Contains('is package-managed; marker'))
+        ($null -ne $run.Error -and $run.Error.Contains($refusals.malformed_prefix))
 
     $pmFree = New-PackageManagedInstall (Join-Path $Sandbox 'pm-unmanaged')
     $run = Invoke-InstallCase (Get-DefaultRelease) @{ LOCALAPPDATA = $pmFree.Root }

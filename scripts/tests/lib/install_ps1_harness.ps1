@@ -79,6 +79,23 @@ function New-ReleasesDoc {
         "  `"latest_prerelease`": { `"tag`": `"v0.11.0-rc.1`", `"prerelease`": true },`n  `"releases`": []`n}`n")
 }
 
+# The package-managed refusal fixture the CLI's own test and install.sh's test
+# read too: `key=value` per line, the value everything after the first `=`,
+# `#` lines comments. Returns the key -> value table; a missing or empty key
+# fails loud when the case asks for it.
+function Read-RefusalFixture {
+    param([string] $Root)
+    $table = @{}
+    foreach ($line in [IO.File]::ReadAllLines((Join-Path $Root 'scripts/tests/fixtures/package-managed/refusal.txt'))) {
+        if ($line.StartsWith('#')) { continue }
+        if ($line -match '^([^=#]+)=(.*)$') { $table[$Matches[1]] = $Matches[2] }
+    }
+    foreach ($key in 'manager', 'upgrade', 'declared', 'malformed_prefix') {
+        if (-not $table[$key]) { throw "refusal fixture key '$key' is missing or empty" }
+    }
+    return $table
+}
+
 # The package-managed install tree: a package-owned binary under $Root's
 # install directory (through the installer's own rule, so the fixture cannot
 # drift from it) and the marker `relate upgrade` reads. $Marker omitted leaves
