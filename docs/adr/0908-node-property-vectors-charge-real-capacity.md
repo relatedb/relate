@@ -153,3 +153,6 @@ next power of two.
   is priced whole, and a later statement of the same transaction is priced as
   a spill too, so an in-place rewrite is only ever over-estimated. The tests
   pin that the estimate is never short and the counter exact once applied.
+- [ADR-0929](./0929-exact-fit-node-property-vectors-at-build.md) sizes a
+  node built from a property map exactly, as restore does; growth stays on
+  the ladder.

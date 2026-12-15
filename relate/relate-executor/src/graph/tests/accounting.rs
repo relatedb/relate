@@ -646,3 +646,35 @@ fn wholesale_build_clamps_at_the_span_length_wall() {
     g.out_side().sealed().compact();
     assert_eq!(g.out_side().sealed().arena_bytes(), before);
 }
+
+/// A node created from a 10-property map holds exactly 10 slots per vector,
+/// not the ladder's 16, and the incremental account stays on the live walk
+/// through a later `SET` (the first growth refits to the ladder).
+#[test]
+fn a_created_node_holds_exact_property_capacity_and_the_account_follows() {
+    let g = Graph::default();
+    let props: BTreeMap<String, Value> =
+        (0..10).map(|i| (format!("p{i}"), Value::Int(i))).collect();
+    g.begin_write().unwrap();
+    let a = g.create_node(vec!["N".into()], props).unwrap();
+    g.commit_write();
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+
+    let node = g.nodes.get(&a).unwrap();
+    let live = node.last().live;
+    assert_eq!(crate::memory::reserved_len(10), 16);
+    assert_eq!(live.props.len(), 10);
+    assert_eq!(live.props.key_capacity(), 10);
+    assert_eq!(live.props.val_capacity(), 10);
+    let exact = live.props.heap_bytes();
+    assert!(exact < crate::memory::prop_vec_heap(10));
+    drop(node);
+
+    g.begin_write().unwrap();
+    g.set_property_node(a, "p10", Value::Int(10));
+    g.commit_write();
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+    let node = g.nodes.get(&a).unwrap();
+    let live = node.last().live;
+    assert_eq!(live.props.val_capacity(), crate::memory::reserved_len(11));
+}

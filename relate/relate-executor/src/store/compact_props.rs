@@ -53,6 +53,20 @@ impl CompactProps {
         )
     }
 
+    /// [`Self::from_map`] for a node build (ADR-0929): both vectors are
+    /// allocated once at the stored count, exactly, as restore does
+    /// ([`Self::from_map_ref_exact`]). The first `set` or `remove` refits
+    /// to the ladder ([`Self::fit`]), so live growth keeps its policy.
+    /// Relationship payloads keep [`Self::from_map`].
+    pub(crate) fn from_map_exact(interner: &Interner, map: BTreeMap<String, Value>) -> Self {
+        let stored = map.values().filter(|v| is_stored_property(v)).count();
+        Self::from_entries_exact(
+            stored,
+            map.into_iter()
+                .map(|(key, value)| (interner.intern_key(&key), value)),
+        )
+    }
+
     /// [`Self::from_map`] over a shared map read in place — the restore
     /// row's shape: keys are interned through the slice's [`NameCache`] and
     /// values cloned (each a shared payload or a scalar), so the map is never
@@ -83,12 +97,27 @@ impl CompactProps {
         map: &PropertyMap,
     ) -> Self {
         let stored = map.iter().filter(|(_, v)| is_stored_property(v)).count();
+        Self::from_entries_exact(
+            stored,
+            map.iter()
+                .map(|(key, value)| (names.id(interner, key), value.clone())),
+        )
+    }
+
+    /// The one fill the exact-sized spellings feed: `stored` is the count
+    /// of entries [`is_stored_property`] keeps, so both vectors are
+    /// allocated once at that size with no ladder transient.
+    fn from_entries_exact(
+        stored: usize,
+        entries: impl Iterator<Item = (PropKeyId, Value)>,
+    ) -> Self {
         let mut keys = Vec::with_capacity(stored);
         let mut vals = Vec::with_capacity(stored);
-        for (key, value) in map.iter().filter(|(_, v)| is_stored_property(v)) {
-            keys.push(names.id(interner, key));
-            vals.push(value.clone());
+        for (key, value) in entries.filter(|(_, v)| is_stored_property(v)) {
+            keys.push(key);
+            vals.push(value);
         }
+        debug_assert_eq!((keys.len(), keys.capacity()), (stored, stored));
         Self { keys, vals }
     }
 
@@ -433,5 +462,49 @@ mod tests {
             p.remove(interner.intern_key(&format!("k{i}")));
             assert_ladder(&p);
         }
+    }
+
+    fn built(interner: &Interner, n: usize) -> CompactProps {
+        CompactProps::from_map_exact(interner, ladder_probe_props(n).into_iter().collect())
+    }
+
+    #[test]
+    fn a_map_built_record_is_exact_where_the_ladder_would_round_up() {
+        let interner = Interner::default();
+        for n in COUNTS {
+            let p = built(&interner, n);
+            assert_eq!((p.len(), p.key_capacity(), p.val_capacity()), (n, n, n));
+            assert_eq!(p.heap_bytes(), restored(&interner, n).heap_bytes());
+            assert!(p.heap_bytes() <= crate::memory::prop_vec_heap(n), "n = {n}");
+        }
+        // The distinguishing input: 10 properties are 16 slots on the
+        // ladder and 10 exactly (6 dead slots per vector).
+        let ten = built(&interner, 10);
+        assert_eq!(reserved_len(10), 16);
+        assert_eq!(ten.val_capacity(), 10);
+        assert_eq!(
+            crate::memory::prop_vec_heap(10) - ten.heap_bytes(),
+            6 * (std::mem::size_of::<PropKeyId>() + std::mem::size_of::<Value>()) as u64
+        );
+    }
+
+    #[test]
+    fn a_map_built_record_drops_unstored_values_without_dead_capacity() {
+        let interner = Interner::default();
+        let mut map: BTreeMap<String, Value> = ladder_probe_props(5).into_iter().collect();
+        map.insert("nothing".into(), Value::Null);
+        let p = CompactProps::from_map_exact(&interner, map);
+        assert_eq!((p.len(), p.key_capacity(), p.val_capacity()), (5, 5, 5));
+    }
+
+    #[test]
+    fn a_map_built_record_grows_on_the_ladder_and_clones_exact() {
+        let interner = Interner::default();
+        let mut p = built(&interner, 10);
+        let c = p.clone();
+        assert_eq!((c.key_capacity(), c.val_capacity()), (10, 10));
+        p.set(interner.intern_key("extra"), Value::Int(1));
+        assert_ladder(&p);
+        assert_eq!(p.val_capacity(), 16);
     }
 }

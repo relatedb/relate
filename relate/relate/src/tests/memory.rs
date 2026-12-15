@@ -304,11 +304,16 @@ fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
     const NODES: usize = 12;
     // Nine properties: a power-of-two ladder reserves sixteen slots.
     let create = "CREATE (:N {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9})";
-    let seed = |path: &str| {
+    // The same nine properties set one by one: a record grown that way sits
+    // on the reserved ladder, where a node created from a map is exact
+    // (ADR-0929).
+    let grown = "CREATE (n:N) SET n.a = 1, n.b = 2, n.c = 3, n.d = 4, n.e = 5, \
+                 n.f = 6, n.g = 7, n.h = 8, n.i = 9";
+    let seed = |path: &str, statement: &str| {
         let db = Database::open(path).unwrap();
         let mut c = db.connect().unwrap();
         for _ in 0..NODES {
-            c.query(create).unwrap();
+            c.query(statement).unwrap();
         }
         db
     };
@@ -323,16 +328,16 @@ fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
         .unwrap()
     };
 
-    // Built live (the reserved ladder): measured through the same session.
+    // Built by growth (the reserved ladder): measured through the same session.
     let live_used = {
         let dir = tempfile::tempdir().unwrap();
-        let db = seed(dir.path().to_str().unwrap());
+        let db = seed(dir.path().to_str().unwrap(), grown);
         db.memory_usage().unwrap().0
     };
     // Restored from a checkpoint (exact fit).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
-    seed(path).checkpoint().unwrap();
+    seed(path, create).checkpoint().unwrap();
     let restored_used = reopen(path, None).memory_usage().unwrap().0;
     assert!(
         restored_used < live_used,

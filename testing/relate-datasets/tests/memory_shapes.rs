@@ -71,7 +71,11 @@ const FLAT_RANGE: u64 = 268_688;
 /// The index term is unchanged by the id vector, so this is the previous
 /// pin minus flat's 22,080. ADR-0904 moves it a further -24,000: three
 /// property slots are 48,000 smaller, the boxed point payload adds 24,000.
-const FLAT_INDEXED: u64 = 664_822;
+/// ADR-0929 moves it a further -36,000: a 3-property node (id, text, point)
+/// is built exact at 108 B instead of 144 B (one dead slot of 36 B on the
+/// power-of-two ladder), 1,000 nodes. The 2-property range-only shape sits
+/// on the ladder already, so [`FLAT_RANGE`] is unchanged.
+const FLAT_INDEXED: u64 = 628_822;
 
 fn apply(
     db: &Database,

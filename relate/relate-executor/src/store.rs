@@ -146,7 +146,10 @@ impl LiveNode {
         properties: BTreeMap<String, Value>,
     ) -> Self {
         let label_ids = labels.iter().map(|l| interner.intern_label(l)).collect();
-        Self::with(label_ids, CompactProps::from_map(interner, properties))
+        Self::with(
+            label_ids,
+            CompactProps::from_map_exact(interner, properties),
+        )
     }
 
     /// [`Self::from_parts`] over a restore slice's [`NameCache`] and a row
@@ -353,6 +356,22 @@ mod tests {
         let c = LiveNode::from_parts(&i, vec!["Person".into()], BTreeMap::new());
         let nc = c.to_node(3, &i);
         assert!(!Arc::ptr_eq(na.labels_arc(), nc.labels_arc()));
+    }
+
+    /// ADR-0929: only the node build is exact; a relationship payload built
+    /// from the same map stays on the reservation ladder.
+    #[test]
+    fn a_node_build_is_exact_and_a_relationship_build_stays_on_the_ladder() {
+        let i = Interner::default();
+        let props = crate::test_support::ladder_probe_props(10);
+        let node = LiveNode::from_parts(&i, vec!["N".into()], props.clone());
+        assert_eq!(node.props.val_capacity(), 10);
+        let rel = LiveRel::from_parts(&i, 0, 1, "R", props);
+        let RelPayload::Other(p) = &rel.payload else {
+            panic!("ten properties are never a triple");
+        };
+        assert_eq!(p.val_capacity(), crate::memory::reserved_len(10));
+        assert_eq!(p.key_capacity(), crate::memory::reserved_len(10));
     }
 
     #[test]

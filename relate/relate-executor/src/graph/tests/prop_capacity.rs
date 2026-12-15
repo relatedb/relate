@@ -47,6 +47,21 @@ fn live_built(counts: &[usize]) -> Graph {
     g
 }
 
+/// Nodes built by growth, property by property: the record sits on the
+/// reserved ladder, the shape a map-built node had before ADR-0929.
+fn grown(counts: &[usize]) -> Graph {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    for (id, &n) in counts.iter().enumerate() {
+        g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
+        for (key, value) in props(n) {
+            g.set_property_node(id as NodeId, &key, value);
+        }
+    }
+    g.commit_write();
+    g
+}
+
 fn slack(counts: &[usize]) -> u64 {
     counts
         .iter()
@@ -60,18 +75,51 @@ fn assert_walk_agrees(g: &Graph, what: &str) {
 
 #[test]
 fn a_restored_store_is_charged_what_it_holds_and_the_counter_matches_the_walk() {
-    let (r, l) = (restored(&COUNTS), live_built(&COUNTS));
+    let (r, l, gr) = (restored(&COUNTS), live_built(&COUNTS), grown(&COUNTS));
     assert_walk_agrees(&r, "restored");
     assert_walk_agrees(&l, "live-built");
+    assert_walk_agrees(&gr, "grown");
     assert!(slack(&COUNTS) > 0, "COUNTS include non-powers of two");
-    assert_eq!(l.used_bytes() - r.used_bytes(), slack(&COUNTS));
+    assert_eq!(gr.used_bytes() - r.used_bytes(), slack(&COUNTS));
+    // A node created from a map is exact like a restored one (ADR-0929).
+    assert_eq!(l.used_bytes(), r.used_bytes());
+}
+
+/// ADR-0929: relationship property vectors are not part of the exact build;
+/// their account stays on the ladder and equals the live walk.
+#[test]
+fn a_created_relationship_keeps_ladder_capacity_and_the_account_follows() {
+    let build = |n: usize| {
+        let g = Graph::default();
+        g.begin_write().unwrap();
+        let a = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
+        let b = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
+        g.create_rel(a, b, "R".into(), props(n)).unwrap();
+        g.commit_write();
+        assert_walk_agrees(&g, &format!("relationship with {n} properties"));
+        g
+    };
+    // Crossing a power of two (8 -> 9) costs the whole rung jump on the
+    // ladder; inside a rung (9 -> 10) only the added entry. An exact build
+    // would make the two steps equal.
+    let (a, b, c) = (
+        build(8).used_bytes(),
+        build(9).used_bytes(),
+        build(10).used_bytes(),
+    );
+    assert_eq!(reserved_len(9), reserved_len(10));
+    assert!(
+        b - a > c - b,
+        "relationship vectors must stay on the ladder"
+    );
 }
 
 #[test]
 fn a_node_account_is_the_stored_records_real_capacity() {
     for &n in &COUNTS {
         let exact = restored(&[n]).visible_node_account(0);
-        let ladder = live_built(&[n]).visible_node_account(0);
+        let ladder = grown(&[n]).visible_node_account(0);
+        assert_eq!(live_built(&[n]).visible_node_account(0), exact, "n = {n}");
         assert_eq!(
             ladder - exact,
             (reserved_len(n) - n) as u64 * slot(),
@@ -85,6 +133,7 @@ fn a_restored_node_keeps_the_counter_on_the_walk_through_every_edit() {
     for (name, g) in [
         ("restored", restored(&[9, 9])),
         ("live", live_built(&[9, 9])),
+        ("grown", grown(&[9, 9])),
     ] {
         assert_walk_agrees(&g, name);
 
