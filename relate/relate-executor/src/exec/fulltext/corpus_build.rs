@@ -373,10 +373,7 @@ fn assemble(
     let mut fields: Vec<CorpusField> = detail
         .properties
         .iter()
-        .map(|property| CorpusField {
-            property: Arc::from(&**property),
-            stats: FieldStats::default(),
-        })
+        .map(|property| CorpusField::new(Arc::from(&**property), FieldStats::default()))
         .collect();
     for chunk in chunk_results {
         for (field, built) in fields.iter_mut().zip(chunk) {

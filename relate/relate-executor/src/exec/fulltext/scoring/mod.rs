@@ -24,7 +24,7 @@ use relate_core::Result;
 use super::distance::bounded_distance;
 use super::query::{Clause, Occur, Phrase, Target};
 use super::wildcard::Pattern;
-use crate::fulltext_corpus::{Corpus, FieldStats, TermPostings};
+use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, TermPostings};
 use crate::memory::vec_heap_exact;
 use crate::overlay::ExecGraph;
 use phrase::ScheduledPhrase;
@@ -279,9 +279,19 @@ struct ScheduledField<'a> {
 impl<'a> ScheduledField<'a> {
     /// Resolve one field's match against `stat`; returns `None` when nothing in
     /// the field can match.
-    fn schedule(field: usize, field_match: &FieldMatch, stat: &'a FieldStats) -> Option<Self> {
+    ///
+    /// A `prefix*` wildcard reads the field's lazily built term directory
+    /// (an unbuilt one is checked against the expression budget first);
+    /// every other wildcard shape visits the vocabulary.
+    fn schedule(
+        graph: &ExecGraph<'_>,
+        field: usize,
+        field_match: &FieldMatch,
+        corpus_field: &'a CorpusField,
+    ) -> Result<Option<Self>> {
+        let stat = &corpus_field.stats;
         let n = stat.n();
-        let scheduled = match field_match {
+        let scheduled: Option<Scheduled<'a>> = match field_match {
             FieldMatch::Weighted(alternatives) => {
                 let lists: Vec<ScheduledWeighted<'a>> = alternatives
                     .iter()
@@ -300,23 +310,34 @@ impl<'a> ScheduledField<'a> {
                 (!lists.is_empty()).then_some(Scheduled::Weighted(lists))
             }
             FieldMatch::Constant(pattern) => {
-                let lists: Vec<&'a TermPostings> = stat
-                    .postings
-                    .iter()
-                    .filter(|(term, _)| pattern.matches(term))
-                    .map(|(_, postings)| postings)
-                    .collect();
+                let lists: Vec<&'a TermPostings> = match pattern.literal_prefix() {
+                    Some(prefix) => {
+                        if !corpus_field.directory_built() {
+                            graph.check_expression_allocation(vec_heap_exact(
+                                corpus_field.directory_bytes(),
+                                1,
+                            ))?;
+                        }
+                        corpus_field.prefix_postings(&prefix)
+                    }
+                    None => stat
+                        .postings
+                        .iter()
+                        .filter(|(term, _)| pattern.matches(term))
+                        .map(|(_, postings)| postings)
+                        .collect(),
+                };
                 (!lists.is_empty()).then_some(Scheduled::Constant(lists))
             }
             FieldMatch::Phrase(phrase) => {
                 ScheduledPhrase::schedule(phrase, stat).map(Scheduled::Phrase)
             }
-        }?;
-        Some(Self {
+        };
+        Ok(scheduled.map(|scheduled| Self {
             field,
             stat,
             scheduled,
-        })
+        }))
     }
 
     /// Conservative upper bound on the `Add` entries this scheduled field can
@@ -396,13 +417,14 @@ pub(super) fn clause_matches(
     clause: &ResolvedClause,
     corpus: &Corpus,
 ) -> Result<ClauseMatches> {
-    let scheduled: Vec<ScheduledField<'_>> = clause
-        .fields
-        .iter()
-        .filter_map(|(field, field_match)| {
-            ScheduledField::schedule(*field, field_match, &corpus.fields[*field].stats)
-        })
-        .collect();
+    let mut scheduled: Vec<ScheduledField<'_>> = Vec::with_capacity(clause.fields.len());
+    for (field, field_match) in &clause.fields {
+        if let Some(entry) =
+            ScheduledField::schedule(graph, *field, field_match, &corpus.fields[*field])?
+        {
+            scheduled.push(entry);
+        }
+    }
     let adds_scheduled: usize = scheduled.iter().map(ScheduledField::upper_bound).sum();
     graph.check_expression_allocation(vec_heap_exact(
         adds_scheduled,
@@ -422,7 +444,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::fulltext_corpus::{CorpusField, TermPostings};
 
     /// One field's statistics, the tests' own shape.
     fn stat_of(terms: &[(&str, u32)]) -> FieldStats {
@@ -457,14 +478,8 @@ mod tests {
         let corpus = Corpus {
             docs: Vec::new(),
             fields: vec![
-                CorpusField {
-                    property: Arc::from("name"),
-                    stats: stat_of(&[("lampa", 2), ("lampb", 0)]),
-                },
-                CorpusField {
-                    property: Arc::from("plot"),
-                    stats: stat_of(&[("lampc", 1)]),
-                },
+                CorpusField::new(Arc::from("name"), stat_of(&[("lampa", 2), ("lampb", 0)])),
+                CorpusField::new(Arc::from("plot"), stat_of(&[("lampc", 1)])),
             ],
         };
         let clause = ResolvedClause {
@@ -481,6 +496,106 @@ mod tests {
         // Document 1 carries `lampa` in `name` only.
         assert_eq!(matched.score_of(1), Some(1.0));
         assert_eq!(matched.score_of(2), None);
+    }
+
+    /// The terms the wildcard battery indexes: shared prefixes, a term that
+    /// is itself a prefix, metacharacters as ordinary text, accents, CJK.
+    const BATTERY_TERMS: [&str; 11] = [
+        "a",
+        "ab",
+        "ab\u{e9}",
+        "aba",
+        "a*b",
+        "a?b",
+        "b",
+        "\u{e9}",
+        "\u{e9}clair",
+        "\u{6771}\u{4eac}",
+        "\u{6771}\u{4eac}\u{99c5}",
+    ];
+
+    fn battery_field() -> CorpusField {
+        let mut stats = FieldStats::default();
+        for (doc, term) in BATTERY_TERMS.iter().enumerate() {
+            let mut list = TermPostings::default();
+            list.push_doc(u32::try_from(doc).unwrap(), [0]);
+            stats.postings.insert((*term).to_string(), list);
+        }
+        CorpusField::new(Arc::from("body"), stats)
+    }
+
+    /// Every wildcard shape schedules the documents the old full dictionary
+    /// scan with the general matcher finds, the prefix-directory shape
+    /// included: case folding, escapes, collapsed stars, multi-byte
+    /// characters, a prefix equal to a whole term, a prefix past every
+    /// term, no match, and the shapes that must not use the directory.
+    #[test]
+    fn wildcard_schedules_agree_with_a_full_dictionary_scan() {
+        let g = crate::graph::Graph::default();
+        let graph = ExecGraph::read(&g);
+        let field = battery_field();
+        for query in [
+            "a*",
+            "ab*",
+            "aba*",
+            "AB**",
+            "abc*",
+            "0*",
+            "zz*",
+            "\u{c9}*",
+            "\u{6771}\u{4eac}*",
+            "\u{99c5}*",
+            "\u{10ffff}*",
+            r"a\*b*",
+            r"a\?b*",
+            r"a\*b?",
+            "*",
+            "*b",
+            "a*b",
+            "a?*",
+            "?b*",
+            "a*b*",
+        ] {
+            let pattern = Pattern::must_parse(query);
+            let expected: Vec<u32> = BATTERY_TERMS
+                .iter()
+                .enumerate()
+                .filter(|(_, term)| pattern.matches(term))
+                .map(|(doc, _)| u32::try_from(doc).unwrap())
+                .collect();
+            let mut adds = Vec::new();
+            if let Some(schedule) =
+                ScheduledField::schedule(&graph, 0, &FieldMatch::Constant(pattern), &field).unwrap()
+            {
+                schedule.emit_adds(&mut adds);
+            }
+            let mut actual: Vec<u32> = adds.iter().map(|add| add.doc).collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{query}");
+        }
+    }
+
+    /// Only `prefix*` builds the directory: an exact term, a leading star,
+    /// an internal wildcard and a lone star leave the field unbuilt.
+    #[test]
+    fn only_a_prefix_wildcard_builds_the_directory() {
+        let g = crate::graph::Graph::default();
+        let graph = ExecGraph::read(&g);
+        let field = battery_field();
+        for query in ["*", "*b", "a*b", "a?*", "?b*"] {
+            let pattern = Pattern::must_parse(query);
+            ScheduledField::schedule(&graph, 0, &FieldMatch::Constant(pattern), &field).unwrap();
+            assert!(!field.directory_built(), "{query}");
+        }
+        let exact = FieldMatch::Weighted(vec![Alternative {
+            term: "ab".into(),
+            weight: 1.0,
+        }]);
+        ScheduledField::schedule(&graph, 0, &exact, &field).unwrap();
+        assert!(!field.directory_built());
+        let prefix = FieldMatch::Constant(Pattern::must_parse("ab*"));
+        ScheduledField::schedule(&graph, 0, &prefix, &field).unwrap();
+        assert!(field.directory_built());
     }
 
     #[test]

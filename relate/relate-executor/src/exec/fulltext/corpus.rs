@@ -416,18 +416,20 @@ mod tests {
             tp.push_doc(0, [0]);
             Corpus {
                 docs: vec![1],
-                fields: vec![CorpusField {
-                    property: Arc::from(property),
-                    stats: FieldStats {
+                fields: vec![CorpusField::new(
+                    Arc::from(property),
+                    FieldStats {
                         docs: 1,
                         total_len: 1,
                         lengths: vec![1],
                         postings: HashMap::from([(token.to_string(), tp)]),
                     },
-                }],
+                )],
             }
         };
-        let texts = "lampa".len() + "name".len();
+        // The token is retained twice: in the dictionary and in the (charged-up-front)
+        // prefix directory.
+        let texts = 2 * "lampa".len() + "name".len();
         assert_eq!(
             corpus("name", "lampa").heap_bytes() - corpus("", "").heap_bytes(),
             texts
@@ -438,6 +440,54 @@ mod tests {
     /// capacity pins.
     fn live_slots(memo: &CorpusMemo) -> usize {
         memo.state.borrow().slots.len()
+    }
+
+    /// The prefix directory is charged with the corpus, before it is built
+    /// and by exactly what the build allocates: the figure an insert
+    /// charges neither moves when the lazy directory initialises nor misses
+    /// the directory's retained bytes.
+    #[test]
+    fn the_lazy_prefix_directory_is_charged_with_the_corpus() {
+        let build = |terms: &[&str]| {
+            let postings = terms
+                .iter()
+                .map(|term| {
+                    let mut tp = TermPostings::default();
+                    tp.push_doc(0, [0]);
+                    ((*term).to_string(), tp)
+                })
+                .collect();
+            Corpus {
+                docs: vec![1],
+                fields: vec![CorpusField::new(
+                    Arc::from("name"),
+                    FieldStats {
+                        docs: 1,
+                        total_len: 1,
+                        lengths: vec![1],
+                        postings,
+                    },
+                )],
+            }
+        };
+        let corpus = build(&["lampa", "lampb", "lampc", "other"]);
+        let field = &corpus.fields[0];
+        let charged = corpus.heap_bytes();
+        let without_directory = corpus.docs.capacity() * 8
+            + std::mem::size_of::<CorpusField>() * corpus.fields.capacity()
+            + field.property.len()
+            + field.stats.heap_bytes();
+        assert!(!field.directory_built());
+        assert!(
+            charged > without_directory,
+            "an unbuilt directory is charged"
+        );
+        assert_eq!(field.prefix_postings("lamp").len(), 3);
+        assert!(field.directory_built());
+        // What the build retains is inside the figure charged before it.
+        let built = field.built_directory_bytes().unwrap();
+        assert_eq!(charged - without_directory, built);
+        assert_eq!(corpus.heap_bytes(), charged);
     }
 
     /// The running charged-bytes total, read through the private state

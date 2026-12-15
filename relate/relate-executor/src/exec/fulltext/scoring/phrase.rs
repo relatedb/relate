@@ -217,15 +217,15 @@ mod tests {
 
         let corpus = Corpus {
             docs: vec![0, 1, 2, 3],
-            fields: vec![CorpusField {
-                property: Arc::from("text"),
-                stats: FieldStats {
+            fields: vec![CorpusField::new(
+                Arc::from("text"),
+                FieldStats {
                     docs: 4,
                     total_len: 12,
                     postings: HashMap::from([("a".to_string(), a), ("b".to_string(), b)]),
                     lengths: vec![3, 5, 2, 2],
                 },
-            }],
+            )],
         };
 
         let run = |terms: &[(&str, u32)]| {

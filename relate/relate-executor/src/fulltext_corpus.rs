@@ -7,7 +7,7 @@
 //! downward without `graph` ever depending on `exec`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use relate_model::EntityKind;
 
@@ -248,6 +248,73 @@ impl FieldStats {
 pub(crate) struct CorpusField {
     pub(crate) property: Arc<str>,
     pub(crate) stats: FieldStats,
+    /// The field's terms in byte order, built on the first prefix lookup
+    /// ([`Self::prefix_postings`]) and kept for the corpus's lifetime: a
+    /// corpus nobody prefix-searches never builds it, and an exact term
+    /// never reads it (the hash map stays the primary dictionary).
+    prefix_directory: OnceLock<Box<[Box<str>]>>,
+}
+
+impl CorpusField {
+    pub(crate) fn new(property: Arc<str>, stats: FieldStats) -> Self {
+        Self {
+            property,
+            stats,
+            prefix_directory: OnceLock::new(),
+        }
+    }
+
+    /// What the prefix directory retains: the terms' boxed slots beside
+    /// their text. The same figure before and after the build (it is a
+    /// function of the dictionary, which is immutable), so [`Corpus::heap_bytes`]
+    /// charges it with the corpus up front — a lazily initialised
+    /// directory therefore never holds bytes the corpus's charge missed.
+    pub(crate) fn directory_bytes(&self) -> usize {
+        self.stats
+            .postings
+            .keys()
+            .map(|term| std::mem::size_of::<Box<str>>() + term.len())
+            .sum()
+    }
+
+    /// Whether the directory is already built.
+    pub(crate) fn directory_built(&self) -> bool {
+        self.prefix_directory.get().is_some()
+    }
+
+    /// What the built directory actually retains (its slots and their
+    /// text), `None` before the build — the measured counterpart of
+    /// [`Self::directory_bytes`].
+    #[cfg(test)]
+    pub(crate) fn built_directory_bytes(&self) -> Option<usize> {
+        self.prefix_directory
+            .get()
+            .map(|d| std::mem::size_of_val(&**d) + d.iter().map(|t| t.len()).sum::<usize>())
+    }
+
+    /// The posting lists of every term that starts with `prefix`, in byte
+    /// order of the terms: a binary search to the first candidate, then
+    /// the run of terms sharing the prefix, so the work is the matches
+    /// plus one search, not the vocabulary. The first call builds the
+    /// directory.
+    pub(crate) fn prefix_postings(&self, prefix: &str) -> Vec<&TermPostings> {
+        let directory = self.prefix_directory.get_or_init(|| {
+            let mut terms: Box<[Box<str>]> = self
+                .stats
+                .postings
+                .keys()
+                .map(|t| Box::from(&**t))
+                .collect();
+            terms.sort_unstable();
+            terms
+        });
+        let start = directory.partition_point(|term| &**term < prefix);
+        directory[start..]
+            .iter()
+            .take_while(|term| term.starts_with(prefix))
+            .map(|term| &self.stats.postings[&**term])
+            .collect()
+    }
 }
 
 /// One index's documents — the population's entity ids, indexed by the
@@ -278,7 +345,10 @@ impl Corpus {
         let mut bytes = self.docs.capacity() * std::mem::size_of::<i64>();
         bytes += self.fields.capacity() * std::mem::size_of::<CorpusField>();
         for field in &self.fields {
-            bytes += field.property.len() + field.stats.heap_bytes();
+            // The prefix directory is counted whether or not it is built:
+            // it is lazy, so the charge covers its eventual build instead
+            // of missing bytes allocated after the corpus was charged.
+            bytes += field.property.len() + field.stats.heap_bytes() + field.directory_bytes();
         }
         bytes
     }

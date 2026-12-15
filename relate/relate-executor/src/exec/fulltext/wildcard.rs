@@ -92,6 +92,28 @@ impl Pattern {
         Self::wildcard(term).expect("within the part cap")
     }
 
+    /// The literal run a pattern of the form `prefix*` pins, `None` for
+    /// every other shape (a leading `*` or `?`, an internal wildcard, no
+    /// star at the end, a lone `*`). Read from the compiled parts, so case
+    /// folding, escapes and collapsed stars mean here exactly what they
+    /// mean to [`Self::matches`]: a term matches the pattern if and only
+    /// if it starts with this prefix.
+    pub(super) fn literal_prefix(&self) -> Option<String> {
+        let [prefix @ .., Part::Run] = self.0.as_slice() else {
+            return None;
+        };
+        if prefix.is_empty() {
+            return None;
+        }
+        prefix
+            .iter()
+            .map(|part| match part {
+                Part::Literal(c) => Some(*c),
+                Part::One | Part::Run => None,
+            })
+            .collect()
+    }
+
     /// Whether the whole of `term` matches the pattern (iterative glob with
     /// single-star backtracking: linear in practice, no recursion).
     pub(super) fn matches(&self, term: &str) -> bool {
