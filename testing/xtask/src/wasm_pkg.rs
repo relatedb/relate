@@ -47,6 +47,14 @@ const SNIPPETS: &str = "snippets/";
 /// but the template lists it, and the build stamps `pkg/README.md` from
 /// `npm/README.md`.
 const PACKAGE_README: &str = "README.md";
+/// The library skill's `files` spelling in the package, where the other
+/// packages ship theirs (library-skills.io).
+const PACKAGE_SKILL: &str = ".agents/skills/relate/SKILL.md";
+/// The sources the build copies unconditionally from `npm/` to the same
+/// path in `pkg/` — each is also its own `files` spelling. One table:
+/// [`built`] derives the emitted set from it and
+/// [`require_copied_sources`] refuses a tree missing any of them.
+const COPIED_SOURCES: [&str; 2] = [PACKAGE_README, PACKAGE_SKILL];
 /// The npm manifest template, relative to the wasm surface — the one
 /// spelling, for the reader and for every diagnostic about it.
 const MANIFEST: &str = "npm/package.json.template";
@@ -135,27 +143,29 @@ fn export_targets(manifest: &serde_json::Value) -> Result<BTreeSet<(String, Path
     Ok(targets)
 }
 
-/// The package README's source — the one spelling of that path, which
-/// the check and the fixtures both read from here.
-fn readme_source_path(root: &Path) -> PathBuf {
-    root.join(WASM).join("npm/README.md")
+/// A copied source's path in the tree — the one spelling the check and
+/// the fixtures both read from here.
+fn copied_source_path(root: &Path, entry: &str) -> PathBuf {
+    root.join(WASM).join("npm").join(entry)
 }
 
-/// Refuse a tree whose package README the build cannot stamp. Its
-/// absence is this check's error class (exit 2), never a producer that
+/// Refuse a tree whose copied sources the build cannot copy. A missing
+/// one is this check's error class (exit 2), never a producer that
 /// quietly drops out of the set: modelling it as optional would let a
 /// manifest and a tree that both dropped it read clean while the build's
 /// unconditional `cp` fails.
-fn require_readme_source(root: &Path) -> Result<(), String> {
-    let path = readme_source_path(root);
-    match fs::metadata(&path) {
-        Ok(metadata) if metadata.is_file() => Ok(()),
-        Ok(_) => Err(format!(
-            "{}: not a file — the build copies it into pkg/",
-            path.display()
-        )),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+fn require_copied_sources(root: &Path) -> Result<(), String> {
+    for entry in COPIED_SOURCES {
+        let path = copied_source_path(root, entry);
+        let metadata = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "{}: not a file — the build copies it into pkg/",
+                path.display()
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Every file under `js/`, keyed by its path relative to `js/` — the
@@ -174,14 +184,15 @@ fn js_tree(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
 
 /// The paths the build emits that are not the hand-maintained `js/`
 /// helpers: the wasm-bindgen output, the `snippets/` directory the glue
-/// imports, and the package README — which the build copies
-/// unconditionally, so it is always in this set (`require_readme_source`
-/// refuses a missing source before this is built). Kept apart from the
+/// imports, and the [`COPIED_SOURCES`] — which the build copies
+/// unconditionally, so they are always in this set
+/// ([`require_copied_sources`] refuses a missing source before this is
+/// built). Kept apart from the
 /// `js/` walk so each inventory's own loop carries its own diagnostic.
 fn built() -> BTreeSet<PathBuf> {
     let mut built: BTreeSet<PathBuf> = BINDGEN_OUTPUTS.map(PathBuf::from).into();
     built.insert(PathBuf::from(SNIPPETS));
-    built.insert(PathBuf::from(PACKAGE_README));
+    built.extend(COPIED_SOURCES.map(PathBuf::from));
     built
 }
 
@@ -197,13 +208,13 @@ fn produced(js: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 /// [`slash_path`], the crate's one spelling.
 pub fn check(root: &Path) -> Result<Vec<String>, String> {
     // Every inventory is read before any comparison: the manifest's
-    // `files` and `exports`, the js/ tree, and the README source the
-    // build copies.
+    // `files` and `exports`, the js/ tree, and every source the build
+    // copies.
     let manifest = template(root)?;
     let files = files_entries(&manifest)?;
     let exports = export_targets(&manifest)?;
     let js = js_tree(root)?;
-    require_readme_source(root)?;
+    require_copied_sources(root)?;
     let emitted = produced(&js);
     let mut violations = Vec::new();
 
@@ -268,9 +279,19 @@ mod tests {
         }
     }
 
-    /// Write the package README the build copies.
-    fn write_readme(root: &tempfile::TempDir) {
-        fs::write(readme_source_path(root.path()), "").expect("fixture README");
+    /// Write one source the build copies (an entry of [`COPIED_SOURCES`]),
+    /// creating its directory.
+    fn write_source(root: &tempfile::TempDir, entry: &str) {
+        let path = copied_source_path(root.path(), entry);
+        fs::create_dir_all(path.parent().expect("source dir")).expect("fixture source dir");
+        fs::write(path, "").expect("fixture source");
+    }
+
+    /// Write every source the build copies unconditionally.
+    fn write_sources(root: &tempfile::TempDir) {
+        for entry in COPIED_SOURCES {
+            write_source(root, entry);
+        }
     }
 
     /// Write the fixture manifest verbatim — for the error cases whose
@@ -321,9 +342,9 @@ mod tests {
     const JS_HELPERS: [&str; 4] = ["trap.js", "trap.d.ts", "opfs.js", "opfs.d.ts"];
 
     /// The clean fixture's `files` array: everything the js/ tree, the
-    /// wasm-bindgen output, the snippets directory and the package
-    /// README contribute.
-    const CLEAN_FILES: [&str; 10] = [
+    /// wasm-bindgen output, the snippets directory and the copied sources
+    /// ([`COPIED_SOURCES`]) contribute.
+    const CLEAN_FILES: [&str; 11] = [
         "relate.js",
         "relate.d.ts",
         "relate_bg.wasm",
@@ -334,6 +355,7 @@ mod tests {
         "opfs.d.ts",
         "snippets/",
         "README.md",
+        PACKAGE_SKILL,
     ];
 
     /// `CLEAN_FILES` minus one entry — the mutation fixtures differ only
@@ -354,7 +376,7 @@ mod tests {
     fn a_tree_and_manifest_that_agree_is_clean() {
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         write_manifest(&root, &CLEAN_FILES, typed_exports(&["trap.js", "opfs.js"]));
         assert_eq!(check(root.path()), Ok(Vec::new()));
     }
@@ -363,7 +385,7 @@ mod tests {
     fn a_js_helper_missing_from_files_is_a_violation() {
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         // trap.js keeps no subpath export here (a js file need not have
         // one), so the one violation is the files-side drift alone.
         write_manifest(
@@ -383,7 +405,7 @@ mod tests {
         // by listing an entry with no js/ counterpart.
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         let mut files = CLEAN_FILES.to_vec();
         files.push("ghost.js");
         write_manifest(&root, &files, typed_exports(&["trap.js", "opfs.js"]));
@@ -400,7 +422,7 @@ mod tests {
         // the packing one.
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         write_manifest(
             &root,
             &clean_files_without("snippets/"),
@@ -421,7 +443,7 @@ mod tests {
         // a manifest that dropped its entry with it — must not read as
         // clean.
         let root = fixture();
-        // No write_readme: the source is the state under test.
+        // No README source written: it is the state under test.
         write_js(&root, &JS_HELPERS);
         write_manifest(
             &root,
@@ -433,12 +455,48 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_skill_source_is_an_error() {
+        // Same class as the README: the build copies the skill
+        // unconditionally, so a tree and manifest that both dropped it
+        // must not read as clean.
+        let root = fixture();
+        write_js(&root, &JS_HELPERS);
+        write_source(&root, PACKAGE_README);
+        write_manifest(
+            &root,
+            &clean_files_without(PACKAGE_SKILL),
+            typed_exports(&["trap.js", "opfs.js"]),
+        );
+        let error = check(root.path()).expect_err("a missing skill source is an error");
+        assert!(error.contains("SKILL.md"), "{error}");
+    }
+
+    #[test]
+    fn a_skill_missing_from_files_is_a_violation() {
+        // The tarball would lose the skill the build produces.
+        let root = fixture();
+        write_js(&root, &JS_HELPERS);
+        write_sources(&root);
+        write_manifest(
+            &root,
+            &clean_files_without(PACKAGE_SKILL),
+            typed_exports(&["trap.js", "opfs.js"]),
+        );
+        let violations = check(root.path()).expect("check ran");
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains(&format!("the build produces '{PACKAGE_SKILL}'")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
     fn an_export_target_that_is_not_relative_is_an_error() {
         // npm resolves only "./"-relative export targets; a bare name is
         // the template's mistake, not a file to look up.
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         write_manifest(
             &root,
             &CLEAN_FILES,
@@ -454,7 +512,7 @@ mod tests {
         // .d.ts the tarball would not pack.
         let root = fixture();
         write_js(&root, &JS_HELPERS);
-        write_readme(&root);
+        write_sources(&root);
         write_manifest(
             &root,
             &clean_files_without("trap.d.ts"),

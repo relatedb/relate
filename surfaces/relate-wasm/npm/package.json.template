@@ -41,7 +41,8 @@
     "opfs.js",
     "opfs.d.ts",
     "snippets/",
-    "README.md"
+    "README.md",
+    ".agents/skills/relate/SKILL.md"
   ],
   "sideEffects": false
 }

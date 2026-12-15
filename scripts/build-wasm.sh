@@ -187,7 +187,14 @@ if [[ -z "$PKG_VERSION" ]]; then
 fi
 sed "s/__VERSION__/$PKG_VERSION/g" \
   "$CRATE_DIR/npm/package.json.template" > "$OUT_DIR/package.json"
-cp "$CRATE_DIR/npm/README.md" "$OUT_DIR/README.md"
+# The sources copied unchanged from npm/ to the same path in pkg/: the README,
+# and the library skill (library-skills.io) at the path the other packages use,
+# so `npx library-skills` finds it. COPIED_SOURCES in
+# testing/xtask/src/wasm_pkg.rs mirrors this list (the wasm-package guard).
+for source in README.md .agents/skills/relate/SKILL.md; do
+  mkdir -p "$OUT_DIR/$(dirname "$source")"
+  cp "$CRATE_DIR/npm/$source" "$OUT_DIR/$source"
+done
 echo "[build-wasm] stamped $OUT_DIR/package.json (version $PKG_VERSION)"
 
 SIZE=$(wc -c <"$BG" | tr -d ' ')

@@ -16,7 +16,8 @@
 #                               loader in index.js must resolve it
 #   wasm                        @relate/relate-wasm tarball,
 #                               initialized in Node (no browser) from the
-#                               packed relate_bg.wasm
+#                               packed relate_bg.wasm; also asserts the
+#                               tarball carries the library skill
 #
 # Prerequisites: node + npm on PATH, and a repo build of the FFI library
 # (cargo build -p relate-ffi). The wasm bundle is built with
@@ -214,9 +215,19 @@ console.log("library skill ok: " + file);
 JS
 }
 
+# The packed-tarball skill assertion: PROJ ($1) has the package ($2) installed;
+# its .agents/skills/relate/SKILL.md must pass the checker written once to
+# $WORK/check-skill.cjs (below). $3 labels the failure.
+assert_packed_skill() {
+  node "$WORK/check-skill.cjs" "$1/node_modules/$2" ||
+    fail "$3: the packed tarball does not carry a valid library skill"
+}
+
 # No RESULT_* summary state: fail() exits before any summary could print, so
 # a FAIL default is a dead state — each smoke logs PASS/SKIP directly as it
 # completes.
+
+write_skill_check "$WORK"
 
 # --- Smoke 1: embedded-fallback ---------------------------------------------
 log "smoke 1/3: embedded-fallback (tarball + RELATE_LIB)"
@@ -232,14 +243,12 @@ write_embedded_smoke "$PROJ1"
 # parseable frontmatter, in the package npm just installed. The negative
 # controls prove the check can fail: an installed package without the skill,
 # and one whose SKILL.md has no frontmatter.
-write_skill_check "$PROJ1"
-(cd "$PROJ1" && node check-skill.cjs node_modules/@relate/relate) ||
-  fail "embedded-fallback: the packed tarball does not carry a valid library skill"
+assert_packed_skill "$PROJ1" @relate/relate embedded-fallback
 NEG="$WORK/skill-negative"
 mkdir -p "$NEG/missing" "$NEG/malformed/.agents/skills/relate"
 printf 'no frontmatter here\n' >"$NEG/malformed/.agents/skills/relate/SKILL.md"
 for neg in missing malformed; do
-  if (cd "$PROJ1" && node check-skill.cjs "$NEG/$neg") >/dev/null 2>&1; then
+  if node "$WORK/check-skill.cjs" "$NEG/$neg" >/dev/null 2>&1; then
     fail "embedded-fallback: the skill check passed on a package that is $neg"
   fi
 done
@@ -303,4 +312,7 @@ if (result.rows[0].n !== 1) {
 console.log("query ok: RETURN 1 AS n -> 1");
 JS
 (cd "$PROJ3" && node smoke.mjs) || fail "wasm: query through the packed tarball failed"
+# The library skill rides in the wasm tarball too (package.json "files"): the
+# same presence and frontmatter check as the main package.
+assert_packed_skill "$PROJ3" @relate/relate-wasm wasm
 log "wasm: PASS"

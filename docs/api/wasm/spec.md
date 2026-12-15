@@ -136,7 +136,10 @@ itself copies `relate.js`, `relate.d.ts`, `relate_bg.wasm`,
 `envelope.js`, `envelope.d.ts`, `opfs.js`, `opfs.d.ts` — the `.d.ts` files
 keep the `@relate/relate-wasm/trap.js`, `/envelope.js` and `/opfs.js` subpath exports typed for
 TypeScript consumers), and the `snippets/` directory the glue imports
-into `pkg/`, plus the stamped `package.json` and the package README.
+into `pkg/`, plus the stamped `package.json`, the package README and the
+library skill (`.agents/skills/relate/SKILL.md`, library-skills.io — `npx
+library-skills` installs it for AI agents, version-synced with the
+package; source `surfaces/relate-wasm/npm/.agents/skills/relate/SKILL.md`).
 The npm manifest's `files` list, its `exports` map and the files the
 build emits cannot drift: `cargo xtask check-boundaries` runs a
 wasm-package guard (REL8-1234) that fails when a file the build emits
