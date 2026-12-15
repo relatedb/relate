@@ -482,7 +482,7 @@ mod tests {
             charged > without_directory,
             "an unbuilt directory is charged"
         );
-        assert_eq!(field.prefix_postings("lamp").len(), 3);
+        assert_eq!(field.prefix_postings("lamp").count(), 3);
         assert!(field.directory_built());
         // What the build retains is inside the figure charged before it.
         let built = field.built_directory_bytes().unwrap();

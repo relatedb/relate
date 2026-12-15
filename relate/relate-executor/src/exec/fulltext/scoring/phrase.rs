@@ -2,7 +2,7 @@
 //! monotonic zero-alloc position verification (ADR-0805).
 
 use super::super::query::Phrase;
-use super::{bm25_idf, bm25_score, Add};
+use super::{bm25_idf, bm25_score};
 use crate::fulltext_corpus::{FieldStats, TermPostings};
 
 /// One phrase term's posting list paired with its query-relative position
@@ -22,6 +22,7 @@ pub(super) struct ScheduledPhrase<'a> {
     phrase_idf: f64,
     lead: PhrasePostings<'a>,
     followers: Vec<PhrasePostings<'a>>,
+    stat: &'a FieldStats,
 }
 
 impl<'a> ScheduledPhrase<'a> {
@@ -46,58 +47,86 @@ impl<'a> ScheduledPhrase<'a> {
             phrase_idf,
             lead,
             followers: iter.collect(),
+            stat,
         })
     }
 
-    /// Upper bound on matching documents: at most the shortest posting list.
-    pub(super) fn upper_bound(&self) -> usize {
-        self.lead.postings.df()
+    /// The phrase's matching documents as a lazy ascending stream of
+    /// `(document, BM25 score)`: the posting lists intersect shortest-first
+    /// through monotonic seek cursors, `positions` are read only for
+    /// documents carrying every phrase term, and one score is produced per
+    /// matching document — nothing is materialized.
+    pub(super) fn matches(&self) -> PhraseMatches<'a> {
+        PhraseMatches {
+            phrase_idf: self.phrase_idf,
+            lead: self.lead,
+            followers: self
+                .followers
+                .iter()
+                .copied()
+                .map(PhraseFollower::new)
+                .collect(),
+            lead_idx: 0,
+            stat: self.stat,
+            avgdl: self.stat.avgdl(),
+        }
     }
+}
 
-    /// Intersect the phrase's posting lists shortest-first using monotonic
-    /// seek cursors, read `positions` only for documents carrying every
-    /// phrase term, and emit one BM25 `Add` per matching document.
-    pub(super) fn emit_adds(&self, field: usize, stat: &FieldStats, adds: &mut Vec<Add>) {
-        let avgdl = stat.avgdl();
-        let lead_postings = self.lead.postings.postings();
-        let mut lead_idx = 0usize;
-        let mut cursors: Vec<PhraseFollower<'_>> = self
-            .followers
-            .iter()
-            .copied()
-            .map(PhraseFollower::new)
-            .collect();
-        'docs: while let Some(posting) = lead_postings.get(lead_idx) {
+/// The lazy intersection behind [`ScheduledPhrase::matches`].
+pub(in crate::exec::fulltext) struct PhraseMatches<'a> {
+    phrase_idf: f64,
+    lead: PhrasePostings<'a>,
+    followers: Vec<PhraseFollower<'a>>,
+    lead_idx: usize,
+    stat: &'a FieldStats,
+    avgdl: f64,
+}
+
+impl PhraseMatches<'_> {
+    /// Nothing further can match: park the lead past its list.
+    fn exhaust(&mut self) -> Option<(u32, f64)> {
+        self.lead_idx = self.lead.postings.df();
+        None
+    }
+}
+
+impl Iterator for PhraseMatches<'_> {
+    type Item = (u32, f64);
+
+    fn next(&mut self) -> Option<(u32, f64)> {
+        'docs: while let Some(posting) = self.lead.postings.postings().get(self.lead_idx) {
             let doc = posting.doc;
-            for follower in &mut cursors {
+            for follower in &mut self.followers {
                 let Some(found_doc) = follower.seek_doc(doc) else {
-                    return;
+                    return self.exhaust();
                 };
                 if found_doc != doc {
-                    if self.lead.postings.seek(&mut lead_idx, found_doc).is_none() {
-                        return;
+                    if self
+                        .lead
+                        .postings
+                        .seek(&mut self.lead_idx, found_doc)
+                        .is_none()
+                    {
+                        return self.exhaust();
                     }
                     continue 'docs;
                 }
             }
-            let freq = count_phrase_occurrences(self.lead, lead_idx, &mut cursors);
+            let freq = count_phrase_occurrences(self.lead, self.lead_idx, &mut self.followers);
+            self.lead_idx += 1;
             if freq > 0 {
                 let score = bm25_score(
                     1.0,
                     self.phrase_idf,
                     f64::from(freq),
-                    stat.doc_len(doc),
-                    avgdl,
+                    self.stat.doc_len(doc),
+                    self.avgdl,
                 );
-                adds.push(Add {
-                    doc,
-                    field,
-                    alt: 0,
-                    score,
-                });
+                return Some((doc, score));
             }
-            lead_idx += 1;
         }
+        None
     }
 }
 
@@ -189,18 +218,14 @@ fn count_phrase_occurrences(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Arc;
 
-    use super::super::super::query::{Occur, Phrase};
-    use super::super::{bm25_idf, bm25_score, clause_matches, FieldMatch, ResolvedClause};
-    use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, TermPostings};
-    use crate::overlay::ExecGraph;
+    use super::super::super::query::Phrase;
+    use super::super::{bm25_idf, bm25_score};
+    use super::ScheduledPhrase;
+    use crate::fulltext_corpus::{FieldStats, TermPostings};
 
     #[test]
     fn phrase_matching_counts_exact_adjacent_and_gap_occurrences() {
-        let g = crate::graph::Graph::default();
-        let graph = ExecGraph::read(&g);
-
         // Doc 0: "a a a" -> positions a:[0,1,2]
         // Doc 1: "a b a b a" -> positions a:[0,2,4], b:[1,3]
         // Doc 2: "b a" -> positions b:[0], a:[1]
@@ -215,50 +240,36 @@ mod tests {
         b.push_doc(2, [0]);
         b.push_doc(3, [3]);
 
-        let corpus = Corpus {
-            docs: vec![0, 1, 2, 3],
-            fields: vec![CorpusField::new(
-                Arc::from("text"),
-                FieldStats {
-                    docs: 4,
-                    total_len: 12,
-                    postings: HashMap::from([("a".to_string(), a), ("b".to_string(), b)]),
-                    lengths: vec![3, 5, 2, 2],
-                },
-            )],
+        let stat = FieldStats {
+            docs: 4,
+            total_len: 12,
+            postings: HashMap::from([("a".to_string(), a), ("b".to_string(), b)]),
+            lengths: vec![3, 5, 2, 2],
         };
 
-        let run = |terms: &[(&str, u32)]| {
-            let clause = ResolvedClause {
-                occur: Occur::Should,
-                boost: 1.0,
-                fields: vec![(0, FieldMatch::Phrase(Phrase::from_test_terms(terms)))],
-            };
-            clause_matches(&graph, &clause, &corpus).unwrap()
+        let run = |terms: &[(&str, u32)]| -> Option<Vec<(u32, f64)>> {
+            let phrase = Phrase::from_test_terms(terms);
+            ScheduledPhrase::schedule(&phrase, &stat).map(|scheduled| scheduled.matches().collect())
         };
 
         // `"a a"` matches doc 0 twice (0..2, 1..3) and no other doc.
-        let aa = run(&[("a", 0), ("a", 1)]);
-        assert_eq!(aa.docs().collect::<Vec<_>>(), [0]);
+        let aa = run(&[("a", 0), ("a", 1)]).unwrap();
         let expected_aa = bm25_score(1.0, 2.0 * bm25_idf(4.0, 4.0), 2.0, 3.0, 3.0);
-        assert_eq!(aa.score_of(0), Some(expected_aa));
+        assert_eq!(aa, [(0, expected_aa)]);
 
         // `"a b a"` matches doc 1 twice (0..3, 2..5), not doc 2 (wrong order) or doc 3 (gap).
-        let aba = run(&[("a", 0), ("b", 1), ("a", 2)]);
-        assert_eq!(aba.docs().collect::<Vec<_>>(), [1]);
+        let aba = run(&[("a", 0), ("b", 1), ("a", 2)]).unwrap();
         let phrase_idf = bm25_idf(4.0, 4.0) + bm25_idf(4.0, 3.0) + bm25_idf(4.0, 4.0);
         let expected_aba = bm25_score(1.0, phrase_idf, 2.0, 5.0, 3.0);
-        assert_eq!(aba.score_of(1), Some(expected_aba));
+        assert_eq!(aba, [(1, expected_aba)]);
 
         // `"a _ _ b"` (offset 3) matches doc 1 (`a@0`, `b@3`) and doc 3 (`a@0`, `b@3`).
-        let gap = run(&[("a", 0), ("b", 3)]);
-        assert_eq!(gap.docs().collect::<Vec<_>>(), [1, 3]);
+        let gap = run(&[("a", 0), ("b", 3)]).unwrap();
+        assert_eq!(gap.iter().map(|m| m.0).collect::<Vec<_>>(), [1, 3]);
         // `"a _ _ _ b"` (offset 4) matches no doc.
-        let wider = run(&[("a", 0), ("b", 4)]);
-        assert_eq!(wider.entry_count(), 0);
+        assert!(run(&[("a", 0), ("b", 4)]).unwrap().is_empty());
 
-        // Absent term matches nothing.
-        let missing = run(&[("a", 0), ("missing", 1)]);
-        assert_eq!(missing.entry_count(), 0);
+        // Absent term: the phrase does not even schedule.
+        assert!(run(&[("a", 0), ("missing", 1)]).is_none());
     }
 }

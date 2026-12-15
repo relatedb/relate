@@ -83,3 +83,37 @@ fn an_edit_rebuilds_the_prefix_directory() {
     assert_eq!(names(&mut c, "else*"), vec!["elsewhere".to_string()]);
     assert_eq!(names(&mut c, "w0005*"), Vec::<String>::new());
 }
+
+/// A wildcard's matching-term table and its union heap scale with the
+/// vocabulary the pattern matches, not with the query: they are checked
+/// against the expression budget before they grow (ADR-0463). A
+/// short-prefix or leading-wildcard query over a large vocabulary is
+/// refused on the typed expression cap while a selective one still answers.
+#[test]
+fn a_wildcard_over_a_large_vocabulary_is_refused_on_the_expression_cap() {
+    // The unbuilt directory's charge (about 63 KiB here) fits; the 3000
+    // matched terms' table and heap (131072 bytes at the grown capacity) do not.
+    let (_dir, mut c) = common::fixtures::reopened_expression_capped(
+        100_000,
+        &[
+            &format!(
+                "UNWIND range(0, {}) AS i CREATE (:Doc {{name: 'w' + right('0000' + toString(i), 4) + 'x'}})",
+                DOCS - 1
+            ),
+            "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.name]",
+            "CALL db.awaitIndexes()",
+        ],
+    );
+    // A five-row window: the refusal is the matched-term table's, not the
+    // answer's.
+    let search = |query: &str| {
+        format!(
+            "MATCH (n:Doc) SEARCH n IN (FULLTEXT INDEX ft FOR '{query}' LIMIT 5) \
+             SCORE AS score RETURN n.name AS name"
+        )
+    };
+    assert_eq!(names(&mut c, "w00*"), expected(0..100));
+    common::rows::refused_expression_cap(&mut c, &search("w*"));
+    common::rows::refused_expression_cap(&mut c, &search("*x"));
+    assert_eq!(names(&mut c, "w0123*"), expected(123..124));
+}

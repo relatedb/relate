@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use super::analyzer::PositionedToken;
 use super::corpus::CorpusMemo;
-use super::query::{parse, Occur};
-use super::scoring::{bm25_idf, bm25_score, resolve_clause, FieldMatch, ResolvedClause};
+use super::query::{parse, Clause, Occur};
+use super::scoring::{bm25_idf, bm25_score, resolve_clause, FieldMatch};
 use super::{rank, resolve_analyzers, take_docs_scored, Analyzer, FulltextScan};
 use crate::exec::candidates::{index_population, TopWindow};
 use crate::exec::test_support::exec_autocommit;
@@ -50,7 +50,8 @@ const WORDS: &[&str] = &[
 /// The battery every round runs through both paths: exact terms, the
 /// boolean operators, property filters (addressed and unaddressed),
 /// fuzzy and wildcard terms, boosts, stop-word-only queries, and the
-/// absent term.
+/// absent term, plus the multi-clause mixes (repeats, `MUST` beside
+/// `SHOULD`, several `MUST NOT`s, every target kind in one query).
 const QUERIES: &[&str] = &[
     "alpha",
     "zzqxv",
@@ -87,6 +88,16 @@ const QUERIES: &[&str] = &[
     "body:\"alpha bravo\" AND NOT title:\"lamp alpha\"",
     "\"alpha zzqxv\"",
     "\"company holding\"",
+    "alpha alpha",
+    "alpha AND bravo charlie",
+    "alpha AND bravo AND NOT charlie AND NOT delta",
+    "lamp* kolleger~1 \"alpha bravo\"",
+    "alpha^3 alpha",
+    "body:lamp* title:alpha",
+    "NOT alpha NOT bravo",
+    "alpha AND NOT alpha",
+    "alpha~1 AND NOT lamp*",
+    "title:\"alpha bravo\" body:\"alpha bravo\"^2",
 ];
 
 /// The windows the battery runs under: a small window, a page, and a
@@ -165,11 +176,12 @@ impl WalkCorpus {
 /// order, a field's alternatives folded into a field sum before the
 /// field sums add.
 fn walk_clause_score(
-    clause: &ResolvedClause,
+    clause: &Clause,
+    resolved: &[(usize, FieldMatch)],
     doc: &WalkDoc,
     stats: &[WalkFieldStats],
 ) -> Option<f64> {
-    let fields = clause.fields.iter().filter_map(|(field, field_match)| {
+    let fields = resolved.iter().filter_map(|(field, field_match)| {
         let tokens = doc.tokens[*field].as_ref()?;
         walk_field_score(field_match, tokens, &stats[*field])
     });
@@ -265,19 +277,19 @@ fn walk_rank(
     let corpus = memo
         .corpus(graph, &scan.detail, scan.analyzers.index)
         .unwrap();
-    let resolved: Vec<ResolvedClause> = clauses
+    let resolved: Vec<Vec<(usize, FieldMatch)>> = clauses
         .iter()
         .map(|clause| resolve_clause(clause, &corpus))
         .collect();
-    let needs_should = !resolved.iter().any(|clause| clause.occur == Occur::Must);
+    let needs_should = !clauses.iter().any(|clause| clause.occur == Occur::Must);
     let mut window = TopWindow::new(skip, limit);
     for doc in &walk.docs {
         let mut musts_hold = true;
         let mut should_holds = false;
         let mut prohibited = false;
         let mut score = 0.0;
-        for clause in &resolved {
-            let contribution = walk_clause_score(clause, doc, &walk.stats);
+        for (clause, fields) in clauses.iter().zip(&resolved) {
+            let contribution = walk_clause_score(clause, fields, doc, &walk.stats);
             if let Some(contribution) = contribution {
                 score += contribution;
             }
@@ -516,4 +528,64 @@ fn second_statement_work_is_flat_across_index_sizes() {
     assert_eq!(large_rare, (1, 1, 0, 1));
     assert_eq!(small_phrase, (1, 1, 0, 1));
     assert_eq!(large_phrase, (1, 1, 0, 1));
+}
+
+/// Many-clause sums are order-sensitive in floating point: a query of
+/// several boosted, repeated, field-qualified clauses over documents of
+/// varied lengths and frequencies must add its addends in the walk's
+/// exact order, so the scores agree to the last bit (the battery's
+/// short queries add too few addends to tell a reordered fold apart).
+#[test]
+fn many_clause_sums_match_the_walk_bit_for_bit() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "CREATE FULLTEXT INDEX bits_ft FOR (d:Bits) ON EACH [d.title, d.body]",
+    )
+    .unwrap();
+    let mut rng = Rng(0xB175_0F5E);
+    let text = |rng: &mut Rng, max: u64| {
+        (0..1 + rng.below(max))
+            .map(|_| rng.pick(WORDS).to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for _ in 0..150 {
+        let (title, body) = (text(&mut rng, 6), text(&mut rng, 30));
+        exec_autocommit(
+            &g,
+            &format!("CREATE (:Bits {{title: '{title}', body: '{body}'}})"),
+        )
+        .unwrap();
+    }
+    let graph = ExecGraph::read(&g);
+    let memo = CorpusMemo::new(&graph);
+    let scan = resolve_analyzers(&graph, "bits_ft", None).unwrap();
+    let walk = WalkCorpus::build(&graph, &scan.detail, scan.analyzers.index);
+    let mut multi_addend_rows = 0;
+    for _ in 0..80 {
+        let query = (0..4 + rng.below(6))
+            .map(|_| {
+                let mut clause = rng.pick(WORDS).to_string();
+                match rng.below(5) {
+                    0 => clause = format!("title:{clause}"),
+                    1 => clause = format!("body:{clause}"),
+                    _ => {}
+                }
+                if rng.below(3) == 0 {
+                    clause = format!("{clause}^{:.3}", 0.2 + 2.0 * rng.unit());
+                }
+                clause
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let posting = posting_rank(&graph, &memo, &scan, &query, 0, 400);
+        let walked = walk_rank(&graph, &memo, &scan, &walk, &query, 0, 400);
+        let bits = |rows: &[(i64, f64)]| -> Vec<(i64, u64)> {
+            rows.iter().map(|&(id, s)| (id, s.to_bits())).collect()
+        };
+        assert_eq!(bits(&posting), bits(&walked), "{query:?}");
+        multi_addend_rows += posting.len();
+    }
+    assert!(multi_addend_rows > 1000, "the battery must score real rows");
 }

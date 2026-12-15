@@ -84,6 +84,24 @@ pub(crate) struct TermPostings {
     positions: Vec<u32>,
 }
 
+/// The named iterator behind [`TermPostings::doc_tf_iter`]: nameable so a
+/// scan can hold it in a struct or enum without boxing.
+pub(crate) struct DocTfIter<'a> {
+    postings: std::slice::Iter<'a, Posting>,
+    prev_end: u32,
+}
+
+impl Iterator for DocTfIter<'_> {
+    type Item = (u32, u32);
+
+    fn next(&mut self) -> Option<(u32, u32)> {
+        let posting = self.postings.next()?;
+        let tf = posting.pos_end - self.prev_end;
+        self.prev_end = posting.pos_end;
+        Some((posting.doc, tf))
+    }
+}
+
 impl TermPostings {
     /// Read-only view of the ascending per-document posting headers.
     pub(crate) fn postings(&self) -> &[Posting] {
@@ -119,13 +137,11 @@ impl TermPostings {
 
     /// `(doc, tf)` for every carrying document, ascending by `doc`, without
     /// touching `positions`.
-    pub(crate) fn doc_tf_iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        let mut prev_end = 0u32;
-        self.postings.iter().map(move |posting| {
-            let tf = posting.pos_end - prev_end;
-            prev_end = posting.pos_end;
-            (posting.doc, tf)
-        })
+    pub(crate) fn doc_tf_iter(&self) -> DocTfIter<'_> {
+        DocTfIter {
+            postings: self.postings.iter(),
+            prev_end: 0,
+        }
     }
 
     /// Append one document's strictly ascending positions for this term.
@@ -297,7 +313,13 @@ impl CorpusField {
     /// the run of terms sharing the prefix, so the work is the matches
     /// plus one search, not the vocabulary. The first call builds the
     /// directory.
-    pub(crate) fn prefix_postings(&self, prefix: &str) -> Vec<&TermPostings> {
+    pub(crate) fn prefix_postings<'a, 'p>(
+        &'a self,
+        prefix: &'p str,
+    ) -> impl Iterator<Item = &'a TermPostings> + 'p
+    where
+        'a: 'p,
+    {
         let directory = self.prefix_directory.get_or_init(|| {
             let mut terms: Box<[Box<str>]> = self
                 .stats
@@ -311,9 +333,8 @@ impl CorpusField {
         let start = directory.partition_point(|term| &**term < prefix);
         directory[start..]
             .iter()
-            .take_while(|term| term.starts_with(prefix))
+            .take_while(move |term| term.starts_with(prefix))
             .map(|term| &self.stats.postings[&**term])
-            .collect()
     }
 }
 

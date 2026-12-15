@@ -2,7 +2,8 @@
 //! fitted `K1`/`B` parameters), the fuzzy-clause expansion with its
 //! ordering, and the clause resolution a scan's query text goes through
 //! — the math [`super`]'s scan orchestration drives over the corpus
-//! subsystem's per-field postings ([`super::corpus`]). Exact-phrase
+//! subsystem's per-field postings ([`super::corpus`]), exposed as
+//! document-ordered [`Source`] streams the rank merges. Exact-phrase
 //! scheduling and positional intersection live in [`phrase`].
 //!
 //! A clause scores through its posting lists, never through a per-document
@@ -22,12 +23,12 @@ use std::collections::BinaryHeap;
 use relate_core::Result;
 
 use super::distance::bounded_distance;
-use super::query::{Clause, Occur, Phrase, Target};
+use super::query::{Clause, Phrase, Target};
 use super::wildcard::Pattern;
-use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, TermPostings};
+use crate::fulltext_corpus::{Corpus, CorpusField, DocTfIter, FieldStats, Posting, TermPostings};
 use crate::memory::vec_heap_exact;
 use crate::overlay::ExecGraph;
-use phrase::ScheduledPhrase;
+use phrase::{PhraseMatches, ScheduledPhrase};
 
 /// Live Neo4j's fulltext similarity parameters (fitted on 2026.10.1
 /// enterprise, see the module docs).
@@ -73,17 +74,6 @@ pub(super) enum FieldMatch {
     /// order at its relative offset within the field, scored with
     /// `phrase_idf = Σ idf(t)` and `tf = phrase_freq` (ADR-0805).
     Phrase(Phrase),
-}
-
-/// A parsed clause resolved against the index vocabulary: the addressed
-/// fields (the corpus's property order) with the any-of group of terms
-/// each matches there. The `property:` filter is applied here, so a
-/// field outside it — or a name the index does not carry — leaves the
-/// clause no fields, and it matches nothing.
-pub(super) struct ResolvedClause {
-    pub(super) occur: Occur,
-    pub(super) boost: f64,
-    pub(super) fields: Vec<(usize, FieldMatch)>,
 }
 
 /// The weight of a fuzzy candidate at edit distance `edits` from a query
@@ -143,8 +133,13 @@ fn expand_fuzzy(term: &str, max_edits: u8, stat: &FieldStats) -> Vec<Alternative
         .collect()
 }
 
-pub(super) fn resolve_clause(clause: &Clause, corpus: &Corpus) -> ResolvedClause {
-    let fields = corpus
+/// A parsed clause resolved against the index vocabulary: the addressed
+/// fields (the corpus's property order) with the any-of group of terms
+/// each matches there. The `property:` filter is applied here, so a
+/// field outside it — or a name the index does not carry — leaves the
+/// clause no fields, and it matches nothing.
+pub(super) fn resolve_clause(clause: &Clause, corpus: &Corpus) -> Vec<(usize, FieldMatch)> {
+    corpus
         .fields
         .iter()
         .enumerate()
@@ -171,272 +166,179 @@ pub(super) fn resolve_clause(clause: &Clause, corpus: &Corpus) -> ResolvedClause
             };
             (field, matched)
         })
-        .collect();
-    ResolvedClause {
-        occur: clause.occur,
-        boost: clause.boost,
-        fields,
-    }
+        .collect()
 }
 
-/// One clause's resolved match set: the documents it matched, ascending,
-/// each with its unboosted contribution. The contributions are the walk's
-/// two-level fold bit-for-bit — each field's alternatives folded into a
-/// field sum, the field sums added to the document in field order — the
-/// merge's `(document, field, alternative)` order preserving the addend
-/// sequence exactly.
-pub(super) struct ClauseMatches {
-    entries: Vec<(u32, f64)>,
+/// One field's contribution stream to a clause: ascending by document,
+/// each item the document with the score this source adds to it. The
+/// scan merges these streams document by document ([`super::merge`]), so
+/// no posting list is ever copied into a per-clause table.
+pub(super) enum Source<'a> {
+    /// One weighted alternative's posting list: its weighted BM25 per
+    /// carrying document.
+    Weighted {
+        postings: DocTfIter<'a>,
+        weight: f64,
+        idf: f64,
+        stat: &'a FieldStats,
+        avgdl: f64,
+    },
+    /// A wildcard's matching lists, unioned: a constant 1.0 per document
+    /// any of them carries, however many or how often.
+    Union(PostingUnion<'a>),
+    /// An exact phrase's matching documents, intersected lazily.
+    Phrase(PhraseMatches<'a>),
 }
 
-/// One entry's retained bytes — the entry layout's one home, so a field
-/// added to `entries` changes the charge with it.
-pub(super) const ENTRY_BYTES: u64 = std::mem::size_of::<(u32, f64)>() as u64;
+impl Iterator for Source<'_> {
+    type Item = (u32, f64);
 
-impl ClauseMatches {
-    /// The clause's unboosted contribution to `doc`, `None` when the
-    /// clause did not match it.
-    pub(super) fn score_of(&self, doc: u32) -> Option<f64> {
-        self.entries
-            .binary_search_by_key(&doc, |(entry, _)| *entry)
-            .ok()
-            .map(|at| self.entries[at].1)
-    }
-
-    /// The matched documents, ascending.
-    pub(super) fn docs(&self) -> impl Iterator<Item = u32> + '_ {
-        self.entries.iter().map(|(doc, _)| *doc)
-    }
-
-    /// How many documents the clause matched — the combine's own
-    /// allocation budget reads it.
-    pub(super) fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-/// One posting-list add on its way to the fold: the document, the field
-/// and alternative it came from — the walk's addend order — and the
-/// contribution itself. The field and alternative ride as `usize`
-/// wideness itself: no narrowing, no guard to get wrong.
-struct Add {
-    doc: u32,
-    field: usize,
-    alt: usize,
-    score: f64,
-}
-
-/// Fold the sorted adds into one entry per document: each `(document,
-/// field)` run folds into that field's sum — the walk's alternative fold
-/// — and each field sum adds to the document's running contribution, in
-/// field order — the walk's field fold. The two levels are the walk's
-/// own grouping, bit-for-bit; the nested run grouping is the slice
-/// run-fold idiom the corpus build shares.
-fn fold_adds(adds: Vec<Add>) -> ClauseMatches {
-    let mut entries: Vec<(u32, f64)> = Vec::new();
-    for doc_run in adds.chunk_by(|a, b| a.doc == b.doc) {
-        let mut contribution = 0.0;
-        for field_run in doc_run.chunk_by(|a, b| a.field == b.field) {
-            // One field's sum: its alternatives in resolution order.
-            contribution += field_run.iter().fold(0.0, |sum, add| sum + add.score);
-        }
-        entries.push((doc_run[0].doc, contribution));
-    }
-    ClauseMatches { entries }
-}
-
-/// One weighted alternative's resolved posting list, with its weight, idf,
-/// and alternative ordinal — the walk's addend order.
-struct ScheduledWeighted<'a> {
-    alt: usize,
-    weight: f64,
-    idf: f64,
-    postings: &'a TermPostings,
-}
-
-/// One field's resolved posting schedule, computed once at collection — the
-/// schedule the count counts, the cap check gates, and the emission pass
-/// reads, so no pass repeats a term lookup or a pattern match.
-enum Scheduled<'a> {
-    /// Non-empty weighted alternatives for the field.
-    Weighted(Vec<ScheduledWeighted<'a>>),
-    /// Non-empty wildcard matching lists for the field — one source of its
-    /// deduped document union.
-    Constant(Vec<&'a TermPostings>),
-    /// An exact phrase whose terms all exist in the field (ADR-0805).
-    Phrase(ScheduledPhrase<'a>),
-}
-
-/// One field's resolved posting schedule beside its field ordinal and the
-/// [`FieldStats`] it was resolved against — computed once so the budget pass
-/// and emission pass read the same object without re-indexing `corpus`.
-struct ScheduledField<'a> {
-    field: usize,
-    stat: &'a FieldStats,
-    scheduled: Scheduled<'a>,
-}
-
-impl<'a> ScheduledField<'a> {
-    /// Resolve one field's match against `stat`; returns `None` when nothing in
-    /// the field can match.
-    ///
-    /// A `prefix*` wildcard reads the field's lazily built term directory
-    /// (an unbuilt one is checked against the expression budget first);
-    /// every other wildcard shape visits the vocabulary.
-    fn schedule(
-        graph: &ExecGraph<'_>,
-        field: usize,
-        field_match: &FieldMatch,
-        corpus_field: &'a CorpusField,
-    ) -> Result<Option<Self>> {
-        let stat = &corpus_field.stats;
-        let n = stat.n();
-        let scheduled: Option<Scheduled<'a>> = match field_match {
-            FieldMatch::Weighted(alternatives) => {
-                let lists: Vec<ScheduledWeighted<'a>> = alternatives
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(alt, alternative)| {
-                        let postings = stat.postings.get(&alternative.term)?;
-                        let idf = bm25_idf(n, postings.df() as f64);
-                        Some(ScheduledWeighted {
-                            alt,
-                            weight: alternative.weight,
-                            idf,
-                            postings,
-                        })
-                    })
-                    .collect();
-                (!lists.is_empty()).then_some(Scheduled::Weighted(lists))
+    fn next(&mut self) -> Option<(u32, f64)> {
+        match self {
+            Source::Weighted {
+                postings,
+                weight,
+                idf,
+                stat,
+                avgdl,
+            } => {
+                let (doc, tf) = postings.next()?;
+                let score = bm25_score(*weight, *idf, f64::from(tf), stat.doc_len(doc), *avgdl);
+                Some((doc, score))
             }
-            FieldMatch::Constant(pattern) => {
-                let lists: Vec<&'a TermPostings> = match pattern.literal_prefix() {
-                    Some(prefix) => {
-                        if !corpus_field.directory_built() {
-                            graph.check_expression_allocation(vec_heap_exact(
-                                corpus_field.directory_bytes(),
-                                1,
-                            ))?;
-                        }
-                        corpus_field.prefix_postings(&prefix)
+            Source::Union(union) => union.next().map(|doc| (doc, 1.0)),
+            Source::Phrase(matches) => matches.next(),
+        }
+    }
+}
+
+/// The deduplicated ascending union of several posting lists' documents,
+/// a heap of the lists' heads — O(log lists) per document however many
+/// terms the wildcard matched.
+pub(super) struct PostingUnion<'a> {
+    lists: Vec<std::slice::Iter<'a, Posting>>,
+    heads: BinaryHeap<Reverse<(u32, usize)>>,
+}
+
+impl<'a> PostingUnion<'a> {
+    /// Take the lists by value: the caller has already charged them.
+    fn new(mut lists: Vec<std::slice::Iter<'a, Posting>>) -> Self {
+        let heads = lists
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(at, list)| list.next().map(|posting| Reverse((posting.doc, at))))
+            .collect();
+        Self { lists, heads }
+    }
+
+    /// Take the head of list `at` and refill the heap from it.
+    fn advance(&mut self, at: usize) {
+        if let Some(posting) = self.lists[at].next() {
+            self.heads.push(Reverse((posting.doc, at)));
+        }
+    }
+}
+
+impl Iterator for PostingUnion<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let Reverse((doc, at)) = self.heads.pop()?;
+        self.advance(at);
+        while let Some(&Reverse((head, at))) = self.heads.peek() {
+            if head != doc {
+                break;
+            }
+            self.heads.pop();
+            self.advance(at);
+        }
+        Some(doc)
+    }
+}
+
+/// Append one field's streams for `field_match` over `corpus_field` to
+/// `out`, in the walk's addend order (alternatives in resolution order);
+/// nothing when no term of the match exists in the field. A term the
+/// field's vocabulary does not carry costs its lookup.
+///
+/// A `prefix*` wildcard reads the field's lazily built term directory (an
+/// unbuilt one is checked against the expression budget first); every
+/// other wildcard shape visits the vocabulary.
+pub(super) fn field_sources<'a>(
+    graph: &ExecGraph<'_>,
+    field_match: &FieldMatch,
+    corpus_field: &'a CorpusField,
+) -> Result<Vec<Source<'a>>> {
+    let mut out = Vec::new();
+    let stat = &corpus_field.stats;
+    match field_match {
+        FieldMatch::Weighted(alternatives) => {
+            let n = stat.n();
+            let avgdl = stat.avgdl();
+            for alternative in alternatives {
+                if let Some(postings) = stat.postings.get(&alternative.term) {
+                    out.push(Source::Weighted {
+                        postings: postings.doc_tf_iter(),
+                        weight: alternative.weight,
+                        idf: bm25_idf(n, postings.df() as f64),
+                        stat,
+                        avgdl,
+                    });
+                }
+            }
+        }
+        FieldMatch::Constant(pattern) => {
+            let lists = match pattern.literal_prefix() {
+                Some(prefix) => {
+                    if !corpus_field.directory_built() {
+                        graph.check_expression_allocation(vec_heap_exact(
+                            corpus_field.directory_bytes(),
+                            1,
+                        ))?;
                     }
-                    None => stat
-                        .postings
+                    charged_union_lists(graph, corpus_field.prefix_postings(&prefix))?
+                }
+                None => charged_union_lists(
+                    graph,
+                    stat.postings
                         .iter()
                         .filter(|(term, _)| pattern.matches(term))
-                        .map(|(_, postings)| postings)
-                        .collect(),
-                };
-                (!lists.is_empty()).then_some(Scheduled::Constant(lists))
+                        .map(|(_, postings)| postings),
+                )?,
+            };
+            if !lists.is_empty() {
+                out.push(Source::Union(PostingUnion::new(lists)));
             }
-            FieldMatch::Phrase(phrase) => {
-                ScheduledPhrase::schedule(phrase, stat).map(Scheduled::Phrase)
-            }
-        };
-        Ok(scheduled.map(|scheduled| Self {
-            field,
-            stat,
-            scheduled,
-        }))
-    }
-
-    /// Conservative upper bound on the `Add` entries this scheduled field can
-    /// emit — used to charge the ADR-0463 allocation budget up front.
-    fn upper_bound(&self) -> usize {
-        match &self.scheduled {
-            Scheduled::Weighted(lists) => lists.iter().map(|entry| entry.postings.df()).sum(),
-            Scheduled::Constant(lists) => lists.iter().map(|postings| postings.df()).sum(),
-            Scheduled::Phrase(phrase) => phrase.upper_bound(),
         }
-    }
-
-    /// Emit this scheduled field's `Add` entries into `adds`.
-    fn emit_adds(&self, adds: &mut Vec<Add>) {
-        match &self.scheduled {
-            Scheduled::Weighted(lists) => {
-                let avgdl = self.stat.avgdl();
-                for entry in lists {
-                    for (doc, tf) in entry.postings.doc_tf_iter() {
-                        let score = bm25_score(
-                            entry.weight,
-                            entry.idf,
-                            f64::from(tf),
-                            self.stat.doc_len(doc),
-                            avgdl,
-                        );
-                        adds.push(Add {
-                            doc,
-                            field: self.field,
-                            alt: entry.alt,
-                            score,
-                        });
-                    }
-                }
-            }
-            Scheduled::Constant(lists) => {
-                // Every matching term's documents enter `adds` at `alt = 0`;
-                // `clause_matches` sorts and deduplicates by `(doc, field, alt)`
-                // once across the clause so each matching document contributes
-                // 1.0 per field without a second buffer or sort.
-                for postings in lists {
-                    for posting in postings.postings() {
-                        adds.push(Add {
-                            doc: posting.doc,
-                            field: self.field,
-                            alt: 0,
-                            score: 1.0,
-                        });
-                    }
-                }
-            }
-            Scheduled::Phrase(phrase) => {
-                phrase.emit_adds(self.field, self.stat, adds);
+        FieldMatch::Phrase(phrase) => {
+            if let Some(scheduled) = ScheduledPhrase::schedule(phrase, stat) {
+                out.push(Source::Phrase(scheduled.matches()));
             }
         }
     }
+    Ok(out)
 }
 
-/// One clause's match set over the posting lists: each addressed field's
-/// alternatives contribute their weighted BM25 to every carrying
-/// document; a wildcard contributes a constant 1.0 per field to every
-/// document any matching term carries; an exact phrase intersects its
-/// posting lists shortest-first and scores exact adjacent occurrences with
-/// Lucene's exact-phrase BM25 formula. The walk's addend order —
-/// document, field, alternative — is one sort; the fold groups it into
-/// the two-level sums the walk computed. A term the field's vocabulary
-/// does not carry contributes nothing: an absent term costs its lookup.
-///
-/// The adds are one input-proportional transient per clause (ADR-0555's
-/// breaker class), so the allocation is checked before it exists —
-/// ADR-0463's exact, stateless per-allocation form, on the schedule's
-/// total entry count. A wildcard's count is the conservative upper
-/// bound of its deduped union (the sum of the matching lists' lengths);
-/// a phrase's count is its shortest posting list's length.
-pub(super) fn clause_matches(
+/// The posting-list cursors of a wildcard's matching terms, each checked
+/// against the expression budget before the table grows (the table and the
+/// union's head heap both scale with the vocabulary the pattern matches,
+/// not with the query's size; ADR-0463).
+fn charged_union_lists<'a>(
     graph: &ExecGraph<'_>,
-    clause: &ResolvedClause,
-    corpus: &Corpus,
-) -> Result<ClauseMatches> {
-    let mut scheduled: Vec<ScheduledField<'_>> = Vec::with_capacity(clause.fields.len());
-    for (field, field_match) in &clause.fields {
-        if let Some(entry) =
-            ScheduledField::schedule(graph, *field, field_match, &corpus.fields[*field])?
-        {
-            scheduled.push(entry);
+    matched: impl Iterator<Item = &'a TermPostings>,
+) -> Result<Vec<std::slice::Iter<'a, Posting>>> {
+    let per_list = (std::mem::size_of::<std::slice::Iter<'a, Posting>>()
+        + std::mem::size_of::<Reverse<(u32, usize)>>()) as u64;
+    let mut lists = Vec::new();
+    for postings in matched {
+        if lists.len() == lists.capacity() {
+            let grown = (lists.capacity() * 2).max(4);
+            graph.check_expression_allocation(vec_heap_exact(grown, per_list))?;
+            lists.reserve_exact(grown - lists.len());
         }
+        lists.push(postings.postings().iter());
     }
-    let adds_scheduled: usize = scheduled.iter().map(ScheduledField::upper_bound).sum();
-    graph.check_expression_allocation(vec_heap_exact(
-        adds_scheduled,
-        std::mem::size_of::<Add>() as u64,
-    ))?;
-    let mut adds: Vec<Add> = Vec::with_capacity(adds_scheduled);
-    for entry in &scheduled {
-        entry.emit_adds(&mut adds);
-    }
-    adds.sort_unstable_by_key(|add| (add.doc, add.field, add.alt));
-    adds.dedup_by_key(|add| (add.doc, add.field, add.alt));
-    Ok(fold_adds(adds))
+    Ok(lists)
 }
 
 #[cfg(test)]
@@ -468,34 +370,29 @@ mod tests {
         alternatives.iter().map(|a| a.term.as_str()).collect()
     }
 
-    #[test]
-    fn a_wildcard_group_scores_a_constant_per_field() {
-        // Two fields, both wildcard-addressed: a document matching in both
-        // scores 1.0 per field, times the boost; a document matching
-        // nowhere gets no entry.
+    /// A field's streams for `field_match`, each drained into its documents.
+    fn streams(field: &CorpusField, field_match: &FieldMatch) -> Vec<Vec<(u32, f64)>> {
         let g = crate::graph::Graph::default();
         let graph = ExecGraph::read(&g);
-        let corpus = Corpus {
-            docs: Vec::new(),
-            fields: vec![
-                CorpusField::new(Arc::from("name"), stat_of(&[("lampa", 2), ("lampb", 0)])),
-                CorpusField::new(Arc::from("plot"), stat_of(&[("lampc", 1)])),
-            ],
-        };
-        let clause = ResolvedClause {
-            occur: Occur::Should,
-            boost: 2.0,
-            fields: vec![
-                (0, FieldMatch::Constant(Pattern::must_parse("lamp?"))),
-                (1, FieldMatch::Constant(Pattern::must_parse("lamp*"))),
-            ],
-        };
-        let matched = clause_matches(&graph, &clause, &corpus).unwrap();
-        // Document 0 carries `lampa` in `name` and `lampc` in `plot`.
-        assert_eq!(matched.score_of(0), Some(2.0));
-        // Document 1 carries `lampa` in `name` only.
-        assert_eq!(matched.score_of(1), Some(1.0));
-        assert_eq!(matched.score_of(2), None);
+        field_sources(&graph, field_match, field)
+            .unwrap()
+            .into_iter()
+            .map(Iterator::collect)
+            .collect()
+    }
+
+    #[test]
+    fn a_wildcard_group_streams_each_carrying_document_once() {
+        // Two lists overlapping on document 0: the union carries it once,
+        // ascending, at a constant 1.0.
+        let field = CorpusField::new(
+            Arc::from("name"),
+            stat_of(&[("lampa", 2), ("lampc", 1), ("lampb", 0)]),
+        );
+        let wildcard = |query: &str| FieldMatch::Constant(Pattern::must_parse(query));
+        assert_eq!(streams(&field, &wildcard("lamp?")), [[(0, 1.0), (1, 1.0)]]);
+        // A pattern nothing matches contributes no stream.
+        assert!(streams(&field, &wildcard("zz*")).is_empty());
     }
 
     /// The terms the wildcard battery indexes: shared prefixes, a term that
@@ -524,15 +421,13 @@ mod tests {
         CorpusField::new(Arc::from("body"), stats)
     }
 
-    /// Every wildcard shape schedules the documents the old full dictionary
+    /// Every wildcard shape streams the documents the old full dictionary
     /// scan with the general matcher finds, the prefix-directory shape
     /// included: case folding, escapes, collapsed stars, multi-byte
     /// characters, a prefix equal to a whole term, a prefix past every
     /// term, no match, and the shapes that must not use the directory.
     #[test]
-    fn wildcard_schedules_agree_with_a_full_dictionary_scan() {
-        let g = crate::graph::Graph::default();
-        let graph = ExecGraph::read(&g);
+    fn wildcard_streams_agree_with_a_full_dictionary_scan() {
         let field = battery_field();
         for query in [
             "a*",
@@ -557,20 +452,14 @@ mod tests {
             "a*b*",
         ] {
             let pattern = Pattern::must_parse(query);
-            let expected: Vec<u32> = BATTERY_TERMS
+            let expected: Vec<(u32, f64)> = BATTERY_TERMS
                 .iter()
                 .enumerate()
                 .filter(|(_, term)| pattern.matches(term))
-                .map(|(doc, _)| u32::try_from(doc).unwrap())
+                .map(|(doc, _)| (u32::try_from(doc).unwrap(), 1.0))
                 .collect();
-            let mut adds = Vec::new();
-            if let Some(schedule) =
-                ScheduledField::schedule(&graph, 0, &FieldMatch::Constant(pattern), &field).unwrap()
-            {
-                schedule.emit_adds(&mut adds);
-            }
-            let mut actual: Vec<u32> = adds.iter().map(|add| add.doc).collect();
-            actual.sort_unstable();
+            let streams = streams(&field, &FieldMatch::Constant(pattern));
+            let actual: Vec<(u32, f64)> = streams.into_iter().flatten().collect();
             assert_eq!(actual, expected, "{query}");
         }
     }
@@ -579,22 +468,19 @@ mod tests {
     /// an internal wildcard and a lone star leave the field unbuilt.
     #[test]
     fn only_a_prefix_wildcard_builds_the_directory() {
-        let g = crate::graph::Graph::default();
-        let graph = ExecGraph::read(&g);
         let field = battery_field();
         for query in ["*", "*b", "a*b", "a?*", "?b*"] {
-            let pattern = Pattern::must_parse(query);
-            ScheduledField::schedule(&graph, 0, &FieldMatch::Constant(pattern), &field).unwrap();
+            streams(&field, &FieldMatch::Constant(Pattern::must_parse(query)));
             assert!(!field.directory_built(), "{query}");
         }
         let exact = FieldMatch::Weighted(vec![Alternative {
             term: "ab".into(),
             weight: 1.0,
         }]);
-        ScheduledField::schedule(&graph, 0, &exact, &field).unwrap();
+        let g = crate::graph::Graph::default();
+        field_sources(&ExecGraph::read(&g), &exact, &field).unwrap();
         assert!(!field.directory_built());
-        let prefix = FieldMatch::Constant(Pattern::must_parse("ab*"));
-        ScheduledField::schedule(&graph, 0, &prefix, &field).unwrap();
+        streams(&field, &FieldMatch::Constant(Pattern::must_parse("ab*")));
         assert!(field.directory_built());
     }
 
