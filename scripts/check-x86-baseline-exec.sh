@@ -123,6 +123,10 @@ if [[ ! -f "$binary" ]]; then
   echo "check-x86-baseline-exec: $binary: no such file" >&2
   exit 2
 fi
+if [[ ! -x "$binary" ]]; then
+  echo "check-x86-baseline-exec: $binary: not executable (chmod +x first)" >&2
+  exit 2
+fi
 require_tool readelf "install binutils"
 
 # Refuse a binary the model does not describe. qemu would reject it anyway,
