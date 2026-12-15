@@ -197,13 +197,6 @@ impl relate_names::TokenResolver for Graph {
 }
 
 impl Graph {
-    /// A node's current live labels in the interned domain (u32 ids) —
-    /// the histogram's key domain, read through [`live_version`] rather than
-    /// a snapshot-visible one: the histogram is maintained at create time,
-    /// inside the writing transaction, where the just-created node is not yet
-    /// visible at `commit_ts` (the bug the first version of this read had —
-    /// every bump looped over zero labels). The `xmax == 0` convention
-    /// matches the rebuild's live-rel scan.
     /// The store's token interner — where a live record's label-set id
     /// resolves (the overlay's scan predicate and the fork helpers read it
     /// through this accessor, ADR-0900 decision 7).
@@ -211,6 +204,13 @@ impl Graph {
         &self.interner
     }
 
+    /// A node's current live labels in the interned domain (u32 ids) —
+    /// the histogram's key domain, read through [`live_version`] rather than
+    /// a snapshot-visible one: the histogram is maintained at create time,
+    /// inside the writing transaction, where the just-created node is not yet
+    /// visible at `commit_ts` (the bug the first version of this read had —
+    /// every bump looped over zero labels). The `xmax == 0` convention
+    /// matches the rebuild's live-rel scan.
     pub(in crate::graph) fn live_label_ids(&self, node: NodeId) -> Vec<LabelId> {
         self.nodes
             .get(&node)
