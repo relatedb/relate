@@ -466,6 +466,11 @@ Process, not code shape:
   `agent-dx`. Bug = its Area + `correctness`; speed = + `perf`. Missing
   label or project = invisible to night-shift queries and dashboards.
   `issue update --labels` REPLACES the label set (no add-label form)
+- **A card created in response to a public GitHub issue starts in
+  `Triage`** — never Backlog, Todo or Agent Backlog. Triage is the
+  owner's intake: the owner decides what leaves it for Todo. The card
+  still carries the `relate` project, one Area and one Theme label, and
+  the GitHub issue URL attached
 - **Frame performance tickets by capability/operator, never by benchmark
   query ID.** Do not file tickets as "Optimize LDBC Q7" or "Make Pokec Q4
   < 50ms" — frame them around the missing operator or planner capability
