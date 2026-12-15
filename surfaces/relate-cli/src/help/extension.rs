@@ -235,7 +235,8 @@ pub(super) fn extension_help() -> String {
     page.push_str(
         "\n\
          \n\
-         extension manages the command-kind extensions that mount as `relate run <name>`.\n\
+         extension manages installed extension packages — command-kind extensions\n\
+         (`relate run <name>`) and folder codecs.\n\
          Packages live under $XDG_CONFIG_HOME/relate/extensions/<name>/.\n\
          \n\
          Actions:\n",

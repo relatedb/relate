@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use relate_codec_host::manifest::{CodecManifest, PackagePayload, ProtocolMismatch};
+use relate_codec_host::manifest::{CodecManifest, PackagePayload};
+use relate_codec_host::protocol::ProtocolMismatch;
 use relate_wire::mcp::CommitFacts;
 use serde::Deserialize;
 
@@ -33,6 +34,20 @@ pub(crate) enum Manifest {
 }
 
 impl Manifest {
+    /// Every protocol this host speaks across its closed kind vocabulary
+    /// (`command`: [`CommandManifest::SERVED_PROTOCOL`], ADR-0447;
+    /// `codec`: [`CodecManifest::SERVED_PROTOCOL`], ADR-0834 §5).
+    ///
+    /// The channel index carries `protocol` without `kind`, so
+    /// [`crate::extensions::channel::resolve_row`] checks membership here
+    /// before downloading; post-unpack, [`Self::check_protocol`] pins the
+    /// exact protocol for the decoded manifest's kind.
+    #[cfg(feature = "extension-install")]
+    pub(crate) const SERVED_PROTOCOLS: [&str; 2] = [
+        CommandManifest::SERVED_PROTOCOL,
+        CodecManifest::SERVED_PROTOCOL,
+    ];
+
     /// The kind's payload, as the fields every kind shares — the one
     /// match over the kinds for them.
     pub(crate) fn payload(&self) -> &dyn PackagePayload {
@@ -141,6 +156,11 @@ pub(crate) struct CommandManifest {
     pub(crate) executable: PathBuf,
 }
 
+impl CommandManifest {
+    /// The MCP revision the `run` mount serves (ADR-0447).
+    pub(crate) const SERVED_PROTOCOL: &'static str = relate_wire::mcp::MCP_PROTOCOL_VERSION;
+}
+
 impl PackagePayload for CommandManifest {
     fn name(&self) -> &str {
         &self.name
@@ -160,7 +180,7 @@ impl PackagePayload for CommandManifest {
 
     /// The MCP revision the `run` mount serves (ADR-0447).
     fn served_protocol(&self) -> &'static str {
-        relate_wire::mcp::MCP_PROTOCOL_VERSION
+        Self::SERVED_PROTOCOL
     }
 }
 
@@ -255,6 +275,9 @@ mod tests {
         "protocol": "2025-06-18"
     }"#;
 
+    /// A well-formed codec manifest, paired beside [`WELL_FORMED`].
+    const CODEC_WELL_FORMED: &str = r#"{"kind":"codec","name":"lines-codec","version":"0.1.0","protocol":"relate-codec/1","format":"lines","executable":"lines-codec"}"#;
+
     #[test]
     fn decodes_a_well_formed_command_manifest() {
         let manifest: Manifest = serde_json::from_str(WELL_FORMED).unwrap();
@@ -304,14 +327,12 @@ mod tests {
 
     #[test]
     fn decodes_a_codec_manifest_and_refuses_an_unknown_field() {
-        let text = r#"{"kind":"codec","name":"lines-codec","version":"0.1.0","protocol":"relate-codec/1","format":"lines","executable":"lines-codec"}"#;
-        let manifest: Manifest = serde_json::from_str(text).unwrap();
+        let manifest: Manifest = serde_json::from_str(CODEC_WELL_FORMED).unwrap();
         assert_eq!(manifest.codec_format(), Some("lines"));
         assert_eq!(manifest.name(), "lines-codec");
-        assert_eq!(manifest.payload().served_protocol(), "relate-codec/1");
         assert_eq!(manifest.executable(), Path::new("lines-codec"));
 
-        let text = text.replacen("\"format\"", "\"flags\":[],\"format\"", 1);
+        let text = CODEC_WELL_FORMED.replacen("\"format\"", "\"flags\":[],\"format\"", 1);
         let err = serde_json::from_str::<Manifest>(&text)
             .unwrap_err()
             .to_string();
@@ -319,6 +340,19 @@ mod tests {
             err.contains("unknown field") && err.contains("flags"),
             "{err}"
         );
+    }
+
+    #[cfg(feature = "extension-install")]
+    #[test]
+    fn served_protocols_admits_every_well_formed_fixture_protocol() {
+        for text in [WELL_FORMED, CODEC_WELL_FORMED] {
+            let manifest: Manifest = serde_json::from_str(text).unwrap();
+            assert!(
+                Manifest::SERVED_PROTOCOLS.contains(&manifest.payload().protocol()),
+                "served protocols must admit {}",
+                manifest.payload().protocol()
+            );
+        }
     }
 
     #[test]

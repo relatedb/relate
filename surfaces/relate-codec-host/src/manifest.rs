@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::protocol::ProtocolMismatch;
+
 /// The fields every kind's payload carries, and the protocol this host
 /// speaks at the kind's mount point.
 pub trait PackagePayload {
@@ -30,15 +32,13 @@ pub trait PackagePayload {
     /// kind's mount point — the install, the `run` mount, the `check` verb
     /// and the codec bridge all refuse with its text.
     fn check_protocol(&self) -> Result<(), ProtocolMismatch> {
-        if self.protocol() == self.served_protocol() {
-            return Ok(());
-        }
-        Err(ProtocolMismatch {
-            name: self.name().to_string(),
-            version: self.version().to_string(),
-            declared: self.protocol().to_string(),
-            served: self.served_protocol(),
-        })
+        ProtocolMismatch::check(
+            self.name(),
+            self.version(),
+            self.protocol(),
+            self.served_protocol(),
+            &[],
+        )
     }
 }
 
@@ -73,26 +73,6 @@ impl std::fmt::Display for PayloadRefusal {
     }
 }
 
-/// A manifest declaring a protocol this host does not speak at its kind's
-/// mount point — never a negotiation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolMismatch {
-    name: String,
-    version: String,
-    declared: String,
-    served: &'static str,
-}
-
-impl std::fmt::Display for ProtocolMismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "package '{}' {} speaks protocol '{}', but this host speaks '{}'",
-            self.name, self.version, self.declared, self.served
-        )
-    }
-}
-
 /// The codec-stratum payload (ADR-0834 §2, §5). Every field is required
 /// and known: an unknown field fails the decode naming it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -111,6 +91,11 @@ pub struct CodecManifest {
     pub format: String,
     /// The executable: a path relative to the package directory.
     pub executable: PathBuf,
+}
+
+impl CodecManifest {
+    /// `relate-codec/1`: the one codec revision this host speaks.
+    pub const SERVED_PROTOCOL: &'static str = relate_wire::codec::CODEC_PROTOCOL;
 }
 
 impl PackagePayload for CodecManifest {
@@ -132,7 +117,7 @@ impl PackagePayload for CodecManifest {
 
     /// `relate-codec/1`: the one codec revision this host speaks.
     fn served_protocol(&self) -> &'static str {
-        relate_wire::codec::CODEC_PROTOCOL
+        Self::SERVED_PROTOCOL
     }
 
     /// The format never spells a built-in snapshot codec (ADR-0834 §2) and

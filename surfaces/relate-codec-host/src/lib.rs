@@ -15,6 +15,7 @@
 //! - [`config_dir`]: the per-user config directory rule.
 //! - [`registry`]: the installed-package facts and the codec-only walk.
 //! - [`manifest`]: the codec package's manifest.
+//! - [`protocol`]: the cross-kind protocol-compatibility refusal.
 //! - [`child`]: an extension child's spawn, drain and reap.
 //! - [`bridge`]: an installed codec's child as a `FolderCodec`.
 
@@ -22,6 +23,7 @@ pub mod bridge;
 pub mod child;
 pub mod config_dir;
 pub mod manifest;
+pub mod protocol;
 mod provider;
 pub mod registry;
 

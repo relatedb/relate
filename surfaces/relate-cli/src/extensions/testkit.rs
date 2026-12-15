@@ -49,6 +49,30 @@ pub(crate) fn codec_manifest_for(name: &str, format: &str, executable: &str) -> 
     )
 }
 
+/// One package's channel index JSON document for the host platform
+/// (ADR-0431 §1): each entry of `versions` is `(version, protocol, sha256)`,
+/// newest first. Shared by `channel::tests` and `install::tests::channel` so
+/// each suite builds the row it means directly.
+#[cfg(feature = "extension-install")]
+pub(crate) fn channel_index_json(name: &str, versions: &[(&str, &str, &str)]) -> String {
+    let host = crate::release_channel::host_platform()
+        .expect("the test hosts are darwin/linux arm64/amd64");
+    let rows: Vec<String> = versions
+        .iter()
+        .map(|(version, protocol, sha256)| {
+            format!(
+                r#"{{"version":"{version}","protocol":"{protocol}","assets":[{{"os":"{os}","arch":"{arch}","tag":"relate-extensions-{name}-{version}","asset":"{name}-{version}-{os}-{arch}.tar.gz","sha256":"{sha256}"}}]}}"#,
+                os = host.os,
+                arch = host.arch,
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"packages":[{{"name":"{name}","versions":[{}]}}]}}"#,
+        rows.join(",")
+    )
+}
+
 /// The every-kind flag table the parse tests resolve against.
 pub(crate) const EVERY_KIND_FLAGS: &str = r#"
     {"kind": "string", "name": "message", "default": "hello"},

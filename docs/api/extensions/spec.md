@@ -1155,9 +1155,10 @@ index and the packages are release artifacts:
   packs the ADR-0431 §2 tarballs, tags after green builds, cuts the
   release, then chains the index publisher and the website deploy.
 
-The package table lists the first-party importers
-(`distribution/extension-packages.json`: `fs-to-graph` and
-`git-to-graph`, ADR-0431 §11) — the rows the release workflow's
+The package table lists the first-party packages
+(`distribution/extension-packages.json`: command packages such as
+`fs-to-graph` and `git-to-graph`, ADR-0431 §11, and folder codecs such as
+`storage-codec-structured`, ADR-0834) — the rows the release workflow's
 dispatch resolves. The channel itself opens with no published index at
 all: until the first publisher run the website file does not exist and
 `extension list --available` fails closed with the missing-index
@@ -1168,11 +1169,12 @@ released package — and `extension install <name>` answers the
 unknown-package refusal naming the channel until that package's first
 release.
 
-Compatibility: the manifest's `protocol` — the MCP revision — is the only
-coupling between a host and a package, not the CLI version nor the release
-tag. The host and a package rev freely while both name the same revision; a
-revision bump is a new string, and old hosts fail closed on the mismatch,
-naming both (ADR-0431 §8, ADR-0447 §2).
+Compatibility: the manifest's `protocol` — the MCP revision for `command`
+packages (`2025-06-18`, ADR-0447) or `relate-codec/1` for `codec` packages
+(ADR-0834 §5) — is the only coupling between a host and a package, not the
+CLI version nor the release tag. The host and a package rev freely while
+both name the same revision; a revision bump is a new string, and old hosts
+fail closed on the mismatch, naming both (ADR-0431 §8, ADR-0447 §2).
 
 ## Telemetry
 
