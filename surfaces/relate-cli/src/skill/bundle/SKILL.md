@@ -223,10 +223,15 @@ CALL db.ontology.get();             -- needs RELATE_PREVIEW=ontology
 DROP INDEX idx;
 ```
 
-Full-text: the default analyzer does no stemming (`deploy` misses `Deploying`);
-set `fulltext.analyzer` (e.g. `english`) in `OPTIONS {indexConfig: {...}}` —
-`CALL db.index.fulltext.listAvailableAnalyzers()` lists the names and `SHOW
-INDEXES` shows the one in use. Query strings: bare terms are OR, `"a b"` is a
+Full-text: the default analyzer (`standard-no-stop-words`) does no stemming
+(`deploy` misses `Deploying`); set `fulltext.analyzer` in
+`OPTIONS {indexConfig: {...}}`. Only `english` (English stop words + Porter
+stemming), `standard-folding` (Latin diacritic folding), and `cjk` (CJK
+bigrams) differ from the default — `CALL db.index.fulltext.listAvailableAnalyzers()`
+lists all 45 Neo4j names and descriptions for compatibility, but every other
+name (e.g. `latvian`, `german`, `swedish`) falls back to the default with no
+stemming or stop words (`SHOW INDEXES` shows the configured name). Query
+strings: bare terms are OR, `"a b"` is a
 phrase, `a AND b` / `NOT a` (uppercase), `field:term`, `term*`, `term~`,
 `term^B`; the Lucene `+`/`-` modifiers and grouping parentheses are refused
 with a syntax error (escape or quote them). Full grammar:

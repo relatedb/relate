@@ -540,13 +540,17 @@ pattern form: `CREATE VECTOR INDEX idx FOR ()-[r:TYPE]-() ON
 
 `WITH [...]` declares the additional properties a vector search may filter
 on (see SEARCH). `CREATE FULLTEXT INDEX` indexes one or more string
-properties for full-text search. The default analyzer does no stemming
-(`deploy` does not match `Deploying`); set the `fulltext.analyzer` index
-config key to stem — `english` drops stop words and Porter-stems, and
-`CALL db.index.fulltext.listAvailableAnalyzers()` lists every admitted name.
-`SHOW INDEXES` reports the index's analyzer in its `options` column
-(`options.indexConfig.\`fulltext.analyzer\``). The query syntax and the
-analyzers' effects are under CALL procedures.
+properties for full-text search. The default analyzer (`standard-no-stop-words`)
+does no stemming (`deploy` does not match `Deploying`); only three analyzers
+differ from it — `english` (English stop words and Porter stemming),
+`standard-folding` (Latin diacritic folding), and `cjk` (overlapping CJK
+bigrams). `CALL db.index.fulltext.listAvailableAnalyzers()` lists all 45
+Neo4j-admitted analyzer names with Neo4j's catalogue descriptions for
+compatibility, but every other name (such as `latvian`, `german`, or
+`swedish`) falls back to `standard-no-stop-words` with no stemming or
+stop-word filtering. `SHOW INDEXES` reports the index's analyzer in its
+`options` column (`options.indexConfig.\`fulltext.analyzer\``). The query
+syntax and the analyzers' effects are under CALL procedures.
 
 ### DROP INDEX
 
@@ -764,9 +768,14 @@ drops English stop words and Porter-stems both, so `refunds` finds `refund`
 and `charge` finds `charged` while `the` matches nothing; `cjk` emits
 overlapping bigrams over Han, Hiragana and Katakana runs, so `中文` finds
 `中文搜索引擎` (a one-character run yields no bigram and is not searchable
-under `cjk`); every other
-admitted name keeps the plain tokenizer (no stemming, no stop-word filtering —
-the default analyzer is `standard-no-stop-words`). The tokenizer itself
+under `cjk`); every other admitted name (including language names such as
+`latvian`, `german`, or `swedish`) falls back to the plain tokenizer (no
+stemming, no stop-word filtering — the default analyzer is
+`standard-no-stop-words`). `CALL db.index.fulltext.listAvailableAnalyzers()`
+lists all 45 admitted names with Neo4j's catalogue descriptions for
+compatibility, while its `stopwords` column reflects what Relate actually
+applies (33 English stop words for `english`, empty for every other name). The
+tokenizer itself
 splits the scripts written without spaces between words the way UAX #29
 has it — one term per Han ideograph and per Hiragana character, a whole
 Katakana run as one term — so `搜索` finds `中文搜索引擎` under the default
