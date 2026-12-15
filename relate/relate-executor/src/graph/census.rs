@@ -185,7 +185,7 @@ impl Graph {
                 c.node_record_bytes +=
                     memory::live_node_account_live(v.live, &self.interner, &charge);
                 c.node_prop_heap_bytes += v.live.props.heap_bytes();
-                c.node_label_refs += v.live.label_ids().len() as u64;
+                c.node_label_refs += v.live.label_ids(&self.interner).len() as u64;
                 for (_kid, value) in v.live.props.iter() {
                     c.node_props += 1;
                     if let Value::String(s) = value {
@@ -253,7 +253,8 @@ impl Graph {
         c.degree_hist_bytes = self.degree_stats_structure_bytes();
         c.constraint_key_bytes = self.constraint_keys_structure_bytes();
 
-        // Interner: interned strings plus the label-vec cache it retains.
+        // Interner: the three token dictionaries' interned strings plus the
+        // label-set table's entries and their lazily built strings.
         c.interner_keys = self.interner.key_count();
         c.interner_bytes = self.interner.bytes();
 

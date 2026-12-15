@@ -600,20 +600,6 @@ pub fn interned_string_bytes(len: usize) -> u64 {
     2 * OVERHEAD_MAP_ENTRY + 16 + len as u64
 }
 
-/// One stub-label cache entry: the dashmap slot, the label-id key, the
-/// `Vec<String>` header and its reserved `String` slots, and the copied
-/// string heaps. Charged once per distinct label-id list. The interned
-/// originals stay on [`interned_string_bytes`]; these are the cache's own
-/// copies, and the entry is not evicted when the nodes go away.
-pub fn label_vec_cache_bytes(label_count: usize, string_bytes: u64) -> u64 {
-    OVERHEAD_MAP_ENTRY
-        + VEC_HEADER
-        + vec_heap(label_count, size_of::<u32>() as u64)
-        + VEC_HEADER
-        + vec_heap(label_count, size_of::<String>() as u64)
-        + string_bytes
-}
-
 /// One label-set table entry (ADR-0900 decision 7): the `string→id` map slot,
 /// the key's `Box<[LabelId]>` header and ids heap, the `id→entry` slot, and
 /// the entry's `Arc` header (strong + weak) plus its own `Box<[LabelId]>`

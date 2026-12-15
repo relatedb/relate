@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use relate_core::{Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_ir::Direction;
-use relate_names::{LabelId, PropKeyId, RelTypeId};
+use relate_names::{LabelId, LabelSetId, PropKeyId, RelTypeId};
 
 /// Other endpoint of `rid` given `current` and direction.
 pub(crate) fn hop_other(
@@ -113,6 +113,7 @@ mod interner;
 pub(crate) mod label_sets;
 mod payload;
 mod rel_types;
+mod segmented;
 pub(crate) mod token_dict;
 
 #[cfg(test)]
@@ -127,17 +128,18 @@ pub(crate) use self::rel_types::RelTypes;
 use self::compact_props::add_bytes;
 pub(crate) use self::compact_props::CompactProps;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct LiveNode {
-    pub labels: Vec<LabelId>,
+    /// The node's label set (ADR-0900 decision 7): a 4-byte hash-consed id,
+    /// set 0 the empty set. Reads resolve through the interner's table.
+    pub labels: LabelSetId,
     pub props: CompactProps,
 }
 
 impl LiveNode {
-    /// The one constructor both spellings feed: the interned label ids and
-    /// the compact property record, with the label buffer fitted.
-    fn with(mut labels: Vec<LabelId>, props: CompactProps) -> Self {
-        crate::memory::fit_reserved(&mut labels);
+    /// The one constructor both spellings feed: the interned label set and
+    /// the compact property record.
+    fn with(labels: LabelSetId, props: CompactProps) -> Self {
         Self { labels, props }
     }
 
@@ -146,9 +148,9 @@ impl LiveNode {
         labels: Vec<String>,
         properties: BTreeMap<String, Value>,
     ) -> Self {
-        let label_ids = labels.iter().map(|l| interner.intern_label(l)).collect();
+        let label_ids: Vec<LabelId> = labels.iter().map(|l| interner.intern_label(l)).collect();
         Self::with(
-            label_ids,
+            interner.intern_label_set(&label_ids),
             CompactProps::from_map_exact(interner, properties),
         )
     }
@@ -163,32 +165,33 @@ impl LiveNode {
         labels: &[String],
         properties: &PropertyMap,
     ) -> Self {
-        let label_ids = labels.iter().map(|l| names.label_id(interner, l)).collect();
+        let label_ids: Vec<LabelId> = labels.iter().map(|l| names.label_id(interner, l)).collect();
         Self::with(
-            label_ids,
+            interner.intern_label_set(&label_ids),
             CompactProps::from_map_ref_exact(interner, names, properties),
         )
     }
 
-    /// The node's interned label ids, in id order — the one read of the
-    /// label field. Every reader goes through it so a later change can store
-    /// a `LabelSetId` instead of the `Vec<LabelId>` by editing this body
-    /// alone; writers (the label mutations) still touch the field.
-    pub(crate) fn label_ids(&self) -> &[LabelId] {
-        &self.labels
+    /// The node's interned label ids, sorted and unique — the one read of
+    /// the label field. The ids live in the interner's set table, so every
+    /// reader passes the interner it belongs to.
+    pub(crate) fn label_ids<'a>(&self, interner: &'a Interner) -> &'a [LabelId] {
+        interner.label_set_ids(self.labels)
     }
 
-    /// The materialized node with the shared label list: the result path.
+    /// The materialized node with the set's shared label list: the result
+    /// path. Every node of the same set shares one `Arc`.
     pub(crate) fn to_node(&self, id: NodeId, interner: &Interner) -> Node {
-        self.to_node_with(id, interner.cached_labels(self.label_ids()), interner)
+        self.to_node_with(id, interner.label_set_strings(self.labels), interner)
     }
 
     /// [`Self::to_node`] with a fresh, unshared label list — the redo
-    /// estimate's shape. The estimate is a pure read: sharing would populate
-    /// the label-vec cache and charge the interner's byte account
-    /// mid-measurement, inflating the batch delta it just computed.
+    /// estimate's shape. The estimate is a pure read: building the set's
+    /// shared list would charge the interner's byte account mid-measurement,
+    /// inflating the batch delta it just computed.
     pub(crate) fn to_node_uncached(&self, id: NodeId, interner: &Interner) -> Node {
-        self.to_node_with(id, Arc::new(self.label_strings(interner)), interner)
+        let labels = interner.label_strings(self.label_ids(interner));
+        self.to_node_with(id, Arc::new(labels), interner)
     }
 
     fn to_node_with(&self, id: NodeId, labels: Arc<Vec<String>>, interner: &Interner) -> Node {
@@ -199,20 +202,18 @@ impl LiveNode {
         )
     }
 
-    pub(crate) fn has_label(&self, label: LabelId) -> bool {
-        self.label_ids().contains(&label)
+    /// Whether the set carries `label` — a binary search: the ids are
+    /// sorted by the table's canonical spelling.
+    pub(crate) fn has_label(&self, interner: &Interner, label: LabelId) -> bool {
+        self.label_ids(interner).binary_search(&label).is_ok()
     }
 
     /// Every id in `lids` present — the containment half of
     /// `Graph::node_matches` at the id level, so a raw-version re-check
     /// (the index seek's `finish_ids`) rides the same predicate the
     /// materialized check spells, never a second `iter().all` copy.
-    pub(crate) fn has_labels(&self, lids: &[LabelId]) -> bool {
-        lids.iter().all(|lid| self.has_label(*lid))
-    }
-
-    pub(crate) fn label_strings(&self, interner: &Interner) -> Vec<String> {
-        interner.label_strings(self.label_ids())
+    pub(crate) fn has_labels(&self, interner: &Interner, lids: &[LabelId]) -> bool {
+        lids.iter().all(|lid| self.has_label(interner, *lid))
     }
 
     /// The property under interned key id `kid` — a plan-resolved token
@@ -225,7 +226,7 @@ impl LiveNode {
     /// fixed width of its Int64 columns.
     pub(crate) fn checkpoint_bytes(&self, interner: &Interner) -> Result<u64> {
         let mut bytes = 0u64;
-        for label in self.label_ids() {
+        for label in self.label_ids(interner) {
             bytes = add_bytes(bytes, interner.label_name(*label).len() as u64)?;
         }
         add_bytes(bytes, self.props.tagged_json_len(interner)?)
@@ -234,7 +235,7 @@ impl LiveNode {
     pub(crate) fn stub(&self, id: NodeId, interner: &Interner) -> Node {
         Node::new(
             id,
-            interner.cached_labels(self.label_ids()),
+            interner.label_set_strings(self.labels),
             empty_properties(),
         )
     }

@@ -190,6 +190,7 @@ impl Graph {
         descending: bool,
         f: impl FnMut(&[NodeId]) -> ControlFlow<Result<(), E>>,
     ) -> Result<ControlFlow<()>, E> {
+        let interner = &self.interner;
         for_each_id_vec_chunk(
             &self.nodes,
             range,
@@ -197,7 +198,7 @@ impl Graph {
             descending,
             |vers| {
                 visible_version(vers, ts)
-                    .is_some_and(|v| label_id.is_none_or(|lid| v.live.has_label(lid)))
+                    .is_some_and(|v| label_id.is_none_or(|lid| v.live.has_label(interner, lid)))
             },
             f,
         )

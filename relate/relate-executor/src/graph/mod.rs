@@ -204,10 +204,20 @@ impl Graph {
     /// visible at `commit_ts` (the bug the first version of this read had —
     /// every bump looped over zero labels). The `xmax == 0` convention
     /// matches the rebuild's live-rel scan.
+    /// The store's token interner — where a live record's label-set id
+    /// resolves (the overlay's scan predicate and the fork helpers read it
+    /// through this accessor, ADR-0900 decision 7).
+    pub(crate) fn interner(&self) -> &Interner {
+        &self.interner
+    }
+
     pub(in crate::graph) fn live_label_ids(&self, node: NodeId) -> Vec<LabelId> {
         self.nodes
             .get(&node)
-            .and_then(|vers| vers.live().map(|v| v.live.label_ids().to_vec()))
+            .and_then(|vers| {
+                vers.live()
+                    .map(|v| v.live.label_ids(&self.interner).to_vec())
+            })
             .unwrap_or_default()
     }
 }
@@ -699,7 +709,8 @@ impl Graph {
     /// property map per node (the profile-hot `CompactProps::to_map` path).
     pub fn node_labels_at(&self, id: NodeId, ts: u64) -> Option<Vec<String>> {
         self.nodes.get(&id).and_then(|vers| {
-            visible_version(&vers, ts).map(|v| v.live.label_strings(&self.interner))
+            visible_version(&vers, ts)
+                .map(|v| (*self.interner.label_set_strings(v.live.labels)).clone())
         })
     }
 
@@ -796,8 +807,8 @@ impl Graph {
     }
 
     /// [`Self::node`] with a fresh label list — the redo estimate's read.
-    /// The estimate must stay a pure measurement: `node` shares the
-    /// label-vec cache, whose insertion charges the interner's byte
+    /// The estimate must stay a pure measurement: `node` shares the set's
+    /// label strings, whose first build charges the interner's byte
     /// account, a charge the estimate would then attribute to the batch.
     fn node_uncached(&self, id: NodeId) -> Option<Node> {
         let ts = self.read_ts();

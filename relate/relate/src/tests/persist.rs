@@ -602,3 +602,40 @@ fn pre_generated_name_checkpoint_reopens_and_keeps_alter_idempotent() {
         );
     }
 }
+
+/// ADR-0900 decisions 7-9: a node's labels are one interned set, and a
+/// checkpoint roundtrip rebuilds the same set from the restored names —
+/// `labels(n)` answers the same list after the reopen, whatever order the
+/// create request used.
+#[test]
+fn node_label_sets_survive_a_checkpoint_and_restore() {
+    use std::sync::Arc;
+
+    use relate_storage::MemoryVfs;
+
+    let vfs: Arc<dyn relate_storage::Vfs> = Arc::new(MemoryVfs::new());
+    let labels_before = {
+        let db = Database::open_vfs(Arc::clone(&vfs), no_timer()).unwrap();
+        let mut c = db.connect().unwrap();
+        c.query("CREATE (:Zeta:Alpha {id: 1})").unwrap();
+        c.query("CREATE (:Alpha:Zeta {id: 2})").unwrap();
+        let r = c
+            .query("MATCH (n) RETURN labels(n) AS l ORDER BY n.id")
+            .unwrap();
+        let rows: Vec<Value> = r.rows.iter().map(|row| row[0].clone()).collect();
+        db.checkpoint().unwrap();
+        rows
+    };
+    assert_eq!(
+        labels_before[0], labels_before[1],
+        "the two request orders name one set"
+    );
+
+    let db = Database::open_vfs(vfs, no_timer()).unwrap();
+    let mut c = db.connect().unwrap();
+    let r = c
+        .query("MATCH (n) RETURN labels(n) AS l ORDER BY n.id")
+        .unwrap();
+    let rows: Vec<Value> = r.rows.iter().map(|row| row[0].clone()).collect();
+    assert_eq!(rows, labels_before, "the restored sets answer the same");
+}

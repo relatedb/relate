@@ -333,7 +333,7 @@ impl Graph {
     /// Whether `id`'s newest version visible at `ts` exists and carries
     /// label id `lid`, read under one short `nodes` read guard.
     pub(super) fn node_carries_label_at(&self, id: NodeId, lid: LabelId, ts: u64) -> bool {
-        self.with_visible_node(id, ts, |live| live.has_label(lid))
+        self.with_visible_node(id, ts, |live| live.has_label(&self.interner, lid))
             .unwrap_or(false)
     }
 
@@ -348,7 +348,7 @@ impl Graph {
     /// Whether `id`'s version visible at `ts` carries the interned label
     /// `lid`. `None` when no version is visible.
     pub(crate) fn node_has_label_id_at(&self, id: NodeId, ts: u64, lid: LabelId) -> Option<bool> {
-        self.with_visible_node(id, ts, |live| live.has_label(lid))
+        self.with_visible_node(id, ts, |live| live.has_label(&self.interner, lid))
     }
 
     /// Filter a bounded batch of `nodes` at snapshot `ts` against `req` under a
@@ -391,6 +391,7 @@ impl Graph {
             out.extend_from_slice(batch);
             return;
         }
+        let interner = &self.interner;
         let guard = self.nodes.read_guard();
         for &id in batch {
             let seen = guard
@@ -399,7 +400,7 @@ impl Graph {
                 .is_some_and(|v| {
                     prior_lids
                         .iter()
-                        .any(|lid| lid.is_some_and(|l| v.live.has_label(l)))
+                        .any(|lid| lid.is_some_and(|l| v.live.has_label(interner, l)))
                 });
             if !seen {
                 out.push(id);

@@ -581,7 +581,7 @@ impl Graph {
     ) -> bool {
         self.nodes.get(&id).is_some_and(|vers| {
             visible_version(&vers, ts).is_some_and(|ver| {
-                ver.live.has_labels(lids)
+                ver.live.has_labels(&self.interner, lids)
                     && kvs.iter().all(|(kid, v)| {
                         ver.live
                             .props
@@ -605,7 +605,8 @@ impl Graph {
     ) -> bool {
         self.nodes.get(&id).is_some_and(|vers| {
             visible_version(&vers, ts).is_some_and(|ver| {
-                ver.live.has_labels(lids) && ver.live.props.get(kid).is_some_and(pred)
+                ver.live.has_labels(&self.interner, lids)
+                    && ver.live.props.get(kid).is_some_and(pred)
             })
         })
     }

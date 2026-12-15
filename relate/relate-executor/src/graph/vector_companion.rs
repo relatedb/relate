@@ -468,7 +468,7 @@ impl Graph {
             return CarrierRow::Skip;
         };
         let live = &version.live;
-        if !live.label_ids().contains(&lid) {
+        if !live.has_label(&self.interner, lid) {
             return CarrierRow::Skip;
         }
         match live.props.get(kid) {

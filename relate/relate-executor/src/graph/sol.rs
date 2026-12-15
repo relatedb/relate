@@ -69,7 +69,7 @@ fn carries_label_and_contains(
     needle: &str,
 ) -> bool {
     with_node(graph, node, |n| {
-        n.label_ids().contains(&lid)
+        n.has_label(&graph.interner, lid)
             && n.props
                 .get(kid)
                 .and_then(Value::as_string)
@@ -89,7 +89,7 @@ fn birthday_after(
     cutoff: &str,
 ) -> bool {
     with_node(graph, node, |n| {
-        n.label_ids().contains(&lid)
+        n.has_label(&graph.interner, lid)
             && n.props
                 .get(kid)
                 .and_then(Value::as_string)
@@ -102,7 +102,7 @@ fn birthday_after(
 /// recheck, the one label check the kernels' walked endpoints apply (an
 /// absent node fails it, like every other check).
 fn carries_label(graph: &Graph, node: NodeId, lid: relate_names::LabelId) -> bool {
-    with_node(graph, node, |n| n.label_ids().contains(&lid)).unwrap_or(false)
+    with_node(graph, node, |n| n.has_label(&graph.interner, lid)).unwrap_or(false)
 }
 
 fn empty(columns: &[&str]) -> SolRows {

@@ -315,7 +315,7 @@ impl Graph {
                 let Some(ver) = live_version(&vers) else {
                     continue;
                 };
-                ver.live.label_ids().to_vec()
+                ver.live.label_ids(&self.interner).to_vec()
             };
             let in_degs = self.in_chunks(node);
             let out_degs = self.out_chunks(node);

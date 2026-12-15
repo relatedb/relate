@@ -63,29 +63,38 @@ impl RelReadGuard<'_> {
 ///
 /// Acquired after adjacency and relationship guards in canonical lock order:
 /// `out_delta -> out_sealed -> in_delta -> in_sealed -> rels -> nodes`.
-pub(crate) struct NodeReadGuard<'a>(IdReadGuard<'a, Chain<LiveNode>>);
+pub(crate) struct NodeReadGuard<'a> {
+    nodes: IdReadGuard<'a, Chain<LiveNode>>,
+    /// The set table a live record's label ids resolve through
+    /// (ADR-0900 decision 7).
+    interner: &'a crate::store::Interner,
+}
 
 impl NodeReadGuard<'_> {
     /// Whether `id`'s version visible at `ts` exists and carries interned label
     /// `lid`.
     #[inline]
     pub(crate) fn has_label_at(&self, id: NodeId, lid: LabelId, ts: u64) -> bool {
-        self.0
+        self.nodes
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))
-            .is_some_and(|v| v.live.has_label(lid))
+            .is_some_and(|v| v.live.has_label(self.interner, lid))
     }
 
     /// Whether `id`'s version visible at `ts` exists and satisfies `req`.
     #[inline]
     pub(crate) fn admits_labels_at(&self, id: NodeId, ts: u64, req: LabelRequest<'_>) -> bool {
-        let Some(v) = self.0.get(&id).and_then(|vers| visible_version(vers, ts)) else {
+        let Some(v) = self
+            .nodes
+            .get(&id)
+            .and_then(|vers| visible_version(vers, ts))
+        else {
             return false;
         };
         if !req
             .required
             .iter()
-            .all(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(l)))
+            .all(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
         {
             return false;
         }
@@ -93,7 +102,7 @@ impl NodeReadGuard<'_> {
             || req
                 .any_of
                 .iter()
-                .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(l)))
+                .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
     }
 
     /// Borrow an interned property value on `id` visible at `ts` under the held
@@ -108,7 +117,7 @@ impl NodeReadGuard<'_> {
         kid: PropKeyId,
         ts: u64,
     ) -> Option<&relate_core::Value> {
-        self.0
+        self.nodes
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))
             .and_then(|v| v.live.props.get(kid))
@@ -363,7 +372,10 @@ impl Graph {
 
     /// Acquire a per-morsel read guard over the node version store.
     pub(crate) fn nodes_read_guard(&self) -> NodeReadGuard<'_> {
-        NodeReadGuard(self.nodes.read_guard())
+        NodeReadGuard {
+            nodes: self.nodes.read_guard(),
+            interner: &self.interner,
+        }
     }
 
     /// Acquire the full adjacency, relationship, and node read guards in

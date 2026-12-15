@@ -613,7 +613,7 @@ impl Graph {
             match vers.as_ref().and_then(|vers| visible_version(vers, ts)) {
                 Some(v) => rows.push(PublishedRow {
                     id,
-                    labels: v.live.label_ids().to_vec(),
+                    labels: v.live.label_ids(&self.interner).to_vec(),
                     props: v
                         .live
                         .props

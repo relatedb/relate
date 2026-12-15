@@ -349,7 +349,7 @@ impl ConstraintKeyScope {
                 let live = live_version(&vers)?;
                 let labels = live
                     .live
-                    .label_ids()
+                    .label_ids(&graph.interner)
                     .iter()
                     .copied()
                     .filter(|label| self.node_labels.contains(label))

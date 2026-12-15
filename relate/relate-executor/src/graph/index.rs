@@ -217,9 +217,9 @@ impl Graph {
             return;
         };
         let live = &v.live;
-        self.label_index_insert(id, live.label_ids());
-        self.key_stats_note_write(live.label_ids());
-        self.vector_companion_note_write(live.label_ids(), id, ts);
+        self.label_index_insert(id, live.label_ids(&self.interner));
+        self.key_stats_note_write(live.label_ids(&self.interner));
+        self.vector_companion_note_write(live.label_ids(&self.interner), id, ts);
         // Equality postings are lazy (ADR-0063 contract): dirty-mark only the
         // `(label, key)` pairs already materialized by a seek. A pair nobody
         // seeks costs nothing on the write path.
@@ -233,11 +233,11 @@ impl Graph {
     /// its labels plus the any-label bucket, crossed with every property key.
     /// The one walk `index_add` and `string_dirty_mark_node` share.
     fn declared_dirty_pairs<'a>(
-        &self,
+        &'a self,
         live: &'a LiveNode,
     ) -> impl Iterator<Item = (LabelId, PropKeyId)> + 'a {
         let star = self.indexes.star_label_id;
-        live.label_ids()
+        live.label_ids(&self.interner)
             .iter()
             .copied()
             .chain(std::iter::once(star))
@@ -296,7 +296,7 @@ impl Graph {
         // per row (the open's dominant allocation churn, REL8-3327).
         self.nodes.for_each(|id, vers| {
             if let Some(v) = visible_version(vers, ts) {
-                self.label_index_insert(id, v.live.label_ids());
+                self.label_index_insert(id, v.live.label_ids(&self.interner));
             }
         });
         // ADR-0439: the committed constraint-key map rebuilds wholesale from

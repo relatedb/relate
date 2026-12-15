@@ -17,7 +17,7 @@ use super::{ExecGraph, WriteScratch};
 /// the predicate evaluation is spelled once over both.
 pub(crate) enum ScanNode<'a> {
     Scratch(&'a Node),
-    Live(&'a crate::store::LiveNode),
+    Live(&'a crate::store::LiveNode, &'a crate::store::Interner),
 }
 
 impl ScanNode<'_> {
@@ -26,7 +26,7 @@ impl ScanNode<'_> {
     pub(crate) fn has_label(&self, label: &str, lid: Option<relate_names::LabelId>) -> bool {
         match self {
             Self::Scratch(n) => n.labels().iter().any(|l| l == label),
-            Self::Live(live) => lid.is_some_and(|lid| live.has_label(lid)),
+            Self::Live(live, interner) => lid.is_some_and(|lid| live.has_label(interner, lid)),
         }
     }
 
@@ -36,7 +36,7 @@ impl ScanNode<'_> {
     pub(crate) fn prop(&self, key: &str, kid: Option<PropKeyId>) -> Value {
         match self {
             Self::Scratch(n) => n.properties().get(key).cloned().unwrap_or(Value::Null),
-            Self::Live(live) => kid
+            Self::Live(live, _) => kid
                 .and_then(|kid| live.props.get(kid))
                 .cloned()
                 .unwrap_or(Value::Null),
@@ -53,7 +53,7 @@ impl ScanNode<'_> {
     pub(crate) fn prop_value(&self, key: &str, kid: Option<PropKeyId>) -> Option<&Value> {
         match self {
             Self::Scratch(n) => n.properties().get(key),
-            Self::Live(live) => kid.and_then(|kid| live.props.get(kid)),
+            Self::Live(live, _) => kid.and_then(|kid| live.props.get(kid)),
         }
     }
 }
@@ -513,7 +513,9 @@ impl ExecGraph<'_> {
         self.node_prologue(id, |n| check(ScanNode::Scratch(n)))
             .resolve(Ok(false), || {
                 self.base
-                    .with_visible_node(id, self.snapshot_ts(), |live| check(ScanNode::Live(live)))
+                    .with_visible_node(id, self.snapshot_ts(), |live| {
+                        check(ScanNode::Live(live, self.base.interner()))
+                    })
                     .unwrap_or(Ok(false))
             })
     }

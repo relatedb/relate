@@ -235,8 +235,8 @@ impl Graph {
             let entity = EntityId::Node(id);
             let mut delta = 0i64;
             for kc in index.constraints.values_mut() {
-                let from = before.and_then(|node| kc.spec.live_node_tuple(node));
-                let to = after.and_then(|node| kc.spec.live_node_tuple(node));
+                let from = before.and_then(|node| kc.spec.live_node_tuple(&self.interner, node));
+                let to = after.and_then(|node| kc.spec.live_node_tuple(&self.interner, node));
                 delta += ConstraintKeyIndex::transition(kc, entity, from, to);
             }
             delta

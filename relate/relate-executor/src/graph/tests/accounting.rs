@@ -443,8 +443,11 @@ fn floor_reserves_node_ring_edge_and_dense_node() {
     let node = g.nodes.get(&hub).unwrap();
     assert!(node.is_inline());
     let live = node.last().live;
-    assert_eq!(live.labels.len(), 1);
-    assert_eq!(live.labels.capacity(), crate::memory::reserved_len(1));
+    // The record holds a 4-byte set id; the set's own ids live once in the
+    // interner's table (ADR-0900 decision 7), charged there, not per node.
+    let live_labels = live.label_ids(&g.interner);
+    assert_eq!(live_labels.len(), 1);
+    assert_eq!(g.interner.label_name(live_labels[0]), "Dense");
     assert_eq!(live.props.len(), 1);
     assert_eq!(
         live.props.key_capacity(),

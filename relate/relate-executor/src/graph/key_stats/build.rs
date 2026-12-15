@@ -107,7 +107,7 @@ impl Graph {
                     continue;
                 };
                 let live = version.live;
-                if !live.has_label(label) {
+                if !live.has_label(&self.interner, label) {
                     continue;
                 }
                 scan.rows += 1;

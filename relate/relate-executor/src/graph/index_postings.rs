@@ -478,7 +478,7 @@ impl Graph {
         // one's.
         let live_at = vers.live_index();
         for (idx, v) in vers.iter().enumerate() {
-            if !star && !v.live.has_label(lid) {
+            if !star && !v.live.has_label(&self.interner, lid) {
                 continue;
             }
             if let Some(val) = v.live.props.get(kid) {

@@ -3,13 +3,9 @@
 //! (ADR-0541). Each kind has its own dictionary — its own dense id space and
 //! its own lock-free id→name reads.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use dashmap::DashMap;
-use relate_names::{LabelId, PropKeyId, RelTypeId, Token};
-
-use crate::hash_seed::FxBuildHasher;
+use relate_names::{LabelId, LabelSetId, PropKeyId, RelTypeId, Token};
 
 use super::label_sets::LabelSets;
 use super::token_dict::TokenDict;
@@ -26,18 +22,10 @@ pub(crate) struct Interner {
     /// reads. A separate id space from labels and rel types (ADR-0900).
     keys: TokenDict<PropKeyId>,
     /// The label-set table (ADR-0900 decision 7): each distinct sorted
-    /// `LabelId` list interned once into a dense `LabelSetId`. Its own byte
-    /// account, summed by [`Interner::bytes`].
+    /// `LabelId` list interned once into a dense `LabelSetId`, with one
+    /// lazily built shared string list per set. Its own byte account,
+    /// summed by [`Interner::bytes`].
     label_sets: LabelSets,
-    /// The label-vec cache's own bytes: one label-vec copy per distinct
-    /// label-id list. One counter, so the store's enforced logical-size
-    /// account sees the cache too.
-    bytes: AtomicU64,
-    /// One label vector per distinct label-id list. Walk stubs clone the
-    /// `Arc` instead of rebuilding the strings. Keyed by engine label ids,
-    /// never client-chosen, so the id policy's keyless FxHash applies and
-    /// SipHash buys no attack resistance a client could exercise (ADR-0355).
-    label_vecs: DashMap<Vec<LabelId>, Arc<Vec<String>>, FxBuildHasher>,
 }
 
 #[cfg(test)]
@@ -68,12 +56,10 @@ impl relate_names::TokenResolver for Interner {
 }
 
 impl Interner {
+    /// Retained bytes of all four tables: the three token dictionaries plus
+    /// the label-set table's entries and their lazily built strings.
     pub(crate) fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
-            + self.labels.bytes()
-            + self.rel_types.bytes()
-            + self.keys.bytes()
-            + self.label_sets.bytes()
+        self.labels.bytes() + self.rel_types.bytes() + self.keys.bytes() + self.label_sets.bytes()
     }
 
     /// The id of `name` in the label dictionary, minting it on first sight.
@@ -147,36 +133,37 @@ impl Interner {
         self.keys.len() + self.labels.len() + self.rel_types.len()
     }
 
-    /// The label strings for `ids`, in id order — the interner's one
-    /// id→text conversion, which the stub cache and full materialization
-    /// both read.
+    /// The set id of `ids`, minting it on first sight. The table owns the
+    /// canonical spelling (sorted, deduplicated), so callers need not.
+    pub(crate) fn intern_label_set(&self, ids: &[LabelId]) -> LabelSetId {
+        self.label_sets.intern(ids)
+    }
+
+    /// The id of an already interned set — a pure read, never a mint (the
+    /// redo estimate consults it).
+    pub(crate) fn label_set_id(&self, ids: &[LabelId]) -> Option<LabelSetId> {
+        self.label_sets.get(ids)
+    }
+
+    /// The sorted label ids of `set`.
+    pub(crate) fn label_set_ids(&self, set: LabelSetId) -> &[LabelId] {
+        self.label_sets.ids(set)
+    }
+
+    /// `set`'s label strings, in id order — built once per set on the first
+    /// hand-out and shared by every later one.
+    pub(crate) fn label_set_strings(&self, set: LabelSetId) -> Arc<Vec<String>> {
+        self.label_sets.strings(set, |id| self.label_name(id))
+    }
+
+    /// The label strings for `ids`, in id order, freshly built and uncharged
+    /// — the redo estimate's shape. Building a set's shared list would charge
+    /// the interner's byte account mid-measurement, inflating the batch delta
+    /// the estimate just computed.
     pub(crate) fn label_strings(&self, ids: &[LabelId]) -> Vec<String> {
         ids.iter()
             .map(|id| String::from(self.label_name(*id)))
             .collect()
-    }
-
-    /// The label strings for `ids`, shared with every other stub of the
-    /// same label list.
-    pub(crate) fn cached_labels(&self, ids: &[LabelId]) -> Arc<Vec<String>> {
-        if let Some(hit) = self.label_vecs.get(ids) {
-            return Arc::clone(hit.value());
-        }
-        match self.label_vecs.entry(ids.to_vec()) {
-            // A racer that lost the entry decision never builds the vector:
-            // the losing path only clones the winner's `Arc`.
-            dashmap::mapref::entry::Entry::Occupied(entry) => Arc::clone(entry.get()),
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                let labels = Arc::new(self.label_strings(ids));
-                let string_bytes = labels.iter().map(|label| label.len() as u64).sum();
-                self.bytes.fetch_add(
-                    crate::memory::label_vec_cache_bytes(ids.len(), string_bytes),
-                    Ordering::Relaxed,
-                );
-                entry.insert(Arc::clone(&labels));
-                labels
-            }
-        }
     }
 }
 

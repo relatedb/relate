@@ -13,19 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;
 
-/// First segment holds `1 << FIRST_BITS` ids; segment `k` holds twice
-/// segment `k - 1`.
-const FIRST_BITS: u32 = 6;
-/// Segments needed to cover the whole `u32` id space.
-pub(crate) const SEGMENTS: usize = 27;
-
-/// Slots segment `seg` holds (segment `0` holds `1 << FIRST_BITS`; each
-/// later segment doubles), the one spelling both segmented tables allocate
-/// their slots on.
-#[inline]
-pub(crate) fn segment_len(seg: usize) -> usize {
-    1usize << (FIRST_BITS as usize + seg)
-}
+use super::segmented::{locate, segment_len, SEGMENTS};
 
 /// A typed id of one dictionary: `raw` round-trips through the id space the
 /// dictionary mints.
@@ -80,17 +68,6 @@ impl<K> Default for TokenDict<K> {
             kind: PhantomData,
         }
     }
-}
-
-/// `(segment, offset)` of `id`: segment `k` starts at `(1 << (FIRST_BITS +
-/// k)) - (1 << FIRST_BITS)`. The one placement both segmented tables (this
-/// dictionary and the label-set table) index by.
-#[inline]
-pub(crate) fn locate(id: u32) -> (usize, usize) {
-    let shifted = u64::from(id) + (1 << FIRST_BITS);
-    let top = 63 - shifted.leading_zeros();
-    let seg = (top - FIRST_BITS) as usize;
-    (seg, (shifted - (1u64 << top)) as usize)
 }
 
 impl<K: DictId> TokenDict<K> {

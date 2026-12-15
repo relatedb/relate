@@ -7,8 +7,15 @@ use super::*;
 
 use crate::graph::test_support::labelled_node as node;
 
+/// The set map is keyed by the interned set's canonical id order
+/// (ADR-0900 decision 7): the same labels in any request order name the
+/// same set.
 fn ids(g: &Graph, labels: &[&str]) -> Vec<relate_names::LabelId> {
-    labels.iter().map(|l| g.interner.intern_label(l)).collect()
+    let mut ids: Vec<relate_names::LabelId> =
+        labels.iter().map(|l| g.interner.intern_label(l)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 fn set_count(g: &Graph, labels: &[&str]) -> u64 {
@@ -40,8 +47,7 @@ fn incremental_label_set_counts_equal_the_rebuild_and_the_node_total() {
     g.commit_write();
 
     assert_eq!(set_count(&g, &["A"]), 1);
-    assert_eq!(set_count(&g, &["A", "B"]), 0, "AB became BA");
-    assert_eq!(set_count(&g, &["B", "A"]), 2, "ab re-added A, b gained A");
+    assert_eq!(set_count(&g, &["A", "B"]), 2, "b gained A, ab re-added it");
     assert_eq!(set_count(&g, &["B"]), 0);
     assert_eq!(set_count(&g, &[]), 1);
 

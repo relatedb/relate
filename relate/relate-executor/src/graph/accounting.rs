@@ -188,10 +188,11 @@ impl Graph {
         if before.as_ref() != &after {
             // The live record is priced under both charges, never
             // materialized: the estimate must stay a pure read, and
-            // `to_node` now shares the label-vec cache, whose insertion
-            // charges the interner's byte account — a charge the estimate
-            // would then attribute to the batch. The two accounts end in
-            // the same `account_parts`, so their difference is unchanged.
+            // `to_node` now builds a set's shared label strings on first
+            // hand-out, whose insertion charges the interner's byte account
+            // — a charge the estimate would then attribute to the batch.
+            // The two accounts end in the same `account_parts`, so their
+            // difference is unchanged.
             self.nodes.for_each(|_id, vers| {
                 for v in vers.iter() {
                     delta += crate::memory::live_node_account_live(v.live, &self.interner, &after)

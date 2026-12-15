@@ -2,9 +2,10 @@
 //! `LabelId` list is hash-consed once into a dense [`LabelSetId`], set 0 the
 //! empty set.
 //!
-//! Reads of id→set are lock-free on the same segmented scheme as the token
-//! dictionaries ([`super::token_dict`]): segments are allocated once and
-//! never move, so a published entry is a plain index with no `Arc` clone.
+//! Reads of id→set are lock-free on the segmented scheme both store tables
+//! share ([`super::segmented`], the token dictionaries' and this table's
+//! geometry): segments are allocated once and never move, so a published
+//! entry is a plain index with no `Arc` clone.
 //! set→id keeps a `DashMap` on the keyless id policy — the keys are
 //! engine-assigned label ids a client cannot choose, so FxHash applies and
 //! SipHash buys no attack resistance a client could exercise (ADR-0355) —
@@ -23,7 +24,7 @@ use relate_names::{LabelId, LabelSetId};
 
 use crate::hash_seed::FxBuildHasher;
 
-use super::token_dict::{locate, segment_len, SEGMENTS};
+use super::segmented::{locate, segment_len, SEGMENTS};
 
 type Segment = Box<[OnceLock<Arc<SetEntry>>]>;
 
@@ -39,7 +40,7 @@ struct SetEntry {
 /// is id 0.
 pub(crate) struct LabelSets {
     /// set→id, keyed by the sorted ids (id policy: engine-assigned, ADR-0355).
-    to_id: DashMap<Box<[LabelId]>, u32, FxBuildHasher>,
+    to_id: DashMap<Box<[LabelId]>, LabelSetId, FxBuildHasher>,
     /// Lock-free id→entry: `segments[k]` is allocated on first use and never
     /// reallocated, and each slot is written once.
     segments: [OnceLock<Segment>; SEGMENTS],
@@ -71,9 +72,6 @@ impl Default for LabelSets {
     }
 }
 
-// Step 3 (the field flip) is the only production consumer of the read and
-// transition accessors; they are exercised by this module's tests until then.
-#[cfg_attr(not(test), allow(dead_code))]
 impl LabelSets {
     pub(crate) fn len(&self) -> usize {
         self.next_id.load(Ordering::Acquire) as usize
@@ -83,31 +81,39 @@ impl LabelSets {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// The set id of `ids`, minting it on first sight. `ids` is sorted and
-    /// deduplicated by the caller — the one canonical spelling of a set, so
-    /// the same labels always hash-cons to the same id.
+    /// The set id of `ids`, minting it on first sight. The table owns the
+    /// canonical spelling: an unsorted or duplicate-bearing list is
+    /// normalized here, so every caller of the same label multiset gets the
+    /// same id whatever order it handed over.
     pub(crate) fn intern(&self, ids: &[LabelId]) -> LabelSetId {
-        debug_assert!(
-            ids.windows(2).all(|w| w[0] < w[1]),
-            "label-set ids are sorted and deduplicated by the caller"
-        );
+        if ids.windows(2).all(|w| w[0] < w[1]) {
+            return self.intern_canonical(ids);
+        }
+        let mut canonical = ids.to_vec();
+        canonical.sort_unstable();
+        canonical.dedup();
+        self.intern_canonical(&canonical)
+    }
+
+    /// [`LabelSets::intern`] for an already sorted, deduplicated list.
+    fn intern_canonical(&self, ids: &[LabelId]) -> LabelSetId {
         // Borrowed-slice lookup: the hit path allocates nothing.
         if let Some(id) = self.to_id.get(ids) {
-            return LabelSetId::from_raw(*id);
+            return *id;
         }
         // `entry` holds the shard write lock, so a concurrent `intern` of the
         // same set takes the occupied arm and both callers get one id.
         match self.to_id.entry(ids.to_vec().into_boxed_slice()) {
-            Entry::Occupied(entry) => LabelSetId::from_raw(*entry.get()),
+            Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                let id = self.next_id.fetch_add(1, Ordering::AcqRel);
+                let id = LabelSetId::from_raw(self.next_id.fetch_add(1, Ordering::AcqRel));
                 let set = Arc::new(SetEntry {
                     ids: entry.key().clone(),
                     strings: OnceLock::new(),
                 });
                 // Publish id→entry before the id is reachable via `to_id`, so
                 // an `ids(set)` that sees the id always finds the entry.
-                let (seg, off) = locate(id);
+                let (seg, off) = locate(id.raw());
                 let segment = self.segments[seg]
                     .get_or_init(|| (0..segment_len(seg)).map(|_| OnceLock::new()).collect());
                 segment[off]
@@ -118,9 +124,19 @@ impl LabelSets {
                     crate::memory::label_set_table_bytes(ids.len()),
                     Ordering::Relaxed,
                 );
-                LabelSetId::from_raw(id)
+                id
             }
         }
+    }
+
+    /// The id of an already interned set, without minting one — the redo
+    /// estimate's pure read: it must see what the table holds, never grow it.
+    pub(crate) fn get(&self, ids: &[LabelId]) -> Option<LabelSetId> {
+        debug_assert!(
+            ids.windows(2).all(|w| w[0] < w[1]),
+            "a label-set lookup is sorted and deduplicated by the caller"
+        );
+        self.to_id.get(ids).map(|id| *id)
     }
 
     /// The sorted label ids of `set`. Every reachable id was published by
@@ -155,6 +171,12 @@ impl LabelSets {
 
     /// The successor set carrying `label` — a sorted insert then intern, never
     /// a mutation of a stored list. `set` itself when it already carries it.
+    ///
+    /// Test-only: the label mutations intern the whole successor list once
+    /// ([`LabelSets::intern`]), so the redo estimate prices exactly the sets
+    /// a write mints; the single-label transition stays as the table's
+    /// reference spelling of the set algebra.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn with_label(&self, set: LabelSetId, label: LabelId) -> LabelSetId {
         let ids = self.ids(set);
         let Err(at) = ids.binary_search(&label) else {
@@ -168,7 +190,9 @@ impl LabelSets {
     }
 
     /// The successor set without `label` — a sorted remove then intern. `set`
-    /// itself when it does not carry it.
+    /// itself when it does not carry it. Test-only, beside
+    /// [`LabelSets::with_label`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn without_label(&self, set: LabelSetId, label: LabelId) -> LabelSetId {
         let ids = self.ids(set);
         let Ok(at) = ids.binary_search(&label) else {
@@ -296,6 +320,45 @@ mod tests {
             "a set's strings are built once and shared"
         );
         assert_eq!(*first, vec!["Person".to_string(), "Admin".to_string()]);
+    }
+
+    #[test]
+    fn intern_normalizes_unsorted_and_duplicate_lists() {
+        let sets = LabelSets::default();
+        let canonical = sets.intern(&ids(&[1, 2]));
+        assert_eq!(sets.intern(&ids(&[2, 1])), canonical);
+        assert_eq!(sets.intern(&ids(&[2, 1, 2, 1])), canonical);
+        assert_eq!(sets.len(), 2, "the empty set and [1,2]");
+        assert_eq!(sets.get(&ids(&[1, 2])), Some(canonical));
+        assert_eq!(sets.get(&ids(&[1, 3])), None);
+    }
+
+    #[test]
+    fn a_set_charges_its_table_entry_and_its_strings_once() {
+        let sets = LabelSets::default();
+        let base = sets.bytes();
+        let set = sets.intern(&ids(&[3, 5]));
+        assert_eq!(
+            sets.bytes() - base,
+            crate::memory::label_set_table_bytes(2),
+            "the table entry is charged when the set is minted"
+        );
+        let name = |id: LabelId| match id.raw() {
+            3 => "Person",
+            5 => "Admin",
+            other => panic!("unexpected label id {other}"),
+        };
+        let _ = sets.strings(set, name);
+        let built = sets.bytes();
+        let string_bytes = ("Person".len() + "Admin".len()) as u64;
+        assert_eq!(
+            built - base,
+            crate::memory::label_set_table_bytes(2)
+                + crate::memory::label_set_strings_bytes(2, string_bytes),
+            "the strings are charged once, when built"
+        );
+        let _ = sets.strings(set, name);
+        assert_eq!(sets.bytes(), built, "a second hand-out charges nothing");
     }
 
     #[test]

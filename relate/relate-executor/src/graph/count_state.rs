@@ -661,7 +661,11 @@ impl Graph {
                 return;
             };
             // Charge discarded — see the doc's rebuild note.
-            let _ = Self::fold_node_stats(&mut stats, v.live.label_ids(), CountDelta::Add);
+            let _ = Self::fold_node_stats(
+                &mut stats,
+                self.interner.label_set_ids(v.live.labels),
+                CountDelta::Add,
+            );
         });
         // The rel side rides `rebuild_adj`'s materialized `RelRow`s —
         // the same rows `adj_build` installs (both paired rebuild sites
@@ -859,7 +863,13 @@ impl Graph {
         sets.sort_unstable();
         Some(
             sets.into_iter()
-                .map(|(set, count)| (self.interner.cached_labels(&set), count))
+                .map(|(set, count)| {
+                    let id = self
+                        .interner
+                        .label_set_id(&set)
+                        .expect("a counted label set is interned by the node that carries it");
+                    (self.interner.label_set_strings(id), count)
+                })
                 .collect(),
         )
     }

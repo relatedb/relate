@@ -51,8 +51,14 @@ impl Graph {
         let mut n = self
             .cow_node(id)
             .expect("a live node has a copy-on-write version");
-        n.labels.extend(added_ids.iter().copied());
-        crate::memory::fit_reserved(&mut n.labels);
+        // One set intern for the whole successor list: the effect ids are
+        // known carried-absent, so the union is the node's new label set and
+        // the table mints at most one entry for it (the redo estimate prices
+        // exactly that entry).
+        let mut next = Vec::with_capacity(live.len() + added_ids.len());
+        next.extend_from_slice(&live);
+        next.extend_from_slice(&added_ids);
+        n.labels = self.interner.intern_label_set(&next);
         // New label pairs must pick up existing properties.
         let string_kids: Vec<PropKeyId> = n.props.iter().map(|(kid, _)| kid).collect();
         // The edited live view is in hand: hand it to the map before it
@@ -137,11 +143,19 @@ impl Graph {
         let mut n = self
             .cow_node(id)
             .expect("a live node has a copy-on-write version");
-        // One pass, the overlay twin's canonical move: extract_if both
-        // collects the actually-removed ids and retains the rest.
-        let actually_removed: Vec<LabelId> =
-            n.labels.extract_if(.., |l| drop.contains(l)).collect();
-        crate::memory::fit_reserved(&mut n.labels);
+        // One pass splits the live set into the actually-removed ids and the
+        // kept ones; the successor set is one intern (the redo estimate
+        // prices exactly that entry).
+        let mut actually_removed: Vec<LabelId> = Vec::new();
+        let mut kept: Vec<LabelId> = Vec::with_capacity(live.len());
+        for &lid in &live {
+            if drop.contains(&lid) {
+                actually_removed.push(lid);
+            } else {
+                kept.push(lid);
+            }
+        }
+        n.labels = self.interner.intern_label_set(&kept);
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain (the canonical completion arm).
         self.finish_node_edit(keys, id, Some(&n));

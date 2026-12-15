@@ -153,18 +153,22 @@ fn logical_graph_size_limit_delete_then_create_recovers() {
 
 #[test]
 fn logical_graph_size_limit_delete_then_create_recovers_text_index() {
-    // Width-3 postings on `xxxxxxxx` (6 trigrams): 170 fit in 50_000, the
-    // 171st does not — the 32-byte `Value` (ADR-0904) shrinks the per-node
+    // Width-3 postings on `xxxxxxxx` (6 trigrams): 196 fit in 50_000, the
+    // 197th does not — the 32-byte `Value` (ADR-0904) shrinks the per-node
     // property slot, so the count rose from 158, and the label-set table's
     // pre-seeded empty set (ADR-0900 decision 7) shifted it by one. The
     // first :Person create charges its LABEL_COUNT_ENTRY_BYTES entry. Past
     // 128 nodes the id array's ladder reservation (ADR-0617) holds 139
     // slots, and that smaller spare — the old doubling held 256 — is why
-    // the count rose from the old 140.
+    // the count rose from the old 140. Storing a node's labels as a 4-byte
+    // set id (ADR-0900 decisions 7-9) then removed the 24-byte label-`Vec`
+    // header from the node slot and the label-id heap from the record
+    // account, so the same ceiling holds 26 more nodes; the set's own ids
+    // are charged once, in the interner, not per node.
     logical_graph_size_limit_delete_then_create_recovers_with(
         50_000,
         Some("CREATE TEXT INDEX person_name FOR (n:Person) ON (n.name)"),
-        170,
+        196,
     );
 }
 

@@ -159,7 +159,7 @@ pub fn live_node_account_live(live: &LiveNode, interner: &Interner, charge: &Ind
     // (ADR-0900): no `Arc` clone and no lock, so the slices stay valid for
     // as long as `interner` is borrowed.
     let labels: Vec<&str> = live
-        .label_ids()
+        .label_ids(interner)
         .iter()
         .map(|&l| interner.label_name(l))
         .collect();
@@ -243,7 +243,10 @@ fn node_account(
     points: &[(&str, u64)],
     charge: &IndexCharge,
 ) -> u64 {
-    let mut cost = OVERHEAD_VERSION + 8 + 4 * labels.len() as u64 + record_props;
+    // The record's label field is a 4-byte interned set id inside the
+    // version stride; the set's own ids and strings are charged once, by
+    // [`crate::memory::label_set_table_bytes`] through the interner.
+    let mut cost = OVERHEAD_VERSION + 8 + record_props;
     // Label-presence postings (the empty-label bucket keys on "").
     if labels.is_empty() {
         cost += OVERHEAD_MAP_ENTRY + OVERHEAD_POSTING;
@@ -271,11 +274,11 @@ fn node_account(
             }
         }
     }
-    // Label-id and property vectors. Their headers live inside the version
-    // stride; this is only the heap: the labels' reservation, and the
-    // property vectors as the caller priced them (ADR-0908: a stored record
-    // by its real capacity, a materialized node by its reserved length).
-    cost += vec_heap(labels.len(), size_of::<u32>() as u64);
+    // The property vectors' header lives inside the version stride; this is
+    // only their heap, as the caller priced it (ADR-0908: a stored record by
+    // its real capacity, a materialized node by its reserved length). The
+    // label ids have no per-node heap: the node holds a set id
+    // (ADR-0900 decision 7).
     cost += prop_heap;
     cost
 }
@@ -429,6 +432,7 @@ pub fn estimate_redo_delta(
         lookup_rel,
         nodes: HashMap::new(),
         rels: HashMap::new(),
+        minted_label_sets: HashSet::new(),
         node_shapes: Shapes::new(
             node_shape,
             node_bytes,
@@ -465,6 +469,12 @@ struct RedoEstimator<'a, LN, LR, NS, RS> {
     /// `None` marks a record the batch deleted.
     nodes: HashMap<NodeId, Option<Node>>,
     rels: HashMap<RelId, Option<PayloadForm>>,
+    /// Canonical label-name lists whose set entry this batch mints: the
+    /// batch's own view of the label-set table. A set in the committed table
+    /// is never charged; a set the batch mints (under a name no dictionary
+    /// carries yet, or a combination the table lacks) is charged once, the
+    /// first time a node's post-state carries it.
+    minted_label_sets: HashSet<Vec<String>>,
     node_shapes: Shapes<NS>,
     rel_shapes: Shapes<RS>,
     delta: i64,
@@ -489,6 +499,7 @@ where
                 self.delta += live_node_account(&n, self.charge) as i64
                     + self.node_shapes.note_span(*id)
                     + self.node_shapes.step(*id, ChainShape::after_install);
+                self.note_label_set(labels);
                 self.nodes.insert(*id, Some(n));
             }
             RedoOp::CreateRel { id, properties, .. } => {
@@ -514,12 +525,16 @@ where
                     self.spill += step;
                 }
             }
-            RedoOp::SetNodeProp { id, key, value } => self.edit_node(*id, |n| {
-                Arc::make_mut(n.properties_arc_mut()).insert(key.clone(), value.clone());
-            }),
-            RedoOp::RemoveNodeProp { id, key } => self.edit_node(*id, |n| {
-                Arc::make_mut(n.properties_arc_mut()).remove(key);
-            }),
+            RedoOp::SetNodeProp { id, key, value } => {
+                self.edit_node(*id, |n| {
+                    Arc::make_mut(n.properties_arc_mut()).insert(key.clone(), value.clone());
+                });
+            }
+            RedoOp::RemoveNodeProp { id, key } => {
+                self.edit_node(*id, |n| {
+                    Arc::make_mut(n.properties_arc_mut()).remove(key);
+                });
+            }
             RedoOp::SetRelProp { id, key, value } => {
                 let interner = self.interner;
                 self.edit_rel(*id, |form| form.set(interner, key, value.clone()));
@@ -528,16 +543,24 @@ where
                 let interner = self.interner;
                 self.edit_rel(*id, |form| form.remove(interner, key));
             }
-            RedoOp::AddLabels { id, labels } => self.edit_node(*id, |n| {
-                for l in labels {
-                    if !n.labels().iter().any(|x| x == l) {
-                        Arc::make_mut(n.labels_arc_mut()).push(l.clone());
+            RedoOp::AddLabels { id, labels } => {
+                if let Some(after) = self.edit_node(*id, |n| {
+                    for l in labels {
+                        if !n.labels().iter().any(|x| x == l) {
+                            Arc::make_mut(n.labels_arc_mut()).push(l.clone());
+                        }
                     }
+                }) {
+                    self.note_label_set(&after);
                 }
-            }),
-            RedoOp::RemoveLabels { id, labels } => self.edit_node(*id, |n| {
-                Arc::make_mut(n.labels_arc_mut()).retain(|l| !labels.contains(l));
-            }),
+            }
+            RedoOp::RemoveLabels { id, labels } => {
+                if let Some(after) = self.edit_node(*id, |n| {
+                    Arc::make_mut(n.labels_arc_mut()).retain(|l| !labels.contains(l));
+                }) {
+                    self.note_label_set(&after);
+                }
+            }
             RedoOp::CreateIndex { .. }
             | RedoOp::DropIndex { .. }
             | RedoOp::CreateConstraint { .. }
@@ -555,19 +578,51 @@ where
     }
 
     /// Edit a node the batch sees (its own copy, else the committed one);
-    /// a node that is absent or deleted prices nothing.
-    fn edit_node(&mut self, id: NodeId, edit: impl FnOnce(&mut Node)) {
+    /// a node that is absent or deleted prices nothing. Returns the
+    /// post-edit label list, so a label-mutating caller can price the set
+    /// the edit leaves behind.
+    fn edit_node(&mut self, id: NodeId, edit: impl FnOnce(&mut Node)) -> Option<Vec<String>> {
         let in_batch = self.nodes.contains_key(&id);
         let found = match self.nodes.get(&id) {
             Some(v) => v.clone(),
             None => (self.lookup_node)(id),
         };
-        let Some(mut n) = found else { return };
+        let mut n = found?;
         let before = live_node_account(&n, self.charge);
         edit(&mut n);
         let after = live_node_account(&n, self.charge);
         self.delta += version_edit(in_batch, before, after, &mut self.node_shapes, id);
+        let labels = n.labels().to_vec();
         self.nodes.insert(id, Some(n));
+        Some(labels)
+    }
+
+    /// Price the label-set entry `labels` leaves behind: the table's own
+    /// bytes are charged once, at the first op whose post-state mints the
+    /// set (a name no dictionary carries yet cannot be in any existing set;
+    /// an all-interned combination is looked up, and the batch's own mints
+    /// are remembered).
+    fn note_label_set(&mut self, labels: &[String]) {
+        let mut canonical = labels.to_vec();
+        canonical.sort_unstable();
+        canonical.dedup();
+        if !self.minted_label_sets.insert(canonical.clone()) {
+            return;
+        }
+        let mut ids = Vec::with_capacity(canonical.len());
+        for name in &canonical {
+            match self.interner.label_id(name) {
+                Some(id) => ids.push(id),
+                None => {
+                    self.delta += crate::memory::label_set_table_bytes(canonical.len()) as i64;
+                    return;
+                }
+            }
+        }
+        ids.sort_unstable();
+        if self.interner.label_set_id(&ids).is_none() {
+            self.delta += crate::memory::label_set_table_bytes(ids.len()) as i64;
+        }
     }
 
     /// [`edit_node`](Self::edit_node)'s relationship twin.

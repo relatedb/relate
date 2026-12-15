@@ -191,11 +191,11 @@ impl KeySpec {
     /// null never equals under `unique` (several nulls coexist), a NaN
     /// never equals itself, and a missing `key` property is the
     /// required-property check, not uniqueness.
-    fn live_node_tuple(&self, node: &LiveNode) -> Option<KeyTuple> {
+    fn live_node_tuple(&self, interner: &Interner, node: &LiveNode) -> Option<KeyTuple> {
         let SpecSide::Node { label_id } = self.side else {
             return None;
         };
-        if !node.label_ids().contains(&label_id) {
+        if !node.has_label(interner, label_id) {
             return None;
         }
         Self::tuple_of(self.property_ids.iter().map(|&kid| node.props.get(kid)))
@@ -630,7 +630,7 @@ impl Graph {
                 let Some(live) = super::live_version(&vers) else {
                     continue;
                 };
-                if let Some(tuple) = spec.live_node_tuple(live.live) {
+                if let Some(tuple) = spec.live_node_tuple(&self.interner, live.live) {
                     holders.entry(tuple).or_default().push(EntityId::Node(id));
                 }
             }
