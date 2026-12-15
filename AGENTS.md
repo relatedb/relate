@@ -72,6 +72,11 @@ product fit), `examples/` (runnable).
 Surfaces: `rust`, `c`, `cli`, `python`, `javascript`, `java`, `go`, `swift`,
 `dotnet`, `bolt`, `http`, `mcp`, `wasm`, `extensions`.
 
+- **Breaking changes to a public interface require human escalation.** Any
+  breaking change to a public surface — including return types, signatures,
+  error or wire shapes, CLI flags/output, or behavioral contracts — must be
+  escalated to the human driver for explicit approval, and explicitly
+  pointed out in both the PR description and the governing ADR
 - No public function, type, or protocol message ships without spec +
   description + ≥ 1 example. Examples are tests (Rust doctests /
   `examples/` crates, client integration tests, compiled C samples in CI)
