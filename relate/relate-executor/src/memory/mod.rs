@@ -24,8 +24,7 @@ mod account;
 #[cfg(test)]
 pub(crate) use account::prop_vec_heap;
 pub use account::{
-    estimate_redo_delta, live_node_account, live_node_account_live, live_rel_account_live,
-    IndexCharge, RedoDelta,
+    estimate_redo_delta, live_node_account_live, live_rel_account_live, IndexCharge, RedoDelta,
 };
 
 use std::mem::size_of;

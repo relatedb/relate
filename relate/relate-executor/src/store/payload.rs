@@ -90,7 +90,6 @@ pub(crate) trait PayloadProps: Sized {
     fn set(&mut self, interner: &Interner, key: &str, value: Value);
     fn remove(&mut self, interner: &Interner, key: &str);
     fn get(&self, interner: &Interner, key: &str) -> Option<Value>;
-    fn to_map(&self, interner: &Interner) -> BTreeMap<String, Value>;
 }
 
 impl PayloadProps for BTreeMap<String, Value> {
@@ -108,10 +107,6 @@ impl PayloadProps for BTreeMap<String, Value> {
 
     fn get(&self, _interner: &Interner, key: &str) -> Option<Value> {
         BTreeMap::get(self, key).cloned()
-    }
-
-    fn to_map(&self, _interner: &Interner) -> BTreeMap<String, Value> {
-        self.clone()
     }
 }
 
@@ -134,10 +129,6 @@ impl PayloadProps for CompactProps {
 
     fn get(&self, interner: &Interner, key: &str) -> Option<Value> {
         self.get(interner.key_id(key)?).cloned()
-    }
-
-    fn to_map(&self, interner: &Interner) -> BTreeMap<String, Value> {
-        CompactProps::to_map(self, interner)
     }
 }
 
@@ -344,13 +335,6 @@ impl<P: PayloadProps> Payload<P> {
         ));
     }
 
-    pub(crate) fn to_map(&self, interner: &Interner) -> BTreeMap<String, Value> {
-        match self {
-            Payload::Triple { id, amount, ts } => triple_map(id.clone(), amount.clone(), *ts),
-            Payload::Other(props) => props.to_map(interner),
-        }
-    }
-
     pub(crate) fn ts(&self, interner: &Interner) -> Option<i64> {
         match self {
             Payload::Triple { ts, .. } => Some(*ts),
@@ -407,6 +391,22 @@ impl Payload<CompactProps> {
                 ts: parts.ts,
             },
             None => Payload::Other(CompactProps::from_map_ref(interner, names, map)),
+        }
+    }
+
+    /// The relationship's property map in the shared materialization's
+    /// representation, built directly — the `Triple` arm yields its three
+    /// fixed entries ([`TRIPLE_KEYS`] is name-sorted already), `Other`
+    /// delegates to [`CompactProps::to_property_map`]. One `BTreeMap`
+    /// staging avoided per materialized relationship.
+    pub(crate) fn to_property_map(&self, interner: &Interner) -> PropertyMap {
+        match self {
+            Payload::Triple { id, amount, ts } => PropertyMap::from_entries(vec![
+                (TRIPLE_KEYS[0].to_string(), amount.clone()),
+                (TRIPLE_KEYS[1].to_string(), Value::String(id.clone())),
+                (TRIPLE_KEYS[2].to_string(), Value::Int(*ts)),
+            ]),
+            Payload::Other(props) => props.to_property_map(interner),
         }
     }
 

@@ -122,6 +122,21 @@ impl CompactProps {
         m
     }
 
+    /// [`Self::to_map`] in the representation the result seam shares: the
+    /// same name-sorted entries `PropertyMap`'s `From<BTreeMap>` produces
+    /// ([`PropertyMap::from_entries`] sorts by key and keeps the last of a
+    /// repeated key, as `BTreeMap` insertion does), built without staging a
+    /// `BTreeMap` first.
+    pub(crate) fn to_property_map(&self, interner: &Interner) -> PropertyMap {
+        PropertyMap::from_entries(
+            self.keys
+                .iter()
+                .zip(self.vals.iter())
+                .map(|(k, v)| (String::from(interner.key_name(*k)), v.clone()))
+                .collect(),
+        )
+    }
+
     /// The slot holding `key`, the one scan `get`/`set`/`remove` share.
     fn slot_of(&self, key: PropKeyId) -> Option<usize> {
         self.keys.iter().position(|&k| k == key)
@@ -257,6 +272,25 @@ mod tests {
     fn assert_ladder(p: &CompactProps) {
         assert_eq!(p.key_capacity(), reserved_len(p.len()));
         assert_eq!(p.val_capacity(), reserved_len(p.len()));
+    }
+
+    /// The direct shared-map build matches the `BTreeMap` staging path
+    /// exactly. The record stores insertion order, so both paths must
+    /// produce the same name-sorted entries and fitted capacity.
+    #[test]
+    fn to_property_map_matches_the_btreemap_staging_path() {
+        let interner = Interner::default();
+        let mut p = CompactProps::default();
+        // Insert out of name order: the map must come back name-sorted.
+        p.set(interner.intern_key("zeta"), Value::Int(1));
+        p.set(interner.intern_key("alpha"), Value::Int(2));
+        p.set(interner.intern_key("mid"), Value::Int(3));
+        let direct = p.to_property_map(&interner);
+        let staged = PropertyMap::from(p.to_map(&interner));
+        assert_eq!(direct, staged);
+        assert_eq!(direct.slot_capacity(), staged.slot_capacity());
+        let keys: Vec<&str> = direct.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["alpha", "mid", "zeta"]);
     }
 
     #[test]

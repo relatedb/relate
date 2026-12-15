@@ -166,11 +166,24 @@ impl LiveNode {
         )
     }
 
+    /// The materialized node with the shared label list: the result path.
     pub(crate) fn to_node(&self, id: NodeId, interner: &Interner) -> Node {
+        self.to_node_with(id, interner.cached_labels(&self.labels), interner)
+    }
+
+    /// [`Self::to_node`] with a fresh, unshared label list — the redo
+    /// estimate's shape. The estimate is a pure read: sharing would populate
+    /// the label-vec cache and charge the interner's byte account
+    /// mid-measurement, inflating the batch delta it just computed.
+    pub(crate) fn to_node_uncached(&self, id: NodeId, interner: &Interner) -> Node {
+        self.to_node_with(id, Arc::new(self.label_strings(interner)), interner)
+    }
+
+    fn to_node_with(&self, id: NodeId, labels: Arc<Vec<String>>, interner: &Interner) -> Node {
         Node::new(
             id,
-            Arc::new(self.label_strings(interner)),
-            relate_core::PropertyMap::share(self.props.to_map(interner)),
+            labels,
+            relate_core::PropertyMap::share(self.props.to_property_map(interner)),
         )
     }
 
@@ -284,7 +297,7 @@ impl LiveRel {
             self.start,
             self.end,
             String::from(&*self.type_name),
-            relate_core::PropertyMap::share(self.payload.to_map(interner)),
+            relate_core::PropertyMap::share(self.payload.to_property_map(interner)),
         )
     }
 
@@ -318,6 +331,30 @@ impl LiveRel {
 mod tests {
     use super::*;
 
+    /// The result seam shares one label list per distinct label set: two
+    /// live nodes carrying the same labels materialize into `Node`s that
+    /// point at the same `Arc`, so a returned row clones a handle instead of
+    /// rebuilding the strings.
+    #[test]
+    fn nodes_with_the_same_label_set_share_one_label_arc() {
+        let i = Interner::default();
+        let mut props = BTreeMap::new();
+        props.insert("age".to_string(), Value::Int(1));
+        let a = LiveNode::from_parts(&i, vec!["Person".into(), "User".into()], props);
+        let b = LiveNode::from_parts(&i, vec!["Person".into(), "User".into()], BTreeMap::new());
+        let na = a.to_node(1, &i);
+        let nb = b.to_node(2, &i);
+        assert_eq!(na.labels(), nb.labels());
+        assert!(
+            Arc::ptr_eq(na.labels_arc(), nb.labels_arc()),
+            "the same label set must share one cached Arc"
+        );
+        // A different set is a different `Arc`.
+        let c = LiveNode::from_parts(&i, vec!["Person".into()], BTreeMap::new());
+        let nc = c.to_node(3, &i);
+        assert!(!Arc::ptr_eq(na.labels_arc(), nc.labels_arc()));
+    }
+
     #[test]
     fn triple_payload_preserves_int_amount() {
         let i = Interner::default();
@@ -334,7 +371,7 @@ mod tests {
                 ..
             }
         ));
-        let out = p.to_map(&i);
+        let out = p.to_property_map(&i);
         assert_eq!(out.get("amount"), Some(&Value::Int(10)));
     }
 
@@ -348,6 +385,9 @@ mod tests {
         let mut p = RelPayload::from_map(&i, m);
         p.set(&i, "note", Value::String("x".into()));
         assert!(matches!(p, RelPayload::Other(_)));
-        assert_eq!(p.to_map(&i).get("note"), Some(&Value::String("x".into())));
+        assert_eq!(
+            p.to_property_map(&i).get("note"),
+            Some(&Value::String("x".into()))
+        );
     }
 }

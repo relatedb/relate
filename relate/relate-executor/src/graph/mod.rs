@@ -795,6 +795,17 @@ impl Graph {
         self.node_at(id, self.read_ts())
     }
 
+    /// [`Self::node`] with a fresh label list — the redo estimate's read.
+    /// The estimate must stay a pure measurement: `node` shares the
+    /// label-vec cache, whose insertion charges the interner's byte
+    /// account, a charge the estimate would then attribute to the batch.
+    fn node_uncached(&self, id: NodeId) -> Option<Node> {
+        let ts = self.read_ts();
+        self.nodes.get(&id).and_then(|vers| {
+            visible_version(&vers, ts).map(|v| v.live.to_node_uncached(id, &self.interner))
+        })
+    }
+
     pub fn rel(&self, id: RelId) -> Option<Relationship> {
         self.rel_at(id, self.read_ts())
     }

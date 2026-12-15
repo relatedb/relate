@@ -160,7 +160,7 @@ impl Graph {
         ) = crate::memory::estimate_redo_delta(
             &self.interner,
             ops,
-            |id| self.node(id),
+            |id| self.node_uncached(id),
             |id| self.rel_form(id),
             |id| self.node_chain_shape(id),
             |id| self.rel_chain_shape(id),
@@ -186,11 +186,18 @@ impl Graph {
         // or the delta the group admission walk already computed.
         delta += constraint_growth;
         if before.as_ref() != &after {
-            self.nodes.for_each(|id, vers| {
+            // The live record is priced under both charges, never
+            // materialized: the estimate must stay a pure read, and
+            // `to_node` now shares the label-vec cache, whose insertion
+            // charges the interner's byte account — a charge the estimate
+            // would then attribute to the batch. The two accounts end in
+            // the same `account_parts`, so their difference is unchanged.
+            self.nodes.for_each(|_id, vers| {
                 for v in vers.iter() {
-                    let n = v.live.to_node(id, &self.interner);
-                    delta += crate::memory::live_node_account(&n, &after) as i64
-                        - crate::memory::live_node_account(&n, &before) as i64;
+                    delta += crate::memory::live_node_account_live(v.live, &self.interner, &after)
+                        as i64
+                        - crate::memory::live_node_account_live(v.live, &self.interner, &before)
+                            as i64;
                 }
             });
         }

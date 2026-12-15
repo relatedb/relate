@@ -9,6 +9,8 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use relate_names::{LabelId, PropKeyId, RelTypeId};
 
+use crate::hash_seed::FxBuildHasher;
+
 use super::token_dict::TokenDict;
 
 #[derive(Debug, Default)]
@@ -27,8 +29,10 @@ pub(crate) struct Interner {
     /// account sees the cache too.
     bytes: AtomicU64,
     /// One label vector per distinct label-id list. Walk stubs clone the
-    /// `Arc` instead of rebuilding the strings.
-    label_vecs: DashMap<Vec<LabelId>, Arc<Vec<String>>>,
+    /// `Arc` instead of rebuilding the strings. Keyed by engine label ids,
+    /// never client-chosen, so the id policy's keyless FxHash applies and
+    /// SipHash buys no attack resistance a client could exercise (ADR-0355).
+    label_vecs: DashMap<Vec<LabelId>, Arc<Vec<String>>, FxBuildHasher>,
 }
 
 #[cfg(test)]
