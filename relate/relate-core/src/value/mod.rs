@@ -22,7 +22,8 @@ mod point;
 mod pretty;
 mod props;
 pub use depth::{
-    crosses_uuid, next_depth, value_depth_exceeded, SharedDepthScope, MAX_VALUE_DEPTH,
+    crosses_uuid, next_depth, shared_payload_key, value_depth_exceeded, SharedDepthScope,
+    MAX_VALUE_DEPTH,
 };
 pub(crate) use depth::{descends, DEPTH_LIMIT_MARKER};
 pub use entity::{Node, Path, Relationship};
@@ -157,6 +158,14 @@ impl ExpansionMemo {
         Self { sizes: None }
     }
 
+    /// Number of distinct payloads currently remembered by this memo.
+    #[cfg(test)]
+    pub(super) fn remembered(&self) -> usize {
+        self.sizes
+            .as_ref()
+            .map_or(0, std::collections::HashMap::len)
+    }
+
     /// Open the container `payload` met `enclosing` levels deep — the one
     /// place the ADR-0462 depth guard and the memo wrap meet — and add what
     /// it holds to `acc`: its remembered size when known, otherwise what
@@ -173,16 +182,9 @@ impl ExpansionMemo {
         let Some(next) = next_depth(enclosing) else {
             return ControlFlow::Break(());
         };
-        let Some(sizes) = self.sizes.as_mut() else {
+        let Some((sizes, key)) = self.sizes.as_mut().zip(depth::shared_payload_key(payload)) else {
             return body(self, acc, next);
         };
-        // A uniquely-owned Arc cannot appear a second time anywhere in the
-        // caller's result slice, so hashing, probing, and inserting it into the
-        // memo would only grow the map with entries that can never hit.
-        if Arc::strong_count(payload) == 1 {
-            return body(self, acc, next);
-        }
-        let key = depth::payload_key(payload);
         if let Some(size) = sizes.get(&key) {
             return add_bytes(acc, *size, budget);
         }

@@ -84,6 +84,13 @@ pub(super) fn payload_key<T: ?Sized>(payload: &Arc<T>) -> PayloadKey {
     Arc::as_ptr(payload) as *const () as usize
 }
 
+/// The payload's identity when another reference can meet it again
+/// (`Arc::strong_count > 1`); `None` when the caller holds the sole reference,
+/// so memoizing it would only retain an entry that can never hit.
+pub fn shared_payload_key<T: ?Sized>(payload: &Arc<T>) -> Option<PayloadKey> {
+    (Arc::strong_count(payload) > 1).then(|| payload_key(payload))
+}
+
 /// One container's lazily enumerated children. Every variant is O(1) to
 /// build, so a memo hit drops it without touching the children — the walk
 /// stays O(distinct payloads), never O(expanded edges).
