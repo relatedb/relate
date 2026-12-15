@@ -54,8 +54,8 @@
 //!
 //! The real set, grepped:
 //! the binding vocabulary
-//! ([`Binding`]/[`classify`]/[`binding`]/[`rel_binding`]/[`rel_list_binding`]
-//! with the var-length list spelling [`RelListBinding`]/[`bound_id`]),
+//! ([`Binding`]/[`classify`]/[`binding`]/[`rel_binding`]/[`rel_list_binding`]/[`rel_pattern_binding`]
+//! with the var-length list spelling [`RelListBinding`]/[`RelPatternBinding`]/[`bound_id`]),
 //! the stub binders ([`bind_node_stub`]/[`bind_rel_stub`]), the hop-bound
 //! pair
 //! ([`hop_bounds`]/[`hop_bounds_with`]), its containment predicate
@@ -321,6 +321,24 @@ fn rel_list_ids(value: &Value) -> Option<Vec<RelId>> {
 /// hand-spelling a `Value::List` shape-sniff over the same value.
 pub(crate) fn rel_list_binding<'a>(rp: &'a RelPattern, row: &Row) -> RelListBinding<'a> {
     classify(rp.variable.as_ref(), row, rel_list_ids)
+}
+
+/// The row binding of a relationship pattern element, discriminated once by
+/// `rp.var_length`: a fixed-length rel classifies as [`RelBinding`], a
+/// var-length rel as [`RelListBinding`].
+pub(crate) enum RelPatternBinding<'a> {
+    One(RelBinding<'a>),
+    Trail(RelListBinding<'a>),
+}
+
+/// Classifies `rp`'s variable binding in `row` under its own cardinality
+/// (single rel vs var-length trail).
+pub(crate) fn rel_pattern_binding<'a>(rp: &'a RelPattern, row: &Row) -> RelPatternBinding<'a> {
+    if rp.var_length {
+        RelPatternBinding::Trail(rel_list_binding(rp, row))
+    } else {
+        RelPatternBinding::One(rel_binding(rp, row))
+    }
 }
 
 /// The effective hop bounds of a quantified rel — the one bound-pair

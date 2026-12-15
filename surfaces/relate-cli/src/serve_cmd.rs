@@ -1,4 +1,4 @@
-//! `relate serve --database PATH [--http PORT] [--mcp PORT|stdio] [--bolt PORT] [--read-only[=FRESHNESS]] [--auth USER:PASSWORD] [--concurrent-logical-workspace-limit SIZE] [--max-traversal-depth N] [--logical-graph-size-limit SIZE] [--durability-mode MODE]`
+//! `relate serve [--database PATH] [--load SOURCE] [--http PORT] [--mcp PORT|stdio] [--bolt PORT] [--read-only[=FRESHNESS]] [--auth USER:PASSWORD] [--concurrent-logical-workspace-limit SIZE] [--max-traversal-depth N] [--logical-graph-size-limit SIZE] [--durability-mode MODE]`
 //! (ADR-0232): host Relate's network surfaces in-process on one open
 //! store until SIGINT/SIGTERM.
 //!

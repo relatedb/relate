@@ -382,3 +382,49 @@ fn a_repeated_preview_flag_accumulates() {
         relate::PreviewFeatures::parse("ontology,local-callables").unwrap()
     );
 }
+
+#[cfg(feature = "surface")]
+#[test]
+fn parse_load_without_database_defaults_to_memory_ephemeral() {
+    let surface = any_surface_flag();
+    let cmd = parse_serve_args(&args(&["--load", "source.rl", surface, "7474"])).unwrap();
+    assert_eq!(cmd.database, crate::flags::DEFAULT_DB_TARGET);
+    assert_eq!(cmd.load.as_deref(), Some("source.rl"));
+    assert_eq!(cmd.access, relate::OpenMode::Ephemeral);
+}
+
+#[cfg(feature = "surface")]
+#[test]
+fn parse_load_keeps_explicit_durable_database_and_refuses_live() {
+    let surface = any_surface_flag();
+    let durable = parse_serve_args(&args(&[
+        "--database",
+        "./out",
+        "--load",
+        "source.rl",
+        surface,
+        "7474",
+    ]))
+    .unwrap();
+    assert_eq!(durable.database, "./out");
+    assert_eq!(durable.load.as_deref(), Some("source.rl"));
+    assert_eq!(durable.access, relate::OpenMode::Writable);
+
+    assert!(parse_serve_args(&args(&[
+        "--load",
+        "source.rl",
+        "--read-only=live",
+        surface,
+        "7474",
+    ]))
+    .is_err());
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn parse_load_without_database_defaults_for_mcp_stdio() {
+    let mcp = parse_serve_args(&args(&["--load", "source.rl", "--mcp", "stdio"])).unwrap();
+    assert_eq!(mcp.database, crate::flags::DEFAULT_DB_TARGET);
+    assert_eq!(mcp.mcp, Some(McpMode::Stdio));
+    assert_eq!(mcp.access, relate::OpenMode::Ephemeral);
+}

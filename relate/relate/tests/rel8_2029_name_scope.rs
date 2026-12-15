@@ -28,6 +28,31 @@ fn chain(conn: &mut relate::Connection) {
     );
 }
 
+fn create_k_nodes(conn: &mut relate::Connection, n: usize) {
+    run(
+        conn,
+        &format!("UNWIND range(1, {n}) AS i CREATE (:K {{id: i}})"),
+    );
+}
+
+/// `n` `:K` nodes with one `:S` edge per ordered pair (`a.id < b.id`).
+fn complete_dag(conn: &mut relate::Connection, n: usize) {
+    create_k_nodes(conn, n);
+    run(
+        conn,
+        "MATCH (a:K), (b:K) WHERE a.id < b.id CREATE (a)-[:S]->(b)",
+    );
+}
+
+/// `n` `:K` nodes with `:S` edges in both directions between every distinct pair (`a.id <> b.id`).
+fn complete_directed_graph(conn: &mut relate::Connection, n: usize) {
+    create_k_nodes(conn, n);
+    run(
+        conn,
+        "MATCH (a:K), (b:K) WHERE a.id <> b.id CREATE (a)-[:S]->(b)",
+    );
+}
+
 /// Issue 34: a name an earlier clause bound to null (`WITH null AS x`, a
 /// failed `OPTIONAL MATCH`) is a binding that matches nothing. The GPM
 /// engine used to read it as a fresh slot and rebind it to whatever node a
@@ -154,11 +179,9 @@ fn an_optional_match_over_a_null_bound_name_keeps_its_row() {
 }
 
 /// Issue 34's write arm: the row a null-bound pattern would have rebound is
-/// never matched, so the `SET` behind it writes nothing — and the same under
-/// a `SHORTEST` spelling whose null end used to enumerate every trail
-/// (the K6 case took 3.9 GB and 24 s; the row now dies before any walk).
+/// never matched, so the `SET` behind it writes nothing.
 #[test]
-fn a_null_bound_pattern_writes_nothing_and_enumerates_nothing() {
+fn a_null_bound_pattern_writes_nothing() {
     for_each_engine(|engine, conn| {
         chain(conn);
         run(
@@ -170,13 +193,16 @@ fn a_null_bound_pattern_writes_nothing_and_enumerates_nothing() {
             int(0),
             "{engine}: the write behind the null-bound pattern"
         );
-        // A complete graph K5: the null end must answer 0 without walking a
-        // trail, and the unbound control must still count them.
-        run(conn, "UNWIND range(1, 5) AS i CREATE (:K {id: i})");
-        run(
-            conn,
-            "MATCH (a:K), (b:K) WHERE a.id < b.id CREATE (a)-[:S]->(b)",
-        );
+    });
+}
+
+/// Issue 34: a `SHORTEST` pattern with a null-bound end answers 0 without
+/// enumerating trails (the K6 case took 3.9 GB and 24 s; the row now dies
+/// before any walk).
+#[test]
+fn a_null_bound_shortest_end_matches_nothing_on_complete_dag() {
+    for_each_engine(|engine, conn| {
+        complete_dag(conn, 5);
         assert_eq!(
             scalar_one(
                 conn,
@@ -192,6 +218,33 @@ fn a_null_bound_pattern_writes_nothing_and_enumerates_nothing() {
             ),
             int(25),
             "{engine}: the unbound shortest end still counts K5's endpoints"
+        );
+    });
+}
+
+/// Issue 34: expression-form `shortestPath`, `allShortestPaths`, `length`, and
+/// `EXISTS` over a cyclic graph short-circuit on a null-bound endpoint without
+/// enumerating trails.
+#[test]
+fn a_null_bound_endpoint_in_expression_shortest_path_and_exists_does_not_walk() {
+    for_each_engine(|engine, conn| {
+        complete_directed_graph(conn, 6);
+        assert_eq!(
+            rows(
+                conn,
+                "MATCH (a:K {id: 1}) OPTIONAL MATCH (u:Missing) \
+                 RETURN shortestPath((a)-[:S*]-(u)) AS sp, \
+                        allShortestPaths((a)-[:S*]-(u)) AS asp, \
+                        length(shortestPath((a)-[:S*]-(u))) AS len, \
+                        EXISTS((a)-[:S*]-(u)) AS ex"
+            ),
+            vec![vec![
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Bool(false)
+            ]],
+            "{engine}: expression shortestPath/EXISTS with null endpoint on K6"
         );
     });
 }

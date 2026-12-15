@@ -679,8 +679,9 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
             }
         }
     }
-    let Some(database) = database else {
-        return Err("serve requires --database".into());
+    let database = match database {
+        None if load.is_none() => return Err("serve requires --database".into()),
+        database => crate::flags::resolve_db_target(database.as_deref()).to_string(),
     };
     // LABS-903 (ADR-0500): the `--load` static flag conflicts, refused at
     // parse time — the shared policy's one statement

@@ -7,10 +7,13 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
 mod mock_mixpanel;
+mod poll;
 mod telemetry;
 
 #[allow(unused_imports)] // Each test binary uses a subset of the mock harness.
 pub use mock_mixpanel::{FollowupRun, MockMixpanel, DELIVERY_WAIT, QUIET_GRACE};
+#[allow(unused_imports)] // Each test binary uses a subset of the support helpers.
+pub use poll::poll_until;
 #[allow(unused_imports)] // Each test binary uses a subset of the fixtures.
 pub use telemetry::{
     pending_telemetry_contents_in, pending_telemetry_files_in, seed_spool, spool_files_in,

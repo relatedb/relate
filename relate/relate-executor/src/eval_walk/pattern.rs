@@ -11,8 +11,9 @@ use relate_ir::PathPattern;
 use crate::ctx::ExecCtx;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
-    bind_reconstructed_path, bind_rung_name, binding, pattern_node_ok, rel_list_binding, Binding,
-    LadderArm, PathRow, RelFilter, RelHop, UsedRels, VarWalk, WalkLadder,
+    bind_reconstructed_path, bind_rung_name, binding, pattern_node_ok, rel_pattern_binding,
+    Binding, LadderArm, PathRow, RelFilter, RelHop, RelPatternBinding, UsedRels, VarWalk,
+    WalkLadder,
 };
 use crate::row::{Row, RowRung};
 
@@ -57,6 +58,19 @@ impl Collect<'_> {
     }
 }
 
+fn path_binding_mismatch(path: &PathPattern, row: &Row) -> bool {
+    path.nodes
+        .iter()
+        .any(|np| matches!(binding(np, row), Binding::Mismatch))
+        || path.rels.iter().any(|rp| {
+            matches!(
+                rel_pattern_binding(rp, row),
+                RelPatternBinding::One(Binding::Mismatch)
+                    | RelPatternBinding::Trail(Binding::Mismatch)
+            )
+        })
+}
+
 /// The walk setup `fold_pattern_rows` and `pattern_exists` share: the
 /// [`RowSink`] is the only difference — a kept sink collects every match
 /// (or stops at its `limit`, LABS-246's existence walk passes `Some(1)`), a
@@ -77,6 +91,9 @@ fn walk_collect(
     let mut collect = Collect { out };
     if path.nodes.is_empty() {
         return collect.push(row.clone());
+    }
+    if path_binding_mismatch(path, row) {
+        return Ok(());
     }
     // The eval walk's ladder: the forward (k=0) arm of the one ladder
     // build (pattern_walk), node-named false — the eval walk binds no
@@ -187,47 +204,22 @@ fn walk_pattern(
         hop_bounds: crate::pattern_walk::hop_bounds(rp),
         filter: &filters[node_idx],
     });
-    // The var-length rel's row binding, hoisted with the boundary it
-    // rides on (loop-invariant: the node binding the loop computes
-    // cannot touch the rel variable) — the same classification the exec
-    // dispatch reads, dispatched the same way (LABS-811): `Mismatch` (a
-    // null or malformed list) prunes before the walk enumerates a space
-    // whose every offer would reject; `Bound` walks exactly the
-    // pre-bound trail instead of enumerating every trail to reconcile
-    // one; every other arm takes the free enumeration.
-    let bound_trail = match &step {
-        Some(step) if step.rp.var_length => match rel_list_binding(step.rp, &row) {
-            Binding::Bound(ids) => Some(ids),
-            Binding::Mismatch => return Ok(()),
-            _ => None,
+    let descent = match &step {
+        None => Descent::Terminal,
+        Some(step) => match rel_pattern_binding(step.rp, &row) {
+            RelPatternBinding::Trail(Binding::Bound(ids)) => Descent::Trail { step, ids },
+            RelPatternBinding::One(Binding::Bound(id)) => Descent::Trail {
+                step,
+                ids: vec![id],
+            },
+            RelPatternBinding::Trail(Binding::Mismatch)
+            | RelPatternBinding::One(Binding::Mismatch) => return Ok(()),
+            RelPatternBinding::Trail(Binding::Unbound(_) | Binding::Anonymous)
+            | RelPatternBinding::One(Binding::Unbound(_) | Binding::Anonymous) => {
+                Descent::Rel { step }
+            }
         },
-        _ => None,
     };
-    // The descent's one state (F-1-7), derived once per frame from the
-    // step and its trail: `descend_candidate` matches it exhaustively,
-    // and the former Option pair's unreachable `(None, Some)` corner
-    // cannot be constructed.
-    let descent = match (&step, bound_trail.as_ref()) {
-        (Some(step), Some(ids)) => Descent::Trail {
-            step,
-            ids: ids.as_slice(),
-        },
-        (Some(step), None) => Descent::Rel { step },
-        (None, _) => Descent::Terminal,
-    };
-    // The one node-binding classification (`pattern_walk::binding`,
-    // LABS-668's vocabulary), hoisted out of the candidate loop — it
-    // reads only the pattern and the pre-walk row, and every candidate
-    // is decided through the ONE admission table
-    // ([`Binding::accepts`], spelled once in the vocabulary) plus the
-    // unbound bind below: a row-bound variable accepts only its own id
-    // and keeps its row binding, a null or non-node binding accepts
-    // nothing, an absent or nameless variable accepts every candidate,
-    // and only an unbound variable binds — so a future `Binding`
-    // variant forces its decision in the one table, not implicitly
-    // through a partial read. A `Mismatch` is dead — one spelling of
-    // the rel-side prune's rule: return before the seek, the walk
-    // would reject every candidate anyway.
     let node_binding = binding(np, &row);
     if matches!(node_binding, Binding::Mismatch) {
         return Ok(());
@@ -271,7 +263,7 @@ fn walk_pattern(
             v.with_str(|name| bind_rung_name(&mut row2, name, graph.node_value(id), node_rung));
         }
         descend_candidate(
-            ctx, path, ladder, filters, node_idx, descent, id, row2, &used, collect,
+            ctx, path, ladder, filters, node_idx, &descent, id, row2, &used, collect,
         )?;
     }
     Ok(())
@@ -287,11 +279,6 @@ struct RelStep<'a> {
     filter: &'a RelFilter,
 }
 
-/// The descent's one step state (F-1-7): the terminal path-bind, the rel
-/// walk, or the pre-bound trail walk — one enum where an `Option` pair
-/// with an unreachable `(None, Some)` corner used to sit, so the
-/// three-way state cannot be spelled any other way.
-#[derive(Clone, Copy)]
 enum Descent<'a> {
     Terminal,
     Rel {
@@ -299,7 +286,7 @@ enum Descent<'a> {
     },
     Trail {
         step: &'a RelStep<'a>,
-        ids: &'a [RelId],
+        ids: Vec<RelId>,
     },
 }
 
@@ -315,7 +302,7 @@ fn descend_candidate(
     ladder: &WalkLadder,
     filters: &[RelFilter],
     node_idx: usize,
-    descent: Descent<'_>,
+    descent: &Descent<'_>,
     id: NodeId,
     mut row2: Row,
     used: &UsedRels,
@@ -340,7 +327,7 @@ fn descend_candidate(
                     used: used.clone(),
                 },
                 step.filter,
-                ids,
+                ids.as_slice(),
                 collect,
             )
         }),

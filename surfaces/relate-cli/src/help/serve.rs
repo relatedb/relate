@@ -1,19 +1,21 @@
 //! The `serve` command help page (ADR-0232): the shared synopsis plus the
 //! surface flags compiled into this build.
 
-/// One network surface's `serve` segments: the synopsis segment, the
-/// suggestion flags, and the help rows — stated once per surface, so
-/// `serve_usage`, `serve_flags`, and `serve_help` all render from one
-/// descriptor instead of three hand-maintained, per-site cfg-gated
-/// enumerations (LABS-405).
-struct ServeSurface {
-    /// The synopsis segment(s) this surface adds.
+use std::borrow::Cow;
+
+/// One `serve` help segment: its synopsis segment, the suggestion flags it
+/// contributes, and its help rows — stated once per group, so `serve_usage`,
+/// `serve_flags`, and `serve_help` all render from one descriptor table
+/// (LABS-405).
+#[derive(Clone)]
+struct ServeSegment {
+    /// The synopsis segment(s) this group adds.
     usage: &'static str,
-    /// The flags this surface contributes to the suggestion list.
+    /// The flags this group contributes to the suggestion list.
     flags: &'static [&'static str],
     /// The help-row block, ending without a newline — `serve_help` owns
     /// the separators.
-    rows: &'static str,
+    rows: Cow<'static, str>,
 }
 
 /// The `--snapshot-format` row's codec-extension lines (ADR-0834), present
@@ -29,7 +31,7 @@ const SERVE_CODEC_LINES: &str = ".
 const SERVE_CODEC_LINES: &str = "";
 
 #[cfg(feature = "http")]
-const HTTP: ServeSurface = ServeSurface {
+const HTTP: ServeSegment = ServeSegment {
     usage: " [--http PORT] [--origin ORIGIN]",
     flags: &[
         "--http",
@@ -37,7 +39,8 @@ const HTTP: ServeSurface = ServeSurface {
         "--tx-idle-timeout-secs",
         "--max-open-transactions",
     ],
-    rows: "  --http PORT    HTTP Query API v2 endpoint (POST /db/<name>/query/v2; plus the
+    rows: Cow::Borrowed(
+        "  --http PORT    HTTP Query API v2 endpoint (POST /db/<name>/query/v2; plus the
                        public GET / discovery document) on --host:PORT
   --origin ORIGIN  Allow a browser Origin on the HTTP surface (repeatable;
                    an exact URL or * for any). Default: loopback origins plus
@@ -53,13 +56,15 @@ const HTTP: ServeSurface = ServeSurface {
                    Cap on open HTTP managed transactions. Over cap
                    is a typed 429 naming this flag. Default:
                    RELATE_MAX_OPEN_TRANSACTIONS, else 128. 0 is unlimited",
+    ),
 };
 
 #[cfg(feature = "mcp")]
-const MCP: ServeSurface = ServeSurface {
+const MCP: ServeSegment = ServeSegment {
     usage: " [--mcp PORT|stdio] [--tools off|list|search]",
     flags: &["--mcp", "--tools"],
-    rows: "  --mcp PORT|stdio
+    rows: Cow::Borrowed(
+        "  --mcp PORT|stdio
                    MCP server: PORT serves the streamable HTTP transport
                    on --host:PORT; the `stdio` keyword serves the stdio
                    transport in the foreground (newline-delimited JSON-RPC
@@ -72,6 +77,7 @@ const MCP: ServeSurface = ServeSurface {
                    `ontology-tools` preview is on) projects every catalog tool
                    into tools/list; `search` exposes progressive discovery via
                    search_tools, run_read_tool, and run_write_tool. Needs --mcp",
+    ),
 };
 
 /// The one statement of why a Bolt deployment sets `--bolt-identity`: the
@@ -101,7 +107,7 @@ pub(super) const EXAMPLES: &[crate::examples::Example] = &[
 ];
 
 #[cfg(feature = "bolt")]
-const BOLT: ServeSurface = ServeSurface {
+const BOLT: ServeSegment = ServeSegment {
     usage: " [--bolt PORT [--bolt-identity STRING] [--ws-allow-origin ORIGIN] [--ws-max-connections N]]",
     flags: &[
         "--bolt",
@@ -109,7 +115,7 @@ const BOLT: ServeSurface = ServeSurface {
         "--ws-allow-origin",
         "--ws-max-connections",
     ],
-    rows: concat!("  --bolt PORT    Bolt server (Bolt + Bolt-over-WebSocket) on --host:PORT.
+    rows: Cow::Borrowed(concat!("  --bolt PORT    Bolt server (Bolt + Bolt-over-WebSocket) on --host:PORT.
                    WebSocket Origins default to loopback (any port) plus the
                    hosted Neo4j Browser and Neo4j Console; another Origin
                    needs --ws-allow-origin
@@ -132,11 +138,11 @@ const BOLT: ServeSurface = ServeSurface {
                    Opt-in cap on concurrent WebSocket sessions.
                    Default: RELATE_WS_MAX_CONNECTIONS, else unlimited —
                    bulk data transfers legitimately run many sessions. The
-                   process-wide --max-connections cap still applies"),
+                   process-wide --max-connections cap still applies")),
 };
 
 /// The surfaces compiled into this build, in help order.
-const SURFACES: &[ServeSurface] = &[
+const SURFACES: &[ServeSegment] = &[
     #[cfg(feature = "http")]
     HTTP,
     #[cfg(feature = "mcp")]
@@ -145,79 +151,77 @@ const SURFACES: &[ServeSurface] = &[
     BOLT,
 ];
 
-/// The base pair every serve build shares: the store and the bind host,
-/// stated once — both consumers seed from it.
-const BASE_SEGMENT: (&str, &[&str]) = (" --database PATH [--host HOST]", &["--database", "--host"]);
-
-/// One build-independent command segment: its synopsis segment (empty for
-/// flags with no synopsis spelling of their own, like the session caps), the
-/// flags it contributes to the suggestion list, and its help rows. Every
-/// consumer — [`serve_usage`], [`serve_flags`], [`serve_help`] — renders
-/// from this one table, so a common row is written once, beside its flags,
-/// not spliced into the help template.
-struct CommonSegment {
-    /// The synopsis segment(s) this group adds.
-    usage: &'static str,
-    /// The flags this group contributes to the suggestion list.
-    flags: &'static [&'static str],
-    /// The help-row block, ending without a newline — the renderer owns the
-    /// separator.
-    rows: String,
+fn base_segment() -> ServeSegment {
+    ServeSegment {
+        usage: " [--database PATH] [--host HOST]",
+        flags: &["--database", "--host"],
+        rows: Cow::Owned(format!(
+            "  -d, --database PATH  The store to serve (directory, .rl bundle, or :memory:)
+  --host HOST    Bind host for every served surface. Default
+                       {} (loopback only). Any other host deliberately
+                       exposes the PLAINTEXT surfaces to the network — serve
+                       has no TLS — and a loud WARNING prints at startup",
+            crate::serve_args::DEFAULT_HOST
+        )),
+    }
 }
 
 /// The build-independent segments in help order. Built per call because the
 /// deadline rows interpolate their defaults from the enforced constants;
 /// the access flag is one group — the segment renders the once-only policy
 /// once (ADR-0480: one flag, `--read-only[=snapshot|live]`).
-fn common_segments() -> Vec<CommonSegment> {
+fn common_segments() -> Vec<ServeSegment> {
     let mut segments = Vec::new();
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--read-only[=FRESHNESS]]",
         flags: &["--read-only"],
-        rows: "  --read-only[=FRESHNESS]  Open the existing store read-only:
+        rows: Cow::Borrowed(
+            "  --read-only[=FRESHNESS]  Open the existing store read-only:
                    no writer lease, never creates it; every
                    write fails. FRESHNESS is snapshot (default: a frozen
                    snapshot at open) or live: tail the WAL and
                    follow the writer's commits; refuses .rl, :memory:, and
-                   unbootstrapped vaults. Attach the value; once per run"
-            .to_string(),
+                   unbootstrapped vaults. Attach the value; once per run",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--load SOURCE]",
         flags: &["--load"],
-        rows: "  --load SOURCE   Load the served store's content from SOURCE — a
+        rows: Cow::Borrowed(
+            "  --load SOURCE   Load the served store's content from SOURCE — a
                    .rl bundle, a store directory, or an https URL — into
                    --database. A :memory:
                    target (the default) turns the source into the
                    in-memory store: read-only, nothing held open or
                    locked, a fetched copy released after the load. A path
                    target creates the store there (the path must not
-                   exist) and opens it writable by default"
-            .to_string(),
+                   exist) and opens it writable by default",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--auth USER:PASSWORD]",
         flags: &["--auth"],
-        rows: "  --auth USER:PASSWORD  Basic-auth credential shared by every served
+        rows: Cow::Borrowed(
+            "  --auth USER:PASSWORD  Basic-auth credential shared by every served
                        surface; `none` disables auth. Default:
                        RELATE_AUTH, else a generated token printed at
-                       startup (persisted as <dir>.auth-token, 0600)"
-            .to_string(),
+                       startup (persisted as <dir>.auth-token, 0600)",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: "",
         flags: &["--max-connections"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --max-connections N  Process-wide session cap shared by every surface.
                        Over cap is accept-then-close. Default:
                        RELATE_MAX_CONNECTIONS, else {}",
             relate_serve::DEFAULT_MAX_CONNECTIONS
-        ),
+        )),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: "",
         flags: &["--query-timeout-secs", "--query-timeout-max-secs"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --query-timeout-secs N
                    Default statement budget on every surface (Bolt, HTTP,
                    MCP): a statement running longer is cancelled and fails
@@ -229,16 +233,16 @@ fn common_segments() -> Vec<CommonSegment> {
                    included. Default: RELATE_QUERY_TIMEOUT_MAX_SECS, else
                    0 (no ceiling)",
             relate::DEFAULT_STATEMENT_TIMEOUT_SECS
-        ),
+        )),
     });
     // The HTTP/MCP-only admission deadlines: neither has a meaning for
     // Bolt's handshake (ADR-0141 owns that bar), so the rows compile with
     // the surfaces that read them.
     #[cfg(any(feature = "http", feature = "mcp"))]
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: "",
         flags: &["--header-deadline-secs", "--body-deadline-secs"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --header-deadline-secs N
                    Absolute deadline for a complete HTTP/MCP request header
                    block. Trickled headers are dropped at the
@@ -249,15 +253,15 @@ fn common_segments() -> Vec<CommonSegment> {
                    Default: RELATE_BODY_DEADLINE_SECS, else {}. 0 disables the deadline",
             relate_serve::DEFAULT_HEADER_DEADLINE.as_secs(),
             relate_serve::DEFAULT_BODY_DEADLINE.as_secs()
-        ),
+        )),
     });
     // The MCP tools' result cap (ADR-0880): meaningful only beside the MCP
     // surface, so the row compiles with it.
     #[cfg(feature = "mcp")]
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--max-rows N] [--max-output-bytes N]",
         flags: &["--max-rows", "--max-output-bytes"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --max-rows N     MCP tools return at most N rows per statement (the
                    cut is marked truncated, with a rowCap record).
                    Default: RELATE_MAX_ROWS, else {}. 0 lifts the bound.
@@ -268,26 +272,27 @@ fn common_segments() -> Vec<CommonSegment> {
                    the bound. Needs --mcp",
             relate_mcp::DEFAULT_MAX_ROWS,
             relate_mcp::DEFAULT_MAX_BYTES
-        ),
+        )),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--concurrent-logical-workspace-limit SIZE]",
         flags: &["--concurrent-logical-workspace-limit"],
-        rows: "  --concurrent-logical-workspace-limit SIZE
+        rows: Cow::Borrowed(
+            "  --concurrent-logical-workspace-limit SIZE
                        Admit queries against a shared logical-workspace
                        pool (bytes or mb/mib/gb/gib). A positive
                        value turns admission on. Omit, or an unset
                        RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT, leaves
                        it off. 0 is rejected. Same resolution as the query
-                       session's flag"
-            .to_string(),
+                       session's flag",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--max-traversal-depth N]",
         flags: &["--max-traversal-depth"],
         // The bounds render from the engine's own constants — the row can
         // never drift from the admission limit it documents.
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --max-traversal-depth N
                        Largest explicit traversal hop bound a served
                        statement may ask for (1 through {}). Default:
@@ -296,73 +301,76 @@ fn common_segments() -> Vec<CommonSegment> {
                        TraversalDepthExceeded",
             relate::MAX_TRAVERSAL_DEPTH_CEILING,
             relate::MAX_TRAVERSAL_DEPTH
-        ),
+        )),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--expression-memory-limit SIZE]",
         flags: &["--expression-memory-limit"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --expression-memory-limit SIZE
                        Per-value expression build cap for the served store
                        (bytes, mb/mib/gb/gib, or none). Default:
                        {} MiB, or raise/lower it here; none disables the
                        cap for known bulk pipelines",
             relate::EXPRESSION_BUDGET_BYTES >> 20
-        ),
+        )),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--safe | --no-safe]",
         flags: &["--safe", "--no-safe"],
-        rows: "  --safe, --no-safe
+        rows: Cow::Borrowed(
+            "  --safe, --no-safe
                        Refuse agent-typical dangerous statement shapes on
                        the served store. Default:
                        RELATE_SAFE_MODE=1/0, else off. --no-safe
-                       negates an enabled environment default"
-            .to_string(),
+                       negates an enabled environment default",
+        ),
     });
     #[cfg(feature = "vortex-store")]
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--vortex-store]",
         flags: &["--vortex-store"],
-        rows: "  --vortex-store
+        rows: Cow::Borrowed(
+            "  --vortex-store
                        Attach the experimental Vortex columnar property
                        store at the serve open: every
                        served surface reads through it, answers and the
                        dialect unchanged. Needs the vortex-store build
                        feature; the same opt-in is
-                       RELATE_PREVIEW=vortex-store"
-            .to_string(),
+                       RELATE_PREVIEW=vortex-store",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--logical-graph-size-limit SIZE]",
         flags: &["--logical-graph-size-limit"],
-        rows: "  --logical-graph-size-limit SIZE
+        rows: Cow::Borrowed(
+            "  --logical-graph-size-limit SIZE
                        Live graph + index cap for the served store (bytes
                        or mb/mib/gb/gib). Default:
                        RELATE_LOGICAL_GRAPH_SIZE_LIMIT, else unlimited —
-                       the same resolution as the query session's flag"
-            .to_string(),
+                       the same resolution as the query session's flag",
+        ),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--durability-mode MODE]",
         flags: &["--durability-mode"],
         // The default renders from the engine's own `Default`, so the
         // help cannot drift from the resolution it documents.
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --durability-mode MODE
                        Commit durability policy for the served store:
                        full, everysecond, or snapshot. Default:
                        RELATE_DURABILITY_MODE, else {} — the same
                        resolution as the query session's flag",
             relate::DurabilityMode::default()
-        ),
+        )),
     });
     // The values render from the one vocabulary module (the parser's
     // own), so the help cannot drift from what the parser accepts.
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--snapshot-format F]",
         flags: &["--snapshot-format"],
-        rows: format!(
+        rows: Cow::Owned(format!(
             "  --snapshot-format F
                        Snapshot format for the served store ({f}).
                        Default: RELATE_SNAPSHOT_FORMAT (a codec name), else
@@ -370,33 +378,42 @@ fn common_segments() -> Vec<CommonSegment> {
                        session's flag{codecs}",
             f = crate::snapshot_codecs::codec_names("|"),
             codecs = SERVE_CODEC_LINES,
-        ),
+        )),
     });
-    segments.push(CommonSegment {
+    segments.push(ServeSegment {
         usage: " [--preview NAME[,NAME]]",
         flags: &["--preview"],
-        rows: "  --preview NAME[,NAME]
+        rows: Cow::Borrowed(
+            "  --preview NAME[,NAME]
                        Preview feature opt-in for the served store's
                        clients — the same grammar as the query session's
                        flag and RELATE_PREVIEW; additive with both and
-                       the store's relate.yaml preview list"
-            .to_string(),
+                       the store's relate.yaml preview list",
+        ),
     });
     segments
+}
+
+fn serve_segments() -> Vec<ServeSegment> {
+    let mut segments = Vec::new();
+    segments.push(base_segment());
+    segments.extend(SURFACES.iter().cloned());
+    segments.extend(common_segments());
+    segments
+}
+
+fn render_usage(segments: &[ServeSegment]) -> String {
+    let mut usage = String::from("Usage: relate serve");
+    for segment in segments {
+        usage.push_str(segment.usage);
+    }
+    usage
 }
 
 /// The `serve` synopsis, shared by its help page and its usage errors,
 /// rendered from the surface table plus the build-independent segments.
 pub(super) fn serve_usage() -> String {
-    let mut usage = String::from("Usage: relate serve");
-    usage.push_str(BASE_SEGMENT.0);
-    for surface in SURFACES {
-        usage.push_str(surface.usage);
-    }
-    for segment in common_segments() {
-        usage.push_str(segment.usage);
-    }
-    usage
+    render_usage(&serve_segments())
 }
 
 /// Flags the `serve` command accepts for suggestions: the base pair, the
@@ -411,41 +428,26 @@ pub(super) fn serve_usage() -> String {
 /// spec's `flags` field is a `Cow` for exactly this (as `usage` already
 /// is).
 pub(super) fn serve_flags() -> Vec<&'static str> {
-    let mut flags = Vec::from(BASE_SEGMENT.1);
-    flags.extend(SURFACES.iter().flat_map(|surface| surface.flags));
-    flags.extend(
-        common_segments()
-            .iter()
-            .flat_map(|segment| segment.flags.iter().copied()),
-    );
-    flags
+    serve_segments()
+        .iter()
+        .flat_map(|segment| segment.flags.iter().copied())
+        .collect()
 }
 
 pub(super) fn serve_help() -> String {
-    // One loop renders every row: the surface descriptors and then the
-    // build-independent segments. The newline is owned here, not by a row
-    // literal, so a compiled-out segment leaves no blank-line artifact.
+    let segments = serve_segments();
     let mut rows = String::new();
-    for surface in SURFACES {
-        rows.push_str(surface.rows);
-        rows.push('\n');
-    }
-    for segment in common_segments() {
+    for segment in &segments {
         rows.push_str(&segment.rows);
         rows.push('\n');
     }
-    let usage = serve_usage();
+    let usage = render_usage(&segments);
     format!(
         "{usage}
 
 serve hosts Relate's network surfaces on one open database until
 SIGINT/SIGTERM. At least one surface flag is required; ports
 have no defaults, and a taken port is a startup error.
-  -d, --database PATH  The store to serve (directory, .rl bundle, or :memory:)
-  --host HOST    Bind host for every served surface. Default
-                       127.0.0.1 (loopback only). Any other host deliberately
-                       exposes the PLAINTEXT surfaces to the network — serve
-                       has no TLS — and a loud WARNING prints at startup
 {rows}",
     )
 }
@@ -496,7 +498,10 @@ mod tests {
                 "{} missing:\n{help}",
                 surface.usage
             );
-            assert!(help.contains(surface.rows), "rows missing:\n{help}");
+            assert!(
+                help.contains(surface.rows.as_ref()),
+                "rows missing:\n{help}"
+            );
         }
         #[cfg(not(feature = "http"))]
         assert!(!help.contains("--http PORT"));

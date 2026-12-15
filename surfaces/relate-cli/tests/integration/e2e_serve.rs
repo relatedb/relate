@@ -31,7 +31,7 @@ fn test_serve_with_no_surface_flag_is_a_usage_error() {
     assert!(stderr.contains("nothing to serve"), "{stderr}");
     assert!(stderr.contains("--http PORT"), "{stderr}");
     assert!(
-        stderr.contains("Usage: relate serve --database PATH"),
+        stderr.contains("Usage: relate serve [--database PATH]"),
         "{stderr}"
     );
 }
@@ -502,67 +502,26 @@ fn test_host_flag_binds_and_warns_loudly() {
 #[cfg(unix)]
 #[test]
 fn test_mcp_stdio_serves_json_rpc_until_stdin_closes() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::Stdio;
-
-    let mut child = support::cli_command()
-        .args(["serve", "--mcp", "stdio", "--database", ":memory:"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn relate serve --mcp stdio");
-    let mut stdin = child.stdin.take().expect("stdin pipe");
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout pipe"));
-
-    let ask = |stdin: &mut std::process::ChildStdin,
-               stdout: &mut BufReader<std::process::ChildStdout>,
-               request: &str|
-     -> serde_json::Value {
-        stdin.write_all(request.as_bytes()).unwrap();
-        stdin.write_all(b"\n").unwrap();
-        stdin.flush().unwrap();
-        let mut line = String::new();
-        stdout.read_line(&mut line).expect("one response line");
-        assert!(!line.is_empty(), "serve closed stdout");
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("response {line:?}: {e}"))
-    };
-
-    let init = ask(
-        &mut stdin,
-        &mut stdout,
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}"#,
+    let mut mcp = support::serve::McpStdio::spawn(Some(":memory:"), &[]);
+    assert_eq!(
+        mcp.list_tools(),
+        ["write_cypher", "read_cypher", "get_schema"]
     );
-    assert_eq!(init["result"]["serverInfo"]["name"], "relate-mcp");
-    stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
-        .unwrap();
-    stdin.flush().unwrap();
-
-    let list = ask(
-        &mut stdin,
-        &mut stdout,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-    );
-    let names: Vec<&str> = list["result"]["tools"]
-        .as_array()
-        .expect("tools/list returns an array")
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["write_cypher", "read_cypher", "get_schema"]);
-
-    let read = ask(
-        &mut stdin,
-        &mut stdout,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_cypher","arguments":{"statement":"RETURN 1 AS one"}}}"#,
-    );
-    let envelope: serde_json::Value =
-        serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let envelope = mcp.read_cypher("RETURN 1 AS one");
     assert_eq!(envelope["rows"], serde_json::json!([{"one": 1}]));
+    let status = mcp.close_and_wait();
+    assert_eq!(status.code(), Some(0), "stdin EOF is a clean shutdown");
+}
 
-    // The host closes stdin: the run ends cleanly (exit 0).
-    drop(stdin);
-    let status = child.wait().expect("serve exits at stdin EOF");
+#[cfg(unix)]
+#[test]
+fn test_mcp_stdio_load_defaults_database_to_memory() {
+    let home = tempdir();
+    let bundle = support::person_bundle(home.path());
+    let mut mcp = support::serve::McpStdio::spawn(None, &["--load", bundle.to_str().unwrap()]);
+    assert_eq!(mcp.list_tools(), ["read_cypher", "get_schema"]);
+    let envelope = mcp.read_cypher("MATCH (p:Person) RETURN p.name AS name");
+    assert_eq!(envelope["rows"], serde_json::json!([{"name": "Alice"}]));
+    let status = mcp.close_and_wait();
     assert_eq!(status.code(), Some(0), "stdin EOF is a clean shutdown");
 }

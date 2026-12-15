@@ -121,3 +121,58 @@ fn assert_shortest_null_bound(g: &Graph, bound: &str) {
         "{bound}: the fast path searched for a null-bound end"
     );
 }
+
+#[test]
+fn null_bound_endpoint_in_cyclic_graph_does_not_walk() {
+    let b = Builder::new();
+    let ids: Vec<_> = (0..6).map(|i| b.node(&i.to_string(), &["N"])).collect();
+    for (i, &from) in ids.iter().enumerate() {
+        for (j, &to) in ids.iter().enumerate() {
+            if i != j {
+                b.rel(from, to, "R", &[]);
+            }
+        }
+    }
+    let g = b.done();
+
+    let (rows, expands) = counting_expands(|| {
+        exec_cypher(
+            &g,
+            "MATCH (a:N {id: '0'}) OPTIONAL MATCH (b:Missing) \
+             RETURN shortestPath((a)-[:R*]-(b)), \
+                    allShortestPaths((a)-[:R*]-(b)), \
+                    length(shortestPath((a)-[:R*]-(b))), \
+                    EXISTS((a)-[:R*]-(b))",
+        )
+        .rows
+    });
+    assert_eq!(
+        rows,
+        vec![vec![
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Bool(false)
+        ]]
+    );
+    assert_eq!(expands, 0);
+
+    let (rows, expands) = counting_expands(|| {
+        exec_cypher(
+            &g,
+            "MATCH (b:N {id: '0'}) OPTIONAL MATCH (a:Missing) \
+             RETURN shortestPath((a)-[:R*]-(b)), EXISTS((a)-[:R*]-(b))",
+        )
+        .rows
+    });
+    assert_eq!(rows, vec![vec![Value::Null, Value::Bool(false)]]);
+    assert_eq!(expands, 0);
+
+    let rows = exec_cypher(
+        &g,
+        "MATCH (a:N {id: '0'}), (b:N {id: '1'}) WITH a, b, null AS r \
+         RETURN EXISTS((a)-[r:R*]-(b)), EXISTS((a)-[r:R]-(b))",
+    )
+    .rows;
+    assert_eq!(rows, vec![vec![Value::Bool(false), Value::Bool(false)]]);
+}
