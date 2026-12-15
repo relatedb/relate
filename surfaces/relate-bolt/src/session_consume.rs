@@ -5,6 +5,8 @@
 
 use std::time::Instant;
 
+use relate::QueryResult;
+
 use super::session_stream::StreamStep;
 use super::*;
 
@@ -70,6 +72,63 @@ impl Session {
         self.consume(stream, fields, Consume::Discard, config)
     }
 
+    /// The buffered result's arm of [`Self::consume`]: write the page the
+    /// request takes from `cursor`, then decide whether it ends the result.
+    /// The arm's own clock starts here (ADR-0309 `t_last`).
+    fn consume_buffered<W: Write>(
+        &self,
+        stream: &mut W,
+        result: &QueryResult,
+        cursor: &mut usize,
+        step: StreamStep<'_>,
+    ) -> std::io::Result<Page> {
+        let started = Instant::now();
+        let StreamStep {
+            request,
+            mode,
+            streamed,
+            notifications,
+        } = step;
+        let remaining = result.rows.len() - *cursor;
+        let take = request.take(remaining);
+        // ADR-0484: the page's rows and the ending summary's plan
+        // value encode under the connection's dialect beside the
+        // namespace the result's own header stamped — the same
+        // fact its ending `db` entry reports.
+        let codec = ValueCodec::new(self.dialect, result.header.namespace);
+        let written = write_rows(stream, mode, &result.rows[*cursor..*cursor + take], codec);
+        // ADR-0309: t_last is the whole milliseconds spent
+        // streaming or discarding, summed over the result's PULL
+        // and DISCARD messages. This message's share is measured
+        // after its work, so the ending summary and every later
+        // page carry the real running total.
+        *streamed += started.elapsed();
+        Ok(match written {
+            // A path-invariant break, an unrepresentable value or
+            // an element with no element id is an engine bug or an
+            // engine-side value problem, never client input: keep
+            // it loud as the io error.
+            Err(RecordError::Fatal(e)) => return Err(e),
+            Err(RecordError::DepthExceeded) => Page::DepthExceeded,
+            Ok(()) => {
+                *cursor += take;
+                if *cursor == result.rows.len() {
+                    // ADR-0357: the ending summary carries the plan
+                    // pair — Neo4j's placement for the drained
+                    // result, so strict clients (cypher-shell) read
+                    // it from the PULL or DISCARD that ends the
+                    // result. The one plan-summary policy decides
+                    // the entry, never a second spelling here. The
+                    // query notifications ride beside it (ADR-0363
+                    // decision 11), through their one policy too.
+                    Page::Ending(summary::ending(result, *streamed, codec, notifications)?)
+                } else {
+                    Page::HasMore
+                }
+            }
+        })
+    }
+
     /// The shared PULL/DISCARD step. A result that leaves rows answers
     /// `{has_more: true}` and stays open; the step that takes its last row
     /// sends the ending summary (ADR-0309) and closes it; a deferred
@@ -97,65 +156,15 @@ impl Session {
                 &format!("no open result with qid {}", request.qid),
             );
         };
-        let started = Instant::now();
+        let step = StreamStep {
+            request: &request,
+            mode,
+            streamed: &mut open.streamed,
+            notifications: &open.notification_config,
+        };
         let page = match &mut open.body {
-            Body::Rows { result, cursor } => {
-                let remaining = result.rows.len() - *cursor;
-                let take = request.take(remaining);
-                // ADR-0484: the page's rows and the ending summary's plan
-                // value encode under the connection's dialect beside the
-                // namespace the result's own header stamped — the same
-                // fact its ending `db` entry reports.
-                let codec = ValueCodec::new(self.dialect, result.header.namespace);
-                let written =
-                    write_rows(stream, mode, &result.rows[*cursor..*cursor + take], codec);
-                // ADR-0309: t_last is the whole milliseconds spent
-                // streaming or discarding, summed over the result's PULL
-                // and DISCARD messages. This message's share is measured
-                // after its work, so the ending summary and every later
-                // page carry the real running total.
-                open.streamed += started.elapsed();
-                match written {
-                    // A path-invariant break, an unrepresentable value or
-                    // an element with no element id is an engine bug or an
-                    // engine-side value problem, never client input: keep
-                    // it loud as the io error.
-                    Err(RecordError::Fatal(e)) => return Err(e),
-                    Err(RecordError::DepthExceeded) => Page::DepthExceeded,
-                    Ok(()) => {
-                        *cursor += take;
-                        if *cursor == result.rows.len() {
-                            // ADR-0357: the ending summary carries the plan
-                            // pair — Neo4j's placement for the drained
-                            // result, so strict clients (cypher-shell) read
-                            // it from the PULL or DISCARD that ends the
-                            // result. The one plan-summary policy decides
-                            // the entry, never a second spelling here. The
-                            // query notifications ride beside it (ADR-0363
-                            // decision 11), through their one policy too.
-                            Page::Ending(summary::ending(
-                                result,
-                                open.streamed,
-                                codec,
-                                &open.notification_config,
-                            )?)
-                        } else {
-                            Page::HasMore
-                        }
-                    }
-                }
-            }
-            Body::Stream(body) => self.consume_stream(
-                stream,
-                body,
-                StreamStep {
-                    request: &request,
-                    mode,
-                    streamed: &mut open.streamed,
-                    notifications: &open.notification_config,
-                },
-                config,
-            )?,
+            Body::Rows { result, cursor } => self.consume_buffered(stream, result, cursor, step)?,
+            Body::Stream(body) => self.consume_stream(stream, body, step, config)?,
             Body::Failed(error) => return self.fail_engine(stream, error),
         };
         match page {
