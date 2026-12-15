@@ -258,26 +258,25 @@ impl RowConsumer for EventSink<'_> {
 }
 
 /// Feed a materialized result through the consumer the engine never
-/// engaged (ADR-0682): the columns once, then the rows in bounded batches,
-/// and the result keeps no second copy. A consumer answering
-/// [`BatchFlow::Stop`] cancels the statement, the same answer the
-/// streaming terminal gives.
+/// engaged (ADR-0682): the columns once, then the rows in bounded batches
+/// ([`relate_executor::replay_rows`], the one replay loop), and the result
+/// keeps no second copy. A consumer answering [`BatchFlow::Stop`] cancels
+/// the statement, the same answer the streaming terminal gives — except
+/// after an auto-commit write, which has already committed (its
+/// [`QueryResult::bookmark`] is set): there `Stop` discards the rows not
+/// yet sent and the statement answers `Ok` with its summary, as Neo4j
+/// answers a `DISCARD` after the commit. A cancel token firing after the
+/// commit point is ignored: the replay never consults it (ADR-0923).
 fn replay_result(sink: &mut EventSink<'_>, result: &mut QueryResult) -> Result<()> {
     if matches!(sink.delivery, ColumnsDelivery::Emit) {
         sink.announce(result.header.columns.clone())?;
     }
     let rows = std::mem::take(&mut result.rows);
-    let mut rows = rows.into_iter();
-    loop {
-        let batch: Vec<Vec<Value>> = rows.by_ref().take(relate_executor::BATCH_ROWS).collect();
-        if batch.is_empty() {
-            break;
-        }
-        if matches!(sink.replay_batch(batch)?, BatchFlow::Stop) {
-            return Err(crate::Error::cancelled());
-        }
+    match relate_executor::replay_rows(rows, |batch| sink.replay_batch(batch))? {
+        BatchFlow::Continue => Ok(()),
+        BatchFlow::Stop if result.bookmark.is_some() => Ok(()),
+        BatchFlow::Stop => Err(crate::Error::cancelled()),
     }
-    Ok(())
 }
 
 impl Connection {
@@ -340,7 +339,10 @@ impl Connection {
     /// inline, ADR-0504/ADR-0663). A consumer answering
     /// [`BatchFlow::Stop`] ends the walk and cancels the statement: the
     /// call fails with `Error::Cancelled` (`"query cancelled"`) and the
-    /// connection remains usable. `token` cancels the statement from
+    /// connection remains usable. The one exception is an auto-commit
+    /// write that already committed (its summary's `bookmark` is set):
+    /// there `Stop` discards the rows not yet sent and the call returns
+    /// `Ok` with the summary, the write durable (ADR-0923). `token` cancels the statement from
     /// another thread exactly as in
     /// [`Self::query_with_params_cancellable`].
     ///

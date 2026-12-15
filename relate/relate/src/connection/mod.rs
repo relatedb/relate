@@ -743,17 +743,16 @@ impl Connection {
         if let Some(error) = outcome.error_mut() {
             self.rewrite_deadline(token, error);
         }
-        if matches!(outcome.result, Ok(Executed::Rows(_))) {
+        if outcome.produced_rows() {
             log_logical_bytes(&self.inner);
         }
-        // A retryable admission refusal never ran the statement, so an
-        // explicit transaction stays usable (ADR-0333). Every other error,
-        // including a worker panic that may have left the scratch unknown,
-        // fails the transaction so a rollback is required. Ordinary query
-        // errors already failed it inside `run_query`; this is then a no-op.
-        let retryable_refusal =
-            matches!(&outcome.result, Err(error) if is_retryable_refusal(error));
-        if !matches!(outcome.result, Ok(Executed::Rows(_))) && !retryable_refusal {
+        // An outcome that produced rows, or a retryable admission refusal
+        // that never ran the statement (ADR-0333), leaves an explicit
+        // transaction usable. Every other outcome fails it, including
+        // a worker panic that may have left the scratch unknown, so a
+        // rollback is required. Ordinary query errors already failed it
+        // inside `run_query`; this is then a no-op.
+        if !outcome.produced_rows() && !outcome.is_retryable_refusal() {
             self.fail_txn();
         }
         // An already admitted read owns a pin to the last safe snapshot and
@@ -761,15 +760,6 @@ impl Connection {
         if !outcome.admitted {
             self.inner.check_healthy()?;
         }
-        // ADR-0824: the one place a statement error learns its position,
-        // whether it failed outright or as a staged execution failure.
-        match outcome.result {
-            Err(error) => Err(error.resolve_position(cypher)),
-            Ok(Executed::Failed(mut failure)) => {
-                failure.error = failure.error.resolve_position(cypher);
-                Ok(Executed::Failed(failure))
-            }
-            ok => ok,
-        }
+        outcome.into_positioned(cypher)
     }
 }

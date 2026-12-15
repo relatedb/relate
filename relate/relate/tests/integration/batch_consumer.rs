@@ -7,7 +7,9 @@
 //! that cannot hold them — while the materialized shapes (a `UNION`, a
 //! breaker, a write, `EXPLAIN`, a catalog command) replay through the same
 //! consumer and answer exactly what `query` answers. A consumer answering
-//! `Stop` ends the walk and cancels the statement.
+//! `Stop` ends the walk and cancels the statement — except after an
+//! auto-commit write, which has already committed: there `Stop` discards
+//! the rows not yet sent and the statement answers `Ok`.
 
 use crate::common;
 
@@ -35,6 +37,20 @@ fn collect(
         })
         .unwrap();
     (columns, rows, summary)
+}
+
+/// A consumer that answers `Stop` at the first batch, counting the rows it
+/// was handed (the one stop consumer every stop test below shares).
+fn stop_at_first_batch(
+    delivered: &mut usize,
+) -> impl FnMut(StreamEvent) -> relate::Result<BatchFlow> + '_ {
+    move |event| {
+        if let StreamEvent::Batch(batch) = event {
+            *delivered += batch.len();
+            return Ok(BatchFlow::Stop);
+        }
+        Ok(BatchFlow::Continue)
+    }
 }
 
 /// Two million generated rows stream to the consumer under the 16 MiB pool
@@ -114,19 +130,68 @@ fn a_stop_answer_ends_the_walk_and_cancels_the_statement() {
             "UNWIND range(1, 1_000_000) AS i RETURN i",
             Default::default(),
             CancelToken::new(),
-            |event| {
-                if let StreamEvent::Batch(batch) = event {
-                    delivered += batch.len();
-                    return Ok(BatchFlow::Stop);
-                }
-                Ok(BatchFlow::Continue)
-            },
+            stop_at_first_batch(&mut delivered),
         )
         .expect_err("a stopped consumer cancels the statement");
-    assert_eq!(error.to_string(), "query cancelled");
-    assert!(delivered <= 1024, "the walk ended at the first batch");
+    assert!(matches!(error, relate::Error::Cancelled), "{error:?}");
+    assert!(
+        delivered <= relate_executor::BATCH_ROWS,
+        "the walk ended at the first batch"
+    );
     let after = common::rows::run(&mut c, "RETURN 1 AS one");
     assert_eq!(after.rows, vec![vec![Value::Int(1)]]);
+}
+
+/// `Stop` while a committed auto-commit write's rows replay is a discard,
+/// not a cancel (Neo4j's `DISCARD` after the commit): the statement answers
+/// `Ok`, its summary carries the commit bookmark and the counters, the rows
+/// not yet sent are dropped, and the write is durable.
+#[test]
+fn a_stop_during_the_replay_of_a_committed_write_discards_the_rest() {
+    let mut c = common::fixtures::connection();
+    let mut delivered = 0usize;
+    let summary = c
+        .query_streaming(
+            "UNWIND range(1, 3000) AS i CREATE (:D {i: i}) RETURN i",
+            Default::default(),
+            CancelToken::new(),
+            stop_at_first_batch(&mut delivered),
+        )
+        .expect("a stop after the commit is a discard, not a cancel");
+    assert_eq!(
+        delivered,
+        relate_executor::BATCH_ROWS,
+        "the replay ended at the first batch"
+    );
+    assert!(summary.bookmark.is_some(), "the summary reports the commit");
+    assert_eq!(summary.stats.nodes_created, 3000);
+    assert!(summary.rows.is_empty());
+    assert_eq!(
+        common::rows::count(&mut c, "MATCH (d:D) RETURN count(*) AS c"),
+        3000
+    );
+}
+
+/// A read-only statement that replays (a breaker the engine does not
+/// stream) committed nothing: `Stop` still cancels it.
+#[test]
+fn a_stop_during_the_replay_of_a_read_still_cancels() {
+    let mut c = common::fixtures::connection();
+    let mut delivered = 0usize;
+    let error = c
+        .query_streaming(
+            "UNWIND range(1, 3000) AS i RETURN i ORDER BY i DESC",
+            Default::default(),
+            CancelToken::new(),
+            stop_at_first_batch(&mut delivered),
+        )
+        .expect_err("a stopped read is cancelled");
+    assert!(matches!(error, relate::Error::Cancelled), "{error:?}");
+    assert_eq!(
+        delivered,
+        relate_executor::BATCH_ROWS,
+        "the replay ended at the first batch"
+    );
 }
 
 /// A write, an `EXPLAIN` and a catalog command keep the materialized path:

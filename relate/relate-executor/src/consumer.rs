@@ -3,9 +3,10 @@
 //! caller-supplied consumer instead of appending to the part's `Vec<Row>`.
 //! The pull itself is the back-pressure: the terminal pulls the next batch
 //! only after the consumer returns from the previous one, and a consumer
-//! answering [`BatchFlow::Stop`] ends the walk and cancels the statement.
+//! answering [`BatchFlow::Stop`] ends the walk (what that means for the
+//! statement is stated there).
 
-use relate_core::Result;
+use relate_core::{Result, Value};
 
 /// Rows per result batch (ADR-0555's batch bound): the terminal's consumer
 /// deliveries and the materialized path's replay chunking share the one
@@ -15,13 +16,40 @@ pub const BATCH_ROWS: usize = 1024;
 /// What the consumer wants after a batch: the next one, or the end of the
 /// walk. `Stop` is `RowStream::stop` for the statement: the terminal stops
 /// its input stream and the statement fails with `Error::Cancelled`
-/// (`"query cancelled"`), exactly as a cancelled token ends it.
+/// (`"query cancelled"`), exactly as a cancelled token ends it. The one
+/// exception is the replay of an auto-commit write that already committed:
+/// its result carries the commit's bookmark, so `Stop` discards the rows
+/// not yet sent and the statement returns `Ok` with its summary, as a
+/// `DISCARD` after the commit does (ADR-0923).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchFlow {
     /// Hand over the next batch.
     Continue,
-    /// End the walk; the statement is cancelled.
+    /// End the walk; see the enum's doc for what that means for the
+    /// statement.
     Stop,
+}
+
+/// The one replay loop (ADR-0682): feed a materialized result's rows to
+/// `deliver` in [`BATCH_ROWS`] chunks, in order, without a second copy of
+/// the rows. Returns [`BatchFlow::Stop`] as soon as `deliver` answers it
+/// (the rest of the rows are dropped undelivered) and
+/// [`BatchFlow::Continue`] when every row was handed over. What a `Stop`
+/// means for the statement is [`BatchFlow`]'s, applied by the caller.
+pub fn replay_rows(
+    rows: Vec<Vec<Value>>,
+    mut deliver: impl FnMut(Vec<Vec<Value>>) -> Result<BatchFlow>,
+) -> Result<BatchFlow> {
+    let mut rows = rows.into_iter();
+    loop {
+        let batch: Vec<Vec<Value>> = rows.by_ref().take(BATCH_ROWS).collect();
+        if batch.is_empty() {
+            return Ok(BatchFlow::Continue);
+        }
+        if matches!(deliver(batch)?, BatchFlow::Stop) {
+            return Ok(BatchFlow::Stop);
+        }
+    }
 }
 
 /// The caller-supplied sink for a streaming statement's result (ADR-0682).

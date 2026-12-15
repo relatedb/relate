@@ -106,7 +106,7 @@ mod vector_similarity;
 
 pub use call_gate::validate_function_calls;
 pub use catalog_meta::{DeprecatedBy, DeprecationForm};
-pub use consumer::{BatchFlow, RowConsumer, StreamSink, BATCH_ROWS};
+pub use consumer::{replay_rows, BatchFlow, RowConsumer, StreamSink, BATCH_ROWS};
 pub use csv::{
     parse_load_csv_max_bytes, require_load_csv_max_bytes, CsvPolicy, CsvRemote, RemoteFailure,
     DEFAULT_LOAD_CSV_MAX_BYTES, LOAD_CSV_MAX_BYTES_CEILING,

@@ -3,10 +3,10 @@
 //! caller-pinned timestamp; [`execute_read_streaming_at`] is the same run
 //! with the statement's batch consumer attached.
 
-use relate_core::{Error, Result, Value};
+use relate_core::{Error, Result};
 use relate_ir::Clause;
 
-use crate::consumer::{BatchFlow, StreamSink, BATCH_ROWS};
+use crate::consumer::{replay_rows, BatchFlow, StreamSink};
 use crate::graph::QueryStats;
 use crate::metrics::PlanMetricsSite;
 use crate::overlay::ExecGraph;
@@ -159,15 +159,8 @@ fn execute_read_inner(
 fn replay_result(sink: &mut StreamSink<'_>, result: &mut QueryResult) -> Result<()> {
     sink.columns(&result.columns)?;
     let rows = std::mem::take(&mut result.rows);
-    let mut rows = rows.into_iter();
-    loop {
-        let batch: Vec<Vec<Value>> = rows.by_ref().take(BATCH_ROWS).collect();
-        if batch.is_empty() {
-            break;
-        }
-        if matches!(sink.batch(batch)?, BatchFlow::Stop) {
-            return Err(Error::cancelled());
-        }
+    match replay_rows(rows, |batch| sink.batch(batch))? {
+        BatchFlow::Stop => Err(Error::cancelled()),
+        BatchFlow::Continue => Ok(()),
     }
-    Ok(())
 }

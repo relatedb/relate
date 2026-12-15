@@ -389,18 +389,25 @@ impl Error {
     /// let p = e.position().unwrap();
     /// assert_eq!((p.line, p.column, p.offset), (1, 8, 7));
     /// ```
-    pub fn resolve_position(self, statement: &str) -> Self {
-        match self {
-            Error::Located {
-                error,
-                span,
-                position: None,
-            } => Error::Located {
-                position: span.position(statement),
-                error,
-                span,
-            },
-            other => other,
+    pub fn resolve_position(mut self, statement: &str) -> Self {
+        self.resolve_position_in_place(statement);
+        self
+    }
+
+    /// [`Self::resolve_position`] on a borrowed error, for a caller that
+    /// reaches the error through a `&mut` (a staged outcome's error slot).
+    ///
+    /// Idempotent: an error whose position is already resolved is left as
+    /// it is, an unlocated error is untouched, and a span that does not
+    /// fit `statement` leaves the position `None`.
+    pub fn resolve_position_in_place(&mut self, statement: &str) {
+        if let Error::Located {
+            span,
+            position: position @ None,
+            ..
+        } = self
+        {
+            *position = span.position(statement);
         }
     }
 

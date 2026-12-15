@@ -55,6 +55,29 @@ impl QueryOutcome {
         }
     }
 
+    /// The statement ran and produced its rows (`Ok(Executed::Rows)`): the
+    /// outcome whose summary the epilogue logs.
+    pub(super) fn produced_rows(&self) -> bool {
+        matches!(self.result, Ok(Executed::Rows(_)))
+    }
+
+    /// An `Err` the statement raised before it ran that is a retryable
+    /// admission refusal (ADR-0333): the statement never ran, so an
+    /// explicit transaction stays usable.
+    pub(super) fn is_retryable_refusal(&self) -> bool {
+        matches!(&self.result, Err(error) if super::is_retryable_refusal(error))
+    }
+
+    /// ADR-0824: the one place a statement outcome learns its error's
+    /// position — an execution failure's error and an outright `Err` alike
+    /// resolve against the statement text, through [`Self::error_mut`].
+    pub(super) fn into_positioned(mut self, cypher: &str) -> Result<Executed> {
+        if let Some(error) = self.error_mut() {
+            error.resolve_position_in_place(cypher);
+        }
+        self.result
+    }
+
     /// The `Result<QueryOutcome>` → `QueryOutcome` tail every statement
     /// path ends in: a worker-spawn refusal, a worker panic (ADR-0259) or
     /// an inline panic (ADR-0504) becomes the not-admitted outcome the
