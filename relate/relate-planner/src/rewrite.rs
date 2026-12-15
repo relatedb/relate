@@ -43,6 +43,7 @@ pub(crate) fn rewrite_part_with_outer(
             // through `advance_scope` below).
             order_patterns(patterns, &bound, where_clause.as_ref(), stats);
         }
+        crate::restated_projection::rewrite_clause(clause);
         advance_scope(&mut scope, &mut bound, clause, &introduced[i]);
         crate::rewrite_scopes::rewrite_clause_subqueries(
             clause, &pre_scope, &pre_bound, &scope, &bound, stats,

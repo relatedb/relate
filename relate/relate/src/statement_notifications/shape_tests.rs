@@ -374,12 +374,15 @@ fn complex_reference_detection_is_one_walk_per_subclause_expression() {
         ascending: true,
     };
     let mut notifications = Vec::new();
-    observe_projection(
+    let orders = [order];
+    observe_complex_projection(
         &mut ShapeCtx::new(&mut notifications, &mut WorkMeter::default()),
-        &items,
-        &[order],
-        None,
-        true,
+        &ProjectionSlice {
+            distinct: true,
+            items: &items,
+            order: &orders,
+            where_clause: None,
+        },
     );
     assert_eq!(
         notifications
@@ -441,21 +444,25 @@ fn complex_reference_requires_grouping_or_distinct() {
         ascending: true,
     };
     let mut plain = Vec::new();
-    observe_projection(
+    observe_complex_projection(
         &mut ShapeCtx::new(&mut plain, &mut WorkMeter::default()),
-        std::slice::from_ref(&item),
-        std::slice::from_ref(&order),
-        None,
-        false,
+        &ProjectionSlice {
+            distinct: false,
+            items: std::slice::from_ref(&item),
+            order: std::slice::from_ref(&order),
+            where_clause: None,
+        },
     );
     assert!(plain.is_empty(), "a non-grouping projection does not warn");
     let mut grouped = Vec::new();
-    observe_projection(
+    observe_complex_projection(
         &mut ShapeCtx::new(&mut grouped, &mut WorkMeter::default()),
-        &[item],
-        &[order],
-        None,
-        true,
+        &ProjectionSlice {
+            distinct: true,
+            items: std::slice::from_ref(&item),
+            order: std::slice::from_ref(&order),
+            where_clause: None,
+        },
     );
     assert_eq!(grouped.len(), 1, "DISTINCT makes the reference deprecated");
 }
@@ -716,15 +723,17 @@ fn a_spent_meter_declines_the_ambiguous_reference_scan() {
         expr: property("b"),
         ascending: true,
     };
+    let clause = relate_ir::Clause::Return {
+        distinct: false,
+        items: vec![item],
+        group_by: None,
+        order: vec![order],
+        skip: None,
+        limit: None,
+    };
     let run = |meter: &mut WorkMeter| {
         let mut notifications = Vec::new();
-        observe_projection(
-            &mut ShapeCtx::new(&mut notifications, meter),
-            std::slice::from_ref(&item),
-            std::slice::from_ref(&order),
-            None,
-            false,
-        );
+        observe_projection(&mut ShapeCtx::new(&mut notifications, meter), &clause);
         notifications.len()
     };
     assert_eq!(run(&mut WorkMeter::default()), 1, "a fresh meter checks");

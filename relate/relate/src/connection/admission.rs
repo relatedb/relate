@@ -90,22 +90,31 @@ pub(super) struct AdmittedFacts {
     pub(super) extracted: Arc<[Extracted]>,
     /// Precomputed post-explain gates facts for the admitted plan.
     pub(super) post_explain: crate::plan_cache::PostExplainFacts,
+    /// Pre-rewrite notification inputs captured at admission when this
+    /// statement will render notifications; empty otherwise.
+    pub(super) pre_rewrite_notices: crate::statement_notifications::PreRewriteNotices,
+}
+
+/// Admission-resolved metadata bundled into one carrier for
+/// [`AdmittedFacts::stage`].
+struct AdmittedMetadata {
+    timing: crate::phase_timing::AdmissionTiming,
+    effective: EffectiveParams,
+    extracted: Arc<[Extracted]>,
+    post_explain: crate::plan_cache::PostExplainFacts,
+    pre_rewrite_notices: crate::statement_notifications::PreRewriteNotices,
 }
 
 impl AdmittedFacts {
     /// The one `AdmittedFacts` construction (ADR-0503): derives `admin` once
     /// from `plan.logical` (ADR-0116 §2) so both admission paths — cache hits
     /// and the uncached tail — share one spelling and cannot drift.
-    #[allow(clippy::too_many_arguments)]
     fn stage(
         clocks: AdmitClocks,
         preamble: PreambleMode,
         plan: crate::plan_coherence::AdmittedPlan,
         stamp: ResultStamp,
-        timing: crate::phase_timing::AdmissionTiming,
-        effective: EffectiveParams,
-        extracted: Arc<[Extracted]>,
-        post_explain: crate::plan_cache::PostExplainFacts,
+        meta: AdmittedMetadata,
     ) -> Self {
         let admin = is_database_admin_command(&plan.logical);
         Self {
@@ -115,10 +124,11 @@ impl AdmittedFacts {
             admin,
             plan,
             stamp,
-            timing,
-            effective,
-            extracted,
-            post_explain,
+            timing: meta.timing,
+            effective: meta.effective,
+            extracted: meta.extracted,
+            post_explain: meta.post_explain,
+            pre_rewrite_notices: meta.pre_rewrite_notices,
         }
     }
 
@@ -148,7 +158,14 @@ impl Connection {
         cache: CacheUse,
         started: Instant,
     ) -> Result<Admission> {
-        self.admit_under(cypher, params, cache, started, SafeRules::Enforce)
+        self.admit_under(
+            cypher,
+            params,
+            cache,
+            started,
+            SafeRules::Enforce,
+            RenderIntent::IfPreamble,
+        )
     }
 
     /// [`Self::admit_statement`] with safe mode's shape rules waived, for
@@ -162,7 +179,14 @@ impl Connection {
         cache: CacheUse,
         started: Instant,
     ) -> Result<Admission> {
-        self.admit_under(cypher, params, cache, started, SafeRules::Waive)
+        self.admit_under(
+            cypher,
+            params,
+            cache,
+            started,
+            SafeRules::Waive,
+            RenderIntent::Always,
+        )
     }
 
     fn admit_under(
@@ -172,6 +196,7 @@ impl Connection {
         cache: CacheUse,
         started: Instant,
         rules: SafeRules,
+        render: RenderIntent,
     ) -> Result<Admission> {
         match self.admit_prefix(cypher, params, cache, started)? {
             Prefix::Hit(admission) => Ok(admission),
@@ -179,7 +204,7 @@ impl Connection {
                 preview,
                 tail,
                 clocks,
-            } => self.admit_uncached(cypher, params, preview, tail, clocks, rules),
+            } => self.admit_uncached(cypher, params, preview, tail, clocks, rules, render),
         }
     }
 
@@ -387,15 +412,19 @@ impl Connection {
                 PreambleMode::Execute,
                 plan,
                 stamp,
-                crate::phase_timing::AdmissionTiming {
-                    parse,
-                    plan: plan_started.elapsed(),
-                    stages: relate_front::ParseStages::ZERO,
-                    plan_cache: outcome,
+                AdmittedMetadata {
+                    timing: crate::phase_timing::AdmissionTiming {
+                        parse,
+                        plan: plan_started.elapsed(),
+                        stages: relate_front::ParseStages::ZERO,
+                        plan_cache: outcome,
+                    },
+                    effective,
+                    extracted,
+                    post_explain: plan_facts.post_explain,
+                    pre_rewrite_notices: crate::statement_notifications::PreRewriteNotices::default(
+                    ),
                 },
-                effective,
-                extracted,
-                plan_facts.post_explain,
             ),
             origin: PlanOrigin::Hit {
                 template,
@@ -411,6 +440,7 @@ impl Connection {
     /// statement has reserved workspace. Anything that does not
     /// participate — or whose rewritten compile fails — compiles the
     /// original text once.
+    #[allow(clippy::too_many_arguments)]
     fn admit_uncached(
         &self,
         cypher: &str,
@@ -419,6 +449,7 @@ impl Connection {
         tail: UncachedTail,
         clocks: AdmitClocks,
         rules: SafeRules,
+        render: RenderIntent,
     ) -> Result<Admission> {
         self.inner
             .has_pending_key_stats
@@ -474,6 +505,7 @@ impl Connection {
         let parse = after_parse.duration_since(clocks.started);
         let plan_started = after_parse;
         let mode = parsed.preamble;
+        let pre_rewrite_notices = render.capture_pre_rewrite_notices(mode, &parsed.query);
         // LABS-832: the PLAN phase — binding, logical planning and the
         // admission classification, measured always-on.
         let (admitted_plan, stamp) = self.plan_gate_classify(parsed.query, params)?;
@@ -486,15 +518,18 @@ impl Connection {
                 mode,
                 admitted_plan,
                 stamp,
-                crate::phase_timing::AdmissionTiming {
-                    parse,
-                    plan: plan_dur,
-                    stages: parsed.stages,
-                    plan_cache: cache,
+                AdmittedMetadata {
+                    timing: crate::phase_timing::AdmissionTiming {
+                        parse,
+                        plan: plan_dur,
+                        stages: parsed.stages,
+                        plan_cache: cache,
+                    },
+                    effective: EffectiveParams::Caller,
+                    extracted: Arc::from([]),
+                    post_explain,
+                    pre_rewrite_notices,
                 },
-                EffectiveParams::Caller,
-                Arc::from([]),
-                post_explain,
             ),
             origin: PlanOrigin::Statement(bytes),
         })
@@ -530,21 +565,28 @@ impl Connection {
             .any(|b| relate_parser::name_is_auto_parameter(&b.name));
         let seed_extracted = Arc::clone(&compiled.pending.extracted);
         let post_explain = compiled.pending.handles.plan_facts.post_explain.clone();
+        // Seeded cache misses come only from `CacheUse::Use` callers, never
+        // from unconditional-render `classify` (`CacheUse::Bypass`).
+        let pre_rewrite_notices = RenderIntent::IfPreamble
+            .capture_pre_rewrite_notices(compiled.preamble, &compiled.pending.handles.query);
         let admission = Admission {
             facts: AdmittedFacts::stage(
                 clocks,
                 compiled.preamble,
                 compiled.plan,
                 compiled.stamp,
-                crate::phase_timing::AdmissionTiming {
-                    parse: compiled.parse,
-                    plan: compiled.plan_dur,
-                    stages: compiled.stages,
-                    plan_cache: crate::PlanCacheOutcome::Miss,
+                AdmittedMetadata {
+                    timing: crate::phase_timing::AdmissionTiming {
+                        parse: compiled.parse,
+                        plan: compiled.plan_dur,
+                        stages: compiled.stages,
+                        plan_cache: crate::PlanCacheOutcome::Miss,
+                    },
+                    effective: compiled.effective,
+                    extracted: seed_extracted,
+                    post_explain,
+                    pre_rewrite_notices,
                 },
-                compiled.effective,
-                seed_extracted,
-                post_explain,
             ),
             origin: PlanOrigin::Cacheable(Box::new(compiled.pending)),
         };
@@ -621,6 +663,29 @@ impl Connection {
 enum SafeRules {
     Enforce,
     Waive,
+}
+
+/// Whether the caller of admission will render statement notifications
+/// regardless of the parsed preamble (`classify` renders bare statements;
+/// normal runs render only on `EXPLAIN`/`PROFILE`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderIntent {
+    IfPreamble,
+    Always,
+}
+
+impl RenderIntent {
+    fn capture_pre_rewrite_notices(
+        self,
+        preamble: PreambleMode,
+        query: &relate_ir::Query,
+    ) -> crate::statement_notifications::PreRewriteNotices {
+        if self == Self::Always || preamble != PreambleMode::Execute {
+            crate::statement_notifications::PreRewriteNotices::collect(query)
+        } else {
+            crate::statement_notifications::PreRewriteNotices::default()
+        }
+    }
 }
 
 /// The clock facts `admit_statement` arms before its first gate, bundled

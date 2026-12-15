@@ -58,6 +58,7 @@ mod pattern;
 mod plan;
 mod query_type;
 mod resolve;
+mod restated_projection;
 mod rewrite;
 mod rewrite_exprs;
 mod rewrite_scopes;

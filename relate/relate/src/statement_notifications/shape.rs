@@ -44,6 +44,7 @@ const SHAPE_CHECK_WORK_BUDGET: u64 = 16 * 1024 * 1024;
 /// every detector that scans a product of two statement dimensions, so the
 /// bound is a property of the pass: the budget is shared across detectors
 /// and a new detector must take the meter to scan at all.
+#[derive(Clone, Copy)]
 pub(super) struct WorkMeter {
     remaining: u64,
 }
@@ -340,41 +341,109 @@ pub(super) fn observe_create(ctx: &mut ShapeCtx<'_>, patterns: &[PathPattern]) {
     }
 }
 
-/// The projection-subclause deprecations (ProjectionSubclauseAcceptance,
-/// GroupByAcceptance):
-///
-/// - an `ORDER BY`/`WHERE` expression referencing a variable that a
-///   projection alias re-binds is an *ambiguous* reference (01N01);
-/// - an `ORDER BY`/`WHERE` expression containing a complex projection item
-///   expression as a proper sub-expression is a *complex* reference (01N01).
-///
-/// A bare variable naming a projection alias is the alias itself, not an
-/// ambiguous reference; an aggregation is a recognized sort key, not a
-/// complex projection item. The complex-reference deprecation only applies
-/// under implicit grouping or `DISTINCT`, where the subclause cannot see
-/// the pre-projection scope.
-pub(super) fn observe_projection(
-    ctx: &mut ShapeCtx<'_>,
-    items: &[Projection],
-    order: &[OrderItem],
-    where_clause: Option<&Expr>,
+/// Projection clause slices shared by the ambiguous-reference and
+/// complex-reference projection-subclause detectors.
+struct ProjectionSlice<'a> {
     distinct: bool,
-) {
-    if items.is_empty() {
+    items: &'a [Projection],
+    order: &'a [OrderItem],
+    where_clause: Option<&'a Expr>,
+}
+
+impl<'a> ProjectionSlice<'a> {
+    fn subclause_exprs(&self) -> Vec<&'a Expr> {
+        self.order
+            .iter()
+            .map(|item| &item.expr)
+            .chain(self.where_clause)
+            .collect()
+    }
+}
+
+fn projection_slice(clause: &relate_ir::Clause) -> Option<ProjectionSlice<'_>> {
+    match clause {
+        relate_ir::Clause::With {
+            distinct,
+            items,
+            order,
+            where_clause,
+            ..
+        } => Some(ProjectionSlice {
+            distinct: *distinct,
+            items: items.as_slice(),
+            order: order.as_slice(),
+            where_clause: where_clause.as_ref(),
+        }),
+        relate_ir::Clause::Return {
+            distinct,
+            items,
+            order,
+            ..
+        } => Some(ProjectionSlice {
+            distinct: *distinct,
+            items: items.as_slice(),
+            order: order.as_slice(),
+            where_clause: None,
+        }),
+        _ => None,
+    }
+}
+
+/// The projection-subclause ambiguous-reference deprecation
+/// (ProjectionSubclauseAcceptance, GroupByAcceptance): an `ORDER BY`/`WHERE`
+/// expression referencing a variable that a projection alias re-binds is an
+/// *ambiguous* reference (01N01). A bare variable naming a projection alias is
+/// the alias itself, not an ambiguous reference.
+pub(super) fn observe_projection(ctx: &mut ShapeCtx<'_>, clause: &relate_ir::Clause) {
+    let Some(slice) = projection_slice(clause) else {
+        return;
+    };
+    if slice.items.is_empty() {
         return;
     }
-    // The subclause expressions both families test, bound once.
-    let subclause: Vec<&Expr> = order
-        .iter()
-        .map(|item| &item.expr)
-        .chain(where_clause)
-        .collect();
-    observe_ambiguous_references(ctx, items, &subclause);
-    // The complex-reference deprecation only applies under implicit
-    // grouping or `DISTINCT`.
-    if distinct || items.iter().any(|item| is_agg_expr(&item.expr)) {
-        observe_complex_references(ctx, items, &subclause);
+    let subclause = slice.subclause_exprs();
+    observe_ambiguous_references(ctx, slice.items, &subclause);
+}
+
+/// The projection-subclause complex-reference deprecation
+/// (ProjectionSubclauseAcceptance, GroupByAcceptance): an `ORDER BY`/`WHERE`
+/// expression containing a complex projection item expression as a proper
+/// sub-expression is a *complex* reference (01N01). An aggregation is a
+/// recognized sort key, not a complex projection item. Only applies under
+/// implicit grouping or `DISTINCT`, where the subclause cannot see the
+/// pre-projection scope.
+fn observe_complex_projection(ctx: &mut ShapeCtx<'_>, slice: &ProjectionSlice<'_>) {
+    if slice.items.is_empty() {
+        return;
     }
+    if slice.distinct || slice.items.iter().any(|item| is_agg_expr(&item.expr)) {
+        let subclause = slice.subclause_exprs();
+        observe_complex_references(ctx, slice.items, &subclause);
+    }
+}
+
+/// Pre-rewrite statement scan: collect `01N01` complex projection-subclause
+/// reference notifications from the un-rewritten `Query` before planner
+/// restated-projection substitution replaces them with aliases, charging the
+/// statement's shared [`WorkMeter`].
+pub(super) fn collect_complex_subclause_refs(
+    query: &relate_ir::Query,
+    meter: &mut WorkMeter,
+) -> Vec<Notification> {
+    let mut notifications = Vec::new();
+    relate_ir::walk_query(
+        query,
+        &mut |clause| {
+            let Some(slice) = projection_slice(clause) else {
+                return;
+            };
+            let mut ctx = ShapeCtx::new(&mut notifications, meter);
+            observe_complex_projection(&mut ctx, &slice);
+        },
+        &mut |_| {},
+        &mut |_| {},
+    );
+    notifications
 }
 
 /// The ambiguous-reference family: a subclause expression reading a

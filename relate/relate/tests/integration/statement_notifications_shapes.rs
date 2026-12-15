@@ -421,3 +421,20 @@ fn existential_predicate_over_path_nodes_raises_the_exhaustive_warning() {
         1
     );
 }
+
+#[test]
+fn rewritten_complex_subclause_reference_keeps_01n01_notification() {
+    let mut conn = connection();
+    let explained = conn
+        .query(
+            "EXPLAIN UNWIND [{a: {p: 1}, c: 10}, {a: {p: 2}, c: 20}] AS r \
+             WITH r.a AS a, r.c AS c \
+             RETURN a.p + 0 AS k, count(c) AS cnt \
+               ORDER BY (a.p + 0) + 1",
+        )
+        .unwrap();
+    let rows = notifications_of_kind(&explained, NotificationKind::ComplexSubclauseReference);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].gql_status(), "01N01");
+    assert!(rows[0].description().contains("a.p + 0"));
+}

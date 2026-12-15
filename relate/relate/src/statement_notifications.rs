@@ -2,9 +2,11 @@
 //!
 //! This module owns the kinds that have no operator to hang on: an unknown
 //! label, relationship type or property key, a deprecated function or
-//! procedure, and the scope-less `CALL { … }` subquery. Derivation runs only
-//! where a plan tree is built — [`crate::explain::explain_result`] and
-//! [`crate::explain::profile_result`] — and [`merge`] joins the result with
+//! procedure, and the scope-less `CALL { … }` subquery. Derivation runs where
+//! a plan tree is built — [`crate::explain::explain_result`] and
+//! [`crate::explain::profile_result`] — supplemented by pre-rewrite
+//! complex-projection notices captured at admission ([`PreRewriteNotices`])
+//! before planner alias substitution runs, and [`merge`] joins the result with
 //! the tree's operator-scoped entries in the ADR-0363 decision 6 order:
 //!
 //! 1. the tree's pre-order entries (the `Id` column's order);
@@ -128,19 +130,58 @@ pub(crate) fn merge(
 /// One plan part with its visited clauses, each flagged nested or not.
 type StagedPart<'a> = (&'a [relate_ir::Clause], Vec<(&'a relate_ir::Clause, bool)>);
 
+/// Pre-rewrite statement notification inputs captured at admission before
+/// planner rewrites erase the authored syntax. `None` when the admission will
+/// not render notifications (zero allocation on plain `Execute` and cache
+/// hits); `Some` carries both the collected notices and the remaining shape
+/// [`shape::WorkMeter`] so pre-rewrite and post-rewrite detectors spend from
+/// the statement's one budget.
+#[derive(Default)]
+pub(crate) struct PreRewriteNotices(Option<Box<PreRewriteCaptured>>);
+
+struct PreRewriteCaptured {
+    notifications: Vec<Notification>,
+    meter: shape::WorkMeter,
+}
+
+impl PreRewriteNotices {
+    pub(crate) fn collect(query: &relate_ir::Query) -> Self {
+        let mut meter = shape::WorkMeter::default();
+        let notifications = shape::collect_complex_subclause_refs(query, &mut meter);
+        Self(Some(Box::new(PreRewriteCaptured {
+            notifications,
+            meter,
+        })))
+    }
+
+    fn meter(&self) -> shape::WorkMeter {
+        self.0
+            .as_deref()
+            .map_or_else(shape::WorkMeter::default, |captured| captured.meter)
+    }
+
+    fn notifications(&self) -> &[Notification] {
+        self.0
+            .as_deref()
+            .map_or(&[], |captured| captured.notifications.as_slice())
+    }
+}
+
 /// The statement-scoped entries of one planned statement (ADR-0363
 /// decision 5). The plan is walked through the planner's canonical
 /// part/stage walk and the IR's exhaustive clause-tree walk, so `NEXT`
 /// stages, `UNION` arms, `CALL { … }` bodies, `WHEN` branches, `FOREACH`
-/// bodies and expression subqueries all contribute. Two sources are
+/// bodies and expression subqueries all contribute. Three sources are
 /// derived outside that walk: the alias-resolved calls' authored
 /// spellings, read from the plan's `authored_alias_calls` record (the
-/// lowering's rewrite erased them from the clauses), and the
-/// unbound-parameter notice, which reads
+/// lowering's rewrite erased them from the clauses), `pre_rewrite` (complex
+/// projection-subclause references captured before restated-projection
+/// rewriting), and the unbound-parameter notice, which reads
 /// [`relate_planner::plan_missing_parameters`], itself riding the
 /// planner's full-descent `walk_plan`.
 pub(crate) fn statement_notifications(
     plan: &LogicalPlan,
+    pre_rewrite: &PreRewriteNotices,
     view: &ExecGraph<'_>,
     params: &BTreeMap<String, relate_core::Value>,
 ) -> relate_core::Result<Vec<Notification>> {
@@ -174,7 +215,10 @@ pub(crate) fn statement_notifications(
         );
         staged.push((part, group));
     });
-    let mut facts = Facts::default();
+    let mut facts = Facts {
+        meter: pre_rewrite.meter(),
+        ..Facts::default()
+    };
     let parts: Vec<&[relate_ir::Clause]> = staged.iter().map(|(part, _)| *part).collect();
     scope::observe_subquery_scopes(&mut facts.shape(), &parts);
     // One typed-index snapshot per statement (catalog state is
@@ -193,6 +237,7 @@ pub(crate) fn statement_notifications(
     // record is the only place the authored text survives — the
     // deprecation family's own observer maps each to its occurrence.
     deprecation::observe_authored_alias_calls(&plan.authored_alias_calls, &mut notifications);
+    notifications.extend(pre_rewrite.notifications().iter().cloned());
     // The unbound-parameter predicate is the planner's one spelling — the
     // same call the ADR-0308 admission gate makes
     // (`connection::dispatch::post_explain_gates`) — so the notice and the
@@ -353,25 +398,9 @@ impl Facts {
                     self.observe_search_filter_callsites(&search.spec);
                 }
             }
-            Clause::With {
-                distinct,
-                items,
-                order,
-                where_clause,
-                ..
-            } => shape::observe_projection(
-                &mut self.shape(),
-                items,
-                order,
-                where_clause.as_ref(),
-                *distinct,
-            ),
-            Clause::Return {
-                distinct,
-                items,
-                order,
-                ..
-            } => shape::observe_projection(&mut self.shape(), items, order, None, *distinct),
+            Clause::With { .. } | Clause::Return { .. } => {
+                shape::observe_projection(&mut self.shape(), clause);
+            }
             Clause::Create { patterns, .. } => shape::observe_create(&mut self.shape(), patterns),
             Clause::Call { name, optional, .. } => {
                 // One lookup serves both readers: the deprecation detector's
