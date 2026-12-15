@@ -494,7 +494,7 @@ fn resolve_start_source(
         .flatten();
     let walk = window
         .as_ref()
-        .and_then(|basis| ordered_arm(graph, np, row, residual.conjuncts, basis));
+        .and_then(|basis| ordered_arm(graph, np, row, residual.conjuncts, params, basis));
     let id_walk = if walk.is_none() {
         window.as_ref().and_then(|basis| {
             let (mut walk, exact_avail) =

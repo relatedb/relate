@@ -224,6 +224,18 @@ impl RangeIndex {
         self.order_is_complete() && one_variant
     }
 
+    /// Whether `key` belongs to the same single-variant family (`Int` or
+    /// `String`) that this index's order map holds (or the map is empty).
+    pub(super) fn cursor_matches_variant(&self, key: &OrderKey) -> bool {
+        match self.order.first_key_value() {
+            None => true,
+            Some((first, _)) => matches!(
+                (first, key),
+                (OrderKey::Int(_), OrderKey::Int(_)) | (OrderKey::String(_), OrderKey::String(_))
+            ),
+        }
+    }
+
     /// The posting just past `from` toward `extremum`; the first (last)
     /// one when `from` is `None`. Borrowed: the caller walks the bucket
     /// under the same guard it stepped with — no bucket clone per step.
@@ -232,16 +244,34 @@ impl RangeIndex {
         from: Option<&OrderKey>,
         extremum: Extremum,
     ) -> Option<(&OrderKey, &Postings)> {
-        let entry = match (from, extremum) {
-            (None, Extremum::Max) => self.order.last_key_value(),
-            (None, Extremum::Min) => self.order.first_key_value(),
-            (Some(k), Extremum::Max) => self.order.range(..k.clone()).next_back(),
-            (Some(k), Extremum::Min) => self
+        match from {
+            None => self.step_from_bound(None, false, extremum),
+            Some(k) => self.step_from_bound(Some(k), false, extremum),
+        }
+    }
+
+    /// The posting at or past `from` toward `extremum` (`inclusive` includes
+    /// an exact match on `from`; `None` starts at the index's `extremum` end).
+    pub(super) fn step_from_bound(
+        &self,
+        from: Option<&OrderKey>,
+        inclusive: bool,
+        extremum: Extremum,
+    ) -> Option<(&OrderKey, &Postings)> {
+        match (from, inclusive, extremum) {
+            (None, _, Extremum::Max) => self.order.last_key_value(),
+            (None, _, Extremum::Min) => self.order.first_key_value(),
+            (Some(k), false, Extremum::Max) => self.order.range(..k.clone()).next_back(),
+            (Some(k), false, Extremum::Min) => self
                 .order
                 .range((Bound::Excluded(k.clone()), Bound::Unbounded))
                 .next(),
-        };
-        entry
+            (Some(k), true, Extremum::Max) => self.order.range(..=k.clone()).next_back(),
+            (Some(k), true, Extremum::Min) => self
+                .order
+                .range((Bound::Included(k.clone()), Bound::Unbounded))
+                .next(),
+        }
     }
 }
 

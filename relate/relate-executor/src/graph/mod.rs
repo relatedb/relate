@@ -132,7 +132,8 @@ use contains_memo::ContainsMemo;
 pub(crate) use contains_memo::CONTAINS_SAMPLE_BOUND;
 pub use declared::StringIndex;
 pub(crate) use declared::{
-    spatial_holds, trigram_count, Extremum, OrderedPostedWalk, SpatialSeek, StringSeek, WalkStep,
+    spatial_holds, trigram_count, Extremum, OrderedPostedWalk, OrderedWalkStart, SpatialSeek,
+    StringSeek, WalkStep,
 };
 use declared::{GramIndex, PointIndex, RangeIndex};
 use fulltext_corpus_cache::FulltextWriteScope;

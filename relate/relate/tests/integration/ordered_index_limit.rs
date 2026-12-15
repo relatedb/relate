@@ -310,3 +310,258 @@ fn syntactic_perturbations_serve_the_same_arm() {
         assert!(read <= 40, "{template}: {read} node reads");
     }
 }
+
+/// Direct property aliases in `ORDER BY` keep the ordered range-index walk
+/// (GitHub #1968), while computed aliases or unindexed aliased properties still
+/// decline cleanly to a scan.
+#[test]
+fn direct_property_alias_keeps_the_ordered_page() {
+    let mut c = seeded();
+    for (template, want) in [
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val ORDER BY val LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val ORDER BY val DESC LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val ORDER BY val SKIP 3 LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val ORDER BY val DESC SKIP 3 LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.j, n.k AS val ORDER BY val LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL WITH n.k AS val, n.j AS j ORDER BY val LIMIT 5 RETURN j",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN -n.k AS val ORDER BY val LIMIT 5",
+            Reads::Scan,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val ORDER BY val + 1 LIMIT 5",
+            Reads::Scan,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.j AS k ORDER BY k LIMIT 5",
+            Reads::Scan,
+        ),
+    ] {
+        check(&mut c, template, want);
+    }
+}
+
+/// Secondary tie-breaker keys with aliases, shadowed node-variable aliases, and
+/// `id(n)` aliases all resolve cleanly to their underlying order basis.
+#[test]
+fn aliased_secondary_keys_and_id_alias_keep_ordered_page() {
+    let mut c = seeded();
+    for (template, want) in [
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val, n.j AS j ORDER BY val, j DESC SKIP 3 LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS val, n.j ORDER BY val DESC, n.j ASC LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.j AS n, n.k AS val ORDER BY val, n LIMIT 5",
+            SMALL,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.j AS n, n.k AS val ORDER BY val, n + 1 LIMIT 5",
+            Reads::Scan,
+        ),
+    ] {
+        check(&mut c, template, want);
+    }
+    // `id(n) AS nid` resolves to `OrderBasis::Id` and uses the chunked id walk.
+    for (aliased, direct) in [
+        (
+            "MATCH (n:Ranked) RETURN id(n) AS nid ORDER BY nid LIMIT 5",
+            "MATCH (n:Ranked) RETURN id(n) ORDER BY id(n) LIMIT 5",
+        ),
+        (
+            "MATCH (n:Ranked) RETURN id(n) AS nid ORDER BY nid DESC LIMIT 5",
+            "MATCH (n:Ranked) RETURN id(n) ORDER BY id(n) DESC LIMIT 5",
+        ),
+    ] {
+        assert_eq!(
+            column_ints(&mut c, aliased),
+            column_ints(&mut c, direct),
+            "{aliased}"
+        );
+        let read = reads(&mut c, aliased);
+        assert!(read <= 64, "{aliased}: {read} node reads, wanted ≤ 64");
+    }
+}
+
+/// Strict deep-page cursor bounds (`>`, `<`, mirrored, `$param`) start the
+/// ordered walk at the cursor instead of scanning from the index's far end
+/// (GitHub #1976); a fractional bound on an integer index still answers
+/// identically to the unindexed oracle.
+#[test]
+fn an_ordered_page_starts_after_the_strict_property_bound() {
+    let mut c = seeded();
+    for template in [
+        "MATCH (n:LABEL) WHERE n.k > 45 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE 45 < n.k RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k < 4 RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE 4 > n.k RETURN n.j ORDER BY n.k DESC LIMIT 5",
+    ] {
+        check(&mut c, template, SMALL);
+    }
+    for (template, cursor) in [
+        (
+            "MATCH (n:LABEL) WHERE n.k > $cursor RETURN n.j ORDER BY n.k LIMIT 5",
+            45,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k < $cursor RETURN n.j ORDER BY n.k DESC LIMIT 5",
+            4,
+        ),
+    ] {
+        let (ranked, plain) = pair(template);
+        let args = params(&[("cursor", int(cursor))]);
+        let fast = run_with_params(&mut c, &ranked, args.clone());
+        let oracle = run_with_params(&mut c, &plain, args.clone());
+        assert_eq!(fast.rows, oracle.rows, "{template}");
+        let profiled = run_with_params(&mut c, &format!("PROFILE {ranked}"), args);
+        let read = tree_metric(plan(&profiled), |m| m.reads.node_reads);
+        assert!(read <= 40, "{template}: {read} node reads");
+    }
+    // Fractional bound against an integer index must not skip key 46.
+    check(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k > 45.5 RETURN n.j ORDER BY n.k LIMIT 5",
+        Reads::Any,
+    );
+}
+
+/// Inclusive (`>=`, `<=`), mirrored inclusive, and equality (`=`) bounds also
+/// seed the ordered walk directly at the boundary bucket without dropping exact
+/// boundary matches.
+#[test]
+fn an_ordered_page_starts_at_inclusive_and_equality_bounds() {
+    let mut c = seeded();
+    for template in [
+        "MATCH (n:LABEL) WHERE n.k >= 45 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE 45 <= n.k RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k <= 4 RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE 4 >= n.k RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k = 45 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE 45 = n.k RETURN n.j ORDER BY n.k DESC LIMIT 5",
+    ] {
+        check(&mut c, template, SMALL);
+    }
+    for (template, cursor) in [
+        (
+            "MATCH (n:LABEL) WHERE n.k >= $cursor RETURN n.j ORDER BY n.k LIMIT 5",
+            45,
+        ),
+        (
+            "MATCH (n:LABEL) WHERE n.k <= $cursor RETURN n.j ORDER BY n.k DESC LIMIT 5",
+            4,
+        ),
+    ] {
+        let (ranked, plain) = pair(template);
+        let args = params(&[("cursor", int(cursor))]);
+        let fast = run_with_params(&mut c, &ranked, args.clone());
+        let oracle = run_with_params(&mut c, &plain, args.clone());
+        assert_eq!(fast.rows, oracle.rows, "{template}");
+        let profiled = run_with_params(&mut c, &format!("PROFILE {ranked}"), args);
+        let read = tree_metric(plan(&profiled), |m| m.reads.node_reads);
+        assert!(read <= 40, "{template}: {read} node reads");
+    }
+}
+
+/// Compound `WHERE` clauses pick the tightest starting bound (`Exclusive` beats
+/// `Inclusive` on equal keys), compose with aliased `ORDER BY`, and decline
+/// cursor seeding whenever another conjunct could raise on a skipped row.
+#[test]
+fn compound_where_picks_tightest_cursor_and_preserves_errors() {
+    let mut c = seeded();
+    for template in [
+        "MATCH (n:LABEL) WHERE n.k > 45 AND n.j > 0 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k >= 10 AND n.k > 45 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k >= 45 AND n.k > 45 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k <= 40 AND n.k < 4 RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k <= 4 AND n.k < 4 RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k >= 45 AND n.k <= 48 RETURN n.j ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k >= 1 AND n.k <= 4 RETURN n.j ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k > 45 RETURN n.k AS val, n.j AS j ORDER BY val, j LIMIT 5",
+    ] {
+        check(&mut c, template, SMALL);
+    }
+
+    // A fallible sibling conjunct still raises when evaluated on matching rows.
+    run(&mut c, "CREATE (:Ranked {k: 46, j: 0})");
+    let err =
+        c.query("MATCH (n:Ranked) WHERE 1 / n.j > 0 AND n.k > 45 RETURN n.j ORDER BY n.k LIMIT 5");
+    assert!(
+        err.is_err(),
+        "fallible sibling conjunct must still raise on matching rows"
+    );
+}
+
+/// String range indexes also support deep-page cursor seeding (strict,
+/// inclusive, mirrored, parameterized, compound `WHERE`, and aliased `ORDER BY`)
+/// and safely decline cross-variant bounds.
+#[test]
+fn string_range_index_supports_deep_cursor_pages() {
+    let mut c = common::fixtures::connection();
+    run(
+        &mut c,
+        "CREATE RANGE INDEX str_ranked_s FOR (n:StrRanked) ON (n.s)",
+    );
+    for label in ["StrRanked", "StrPlain"] {
+        run(
+            &mut c,
+            &format!(
+                "UNWIND range(1, {N}) AS i \
+                 WITH i, (i * 7) % 50 AS b \
+                 CREATE (:{label} {{s: CASE WHEN b < 10 THEN 'k0' + toString(b) ELSE 'k' + toString(b) END, j: i}})"
+            ),
+        );
+        run(
+            &mut c,
+            &format!("UNWIND range(1, 5) AS i CREATE (:{label} {{j: -i}})"),
+        );
+    }
+    let check_str = |c: &mut relate::Connection, template: &str, max_reads: Option<u64>| {
+        let ranked = template.replace("LABEL", "StrRanked");
+        let plain = template.replace("LABEL", "StrPlain");
+        let fast = column_ints(c, &ranked);
+        let oracle = column_ints(c, &plain);
+        assert_eq!(fast, oracle, "{template}");
+        if let Some(max) = max_reads {
+            let read = reads(c, &ranked);
+            assert!(read <= max, "{template}: {read} node reads, wanted ≤ {max}");
+        }
+    };
+    for template in [
+        "MATCH (n:LABEL) WHERE n.s > 'k45' RETURN n.j ORDER BY n.s LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.s >= 'k45' RETURN n.j ORDER BY n.s LIMIT 5",
+        "MATCH (n:LABEL) WHERE 'k45' < n.s RETURN n.j ORDER BY n.s LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.s < 'k04' RETURN n.j ORDER BY n.s DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.s <= 'k04' RETURN n.j ORDER BY n.s DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.s > 'k45' AND n.j > 0 RETURN n.j, n.s AS tag ORDER BY tag LIMIT 5",
+    ] {
+        check_str(&mut c, template, Some(40));
+    }
+    // Cross-variant bound (Int bound on String index) must still match the oracle.
+    check_str(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.s > 45 RETURN n.j ORDER BY n.s LIMIT 5",
+        None,
+    );
+}

@@ -44,39 +44,85 @@ impl OrderBasis {
 /// The basis a clause's `ORDER BY` names, when a candidate stream of that
 /// order exists and stopping it cannot change what the clause raises.
 ///
-/// Only when every key reads the incoming row alone, and every projected
-/// item and every key is an expression over the one node that cannot fail:
-/// the stream stops reading rows past the page, so an expression that could
-/// raise on one of them keeps the full scan. A first key `id(var)` ascending
-/// or descending is an id basis (further keys are not tolerated: ties on an
-/// id do not exist, so none appear); a first key `var.key` either way is a
-/// property basis, and later keys break ties inside a bucket.
+/// Every sort key must resolve to an expression over the incoming node alone —
+/// either directly (`keys_read_incoming`), or by resolving bare variable keys
+/// that unambiguously name a projected alias (e.g. `RETURN n.k AS val ORDER BY
+/// val` or `RETURN id(n) AS nid ORDER BY nid`) while declining compound
+/// expressions over shadowed names or ambiguous aliases. Every projected item
+/// and every resolved key must be an expression over the one node that cannot
+/// fail: the stream stops reading rows past the page, so an expression that
+/// could raise on one of them keeps the full scan. A first key `id(var)`
+/// ascending or descending is an id basis (further keys are not tolerated:
+/// ties on an id do not exist, so none appear); a first key `var.key` either
+/// way is a property basis, and later keys break ties inside a bucket.
 pub(crate) fn order_basis_of(
     order: &[OrderItem],
     items: &[Projection],
     keys_read_incoming: bool,
 ) -> Option<OrderBasis> {
-    if !keys_read_incoming {
-        return None;
-    }
     let first = order.first()?;
     let direction = if first.ascending {
         Extremum::Min
     } else {
         Extremum::Max
     };
-    if let Some(var) = id_call_variable(&first.expr) {
-        return id_basis_of(var, direction, items, order);
+    let resolved: Vec<&Expr> = if keys_read_incoming {
+        order.iter().map(|k| &k.expr).collect()
+    } else {
+        order
+            .iter()
+            .map(|k| resolve_projected_order_expr(&k.expr, items))
+            .collect::<Option<Vec<_>>>()?
+    };
+    let first_expr = *resolved.first()?;
+    if let Some(var) = id_call_variable(first_expr) {
+        return id_basis_of(var, direction, items, &resolved);
     }
-    let (var, key) = var_prop(&first.expr)?;
-    property_basis_of(var, key, direction, items, order)
+    let (var, key) = var_prop(first_expr)?;
+    property_basis_of(var, key, direction, items, &resolved)
+}
+
+/// Whether `name` is rebound by a projection item to something other than a
+/// pass-through of the same incoming variable.
+fn is_shadowed(name: &str, items: &[Projection]) -> bool {
+    items.iter().enumerate().any(|(index, item)| {
+        let out = item.output_name(index);
+        out == name && !matches!(&item.expr, Expr::Variable(var) if var.with_str(|v| v == out))
+    })
+}
+
+/// Resolve one `ORDER BY` key expression against the clause's projected items
+/// when `!keys_read_incoming`:
+/// - A bare variable that unambiguously matches one item's explicit alias
+///   resolves to that item's incoming expression (e.g. `n.k AS val` → `n.k`,
+///   `id(n) AS nid` → `id(n)`).
+/// - A bare variable matching multiple aliases is ambiguous and returns `None`.
+/// - Any other expression is accepted only if none of its referenced variables
+///   are shadowed by the projection (so it reads the incoming row directly).
+fn resolve_projected_order_expr<'a>(expr: &'a Expr, items: &'a [Projection]) -> Option<&'a Expr> {
+    if let Expr::Variable(name) = expr {
+        let mut matched: Option<&'a Expr> = None;
+        for item in items {
+            if item.alias.as_ref() == Some(name) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(&item.expr);
+            }
+        }
+        if let Some(target) = matched {
+            return Some(target);
+        }
+        return name.with_str(|n| !is_shadowed(n, items)).then_some(expr);
+    }
+    relate_ir::all_vars_satisfy(expr, |var| !is_shadowed(var, items)).then_some(expr)
 }
 
 fn id_basis_of(
     var: &SmallName,
     direction: Extremum,
     items: &[Projection],
-    order: &[OrderItem],
+    order: &[&Expr],
 ) -> Option<OrderBasis> {
     if order.len() != 1 {
         return None;
@@ -99,10 +145,10 @@ fn property_basis_of(
     key: &SmallName,
     direction: Extremum,
     items: &[Projection],
-    order: &[OrderItem],
+    order: &[&Expr],
 ) -> Option<OrderBasis> {
     let safe = |expr: &Expr| cannot_fail_over_node(expr, var);
-    (items.iter().all(|item| safe(&item.expr)) && order.iter().all(|k| safe(&k.expr))).then(|| {
+    (items.iter().all(|item| safe(&item.expr)) && order.iter().all(|k| safe(k))).then(|| {
         OrderBasis::Property {
             var: var.clone(),
             key: key.clone(),

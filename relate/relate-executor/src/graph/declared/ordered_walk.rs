@@ -14,18 +14,89 @@
 //! ([`RangeIndex::answers_extremum`]), the one condition under which the
 //! key order is the `ORDER BY` order.
 
-use relate_core::NodeId;
+use std::cmp::Ordering;
+
+use relate_core::{NodeId, Value};
 
 use super::order::{order_key, Extremum, OrderKey};
 use crate::graph::*;
+
+/// Optional starting cursor for an [`OrderedPostedWalk`].
+///
+/// Only `Int` and `String` values that match the index's single-variant key
+/// family seed the walk; any other value falls back to [`Self::Open`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OrderedWalkStart {
+    /// Start at the index's `extremum` end (first key for `Min`, last for `Max`).
+    Open,
+    /// Start strictly past the given key (`>` for `Min`, `<` for `Max`).
+    Exclusive(Value),
+    /// Start at or past the given key (`>=` for `Min`, `<=` for `Max`).
+    Inclusive(Value),
+}
+
+impl OrderedWalkStart {
+    /// Build a cursor from a comparison bound when `value` belongs to a
+    /// single-variant key family (`Int` or `String`) an extremum-capable range
+    /// index can seek from.
+    pub(crate) fn from_bound(value: Value, inclusive: bool) -> Option<Self> {
+        match value {
+            Value::Int(_) | Value::String(_) => Some(if inclusive {
+                Self::Inclusive(value)
+            } else {
+                Self::Exclusive(value)
+            }),
+            _ => None,
+        }
+    }
+
+    /// The tighter of two non-open cursors toward `direction`:
+    /// - `Extremum::Min` keeps the larger lower bound (`Exclusive` beats
+    ///   `Inclusive` on equal keys).
+    /// - `Extremum::Max` keeps the smaller upper bound (`Exclusive` beats
+    ///   `Inclusive` on equal keys).
+    ///
+    /// Returns `None` when the two bounds belong to different value families
+    /// (e.g. `Int` vs `String`), signaling the caller to fall back to `Open`.
+    pub(crate) fn tighter(self, other: Self, direction: Extremum) -> Option<Self> {
+        let (a_val, a_inc) = match &self {
+            Self::Open => return Some(other),
+            Self::Exclusive(v) => (v, false),
+            Self::Inclusive(v) => (v, true),
+        };
+        let (b_val, b_inc) = match &other {
+            Self::Open => return Some(self),
+            Self::Exclusive(v) => (v, false),
+            Self::Inclusive(v) => (v, true),
+        };
+        let cmp = match (a_val, b_val) {
+            (Value::Int(a), Value::Int(b)) => a.cmp(b),
+            (Value::String(a), Value::String(b)) => a.cmp(b),
+            _ => return None,
+        };
+        let prefer_other = match (direction, cmp) {
+            (Extremum::Min, Ordering::Less) | (Extremum::Max, Ordering::Greater) => true,
+            (Extremum::Min, Ordering::Greater) | (Extremum::Max, Ordering::Less) => false,
+            (_, Ordering::Equal) => a_inc && !b_inc,
+        };
+        Some(if prefer_other { other } else { self })
+    }
+}
+
+/// Internal cursor position in a range index's key order.
+enum WalkCursor {
+    Open,
+    Exclusive(OrderKey),
+    Inclusive(OrderKey),
+}
 
 /// A position in one range index's key order at a snapshot.
 pub(crate) struct OrderedPostedWalk {
     pair: (u32, u32),
     ts: u64,
     direction: Extremum,
-    /// The last key whose bucket was handed out; `None` before the first.
-    at: Option<OrderKey>,
+    /// Where the next step begins; advances to `Exclusive(key)` after each bucket.
+    cursor: WalkCursor,
 }
 
 /// What one step of an [`OrderedPostedWalk`] found.
@@ -59,6 +130,7 @@ impl Graph {
     /// `Max`-first) key order at `ts`. `None` when the store has no such
     /// index or it cannot answer in key order (see the module doc); never
     /// builds a pair.
+    #[cfg(test)]
     pub(crate) fn ordered_posted_walk_at(
         &self,
         label: &str,
@@ -66,12 +138,47 @@ impl Graph {
         direction: Extremum,
         ts: u64,
     ) -> Option<OrderedPostedWalk> {
+        self.ordered_posted_walk_from(label, key, direction, ts, OrderedWalkStart::Open)
+    }
+
+    /// A walk over `(label, key)`'s declared range index starting from `start`
+    /// (falling back to [`OrderedWalkStart::Open`] if `start`'s key variant
+    /// does not match the index's single-variant key family).
+    pub(crate) fn ordered_posted_walk_from(
+        &self,
+        label: &str,
+        key: &str,
+        direction: Extremum,
+        ts: u64,
+        start: OrderedWalkStart,
+    ) -> Option<OrderedPostedWalk> {
         let pair = self.ordered_posted_pair(label, key)?;
+        let cursor = match start {
+            OrderedWalkStart::Open => WalkCursor::Open,
+            OrderedWalkStart::Exclusive(v) => {
+                let matched_key = order_key(&v).filter(|k| {
+                    self.indexes
+                        .range_pairs
+                        .get(&pair)
+                        .is_some_and(|st| st.cursor_matches_variant(k))
+                });
+                matched_key.map_or(WalkCursor::Open, WalkCursor::Exclusive)
+            }
+            OrderedWalkStart::Inclusive(v) => {
+                let matched_key = order_key(&v).filter(|k| {
+                    self.indexes
+                        .range_pairs
+                        .get(&pair)
+                        .is_some_and(|st| st.cursor_matches_variant(k))
+                });
+                matched_key.map_or(WalkCursor::Open, WalkCursor::Inclusive)
+            }
+        };
         Some(OrderedPostedWalk {
             pair,
             ts,
             direction,
-            at: None,
+            cursor,
         })
     }
 
@@ -88,7 +195,13 @@ impl Graph {
                 let Some(st) = pairs.get(&walk.pair) else {
                     return WalkStep::Gone;
                 };
-                let Some((key, postings)) = st.step_from(walk.at.as_ref(), walk.direction) else {
+                let (from, inclusive) = match &walk.cursor {
+                    WalkCursor::Open => (None, false),
+                    WalkCursor::Exclusive(k) => (Some(k), false),
+                    WalkCursor::Inclusive(k) => (Some(k), true),
+                };
+                let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction)
+                else {
                     return WalkStep::Exhausted;
                 };
                 (key.clone(), postings.copy_ids())
@@ -102,7 +215,7 @@ impl Graph {
                     .is_some()
                 })
                 .collect();
-            walk.at = Some(key);
+            walk.cursor = WalkCursor::Exclusive(key);
             if !live.is_empty() {
                 live.sort_unstable();
                 return WalkStep::Bucket(live);

@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{rejects_null_property, Expr, NodePattern, PathPattern};
+use relate_ir::{key_of, orient, rejects_null_property, BinaryOp, Expr, NodePattern, PathPattern};
+use relate_names::SmallName;
 
-use super::expr_safety::is_bare_node_scan_of;
+use super::expr_safety::{is_bare_node_scan_of, where_cannot_fail_over_vars};
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
 use super::pushdown::flatten_and_owned;
-use crate::graph::{Extremum, NodeScanRange, OrderedPostedWalk, WalkStep};
+use crate::graph::{Extremum, NodeScanRange, OrderedPostedWalk, OrderedWalkStart, WalkStep};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{extract_id_bounds, IdBounds};
 use crate::row::Row;
@@ -30,18 +31,91 @@ use crate::row::Row;
 ///   order map, both ends the same `Int` or `String` key variant);
 /// - some conjunct of the clause's `WHERE` rejects a null `n.key`, so the
 ///   nodes the index never posts (no value) cannot have been answers.
+///
+/// When every conjunct in `WHERE` is guaranteed not to raise over `var` and
+/// one or more conjuncts bound `var.key` from the walk's starting side (`>` /
+/// `>=` / `=` for `Min`, `<` / `<=` / `=` for `Max`, including mirrored
+/// operands and `$param` bounds), the walk starts at the tightest matching
+/// cursor instead of from the index's extreme end.
 pub(crate) fn ordered_arm(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
     row: &Row,
     conjuncts: &[Expr],
+    params: &BTreeMap<String, Value>,
     basis: &OrderBasis,
 ) -> Option<OrderedPostedWalk> {
     with_ordered_target(graph, np, row, conjuncts, basis, |label, key, direction| {
+        let start = ordered_property_cursor(
+            basis.var(),
+            basis_property_key(basis)?,
+            direction,
+            conjuncts,
+            params,
+        );
         graph
             .base()
-            .ordered_posted_walk_at(label, key, direction, graph.snapshot_ts())
+            .ordered_posted_walk_from(label, key, direction, graph.snapshot_ts(), start)
     })
+}
+
+fn basis_property_key(basis: &OrderBasis) -> Option<&SmallName> {
+    match basis {
+        OrderBasis::Property { key, .. } => Some(key),
+        OrderBasis::Id { .. } => None,
+    }
+}
+
+/// Extract the tightest starting cursor for an ordered range-index walk over
+/// `(var, key)` in `direction` from `conjuncts` and `params`.
+///
+/// Returns [`OrderedWalkStart::Open`] whenever any conjunct could raise on a
+/// skipped row, when no conjunct bounds `(var, key)` from the walk's starting
+/// side with an `Int` or `String` value, or when conflicting value families
+/// appear across bounds.
+fn ordered_property_cursor(
+    var: &SmallName,
+    key: &SmallName,
+    direction: Extremum,
+    conjuncts: &[Expr],
+    params: &BTreeMap<String, Value>,
+) -> OrderedWalkStart {
+    if !conjuncts
+        .iter()
+        .all(|c| where_cannot_fail_over_vars(c, &[var], params))
+    {
+        return OrderedWalkStart::Open;
+    }
+    let mut best = OrderedWalkStart::Open;
+    for conjunct in conjuncts {
+        let Expr::Binary { op, left, right } = conjunct else {
+            continue;
+        };
+        let Some((prop, bound, oriented_op)) = orient(|e| key_of(e, var), left, right, *op) else {
+            continue;
+        };
+        if prop != key {
+            continue;
+        }
+        let inclusive = match (direction, oriented_op) {
+            (Extremum::Min, BinaryOp::Gt) | (Extremum::Max, BinaryOp::Lt) => false,
+            (Extremum::Min, BinaryOp::Gte) | (Extremum::Max, BinaryOp::Lte) | (_, BinaryOp::Eq) => {
+                true
+            }
+            _ => continue,
+        };
+        let Some(value) = bound.seek_value(params) else {
+            continue;
+        };
+        let Some(candidate) = OrderedWalkStart::from_bound(value, inclusive) else {
+            continue;
+        };
+        let Some(merged) = best.tighter(candidate, direction) else {
+            return OrderedWalkStart::Open;
+        };
+        best = merged;
+    }
+    best
 }
 
 /// Whether [`ordered_arm`] would serve the clause — the same decision, asked
