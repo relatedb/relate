@@ -115,6 +115,14 @@ pub(super) fn rank_streamed(
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<Vec<(i64, f64)>> {
     let mut compiled = compile(graph, corpus, group, FRONTIER_ENTRY_BYTES)?;
+    // A required leaf nothing can satisfy empties the intersection before
+    // any posting entry is read.
+    if compiled
+        .eval
+        .has_unsatisfiable_must(|leaf| compiled.cursors.iter().any(|c| c.leaf == leaf))
+    {
+        return Ok(Vec::new());
+    }
     // The scan's work facts (ADR-0897 §9): per-leaf matching documents
     // read and documents the boolean algebra admitted for scoring.
     let mut work = crate::metrics::FulltextScanCounters::default();
@@ -218,6 +226,17 @@ fn merge(
     // The cursors on one document come out in cursor order, which is
     // query order.
     let mut frontier = Frontier::new(cursors);
+    // Positioning read each source's first entry; a required leaf none of
+    // whose sources has a document (a phrase whose terms never line up)
+    // ends the scan here.
+    if scan.eval_root.has_unsatisfiable_must(|leaf| {
+        cursors
+            .iter()
+            .zip(&frontier.heads)
+            .any(|(c, head)| c.leaf == leaf && head.is_some())
+    }) {
+        return Ok(());
+    }
     let kind = scan.detail.entity_kind();
     let mut leaf_scores = LeafScores::new(scan.leaf_boosts.len());
     let mut at_doc: Vec<(usize, f64)> = Vec::new();

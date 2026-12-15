@@ -70,6 +70,16 @@ enum EvalNode {
 }
 
 impl EvalGroup {
+    /// Whether a required leaf of this group's own clauses has no source for
+    /// which `live` holds: the intersection is then empty whatever the other
+    /// clauses hold, so the merge need not read further.
+    pub(super) fn has_unsatisfiable_must(&self, live: impl Fn(usize) -> bool) -> bool {
+        self.clauses.iter().any(|clause| {
+            clause.occur == Occur::Must
+                && matches!(clause.node, EvalNode::Leaf(leaf) if !live(leaf))
+        })
+    }
+
     /// Evaluate Lucene `BooleanQuery` semantics for this group on the current
     /// document: returns `None` when any `MustNot` child matched, any `Must`
     /// child missed, or no `Must`/`Should` child matched (which also rejects

@@ -206,6 +206,11 @@ pub(crate) struct FieldStats {
     pub(crate) total_len: usize,
     pub(crate) postings: HashMap<String, TermPostings>,
     pub(crate) lengths: Vec<u32>,
+    /// Ascending `(document, position)` start of every non-first,
+    /// non-empty list element (ADR-0805): what keeps an exact phrase
+    /// inside one element when dropped stop words leave a gap as wide as
+    /// the inter-element one.
+    pub(crate) element_starts: Vec<(u32, u32)>,
 }
 
 impl FieldStats {
@@ -226,6 +231,18 @@ impl FieldStats {
         f64::from(self.lengths[doc as usize])
     }
 
+    /// Whether an element starts in `doc` after position `start` and at or
+    /// before `end`, i.e. whether a phrase spanning `start..=end` bridges
+    /// two list elements.
+    pub(crate) fn crosses_element_boundary(&self, doc: u32, start: u32, end: u32) -> bool {
+        let next = self
+            .element_starts
+            .partition_point(|&key| key <= (doc, start));
+        self.element_starts
+            .get(next)
+            .is_some_and(|&key| key <= (doc, end))
+    }
+
     /// Merge another build's chunk statistics into this one (ADR-0832's
     /// in-order chunk merge): counts sum, lengths concatenate, postings
     /// append in document order (`TermPostings::append` rebases
@@ -234,6 +251,7 @@ impl FieldStats {
         self.docs += other.docs;
         self.total_len += other.total_len;
         self.lengths.extend_from_slice(&other.lengths);
+        self.element_starts.extend(other.element_starts);
         for (term, term_postings) in other.postings {
             self.postings
                 .entry(term)
@@ -247,6 +265,7 @@ impl FieldStats {
     /// packed positions, and the length column's slots.
     pub(crate) fn heap_bytes(&self) -> usize {
         let mut bytes = self.lengths.capacity() * std::mem::size_of::<u32>();
+        bytes += self.element_starts.capacity() * std::mem::size_of::<(u32, u32)>();
         bytes += self.postings.capacity()
             * (std::mem::size_of::<String>() + std::mem::size_of::<TermPostings>());
         for (term, term_postings) in &self.postings {
@@ -372,5 +391,50 @@ impl Corpus {
             bytes += field.property.len() + field.stats.heap_bytes() + field.directory_bytes();
         }
         bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(element_starts: &[(u32, u32)]) -> FieldStats {
+        FieldStats {
+            element_starts: element_starts.to_vec(),
+            ..FieldStats::default()
+        }
+    }
+
+    /// A span crosses exactly when an element of the same document starts
+    /// after its first position and at or before its last.
+    #[test]
+    fn a_span_crosses_a_boundary_only_inside_its_own_document() {
+        let stat = stats(&[(0, 101), (0, 250), (2, 101)]);
+        // Before, at and after the boundary of document 0.
+        assert!(!stat.crosses_element_boundary(0, 0, 100));
+        assert!(stat.crosses_element_boundary(0, 0, 101));
+        assert!(stat.crosses_element_boundary(0, 100, 102));
+        // Starting on the boundary is inside the later element.
+        assert!(!stat.crosses_element_boundary(0, 101, 200));
+        assert!(stat.crosses_element_boundary(0, 101, 250));
+        assert!(stat.crosses_element_boundary(0, 0, 1000));
+        assert!(!stat.crosses_element_boundary(0, 250, 1000));
+        // A document without boundaries never crosses, whatever its
+        // neighbours hold.
+        assert!(!stat.crosses_element_boundary(1, 0, u32::MAX));
+        assert!(stat.crosses_element_boundary(2, 0, 101));
+        assert!(!stat.crosses_element_boundary(3, 0, u32::MAX));
+        assert!(!FieldStats::default().crosses_element_boundary(0, 0, u32::MAX));
+    }
+
+    /// Merging chunks keeps the boundaries in document order and counts
+    /// them in the retained estimate.
+    #[test]
+    fn merge_appends_boundaries_and_the_estimate_counts_them() {
+        let mut left = stats(&[(0, 101)]);
+        left.merge(stats(&[(5, 101), (5, 202)]));
+        assert_eq!(left.element_starts, [(0, 101), (5, 101), (5, 202)]);
+        assert!(left.crosses_element_boundary(5, 150, 202));
+        assert!(left.heap_bytes() >= 3 * std::mem::size_of::<(u32, u32)>());
     }
 }

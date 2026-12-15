@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use relate_core::{PropertyMap, Value};
 
+use super::analyzer::FieldTokens;
 use super::Analyzer;
 use crate::exec::candidates::{index_population, node_population_ids};
 use crate::exec::parallel::{run_chunks_parallel, ChunkSource};
@@ -204,7 +205,10 @@ fn field_chunks(detail: &IndexDetailSpec, docs: usize, doc_base: u32) -> Vec<Fie
 /// either (Lucene's own document count counts only documents with terms
 /// in the field).
 fn post_document(chunk: &mut FieldChunk, slot: usize, value: Option<&Value>, index: Analyzer) {
-    let mut tokens = value
+    let FieldTokens {
+        mut tokens,
+        element_starts,
+    } = value
         .map(|value| index.value_positioned_tokens(value))
         .unwrap_or_default();
     if tokens.is_empty() {
@@ -217,6 +221,10 @@ fn post_document(chunk: &mut FieldChunk, slot: usize, value: Option<&Value>, ind
         .doc_base
         .checked_add(u32::try_from(slot).expect("a corpus holds at most u32::MAX documents"))
         .expect("a corpus holds at most u32::MAX documents");
+    chunk
+        .stats
+        .element_starts
+        .extend(element_starts.into_iter().map(|pos| (doc, pos)));
     chunk.stats.docs += 1;
     chunk.stats.total_len += tokens.len();
     let length =

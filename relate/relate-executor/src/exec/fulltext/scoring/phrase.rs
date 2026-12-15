@@ -1,6 +1,7 @@
 //! Exact-phrase scheduling, shortest-df-first posting intersection, and
 //! monotonic zero-alloc position verification (ADR-0805).
 
+use super::super::analyzer::POSITION_INCREMENT_GAP;
 use super::super::query::Phrase;
 use super::{bm25_idf, bm25_score};
 use crate::fulltext_corpus::{FieldStats, TermPostings};
@@ -20,6 +21,9 @@ struct PhrasePostings<'a> {
 /// `O(df_min log df_max)`.
 pub(super) struct ScheduledPhrase<'a> {
     phrase_idf: f64,
+    /// The phrase's widest term offset: only a phrase wider than the list
+    /// gap can span two list elements.
+    last_offset: u32,
     lead: PhrasePostings<'a>,
     followers: Vec<PhrasePostings<'a>>,
     stat: &'a FieldStats,
@@ -45,6 +49,7 @@ impl<'a> ScheduledPhrase<'a> {
         let lead = iter.next().expect("Phrase is non-empty by construction");
         Some(Self {
             phrase_idf,
+            last_offset: phrase.rest.last().unwrap_or(&phrase.first).offset,
             lead,
             followers: iter.collect(),
             stat,
@@ -59,6 +64,7 @@ impl<'a> ScheduledPhrase<'a> {
     pub(super) fn matches(&self) -> PhraseMatches<'a> {
         PhraseMatches {
             phrase_idf: self.phrase_idf,
+            last_offset: self.last_offset,
             lead: self.lead,
             followers: self
                 .followers
@@ -76,6 +82,7 @@ impl<'a> ScheduledPhrase<'a> {
 /// The lazy intersection behind [`ScheduledPhrase::matches`].
 pub(in crate::exec::fulltext) struct PhraseMatches<'a> {
     phrase_idf: f64,
+    last_offset: u32,
     lead: PhrasePostings<'a>,
     followers: Vec<PhraseFollower<'a>>,
     lead_idx: usize,
@@ -113,7 +120,12 @@ impl Iterator for PhraseMatches<'_> {
                     continue 'docs;
                 }
             }
-            let freq = count_phrase_occurrences(self.lead, self.lead_idx, &mut self.followers);
+            let (last_offset, stat) = (self.last_offset, self.stat);
+            let freq =
+                count_phrase_occurrences(self.lead, self.lead_idx, &mut self.followers, |start| {
+                    last_offset <= POSITION_INCREMENT_GAP
+                        || !stat.crosses_element_boundary(doc, start, start + last_offset)
+                });
             self.lead_idx += 1;
             if freq > 0 {
                 let score = bm25_score(
@@ -194,6 +206,7 @@ fn count_phrase_occurrences(
     lead: PhrasePostings<'_>,
     lead_idx: usize,
     followers: &mut [PhraseFollower<'_>],
+    within_element: impl Fn(u32) -> bool,
 ) -> u32 {
     let mut freq = 0u32;
     'anchor: for &anchor_pos in lead.postings.positions_at(lead_idx) {
@@ -210,7 +223,9 @@ fn count_phrase_occurrences(
                 Seek::Exhausted => return freq,
             }
         }
-        freq += 1;
+        if within_element(base) {
+            freq += 1;
+        }
     }
     freq
 }
@@ -245,6 +260,7 @@ mod tests {
             total_len: 12,
             postings: HashMap::from([("a".to_string(), a), ("b".to_string(), b)]),
             lengths: vec![3, 5, 2, 2],
+            element_starts: Vec::new(),
         };
 
         let run = |terms: &[(&str, u32)]| -> Option<Vec<(u32, f64)>> {

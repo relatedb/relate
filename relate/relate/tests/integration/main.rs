@@ -127,6 +127,7 @@ mod fulltext_phrases;
 mod fulltext_prefix_directory;
 mod fulltext_query_strictness;
 mod fulltext_search_semantics;
+mod fulltext_term_resolution;
 mod function_catalogue_names;
 mod generator_batch_tail;
 mod generator_input_streams;

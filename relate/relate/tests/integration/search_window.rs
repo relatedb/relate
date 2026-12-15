@@ -36,6 +36,70 @@ fn claim_store() -> relate::Connection {
     c
 }
 
+/// A local binder named like the score alias hides it in its own body: the
+/// conjunct reads the binder, not the score, so it restricts the window
+/// exactly like the same predicate spelled with another local name. The
+/// source list and a `reduce` initializer still read the score.
+#[test]
+fn a_local_binder_is_not_a_search_score_read() {
+    let mut c = claim_store();
+    for predicate in [
+        "any(x IN ['candidate1'] WHERE n.name = x)",
+        "any(s IN ['candidate1'] WHERE n.name = s)",
+        "n.name IN [s IN ['candidate1'] | s]",
+        "n.name = reduce(s = '', x IN ['candidate1'] | s + x)",
+        "n.name = reduce(a = '', s IN ['candidate1'] | a + s)",
+    ] {
+        let result = c
+            .query(&format!(
+                "MATCH (n) SEARCH n IN (VECTOR INDEX claimNodes FOR [1.0, 0.0] LIMIT 1) \
+                 SCORE AS s WHERE {predicate} RETURN n.name AS name"
+            ))
+            .unwrap();
+        assert_eq!(first_column_strings(&result), ["candidate1"], "{predicate}");
+    }
+    // A read of the score in the source or initializer is a real score
+    // read: the conjunct post-filters the window, which keeps the best hit.
+    for predicate in [
+        "any(s IN [s] WHERE s > 5)",
+        "reduce(s = s, x IN [1] | s + x) > 5",
+    ] {
+        let result = c
+            .query(&format!(
+                "MATCH (n) SEARCH n IN (VECTOR INDEX claimNodes FOR [1.0, 0.0] LIMIT 1) \
+                 SCORE AS s WHERE {predicate} RETURN n.name AS name"
+            ))
+            .unwrap();
+        assert!(first_column_strings(&result).is_empty(), "{predicate}");
+    }
+}
+
+/// A bare map selector reads the score (`n{s}` is `n{s: s}`), so the
+/// conjunct waits for the ranked score exactly like the explicit spelling;
+/// a property selector never does.
+#[test]
+fn a_map_selector_reads_the_search_score_after_ranking() {
+    let mut c = claim_store();
+    for selector in ["n{s}.s", "n{s: s}.s"] {
+        let result = c
+            .query(&format!(
+                "MATCH (seed:Other {{name: 'distractor1'}}), (n) \
+                 SEARCH n IN (VECTOR INDEX claimNodes FOR seed.embedding LIMIT 1) \
+                 SCORE AS s WHERE {selector} > 0.99 RETURN n.name AS name"
+            ))
+            .unwrap();
+        assert_eq!(first_column_strings(&result), ["distractor1"], "{selector}");
+    }
+    // `n{.s}` is a property of `n`, not the alias: it restricts the window.
+    let result = c
+        .query(
+            "MATCH (n) SEARCH n IN (VECTOR INDEX claimNodes FOR [1.0, 0.0] LIMIT 1) \
+             SCORE AS s WHERE n{.name}.name = 'candidate1' RETURN n.name AS name",
+        )
+        .unwrap();
+    assert_eq!(first_column_strings(&result), ["candidate1"]);
+}
+
 /// A score read inside a correlated subquery body is still a score
 /// conjunct (the window split's whole-tree classification): it rides
 /// the SEARCH clause's post-filter with the score attached — on the

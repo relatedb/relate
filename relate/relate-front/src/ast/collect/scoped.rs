@@ -172,6 +172,29 @@ pub(super) fn binder_names_of(expr: &Expr) -> Option<Vec<&SmallName>> {
     binder_scope(expr).map(|scope| scope.binders)
 }
 
+/// Whether `child`, an expression child of `parent`, sits inside a scope
+/// of `parent` that binds `name`: the binder shadows the name in its body
+/// but not in the source list or initializer ([`BinderScope::outer`]).
+pub(super) fn shadows_in_child(parent: &Expr, child: &Expr, name: &SmallName) -> bool {
+    let Some(scope) = binder_scope(parent) else {
+        return false;
+    };
+    if !scope.binders.contains(&name) {
+        return false;
+    }
+    let mut index = 0;
+    let position = parent.try_for_each_edge(|edge| {
+        if let ExprEdge::Expr(expr) = edge {
+            if std::ptr::eq(expr, child) {
+                return Err(index);
+            }
+            index += 1;
+        }
+        Ok(())
+    });
+    position.is_err_and(|at| at >= scope.outer)
+}
+
 fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
     match &expr.kind {
         ExprKind::ListComprehension(c) => Some(BinderScope {

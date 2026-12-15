@@ -106,6 +106,21 @@ type FuzzyKey<'a> = (u8, Reverse<usize>, &'a str);
 /// [`MAX_FUZZY_EXPANSIONS`]. A candidate's frequency is its posting list's
 /// length — the document frequency the list subsumes.
 fn expand_fuzzy(term: &str, max_edits: u8, stat: &FieldStats) -> Vec<Alternative> {
+    // A zero budget admits only the fuzzy token's own spelling, so one
+    // dictionary probe answers it instead of a scan of the vocabulary. The
+    // token keeps its pre-analysis spelling (a plain term may be stemmed or
+    // folded), at the exact-match weight; an empty token matches nothing,
+    // as the distance rule would decide.
+    if max_edits == 0 {
+        return if !term.is_empty() && stat.postings.contains_key(term) {
+            vec![Alternative {
+                term: term.to_owned(),
+                weight: 1.0,
+            }]
+        } else {
+            Vec::new()
+        };
+    }
     let term_chars: Vec<char> = term.chars().collect();
     let query_chars = term_chars.len();
     // A max-heap on the result order keeps the best `MAX_FUZZY_EXPANSIONS`
@@ -359,6 +374,7 @@ mod tests {
                 })
                 .collect(),
             lengths: vec![1; 10],
+            element_starts: Vec::new(),
         }
     }
 

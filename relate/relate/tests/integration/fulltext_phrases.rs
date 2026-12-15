@@ -7,7 +7,7 @@ use crate::common;
 use common::fixtures::connection;
 use common::fulltext::fulltext_agree;
 use common::fulltext::sorted_names;
-use common::rows::run;
+use common::rows::{column_strings, run};
 
 /// Exact phrase terms match adjacent tokens in order inside one indexed field
 /// only, and compose with field prefixes, boosts, and boolean operators; an
@@ -123,8 +123,7 @@ fn natural_language_quoting_and_backslash_escaping() {
     );
 }
 
-/// Distinct elements of a string-list property carry a position gap so a
-/// phrase never bridges across element boundaries.
+/// An adjacent phrase must fit inside one string-list element.
 #[test]
 fn phrases_do_not_cross_string_list_element_boundaries() {
     let mut c = connection();
@@ -150,6 +149,136 @@ fn phrases_do_not_cross_string_list_element_boundaries() {
         )),
         vec!["together"]
     );
+}
+
+/// `cat`, `n` removed stop words, `hat`: the phrase whose position gap is
+/// `n + 1` under the `english` analyzer.
+fn stop_word_phrase(n: usize) -> String {
+    format!("cat {}hat", "the ".repeat(n))
+}
+
+#[test]
+fn stop_word_gaps_do_not_bridge_node_list_elements() {
+    let mut c = connection();
+    let phrase = stop_word_phrase(100);
+    run(
+        &mut c,
+        &format!(
+            "CREATE (:Doc {{name: 'split', t: ['cat', 'hat']}}), \
+             (:Doc {{name: 'scalar', t: '{phrase}'}}), \
+             (:Doc {{name: 'list', t: ['cat', 'hat', '{phrase}']}}), \
+             (:Doc {{name: 'adjacent', t: 'cat hat'}})"
+        ),
+    );
+    run(
+        &mut c,
+        "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.t] \
+         OPTIONS {indexConfig: {`fulltext.analyzer`: 'english'}}",
+    );
+    run(&mut c, "CALL db.awaitIndexes()");
+
+    let query = format!("\"{phrase}\"");
+    let hits = fulltext_agree(&mut c, "Doc", "ft", "name", 10, &query);
+    assert_eq!(sorted_names(&hits), ["list", "scalar"]);
+    let top = column_strings(
+        &mut c,
+        &format!(
+            "CALL db.index.fulltext.queryNodes('ft', '{query}', {{limit: 1}}) \
+             YIELD node RETURN node.name"
+        ),
+    );
+    assert_eq!(top, ["scalar"]);
+}
+
+/// Stop-word gaps of 99..=102 words around the list gap, an element made
+/// only of stop words, three elements, and stop words leading or trailing
+/// an element: a phrase matches exactly where one element (or one scalar
+/// string) holds all its words, and never across a boundary.
+#[test]
+fn stop_word_gaps_around_the_list_gap_never_bridge_elements() {
+    let mut c = connection();
+    let gaps = [99, 100, 101, 102];
+    let mut creates = vec![
+        "(:Doc {name: 'split', t: ['cat', 'hat']})".to_string(),
+        "(:Doc {name: 'adjacent', t: 'cat hat'})".to_string(),
+        "(:Doc {name: 'empty_middle', t: ['cat', 'the the', 'hat']})".to_string(),
+        "(:Doc {name: 'three', t: ['a cat', 'hat b', 'c']})".to_string(),
+        "(:Doc {name: 'lead_trail', t: ['cat the', 'the hat']})".to_string(),
+        "(:Doc {name: 'trail_lead', t: ['cat the the', 'the the hat']})".to_string(),
+    ];
+    for n in gaps {
+        let phrase = stop_word_phrase(n);
+        creates.push(format!("(:Doc {{name: 'scalar{n}', t: '{phrase}'}})"));
+        creates.push(format!(
+            "(:Doc {{name: 'listed{n}', t: ['x', '{phrase}', 'y']}})"
+        ));
+    }
+    run(&mut c, &format!("CREATE {}", creates.join(", ")));
+    run(
+        &mut c,
+        "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.t] \
+         OPTIONS {indexConfig: {`fulltext.analyzer`: 'english'}}",
+    );
+    run(&mut c, "CALL db.awaitIndexes()");
+
+    for n in gaps {
+        let hits = fulltext_agree(
+            &mut c,
+            "Doc",
+            "ft",
+            "name",
+            20,
+            &format!("\"{}\"", stop_word_phrase(n)),
+        );
+        assert_eq!(
+            sorted_names(&hits),
+            [format!("listed{n}"), format!("scalar{n}")],
+            "gap of {n} stop words"
+        );
+    }
+    // The adjacent phrase fits only the one element that holds both words;
+    // none of the list shapes above bridge it (`three`'s `hat` leads its
+    // own element, `a cat` ends its predecessor).
+    let hits = fulltext_agree(&mut c, "Doc", "ft", "name", 20, "\"cat hat\"");
+    assert_eq!(sorted_names(&hits), ["adjacent"]);
+}
+
+#[test]
+fn stop_word_gaps_do_not_bridge_relationship_list_elements() {
+    let mut c = connection();
+    let phrase = stop_word_phrase(100);
+    run(
+        &mut c,
+        &format!(
+            "CREATE ()-[:REL {{name: 'split', t: ['cat', 'hat']}}]->(), \
+             ()-[:REL {{name: 'list', t: ['cat', '{phrase}']}}]->(), \
+             ()-[:REL {{name: 'cat', t: 'cat'}}]->()"
+        ),
+    );
+    run(
+        &mut c,
+        "CREATE FULLTEXT INDEX ft FOR ()-[r:REL]-() ON EACH [r.t] \
+         OPTIONS {indexConfig: {`fulltext.analyzer`: 'english'}}",
+    );
+    run(&mut c, "CALL db.awaitIndexes()");
+
+    let hits = column_strings(
+        &mut c,
+        &format!(
+            "CALL db.index.fulltext.queryRelationships('ft', '\"{phrase}\"') \
+             YIELD relationship RETURN relationship.name"
+        ),
+    );
+    assert_eq!(hits, ["list"]);
+    let top = column_strings(
+        &mut c,
+        &format!(
+            "MATCH ()-[r:REL]->() \
+             SEARCH r IN (FULLTEXT INDEX ft FOR '\"{phrase}\"' LIMIT 1) \
+             RETURN r.name"
+        ),
+    );
+    assert_eq!(top, hits);
 }
 
 /// Under the `english` analyzer, dropped stop words leave position gaps so

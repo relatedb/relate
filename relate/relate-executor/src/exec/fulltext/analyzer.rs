@@ -353,10 +353,24 @@ pub(super) struct PositionedToken {
     pub(super) pos: u32,
 }
 
+/// A field's positioned tokens beside the position each non-first,
+/// non-empty list element starts at. The gap alone cannot keep a phrase
+/// inside one element: dropped stop words leave position gaps as wide as
+/// [`POSITION_INCREMENT_GAP`], so the boundaries are recorded and checked
+/// explicitly (ADR-0805).
+#[derive(Default)]
+pub(super) struct FieldTokens {
+    pub(super) tokens: Vec<PositionedToken>,
+    /// Ascending start position of every non-empty element after the
+    /// first (the position its leading token would take were it unstopped).
+    pub(super) element_starts: Vec<u32>,
+}
+
 /// Position gap inserted between distinct non-empty elements of a
 /// string-list property (Lucene's `Analyzer.getPositionIncrementGap`
-/// convention, ADR-0805) so an exact phrase never bridges across distinct
-/// array elements.
+/// convention, ADR-0805). Removed stop words can leave the same gap, so
+/// the gap is not what separates elements: [`FieldTokens::element_starts`]
+/// is.
 pub(super) const POSITION_INCREMENT_GAP: u32 = 100;
 
 impl Analyzer {
@@ -384,19 +398,24 @@ impl Analyzer {
             .collect()
     }
 
-    fn push_value_tokens(self, value: &Value, out: &mut Vec<PositionedToken>) {
+    fn push_value_tokens(self, value: &Value, out: &mut FieldTokens) {
         match value {
             Value::String(text) => {
                 let tokens = self.analyze_positioned(text);
                 if tokens.is_empty() {
                     return;
                 }
-                let offset = out.last().map_or(0, |last| {
-                    last.pos
+                let offset = if let Some(last) = out.tokens.last() {
+                    let start = last
+                        .pos
                         .checked_add(1 + POSITION_INCREMENT_GAP)
-                        .expect("a fulltext field holds at most u32::MAX positions")
-                });
-                out.extend(tokens.into_iter().map(|token| {
+                        .expect("a fulltext field holds at most u32::MAX positions");
+                    out.element_starts.push(start);
+                    start
+                } else {
+                    0
+                };
+                out.tokens.extend(tokens.into_iter().map(|token| {
                     PositionedToken {
                         term: token.term,
                         pos: offset
@@ -422,8 +441,8 @@ impl Analyzer {
     /// property value at all (live 2026.10.1 rejects it with 22N39, "cannot be
     /// stored in properties") — but it keeps the walker total over the value
     /// model instead of silently dropping an inner list.
-    pub(super) fn value_positioned_tokens(self, value: &Value) -> Vec<PositionedToken> {
-        let mut out = Vec::new();
+    pub(super) fn value_positioned_tokens(self, value: &Value) -> FieldTokens {
+        let mut out = FieldTokens::default();
         self.push_value_tokens(value, &mut out);
         out
     }
@@ -680,5 +699,48 @@ mod tests {
             Analyzer::from_value(&Value::Int(42)).unwrap_err(),
             Error::ty("Type mismatch: expected to be STRING but was 'INTEGER'.")
         );
+    }
+
+    fn strings(items: &[&str]) -> Value {
+        Value::List(std::sync::Arc::new(
+            items.iter().map(|s| Value::String((*s).into())).collect(),
+        ))
+    }
+
+    /// Each non-empty element after the first records where it starts —
+    /// one gap past its predecessor's last kept token, whatever stop words
+    /// trail the predecessor or lead the element — and an element the
+    /// analyzer strips bare records nothing.
+    #[test]
+    fn list_elements_record_their_start_positions() {
+        let english = Analyzer::English;
+        let field = english.value_positioned_tokens(&strings(&["cat", "hat"]));
+        assert_eq!(field.element_starts, [1 + POSITION_INCREMENT_GAP]);
+        let positions: Vec<u32> = field.tokens.iter().map(|t| t.pos).collect();
+        assert_eq!(positions, [0, 1 + POSITION_INCREMENT_GAP]);
+
+        // Trailing stop words do not advance the start; leading ones push
+        // the first token past it.
+        let field = english.value_positioned_tokens(&strings(&["cat the", "the hat"]));
+        assert_eq!(field.element_starts, [1 + POSITION_INCREMENT_GAP]);
+        assert_eq!(field.tokens[1].pos, 2 + POSITION_INCREMENT_GAP);
+
+        // Three elements around an all-stop-word one.
+        let field = english.value_positioned_tokens(&strings(&["a cat", "the the", "hat b", "c"]));
+        assert_eq!(
+            field.element_starts,
+            [2 + POSITION_INCREMENT_GAP, 4 + 2 * POSITION_INCREMENT_GAP]
+        );
+
+        // A scalar string and a single element have no boundary.
+        let scalar = Value::String("cat the hat".into());
+        assert!(english
+            .value_positioned_tokens(&scalar)
+            .element_starts
+            .is_empty());
+        assert!(english
+            .value_positioned_tokens(&strings(&["cat hat"]))
+            .element_starts
+            .is_empty());
     }
 }

@@ -166,3 +166,4 @@ the posting layout.
   and `+`/`-`/`!` clause modifiers on top of the strict query scanner and
   streaming k-way merge, keeping ranges, regular expressions, phrase slop, and
   malformed/empty groups refused.
+- Stop-word gaps can equal the list-element gap: an `english` phrase with 100 removed stop words spans the same 101 positions as two adjacent list elements. Element boundaries are therefore tracked explicitly per field, and a phrase occurrence that spans one is not counted; the gap constant alone no longer separates elements. The cached corpus carries one `(document, position)` pair per non-first, non-empty list element.

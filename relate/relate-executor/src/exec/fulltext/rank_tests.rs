@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::analyzer::PositionedToken;
+use super::analyzer::FieldTokens;
 use super::corpus::CorpusMemo;
 use super::query::{parse, Group, Leaf, Node, Occur};
 use super::scoring::{bm25_idf, bm25_score, resolve_leaf, FieldMatch};
@@ -132,7 +132,7 @@ const WINDOWS: &[(usize, usize)] = &[(0, 3), (2, 4), (0, 100)];
 /// walk's own `doc.fields` shape.
 struct WalkDoc {
     id: i64,
-    tokens: Vec<Option<Vec<PositionedToken>>>,
+    tokens: Vec<Option<FieldTokens>>,
 }
 
 /// The walk's own per-field statistics: how many documents carry the
@@ -173,15 +173,15 @@ impl WalkCorpus {
                     .get(property)
                     .map(|value| analyzer.value_positioned_tokens(value))
                     .unwrap_or_default();
-                if field_tokens.is_empty() {
+                if field_tokens.tokens.is_empty() {
                     tokens.push(None);
                     continue;
                 }
                 let stat = &mut stats[field];
                 stat.docs += 1;
-                stat.total_len += field_tokens.len();
+                stat.total_len += field_tokens.tokens.len();
                 let mut seen = HashSet::new();
-                for token in &field_tokens {
+                for token in &field_tokens.tokens {
                     if seen.insert(token.term.as_str()) {
                         *stat.df.entry(token.term.clone()).or_insert(0) += 1;
                     }
@@ -283,9 +283,10 @@ fn walk_group_score(group: &WalkGroup<'_>, doc: &WalkDoc, stats: &[WalkFieldStat
 /// when the field holds no term the clause matches there.
 fn walk_field_score(
     field_match: &FieldMatch,
-    tokens: &[PositionedToken],
+    field: &FieldTokens,
     stat: &WalkFieldStats,
 ) -> Option<f64> {
+    let tokens = &field.tokens;
     match field_match {
         FieldMatch::Weighted(alternatives) => {
             let n = stat.docs as f64;
@@ -333,6 +334,14 @@ fn walk_field_score(
                     let Some(target) = base.checked_add(pt.offset) else {
                         return false;
                     };
+                    // An occurrence never bridges two list elements.
+                    if field
+                        .element_starts
+                        .iter()
+                        .any(|&pos| base < pos && pos <= target)
+                    {
+                        return false;
+                    }
                     tokens[start_idx..]
                         .binary_search_by_key(&target, |t| t.pos)
                         .is_ok_and(|at| tokens[start_idx + at].term == pt.term)
