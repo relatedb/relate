@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use relate_core::tokens::{
     admission_tail, rounded_logical_bytes, PeakPool, TokenLedger, PEAK_ADMISSION_FLOOR,
 };
 use relate_core::{Error, Result, TokenOutcome, Value};
+// std's Instant panics on wasm32 ("time not implemented on this platform").
+use web_time::Instant;
 
 /// Limits resolved at open. `None` leaves admission off. `Some` is the
 /// pool capacity in logical bytes; the off state does not invent a zero
