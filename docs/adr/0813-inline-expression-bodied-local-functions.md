@@ -153,3 +153,7 @@ lookup as before.
   function body that is exactly one `RETURN <expr> LIMIT 1` is registered as
   the expression-bodied function `= <expr>` and takes this ADR's inline path.
   Every other query body keeps the subquery rewrite.
+- [ADR-0925](./0925-inline-functions-over-non-inlinable-helpers.md) keeps the
+  expansion for a function whose written body calls a local function that is
+  not inlinable: the call site resolves the written body, so the helper's
+  subquery runs only where the body reaches it.

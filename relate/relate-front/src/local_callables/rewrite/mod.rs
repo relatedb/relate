@@ -170,16 +170,10 @@ impl Resolver {
             .collect()
     }
 
-    /// The security budget's charge (one policy, both clone sites): a
-    /// clone's node weight is counted against the compilation-unit
-    /// total, and an over-budget expansion raises the authored error
-    /// instead of hanging or OOM-ing the process.
-    pub(super) fn charge_expansion(&mut self, body: &LocalDefinitionBody) -> Result<()> {
-        self.charge_weight(body_weight(body)?)
-    }
-
-    /// Adds `weight` cloned nodes to the compilation unit's total and
-    /// refuses the over-budget one.
+    /// The security budget's charge (one policy, every clone site): a
+    /// clone's node weight is added to the compilation-unit total, and an
+    /// over-budget expansion raises the authored error instead of hanging
+    /// or OOM-ing the process.
     pub(super) fn charge_weight(&mut self, weight: u32) -> Result<()> {
         self.expansions = self.expansions.saturating_add(weight);
         if self.expansions > MAX_CLONED_NODES {

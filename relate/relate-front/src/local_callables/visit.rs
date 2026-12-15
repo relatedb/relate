@@ -10,10 +10,11 @@ use relate_core::Result;
 use relate_model::Spanned;
 use relate_names::SmallName;
 use relate_parser::{
-    CallProcedureClause, Clause, Expr, ExprEdgeMut, GraphTypeBody, LabelExpr, LocalCallableKind,
-    PageStage, PatternElement, PatternPath, ReturnItem, SearchSpec,
+    CallProcedureClause, Clause, Expr, ExprEdgeMut, ExprKind, GraphTypeBody, LabelExpr,
+    LocalCallableKind, PageStage, PatternElement, PatternPath, ReturnItem, SearchSpec,
 };
 
+use super::inline::Expanded;
 use super::rewrite::CallEnd;
 use super::{validate, Resolver};
 use crate::validate::CallSite;
@@ -88,12 +89,61 @@ impl Resolver {
         self.rewrite_procedure_call(
             &callable.name,
             &callable.params,
-            &callable.body,
+            &callable.definition_body(),
             call,
             site,
             end,
         )
         .map(Some)
+    }
+
+    /// The function-invocation rewrite arm of [`Self::visit_expr`]: looks the
+    /// name up and replaces the call expression -- by its expansion into the
+    /// call site when the callable's body says so (ADR-0813, ADR-0924,
+    /// ADR-0925; see [`Resolver::expand_call`]), otherwise by the
+    /// scalar-subquery rewrite. The arguments are already visited by the
+    /// caller.
+    pub(in crate::local_callables) fn rewrite_function_call(
+        &mut self,
+        expr: &mut Expr,
+    ) -> Result<()> {
+        let call_span = expr.span;
+        let ExprKind::FunctionCall(call) = &mut expr.kind else {
+            return Ok(());
+        };
+        let Some(callable) = call
+            .name
+            .with_str(|text| self.lookup(LocalCallableKind::Function, text))?
+        else {
+            return Ok(());
+        };
+        let args = std::mem::take(&mut call.args);
+        let distinct = call.distinct;
+        // The call-shape rule this arm owns: DISTINCT is an aggregate
+        // modifier and a local function is never one -- rejected here, at
+        // the shape's owner, before either expansion arm runs.
+        if distinct {
+            return Err(relate_core::Error::syntax(format!(
+                "invalid use of DISTINCT with non-aggregate function. DISTINCT cannot be used \
+                 with the {}() function",
+                callable.name
+            )));
+        }
+        match self.expand_call(&callable, args)? {
+            // The expansion stands where the call was written.
+            Expanded::Expression(expanded) => {
+                *expr = Expr::new(expanded.kind, call_span);
+            }
+            Expanded::Subquery(args) => {
+                *call = self.rewrite_function_invocation(
+                    &callable.name,
+                    &callable.params,
+                    &callable.definition_body(),
+                    args,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Visits one clause at call site `site`: a local procedure call is

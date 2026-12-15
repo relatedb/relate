@@ -597,3 +597,120 @@ fn a_call_in_a_predicate_plans_like_the_written_expression() {
         .unwrap();
     assert_eq!(ints(&result), [5, 9]);
 }
+
+/// A helper whose body is not inlinable (`reduce` binds), so a function that
+/// calls it has a subquery in its resolved body.
+const TRIANGLE: &str = "DEFINE FUNCTION tri(n) = reduce(a = 0, i IN range(1, n) | a + i)";
+
+#[test]
+fn a_function_that_calls_a_non_inlinable_helper_still_inlines() {
+    // ADR-0925: the helper is a subquery, but only the call that reaches it
+    // pays for one. The branch below is never taken, so 1 100 000 calls
+    // spend no nested-evaluation budget (a body resolved at definition kept
+    // the subquery and the whole function stayed at two ticks per call).
+    let mut c = gated_connection();
+    assert_eq!(
+        row(
+            &mut c,
+            &format!(
+                "{TRIANGLE} \
+                 DEFINE FUNCTION f(x) = CASE WHEN x < 0 THEN tri(x) ELSE x + 1 END \
+                 UNWIND range(1, 1100000) AS i RETURN sum(f(i)) AS s"
+            ),
+        ),
+        ["605001650000"]
+    );
+}
+
+#[test]
+fn a_function_over_a_non_inlinable_helper_agrees_with_the_subquery_form() {
+    // The differential pin: the written body expanded at the call site,
+    // and the same body behind a `WITH` clause (which keeps the subquery
+    // rewrite), answer every argument alike, the helper's branch, nulls and
+    // a computed argument included.
+    let mut c = gated_connection();
+    let body = "CASE WHEN x IS NULL THEN -1 WHEN x > 5 THEN tri(x) + tri(x - 5) ELSE x END";
+    let spelled = spellings(body);
+    let (expression, subquery) = (spelled.expression, spelled.subquery);
+    for call in ["f(a)", "f(a + 1)", "f(coalesce(a, 0) * 2)"] {
+        let run = |c: &mut relate::Connection, define: &str| {
+            row(
+                c,
+                &format!(
+                    "{TRIANGLE} {define} UNWIND [1, null, 5, 6, 40] AS a RETURN collect({call}) AS r"
+                ),
+            )
+        };
+        let inlined = run(&mut c, &expression);
+        assert_eq!(inlined, run(&mut c, &subquery), "{call}");
+    }
+    assert_eq!(
+        row(
+            &mut c,
+            &format!(
+                "{TRIANGLE} {expression} UNWIND [1, null, 5, 6, 40] AS a RETURN collect(f(a)) AS r"
+            ),
+        ),
+        ["[1, -1, 5, 22, 1450]"]
+    );
+}
+
+#[test]
+fn a_body_resolves_against_the_definitions_visible_where_it_was_written() {
+    // `f` calls the built-in `size`; a local `size` defined after `f` does
+    // not change what `f` means, whether or not `f` takes the call-site
+    // expansion.
+    let mut c = gated_connection();
+    assert_eq!(
+        row(
+            &mut c,
+            &format!(
+                "{TRIANGLE} \
+                 DEFINE FUNCTION f(l) = CASE WHEN size(l) > 100 THEN tri(size(l)) ELSE size(l) END \
+                 DEFINE FUNCTION size(x) {{ WITH x AS y RETURN 7 LIMIT 1 }} \
+                 RETURN f([1, 2, 3]) AS r"
+            ),
+        ),
+        ["3"]
+    );
+}
+
+#[test]
+fn a_call_site_variable_is_not_captured_by_an_expanded_helper_call() {
+    // The helper call inside the expanded body reads only the fresh names
+    // the arguments are bound to, never the caller's own `n` or `i`.
+    let mut c = gated_connection();
+    assert_eq!(
+        row(
+            &mut c,
+            &format!(
+                "{TRIANGLE} DEFINE FUNCTION f(n) = CASE WHEN n > 3 THEN tri(n) ELSE n END \
+                 UNWIND [4] AS i WITH i, i AS n RETURN f(n + 1) AS r, f(n) AS s, n, i"
+            ),
+        ),
+        ["15", "10", "4", "4"]
+    );
+}
+
+#[test]
+fn a_chained_bomb_over_a_non_inlinable_helper_hits_the_expansion_budget() {
+    // Each level calls the one below twice, so a chain over a helper that
+    // is not inlinable compounds exponentially in the clones its call
+    // sites make, whichever expansion a level takes. The per-unit budget
+    // answers with the authored error, not a hang or an OOM.
+    let mut definitions = String::from(TRIANGLE);
+    definitions.push_str(" DEFINE FUNCTION f0(x) = tri(x)");
+    for level in 1..30 {
+        definitions.push_str(&format!(
+            " DEFINE FUNCTION f{level}(x) = f{}(x) + f{}(x)",
+            level - 1,
+            level - 1
+        ));
+    }
+    let mut c = gated_connection();
+    let error = c
+        .query(&format!("{definitions} RETURN f29(1) AS r"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("expansion exceeds"), "{error}");
+}

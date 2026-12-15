@@ -1459,7 +1459,10 @@ Rules (CIP-231):
   non-aggregate functions) expands into the call site, so a call costs about
   what the written expression costs and spends no nested-evaluation budget
   (ADR-0813). A braced body that is exactly one `RETURN <expr> LIMIT 1`
-  is the same function and takes the same path (ADR-0924). Any other body
+  is the same function and takes the same path (ADR-0924), and a call of
+  a local function that is not itself inlinable inside such a body does not
+  stop the expansion: the helper runs as a subquery only where the body
+  reaches it (ADR-0925). Any other body
   (a query body with further clauses, a comprehension, a subquery, an
   aggregate) and every procedure runs as a nested subquery per call and
   counts two passes of the per-statement nested-evaluation budget

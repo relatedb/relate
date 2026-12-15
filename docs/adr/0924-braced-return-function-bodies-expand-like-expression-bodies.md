@@ -105,3 +105,10 @@ The rewrite is not applied to procedures, to a body with any other clause
   pins a body with a `WITH` clause, the shape that keeps the rewrite.
 - A function that calls a local function whose body is not inlinable still
   takes the subquery path as a whole; widening that is a separate decision.
+
+## Later references
+
+- [ADR-0925](./0925-inline-functions-over-non-inlinable-helpers.md) keeps the
+  expansion for a function whose written body calls a local function that is
+  not inlinable: the call site resolves the written body, so the helper's
+  subquery runs only where the body reaches it.
