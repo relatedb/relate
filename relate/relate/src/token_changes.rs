@@ -61,9 +61,9 @@ impl TokenChanges {
     /// its tokens, the fold a footprint check reads. The schema-versus-token
     /// decision therefore has one home, beside the replacement rule below.
     pub(crate) fn record(&mut self, changes: &AppliedTokenChanges, generation: u64) {
-        match changes.tokens() {
-            Some(tokens) => self.stamp(tokens.iter().copied(), generation),
-            None => self.advance_epoch(),
+        match changes {
+            AppliedTokenChanges::Tokens(tokens) => self.stamp(tokens.iter().copied(), generation),
+            AppliedTokenChanges::Schema => self.advance_epoch(),
         }
     }
 

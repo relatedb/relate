@@ -2475,6 +2475,13 @@ crate:
   key by key instead of re-reading a JSON object; both read the one key
   table, so Bolt and the HTTP Query API cannot drift.
 
+`relate::query_result_wire_rows(&QueryResult) -> Vec<serde_json::Value>`
+is the envelope's `rows` member on its own: one JSON object per row, keyed by
+column name, byte-identical to the `rows` of `query_result_to_wire` for the
+same result. A surface that renders rows itself (the CLI's MCP tool mount)
+calls it instead of re-spelling the positional-row → named-row → wire-row
+chain; its rustdoc carries a runnable example.
+
 The shared success envelope (built by the one canonical
 `relate_model::wire::response_envelope`, which
 `execute_wire`/`run_script_wire`, the C ABI's

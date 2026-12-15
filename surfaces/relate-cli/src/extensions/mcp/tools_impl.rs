@@ -69,9 +69,7 @@ impl<O: Write> Session<O> {
                 let ToolOutcome::Query(outcome) = outcome else {
                     return Err(unexpected(name));
                 };
-                let rows = relate::query_result_to_cypher_rows(&outcome.result);
-                let rows =
-                    relate_model::wire::rows_for_result(&outcome.result.header.columns, &rows);
+                let rows = relate::query_result_wire_rows(&outcome.result);
                 Ok(json!({
                     "columns": outcome.result.header.columns,
                     "rows": rows,

@@ -381,6 +381,30 @@ pub fn run_script_wire(
     envelopes
 }
 
+/// The wire `rows` of `result`: one JSON object per row, keyed by column
+/// name, exactly the member [`query_result_to_wire`] places in its envelope.
+/// The one projection a surface that renders the rows itself (the CLI's MCP
+/// tool mount) calls, so no surface re-spells the positional-row →
+/// named-row → wire-row chain.
+///
+/// # Examples
+///
+/// ```
+/// use relate::{query_result_wire_rows, Database};
+///
+/// let db = Database::open(":memory:")?;
+/// let mut conn = db.connect()?;
+/// let result = conn.query("RETURN 1 AS n")?;
+/// let rows = query_result_wire_rows(&result);
+/// assert_eq!(rows.len(), 1);
+/// assert_eq!(rows[0]["n"], 1);
+/// # Ok::<(), relate::Error>(())
+/// ```
+pub fn query_result_wire_rows(result: &QueryResult) -> Vec<serde_json::Value> {
+    let rows = query_result_to_cypher_rows(result);
+    relate_model::wire::rows_for_result(&result.header.columns, &rows)
+}
+
 /// Canonical JSON envelope shared by the C ABI language bindings.
 ///
 /// The envelope carries the ADR-0224 `columnTypes` beside `columns`, fed
@@ -389,8 +413,7 @@ pub fn run_script_wire(
 /// `elapsed_ms`, fed from the header's phase timing through the
 /// `QueryResult` phase accessors.
 pub fn query_result_to_wire(result: &QueryResult) -> crate::Result<serde_json::Value> {
-    let rows = query_result_to_cypher_rows(result);
-    let wire_rows = relate_model::wire::rows_for_result(&result.header.columns, &rows);
+    let wire_rows = query_result_wire_rows(result);
     let stats = relate_model::wire::stats_to_wire_json(&query_stats_to_wire(&result.stats));
     // The structured plan document (LABS-418, ADR-0381) rides the envelope
     // as `plan` — null on a plain run — so a wire consumer (the WASM surface,

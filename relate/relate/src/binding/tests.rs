@@ -14,6 +14,38 @@ fn binding_wire_adapter_preserves_rows_and_stats_shape() {
     assert_eq!(wire["stats"]["constraints_removed"], 0);
 }
 
+/// The row helper is the envelope's `rows` member and the historical
+/// positional → named → wire chain, byte for byte, over the value shapes a
+/// row carries (scalars, null, list, map, node, an empty result).
+#[test]
+fn wire_rows_helper_is_the_envelope_rows_and_the_historical_chain() {
+    let db = Database::open(":memory:").unwrap();
+    let mut c = db.connect().unwrap();
+    for cypher in [
+        "UNWIND range(1, 5) AS i RETURN i AS n, toString(i) AS s, null AS z, [i, {k: i}] AS l",
+        "CREATE (a:N {v: 1, w: 'x'}) RETURN a, 1.5 AS f, true AS b",
+        "UNWIND [] AS i RETURN i AS n",
+    ] {
+        let result = c.query(cypher).unwrap();
+        let rows = query_result_wire_rows(&result);
+        let historical = relate_model::wire::rows_for_result(
+            &result.header.columns,
+            &query_result_to_cypher_rows(&result),
+        );
+        assert_eq!(
+            serde_json::to_string(&rows).unwrap(),
+            serde_json::to_string(&historical).unwrap(),
+            "{cypher}"
+        );
+        let envelope = query_result_to_wire(&result).unwrap();
+        assert_eq!(
+            serde_json::to_string(&envelope["rows"]).unwrap(),
+            serde_json::to_string(&rows).unwrap(),
+            "{cypher}"
+        );
+    }
+}
+
 /// The counters are invariantly non-negative, so the i64 → u64 boundary
 /// states that instead of clamping: a counter that ever went negative is
 /// a contract break and fails loudly here rather than reporting a
