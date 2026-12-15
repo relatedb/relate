@@ -156,17 +156,14 @@ impl Interner {
         self.label_sets.strings(set, |id| self.label_name(id))
     }
 
-    /// The label strings for `ids`, sorted by name, freshly built and uncharged
+    /// The label strings for `ids`, in id order, freshly built and uncharged
     /// — the redo estimate's shape. Building a set's shared list would charge
     /// the interner's byte account mid-measurement, inflating the batch delta
     /// the estimate just computed.
     pub(crate) fn label_strings(&self, ids: &[LabelId]) -> Vec<String> {
-        let mut labels: Vec<String> = ids
-            .iter()
+        ids.iter()
             .map(|id| String::from(self.label_name(*id)))
-            .collect();
-        labels.sort_unstable();
-        labels
+            .collect()
     }
 }
 

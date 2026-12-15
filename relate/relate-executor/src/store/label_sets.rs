@@ -145,11 +145,8 @@ impl LabelSets {
         &self.entry(set).ids
     }
 
-    /// The label strings of `set`, sorted by name — built once per set on the
-    /// first call and shared by every later hand-out. Name order, not id
-    /// order: ids follow interning order, which differs between a live
-    /// store and a recovered one, so only the names give `labels(n)` one
-    /// order everywhere.
+    /// The label strings of `set`, in id order — built once per set on the
+    /// first call and shared by every later hand-out.
     pub(crate) fn strings<'a>(
         &self,
         set: LabelSetId,
@@ -157,12 +154,11 @@ impl LabelSets {
     ) -> Arc<Vec<String>> {
         let entry = self.entry(set);
         let strings = entry.strings.get_or_init(|| {
-            let mut labels: Vec<String> = entry
+            let labels: Vec<String> = entry
                 .ids
                 .iter()
                 .map(|&id| name_of(id).to_string())
                 .collect();
-            labels.sort_unstable();
             let string_bytes = labels.iter().map(|label| label.len() as u64).sum();
             self.bytes.fetch_add(
                 crate::memory::label_set_strings_bytes(entry.ids.len(), string_bytes),
@@ -323,7 +319,7 @@ mod tests {
             Arc::ptr_eq(&first, &second),
             "a set's strings are built once and shared"
         );
-        assert_eq!(*first, vec!["Admin".to_string(), "Person".to_string()]);
+        assert_eq!(*first, vec!["Person".to_string(), "Admin".to_string()]);
     }
 
     #[test]
