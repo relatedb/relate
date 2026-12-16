@@ -638,12 +638,21 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
+          # A crate's dependency, published seconds earlier, can stay
+          # missing from the index for minutes (v1.7.0: relate-splitter
+          # failed three attempts, about 90 s, on the just-published
+          # relate-names; the crate then waited for a manual re-dispatch).
+          # Ten attempts at 30 s ride out a stalled index for about five
+          # minutes. The registry token lives 30 minutes and a clean loop
+          # takes about 13, so one stalled crate fits; a longer stall
+          # fails the step and the re-dispatch finishes the loop.
+          max_attempts=10
           for c in "${crates[@]}"; do
             # A re-dispatch after an interrupted run must be able to
             # finish the loop: a crate whose version already landed in
             # the earlier attempt is done, not a failure — skip it
             # instead of burning the retries and exiting.
-            for attempt in 1 2 3; do
+            for attempt in $(seq 1 "$max_attempts"); do
               if out=$(rustup run stable cargo publish -p "$c" "${args[@]}" 2>&1); then
                 printf '%s\n' "$out"
                 break
@@ -652,9 +661,9 @@ jobs:
                 echo "$c: version already on the registry — skipping"
                 break
               fi
-              if [ "$attempt" = 3 ]; then
+              if [ "$attempt" = "$max_attempts" ]; then
                 printf '%s\n' "$out" >&2
-                echo "cargo publish -p $c failed after 3 attempts" >&2
+                echo "cargo publish -p $c failed after $max_attempts attempts" >&2
                 exit 1
               fi
               printf '%s\n' "$out" | tail -5 >&2

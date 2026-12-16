@@ -367,6 +367,7 @@ mod vector_dimension_error;
 mod vector_filter_first;
 mod vector_filter_first_companion;
 mod vector_filter_first_plan;
+mod vector_identity_allowlist;
 mod vector_parallel_scan;
 mod vector_profile_path;
 mod vector_quantization_type;

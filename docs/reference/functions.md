@@ -317,6 +317,31 @@ function result alike, homogeneous elements or not
 the same values. The one value with no string form is a byte array:
 `toString()` raises a type error, `toStringOrNull()` is null.
 
+A FLOAT renders as Java's `Double.toString`
+([ADR-0759](../adr/0759-tostring-float-java-double-text.md)), the same text
+Neo4j returns. A finite nonzero float whose magnitude is in
+`0.001 <= abs(f) < 10000000` is plain decimal with at least one fractional
+digit; outside that interval it is computerized scientific notation
+(a mantissa with one integer digit, then `E` and the exponent):
+
+| Input | `toString(f)` |
+| --- | --- |
+| `0.0001` | `'1.0E-4'` |
+| `0.001` | `'0.001'` |
+| `9999999.0` | `'9999999.0'` |
+| `10000000.0` | `'1.0E7'` |
+| `40175000000.0` | `'4.0175E10'` |
+
+`0.0` is `'0.0'`, `-0.0` is `'-0.0'`, and the non-finite values are `'NaN'`,
+`'Infinity'` and `'-Infinity'`. This text is display output, not a stable
+serialization: it changed in release 1.6 (earlier releases printed
+`40175000000.0` and `0.0001`), and a later release may change a display form
+again. Do not hash it, sort by it or persist it as a key. To compare or
+fingerprint results, use the typed value: read FLOAT columns through a client's
+numeric type, or through the Query API v2 `Float` encoding, and hash that. If an
+application needs its own text form, define the normalization in the
+application.
+
 The display-form rendering applies to every statement: with `CYPHER 25` the only Cypher
 version — its preamble an accepted no-op
 ([ADR-0584](../adr/0584-one-cypher-version-cypher25-noop.md)) — there is no
