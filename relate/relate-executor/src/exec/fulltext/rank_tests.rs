@@ -160,7 +160,7 @@ impl WalkCorpus {
     /// never shared with the posting build.
     fn build(graph: &ExecGraph<'_>, detail: &IndexDetailSpec, analyzer: Analyzer) -> Self {
         let properties: Vec<Arc<str>> = detail.properties.iter().map(|p| Arc::from(&**p)).collect();
-        let population = index_population(graph, detail);
+        let population = index_population(graph, detail).expect("rank test runs uncancelled");
         let mut stats: Vec<WalkFieldStats> = properties
             .iter()
             .map(|_| WalkFieldStats::default())

@@ -408,6 +408,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: lint
           # Plain per-job key: lint stayed off the dev shared key because
           # clippy's check profile is a different artifact set. mold and
@@ -459,6 +461,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: test
           matrix: shard=${{ matrix.shard.name }}
           rust-cache: "true"
@@ -1141,6 +1145,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: feature-bundles
           matrix: suite=${{ matrix.suite }}
           rust-cache: "true"
@@ -1178,6 +1184,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: stack-release
           rust-cache: "true"
           cache-shared-key: release-v2
@@ -1214,6 +1222,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: python
           rust-cache: "true"
           cache-shared-key: dev-v2
@@ -1239,6 +1249,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: link-check
 
       - name: Disk headroom (telemetry)
@@ -1326,6 +1338,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: doc-examples
           rust-cache: "true"
           cache-shared-key: release-v2
@@ -1354,6 +1368,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: notebook
           rust-cache: "true"
           cache-shared-key: release-v2
@@ -1385,6 +1401,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: corpus
           rust-cache: "true"
           free-disk: "false"
@@ -1442,6 +1460,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: bolt
           matrix: leg=${{ matrix.leg }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           rust-cache: "true"
@@ -1473,6 +1493,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: clients
           rust-cache: "true"
           cache-shared-key: dev-v2
@@ -1527,6 +1549,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: query-latency
 
       - name: Upload query-latency report
@@ -1558,6 +1582,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: wasm
           # Plain per-job key, same as before Sonic: wasm32, no mold, no sccache.
           rust-cache: "true"
@@ -1585,6 +1611,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: npm-smoke
           rust-cache: "true"
           cache-shared-key: dev-v2
@@ -1614,6 +1642,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: loadtest-smoke
           rust-cache: "true"
           cache-shared-key: dev-v2
@@ -1672,6 +1702,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: loadtest-baselines
           # Plain per-job key. The pre-Sonic lane did not share dev-v2 and
           # did not use sccache or mold.
@@ -1745,6 +1777,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: memory-controls
           rust-cache: "true"
           sccache: "false"
@@ -1813,6 +1847,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: memory-shape
           rust-cache: "true"
           sccache: "false"
@@ -1919,6 +1955,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: test
           matrix: shard=${{ matrix.shard.name }}
           rust-cache: "true"
@@ -1947,6 +1985,8 @@ jobs:
 
       - uses: ./.github/actions/gosonic
         with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: python
           rust-cache: "true"
           cache-shared-key: dev-v2

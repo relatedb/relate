@@ -187,7 +187,10 @@ pub use exec::vector::take_vector_parallel_scans;
 // the deny-list override, provably did not).
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
-pub use exec::vector::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
+pub use exec::vector::{
+    take_vector_filter_first_parallel_scans, take_vector_filter_first_scans,
+    take_vector_identity_narrowed_scans,
+};
 // The filter-first plan-time eligibility gate (ADR-0894): the static half
 // of the engagement gate the plan tree's `filter-first: eligible` marker
 // reads; runtime engagement is PROFILE's `VectorScanFilterFirst` counter.

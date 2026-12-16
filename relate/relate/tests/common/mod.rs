@@ -14,6 +14,7 @@ pub mod cancel;
 pub mod ce_errors;
 pub mod checkpoint;
 pub mod companion;
+pub mod deny_list;
 pub mod env_seam;
 pub mod exists_matrix;
 pub mod fixtures;

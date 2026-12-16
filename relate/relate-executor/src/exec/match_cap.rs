@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
-use relate_ir::{Clause, Direction, Expr, OrderItem, PathPattern, Projection};
-use relate_names::SmallName;
+use relate_ir::{
+    Clause, Direction, Expr, NodePattern, OrderItem, PathPattern, Projection, RelPattern,
+};
+use relate_names::{NamedToken, RelTypeId, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{eval, is_agg_expr, var_prop};
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::{node_candidates_capped, Capped};
 use crate::row::Row;
 
 use super::order::resolve_page_bounds;
@@ -261,19 +264,59 @@ pub(crate) fn order_rel_ts_desc_var<'a>(
     None
 }
 
-pub(crate) fn ordered_expand_pattern(patterns: &[PathPattern], rel_var: &SmallName) -> bool {
-    if patterns.len() != 1 {
-        return false;
+pub(crate) fn ordered_expand_pattern<'a>(
+    patterns: &'a [PathPattern],
+    rel_var: &SmallName,
+) -> Option<(&'a NodePattern, &'a RelPattern, &'a NamedToken<RelTypeId>)> {
+    let [p] = patterns else {
+        return None;
+    };
+    let [rp] = p.rels.as_slice() else {
+        return None;
+    };
+    let [ty] = rp.types.as_slice() else {
+        return None;
+    };
+    if rp.var_length || rp.direction == Direction::Both || rp.variable.as_ref() != Some(rel_var) {
+        return None;
     }
-    let p = &patterns[0];
-    if p.rels.len() != 1 {
-        return false;
-    }
-    let rp = &p.rels[0];
-    !rp.var_length
-        && rp.types.len() == 1
-        && rp.direction != Direction::Both
-        && rp.variable.as_ref() == Some(rel_var)
+    Some((&p.nodes[0], rp, ty))
+}
+
+/// Live-data admission for [`ordered_limit_cap`] (REL8-3593 / GitHub #1996):
+/// 1. Exactly one entering row resolving to exactly one expansion anchor (via
+///    the canonical capped probe at cap = 1, never materializing a full label
+///    bucket) — two locally `ts`-DESC adjacency lists do not form one globally
+///    ordered stream.
+/// 2. Every hop in that anchor's typed adjacency (delta + sealed) carries an
+///    integer `ts` — a FLOAT/STRING/DATETIME/missing `ts` is stored as
+///    `Hop::ts == None` at the head of `cmp_ts_desc`, which does not match
+///    Cypher's `ORDER BY r.ts DESC` order.
+fn ordered_stream_upholds(
+    graph: &ExecGraph<'_>,
+    start_np: &NodePattern,
+    rp: &RelPattern,
+    ty: &NamedToken<RelTypeId>,
+    params: &BTreeMap<String, Value>,
+    entering: &[Row],
+) -> Result<bool> {
+    let [row] = entering else {
+        return Ok(false);
+    };
+    let Some(Capped::Within(anchors)) =
+        node_candidates_capped(graph, start_np, row, params, &[], 1)?
+    else {
+        return Ok(false);
+    };
+    let [anchor] = anchors.as_slice() else {
+        return Ok(false);
+    };
+    let Some(type_id) = ty.0.with_str(|name| graph.base().rel_type_id(name)) else {
+        return Ok(true);
+    };
+    Ok(graph
+        .base()
+        .adj_all_ts_present(*anchor, rp.direction, type_id))
 }
 
 /// The decline vocabulary and the want-to-counter tail both row-limit
@@ -307,9 +350,9 @@ pub(crate) fn ordered_limit_cap(
     patterns: &[PathPattern],
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
-    input_rows: usize,
+    entering: Option<&[Row]>,
 ) -> Result<Option<RowLimitCap>> {
-    if input_rows != 1 || graph.has_write_overlay() {
+    if !graph.sees_exact_base_stats() {
         return Ok(None);
     }
     let Some(clause) = suffix.first() else {
@@ -321,8 +364,13 @@ pub(crate) fn ordered_limit_cap(
     let Some(rel_var) = order_rel_ts_desc_var(s.order, s.items) else {
         return Ok(None);
     };
-    if !ordered_expand_pattern(patterns, rel_var) {
+    let Some((start_np, rp, ty)) = ordered_expand_pattern(patterns, rel_var) else {
         return Ok(None);
+    };
+    if let Some(rows) = entering {
+        if !ordered_stream_upholds(graph, start_np, rp, ty, params, rows)? {
+            return Ok(None);
+        }
     }
     row_limit_cap(&s, graph, params)
 }
@@ -386,18 +434,23 @@ pub(crate) fn sink_filters_clause(
 /// walk-order-equals-sort-order contract (ADR-0035) and the distinct
 /// cap's key count have not been verified over a filtered walk, so a
 /// `WHERE` declines both.
+///
+/// `entering` is `Some(rows)` at execution time (`match_arm.rs`) so
+/// [`ordered_limit_cap`] verifies the live single-anchor and integer-`ts`
+/// invariants before arming; `None` is used only by the conservative
+/// pre-execution stage probe (`match_chain.rs`) before entering rows exist.
 pub(crate) fn match_limit_cap<'a>(
     suffix: &'a [Clause],
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     graph: &ExecGraph<'_>,
     params: &'a BTreeMap<String, Value>,
-    input_rows: usize,
+    entering: Option<&[Row]>,
 ) -> Result<Option<MatchCap<'a>>> {
     if where_clause.is_some() {
         return Ok(plain_limit_cap(suffix, graph, params)?.map(MatchCap::Plain));
     }
-    if let Some(o) = ordered_limit_cap(suffix, patterns, graph, params, input_rows)? {
+    if let Some(o) = ordered_limit_cap(suffix, patterns, graph, params, entering)? {
         return Ok(Some(MatchCap::Ordered(o)));
     }
     if let Some(p) = plain_limit_cap(suffix, graph, params)? {

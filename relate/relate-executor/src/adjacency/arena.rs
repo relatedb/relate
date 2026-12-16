@@ -320,6 +320,17 @@ impl ArenaStore {
             .map_or(0, |i| self.entries[i].hops as usize)
     }
 
+    /// Whether every hop in `node`'s `type_id` sealed chunk carries an integer
+    /// `ts` — delegates the bitmap layout check to [`codec::all_ts_present`].
+    #[inline]
+    fn chunk_all_ts_present(&self, node: NodeId, type_id: RelTypeId) -> bool {
+        let Some(i) = self.entry_index(node, type_id) else {
+            return true;
+        };
+        let e = self.entries[i];
+        codec::all_ts_present(&self.bytes[e.off as usize..], e.hops as usize)
+    }
+
     /// The hop stream `node`'s `type_id` holds, decoded and with tombstones
     /// hidden at `ts` dropped.
     fn visible_hops(&self, node: NodeId, type_id: RelTypeId, ts: u64) -> Vec<Hop> {

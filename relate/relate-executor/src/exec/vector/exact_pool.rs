@@ -1,24 +1,23 @@
-//! The exact vector scan's node arm on the canonical morsel pool (ADR-0879,
-//! ADR-0791). Split from the scan orchestration in `exec::vector` so the
-//! per-candidate fold, its scoring and the pool drive have one home — the
-//! `mod rerank` precedent.
+//! The exact vector scan's two arms: the node arm on the canonical morsel pool
+//! (ADR-0879, ADR-0791) and the serial streaming relationship arm. Split from
+//! the scan orchestration in `exec::vector` so the per-candidate fold, its
+//! scoring and the pool drive have one home — the `mod rerank` precedent.
 
 use relate_core::{NodeId, Result, Value};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::exec::candidates::{enumerated_node_prop, index_population, TopWindow};
+use crate::exec::candidates::{enumerated_node_prop, for_each_relationship_population, TopWindow};
 use crate::exec::morsel_zero_hop_kit::ZeroHopScan;
 use crate::exec::parallel::{run_chunks_parallel, run_stream_parallel, BatchSource, ChunkSource};
 use crate::exec::parallel_budget::{stream_estimated_len, vector_scan_budget};
 use crate::exec::search_filters::{search_filter_passes, PreparedSearchFilter};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
-use crate::redo::IndexDetailSpec;
 use crate::vector_config::StorableMetric;
 use crate::vector_similarity::{value_coords, PreparedQuery};
 
-use super::rerank::{charge_cancel_ticks, exact_fold};
+use super::rerank::{admit_scored, charge_cancel_ticks, exact_fold};
 use super::{node_filters_pass, VectorScan};
 
 // The exact scan's parallel-engagement count (ADR-0879), take-and-reset by
@@ -75,6 +74,31 @@ fn note_filter_first_scan(labels: &[String]) {
 
 #[cfg(not(any(test, feature = "test-hooks")))]
 fn note_filter_first_scan(_labels: &[String]) {}
+
+// The identity-narrowed scan count: an exact scan whose population was the
+// identity allowlist's probed members rather than the enumerated label.
+// Same process-wide, label-keyed test-seam shape as the counts above.
+#[cfg(any(test, feature = "test-hooks"))]
+static IDENTITY_NARROWED_SCANS: crate::graph::build_counter::SharedCounter =
+    crate::graph::build_counter::SharedCounter::new();
+
+/// Take the number of exact vector scans over the index population named
+/// by `labels` that probed an identity allowlist instead of enumerating the
+/// label, resetting it — the test seam behind the off-by-default
+/// `test-hooks` feature.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_vector_identity_narrowed_scans(labels: &str) -> u64 {
+    IDENTITY_NARROWED_SCANS.take(labels)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn note_identity_narrowed_scan(labels: &[String]) {
+    IDENTITY_NARROWED_SCANS.bump(&labels.join(","));
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub(super) fn note_identity_narrowed_scan(_labels: &[String]) {}
 
 // The filter-first POOL-arm count: only a `run_stream_parallel` engagement
 // bumps it, so the facade's tests pin that a large enough filtered
@@ -149,29 +173,25 @@ fn merge_window_rows(acc: &mut TopWindow, rows: Vec<(i64, f64)>) -> Result<()> {
     Ok(())
 }
 
-/// The relationship population's exact scan: one sweep over the records the
-/// base exposes (no per-type postings), each carrying its properties in hand.
-/// Serial by design (ADR-0879) — a record sweep, not an id slice — but the
-/// same window shape and the same chunked cancellation charge as the node
-/// arm, so both arms of `value_window` are one policy.
+/// The relationship population's exact scan: one streaming sweep over bounded
+/// relationship id chunks (no per-type postings, no up-front population
+/// collection), charging cancellation per chunk inside
+/// [`for_each_relationship_population`]. Serial by design (ADR-0879) — a record
+/// sweep, not an id slice — with the same window shape and exact admission rule
+/// ([`admit_scored`]) as the node arm.
 pub(super) fn relationship_window(
     graph: &ExecGraph<'_>,
-    detail: &IndexDetailSpec,
-    property: &str,
-    metric: StorableMetric,
-    prepared: &PreparedQuery<'_>,
+    scan: &VectorScan<'_>,
     limit: usize,
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<TopWindow> {
     let mut top = TopWindow::vector_window(limit);
-    for (row, (id, properties)) in index_population(graph, detail).into_iter().enumerate() {
-        charge_cancel_ticks(graph, row)?;
-        if let Some(score) = score_candidate(metric, prepared, properties.get(property)) {
-            top.push_if_passes(score, id, || {
-                search_filter_passes(graph, id, &properties, filters)
-            })?;
-        }
-    }
+    for_each_relationship_population(graph, &scan.detail, |id, properties| {
+        let score = score_candidate(scan.metric, &scan.query, properties.get(&scan.property));
+        admit_scored(&mut top, id, score, || {
+            search_filter_passes(graph, id, &properties, filters)
+        })
+    })?;
     Ok(top)
 }
 

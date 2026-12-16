@@ -177,3 +177,7 @@ is normative; implementation follows it verbatim.
 - [ADR-0623](./0623-engine-sidecar-dir-rename.md) renames the engine directory the mirror lives under to
   `.relate/`, adopting existing stores by one directory rename at their
   first writable open; the mirror's layout beneath it is unchanged.
+- [ADR-0933](./0933-schema-mirror-temp-leftover.md) lets the open-time guard
+  ignore the store's own atomic-write temporary left in the mirror directory
+  by a crash, in every open mode, instead of counting it as drift; every other
+  unknown entry stays drift.

@@ -885,6 +885,8 @@ mod next_handoff_tests;
 #[cfg(test)]
 mod one_hop_fold_tests;
 #[cfg(test)]
+mod ordered_ts_cap_tests;
+#[cfg(test)]
 mod parallel_tests;
 #[cfg(test)]
 mod path_fold_lookup_tests;

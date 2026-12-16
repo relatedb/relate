@@ -245,6 +245,21 @@ pub(super) fn overfetch_fold(
     Ok(survivors)
 }
 
+/// Admit one already-scored candidate into `top` under `keep`: the one
+/// exact-scan admission rule shared by `exact_fold` (node / companion arms)
+/// and `relationship_window`.
+pub(super) fn admit_scored(
+    top: &mut TopWindow,
+    id: i64,
+    score: Option<f64>,
+    keep: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    if let Some(score) = score {
+        top.push_if_passes(score, id, keep)?;
+    }
+    Ok(())
+}
+
 /// Stage 2's one fold: score each id exactly into `top`, gated by `keep`,
 /// charging the cancellation window per chunk through `before_row`.
 pub(super) fn exact_fold(
@@ -256,10 +271,7 @@ pub(super) fn exact_fold(
 ) -> Result<()> {
     for (row, id) in ids.enumerate() {
         before_row(row)?;
-        let Some(score) = score(id) else {
-            continue;
-        };
-        top.push_if_passes(score, id, || keep(id))?;
+        admit_scored(top, id, score(id), || keep(id))?;
     }
     Ok(())
 }

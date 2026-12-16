@@ -17,6 +17,22 @@ const SMALL_LABEL: &str = "DocSmall";
 /// filter must name the same key.
 const GRP: &str = "grp";
 
+/// Create the fixture's `NONE`-quantized vector index `vidx` on `target`
+/// (`(n:Label) ON (n.emb)` or `()-[r:TYPE]-() ON (r.emb)`), pinning `dim` in
+/// DDL so empty-population queries validate against the same width.
+fn exact_vector_index(g: &crate::graph::Graph, target: &str, dim: usize) {
+    use crate::exec::test_support::exec_autocommit;
+    exec_autocommit(
+        g,
+        &format!(
+            "CREATE VECTOR INDEX vidx FOR {target} \
+             OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, \
+             `vector.quantization.type`: 'none'}}}}"
+        ),
+    )
+    .unwrap();
+}
+
 /// A deterministic exact-scan corpus: `n` nodes labelled `label` with
 /// `dim`-wide integer coordinates in `0..5` (repeated values force score
 /// ties) and a two-valued `grp`, under a `NONE`-quantized index so every
@@ -25,19 +41,8 @@ const GRP: &str = "grp";
 /// parallel-engagement counter's key — concurrently running tests cannot
 /// read each other's scans.
 fn exact_scan_graph(label: &str, n: usize, dim: usize, seed: u64) -> crate::graph::Graph {
-    use crate::exec::test_support::exec_autocommit;
     let g = crate::graph::Graph::default();
-    // The dimension is pinned in the DDL so the empty-population case
-    // validates the query against the same width as the loaded corpus.
-    exec_autocommit(
-        &g,
-        &format!(
-            "CREATE VECTOR INDEX vidx FOR (n:{label}) ON (n.emb) \
-                 OPTIONS {{indexConfig: {{`vector.dimensions`: {dim}, \
-                 `vector.quantization.type`: 'none'}}}}"
-        ),
-    )
-    .unwrap();
+    exact_vector_index(&g, &format!("(n:{label}) ON (n.emb)"), dim);
     g.begin_write().unwrap();
     let mut rng = Rng(seed);
     for i in 0..n {
@@ -219,5 +224,101 @@ fn a_cancelled_exact_scan_stops_serially_and_in_parallel() {
     assert_eq!(
         forced_parallel(scan_cancellable),
         relate_core::Error::cancelled()
+    );
+}
+
+/// Build a deterministic relationship exact-scan fixture with `non_matching`
+/// `:OTHER` relationships followed by `matching` relationships of `rel_type`
+/// carrying 4-d embeddings.
+fn exact_rel_scan_graph(
+    rel_type: &str,
+    non_matching: usize,
+    matching: usize,
+    seed: u64,
+) -> crate::graph::Graph {
+    let g = crate::graph::Graph::default();
+    exact_vector_index(&g, &format!("()-[r:{rel_type}]-() ON (r.emb)"), 4);
+    g.begin_write().unwrap();
+    let a = g.create_node(vec![], BTreeMap::new()).unwrap();
+    let b = g.create_node(vec![], BTreeMap::new()).unwrap();
+    for _ in 0..non_matching {
+        g.create_rel(a, b, "OTHER".into(), BTreeMap::new()).unwrap();
+    }
+    let mut rng = Rng(seed);
+    for _ in 0..matching {
+        let coords: Vec<Value> = (0..4).map(|_| Value::Float(rng.below(5) as f64)).collect();
+        g.create_rel(
+            a,
+            b,
+            rel_type.into(),
+            BTreeMap::from([("emb".into(), Value::List(coords.into()))]),
+        )
+        .unwrap();
+    }
+    g.commit_write();
+    g
+}
+
+/// REL8-3581: the relationship exact scan streams bounded id chunks and polls
+/// cancellation at each chunk boundary rather than collecting the full
+/// relationship population before the first cancel check.
+#[test]
+fn a_cancelled_relationship_exact_scan_stops_before_scanning_the_population() {
+    use relate_core::CancelToken;
+
+    use crate::exec::candidates::for_each_relationship_population;
+    use crate::graph::DEFAULT_SCAN_CHUNK;
+
+    let matching = DEFAULT_SCAN_CHUNK * 2;
+    let g = exact_rel_scan_graph("REL_VEC", DEFAULT_SCAN_CHUNK, matching, 7);
+    let query = [1.0, 0.0, 0.0, 0.0];
+
+    // Uncancelled baseline returns the requested top-k relationships.
+    let hits = run_scan(&g, None, &query, 5, &[]).unwrap();
+    assert_eq!(hits.len(), 5);
+    assert!(hits
+        .iter()
+        .all(|(v, _)| matches!(v, Value::Relationship(_))));
+
+    // Pre-cancelled relationship exact scan returns Cancelled.
+    let pre_cancelled = CancelToken::new();
+    pre_cancelled.cancel();
+    assert_eq!(
+        run_scan(&g, Some(&pre_cancelled), &query, 5, &[]).unwrap_err(),
+        relate_core::Error::cancelled()
+    );
+
+    // Pre-cancelled streaming population aborts at the first chunk boundary
+    // before reading any candidate, even when leading relationships have a
+    // non-matching type.
+    let view = ExecGraph::read(&g).with_cancel(Some(&pre_cancelled));
+    let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
+    let mut matched = 0usize;
+    let err = for_each_relationship_population(&view, &scan.detail, |_id, _props| {
+        matched += 1;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err, relate_core::Error::cancelled());
+    assert_eq!(matched, 0, "must abort before reading any candidate");
+
+    // Mid-scan cancellation (triggered on the first matching relationship in
+    // chunk 1) stops at the next DEFAULT_SCAN_CHUNK boundary without scanning
+    // the second chunk of matching relationships.
+    let mid_cancel = CancelToken::new();
+    let mid_view = ExecGraph::read(&g).with_cancel(Some(&mid_cancel));
+    let mut mid_matched = 0usize;
+    let err = for_each_relationship_population(&mid_view, &scan.detail, |_id, _props| {
+        mid_matched += 1;
+        if mid_matched == 1 {
+            mid_cancel.cancel();
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err, relate_core::Error::cancelled());
+    assert_eq!(
+        mid_matched, DEFAULT_SCAN_CHUNK,
+        "must stop at the next DEFAULT_SCAN_CHUNK boundary before scanning all {matching} matches"
     );
 }

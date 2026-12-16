@@ -512,6 +512,17 @@ impl TypedAdj {
             .is_some_and(|c| c.hops.iter().any(|h| h.id == rid))
     }
 
+    /// Whether every hop of `type_id` across both the delta chunk and `sealed`
+    /// carries an integer `ts` (no missing or non-integer `ts`).
+    pub(crate) fn all_ts_present(
+        &self,
+        sealed: Option<SealedRegion<'_>>,
+        type_id: RelTypeId,
+    ) -> bool {
+        self.chunk_ref(type_id).is_none_or(|c| c.absent_len() == 0)
+            && sealed.is_none_or(|r| r.chunk_all_ts_present(type_id))
+    }
+
     fn remove_inner(
         &mut self,
         sealed: Option<SealedRegion<'_>>,
