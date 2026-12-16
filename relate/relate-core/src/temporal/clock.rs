@@ -109,12 +109,18 @@ impl ClockKind {
         matches!(self, ClockKind::DateTime)
     }
 
-    /// Whether the kind's map constructor rejects a `time` key holding null.
-    /// Only `datetime` does: the reference engine's datetime builder selects
-    /// its time source by the key, not by the value (`Cannot construct time
-    /// from: NO_VALUE`); every other kind keeps the null-is-absent rule.
-    pub(super) fn rejects_null_time_source(self) -> bool {
-        matches!(self, ClockKind::DateTime)
+    /// The time kind a `time` map key must name for this kind's map
+    /// constructor, as the reference engine words its rejection of a null
+    /// one (`Cannot construct time from: NO_VALUE`, `Cannot construct local
+    /// time from: NO_VALUE`). `None` for the kinds that keep the
+    /// null-is-absent rule: only the two datetime kinds select their time
+    /// source by the key rather than by the value.
+    pub(super) fn null_time_noun(self) -> Option<&'static str> {
+        match self {
+            ClockKind::DateTime => Some("time"),
+            ClockKind::LocalDateTime => Some("local time"),
+            ClockKind::Date | ClockKind::Time | ClockKind::LocalTime => None,
+        }
     }
 
     /// Whether the kind carries both halves (the `datetime` source field).

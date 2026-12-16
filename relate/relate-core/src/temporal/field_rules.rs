@@ -6,11 +6,12 @@
 //! supported: hour` on a date), two date forms mixed (`Cannot assign week to
 //! calendar date`), a component without its prerequisite (`day cannot be
 //! specified without month`), and a time zone beside other fields on a
-//! zoneless kind. [`validate`] is the one statement of that policy, consulted
-//! once per component-field map before construction; the constructors
-//! themselves then read only fields this policy admitted — and the date form
-//! and source temporals it resolved, so presence is decided once rather than
-//! re-inferred by the reader.
+//! zoneless kind. [`validate_map`] is the one statement of that policy,
+//! consulted once per map argument a clock-capable constructor receives — the
+//! clock reading, the epoch form and the component fields — before
+//! construction; the constructors themselves then read only what this policy
+//! admitted, and the epoch field, date form and source temporals it resolved,
+//! so presence is decided once rather than re-inferred by the reader.
 
 use crate::{Error, Result, Value};
 
@@ -41,8 +42,8 @@ pub(super) const EPOCH_SECONDS_KEYS: &[&str] = &["epochSeconds", "epochseconds"]
 /// null field is ignored by every reader, so it neither satisfies nor
 /// violates a rule, and the form classifier below decides presence the same
 /// way the reader does. The one exception is a null `time` key on the
-/// `datetime` constructor, rejected before any map route reads the map
-/// ([`check_null_time_source`]).
+/// `datetime`/`localdatetime` constructors, rejected before any map route
+/// reads the map ([`check_null_time_source`]).
 fn present_value<'a>(m: &'a Fields, key: &str) -> Option<&'a Value> {
     m.get(key).filter(|value| !value.is_null())
 }
@@ -65,6 +66,14 @@ fn holds_null(m: &Fields, key: &str) -> bool {
 /// temporal unit ([`at_least_one_unit`]), whatever its keys.
 fn names_any_value(m: &Fields) -> bool {
     m.values().any(|value| !value.is_null())
+}
+
+/// Whether the map names nothing but, at most, a `timezone`: every other
+/// entry is null. The one test behind both the clock-reading form
+/// ([`is_clock_reading`]) and the zone-placement rule ([`check_timezone`]).
+fn names_nothing_besides_timezone(m: &Fields) -> bool {
+    m.iter()
+        .all(|(key, value)| key == "timezone" || value.is_null())
 }
 
 /// Whether any spelling of an aliased field carries a non-null value — the
@@ -119,7 +128,7 @@ fn accepts(kind: ClockKind, key: &str) -> bool {
 }
 
 /// The date form a component map's own fields select. Classified once in
-/// [`check_date_fields`] and returned by [`validate`], so the reader
+/// [`check_date_fields`] and returned by [`validate_fields`], so the reader
 /// (`construct::date_from_map`) consumes the same presence decision instead
 /// of re-inferring it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -274,24 +283,67 @@ impl Sources<'_> {
 }
 
 /// The resolved form of a component-field map: the date form the map's own
-/// fields selected and the source temporals supplying its halves.
+/// fields selected (the calendar default when none did, or the kind has no
+/// date) and the source temporals supplying its halves.
 pub(super) struct Validated<'a> {
-    pub(super) form: Option<DateForm>,
+    pub(super) form: DateForm,
     pub(super) sources: Sources<'a>,
 }
 
-/// Validate a component-field map for `kind` before it is constructed. The
-/// answer carries the date form the map's own fields resolved (`None` when a
-/// `date`/`datetime` source supplies the date or the kind carries no date)
-/// and the source temporals the later rules and readers consume.
-pub(super) fn validate(kind: ClockKind, m: &Fields) -> Result<Validated<'_>> {
+/// Whether a map is the clock-reading form: a `timezone` key and nothing
+/// else non-null (an empty map is no clock reading — it names no unit). A null
+/// `timezone` still counts, so it is rejected as a timezone rather than read
+/// as an absent field. The literal fold consults this: a clock reading
+/// samples the clock, so folding it would bake a lowering-time instant into
+/// the plan. A present epoch field is a non-null entry besides `timezone`,
+/// so an epoch map is never a clock reading.
+pub(super) fn is_clock_reading(m: &Fields) -> bool {
+    m.contains_key("timezone") && names_nothing_besides_timezone(m)
+}
+
+/// A map argument admitted by [`validate_map`], with what its constructor
+/// route reads.
+pub(super) enum ValidatedMap<'a> {
+    /// The clock reading: only a `timezone` is consumed.
+    Clock,
+    /// The instant the named epoch field holds.
+    Epoch(EpochField),
+    /// A component-field map with its resolved date form and sources.
+    Fields(Validated<'a>),
+}
+
+/// The one map-argument policy, in the reference engine's order: the
+/// vocabulary, the zone placement, then a `time` key holding null
+/// ([`check_null_time_source`]) — for every route, so no route reads the null
+/// key as absent — and last the route's own rules. A present epoch field
+/// selects the epoch route ([`validate_epoch`]); a timezone-only map is the
+/// clock reading, which needs nothing more; every other map is the
+/// component-field route, which adds the no-unit rejection and
+/// [`validate_fields`]. Null-valued entries are ignored by the classification,
+/// as every field reader ignores them.
+pub(super) fn validate_map<'a>(kind: ClockKind, m: &'a Fields) -> Result<ValidatedMap<'a>> {
     check_vocabulary(kind, m)?;
-    // `check_vocabulary` already proved every key is one this kind consumes,
-    // so emptiness is a value question.
+    check_timezone(kind, m)?;
+    check_null_time_source(kind, m)?;
+    if let Some(field) = validate_epoch(m)? {
+        return Ok(ValidatedMap::Epoch(field));
+    }
+    if is_clock_reading(m) {
+        return Ok(ValidatedMap::Clock);
+    }
     if !names_any_value(m) {
         return Err(at_least_one_unit());
     }
-    check_timezone(kind, m)?;
+    validate_fields(kind, m).map(ValidatedMap::Fields)
+}
+
+/// The component-field rules of a map [`validate_map`] has already admitted
+/// by vocabulary, zone placement and unit: the `date`/`time`/`datetime`
+/// sources, the date-form rules, the time fields and `dayOfWeek`. The answer
+/// carries the date form the map's own fields resolved and the source
+/// temporals the readers consume. Also the second pass over an epoch map's
+/// instant-derived field map.
+pub(super) fn validate_fields<'a>(kind: ClockKind, m: &'a Fields) -> Result<Validated<'a>> {
     let sources = check_sources(m)?;
     let form = check_date_fields(kind, m, &sources)?;
     check_time_fields(m, &sources)?;
@@ -302,11 +354,7 @@ pub(super) fn validate(kind: ClockKind, m: &Fields) -> Result<Validated<'_>> {
 /// A clock-reading map is the `timezone` alone; beside any other field a
 /// zoneless kind cannot consume it.
 fn check_timezone(kind: ClockKind, m: &Fields) -> Result<()> {
-    if !kind.has_zone()
-        && present(m, "timezone")
-        && m.iter()
-            .any(|(key, value)| key != "timezone" && !value.is_null())
-    {
+    if !kind.has_zone() && present(m, "timezone") && !names_nothing_besides_timezone(m) {
         return Err(Error::ty(
             "Cannot assign time zone if also assigning other fields.",
         ));
@@ -314,19 +362,21 @@ fn check_timezone(kind: ClockKind, m: &Fields) -> Result<()> {
     Ok(())
 }
 
-/// A `time` key holding null on a kind that [rejects a null time
-/// source](ClockKind::rejects_null_time_source) is the time source the
-/// reference engine cannot construct (`datetime({date: d, time: null})`
-/// raises `Cannot construct time from: NO_VALUE`). `construct_map` runs it
-/// before the map-form dispatch, so every route — the component fields, the
-/// epoch form (far instants included) and the clock reading — carries it.
-/// A map with no non-null value keeps its no-unit rejection: this rule
-/// never precedes it.
-pub(super) fn check_null_time_source(kind: ClockKind, m: &Fields) -> Result<()> {
-    if kind.rejects_null_time_source() && holds_null(m, "time") && names_any_value(m) {
-        return Err(Error::argument_error(
-            "Cannot construct time from: NO_VALUE",
-        ));
+/// A `time` key holding null on `datetime` or `localdatetime` is the time
+/// source the reference engine cannot construct: it selects the time source
+/// by the key, not by the value (`datetime({date: d, time: null})` raises
+/// `Cannot construct time from: NO_VALUE`, the `localdatetime` form
+/// `Cannot construct local time from: NO_VALUE`). Every other kind keeps the
+/// null-is-absent rule. A map holding nothing but nulls names no time source:
+/// it keeps its own rejection (no unit, or the clock form's null `timezone`).
+fn check_null_time_source(kind: ClockKind, m: &Fields) -> Result<()> {
+    let Some(noun) = kind.null_time_noun() else {
+        return Ok(());
+    };
+    if holds_null(m, "time") && names_any_value(m) {
+        return Err(Error::argument_error(format!(
+            "Cannot construct {noun} from: NO_VALUE"
+        )));
     }
     Ok(())
 }
@@ -379,22 +429,19 @@ fn source_field<'a>(
 
 /// The date-form rules: one form at a time, and a complete date when a time
 /// is present. A `date`/`datetime` source supplies the missing components,
-/// so its presence suspends both rules. `None` for a kind without a date.
-fn check_date_fields(
-    kind: ClockKind,
-    m: &Fields,
-    sources: &Sources<'_>,
-) -> Result<Option<DateForm>> {
+/// so its presence suspends both rules. A kind without a date, and a map no
+/// form field selects, resolve to the calendar default.
+fn check_date_fields(kind: ClockKind, m: &Fields, sources: &Sources<'_>) -> Result<DateForm> {
     if !kind.has_date() {
-        return Ok(None);
+        return Ok(DateForm::Calendar);
     }
     let rule = date_form(m)?;
     let time_present = is_time_field_present(m) || sources.has_time();
     if sources.has_date() {
-        return Ok(rule.map(|rule| rule.form));
+        return Ok(rule.map_or(DateForm::Calendar, |rule| rule.form));
     }
     if rule.is_none() && !present(m, "year") && !time_present {
-        return Ok(None);
+        return Ok(DateForm::Calendar);
     }
     if !present(m, "year") {
         return Err(required_year());
@@ -420,7 +467,7 @@ fn check_date_fields(
             }
         }
     }
-    Ok(Some(rule.form))
+    Ok(rule.form)
 }
 
 fn is_time_field_present(m: &Fields) -> bool {
@@ -535,15 +582,18 @@ impl EpochField {
     }
 }
 
-/// Validate the epoch map form and answer which epoch field it selected: the
-/// two spellings exclude each other, neither combines with a date/time
-/// source, and at least one must be present. Plain component fields and
-/// `timezone` stay legal overrides — `construct_map` applies them over the
-/// instant's wall clock, so the validator's contract and the reader agree.
-pub(super) fn validate_epoch(kind: ClockKind, m: &Fields) -> Result<EpochField> {
-    check_vocabulary(kind, m)?;
+/// The epoch field a map selects, or `None` when it carries none (a null
+/// spelling is absent, so it neither selects the form nor hides the component
+/// fields beside it). The two spellings exclude each other and neither
+/// combines with a date/time source. Plain component fields and `timezone`
+/// stay legal overrides — `construct_map` applies them over the instant's
+/// wall clock, so the validator's contract and the reader agree.
+fn validate_epoch(m: &Fields) -> Result<Option<EpochField>> {
     let seconds = present_alias(m, EPOCH_SECONDS_KEYS);
     let millis = present_alias(m, EPOCH_MILLIS_KEYS);
+    if !seconds && !millis {
+        return Ok(None);
+    }
     if seconds && millis {
         return Err(Error::argument_error(
             "epochSeconds cannot be selected together with epochMillis.",
@@ -556,9 +606,9 @@ pub(super) fn validate_epoch(kind: ClockKind, m: &Fields) -> Result<EpochField> 
             )));
         }
     }
-    match (seconds, millis) {
-        (true, false) => Ok(EpochField::Seconds),
-        (false, true) => Ok(EpochField::Millis),
-        _ => Err(at_least_one_unit()),
-    }
+    Ok(Some(if seconds {
+        EpochField::Seconds
+    } else {
+        EpochField::Millis
+    }))
 }

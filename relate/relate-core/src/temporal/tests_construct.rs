@@ -537,7 +537,7 @@ fn datetime_rejects_a_null_time_source() {
     }
 }
 
-/// The null-time rejection is strictly a present key holding null: the
+/// The `datetime` null-time rejection is strictly a present key holding null: the
 /// absent `time` key keeps the midnight default, a non-null source keeps
 /// its own reading, and the other null components keep the null-is-absent
 /// rule.
@@ -568,18 +568,85 @@ fn datetime_null_time_rejection_is_present_key_only() {
     );
 }
 
-/// The sibling kinds sharing the `time` key keep the null-is-absent rule —
-/// their reference answer is not the datetime builder's — and
-/// `duration({days: null})` keeps naming no unit.
+/// `localdatetime` shares the datetime builder's rule: a `time` key holding
+/// null is the time source the reference engine cannot construct — the
+/// `ArgumentError` `Cannot construct local time from: NO_VALUE` — on every
+/// route, including beside a component field.
 #[test]
-fn sibling_kinds_keep_ignoring_a_null_time_source() {
-    let date = Value::temporal(parse_iso("date", "2024-02-29").unwrap());
-    let ldt = construct_localdatetime(Some(&component_map(&[
-        ("date", date),
-        ("time", Value::Null),
-    ])))
-    .unwrap();
-    assert_eq!(ldt.iso_string(), "2024-02-29T00:00");
+fn localdatetime_rejects_a_null_time_source() {
+    let date = Value::temporal(parse_iso("date", "1999-12-31").unwrap());
+    for entries in [
+        vec![("date", date.clone()), ("time", Value::Null)],
+        vec![("year", Value::Int(1999)), ("time", Value::Null)],
+        vec![
+            ("date", date.clone()),
+            ("time", Value::Null),
+            ("hour", Value::Int(10)),
+        ],
+    ] {
+        assert_eq!(
+            construct_localdatetime(Some(&component_map(&entries))),
+            Err(Error::argument_error(
+                "Cannot construct local time from: NO_VALUE"
+            )),
+            "{entries:?}"
+        );
+    }
+}
+
+/// The `localdatetime` rejection stays strictly a present key holding null,
+/// and the vocabulary and zone rules the reference engine reports first keep
+/// their own answers.
+#[test]
+fn localdatetime_null_time_rejection_is_present_key_only() {
+    let date = Value::temporal(parse_iso("date", "1999-12-31").unwrap());
+    let ok = |entries: &[(&str, Value)]| {
+        construct_localdatetime(Some(&component_map(entries)))
+            .unwrap()
+            .iso_string()
+    };
+    assert_eq!(ok(&[("date", date.clone())]), "1999-12-31T00:00");
+    let noon = Value::temporal(parse_iso("localtime", "12:30").unwrap());
+    assert_eq!(
+        ok(&[("date", date.clone()), ("time", noon)]),
+        "1999-12-31T12:30"
+    );
+    let ymd = [
+        ("year", Value::Int(1999)),
+        ("month", Value::Int(12)),
+        ("day", Value::Int(31)),
+    ];
+    let null_hour: Vec<_> = ymd.iter().cloned().chain([("hour", Value::Null)]).collect();
+    assert_eq!(ok(&null_hour), "1999-12-31T00:00");
+    // Rejections the reference engine reports before the null time source.
+    let zone = ("timezone", Value::String("+01:00".into()));
+    for (entries, expected) in [
+        (
+            vec![("time", Value::Null)],
+            field_rules::at_least_one_unit(),
+        ),
+        (
+            vec![("date", date.clone()), ("time", Value::Null), zone],
+            Error::ty("Cannot assign time zone if also assigning other fields."),
+        ),
+        (
+            vec![("foo", Value::Int(1)), ("time", Value::Null)],
+            Error::ty("Not supported: foo"),
+        ),
+    ] {
+        assert_eq!(
+            construct_localdatetime(Some(&component_map(&entries))),
+            Err(expected),
+            "{entries:?}"
+        );
+    }
+}
+
+/// The `time` and `localtime` kinds keep the null-is-absent rule for a
+/// component field beside a null `time` key (outside the datetime-family
+/// rule above), and `duration({days: null})` keeps naming no unit.
+#[test]
+fn time_kinds_and_duration_keep_their_answers() {
     let hour = [("hour", Value::Int(1)), ("time", Value::Null)];
     assert_eq!(
         construct_time(Some(&component_map(&hour)))
@@ -597,4 +664,29 @@ fn sibling_kinds_keep_ignoring_a_null_time_source() {
         construct_duration(Some(&component_map(&[("days", Value::Null)]))),
         Err(field_rules::at_least_one_unit())
     );
+}
+
+/// The shared map head keeps the clock-reading form's own answers: a null
+/// `timezone` beside only nulls is rejected as a timezone (never as an empty
+/// map), and an unknown null key beside the zone is an unsupported key.
+#[test]
+fn the_map_head_keeps_the_clock_form_answers() {
+    for kind in [ClockKind::DateTime, ClockKind::Time] {
+        assert_eq!(
+            super::construct::construct(kind, Some(&component_map(&[("timezone", Value::Null)]))),
+            Err(Error::argument_error("timezone must be STRING")),
+            "{kind:?}"
+        );
+        assert_eq!(
+            super::construct::construct(
+                kind,
+                Some(&component_map(&[
+                    ("foo", Value::Null),
+                    ("timezone", Value::String("UTC".into())),
+                ]))
+            ),
+            Err(Error::ty("Not supported: foo")),
+            "{kind:?}"
+        );
+    }
 }

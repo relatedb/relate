@@ -17,8 +17,8 @@ use super::exact::{exact_number, DurationLanes, ExactNumber};
 use super::field::DurationLane;
 use super::field::NANOS_PER_DAY;
 use super::field_rules::{
-    self, DateForm, EpochField, Fields, Sources, DAY_OF_QUARTER_KEYS, DAY_OF_WEEK_KEYS,
-    EPOCH_MILLIS_KEYS, EPOCH_SECONDS_KEYS, ORDINAL_DAY_KEYS,
+    self, DateForm, EpochField, Fields, Sources, ValidatedMap, DAY_OF_QUARTER_KEYS,
+    DAY_OF_WEEK_KEYS, ORDINAL_DAY_KEYS,
 };
 use super::parse::{parse_iso, parse_pattern};
 use super::zone::{add_offset, apply_timezone, offset_from_map, IanaAt, ResolvedZone};
@@ -69,7 +69,7 @@ pub(super) fn map_int_alias(map: &Fields, keys: &[&str]) -> Result<Option<i64>> 
 }
 
 /// `(epoch seconds, subsecond nanos)` named by the epoch field `field` —
-/// the field [`field_rules::validate_epoch`] selected, read through its own
+/// the field [`field_rules::validate_map`] selected, read through its own
 /// key family, so the validator and the reader cannot disagree about which
 /// field names the instant.
 fn epoch_from_map(m: &Fields, field: EpochField) -> Result<(i64, u32)> {
@@ -160,62 +160,22 @@ pub(super) fn date_from_week(year: i32, week: u32, dow: Weekday) -> Result<Naive
         .ok_or_else(|| Error::argument_error("invalid week date"))
 }
 
-/// The three shapes a temporal constructor's map argument can take.
-enum MapForm {
-    /// An epoch field (`epochMillis`/`epochSeconds`) names an instant on the
-    /// UTC timeline.
-    Epoch,
-    /// The map's only constructor-relevant entry is a `timezone`: the
-    /// clock-reading form.
-    Clock,
-    /// Component fields — the field constructors' map.
-    Fields,
-}
-
-/// The one map-shape classifier, consulted once per constructor call. Its
-/// positive rules are the readers' own vocabulary — the epoch fields, the
-/// `timezone` selector, and (by exclusion) the component fields — so no
-/// second field list can drift from them. A map carrying an epoch field
-/// alongside `timezone` stays the epoch form; null-valued entries are
-/// ignored, as every field reader ignores them, so a null epoch spelling
-/// neither selects the epoch form nor hides the component fields beside it.
-/// A null `timezone` keeps the clock form so it is rejected as a timezone
-/// rather than read as an absent field.
-fn map_form(m: &Fields) -> MapForm {
-    if field_rules::present_alias(m, EPOCH_MILLIS_KEYS)
-        || field_rules::present_alias(m, EPOCH_SECONDS_KEYS)
-    {
-        return MapForm::Epoch;
-    }
-    if m.contains_key("timezone")
-        && m.iter()
-            .all(|(key, value)| key == "timezone" || value.is_null())
-    {
-        return MapForm::Clock;
-    }
-    MapForm::Fields
-}
-
 /// Whether a constructor argument is the clock-reading map form. The
 /// literal fold consults this: a clock reading samples the clock, so folding
 /// it would bake a lowering-time instant into the plan.
 pub fn samples_clock(arg: &Value) -> bool {
-    matches!(arg, Value::Map(m) if matches!(map_form(m), MapForm::Clock))
+    matches!(arg, Value::Map(m) if field_rules::is_clock_reading(m))
 }
 
-/// The map-argument policy for a clock-capable kind: an epoch field names
-/// an instant, a timezone-only map is the clock reading, every other map is
-/// the component-field map. The null-time-source rejection precedes the
-/// dispatch, so no route reads a null `time` key as absent.
+/// The map-argument policy for a clock-capable kind: [`field_rules::validate_map`]
+/// admits the map and names its route — an epoch field names an instant, a
+/// timezone-only map is the clock reading, every other map is the
+/// component-field map.
 fn construct_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
-    field_rules::check_null_time_source(kind, m)?;
-    match map_form(m) {
-        MapForm::Epoch => epoch_map(kind, m),
-        MapForm::Clock => clock::clock_from_map(kind, m),
-        MapForm::Fields => {
-            let validated = field_rules::validate(kind, m)?;
-            field_map(kind, m, &validated)
-        }
+    match field_rules::validate_map(kind, m)? {
+        ValidatedMap::Epoch(field) => epoch_map(kind, m, field),
+        ValidatedMap::Clock => clock::clock_from_map(kind, m),
+        ValidatedMap::Fields(validated) => field_map(kind, m, &validated),
     }
 }
 
@@ -227,8 +187,7 @@ fn construct_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
 /// `datetime({epochSeconds: 0, year: 2020})` is `2020-01-01T00:00Z`, and
 /// `{epochMillis: 0, minute: 5, timezone: '+02:00'}` is
 /// `1970-01-01T02:05+02:00`).
-fn epoch_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
-    let field = field_rules::validate_epoch(kind, m)?;
+fn epoch_map(kind: ClockKind, m: &Fields, field: EpochField) -> Result<Temporal> {
     // A far epoch instant is outside chrono's range: the zoned
     // construction takes the civil representation (ADR-0683's
     // construction twin), with no component overrides — the civil forms
@@ -251,13 +210,13 @@ fn epoch_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
         "datetime".into(),
         Value::temporal(clock::zoned(utc, resolved)),
     );
-    let validated = field_rules::validate(kind, &component_map)?;
+    let validated = field_rules::validate_fields(kind, &component_map)?;
     field_map(kind, &component_map, &validated)
 }
 
 /// The component-field map constructor for `kind` — the map path for maps
-/// [`map_form`] classified as [`MapForm::Fields`] (and the epoch form, once
-/// its instant is the map's source), after [`field_rules::validate`] admitted
+/// [`field_rules::validate_map`] routed to the component fields (and the epoch
+/// form, once its instant is the map's source), after the field policy admitted
 /// the field set and resolved its form and sources.
 fn field_map(
     kind: ClockKind,
@@ -446,21 +405,17 @@ pub(super) fn date_of(t: &Temporal) -> Result<NaiveDate> {
 }
 
 /// The date a component map names, reading the fields of the form
-/// [`field_rules::validate`] resolved — so presence is decided once, and a
+/// [`field_rules::validate_fields`] resolved — so presence is decided once, and a
 /// null-valued form field cannot select a form here that the validator
 /// ignored (or vice versa). `source` is the validated `date`/`datetime`
 /// source temporal, supplying every form's defaults.
-fn date_from_map(
-    m: &Fields,
-    form: Option<DateForm>,
-    source: Option<&Temporal>,
-) -> Result<NaiveDate> {
+fn date_from_map(m: &Fields, form: DateForm, source: Option<&Temporal>) -> Result<NaiveDate> {
     let source = source.map(date_of).transpose()?;
     match form {
-        Some(DateForm::Week) => week_from_map(m, source),
-        Some(DateForm::Ordinal) => ordinal_from_map(m, source),
-        Some(DateForm::Quarter) => quarter_from_map(m, source),
-        Some(DateForm::Calendar) | None => calendar_from_map(m, source),
+        DateForm::Week => week_from_map(m, source),
+        DateForm::Ordinal => ordinal_from_map(m, source),
+        DateForm::Quarter => quarter_from_map(m, source),
+        DateForm::Calendar => calendar_from_map(m, source),
     }
 }
 

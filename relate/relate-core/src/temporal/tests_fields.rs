@@ -23,20 +23,37 @@ fn class<T>(result: Result<T>) -> &'static str {
     }
 }
 
+/// The date form a component-field map resolves to, through the one map
+/// policy `construct_map` runs.
+fn form_of(kind: ClockKind, entries: &[(&str, Value)]) -> DateForm {
+    match validate_map(kind, &map(entries)).expect("valid component-field map") {
+        ValidatedMap::Fields(validated) => validated.form,
+        _ => panic!("not the component-field route: {entries:?}"),
+    }
+}
+
+/// The epoch field a map selects, through the one map policy.
+fn epoch_field_of(entries: &[(&str, Value)]) -> EpochField {
+    match validate_map(ClockKind::DateTime, &map(entries)).expect("valid epoch map") {
+        ValidatedMap::Epoch(field) => field,
+        _ => panic!("not the epoch route: {entries:?}"),
+    }
+}
+
 fn date(entries: &[(&str, Value)]) -> &'static str {
-    class(validate(ClockKind::Date, &map(entries)))
+    class(validate_map(ClockKind::Date, &map(entries)))
 }
 
 fn localdatetime(entries: &[(&str, Value)]) -> &'static str {
-    class(validate(ClockKind::LocalDateTime, &map(entries)))
+    class(validate_map(ClockKind::LocalDateTime, &map(entries)))
 }
 
 fn datetime(entries: &[(&str, Value)]) -> &'static str {
-    class(validate(ClockKind::DateTime, &map(entries)))
+    class(validate_map(ClockKind::DateTime, &map(entries)))
 }
 
 fn localtime(entries: &[(&str, Value)]) -> &'static str {
-    class(validate(ClockKind::LocalTime, &map(entries)))
+    class(validate_map(ClockKind::LocalTime, &map(entries)))
 }
 
 /// The four date forms are mutually exclusive (22G05), while each form's
@@ -98,14 +115,10 @@ fn date_forms_are_exclusive() {
 /// consumes, so a null-valued field is absent for both.
 #[test]
 fn the_classifier_names_the_selected_form() {
-    let form = |entries: &[(&str, Value)]| {
-        validate(ClockKind::Date, &map(entries))
-            .expect("valid date map")
-            .form
-    };
+    let form = |entries: &[(&str, Value)]| form_of(ClockKind::Date, entries);
     assert_eq!(
         form(&[("year", Value::Int(1984)), ("month", Value::Int(2))]),
-        Some(DateForm::Calendar)
+        DateForm::Calendar
     );
     assert_eq!(
         form(&[
@@ -113,11 +126,11 @@ fn the_classifier_names_the_selected_form() {
             ("week", Value::Int(2)),
             ("dayOfWeek", Value::Int(3)),
         ]),
-        Some(DateForm::Week)
+        DateForm::Week
     );
     assert_eq!(
         form(&[("year", Value::Int(1984)), ("ordinalDay", Value::Int(173))]),
-        Some(DateForm::Ordinal)
+        DateForm::Ordinal
     );
     assert_eq!(
         form(&[
@@ -125,13 +138,10 @@ fn the_classifier_names_the_selected_form() {
             ("quarter", Value::Int(2)),
             ("dayOfQuarter", Value::Int(10)),
         ]),
-        Some(DateForm::Quarter)
+        DateForm::Quarter
     );
     // `year` alone is the default calendar form.
-    assert_eq!(
-        form(&[("year", Value::Int(1984))]),
-        Some(DateForm::Calendar)
-    );
+    assert_eq!(form(&[("year", Value::Int(1984))]), DateForm::Calendar);
     // A null-valued form field is absent, not a selection: the answer is
     // the source-supplied date, so no form shifts it.
     let source = Value::temporal(Temporal::Date(
@@ -139,7 +149,7 @@ fn the_classifier_names_the_selected_form() {
     ));
     assert_eq!(
         form(&[("date", source), ("week", Value::Null)]),
-        None,
+        DateForm::Calendar,
         "a null `week` must not select the week form"
     );
 }
@@ -346,10 +356,8 @@ fn day_of_week_is_one_to_seven() {
 /// the exclusion and the selection see them alike.
 #[test]
 fn epoch_form_exclusions() {
-    let epoch =
-        |entries: &[(&str, Value)]| class(validate_epoch(ClockKind::DateTime, &map(entries)));
     assert_eq!(
-        epoch(&[
+        datetime(&[
             ("epochSeconds", Value::Int(1)),
             ("epochMillis", Value::Int(2)),
         ]),
@@ -358,7 +366,7 @@ fn epoch_form_exclusions() {
     // The lowercase spelling is the same field: mixing it with the
     // camelCase sibling of the other field is the same exclusion.
     assert_eq!(
-        epoch(&[
+        datetime(&[
             ("epochSeconds", Value::Int(1)),
             ("epochmillis", Value::Int(2)),
         ]),
@@ -373,31 +381,22 @@ fn epoch_form_exclusions() {
         zone: Some("Z".into()),
     });
     assert_eq!(
-        epoch(&[("epochSeconds", Value::Int(1)), ("datetime", at)]),
+        datetime(&[("epochSeconds", Value::Int(1)), ("datetime", at)]),
         "ArgumentError"
     );
-    assert_eq!(
-        class(validate_epoch(
-            ClockKind::Date,
-            &map(&[("epochSeconds", Value::Int(1))])
-        )),
-        "TypeError"
-    );
+    assert_eq!(date(&[("epochSeconds", Value::Int(1))]), "TypeError");
 }
 
 /// Every accepted epoch spelling selects its own field, so the reader
 /// reads exactly the field the validator selected.
 #[test]
 fn epoch_selection_names_the_present_spelling() {
-    let select = |entries: &[(&str, Value)]| {
-        validate_epoch(ClockKind::DateTime, &map(entries)).expect("valid epoch map")
-    };
     assert_eq!(
-        select(&[("epochseconds", Value::Int(1))]),
+        epoch_field_of(&[("epochseconds", Value::Int(1))]),
         EpochField::Seconds
     );
     assert_eq!(
-        select(&[("epochMillis", Value::Int(1))]),
+        epoch_field_of(&[("epochMillis", Value::Int(1))]),
         EpochField::Millis
     );
     assert_eq!(EpochField::Seconds.split(5), (5, 0));
