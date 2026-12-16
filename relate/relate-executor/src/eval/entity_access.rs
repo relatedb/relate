@@ -3,54 +3,47 @@
 //! classification of a bound entity, and the typed refusal a deletion in
 //! the current batch raises.
 
-use relate_core::{Error, NodeId, RelId, Result, Value};
+use relate_core::{Error, Result, Value};
 
+use crate::graph::EntityId;
 use crate::overlay::ExecGraph;
 
 pub(crate) fn reject_deleted_access(graph: &ExecGraph<'_>, v: &Value) -> Result<()> {
-    match EntityKind::of(v) {
-        Some(kind) if kind.deleted_in_batch(graph) => Err(kind.deleted_access_error()),
+    match entity_id(v) {
+        Some(id) if deleted_in_batch(graph, id) => Err(deleted_access_error(id)),
         _ => Ok(()),
     }
 }
 
-/// The one entity-kind dispatch of this module: a bound node or
-/// relationship id, and the graph predicates and refusal each kind names.
-#[derive(Clone, Copy)]
-enum EntityKind {
-    Node(NodeId),
-    Rel(RelId),
+/// The bound node or relationship a value names, as the graph's one
+/// kind-addressed id; `None` for any other value.
+fn entity_id(v: &Value) -> Option<EntityId> {
+    match v {
+        Value::Node(n) => Some(EntityId::Node(n.id)),
+        Value::Relationship(r) => Some(EntityId::Rel(r.id)),
+        _ => None,
+    }
 }
 
-impl EntityKind {
-    fn of(v: &Value) -> Option<Self> {
-        match v {
-            Value::Node(n) => Some(Self::Node(n.id)),
-            Value::Relationship(r) => Some(Self::Rel(r.id)),
-            _ => None,
-        }
+fn deleted_in_batch(graph: &ExecGraph<'_>, id: EntityId) -> bool {
+    match id {
+        EntityId::Node(id) => graph.is_deleted_node(id),
+        EntityId::Rel(id) => graph.is_deleted_rel(id),
     }
+}
 
-    fn deleted_in_batch(self, graph: &ExecGraph<'_>) -> bool {
-        match self {
-            Self::Node(id) => graph.is_deleted_node(id),
-            Self::Rel(id) => graph.is_deleted_rel(id),
-        }
+fn committed_deleted(graph: &ExecGraph<'_>, id: EntityId) -> bool {
+    match id {
+        EntityId::Node(id) => graph.is_committed_deleted_node(id),
+        EntityId::Rel(id) => graph.is_committed_deleted_rel(id),
     }
+}
 
-    fn committed_deleted(self, graph: &ExecGraph<'_>) -> bool {
-        match self {
-            Self::Node(id) => graph.is_committed_deleted_node(id),
-            Self::Rel(id) => graph.is_committed_deleted_rel(id),
-        }
-    }
-
-    fn deleted_access_error(self) -> Error {
-        Error::deleted_entity_access(match self {
-            Self::Node(_) => "cannot access properties of a deleted node",
-            Self::Rel(_) => "cannot access properties of a deleted relationship",
-        })
-    }
+fn deleted_access_error(id: EntityId) -> Error {
+    Error::deleted_entity_access(match id {
+        EntityId::Node(_) => "cannot access properties of a deleted node",
+        EntityId::Rel(_) => "cannot access properties of a deleted relationship",
+    })
 }
 
 /// Where a bound entity stands for a payload reader (`labels()`, `type()`,
@@ -67,11 +60,11 @@ pub(crate) enum EntityAccess {
 impl EntityAccess {
     /// The one classification, cheapest state first.
     pub(crate) fn of(graph: &ExecGraph<'_>, v: &Value) -> Self {
-        match EntityKind::of(v) {
-            Some(kind) if kind.deleted_in_batch(graph) => {
-                Self::DeletedInBatch(kind.deleted_access_error())
+        match entity_id(v) {
+            Some(id) if deleted_in_batch(graph, id) => {
+                Self::DeletedInBatch(deleted_access_error(id))
             }
-            Some(kind) if kind.committed_deleted(graph) => Self::CommittedDeleted,
+            Some(id) if committed_deleted(graph, id) => Self::CommittedDeleted,
             _ => Self::Live,
         }
     }
