@@ -5,7 +5,8 @@ claim: ffe9cc11df8af4e2a5d3050021dd180f3dabf78f
 date: 2026-12-08
 deciders: the maintainers
 name: 0827-registry-publish-failures-never-fail-the-release
-status: accepted
+status: superseded
+status_note: by [ADR-0932](./0932-registry-publish-failures-fail-red.md)
 tags:
   - release
   - ci
@@ -15,6 +16,7 @@ REFERENCES:
   - "[[adr/0704-maven-central-publishes-with-every-release]]"
   - "[[adr/0630-maven-central-automatic-publish]]"
   - "[[adr/0560-crates-io-and-pypi-distribution]]"
+  - "[[adr/0932-registry-publish-failures-fail-red]]"
 ---
 
 # ADR-0827: A registry-publish failure never fails the release run
@@ -114,3 +116,11 @@ path stays where the follow-up is: the orange step in the run view, and
 - RELEASING.md's failure recovery records the class explicitly: a
   registry-publish failure is the one failure that leaves the release
   run green.
+
+## Later references
+
+[ADR-0932](./0932-registry-publish-failures-fail-red.md) supersedes this
+decision: registry-publish failures now fail red on both chained and direct
+runs so missed publishes are immediately visible, while keeping every
+registry-publish job a leaf job in `release.yml` so nothing downstream is
+blocked.
