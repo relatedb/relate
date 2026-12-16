@@ -14,12 +14,12 @@ use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
 use crate::exec::candidates::{
-    node_population_ids, ranked_candidates, resolve_search_index, TopWindow,
+    node_population_ids, node_population_ids_in, ranked_candidates, resolve_search_index, TopWindow,
 };
 use crate::exec::count_vector_scan;
 use crate::exec::ddl_options::index_config;
 use crate::exec::search_filters::{
-    entity_filters_pass, prepare_search_filters, PreparedSearchFilter,
+    entity_filters_pass, id_allowlist, prepare_search_filters, PreparedSearchFilter,
 };
 use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
@@ -54,7 +54,10 @@ pub use exact_pool::take_vector_parallel_scans;
 // (`relate_executor::take_vector_filter_first_scans`).
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
-pub use exact_pool::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
+pub use exact_pool::{
+    take_vector_filter_first_parallel_scans, take_vector_filter_first_scans,
+    take_vector_identity_narrowed_scans,
+};
 // The filter-first companion seam's reader (ADR-0893): the counter lives
 // beside the mask build's module, keeping the crate's one public path
 // (`relate_executor::take_vector_filter_first_companion_scans`).
@@ -341,7 +344,13 @@ fn value_window(
             // window would keep. The population is enumerated once and handed
             // to the one exact-scan body, which the pool or the serial
             // fallback drives (ADR-0879).
-            let ids = node_population_ids(graph, detail);
+            // An identity filter (`id(n) IN $ids`, `n IN $nodes`) bounds the
+            // candidates to its set: probe those ids instead of enumerating
+            // the label, so the scan costs the allowlist, not the population.
+            let ids = id_allowlist(filters)
+                .and_then(|allowed| node_population_ids_in(graph, detail, allowed))
+                .inspect(|_| exact_pool::note_identity_narrowed_scan(&detail.labels))
+                .unwrap_or_else(|| node_population_ids(graph, detail));
             Ok((
                 exact_pool::node_window(ctx, &ids, scan, limit, filters)?,
                 false,

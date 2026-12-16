@@ -91,6 +91,22 @@ pub(crate) enum PreparedSearchFilter<'a> {
     },
 }
 
+/// The smallest identity allowlist among the prepared filters, if any: the
+/// id set every candidate must belong to, so a scan may probe those ids
+/// instead of enumerating the population. The per-candidate gate still
+/// evaluates every filter, so narrowing by one set never changes the answer.
+pub(crate) fn id_allowlist<'f>(
+    filters: &'f [PreparedSearchFilter<'_>],
+) -> Option<&'f HashSet<i64>> {
+    filters
+        .iter()
+        .filter_map(|filter| match filter {
+            PreparedSearchFilter::Ids { ids } => Some(ids),
+            _ => None,
+        })
+        .min_by_key(|ids| ids.len())
+}
+
 pub(crate) fn search_filter_passes(
     graph: &ExecGraph<'_>,
     id: i64,

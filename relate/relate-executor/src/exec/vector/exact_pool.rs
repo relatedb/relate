@@ -76,6 +76,31 @@ fn note_filter_first_scan(labels: &[String]) {
 #[cfg(not(any(test, feature = "test-hooks")))]
 fn note_filter_first_scan(_labels: &[String]) {}
 
+// The identity-narrowed scan count: an exact scan whose population was the
+// identity allowlist's probed members rather than the enumerated label.
+// Same process-wide, label-keyed test-seam shape as the counts above.
+#[cfg(any(test, feature = "test-hooks"))]
+static IDENTITY_NARROWED_SCANS: crate::graph::build_counter::SharedCounter =
+    crate::graph::build_counter::SharedCounter::new();
+
+/// Take the number of exact vector scans over the index population named
+/// by `labels` that probed an identity allowlist instead of enumerating the
+/// label, resetting it — the test seam behind the off-by-default
+/// `test-hooks` feature.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_vector_identity_narrowed_scans(labels: &str) -> u64 {
+    IDENTITY_NARROWED_SCANS.take(labels)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn note_identity_narrowed_scan(labels: &[String]) {
+    IDENTITY_NARROWED_SCANS.bump(&labels.join(","));
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub(super) fn note_identity_narrowed_scan(_labels: &[String]) {}
+
 // The filter-first POOL-arm count: only a `run_stream_parallel` engagement
 // bumps it, so the facade's tests pin that a large enough filtered
 // population took the morsels instead of the serial fallback — the

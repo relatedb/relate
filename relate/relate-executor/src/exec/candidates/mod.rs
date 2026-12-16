@@ -299,6 +299,36 @@ pub(crate) fn node_population_ids(graph: &ExecGraph<'_>, detail: &IndexDetailSpe
     ids
 }
 
+/// The index population restricted to an identity allowlist: the allowed
+/// ids that are live carriers of one of the index's labels, ascending —
+/// exactly `node_population_ids ∩ allowed`, answered by one overlay-aware
+/// membership probe per allowed id instead of enumerating the label. `None`
+/// when the allowlist is not smaller than the population (the label count
+/// bounds the union), where the enumeration is the cheaper pass; the caller
+/// then takes [`node_population_ids`].
+pub(crate) fn node_population_ids_in(
+    graph: &ExecGraph<'_>,
+    detail: &IndexDetailSpec,
+    allowed: &std::collections::HashSet<i64>,
+) -> Option<Vec<NodeId>> {
+    let population: u64 = detail.labels.iter().map(|l| graph.label_count(l)).sum();
+    if u64::try_from(allowed.len()).map_or(true, |n| n >= population) {
+        return None;
+    }
+    let mut ids: Vec<NodeId> = allowed
+        .iter()
+        .copied()
+        .filter(|&id| {
+            detail
+                .labels
+                .iter()
+                .any(|label| graph.node_has_label(id, label) == Some(true))
+        })
+        .collect();
+    ids.sort_unstable();
+    Some(ids)
+}
+
 /// One FULLTEXT/VECTOR index's entity population: every live entity the
 /// index covers as `(id, properties)` — the population half of the shared
 /// scan contract (the vector and fulltext scans both read it). It carries
