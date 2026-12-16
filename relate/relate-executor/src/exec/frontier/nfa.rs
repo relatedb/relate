@@ -448,7 +448,6 @@ pub(crate) fn compile(
     if pattern.selector.is_some()
         || pattern.where_clause.is_some()
         || pattern.is_shortest_path_function
-        || pattern.length_variable.is_some()
     {
         return None;
     }

@@ -95,7 +95,7 @@ use relate_ir::{PathMode, PathPattern, PatternElement, QuantifiedPathPattern};
 use crate::ctx::ExecCtx;
 use crate::frontier_decline::FrontierRunDecline;
 use crate::metrics::FrontierCounters;
-use crate::pattern_walk::{bind_path_names, memoized_path_rung};
+use crate::pattern_walk::{bind_path_length, bind_path_names, memoized_path_rung};
 use crate::row::{Row, RowRung};
 
 use super::super::pattern_policies::{gpm_group_names, gpm_path_mode_allows, Matched};
@@ -604,6 +604,9 @@ impl<'a> Emission<'a> {
                 rels: rels.clone(),
             })
         });
+        if self.contract.pattern.length_variable.is_some() {
+            bind_path_length(&mut row, self.contract.pattern, &rung, hops as u32);
+        }
         Ok((row, chain.rels.iter().copied().collect()))
     }
 }

@@ -93,19 +93,77 @@ fn optional_match_fixed_and_varlen_use_length_variable_not_constant() {
 }
 
 #[test]
-fn bails_out_on_unused_wildcard_non_length_uses_shortest_path_and_qpp() {
+fn elides_unused_and_non_null_path_variables_across_pattern_shapes() {
     for cypher in [
         "MATCH p = (a)-[:R*1..3]->(b) RETURN a.id",
+        "MATCH p = (a)-[:R*0..]->() RETURN count(*)",
+        "MATCH p = (a)<-[:R*0..]-() RETURN count(*)",
+        "MATCH p = (a)-[:R*0..]-() RETURN count(*)",
+        "MATCH p = (a) ((x)-[:R]->(y WHERE y.v > 0))+ (b) RETURN count(*)",
+        "MATCH p = (a)-[:R]->(b) RETURN p IS NULL",
+        "MATCH p = (a)-[:R]->(b) RETURN p IS NOT NULL",
+        "MATCH p = (a)-[:R*0..]->(b) RETURN count(p)",
+        "MATCH (a) OPTIONAL MATCH p = (a)-[:R*0..]->(b) RETURN a.id",
+    ] {
+        let plan = plan_of(cypher);
+        let pat = plan.parts[0]
+            .clauses
+            .iter()
+            .filter_map(|c| match c {
+                Clause::Match { patterns, .. } => patterns.last(),
+                _ => None,
+            })
+            .next_back()
+            .expect("match pattern");
+        assert_eq!(pat.variable, None, "should clear variable for {cypher}");
+        assert_eq!(
+            pat.length_variable, None,
+            "should not install length_variable for {cypher}"
+        );
+    }
+
+    let items = return_items("MATCH p = (a)-[:R*0..]->(b) RETURN count(p)");
+    assert_eq!(items[0].expr, Expr::CountStar);
+    assert_eq!(items[0].output_name(0), "count(p)");
+}
+
+#[test]
+fn unbounded_varlen_and_qpp_length_only_install_length_variable() {
+    for cypher in [
+        "MATCH p = (a)-[:R*0..]->(b) RETURN length(p)",
+        "MATCH p = (a)<-[:R*1..]-(b) RETURN size(relationships(p)), size(nodes(p))",
+        "MATCH p = ((a)-[:R]->(b WHERE b.v > 0))+ RETURN length(p)",
+        "MATCH (a) OPTIONAL MATCH p = (a)-[:R*0..]->(b) RETURN count(p), p IS NULL",
+    ] {
+        let plan = plan_of(cypher);
+        let pat = plan.parts[0]
+            .clauses
+            .iter()
+            .filter_map(|c| match c {
+                Clause::Match { patterns, .. } => patterns.last(),
+                _ => None,
+            })
+            .next_back()
+            .expect("match pattern");
+        assert_eq!(pat.variable, None, "should clear variable for {cypher}");
+        assert!(
+            pat.length_variable.is_some(),
+            "should install length_variable for {cypher}"
+        );
+    }
+}
+
+#[test]
+fn bails_out_on_wildcard_materialized_uses_distinct_count_and_shortest_path() {
+    for cypher in [
         "MATCH p = (a)-[:R]->(b) WITH * RETURN length(p)",
         "MATCH p = (a)-[:R]->(b) RETURN *",
         "MATCH p = (a)-[:R]->(b) RETURN nodes(p)",
         "MATCH p = (a)-[:R]->(b) RETURN relationships(p)",
-        "MATCH p = (a)-[:R]->(b) RETURN p IS NULL",
-        "MATCH p = (a)-[:R]->(b) RETURN count(p)",
+        "MATCH p = (a)-[:R]->(b) RETURN count(DISTINCT p)",
         "MATCH p = (a)-[:R]->(b) RETURN p, length(p)",
         "MATCH p = (a)-[:R]->(b) RETURN length(p), COLLECT { RETURN a { p } }",
         "MATCH (a), (b), p = shortestPath((a)-[:R*1..5]->(b)) RETURN length(p)",
-        "MATCH p = ((a)-[:R]->(b))+ RETURN length(p)",
     ] {
         let plan = plan_of(cypher);
         let pat = plan.parts[0]

@@ -401,3 +401,173 @@ fn unwind_with_distinct_unlimited_order_by_streams_and_deduplicates() {
         ]
     );
 }
+
+/// REL8-3675: binding an unused or non-null-only path variable (`p = ...`)
+/// must produce the exact same PROFILE operator plan and answers as the
+/// unnamed query across unbounded/bounded var-length, directions, and QPP
+/// with an interior filter.
+#[test]
+fn named_unused_path_matches_unnamed_profile_across_perturbations() {
+    let mut conn = common::fixtures::connection();
+    seed_chain(&mut conn, 12);
+
+    for (label, unnamed_q, named_q) in [
+        (
+            "unbounded varlen outgoing count(*)",
+            "PROFILE MATCH (n:N)-[:E*0..]->() RETURN count(*) AS c",
+            "PROFILE MATCH p = (n:N)-[:E*0..]->() RETURN count(*) AS c",
+        ),
+        (
+            "unbounded varlen outgoing count(p)",
+            "PROFILE MATCH (n:N)-[:E*0..]->() RETURN count(*) AS c",
+            "PROFILE MATCH p = (n:N)-[:E*0..]->() RETURN count(p) AS c",
+        ),
+        (
+            "bounded varlen outgoing",
+            "PROFILE MATCH (n:N)-[:E*1..4]->() RETURN count(*) AS c",
+            "PROFILE MATCH p = (n:N)-[:E*1..4]->() RETURN count(*) AS c",
+        ),
+        (
+            "unbounded varlen incoming",
+            "PROFILE MATCH (n:N)<-[:E*0..]-() RETURN count(*) AS c",
+            "PROFILE MATCH p = (n:N)<-[:E*0..]-() RETURN count(*) AS c",
+        ),
+        (
+            "unbounded varlen undirected",
+            "PROFILE MATCH (n:N)-[:E*0..]-() RETURN count(*) AS c",
+            "PROFILE MATCH p = (n:N)-[:E*0..]-() RETURN count(*) AS c",
+        ),
+        (
+            "QPP with interior filter",
+            "PROFILE MATCH (a:N) ((x)-[:E]->(y WHERE y.id > 2))+ (b:N) RETURN count(*) AS c",
+            "PROFILE MATCH p = (a:N) ((x)-[:E]->(y WHERE y.id > 2))+ (b:N) RETURN count(*) AS c",
+        ),
+    ] {
+        let unnamed = common::rows::run(&mut conn, unnamed_q);
+        let named = common::rows::run(&mut conn, named_q);
+        assert_eq!(named.rows, unnamed.rows, "{label}: rows differ");
+
+        let mut unnamed_ops = Vec::new();
+        collect_operators(plan(&unnamed), &mut unnamed_ops);
+        let mut named_ops = Vec::new();
+        collect_operators(plan(&named), &mut named_ops);
+        assert_eq!(
+            named_ops, unnamed_ops,
+            "{label}: named path plan diverged from unnamed plan"
+        );
+    }
+}
+
+/// REL8-3675: length-only named paths over unbounded var-length, QPP with
+/// interior filter, and OPTIONAL MATCH count(p)/IS NULL agree with
+/// materialized-path semantics without materializing `Value::Path`.
+#[test]
+fn unbounded_varlen_and_qpp_length_only_agree_with_materialized_reference() {
+    let mut conn = common::fixtures::connection();
+    seed_chain(&mut conn, 8);
+
+    // Unbounded var-length length(p) + size(nodes(p)) + size(relationships(p))
+    let actual = common::rows::rows(
+        &mut conn,
+        "MATCH p = (a:N {id: 1})-[:E*0..]->(b:N) \
+         RETURN b.id AS bid, length(p) AS l, size(relationships(p)) AS r, size(nodes(p)) AS n \
+         ORDER BY bid",
+    );
+    let expected = common::rows::rows(
+        &mut conn,
+        "MATCH p = (a:N {id: 1})-[:E*0..]->(b:N) \
+         WITH b.id AS bid, length(p) AS l, size(relationships(p)) AS r, size(nodes(p)) AS n, nodes(p) AS ns \
+         RETURN bid, l, r, n ORDER BY bid",
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 8);
+
+    // QPP with interior filter + length(p)
+    let qpp_actual = common::rows::rows(
+        &mut conn,
+        "MATCH p = (a:N {id: 1}) ((x)-[:E]->(y WHERE y.id <= 5))+ (b:N) \
+         RETURN b.id AS bid, length(p) AS l ORDER BY bid",
+    );
+    let qpp_expected = common::rows::rows(
+        &mut conn,
+        "MATCH p = (a:N {id: 1}) ((x)-[:E]->(y WHERE y.id <= 5))+ (b:N) \
+         WITH b.id AS bid, length(p) AS l, nodes(p) AS ns \
+         RETURN bid, l ORDER BY bid",
+    );
+    assert_eq!(qpp_actual, qpp_expected);
+    assert_eq!(qpp_actual.len(), 4);
+
+    // OPTIONAL MATCH count(p) and p IS NULL propagate null on miss
+    let opt = common::rows::rows(
+        &mut conn,
+        "MATCH (a:N) WHERE a.id IN [1, 8] \
+         OPTIONAL MATCH p = (a)-[:E*1..]->(b:N) \
+         RETURN a.id AS aid, count(p) AS cp, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS nulls \
+         ORDER BY aid",
+    );
+    assert_eq!(
+        opt,
+        vec![
+            vec![Value::Int(1), Value::Int(7), Value::Int(0)],
+            vec![Value::Int(8), Value::Int(0), Value::Int(1)],
+        ]
+    );
+}
+
+/// REL8-3675: peak memory does not grow with path count when a named path is
+/// only counted, under a tight workspace cap.
+#[test]
+fn named_path_count_peak_memory_does_not_grow_with_path_count() {
+    fn seed_chain_grid(conn: &mut relate::Connection, chains: i64, len: i64) {
+        common::rows::run(
+            conn,
+            &format!(
+                "UNWIND range(1, {chains}) AS c \
+                 UNWIND range(1, {len}) AS i \
+                 CREATE (:N {{c: c, i: i}})"
+            ),
+        );
+        common::rows::run(
+            conn,
+            "MATCH (a:N), (b:N) WHERE a.c = b.c AND b.i = a.i + 1 CREATE (a)-[:E]->(b)",
+        );
+    }
+
+    // Small grid: 15 chains of length 15 -> 15 * (15 * 16 / 2) = 1,800 paths.
+    let mut small = common::fixtures::workspace_capped(4 << 20);
+    seed_chain_grid(&mut small, 15, 15);
+    let r_small = common::rows::run(
+        &mut small,
+        "PROFILE MATCH p = (n:N)-[:E*0..]->() RETURN count(*) AS c",
+    );
+    assert_eq!(r_small.rows, vec![vec![Value::Int(1_800)]]);
+
+    // Larger grid: 30 chains of length 30 -> 30 * (30 * 31 / 2) = 13,950 paths (~8x more).
+    let mut large = common::fixtures::workspace_capped(4 << 20);
+    seed_chain_grid(&mut large, 30, 30);
+    let r_large = common::rows::run(
+        &mut large,
+        "PROFILE MATCH p = (n:N)-[:E*0..]->() RETURN count(*) AS c",
+    );
+    assert_eq!(r_large.rows, vec![vec![Value::Int(13_950)]]);
+    let r_large_cp = common::rows::run(
+        &mut large,
+        "PROFILE MATCH p = (n:N)-[:E*0..]->() RETURN count(p) AS c",
+    );
+    assert_eq!(r_large_cp.rows, vec![vec![Value::Int(13_950)]]);
+
+    fn max_memory_bytes(node: &PlanNode) -> u64 {
+        let own = node.metrics.as_ref().map_or(0, |m| m.memory_bytes);
+        node.children
+            .iter()
+            .map(max_memory_bytes)
+            .fold(own, u64::max)
+    }
+    let peak = |res: &relate::QueryResult| max_memory_bytes(plan(res));
+    assert!(
+        peak(&r_large) <= peak(&r_small).saturating_add(64 * 1024),
+        "peak memory grew with path count: small={} B (1,800 paths) vs large={} B (13,950 paths)",
+        peak(&r_small),
+        peak(&r_large),
+    );
+}

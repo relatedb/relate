@@ -19,7 +19,8 @@ use crate::overlay::ExecGraph;
 use super::candidates::expect_enumerated_candidate;
 use super::pushdown::Residual;
 use crate::pattern_walk::{
-    bind_path_names, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter, RelHop,
+    bind_path_length, bind_path_names, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter,
+    RelHop,
 };
 use crate::row::{Row, RowRung};
 
@@ -628,6 +629,9 @@ fn bind_path_value(
     bind_path_names(row, path, rung, || {
         Value::from_path(materialize_path(graph, nodes, rels))
     });
+    if path.length_variable.is_some() {
+        bind_path_length(row, path, rung, rels.len() as u32);
+    }
 }
 
 fn gpm_start_nodes(

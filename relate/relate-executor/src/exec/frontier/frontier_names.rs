@@ -18,7 +18,12 @@ use super::super::pattern_policies::gpm_group_vocabulary;
 /// Whether `name` is bound by any non-boundary element of `pattern` (interior
 /// node, relationship, path/subpath variable, or quantified group vocabulary).
 pub(super) fn pattern_binds_non_boundary(pattern: &PathPattern, name: &str) -> bool {
-    if pattern.path_names().any(|v| v == name) {
+    if pattern.path_names().any(|v| v == name)
+        || pattern
+            .length_variable
+            .as_deref()
+            .is_some_and(|v| v == name)
+    {
         return true;
     }
     let last_idx = pattern.elements.len().saturating_sub(1);

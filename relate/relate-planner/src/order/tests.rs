@@ -738,7 +738,7 @@ fn right_bound_mixed_fixed_and_var_length_chains_reverse_to_bound_endpoint() {
     // Named paths, named var-length rels, and cross-variable inline WHERE
     // predicates on mixed chains remain locked in written order.
     for locked in [
-        "MATCH (i:Ingredient {id: 'i0'}) WITH DISTINCT i MATCH path = (p:Product)-[:HAS_INGREDIENT]->(:Ingredient)-[:IS_A*0..3]->(i) RETURN count(path)",
+        "MATCH (i:Ingredient {id: 'i0'}) WITH DISTINCT i MATCH path = (p:Product)-[:HAS_INGREDIENT]->(:Ingredient)-[:IS_A*0..3]->(i) RETURN path",
         "MATCH (i:Ingredient {id: 'i0'}) WITH DISTINCT i MATCH (p:Product)-[:HAS_INGREDIENT]->(:Ingredient)-[r:IS_A*0..3]->(i) RETURN count(r)",
         "MATCH (i:Ingredient {id: 'i0'}) WITH DISTINCT i MATCH (p:Product)-[:HAS_INGREDIENT]->(m:Ingredient WHERE m.id = p.id)-[:IS_A*0..3]->(i) RETURN count(p)",
     ] {

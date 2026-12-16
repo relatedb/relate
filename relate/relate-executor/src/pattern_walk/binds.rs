@@ -406,7 +406,11 @@ pub(crate) fn bind_path_length(row: &mut Row, path: &PathPattern, rung: &RowRung
 pub(crate) fn path_name_rung(row: &Row, path: &PathPattern) -> RowRung {
     // Map-bridge: the rung's schema names are the String domain; each
     // path name renders once, at this per-walk (memoized) build.
-    let names: Vec<String> = path.path_names().map(|name| name.to_string()).collect();
+    let names: Vec<String> = path
+        .path_names()
+        .chain(path.length_variable.as_deref())
+        .map(|name| name.to_string())
+        .collect();
     RowRung::past(row, names.iter().map(|name| Some(name.as_str())))
 }
 

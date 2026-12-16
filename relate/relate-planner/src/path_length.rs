@@ -1,23 +1,23 @@
-//! Length-only named path rewrite.
+//! Named-path elision and length-only strength reduction.
 //!
-//! When a `MATCH` or `OPTIONAL MATCH` binds a path variable `p` whose only
-//! downstream uses are `length(p)`, `size(relationships(p))`, or
-//! `size(nodes(p))` (with at least one such use), the executor never needs a
-//! materialized `Value::Path` nor anonymous `__node`/`__trail` stubs:
+//! When a `MATCH` or `OPTIONAL MATCH` binds a path variable `p` that is never
+//! materialized as a `Value::Path`:
 //!
-//! - **Case A (fixed-length non-optional `MATCH`):** every match has the exact
-//!   hop count `k = pat.rels.len()`, so `length(p)` / `size(relationships(p))`
-//!   folds to `k`, `size(nodes(p))` folds to `k + 1`, and `pat.variable` is
-//!   cleared — unlocking unnamed-path fast paths (`MorselPipeline`, `Batch`,
-//!   `HashJoin`, etc.).
-//! - **Case B (bounded var-length `MATCH`, or `OPTIONAL MATCH`):** a synthetic
-//!   integer variable (`pat.length_variable`) receives the traversed hop count
-//!   (or `null` on an `OPTIONAL MATCH` miss), `pat.variable` is cleared,
-//!   `pat.rebuild_elements()` restores the compact alternating element view so
-//!   `needs_gpm()` remains the single authoritative dispatch predicate,
-//!   `length(p)` / `size(relationships(p))` rewrites to that variable, and
-//!   `size(nodes(p))` rewrites to `<var> + 1` (preserving Cypher `null + 1 =
-//!   null` propagation).
+//! - **Dead / non-null-only elision (`PathReplacement::Elide`):** `p` has zero
+//!   uses in scope (any pattern shape, including unbounded var-length, QPP,
+//!   inline/path `WHERE`, `OPTIONAL MATCH`, `REPEATABLE ELEMENTS`, and
+//!   selectors), or on a non-optional `MATCH` is only used by `count(p)`
+//!   (non-distinct) / `p IS NULL` / `p IS NOT NULL`. Clears `pat.variable` with
+//!   no synthetic variable, unlocking every unnamed-path fast path.
+//! - **Case A (fixed-length non-optional `MATCH`, `PathReplacement::Const`):**
+//!   every match has hop count `k = pat.rels.len()`, so `length(p)` /
+//!   `size(relationships(p))` folds to `k`, `size(nodes(p))` folds to `k + 1`,
+//!   and `pat.variable` is cleared.
+//! - **Case B (var-length bounded/unbounded, QPP, or `OPTIONAL MATCH`,
+//!   `PathReplacement::Var`):** a synthetic integer variable
+//!   (`pat.length_variable`) receives the traversed hop count (or `null` on an
+//!   `OPTIONAL MATCH` miss), `pat.variable` is cleared, and length/null checks
+//!   rewrite to that variable without materializing `Value::Path`.
 //!
 //! Runs after validation on top-level entering-row-free query parts, ahead of
 //! pattern ordering and match-strategy selection.
@@ -26,41 +26,76 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use relate_ir::{
-    BinaryOp, ChildScope, Clause, Expr, MapProjectionItem, MatchMode, PathPattern, Projection,
-    Query,
+    BinaryOp, ChildScope, Clause, Expr, MapProjectionItem, PathPattern, PatternElement, Projection,
+    Query, UnaryOp,
 };
-use relate_names::SmallName;
+use relate_names::{FunctionName, SmallName};
 
 use crate::rewrite_exprs::{self, ClauseRewriter, ClauseValidator};
 
-enum PathLenUse {
+enum PathUse {
     RelCount,
     NodeCount,
+    Count,
+    IsNull,
+    IsNotNull,
 }
 
-enum LengthReplacement {
+enum PathReplacement {
+    Elide,
     Const(i64),
     Var(SmallName),
 }
 
-impl LengthReplacement {
-    fn expr_for(&self, use_kind: PathLenUse) -> Expr {
+impl PathReplacement {
+    fn expr_for(&self, use_kind: PathUse) -> Expr {
         match (self, use_kind) {
-            (Self::Const(k), PathLenUse::RelCount) => Expr::Int(*k),
-            (Self::Const(k), PathLenUse::NodeCount) => Expr::Int(*k + 1),
-            (Self::Var(name), PathLenUse::RelCount) => Expr::Variable(name.clone()),
-            (Self::Var(name), PathLenUse::NodeCount) => Expr::Binary {
+            (Self::Elide | Self::Const(_), PathUse::Count) => Expr::CountStar,
+            (Self::Elide | Self::Const(_), PathUse::IsNull) => Expr::Bool(false),
+            (Self::Elide | Self::Const(_), PathUse::IsNotNull) => Expr::Bool(true),
+            (Self::Const(k), PathUse::RelCount) => Expr::Int(*k),
+            (Self::Const(k), PathUse::NodeCount) => Expr::Int(*k + 1),
+            (Self::Var(name), PathUse::RelCount) => Expr::Variable(name.clone()),
+            (Self::Var(name), PathUse::NodeCount) => Expr::Binary {
                 op: BinaryOp::Add,
                 left: Box::new(Expr::Variable(name.clone())),
                 right: Box::new(Expr::Int(1)),
             },
+            (Self::Var(name), PathUse::Count) => Expr::Function {
+                name: FunctionName::from_name("count"),
+                distinct: false,
+                args: vec![Expr::Variable(name.clone())],
+            },
+            (Self::Var(name), PathUse::IsNull) => Expr::Unary {
+                op: UnaryOp::IsNull,
+                expr: Box::new(Expr::Variable(name.clone())),
+            },
+            (Self::Var(name), PathUse::IsNotNull) => Expr::Unary {
+                op: UnaryOp::IsNotNull,
+                expr: Box::new(Expr::Variable(name.clone())),
+            },
+            (Self::Elide, PathUse::RelCount | PathUse::NodeCount) => {
+                unreachable!("Elide is never chosen when length uses are present")
+            }
         }
+    }
+}
+
+#[derive(Default)]
+struct UseSummary {
+    length_uses: usize,
+    non_null_uses: usize,
+}
+
+impl UseSummary {
+    fn total(&self) -> usize {
+        self.length_uses + self.non_null_uses
     }
 }
 
 struct ValidateCtx<'a> {
     target: &'a SmallName,
-    uses: usize,
+    uses: UseSummary,
 }
 
 impl ClauseValidator for ValidateCtx<'_> {
@@ -75,7 +110,7 @@ impl ClauseValidator for ValidateCtx<'_> {
 
 struct RewriteCtx<'a> {
     target: &'a SmallName,
-    repl: &'a LengthReplacement,
+    repl: &'a PathReplacement,
 }
 
 impl ClauseRewriter for RewriteCtx<'_> {
@@ -102,7 +137,6 @@ pub(crate) fn rewrite_length_only_paths(clauses: &mut [Clause]) {
     for idx in 0..clauses.len() {
         if let Clause::Match {
             optional,
-            match_mode,
             patterns,
             search,
             ..
@@ -110,14 +144,12 @@ pub(crate) fn rewrite_length_only_paths(clauses: &mut [Clause]) {
         {
             if search.is_none() {
                 let optional = *optional;
-                let match_mode = *match_mode;
                 let pat_count = patterns.len();
                 for pat_idx in 0..pat_count {
                     try_rewrite_pattern(
                         &mut clauses[idx..],
                         pat_idx,
                         optional,
-                        match_mode,
                         &in_scope,
                         &mut all_names,
                     );
@@ -132,11 +164,10 @@ fn try_rewrite_pattern(
     tail: &mut [Clause],
     pat_idx: usize,
     optional: bool,
-    match_mode: MatchMode,
     in_scope: &HashSet<SmallName>,
     all_names: &mut HashSet<String>,
 ) {
-    let (path_var, replacement) = {
+    let path_var = {
         let Clause::Match { patterns, .. } = &tail[0] else {
             return;
         };
@@ -147,24 +178,29 @@ fn try_rewrite_pattern(
         if !pattern_is_candidate(pat, &path_var, patterns, pat_idx, in_scope) {
             return;
         }
-        let Some(replacement) = choose_replacement(pat, &path_var, optional, match_mode, all_names)
-        else {
-            return;
-        };
-        (path_var, replacement)
+        path_var
     };
 
     // Pass 1: read-only validation (zero cloning). Only mutate in place once
-    // every reference in scope is proven to be a length/size form with ≥1 use.
-    if !can_rewrite_tail(tail, &path_var) {
+    // every reference in scope is proven to be dead, non-null-only, or
+    // length/size-only.
+    let Some(uses) = validate_tail(tail, &path_var) else {
         return;
-    }
+    };
+
+    let replacement = {
+        let Clause::Match { patterns, .. } = &tail[0] else {
+            return;
+        };
+        let Some(repl) =
+            choose_replacement(&patterns[pat_idx], &path_var, optional, &uses, all_names)
+        else {
+            return;
+        };
+        repl
+    };
 
     // Pass 2: in-place rewrite over the validated tail.
-    let mut ctx = RewriteCtx {
-        target: &path_var,
-        repl: &replacement,
-    };
     let (head, rest) = tail.split_at_mut(1);
     if let Clause::Match {
         patterns,
@@ -172,25 +208,41 @@ fn try_rewrite_pattern(
         ..
     } = &mut head[0]
     {
-        for pat in patterns.iter_mut() {
-            let ok = rewrite_exprs::rewrite_pattern_exprs(pat, &mut |e| {
+        if uses.total() > 0 {
+            let mut ctx = RewriteCtx {
+                target: &path_var,
+                repl: &replacement,
+            };
+            for pat in patterns.iter_mut() {
+                let ok = rewrite_exprs::rewrite_pattern_exprs(pat, &mut |e| {
+                    rewrite_expr_in_place(e, &mut ctx)
+                });
+                debug_assert!(ok, "validated pattern rewrite must succeed");
+            }
+            let ok = rewrite_exprs::rewrite_opt_expr(where_clause, &mut |e| {
                 rewrite_expr_in_place(e, &mut ctx)
             });
-            debug_assert!(ok, "validated pattern rewrite must succeed");
+            debug_assert!(ok, "validated WHERE rewrite must succeed");
         }
-        let ok = rewrite_exprs::rewrite_opt_expr(where_clause, &mut |e| {
-            rewrite_expr_in_place(e, &mut ctx)
-        });
-        debug_assert!(ok, "validated WHERE rewrite must succeed");
 
         patterns[pat_idx].variable = None;
-        if let LengthReplacement::Var(ref synth) = replacement {
+        if let PathReplacement::Var(ref synth) = replacement {
             patterns[pat_idx].length_variable = Some(Box::new(synth.clone()));
-            patterns[pat_idx].rebuild_elements();
+            if patterns[pat_idx].has_compact_alternating_elements() {
+                patterns[pat_idx].rebuild_elements();
+            }
             all_names.insert(synth.to_string());
         }
     }
 
+    if uses.total() == 0 {
+        return;
+    }
+
+    let mut ctx = RewriteCtx {
+        target: &path_var,
+        repl: &replacement,
+    };
     for clause in rest {
         match rewrite_downstream_clause(clause, &mut ctx) {
             DownstreamStep::Continue => {}
@@ -203,8 +255,11 @@ fn try_rewrite_pattern(
     }
 }
 
-fn can_rewrite_tail(tail: &[Clause], target: &SmallName) -> bool {
-    let mut vctx = ValidateCtx { target, uses: 0 };
+fn validate_tail(tail: &[Clause], target: &SmallName) -> Option<UseSummary> {
+    let mut vctx = ValidateCtx {
+        target,
+        uses: UseSummary::default(),
+    };
 
     if let Clause::Match {
         patterns,
@@ -214,11 +269,11 @@ fn can_rewrite_tail(tail: &[Clause], target: &SmallName) -> bool {
     {
         for pat in patterns {
             if !rewrite_exprs::visit_pattern_exprs(pat, &mut |e| validate_expr(e, &mut vctx)) {
-                return false;
+                return None;
             }
         }
         if !rewrite_exprs::visit_opt_expr(where_clause, &mut |e| validate_expr(e, &mut vctx)) {
-            return false;
+            return None;
         }
     }
 
@@ -226,11 +281,21 @@ fn can_rewrite_tail(tail: &[Clause], target: &SmallName) -> bool {
         match validate_downstream_clause(clause, &mut vctx) {
             DownstreamStep::Continue => {}
             DownstreamStep::ScopeEnded => break,
-            DownstreamStep::BailOut => return false,
+            DownstreamStep::BailOut => return None,
         }
     }
 
-    vctx.uses > 0
+    Some(vctx.uses)
+}
+
+fn elements_bind(elements: &[PatternElement], target: &SmallName) -> bool {
+    elements.iter().any(|elem| match elem {
+        PatternElement::Node(n) => n.variable.as_ref() == Some(target),
+        PatternElement::Relationship(r) => r.variable.as_ref() == Some(target),
+        PatternElement::Quantified(q) => {
+            q.subpath_variable.as_ref() == Some(target) || elements_bind(&q.elements, target)
+        }
+    })
 }
 
 fn pattern_is_candidate(
@@ -242,12 +307,7 @@ fn pattern_is_candidate(
 ) -> bool {
     if pat.subpath_variable.is_some()
         || pat.length_variable.is_some()
-        || pat.selector.is_some()
-        || pat.mode.is_some()
-        || pat.where_clause.is_some()
         || pat.is_shortest_path_function
-        || pat.nodes.is_empty()
-        || pat.nodes.len() != pat.rels.len() + 1
         || in_scope.contains(path_var)
     {
         return false;
@@ -260,6 +320,7 @@ fn pattern_is_candidate(
             .rels
             .iter()
             .any(|r| r.variable.as_ref() == Some(path_var))
+        || elements_bind(&pat.elements, path_var)
     {
         return false;
     }
@@ -275,29 +336,24 @@ fn choose_replacement(
     pat: &PathPattern,
     path_var: &SmallName,
     optional: bool,
-    match_mode: MatchMode,
+    uses: &UseSummary,
     all_names: &HashSet<String>,
-) -> Option<LengthReplacement> {
-    let all_fixed = pat.rels.iter().all(|r| !r.var_length && !r.quantified);
+) -> Option<PathReplacement> {
+    if uses.length_uses == 0 && (uses.non_null_uses == 0 || !optional) {
+        return Some(PathReplacement::Elide);
+    }
+    if pat.selector.is_some() {
+        return None;
+    }
+    let all_fixed = !pat.nodes.is_empty()
+        && pat.nodes.len() == pat.rels.len() + 1
+        && pat.has_compact_alternating_elements()
+        && pat.mode.is_none()
+        && pat.rels.iter().all(|r| !r.var_length && !r.quantified);
     if all_fixed && !optional {
-        return Some(LengthReplacement::Const(pat.rels.len() as i64));
+        return Some(PathReplacement::Const(pat.rels.len() as i64));
     }
-    if match_mode == MatchMode::RepeatableElements {
-        return None;
-    }
-    let has_inline_where = pat.nodes.iter().any(|n| n.where_clause.is_some())
-        || pat.rels.iter().any(|r| r.where_clause.is_some());
-    if has_inline_where {
-        return None;
-    }
-    if !pat
-        .rels
-        .iter()
-        .all(|r| !r.quantified && (!r.var_length || r.max_hops.is_some()))
-    {
-        return None;
-    }
-    Some(LengthReplacement::Var(mint_length_var(path_var, all_names)))
+    Some(PathReplacement::Var(mint_length_var(path_var, all_names)))
 }
 
 fn mint_length_var(path_var: &SmallName, existing: &HashSet<String>) -> SmallName {
@@ -512,52 +568,69 @@ fn rewrite_expr_in_place(expr: &mut Expr, ctx: &mut RewriteCtx<'_>) -> bool {
     true
 }
 
-fn classify_path_len_use(expr: &Expr, target: &SmallName) -> Option<PathLenUse> {
-    let Expr::Function {
-        name,
-        distinct: false,
-        args,
-    } = expr
-    else {
-        return None;
-    };
-    let [arg] = args.as_slice() else {
-        return None;
-    };
-    if name.with_str(|s| s.eq_ignore_ascii_case("length")) {
-        return matches!(arg, Expr::Variable(v) if v == target).then_some(PathLenUse::RelCount);
-    }
-    if name.with_str(|s| s.eq_ignore_ascii_case("size")) {
-        let Expr::Function {
-            name: inner_name,
+fn classify_path_use(expr: &Expr, target: &SmallName) -> Option<PathUse> {
+    match expr {
+        Expr::Unary {
+            op: UnaryOp::IsNull,
+            expr: inner,
+        } if matches!(inner.as_ref(), Expr::Variable(v) if v == target) => Some(PathUse::IsNull),
+        Expr::Unary {
+            op: UnaryOp::IsNotNull,
+            expr: inner,
+        } if matches!(inner.as_ref(), Expr::Variable(v) if v == target) => Some(PathUse::IsNotNull),
+        Expr::Function {
+            name,
             distinct: false,
-            args: inner_args,
-        } = arg
-        else {
-            return None;
-        };
-        let [Expr::Variable(v)] = inner_args.as_slice() else {
-            return None;
-        };
-        if v != target {
-            return None;
+            args,
+        } => {
+            let [arg] = args.as_slice() else {
+                return None;
+            };
+            if name.with_str(|s| s.eq_ignore_ascii_case("length")) {
+                return matches!(arg, Expr::Variable(v) if v == target)
+                    .then_some(PathUse::RelCount);
+            }
+            if name.with_str(|s| s.eq_ignore_ascii_case("count")) {
+                return matches!(arg, Expr::Variable(v) if v == target).then_some(PathUse::Count);
+            }
+            if name.with_str(|s| s.eq_ignore_ascii_case("size")) {
+                let Expr::Function {
+                    name: inner_name,
+                    distinct: false,
+                    args: inner_args,
+                } = arg
+                else {
+                    return None;
+                };
+                let [Expr::Variable(v)] = inner_args.as_slice() else {
+                    return None;
+                };
+                if v != target {
+                    return None;
+                }
+                if inner_name.with_str(|s| s.eq_ignore_ascii_case("relationships")) {
+                    return Some(PathUse::RelCount);
+                }
+                if inner_name.with_str(|s| s.eq_ignore_ascii_case("nodes")) {
+                    return Some(PathUse::NodeCount);
+                }
+            }
+            None
         }
-        if inner_name.with_str(|s| s.eq_ignore_ascii_case("relationships")) {
-            return Some(PathLenUse::RelCount);
-        }
-        if inner_name.with_str(|s| s.eq_ignore_ascii_case("nodes")) {
-            return Some(PathLenUse::NodeCount);
-        }
+        _ => None,
     }
-    None
 }
 
 /// Read-only scope-respecting validation: returns `false` if `ctx.target` is
 /// referenced anywhere outside `length(p)` / `size(relationships(p))` /
-/// `size(nodes(p))`, counting valid uses in `ctx.uses`.
+/// `size(nodes(p))` / `count(p)` / `p IS [NOT] NULL`, tallying valid uses in
+/// `ctx.uses`.
 fn validate_expr(expr: &Expr, ctx: &mut ValidateCtx<'_>) -> bool {
-    if classify_path_len_use(expr, ctx.target).is_some() {
-        ctx.uses += 1;
+    if let Some(kind) = classify_path_use(expr, ctx.target) {
+        match kind {
+            PathUse::RelCount | PathUse::NodeCount => ctx.uses.length_uses += 1,
+            PathUse::Count | PathUse::IsNull | PathUse::IsNotNull => ctx.uses.non_null_uses += 1,
+        }
         return true;
     }
     match expr {
@@ -621,7 +694,7 @@ fn validate_expr(expr: &Expr, ctx: &mut ValidateCtx<'_>) -> bool {
 /// Scope-respecting expression rewrite (called only after [`validate_expr`]
 /// has proven every use of `ctx.target` is a valid length/size form).
 fn rewrite_expr(expr: &Expr, ctx: &mut RewriteCtx<'_>) -> Option<Expr> {
-    if let Some(use_kind) = classify_path_len_use(expr, ctx.target) {
+    if let Some(use_kind) = classify_path_use(expr, ctx.target) {
         return Some(ctx.repl.expr_for(use_kind));
     }
     match expr {
