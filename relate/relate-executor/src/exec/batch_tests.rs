@@ -224,6 +224,29 @@ fn error_parity_on_a_bad_bound_operand() {
     .unwrap();
 }
 
+/// A non-string subject under `=~` is null for its row — the same
+/// answer on both paths, never a query error: `length` is an integer, a
+/// string and missing across the population, and only the string row
+/// whole-matches.
+#[test]
+fn a_non_string_regex_subject_is_null_on_both_paths() {
+    let g = comments();
+    let matched = differential(
+        &g,
+        "MATCH (c:Comment) WHERE c.length =~ 'm.*' RETURN c.id LIMIT 99",
+        true,
+    )
+    .unwrap();
+    assert_eq!(ids(&matched, "c.id"), vec!["textual"]);
+    let none = differential(
+        &g,
+        "MATCH (c:Comment) WHERE c.length =~ 'a.*' RETURN c.id LIMIT 99",
+        true,
+    )
+    .unwrap();
+    assert!(none.rows.is_empty());
+}
+
 /// The engagement gate's declines: every shape the chain cannot prove
 /// keeps the per-row path, answering identically.
 #[test]

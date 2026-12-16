@@ -248,23 +248,65 @@ fn a_map_indexed_by_a_non_string_key_composes_its_token_from_the_kind() {
     );
 }
 
-/// A non-null non-string regex operand is a type error (22NB1), and an
-/// invalid pattern is an argument error (22N11) — neither is a null
-/// result.
+fn regex_run(graph: &ExecGraph<'_>, l: Value, r: Value) -> relate_core::Result<Value> {
+    binary(graph, BinaryOp::Regex, l, r)
+}
+
+/// A non-string pattern under a string subject is a type error (22NB1)
+/// and an invalid pattern is an argument error (22N11) — neither is a
+/// null result.
 #[test]
 fn regex_rejections_carry_the_neo4j_classes() {
     let g = crate::graph::Graph::default();
     let graph = ExecGraph::read(&g);
-    let run = |l: Value, r: Value| binary(&graph, BinaryOp::Regex, l, r);
-    // 22NB1: a non-string operand is a type mismatch, not null.
-    assert!(run(s("a"), int(42)).is_err());
+    // 22NB1: a non-string pattern is a type mismatch, not null.
+    assert_eq!(
+        regex_run(&graph, s("a"), int(42)).unwrap_err(),
+        Error::invalid_argument_type("the regex operator requires string operands")
+    );
     // 22N11: an invalid pattern is an argument error, not a syntax error.
     assert_eq!(
-        run(s("a"), s("[")).unwrap_err(),
+        regex_run(&graph, s("a"), s("[")).unwrap_err(),
         Error::argument_error("invalid regular expression")
     );
-    // Null still propagates.
-    assert_eq!(run(Value::Null, int(42)).unwrap(), Value::Null);
+    // Null still propagates, ahead of the pattern's type.
+    assert_eq!(
+        regex_run(&graph, Value::Null, int(42)).unwrap(),
+        Value::Null
+    );
+    assert_eq!(regex_run(&graph, s("a"), Value::Null).unwrap(), Value::Null);
+    assert_eq!(regex_run(&graph, int(1), Value::Null).unwrap(), Value::Null);
+}
+
+/// A non-string subject is null (the string predicates' rule), for every
+/// non-string kind and whatever the pattern is — valid, invalid, or not
+/// a string at all: the subject decides first, so the pattern is never
+/// compiled or type-checked for it.
+#[test]
+fn a_non_string_regex_subject_is_null() {
+    let g = crate::graph::Graph::default();
+    let graph = ExecGraph::read(&g);
+    for subject in [
+        int(1),
+        Value::Float(1.5),
+        Value::Bool(true),
+        Value::List(vec![s("a")].into()),
+    ] {
+        assert_eq!(
+            regex_run(&graph, subject.clone(), s("a.*")).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            regex_run(&graph, subject.clone(), s("[")).unwrap(),
+            Value::Null
+        );
+        assert_eq!(regex_run(&graph, subject, int(2)).unwrap(), Value::Null);
+    }
+    // The control: a string subject still matches.
+    assert_eq!(
+        regex_run(&graph, s("abc"), s("a.*")).unwrap(),
+        Value::Bool(true)
+    );
 }
 
 /// ADR-0763: every `=~` entry funnels through the binary dispatcher's

@@ -264,6 +264,14 @@ fn eval_batch_differential_against_scalar_admits() {
                 right: Box::new(Expr::String("al.*|be.*".into())),
             },
         ),
+        (
+            "regex over a non-string property: `=~` is null for the row, never an error",
+            Expr::Binary {
+                op: BinaryOp::Regex,
+                left: Box::new(var_prop("n", "age")),
+                right: Box::new(Expr::String("a.*".into())),
+            },
+        ),
     ];
     for (name, pred) in preds {
         let code = NodeBytecode::compile_entries_and_exprs_in_scope(
