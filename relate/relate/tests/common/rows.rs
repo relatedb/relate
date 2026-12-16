@@ -18,7 +18,18 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
 /// `needle`, over a caller-owned connection. The error is returned, so a
 /// caller asserting a further facet (its class) reads the same run.
 pub fn assert_rejected(conn: &mut relate::Connection, query: &str, needle: &str) -> relate::Error {
-    let error = refused_literal(conn, query);
+    assert_rejected_with_params(conn, query, BTreeMap::new(), needle)
+}
+
+/// [`assert_rejected`] for a statement that binds `params` -- the
+/// parameterised half of the pair, both built over [`refused`].
+pub fn assert_rejected_with_params(
+    conn: &mut relate::Connection,
+    query: &str,
+    params: BTreeMap<String, relate::Value>,
+    needle: &str,
+) -> relate::Error {
+    let error = refused(conn, query, params);
     let rendered = error.to_string();
     assert!(
         rendered.contains(needle),

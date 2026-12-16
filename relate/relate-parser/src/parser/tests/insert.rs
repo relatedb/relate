@@ -201,3 +201,102 @@ fn test_parse_quantifier_mixing_stays_within_one_clause() {
         assert!(parse(query).is_err(), "{query} must be rejected");
     }
 }
+
+#[test]
+fn test_parse_insert_rejects_dynamic_labels_and_types() {
+    // A dynamic `$(...)`/`$all(...)`/`$any(...)` atom in a pattern's own
+    // label/type spec is CREATE-only: the GQL INSERT grammar takes plain
+    // identifiers (a syntax error naming the `$`), through every spec
+    // shape -- bare, colon-chain, `&`/`|`/`!`-composed, `IS`-introduced.
+    for query in [
+        "INSERT (c:$('City'))",
+        "INSERT (c:$($param))",
+        "INSERT (c:$all(['A', 'B']))",
+        "INSERT (c:$any(['A', 'B']))",
+        "INSERT (c:$ALL(['A']))",
+        "INSERT (c:A:$('B'))",
+        "INSERT (c:$('A'):B)",
+        "INSERT (c:$('A'):$('B'))",
+        "INSERT (c:$('A')&$('B'))",
+        "INSERT (c:A&$('B'))",
+        "INSERT (c:A|$('B'))",
+        "INSERT (c:!$('B'))",
+        "INSERT (c:A&!$('B'))",
+        "INSERT (c:A&(B|$('C')))",
+        "INSERT (c IS $('A'))",
+        "INSERT (c IS A&$('B'))",
+        "INSERT (:$('City'))",
+        "INSERT (c:$('City') {name: 'Paris'})",
+        "INSERT (a)-[r:$('KNOWS')]->(b)",
+        "INSERT (a)-[:$('KNOWS')]->(b)",
+        "INSERT (a)-[r:$($param)]->(b)",
+        "INSERT (a)-[r IS $('KNOWS')]->(b)",
+        "INSERT (a)<-[r:$('KNOWS')]-(b)",
+        "INSERT (a)-[r:KNOWS|$('LIKES')]->(b)",
+        "INSERT (a)-[r:$any(['KNOWS'])]->(b)",
+        // Second pattern of the clause, and a clean first pattern.
+        "INSERT (a:Person), (b:$('City'))",
+        "INSERT (a:Person)-[:KNOWS]->(b:$('City'))",
+        // Behind a prior clause, and inside nested clause contexts.
+        "MATCH (a:City) INSERT (a)-[r:$('KNOWS')]->(a) RETURN type(r) AS t",
+        "CALL () { INSERT (c:$('City')) }",
+        "CALL () { MATCH (a) INSERT (a)-[:$('R')]->(a) }",
+        "FOREACH (x IN [1] | INSERT (c:$('City')))",
+        "MATCH (a) RETURN a UNION INSERT (c:$('City')) RETURN c AS a",
+        // The INSERT's own atom survives a subquery body or a
+        // comprehension in its property map.
+        "INSERT (c:$('A') {a: EXISTS { MATCH (x) RETURN true }})",
+        "INSERT (c:$('A') {xs: [(x)-->() | x]})",
+    ] {
+        assert!(parse(query).is_err(), "{query} must be rejected");
+    }
+    let message = format!("{:?}", parse("INSERT (c:$('City'))").unwrap_err());
+    assert!(
+        message.contains("Invalid input '$', expected an identifier"),
+        "{message}"
+    );
+}
+
+#[test]
+fn test_parse_insert_dynamic_atom_stays_pattern_position_only() {
+    // The CREATE-only dynamic atom is a pattern-position rule like the
+    // colon-conjunction and the grouping: CREATE keeps every spelling,
+    // INSERT keeps static labels/types, and a dynamic atom outside the
+    // INSERT pattern's own specs (property-map label predicates, nested
+    // bodies, earlier clauses of the same scope) never feeds the check.
+    for (query, is_insert) in [
+        ("CREATE (c:$('City'))", false),
+        ("CREATE (c:A:$('B'))", false),
+        ("CREATE (c:$('A')&$('B'))", false),
+        ("CREATE (c:$all(['A', 'B']))", false),
+        ("CREATE (a)-[r:$('KNOWS')]->(b)", false),
+        ("CREATE (a)-[:$('KNOWS')]->(b)", false),
+        ("INSERT (c:City)", true),
+        ("INSERT (c:A&B)", true),
+        ("INSERT (c IS A&B)", true),
+        ("INSERT (a)-[r:KNOWS]->(b)", true),
+        ("INSERT (a)-[r:KNOWS|LIKES]->(b)", true),
+        // A dynamic atom in a property map's label predicate or value.
+        ("INSERT (c:Person {active: n1:$('Movie')})", true),
+        ("INSERT (c:Person {v: $p})", true),
+        (
+            "INSERT (c:Person {a: EXISTS { MATCH (x:$('A')) RETURN true }})",
+            true,
+        ),
+        ("INSERT (c:Person {xs: [(x:$('A'))-->() | x]})", true),
+    ] {
+        let stmt = parse(query).unwrap_or_else(|e| panic!("{query} must parse: {e:?}"));
+        let Clause::Create(cc) = &stmt.clauses[0] else {
+            panic!("expected create for {query}");
+        };
+        assert_eq!(cc.is_insert, is_insert, "{query}");
+    }
+    // Earlier clauses of the same scope neither feed nor erase it.
+    assert!(parse("CALL () { CREATE (c:$('A')) INSERT (m:Person) }").is_ok());
+    assert!(parse("CALL () { INSERT (m:Person) CREATE (c:$('A')) }").is_ok());
+    assert!(parse("CALL () { CREATE (c:Person) INSERT (m:$('A')) }").is_err());
+    // SET/REMOVE dynamic labels are untouched.
+    assert!(parse("MATCH (n) SET n:$('A')").is_ok());
+    assert!(parse("MATCH (n) REMOVE n:$('A')").is_ok());
+    assert!(parse("MATCH (n:$('A')) INSERT (m:Person)").is_ok());
+}

@@ -11,7 +11,7 @@ mod speculation;
 
 use comprehension_where::{ComprehensionWhereContext, PipeScan};
 pub use hop_args::{HopArg, HopArgs, ParsedStatement, ResolvedHopParam};
-use side_effects::{LabelMixFlags, LabelMixTarget, PatternSideEffectFlags};
+use side_effects::{LabelMixFlags, LabelMixTarget, LabelSpecFacts, PatternSideEffectFlags};
 use speculation::{ProbeGate, Speculation};
 
 // `pub(crate)` beyond the parser module for the statement normalizer

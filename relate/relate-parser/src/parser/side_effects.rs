@@ -12,12 +12,33 @@
 use super::Parser;
 use crate::ParseResult;
 
+/// Gives a plain all-`bool` accumulator its two monotone transports: the
+/// `absorb` union and the `difference` (`after` minus `before`) the
+/// speculation replay carries. The one home of that field-by-field rule
+/// for [`QuantifierForms`], [`LabelMixFlags`] and
+/// [`LabelSpecFacts`].
+macro_rules! monotone_flags {
+    ($ty:ty { $($field:ident),+ $(,)? }) => {
+        impl $ty {
+            /// Folds another accumulator's forms into this one.
+            pub(super) fn absorb(&mut self, other: Self) {
+                $(self.$field |= other.$field;)+
+            }
+
+            /// The difference `after` carries over `before`.
+            pub(super) fn difference(before: &Self, after: &Self) -> Self {
+                Self { $($field: after.$field && !before.$field),+ }
+            }
+        }
+    };
+}
+
 /// The clause-local side-effect state: the accumulators whose reader
-/// decides on **one literal clause's own parse** -- the two spec-form
-/// facts `parse_insert`'s single rejection reads (a pattern-position
-/// colon-conjunction is never allowed in INSERT, and neither is a
-/// parenthesised label-expression group), and the two quantifier-mixing
-/// accumulators (checked per clause by `check_quantifier_mixing`). One
+/// decides on **one literal clause's own parse** -- the spec facts
+/// `parse_insert`'s single rejection reads (a pattern-position
+/// colon-conjunction, parenthesised label-expression group or dynamic
+/// atom is never allowed in INSERT; [`LabelSpecFacts`]), and the two
+/// quantifier-mixing accumulators (checked per clause by `check_quantifier_mixing`). One
 /// group, one discipline, stated once:
 ///
 /// - reset at the start of **every** clause, nested included
@@ -41,24 +62,14 @@ use crate::ParseResult;
 /// stay on [`PatternSideEffectFlags`], outside the group.
 #[derive(Default, Clone, Copy)]
 pub(super) struct ClauseLocalState {
-    /// True if a legacy colon-conjunction (`:A:B`) was parsed in a
-    /// **pattern-position label/type spec** of the clause currently
-    /// being parsed -- the node pattern's label spec or the
-    /// relationship bracket's type spec, the two call sites that promote
-    /// a spec's returned fact here. A CREATE-only spelling in that
-    /// position, which INSERT rejects. A chain inside a label predicate
-    /// reached through the expression grammar (a property map's
-    /// `n1:A:B` value) never lands here: it is not a specification.
-    pub(super) saw_legacy_conjunction: bool,
-    /// True if a parenthesized label-expression group (`(A:B)`, `(A&B)`,
-    /// ...) was parsed in a **pattern-position label/type spec** of the
-    /// clause currently being parsed -- the same two call sites. The
-    /// other CREATE-only form in that position, which INSERT rejects. A
-    /// label predicate reached through the expression grammar (a
-    /// property map's `n1:(Movie)` value) never lands here at all: it
-    /// is not a specification, and its grouping is legal in INSERT like
-    /// in every other clause.
-    pub(super) saw_paren_group: bool,
+    /// The facts of the **pattern-position label/type specs** of the
+    /// clause currently being parsed -- the node pattern's label spec and
+    /// the relationship bracket's type spec, the two call sites that
+    /// promote a spec here (`note_pattern_spec_clause_local`). Only
+    /// [`LabelSpecFacts::insert_rejection`] reads it. A label predicate
+    /// reached through the expression grammar (a property map's `n1:A:B`
+    /// or `n1:(Movie)` value) is not a specification and never lands here.
+    pub(super) spec_facts: LabelSpecFacts,
     /// The quantifier forms seen anywhere in the clause currently being
     /// parsed. Neo4j rejects mixing the pre-GPM bracket quantifier
     /// (`[*min..max]`, including a bare `[*]`) with a GPM postfix/QPP
@@ -90,8 +101,7 @@ impl ClauseLocalState {
     /// (`after` minus `before`), replayed by [`Self::absorb`]'s union.
     pub(super) fn delta_from(before: &Self, after: &Self) -> Self {
         Self {
-            saw_legacy_conjunction: after.saw_legacy_conjunction && !before.saw_legacy_conjunction,
-            saw_paren_group: after.saw_paren_group && !before.saw_paren_group,
+            spec_facts: LabelSpecFacts::difference(&before.spec_facts, &after.spec_facts),
             quantifiers: QuantifierForms::difference(&before.quantifiers, &after.quantifiers),
             comprehension_quantifiers: QuantifierForms::difference(
                 &before.comprehension_quantifiers,
@@ -103,28 +113,17 @@ impl ClauseLocalState {
     /// The transport twin of [`PatternSideEffectFlags::absorb`]: every
     /// member unions.
     pub(super) fn absorb(&mut self, delta: &Self) {
-        self.saw_legacy_conjunction |= delta.saw_legacy_conjunction;
-        self.saw_paren_group |= delta.saw_paren_group;
+        self.spec_facts.absorb(delta.spec_facts);
         self.quantifiers.absorb(delta.quantifiers);
         self.comprehension_quantifiers
             .absorb(delta.comprehension_quantifiers);
     }
 
     /// The INSERT spec-form rejection this clause-local state carries,
-    /// if any: the two CREATE-only spellings a pattern's own label/type
-    /// spec must not use. The one reader is `parse_insert`, whose single
-    /// rejection branch reads this -- both facts through the same scope,
-    /// the clause-local group.
+    /// if any ([`LabelSpecFacts::insert_rejection`]). The one reader is
+    /// `parse_insert`'s single rejection branch.
     pub(super) fn insert_spec_rejection(&self) -> Option<&'static str> {
-        if self.saw_legacy_conjunction {
-            return Some(
-                "42I54: Colon ':' conjunction is not allowed in INSERT. Use CREATE or conjunction with ampersand '&' instead.",
-            );
-        }
-        if self.saw_paren_group {
-            return Some("42I06: Invalid input '(', expected an identifier.");
-        }
-        None
+        self.spec_facts.insert_rejection()
     }
 
     /// The quantifier-mixing rejection this clause-local state carries,
@@ -213,8 +212,8 @@ impl PatternSideEffectFlags {
     /// [`ClauseLocalState::absorb`].
     pub(super) fn absorb(&mut self, delta: &Self) {
         self.clause_local.absorb(&delta.clause_local);
-        self.read_labels.union_with(delta.read_labels);
-        self.write_labels.union_with(delta.write_labels);
+        self.read_labels.absorb(delta.read_labels);
+        self.write_labels.absorb(delta.write_labels);
     }
 }
 
@@ -231,23 +230,12 @@ impl QuantifierForms {
     pub(super) fn mixed(self) -> bool {
         self.legacy_bracket && self.gpm_form
     }
-
-    /// Folds another accumulator's forms into this one.
-    pub(super) fn absorb(&mut self, other: Self) {
-        self.legacy_bracket |= other.legacy_bracket;
-        self.gpm_form |= other.gpm_form;
-    }
-
-    /// The difference another accumulator's forms carry over this one
-    /// (`after` minus `before`, the [`LabelMixFlags::difference`]
-    /// spelling, for the quantifier forms).
-    pub(super) fn difference(before: &Self, after: &Self) -> Self {
-        Self {
-            legacy_bracket: after.legacy_bracket && !before.legacy_bracket,
-            gpm_form: after.gpm_form && !before.gpm_form,
-        }
-    }
 }
+
+monotone_flags!(QuantifierForms {
+    legacy_bracket,
+    gpm_form
+});
 
 /// The three label-expression forms whose mixing Neo4j rejects within one
 /// clause (CIP-14/CIP-40).
@@ -264,26 +252,6 @@ pub(super) struct LabelMixFlags {
 }
 
 impl LabelMixFlags {
-    /// Bit-union: folds another accumulator's forms into this one (the
-    /// [`QuantifierForms::absorb`] spelling, for the label flags).
-    pub(super) fn union_with(&mut self, other: Self) {
-        self.legacy_conjunction |= other.legacy_conjunction;
-        self.gql_symbol |= other.gql_symbol;
-        self.is_introducer |= other.is_introducer;
-    }
-
-    /// The difference another accumulator's forms carry over this one
-    /// (`after` minus `before`) -- the delta side of
-    /// [`Self::union_with`], one home for the field-by-field rule the
-    /// `delta_from` transports spell.
-    pub(super) fn difference(before: &Self, after: &Self) -> Self {
-        Self {
-            legacy_conjunction: after.legacy_conjunction && !before.legacy_conjunction,
-            gql_symbol: after.gql_symbol && !before.gql_symbol,
-            is_introducer: after.is_introducer && !before.is_introducer,
-        }
-    }
-
     /// The rejection this set of forms triggers, if any. The GQL-symbol rule
     /// is reported before the `IS` rule, matching the reference engine's
     /// 42I10-before-42I29 precedence.
@@ -299,6 +267,84 @@ impl LabelMixFlags {
             );
         }
         None
+    }
+}
+
+monotone_flags!(LabelMixFlags {
+    legacy_conjunction,
+    gql_symbol,
+    is_introducer
+});
+
+/// The facts one label/type spec's grammar reports, all threaded through
+/// the chain's sub-parse return values (rollback-safe by construction: a
+/// rolled-back speculative sub-parse — the comprehension-WHERE pipe
+/// ambiguity — dies with its output):
+///
+/// - `saw_paren_group`: the grammar saw a `(`/`[` group — a CREATE-only
+///   form in pattern position, which INSERT rejects there.
+/// - `saw_legacy_conjunction`: the grammar used the legacy colon-conjunction
+///   shorthand (`:A:B`, or the mixed-label-syntax `:` operator) — the
+///   other CREATE-only-in-pattern-position spelling INSERT rejects.
+/// - `saw_dynamic_atom`: the grammar parsed a dynamic label/type atom
+///   (`$(...)`, `$all(...)`, `$any(...)`) — the third CREATE-only
+///   spelling INSERT rejects in pattern position.
+/// - `saw_gql_symbol`: the grammar used a GQL-only symbol (`|`, `&`, `!`,
+///   `%`, a group) — the within-one-expression mixing half of the
+///   `mixed-label-syntax` opt-in's check; only committed symbols fold
+///   it (a rolled-back pipe is not part of the expression).
+///
+/// Only the pattern-position call sites (`note_pattern_spec_clause_local`)
+/// promote a spec's facts into [`ClauseLocalState::spec_facts`] -- every
+/// field rides there, `saw_gql_symbol` included -- and
+/// [`Self::insert_rejection`], `parse_insert`'s single rejection, reads
+/// the three CREATE-only ones (`saw_legacy_conjunction`,
+/// `saw_paren_group`, `saw_dynamic_atom`). The expression-grammar callers
+/// (the `HasLabel` predicates) ignore the facts, keeping a grouped
+/// predicate like `{active: n1:(Movie)}` legal in INSERT.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LabelSpecFacts {
+    pub(super) saw_paren_group: bool,
+    pub(super) saw_legacy_conjunction: bool,
+    pub(super) saw_dynamic_atom: bool,
+    pub(super) saw_gql_symbol: bool,
+}
+
+// `absorb` is the chain's accumulator step; `difference` carries the
+// clause-local copy through the speculation replay.
+monotone_flags!(LabelSpecFacts {
+    saw_paren_group,
+    saw_legacy_conjunction,
+    saw_dynamic_atom,
+    saw_gql_symbol
+});
+
+impl LabelSpecFacts {
+    /// The authored INSERT rejection, in fixed precedence:
+    /// colon-conjunction, then parenthesised group, then dynamic atom;
+    /// the full fact list and the `saw_gql_symbol` exclusion are on
+    /// [`LabelSpecFacts`].
+    pub(super) fn insert_rejection(&self) -> Option<&'static str> {
+        if self.saw_legacy_conjunction {
+            return Some(
+                "42I54: Colon ':' conjunction is not allowed in INSERT. Use CREATE or conjunction with ampersand '&' instead.",
+            );
+        }
+        if self.saw_paren_group {
+            return Some("42I06: Invalid input '(', expected an identifier.");
+        }
+        if self.saw_dynamic_atom {
+            return Some("42I06: Invalid input '$', expected an identifier.");
+        }
+        None
+    }
+
+    /// The within-one-expression rejection (the `mixed-label-syntax`
+    /// opt-in's check), if any: colon-conjunction beside a GQL symbol.
+    pub(super) fn within_expression_mixing_rejection(&self) -> Option<&'static str> {
+        (self.saw_legacy_conjunction && self.saw_gql_symbol).then_some(
+            "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols within one label expression",
+        )
     }
 }
 

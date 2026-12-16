@@ -327,19 +327,14 @@ impl<'a> Parser<'a> {
     /// a legal alternate to `CREATE`, executed identically, but its label
     /// set specifications may not use the legacy colon-conjunction shorthand
     /// (`:A:B`) -- only `IS`-introduced (optionally `&`-composed) or a
-    /// single bare `:Label` are allowed.
+    /// single bare `:Label` are allowed -- nor a dynamic `$(...)` label or
+    /// relationship type.
     pub(super) fn parse_insert(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume INSERT
         let pattern = self.parse_pattern()?;
-        // One rule -- only a pattern's own label/type specs carry the
-        // CREATE-only forms (the legacy colon-conjunction and the
-        // parenthesised grouping) -- through one fact: the clause-local
-        // group, which only this clause's own pattern can set (an
-        // earlier clause of the same subquery scope is reset away, and
-        // a subquery expression or comprehension inside the property map
-        // runs isolated -- see `ClauseLocalState`). The property-map and
-        // WHERE expressions run the shared expression grammar, whose
-        // label predicates (`{active: n1:(Movie)}`) keep the forms.
+        // Only this pattern's own label/type specs set the clause-local
+        // CREATE-only forms (see `ClauseLocalState`); property-map label
+        // predicates (`{active: n1:(Movie)}`) keep them legal.
         if let Some(message) = self.side_effects.clause_local.insert_spec_rejection() {
             return Err(self.error(message));
         }

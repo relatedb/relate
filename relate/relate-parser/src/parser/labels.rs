@@ -1,48 +1,5 @@
 use super::*;
 
-/// The clause-local facts one label/type spec's grammar reports, all
-/// threaded through the chain's sub-parse return values (rollback-safe
-/// by construction: a rolled-back speculative sub-parse — the
-/// comprehension-WHERE pipe ambiguity — dies with its output):
-///
-/// - `saw_paren_group`: the grammar saw a `(`/`[` group — a CREATE-only
-///   form in pattern position, which INSERT rejects there.
-/// - `saw_legacy_conjunction`: the grammar used the legacy colon-conjunction
-///   shorthand (`:A:B`, or the mixed-label-syntax `:` operator) — the
-///   other CREATE-only-in-pattern-position spelling INSERT rejects.
-/// - `saw_gql_symbol`: the grammar used a GQL-only symbol (`|`, `&`, `!`,
-///   `%`, a group) — the within-one-expression mixing half of the
-///   `mixed-label-syntax` opt-in's check; only committed symbols fold
-///   it (a rolled-back pipe is not part of the expression).
-///
-/// Only the pattern-position call sites promote the first two into the
-/// clause-local group `parse_insert`'s single rejection reads; the
-/// expression-grammar callers (the `HasLabel` predicates) ignore them,
-/// keeping a grouped predicate like `{active: n1:(Movie)}` legal in
-/// INSERT.
-#[derive(Clone, Copy, Default)]
-pub(super) struct LabelSpecFacts {
-    pub(super) saw_paren_group: bool,
-    pub(super) saw_legacy_conjunction: bool,
-    pub(super) saw_gql_symbol: bool,
-}
-
-impl LabelSpecFacts {
-    /// Folds another sub-parse's facts into these (the chain's
-    /// accumulator step).
-    pub(super) fn fold(&mut self, other: Self) {
-        self.saw_paren_group |= other.saw_paren_group;
-        self.saw_legacy_conjunction |= other.saw_legacy_conjunction;
-        self.saw_gql_symbol |= other.saw_gql_symbol;
-    }
-
-    /// The within-one-expression rule (the `mixed-label-syntax`
-    /// opt-in's check): colon-conjunction beside a GQL symbol.
-    pub(super) fn within_expression_mixing(&self) -> bool {
-        self.saw_legacy_conjunction && self.saw_gql_symbol
-    }
-}
-
 /// A parsed label/type specification: the expression, the facts its
 /// grammar reported (see [`LabelSpecFacts`]), and whether its `|`
 /// separator used the legacy repeated-colon spelling (`[:A|:B]`). All
@@ -153,19 +110,18 @@ impl<'a> Parser<'a> {
     }
 
     /// Promotes one pattern-position label/type spec's clause-local facts
-    /// (the paren-group form and the legacy colon-conjunction shorthand)
-    /// into the clause-local group `parse_insert`'s single rejection
-    /// reads: both spellings are CREATE-only forms in a pattern's own
-    /// spec, and INSERT rejects them there. Only the pattern-position
+    /// (the paren-group form, the legacy colon-conjunction shorthand and
+    /// the dynamic atom) into the clause-local group `parse_insert`'s
+    /// single rejection reads: all three are CREATE-only forms in a
+    /// pattern's own spec, and INSERT rejects them there. Only the
+    /// pattern-position
     /// call sites call this — the node pattern's label spec and the
     /// relationship bracket's type spec; a label predicate parsed
     /// through the expression grammar (a property map's `n1:(Movie)`
     /// value, an element `WHERE`) is not a specification, and its forms
     /// stay legal in INSERT, matching the reference engine.
     pub(super) fn note_pattern_spec_clause_local(&mut self, spec: &LabelSpec) {
-        let group = &mut self.side_effects.clause_local;
-        group.saw_paren_group |= spec.facts.saw_paren_group;
-        group.saw_legacy_conjunction |= spec.facts.saw_legacy_conjunction;
+        self.side_effects.clause_local.spec_facts.absorb(spec.facts);
     }
 
     /// Parses one segment of a legacy colon-chain label list (`:A:B:C`, or
@@ -247,10 +203,10 @@ impl<'a> Parser<'a> {
         // conjunction with GPM-only label/type expression operators":
         // `(n:A|B:C)`, `CREATE (n:A:B&C)`).
         let spec = self.parse_label_or(pipe_is_legacy)?;
-        if self.options.mixed_label_syntax && spec.facts.within_expression_mixing() {
-            return Err(self.error(
-                "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols within one label expression",
-            ));
+        if self.options.mixed_label_syntax {
+            if let Some(message) = spec.facts.within_expression_mixing_rejection() {
+                return Err(self.error(message));
+            }
         }
         Ok(spec)
     }
@@ -302,6 +258,9 @@ impl<'a> Parser<'a> {
             ));
         }
         let saw_legacy_conjunction = segments.len() > 1;
+        let saw_dynamic_atom = segments
+            .iter()
+            .any(|segment| matches!(segment, LabelExpr::Dynamic(_)));
         if saw_legacy_conjunction {
             self.note_legacy_label_conjunction();
         }
@@ -311,6 +270,7 @@ impl<'a> Parser<'a> {
             facts: LabelSpecFacts {
                 saw_paren_group,
                 saw_legacy_conjunction,
+                saw_dynamic_atom,
                 saw_gql_symbol: false,
             },
         })
@@ -381,7 +341,7 @@ impl<'a> Parser<'a> {
                 break; // the `|` is the comprehension's map separator
             };
             saw_legacy_pipe_colon |= legacy_pipe_colon;
-            facts.fold(chain_facts);
+            facts.absorb(chain_facts);
             // A committed pipe on the plain disjunction grammar is itself
             // a GQL symbol of this expression; a legacy type-list `|`
             // predates the GQL forms and is not one.
@@ -475,7 +435,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
             let (part, part_facts) = self.parse_label_unary()?;
-            facts.fold(part_facts);
+            facts.absorb(part_facts);
             parts.push(part);
         }
         let expr = match <[LabelExpr; 1]>::try_from(parts) {
@@ -541,10 +501,18 @@ impl<'a> Parser<'a> {
             }
             // A label name, or a CIP-249/156/221 dynamic atom -- which, not
             // being a GQL mixing symbol, doesn't set the `gql_symbol`
-            // mixing form (`note_gql_label_symbol`).
-            _ => self
-                .parse_label_atom()
-                .map(|atom| (atom, LabelSpecFacts::default())),
+            // mixing form (`note_gql_label_symbol`); it reports
+            // `saw_dynamic_atom` instead.
+            _ => self.parse_label_atom().map(|atom| {
+                let saw_dynamic_atom = matches!(atom, LabelExpr::Dynamic(_));
+                (
+                    atom,
+                    LabelSpecFacts {
+                        saw_dynamic_atom,
+                        ..LabelSpecFacts::default()
+                    },
+                )
+            }),
         }
     }
 
