@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use relate_catalog::{rule_disposition, ConstraintDef, RuleDisposition};
+use relate_catalog::ConstraintDef;
 use relate_core::{Error, Result, Value};
 use relate_model::ConstraintType;
 
@@ -15,12 +15,8 @@ use crate::row::Row;
 
 use super::catalog::schema_name_value;
 use super::ddl::push_index_detail;
-use super::ddl_options::{index_label, resolve_index_options, validate_constraint_options};
-use super::default_lookup::{effective_index_rules, index_rule_named};
-use super::schema_conflict::{
-    blocked_create, index_conflict_gate, serving_pair_index_error, skip_existing, Collision,
-    ExistingRule, Gate, Holder, IndexFacts,
-};
+use super::ddl_options::{index_label, resolve_index_options};
+use super::schema_conflict::{constraint_create_gate, index_conflict_gate, Gate, IndexFacts};
 
 pub(crate) fn catalog_create_index(
     graph: &ExecGraph<'_>,
@@ -162,144 +158,6 @@ pub(crate) fn catalog_create_constraint(
         .then(|| def.to_model(constraint_type));
     super::ddl::create_constraint_core(graph, def, derived_record)?;
     Ok(rows)
-}
-
-/// The equivalent-rule skip: a schema-equivalent existing constraint is
-/// accepted by `IF NOT EXISTS` and every other form gets the duplicate-schema
-/// reply. The rule that caused the skip rides out, so the `00NA0` note reads
-/// the gate's own verdict. (ADR-0372's serving-pair range index is *not* a
-/// skip: see the unconditional rejection in [`constraint_create_gate`].)
-fn equivalent_rule_skip(
-    c: &relate_parser::CreateConstraintClause,
-    rule: ExistingRule,
-) -> Result<Gate> {
-    skip_existing(
-        c.if_not_exists,
-        blocked_create(Collision::OtherNameEquivalent, Holder::Constraint),
-        rule,
-    )
-}
-
-/// The `CREATE CONSTRAINT` conflict policy: the options shape (validated
-/// first, like Neo4j's compile-time rules), duplicate name, graph-type
-/// dependence, schema equivalence, index-backed conflict, serving-pair
-/// conflict, and duplicate index name. One place for the reply texts and
-/// the `IF NOT EXISTS` outcomes. The `EXPLAIN` note calls this same gate,
-/// so it can never describe a statement the gate rejects.
-pub(crate) fn constraint_create_gate(
-    graph: &ExecGraph<'_>,
-    c: &relate_parser::CreateConstraintClause,
-    def: &ConstraintDef,
-    constraint_type: ConstraintType,
-    params: &BTreeMap<String, Value>,
-) -> Result<Gate> {
-    validate_constraint_options(graph, c, constraint_type, params)?;
-    // One catalog capture shared across every view this gate reads (stored
-    // constraints, effective constraints, current graph type, index details,
-    // and effective index rules).
-    let captured = graph.capture_schema()?;
-    if let Some(existing) = captured
-        .constraints
-        .iter()
-        .find(|existing| existing.name == def.name)
-    {
-        let collision = Collision::same_name(existing.schema_equivalent(def));
-        return skip_existing(
-            c.if_not_exists,
-            blocked_create(collision, Holder::Constraint),
-            ExistingRule::Constraint(existing.clone()),
-        );
-    }
-    let constraints = captured.effective_constraints();
-    match rule_disposition(&constraints, &def.schema()) {
-        // Two outcomes, flat: `IF NOT EXISTS` accepts the existing rule;
-        // every other form gets the duplicate-schema reply. The earlier
-        // `exists` coexistence exemption was unreachable — the durable
-        // catalog gate (`Catalog::insert_constraint`) has always rejected an
-        // equivalent schema of any kind — so the two gates now state one
-        // policy. The probe runs before the graph-type-dependence rejection:
-        // Neo4j treats a `CREATE CONSTRAINT IF NOT EXISTS` whose schema the
-        // graph type already derives as a no-op, not a dependence error
-        // (live corpus: `GraphTypeAndConstraintCommandCombinations`).
-        RuleDisposition::Equivalent(rule) => {
-            return equivalent_rule_skip(c, ExistingRule::Constraint(rule.clone()));
-        }
-        // The same subject and kind with different options (a property-type
-        // constraint under another declared type, including the vector
-        // forms) is a conflict, never a distinct rule — and `IF NOT EXISTS`
-        // does not suppress it.
-        RuleDisposition::Conflicts => return Err(Error::semantic("ConstraintConflict")),
-        RuleDisposition::New => {}
-    }
-    if matches!(
-        constraint_type,
-        ConstraintType::Exists | ConstraintType::PropertyType
-    ) && crate::graph_type::label_identifies_type(
-        &captured.show.data.current_graph_type.to_body(),
-        def.relationship,
-        &def.label,
-    ) {
-        return Err(Error::execution(
-            "IncompatibleGraphTypeDependence: dependent constraints are managed by the graph type",
-        ));
-    }
-    let backed = constraint_type.is_index_backed();
-    if constraints
-        .iter()
-        .any(|existing| def.claims_backing_subject_of(existing))
-    {
-        return Err(blocked_create(
-            Collision::OtherNameEquivalent,
-            Holder::Constraint,
-        ));
-    }
-    // ADR-0372: an existing RANGE index on the constraint's own schema is a
-    // hard conflict, not an `IF NOT EXISTS` no-op -- Neo4j rejects the create
-    // with "There already exists an index (...)" whether or not the flag is
-    // present (live corpus: `Create*ConstraintCommandsPart3`, 22N73).
-    if let Some(index_name) =
-        serving_pair_range_conflict(&captured.show.data.index_details, backed, def)
-    {
-        return Err(serving_pair_index_error(def, index_name));
-    }
-    let indexes = effective_index_rules(&captured);
-    if index_rule_named(&indexes, &def.name).is_some() {
-        return Err(blocked_create(Collision::SameNameOther, Holder::Index));
-    }
-    Ok(Gate::Proceed)
-}
-
-/// ADR-0372's serving-pair gate, the `CREATE CONSTRAINT` side: an
-/// index-backed constraint conflicts with an existing RANGE index on the
-/// same label/property — the constraint's backing (ADR-0339) would
-/// duplicate it — closing the index-first order's gap (LABS-274) for the
-/// serving pair. Non-serving kinds (FULLTEXT/VECTOR/POINT) coexist: they
-/// serve search, not validation. The canonical
-/// [`crate::redo::serving_pair_conflicts`] owns the whole match,
-/// including the `backed` conjunct — this probe states that fact once,
-/// through the payload. Consults the schema the gate captured.
-fn serving_pair_range_conflict<'a>(
-    index_details: &'a BTreeMap<String, crate::redo::IndexDetailSpec>,
-    backed: bool,
-    def: &ConstraintDef,
-) -> Option<&'a str> {
-    index_details.iter().find_map(|(name, detail)| {
-        crate::redo::serving_pair_conflicts(
-            crate::redo::ServingPairIndex {
-                kind: detail.kind,
-                relationship: detail.relationship,
-                labels: &detail.labels,
-                properties: &detail.properties,
-            },
-            crate::redo::ServingPairConstraint {
-                backed,
-                relationship: def.relationship,
-                label: &def.label,
-                properties: &def.properties,
-            },
-        )
-        .then_some(name.as_str())
-    })
 }
 
 pub(crate) fn catalog_drop_constraint(

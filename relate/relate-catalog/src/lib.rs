@@ -301,7 +301,7 @@ impl ConstraintSchemaView<'_> {
 
 /// How an existing constraint set receives a new declaration. One
 /// computation of the equivalence-then-conflict disposition, so the
-/// `CREATE CONSTRAINT` gate (`catalog_schema::constraint_create_gate`),
+/// `CREATE CONSTRAINT` gate (`schema_conflict::constraint_create_gate`),
 /// the graph-type derived-constraint paths (the statement sync and the
 /// replay plan, both through
 /// [`derived_install_disposition`]), and the durable catalog's own
