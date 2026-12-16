@@ -301,40 +301,18 @@ pub(crate) fn node_population_ids(graph: &ExecGraph<'_>, detail: &IndexDetailSpe
     ids
 }
 
-/// One FULLTEXT/VECTOR index's entity population: every live entity the
-/// index covers as `(id, properties)` — the population half of the shared
-/// scan contract (the vector and fulltext scans both read it). It carries
-/// the two per-kind enumeration policies:
+/// Stream every relationship matching `detail.labels` in bounded
+/// [`DEFAULT_SCAN_CHUNK`] id chunks without collecting the full population into
+/// memory first (ADR-0555).
 ///
-/// * node: the exact per-label enumeration (`live_node_ids_with_label`;
-///   LABS-442 — a sparse label skips the other labels' rows and lookups
-///   instead of sweeping every id and label-checking each record). The
-///   multi-label index is the per-label union; no labels enumerates
-///   nothing, as a sweep's label check did.
-/// * relationship: the sweep, because the base has no relationship-by-type
-///   postings (`live_rel_ids_of_type` is itself an O(R) walk, so a per-type
-///   enumeration would pay k whole-table walks). The type filter runs
-///   before the record clone.
-///
-/// Both arms hand back an enumerated record via
-/// [`expect_enumerated_candidate`] — the type read included — so a miss
-/// anywhere is a catalog/visibility invariant violation, never a silently
-/// dropped candidate.
-/// Stream every relationship matching `detail.labels` in bounded id chunks
-/// without collecting the full population into memory first (ADR-0555).
-///
-/// `before_rel` runs once per visited live relationship before its type check
-/// or property read, passing the 0-based visited count so callers can charge
-/// cancellation ticks across non-matching types too and abort before scanning
-/// the whole graph.
-///
+/// Charges one [`DEFAULT_SCAN_CHUNK`]-row cancellation window at the start of
+/// each non-empty chunk before type filtering or property reads, so a cancelled
+/// statement aborts promptly even across non-matching relationship types.
 /// Both the type read and the relationship lookup go through
-/// [`expect_enumerated_candidate`], so a miss is a catalog/visibility
-/// invariant violation, never a silently dropped candidate.
+/// [`expect_enumerated_candidate`].
 pub(crate) fn for_each_relationship_population(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
-    mut before_rel: impl FnMut(usize) -> Result<()>,
     mut on_candidate: impl FnMut(i64, Arc<PropertyMap>) -> Result<()>,
 ) -> Result<()> {
     if detail.labels.is_empty() {
@@ -345,11 +323,11 @@ pub(crate) fn for_each_relationship_population(
         end: graph.base().rel_scan_span(),
         include_overflow: true,
     };
-    let mut visited = 0usize;
     graph.for_each_rel_chunk_in_range(range, DEFAULT_SCAN_CHUNK, None, false, |chunk| {
+        if !chunk.is_empty() {
+            graph.cancel_ticks_n(DEFAULT_SCAN_CHUNK)?;
+        }
         for &id in chunk {
-            before_rel(visited)?;
-            visited += 1;
             let rel_type = expect_enumerated_candidate(graph.rel_type_shared(id), id);
             if !detail
                 .labels
@@ -365,31 +343,43 @@ pub(crate) fn for_each_relationship_population(
     })
 }
 
+/// One FULLTEXT index's collected entity population: every live entity the
+/// index covers as `(id, properties)` — used by the fulltext corpus builder
+/// (which needs a slice for multi-threaded chunking) and its rank reference
+/// test; the vector relationship exact scan streams through
+/// [`for_each_relationship_population`] directly instead of collecting.
+///
+/// * node: the exact per-label enumeration (`live_node_ids_with_label`;
+///   LABS-442 — a sparse label skips the other labels' rows and lookups
+///   instead of sweeping every id and label-checking each record). The
+///   multi-label index is the per-label union; no labels enumerates
+///   nothing, as a sweep's label check did.
+/// * relationship: delegates to [`for_each_relationship_population`], which
+///   sweeps bounded id chunks and propagates cancellation errors.
+///
+/// Both arms hand back an enumerated record via
+/// [`expect_enumerated_candidate`] — the type read included — so a miss
+/// anywhere is a catalog/visibility invariant violation, never a silently
+/// dropped candidate.
 pub(crate) fn index_population(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
-) -> Vec<(i64, Arc<PropertyMap>)> {
+) -> Result<Vec<(i64, Arc<PropertyMap>)>> {
     if detail.relationship {
         let mut out = Vec::new();
-        for_each_relationship_population(
-            graph,
-            detail,
-            |_| Ok(()),
-            |id, props| {
-                out.push((id, props));
-                Ok(())
-            },
-        )
-        .expect("infallible relationship population collector");
-        out
+        for_each_relationship_population(graph, detail, |id, props| {
+            out.push((id, props));
+            Ok(())
+        })?;
+        Ok(out)
     } else {
-        node_population_ids(graph, detail)
+        Ok(node_population_ids(graph, detail)
             .into_iter()
             .map(|id| {
                 let node = expect_enumerated_candidate(graph.node(id), id);
                 (id, Arc::clone(node.properties_arc()))
             })
-            .collect()
+            .collect())
     }
 }
 

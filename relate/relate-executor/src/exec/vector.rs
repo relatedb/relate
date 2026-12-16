@@ -310,18 +310,9 @@ fn value_window(
     prefilter: Option<FilterFirstInput<'_>>,
 ) -> Result<(TopWindow, bool)> {
     let graph = ctx.graph;
-    let VectorScan {
-        detail,
-        property,
-        metric,
-        query: prepared,
-        ..
-    } = scan;
-    match detail.entity_kind() {
+    match scan.detail.entity_kind() {
         EntityKind::Relationship => Ok((
-            exact_pool::relationship_window(
-                graph, detail, property, *metric, prepared, limit, filters,
-            )?,
+            exact_pool::relationship_window(graph, scan, limit, filters)?,
             false,
         )),
         EntityKind::Node => {
@@ -341,7 +332,7 @@ fn value_window(
             // window would keep. The population is enumerated once and handed
             // to the one exact-scan body, which the pool or the serial
             // fallback drives (ADR-0879).
-            let ids = node_population_ids(graph, detail);
+            let ids = node_population_ids(graph, &scan.detail);
             Ok((
                 exact_pool::node_window(ctx, &ids, scan, limit, filters)?,
                 false,

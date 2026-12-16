@@ -92,11 +92,14 @@ enum Population {
 
 /// The population in one enumeration (ADR-0706 decision 3 for the node
 /// arm: exact per-label ids, no per-candidate full-map rebuild).
-fn enumerate_documents(graph: &ExecGraph<'_>, detail: &IndexDetailSpec) -> Population {
+fn enumerate_documents(
+    graph: &ExecGraph<'_>,
+    detail: &IndexDetailSpec,
+) -> relate_core::Result<Population> {
     if detail.relationship {
-        Population::Records(index_population(graph, detail))
+        Ok(Population::Records(index_population(graph, detail)?))
     } else {
-        Population::Nodes(node_population_ids(graph, detail))
+        Ok(Population::Nodes(node_population_ids(graph, detail)))
     }
 }
 
@@ -182,7 +185,7 @@ pub(super) fn build_corpus(
     index: Analyzer,
 ) -> relate_core::Result<(Corpus, BuildWork)> {
     let mut profile = BuildProfile::start();
-    let population = profile.time(Phase::Enumerate, || enumerate_documents(graph, detail));
+    let population = profile.time(Phase::Enumerate, || enumerate_documents(graph, detail))?;
     let corpus = match &population {
         Population::Nodes(ids) => build_over(
             graph,
