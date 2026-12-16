@@ -229,6 +229,14 @@ zone never equals the offset it denotes, while `Z` equals `+00:00` — both
 render `Z`). `Temporal` is a result type: to pass a temporal as a parameter,
 use the stdlib types above.
 
+**Leap seconds.** Python's `datetime` has no second 60, and the engine never
+produces one: `time('23:59:60')`, a `second: 60` component map and a
+`nanosecond` of 1 000 000 000 or more are all rejected, as Neo4j rejects them,
+so a result never carries a leap second. A value that did carry one (chrono's
+encoding: second 59 with a fraction of one second or more) would convert to
+its stdlib type clamped to `23:59:59.999999` when its nanoseconds are a whole
+number of microseconds; this guard is not reachable from a statement.
+
 A `DATE`, `LOCAL_DATETIME` or `DATETIME` whose year lies outside the stdlib's
 `1..=9999` (year 0, negative years, and far years such as `+10000-01-01`, up
 to the engine's ±999999999) arrives as a `str`: the engine's canonical
