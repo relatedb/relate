@@ -234,7 +234,9 @@ verified on the HTTP wire.
   also runs the deterministic scenarios (`clojure -M:http-tx`): happy path, rollback, a
   concurrent run/commit/rollback on a leased id answering 404/`42000` (the transaction
   survives and commits afterwards), and idle expiry answering 404/`42N90` against a DB
-  node started with `RELATE_TX_IDLE_TIMEOUT_SECS=2`.
+  node started with `RELATE_TX_IDLE_TIMEOUT_SECS=2`. The idle-timeout argument must be a positive integer (a bad value is
+  named and exits 254 before any request), and a refused begin ends its scenario with one
+  FAIL line rather than running on with a nil id.
 - **Identity gate**: the HTTP surface has no server agent string to pin like Bolt's; the
   gate here is the public `GET /` discovery document, which must advertise a query
   endpoint ending `/db/{databaseName}/query/v2` (asserted at client open and in every
@@ -519,7 +521,8 @@ Output lands here in the repo (the control container bind-mounts it):
 | `src/jepsen/relate/compare/render.clj` | the one canonical data→Cypher renderer + the canonical state-read statements |
 | `src/jepsen/relate/compare/shrink.clj` | shrink weight + per-kind shrink candidates |
 | `src/jepsen/relate/compare/diff.clj` | execution, canonicalization, comparison, shrinking |
-| `test/jepsen/relate/checker_test.clj` | the checker contracts on synthetic histories (`clojure -M:test`) |
+| `test/jepsen/relate/checker_test.clj` | the checker contracts on synthetic histories |
+| `test/jepsen/relate/test_runner.clj` | the suite runner and its one list of test namespaces (`clojure -M:test`) |
 | `test/jepsen/relate/compare_test.clj` | the compare engine's canonicalization/shrink/error-split contracts and the nemesis wire-down evidence (run by the same `clojure -M:test`) |
 
 ## Notes and knobs
