@@ -274,22 +274,17 @@ pub(super) fn exec_match_arm<'a>(
                 // `match_limit_cap` states the WHERE policy,
                 // and `match_clause` filters in the sink ahead
                 // of the count.
+                let clause = MatchClauseInputs {
+                    optional,
+                    match_mode,
+                    patterns,
+                    where_clause: where_clause.as_ref(),
+                };
                 let MatchTailPlan {
                     cap,
                     consumer,
                     projection,
-                } = open_match_tail(
-                    ctx,
-                    clauses,
-                    i,
-                    optional,
-                    patterns,
-                    where_clause.as_ref(),
-                    &rows,
-                    slots,
-                    scope,
-                    profile,
-                )?;
+                } = open_match_tail(ctx, clauses, i, &clause, &rows, slots, scope, profile)?;
                 // The operator ladder — batch chain
                 // (ADR-0468), contracted kernel (ADR-0473),
                 // per-row walker, first taker owns the clause
@@ -301,12 +296,7 @@ pub(super) fn exec_match_arm<'a>(
                 } = run_match_operator_ladder(
                     ctx,
                     rows,
-                    MatchClauseInputs {
-                        optional,
-                        match_mode,
-                        patterns,
-                        where_clause: where_clause.as_ref(),
-                    },
+                    clause,
                     cap,
                     projection.as_ref(),
                     &clauses[i + 1..],
@@ -363,9 +353,7 @@ fn open_match_tail<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
     last_idx: usize,
-    optional: bool,
-    patterns: &'a [relate_ir::PathPattern],
-    where_clause: Option<&'a relate_ir::Expr>,
+    clause: &MatchClauseInputs<'a>,
     entering: &[Row],
     slots: &'a ClassSlots<'a>,
     scope: Scope<'_>,
@@ -373,13 +361,13 @@ fn open_match_tail<'a>(
 ) -> Result<MatchTailPlan<'a>> {
     let ExecCtx { graph, params, .. } = ctx;
     let tail_clauses = &clauses[last_idx + 1..];
-    let cap = if optional {
+    let cap = if clause.optional {
         None
     } else {
         match_limit_cap(
             tail_clauses,
-            patterns,
-            where_clause,
+            clause.patterns,
+            clause.where_clause,
             graph,
             params,
             Some(entering),
@@ -496,6 +484,12 @@ fn try_fused_wcoj_arm<'a>(
         return Ok(None);
     }
     let tail_clauses = &clauses[i + k..];
+    let fused_clause = MatchClauseInputs {
+        optional: false,
+        match_mode: relate_ir::MatchMode::DifferentRelationships,
+        patterns: &[],
+        where_clause: run.where_clauses.first().copied(),
+    };
     let MatchTailPlan {
         mut cap,
         consumer,
@@ -504,9 +498,7 @@ fn try_fused_wcoj_arm<'a>(
         ctx,
         clauses,
         last_idx,
-        false,
-        &[],
-        run.where_clauses.first().copied(),
+        &fused_clause,
         rows,
         slots,
         scope,

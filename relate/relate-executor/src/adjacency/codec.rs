@@ -141,6 +141,17 @@ pub(crate) fn encode_stream(hops: &[Hop], out: &mut Vec<u8>, widths: &mut impl W
     }
 }
 
+/// Whether every hop in an encoded `n`-hop stream carries an integer `ts`.
+///
+/// O(1), no decode: [`encode_chunk`] orders hops by `cmp_ts_desc`, which
+/// places absent-`ts` hops first, and stores the presence bitmap starting at
+/// bit 0 of `bytes[0]`. Thus `n == 0` or bit 0 being set proves every hop in
+/// the chunk has a present integer `ts`.
+#[inline]
+pub(crate) fn all_ts_present(bytes: &[u8], n: usize) -> bool {
+    n == 0 || (bytes[0] & 1) != 0
+}
+
 /// The encoded byte length of a chunk stream for `n` hops, starting at the
 /// stream head: the bytes [`encode_chunk`] produced for the same hops. Walks
 /// the block structure without decoding, so the arena can find the end of a

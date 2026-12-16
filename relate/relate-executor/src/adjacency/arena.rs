@@ -321,15 +321,14 @@ impl ArenaStore {
     }
 
     /// Whether every hop in `node`'s `type_id` sealed chunk carries an integer
-    /// `ts` — O(1), reading only bit 0 of the stream's presence bitmap (since
-    /// `cmp_ts_desc` places absent-ts hops at index 0).
+    /// `ts` — delegates the bitmap layout check to [`codec::all_ts_present`].
     #[inline]
     fn chunk_all_ts_present(&self, node: NodeId, type_id: RelTypeId) -> bool {
         let Some(i) = self.entry_index(node, type_id) else {
             return true;
         };
         let e = self.entries[i];
-        e.hops == 0 || (self.bytes[e.off as usize] & 1) != 0
+        codec::all_ts_present(&self.bytes[e.off as usize..], e.hops as usize)
     }
 
     /// The hop stream `node`'s `type_id` holds, decoded and with tombstones

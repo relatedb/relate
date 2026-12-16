@@ -131,7 +131,9 @@ impl<'a> AdjSide<'a> {
     }
 
     /// Whether every hop of `node` on `type_id` across delta and sealed tiers
-    /// carries an integer `ts`.
+    /// carries an integer `ts`. A missing delta slot means `node` has zero
+    /// edges on this side (every node with sealed edges holds a delta slot),
+    /// which vacuously satisfies the invariant.
     fn all_ts_present(&self, node: NodeId, type_id: RelTypeId) -> bool {
         self.with_adj(node, |adj, region| adj.all_ts_present(region, type_id))
             .unwrap_or(true)
@@ -605,18 +607,15 @@ impl Graph {
         self.in_side().typed_len(node, std::iter::once(type_id)) as u64
     }
 
-    /// Whether every hop of `node` on `type_name` in `dir` across both delta
+    /// Whether every hop of `node` on `type_id` in `dir` across both delta
     /// and sealed tiers carries an integer `ts` (no missing or non-integer
     /// `ts`, so `cmp_ts_desc` order matches Cypher `ORDER BY r.ts DESC`).
     pub(crate) fn adj_all_ts_present(
         &self,
         node: NodeId,
         dir: relate_ir::Direction,
-        type_name: &str,
+        type_id: RelTypeId,
     ) -> bool {
-        let Some(type_id) = self.rel_type_id(type_name) else {
-            return true;
-        };
         self.sides(dir)
             .all(|(side, _)| side.all_ts_present(node, type_id))
     }
