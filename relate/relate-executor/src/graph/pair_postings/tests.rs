@@ -187,30 +187,31 @@ fn a_negative_id_is_refused_into_an_existing_many_bucket() {
 #[test]
 fn a_nearly_unique_prefix_reserves_for_the_rest_of_the_build() {
     let mut p = prefix_filled(Value::Int);
-    let before = p.ints.map.capacity();
+    let (before, _) = p.capacities();
     p.presize(PRESIZE_PREFIX, 100_000, None);
+    let (ints, others) = p.capacities();
     assert!(
-        p.ints.map.capacity() >= 100_000,
-        "a unique key reserves the remaining candidates: {before} -> {}",
-        p.ints.map.capacity()
+        ints >= 100_000,
+        "a unique key reserves the remaining candidates: {before} -> {ints}"
     );
-    assert_eq!(p.others.map.capacity(), 0, "the other table is untouched");
+    assert_eq!(others, 0, "the other table is untouched");
 }
 
 #[test]
 fn a_low_cardinality_prefix_reserves_nothing() {
     let mut p = prefix_filled(|id| Value::Int(id % 5));
-    let before = p.ints.map.capacity();
+    let (before, _) = p.capacities();
     p.presize(PRESIZE_PREFIX, 10_000_000, None);
-    assert_eq!(p.ints.map.capacity(), before);
+    assert_eq!(p.capacities().0, before);
 }
 
 #[test]
 fn a_string_keyed_prefix_reserves_the_general_table_only() {
     let mut p = prefix_filled(|id| Value::String(format!("u{id}").into()));
     p.presize(PRESIZE_PREFIX, 50_000, None);
-    assert!(p.others.map.capacity() >= 50_000);
-    assert_eq!(p.ints.map.capacity(), 0);
+    let (ints, others) = p.capacities();
+    assert!(others >= 50_000);
+    assert_eq!(ints, 0);
 }
 
 #[test]
