@@ -391,7 +391,14 @@ pub(super) fn part_tree(
             facts.identifiers,
             Vec::new(),
         )
-        .with_estimate_of(facts.estimate)
+        .with_estimate_of(facts.estimate.or_else(|| {
+            super::aggregate_estimate::projection_estimate(
+                clause,
+                chain.as_ref().and_then(|child| child.estimate),
+                &part.clauses[..clause_index],
+                stats,
+            )
+        }))
         .with_warnings(facts.warnings)
         .with_metrics(
             metrics
