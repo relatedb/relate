@@ -747,9 +747,11 @@ impl Wal {
 }
 
 mod encoded;
+mod follow;
 mod open;
 mod rotation;
 mod scan;
+use follow::{follow_walk, FollowOutcome};
 pub(crate) use open::empty_memory_wal_vfs;
 pub(crate) use scan::parse_seg_name;
 use scan::*;
