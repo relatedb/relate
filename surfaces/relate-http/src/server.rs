@@ -286,6 +286,17 @@ fn write_outcome(
     write_reply(writer, reply, encoding)
 }
 
+/// The methods the preflight admits: every route's verb plus `OPTIONS`.
+const ALLOWED_METHODS: &str = "GET, POST, DELETE, OPTIONS";
+
+/// Echo an allowlisted `Origin` as `access-control-allow-origin`: the one
+/// spelling both the preflight answer and every routed reply share.
+fn push_allow_origin(extra: &mut Vec<(String, String)>, origin: Option<String>) {
+    if let Some(origin) = origin {
+        extra.push(("access-control-allow-origin".to_string(), origin));
+    }
+}
+
 /// Write the CORS preflight answer: the body-less 204 with the allow methods
 /// and headers, plus the `access-control-allow-origin` echo for an
 /// allowlisted `Origin`. The gate classifies a preflight before auth and
@@ -296,7 +307,7 @@ fn write_preflight(writer: &mut impl io::Write, reply_origin: Option<String>) ->
     let mut extra: Vec<(String, String)> = vec![
         (
             "access-control-allow-methods".to_string(),
-            "GET, POST, DELETE, OPTIONS".to_string(),
+            ALLOWED_METHODS.to_string(),
         ),
         (
             // The browser-facing surface must admit the headers Browser-like
@@ -308,9 +319,7 @@ fn write_preflight(writer: &mut impl io::Write, reply_origin: Option<String>) ->
             "Authorization, Content-Type, sentry-trace, baggage".to_string(),
         ),
     ];
-    if let Some(origin) = reply_origin {
-        extra.push(("access-control-allow-origin".to_string(), origin));
-    }
+    push_allow_origin(&mut extra, reply_origin);
     crate::http::write_response(writer, 204, "application/json", b"", &extra)
 }
 
@@ -508,11 +517,7 @@ fn dispatch<S: Read>(
     // The caller writes this reply before draining. Unread request bytes
     // stay in the buffer until that drain, which runs before the socket
     // closes.
-    if let Some(origin) = reply_origin {
-        reply
-            .extra_headers_mut()
-            .push(("access-control-allow-origin".to_string(), origin));
-    }
+    push_allow_origin(reply.extra_headers_mut(), reply_origin);
     Ok(Dispatch::Reply {
         reply,
         encoding,
