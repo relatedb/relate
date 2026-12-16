@@ -122,6 +122,7 @@ mod foreach_set_collected;
 mod full_graph_agg_plan_shape;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
+mod fulltext_corpus_profile;
 mod fulltext_folding;
 mod fulltext_grouping_and_modifiers;
 mod fulltext_phrases;

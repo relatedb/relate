@@ -158,3 +158,10 @@ scan parallelism only if the benchmarks call for it.
 - EXPLAIN and PROFILE gain the per-source facts named in point 9; every surface that renders plan details or the plan document carries them in the same change.
 - `RELATE_COMBINE_PARALLEL` switches the parallel shapes off without a downgrade; the serial body is the same code.
 - Open risks the slices must close: the fulltext corpus memo is `RefCell`-backed and not `Sync`, so row-parallel workers cannot share the clause's `SearchEnv` as-is — the row-morsel slice lands a per-worker memo (or a synchronized one) first; the deferred (pattern-reading) per-row path reaches the fusion through the same `search_spec_candidates` body and is covered by the same worker body; `run_chunks_parallel`'s `T: Sync` item bound must hold for rows.
+
+## Later references
+
+[ADR-0930](./0930-fulltext-profile-corpus-outcomes-and-build-time.md) amends point 9 in the fulltext
+scan group only: `corpus_built` stays in the plan document as the derived sum of
+the new `corpus_cold`, `corpus_rebuilt` and `corpus_statement_built`, and the group gains `corpus_documents` and three build
+phase times. The rest of point 9 stands.

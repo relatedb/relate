@@ -100,20 +100,96 @@ fn enumerate_documents(graph: &ExecGraph<'_>, detail: &IndexDetailSpec) -> Popul
     }
 }
 
-/// Build one index's inverted corpus over `graph`'s snapshot.
+/// What one corpus build did, for PROFILE (ADR-0930): the documents it
+/// processed and the nanoseconds of its three phases. The times stay `0`
+/// unless a PROFILE arm was armed when the build started; a measured
+/// phase is at least one nanosecond, so `0` never stands for a
+/// measurement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BuildWork {
+    pub(super) documents: u64,
+    pub(super) enumerate_ns: u64,
+    pub(super) read_tokenize_ns: u64,
+    pub(super) assemble_ns: u64,
+}
+
+impl BuildWork {
+    /// The PROFILE delta of one build: `outcome` (the build's own counter)
+    /// with this work's documents and phase times added.
+    pub(super) fn fold_into(
+        self,
+        outcome: crate::metrics::FulltextScanCounters,
+    ) -> crate::metrics::FulltextScanCounters {
+        crate::metrics::FulltextScanCounters {
+            corpus_documents: self.documents,
+            build_enumerate_ns: self.enumerate_ns,
+            build_read_tokenize_ns: self.read_tokenize_ns,
+            build_assemble_ns: self.assemble_ns,
+            ..outcome
+        }
+    }
+}
+
+/// One of a build's three timed phases.
+#[derive(Clone, Copy)]
+enum Phase {
+    Enumerate,
+    ReadTokenize,
+    Assemble,
+}
+
+/// A build's PROFILE record in the making (ADR-0930): times each phase once,
+/// on the calling thread, around the phase's whole body (the parallel chunk
+/// pass included) — and only when the arm was armed at the build's start:
+/// an un-profiled build reads the flag once and takes no timestamp.
+struct BuildProfile {
+    armed: bool,
+    work: BuildWork,
+}
+
+impl BuildProfile {
+    fn start() -> Self {
+        Self {
+            armed: crate::exec::profiling::is_store_profiling_armed(),
+            work: BuildWork::default(),
+        }
+    }
+
+    /// Run `body`, recording its elapsed nanoseconds under `phase` when armed.
+    fn time<R>(&mut self, phase: Phase, body: impl FnOnce() -> R) -> R {
+        if !self.armed {
+            return body();
+        }
+        let started = web_time::Instant::now();
+        let out = body();
+        let ns = u64::try_from(started.elapsed().as_nanos())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        match phase {
+            Phase::Enumerate => self.work.enumerate_ns = ns,
+            Phase::ReadTokenize => self.work.read_tokenize_ns = ns,
+            Phase::Assemble => self.work.assemble_ns = ns,
+        }
+        out
+    }
+}
+
+/// Build one index's inverted corpus over `graph`'s snapshot, beside the
+/// work facts PROFILE reports (ADR-0930).
 pub(super) fn build_corpus(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
     index: Analyzer,
-) -> relate_core::Result<Corpus> {
-    let chunk_size = parallel_chunk_size();
-    match &enumerate_documents(graph, detail) {
+) -> relate_core::Result<(Corpus, BuildWork)> {
+    let mut profile = BuildProfile::start();
+    let population = profile.time(Phase::Enumerate, || enumerate_documents(graph, detail));
+    let corpus = match &population {
         Population::Nodes(ids) => build_over(
             graph,
             detail,
             index,
             ids,
-            chunk_size,
+            &mut profile,
             |id| *id,
             build_chunk_nodes,
         ),
@@ -122,11 +198,13 @@ pub(super) fn build_corpus(
             detail,
             index,
             records,
-            chunk_size,
+            &mut profile,
             |(id, _)| *id,
             build_chunk_records,
         ),
-    }
+    }?;
+    profile.work.documents = corpus.docs.len() as u64;
+    Ok((corpus, profile.work))
 }
 
 /// One build over a typed population: the pool's chunked parallel pass
@@ -139,7 +217,7 @@ fn build_over<T: Sync>(
     detail: &IndexDetailSpec,
     index: Analyzer,
     items: &[T],
-    chunk_size: usize,
+    profile: &mut BuildProfile,
     doc_id: impl Fn(&T) -> i64,
     chunk_builder: impl Fn(
             &ExecGraph<'_>,
@@ -150,20 +228,23 @@ fn build_over<T: Sync>(
         ) -> relate_core::Result<Vec<FieldChunk>>
         + Sync,
 ) -> relate_core::Result<Corpus> {
+    let chunk_size = parallel_chunk_size();
     let docs: Vec<i64> = items.iter().map(&doc_id).collect();
     // The two loop-invariants bind once; the pool and the serial
     // fallback call the same closure.
     let build_chunk = |graph: &ExecGraph<'_>, items: &[T], doc_base: u32| {
         chunk_builder(graph, detail, index, items, doc_base)
     };
-    let chunks = build_parallel(
-        graph,
-        items,
-        detail.properties.len(),
-        chunk_size,
-        &build_chunk,
-    )?;
-    Ok(assemble(docs, detail, chunks))
+    let chunks = profile.time(Phase::ReadTokenize, || {
+        build_parallel(
+            graph,
+            items,
+            detail.properties.len(),
+            chunk_size,
+            &build_chunk,
+        )
+    })?;
+    Ok(profile.time(Phase::Assemble, || assemble(docs, detail, chunks)))
 }
 
 /// One chunk's per-field build output: the shared model's own
@@ -412,6 +493,44 @@ mod tests {
         }
     }
 
+    /// ADR-0930: the build's phase times are taken only while a PROFILE arm
+    /// is armed. A disarmed build reads no clock (every phase `0`, "no
+    /// measurement") yet still reports its document count; an armed one
+    /// measures every phase it ran, each at least one nanosecond.
+    #[test]
+    fn phase_times_are_measured_only_when_armed() {
+        use crate::exec::profiling::{arm_store_profiling, disarm_store_profiling};
+        use crate::exec::test_support::exec_autocommit;
+        let g = crate::graph::Graph::default();
+        exec_autocommit(
+            &g,
+            "CREATE FULLTEXT INDEX t_name FOR (t:Doc) ON EACH [t.text]",
+        )
+        .unwrap();
+        exec_autocommit(&g, "CREATE (:Doc {text: 'alpha'}), (:Doc {text: 'beta'})").unwrap();
+        let graph = ExecGraph::read(&g);
+
+        disarm_store_profiling();
+        let (_, off) = build_corpus(&graph, &detail("text"), Analyzer::Standard).unwrap();
+        assert_eq!(
+            off,
+            BuildWork {
+                documents: 2,
+                ..BuildWork::default()
+            },
+            "an un-profiled build takes no timestamp"
+        );
+
+        let prior = arm_store_profiling();
+        let (_, on) = build_corpus(&graph, &detail("text"), Analyzer::Standard).unwrap();
+        crate::exec::profiling::restore_store_profiling(prior);
+        assert_eq!(on.documents, 2);
+        assert!(
+            on.enumerate_ns > 0 && on.read_tokenize_ns > 0 && on.assemble_ns > 0,
+            "every phase that ran is measured: {on:?}"
+        );
+    }
+
     /// The inverted invariants of one build: a term's document frequency
     /// is its posting list's length, the entries sit ascending with
     /// non-zero term frequencies and strictly ascending positions, and a
@@ -432,7 +551,9 @@ mod tests {
         )
         .unwrap();
         let graph = ExecGraph::read(&g);
-        let corpus = build_corpus(&graph, &detail("text"), Analyzer::Standard).unwrap();
+        let corpus = build_corpus(&graph, &detail("text"), Analyzer::Standard)
+            .unwrap()
+            .0;
         let stat = &corpus.fields[0].stats;
         assert_eq!(stat.docs, 3);
         let postings =
@@ -531,13 +652,14 @@ mod tests {
                 // point forced parallel: two workers, 64-document chunks,
                 // so the fixture spans many chunks and both arms of the
                 // merge.
-                let serial = build_corpus(&graph, detail, analyzer).unwrap();
+                let serial = build_corpus(&graph, detail, analyzer).unwrap().0;
                 let parallel = with_min_parallel_work_units(1, || {
                     relate_core::with_query_threads(2, || {
                         with_parallel_chunk_size(64, || build_corpus(&graph, detail, analyzer))
                     })
                 })
-                .unwrap();
+                .unwrap()
+                .0;
                 assert_eq!(
                     serial, parallel,
                     "serial vs parallel, analyzer {analyzer:?}, relationship {}",

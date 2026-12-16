@@ -75,6 +75,7 @@ mod derived_migration;
 mod dirty_span;
 mod entity_mutation;
 mod fulltext_corpus_cache;
+pub(crate) use fulltext_corpus_cache::{CacheBuild, CacheServe};
 mod id_vec;
 mod index;
 mod index_lookup;

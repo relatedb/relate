@@ -46,7 +46,6 @@ pub(crate) fn restore_store_profiling(prior: bool) {
 }
 
 /// Whether store-read profiling is currently armed on this thread.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_store_profiling_armed() -> bool {
     STORE_PROFILING.with(Cell::get)
 }
@@ -357,14 +356,8 @@ pub(crate) fn vector_scan_counters() -> crate::metrics::VectorScanCounters {
 thread_local! {
     /// Fulltext scans by their work facts (ADR-0897 §9), accumulated at
     /// the scan and read per clause like the vector-scan mix.
-    static FULLTEXT_SCAN: Cell<crate::metrics::FulltextScanCounters> = const {
-        Cell::new(crate::metrics::FulltextScanCounters {
-            postings_read: 0,
-            docs_scored: 0,
-            corpus_warm: 0,
-            corpus_built: 0,
-        })
-    };
+    static FULLTEXT_SCAN: Cell<crate::metrics::FulltextScanCounters> =
+        Cell::new(crate::metrics::FulltextScanCounters::default());
 }
 
 /// Add one fulltext scan's facts (ADR-0897 §9) — the memo fold's idiom:

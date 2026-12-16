@@ -204,17 +204,9 @@ fn source_entry(item: &CypherValue) -> PlanCombineSourceWire {
                 filter_first: metric_u64(filter_first),
             })
         }
-        (
-            CombineSourceKind::Fulltext,
-            None,
-            Some([postings_read, docs_scored, corpus_warm, corpus_built]),
-            Some(_),
-        ) => PlanCombineSourceScan::Fulltext(PlanFulltextScanWire {
-            postings_read: metric_u64(postings_read),
-            docs_scored: metric_u64(docs_scored),
-            corpus_warm: metric_u64(corpus_warm),
-            corpus_built: metric_u64(corpus_built),
-        }),
+        (CombineSourceKind::Fulltext, None, Some(ints), Some(_)) => {
+            PlanCombineSourceScan::Fulltext(PlanFulltextScanWire::from_group(ints))
+        }
         (CombineSourceKind::Combine, None, None, None) => PlanCombineSourceScan::Combine,
         (kind, vector, fulltext, index) => panic!(
             "plan wire combine entry {source:?} of kind {} carries the scan group of \
@@ -303,6 +295,28 @@ mod tests {
             (plan_keys::FULLTEXT_SCAN_DOCS_SCORED, CypherValue::Int(5)),
             (plan_keys::FULLTEXT_SCAN_CORPUS_WARM, CypherValue::Int(1)),
             (plan_keys::FULLTEXT_SCAN_CORPUS_BUILT, CypherValue::Int(0)),
+            (plan_keys::FULLTEXT_SCAN_CORPUS_COLD, CypherValue::Int(0)),
+            (plan_keys::FULLTEXT_SCAN_CORPUS_REBUILT, CypherValue::Int(0)),
+            (
+                plan_keys::FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT,
+                CypherValue::Int(0),
+            ),
+            (
+                plan_keys::FULLTEXT_SCAN_CORPUS_DOCUMENTS,
+                CypherValue::Int(0),
+            ),
+            (
+                plan_keys::FULLTEXT_SCAN_BUILD_ENUMERATE_NS,
+                CypherValue::Int(0),
+            ),
+            (
+                plan_keys::FULLTEXT_SCAN_BUILD_READ_TOKENIZE_NS,
+                CypherValue::Int(0),
+            ),
+            (
+                plan_keys::FULLTEXT_SCAN_BUILD_ASSEMBLE_NS,
+                CypherValue::Int(0),
+            ),
         ])
     }
 
@@ -350,12 +364,44 @@ mod tests {
                 postings_read: 9,
                 docs_scored: 5,
                 corpus_warm: 1,
-                corpus_built: 0
+                ..Default::default()
             })
         );
         assert_eq!(nested.scan, PlanCombineSourceScan::Combine);
         assert_eq!(nested.index, None);
         assert_eq!(nested.scan.kind(), CombineSourceKind::Combine);
+    }
+
+    /// The decoder reads the fulltext group positionally, so the key table's
+    /// order is the contract: each key's value lands in the field the
+    /// table names for that position (ADR-0930).
+    #[test]
+    fn the_fulltext_group_decodes_in_key_table_order() {
+        let mut node = plan_wire_node("Match", 0, Some(1), vec![]);
+        for (i, key) in plan_keys::FULLTEXT_SCAN_GROUP_KEYS.iter().enumerate() {
+            args_mut(&mut node).insert((*key).to_string(), CypherValue::Int(i as i64 + 1));
+        }
+        let scan = plan_node_wire(&node)
+            .metrics
+            .expect("a PROFILE node")
+            .fulltext_scan;
+        assert_eq!(
+            scan,
+            PlanFulltextScanWire {
+                postings_read: 1,
+                docs_scored: 2,
+                corpus_warm: 3,
+                // slot 4 is the derived `FulltextScanCorpusBuilt`, not read
+                corpus_cold: 5,
+                corpus_rebuilt: 6,
+                corpus_statement_built: 7,
+                corpus_documents: 8,
+                build_enumerate_ns: 9,
+                build_read_tokenize_ns: 10,
+                build_assemble_ns: 11,
+            }
+        );
+        assert_eq!(scan.corpus_builds(), 18);
     }
 
     /// A node with no COMBINE keys decodes to the default.

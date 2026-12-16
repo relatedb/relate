@@ -446,12 +446,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
         args,
         has_metrics,
         plan_keys::FULLTEXT_SCAN_GROUP_KEYS,
-        |[postings_read, docs_scored, corpus_warm, corpus_built]| PlanFulltextScanWire {
-            postings_read: metric_u64(postings_read),
-            docs_scored: metric_u64(docs_scored),
-            corpus_warm: metric_u64(corpus_warm),
-            corpus_built: metric_u64(corpus_built),
-        },
+        PlanFulltextScanWire::from_group,
     );
     let combine = super::plan_combine::combine_group(args, has_metrics);
     // The frontier family's run counters (ADR-0478) with the NFA rung's

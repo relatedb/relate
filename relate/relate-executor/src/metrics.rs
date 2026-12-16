@@ -253,51 +253,8 @@ impl VectorScanCounters {
     }
 }
 
-delta_counters! {
-    merge
-    /// The fulltext scans one clause ran (ADR-0897 §9): the posting
-    /// entries the scan read, the documents it scored, and its corpus
-    /// resolves by outcome (served warm from the shared cache or the
-    /// clause memo, or built fresh). The production form of the
-    /// differential suite's scored-documents pin, counted at the scan so
-    /// a COMBINE's fulltext source is as observable as its vector ones.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct FulltextScanCounters: u64 {
-        /// Posting entries the scan's resolved clauses carried — the
-        /// posting-scan work (ADR-0778), summed over the query's clauses.
-        postings_read,
-        /// Documents the boolean combination admitted and the scan scored.
-        docs_scored,
-        /// Corpus resolves a cache or memo hit served (no build ran).
-        corpus_warm,
-        /// Corpus resolves that built the corpus (a shared-cache miss that
-        /// built, a memo miss, an at-ceiling memo's uncached build).
-        corpus_built,
-    }
-}
-
-impl FulltextScanCounters {
-    /// Whether any fulltext scan ran — the group's one presence rule (the
-    /// vector group's twin): the wire emits its keys only when it holds.
-    /// A scan that resolved a corpus, read a posting, or scored a
-    /// document reports; a query that parsed to no clauses did no work
-    /// and reports nothing.
-    pub fn ran(&self) -> bool {
-        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_built > 0
-    }
-
-    /// The group's four counts in `plan_keys::FULLTEXT_SCAN_GROUP_KEYS`'
-    /// order (postings read, docs scored, corpus warm, corpus built) —
-    /// the values the wire emitter pairs with that one key table.
-    pub fn counters(&self) -> [u64; 4] {
-        [
-            self.postings_read,
-            self.docs_scored,
-            self.corpus_warm,
-            self.corpus_built,
-        ]
-    }
-}
+mod fulltext_scan;
+pub use fulltext_scan::FulltextScanCounters;
 
 /// The kind-typed scan facts of one COMBINE source record (ADR-0897 §9):
 /// the vector paths that served an index source of that kind, the fulltext

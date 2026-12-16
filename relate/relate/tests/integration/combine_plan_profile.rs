@@ -242,7 +242,7 @@ fn profile_attributes_each_source_to_its_own_kind() {
     assert_eq!(facts.docs_scored, 5);
     assert!(facts.postings_read >= 5, "{facts:?}");
     assert_eq!(
-        facts.corpus_warm + facts.corpus_built,
+        facts.corpus_warm + facts.corpus_builds(),
         1,
         "one corpus resolve"
     );
@@ -502,7 +502,7 @@ fn a_plain_fulltext_search_reports_its_work_facts() {
     .collect();
     assert_eq!(scans.len(), 1);
     assert_eq!(scans[0].docs_scored, 5);
-    assert_eq!(scans[0].corpus_warm + scans[0].corpus_built, 1);
+    assert_eq!(scans[0].corpus_warm + scans[0].corpus_builds(), 1);
     let combine = common::plan::find_node_where(common::plan::plan(&result), |node| {
         common::plan::metrics(node).is_some_and(|m| m.combine.ran())
     });

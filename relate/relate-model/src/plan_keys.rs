@@ -167,15 +167,47 @@ pub const FULLTEXT_SCAN_POSTINGS_READ: &str = "FulltextScanPostingsRead";
 pub const FULLTEXT_SCAN_DOCS_SCORED: &str = "FulltextScanDocsScored";
 /// Fulltext corpus resolves a cache or memo hit served (no build ran).
 pub const FULLTEXT_SCAN_CORPUS_WARM: &str = "FulltextScanCorpusWarm";
-/// Fulltext corpus resolves that built the corpus.
+/// Corpus resolves that built, of any kind: the derived sum of
+/// `FulltextScanCorpusCold`, `FulltextScanCorpusRebuilt` and
+/// `FulltextScanCorpusStatementBuilt` (ADR-0930). Emitted beside them, never
+/// stored as a counter and never read back by the decoder.
 pub const FULLTEXT_SCAN_CORPUS_BUILT: &str = "FulltextScanCorpusBuilt";
+/// Corpus resolves that built the corpus in the shared graph cache from
+/// an empty slot (a first build of that index, ADR-0930).
+pub const FULLTEXT_SCAN_CORPUS_COLD: &str = "FulltextScanCorpusCold";
+/// Corpus resolves that rebuilt a shared-cache corpus a write had
+/// outdated (ADR-0930).
+pub const FULLTEXT_SCAN_CORPUS_REBUILT: &str = "FulltextScanCorpusRebuilt";
+/// Corpus resolves the graph cache did not serve, so the statement built
+/// its own corpus (an uncommitted write overlay, an older snapshot, an
+/// at-ceiling memo's uncached build; ADR-0930).
+pub const FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT: &str = "FulltextScanCorpusStatementBuilt";
+/// Documents the builds of the three build outcomes processed (ADR-0930).
+pub const FULLTEXT_SCAN_CORPUS_DOCUMENTS: &str = "FulltextScanCorpusDocuments";
+/// Nanoseconds the builds spent enumerating the indexed population
+/// (ADR-0930). `0` is "no build ran"; a build that ran never reports `0`.
+pub const FULLTEXT_SCAN_BUILD_ENUMERATE_NS: &str = "FulltextScanBuildEnumerateNs";
+/// Nanoseconds the builds spent reading the indexed properties and
+/// tokenizing them, across the build pool's chunks (ADR-0930).
+pub const FULLTEXT_SCAN_BUILD_READ_TOKENIZE_NS: &str = "FulltextScanBuildReadTokenizeNs";
+/// Nanoseconds the builds spent assembling the corpus from the chunks
+/// (ADR-0930).
+pub const FULLTEXT_SCAN_BUILD_ASSEMBLE_NS: &str = "FulltextScanBuildAssembleNs";
 /// The fulltext-scan group keys, in canonical wire order (postings read,
-/// docs scored, corpus warm, corpus built).
-pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 4] = [
+/// docs scored, corpus warm / built (derived) / cold / rebuilt /
+/// statement-built, documents, the three build phase times).
+pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 11] = [
     FULLTEXT_SCAN_POSTINGS_READ,
     FULLTEXT_SCAN_DOCS_SCORED,
     FULLTEXT_SCAN_CORPUS_WARM,
     FULLTEXT_SCAN_CORPUS_BUILT,
+    FULLTEXT_SCAN_CORPUS_COLD,
+    FULLTEXT_SCAN_CORPUS_REBUILT,
+    FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT,
+    FULLTEXT_SCAN_CORPUS_DOCUMENTS,
+    FULLTEXT_SCAN_BUILD_ENUMERATE_NS,
+    FULLTEXT_SCAN_BUILD_READ_TOKENIZE_NS,
+    FULLTEXT_SCAN_BUILD_ASSEMBLE_NS,
 ];
 /// The fused stage's set size of a `COMBINE` clause (ADR-0897 §9), summed
 /// over the clause's input rows. Emitted with `CombineSources`.

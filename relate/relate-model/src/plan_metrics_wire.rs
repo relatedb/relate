@@ -255,24 +255,60 @@ impl PlanVectorScanWire {
 }
 
 /// The fulltext scans a PROFILE node ran, by their work facts (ADR-0897
-/// §9): the posting entries the scan read, the documents it scored, and
-/// its corpus resolves by outcome (served warm from the shared cache or
-/// the clause memo, or built fresh).
+/// §9, ADR-0930): the posting entries the scan read, the documents it
+/// scored, its corpus resolves by outcome (served warm, or built cold,
+/// rebuilt after a write, or built by the statement) and the work the
+/// builds did (documents processed, nanoseconds per build phase).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanFulltextScanWire {
     pub postings_read: u64,
     pub docs_scored: u64,
     pub corpus_warm: u64,
-    pub corpus_built: u64,
+    pub corpus_cold: u64,
+    pub corpus_rebuilt: u64,
+    pub corpus_statement_built: u64,
+    pub corpus_documents: u64,
+    pub build_enumerate_ns: u64,
+    pub build_read_tokenize_ns: u64,
+    pub build_assemble_ns: u64,
 }
 
 impl PlanFulltextScanWire {
+    /// The group read back from its eleven wire integers, in
+    /// `plan_keys::FULLTEXT_SCAN_GROUP_KEYS` order — the one decode the
+    /// node-level group and a COMBINE source entry share. The derived
+    /// `FulltextScanCorpusBuilt` slot is skipped: `corpus_builds()` is its
+    /// one source.
+    pub(crate) fn from_group(ints: [i64; 11]) -> Self {
+        let [postings_read, docs_scored, corpus_warm, _corpus_built, corpus_cold, corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ns, build_read_tokenize_ns, build_assemble_ns] =
+            ints.map(super::plan_wire::metric_u64);
+        Self {
+            postings_read,
+            docs_scored,
+            corpus_warm,
+            corpus_cold,
+            corpus_rebuilt,
+            corpus_statement_built,
+            corpus_documents,
+            build_enumerate_ns,
+            build_read_tokenize_ns,
+            build_assemble_ns,
+        }
+    }
+
     /// Whether a fulltext scan ran on the operator — the group's one
     /// presence rule (the executor twin is `FulltextScanCounters::ran`):
     /// the wire emits the `FulltextScan*` group together only when it
-    /// holds.
+    /// holds. Documents and phase times accompany a build, so they never
+    /// lead.
     pub(crate) fn ran(&self) -> bool {
-        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_built > 0
+        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_builds() > 0
+    }
+
+    /// Corpus resolves that built, of any kind (the executor twin's
+    /// `FulltextScanCounters::corpus_builds`).
+    pub fn corpus_builds(&self) -> u64 {
+        self.corpus_cold + self.corpus_rebuilt + self.corpus_statement_built
     }
 }
 

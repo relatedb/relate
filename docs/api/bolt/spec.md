@@ -173,8 +173,15 @@ exact `Value` sweep and the binary companion's prune-and-rerank each served,
 ADR-0424 (approximate ids, exact scores, recall set by the expansion factor,
 ADR-0801), and the sweeps the filter-first pre-filter engaged (ADR-0894);
 the packed matrix was deleted, ADR-0786), on an operator that ran a
-fulltext scan `FulltextScanPostingsRead` + `FulltextScanDocsScored` +
-`FulltextScanCorpusWarm` + `FulltextScanCorpusBuilt` together, and on a
+fulltext scan the eleven `FulltextScan*` keys together (ADR-0897, ADR-0930):
+`FulltextScanPostingsRead`, `FulltextScanDocsScored`, `FulltextScanCorpusWarm`,
+`FulltextScanCorpusBuilt` (derived: the sum of the three build outcomes), the build outcomes `FulltextScanCorpusCold` (first build of an index in the
+shared cache), `FulltextScanCorpusRebuilt` (rebuilt after a write) and
+`FulltextScanCorpusStatementBuilt` (built by the statement because the shared
+cache could not serve its snapshot), `FulltextScanCorpusDocuments` and the
+three build phase times `FulltextScanBuildEnumerateNs`,
+`FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs` (nanoseconds;
+`0` means no build ran, a build that ran never reports `0`), and on a
 `COMBINE` operator `CombineFusedEntries` + `CombineFusedBytes` + a
 `CombineSources` list together (ADR-0897) — one map per source in first-seen
 order with `Source` (dot-joined 0-based path, `"1.0"` inside a nested

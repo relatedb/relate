@@ -537,8 +537,12 @@ are stamped at the end of execution):
   declined; `filter_first` counts the sweeps the filter-first pre-filter
   served — the exact sweep's fused arm or the companion's survivor-mask
   arm, ADR-0892/ADR-0893/ADR-0894; the packed matrix was deleted, ADR-0786),
-  `fulltext_scan` (`{postings_read, docs_scored, corpus_warm, corpus_built}`,
-  ADR-0897), `combine` (on a `COMBINE` operator: `{fused_entries,
+  `fulltext_scan` (`{postings_read, docs_scored, corpus_warm, corpus_built, corpus_cold,
+  corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ms,
+  build_read_tokenize_ms, build_assemble_ms}`, ADR-0897, ADR-0930: how the
+  corpus was served — warm, built cold in the shared cache, rebuilt there after
+  a write, or built by the statement (`corpus_built` is their derived sum) — plus the documents those builds
+  processed and their phase times in milliseconds, `0` when no build ran), `combine` (on a `COMBINE` operator: `{fused_entries,
   fused_bytes, sources}` where each `sources` entry is `{source, kind, index,
   candidates}` plus `vector_scan` for a vector source or `fulltext_scan` for a
   fulltext one — `source` is the dot-joined 0-based ordinal path, a nested

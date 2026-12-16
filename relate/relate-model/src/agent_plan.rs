@@ -434,12 +434,21 @@ fn vector_scan_json(scan: &crate::wire::PlanVectorScanWire) -> Value {
 }
 
 /// The `fulltext_scan` object (ADR-0897 §9), shared the same way.
+/// `corpus_built` is derived: the sum of the three build outcomes
+/// (ADR-0930), kept so a reader of the earlier key set is unaffected.
 fn fulltext_scan_json(scan: &crate::wire::PlanFulltextScanWire) -> Value {
     json!({
         "postings_read": scan.postings_read,
         "docs_scored": scan.docs_scored,
         "corpus_warm": scan.corpus_warm,
-        "corpus_built": scan.corpus_built,
+        "corpus_built": scan.corpus_builds(),
+        "corpus_cold": scan.corpus_cold,
+        "corpus_rebuilt": scan.corpus_rebuilt,
+        "corpus_statement_built": scan.corpus_statement_built,
+        "corpus_documents": scan.corpus_documents,
+        "build_enumerate_ms": crate::wire::time_ns_ms(crate::wire::metric_i64(u128::from(scan.build_enumerate_ns))),
+        "build_read_tokenize_ms": crate::wire::time_ns_ms(crate::wire::metric_i64(u128::from(scan.build_read_tokenize_ns))),
+        "build_assemble_ms": crate::wire::time_ns_ms(crate::wire::metric_i64(u128::from(scan.build_assemble_ns))),
     })
 }
 
@@ -545,7 +554,13 @@ mod tests {
                 postings_read: 9,
                 docs_scored: 10,
                 corpus_warm: 11,
-                corpus_built: 12,
+                corpus_cold: 12,
+                corpus_rebuilt: 16,
+                corpus_statement_built: 17,
+                corpus_documents: 18,
+                build_enumerate_ns: 1_000_000,
+                build_read_tokenize_ns: 2_500_000,
+                build_assemble_ns: 500_000,
             },
             combine: crate::wire::PlanCombineWire {
                 fused_entries: 13,
@@ -559,7 +574,8 @@ mod tests {
                             postings_read: 1,
                             docs_scored: 2,
                             corpus_warm: 3,
-                            corpus_built: 4,
+                            corpus_cold: 4,
+                            ..Default::default()
                         },
                     ),
                 }],
@@ -633,7 +649,19 @@ mod tests {
         );
         assert_eq!(
             actual["fulltext_scan"],
-            json!({"postings_read": 9, "docs_scored": 10, "corpus_warm": 11, "corpus_built": 12})
+            json!({
+                "postings_read": 9,
+                "docs_scored": 10,
+                "corpus_warm": 11,
+                "corpus_built": 45,
+                "corpus_cold": 12,
+                "corpus_rebuilt": 16,
+                "corpus_statement_built": 17,
+                "corpus_documents": 18,
+                "build_enumerate_ms": 1.0,
+                "build_read_tokenize_ms": 2.5,
+                "build_assemble_ms": 0.5,
+            })
         );
         assert_eq!(
             actual["combine"],
@@ -650,6 +678,13 @@ mod tests {
                         "docs_scored": 2,
                         "corpus_warm": 3,
                         "corpus_built": 4,
+                        "corpus_cold": 4,
+                        "corpus_rebuilt": 0,
+                        "corpus_statement_built": 0,
+                        "corpus_documents": 0,
+                        "build_enumerate_ms": 0.0,
+                        "build_read_tokenize_ms": 0.0,
+                        "build_assemble_ms": 0.0,
                     },
                 }],
             })
@@ -671,6 +706,31 @@ mod tests {
             "in_tx",
         ] {
             assert!(bare.get(key).is_none(), "{key} is presence-only");
+        }
+    }
+
+    /// ADR-0930: `corpus_built` stays on the wire as the derived sum of the
+    /// three build outcomes, and the earlier key set is a subset of the new.
+    #[test]
+    fn fulltext_corpus_built_is_the_sum_of_the_three_builds() {
+        let scan = crate::wire::PlanFulltextScanWire {
+            postings_read: 1,
+            docs_scored: 2,
+            corpus_warm: 3,
+            corpus_cold: 4,
+            corpus_rebuilt: 5,
+            corpus_statement_built: 6,
+            ..Default::default()
+        };
+        let json = fulltext_scan_json(&scan);
+        assert_eq!(json["corpus_built"], 15);
+        for key in [
+            "postings_read",
+            "docs_scored",
+            "corpus_warm",
+            "corpus_built",
+        ] {
+            assert!(json.get(key).is_some(), "{key} stays on the wire");
         }
     }
 

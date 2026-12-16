@@ -70,8 +70,13 @@ saying which path served it (`value_scan: 1` means the companion declined to the
 exact sweep; `companion: 1` is the binary companion, ADR-0424) and, beside the
 sweep, whether the filter-first pre-filter engaged (`filter_first: 1`, ADR-0894; the exact sweep's arm or the companion's survivor-mask arm, ADR-0893;
 EXPLAIN marks an eligible filtered search `filter-first: eligible`);
-`fulltext_scan` — `{postings_read, docs_scored, corpus_warm, corpus_built}` — is
-the fulltext twin (ADR-0897). A `COMBINE` operator also carries `combine` —
+`fulltext_scan` — `{postings_read, docs_scored, corpus_warm, corpus_built, corpus_cold,
+corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ms,
+build_read_tokenize_ms, build_assemble_ms}` — is the fulltext twin (ADR-0897):
+`corpus_built` is the derived sum of the three build outcomes; `corpus_cold` / `corpus_rebuilt` / `corpus_statement_built` say whether the
+corpus was built in the shared cache for the first time, rebuilt after a write,
+or built by the statement, the `build_*_ms` times say where that build went, and
+all are `0` on a warm serve (ADR-0930). A `COMBINE` operator also carries `combine` —
 `{fused_entries, fused_bytes, sources}`, one `{source, kind, index, candidates}`
 entry per source (`source` is the dot-joined 0-based path, `"1.0"` inside a
 nested `COMBINE`) plus that source's own `vector_scan` or `fulltext_scan`, so

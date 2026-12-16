@@ -2078,10 +2078,22 @@ The plan representation is the `PlanNode` tree:
   inside its own `COMBINE (…)` details text (ADR-0897). `fulltext_scan`
   (`relate::FulltextScanCounters`, ADR-0897) counts the fulltext scans the
   clause ran by their work facts — `postings_read`, `docs_scored`,
-  `corpus_warm` (a cache or memo hit) and `corpus_built` — all zero when none
-  ran, the wire emitting `FulltextScanPostingsRead`, `FulltextScanDocsScored`,
-  `FulltextScanCorpusWarm` and `FulltextScanCorpusBuilt` together when any is
-  nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md)) is the `COMBINE`
+  `corpus_warm` (a cache or memo hit), the build outcomes `corpus_cold` (the
+  first build of the index in the shared cache), `corpus_rebuilt` (a rebuild
+  after a write) and `corpus_statement_built` (the statement built its own
+  corpus because the shared cache could not serve its snapshot; ADR-0930;
+  `corpus_builds()` is their sum, which the plan document spells as the derived `corpus_built`), and the builds' work — `corpus_documents`
+  and the nanoseconds of the `build_enumerate_ns`, `build_read_tokenize_ns`
+  and `build_assemble_ns` phases (`0` when no build ran; a phase that ran
+  reports at least `1`; example: [PROFILE a fulltext corpus
+  build](examples/profile_fulltext_corpus.md)) — all zero when none ran, the
+  wire emitting the eleven `FulltextScan*` keys (`FulltextScanPostingsRead`,
+  `FulltextScanDocsScored`, `FulltextScanCorpusWarm`, `FulltextScanCorpusBuilt`
+  (derived, `corpus_builds()`), `FulltextScanCorpusCold`,
+  `FulltextScanCorpusRebuilt`, `FulltextScanCorpusStatementBuilt`,
+  `FulltextScanCorpusDocuments`, `FulltextScanBuildEnumerateNs`,
+  `FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs`) together
+  when any scan fact is nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md)) is the `COMBINE`
   clause's record: `sources` holds one `CombineSourceRecord` per source in
   first-seen order — `path` (the 0-based ordinal, prefixed by every enclosing
   source's ordinal for a nested `COMBINE`), `index` (absent on a nested

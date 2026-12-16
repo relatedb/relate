@@ -315,6 +315,12 @@ pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value 
     plan_wire_group(result, "vector_scan")
 }
 
+/// The `fulltext_scan` group the `relate.plan/v1` document carries under a
+/// fulltext operator's `actual`, at any depth.
+pub fn plan_wire_fulltext_scan(result: &relate::QueryResult) -> serde_json::Value {
+    plan_wire_group(result, "fulltext_scan")
+}
+
 /// The first `actual.<key>` group of the `relate.plan/v1` document, found
 /// by one descent — the reader every wire-group accessor shares.
 fn plan_wire_group(result: &relate::QueryResult, key: &str) -> serde_json::Value {

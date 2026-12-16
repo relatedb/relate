@@ -211,6 +211,25 @@ impl SlotLookup {
     }
 }
 
+/// Why the cache runs a build: the slot was empty (`Cold`) or held a corpus a
+/// write had outdated (`Rebuild`) — the distinction PROFILE reports
+/// (ADR-0930).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheBuild {
+    Cold,
+    Rebuild,
+}
+
+/// How the cache answered: it served a corpus it already held (`Hit`), or it
+/// built one — why, and the caller's own `work` record the build closure
+/// returned beside the corpus (the build's PROFILE facts travel through the
+/// cache untouched).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheServe<W> {
+    Hit,
+    Built(CacheBuild, W),
+}
+
 /// Four-way decision for one reader checking a cached slot at snapshot `ts`,
 /// shared between the read-lock fast path and the write-lock re-check so
 /// behind-head readers decline under the read lock without contending on the
@@ -267,9 +286,13 @@ impl FulltextCorpusSlot {
 }
 
 /// The one serve policy: count the serve, hand back the shared corpus.
-fn serve(key: &FulltextCorpusKey, corpus: Arc<Corpus>) -> relate_core::Result<Option<Arc<Corpus>>> {
+fn serve<W>(
+    key: &FulltextCorpusKey,
+    corpus: Arc<Corpus>,
+    how: CacheServe<W>,
+) -> relate_core::Result<Option<(Arc<Corpus>, CacheServe<W>)>> {
     note_served(key);
-    Ok(Some(corpus))
+    Ok(Some((corpus, how)))
 }
 
 impl Graph {
@@ -406,19 +429,19 @@ impl Graph {
     }
 
     /// Fetch (or lazily build/rebuild) the cached fulltext corpus for `key` at
-    /// committed snapshot `ts`. Returns `None` when the graph-level cache
+    /// committed snapshot `ts`, with how the cache answered. Returns `None` when the graph-level cache
     /// cannot serve `ts` exactly (a behind-head or in-write cold build, or a
     /// warm slot built past `ts`), in which case the caller falls back to its
     /// per-statement `CorpusMemo`.
     ///
     /// The caller guarantees `ts` is a committed snapshot with no uncommitted
     /// scratch writes of its own.
-    pub(crate) fn cached_fulltext_corpus(
+    pub(crate) fn cached_fulltext_corpus<W>(
         &self,
         key: &FulltextCorpusKey,
         ts: u64,
-        build: impl FnOnce() -> relate_core::Result<Corpus>,
-    ) -> relate_core::Result<Option<Arc<Corpus>>> {
+        build: impl FnOnce() -> relate_core::Result<(Corpus, W)>,
+    ) -> relate_core::Result<Option<(Arc<Corpus>, CacheServe<W>)>> {
         let Some(lookup) = self.acquire_fulltext_slot(key, ts) else {
             return Ok(None);
         };
@@ -431,7 +454,7 @@ impl Graph {
         {
             let guard = slot.cached.read().expect("fulltext corpus lock poisoned");
             match slot.check(guard.as_ref(), ts) {
-                SlotCheck::Serve(corpus) => return serve(key, corpus),
+                SlotCheck::Serve(corpus) => return serve(key, corpus, CacheServe::Hit),
                 SlotCheck::Decline => return Ok(None),
                 // The cold-decline policy, spelled once in both paths: a
                 // cold slot we cannot build now declines (the detach is a
@@ -447,8 +470,8 @@ impl Graph {
         // Slow path: build or rebuild under the write lock so concurrent
         // cold/dirty readers for the same index share one build.
         let mut guard = slot.cached.write().expect("fulltext corpus lock poisoned");
-        match slot.check(guard.as_ref(), ts) {
-            SlotCheck::Serve(corpus) => return serve(key, corpus),
+        let kind = match slot.check(guard.as_ref(), ts) {
+            SlotCheck::Serve(corpus) => return serve(key, corpus, CacheServe::Hit),
             SlotCheck::Decline => return Ok(None),
             SlotCheck::Cold => {
                 if self.cannot_build_fulltext_at(ts) {
@@ -458,13 +481,15 @@ impl Graph {
                 if !self.is_fulltext_slot_registered(key, slot) {
                     return Ok(None);
                 }
+                CacheBuild::Cold
             }
-            SlotCheck::Rebuild => {}
-        }
+            SlotCheck::Rebuild => CacheBuild::Rebuild,
+        };
 
         // The count records a build the cache performed: a cancelled or
         // failed build (the fallible closure, ADR-0832) never bumps it.
-        let corpus = Arc::new(build()?);
+        let (corpus, work) = build()?;
+        let corpus = Arc::new(corpus);
         note_built(key);
         slot.clear_up_to(ts);
         *guard = Some(CachedCorpus {
@@ -472,7 +497,7 @@ impl Graph {
             corpus: Arc::clone(&corpus),
         });
         drop(guard);
-        serve(key, corpus)
+        serve(key, corpus, CacheServe::Built(kind, work))
     }
 }
 
@@ -486,6 +511,18 @@ mod tests {
             docs,
             fields: Vec::new(),
         }
+    }
+
+    /// The cache's answer without its provenance, for the tests that pin
+    /// slot and serve behavior rather than PROFILE facts.
+    fn cached(
+        g: &Graph,
+        key: &FulltextCorpusKey,
+        ts: u64,
+        build: impl FnOnce() -> relate_core::Result<Corpus>,
+    ) -> relate_core::Result<Option<Arc<Corpus>>> {
+        g.cached_fulltext_corpus(key, ts, || build().map(|corpus| (corpus, ())))
+            .map(|served| served.map(|(corpus, _)| corpus))
     }
 
     fn node_key(label: &str, prop: &str) -> FulltextCorpusKey {
@@ -550,8 +587,7 @@ mod tests {
         let key = node_key("FtBehindHeadCold", "title");
         let _ = take_counters(&key);
 
-        assert!(g
-            .cached_fulltext_corpus(&key, 3, || Ok(empty_corpus(vec![])))
+        assert!(cached(&g, &key, 3, || Ok(empty_corpus(vec![])))
             .unwrap()
             .is_none());
         assert_eq!(slot_count(&g), 0);
@@ -578,8 +614,7 @@ mod tests {
         let registered = Arc::clone(lookup.slot());
         assert_eq!(slot_count(&g), 1);
 
-        assert!(g
-            .cached_fulltext_corpus(&key, 3, || panic!("bystander must not build"))
+        assert!(cached(&g, &key, 3, || panic!("bystander must not build"))
             .unwrap()
             .is_none());
         assert_eq!(slot_count(&g), 1);
@@ -593,6 +628,28 @@ mod tests {
         );
     }
 
+    /// ADR-0930: the cache reports how it answered — the first build of a
+    /// slot is `Cold` and carries the build closure's own work record, the
+    /// next read of the unchanged slot is a `Hit`.
+    #[test]
+    fn the_cache_reports_cold_then_hit() {
+        let g = Graph::default();
+        g.set_commit_ts(5);
+        let key = node_key("FtServeProvenance", "title");
+        let first = g
+            .cached_fulltext_corpus(&key, 5, || Ok((empty_corpus(vec![1]), 7_u8)))
+            .unwrap()
+            .expect("head read caches");
+        assert_eq!(first.1, CacheServe::Built(CacheBuild::Cold, 7_u8));
+        let second = g
+            .cached_fulltext_corpus(&key, 5, || -> relate_core::Result<(Corpus, u8)> {
+                panic!("cache hit must not rebuild")
+            })
+            .unwrap()
+            .expect("second head read hits");
+        assert_eq!(second.1, CacheServe::Hit);
+    }
+
     #[test]
     fn head_reader_builds_once_then_serves() {
         let g = Graph::default();
@@ -600,12 +657,10 @@ mod tests {
         let key = node_key("FtHeadBuildOnce", "title");
         let _ = take_counters(&key);
 
-        let c1 = g
-            .cached_fulltext_corpus(&key, 5, || Ok(empty_corpus(vec![1])))
+        let c1 = cached(&g, &key, 5, || Ok(empty_corpus(vec![1])))
             .unwrap()
             .expect("head read caches");
-        let c2 = g
-            .cached_fulltext_corpus(&key, 5, || panic!("cache hit must not rebuild"))
+        let c2 = cached(&g, &key, 5, || panic!("cache hit must not rebuild"))
             .unwrap()
             .expect("second head read hits");
         assert!(Arc::ptr_eq(&c1, &c2));
@@ -625,8 +680,7 @@ mod tests {
         let key = node_key("FtOlderPinnedWarm", "title");
         let _ = take_counters(&key);
 
-        let c1 = g
-            .cached_fulltext_corpus(&key, 5, || Ok(empty_corpus(vec![1])))
+        let c1 = cached(&g, &key, 5, || Ok(empty_corpus(vec![1])))
             .unwrap()
             .expect("head read caches");
         assert_eq!(
@@ -651,16 +705,18 @@ mod tests {
             .cached
             .read()
             .expect("read lock held by concurrent reader");
-        assert!(g
-            .cached_fulltext_corpus(&key, 3, || panic!("older reader must not build"))
-            .unwrap()
-            .is_none());
+        assert!(
+            cached(&g, &key, 3, || panic!("older reader must not build"))
+                .unwrap()
+                .is_none()
+        );
         drop(_held_read);
 
-        let c2 = g
-            .cached_fulltext_corpus(&key, 5, || panic!("warm slot must survive older decline"))
-            .unwrap()
-            .expect("warm slot still serves head");
+        let c2 = cached(&g, &key, 5, || {
+            panic!("warm slot must survive older decline")
+        })
+        .unwrap()
+        .expect("warm slot still serves head");
         assert!(Arc::ptr_eq(&c1, &c2));
         assert_eq!(
             take_counters(&key),
@@ -675,8 +731,7 @@ mod tests {
     fn drop_detail_and_rebuild_indexes_evict_cached_slots() {
         let g = Graph::default();
         let key = node_key("FtDropEvict", "title");
-        let _ = g
-            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+        let _ = cached(&g, &key, 0, || Ok(empty_corpus(vec![])))
             .unwrap()
             .expect("cached");
         assert_eq!(slot_count(&g), 1);
@@ -691,8 +746,7 @@ mod tests {
         g.fulltext_drop_detail(&detail);
         assert_eq!(slot_count(&g), 0);
 
-        let _ = g
-            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+        let _ = cached(&g, &key, 0, || Ok(empty_corpus(vec![])))
             .unwrap()
             .expect("re-cached");
         assert_eq!(slot_count(&g), 1);
@@ -705,8 +759,7 @@ mod tests {
         let g = Graph::default();
         let before = g.used_bytes();
         let key = node_key("FtUninternedLabel", "ft_uninterned_prop");
-        let _ = g
-            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+        let _ = cached(&g, &key, 0, || Ok(empty_corpus(vec![])))
             .unwrap()
             .expect("cached");
         assert_eq!(g.used_bytes(), before);
