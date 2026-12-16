@@ -289,6 +289,85 @@ fn bound_parameters_reject_with_the_parameter_sentence() {
     }
 }
 
+/// The math, aggregate and entity rows over the scope and parameters
+/// (live 2026.10.1): a variable carrying a statically-known kind, a
+/// var-length relationship list, a bound parameter — while a
+/// heterogeneous UNWIND element stays the runtime's.
+#[test]
+fn math_aggregate_and_entity_rows_judge_scoped_and_bound_arguments() {
+    for (query, bound, sentence) in [
+        (
+            "WITH 'a' AS s RETURN log(s) AS x",
+            no_params(),
+            "Type mismatch: expected Float but was String",
+        ),
+        (
+            "UNWIND ['a'] AS u RETURN sum(u) AS x",
+            no_params(),
+            "Type mismatch: expected Float, Integer or Duration but was String",
+        ),
+        (
+            "UNWIND [duration('P1D')] AS d RETURN log(d) AS x",
+            no_params(),
+            "Type mismatch: expected Float but was Duration",
+        ),
+        (
+            "MATCH ()-[r*]->() RETURN type(r) AS x",
+            no_params(),
+            "Type mismatch: expected Relationship but was List<Relationship>",
+        ),
+        (
+            "MATCH p=()-->() RETURN type(p) AS x",
+            no_params(),
+            "Type mismatch: expected Relationship but was Path",
+        ),
+        (
+            "MATCH (n) RETURN last(n) AS x",
+            no_params(),
+            "Type mismatch: expected List<T> but was Node",
+        ),
+        (
+            "RETURN log($p) AS x",
+            params(&[("p", Value::String("x".into()))]),
+            "Type mismatch for parameter 'p': expected Float but was String",
+        ),
+        (
+            "RETURN last($p) AS x",
+            params(&[("p", Value::String("a".into()))]),
+            "Type mismatch for parameter 'p': expected List<T> but was String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_samp($p) AS x",
+            params(&[("p", Value::String("a".into()))]),
+            "Type mismatch for parameter 'p': expected Float but was String",
+        ),
+        (
+            "WITH 'a' AS s RETURN stddev_pop(s) AS x",
+            no_params(),
+            "Type mismatch: expected Float but was String",
+        ),
+    ] {
+        assert_eq!(rejection(query, &bound), sentence, "{query}");
+    }
+    for query in [
+        "UNWIND [1, 'a'] AS v RETURN sum(v) AS x",
+        "UNWIND [duration('P1D')] AS d RETURN sum(d) AS x",
+        "MATCH ()-[r]->() RETURN type(r) AS x",
+        "MATCH ()-[r*]->() RETURN last(r) AS x",
+        "RETURN [x IN [1, 'a'] | log(x)] AS x",
+    ] {
+        assert!(check(query, &no_params()).is_ok(), "{query}");
+    }
+    // A map parameter is the MAP | NODE | RELATIONSHIP union: `type()`
+    // admits it (live answers per row), `log()` names the union.
+    let map = params(&[("p", Value::Map(Default::default()))]);
+    assert!(check("RETURN type($p) AS x", &map).is_ok());
+    assert_eq!(
+        rejection("RETURN log($p) AS x", &map),
+        "Type mismatch for parameter 'p': expected Float but was Map, Node or Relationship"
+    );
+}
+
 /// What stays green, each shape live-verified: the arguments a row
 #[test]
 fn the_runtime_decided_and_admitted_shapes_stay_green() {

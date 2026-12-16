@@ -542,19 +542,21 @@ fn an_order_by_only_aggregate_that_fails_to_fold_sorts_as_null() {
 /// HAVING follows the predicate-positions contract (ADR-0458 §7): a
 /// predicate-evaluation error aborts the statement — live 2026.10.1
 /// surfaces 22N27 for a failing HAVING predicate and never silently
-/// drops the group; an item's own fold error fails it the same way.
+/// drops the group; an item's own fold error fails it the same way. The
+/// input is heterogeneous so only a row decides the element kind: a
+/// uniform STRING `x` is the compile-time type mismatch instead.
 #[test]
 fn a_having_only_aggregate_that_fails_to_fold_aborts_the_statement() {
     let error = super::test_support::try_exec_cypher(
         &Graph::default(),
-        "UNWIND ['a', 'b'] AS x WITH count(*) AS c WHERE sum(x) > 0 RETURN c",
+        "UNWIND ['a', 1] AS x WITH count(*) AS c WHERE sum(x) > 0 RETURN c",
     )
     .err()
     .expect("a failing HAVING aggregate aborts the statement");
     assert!(error.to_string().contains("needs numbers"), "{error}");
     let error = super::test_support::try_exec_cypher(
         &Graph::default(),
-        "UNWIND ['a', 'b'] AS x RETURN sum(x) AS s",
+        "UNWIND ['a', 1] AS x RETURN sum(x) AS s",
     )
     .err()
     .expect("an item's fold error fails the statement");

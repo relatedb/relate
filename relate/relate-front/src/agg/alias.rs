@@ -92,6 +92,13 @@ pub fn canonical_agg_name(name: &str) -> &str {
         .map_or(name, |a| a.canonical)
 }
 
+/// The canonical lowercase function name for any accepted alias spelling
+/// (any casing — the row match folds), or the input unchanged when it
+/// is not an alias.
+pub(crate) fn canonical_function_name(name: &str) -> &str {
+    alias_row(name).map_or(name, |a| a.canonical)
+}
+
 /// The IR name an alias spelling (any casing — the row match folds)
 /// lowers to, `None` when `name` is not an alias.
 pub(crate) fn lowered_alias_name(name: &str) -> Option<&'static str> {

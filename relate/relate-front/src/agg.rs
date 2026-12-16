@@ -20,8 +20,8 @@ use relate_parser::{Expr, ExprKind, FunctionCallExpr, GroupBySpec, ReturnItem};
 mod alias;
 mod authored_calls;
 
-pub(crate) use alias::lowered_alias_name_of;
 pub use alias::{aggregate_aliases, canonical_agg_name, FunctionAlias};
+pub(crate) use alias::{canonical_function_name, lowered_alias_name_of};
 pub(crate) use authored_calls::collect_authored_alias_calls;
 
 /// True when `name` (any casing, any accepted spelling) is an aggregate
@@ -234,6 +234,31 @@ mod tests {
         assert_eq!(canonical_agg_name("collect_list"), "collect");
         assert_eq!(canonical_agg_name("count"), "count");
         assert_eq!(canonical_agg_name("abs"), "abs");
+        assert_eq!(canonical_function_name("stddev_samp"), "stdev");
+        assert_eq!(canonical_function_name("STDDEV_POP"), "stdevp");
+        assert_eq!(canonical_function_name("path_length"), "length");
+        assert_eq!(canonical_function_name("abs"), "abs");
+    }
+
+    /// `relate-core`'s static input table holds canonical names only: every
+    /// `FUNCTION_ALIASES` spelling resolves through [`canonical_function_name`]
+    /// in the front end (and lowers to its canonical display name before
+    /// reaching the planner), so no alias row may be duplicated in the core
+    /// table or drift out of sync with it.
+    #[test]
+    fn static_input_table_carries_no_alias_duplicates() {
+        for a in FUNCTION_ALIASES {
+            assert_eq!(canonical_function_name(a.spelling), a.canonical);
+            assert_eq!(
+                canonical_function_name(&a.spelling.to_ascii_uppercase()),
+                a.canonical
+            );
+            assert!(
+                relate_core::static_input_signature(a.spelling).is_none(),
+                "alias {} must resolve through FUNCTION_ALIASES, not duplicate a row in relate-core::static_input_table",
+                a.spelling
+            );
+        }
     }
 
     #[test]

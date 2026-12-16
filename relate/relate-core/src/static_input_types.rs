@@ -446,11 +446,23 @@ mod tests {
             ("ceil", 1, 1),
             ("floor", 1, 1),
             ("round", 1, 3),
+            ("ceiling", 1, 1),
+            ("log", 1, 1),
+            ("sinh", 1, 1),
+            ("atan2", 2, 2),
+            ("isnan", 1, 1),
+            ("sum", 1, 1),
+            ("avg", 1, 1),
+            ("stdev", 1, 1),
+            ("percentilecont", 2, 2),
+            ("percentiledisc", 2, 2),
             ("head", 1, 1),
             ("tail", 1, 1),
+            ("last", 1, 1),
             ("labels", 1, 1),
             ("startnode", 1, 1),
             ("endnode", 1, 1),
+            ("type", 1, 1),
             ("nodes", 1, 1),
             ("relationships", 1, 1),
             ("tointeger", 1, 1),
@@ -477,82 +489,139 @@ mod tests {
         assert!(btrim.judges_count(2));
     }
 
-    /// The rejection decisions the live probes pin: the numeric
-    /// subsumption, the list policies, the union admission, the
-    /// element-decorated split rule (a uniform Null deferring — null
-    /// propagates, live: `split('a', [null])` is null), and the
-    /// toInteger/toBoolean list hole.
+    fn reject(name: &str, position: usize, kind: &StaticArgKind) -> Option<&'static str> {
+        let signature = static_input_signature(name).unwrap_or_else(|| panic!("{name} has no row"));
+        static_input_rejection(signature, position, kind)
+    }
+
+    /// The numeric and math families: an INTEGER widens into every Float
+    /// slot while the sentence still names `Float`, `abs`/`isNaN` name
+    /// `Float or Integer`, NULL admits everywhere, and `round`'s precision
+    /// and mode positions carry their own phrases.
     #[test]
-    fn rejection_decisions_match_the_live_answers() {
-        let sqrt = static_input_signature("sqrt").expect("sqrt");
+    fn numeric_and_math_rejections_match_the_live_answers() {
+        let string = StaticArgKind::String;
+        let duration = StaticArgKind::Temporal(TemporalKind::Duration);
         // An integer admits (live: `sqrt(4)` = 2.0); the sentence still
         // names Float.
+        assert_eq!(reject("sqrt", 0, &kind_of(&Value::Int(4))), None);
         assert_eq!(
-            static_input_rejection(sqrt, 0, &kind_of(&Value::Int(4))),
-            None
-        );
-        assert_eq!(
-            static_input_rejection(sqrt, 0, &kind_of(&Value::String("a".into()))),
+            reject("sqrt", 0, &kind_of(&Value::String("a".into()))),
             Some("Float")
         );
-        let abs = static_input_signature("abs").expect("abs");
         assert_eq!(
-            static_input_rejection(abs, 0, &kind_of(&Value::String("a".into()))),
+            reject("abs", 0, &kind_of(&Value::String("a".into()))),
             Some("Float or Integer")
         );
-        // toInteger/toBoolean: the list hole defers, every other refused
-        // kind rejects, and both temporals and entities refuse.
-        let to_integer = static_input_signature("tointeger").expect("tointeger");
+        for name in ["log", "ln", "exp", "sin", "cosh", "ceiling", "degrees"] {
+            assert_eq!(reject(name, 0, &StaticArgKind::Integer), None, "{name}");
+            assert_eq!(reject(name, 0, &StaticArgKind::Float), None, "{name}");
+            assert_eq!(reject(name, 0, &StaticArgKind::Null), None, "{name}");
+            assert_eq!(reject(name, 0, &string), Some("Float"), "{name}");
+            assert_eq!(reject(name, 0, &duration), Some("Float"), "{name}");
+            assert_eq!(
+                reject(name, 0, &StaticArgKind::List(None)),
+                Some("Float"),
+                "{name}"
+            );
+        }
+        assert_eq!(reject("atan2", 1, &string), Some("Float"));
+        assert_eq!(reject("isnan", 0, &string), Some("Float or Integer"));
+        assert_eq!(reject("round", 1, &StaticArgKind::Float), None);
         assert_eq!(
-            static_input_rejection(to_integer, 0, &kind_of(&list(vec![Value::Int(1)]))),
-            None
+            reject("round", 1, &string),
+            Some("Float, Integer or Number")
         );
+        assert_eq!(reject("round", 2, &StaticArgKind::Integer), Some("String"));
+        assert_eq!(reject("round", 2, &string), None);
+    }
+
+    /// The aggregate family: `sum`/`avg` admit a DURATION that the Float
+    /// aggregates (`stdev`/`stdevp`) refuse, `percentiledisc` names
+    /// `Float or Integer`, and the percentile position stays the planner's.
+    #[test]
+    fn aggregate_rejections_match_the_live_answers() {
+        let string = StaticArgKind::String;
+        let duration = StaticArgKind::Temporal(TemporalKind::Duration);
+        for name in ["sum", "avg"] {
+            assert_eq!(reject(name, 0, &duration), None, "{name}");
+            assert_eq!(reject(name, 0, &StaticArgKind::Integer), None, "{name}");
+            assert_eq!(reject(name, 0, &StaticArgKind::Float), None, "{name}");
+            assert_eq!(reject(name, 0, &StaticArgKind::Null), None, "{name}");
+            assert_eq!(
+                reject(name, 0, &string),
+                Some("Float, Integer or Duration"),
+                "{name}"
+            );
+            assert_eq!(
+                reject(name, 0, &StaticArgKind::List(None)),
+                Some("Float, Integer or Duration"),
+                "{name}"
+            );
+        }
+        assert_eq!(reject("stdev", 0, &duration), Some("Float"));
+        assert_eq!(reject("stdevp", 0, &duration), Some("Float"));
         assert_eq!(
-            static_input_rejection(to_integer, 0, &kind_of(&Value::Map(Default::default()))),
-            Some("Boolean, Float, Integer or String")
+            reject("percentiledisc", 0, &string),
+            Some("Float or Integer")
         );
-        let to_boolean = static_input_signature("toboolean").expect("toboolean");
-        assert_eq!(
-            static_input_rejection(to_boolean, 0, &kind_of(&Value::Bool(true))),
-            None
-        );
-        // split's delimiter: the uniform string element admits, the
-        // uniform integer element refuses, unknown elements defer — and
-        // a uniform NULL defers too (null propagates, the runtime
-        // answers: live `split('a', [null])` is null).
-        let split = static_input_signature("split").expect("split");
+        // The percentile position is the planner's, never this table's.
+        assert_eq!(reject("percentilecont", 1, &string), None);
+    }
+
+    /// The string and conversion families: `split`'s element-decorated
+    /// delimiter rule (a uniform Null deferring — live: `split('a', [null])`
+    /// is null), `toUpper`'s map-param union refusal, and `toInteger`/
+    /// `toBoolean`'s list-deferral hole.
+    #[test]
+    fn string_and_conversion_rejections_match_the_live_answers() {
         let strings = kind_of(&list(vec![Value::String("a".into())]));
         let integers = kind_of(&list(vec![Value::Int(1)]));
         let mixed = kind_of(&list(vec![Value::Int(1), Value::String("a".into())]));
         let nulls = kind_of(&list(vec![Value::Null, Value::Null]));
-        assert_eq!(static_input_rejection(split, 1, &strings), None);
+        assert_eq!(reject("split", 1, &strings), None);
         assert_eq!(
-            static_input_rejection(split, 1, &integers),
+            reject("split", 1, &integers),
             Some("String or List<String>")
         );
-        assert_eq!(static_input_rejection(split, 1, &mixed), None);
-        assert_eq!(static_input_rejection(split, 1, &nulls), None);
-        // The parameter shapes: the map union admits where a member does
-        // (labels) and refuses naming the union (toUpper).
-        let labels = static_input_signature("labels").expect("labels");
+        assert_eq!(reject("split", 1, &mixed), None);
+        assert_eq!(reject("split", 1, &nulls), None);
         assert_eq!(
-            static_input_rejection(labels, 0, &StaticArgKind::MapLikeParam),
-            None
-        );
-        let toupper = static_input_signature("toupper").expect("toupper");
-        assert_eq!(
-            static_input_rejection(toupper, 0, &StaticArgKind::MapLikeParam),
+            reject("toupper", 0, &StaticArgKind::MapLikeParam),
             Some("String")
         );
-        // isEmpty: an entity admits statically (the runtime answers), a
-        // temporal refuses.
-        let is_empty = static_input_signature("isempty").expect("isempty");
+        // toInteger/toBoolean: the list hole defers, every other refused
+        // kind rejects.
+        assert_eq!(reject("tointeger", 0, &integers), None);
         assert_eq!(
-            static_input_rejection(is_empty, 0, &StaticArgKind::Node),
-            None
+            reject("tointeger", 0, &kind_of(&Value::Map(Default::default()))),
+            Some("Boolean, Float, Integer or String")
+        );
+        assert_eq!(reject("toboolean", 0, &kind_of(&Value::Bool(true))), None);
+    }
+
+    /// The list and entity families: `labels`/`type` admit the parameter
+    /// map-like union, `type` refuses every statically-known non-relationship
+    /// kind, `last` refuses non-lists (including Vector), and `isEmpty`
+    /// admits entities statically while refusing temporals.
+    #[test]
+    fn list_and_entity_rejections_match_the_live_answers() {
+        assert_eq!(reject("labels", 0, &StaticArgKind::MapLikeParam), None);
+        assert_eq!(reject("type", 0, &StaticArgKind::Relationship), None);
+        assert_eq!(reject("type", 0, &StaticArgKind::MapLikeParam), None);
+        assert_eq!(
+            reject("type", 0, &StaticArgKind::Integer),
+            Some("Relationship")
         );
         assert_eq!(
-            static_input_rejection(is_empty, 0, &StaticArgKind::Temporal(TemporalKind::Date)),
+            reject("type", 0, &StaticArgKind::Path),
+            Some("Relationship")
+        );
+        assert_eq!(reject("last", 0, &StaticArgKind::List(None)), None);
+        assert_eq!(reject("last", 0, &StaticArgKind::Vector), Some("List<T>"));
+        assert_eq!(reject("isempty", 0, &StaticArgKind::Node), None);
+        assert_eq!(
+            reject("isempty", 0, &StaticArgKind::Temporal(TemporalKind::Date)),
             Some("Map, Node, Relationship, String or List<T>")
         );
     }

@@ -30,6 +30,20 @@ fn assert_accepted(queries: &[&str]) {
     }
 }
 
+/// `query` is the compile-time `InvalidArgumentType` mismatch naming the
+/// `expected` phrase and the argument's `kind` — the families' one pinned
+/// sentence.
+fn assert_static_mismatch(query: &str, expected: &str, kind: &str) {
+    let err = parse_and_check_static_calls(query)
+        .expect_err(&format!("`{query}` must be rejected at compile time"));
+    assert_eq!(err.kind(), ErrorKind::InvalidArgumentType, "{query}");
+    assert_eq!(
+        err.to_string(),
+        format!("InvalidArgumentType: Type mismatch: expected {expected} but was {kind}"),
+        "{query}"
+    );
+}
+
 #[test]
 fn vector_constructor_static_rejections() {
     assert_rejected(&[
@@ -212,42 +226,57 @@ fn keys_wrong_count_is_the_arity_rejection_ahead_of_any_coercion() {
 /// per-call check; their pins live in `static_args`' tests.
 #[test]
 fn static_string_inputs_reject_a_statically_non_string_argument() {
-    for (query, kind) in [
-        ("RETURN char_length(42) AS v", "Integer"),
+    for (query, expected, kind) in [
+        ("RETURN char_length(42) AS v", "String", "Integer"),
         // A list literal renders its uniform element kind (live:
         // `… but was List<Integer>`).
-        ("RETURN character_length([1]) AS v", "List<Integer>"),
-        ("RETURN toUpper(1) AS v", "Integer"),
-        ("RETURN toUpper(true) AS v", "Boolean"),
-        ("RETURN toUpper(1.5) AS v", "Float"),
-        ("RETURN toUpper(['a']) AS v", "List<String>"),
-        ("RETURN toUpper({a: 1}) AS v", "Map"),
-        ("RETURN toLower(['ABC']) AS v", "List<String>"),
-        ("RETURN UPPER(1) AS v", "Integer"),
-        ("RETURN LOWER(true) AS v", "Boolean"),
-        ("RETURN upper([1, 2, 3]) AS v", "List<Integer>"),
-        ("RETURN lower({a: 1}) AS v", "Map"),
+        (
+            "RETURN character_length([1]) AS v",
+            "String",
+            "List<Integer>",
+        ),
+        ("RETURN toUpper(1) AS v", "String", "Integer"),
+        ("RETURN toUpper(true) AS v", "String", "Boolean"),
+        ("RETURN toUpper(1.5) AS v", "String", "Float"),
+        ("RETURN toUpper(['a']) AS v", "String", "List<String>"),
+        ("RETURN toUpper({a: 1}) AS v", "String", "Map"),
+        ("RETURN toLower(['ABC']) AS v", "String", "List<String>"),
+        ("RETURN UPPER(1) AS v", "String", "Integer"),
+        ("RETURN LOWER(true) AS v", "String", "Boolean"),
+        ("RETURN upper([1, 2, 3]) AS v", "String", "List<Integer>"),
+        ("RETURN lower({a: 1}) AS v", "String", "Map"),
         // Decided constant expressions, not only literals.
-        ("RETURN toLower(1 + 2) AS v", "Integer"),
-        ("RETURN toUpper(1 / 0) AS v", "Integer"),
-        ("RETURN toUpper(-1.5) AS v", "Float"),
-        ("RETURN toUpper(1 = 1) AS v", "Boolean"),
-        ("RETURN toUpper(NOT true) AS v", "Boolean"),
+        ("RETURN toLower(1 + 2) AS v", "String", "Integer"),
+        ("RETURN toUpper(1 / 0) AS v", "String", "Integer"),
+        ("RETURN toUpper(-1.5) AS v", "String", "Float"),
+        ("RETURN toUpper(1 = 1) AS v", "String", "Boolean"),
+        ("RETURN toUpper(NOT true) AS v", "String", "Boolean"),
         // Every position the clause walk reaches: an empty MATCH, a
         // never-taken branch, a short-circuited operand, a SET value.
-        ("MATCH (n:Nope) RETURN toUpper(1) AS v", "Integer"),
-        ("RETURN CASE WHEN false THEN toUpper(1) END AS v", "Integer"),
-        ("RETURN false AND toUpper(1) = 'X' AS v", "Integer"),
-        ("MATCH (n:Nope) SET n.p = toLower(true)", "Boolean"),
+        ("MATCH (n:Nope) RETURN toUpper(1) AS v", "String", "Integer"),
+        (
+            "RETURN CASE WHEN false THEN toUpper(1) END AS v",
+            "String",
+            "Integer",
+        ),
+        (
+            "RETURN false AND toUpper(1) = 'X' AS v",
+            "String",
+            "Integer",
+        ),
+        (
+            "MATCH (n:Nope) SET n.p = toLower(true)",
+            "String",
+            "Boolean",
+        ),
+        // The family's other positions: a non-string input, a non-integer
+        // length or start.
+        ("RETURN toLower(1) AS x", "String", "Integer"),
+        ("RETURN split(1, ',') AS x", "String", "Integer"),
+        ("RETURN substring(1, 0) AS x", "String", "Integer"),
+        ("RETURN left('a', 'b') AS x", "Integer", "String"),
     ] {
-        let err = parse_and_check_static_calls(query)
-            .expect_err(&format!("`{query}` must be rejected at compile time"));
-        assert_eq!(err.kind(), ErrorKind::InvalidArgumentType, "{query}");
-        assert_eq!(
-            err.to_string(),
-            format!("InvalidArgumentType: Type mismatch: expected String but was {kind}"),
-            "{query}"
-        );
+        assert_static_mismatch(query, expected, kind);
     }
 }
 
@@ -459,5 +488,122 @@ fn keys_null_map_and_runtime_operands_stay_green() {
         "RETURN keys({a: 1}) AS k",
         "MATCH (n) RETURN keys(n) AS k",
         "WITH 's' AS x RETURN keys(x) AS k",
+    ]);
+}
+
+/// The math, aggregate and entity families (live 2026.10.1): a
+/// statically-known wrong-kind argument is the compile-time mismatch
+/// whatever the row count — an empty `UNWIND` and a never-taken `CASE`
+/// branch included — with live's expected phrase per slot.
+#[test]
+fn math_aggregate_and_entity_inputs_reject_a_wrong_kind_argument() {
+    for (query, expected, kind) in [
+        ("UNWIND [] AS u RETURN log('a') AS x", "Float", "String"),
+        (
+            "RETURN CASE WHEN false THEN log('a') ELSE 1 END AS x",
+            "Float",
+            "String",
+        ),
+        ("RETURN ln(true) AS x", "Float", "Boolean"),
+        ("RETURN log10([1]) AS x", "Float", "List<Integer>"),
+        ("RETURN exp({a: 1}) AS x", "Float", "Map"),
+        ("RETURN sin(date()) AS x", "Float", "Date"),
+        ("RETURN cosh('a') AS x", "Float", "String"),
+        ("RETURN ceiling('a') AS x", "Float", "String"),
+        ("RETURN atan2(1, 'a') AS x", "Float", "String"),
+        ("RETURN isNaN('a') AS x", "Float or Integer", "String"),
+        ("RETURN round('a') AS x", "Float", "String"),
+        (
+            "RETURN round(1.5, 'a') AS x",
+            "Float, Integer or Number",
+            "String",
+        ),
+        ("RETURN round(1.5, 1, 1) AS x", "String", "Integer"),
+        (
+            "UNWIND [] AS u RETURN sum('a') AS x",
+            "Float, Integer or Duration",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN avg(date()) AS x",
+            "Float, Integer or Duration",
+            "Date",
+        ),
+        (
+            "UNWIND [] AS u RETURN stDev(duration('P1D')) AS x",
+            "Float",
+            "Duration",
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_samp('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_pop('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stdev_samp('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stdev_pop('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN percentileCont('a', 0.5) AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN percentile_cont('a', 0.5) AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN percentile_disc('a', 0.5) AS x",
+            "Float or Integer",
+            "String",
+        ),
+        ("RETURN type(1) AS x", "Relationship", "Integer"),
+        ("RETURN last(1) AS x", "List<T>", "Integer"),
+        ("RETURN labels(1) AS x", "Node", "Integer"),
+        ("RETURN nodes(1) AS x", "Path", "Integer"),
+        ("RETURN tail(1) AS x", "List<T>", "Integer"),
+    ] {
+        assert_static_mismatch(query, expected, kind);
+    }
+}
+
+/// What the new rows admit or leave to the runtime: an INTEGER widening
+/// into a Float slot, NULL, a parameter, a property read, a list
+/// element, a DURATION for `sum`/`avg`, and the functions whose input is
+/// any value.
+#[test]
+fn math_aggregate_and_entity_inputs_keep_admitted_and_undecided_arguments() {
+    assert_accepted(&[
+        "RETURN log(1) AS x",
+        "RETURN log(null) AS x",
+        "RETURN log($p) AS x",
+        "MATCH (n) RETURN log(n.x) AS x",
+        "WITH [1, 'a'] AS xs RETURN log(xs[0]) AS x",
+        "MATCH (n) RETURN CASE WHEN false THEN log(n.x) ELSE 1 END AS x",
+        "RETURN atan2(1, 2.5) AS x, isNaN(1) AS y, ceiling(1) AS z",
+        "RETURN round(1.5, 1.5) AS x, round(1.5, 1, 'UP') AS y",
+        "RETURN type(null) AS x, last([]) AS y, last(null) AS z",
+        "UNWIND [] AS u RETURN sum(duration('P1D')) AS x, avg(duration('P1D')) AS y",
+        "UNWIND [] AS u RETURN sum(1) AS x, avg(1.5) AS y, stDev(1) AS z",
+        "UNWIND [] AS u RETURN percentileCont(1, 0.5) AS x, percentileDisc(1.5, 1) AS y",
+        "RETURN reverse('abc') AS a, reverse([1, 2]) AS b",
+        "RETURN size('abc') AS a, size([1, 2]) AS b",
+        "RETURN isEmpty('a') AS a, isEmpty([]) AS b, isEmpty({}) AS c",
+        "MATCH (n)-[r]->() RETURN keys(n) AS a, keys(r) AS b, keys({}) AS c",
+        "RETURN toIntegerOrNull([1]) AS a, toStringOrNull([1]) AS b",
+        "UNWIND [] AS u RETURN coalesce('a') AS a, nullIf('a', 1) AS b, valueType('a') AS c",
+        "UNWIND [] AS u RETURN collect('a') AS a, count('a') AS b, min('a') AS c, max('a') AS d",
     ]);
 }

@@ -11,13 +11,14 @@
 //! `STRING | LIST<ANY>`, answers only at runtime).
 
 use super::static_input_types::StaticArgKind;
+use crate::temporal::TemporalKind;
 
 /// How a statically-known LIST argument is judged against a slot —
 /// private beside the table that constructs it: the row type is the
 /// table's own vocabulary, read only through [`slot_rejection`] by
 /// [`static_input_rejection`] and [`static_path_element_rejection`], and
 /// never parts the module's public surface (the one-public-path rule).
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ListAdmission {
     /// By [`StaticArgKind::admitted_by`] membership alone — a `List` row
     /// in `accepts` admits every list, whatever its elements.
@@ -26,7 +27,7 @@ enum ListAdmission {
     /// `split()` delimiter: `STRING | LIST<STRING>`); a uniform other
     /// element kind is the compile-time rejection; unknown or
     /// heterogeneous elements defer to the runtime.
-    ElementsOf(StaticArgKind),
+    ElementsOf(&'static StaticArgKind),
     /// A list argument always defers to the runtime — the reference
     /// engine's `toInteger()`/`toBoolean()` hole: a list literal answers
     /// only per row (live: `toInteger([1])` is the runtime `TypeError`)
@@ -80,48 +81,23 @@ const INTEGER_SLOT: StaticInputSlot = StaticInputSlot {
     lists: ListAdmission::Plain,
 };
 
-/// The statically-typed argument signatures, keyed by lower-case name.
-/// Every row is live-verified (Neo4j 2026.10.1, probes pinned in the
+/// The statically-typed argument signatures, keyed by canonical lower-case
+/// name. Every row is live-verified (Neo4j 2026.10.1, probes pinned in the
 /// front-end tests): the `expected` phrases are live's own spellings.
+/// Alias spellings in `relate-front`'s `FUNCTION_ALIASES` (`stdev_samp`,
+/// `stddev_samp`, `stdev_pop`, `stddev_pop`, `percentile_cont`,
+/// `percentile_disc`, …) canonicalize before lookup in the front end and
+/// lower to their canonical display names before reaching the planner, so
+/// they never duplicate rows here.
 /// Private beside its two named readers ([`static_input_signature`],
 /// [`static_input_signatures`]) — the table has one public path.
 const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
-    StaticInputSignature {
-        name: "char_length",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
-    StaticInputSignature {
-        name: "character_length",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
-    StaticInputSignature {
-        name: "lower",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
-    StaticInputSignature {
-        name: "tolower",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
-    StaticInputSignature {
-        name: "toupper",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
-    StaticInputSignature {
-        name: "upper",
-        min_args: 1,
-        max_args: 1,
-        slots: &[STRING_SLOT],
-    },
+    unary("char_length", &[STRING_SLOT]),
+    unary("character_length", &[STRING_SLOT]),
+    unary("lower", &[STRING_SLOT]),
+    unary("tolower", &[STRING_SLOT]),
+    unary("toupper", &[STRING_SLOT]),
+    unary("upper", &[STRING_SLOT]),
     // `trim([[LEADING | TRAILING | BOTH] [trimCharacter] FROM] input)` in
     // every positional spelling: live type-checks each present position as
     // STRING (`trim(1, 'x', 'y')`, `trim('both', 1, 'y')`,
@@ -169,7 +145,7 @@ const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
             StaticInputSlot {
                 accepts: &[StaticArgKind::String, StaticArgKind::Null],
                 expected: "String or List<String>",
-                lists: ListAdmission::ElementsOf(StaticArgKind::String),
+                lists: ListAdmission::ElementsOf(&StaticArgKind::String),
             },
         ],
     },
@@ -215,94 +191,85 @@ const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
             lists: ListAdmission::Plain,
         }],
     },
-    StaticInputSignature {
-        name: "abs",
-        min_args: 1,
-        max_args: 1,
-        slots: &[numeric_slot("Float or Integer")],
-    },
-    StaticInputSignature {
-        name: "sign",
-        min_args: 1,
-        max_args: 1,
-        slots: &[numeric_slot("Float or Integer")],
-    },
+    unary("abs", &[NUMBER_SLOT]),
+    unary("sign", &[NUMBER_SLOT]),
     // An INTEGER admits (subsumption: live answers `sqrt(4)` = 2.0), but
     // the sentence names the declared parameter (`expected Float`).
-    StaticInputSignature {
-        name: "sqrt",
-        min_args: 1,
-        max_args: 1,
-        slots: &[numeric_slot("Float")],
-    },
-    StaticInputSignature {
-        name: "ceil",
-        min_args: 1,
-        max_args: 1,
-        slots: &[numeric_slot("Float")],
-    },
-    StaticInputSignature {
-        name: "floor",
-        min_args: 1,
-        max_args: 1,
-        slots: &[numeric_slot("Float")],
-    },
+    unary("sqrt", &[FLOAT_SLOT]),
+    unary("ceil", &[FLOAT_SLOT]),
+    unary("floor", &[FLOAT_SLOT]),
+    // Live types all three positions: the precision as a number (a FLOAT
+    // admits — `round(1.5, 1.5)` answers), the mode as a STRING; the
+    // precision's range and the mode's spelling stay value-domain rules
+    // answered at runtime.
     StaticInputSignature {
         name: "round",
         min_args: 1,
         max_args: 3,
-        slots: &[numeric_slot("Float")],
+        slots: &[
+            FLOAT_SLOT,
+            numeric_slot("Float, Integer or Number"),
+            STRING_SLOT,
+        ],
+    },
+    unary("ceiling", &[FLOAT_SLOT]),
+    unary("exp", &[FLOAT_SLOT]),
+    unary("log", &[FLOAT_SLOT]),
+    unary("log10", &[FLOAT_SLOT]),
+    unary("ln", &[FLOAT_SLOT]),
+    unary("sin", &[FLOAT_SLOT]),
+    unary("cos", &[FLOAT_SLOT]),
+    unary("tan", &[FLOAT_SLOT]),
+    unary("cot", &[FLOAT_SLOT]),
+    unary("asin", &[FLOAT_SLOT]),
+    unary("acos", &[FLOAT_SLOT]),
+    unary("atan", &[FLOAT_SLOT]),
+    unary("sinh", &[FLOAT_SLOT]),
+    unary("cosh", &[FLOAT_SLOT]),
+    unary("tanh", &[FLOAT_SLOT]),
+    unary("coth", &[FLOAT_SLOT]),
+    unary("haversin", &[FLOAT_SLOT]),
+    unary("degrees", &[FLOAT_SLOT]),
+    unary("radians", &[FLOAT_SLOT]),
+    StaticInputSignature {
+        name: "atan2",
+        min_args: 2,
+        max_args: 2,
+        slots: &[FLOAT_SLOT, FLOAT_SLOT],
+    },
+    unary("isnan", &[NUMBER_SLOT]),
+    // The aggregates type their input like any call, whatever the row
+    // count (live: `UNWIND [] AS u RETURN sum('a')` is refused).
+    unary("sum", &[NUMBER_OR_DURATION_SLOT]),
+    unary("avg", &[NUMBER_OR_DURATION_SLOT]),
+    unary("stdev", &[FLOAT_SLOT]),
+    unary("stdevp", &[FLOAT_SLOT]),
+    // Only the input position: the percentile position keeps the
+    // planner's own plan-time check and sentence.
+    StaticInputSignature {
+        name: "percentilecont",
+        min_args: 2,
+        max_args: 2,
+        slots: &[FLOAT_SLOT],
     },
     StaticInputSignature {
-        name: "head",
-        min_args: 1,
-        max_args: 1,
-        slots: &[LIST_SLOT],
+        name: "percentiledisc",
+        min_args: 2,
+        max_args: 2,
+        slots: &[NUMBER_SLOT],
     },
-    StaticInputSignature {
-        name: "tail",
-        min_args: 1,
-        max_args: 1,
-        slots: &[LIST_SLOT],
-    },
-    StaticInputSignature {
-        name: "labels",
-        min_args: 1,
-        max_args: 1,
-        slots: &[NODE_SLOT],
-    },
-    StaticInputSignature {
-        name: "startnode",
-        min_args: 1,
-        max_args: 1,
-        slots: &[RELATIONSHIP_SLOT],
-    },
-    StaticInputSignature {
-        name: "endnode",
-        min_args: 1,
-        max_args: 1,
-        slots: &[RELATIONSHIP_SLOT],
-    },
-    StaticInputSignature {
-        name: "nodes",
-        min_args: 1,
-        max_args: 1,
-        slots: &[StaticInputSlot {
-            accepts: &[StaticArgKind::Path, StaticArgKind::Null],
-            expected: "Path",
-            lists: ListAdmission::Plain,
-        }],
-    },
-    StaticInputSignature {
-        name: "relationships",
-        min_args: 1,
-        max_args: 1,
-        slots: &[StaticInputSlot {
-            accepts: &[StaticArgKind::Path, StaticArgKind::Null],
-            expected: "Path",
-            lists: ListAdmission::Plain,
-        }],
-    },
+    unary("head", &[LIST_SLOT]),
+    unary("tail", &[LIST_SLOT]),
+    unary("last", &[LIST_SLOT]),
+    // A node is the scope pass's own sentence (`type() can only be
+    // applied to relationships, not nodes`), which runs first; every
+    // other statically-known non-relationship kind is this row's.
+    unary("type", &[RELATIONSHIP_SLOT]),
+    unary("labels", &[NODE_SLOT]),
+    unary("startnode", &[RELATIONSHIP_SLOT]),
+    unary("endnode", &[RELATIONSHIP_SLOT]),
+    unary("nodes", &[PATH_SLOT]),
+    unary("relationships", &[PATH_SLOT]),
     StaticInputSignature {
         name: "tointeger",
         min_args: 1,
@@ -371,6 +338,32 @@ const fn numeric_slot(expected: &'static str) -> StaticInputSlot {
     }
 }
 
+/// A one-argument row: the common shape of the string, numeric,
+/// aggregate, list and entity families.
+const fn unary(name: &'static str, slot: &'static [StaticInputSlot; 1]) -> StaticInputSignature {
+    StaticInputSignature {
+        name,
+        min_args: 1,
+        max_args: 1,
+        slots: slot,
+    }
+}
+
+const FLOAT_SLOT: StaticInputSlot = numeric_slot("Float");
+const NUMBER_SLOT: StaticInputSlot = numeric_slot("Float or Integer");
+
+/// `sum`/`avg`'s input: a number or a DURATION.
+const NUMBER_OR_DURATION_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[
+        StaticArgKind::Integer,
+        StaticArgKind::Float,
+        StaticArgKind::Temporal(TemporalKind::Duration),
+        StaticArgKind::Null,
+    ],
+    expected: "Float, Integer or Duration",
+    lists: ListAdmission::Plain,
+};
+
 const LIST_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::List(None), StaticArgKind::Null],
     expected: "List<T>",
@@ -386,6 +379,12 @@ const NODE_SLOT: StaticInputSlot = StaticInputSlot {
 const RELATIONSHIP_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
     expected: crate::path_construct::path_element_expected_name(1),
+    lists: ListAdmission::Plain,
+};
+
+const PATH_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::Path, StaticArgKind::Null],
+    expected: "Path",
     lists: ListAdmission::Plain,
 };
 
@@ -435,7 +434,7 @@ pub fn static_path_element_rejection(
 
 fn slot_rejection(slot: &StaticInputSlot, kind: &StaticArgKind) -> Option<&'static str> {
     let rejected = match kind {
-        StaticArgKind::List(elements) => match &slot.lists {
+        StaticArgKind::List(elements) => match slot.lists {
             ListAdmission::Plain => !kind.admitted_by(slot.accepts),
             // The deliberate hole: a list answers only per row.
             ListAdmission::Defer => false,

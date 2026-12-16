@@ -201,7 +201,8 @@ pub(super) fn check_static_input_call(
     params: &BTreeMap<String, Value>,
     shadowed: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
-    let Some(signature) = relate_core::static_input_signature(name) else {
+    let canonical = crate::agg::canonical_function_name(name);
+    let Some(signature) = relate_core::static_input_signature(canonical) else {
         return Ok(());
     };
     if !signature.judges_count(args.len()) {

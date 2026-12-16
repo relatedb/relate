@@ -5,8 +5,10 @@
 //! `substring`, `replace`'s string positions, `normalize`'s input,
 //! `size`, the numeric family, `head`/`tail`, the entity-typed
 //! `labels`/`startNode`/`endNode`/`nodes`/`relationships`,
-//! `toInteger`/`toBoolean` (everything but a list), and `isEmpty` — and
-//! the argument shapes beyond the literal: a pattern-bound entity, a
+//! `toInteger`/`toBoolean` (everything but a list), `isEmpty`, the Float
+//! math family (`log`, `sin`, …, `atan2`, `isNaN`), the numeric aggregates
+//! (`sum`/`avg` also admitting a Duration), `round`'s precision and mode,
+//! and `type`/`last` — and the argument shapes beyond the literal: a pattern-bound entity, a
 //! variable carrying a statically-known kind, a call's declared return
 //! type, and a bound parameter. Live Neo4j 2026.10.1 (`CYPHER 5` and
 //! `CYPHER 25`, probed evaluated and never-evaluated) answers every shape
@@ -17,9 +19,9 @@
 
 use crate::common;
 
-use common::builtin_arguments::assert_compile_time_rejected;
+use common::builtin_arguments::{assert_compile_time_rejected, param_type_mismatch, type_mismatch};
 use common::fixtures::connection;
-use common::rows::{err_text, scalar_one};
+use common::rows::{assert_error_class, assert_rejected, err_text, scalar_one};
 use common::values::params;
 use relate::Value;
 
@@ -133,8 +135,124 @@ fn a_never_evaluated_call_is_refused() {
             &mut conn,
             query,
             params(&[]),
-            &format!("Type mismatch: expected {expected} but was {kind}"),
+            &type_mismatch(expected, kind),
         );
+    }
+}
+
+/// The math, aggregate and entity families no row reaches: a
+/// wrong-typed `log`, an aggregate, an entity and a second-position row
+/// under an empty `UNWIND`, an empty `MATCH` or a never-taken `CASE`
+/// branch are the same compile-time rejection. The exhaustive per-function table is the
+/// front end's (`validate/static_calls/tests.rs`).
+#[test]
+fn a_never_evaluated_math_aggregate_or_entity_call_is_refused() {
+    let mut conn = connection();
+    for (query, expected, kind) in [
+        ("UNWIND [] AS u RETURN log('a') AS x", "Float", "String"),
+        (
+            "RETURN CASE WHEN false THEN log('a') ELSE 1 END AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN sum('a') AS x",
+            "Float, Integer or Duration",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_samp('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_pop('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stdev_samp('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "UNWIND [] AS u RETURN stdev_pop('a') AS x",
+            "Float",
+            "String",
+        ),
+        (
+            "MATCH (n:Nope) RETURN type(1) AS v",
+            "Relationship",
+            "Integer",
+        ),
+        (
+            "RETURN CASE WHEN false THEN round(1.5, 'a') ELSE 1 END AS x",
+            "Float, Integer or Number",
+            "String",
+        ),
+    ] {
+        assert_compile_time_rejected(
+            &mut conn,
+            query,
+            params(&[]),
+            &type_mismatch(expected, kind),
+        );
+    }
+}
+
+/// The math, aggregate and entity rows admit an INTEGER widening into a
+/// Float slot, NULL, a parameter, a property read, a list element, a dead
+/// branch over a property read, a Duration into `sum`/`avg`, and every
+/// function whose input is a union or any value.
+#[test]
+fn admitted_math_aggregate_and_entity_arguments_keep_their_answers() {
+    let mut conn = connection();
+    for query in [
+        "RETURN log(null) AS x",
+        "MATCH (n) RETURN log(n.x) AS x",
+        "WITH [1, 'a'] AS xs RETURN log(xs[1 - 1]) AS x",
+        "MATCH (n) RETURN CASE WHEN false THEN log(n.x) ELSE 1 END AS x",
+        "RETURN reverse('abc') AS a, reverse([1, 2]) AS b",
+        "RETURN size('abc') AS a, size([1, 2]) AS b",
+        "RETURN isEmpty('a') AS a, isEmpty([]) AS b, isEmpty({}) AS c",
+        "MATCH (n)-[r]->() RETURN keys(n) AS a, keys(r) AS b, keys({}) AS c",
+        "RETURN toIntegerOrNull([1]) AS a, toStringOrNull([1]) AS b",
+        "UNWIND [] AS u RETURN sum(duration('P1D')) AS a, avg(duration('P1D')) AS b",
+        "UNWIND [] AS u RETURN coalesce('a') AS a, nullIf('a', 1) AS b, valueType('a') AS c",
+        "UNWIND [] AS u RETURN collect('a') AS a, count('a') AS b, min('a') AS c, max('a') AS d",
+        "RETURN round(1.5, 1.5) AS a, round(1.5, 1, 'UP') AS b, atan2(1, 2) AS c",
+        "RETURN type(null) AS a, last([]) AS b, isNaN(1) AS c, ceiling(1) AS d",
+        "MATCH ()-[r]->() RETURN type(r) AS a",
+        "MATCH ()-[r*]->() RETURN last(r) AS a",
+    ] {
+        common::rows::run(&mut conn, query);
+    }
+    common::rows::run_with_params(
+        &mut conn,
+        "RETURN log($p) AS x",
+        params(&[("p", Value::Int(1))]),
+    );
+    assert_eq!(
+        common::rows::rows(
+            &mut conn,
+            "RETURN log(1) AS a, sum(2) AS b, last([1, 2]) AS c"
+        ),
+        vec![vec![Value::Float(0.0), Value::Int(2), Value::Int(2)]]
+    );
+}
+
+/// `range()`'s literal type check stays the planner's plan-time
+/// `TypeError` class the corpus pins (not the front's `SyntaxError`); it
+/// is still refused before any row.
+#[test]
+fn range_keeps_its_plan_time_type_error() {
+    let mut conn = connection();
+    for query in [
+        "RETURN range('a', 'b') AS x",
+        "UNWIND [] AS u RETURN range('a', 'b') AS x",
+    ] {
+        let error = assert_rejected(&mut conn, query, "range()");
+        assert_error_class(&error, "TypeError", query);
     }
 }
 
@@ -181,7 +299,7 @@ fn every_spelling_refuses_a_literal_of_another_type() {
             &mut conn,
             query,
             params(&[]),
-            &format!("Type mismatch: expected {expected} but was {kind}"),
+            &type_mismatch(expected, kind),
         );
     }
 }
@@ -196,67 +314,67 @@ fn entity_arguments_are_refused_at_compile_time() {
     for (query, sentence) in [
         (
             "MATCH (n:Item) RETURN toUpper(n) AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH ()-[r:REL]->() RETURN toUpper(r) AS v",
-            "Type mismatch: expected String but was Relationship",
+            &type_mismatch("String", "Relationship"),
         ),
         (
             "MATCH p=(n:Item)-[r:REL]->(m) RETURN LOWER(p) AS v",
-            "Type mismatch: expected String but was Path",
+            &type_mismatch("String", "Path"),
         ),
         (
             "MATCH (n:Item) WITH n AS w RETURN toUpper(w) AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH ()-[r:REL]->() RETURN labels(r) AS v",
-            "Type mismatch: expected Node but was Relationship",
+            &type_mismatch("Node", "Relationship"),
         ),
         (
             "MATCH (n:Item) RETURN nodes(n) AS v",
-            "Type mismatch: expected Path but was Node",
+            &type_mismatch("Path", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN startNode(n) AS v",
-            "Type mismatch: expected Relationship but was Node",
+            &type_mismatch("Relationship", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN size(n) AS v",
-            "Type mismatch: expected String, Vector or List<T> but was Node",
+            &type_mismatch("String, Vector or List<T>", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN split(n, ',') AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN left(n, 1) AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN replace(n, 'x', 'y') AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN normalize(n) AS v",
-            "Type mismatch: expected String but was Node",
+            &type_mismatch("String", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN abs(n) AS v",
-            "Type mismatch: expected Float or Integer but was Node",
+            &type_mismatch("Float or Integer", "Node"),
         ),
         (
             "MATCH (n:Item) RETURN toInteger(n) AS v",
-            "Type mismatch: expected Boolean, Float, Integer or String but was Node",
+            &type_mismatch("Boolean, Float, Integer or String", "Node"),
         ),
         (
             "MATCH p=(n:Item)-[r:REL]->(m) RETURN toUpper(nodes(p)) AS v",
-            "Type mismatch: expected String but was List<Node>",
+            &type_mismatch("String", "List<Node>"),
         ),
         (
             "MATCH p=(n:Item)-[r:REL]->(m) RETURN head(p) AS v",
-            "Type mismatch: expected List<T> but was Path",
+            &type_mismatch("List<T>", "Path"),
         ),
     ] {
         assert_compile_time_rejected(&mut conn, query, params(&[]), sentence);
@@ -273,97 +391,97 @@ fn statically_known_variables_and_call_returns_are_refused() {
     for (query, sentence) in [
         (
             "WITH 1 AS x RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "UNWIND [true] AS x RETURN upper(x) AS v",
-            "Type mismatch: expected String but was Boolean",
+            &type_mismatch("String", "Boolean"),
         ),
         (
             "UNWIND [1, 2] AS x RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "FOR t IN [1] RETURN toUpper(t) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "WITH [1] AS x RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was List<Integer>",
+            &type_mismatch("String", "List<Integer>"),
         ),
         (
             "WITH {a: 1} AS x RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was Map",
+            &type_mismatch("String", "Map"),
         ),
         (
             "WITH 1 AS x WITH x AS y RETURN toUpper(y) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "WITH 1 AS x RETURN toUpper(x + 1) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "CALL { RETURN 1 AS x } RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "WITH 1 AS x RETURN size(x) AS v",
-            "Type mismatch: expected String, Vector or List<T> but was Integer",
+            &type_mismatch("String, Vector or List<T>", "Integer"),
         ),
         (
             "WITH 'a' AS x RETURN abs(x) AS v",
-            "Type mismatch: expected Float or Integer but was String",
+            &type_mismatch("Float or Integer", "String"),
         ),
         (
             "WITH 1 AS x RETURN head(x) AS v",
-            "Type mismatch: expected List<T> but was Integer",
+            &type_mismatch("List<T>", "Integer"),
         ),
         // The declared return types: the temporal family, the fixed
         // scalars, and the element-decorated list returns.
         (
             "RETURN toUpper(date()) AS v",
-            "Type mismatch: expected String but was Date",
+            &type_mismatch("String", "Date"),
         ),
         (
             "RETURN toUpper(duration('P1D')) AS v",
-            "Type mismatch: expected String but was Duration",
+            &type_mismatch("String", "Duration"),
         ),
         (
             "RETURN toUpper(date('2020-01-01')) AS v",
-            "Type mismatch: expected String but was Date",
+            &type_mismatch("String", "Date"),
         ),
         (
             "RETURN toUpper(e()) AS v",
-            "Type mismatch: expected String but was Float",
+            &type_mismatch("String", "Float"),
         ),
         (
             "RETURN abs(toString(1)) AS v",
-            "Type mismatch: expected Float or Integer but was String",
+            &type_mismatch("Float or Integer", "String"),
         ),
         (
             "RETURN toUpper(char_length('a')) AS v",
-            "Type mismatch: expected String but was Integer",
+            &type_mismatch("String", "Integer"),
         ),
         (
             "RETURN toUpper(toBoolean('true')) AS v",
-            "Type mismatch: expected String but was Boolean",
+            &type_mismatch("String", "Boolean"),
         ),
         (
             "MATCH (n:Item) RETURN toUpper(labels(n)) AS v",
-            "Type mismatch: expected String but was List<String>",
+            &type_mismatch("String", "List<String>"),
         ),
         (
             "RETURN substring('abcdef', date('2020-01-01')) AS v",
-            "Type mismatch: expected Integer but was Date",
+            &type_mismatch("Integer", "Date"),
         ),
         (
             "RETURN toInteger(date()) AS v",
-            "Type mismatch: expected Boolean, Float, Integer or String but was Date",
+            &type_mismatch("Boolean, Float, Integer or String", "Date"),
         ),
         (
             "WITH date() AS x RETURN toUpper(x) AS v",
-            "Type mismatch: expected String but was Date",
+            &type_mismatch("String", "Date"),
         ),
         // The recorded exclusions keep their runtime answers: the
         // reference does not statically know `timestamp()`, `reverse`
@@ -387,32 +505,47 @@ fn bound_parameters_are_refused_with_the_parameter_sentence() {
         (
             "RETURN toUpper($p) AS v",
             vec![("p", Value::Int(1))],
-            "Type mismatch for parameter 'p': expected String but was Integer",
+            param_type_mismatch("p", "String", "Integer"),
         ),
         (
             "RETURN toUpper($p) AS v",
             vec![("p", Value::Bool(true))],
-            "Type mismatch for parameter 'p': expected String but was Boolean",
+            param_type_mismatch("p", "String", "Boolean"),
         ),
         (
             "RETURN toUpper($p) AS v",
             vec![("p", Value::List(vec![Value::Int(1)].into()))],
-            "Type mismatch for parameter 'p': expected String but was List<T>",
+            param_type_mismatch("p", "String", "List<T>"),
         ),
         (
             "RETURN toUpper($p) AS v",
             vec![("p", Value::Map(Default::default()))],
-            "Type mismatch for parameter 'p': expected String but was Map, Node or Relationship",
+            param_type_mismatch("p", "String", "Map, Node or Relationship"),
         ),
         (
             "RETURN abs($p) AS v",
             vec![("p", Value::String("a".into()))],
-            "Type mismatch for parameter 'p': expected Float or Integer but was String",
+            param_type_mismatch("p", "Float or Integer", "String"),
         ),
         (
             "RETURN head($p) AS v",
             vec![("p", Value::String("a".into()))],
-            "Type mismatch for parameter 'p': expected List<T> but was String",
+            param_type_mismatch("p", "List<T>", "String"),
+        ),
+        (
+            "RETURN log($p) AS v",
+            vec![("p", Value::String("x".into()))],
+            param_type_mismatch("p", "Float", "String"),
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_samp($p) AS x",
+            vec![("p", Value::String("x".into()))],
+            param_type_mismatch("p", "Float", "String"),
+        ),
+        (
+            "UNWIND [] AS u RETURN stddev_pop($p) AS x",
+            vec![("p", Value::String("x".into()))],
+            param_type_mismatch("p", "Float", "String"),
         ),
         (
             "RETURN left($s, $n) AS v",
@@ -420,15 +553,15 @@ fn bound_parameters_are_refused_with_the_parameter_sentence() {
                 ("s", Value::String("a".into())),
                 ("n", Value::String("b".into())),
             ],
-            "Type mismatch for parameter 'n': expected Integer but was String",
+            param_type_mismatch("n", "Integer", "String"),
         ),
         (
             "WITH $p AS x RETURN toUpper(x) AS v",
             vec![("p", Value::Int(1))],
-            "Type mismatch: expected String but was Integer",
+            type_mismatch("String", "Integer"),
         ),
     ] {
-        assert_compile_time_rejected(&mut conn, statement, params(&bound), sentence);
+        assert_compile_time_rejected(&mut conn, statement, params(&bound), &sentence);
     }
     // A parameter of an admitted kind keeps its answer.
     let admitted = common::rows::run_with_params(
@@ -443,7 +576,8 @@ fn bound_parameters_are_refused_with_the_parameter_sentence() {
 /// error when a row evaluates it — a stored property, a heterogeneous
 /// UNWIND source, a parameter-driven UNWIND — and over an empty pipeline
 /// answers no rows. The recorded per-row families stay per-row: a list
-/// into `toInteger()`/`toBoolean()`, `reverse`, `timestamp()`.
+/// into `toInteger()`/`toBoolean()`, `reverse`, `timestamp()`, and a
+/// heterogeneous `sum`/`log` input.
 #[test]
 fn runtime_typed_arguments_keep_the_runtime_type_error() {
     let mut conn = connection();
@@ -469,18 +603,33 @@ fn runtime_typed_arguments_keep_the_runtime_type_error() {
         ("RETURN toBoolean([1]) AS v", "toBoolean()"),
         ("RETURN reverse(1) AS v", "STRING or LIST<ANY>"),
         ("RETURN toUpper(timestamp()) AS v", "expected string"),
+        // A heterogeneous input into the math and aggregate rows: only a
+        // row decides the element kind.
+        (
+            "UNWIND [1, 'a'] AS v RETURN sum(v) AS x",
+            "sum() needs numbers",
+        ),
+        ("UNWIND [1, 'a'] AS v RETURN log(v) AS x", "expected number"),
     ] {
         let text = err_text(conn.query(query));
         assert!(text.contains(message), "{query}: {text}");
         assert!(text.starts_with("type error"), "{query}: {text}");
     }
-    // A parameter-driven UNWIND answers per row, and a null parameter
-    // propagates.
-    conn.query_with_params(
-        "UNWIND $l AS x RETURN toUpper(x) AS v",
-        params(&[("l", Value::List(vec![Value::Int(1)].into()))]),
-    )
-    .unwrap_err();
+    // A parameter-driven UNWIND answers per row (runtime TypeError, not a
+    // compile-time SyntaxError), and a null parameter propagates.
+    let param_unwind_query = "UNWIND $l AS x RETURN toUpper(x) AS v";
+    let error = conn
+        .query_with_params(
+            param_unwind_query,
+            params(&[("l", Value::List(vec![Value::Int(1)].into()))]),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "type error: expected string",
+        "{param_unwind_query}"
+    );
+    assert_error_class(&error, "TypeError", param_unwind_query);
     assert_eq!(
         scalar_one(&mut conn, "RETURN toUpper(null) AS v"),
         Value::Null

@@ -746,8 +746,10 @@ fn literal_type(expr: &Expr) -> Option<DerivedType> {
 /// engine's first answer) stays the caller's, never masked by the
 /// boolean position its declared return would fail.
 pub(super) fn judges_arity(name: &str, count: usize) -> bool {
-    relate_core::static_input_signature(name).is_none_or(|signature| signature.judges_count(count))
-        && relate_core::builtin_arity(name)
+    let canonical = crate::agg::canonical_function_name(name);
+    relate_core::static_input_signature(canonical)
+        .is_none_or(|signature| signature.judges_count(count))
+        && relate_core::builtin_arity(canonical)
             .is_none_or(|contract| contract.violation(count).is_none())
 }
 
