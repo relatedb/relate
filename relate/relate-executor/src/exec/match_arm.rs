@@ -285,7 +285,7 @@ pub(super) fn exec_match_arm<'a>(
                     optional,
                     patterns,
                     where_clause.as_ref(),
-                    rows.len(),
+                    &rows,
                     slots,
                     scope,
                     profile,
@@ -366,7 +366,7 @@ fn open_match_tail<'a>(
     optional: bool,
     patterns: &'a [relate_ir::PathPattern],
     where_clause: Option<&'a relate_ir::Expr>,
-    entering_len: usize,
+    entering: &[Row],
     slots: &'a ClassSlots<'a>,
     scope: Scope<'_>,
     profile: Option<PlanMetricsSite<'a>>,
@@ -382,7 +382,7 @@ fn open_match_tail<'a>(
             where_clause,
             graph,
             params,
-            entering_len,
+            Some(entering),
         )?
     };
     let consumer = if cap.is_none() {
@@ -507,7 +507,7 @@ fn try_fused_wcoj_arm<'a>(
         false,
         &[],
         run.where_clauses.first().copied(),
-        rows.len(),
+        rows,
         slots,
         scope,
         profile,

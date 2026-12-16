@@ -37,6 +37,11 @@ impl SealedRegion<'_> {
         self.arena.read().chunk_len(self.node, type_id)
     }
 
+    /// Whether every hop in `type_id`'s sealed chunk carries an integer `ts`.
+    pub(crate) fn chunk_all_ts_present(&self, type_id: RelTypeId) -> bool {
+        self.arena.read().chunk_all_ts_present(self.node, type_id)
+    }
+
     /// Whether the node holds a sealed chunk for `type_id`.
     pub(crate) fn has_chunk(&self, type_id: RelTypeId) -> bool {
         self.arena.read().entry_index(self.node, type_id).is_some()

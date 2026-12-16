@@ -9,6 +9,7 @@ use relate_names::SmallName;
 use crate::distinct_set::DistinctSet;
 use crate::eval::{eval, is_agg_expr, var_prop};
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::node_candidates_for_want;
 use crate::row::Row;
 
 use super::order::resolve_page_bounds;
@@ -307,9 +308,9 @@ pub(crate) fn ordered_limit_cap(
     patterns: &[PathPattern],
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
-    input_rows: usize,
+    entering: Option<&[Row]>,
 ) -> Result<Option<RowLimitCap>> {
-    if input_rows != 1 || graph.has_write_overlay() {
+    if !graph.sees_exact_base_stats() {
         return Ok(None);
     }
     let Some(clause) = suffix.first() else {
@@ -323,6 +324,32 @@ pub(crate) fn ordered_limit_cap(
     };
     if !ordered_expand_pattern(patterns, rel_var) {
         return Ok(None);
+    }
+    // When the entering rows are known, verify the ordered-hop contract on the
+    // live expansion anchor (REL8-3593 / GitHub #1996):
+    // 1. Exactly one entering row resolving to exactly one expansion anchor —
+    //    two locally ts-DESC adjacency lists do not form one globally ordered
+    //    stream.
+    // 2. Every hop in that anchor's typed adjacency (delta + sealed) carries an
+    //    integer `ts` — a FLOAT/STRING/DATETIME/missing `ts` is stored as
+    //    `Hop::ts == None` at the head of `cmp_ts_desc`, which does not match
+    //    Cypher's `ORDER BY r.ts DESC` order.
+    if let Some(rows) = entering {
+        let [row] = rows else {
+            return Ok(None);
+        };
+        let pat = &patterns[0];
+        let candidates = node_candidates_for_want(graph, &pat.nodes[0], row, params, &[], Some(2))?;
+        let [anchor] = candidates.as_slice() else {
+            return Ok(None);
+        };
+        let rp = &pat.rels[0];
+        let all_int_ts = rp.types[0]
+            .0
+            .with_str(|ty| graph.base().adj_all_ts_present(*anchor, rp.direction, ty));
+        if !all_int_ts {
+            return Ok(None);
+        }
     }
     row_limit_cap(&s, graph, params)
 }
@@ -392,12 +419,12 @@ pub(crate) fn match_limit_cap<'a>(
     where_clause: Option<&Expr>,
     graph: &ExecGraph<'_>,
     params: &'a BTreeMap<String, Value>,
-    input_rows: usize,
+    entering: Option<&[Row]>,
 ) -> Result<Option<MatchCap<'a>>> {
     if where_clause.is_some() {
         return Ok(plain_limit_cap(suffix, graph, params)?.map(MatchCap::Plain));
     }
-    if let Some(o) = ordered_limit_cap(suffix, patterns, graph, params, input_rows)? {
+    if let Some(o) = ordered_limit_cap(suffix, patterns, graph, params, entering)? {
         return Ok(Some(MatchCap::Ordered(o)));
     }
     if let Some(p) = plain_limit_cap(suffix, graph, params)? {

@@ -613,6 +613,163 @@ fn order_by_node_prop_does_not_early_stop() {
     assert_eq!(walks, 80);
 }
 
+/// REL8-3593 / GitHub #1996: multiple expansion anchors each hold a locally
+/// ts-DESC adjacency list, not one globally ordered stream — `ORDER BY r.ts
+/// DESC LIMIT` must agree with the full sort slice across both creation orders,
+/// both directions, SKIP, and aliases.
+#[test]
+fn order_by_rel_ts_desc_limit_across_multiple_anchors_matches_full_sort() {
+    for pair in [[1_i64, 10], [10, 1]] {
+        let g = Graph::default();
+        g.begin_write().unwrap();
+        for ts in pair {
+            let a = g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
+            let b = g.create_node(vec!["B".into()], BTreeMap::new()).unwrap();
+            g.create_rel(
+                a,
+                b,
+                "E".into(),
+                BTreeMap::from([("ts".into(), Value::Int(ts))]),
+            )
+            .unwrap();
+        }
+        g.commit_write();
+
+        for (full_q, lim_q, skip_q) in [
+            (
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY r.ts DESC",
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY r.ts DESC SKIP 1 LIMIT 1",
+            ),
+            (
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY ts DESC",
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY ts DESC LIMIT 1",
+                "MATCH (a:A)-[r:E]->(b) RETURN r.ts AS ts ORDER BY ts DESC SKIP 1 LIMIT 1",
+            ),
+            (
+                "MATCH (b:B)<-[r:E]-(a) RETURN r.ts AS ts ORDER BY r.ts DESC",
+                "MATCH (b:B)<-[r:E]-(a) RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+                "MATCH (b:B)<-[r:E]-(a) RETURN r.ts AS ts ORDER BY r.ts DESC SKIP 1 LIMIT 1",
+            ),
+        ] {
+            let full = ts_col(&exec_cypher(&g, full_q));
+            assert_eq!(full, vec![10, 1], "{full_q}");
+            assert_eq!(ts_col(&exec_cypher(&g, lim_q)), vec![10], "{lim_q}");
+            assert_eq!(ts_col(&exec_cypher(&g, skip_q)), vec![1], "{skip_q}");
+        }
+    }
+}
+
+/// REL8-3593 / GitHub #1996: non-integer `r.ts` values (FLOAT, STRING, missing)
+/// are stored as `Hop::ts == None` at the head of `cmp_ts_desc`, which does not
+/// match Cypher's `ORDER BY r.ts DESC` order. Both delta and sealed tiers must
+/// decline the ordered cap and return the exact full-sort slice.
+#[test]
+fn order_by_rel_ts_desc_limit_with_float_and_mixed_keys_matches_full_sort() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let x = g.create_node(vec!["X".into()], BTreeMap::new()).unwrap();
+    for val in [Value::Int(5), Value::Int(4), Value::Float(2.0)] {
+        let y = g.create_node(vec!["Y".into()], BTreeMap::new()).unwrap();
+        g.create_rel(x, y, "F".into(), BTreeMap::from([("ts".into(), val)]))
+            .unwrap();
+    }
+    let m = g.create_node(vec!["M".into()], BTreeMap::new()).unwrap();
+    for val in [Some(Value::Int(5)), Some(Value::String("z".into())), None] {
+        let y = g.create_node(vec!["Y".into()], BTreeMap::new()).unwrap();
+        let props = val
+            .map(|v| BTreeMap::from([("ts".into(), v)]))
+            .unwrap_or_default();
+        g.create_rel(m, y, "F".into(), props).unwrap();
+    }
+    g.commit_write();
+
+    let assert_matches = |g: &Graph| {
+        let full = exec_cypher(
+            g,
+            "MATCH (x:X)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC",
+        );
+        assert_eq!(
+            full.rows,
+            vec![
+                vec![Value::Int(5)],
+                vec![Value::Int(4)],
+                vec![Value::Float(2.0)],
+            ]
+        );
+        assert_eq!(
+            exec_cypher(
+                g,
+                "MATCH (x:X)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+            )
+            .rows,
+            full.rows[..1]
+        );
+        assert_eq!(
+            exec_cypher(
+                g,
+                "MATCH (x:X)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC SKIP 1 LIMIT 1",
+            )
+            .rows,
+            full.rows[1..2]
+        );
+        assert_eq!(
+            exec_cypher(
+                g,
+                "MATCH (x:X)-[r:F]->(y) RETURN r.ts AS ts ORDER BY ts DESC SKIP 2 LIMIT 1",
+            )
+            .rows,
+            full.rows[2..3]
+        );
+
+        let full_m = exec_cypher(
+            g,
+            "MATCH (m:M)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC",
+        );
+        for skip in 0..3 {
+            let page = exec_cypher(
+                g,
+                &format!(
+                    "MATCH (m:M)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC SKIP {skip} LIMIT 1"
+                ),
+            );
+            assert_eq!(page.rows, full_m.rows[skip..skip + 1], "skip={skip}");
+        }
+    };
+
+    // Delta tier.
+    assert_matches(&g);
+    // Sealed tier: a node crossing the seal watermark with a FLOAT ts seals into
+    // the arena and must still decline the ordered cap.
+    let s = Graph::default();
+    s.begin_write().unwrap();
+    let hub = s.create_node(vec!["X".into()], BTreeMap::new()).unwrap();
+    for i in 1..=80_i64 {
+        let y = s.create_node(vec!["Y".into()], BTreeMap::new()).unwrap();
+        let val = if i == 1 {
+            Value::Float(2.5)
+        } else {
+            Value::Int(i)
+        };
+        s.create_rel(hub, y, "F".into(), BTreeMap::from([("ts".into(), val)]))
+            .unwrap();
+    }
+    s.commit_write();
+    s.gc_versions();
+    assert!(
+        !s.adj_all_ts_present(hub, relate_ir::Direction::Outgoing, "F"),
+        "sealed chunk containing a FLOAT ts must report absent-ts"
+    );
+    assert_eq!(
+        exec_cypher(
+            &s,
+            "MATCH (x:X)-[r:F]->(y) RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+        )
+        .rows,
+        vec![vec![Value::Int(80)]]
+    );
+}
+
 #[test]
 fn order_by_disables_distinct_limit_stop() {
     let g = hub_out(80);

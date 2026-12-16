@@ -279,7 +279,7 @@ fn stage_transform<'a>(
                     where_clause.as_ref(),
                     graph,
                     params,
-                    1,
+                    None,
                 )?
                 .is_some()
                 {

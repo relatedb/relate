@@ -130,6 +130,13 @@ impl<'a> AdjSide<'a> {
         });
     }
 
+    /// Whether every hop of `node` on `type_id` across delta and sealed tiers
+    /// carries an integer `ts`.
+    fn all_ts_present(&self, node: NodeId, type_id: RelTypeId) -> bool {
+        self.with_adj(node, |adj, region| adj.all_ts_present(region, type_id))
+            .unwrap_or(true)
+    }
+
     /// Drop both of this side's tables — the wholesale build's replacement
     /// step, so a rebuild clears the pair it installs into in one place.
     fn clear(&self) {
@@ -596,6 +603,22 @@ impl Graph {
     /// chunk length) — the incoming twin of [`Graph::out_chunk_len`].
     pub(crate) fn in_chunk_len(&self, node: NodeId, type_id: RelTypeId) -> u64 {
         self.in_side().typed_len(node, std::iter::once(type_id)) as u64
+    }
+
+    /// Whether every hop of `node` on `type_name` in `dir` across both delta
+    /// and sealed tiers carries an integer `ts` (no missing or non-integer
+    /// `ts`, so `cmp_ts_desc` order matches Cypher `ORDER BY r.ts DESC`).
+    pub(crate) fn adj_all_ts_present(
+        &self,
+        node: NodeId,
+        dir: relate_ir::Direction,
+        type_name: &str,
+    ) -> bool {
+        let Some(type_id) = self.rel_type_id(type_name) else {
+            return true;
+        };
+        self.sides(dir)
+            .all(|(side, _)| side.all_ts_present(node, type_id))
     }
 
     /// A node's out-adjacency chunks, one `(rel type, out-degree)` pair
