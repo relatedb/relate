@@ -269,36 +269,28 @@ struct ElementType {
     member_count: usize,
 }
 
-/// One member row of a flat list: the member's rendered type name and
-/// whether every member of the list is non-null.
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct MemberRow {
-    name: String,
+/// A flat list's member rows — the member type names and the one
+/// list-level fact that every member of the list is non-null. Non-empty by
+/// construction (the only constructors refuse the empty set, which
+/// [`MemberShape::EmptySequence`] names), so a row set that exists always
+/// has a member.
+#[derive(PartialEq, Eq)]
+struct MemberRows {
+    names: HashSet<String>,
     not_null: bool,
 }
 
-impl MemberRow {
-    fn new(name: impl Into<String>, not_null: bool) -> MemberRow {
-        MemberRow {
-            name: name.into(),
-            not_null,
-        }
-    }
-}
-
-/// A flat list's member rows — non-empty by construction (the only
-/// constructor refuses the empty set, which [`MemberShape::EmptySequence`]
-/// names), so a row set that exists always has a member.
-struct MemberRows(HashSet<MemberRow>);
-
 impl MemberRows {
     /// `None` for the empty set.
-    fn new(rows: HashSet<MemberRow>) -> Option<MemberRows> {
-        (!rows.is_empty()).then_some(MemberRows(rows))
+    fn new(names: HashSet<String>, not_null: bool) -> Option<MemberRows> {
+        (!names.is_empty()).then_some(MemberRows { names, not_null })
     }
 
-    fn single(row: MemberRow) -> MemberRows {
-        MemberRows([row].into())
+    fn single(name: impl Into<String>, not_null: bool) -> MemberRows {
+        MemberRows {
+            names: [name.into()].into(),
+            not_null,
+        }
     }
 }
 
@@ -326,10 +318,9 @@ impl MemberShape {
     fn of(v: &Value) -> MemberShape {
         match v {
             Value::Bytes(b) if b.is_empty() => MemberShape::EmptySequence,
-            Value::Bytes(_) => MemberShape::Rows(MemberRows::single(MemberRow::new(
-                LiteralValueKind::Integer.name(),
-                true,
-            ))),
+            Value::Bytes(_) => {
+                MemberShape::Rows(MemberRows::single(LiteralValueKind::Integer.name(), true))
+            }
             Value::List(items) => MemberShape::of_list(items),
             _ => MemberShape::NotAList,
         }
@@ -352,10 +343,7 @@ impl MemberShape {
         let non_null: Vec<&Value> = items.iter().filter(|it| !it.is_null()).collect();
         let not_null = non_null.len() == items.len();
         if non_null.is_empty() {
-            return MemberShape::Rows(MemberRows::single(MemberRow::new(
-                LiteralValueKind::Null.name(),
-                false,
-            )));
+            return MemberShape::Rows(MemberRows::single(LiteralValueKind::Null.name(), false));
         }
         // One walk builds the rows and answers the nested-list question:
         // a list/byte-array member yields `None` and `collect`
@@ -364,13 +352,10 @@ impl MemberShape {
             .into_iter()
             .map(|it| match it {
                 Value::List(_) | Value::Bytes(_) => None,
-                _ => Some(MemberRow::new(
-                    strip_outer_not_null(&value_type_name(it)),
-                    not_null,
-                )),
+                _ => Some(strip_outer_not_null(&value_type_name(it)).to_string()),
             })
             .collect::<Option<HashSet<_>>>()
-            .and_then(MemberRows::new)
+            .and_then(|names| MemberRows::new(names, not_null))
             .map_or(MemberShape::NotAList, MemberShape::Rows)
     }
 }
@@ -466,12 +451,7 @@ impl ElementType {
 /// `[[1, null], [2]]` as `LIST<LIST<INTEGER> NOT NULL> NOT NULL` and
 /// `[[1, 2], [1.0, 1, null]]` as `LIST<LIST<INTEGER | FLOAT>> NOT NULL`.
 fn subsumes(wide: &MemberRows, narrow: &MemberRows) -> bool {
-    wide.0 != narrow.0
-        && narrow.0.iter().all(|n| {
-            wide.0
-                .iter()
-                .any(|w| w.name == n.name && (!w.not_null || n.not_null))
-        })
+    wide != narrow && narrow.names.is_subset(&wide.names) && (!wide.not_null || narrow.not_null)
 }
 
 /// CIP-100 "General order of types" rank for a rendered type name, with the
