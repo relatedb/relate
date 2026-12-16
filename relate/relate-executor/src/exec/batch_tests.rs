@@ -244,7 +244,7 @@ fn the_gate_declines_every_unsupported_shape() {
         // A second pattern in the same MATCH.
         "MATCH (c:Comment), (r:Root) WHERE c.length > 1000 RETURN count(c.id)",
         // A named path.
-        "MATCH p = (c:Comment) WHERE c.length > 1000 RETURN count(p)",
+        "MATCH p = (c:Comment) WHERE c.length > 1000 RETURN p",
     ] {
         differential(&g, cypher, false).unwrap();
     }

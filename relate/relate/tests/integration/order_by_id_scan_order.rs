@@ -76,7 +76,7 @@ fn the_rewrite_fires_only_for_the_shape_it_covers() {
     for refused in [
         "MATCH (n) RETURN id(n) AS i ORDER BY id(n) DESC LIMIT 3",
         "MATCH (n:M) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
-        "MATCH p = (n) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
+        "MATCH p = (n) RETURN p, id(n) AS i ORDER BY id(n) LIMIT 3",
     ] {
         assert!(profiled_window_is_ordered(&mut c, refused), "{refused}");
     }
