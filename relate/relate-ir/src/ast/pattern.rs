@@ -147,6 +147,15 @@ impl PathPattern {
         self.binds_path_value() || self.length_variable.is_some()
     }
 
+    /// Whether this pattern carries a selective path selector
+    /// (`shortestPath()`, `allShortestPaths()`, `ANY`, `ANY SHORTEST`,
+    /// `ALL SHORTEST`, `SHORTEST k [GROUPS]`).
+    pub fn has_selective_selector(&self) -> bool {
+        self.selector
+            .as_ref()
+            .is_some_and(PathSelector::is_selective)
+    }
+
     /// Whether `nodes`/`rels` and `elements` are in 1-to-1 alternating
     /// correspondence (no quantified elements, no path mode, selector, or
     /// path-level `WHERE`). True for plain patterns and for fixed-length
@@ -418,6 +427,18 @@ pub enum PathSelector {
         count: Option<PathCount>,
         group: bool,
     },
+}
+
+impl PathSelector {
+    /// Whether this selector partitions and selects a subset of paths
+    /// (every variant except `All`). Mirrors
+    /// `relate_parser::selector_is_selective`; keep both variant lists aligned.
+    fn is_selective(&self) -> bool {
+        match self {
+            Self::All => false,
+            Self::Any(_) | Self::AnyShortest | Self::AllShortest | Self::Shortest { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

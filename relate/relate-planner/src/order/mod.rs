@@ -4,7 +4,6 @@
 //! scaled by relationship degree; rank sentinels stay unscaled.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
 
 use relate_ir::{Direction, Expr, NodePattern, PathPattern, RelPattern};
 use relate_names::{LabelId, NamedToken, RelTypeId};
@@ -18,6 +17,7 @@ mod estimate;
 mod estimator_matrix_tests;
 mod junction;
 mod reverse;
+mod selection;
 mod selectivity;
 mod strategy;
 #[cfg(test)]
@@ -39,9 +39,9 @@ pub use junction::{
 };
 pub use reverse::{can_reverse_path, patterns_have_cross_inline_refs, reverse_path};
 use reverse::{
-    compact_hops, element_hops, has_reversible_quantified_elements, inline_refs_need_peer,
-    path_endpoints, pattern_inline_refs, pattern_own_vars, reversal_safe,
+    compact_hops, element_hops, has_reversible_quantified_elements, path_endpoints, reversal_safe,
 };
+pub(crate) use selection::order_patterns;
 pub use selectivity::SelectivityBucket;
 pub use strategy::{
     evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
@@ -388,7 +388,7 @@ pub fn seed_on_rel_start(rel: &RelPattern, reversed: bool) -> bool {
 /// the smaller seed endpoint wins (ADR-0218): that is the scan, and the
 /// expanded row count hides it. Equal seeds go to the more trustworthy
 /// seed basis; equal bases keep the written direction.
-fn choose_orientation(
+pub(super) fn choose_orientation(
     path: &PathPattern,
     bound: Bound<'_>,
     where_conjuncts: &[&Expr],
@@ -465,136 +465,6 @@ fn choose_orientation(
     } else {
         (false, written.walked)
     }
-}
-
-struct PendingPattern {
-    written: usize,
-    path: PathPattern,
-    inline_refs: HashSet<String>,
-    own_vars: HashSet<String>,
-}
-
-impl PendingPattern {
-    fn touches(&self, bound: Bound<'_>) -> bool {
-        relate_ir::path_pattern_vars(&self.path).any(|var| var.with_str(|text| bound(text)))
-            || self.inline_refs.iter().any(|var| bound(var.as_str()))
-    }
-}
-
-/// Indices in `pending` whose inline predicates do not depend on an unbound
-/// variable introduced by another pending pattern. Falls back to every pending
-/// index only on a cyclic cross-pattern inline reference (invalid Cypher; the
-/// executor reports `UndefinedVariable`).
-fn ready_pending_indices(pending: &[PendingPattern], bound: Bound<'_>) -> Vec<usize> {
-    let ready: Vec<usize> = (0..pending.len())
-        .filter(|&i| {
-            let item = &pending[i];
-            !pending.iter().enumerate().any(|(j, peer)| {
-                j != i
-                    && inline_refs_need_peer(
-                        &item.inline_refs,
-                        &item.own_vars,
-                        &peer.own_vars,
-                        bound,
-                    )
-            })
-        })
-        .collect();
-    if ready.is_empty() {
-        (0..pending.len()).collect()
-    } else {
-        ready
-    }
-}
-
-/// Greedy seed plus connected expansion: the cheapest ready pattern seeds, then
-/// each next ready pattern that shares a variable already bound (LABS-157), or
-/// the cheapest remaining ready one when none is connected. Orientation and the
-/// bound set advance with every chosen pattern; equal costs keep written order.
-pub(crate) fn order_patterns(
-    patterns: &mut Vec<PathPattern>,
-    prebound: &HashSet<String>,
-    where_clause: Option<&Expr>,
-    stats: &dyn PatternStats,
-) {
-    let where_conjuncts = where_conjuncts_of(where_clause);
-    if patterns.len() <= 1 {
-        if let Some(path) = patterns.first_mut() {
-            let bound_view = |name: &str| prebound.contains(name);
-            let (reversed, _) = choose_orientation(path, &bound_view, &where_conjuncts, stats);
-            if reversed {
-                reverse_path(path);
-            }
-        }
-        return;
-    }
-
-    let mut bound = prebound.clone();
-    let mut pending: Vec<PendingPattern> = std::mem::take(patterns)
-        .into_iter()
-        .enumerate()
-        .map(|(written, path)| {
-            let inline_refs = pattern_inline_refs(&path);
-            let own_vars = pattern_own_vars(&path);
-            PendingPattern {
-                written,
-                path,
-                inline_refs,
-                own_vars,
-            }
-        })
-        .collect();
-    let mut chosen = Vec::with_capacity(pending.len());
-    while !pending.is_empty() {
-        let bound_view = |name: &str| bound.contains(name);
-        let ready = ready_pending_indices(&pending, &bound_view);
-        let connected: Vec<usize> = if chosen.is_empty() {
-            Vec::new()
-        } else {
-            ready
-                .iter()
-                .copied()
-                .filter(|&idx| pending[idx].touches(&bound_view))
-                .collect()
-        };
-        let candidates = if connected.is_empty() {
-            &ready
-        } else {
-            &connected
-        };
-        let (index, (reversed, _)) = candidates
-            .iter()
-            .copied()
-            .map(|index| {
-                (
-                    index,
-                    choose_orientation(&pending[index].path, &bound_view, &where_conjuncts, stats),
-                )
-            })
-            .min_by_key(|&(index, (_, cost))| (cost, pending[index].written))
-            .expect("candidate set is non-empty");
-        let mut path = pending.remove(index).path;
-        if reversed {
-            reverse_path(&mut path);
-        }
-        add_pattern_vars(&mut bound, &path);
-        chosen.push(path);
-    }
-    *patterns = chosen;
-}
-
-/// Add one pattern's variables to a binding set — the ordering pass's own
-/// incremental scope, fed pattern by pattern as `order_patterns` commits
-/// each chosen orientation. The canonical IR walk supplies the names for
-/// both pattern representations.
-fn add_pattern_vars(bound: &mut HashSet<String>, p: &PathPattern) {
-    // Map-bridge feeds: the bound sets stay String-keyed; every IR name
-    // renders once, at its push.
-    bound.extend(
-        relate_ir::pattern_anchor_variables(p)
-            .into_iter()
-            .map(|name| name.to_string()),
-    );
 }
 
 #[cfg(test)]

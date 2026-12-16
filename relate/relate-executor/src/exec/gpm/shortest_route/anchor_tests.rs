@@ -17,7 +17,9 @@ use crate::exec::test_support::{
 use crate::graph::Graph;
 
 use super::anchor::{take_far_listings, with_list_limit, AnchorArm};
-use super::fixtures::{counting, gpm, run, sorted, DirectionExt, Selector, DIRS, SELECTORS};
+use super::fixtures::{
+    counting, gpm, ring, run, sorted, DirectionExt, Selector, BODY, DIRS, SELECTORS,
+};
 
 #[path = "fan_tests.rs"]
 mod fan_tests;
@@ -415,4 +417,30 @@ fn a_negated_label_endpoint_is_never_refused_by_the_listing_limit() {
         .expect("a superset list must not trip the listing refusal")
         .rows;
     assert_eq!(sorted(rows), gpm(&g, q));
+}
+
+/// REL8-3646: sibling comma-separated endpoint patterns bind both ends before
+/// `shortestPath()` / `allShortestPaths()` runs, so the route takes the
+/// bidirectional `Pair` arm rather than fanning from one end and tripping 51N23.
+#[test]
+fn comma_separated_endpoints_anchor_shortest_path_as_pair() {
+    let g = ring();
+    for q in [
+        format!(
+            "MATCH (a:N {{id: '0'}}), (b:N {{id: '27'}}), p = shortestPath((a){BODY}(b)) \
+             RETURN p"
+        ),
+        format!(
+            "MATCH p = shortestPath((a){BODY}(b)), (a:N {{id: '0'}}), (b:N {{id: '27'}}) \
+             RETURN p"
+        ),
+        format!(
+            "MATCH (a:N {{id: '0'}}), (b:N {{id: '27'}}), p = allShortestPaths((a){BODY}(b)) \
+             RETURN p"
+        ),
+    ] {
+        let (rows, counts) = run(&g, &q);
+        assert_eq!(counts.arms, vec![AnchorArm::Pair], "{q}");
+        assert_eq!(rows.len(), 1, "{q}");
+    }
 }

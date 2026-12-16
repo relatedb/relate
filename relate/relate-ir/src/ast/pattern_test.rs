@@ -8,7 +8,9 @@
 //! `label_expr`'s own suite build their subjects from.
 
 use super::super::label_expr_fixtures::{dynamic, label};
-use super::{LabelExpr, LabelScanShape, RelPattern, SmallName};
+use super::{
+    LabelExpr, LabelScanShape, PathCount, PathPattern, PathSelector, RelPattern, SmallName,
+};
 
 fn node(labels: &[&str], label_expr: Option<LabelExpr>) -> super::NodePattern {
     let mut np = super::NodePattern::anonymous();
@@ -301,4 +303,44 @@ fn the_types_list_serves_a_single_static_type_only() {
         !rel(&["A"], Some(LabelExpr::Not(Box::new(label("A"))))).type_expr_is_single_static_type()
     );
     assert!(!rel(&["A"], Some(LabelExpr::Wildcard)).type_expr_is_single_static_type());
+}
+
+#[test]
+fn path_selector_selectivity_pins_every_variant() {
+    let pattern_with = |selector: Option<PathSelector>| PathPattern {
+        selector,
+        ..PathPattern::default()
+    };
+
+    assert!(!pattern_with(None).has_selective_selector());
+
+    let variants = [
+        PathSelector::All,
+        PathSelector::Any(None),
+        PathSelector::Any(Some(PathCount::Literal(2))),
+        PathSelector::AnyShortest,
+        PathSelector::AllShortest,
+        PathSelector::Shortest {
+            count: Some(PathCount::Literal(2)),
+            group: false,
+        },
+        PathSelector::Shortest {
+            count: Some(PathCount::Literal(2)),
+            group: true,
+        },
+    ];
+    for selector in variants {
+        let expected = match &selector {
+            PathSelector::All => false,
+            PathSelector::Any(_)
+            | PathSelector::AnyShortest
+            | PathSelector::AllShortest
+            | PathSelector::Shortest { .. } => true,
+        };
+        assert_eq!(
+            pattern_with(Some(selector.clone())).has_selective_selector(),
+            expected,
+            "{selector:?}"
+        );
+    }
 }

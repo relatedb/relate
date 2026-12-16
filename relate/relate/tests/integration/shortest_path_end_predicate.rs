@@ -50,13 +50,12 @@ fn an_origin_satisfying_the_end_predicate_keeps_the_rejection() {
     let mut c = seeded();
     // The origin satisfies `e.level >= 0`, so the same-node pair forms and
     // 51N23 rejects it exactly as before.
-    let err = common::rows::err_text(c.query(
+    common::rows::assert_ce_rejection(
+        &mut c,
         "MATCH p = shortestPath((:N {level: 0})-[r*]-(e:N WHERE e.level >= 0)) \
          RETURN count(p) AS c",
-    ));
-    assert!(
-        err.contains("start and end nodes are the same"),
-        "the satisfying-origin pair still rejects, got {err}"
+        common::ce_errors::SHORTEST_PATH_COMMON_END_NODES_SUFFIX,
+        "SemanticError",
     );
 }
 

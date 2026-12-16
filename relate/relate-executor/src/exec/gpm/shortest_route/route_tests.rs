@@ -8,7 +8,7 @@ use crate::graph::Graph;
 use crate::test_support::ints;
 
 use super::fixtures::{
-    gpm, on_route, parity, plain, run, self_loops, shortcut, sorted, Counts, SELECTORS,
+    declines, gpm, on_route, parity, plain, run, self_loops, shortcut, sorted, Counts, SELECTORS,
 };
 use super::with_forced_gpm;
 
@@ -426,22 +426,38 @@ fn filtered_unbounded_walk_reads_the_gpm_unbounded_cap() {
     assert_eq!(gpm(&g, q), expect(&[&[Int(40)]]));
 }
 
-/// A path-reading `WHERE` conjunct that also names a variable a *later*
-/// pattern in the same `MATCH` binds cannot be decided while the search runs:
-/// the route declines it to enumeration — an explicit outcome, never a silent
-/// "satisfied" — and the rows are exactly the GPM route's.
+/// A plain sibling pattern referenced in `WHERE` is ordered ahead of `p` by
+/// the planner (REL8-3646), so `x` is already bound when the search runs and
+/// the shortest route can decide `length(p) = x.id` directly.
 #[test]
-fn where_conjunct_reading_a_later_pattern_name_declines_the_route() {
+fn where_conjunct_reading_a_plain_sibling_orders_sibling_ahead_and_routes() {
     let g = shortcut();
     let q = "MATCH p = shortestPath((a {id: 0})-[*]->(b {id: 3})), (x {id: 2}) \
              WHERE length(p) = x.id RETURN length(p)";
-    let (rows, counts) = run(&g, q);
+    assert_eq!(on_route(&g, q), expect(&[&[Int(2)]]));
+    assert_eq!(parity(&g, q).route_runs, 1);
+}
+
+/// A path-reading `WHERE` conjunct that also names a variable a *later*
+/// pattern in the same `MATCH` binds cannot be decided while the search runs:
+/// the route declines `p` to enumeration — an explicit outcome, never a silent
+/// "satisfied" — and the rows are exactly the GPM route's.
+///
+/// Pairing `p` with a second selective pattern `q` whose start node carries an
+/// inline `WHERE` (which `guard.rs` keeps on GPM, so `q` never increments
+/// `route_runs`) makes `counts.route_runs == 0` unambiguously prove `p` itself
+/// declined.
+#[test]
+fn where_conjunct_reading_a_later_pattern_name_declines_the_route() {
+    let g = shortcut();
+    let q = "MATCH p = shortestPath((a {id: 0})-[*]->(b {id: 3})), \
+                   q = shortestPath((c WHERE c.id = 0)-[*]->(d {id: 3})) \
+             WHERE length(p) = length(q) RETURN length(p)";
     assert_eq!(
-        counts.route_runs, 0,
-        "the route chose a trail its predicate could not decide"
+        declines(&g, q),
+        expect(&[&[Int(2)]]),
+        "the enumeration stopped matching"
     );
-    assert_eq!(rows, vec![vec![Int(2)]], "the enumeration stopped matching");
-    assert_eq!(sorted(rows), gpm(&g, q));
 }
 
 /// The same predicate over variables the route binds itself is decidable, so

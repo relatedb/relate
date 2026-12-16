@@ -23,3 +23,4 @@ relate-catalog = { workspace = true }
 # test-only, the feature rides this dev-dep edge, never the normal
 # one — the relate-executor `test-hooks` precedent.
 relate-ir = { workspace = true, features = ["test-hooks"] }
+relate-test-support = { workspace = true }

@@ -54,6 +54,12 @@ pub const USE_WITH_ADMIN_SUFFIX: &str =
 pub const NEEDS_SYSTEM_DATABASE_SUFFIX: &str =
     "This is an administration command and it should be executed against the system database: ";
 
+/// 51N23 (`ShortestPathCommonEndNodesForbiddenException`, live Neo4j 2026.10.1):
+/// `shortestPath()` / `allShortestPaths()` rejecting a start and end pair
+/// that resolve to the same node (`relate-executor/src/shortest/mod.rs`).
+pub const SHORTEST_PATH_COMMON_END_NODES_SUFFIX: &str =
+    "ShortestPathCommonEndNodes: The shortest path algorithm does not work when the start and end nodes are the same.";
+
 /// CE 42NA7 text (ADR-0116 §3, §7; testdata/ce-errors/neo4j-ce.json
 /// `byelementid_unknown`): an element id naming no database, echoed inside
 /// CE's backticks — the one spelling the `USE` routing suite and the

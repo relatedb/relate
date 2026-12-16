@@ -17,6 +17,7 @@ mod deferred_group;
 mod range;
 mod seek;
 mod selectivity;
+mod shortest_path;
 mod tail;
 mod walk_cost;
 
@@ -205,16 +206,26 @@ impl PatternStats for Stub {
     }
 }
 
+/// Parse `cypher`, plan it with `stats`, and return the `MATCH` patterns at
+/// `clause_idx` — the `order::tests` tree's shared recipe.
+fn patterns_of_clause(
+    cypher: &str,
+    clause_idx: usize,
+    stats: &dyn PatternStats,
+) -> Vec<PathPattern> {
+    let query = relate_front::parse_and_lower(cypher).unwrap();
+    let plan = plan_with_stats(query, &mut |_| false, stats).unwrap();
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[clause_idx] else {
+        panic!("expected MATCH at clause {clause_idx}");
+    };
+    patterns.clone()
+}
+
 /// Parse `cypher`, plan it with `stats`, and return the leading MATCH's
 /// patterns — the `order` test tree's shared recipe (the estimator
 /// matrix tests read a planned first hop through it too).
 pub(super) fn patterns_of(cypher: &str, stats: &dyn PatternStats) -> Vec<PathPattern> {
-    let query = relate_front::parse_and_lower(cypher).unwrap();
-    let plan = plan_with_stats(query, &mut |_| false, stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
-        panic!("expected a leading MATCH");
-    };
-    patterns.clone()
+    patterns_of_clause(cypher, 0, stats)
 }
 
 /// The pattern's written first hop — parse only, no planning: the

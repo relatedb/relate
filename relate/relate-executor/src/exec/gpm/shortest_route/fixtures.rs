@@ -197,22 +197,23 @@ pub(super) fn gpm_params(g: &Graph, q: &str, params: &BTreeMap<String, Value>) -
     }))
 }
 
-/// The route's answer to `q` is the GPM walk's — rows, or the same error —
-/// and returns the run's [`Counts`].
-pub(super) fn parity(g: &Graph, q: &str) -> Counts {
-    parity_params(g, q, &BTreeMap::new())
+#[derive(Clone, Copy)]
+enum RouteExpectation {
+    Takes,
+    Declines,
 }
 
-/// Assert that the route declines `q` (`route_runs == 0`) while the GPM
-/// fallback still answers identically to forced GPM (order-insensitive).
-pub(super) fn declines(g: &Graph, q: &str) {
-    let (routed, counts) = run(g, q);
-    assert_eq!(counts.route_runs, 0, "expected decline for {q}");
-    assert_eq!(sorted(routed), gpm(g, q), "{q}");
+struct RouteRun {
+    answer: Result<Vec<Vec<Value>>, relate_core::Error>,
+    counts: Counts,
 }
 
-/// [`parity`] with statement parameters.
-pub(super) fn parity_params(g: &Graph, q: &str, params: &BTreeMap<String, Value>) -> Counts {
+fn check_parity(
+    g: &Graph,
+    q: &str,
+    params: &BTreeMap<String, Value>,
+    expect: RouteExpectation,
+) -> RouteRun {
     let (routed, counts) = counting(|| try_exec_cypher_params(g, q, params));
     let (oracle, oracle_counts) =
         counting(|| with_forced_gpm(|| try_exec_cypher_params(g, q, params)));
@@ -220,14 +221,40 @@ pub(super) fn parity_params(g: &Graph, q: &str, params: &BTreeMap<String, Value>
         oracle_counts.route_runs, 0,
         "the oracle must bypass the route for {q}"
     );
+    let routed = routed.map(|r| sorted(r.rows));
+    let oracle = oracle.map(|o| sorted(o.rows));
     // One equality over both answers: the rows, or the same typed error.
-    assert_eq!(
-        routed.map(|r| sorted(r.rows)),
-        oracle.map(|o| sorted(o.rows)),
-        "route and gpm disagree for {q}"
-    );
-    assert!(counts.route_runs > 0, "the route must take {q}");
-    counts
+    assert_eq!(routed, oracle, "route and gpm disagree for {q}");
+    match expect {
+        RouteExpectation::Takes => assert!(counts.route_runs > 0, "the route must take {q}"),
+        RouteExpectation::Declines => {
+            assert_eq!(counts.route_runs, 0, "expected decline for {q}")
+        }
+    }
+    RouteRun {
+        answer: routed,
+        counts,
+    }
+}
+
+/// The route's answer to `q` is the GPM walk's — rows, or the same error —
+/// and returns the run's [`Counts`].
+pub(super) fn parity(g: &Graph, q: &str) -> Counts {
+    parity_params(g, q, &BTreeMap::new())
+}
+
+/// Assert that the route declines `q` (`route_runs == 0`) while the GPM
+/// fallback still answers identically to forced GPM (order-insensitive),
+/// returning the sorted rows.
+pub(super) fn declines(g: &Graph, q: &str) -> Vec<Vec<Value>> {
+    check_parity(g, q, &BTreeMap::new(), RouteExpectation::Declines)
+        .answer
+        .unwrap_or_else(|e| panic!("expected rows on decline for {q}, got {e}"))
+}
+
+/// [`parity`] with statement parameters.
+pub(super) fn parity_params(g: &Graph, q: &str, params: &BTreeMap<String, Value>) -> Counts {
+    check_parity(g, q, params, RouteExpectation::Takes).counts
 }
 
 /// `rows` in [`Value::order_by_cmp`] order, for order-insensitive

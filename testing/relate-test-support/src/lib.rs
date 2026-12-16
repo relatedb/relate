@@ -53,6 +53,7 @@ pub mod range_index;
 pub mod read_log;
 pub mod recording_engine;
 pub mod rng;
+pub mod shortest_path_order;
 pub mod stacks;
 /// The merged-test-binary guard (`assert_every_file_is_declared`).
 pub mod test_binaries;
