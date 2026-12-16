@@ -1,7 +1,7 @@
 use crate::abi::relate_status;
 use crate::params::{relate_params_free, relate_params_new, relate_params_put_int};
 use crate::result::*;
-use crate::support::{run, run_any, run_classify, run_query, Session};
+use crate::support::{run, run_any, run_classify, run_query, text, Session};
 use std::ffi::CStr;
 use std::ptr;
 
@@ -426,12 +426,7 @@ fn ffi_result_plan_cache_end_to_end_transitions() {
 
         // Classification / EXPLAIN shape bypasses the plan cache.
         let classified = run_classify(conn, "MATCH (n:User {id: 1}) RETURN n.name", ptr::null());
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(classified))
-                .to_str()
-                .unwrap(),
-            "bypassed"
-        );
+        assert_eq!(text(relate_result_plan_cache(classified)), "bypassed");
         relate_destroy_result(classified);
 
         // Reserved parameter map prefix (__AUTO_*) also bypasses the plan cache.
@@ -442,43 +437,23 @@ fn ffi_result_plan_cache_end_to_end_transitions() {
             relate_status::RELATE_OK
         ));
         let bypassed = run_query(conn, "MATCH (n:User {id: 1}) RETURN n.name", p);
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(bypassed))
-                .to_str()
-                .unwrap(),
-            "bypassed"
-        );
+        assert_eq!(text(relate_result_plan_cache(bypassed)), "bypassed");
         relate_destroy_result(bypassed);
         relate_params_free(p);
 
         // First run: cache miss, compiles and inserts template.
         let first = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(first))
-                .to_str()
-                .unwrap(),
-            "miss"
-        );
+        assert_eq!(text(relate_result_plan_cache(first)), "miss");
         relate_destroy_result(first);
 
         // Same query: hit-raw-fastpath.
         let raw = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(raw))
-                .to_str()
-                .unwrap(),
-            "hit-raw-fastpath"
-        );
+        assert_eq!(text(relate_result_plan_cache(raw)), "hit-raw-fastpath");
         relate_destroy_result(raw);
 
         // Same template with different literal: hit-template.
         let templated = run(conn, "MATCH (n:User {id: 2}) RETURN n.name");
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(templated))
-                .to_str()
-                .unwrap(),
-            "hit-template"
-        );
+        assert_eq!(text(relate_result_plan_cache(templated)), "hit-template");
         relate_destroy_result(templated);
 
         // Schema DDL moves full-invalidation epoch.
@@ -486,12 +461,7 @@ fn ffi_result_plan_cache_end_to_end_transitions() {
 
         // Next run of cached template re-plans.
         let replanned = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
-        assert_eq!(
-            CStr::from_ptr(relate_result_plan_cache(replanned))
-                .to_str()
-                .unwrap(),
-            "replan"
-        );
+        assert_eq!(text(relate_result_plan_cache(replanned)), "replan");
         relate_destroy_result(replanned);
     }
 }
