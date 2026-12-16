@@ -247,15 +247,14 @@ pub(crate) fn rows_logical_bytes(rows: &[Row]) -> u64 {
 
 /// The one retaining value collector (ADR-0463): charge the output
 /// container's slot buffer, then land each value with its owned payload.
-/// Every charged list-building site — the two comprehension projections
-/// and the list literal — routes through it, so the charge protocol has
-/// one spelling; the aggregate evaluator reaches it through the rebuilt
-/// literal's scalar `eval` arm.
-pub(crate) fn retain_values(
+/// Every charged value-sequence site routes through it (directly, or
+/// through its Cypher-list wrapper [`retain_values`]), so the charge
+/// protocol has one spelling.
+pub(crate) fn retain_value_vec(
     graph: &ExecGraph<'_>,
     bound: usize,
     values: impl Iterator<Item = Result<Value>>,
-) -> Result<Value> {
+) -> Result<Vec<Value>> {
     let mut retained = graph.retain_slots(bound)?;
     let mut out = Vec::with_capacity(bound);
     for value in values {
@@ -263,7 +262,19 @@ pub(crate) fn retain_values(
         retained.add_owned(graph, &value)?;
         out.push(value);
     }
-    Value::checked_list(out)
+    Ok(out)
+}
+
+/// The Cypher-list form of [`retain_value_vec`]: the two comprehension
+/// projections and the list literal wrap the collected sequence as a
+/// depth-checked `Value::List`; the aggregate evaluator reaches it
+/// through the rebuilt literal's scalar `eval` arm.
+pub(crate) fn retain_values(
+    graph: &ExecGraph<'_>,
+    bound: usize,
+    values: impl Iterator<Item = Result<Value>>,
+) -> Result<Value> {
+    Value::checked_list(retain_value_vec(graph, bound, values)?)
 }
 
 /// The one retaining map collector — the map twin of [`retain_values`]:

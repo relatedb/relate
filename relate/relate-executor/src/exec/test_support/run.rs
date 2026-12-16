@@ -189,6 +189,15 @@ pub(crate) fn batches_ledger(batches: u64, slots: usize) -> TokenLedger {
     )
 }
 
+/// Two rows past one batch bound: a write suite's driving length, so the
+/// first batch ends before the rows its tail depends on — the one
+/// declaration every batch-split pin reads.
+pub(crate) const PAST_BATCH_ROWS: usize = crate::consumer::BATCH_ROWS + 2;
+
+/// Sixteen batches: a streamed pin's driving length, so a drain holds
+/// more than the pin's pool where the stream holds one batch.
+pub(crate) const STREAMED_ROWS: usize = 16 * crate::consumer::BATCH_ROWS;
+
 /// Run `f` with the thread-local disable-flag `flag` forced on, restoring
 /// it on the way out — including on unwind, so a panicking assertion
 /// inside the closure cannot leave the path disabled for every later test

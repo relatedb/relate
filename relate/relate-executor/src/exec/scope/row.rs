@@ -86,7 +86,7 @@ pub(crate) fn star_distinct_columns(
 /// it as its own and skips items it never evaluated.
 ///
 /// Not for the imperative bodies (`exec_conditional`'s `WHEN`/`ELSE`
-/// branches, `exec_foreach`'s per-element body): they run on the caller's
+/// branches, `foreach_from_stream`'s per-element body): they run on the caller's
 /// row unchanged — a sink projection only ever feeds the clause
 /// immediately after its MATCH, so a `Conditional`/`Foreach` body can never
 /// receive sink-parked `__ord*`/`__agg_*` rows, and no strip is needed.

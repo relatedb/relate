@@ -5,17 +5,13 @@
 //! writes.
 
 use super::batch_tail::BATCH_ROWS;
-use super::test_support::{batches_ledger, count_of, exec_autocommit};
+// `N`: every wrap statement's driving length, two rows past the batch
+// bound, so the first batch ends before the keys its tail reads.
+use super::test_support::{
+    autocommit_int, batches_ledger, count_of, exec_autocommit, PAST_BATCH_ROWS as N, STREAMED_ROWS,
+};
 use crate::graph::Graph;
 use crate::test_support::assert_pool_refusal;
-
-/// Every wrap statement's driving length: two rows past the batch
-/// bound, so the first batch ends before the keys its tail reads.
-const N: usize = BATCH_ROWS + 2;
-
-/// The streamed pins' driving length: sixteen batches, so a drain would
-/// hold more than either pin's pool where the stream holds one batch.
-const STREAMED_ROWS: usize = 16 * BATCH_ROWS;
 
 /// The reported repro: the MERGE's batch-1 reach into CREATE's pending
 /// batch 2 created a duplicate — `N + 1` nodes for `N` distinct keys,
@@ -242,11 +238,6 @@ fn one_t() -> Graph {
     g
 }
 
-/// The `count(*)` of `cypher` over `g`.
-fn count(g: &Graph, cypher: &str) -> i64 {
-    count_of(&exec_autocommit(g, cypher).unwrap())
-}
-
 /// The reported repro (ADR-0859): a `MERGE` whose key a following `SET`
 /// rewrites re-created the node in every later batch — five nodes for
 /// 5,000 rows. The `SET` conflicts with the `MERGE`'s pending pattern
@@ -256,7 +247,7 @@ fn count(g: &Graph, cypher: &str) -> i64 {
 fn a_merge_then_a_set_of_its_key_creates_one_node() {
     let g = Graph::default();
     assert_eq!(
-        count(
+        autocommit_int(
             &g,
             &format!(
                 "UNWIND range(1, {N}) AS x MERGE (m:Zed {{name: 'Heat'}}) \
@@ -265,7 +256,7 @@ fn a_merge_then_a_set_of_its_key_creates_one_node() {
         ),
         1
     );
-    assert_eq!(count(&g, "MATCH (z:Zed) RETURN count(*) AS c"), 1);
+    assert_eq!(autocommit_int(&g, "MATCH (z:Zed) RETURN count(*) AS c"), 1);
 }
 
 /// The same hazard through a `REMOVE` of the key, of the label, and
@@ -288,7 +279,7 @@ fn a_merge_then_a_remove_or_a_mapped_set_creates_one_node() {
     ] {
         let g = Graph::default();
         exec_autocommit(&g, &format!("UNWIND range(1, {N}) AS x {statement}")).unwrap();
-        assert_eq!(count(&g, check), 1, "{statement}");
+        assert_eq!(autocommit_int(&g, check), 1, "{statement}");
     }
 }
 
@@ -306,7 +297,7 @@ fn a_second_set_of_one_key_lands_after_the_first() {
         ),
     )
     .unwrap();
-    assert_eq!(count(&g, "MATCH (t:T) RETURN t.v AS v"), -1);
+    assert_eq!(autocommit_int(&g, "MATCH (t:T) RETURN t.v AS v"), -1);
 }
 
 /// Read after write: a `RETURN` reading the written key reads it after
@@ -315,7 +306,7 @@ fn a_second_set_of_one_key_lands_after_the_first() {
 fn a_read_of_a_written_key_sees_every_batch() {
     let g = one_t();
     assert_eq!(
-        count(
+        autocommit_int(
             &g,
             &format!("MATCH (t:T) UNWIND range(1, {N}) AS i SET t.v = i RETURN t.v AS v LIMIT 1"),
         ),
@@ -352,7 +343,7 @@ fn a_returned_entity_carries_every_batchs_writes() {
 fn a_label_read_sees_a_label_a_later_batch_set() {
     let g = one_t();
     assert_eq!(
-        count(
+        autocommit_int(
             &g,
             &format!(
                 "MATCH (t:T) UNWIND range(1, {N}) AS i \
@@ -376,12 +367,12 @@ fn a_pending_read_of_a_key_runs_before_its_write() {
     )
     .unwrap();
     assert_eq!(
-        count(&g, "MATCH (l:Log) WHERE l.val <> 0 RETURN count(*) AS c"),
+        autocommit_int(&g, "MATCH (l:Log) WHERE l.val <> 0 RETURN count(*) AS c"),
         0
     );
     let g = one_t();
     assert_eq!(
-        count(
+        autocommit_int(
             &g,
             &format!(
                 "MATCH (m:T) UNWIND range(1, {N}) AS i UNWIND [m.v] AS old \

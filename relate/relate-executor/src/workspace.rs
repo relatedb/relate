@@ -209,12 +209,20 @@ pub(crate) fn owned_heap(value: &Value) -> u64 {
     }
 }
 
+/// The slot buffer and owned payloads of a uniquely owned value vector —
+/// the one spelling [`unique_list`] and any retained `Vec<Value>` (such as
+/// FOREACH's isolated lists) share.
+#[inline]
+pub(crate) fn value_vec_heap(items: &[Value]) -> u64 {
+    buffer_bytes(items.len(), size_of::<Value>() as u64) + items.iter().map(owned_heap).sum::<u64>()
+}
+
 #[inline]
 fn unique_list(items: &Arc<Vec<Value>>) -> u64 {
     if Arc::strong_count(items) != 1 {
         return 0;
     }
-    buffer_bytes(items.len(), size_of::<Value>() as u64) + items.iter().map(owned_heap).sum::<u64>()
+    value_vec_heap(items)
 }
 
 #[inline]

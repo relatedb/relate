@@ -81,6 +81,12 @@ pub(crate) fn exec_autocommit(g: &Graph, cypher: &str) -> Result<QueryResult> {
     Ok(result)
 }
 
+/// The one integer cell (a count, a property) of one [`exec_autocommit`]
+/// statement's one-row answer, unwrapped — the write suites' pin reader.
+pub(crate) fn autocommit_int(g: &Graph, cypher: &str) -> i64 {
+    super::count_of(&exec_autocommit(g, cypher).unwrap())
+}
+
 /// [`exec_write`] on a fresh scratch, unwrapped; the scratch is dropped
 /// without committing, so the graph is untouched. The uncommitted
 /// counterpart of [`exec_autocommit`].

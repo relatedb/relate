@@ -39,7 +39,7 @@ use super::closed_conjuncts::check_part_closed_conjuncts;
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
 use super::feed::RowStream;
-use super::foreach::exec_foreach;
+use super::foreach::{foreach_from_stream, ForeachSpec};
 use super::ladder_facts::LadderFacts;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
@@ -591,24 +591,21 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 clauses,
                 ..
             } => {
-                let foreach_scope = current_scope(&self.working, self.base_scope).to_owned_scope();
-                write_and_defer(
-                    stream,
-                    record,
-                    move |rows| {
-                        exec_foreach(
-                            ctx,
-                            &rows,
-                            variable,
-                            list,
-                            clauses,
-                            qctx,
-                            Scope::from(foreach_scope.as_ref()),
-                        )?;
-                        Ok(rows)
-                    },
-                    metrics_tick,
-                )?
+                // The input policy (list isolation's whole-input hold vs
+                // the barrier) lives in the FOREACH arm; the arm's own
+                // stream reports the clause's rows.
+                let spec = ForeachSpec {
+                    variable,
+                    list,
+                    clauses,
+                };
+                let scope = current_scope(&self.working, self.base_scope);
+                let foreach =
+                    foreach_from_stream(ctx, stream, spec, scope, record, move |seed, scope| {
+                        run_nested_clauses(ctx.graph, clauses, ctx.params, vec![seed], qctx, scope)
+                            .map(drop)
+                    })?;
+                defer_produced(foreach, metrics_tick)
             }
             Clause::Use { .. } => stream,
             Clause::Match { .. } => {
