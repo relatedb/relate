@@ -16,10 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate::{Connection, Database, Value};
-use relate_executor::{
-    set_vector_filter_first_denied_labels_for_tests, take_vector_companion_serves,
-    take_vector_filter_first_companion_scans,
-};
+use relate_executor::{take_vector_companion_serves, take_vector_filter_first_companion_scans};
 use relate_test_support::corpus::gaussian;
 use relate_test_support::rng::Rng;
 
@@ -167,10 +164,11 @@ fn score_first_answer(
     statement: &str,
     p: &BTreeMap<String, Value>,
 ) -> Vec<(i64, u64)> {
-    set_vector_filter_first_denied_labels_for_tests(&[label]);
+    // The counter is read while the guard is still held: the post-condition
+    // is checked inside the exclusive denied window.
+    let _denied = common::deny_list::DeniedLabels::new(&[label]);
     let _ = take_vector_companion_serves(label);
     let rows = common::vector::answer(c, statement, p);
-    set_vector_filter_first_denied_labels_for_tests(&[]);
     assert!(
         take_vector_companion_serves(label) > 0,
         "the oracle is the score-first COMPANION: {statement}"
@@ -458,13 +456,13 @@ fn measure_filtered_companion_latency_and_recall() {
             ff_ms.push(t.elapsed().as_secs_f64() * 1e3);
             let ff_mask = take_vector_filter_first_companion_scans(MEASURE);
             let ff_comp = take_vector_companion_serves(MEASURE);
-            set_vector_filter_first_denied_labels_for_tests(&[MEASURE]);
+            let denied = common::deny_list::DeniedLabels::new(&[MEASURE]);
             let _ = take_vector_companion_serves(MEASURE);
             let t = std::time::Instant::now();
             let want = common::vector::answer(&mut c, &statement, &p);
             sf_ms.push(t.elapsed().as_secs_f64() * 1e3);
             let sf_comp = take_vector_companion_serves(MEASURE);
-            set_vector_filter_first_denied_labels_for_tests(&[]);
+            drop(denied);
             assert_eq!(got, want, "bit-identical at {selectivity}");
             println!(
                 "  {selectivity} arm paths: ff mask={ff_mask} companion={ff_comp}; sf companion={sf_comp}"

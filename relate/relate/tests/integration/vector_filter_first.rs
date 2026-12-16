@@ -10,10 +10,7 @@
 //! read each other's scans.
 
 use relate::Value;
-use relate_executor::{
-    set_vector_filter_first_denied_labels_for_tests, take_vector_filter_first_parallel_scans,
-    take_vector_filter_first_scans,
-};
+use relate_executor::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
 
 use crate::common;
 
@@ -69,10 +66,8 @@ fn denied_answer(
     statement: &str,
     p: &std::collections::BTreeMap<String, Value>,
 ) -> Vec<(i64, u64)> {
-    set_vector_filter_first_denied_labels_for_tests(&[label]);
-    let rows = common::vector::answer(c, statement, p);
-    set_vector_filter_first_denied_labels_for_tests(&[]);
-    rows
+    let _denied = common::deny_list::DeniedLabels::new(&[label]);
+    common::vector::answer(c, statement, p)
 }
 
 /// One differential step: the filter-first run must engage the pre-filter
@@ -538,4 +533,29 @@ fn a_large_label_pass_runs_on_the_pool() {
             "a 5,000-row label pass must engage the morsel pool"
         );
     }
+}
+
+/// The guard serializes denied sections: eight threads each hold a denial
+/// for a moment, and no two are ever inside at once. Without the lock the
+/// occupancy counter exceeds one.
+#[test]
+fn denied_sections_never_overlap() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static INSIDE: AtomicUsize = AtomicUsize::new(0);
+    static MAX_INSIDE: AtomicUsize = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            s.spawn(move || {
+                for _ in 0..20 {
+                    let _denied =
+                        common::deny_list::DeniedLabels::new(&[&format!("overlap_probe_{t}")]);
+                    let now = INSIDE.fetch_add(1, Ordering::SeqCst) + 1;
+                    MAX_INSIDE.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    INSIDE.fetch_sub(1, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(MAX_INSIDE.load(Ordering::SeqCst), 1);
 }
