@@ -19,6 +19,16 @@ on:
       - "scripts/tests/fixtures/repo-signing/**"
       - "extensions/*/Cargo.toml"
       - "extensions/*/package/extension.json"
+      # Shard coverage (test-shard-coverage.bats) checks workspace
+      # membership against .sonic/ci.yml's shard lists; trigger whenever
+      # a member manifest or shard list changes so a new crate cannot
+      # land uncovered and break unrelated PRs.
+      - "Cargo.toml"
+      - "relate/*/Cargo.toml"
+      - "surfaces/*/Cargo.toml"
+      - "testing/*/Cargo.toml"
+      - ".sonic/ci.yml"
+      - ".github/workflows/review-scripts-test.yml"
       - ".agents/skills/stellar-review/tools/**"
       - ".agents/skills/stellar-review/passes/**"
       - ".agents/skills/stellar-review/SKILL.md"

@@ -225,6 +225,7 @@ stages:
             relate-test-support
             relate-codec-fixture
             relate-graph-examples
+            relate-property-bench
           ) ;;
           *) echo "unknown shard: $shard" >&2; exit 1 ;;
         esac
