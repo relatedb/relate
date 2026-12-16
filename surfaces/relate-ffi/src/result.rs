@@ -13,7 +13,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::OnceLock;
 
-use relate::{value_to_cypher, Error, Namespace, QueryResult, QueryStats, QueryType};
+use relate::{
+    value_to_cypher, Error, Namespace, PlanCacheOutcome, QueryResult, QueryStats, QueryType,
+};
 use relate_model::wire;
 
 use crate::abi::engine_error_json;
@@ -46,6 +48,16 @@ fn query_type_to_cstr(qt: QueryType) -> &'static CStr {
         QueryType::Write => c"w",
         QueryType::ReadWrite => c"rw",
         QueryType::Schema => c"s",
+    }
+}
+
+pub(crate) fn plan_cache_to_cstr(outcome: PlanCacheOutcome) -> &'static CStr {
+    match outcome {
+        PlanCacheOutcome::HitTemplate => c"hit-template",
+        PlanCacheOutcome::HitRawFastPath => c"hit-raw-fastpath",
+        PlanCacheOutcome::Replan => c"replan",
+        PlanCacheOutcome::Miss => c"miss",
+        PlanCacheOutcome::Bypassed => c"bypassed",
     }
 }
 
@@ -83,6 +95,10 @@ struct Rows {
     /// write with returned columns) or `"s"` (schema), the split per
     /// ADR-0332.
     query_type: &'static CStr,
+    /// The statement's plan-cache outcome (ADR-0503, ADR-0687, ADR-0700),
+    /// stamped at construction: `"hit-template"`, `"hit-raw-fastpath"`,
+    /// `"replan"`, `"miss"` or `"bypassed"`.
+    plan_cache: &'static CStr,
     /// The statement's query stats (ADR-0216), held inline to avoid heap
     /// allocation on statement pack.
     stats: QueryStats,
@@ -196,6 +212,7 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
         .collect();
     let namespace = namespace_to_cstr(r.header.namespace);
     let query_type = query_type_to_cstr(r.header.query_type);
+    let plan_cache = plan_cache_to_cstr(r.plan_cache());
     // The agent-native plan document (LABS-370): projected here, at the
     // one result-construction boundary, from the engine's plan tree through
     // the shared model projection — empty when the statement planned none.
@@ -237,6 +254,7 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
             cells,
             namespace,
             query_type,
+            plan_cache,
             stats,
             stats_json,
             plan_json,
@@ -342,6 +360,23 @@ pub unsafe extern "C" fn relate_result_query_type(
     result: *mut relate_query_result,
 ) -> *const c_char {
     unsafe { guard_rows(result, ptr::null(), |r| r.query_type.as_ptr()) }
+}
+
+/// The statement's plan-cache stage (ADR-0503, ADR-0687, ADR-0700): exactly
+/// `"hit-template"`, `"hit-raw-fastpath"`, `"replan"`, `"miss"` or
+/// `"bypassed"`.
+///
+/// The returned pointer is owned by the result and valid until
+/// `relate_destroy_result`; it must NOT be freed. NULL on an error result.
+/// NULL result -> NULL.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_result_plan_cache(
+    result: *mut relate_query_result,
+) -> *const c_char {
+    unsafe { guard_rows(result, ptr::null(), |r| r.plan_cache.as_ptr()) }
 }
 
 /// # Safety

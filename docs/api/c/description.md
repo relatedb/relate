@@ -65,7 +65,10 @@ Every good result carries metadata (ADR-0285), readable while the result
 lives (result-owned; freed by `relate_destroy_result`):
 `relate_result_query_type` is the statement's plan-time classification —
 `"r"`, `"w"`, `"rw"` or `"s"` (ADR-0162) — so a client can tell reads from
-writes without parsing Cypher. `relate_classify_params` (ADR-0773) goes
+writes without parsing Cypher. `relate_result_plan_cache` reports which
+plan-cache stage (ADR-0503, ADR-0687, ADR-0700) served the plan —
+`"hit-template"`, `"hit-raw-fastpath"`, `"replan"`, `"miss"` or `"bypassed"`.
+`relate_classify_params` (ADR-0773) goes
 further: it plans the statement **as sent** — parameters bound, nothing
 executed, a caller-typed `PROFILE` included — and answers the EXPLAIN
 run's result shape (query type, structured plan, plan-time notifications,

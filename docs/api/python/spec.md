@@ -496,6 +496,14 @@ are stamped at the end of execution):
   dispatch — or the EXPLAIN plan render for an `EXPLAIN` statement. Their
   sum never exceeds `elapsed_ms` (the inter-stage gaps stay in the total
   alone); the total keeps its ADR-0221 meaning.
+- `QueryResult.plan_cache` (`str`) — the statement's plan-cache outcome
+  (LABS-1120): which ADR-0503 stage served the plan — `"hit-template"`
+  (stage 2 parameterized template match), `"hit-raw-fastpath"` (stage 1 exact
+  statement match), `"replan"` (an invalidation epoch moved or value statistics
+  changed, so the entry replanned before serving), `"miss"` (no entry matched;
+  original compile), or `"bypassed"` (cache not consulted: statement bypassed,
+  reserved parameter prefix used, or uncacheable statement). Explains a hit's
+  near-zero `parse_ms`.
 - `QueryResult.column_types` (`list[str]`) — the engine-reported per-column
   type names (ADR-0224): one of the 18 canonical names (`STRING`, `INTEGER`,
   `FLOAT`, `BOOLEAN`, `NODE`, `RELATIONSHIP`, `PATH`, `LIST`, `MAP`, `POINT`,
@@ -706,7 +714,8 @@ See [`examples/result_graph.py`](examples/result_graph.py).
 `.stats`, with Neo4j's counting, ADR-0309: labels per node, one
 `properties_set` per property write, schema DDL in the index and
 constraint counters), `namespace` (resolved, ADR-0285), `query_type` (`r`/`w`/`rw`/`s`),
-`elapsed_ms` — the engine-reported wall-clock milliseconds for the
+`plan_cache` (LABS-1120: `"hit-template"`, `"hit-raw-fastpath"`, `"replan"`,
+`"miss"`, or `"bypassed"`), `elapsed_ms` — the engine-reported wall-clock milliseconds for the
 statement (ADR-0221): parse, plan and run, stamped once in the engine and
 excluding client-side row handling — with its phase split
 `parse_ms`/`plan_ms`/`execute_ms` (ADR-0491: the PARSE / PLAN / EXECUTE

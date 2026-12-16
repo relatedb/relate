@@ -36,6 +36,7 @@ def _summary_of(result: Any) -> "ResultSummary":
         parse_ms=result.parse_ms,
         plan_ms=result.plan_ms,
         execute_ms=result.execute_ms,
+        plan_cache=result.plan_cache,
         notifications=result.notifications,
         plan=result.plan,
         bookmark=result.bookmark,
@@ -53,7 +54,9 @@ class ResultSummary:
     client-side row handling. ``parse_ms``, ``plan_ms`` and
     ``execute_ms`` (ADR-0491) split that total into its PARSE / PLAN /
     EXECUTE windows — disjoint sub-windows whose sum never exceeds
-    ``elapsed_ms``. ``notifications`` is the engine-native
+    ``elapsed_ms``. ``plan_cache`` (LABS-1120) describes which ADR-0503
+    stage served the plan: ``"hit-template"``, ``"hit-raw-fastpath"``,
+    ``"replan"``, ``"miss"``, or ``"bypassed"``. ``notifications`` is the engine-native
     query-notification list (ADR-0363): empty on a plain run, populated
     by ``EXPLAIN``/``PROFILE``. ``plan`` is the statement's structured
     plan document (LABS-418, ADR-0381), or ``None`` on a plain run.
@@ -76,6 +79,7 @@ class ResultSummary:
         "_notifications",
         "_plan",
         "_bookmark",
+        "_plan_cache",
     )
 
     def __init__(
@@ -91,6 +95,7 @@ class ResultSummary:
         notifications: List[Dict[str, Any]],
         plan: Optional[Dict[str, Any]] = None,
         bookmark: Optional[str] = None,
+        plan_cache: str = "bypassed",
     ):
         self._counters = counters
         self._namespace = namespace
@@ -102,6 +107,7 @@ class ResultSummary:
         self._notifications = notifications
         self._plan = plan
         self._bookmark = bookmark
+        self._plan_cache = plan_cache
 
     @property
     def counters(self):
@@ -144,6 +150,14 @@ class ResultSummary:
         return self._execute_ms
 
     @property
+    def plan_cache(self) -> str:
+        """The statement's plan-cache outcome (LABS-1120): which ADR-0503
+        stage served the plan — ``"hit-template"``, ``"hit-raw-fastpath"``,
+        ``"replan"``, ``"miss"``, or ``"bypassed"``. The outcome that
+        explains a hit's near-zero :attr:`parse_ms`."""
+        return self._plan_cache
+
+    @property
     def notifications(self):
         """The query notifications derived with the plan tree (ADR-0363).
 
@@ -184,5 +198,6 @@ class ResultSummary:
     def __repr__(self):
         return (
             f"ResultSummary(query_type={self._query_type!r}, "
-            f"namespace={self._namespace!r}, elapsed_ms={self._elapsed_ms:.3f})"
+            f"namespace={self._namespace!r}, elapsed_ms={self._elapsed_ms:.3f}, "
+            f"plan_cache={self._plan_cache!r})"
         )

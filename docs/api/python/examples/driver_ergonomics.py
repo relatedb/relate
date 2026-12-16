@@ -63,14 +63,15 @@ def main():
               "(pip install 'relate-db[pandas]')")
 
     # consume() -> ResultSummary: counters, resolved namespace, query type,
-    # and engine-reported elapsed_ms (ADR-0215 + ADR-0221) with its
-    # parse_ms/plan_ms/execute_ms phase split (ADR-0491).
+    # plan_cache outcome, and engine-reported elapsed_ms (ADR-0215 + ADR-0221)
+    # with its parse_ms/plan_ms/execute_ms phase split (ADR-0491).
     summary = db.execute(
         "MATCH (p:Person) DELETE p"
     ).consume()
     assert summary.counters["nodes_deleted"] == 2
     # ADR-0332: a write with no returned columns is "w", not "rw".
     assert summary.query_type == "w"
+    assert summary.plan_cache in {"miss", "hit-template", "hit-raw-fastpath", "replan", "bypassed"}
     # ADR-0491: the split partitions the elapsed window.
     assert summary.parse_ms + summary.plan_ms + summary.execute_ms <= summary.elapsed_ms
     print(summary)

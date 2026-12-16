@@ -197,3 +197,16 @@ fn test_has_columns_and_pylist_data() {
         assert_eq!(write_res.data.bind(py).len(), 0);
     });
 }
+
+#[test]
+fn test_plan_cache_outcome() {
+    with_py(|py| {
+        let db = new_database(":memory:");
+        let res1 = db.execute(py, "RETURN 1 AS a", None, false).unwrap();
+        assert_eq!(res1.plan_cache, "miss");
+        let res2 = db.execute(py, "RETURN 1 AS a", None, false).unwrap();
+        assert_eq!(res2.plan_cache, "hit-raw-fastpath");
+        let res3 = db.execute(py, "RETURN 2 AS a", None, false).unwrap();
+        assert_eq!(res3.plan_cache, "hit-template");
+    });
+}

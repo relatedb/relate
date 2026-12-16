@@ -439,6 +439,16 @@ const char *relate_column_name(relate_query_result result, long long col);
 const char *relate_result_query_type(relate_query_result result);
 
 /*
+ * The statement's plan-cache stage (ADR-0503, ADR-0687, ADR-0700): exactly
+ * "hit-template", "hit-raw-fastpath", "replan", "miss" or "bypassed".
+ *
+ * The returned pointer is owned by the result and valid until
+ * relate_destroy_result(); it must NOT be freed (same convention as
+ * relate_column_name). NULL on an error result. NULL result -> NULL.
+ */
+const char *relate_result_plan_cache(relate_query_result result);
+
+/*
  * The statement's resolved namespace (ADR-0117): exactly "neo4j" or
  * "system". This is the namespace the statement ran in -- the
  * USE target when the statement carries a USE clause, otherwise the session

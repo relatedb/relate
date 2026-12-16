@@ -9,10 +9,10 @@
 use pyo3::prelude::*;
 use relate::{
     Connection as RelateConnection, CreateMode, Database as RelateDatabase, Error as RelateError,
-    OpenMode, OpenOptions,
+    OpenOptions,
 };
 
-use crate::errors::{binding_err_to_py, relate_err_to_py, BindingErrorKind};
+use crate::errors::{binding_err_to_py, BindingErrorKind};
 use crate::{Database, EngineHandles};
 
 /// The reopen source a [`Database`] carries, with everything `reset()`

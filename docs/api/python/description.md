@@ -49,11 +49,12 @@ extra — the dependency-light bulk path; `.to_pandas()` and
 checkers and IDEs see the annotations.
 
 `cursor.consume()` (ADR-0215) returns a `ResultSummary` — counters,
-resolved namespace, query type, `elapsed_ms` — engine-reported
-wall-clock milliseconds for the statement (ADR-0221) — its
-`parse_ms`/`plan_ms`/`execute_ms` phase split (ADR-0491), which answers
-*where* a slow statement spends its time, and
-`notifications` (ADR-0363). `Connection.classify(statement, parameters)`
+resolved namespace, query type, `plan_cache` outcome (LABS-1120:
+`"hit-template"`, `"hit-raw-fastpath"`, `"replan"`, `"miss"`, or
+`"bypassed"`), `elapsed_ms` — engine-reported wall-clock milliseconds for
+the statement (ADR-0221) — its `parse_ms`/`plan_ms`/`execute_ms` phase
+split (ADR-0491), which answers *where* a slow statement spends its time,
+and `notifications` (ADR-0363). `Connection.classify(statement, parameters)`
 (ADR-0773) returns that same summary for a statement planned **as sent**
 and never executed — an access gate's classifier: a caller-typed
 `PROFILE` classifies as the statement it wraps and leaves the graph

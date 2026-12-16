@@ -51,6 +51,12 @@ Read cells through the typed value walker (`relate_value_at` +
 `relate_params_*` builder. Bookmarks: `relate_result_bookmark` after
 an auto-commit write, `relate_conn_commit`'s `bookmark_out` for an
 explicit transaction — `"relate:<n>"`, the engine's commit sequence.
+Result metadata: `relate_result_query_type` (`"r"`, `"w"`, `"rw"`, `"s"`),
+`relate_result_plan_cache` (`"hit-template"`, `"hit-raw-fastpath"`,
+`"replan"`, `"miss"`, `"bypassed"`), `relate_result_namespace`,
+`relate_result_stats`, `relate_result_notifications`, `relate_result_plan_json`,
+`relate_result_elapsed_ms`, and phase timings (`relate_result_parse_ms` /
+`_plan_ms` / `_execute_ms`).
 
 ## Gotchas
 

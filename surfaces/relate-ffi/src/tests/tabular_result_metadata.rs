@@ -1,5 +1,7 @@
+use crate::abi::relate_status;
+use crate::params::{relate_params_free, relate_params_new, relate_params_put_int};
 use crate::result::*;
-use crate::support::{run, Session};
+use crate::support::{run, run_any, run_classify, run_query, Session};
 use std::ffi::CStr;
 use std::ptr;
 
@@ -133,6 +135,7 @@ fn ffi_result_metadata_accessors_null_safe() {
     // SAFETY: passing NULL exercises the documented null contract.
     unsafe {
         assert!(relate_result_query_type(ptr::null_mut()).is_null());
+        assert!(relate_result_plan_cache(ptr::null_mut()).is_null());
         assert!(relate_result_namespace(ptr::null_mut()).is_null());
         assert!(relate_result_notifications(ptr::null_mut()).is_null());
     }
@@ -364,5 +367,131 @@ fn ffi_result_stats_zero_and_nonzero() {
         assert_eq!(write_val["properties_set"], 1);
         assert_eq!(write_val["labels_added"], 1);
         relate_destroy_result(write_result);
+    }
+}
+
+/// `relate_result_plan_cache` returns NULL on an error result per the `guard_rows` contract.
+#[test]
+fn ffi_result_plan_cache_error_result_is_null() {
+    // SAFETY: test drives the FFI with handles, strings and out-params it owns.
+    unsafe {
+        let session = Session::open();
+        let (_, conn) = session.handles();
+        let result = run_any(conn, "THIS IS A SYNTAX ERROR");
+        assert_eq!(relate_result_is_error(result), 1);
+        assert!(relate_result_plan_cache(result).is_null());
+        relate_destroy_result(result);
+    }
+}
+
+/// Exhaustive parity between `plan_cache_to_cstr` and `PlanCacheOutcome::as_str`.
+#[test]
+fn ffi_result_plan_cache_exhaustive_parity() {
+    for outcome in [
+        relate::PlanCacheOutcome::HitTemplate,
+        relate::PlanCacheOutcome::HitRawFastPath,
+        relate::PlanCacheOutcome::Replan,
+        relate::PlanCacheOutcome::Miss,
+        relate::PlanCacheOutcome::Bypassed,
+    ] {
+        assert_eq!(
+            plan_cache_to_cstr(outcome).to_str().unwrap(),
+            outcome.as_str()
+        );
+    }
+}
+
+/// `relate_result_plan_cache` reports the plan cache lifecycle transitions end-to-end:
+/// `bypassed` on EXPLAIN, `miss` on first run, `hit-raw-fastpath` on identical re-run,
+/// `hit-template` on parameterized variant, and `replan` after schema DDL.
+#[test]
+fn ffi_result_plan_cache_end_to_end_transitions() {
+    // SAFETY: test drives the FFI with handles, strings and out-params it owns.
+    unsafe {
+        let session = Session::open();
+        let (_, conn) = session.handles();
+
+        // Seed data and create index on `id` so lookups price from the index.
+        relate_destroy_result(run(
+            conn,
+            "CREATE (:User {id: 1, name: 'ada'}), (:User {id: 2, name: 'bob'})",
+        ));
+        relate_destroy_result(run(conn, "CREATE INDEX user_id FOR (n:User) ON (n.id)"));
+
+        // Error result returns null per guard_rows contract.
+        let bad = run_any(conn, "THIS IS A SYNTAX ERROR");
+        assert_eq!(relate_result_is_error(bad), 1);
+        assert!(relate_result_plan_cache(bad).is_null());
+        relate_destroy_result(bad);
+
+        // Classification / EXPLAIN shape bypasses the plan cache.
+        let classified = run_classify(conn, "MATCH (n:User {id: 1}) RETURN n.name", ptr::null());
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(classified))
+                .to_str()
+                .unwrap(),
+            "bypassed"
+        );
+        relate_destroy_result(classified);
+
+        // Reserved parameter map prefix (__AUTO_*) also bypasses the plan cache.
+        let mut err = ptr::null_mut();
+        let p = relate_params_new();
+        assert!(matches!(
+            relate_params_put_int(p, c"__AUTO_INT_0__".as_ptr(), 42, &mut err),
+            relate_status::RELATE_OK
+        ));
+        let bypassed = run_query(conn, "MATCH (n:User {id: 1}) RETURN n.name", p);
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(bypassed))
+                .to_str()
+                .unwrap(),
+            "bypassed"
+        );
+        relate_destroy_result(bypassed);
+        relate_params_free(p);
+
+        // First run: cache miss, compiles and inserts template.
+        let first = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(first))
+                .to_str()
+                .unwrap(),
+            "miss"
+        );
+        relate_destroy_result(first);
+
+        // Same query: hit-raw-fastpath.
+        let raw = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(raw))
+                .to_str()
+                .unwrap(),
+            "hit-raw-fastpath"
+        );
+        relate_destroy_result(raw);
+
+        // Same template with different literal: hit-template.
+        let templated = run(conn, "MATCH (n:User {id: 2}) RETURN n.name");
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(templated))
+                .to_str()
+                .unwrap(),
+            "hit-template"
+        );
+        relate_destroy_result(templated);
+
+        // Schema DDL moves full-invalidation epoch.
+        relate_destroy_result(run(conn, "CREATE INDEX user_name FOR (n:User) ON (n.name)"));
+
+        // Next run of cached template re-plans.
+        let replanned = run(conn, "MATCH (n:User {id: 1}) RETURN n.name");
+        assert_eq!(
+            CStr::from_ptr(relate_result_plan_cache(replanned))
+                .to_str()
+                .unwrap(),
+            "replan"
+        );
+        relate_destroy_result(replanned);
     }
 }

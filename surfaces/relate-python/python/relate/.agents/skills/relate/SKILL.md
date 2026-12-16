@@ -87,7 +87,9 @@ type, `bookmark` (`relate:<n>` after an auto-commit write, else
 `None`), `elapsed_ms` (engine-reported statement elapsed, ADR-0221) with its
 `parse_ms`/`plan_ms`/`execute_ms` phase split (ADR-0491 — the PARSE /
 PLAN / EXECUTE sub-windows of the total, answering where a slow statement
-spends its time), and
+spends its time), its `plan_cache` outcome (LABS-1120 — `"hit-template"`,
+`"hit-raw-fastpath"`, `"replan"`, `"miss"`, or `"bypassed"`, explaining
+a hit's near-zero `parse_ms`), and
 `notifications` — the engine-native query-notification list (ADR-0363;
 empty on a plain run, populated by `EXPLAIN`/`PROFILE`) — and `plan`, the
 structured `relate.plan/v1` document (LABS-370, ADR-0381; `None` on a

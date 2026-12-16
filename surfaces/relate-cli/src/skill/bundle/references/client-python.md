@@ -34,8 +34,8 @@ to plain dicts/lists (properties only, like the Neo4j driver); `row.to_dict()`
 is the lossless JSON-ready form (ids, labels, type, endpoint ids, `properties`).
 The cursor adds the Neo4j driver's `single()`,
 `peek()`, `fetch(n)`, `data()`, `consume()` (a `ResultSummary`: counters,
-resolved namespace, query type, bookmark, timings, notifications, plan)
-and `graph()`.
+resolved namespace, query type, `plan_cache` outcome, bookmark, timings,
+notifications, plan) and `graph()`.
 
 `.rl` bundle **bytes** open without a filesystem round-trip (ADR-0835) —
 `relate.Database.open_bytes(data)` (`bytes`/`bytearray`, the exact

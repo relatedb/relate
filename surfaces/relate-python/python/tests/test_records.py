@@ -378,6 +378,7 @@ class TestConsume:
         assert summary.plan_ms >= 0.0
         assert summary.execute_ms >= 0.0
         assert summary.parse_ms + summary.plan_ms + summary.execute_ms <= summary.elapsed_ms
+        assert summary.plan_cache in {"miss", "hit-template", "hit-raw-fastpath", "replan", "bypassed"}
         assert "ResultSummary" in repr(summary)
 
     def test_elapsed_ms_re_sources_the_engine_value(self, db, monkeypatch):
@@ -422,6 +423,38 @@ class TestConsume:
         with pytest.raises(relate.ProgrammingError):
             db.cursor().consume()
 
+    def test_summary_plan_cache_outcome_transitions(self, db):
+        # LABS-1120 / REL8-1426: ResultSummary.plan_cache reports the
+        # ADR-0503 cache outcome ("miss", "hit-raw-fastpath", "hit-template",
+        # "replan", "bypassed").
+        db.execute("CREATE (:Item {id: 1, name: 'widget'})")
+        db.execute("CREATE INDEX item_id FOR (n:Item) ON (n.id)")
+
+        # 1. First execution -> "miss"
+        s1 = db.execute("MATCH (n:Item {id: $id}) RETURN n.name", {"id": 1}).consume()
+        assert s1.plan_cache == "miss"
+
+        # 2. Second execution -> "hit-raw-fastpath"
+        s2 = db.execute("MATCH (n:Item {id: $id}) RETURN n.name", {"id": 1}).consume()
+        assert s2.plan_cache == "hit-raw-fastpath"
+
+        # 3. Same template with a different literal -> "hit-template"
+        t1 = db.execute("RETURN 10 AS x").consume()
+        assert t1.plan_cache == "miss"
+        t2 = db.execute("RETURN 20 AS x").consume()
+        assert t2.plan_cache == "hit-template"
+
+        # 4. After DDL invalidation on a cached statement -> "replan"
+        db.execute("CREATE INDEX item_name FOR (n:Item) ON (n.name)")
+        s3 = db.execute("MATCH (n:Item {id: $id}) RETURN n.name", {"id": 1}).consume()
+        assert s3.plan_cache == "replan"
+
+        # 5. Classification / bypass -> "bypassed"
+        cls = db.classify("RETURN 1")
+        assert cls.plan_cache == "bypassed"
+        byp = db.execute("RETURN 1", {"__AUTO_INT_0__": 1}).consume()
+        assert byp.plan_cache == "bypassed"
+
     def test_summary_constructor_is_keyword_only(self):
         # The constructor takes its fields by name only (LABS-944): four
         # adjacent millisecond floats and two optionals must never ride a
@@ -437,7 +470,20 @@ class TestConsume:
             notifications=[],
         )
         assert summary.counters["nodes_created"] == 1
+        assert summary.plan_cache == "bypassed"
         assert summary.plan is None and summary.bookmark is None
+        custom = relate.ResultSummary(
+            counters={"nodes_created": 1},
+            namespace="neo4j",
+            query_type="w",
+            elapsed_ms=3.0,
+            parse_ms=1.0,
+            plan_ms=1.0,
+            execute_ms=1.0,
+            notifications=[],
+            plan_cache="hit-template",
+        )
+        assert custom.plan_cache == "hit-template"
         with pytest.raises(TypeError):
             relate.ResultSummary(
                 {"nodes_created": 1}, "neo4j", "w", 3.0, 1.0, 1.0, 1.0, []
