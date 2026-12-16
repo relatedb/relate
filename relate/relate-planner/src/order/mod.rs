@@ -502,6 +502,12 @@ impl PendingPattern {
             .any(|var| var.with_str(|name| !bound(name) && peer_vars.contains(name)))
     }
 
+    fn shares_unbound_var(&self, other: &PendingPattern, bound: Bound<'_>) -> bool {
+        self.own_vars
+            .iter()
+            .any(|v| !bound(v) && other.own_vars.contains(v))
+    }
+
     fn waits_for_peer(&self, peer: &PendingPattern, bound: Bound<'_>) -> bool {
         inline_refs_need_peer(&self.inline_refs, &self.own_vars, &peer.own_vars, bound)
             || (self.path.is_shortest_path_function
@@ -581,10 +587,28 @@ pub(crate) fn order_patterns(
                 .filter(|&idx| pending[idx].touches(&bound_view))
                 .collect()
         };
-        let candidates = if connected.is_empty() {
-            &ready
+        // Also admit ready "far-end anchor" peers — patterns that do not yet
+        // touch `bound`, but share an unbound variable with at least one
+        // pattern in `connected` (e.g. `(b:Person {id: 2})` or
+        // `(b:Person WHERE b.id = 2)` beside a QPP, path-mode, or var-length
+        // expansion). Pricing them alongside `connected` lets the cost model
+        // bind a selective far endpoint before an expensive expansion, while
+        // keeping unselective scans behind cheap fixed-hop extensions and
+        // excluding unrelated disconnected components.
+        let candidates: Vec<usize> = if connected.is_empty() {
+            ready
         } else {
-            &connected
+            let mut cands = connected.clone();
+            for &idx in &ready {
+                if !connected.contains(&idx)
+                    && connected
+                        .iter()
+                        .any(|&c_idx| pending[idx].shares_unbound_var(&pending[c_idx], &bound_view))
+                {
+                    cands.push(idx);
+                }
+            }
+            cands
         };
         let (index, (reversed, _)) = candidates
             .iter()

@@ -772,3 +772,45 @@ fn shortest_path_waits_for_comma_separated_endpoint_patterns() {
         );
     }
 }
+
+#[test]
+fn selective_far_anchor_runs_before_qpp_and_varlen_while_unselective_scan_waits_behind_fixed_hop() {
+    let stats = Stub {
+        labels: &[("Person", 100_000)],
+        equals: &[("Person", "id", "1", 1), ("Person", "id", "2", 1)],
+        rels: &[("KNOWS", 500_000)],
+        ..Stub::EMPTY
+    };
+
+    // Selective far-end anchors (QPP, path mode, inline WHERE) are priced
+    // alongside connected expansions and chosen before the expensive walk.
+    for query in [
+        "MATCH (a:Person {id: '1'}), (b:Person {id: '2'}), p = (a)-[:KNOWS]->+(b) RETURN p",
+        "MATCH (a:Person {id: '1'}), (b:Person WHERE b.id = '2'), (a)-[:KNOWS*1..6]->(b) RETURN b",
+        "MATCH (a:Person {id: '1'}), (b:Person {id: '2'}), p = (a)-[:KNOWS*1..6]->(b) RETURN p",
+    ] {
+        let patterns = patterns_of(query, &stats);
+        assert_eq!(patterns.len(), 3, "{query}");
+        assert!(
+            patterns[0].rels.is_empty() && patterns[0].elements.len() <= 1,
+            "expected first pattern to be an endpoint anchor in {query}, got {patterns:?}"
+        );
+        assert!(
+            patterns[1].rels.is_empty() && patterns[1].elements.len() <= 1,
+            "expected second pattern to be the far endpoint anchor in {query}, got {patterns:?}"
+        );
+    }
+
+    // Conversely, an unselective far-end node scan still stays behind a cheap
+    // 1-hop fixed extension from a bound anchor (no accidental cross product).
+    let patterns = patterns_of(
+        "MATCH (a:Person {id: '1'}), (b:Person WHERE b.age > 0), (a)-[:KNOWS]->(b) RETURN b",
+        &stats,
+    );
+    assert_eq!(patterns.len(), 2);
+    assert_eq!(
+        patterns[0].rels.len(),
+        1,
+        "expected cheap 1-hop expansion before unselective scan, got {patterns:?}"
+    );
+}
