@@ -1,209 +1,44 @@
-//! The estimate of a grouping or paging projection: how many rows an
-//! aggregation, a `DISTINCT` or a `LIMIT` hands on (ADR-0708). The
-//! formulas live in the planner (`relate_planner::group_count`,
-//! `distinct_after_filter`); this module reads their inputs — the input
-//! operator's estimate, each key's distinct count — off the plan tree and
-//! the store's statistics.
-//!
-//! The input estimate is trusted only where it is the clause's output: a
-//! `MATCH` estimate is its start element's rows (ADR-0708), which is the
-//! output only for a pattern with no relationship. After an expansion the
-//! output size needs the pattern's own estimate (degree statistics, a
-//! separate lane), so the grouping over it declines rather than model a
-//! number that can be an order of magnitude off — `MATCH (a)-[:F]->(b)
-//! RETURN b.id, count(a)` groups only the few `b` that have an edge.
-//!
-//! Nothing is fabricated: a key the statistics cannot price (an
-//! expression, an unlabeled variable, an unmeasured property), a `WITH …
-//! WHERE` filter, or a non-literal `SKIP`/`LIMIT` leaves the operator
-//! without an estimate, as before. The result carries the weaker
-//! provenance of its input and of the key statistics: it is a model, never
-//! a measurement.
+//! EXPLAIN/PROFILE adapter over the planner's canonical projection estimator
+//! ([`relate_planner::projection_rows`], ADR-0708, REL8-2250). Strategy
+//! selection (`order::strategy::advance_est_rows`) and EXPLAIN/PROFILE both
+//! read the planner's single `VarLabelScope` + `projection_rows` model — this
+//! module only maps the planner's provenance into `EstimateProvenance`.
 
-use relate_ir::{is_agg_expr, var_prop_named, Clause, Expr, Projection};
+use relate_ir::Clause;
 use relate_model::wire::EstimateProvenance;
-use relate_names::{LabelId, NamedToken, SmallName};
-use relate_planner::{distinct_after_filter, group_count};
+use relate_planner::{projection_rows, KeyProvenance, ProjectionInputs, VarLabelScope};
 
 use super::estimate::PlanEstimate;
 use crate::stats::PlanStats;
 
-/// The single static label each earlier `MATCH` node variable carries.
-fn variable_labels(preceding: &[Clause]) -> Vec<(&SmallName, &NamedToken<LabelId>)> {
-    preceding
-        .iter()
-        .filter_map(|clause| match clause {
-            Clause::Match { patterns, .. } => Some(patterns),
-            _ => None,
-        })
-        .flat_map(|patterns| patterns.iter().flat_map(|path| path.nodes.iter()))
-        .filter_map(|node| match (&node.variable, node.labels.as_slice()) {
-            (Some(var), [label]) => Some((var, label)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// One grouping key's distinct count over `input` rows and the provenance
-/// of that figure: a node variable has one value per node of its label
-/// (the label's rows); `var.key` has the key's distinct values over the
-/// label. Both are then thinned to the values `input` rows can still carry
-/// ([`distinct_after_filter`]).
-fn key_distinct(
-    key: &Expr,
-    labels: &[(&SmallName, &NamedToken<LabelId>)],
-    input: u64,
-    stats: &dyn PlanStats,
-) -> Option<(u64, EstimateProvenance)> {
-    let label_of = |var: &SmallName| {
-        labels
-            .iter()
-            .rev()
-            .find(|(v, _)| *v == var)
-            .map(|(_, l)| *l)
-    };
-    let (distinct, total, provenance) = match (key, var_prop_named(key)) {
-        (Expr::Variable(var), _) => {
-            let rows = stats.label_rows(label_of(var)?)?;
-            (rows, rows, EstimateProvenance::Measured)
-        }
-        (_, Some((var, property))) => {
-            let key_stats = stats.key_stats(label_of(var)?, &property)?;
-            (
-                key_stats.distinct,
-                key_stats.count,
-                EstimateProvenance::Statistic,
-            )
-        }
-        _ => return None,
-    };
-    Some((
-        distinct_after_filter(distinct, total, input.min(total)),
-        provenance,
-    ))
-}
-
-/// Whether the estimate the preceding clause left is that clause's output
-/// size: the part's one node-only `MATCH` (start element = output; a later
-/// `MATCH` multiplies the rows of what came before, so only the first
-/// clause qualifies), or a projection (whose estimate this module
-/// derived). Anything else — an expanding `MATCH` — keeps only its start
-/// element's rows.
-fn input_is_output(preceding: &[Clause]) -> bool {
-    match preceding.last() {
-        Some(Clause::Match { patterns, .. }) => {
-            preceding.len() == 1 && patterns.iter().all(|path| path.rels.is_empty())
-        }
-        // Only a `WITH` can precede another projection in a part: a
-        // `RETURN` is the part's concluding clause.
-        Some(Clause::With { .. }) => true,
-        _ => false,
-    }
-}
-
-/// A literal non-negative `SKIP`/`LIMIT` bound, `None` for anything else.
-fn literal_bound(expr: &Expr) -> Option<u64> {
-    match expr {
-        Expr::Int(value) => u64::try_from(*value).ok(),
-        _ => None,
-    }
-}
-
-/// The estimate of a `WITH`/`RETURN` projection over an input estimated at
-/// `input`, with `preceding` the clauses before it in the same part.
+/// The EXPLAIN/PROFILE estimate of a `WITH`/`RETURN` projection over an
+/// output-sized `input`, delegating the cardinality math and scope lookup to
+/// [`relate_planner::projection_rows`].
 pub(super) fn projection_estimate(
     clause: &Clause,
-    input: Option<PlanEstimate>,
-    preceding: &[Clause],
-    stats: &dyn PlanStats,
-) -> Option<PlanEstimate> {
-    let (distinct, group_by, items, skip, limit, filtered) = match clause {
-        Clause::With {
-            distinct,
-            group_by,
-            items,
-            skip,
-            limit,
-            where_clause,
-            ..
-        } => (
-            *distinct,
-            group_by.as_deref(),
-            items,
-            skip.as_ref(),
-            limit.as_ref(),
-            where_clause.is_some(),
-        ),
-        Clause::Return {
-            distinct,
-            group_by,
-            items,
-            skip,
-            limit,
-            ..
-        } => (
-            *distinct,
-            group_by.as_deref(),
-            items,
-            skip.as_ref(),
-            limit.as_ref(),
-            false,
-        ),
-        _ => return None,
-    };
-    // A `WITH … WHERE` filter has no selectivity here: decline rather than
-    // pass the input through.
-    let input = input.filter(|_| !filtered && input_is_output(preceding))?;
-    let grouped = group_by.is_some() || items.iter().any(|item| is_agg_expr(&item.expr));
-    let mut estimate = if grouped || distinct {
-        grouped_estimate(input, group_by, items, grouped, preceding, stats)?
-    } else if limit.is_some() {
-        input
-    } else {
-        return None;
-    };
-    if let Some(skip) = skip {
-        estimate.rows = estimate.rows.saturating_sub(literal_bound(skip)?);
-    }
-    if let Some(limit) = limit {
-        estimate.rows = estimate.rows.min(literal_bound(limit)?);
-    }
-    Some(estimate)
-}
-
-/// The rows of a grouping (`GROUP BY` / aggregation) or `DISTINCT`
-/// projection: the keys are the explicit `GROUP BY` list, else the
-/// non-aggregating items (all items for a plain `DISTINCT`). No key — a
-/// global aggregate — declines: its one row needs no model.
-fn grouped_estimate(
     input: PlanEstimate,
-    group_by: Option<&[Expr]>,
-    items: &[Projection],
-    grouped: bool,
-    preceding: &[Clause],
+    var_labels: &VarLabelScope,
     stats: &dyn PlanStats,
 ) -> Option<PlanEstimate> {
-    let keys: Vec<&Expr> = match group_by {
-        Some(list) => list.iter().collect(),
-        None => items
-            .iter()
-            .filter(|item| !grouped || !is_agg_expr(&item.expr))
-            .map(|item| &item.expr)
-            .collect(),
+    let proj = ProjectionInputs::of_clause(clause)?;
+    let est = projection_rows(input.rows, &proj, var_labels, stats)?;
+    let key_prov = match est.key_provenance {
+        KeyProvenance::Measured => EstimateProvenance::Measured,
+        KeyProvenance::Statistic => EstimateProvenance::Statistic,
     };
-    if keys.is_empty() {
-        return None;
-    }
-    let labels = variable_labels(preceding);
-    let mut provenance = input.provenance.max(EstimateProvenance::Statistic);
-    let mut distincts = Vec::with_capacity(keys.len());
-    for key in keys {
-        let (distinct, key_provenance) = key_distinct(key, &labels, input.rows, stats)?;
-        provenance = provenance.max(key_provenance);
-        distincts.push(distinct);
-    }
+    let grouped_or_distinct = proj.distinct
+        || proj.group_by.is_some()
+        || proj.items.iter().any(|i| relate_ir::is_agg_expr(&i.expr));
+    let provenance = if grouped_or_distinct {
+        input
+            .provenance
+            .max(EstimateProvenance::Statistic)
+            .max(key_prov)
+    } else {
+        input.provenance
+    };
     Some(PlanEstimate {
-        rows: group_count(input.rows, &distincts),
+        rows: est.rows,
         provenance,
     })
 }
@@ -214,12 +49,24 @@ mod tests {
 
     use relate_model::wire::EstimateProvenance;
 
-    use super::super::fixtures::{seeking, Seeking};
+    use super::super::fixtures::{seeking, KeyStatSpec, Seeking};
     use super::super::{stage_tree, BuildCursor, PlanNode, StagePos};
 
     fn stats() -> Seeking {
-        seeking(&[("Person", 1000), ("City", 50)], &[], &[], BTreeMap::new())
-            .with_key_stats(&[("Person", "age", 1000, 50), ("Person", "id", 1000, 1000)])
+        seeking(&[("Person", 1000), ("City", 50)], &[], &[], BTreeMap::new()).with_key_stats(&[
+            KeyStatSpec {
+                label: "Person",
+                property: "age",
+                count: 1000,
+                distinct: 50,
+            },
+            KeyStatSpec {
+                label: "Person",
+                property: "id",
+                count: 1000,
+                distinct: 1000,
+            },
+        ])
     }
 
     /// The root operator's estimate of a planned statement.

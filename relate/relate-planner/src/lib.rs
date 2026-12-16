@@ -116,9 +116,9 @@ pub use crate::plan::{
 };
 pub use crate::query_type::{query_type, QueryType};
 pub use crate::stats::{
-    distinct_after_filter, group_count, ContainsCount, DegreeDir, DegreeMoments,
-    DirectionalDegreeStats, HeavyValue, KeyStats, NoPatternStats, PatternStats, Provenance,
-    RowEstimate, TwoHopShape,
+    distinct_after_filter, group_count, projection_rows, ContainsCount, DegreeDir, DegreeMoments,
+    DirectionalDegreeStats, HeavyValue, KeyProvenance, KeyStats, NoPatternStats, PatternStats,
+    ProjectionEstimate, ProjectionInputs, Provenance, RowEstimate, TwoHopShape, VarLabelScope,
 };
 pub use crate::validate::check_union_joiners;
 pub use crate::validate::refuse_empty_body;

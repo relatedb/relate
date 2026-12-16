@@ -8,10 +8,10 @@
 //! - `MorselPipeline` / `FrontierNfa` / `Walker` on remaining shapes.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use relate_ir::{is_agg_expr, path_pattern_vars, Clause, Expr, MatchMode, PathPattern, Projection};
-use relate_names::{LabelId, NamedToken, SmallName};
+use relate_names::SmallName;
 
 use crate::stats::PatternStats;
 
@@ -237,86 +237,28 @@ pub(crate) fn plan_match_strategies(
 
 struct ClauseScope<'a> {
     bound: &'a HashSet<String>,
-    var_labels: &'a HashMap<SmallName, Vec<NamedToken<LabelId>>>,
+    var_labels: &'a crate::stats::VarLabelScope,
     est_rows: Option<u128>,
-}
-
-fn advance_var_labels(
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
-    clause: &Clause,
-    bound: &HashSet<String>,
-) {
-    if let Clause::With { items, .. } = clause {
-        let has_star = items.iter().any(|it| matches!(it.expr, Expr::Star));
-        let mut next: HashMap<SmallName, Vec<NamedToken<LabelId>>> = if has_star {
-            var_labels.clone()
-        } else {
-            HashMap::new()
-        };
-        for item in items {
-            if matches!(item.expr, Expr::Star) {
-                continue;
-            }
-            let out_name = item.alias.as_ref().or(match &item.expr {
-                Expr::Variable(v) => Some(v),
-                _ => None,
-            });
-            let Some(out_name) = out_name else {
-                continue;
-            };
-            match &item.expr {
-                Expr::Variable(src) => {
-                    if let Some(lbls) = var_labels.get(src) {
-                        next.insert(out_name.clone(), lbls.clone());
-                    } else {
-                        next.remove(out_name);
-                    }
-                }
-                _ => {
-                    next.remove(out_name);
-                }
-            }
-        }
-        *var_labels = next;
-    }
-    var_labels.retain(|var, _| var.with_str(|s| bound.contains(s)));
-}
-
-fn record_match_var_labels(
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
-    patterns: &[PathPattern],
-) {
-    for pat in patterns {
-        for node in &pat.nodes {
-            if let Some(var) = &node.variable {
-                if !node.labels.is_empty() {
-                    let entry = var_labels.entry(var.clone()).or_default();
-                    for lbl in &node.labels {
-                        if !entry.contains(lbl) {
-                            entry.push(lbl.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn advance_clause_state(
     scope: &mut Vec<String>,
     bound: &mut HashSet<String>,
-    var_labels: &mut HashMap<SmallName, Vec<NamedToken<LabelId>>>,
+    var_labels: &mut crate::stats::VarLabelScope,
     est_rows: &mut Option<u128>,
     clause: &Clause,
     stats: &dyn PatternStats,
 ) {
     if let Clause::Match { patterns, .. } = clause {
-        record_match_var_labels(var_labels, patterns);
+        var_labels.record_match(patterns);
     }
-    *est_rows = advance_est_rows(clause, bound, *est_rows, stats);
+    *est_rows = advance_est_rows(clause, bound, var_labels, *est_rows, stats);
     let introduced = crate::rewrite::bindings_of(clause, scope);
     crate::rewrite::advance_scope(scope, bound, clause, &introduced);
-    advance_var_labels(var_labels, clause, bound);
+    if let Clause::With { items, .. } = clause {
+        var_labels.advance_with(items);
+    }
+    var_labels.retain_bound(bound);
 }
 
 /// Per-clause planned strategy and pre-clause bound variable set, kept
@@ -353,7 +295,7 @@ fn plan_part_strategies_with_bounds(
 ) -> Vec<HashSet<String>> {
     let mut scope: Vec<String> = Vec::new();
     let mut bound: HashSet<String> = HashSet::new();
-    let mut var_labels: HashMap<SmallName, Vec<NamedToken<LabelId>>> = HashMap::new();
+    let mut var_labels = crate::stats::VarLabelScope::default();
     let mut est_rows: Option<u128> = Some(1);
     let mut bounds_out: Vec<HashSet<String>> = Vec::with_capacity(clauses.len());
 
@@ -714,6 +656,7 @@ fn two_pattern_hash_join_pays(
 fn advance_est_rows(
     clause: &Clause,
     bound: &HashSet<String>,
+    var_labels: &crate::stats::VarLabelScope,
     est_rows: Option<u128>,
     stats: &dyn PatternStats,
 ) -> Option<u128> {
@@ -747,11 +690,19 @@ fn advance_est_rows(
             limit,
             ..
         } => {
-            let mut rows = if is_ungrouped_agg(items, group_by.as_deref()) {
-                Some(1)
-            } else {
-                est_rows
-            };
+            if is_ungrouped_agg(items, group_by.as_deref()) {
+                return Some(1);
+            }
+            if let Some(input) = est_rows.and_then(|r| u64::try_from(r).ok()) {
+                if let Some(proj) = crate::stats::ProjectionInputs::of_clause(clause) {
+                    if let Some(est) =
+                        crate::stats::projection_rows(input, &proj, var_labels, stats)
+                    {
+                        return Some(est.rows as u128);
+                    }
+                }
+            }
+            let mut rows = est_rows;
             if let Some(Expr::Int(n)) = limit {
                 if *n >= 0 {
                     let lim = *n as u128;

@@ -15,7 +15,10 @@ use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId};
 mod groups;
 mod key_stats;
 
-pub use groups::{distinct_after_filter, group_count};
+pub use groups::{
+    distinct_after_filter, group_count, projection_rows, KeyProvenance, ProjectionEstimate,
+    ProjectionInputs, VarLabelScope,
+};
 pub use key_stats::{HeavyValue, KeyStats, Provenance, RowEstimate};
 
 /// Provenance of a plan-time `CONTAINS` candidate count (LABS-643): the

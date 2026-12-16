@@ -138,10 +138,19 @@ pub(super) struct Seeking {
     /// the entry's kind (the live recognizer's index-kind gate).
     strings: Vec<StringEntry>,
     property_indexed: bool,
-    /// The `(label, property, admitted values, distinct)` key statistics
-    /// the grouping estimates read (REL8-2250).
-    keys: Vec<(&'static str, &'static str, u64, u64)>,
+    /// The per-key value statistics the grouping estimates read (REL8-2250).
+    keys: Vec<(&'static str, &'static str, (u64, u64))>,
     params: BTreeMap<String, crate::Value>,
+}
+
+/// Named per-key statistic entry for [`Seeking::with_key_stats`], preventing
+/// positional `(count, distinct)` transposition.
+#[derive(Clone, Copy)]
+pub(super) struct KeyStatSpec {
+    pub(super) label: &'static str,
+    pub(super) property: &'static str,
+    pub(super) count: u64,
+    pub(super) distinct: u64,
 }
 
 /// One string-indexed start the stub prices: label, property, predicate,
@@ -182,13 +191,12 @@ impl Seeking {
         self
     }
 
-    /// The per-key value statistics the grouping estimates read:
-    /// `(label, property, admitted values, distinct values)`.
-    pub(super) fn with_key_stats(
-        mut self,
-        keys: &[(&'static str, &'static str, u64, u64)],
-    ) -> Self {
-        self.keys = keys.to_vec();
+    /// The per-key value statistics the grouping estimates read.
+    pub(super) fn with_key_stats(mut self, keys: &[KeyStatSpec]) -> Self {
+        self.keys = keys
+            .iter()
+            .map(|k| (k.label, k.property, (k.count, k.distinct)))
+            .collect();
         self
     }
 
@@ -288,17 +296,17 @@ impl PlanStats for Seeking {
     }
 }
 
-/// The one `(label, property)` → rows table lookup the equality and
-/// range stubs share — never a second spelling of the lookup policy.
-fn pair_rows(
-    table: &[(&'static str, &'static str, u64)],
+/// The one `(label, property)` → value table lookup the equality, range, and
+/// key-stats stubs share — never a second spelling of the lookup policy.
+fn pair_lookup<T: Copy>(
+    table: &[(&'static str, &'static str, T)],
     label: &str,
     property: &str,
-) -> Option<u64> {
+) -> Option<T> {
     table
         .iter()
         .find(|(l, p, _)| *l == label && *p == property)
-        .map(|(_, _, rows)| *rows)
+        .map(|(_, _, val)| *val)
 }
 
 /// The one `name` → rows lookup the label-count stubs share.
@@ -322,7 +330,7 @@ impl PatternStats for Seeking {
         value: &Expr,
     ) -> Option<u64> {
         value.seek_value(&self.params)?;
-        label.with_str(|l| property.0.with_str(|p| pair_rows(&self.equalities, l, p)))
+        label.with_str(|l| property.0.with_str(|p| pair_lookup(&self.equalities, l, p)))
     }
     fn range_rows(
         &self,
@@ -332,7 +340,7 @@ impl PatternStats for Seeking {
         bound: &Expr,
     ) -> Option<u64> {
         bound.seek_value(&self.params)?;
-        label.with_str(|l| property.0.with_str(|p| pair_rows(&self.ranges, l, p)))
+        label.with_str(|l| property.0.with_str(|p| pair_lookup(&self.ranges, l, p)))
     }
     fn contains_rows(
         &self,
@@ -350,26 +358,19 @@ impl PatternStats for Seeking {
         (label, _): &NamedToken<relate_names::LabelId>,
         (property, _): &NamedToken<PropKeyId>,
     ) -> Option<std::sync::Arc<relate_planner::KeyStats>> {
-        label.with_str(|l| {
-            property.with_str(|p| {
-                self.keys
-                    .iter()
-                    .find(|(kl, kp, _, _)| *kl == l && *kp == p)
-                    .map(|(_, _, count, distinct)| {
-                        std::sync::Arc::new(relate_planner::KeyStats {
-                            provenance: relate_planner::Provenance::Sketched,
-                            count: *count,
-                            declined: 0,
-                            distinct: *distinct,
-                            min: None,
-                            max: None,
-                            numeric_count: 0,
-                            int_sum: 0,
-                            float_sum: 0.0,
-                            heavy: Vec::new(),
-                        })
-                    })
-            })
-        })
+        let (count, distinct) =
+            label.with_str(|l| property.with_str(|p| pair_lookup(&self.keys, l, p)))?;
+        Some(std::sync::Arc::new(relate_planner::KeyStats {
+            provenance: relate_planner::Provenance::Sketched,
+            count,
+            declined: 0,
+            distinct,
+            min: None,
+            max: None,
+            numeric_count: 0,
+            int_sum: 0,
+            float_sum: 0.0,
+            heavy: Vec::new(),
+        }))
     }
 }
