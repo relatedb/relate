@@ -5,24 +5,8 @@ use super::*;
 pub(super) fn init_empty(mut io: BundleIo) -> Result<Bundle> {
     io.set_len(PAGE_U64 * 2)?;
     let mut b = Bundle {
-        io,
         generation: 1,
-        next_page: 2,
-        next_inode: 1,
-        inodes: BTreeMap::new(),
-        by_id: BTreeMap::new(),
-        freelist: Vec::new(),
-        selected: Vec::new(),
-        retired: Vec::new(),
-        publication_failed: false,
-        #[cfg(test)]
-        fail_at: None,
-        #[cfg(test)]
-        io_counts: IoCounts::default(),
-        catalog_root: 0,
-        catalog_len: 0,
-        catalog_dirty: false,
-        extents_dirty: false,
+        ..Bundle::blank(io)
     };
     write_superblock(&mut b)?;
     b.contents_barrier()?;
@@ -124,24 +108,10 @@ pub(super) fn load_peek(mut io: BundleIo) -> Result<(Bundle, u32, u64)> {
         }
     };
     let mut bundle = Bundle {
-        io,
         generation: chosen.generation,
-        next_page: 2,
-        next_inode: 1,
-        inodes: BTreeMap::new(),
-        by_id: BTreeMap::new(),
-        freelist: Vec::new(),
-        selected: Vec::new(),
-        retired: Vec::new(),
-        publication_failed: false,
-        #[cfg(test)]
-        fail_at: None,
-        #[cfg(test)]
-        io_counts: IoCounts::default(),
         catalog_root: chosen.catalog_root,
         catalog_len: chosen.catalog_len,
-        catalog_dirty: false,
-        extents_dirty: false,
+        ..Bundle::blank(io)
     };
     if let Some((root, len)) = catalog {
         load_catalog(&mut bundle, root, len, chosen.file_pages)?;

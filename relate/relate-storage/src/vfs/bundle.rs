@@ -93,6 +93,33 @@ struct Bundle {
 }
 
 impl Bundle {
+    /// A bundle over `io` with no catalog and nothing allocated beyond the two
+    /// superblock pages: the one literal both [`catalog::init_empty`] and
+    /// [`catalog::load_peek`] start from, each overriding only the fields its
+    /// selected superblock (or the fresh file) decides.
+    fn blank(io: BundleIo) -> Bundle {
+        Bundle {
+            io,
+            generation: 0,
+            next_page: 2,
+            next_inode: 1,
+            inodes: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            freelist: Vec::new(),
+            selected: Vec::new(),
+            retired: Vec::new(),
+            publication_failed: false,
+            #[cfg(test)]
+            fail_at: None,
+            #[cfg(test)]
+            io_counts: IoCounts::default(),
+            catalog_root: 0,
+            catalog_len: 0,
+            catalog_dirty: false,
+            extents_dirty: false,
+        }
+    }
+
     fn select_current(&mut self) {
         self.selected.clear();
         if self.catalog_len != 0 {
@@ -453,13 +480,11 @@ fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> 
             // containing old logical data is safe to read as-is.
             if cursor - within as u64 >= old_len {
                 [0u8; PAGE]
-            } else if first_page
-                .as_ref()
-                .is_some_and(|(cached, _)| *cached == page)
-            {
-                first_page.take().unwrap().1
             } else {
-                read_page(&mut b.io, page)?
+                match first_page.take_if(|(cached, _)| *cached == page) {
+                    Some((_, cached)) => cached,
+                    None => read_page(&mut b.io, page)?,
+                }
             }
         };
         pg[within..within + gap].fill(0);
